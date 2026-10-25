@@ -24,9 +24,12 @@ import uacpy
 from uacpy import sonar
 from uacpy.models import Bellhop, Kraken, RunMode
 from uacpy.plot import (
+    compare,
     plot_detection_probability,
     plot_matched_field,
+    plot_scattering_strength,
     plot_signal_excess,
+    plot_sonar_budget,
     shared_colorbar,
 )
 
@@ -161,12 +164,10 @@ def signal_excess_field():
 
 def detection_range():
     """The figure of merit as a TL budget, and the range profile it implies."""
-    _, _, se = _passive_shelf()
+    env, _, se = _passive_shelf()
     fom = sonar.figure_of_merit(**PASSIVE_SHELF)
     cut = se.at(depth=CUT_DEPTH)
     r_det = sonar.detection_ranges_field(cut)
-    ranges = sonar.detection_ranges_field(se)
-    depths = se.coords['depth']
 
     fig, axes = plt.subplots(1, 2, figsize=(11.0, 4.2))
 
@@ -176,14 +177,10 @@ def detection_range():
              title=f'Signal excess at {CUT_DEPTH:.0f} m (FOM {fom:.1f} dB − '
                    f'TL): {r_det / 1e3:.2f} km')
 
-    ax = axes[1]
-    ax.plot(ranges / 1e3, depths, color='C0', lw=1.4)
-    ax.set_xlabel('Detection range (km)')
-    ax.set_ylabel('Receiver depth (m)')
-    ax.set_title('Detection range vs depth (SE = 0)')
-    ax.set_xlim(0.0, 5.0)
-    ax.invert_yaxis()
-    ax.grid(True, alpha=0.3)
+    # The SE = 0 contour of the map is the detection range at every depth.
+    plot_signal_excess(se, ax=axes[1], env=env,
+                       title='Detection range at every depth (SE = 0)')
+    axes[1].set_xlim(0.0, 5.0)
 
     fig.suptitle('Figure of merit and detection range — shelf channel, 200 Hz',
                  fontweight='bold', fontsize=12)
@@ -208,85 +205,16 @@ def detection_probability_field():
 
 
 def detection_theory():
-    """From a required (P_D, P_F) to the DT term of the sonar equation."""
-    fig, axes = plt.subplots(1, 3, figsize=(13.0, 4.2))
-
+    """From a required (P_D, P_F) to the DT term of the sonar equation: the
+    ROC. The detection index and the threshold the guide tables are the
+    numbers ``detection_index`` and ``detection_threshold_energy`` return."""
+    fig = None
+    ax = None
     for deflection in [1.0, 2.0, 3.0, 4.0, 5.0]:
-        sonar.roc_curve(deflection).plot(ax=axes[0],
-                                         title='ROC — Gaussian detector')
-    axes[0].axvline(1e-4, color='k', ls='--', lw=1.0, alpha=0.6)
-    axes[0].text(1.3e-4, 0.06, '$P_F = 10^{-4}$', fontsize=8)
-
-    ax = axes[1]
-    pd_axis = np.linspace(0.1, 0.99, 200)
-    for pf, colour in ((1e-2, 'C0'), (1e-4, 'C1'), (1e-6, 'C3')):
-        d = [sonar.detection_index(p, pf) for p in pd_axis]
-        ax.plot(pd_axis, 10.0 * np.log10(d), color=colour,
-                label=f'$P_F = 10^{{{int(np.log10(pf))}}}$')
-    ax.set_xlabel('Required $P_D$')
-    ax.set_ylabel('$10\\log_{10} d$  (dB)')
-    ax.set_title('Detection index the detector must reach',
-                 fontsize=10)
-    ax.grid(True, alpha=0.3)
-    ax.legend(fontsize=8, loc='upper left')
-
-    ax = axes[2]
-    wt = np.logspace(0.0, 5.0, 200)
-    for pd_target, colour in ((0.5, 'C0'), (0.9, 'C3')):
-        # Eq. (2.77) evaluated directly: detection_threshold_energy would
-        # warn at every wt below its 1 dB envelope, which is this panel's
-        # left half by design.
-        d = sonar.detection_index(pd_target, 1e-4)
-        dt_large_m = 5.0 * np.log10(d / wt)
-        dt_exact = [sonar.detection_threshold_energy(
-                        pd_target, 1e-4, bandwidth=m,
-                        integration_time=1.0, exact=True)
-                    for m in wt]
-        ax.semilogx(wt, dt_exact, color=colour,
-                    label=f'$P_D$ = {pd_target}, exact')
-        ax.semilogx(wt, dt_large_m, color=colour, ls='--', lw=1.0,
-                    label=f'$P_D$ = {pd_target}, $5\\log_{{10}}(d/wt)$')
-    ax.set_xlabel('Time-bandwidth product  $wt$')
-    ax.set_ylabel('Detection threshold  DT (dB)')
-    ax.set_title('DT falls 5 dB per decade of integration',
-                 fontsize=10)
-    ax.grid(True, which='both', alpha=0.3)
-    ax.legend(fontsize=8)
-
-    fig.suptitle('Detection theory — where DT comes from', fontweight='bold',
-                 fontsize=12)
-    fig.tight_layout()
-    return fig
-
-
-def target_strength():
-    """Which shapes care about aspect, and which do not."""
-    freq = 5000.0
-    angles = np.linspace(-30.0, 30.0, 2401)
-
-    plate = sonar.ts_plate(4.0, 2.0, frequency=freq, angle_deg=angles)
-    cylinder = sonar.ts_cylinder(1.0, 8.0, frequency=freq, angle_deg=angles)
-    sphere = sonar.ts_sphere(2.0, frequency=freq)
-    ellipsoid = sonar.ts_ellipsoid(20.0, 4.0, 4.0, frequency=freq)
-
-    fig, ax = plt.subplots(figsize=WIDE)
-    ax.plot(angles, plate, color='C0', lw=0.9,
-            label='plate 4 × 2 m — angle from normal incidence')
-    ax.plot(angles, cylinder, color='C3', lw=0.9,
-            label='cylinder a = 1 m, L = 8 m — angle from broadside')
-    ax.axhline(sphere, color='C2', ls='--', lw=1.6,
-               label=f'sphere a = 2 m — {sphere:.1f} dB at every aspect')
-    ax.axhline(ellipsoid, color='C1', ls=':', lw=1.8,
-               label=f'ellipsoid 20 × 4 × 4 m end-on — {ellipsoid:.1f} dB')
-    ax.set_xlabel('Aspect angle (degrees)')
-    ax.set_ylabel('Target strength (dB re 1 m²)')
-    ax.set_title('Geometric-regime target strength at 5 kHz',
-                 fontweight='bold', fontsize=12)
-    ax.set_ylim(-20.0, 40.0)
-    ax.set_xlim(angles[0], angles[-1])
-    ax.grid(True, alpha=0.3)
-    ax.legend(fontsize=8, loc='upper right')
-    fig.tight_layout()
+        fig, ax = sonar.roc_curve(deflection).plot(
+            ax=ax, figsize=(6.5, 4.6), title='ROC — Gaussian detector')
+    ax.axvline(1e-4, color='k', ls='--', lw=1.0, alpha=0.6)
+    ax.text(1.3e-4, 0.06, '$P_F = 10^{-4}$', fontsize=8)
     return fig
 
 
@@ -300,7 +228,6 @@ def reverberation():
     ranges = np.linspace(50.0, 8000.0, 700)          # horizontal
     slant = np.hypot(ranges, 50.0)   # sonar 50 m off each boundary
     sound_speed = 1500.0
-    two_way_time = 2.0 * slant / sound_speed
     grazing = np.rad2deg(np.arctan2(50.0, ranges))
 
     bottom = sonar.boundary_reverberation(
@@ -320,30 +247,17 @@ def reverberation():
     total = uacpy.acoustics.sum_levels_dB(bottom, surface, volume)
     background = sonar.noise_background(55.0, 20.0)
 
-    fig, ax = plt.subplots(figsize=WIDE)
-    ax.plot(two_way_time, total, color='0.7', lw=5.0, solid_capstyle='round',
-            zorder=1, label='total (incoherent sum)')
-    ax.plot(two_way_time, surface, color='C0', lw=1.4, zorder=2,
-            label='surface — Chapman–Harris, 25 kn')
-    ax.plot(two_way_time, bottom, color='C1', lw=1.4, zorder=2,
-            label='bottom — Lambert, µ = −27 dB')
-    ax.plot(two_way_time, volume, color='C2', lw=1.4, zorder=2,
-            label='volume — $S_v$ = −70 dB re 1/m')
-    ax.axhline(background, color='k', ls='--', lw=1.2, zorder=2,
-               label='noise background  NL − DI')
-    ax.set_xlabel('Two-way travel time (s)')
-    ax.set_ylabel('Reverberation level (dB)')
-    ax.set_title('Reverberation decay after a 20 ms ping at 5 kHz',
-                 fontweight='bold', fontsize=12)
+    # Against slant range r; the two-way travel time is t = 2r/c.
+    fig, ax = plot_sonar_budget(
+        slant,
+        reverberation_level_dB={
+            'total (incoherent sum)': total,
+            'surface — Chapman–Harris, 25 kn': surface,
+            'bottom — Lambert, µ = −27 dB': bottom,
+            'volume — $S_v$ = −70 dB re 1/m': volume},
+        noise_background_dB=background, figsize=WIDE,
+        title='Reverberation decay after a 20 ms ping at 5 kHz')
     ax.set_ylim(background - 20.0, None)
-    ax.set_xlim(0.0, two_way_time[-1])
-    ax.grid(True, alpha=0.3)
-    ax.legend(fontsize=8)
-    secondary = ax.secondary_xaxis(
-        'top', functions=(lambda t: t * sound_speed / 2e3,
-                          lambda r: 2e3 * r / sound_speed))
-    secondary.set_xlabel('Slant range (km)')
-    fig.tight_layout()
     return fig
 
 
@@ -376,48 +290,37 @@ def active_budget():
         pulse_length=PULSE_LENGTH, horizontal_beamwidth=BEAMWIDTH,
         tl_dB=tl_bottom)
 
-    se_noise = sonar.active_signal_excess(
-        ACTIVE_SL, tl, ts, noise_level_dB=ACTIVE_NL,
-        directivity_index_dB=DIRECTIVITY, detection_threshold_dB=DT_ACTIVE)
-    se_both = sonar.active_signal_excess(
-        ACTIVE_SL, tl, ts, noise_level_dB=ACTIVE_NL,
-        directivity_index_dB=DIRECTIVITY, reverberation_level_dB=rl,
-        detection_threshold_dB=DT_ACTIVE)
+    # The same budget over the whole TL field, so its range cut is a Field
+    # the line plotters draw.
+    budget = dict(source_level_dB=ACTIVE_SL, target_strength_dB=ts,
+                  noise_level_dB=ACTIVE_NL, directivity_index_dB=DIRECTIVITY,
+                  detection_threshold_dB=DT_ACTIVE)
+    se_noise = sonar.active_signal_excess_field(tl_field, **budget)
+    se_both = sonar.active_signal_excess_field(
+        tl_field, reverberation_level_dB=rl, **budget)
     crossover = float(ranges[np.argmax(rl < nl_di)])
 
     fig, axes = plt.subplots(2, 1, figsize=(9.0, 7.0), sharex=True)
+    plot_sonar_budget(ranges, echo_level_dB=el, reverberation_level_dB=rl,
+                      noise_background_dB=nl_di, ax=axes[0],
+                      title=f'Echo against its two backgrounds — TS = '
+                            f'{ts:.1f} dB, reverberation-limited inside '
+                            f'{crossover / 1e3:.1f} km')
+    cuts = [se.at(depth=CUT_DEPTH) for se in (se_noise, se_both)]
+    labels = [f'{label} — detection range '
+              f'{sonar.detection_ranges_field(cut) / 1e3:.1f} km'
+              for label, cut in zip(('noise only', 'noise + reverberation'),
+                                    cuts)]
+    compare(cuts, labels, ax=axes[1],
+            title=f'Reverberation costs '
+                  f'{float(cuts[0].data[0] - cuts[1].data[0]):.0f} dB of '
+                  f'signal excess at 200 m, and nothing at the detection '
+                  f'range')
+    axes[0].set_xlabel('')
     for ax in axes:
         ax.axvspan(ranges[0] / 1e3, crossover / 1e3, color='C3', alpha=0.08)
         ax.set_xscale('log')
         ax.grid(True, which='both', alpha=0.3)
-
-    ax = axes[0]
-    ax.plot(ranges / 1e3, el, color='C0', lw=1.4,
-            label='echo level  EL = SL − 2·TL + TS')
-    ax.plot(ranges / 1e3, rl, color='C3', lw=1.4,
-            label='reverberation  RL')
-    ax.axhline(nl_di, color='C2', ls='--', lw=1.4, label='noise  NL − DI')
-    ax.set_ylabel('Level (dB)')
-    ax.set_title(f'Echo against its two backgrounds — TS = {ts:.1f} dB, '
-                 f'reverberation-limited inside {crossover / 1e3:.1f} km',
-                 fontsize=10)
-    ax.legend(fontsize=8)
-
-    ax = axes[1]
-    for se, colour, label in ((se_noise, 'C2', 'noise only'),
-                              (se_both, 'C3', 'noise + reverberation')):
-        r_det = sonar.detection_ranges(ranges, signal_excess_dB=se)
-        ax.plot(ranges / 1e3, se, color=colour, lw=1.4,
-                label=f'{label} — detection range {r_det / 1e3:.1f} km')
-        if np.isfinite(r_det):
-            ax.axvline(r_det / 1e3, color=colour, ls=':', lw=1.0)
-    ax.axhline(0.0, color='k', lw=0.8)
-    ax.set_xlabel('Range (km)')
-    ax.set_ylabel('Signal excess (dB)')
-    ax.set_title(f'Reverberation costs {se_noise[0] - se_both[0]:.0f} dB of '
-                 f'signal excess at 200 m, and nothing at the detection range',
-                 fontsize=10)
-    ax.legend(fontsize=8)
 
     fig.suptitle('Active sonar equation over the shelf channel, 200 Hz',
                  fontweight='bold', fontsize=12)
@@ -526,33 +429,34 @@ def boundary_scattering():
     for name, style in (('rock', ':'), ('sandy gravel', '-.'),
                         ('medium sand', '-'), ('silty clay', '--')):
         params = sonar.BottomParameters.from_sediment(name)
-        ax_b.plot(grazing, sonar.apl_uw_bottom_backscatter(grazing, 30e3, params),
-                  ls=style, color='C1', lw=1.4, label=f'APL-UW {name}')
+        plot_scattering_strength(
+            grazing, sonar.apl_uw_bottom_backscatter(grazing, 30e3, params),
+            ax=ax_b, label=f'APL-UW {name}', ls=style, color='C1',
+            title='Bottom backscatter, 30 kHz')
     shallow = grazing[grazing <= 45.0]          # Lambert's stated range
-    ax_b.plot(shallow, sonar.lambert_bottom(shallow),
-              color='k', lw=1.2, label='Lambert, µ = −27 dB (any f)')
-    ax_b.set_title('Bottom backscatter, 30 kHz', fontweight='bold', fontsize=12)
+    plot_scattering_strength(shallow, sonar.lambert_bottom(shallow), ax=ax_b,
+                             label='Lambert, µ = −27 dB (any f)', color='k',
+                             lw=1.2, title='Bottom backscatter, 30 kHz')
 
     for wind_kn, style in ((6.0, ':'), (16.0, '-'), (30.0, '--')):
-        ax_s.plot(grazing,
-                  sonar.apl_uw_surface_backscatter(
-                      frequency=25e3, grazing_deg=grazing,
-                      wind_speed_kn=wind_kn),
-                  ls=style, color='C0', lw=1.4, label=f'APL-UW {wind_kn:g} kn')
+        plot_scattering_strength(
+            grazing,
+            sonar.apl_uw_surface_backscatter(
+                frequency=25e3, grazing_deg=grazing, wind_speed_kn=wind_kn),
+            ax=ax_s, label=f'APL-UW {wind_kn:g} kn', ls=style, color='C0',
+            title='Surface backscatter, 25 kHz')
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')      # 25 kHz is 20 kHz above the fit
-        ax_s.plot(grazing[grazing <= 50.0],
-                  sonar.chapman_harris_surface(
-                      frequency=25e3, grazing_deg=grazing[grazing <= 50.0],
-                      wind_speed_kn=16.0),
-                  color='k', lw=1.2, label='Chapman–Harris 16 kn, extrapolated')
-    ax_s.set_title('Surface backscatter, 25 kHz', fontweight='bold', fontsize=12)
+        surface = sonar.chapman_harris_surface(
+            frequency=25e3, grazing_deg=grazing[grazing <= 50.0],
+            wind_speed_kn=16.0)
+    plot_scattering_strength(grazing[grazing <= 50.0], surface, ax=ax_s,
+                             label='Chapman–Harris 16 kn, extrapolated',
+                             color='k', lw=1.2,
+                             title='Surface backscatter, 25 kHz')
     for ax in (ax_b, ax_s):
-        ax.set_xlabel('Grazing angle (deg)')
-        ax.set_ylabel('Scattering strength (dB)')
         ax.set_xlim(0.0, 90.0)
         ax.set_ylim(-60.0, 10.0)
-        ax.grid(True, alpha=0.3)
         ax.legend(fontsize=8, loc='lower right')
     fig.tight_layout()
     return fig
@@ -563,7 +467,6 @@ FIGURES = {
     'sonar_detection_range': detection_range,
     'sonar_detection_probability': detection_probability_field,
     'sonar_detection_theory': detection_theory,
-    'sonar_target_strength': target_strength,
     'sonar_reverberation': reverberation,
     'sonar_boundary_scattering': boundary_scattering,
     'sonar_active_budget': active_budget,

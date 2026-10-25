@@ -9,7 +9,8 @@ carrier PLL, Viterbi-decode, and check the CRC.
 
 Uses: comms.pack_frame/unpack_frame · Transmitter.transmit_passband ·
 CommsReceiver.from_passband/receive(return_diagnostics=) · comms.DFE ·
-comms.awgn · uacpy.io.write_wav/read_wav · acoustic_signal.spectrogram ·
+comms.compensate_doppler · comms.awgn · uacpy.io.write_wav/read_wav ·
+acoustic_signal.spectrogram ·
 plot_received_symbols · plot_sync_metric · plot_convergence
 """
 
@@ -18,7 +19,6 @@ from pathlib import Path
 
 import numpy as np
 import matplotlib.pyplot as plt
-from scipy.signal import resample_poly
 import uacpy
 from uacpy import comms
 from uacpy.acoustic_signal import spectrogram
@@ -52,14 +52,14 @@ transmitted, _ = uacpy.io.read_wav(wav_path)
 impulse_response = np.zeros(40)
 impulse_response[[0, 17, 33]] = [1.0, 0.4, 0.2]
 received = comms.apply_channel(transmitted, impulse_response)
-received = resample_poly(received, 100020, 100000)
+received = comms.compensate_doppler(received, 2e-4)     # time base × (1 + 200 ppm)
 received = np.concatenate([np.zeros(11), received])
 snr_dB = 22.0
 received = comms.awgn(received, snr_dB, rng=rng)
 
 # Receive: downconvert + matched filter + Gardner timing recovery, then frame
 # sync on the preamble, adaptive DFE with carrier PLL, Viterbi decode.
-dfe = comms.DFE(n_ff=16, n_fb=6, forget=0.997, pll_gain=0.04)
+dfe = comms.DFE(n_ff=16, forget=0.997, pll_gain=0.04)
 receiver = comms.CommsReceiver("qpsk", code=code, equalizer=dfe, preamble=256)
 symbols = receiver.from_passband(received, fs, fc, sps=sps)
 # return_diagnostics keeps what the receiver computed on the way to the bits:

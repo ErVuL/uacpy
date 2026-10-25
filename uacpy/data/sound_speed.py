@@ -20,7 +20,8 @@ climatological mean (pass neither for the annual mean), never a specific
 year's conditions. WOA's own *seasonal* periods (winter…autumn) are not
 reachable from here — a month inside the season is the closest equivalent.
 The monthly fields only resolve the upper 1500 m; below that the annual mean
-is spliced on, giving a full-depth, season-aware profile. For true
+is spliced on (uacpy guidance: the installed grids hold the months and the
+annual mean only), giving a full-depth, season-aware profile. For true
 date-specific conditions use the Copernicus Marine source
 (:mod:`uacpy.data.copernicus`).
 """
@@ -57,8 +58,8 @@ from uacpy.data._geo import (
 )
 from uacpy.core.geo import parse_date
 from uacpy.core.exceptions import ConfigurationError, DataFetchError
-from uacpy.data._chain import (MissingPrerequisiteError, SourceChain,
-                               SourceProvider, first_answer,
+from uacpy.data._chain import (CACHE_BACKEND, MissingPrerequisiteError,
+                               SourceChain, SourceProvider, first_answer,
                                lower_source_spec, unused_setting_notices)
 from uacpy.data._http import http_get
 from uacpy.data.sources import SOURCES, DataProvenance
@@ -86,8 +87,6 @@ _GRIDS = {
     '1.00': (180, 360, '01', -89.5, 1.0),
     '0.25': (720, 1440, '04', -89.875, 0.25),
 }
-
-
 
 
 def _fetch_ssp_backend(
@@ -204,7 +203,8 @@ def fetch_ssp(
         ``ProvenanceWarning`` a source gives when its data come from another
         cell than the point's (WOA23's wet-cell hop) or from a far sample.
         ``month``, ``resolution``, ``decade`` and ``base_url`` reach WOA23
-        only, and ``max_days`` the other sources only: a set value the
+        only (``base_url`` its THREDDS server only, not the installed
+        grids), and ``max_days`` the other sources only: a set value the
         answering source does not read gives a ``FallbackWarning`` naming it.
 
     Returns
@@ -218,7 +218,12 @@ def fetch_ssp(
     ConfigurationError
         Bad ``formula``/``resolution``, or both ``date`` and ``month`` given.
     DataFetchError
-        Service failure, or the location is on land / has no profile.
+        Service failure, or the location is on land / has no profile. Land
+        is judged by the GEBCO elevation at ``point``: the installed GEBCO
+        grid, else one request to the public OpenTopoData host (throttled to
+        1 request/s, 1000 requests/day; offline, a quick retry and a
+        ``FallbackWarning`` that the check was skipped). ``source='local'``
+        never asks the live host.
     """
     formula = canonical_formula(formula, 'fetch_ssp')
     _checked_optional_resolution(resolution, 'fetch_ssp')
@@ -237,16 +242,17 @@ def fetch_ssp(
     _refuse_a_dry_point(point, who='fetch_ssp', cache_only=source == 'local',
                         timeout=timeout, verbose=verbose)
     if isinstance(source, str) and source in WOA_SOURCES:
-        profile, answered = _woa_cache_first(source, woa23_call), 'woa23'
+        profile, backend = _woa_cache_first(source, woa23_call)
+        answered = 'woa23'
     else:
-        profile, answered = _ssp_chain_fetch(
+        profile, (answered, backend) = _ssp_chain_fetch(
             source, (point,), woa23_call,
             dict(date=date, formula=formula, max_days=max_days,
                  max_distance_km=max_distance_km, timeout=timeout,
                  verbose=verbose, who='fetch_ssp', keyword='source'),
             who='fetch_ssp')
     _unused_ssp_settings_notices(
-        'fetch_ssp', answered, max_days=max_days, month=month,
+        'fetch_ssp', answered, backend, max_days=max_days, month=month,
         resolution=resolution, decade=decade, base_url=base_url)
     return profile
 
@@ -255,7 +261,7 @@ def ssp_transect_sampling(
     start: Coordinate, end: Coordinate, *,
     n_points: Union[int, str] = 'auto',
     max_points: Optional[int] = None,
-    resolution: str = '1.00',
+    resolution: Optional[str] = None,
 ) -> dict:
     """Resolve *where* a WOA23 transect would sample, without fetching.
 
@@ -280,12 +286,13 @@ def ssp_transect_sampling(
         The probe of ``'auto'`` and so the bound on its result; ``None``
         (default) is 1000 (uacpy guidance).
     resolution : str, optional
-        WOA23 grid resolution in degrees, ``'1.00'`` or ``'0.25'``. Default
-        ``'1.00'``.
+        WOA23 grid resolution in degrees, ``'1.00'`` or ``'0.25'``. ``None``
+        (default) is ``'1.00'``.
     """
-    return _ssp_transect_sampling(start, end, n_points=n_points,
-                                  max_points=max_points, resolution=resolution,
-                                  who='ssp_transect_sampling')
+    return _ssp_transect_sampling(
+        start, end, n_points=n_points, max_points=max_points,
+        resolution=_DEFAULT_RESOLUTION if resolution is None else resolution,
+        who='ssp_transect_sampling')
 
 
 def _ssp_transect_sampling(start, end, *, n_points, max_points, resolution, who):
@@ -483,9 +490,10 @@ def fetch_ssp_transect(
             max_distance_km=max_distance_km)
 
     if isinstance(source, str) and source in WOA_SOURCES:
-        profile, answered = _woa_cache_first(source, woa23_call), 'woa23'
+        profile, backend = _woa_cache_first(source, woa23_call)
+        answered = 'woa23'
     else:
-        profile, answered = _ssp_chain_fetch(
+        profile, (answered, backend) = _ssp_chain_fetch(
             source, (start, end), woa23_call,
             dict(date=date, n_points=n_points, max_points=max_points,
                  formula=formula, max_days=max_days, timeout=timeout,
@@ -493,8 +501,8 @@ def fetch_ssp_transect(
                  keyword='source', max_distance_km=max_distance_km),
             who='fetch_ssp_transect')
     _unused_ssp_settings_notices(
-        'fetch_ssp_transect', answered, max_days=max_days, month=month,
-        resolution=resolution, decade=decade, base_url=base_url)
+        'fetch_ssp_transect', answered, backend, max_days=max_days,
+        month=month, resolution=resolution, decade=decade, base_url=base_url)
     return profile
 
 
@@ -663,10 +671,10 @@ def fetch_ts_profile(
     *,
     date: Union[str, _dt.date, None] = None,
     month: Optional[int] = None,
-    resolution: str = '1.00',
+    resolution: Optional[str] = None,
     source: str = 'woa23',
-    decade: str = DEFAULT_DECADE,
-    base_url: str = DEFAULT_BASE_URL,
+    decade: Optional[str] = None,
+    base_url: Optional[str] = None,
     timeout: float = 60.0,
     verbose: Union[bool, str] = False,
     max_distance_km: Optional[float] = None,
@@ -693,11 +701,14 @@ def fetch_ts_profile(
     source : str, optional
         ``'woa23'`` (default, cached first) or ``'local'``.
     resolution : {'1.00', '0.25'}, optional
-        WOA grid spacing in degrees. Default ``'1.00'``.
+        WOA grid spacing in degrees. ``None`` (default) is ``'1.00'``.
     decade : str, optional
-        WOA averaging period directory. Default ``'decav'``.
+        WOA averaging period directory. ``None`` (default) is
+        :data:`DEFAULT_DECADE` (``'decav'``).
     base_url : str, optional
-        The THREDDS root. Default NCEI's WOA23 tree.
+        The THREDDS root. ``None`` (default) is :data:`DEFAULT_BASE_URL`,
+        NCEI's WOA23 tree. Not read when the installed grids answer: a set
+        value then gives a ``FallbackWarning`` naming it.
     timeout : float, optional
         Per-request network timeout in seconds.
     verbose : bool or str, optional
@@ -706,6 +717,7 @@ def fetch_ts_profile(
         Refuse a column read farther than this (km) from ``point``; ``None``
         (default) sets no limit beyond the wet-cell hop's ``ProvenanceWarning``.
     """
+    _checked_optional_resolution(resolution, 'fetch_ts_profile')
     max_distance_km = checked_max_distance(max_distance_km, 'fetch_ts_profile')
     source = lower_source_spec(source)
     _check_woa_source(source)
@@ -713,9 +725,17 @@ def fetch_ts_profile(
     _refuse_a_dry_point(point, who='fetch_ts_profile',
                         cache_only=source == 'local', timeout=timeout,
                         verbose=verbose)
-    return _woa_cache_first(source, lambda backend: _fetch_ts_profile_backend(
-        point, backend=backend, date=date, month=month, resolution=resolution, decade=decade, base_url=base_url, timeout=timeout, verbose=verbose,
-        max_distance_km=max_distance_km))
+    profile, backend = _woa_cache_first(
+        source, lambda backend: _fetch_ts_profile_backend(
+            point, backend=backend, date=date, month=month,
+            resolution=resolution or _DEFAULT_RESOLUTION,
+            decade=decade or DEFAULT_DECADE,
+            base_url=base_url or DEFAULT_BASE_URL, timeout=timeout,
+            verbose=verbose, max_distance_km=max_distance_km))
+    _unused_ssp_settings_notices(
+        'fetch_ts_profile', 'woa23', backend, max_days=None, month=month,
+        resolution=resolution, decade=decade, base_url=base_url)
+    return profile
 
 
 def _ts_profile_with_cell(
@@ -770,7 +790,9 @@ def _ts_profile_with_cell(
     # Monthly fields cap at 1500 m (this module reads monthly and annual
     # fields only). If this column reached that cap
     # (deeper water exists below it), splice the annual mean on underneath; if
-    # it stopped shallower it already hit the seafloor, so leave it be.
+    # it stopped shallower it already hit the seafloor, so leave it be. The
+    # annual mean is uacpy guidance: no source chooses it over the season,
+    # and the installed grids hold the months and the annual mean only.
     if period != 0 and depths[-1] >= _MONTHLY_MAX_DEPTH:
         z_a, t_a, s_a = _get_column(
             source, 0, lat_idx, lon_idx, resolution=resolution, decade=decade,
@@ -938,17 +960,18 @@ def _checked_ssp_source(source, who):
 
 
 def _woa_cache_first(source, call):
-    """``call(backend)`` for each backend ``source`` names, cached first,
-    raising the most substantive error if none answers.
+    """``(call(backend), backend)`` for the first backend ``source`` names
+    that answers, cached first, raising the most substantive error if none
+    answers.
 
     The installed grids fall through to THREDDS only when they are absent or
     unreadable (:func:`uacpy.data._cache.is_cache_miss`); a column the grids
     read as dry ends the chain, since THREDDS serves the same files."""
     _check_woa_source(source)
-    answer, _attempt = first_answer(
+    answer, (_source, backend) = first_answer(
         _WOA23_SSP.attempts(cache_only=(source == 'local')),
         lambda _source, backend: call(backend))
-    return answer
+    return answer, backend
 
 
 def _woa23_point(backend, point, *, date, formula, resolution, timeout,
@@ -1054,8 +1077,8 @@ _SSP_CHAIN = SourceChain(
 def _ssp_chain_fetch(source, where, woa23_call, request, *, who):
     """The first answer of the SSP chain ``source`` (a chain spec:
     ``'auto'``, ``'local'``, one id or a sequence) at ``where`` — the
-    point, or both ends of a transect — and the id of the source that gave
-    it. WOA23 is fetched by ``woa23_call(backend)``, which carries the
+    point, or both ends of a transect — and the ``(source id, backend)``
+    that gave it. WOA23 is fetched by ``woa23_call(backend)``, which carries the
     caller's WOA-only knobs; the other sources by their chain fetch with
     ``request``."""
     sources, cache_only = _SSP_CHAIN.resolve(source)
@@ -1068,8 +1091,7 @@ def _ssp_chain_fetch(source, where, woa23_call, request, *, who):
         return _SSP_CHAIN.fetch(src, backend, where, request, who=who,
                                 keyword='source=')
 
-    answer, (answered, _backend) = first_answer(attempts, call)
-    return answer, answered
+    return first_answer(attempts, call)
 
 
 #: The SSP sources' names in the notices.
@@ -1077,14 +1099,21 @@ _SSP_SOURCE_NAMES = {'woa23': 'WOA23', 'copernicus': 'Copernicus',
                      'argo': 'Argo'}
 
 
-def _unused_ssp_settings_notices(who, answered, *, max_days, month,
+def _unused_ssp_settings_notices(who, answered, backend, *, max_days, month,
                                  resolution, decade, base_url):
     """A ``FallbackWarning`` for each set SSP setting the answering source
-    ``answered`` does not read: ``max_days`` on WOA23 (a climatology keyed on
-    month), ``month`` and the WOA23 grid knobs on Argo or Copernicus."""
+    ``answered`` (read through ``backend``) does not read: ``max_days`` on
+    WOA23 (a climatology keyed on month), ``base_url`` on the installed WOA23
+    grids (it addresses the THREDDS server), ``month`` and the WOA23 grid
+    knobs on Argo or Copernicus."""
     if answered == 'woa23':
         unused = [('max_days', max_days,
                    "WOA23 answered, a climatology keyed on month only")]
+        if backend == CACHE_BACKEND:
+            unused.append((
+                'base_url', base_url,
+                "the installed WOA23 grids answered, so no THREDDS server "
+                "was contacted"))
     else:
         why = (f"{_SSP_SOURCE_NAMES.get(answered, answered)} answered, and "
                f"month, resolution, decade and base_url reach WOA23 only")
@@ -1428,10 +1457,11 @@ def deepen_with_climatology(
     date: Union[str, _dt.date, None] = None,
     month: Optional[int] = None,
     source: str = 'woa23',
-    resolution: str = '1.00',
+    resolution: Optional[str] = None,
     formula: Optional[str] = None,
     timeout: float = 60.0,
     verbose: Union[bool, str] = False,
+    max_distance_km: Optional[float] = None,
 ) -> SoundSpeedProfile:
     """A measured cast continued below its deepest level by the WOA23
     climatology column at the same point and month.
@@ -1466,7 +1496,7 @@ def deepen_with_climatology(
         ``'woa23'`` (default) reads the installed WOA23 grids, else the NCEI
         THREDDS server; ``'local'`` reads the installed grids only.
     resolution : {'1.00', '0.25'}, optional
-        WOA23 grid spacing in degrees. Default ``'1.00'``.
+        WOA23 grid spacing in degrees. ``None`` (default) is ``'1.00'``.
     formula : {'teos10', 'unesco', 'delgrosso', 'mackenzie'}, optional
         The equation the climatology's sound speed is computed with.
         ``None`` (default) takes the cast's own ``ssp.formula`` when it
@@ -1476,6 +1506,10 @@ def deepen_with_climatology(
         Network timeout (s) of a THREDDS read. Default 60.
     verbose : bool or str, optional
         Logging gate. Default False.
+    max_distance_km : float, optional
+        Refuse a climatology column standing farther than this (km) from
+        ``point``, as :func:`fetch_ssp` does; ``None`` (default) sets no
+        limit beyond the wet-cell hop's ``ProvenanceWarning``.
 
     Returns
     -------
@@ -1522,9 +1556,11 @@ def deepen_with_climatology(
             remediation="Use 'woa23' (the installed grids, else NCEI "
                         "THREDDS online) or 'local' (the installed grids "
                         "only).")
+    max_distance_km = checked_max_distance(max_distance_km, who)
     column = fetch_ssp(point, date=date, month=month,
                        formula=formula or ssp.formula
                        or DEFAULT_SOUND_SPEED_FORMULA,
                        resolution=resolution, source=source.lower(),
-                       timeout=timeout, verbose=verbose)
+                       timeout=timeout, verbose=verbose,
+                       max_distance_km=max_distance_km)
     return _blend_cast_onto_column(ssp, column, verbose=verbose)

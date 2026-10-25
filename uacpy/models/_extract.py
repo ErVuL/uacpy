@@ -15,12 +15,26 @@ import numpy as np
 
 from uacpy.core._records import array_summary
 from uacpy.core._warn_frames import USER_FRAME_SKIP
-from uacpy.core.exceptions import (ModelExecutionError, NumericsWarning,
-                                   OutputContractError, ValidityWarning)
+from uacpy.core.exceptions import (FallbackWarning, ModelExecutionError,
+                                   NumericsWarning, OutputContractError,
+                                   ValidityWarning)
 from uacpy.core.results import PhaseReference, Result
 from uacpy.core.run_settings import RunMode, RunSettings
 from uacpy.core.source import Source
+from uacpy.models._band import (
+    ARRIVALS_RECORD_FACTOR, ESTIMATED_RECORD_ORIGIN, arrivals_record,
+    pulse_length,
+)
 from uacpy.models._stacking import _slabs_of
+
+
+#: Relative precision of a frequency vector an Acoustics-Toolbox deck carries
+#: and its output gives back: the deck holds it as ``%.12g`` text (the
+#: frequency vector of :mod:`uacpy.io.oalib_writer`), half a unit in the
+#: twelfth significant digit, which AT reads into REAL(KIND=8)
+#: (``misc/SourceReceiverPositions.f90:14, 65``) and writes back unrounded
+#: into the ``.shd`` / ``.grn`` header (``misc/RWSHDFile.f90:106``).
+DECK_FREQUENCY_RTOL = 5e-12
 
 
 def _settings_as_run(settings: RunSettings, result) -> RunSettings:
@@ -30,14 +44,19 @@ def _settings_as_run(settings: RunSettings, result) -> RunSettings:
     its own, a realised bin) propagated a grid other than the one the base
     rules resolved. The result's ``frequencies`` are what the engine used, so
     the stamped settings carry those and a note names what had been
-    resolved.
+    resolved. A grid that differs from the resolved one by no more than a
+    deck's text precision (:data:`DECK_FREQUENCY_RTOL` of its largest
+    frequency) is the resolved grid read back, and gets no note.
     """
     realised = getattr(result, 'frequencies', None)
     if realised is None:
         return settings
     realised = np.atleast_1d(np.asarray(realised, dtype=float))
     resolved = settings.frequencies
-    if resolved is not None and np.array_equal(resolved, realised):
+    if resolved is not None and (np.array_equal(resolved, realised) or (
+            np.shape(resolved) == realised.shape and np.all(
+                np.abs(realised - resolved) <= DECK_FREQUENCY_RTOL
+                * float(np.max(np.abs(resolved)))))):
         return settings
     used = array_summary(realised, 'Hz')
     if resolved is None:
@@ -47,7 +66,8 @@ def _settings_as_run(settings: RunSettings, result) -> RunSettings:
         note = (f"frequencies: {settings.model}'s run propagated {used} in "
                 f"place of the resolved {was}")
         if used == was and realised.shape == resolved.shape:
-            # Two grids that print alike differ past the summary's digits.
+            # Two grids that print alike differ past the summary's digits
+            # (and past the deck's text precision, or no note is made).
             note += (f" (largest difference "
                      f"{float(np.max(np.abs(realised - resolved))):.3g} Hz)")
     return settings._replace(frequencies=realised,
@@ -57,8 +77,8 @@ def _settings_as_run(settings: RunSettings, result) -> RunSettings:
 def add_run_note(result, note: str) -> None:
     """Hand stage 6 one line on how the run went, for
     ``run_settings.notes``: what the engine decided at run time and wrote to
-    its own output (a beam count it chose), or a step the read took (a bin
-    solved again on a deck of its own) — what the settings, resolved before
+    its own output (a beam count it chose), or a step the read took (OAST's
+    resample onto ``receiver.ranges``) — what the settings, resolved before
     the launch, cannot hold. :meth:`PropagationModel._stamp_run_settings
     <uacpy.models.base.PropagationModel._stamp_run_settings>` moves it into
     the record it stamps."""
@@ -213,8 +233,8 @@ def stamp_result(model_name: str, provenance, result, source: 'Source', *,
     Mirrors :func:`result_kwargs` for the reader-built path (Scooter,
     SPARC); leaves ``result.metadata`` untouched. Returns ``result``."""
     kw = result_kwargs(model_name, provenance, source, backend=backend,
-                             frequencies=frequencies,
-                             phase_reference=phase_reference)
+                       frequencies=frequencies,
+                       phase_reference=phase_reference)
     for attr in ('model', 'backend', 'source_depths', 'frequencies',
                  'model_source'):
         setattr(result, attr, kw[attr])
@@ -337,10 +357,27 @@ def record_tail_ratio(times, data) -> Optional[float]:
     return tail / peak
 
 
+def worst_record_tail(result):
+    """``(ratio, first, last)`` of the slab of TIME_SERIES ``result`` whose
+    record end rings the most (:func:`record_tail_ratio`, with that
+    record's first and last time in s), ``None`` when no slab has one to
+    measure."""
+    worst = None
+    for slab in _slabs_of(result):
+        time = np.asarray(slab.coords.get('time', ()), dtype=float)
+        ratio = record_tail_ratio(time, slab.data)
+        if ratio is not None and (worst is None or ratio > worst[0]):
+            worst = (ratio, float(time[0]), float(time[-1]))
+    return worst
+
+
 def warn_if_circular_record_rings(model_name: str, result, *,
                                   late_arrival=None,
                                   range_span=None,
-                                  record_edge=None) -> None:
+                                  record_edge=None,
+                                  record=None,
+                                  estimated_record=None,
+                                  record_knob=None) -> None:
     """Warn, once, when a TIME_SERIES trace synthesised by inverse FFT has
     folded: when it is still ringing at the end of its record
     (:func:`record_tail_ratio` at or above :data:`RECORD_TAIL_LEVEL` on any
@@ -362,24 +399,30 @@ def warn_if_circular_record_rings(model_name: str, result, *,
     (:func:`~uacpy.core.results._field_synthesis._synthesize_time_series`'s
     ``fold_report``): ``(start, end, arrival, speed, range)``, the record
     ending before ``range/speed``, the arrival at the slowest stated water
-    speed; ``(span_m, span_s, record_s)``, the receivers' range span and its
+    speed; ``(span, travel_time, record)``, the receivers' range span and its
     travel time against the record; ``(level_dB, edge, start, end)``, the
     energy at the record's ``'end'`` or ``'start'`` in dB re the trace
     maximum. One condition, one warning: the measured ringing with the
-    findings named, or the findings alone."""
-    worst = None
-    for slab in _slabs_of(result):
-        time = np.asarray(slab.coords.get('time', ()), dtype=float)
-        ratio = record_tail_ratio(time, slab.data)
-        if ratio is not None and (worst is None or ratio > worst[0]):
-            worst = (ratio, float(time[0]), float(time[-1]))
+    findings named, or the findings alone.
+
+    The remedy names the ``output_duration=`` to pass when it knows the
+    record ``record`` (s): ``estimated_record``, the record an unset
+    ``output_duration`` gets (:attr:`~uacpy.models._band.ArrivalsRecord.
+    estimated_record`), when that is longer, else a record twice as long —
+    Jensen et al. (*Computational Ocean Acoustics*, sect. 8.2.1.3) find the
+    window by increasing it "until a stable result is obtained".
+    ``record_knob`` names the engine knob that fixes the record when one
+    does (:meth:`~uacpy.models.base.PropagationModel.
+    _record_is_pinned_by_a_knob`); the remedy then names that knob, since
+    ``output_duration=`` does not change such a record."""
+    worst = worst_record_tail(result)
     findings = []
     if late_arrival is not None:
-        start, end, arrival, speed, range_m = late_arrival
+        start, end, arrival, speed, range_ = late_arrival
         findings.append(
             f"the [{start:.4g}, {end:.4g}] s record ends before r/c = "
             f"{arrival:.4g} s, the arrival at the slowest water speed "
-            f"({speed:g} m/s) at {range_m:.0f} m")
+            f"({speed:g} m/s) at {range_:.0f} m")
     if record_edge is not None:
         level_dB, edge, start, end = record_edge
         findings.append(
@@ -388,16 +431,36 @@ def warn_if_circular_record_rings(model_name: str, result, *,
             f"through the arrival train")
     longest = None
     if range_span is not None:
-        span_m, longest, record_s = range_span
+        span, longest, record = range_span
         findings.append(
-            f"the receiver range span ({span_m:.0f} m ≈ {longest:.2f}s of "
-            f"travel time) exceeds the {record_s:.2f}s record, so far-range "
+            f"the receiver range span ({span:.0f} m ≈ {longest:.2f}s of "
+            f"travel time) exceeds the {record:.2f}s record, so far-range "
             f"arrivals wrap back into early bins")
-    at_least = (f", at least {longest:.2f}s for the range span"
-                if longest is not None else "")
-    remedy = (f"Lengthen the record (output_duration={at_least}, or a "
-              f"frequencies= grid with a finer step: the record is 1/Δf) or "
-              f"place it with t_start=.")
+    if record is not None:
+        if estimated_record is not None and estimated_record > record:
+            length = (f"output_duration={estimated_record:.4g}, the record "
+                      f"estimated from the inputs when output_duration is "
+                      f"unset, {ARRIVALS_RECORD_FACTOR:g} times the one "
+                      f"that holds the arrivals the input speeds bound")
+        else:
+            length = (f"output_duration={2.0 * record:.4g}, twice the "
+                      f"{record:.4g} s record: Jensen et al., "
+                      f"Computational Ocean Acoustics, sect. 8.2.1.3, find "
+                      f"the window by increasing it until the trace stops "
+                      f"changing")
+    else:
+        length = ("output_duration=, at least "
+                  f"{longest:.2f}s for the range span" if longest is not None
+                  else "a longer output_duration=")
+    remedy = (f"Lengthen the record ({length}; or a frequencies= grid with "
+              f"a finer step: the record is 1/Δf) or place it with "
+              f"t_start=.")
+    if record_knob is not None:
+        doubled = (f"; twice it doubles the {record:.4g} s record"
+                   if record is not None else "")
+        remedy = (f"Lengthen the record (a larger {record_knob}, which "
+                  f"fixes it whatever output_duration asks{doubled}) or "
+                  f"place it with t_start=.")
     if longest is not None:
         remedy += (" Or run BROADBAND and give each range its own record: "
                    "Field.synthesize_time_series(..., t_start='reduced').")
@@ -478,10 +541,11 @@ def check_output_contract(model_name: str, result,
         if problems:
             raise OutputContractError(
                 f"{model_name}._to_result broke the output contract "
-                f"of {settings.mode.name}: {'; '.join(problems)}.")
+                f"of {settings.run_mode.name}: {'; '.join(problems)}.")
 
 
-def finish_broadband(model_name: str, result, settings: RunSettings):
+def finish_broadband(model_name: str, result, settings: RunSettings, *,
+                     record_knob=None):
     """Return the BROADBAND transfer function ``result`` of engine
     ``model_name`` as computed or, for TIME_SERIES, its synthesis with the
     pulse of ``settings.time`` (validated in stage 2,
@@ -494,9 +558,10 @@ def finish_broadband(model_name: str, result, settings: RunSettings):
     the returned result. The synthesised record is circular, so a trace
     still ringing at its end, or a record ending before the slowest
     arrival, warns once (:func:`warn_if_circular_record_rings`), whoever
-    chose the record.
+    chose the record; ``record_knob`` names the engine knob that fixes the
+    record, when one does, for that warning's remedy.
     """
-    if settings.mode != RunMode.TIME_SERIES:
+    if settings.run_mode != RunMode.TIME_SERIES:
         return result
     for slab in _slabs_of(result):
         slab._run_settings = settings
@@ -512,9 +577,60 @@ def finish_broadband(model_name: str, result, settings: RunSettings):
         time.source_waveform, time.sample_rate, t_start=time.t_start,
         window=None, placement_checks=True,
         who=f"{model_name}.run", fold_report=fold_report)
-    warn_if_circular_record_rings(
-        model_name, trace,
-        late_arrival=fold_report.get('late_arrival'),
-        range_span=fold_report.get('range_span'),
-        record_edge=fold_report.get('record_edge'))
+    warn_if_ladder_changed_the_record(model_name, trace, time)
+    findings = dict(late_arrival=fold_report.get('late_arrival'),
+                    range_span=fold_report.get('range_span'),
+                    record_edge=fold_report.get('record_edge'),
+                    **record_lengths(settings, trace.coords.get('range', ())))
+    warn_if_circular_record_rings(model_name, trace, record_knob=record_knob,
+                                  **findings)
     return trace
+
+
+def warn_if_ladder_changed_the_record(model_name: str, trace, time) -> None:
+    """Say when the synthesised ``trace`` is not the record
+    ``time.output_duration`` states: an engine that returns its own
+    frequency ladder (OASP and OASSP: ``DLFREQ = 1/(DT·NX)`` with ``NX`` a
+    power of two, unoasp22.f:222-237) synthesises a record ``1/Δf`` long
+    from it, which the trace's time axis holds."""
+    if time.output_duration is None:
+        return
+    n = int(np.asarray(trace.coords.get('time', ())).size)
+    fs = float(time.sample_rate)
+    # Within one sample: the record rounded to whole samples, not a ladder.
+    if n == 0 or abs(n / fs - float(time.output_duration)) < 1.0 / fs:
+        return
+    stated = ("estimated from the inputs"
+              if time.output_duration_origin == ESTIMATED_RECORD_ORIGIN
+              else "asked for")
+    warnings.warn(
+        f"{model_name}.run(run_mode=TIME_SERIES): the trace is {n} samples, "
+        f"{n / fs:.6g} s, the record 1/Δf of the {model_name} frequency "
+        f"ladder it is synthesised from, not the {time.output_duration:.6g} "
+        f"s record ({stated}) run_settings.time.output_duration states; the "
+        f"trace's time axis holds the record the run made.",
+        FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
+
+
+def record_lengths(settings: RunSettings, ranges) -> dict:
+    """``{'record', 'estimated_record'}`` of a TIME_SERIES run on ``settings``
+    whose receivers sit at ``ranges`` (m), the lengths the fold warning's
+    remedy names: the record its grid synthesises (``1/Δf``) and the one an
+    unset ``output_duration`` gets
+    (:attr:`~uacpy.models._band.ArrivalsRecord.estimated_record`). ``None``
+    each where the grid or the waveguide gives none; ``estimated_record`` is
+    ``None`` too when the run's record is that estimate
+    (``settings.time.output_duration_origin``)."""
+    time = settings.time
+    f = np.atleast_1d(np.asarray(settings.frequencies, dtype=float))
+    if not (f.size > 1 and f[1] > f[0] and settings.waveguide is not None):
+        return dict(record=None, estimated_record=None)
+    record = 1.0 / float(f[1] - f[0])
+    if time.output_duration_origin is not None:
+        return dict(record=record, estimated_record=None)
+    bound = arrivals_record(
+        ranges, pulse_length(time.source_waveform, time.sample_rate),
+        float(np.ptp(f)), c_max=settings.waveguide.c_max,
+        c_min=settings.waveguide.c_min, t_start=time.t_start)
+    return dict(record=record,
+                estimated_record=None if bound is None else bound.estimated_record)

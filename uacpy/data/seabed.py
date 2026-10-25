@@ -1,13 +1,13 @@
-"""EMODnet seabed-substrate fetch (European seas) → ``BoundaryProperties``.
+"""EMODnet seabed-substrate fetch (European seas + Caribbean) → ``BoundaryProperties``.
 
 There is no clean *global* no-auth point service for seabed geoacoustics — the
 canonical reference (WOSS) bundles the global **DECK41** sample database and
 looks it up locally. EMODnet Geology, however, serves harmonised seabed
-substrate (Folk classification) for **European seas** through a public OGC
+substrate (Folk classification) for **European seas** (and the Caribbean) through a public OGC
 **WFS**, which *is* lat/lon-queryable. This module turns that into a
 model-ready bottom.
 
-Coverage is regional: outside the European-seas footprint the fetch raises
+Coverage is regional: outside its footprint (European seas + Caribbean) the fetch raises
 ``DataFetchError``; ``fetch_environment(bottom_sources='auto')`` then falls
 through to the global sources (grain-size samples, Diesing, MARS, pelagic),
 and a direct caller can pick one of those or supply an explicit grain size (ϕ)
@@ -15,8 +15,8 @@ or sediment class (see
 :meth:`~uacpy.core.environment.BoundaryProperties.from_grain_size`).
 
 The Folk 5-class (EUNIS) categories are mapped to representative grain sizes /
-materials, then converted with the calibrated relations in
-:mod:`uacpy.data.sediment`.
+materials, then converted with the grain-size relations of
+:func:`uacpy.core.sediment.grain_size_to_geoacoustics`.
 """
 
 import dataclasses
@@ -29,7 +29,7 @@ from uacpy.core.environment import BoundaryProperties
 from uacpy.core.exceptions import ConfigurationError, DataFetchError
 from uacpy.core.geo import Coordinate, as_coordinate, normalize_lon
 from uacpy.data._chain import (CACHE_BACKEND, SourceChain, SourceProvider,
-                               lower_source_spec)
+                               lower_source_spec, unused_setting_notices)
 from uacpy.data._geo import checked_max_distance, checked_offset, require_source
 from uacpy.data._http import http_get
 from uacpy.data.sources import SOURCES, DataProvenance
@@ -55,6 +55,8 @@ EMODNET_LAYER = 'gtk:seabed_substrate_1m'
 # the 'hamilton' relation gives a density of 2.56 g/cm³ (TR 9407 Table 2's
 # ratio 2.492 × 1.027). The ϕ of classes 1, 2 and 4 are uacpy guidance: each
 # class groups several Folk classes, and no source gives one ϕ per group.
+# Class 5 takes the 'limestone' preset, uacpy guidance too: the class names no
+# rock, and no source gives one for it.
 _FOLK5_TO_BOTTOM = {
     1: ('phi', 5.0),     # Mud to muddy Sand
     2: ('phi', 2.0),     # Sand
@@ -117,11 +119,23 @@ def _bottom_from_folk5(code, lat, lon, *, roughness, water_sound_speed=None,
 WEB_MERCATOR_MAX_LAT = 85.05112877980659
 
 
+def _bottom_from_substrate(sub, lat, lon, label, *, verbose, **folk_kw):
+    """The seabed of the EMODnet substrate record ``sub`` at ``(lat, lon)``:
+    its Folk 5-class bottom (:func:`_bottom_from_folk5`, ``folk_kw`` its
+    keywords), logged under ``label`` and stamped with the record's
+    provenance. Shared by the live and the offline EMODnet fetchers."""
+    bottom = _bottom_from_folk5(sub.folk_class, lat, lon, **folk_kw)
+    log_message(
+        'seabed', f"{label} at {lat:.3f}, {lon:.3f} → {bottom.acoustic_type} "
+        f"c_p={bottom.sound_speed:.0f} m/s", verbose=verbose)
+    return dataclasses.replace(bottom, data_sources=(sub.provenance,))
+
+
 def _to_web_mercator(lat: float, lon: float):
     """(lat, lon) degrees → (x, y) metres in EPSG:3857 (the EMODnet CRS).
 
     Latitude is clamped to :data:`WEB_MERCATOR_MAX_LAT`, the projection's
-    own limit. EMODnet's coverage is European seas, so no clamped request
+    own limit. EMODnet's coverage is European seas + Caribbean, so no clamped request
     returns a substrate: the clamp keeps a polar point on the typed "no seabed
     substrate" path instead of a bare ``ValueError``.
     """
@@ -172,6 +186,9 @@ def fetch_emodnet_substrate(
         The WFS layer queried.
     base_url : str, optional
         The WFS endpoint.
+        A ``layer`` or ``base_url`` other than its default, given when the
+        installed polygons answer, gives a ``FallbackWarning`` naming it: no
+        WFS was asked.
     timeout : float, optional
         Per-request network timeout in seconds.
     verbose : bool or str, optional
@@ -187,7 +204,7 @@ def fetch_emodnet_substrate(
         ``base_url`` it does not read; ``source='local'`` without the
         installed polygons.
     DataFetchError
-        Service failure, or no coverage at the location (European seas only).
+        Service failure, or no coverage at the location (European seas + Caribbean only).
     """
     source = lower_source_spec(source)
     require_source(source, ('emodnet', 'local'),
@@ -204,12 +221,20 @@ def fetch_emodnet_substrate(
     limit = checked_max_distance(max_distance_km, 'fetch_emodnet_substrate')
     request = dict(layer=layer, base_url=base_url, timeout=timeout,
                    verbose=verbose, max_distance_km=limit)
-    return _SUBSTRATE_CHAIN.answer(
+    sample, (_src, backend) = _SUBSTRATE_CHAIN.answer(
         source,
         lambda src, backend: _SUBSTRATE_CHAIN.fetch(
             src, backend, (point,), request, who='fetch_emodnet_substrate',
             keyword='source='),
-        who='fetch_emodnet_substrate', keyword='source=')[0]
+        who='fetch_emodnet_substrate', keyword='source=')
+    if backend == CACHE_BACKEND:
+        # Compared with the defaults, which a call carries when unset.
+        why = "the installed polygons answered, so no WFS was asked"
+        unused_setting_notices('fetch_emodnet_substrate', [
+            ('layer', None if layer == EMODNET_LAYER else layer, why),
+            ('base_url', None if base_url == EMODNET_WFS_URL else base_url,
+             why)])
+    return sample
 
 
 def _emodnet_substrate_point(backend, point, *, layer, base_url, timeout,
@@ -261,8 +286,8 @@ def _emodnet_substrate_live(point, *, layer, base_url, timeout, verbose,
     if not features:
         raise DataFetchError(
             f"EMODnet has no seabed substrate at {lat:.3f}, {lon:.3f} "
-            "(coverage is European seas only).",
-            remediation="Outside European seas, pass an explicit grain size "
+            "(coverage is European seas + Caribbean only).",
+            remediation="Outside that coverage, pass an explicit grain size "
                         "(ϕ) or sediment class as the bottom.",
         )
     p = features[0].get('properties') or {}
@@ -308,10 +333,12 @@ def fetch_bottom_emodnet(
     The live twin of :func:`uacpy.data.emodnet_local.fetch_bottom_emodnet_local`:
     the WFS record of :func:`fetch_emodnet_substrate` → Folk-class mapping →
     ``BoundaryProperties.from_grain_size`` / ``from_preset``. Raises
-    ``DataFetchError`` outside European-seas coverage. ``water_sound_speed``
+    ``DataFetchError`` outside its coverage (European seas + Caribbean). ``water_sound_speed``
     (m/s) scales the grain-size velocity ratio to the in-situ near-seabed
-    water; ``None`` uses the Hamilton reference (class bottoms are absolute and
-    unaffected). ``water_density`` (g/cm³) is the near-seabed water the density ratio is carried against; ``None`` uses the package's one water (1.027). ``model`` picks the grain-size relations
+    water; ``None`` uses the package's one water (1500 m/s; class bottoms
+    are absolute and unaffected). ``water_density`` (g/cm³) is the
+    near-seabed water the density ratio is carried against; ``None`` uses the package's one water
+    (1.027). ``model`` picks the grain-size relations
     (``'hamilton'`` or ``'apl-uw'``), see
     :func:`uacpy.core.sediment.grain_size_to_geoacoustics`.
     ``max_distance_km`` is as in :func:`fetch_emodnet_substrate`.
@@ -324,14 +351,8 @@ def fetch_bottom_emodnet(
         point, layer=layer, base_url=base_url, timeout=timeout,
         verbose=verbose, max_distance_km=checked_max_distance(
             max_distance_km, 'fetch_bottom_emodnet'))
-    bottom = _bottom_from_folk5(sub.folk_class, lat, lon, roughness=roughness,
-                                water_sound_speed=water_sound_speed,
-                                water_density=water_density,
-                                model=model, hamilton_fit=hamilton_fit)
-    log_message(
-        'seabed', f"EMODnet '{sub.details['folk_5cl_txt']}' at {lat:.3f}, "
-        f"{lon:.3f} → {bottom.acoustic_type} "
-        f"c_p={bottom.sound_speed:.0f} m/s",
-        verbose=verbose,
-    )
-    return dataclasses.replace(bottom, data_sources=(sub.provenance,))
+    return _bottom_from_substrate(
+        sub, lat, lon, f"EMODnet '{sub.details['folk_5cl_txt']}'",
+        verbose=verbose, roughness=roughness,
+        water_sound_speed=water_sound_speed, water_density=water_density,
+        model=model, hamilton_fit=hamilton_fit)

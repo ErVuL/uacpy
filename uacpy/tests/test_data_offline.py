@@ -347,6 +347,83 @@ def test_a_bathymetry_chain_refuses_an_unknown_source_before_fetching():
         data.fetch_bathy((1.0, 2.0), source=('auto', 'gebco'))
 
 
+_MIRROR = 'http://127.0.0.1:9/mirror'
+
+
+@pytest.mark.parametrize('call, notices', [
+    (lambda: data.fetch_bathy((12.0, 34.0), base_url=_MIRROR),
+     [f"fetch_bathy: base_url={_MIRROR!r} was not used: the installed GEBCO "
+      f"grid answered, so no live service was contacted."]),
+    (lambda: data.fetch_bathy((12.0, 34.0), dataset='srtm90m'),
+     ["fetch_bathy: dataset='srtm90m' was not used: only the OpenTopoData "
+      "fallback reads it, and the installed GEBCO grid answered."]),
+    (lambda: data.fetch_bathy((12.0, 34.0), dataset='gebco2020'), []),
+    (lambda: data.fetch_bathy((12.0, 34.0)), []),
+    (lambda: data.fetch_bathy_transect((1.0, 1.0), (2.0, 2.0), n_points=4,
+                                       base_url=_MIRROR),
+     [f"fetch_bathy_transect: base_url={_MIRROR!r} was not used: the "
+      f"installed GEBCO grid answered, so no live service was contacted."]),
+    (lambda: data.fetch_bathy_grid((45, 46), (-7, -6), n_lat=2, n_lon=2,
+                                   base_url=_MIRROR),
+     [f"fetch_bathy_grid: base_url={_MIRROR!r} was not used: the installed "
+      f"GEBCO grid answered, so no live service was contacted."]),
+    (lambda: sound_speed.fetch_ssp((30.5, -40.5), base_url=_MIRROR),
+     [f"fetch_ssp: base_url={_MIRROR!r} was not used: the installed WOA23 "
+      f"grids answered, so no THREDDS server was contacted."]),
+    (lambda: sound_speed.fetch_ssp((30.5, -40.5)), []),
+    (lambda: sound_speed.fetch_ssp_transect(
+        (30.5, -40.5), (31.5, -39.5), n_points=2, base_url=_MIRROR),
+     [f"fetch_ssp_transect: base_url={_MIRROR!r} was not used: the "
+      f"installed WOA23 grids answered, so no THREDDS server was "
+      f"contacted."]),
+    (lambda: sound_speed.fetch_ts_profile((30.5, -40.5), base_url=_MIRROR),
+     [f"fetch_ts_profile: base_url={_MIRROR!r} was not used: the installed "
+      f"WOA23 grids answered, so no THREDDS server was contacted."]),
+    (lambda: sound_speed.fetch_ts_profile((30.5, -40.5)), []),
+], ids=['bathy-base_url', 'bathy-dataset', 'bathy-default-dataset',
+        'bathy-unset', 'bathy-transect', 'bathy-grid', 'ssp', 'ssp-unset',
+        'ssp-transect', 'ts-profile', 'ts-profile-unset'])
+def test_a_live_service_setting_is_announced_when_the_installed_grid_answers(
+        cache, call, notices):
+    """The address (and OpenTopoData dataset) of the live twin is not read
+    when the installed grid answers: a set one says so, an unset one (or the
+    default dataset) says nothing."""
+    with recorded_warnings() as caught:
+        call()
+    assert [str(w.message) for w in caught
+            if 'was not used' in str(w.message)] == notices
+
+
+def test_a_bathymetry_base_url_the_live_service_reads_is_not_announced(
+        tmp_path, monkeypatch):
+    """With no installed grid the OpenTopoData fallback reads base_url, so
+    nothing is announced."""
+    from uacpy.data import bathymetry
+    monkeypatch.setenv('UACPY_DATA_CACHE', str(tmp_path / 'empty'))
+    _cache.invalidate_grids()
+    seen = []
+    monkeypatch.setattr(bathymetry, '_fetch_depths',
+                        lambda points, **kw: seen.append(kw['base_url'])
+                        or [1500.0])
+    with recorded_warnings() as caught:
+        assert data.fetch_bathy((12.0, 34.0), base_url=_MIRROR) == 1500.0
+    assert seen == [_MIRROR]
+    assert not [w for w in caught if 'was not used' in str(w.message)]
+
+
+def test_an_emodnet_wfs_setting_is_announced_when_the_polygons_answer(cache):
+    pytest.importorskip('shapely')
+    with recorded_warnings() as caught:
+        data.fetch_emodnet_substrate((55.0, 2.5), base_url=_MIRROR,
+                                     layer='x:y')
+        data.fetch_emodnet_substrate((55.0, 2.5))
+    why = "the installed polygons answered, so no WFS was asked."
+    assert sorted(str(w.message) for w in caught
+                  if 'was not used' in str(w.message)) == [
+        f"fetch_emodnet_substrate: base_url={_MIRROR!r} was not used: {why}",
+        f"fetch_emodnet_substrate: layer='x:y' was not used: {why}"]
+
+
 def test_fetch_bathy_grid_takes_one_source_only():
     with pytest.raises(ConfigurationError,
                        match='bathymetry source must be one of'):
@@ -517,33 +594,94 @@ def test_a_hand_placed_deck41_that_is_not_utf8_lets_the_chain_fall_through(
     assert bp.data_sources[0].source.id == 'pelagic'
 
 
-def test_download_sediment_db_normalizes(tmp_path, monkeypatch):
-    # Build a minimal G00127-style tarball (sample.txt + phi.txt) and stub the
-    # download; the normalizer must join lat/lon with a weighted-mean ϕ.
+def _normalized_g00127(tmp_path, monkeypatch, samples, classes):
+    """``{latitude: mean_phi}`` of ``download_sediment_db`` run on a G00127-
+    style tarball built from ``samples`` ``(mggid, cruise, sample, device,
+    lat, lon)`` and ``classes`` ``(mggid, cruise, sample, device, interval,
+    replicate, lower_phi, upper_phi, weight_percent)``, the download stubbed."""
+    import csv
     import io
     import tarfile
 
-    sample = ("mggid\tsample\tlat\tlon\n"
-              "A\t1\t40.0\t-60.0\n"
-              "B\t1\t10.0\t20.0\n")
-    # A: 50% in ϕ[1,2] + 50% in ϕ[3,4] → mean 2.5 ; B: all in ϕ[7,8] → 7.5
-    phi = ("mggid\tsample\tinterval\tlower_phi_limit\tupper_phi_limit\tweight_percent\n"
-           "A\t1\t0\t1\t2\t50\n"
-           "A\t1\t0\t3\t4\t50\n"
-           "B\t1\t0\t7\t8\t100\n")
+    sample = "mggid\tcruise\tsample\tdevice_code\tlat\tlon\n" + "".join(
+        "\t".join(map(str, row)) + "\n" for row in samples)
+    phi = ("mggid\tcruise\tsample\tdevice_code\tsubcore\tinterval\treplicate"
+           "\tlower_phi_limit\tupper_phi_limit\tweight_percent\n") + "".join(
+        "\t".join(map(str, row[:4] + (0,) + row[4:])) + "\n" for row in classes)
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode='w:gz') as tf:
         for name, text in [('g00127sample.txt', sample), ('g00127phi.txt', phi)]:
-            data = text.encode()
-            info = tarfile.TarInfo(name); info.size = len(data)
-            tf.addfile(info, io.BytesIO(data))
+            blob = text.encode()
+            info = tarfile.TarInfo(name); info.size = len(blob)
+            tf.addfile(info, io.BytesIO(blob))
     monkeypatch.setattr(sediment_db, 'http_get', lambda url, **kw: buf.getvalue())
-
     out = sediment_db.download_sediment_db(cache_dir=str(tmp_path))
-    import csv
-    rows = {r['latitude']: r for r in csv.DictReader(open(out))}
-    assert float(rows['40.0']['mean_phi']) == pytest.approx(2.5)
-    assert float(rows['10.0']['mean_phi']) == pytest.approx(7.5)
+    with open(out, newline='') as fh:
+        return {float(r['latitude']): float(r['mean_phi'])
+                for r in csv.DictReader(fh)}
+
+
+def test_download_sediment_db_writes_each_samples_surficial_graphic_mean(
+        tmp_path, monkeypatch):
+    """Folk & Ward's (ϕ16 + ϕ50 + ϕ84)/3 off the cumulative curve, linear
+    between class limits, of the shallowest interval's first replicate.
+
+    Hand values: A/C1 50 % in [1, 2] + 50 % in [3, 4] → ϕ16 1.32, ϕ50 2.0,
+    ϕ84 3.68 → 7/3 (the weight-percent moment mean is 2.5; its deeper
+    interval and second replicate, both elsewhere in ϕ, are not read).
+    C/C1 50 % in [4, 5] + 50 % in the overlapping [4, 4.5]: the curve is 75 %
+    at 4.5 ϕ → ϕ16 4.1067, ϕ50 4.3333, ϕ84 4.68 → 4.3733."""
+    rows = _normalized_g00127(
+        tmp_path, monkeypatch,
+        samples=[('A', 'C1', '1', '100', 40.0, -60.0),
+                 ('C', 'C1', '1', '300', 20.0, 30.0)],
+        classes=[('A', 'C1', '1', '100', 1, 0, 1, 2, 50),
+                 ('A', 'C1', '1', '100', 1, 0, 3, 4, 50),
+                 ('A', 'C1', '1', '100', 2, 0, 9, 10, 100),
+                 ('A', 'C1', '1', '100', 1, 1, 5, 6, 100),
+                 ('C', 'C1', '1', '300', 0, 0, 4, 5, 50),
+                 ('C', 'C1', '1', '300', 0, 0, 4, 4.5, 50)])
+    assert rows[40.0] == pytest.approx(7.0 / 3.0, abs=1e-3)
+    assert rows[20.0] == pytest.approx(13.12 / 3.0, abs=1e-3)
+
+
+def test_download_sediment_db_keys_samples_by_cruise_and_device_too(
+        tmp_path, monkeypatch):
+    """One ``mggid`` and sample label on two cruises are two samples, each
+    at its own position with its own distribution (the sample table's key)."""
+    rows = _normalized_g00127(
+        tmp_path, monkeypatch,
+        samples=[('A', 'C1', '1', '100', 40.0, -60.0),
+                 ('A', 'C2', '1', '101', 41.0, -61.0)],
+        classes=[('A', 'C1', '1', '100', 0, 0, 1, 2, 50),
+                 ('A', 'C1', '1', '100', 0, 0, 3, 4, 50),
+                 ('A', 'C2', '1', '101', 0, 0, 7, 8, 100)])
+    assert rows == pytest.approx({40.0: 7.0 / 3.0, 41.0: 7.5}, abs=1e-3)
+
+
+def test_download_sediment_db_takes_the_25_50_75_mean_when_phi84_is_open(
+        tmp_path, monkeypatch):
+    """Hamilton & Bachman's fallback applies exactly when ϕ84 lies in the
+    open-ended fine class ([4, 99] ϕ, read over [4, 13]).
+
+    Hand values, 60 % in [0, 1] and 25 % / 23 % in [2, 3]:
+    15 % open → ϕ84 = 2.96 is measured: (16/60 + 50/60 + 2.96)/3 = 1.3533
+    (the fallback would give 1.2833); 17 % open → ϕ84 = 4 + 9/17 lies in
+    the open class: (25/60 + 50/60 + 2 + 15/23)/3 = 1.3007 (the 16/50/84
+    mean would give 1.8765)."""
+    rows = _normalized_g00127(
+        tmp_path, monkeypatch,
+        samples=[('B', 'C1', '2', '200', 11.0, 21.0),
+                 ('B', 'C1', '1', '200', 10.0, 20.0)],
+        classes=[('B', 'C1', '2', '200', 0, 0, 0, 1, 60),
+                 ('B', 'C1', '2', '200', 0, 0, 2, 3, 25),
+                 ('B', 'C1', '2', '200', 0, 0, 4, 99, 15),
+                 ('B', 'C1', '1', '200', 0, 0, 0, 1, 60),
+                 ('B', 'C1', '1', '200', 0, 0, 2, 3, 23),
+                 ('B', 'C1', '1', '200', 0, 0, 4, 99, 17)])
+    assert rows[11.0] == pytest.approx(4.06 / 3.0, abs=1e-3)
+    assert rows[10.0] == pytest.approx(
+        (25 / 60 + 50 / 60 + 2 + 15 / 23) / 3.0, abs=1e-3)
 
 
 def test_sediment_too_far_raises(cache):
@@ -623,6 +761,15 @@ def test_pelagic_cites_gebco_only_when_it_fetched_the_depth(cache):
     fetched = pelagic.fetch_bottom_pelagic((10.0, 20.0), cache_only=True)
     assert [p.source.id for p in given.data_sources] == ['pelagic']
     assert [p.source.id for p in fetched.data_sources] == ['pelagic', 'gebco']
+    # The GEBCO record is the one a fetched bathymetry carries: the
+    # installed grid's vintage and the centre of the cell read.
+    gebco = fetched.data_sources[1]
+    expected = data.fetch_environment((10.0, 20.0),
+                                      bathymetry_sources='local',
+                                      ssp=1500.0).bathymetry.data_sources[0]
+    assert (gebco.data_date, gebco.data_point, gebco.point_kind) == (
+        expected.data_date, expected.data_point, expected.point_kind)
+    assert gebco.data_date is not None and gebco.point_kind == 'cell'
 
 
 def test_a_direct_crust1_fetch_cites_crust1_and_globsed(seismic_cache):
@@ -809,7 +956,7 @@ def test_offline_emodnet_local_bottom(cache):
     assert bp.acoustic_type == 'half-space' and bp.grain_size_phi == 2.0
     assert [(p.source.id, p.requested_point) for p in bp.data_sources] == [
         ('emodnet', (55.0, 2.5))]
-    with pytest.raises(DataFetchError, match='European seas only'):
+    with pytest.raises(DataFetchError, match=r'European seas \+ Caribbean only'):
         emodnet_local.fetch_emodnet_substrate_local((30.5, -40.5))    # outside it
 
 
@@ -929,10 +1076,10 @@ class TestPelagicIsDeepSeaOnly:
 
 
 class TestNpzReadsCloseTheirFile:
-    """**F24-9** — ``np.load`` without ``with`` leaked one descriptor per
-    failed read of the wind climatology, and the DataFetchError it raises
-    tells the user to delete and re-fetch, which invites the retry loop that
-    exhausts them. Measured 1 -> 5 over five attempts."""
+    """A failed read of the wind climatology closes its file: an ``np.load``
+    without ``with`` keeps one descriptor per failed read (measured 1 -> 5
+    over five attempts), and the DataFetchError it raises tells the user to
+    delete and re-fetch, which invites the retry loop that exhausts them."""
 
     def test_a_failed_climatology_read_leaks_no_descriptors(self, tmp_path):
         from uacpy.data.wind_local import _Climatology
@@ -1000,6 +1147,39 @@ def test_a_non_release_file_is_neither_sampled_nor_cited_as_gebco(
     with pytest.warns(UserWarning, match='my_bathy.nc'), \
             pytest.raises(ConfigurationError, match='not found'):
         gebco_local.grid_name()
+
+
+def test_the_gebco_directory_is_listed_once_while_it_is_unchanged(
+        tmp_path, monkeypatch):
+    """A point read does not glob the cache directory again: it is listed
+    once, and afresh when a file is added."""
+    import os
+    root = tmp_path / 'gebco'
+    root.mkdir(parents=True)
+    _write_gebco_like(root / 'GEBCO_2025.nc', -1500.0)
+    monkeypatch.setenv('UACPY_DATA_CACHE', str(tmp_path))
+    _cache.invalidate_grids()
+    listed = []
+    real = gebco_local._listing
+    monkeypatch.setattr(gebco_local, '_listing',
+                        lambda path: listed.append(path) or real(path))
+    for _ in range(3):
+        assert gebco_local.point_depth((0.0, 0.0)) == 1500.0
+    assert gebco_local.grid_name() == 'GEBCO_2025'
+    assert len(listed) == 1
+    _write_gebco_like(root / 'GEBCO_2026.nc', -1600.0)
+    stamp = os.stat(root).st_mtime_ns + 1_000_000
+    os.utime(root, ns=(stamp, stamp))     # a later mtime, whatever the clock
+    assert gebco_local.grid_name() == 'GEBCO_2026'
+    assert len(listed) == 2
+    # A release removed within the mtime's resolution (the same mtime) is
+    # still noticed: the newest listed file is gone, so the directory is
+    # listed again.
+    stamp = os.stat(root).st_mtime_ns
+    (root / 'GEBCO_2026.nc').unlink()
+    os.utime(root, ns=(stamp, stamp))
+    assert gebco_local.grid_name() == 'GEBCO_2025'
+    assert len(listed) == 3
 
 
 def test_grid_with_a_single_cached_gebco_does_not_warn(tmp_path, monkeypatch):
@@ -1374,7 +1554,7 @@ def test_the_backend_tokens_are_not_public_source_names():
 def _dict_waves(monkeypatch):
     from uacpy.data import ww3_live
     from uacpy.data.sources import SOURCES, DataProvenance
-    monkeypatch.setattr(ww3_live, 'hs_at', lambda point, **kw: (
+    monkeypatch.setattr(ww3_live, '_hs_at', lambda point, **kw: (
         1.5, DataProvenance(source=SOURCES['ww3'],
                             requested_point=tuple(point))))
     record = data.fetch_waves((50.0, 0.0), date='2020-01-01', source='ww3')

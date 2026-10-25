@@ -16,13 +16,14 @@ from uacpy.core.exceptions import (
 )
 from uacpy.io.oalib_writer import writable_layers
 from uacpy.io.oases_writer import (
-    oass_bottom_interfaces, _OASES_MAX_WAVENUMBERS,
-    refuse_unusable_integration_window,
+    oass_bottom_interfaces, _OASES_MAX_WAVENUMBERS, oases_option_letters,
+    oases_wavenumber_bounds, refuse_unusable_integration_window,
 )
 from uacpy.core.absorption import _warn_if_band_absorption_frozen
-from uacpy.core.engine_defaults import OASSP_SPECTRAL_EXPONENT
+from uacpy.core.engine_defaults import OASSP_SPECTRAL_EXPONENT, default_c_low
 from uacpy.models._knobs import whole_count
 from uacpy.models._notices import message_notice
+from uacpy.models._window import refuse_inverted_window
 
 
 #: A scattering run's ``c_low`` agrees with its mean field's within
@@ -196,11 +197,13 @@ _TRF_OPTION_SOURCES = {
     'OASP': {'output': 'unoasp22.f:887-918, :455-456',
              'O': 'unoasp22.f:372-373',
              't': 'unoasp22.f:178-189, :1028-1029',
-             'J': 'unoasp22.f:288-296, :372-373'},
+             'J': 'unoasp22.f:288-296, :372-373',
+             'manual': 'oasp.tex:41-46'},
     'OASSP': {'output': 'unoassp30.f:897-932, :1004, :505-508',
               'O': 'unoassp30.f:983, :382-385',
               't': 'unoassp30.f:233-245, :1023-1024',
-              'J': 'unoassp30.f:285-290, :382-385'},
+              'J': 'unoassp30.f:285-290, :382-385',
+              'manual': 'oassp.tex:25-31'},
 }
 
 
@@ -224,7 +227,7 @@ def _reject_unreadable_oast_options(options) -> None:
     :data:`_NON_PRESSURE_OUTPUT_LETTERS` (velocity or stress), or ``'N'``
     and ``'K'`` together. ``options`` is the line the deck carries; the
     derived one hits neither."""
-    chars = set(str(options)) - set(' \t\n')
+    chars = oases_option_letters(options)
     other = sorted(_NON_PRESSURE_OUTPUT_LETTERS & chars)
     if other:
         raise ConfigurationError(
@@ -246,7 +249,7 @@ def _require_mean_field_rhs(model_name: str, mean, mean_options: str,
     the only input the scattering run reads. ``mean_options`` is the line
     the producer will write; ``example`` the remedy's producer call. The
     option line is the caller's, so it is refused, not amended."""
-    if 's' not in set(str(mean_options)) - set(' \t\n'):
+    if 's' not in oases_option_letters(mean_options):
         raise ConfigurationError(
             f"{model_name}(mean_field={type(mean).__name__}(options="
             f"{mean_options!r})): the producer's option line must contain "
@@ -269,8 +272,10 @@ def _reject_unreadable_trf_options(model_name: str, options,
       (:func:`~uacpy.io._parsers.oasp_trf_pressure` reads those two), and
       ``'K'`` with ``'N'`` writes two parameters per record;
     * ``'O'`` moves the frequency integration onto a complex contour,
-      ``Im(omega) = -ln(50)·Δf``, which uacpy's time-series synthesis does
-      not undo;
+      ``OMEGIM = -ln(50)·Δf``: the manual's "time-domain damping which
+      cannot be directly compensated for in the transfer functions"
+      (``oasp.tex:41-46``, ``oassp.tex:25-31``), which uacpy's time-series
+      synthesis does not undo either;
     * ``'t'`` (tau-p) replaces the receiver range axis with slowness in
       s/km (``r0 = 1e3/cmaxin``), which uacpy would label range in metres,
       and OASP writes ``1.0E6`` times the field there (oasiun23.f:452-453);
@@ -284,7 +289,7 @@ def _reject_unreadable_trf_options(model_name: str, options,
     if not options:
         return
     cites = _TRF_OPTION_SOURCES[model_name]
-    chars = set(str(options)) - set(' \t\n')
+    chars = oases_option_letters(options)
     other = sorted(_TRF_OTHER_OUTPUT_LETTERS & chars)
     if other:
         raise ConfigurationError(
@@ -300,9 +305,11 @@ def _reject_unreadable_trf_options(model_name: str, options,
     if 'O' in chars:
         raise ConfigurationError(
             f"{model_name}.run: option 'O' (complex frequency integration) "
-            f"bakes an exp(-ln(50)·Δf·t) contour into the spectrum "
-            f"({cites['O']}) that uacpy's time-series synthesis does not "
-            f"undo.",
+            f"computes the transfer functions at complex frequencies, "
+            f"OMEGIM = -ln(50)·Δf ({cites['O']}): a \"time-domain damping "
+            f"which cannot be directly compensated for in the transfer "
+            f"functions\" ({cites['manual']}), and uacpy's time-series "
+            f"synthesis does not undo it either.",
             remediation="Drop 'O' (the default option line uses a real "
                         "frequency axis).")
     if 't' in chars:
@@ -316,9 +323,41 @@ def _reject_unreadable_trf_options(model_name: str, options,
         raise ConfigurationError(
             f"{model_name}.run: a custom options string without 'J' enables "
             f"the complex frequency contour (OMEGIM≠0) under automatic "
-            f"wavenumber sampling ({cites['J']}), which uacpy's time-series "
-            f"synthesis cannot undo.",
+            f"wavenumber sampling ({cites['J']}): a \"time-domain damping "
+            f"which cannot be directly compensated for in the transfer "
+            f"functions\", and \"real frequencies can be forced in "
+            f"automatic sampling mode by using option 'J'\" "
+            f"({cites['manual']}); uacpy's time-series synthesis does not "
+            f"undo the damping either.",
             remediation="Add 'J', or pin n_wavenumbers >= 1.")
+
+
+#: The settings record's origin of the derived CMAX of OAST, OASP, OASSP and
+#: OASS (OASN cites its own manual).
+DERIVED_C_HIGH_ORIGIN = "1e8, OASES' no upper limit (oast.tex:487, :568)"
+
+
+def resolve_phase_speed_window(name, env, *, c_low_pinned, c_high_pinned,
+                               c_high_origin=DERIVED_C_HIGH_ORIGIN):
+    """``(c_low, c_low_origin, c_high, c_high_origin)`` of an OAST, OASP or
+    OASN deck: each pinned side as given, the other from
+    :func:`~uacpy.io.oases_writer.oases_wavenumber_bounds`, an inverted pair
+    refused (:func:`~uacpy.models._window.refuse_inverted_window`). A
+    derived ``c_low`` takes :func:`~uacpy.core.engine_defaults.default_c_low`'s
+    origin and a derived ``c_high`` takes ``c_high_origin``; ``name``
+    labels the pinned origins and the refusal."""
+    c_low, c_high = oases_wavenumber_bounds(env)
+    if c_low_pinned is not None:
+        c_low = c_low_pinned
+    if c_high_pinned is not None:
+        c_high = c_high_pinned
+    refuse_inverted_window(name, float(c_low), float(c_high),
+                           c_low=c_low_pinned, c_high=c_high_pinned)
+    c_low_origin = (f'{name}(c_low=…)' if c_low_pinned is not None
+                    else default_c_low(env)[1])
+    if c_high_pinned is not None:
+        c_high_origin = f'{name}(c_high=…)'
+    return c_low, c_low_origin, c_high, c_high_origin
 
 
 def resolve_integration_window(model_name, window, n_wavenumbers, manual):
@@ -462,8 +501,8 @@ def _oases_subprocess_env(base_name: str, **extras: str) -> dict:
     import os
     # ``base_name`` is interpolated straight into the FORnnn filenames the
     # OASES csh wrappers open; a value with a path separator or ``..`` would
-    # become a traversal. It is a hard-coded literal in every caller today —
-    # keep it that way by rejecting anything that isn't a plain stem.
+    # become a traversal. Every caller passes a hard-coded literal; anything
+    # that is not a plain stem is refused.
     if not re.fullmatch(r'[A-Za-z0-9_]+', base_name):
         raise ConfigurationError(
             f"OASES base_name must match [A-Za-z0-9_]+; got {base_name!r}."
@@ -599,12 +638,6 @@ def _reject_wavenumber_overrun(name: str, process, scale: int) -> None:
     )
 
 
-def _option_letters(options) -> set:
-    """The letters of an OASES option line (GETOPT reads it character by
-    character and skips blanks)."""
-    return set(str(options or '')) - set(' \t\n')
-
-
 def _reject_plane_geometry_letter_on_a_point_source(
         model_name: str, options: str, raw_options, source: Source,
         where: str) -> None:
@@ -618,7 +651,7 @@ def _reject_plane_geometry_letter_on_a_point_source(
     it. ``options`` is the line the deck carries, ``raw_options`` the
     constructor's string the message names.
     """
-    if source.source_type == 'line' or 'P' not in _option_letters(options):
+    if source.source_type == 'line' or 'P' not in oases_option_letters(options):
         return
     raise ConfigurationError(
         f"{model_name}(options={raw_options!r}) carries 'P', which makes "
@@ -638,6 +671,6 @@ def _geometry_options(options: str, source: Source) -> str:
     OASSP and OASS write their option line by; a raw ``'P'`` with a point
     Source is refused by
     :func:`_reject_plane_geometry_letter_on_a_point_source`."""
-    if source.source_type == 'line' and 'P' not in _option_letters(options):
+    if source.source_type == 'line' and 'P' not in oases_option_letters(options):
         return f"{options} P"
     return options

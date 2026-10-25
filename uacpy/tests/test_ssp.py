@@ -26,6 +26,17 @@ def test_a_one_dimensional_profile_collapses_to_a_copy():
     assert ssp.sound_speed[0, 0] == 1500.0
 
 
+@pytest.mark.parametrize('call', ['at', 'eval'])
+def test_a_selection_of_nothing_is_a_copy_too(call):
+    """``at()`` / ``eval()`` with neither depth nor range return the whole
+    profile as a copy, as every other selection and ``collapse_range`` do."""
+    ssp = SoundSpeedProfile.from_pairs([(0.0, 1500.0), (100.0, 1490.0)])
+    out = getattr(ssp, call)()
+    assert out is not ssp
+    out.sound_speed[0, 0] = 1.0
+    assert ssp.sound_speed[0, 0] == 1500.0
+
+
 @pytest.mark.parametrize('kind', ['analytic', 'n2linear'])
 def test_an_interpolation_scheme_is_refused_as_a_kind_naming_interp_ssp(kind):
     """``interp_ssp=`` takes these words and changes the deck; as a ``kind``
@@ -45,9 +56,9 @@ class TestGenerateSeaSurfaceSynthesis:
 
     def test_matches_the_direct_cosine_sum(self):
         from uacpy.core.altimetry import generate_sea_surface
-        from uacpy.core.units import ms_to_knots
+        from uacpy.core.units import mps_to_knots
         n, max_range, wind, seed = 257, 4000.0, 10.0, 12345     # wind in m/s
-        out = generate_sea_surface(max_range, ms_to_knots(wind), n,
+        out = generate_sea_surface(max_range, mps_to_knots(wind), n,
                                    rng=np.random.default_rng(seed))
         ranges, surface = out[:, 0], out[:, 1]
         dx = ranges[1] - ranges[0]
@@ -66,6 +77,20 @@ class TestGenerateSeaSurfaceSynthesis:
                   * np.cos(2 * np.pi * ranges[:, None] * k[None, :]
                            + phase[None, :])).sum(axis=1)
         assert float(np.max(np.abs(surface - direct))) < 1e-9
+
+    def test_the_sampling_warning_names_the_spectrums_own_hs(self):
+        """The fully developed Hs the under-sampling warning quotes is
+        4·sqrt(alpha/beta)·U²/(2g) of the same spectrum: 2.26 m at 20 kn."""
+        from uacpy.core.altimetry import generate_sea_surface
+        from uacpy.core.constants import STANDARD_GRAVITY
+        from uacpy.core.exceptions import NumericsWarning
+        u = 20.0 * 1852.0 / 3600.0
+        hs = 4.0 * np.sqrt(8.1e-3 / 0.74) * u ** 2 / (2.0 * STANDARD_GRAVITY)
+        with pytest.warns(NumericsWarning) as record:
+            generate_sea_surface(5000.0, 20.0, 64,
+                                 rng=np.random.default_rng(0))
+        assert f"the fully developed {hs:.2f} m." in str(record[0].message)
+        assert f"{hs:.2f}" == '2.26'
 
     def test_from_sea_state_carries_the_generated_samples(self):
         """``Altimetry.from_sea_state`` is the carrier form of
@@ -170,6 +195,16 @@ class TestSoundSpeedProfileDepthOnlySliceOf2D:
     def test_collapsing_the_range_axis_works(self):
         assert self._ssp2d().collapse_range('mean').at(depth=0.0).value == \
             pytest.approx(1450.0)
+
+    def test_the_default_collapse_is_the_one_the_engines_apply(self):
+        """Unset, the method is the engines' default SSP reduction (the
+        track mean), so the carrier and a run answer the same call alike."""
+        from uacpy.models._projection import DEFAULT_COLLAPSE
+        s = self._ssp2d()
+        expected = s.collapse_range(DEFAULT_COLLAPSE['ssp'])
+        assert s.collapse_range().at(depth=0.0).value == pytest.approx(
+            expected.at(depth=0.0).value)
+        assert s.collapse_range().at(depth=0.0).value == pytest.approx(1450.0)
 
     def test_range_only_and_1d_paths_unaffected(self):
         from uacpy.core.environment import SoundSpeedProfile
@@ -497,7 +532,7 @@ class TestTheSeaSurfaceResolutionRuleIsTheWarningsBoundary:
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
             surf = uacpy.generate_sea_surface(
-                rmax, wind_speed_19_5m_kn=uacpy.units.ms_to_knots(wind), n_points=n_points,
+                rmax, wind_speed_19_5m_kn=uacpy.units.mps_to_knots(wind), n_points=n_points,
                 rng=np.random.default_rng(0))
         return surf, ' '.join(str(w.message) for w in caught)
 
@@ -648,3 +683,180 @@ class TestFromTemperatureSalinityTakesTheWaterRule:
             ssp.sound_speed[:, 0],
             [sound_speed_mackenzie(10.0, 35.0, depth=0.0),
              sound_speed_mackenzie(9.0, 34.0, depth=50.0)])
+
+
+# ── SoundSpeedProfile axes, queries and extension; the sea surface generator ──
+
+def test_ssp_depth_must_be_strictly_increasing():
+    with pytest.raises(ConfigurationError, match="strictly increasing"):
+        SoundSpeedProfile.from_pairs([(0, 1500), (10, 1490), (5, 1495)])
+
+
+def test_ssp_ranges_must_be_strictly_increasing():
+    depths = np.array([0.0, 100.0])
+    data = np.array([[1500.0, 1490.0, 1500.0], [1480.0, 1470.0, 1480.0]])
+    with pytest.raises(ConfigurationError, match="strictly increasing"):
+        SoundSpeedProfile(
+            depths=depths, sound_speed=data,
+            ranges=np.array([0.0, 5000.0, 3000.0]),
+        )
+
+
+def test_ssp_duplicate_depths_rejected():
+    with pytest.raises(ConfigurationError, match="strictly increasing"):
+        SoundSpeedProfile.from_pairs([(0, 1500), (10, 1490), (10, 1480)])
+
+
+def test_ssp_eval_interpolates_off_grid_range():
+    ssp = SoundSpeedProfile.from_2d(
+        depths=np.array([0.0, 100.0]),
+        ranges=np.array([0.0, 4_000.0, 10_000.0]),
+        matrix=np.array([[1500.0, 1490.0, 1480.0],
+                         [1480.0, 1470.0, 1460.0]])
+    )
+    sliced = ssp.eval(range=2_000.0)
+    assert sliced.sound_speed[0, 0] == pytest.approx(1495.0)
+    assert sliced.sound_speed[1, 0] == pytest.approx(1475.0)
+
+
+def test_ssp_eval_clamps_beyond_last_range():
+    ssp = SoundSpeedProfile.from_2d(
+        depths=np.array([0.0, 100.0]),
+        ranges=np.array([0.0, 4_000.0]),
+        matrix=np.array([[1500.0, 1490.0], [1480.0, 1470.0]])
+    )
+    sliced = ssp.eval(range=10_000.0)
+    assert sliced.sound_speed[0, 0] == pytest.approx(1490.0)
+    assert sliced.sound_speed[1, 0] == pytest.approx(1470.0)
+
+
+def test_generate_sea_surface_rejects_nonpositive_range():
+    from uacpy import generate_sea_surface
+    for bad in (0.0, -100.0):
+        with pytest.raises(ConfigurationError, match="rmax"):
+            generate_sea_surface(bad)
+
+
+@pytest.mark.parametrize('n_points, rows', [(600.9, None), (True, None),
+                                            (600.0, 600), (600, 600)])
+def test_generate_sea_surface_takes_a_whole_point_count_as_given(n_points,
+                                                                 rows):
+    # A count is used as given: 600.9 is refused, not truncated to 600 rows.
+    from uacpy import generate_sea_surface
+    if rows is None:
+        with pytest.raises(ConfigurationError, match='whole number of points'):
+            generate_sea_surface(1000.0, 20.0, n_points=n_points)
+    else:
+        assert generate_sea_surface(1000.0, 20.0,
+                                    n_points=n_points).shape == (rows, 2)
+
+
+def test_sound_speed_at_warns_on_extrapolation():
+    """Depths outside the (bathymetry-extended) SSP are constant-extrapolated
+    with a UserWarning, not silently."""
+    ssp = SoundSpeedProfile(depths=[0, 50, 100], sound_speed=[1500, 1490, 1480])
+    env = Environment(ssp=ssp, bathymetry=200.0)  # SSP extended to 200 m
+    with pytest.warns(UserWarning, match="constant-extrapolated"):
+        assert float(env.ssp.sound_speed_at(250)[0]) == 1480.0
+    with pytest.warns(UserWarning, match="constant-extrapolated"):
+        assert float(env.ssp.sound_speed_at(-10)[0]) == 1500.0
+    # in-range query must not warn
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        env.ssp.sound_speed_at(75)
+
+
+class TestExtendToUsesTheReadersOwnEpsilon:
+    """``misc/sspMod.f90:353`` ends a medium's SSP block at the first sample
+    within ``100*EPSILON(1.0e0)`` = 1.1920929e-05 m of the declared medium depth.
+    ``extend_to``'s own tolerance was ``rtol=atol=1e-9`` — 277× tighter at 42 m —
+    so for any target in between it *appended* a second terminal row that the
+    reader never reads as SSP: the next READ takes it as the bottom-option
+    record, so ``BotOpt(1:1)`` became ``'4'`` and sigma became 1500 m. Kraken,
+    Bellhop and Scooter all aborted, naming the boundary condition."""
+
+    @staticmethod
+    def _profile(last):
+        return uacpy.core.SoundSpeedProfile.from_pairs(
+            np.array([[0.0, 1500.0], [last, 1500.0]]))
+
+    @pytest.mark.parametrize('delta', [5.1e-7, 1e-6, 5e-6, 1.1e-5])
+    def test_a_target_inside_the_epsilon_never_appends(self, delta):
+        """The defect was the *appended* row, so this is the assertion that
+        matters at every delta inside the reader's window."""
+        base = 42.299996
+        out = self._profile(base).extend_to(base + delta)
+        assert np.asarray(out.depths).size == 2, (
+            f"appended a row {delta:g} m from the last sample — inside the "
+            f"reader's 1.1920929e-05 m window, so it is never read as SSP and "
+            f"the next READ takes it as the bottom-option record")
+
+    @pytest.mark.parametrize('delta', [5.1e-7, 1e-6, 5e-6, 1.1e-5])
+    def test_a_real_target_inside_the_window_moves_the_sample(self, delta):
+        """Anything past float round-trip noise and inside the reader's window is
+        a real request, so the last sample is moved onto it rather than left
+        beside it — leaving it beside it is the defect."""
+        base = 42.299996
+        out = self._profile(base).extend_to(base + delta)
+        assert float(np.asarray(out.depths)[-1]) == pytest.approx(
+            base + delta, abs=1e-12)
+
+    @pytest.mark.parametrize('delta', [0.0, 1e-12, 1e-9])
+    def test_float_round_trip_noise_is_the_same_object(self, delta):
+        """``env.depth`` round-tripped through I/O can be a few ulps off; that is
+        the same request, not a re-alignment."""
+        base = 42.299996
+        ssp = self._profile(base)
+        assert ssp.extend_to(base + delta) is ssp
+
+    @pytest.mark.parametrize('delta', [2e-5, 1e-3, 6e-2])
+    def test_a_target_outside_the_epsilon_appends(self, delta):
+        base = 42.299996
+        out = self._profile(base).extend_to(base + delta)
+        assert np.asarray(out.depths).size == 3
+        assert float(np.asarray(out.depths)[-1]) == pytest.approx(base + delta)
+
+    def test_the_epsilon_is_the_fortran_one(self):
+        from uacpy.core.deck_limits import AT_LAST_SSP_POINT_EPS
+        assert AT_LAST_SSP_POINT_EPS == pytest.approx(1.1920929e-05, rel=1e-9)
+
+    def test_a_snap_that_would_cross_the_previous_sample_raises(self):
+        """The reader's window (1.19e-5 m) is wider than the legal minimum
+        depth step (1e-6 m), so a downward snap can land the moved sample at
+        or below ``depths[-2]``. The rebuilt profile goes through axis
+        validation, so that case is a typed error — never a silently
+        non-increasing depth axis."""
+        ssp = uacpy.core.SoundSpeedProfile.from_pairs(
+            np.array([[0.0, 1500.0], [10.0, 1500.0], [10.000002, 1500.0]]))
+        with pytest.raises(ConfigurationError, match='strictly increasing'):
+            ssp.extend_to(9.999999)
+
+    def test_a_snap_inside_the_window_returns_a_valid_profile(self):
+        ssp = uacpy.core.SoundSpeedProfile.from_pairs(
+            np.array([[0.0, 1500.0], [10.0, 1500.0], [10.000002, 1500.0]]))
+        out = ssp.extend_to(10.00001)
+        assert np.all(np.diff(out.depths) > 0)
+        assert float(out.depths[-1]) == pytest.approx(10.00001, abs=1e-12)
+        assert out.n_depths == 3
+
+    def test_an_exact_match_is_a_no_op(self):
+        base = 42.299996
+        out = self._profile(base).extend_to(base)
+        assert np.asarray(out.depths).size == 2
+        assert float(np.asarray(out.depths)[-1]) == pytest.approx(base)
+
+    @pytest.mark.requires_binary
+    @pytest.mark.parametrize('depth', [87.499995, 1234.599995, 42.299996])
+    def test_depths_inside_the_readers_window_run_end_to_end(self, depth):
+        """These arrive naturally from a fetched bathymetry — about 1 in 8400
+        arbitrary depths lands in the window."""
+        from uacpy.models import Kraken, Scooter
+        env = uacpy.core.Environment(
+            name='eps', bathymetry=depth, ssp=1500.0,
+            bottom=uacpy.core.BoundaryProperties(sound_speed=1800.0,
+                                                 density=2.0, attenuation=0.5))
+        src = uacpy.core.Source(depths=0.25 * depth, frequencies=200.0)
+        rcv = uacpy.core.Receiver(depths=0.5 * depth, ranges=[1000.0, 2000.0])
+        for model in (Kraken(verbose=False), Scooter(verbose=False)):
+            tl = np.asarray(model.run(env, src, rcv).dB)
+            assert np.isfinite(tl).all(), f"{model.model_name} returned {tl}"

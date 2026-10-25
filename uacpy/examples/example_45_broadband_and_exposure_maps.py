@@ -17,7 +17,6 @@ lfm_chirp · plot_field · plot_waveform
 """
 
 import os
-import warnings
 from pathlib import Path
 
 import numpy as np
@@ -31,7 +30,7 @@ OUT = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
 OUT.mkdir(parents=True, exist_ok=True)
 
 SOURCE_DEPTH, TONE = 20.0, 1000.0    # m, Hz
-SOURCE_LEVEL = 190.0                 # dB re 1 µPa @ 1 m
+SOURCE_LEVEL = 190.0                 # dB re 1 µPa² m²
 RATE = 8000.0                        # waveform sample rate (Hz)
 LOOK_DEPTH, LOOK_RANGE = 150.0, 1500.0
 
@@ -95,12 +94,12 @@ burst_loss = H.broadband_loss(source_waveform=unit, sample_rate=RATE)
 esl = SOURCE_LEVEL + 10.0 * np.log10(pulse.size / RATE)   # Ainslie Eq. 3.155
 print(f"burst: SEL {np.nanmedian(exposure.dB):.2f} dB re 1 µPa²·s, "
       f"ESL - TPL {np.nanmedian(esl - burst_loss.tl):.2f} dB, peak SPL "
-      f"{np.nanmedian(peak.dB):.2f} dB re 1 µPa (medians over the panel)")
+      f"{np.nanmedian(peak.dB):.2f} dB re 1 µPa² (medians over the panel)")
 
 fig, axes = plt.subplots(2, 1, figsize=(11, 9), sharex=True, sharey=True)
 plot_field(exposure, axes[0], env=env,
            title=f'Sound exposure level of one {pulse.size / RATE * 1e3:.0f} ms '
-                 f'burst at SL = {SOURCE_LEVEL:.0f} dB re 1 µPa @ 1 m')
+                 f'burst at SL = {SOURCE_LEVEL:.0f} dB re 1 µPa² m²')
 plot_field(peak, axes[1], env=env,
            title='Peak sound pressure level of the same burst')
 for ax in axes:
@@ -121,12 +120,11 @@ trace_band = paths.synthesis_band(bandwidth=400.0, fc=TONE,
 trace_field = model.run(
     env, uacpy.Source(depths=SOURCE_DEPTH, frequencies=trace_band),
     look, run_mode=uacpy.RunMode.BROADBAND, frequencies=trace_band)
-with warnings.catch_warnings():
-    # the rectangular band cuts the chirp's spectral skirts, as intended here
-    warnings.simplefilter('ignore', uacpy.NumericsWarning)
-    received = trace_field.to_time_trace(
-        depth=LOOK_DEPTH, range=LOOK_RANGE, source_waveform=chirp,
-        sample_rate=RATE)
+# the rectangular band cuts the chirp's spectral skirts on purpose; the
+# NumericsWarning says how much that moves the pulse's peak
+received = trace_field.to_time_trace(
+    depth=LOOK_DEPTH, range=LOOK_RANGE, source_waveform=chirp,
+    sample_rate=RATE)
 clock = np.asarray(received.coords['time'])
 print(f"chirp at {LOOK_DEPTH:.0f} m, {LOOK_RANGE / 1e3:.1f} km: "
       f"{len(paths.delays)} arrivals, peak at "

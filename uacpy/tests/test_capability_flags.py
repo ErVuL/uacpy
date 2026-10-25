@@ -262,17 +262,15 @@ class TestPublicEnvShapeAccessors:
     """
 
     @pytest.mark.parametrize('model_name', _MODEL_PARAMS)
-    def test_the_accessors_agree_with_the_private_flags(self, model_name):
+    def test_the_accessors_agree_with_the_private_set(self, model_name):
         try:
             m = build_engine(model_name)
         except ExecutableNotFoundError:
             pytest.skip(f"{model_name} binary not available")
         from uacpy.models._spec import _CAPABILITY_FLAGS
         for name in _CAPABILITY_FLAGS:
-            assert m.supports_feature(name) is bool(
-                getattr(m, f'_supports_{name}'))
-        assert m.supported_features == sorted(
-            n for n in _CAPABILITY_FLAGS if getattr(m, f'_supports_{n}'))
+            assert m.supports_feature(name) is (name in m._features)
+        assert m.supported_features == sorted(m._features)
 
     def test_an_unknown_feature_name_raises_rather_than_answering_no(self):
         """A typo answering ``False`` reads as a real "this model cannot do
@@ -361,7 +359,7 @@ def test_a_dropped_rough_surface_names_the_engines_that_keep_it():
 
 @pytest.mark.parametrize('model_name', _MODEL_PARAMS)
 def test_the_multi_source_depth_flag_is_read_off_the_native_modes(model_name):
-    """``_supports_multi_source_depth`` is True exactly for the models that
+    """``supports_feature('multi_source_depth')`` is True exactly for the models that
     run a source-depth *grid* in one binary call, the modes being
     ``spec.traits.native_multi_depth_modes``; the flag is the whole-model
     statement the capability matrix in docs/models/README.md prints, and it
@@ -369,14 +367,14 @@ def test_the_multi_source_depth_flag_is_read_off_the_native_modes(model_name):
     ``False``: in a field mode ``PropagationModel.run`` loops over the depths
     and stacks the slabs, and in any other mode ``_validate_geometry``
     refuses a multi-depth Source with 'single source depth' (pinned in
-    test_input_validation.py), except REFLECTION, which reads no source
+    test_protocol.py), except REFLECTION, which reads no source
     geometry (Bounce, OASR).
     """
     try:
         m = build_engine(model_name)
     except ExecutableNotFoundError:
         pytest.skip(f"{model_name} binary not available")
-    assert m._supports_multi_source_depth is bool(
+    assert m.supports_feature('multi_source_depth') is bool(
         type(m).spec.traits.native_multi_depth_modes)
     assert 'multi_source_depth' not in type(m).spec.supports
 
@@ -406,7 +404,7 @@ def test_a_derived_flag_declared_in_the_spec_is_refused(flag):
 
 @pytest.mark.requires_binary
 class TestRoughBottomCapability:
-    """``_supports_rough_bottom`` decides whether ``_project_environment``
+    """``supports_feature('rough_bottom')`` decides whether ``_project_environment``
     keeps the seabed sigma or drops it with a warning — symmetric with
     rough_surface, so a model that cannot deliver it never silently discards
     the caller's input.

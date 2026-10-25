@@ -12,7 +12,7 @@ from uacpy.models._extract import check_output_contract
 
 
 def _settings():
-    return RunSettings(model='Stub', mode=RunMode.COHERENT_TL,
+    return RunSettings(model='Stub', run_mode=RunMode.COHERENT_TL,
                        frequencies=np.array([100.0]),
                        source_depths=np.array([5.0]),
                        output=OutputSpec(result_type='Field', kind='pressure',

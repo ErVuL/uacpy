@@ -17,7 +17,7 @@ from uacpy.core.exceptions import DataFetchError
 from uacpy.core.geo import as_coordinate
 from uacpy.data._geo import checked_offset
 from uacpy.data.sources import SOURCES, DataProvenance
-from uacpy.data._http import (erddap_griddap_url, erddap_point,
+from uacpy.data._http import (USER_AGENT, erddap_griddap_url, erddap_point,
                               http_get)
 from uacpy.core.geo import parse_date
 
@@ -28,7 +28,6 @@ DATASET = 'ww3_global'
 #: Significant-wave-height variable candidates (the PacIOOS mirror names it
 #: ``Thgt``; other ERDDAP hosts use ``hs`` / ``htsgwsfc``).
 _HS_VARS = ('Thgt', 'hs', 'htsgwsfc', 'significant_wave_height')
-_USER_AGENT = 'uacpy (+https://github.com/ErVuL/uacpy)'
 
 
 def _griddap_url(var, when, lat, lon, base_url=None):
@@ -37,7 +36,7 @@ def _griddap_url(var, when, lat, lon, base_url=None):
         DATASET, var, when, lat, lon, level=0.0)
 
 
-def hs_at(point, *, date, timeout=60.0, verbose=False, max_distance_km=None,
+def _hs_at(point, *, date, timeout=60.0, verbose=False, max_distance_km=None,
           who='fetch_waves', base_url=None):
     """``(Hs in m, the 'ww3' DataProvenance of the grid node read)``.
 
@@ -59,7 +58,7 @@ def hs_at(point, *, date, timeout=60.0, verbose=False, max_distance_km=None,
             body = http_get(_griddap_url(var, date, lat, lon, base_url),
                             timeout=timeout,
                             verbose=verbose, source='waves',
-                            user_agent=_USER_AGENT).decode('utf-8', 'replace')
+                            user_agent=USER_AGENT).decode('utf-8', 'replace')
         except DataFetchError as exc:
             outcomes.append(f"{var}: {exc.message}")  # variable / range miss — next
             continue

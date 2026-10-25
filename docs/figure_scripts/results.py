@@ -148,12 +148,11 @@ def time_synthesis():
 
     fig, (ax_src, ax_rx) = plt.subplots(
         1, 2, figsize=(11.0, 4.2), gridspec_kw={'width_ratios': [1.0, 2.0]})
-    ax_src.plot(t_src * 1000.0, waveform, lw=0.8, color='C1')
-    ax_src.set_xlabel('Time (ms)')
-    ax_src.set_ylabel('Amplitude')
-    ax_src.set_title('source: 150→450 Hz LFM chirp, 40 ms, Hann-shaded',
-                     fontsize=10)
-    ax_src.grid(True, alpha=0.3)
+    uacpy.plot.plot_waveform(
+        waveform, sample_rate, ax_src, t_start=float(t_src[0]), time_unit='ms',
+        lw=0.8, color='C1',
+        title='source: 150→450 Hz LFM chirp,\n40 ms, Hann-shaded')
+    ax_src.title.set(fontsize=10)
 
     series.isel(depth=0).plot(ax=ax_rx, stacked=True)
     ax_rx.set_title('received p(t) — one trace per range', fontsize=10)

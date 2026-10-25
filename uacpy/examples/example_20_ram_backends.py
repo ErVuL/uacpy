@@ -9,8 +9,8 @@ environment contains:
 * ramsurf1.5 — fluid bottom with a variable surface (env.altimetry); single
   frequency, rough-surface propagation.
 
-Elastic AND rough together raises UnsupportedFeatureError: no published
-Collins PE covers that combination. Use OASES for range-independent elastic
+Elastic AND rough together raises UnsupportedFeatureError: none of the four
+vendored Collins programs (ram, ramgeo, rams, ramsurf) covers that combination. Use OASES for range-independent elastic
 problems, or fluidise / flatten one side as an approximation.
 
 Uses: RAM.select_backend (the dispatch, before any run) · Field.backend (what
@@ -18,7 +18,6 @@ actually ran) · env altimetry · SeabedColumn with shear
 """
 
 import os
-import warnings
 from pathlib import Path
 
 import numpy as np
@@ -37,15 +36,13 @@ source = uacpy.Source(depths=50.0, frequencies=100.0)
 receiver = uacpy.Receiver(depths=np.linspace(2.0, depth - 2.0, 30),
                           ranges=np.linspace(300.0, r_max, 39))
 
-fluid = uacpy.BoundaryProperties(acoustic_type='half-space',
-                                 sound_speed=1700.0, density=1.7,
+fluid = uacpy.BoundaryProperties(sound_speed=1700.0, density=1.7,
                                  attenuation=0.5)
 elastic = uacpy.SeabedColumn(
     layers=[uacpy.SedimentLayer(thickness=15.0, sound_speed=1700.0,
                                 density=1.7, attenuation=0.5,
                                 shear_speed=400.0, shear_attenuation=1.5)],
-    halfspace=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                       sound_speed=1900.0, density=2.0,
+    halfspace=uacpy.BoundaryProperties(sound_speed=1900.0, density=2.0,
                                        attenuation=0.2, shear_speed=600.0,
                                        shear_attenuation=0.5))
 
@@ -88,16 +85,9 @@ except UnsupportedFeatureError as exc:
 
 fig, axes = plt.subplots(1, 3, figsize=(15, 4), sharey=True)
 for ax, (label, env) in zip(axes, cases.items()):
-    # RAM's depth grid at 100 Hz (dz ≈ 1.0 m, from its λ/15 cost floor) is
-    # coarse beside the 3 m corrugation, so ramsurf staircases it by up to a
-    # cell, and the surface asked at 1.6 m at r = 0 sits on the node above
-    # it, about 0.6 m higher; both notices are printed. Where the surface dips
-    # below 2 m, the 2 m receivers sit above it and read no field: the dark
-    # band along the top of the rough panel.
-    with warnings.catch_warnings(record=True) as caught:
-        field = ram.run(env, source, receiver)
-    for warning in caught:
-        print(f"  noted: {str(warning.message).splitlines()[0]}")
+    # the ~1 m depth grid staircases the 3 m corrugation (both notices print);
+    # receivers above the dipped surface read no field (the dark top band)
+    field = ram.run(env, source, receiver)
     uacpy.plot.plot_field(field, ax=ax, env=env, vmin=30, vmax=110,
                      title=f"{label}\nbackend={field.backend}")
 fig.tight_layout()

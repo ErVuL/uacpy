@@ -17,10 +17,8 @@ from uacpy.plot import shared_colorbar
 
 
 def elastic_stack():
-    """The shared ``layered_elastic`` seabed with its shear speeds kept.
-
-    ``from_presets`` drops shear by default so every model can consume the
-    column. OASES is one of the few that does not need that concession.
+    """The shared ``layered_elastic`` seabed with its shear speeds kept
+    (``layered_elastic()`` builds the same stack fluid, ``elastic=False``).
     """
     return uacpy.Environment(
         name='Sand over granite (elastic)',
@@ -102,26 +100,21 @@ def shear_loss():
                                    (True, 'C3', 'Elastic (shear kept)')):
         env = rock_seabed(elastic=elastic)
         rc = OASR(angles_deg=angles).run(env, source, receiver)
-        axes[0].plot(rc.angles_deg, -20.0 * np.log10(np.maximum(rc.magnitude, 1e-6)),
-                     color=colour, label=label)
+        rc.plot(value='loss', ax=axes[0], color=colour, label=label,
+                title='OASR — bottom loss')
         tl = OAST().run(env, source, receiver, run_mode=RunMode.COHERENT_TL)
         smoothed = _range_average(tl.dB.ravel())
         ranges = tl.coords['range'][:len(smoothed)] + 250.0
-        axes[1].plot(ranges / 1000.0, smoothed, color=colour, label=label)
+        # The range-averaged TL, a Field that keeps the run's identity
+        tl.at(depth=50.0).replace(data=smoothed, coords={'range': ranges},
+                                  unit='dB').plot(
+            ax=axes[1], color=colour, label=label,
+            title='OAST — TL at 50 m depth')
 
-    axes[0].set_xlabel('Grazing angle (°)')
-    axes[0].set_ylabel('Reflection loss (dB per bounce)')
-    axes[0].set_title('OASR — bottom loss', fontweight='bold', fontsize=11)
     axes[0].set_ylim(0.0, 3.0)
-    axes[0].grid(True, alpha=0.3)
-    axes[0].legend(fontsize=9)
-
-    axes[1].set_xlabel('Range (km)')
-    axes[1].set_ylabel('Transmission loss (dB)')
-    axes[1].set_title('OAST — TL at 50 m depth', fontweight='bold', fontsize=11)
-    axes[1].invert_yaxis()
-    axes[1].grid(True, alpha=0.3)
-    axes[1].legend(fontsize=9)
+    for ax in axes:
+        ax.title.set(fontweight='bold', fontsize=11)
+        ax.legend(fontsize=9)
 
     fig.suptitle('OASES — a rock seabed with and without shear, 200 Hz',
                  fontweight='bold', fontsize=13)

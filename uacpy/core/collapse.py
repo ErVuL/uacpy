@@ -44,7 +44,7 @@ COLUMN_COLLAPSE_METHODS = ('halfspace', 'top_layer', 'volume_average')
 def _method_list(methods) -> str:
     """The vocabulary as an error message spells it: ``'r0', 'rmax', ...``.
 
-    Built from the constant so a message cannot name a method the carrier
-    stopped accepting, which is how these vocabularies drifted before.
+    Built from the constant, so a message names exactly the methods the
+    carrier accepts.
     """
     return ', '.join(repr(m) for m in methods)

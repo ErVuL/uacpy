@@ -21,8 +21,9 @@ title, frequency, NMedia, TopOpt and its follow-up rows, one mesh line plus
 SSP rows per medium, BotOpt and the bottom half-space row, then the
 program's own tail — ``cLow cHigh``, ``RMax``, source and receiver depths
 (and the broadband frequency vector) for KRAKEN/Scooter; source depths,
-receiver depths and ranges (and the broadband frequency vector), RunType and
-the beam block for Bellhop. Source and receiver positions are sorted, as
+receiver depths and ranges, RunType and the beam block for Bellhop, which
+takes one frequency (a TopOpt(6) ``'B'`` Bellhop deck is refused, as Bellhop
+refuses it). Source and receiver positions are sorted, as
 AT's ``ReadVector`` sorts them (``misc/SourceReceiverPositions.f90:224``,
 ``:268``); a frequency vector is kept as given (``ReadfreqVec``, ``:66``).
 """
@@ -42,10 +43,10 @@ from uacpy.core.units import km_to_m
 from uacpy.io.bellhop_writer import BELLHOP_SSP_GUARD_RANGE_FACTOR
 from uacpy.core.deck_limits import AT_DB_PER_NEPER, AT_LAST_SSP_POINT_EPS
 from uacpy.io.at_codes import (
-    BELLHOP_RUN_TYPES, BOUNDARY_TYPES_BY_CODE, SSP_INTERP_BY_CODE,
-    AttenuationUnits,
+    BELLHOP_RUN_TYPES, BOUNDARY_TYPES_BY_CODE, GEOMETRY_INTERP_BY_CODE,
+    SSP_INTERP_BY_CODE, AttenuationUnits,
 )
-from uacpy.io._fortran_helpers import (
+from uacpy.io._fortran_records import (
     PARSE_ERRORS, _read_vector_values, expand_repeat_counts, fortran_float,
     list_directed_int, read_list_directed_values, read_vector,
     split_fortran_tokens, strip_fortran_comment, strip_fortran_quotes,
@@ -155,7 +156,7 @@ def _skip_blank(fid) -> bool:
 
 def _vector(fid, what: str, path) -> np.ndarray:
     """One AT ``ReadVector``: a count record, then the values
-    (:func:`~uacpy.io._fortran_helpers.read_vector`), with the file and the
+    (:func:`~uacpy.io._fortran_records.read_vector`), with the file and the
     vector named when either is missing or malformed."""
     if not _skip_blank(fid):
         raise FileFormatError(
@@ -215,7 +216,12 @@ def _grain_size_row(fid, path, what: str):
     evaluate. The sound speed is the ratio times the 1500 m/s that code
     uses (not the water's), the density is the ratio as written, and the
     loss parameter it hands ``CRCI`` with unit ``'L'`` becomes
-    dB/wavelength by :func:`_db_per_wavelength`. Returns the half-space row
+    dB/wavelength by :func:`_db_per_wavelength`. It transcribes that code's
+    branch edges, out-of-domain values included (an ``Mz`` below -1 takes
+    the fine-sediment ``ELSE`` lines and the attenuation constant 0.0601,
+    as past 9.5), so it is not
+    :func:`~uacpy.core.sediment.grain_size_to_geoacoustics`, which follows
+    TR 9407's edges and clamps ϕ to [-1, 9]. Returns the half-space row
     and ``Mz``."""
     z, mz = _values(_record(fid, f"{what} grain-size", path))[:2]
     if -1 <= mz < 1:
@@ -564,9 +570,10 @@ def _sparc_tail(fid, path,
     :func:`~uacpy.io.oalib_writer.write_sparc_env_file` takes.
 
     That writer states the output times as ``0 .. time_max`` evenly
-    spaced and ``alpha = beta = V = 0``, so a deck outside that form cannot
-    be written back and raises :class:`UnsupportedFeatureError` rather
-    than being approximated."""
+    spaced, so a deck outside that form cannot be written back and raises
+    :class:`UnsupportedFeatureError` rather than being approximated;
+    ``alpha``, ``beta`` and ``V`` come back as ``consistent_mass``,
+    ``implicitness`` and ``convection_velocity``."""
     # READ(ENVFile, *) Pulse takes the record's first item (sparc.f90:106);
     # fMin fMax is the next READ, which may wrap across records (:107).
     pulse = strip_fortran_quotes(split_fortran_tokens(
@@ -587,20 +594,14 @@ def _sparc_tail(fid, path,
             f"spaced, so the deck could not be written back",
             alternatives=["output times from 0, evenly spaced"],
             alternatives_label='decks')
-    if alpha != 0.0 or beta != 0.0 or v != 0.0:
-        raise UnsupportedFeatureError(
-            'read_env', f"{path}: SPARC integration record alpha = "
-            f"{alpha:g}, beta = {beta:g}, V = {v:g} (sparc.f90:161-168); "
-            f"write_sparc_env_file writes the lumped-mass explicit march "
-            f"with no convection (all three 0)",
-            alternatives=["alpha = beta = V = 0"],
-            alternatives_label='decks')
     return km_to_m(ranges_km), dict(
         output_mode=output_mode, pulse_type=pulse,
         freq_min=float(freq_min), freq_max=float(freq_max),
         n_time_samples=int(n),
         time_max=float(times[-1]) if n > 1 else 0.0,
-        march_start=float(t_start), courant_factor=float(t_mult))
+        march_start=float(t_start), courant_factor=float(t_mult),
+        consistent_mass=float(alpha), implicitness=float(beta),
+        convection_velocity=float(v))
 
 
 def _kraken_tail(fid, path, topopt: str) -> Dict[str, Any]:
@@ -642,9 +643,13 @@ def _kraken_tail(fid, path, topopt: str) -> Dict[str, Any]:
 
 def _bellhop_tail(fid, path, topopt: str) -> Dict[str, Any]:
     """Bellhop after the bottom (``ReadEnvironmentBell.f90:108-240``):
-    source depths, receiver depths and ranges, the frequency vector of a
-    broadband (TopOpt(6) ``'B'``) deck (``ReadfreqVec``, :118), RunType, the
-    launch angles, ``STEP ZBOX RBOX``, and the Cerveny beam records."""
+    source depths, receiver depths and ranges, RunType, the launch angles,
+    ``STEP ZBOX RBOX``, and the Cerveny beam records. A TopOpt(6) ``'B'``
+    (broadband) deck is refused: ``ReadTopOpt`` takes only ``'I'`` or a
+    blank in that position and stops on any other letter ("Unknown top
+    option letter in sixth position", ``ReadEnvironmentBell.f90:337-342``),
+    before ``ReadfreqVec`` (:118) is reached, so Bellhop runs no such
+    deck."""
     # ReadVector sorts every position vector it reads
     # (misc/SourceReceiverPositions.f90:224, :268); ReadfreqVec keeps the
     # frequencies as given (:66).
@@ -655,7 +660,15 @@ def _bellhop_tail(fid, path, topopt: str) -> Dict[str, Any]:
             _vector(fid, 'receiver ranges', path))),
     }
     if topopt[5] == 'B':
-        tail['frequencies'] = _vector(fid, 'frequencies', path)
+        raise FileFormatError(
+            f"read_env: {path} is read as a Bellhop deck with TopOpt(6) 'B' "
+            f"(a broadband frequency vector), which Bellhop refuses: "
+            f"ReadTopOpt stops on any sixth letter but 'I' or a blank "
+            f"('Unknown top option letter in sixth position', "
+            f"Bellhop/ReadEnvironmentBell.f90:337-342).",
+            remediation="If it is a KRAKEN-family deck, pass "
+                        "read_env(..., model='kraken'); a Bellhop deck "
+                        "carries one frequency.")
     run = _option(_record(fid, 'RunType', path), 7)
     # ReadRunType (ReadEnvironmentBell.f90:361-377) stops on any other
     # RunType(1); a record that is not one is not a 2-D Bellhop tail.
@@ -832,13 +845,17 @@ def read_env(
         takes: ``interp_ssp``, and ``n_mesh`` (one per medium, water first)
         and ``c_low``/``c_high``/``rmax`` (KRAKEN family); for a SPARC deck
         also ``output_mode``/``pulse_type``/``freq_min``/``freq_max``/
-        ``n_time_samples``/``time_max``/``march_start``/``courant_factor``;
+        ``n_time_samples``/``time_max``/``march_start``/``courant_factor``/
+        ``consistent_mass``/``implicitness``/``convection_velocity``;
         ``topopt_extra`` when the deck carries TopOpt(7) (``'0'``, which
         only SCOOTER reads, ``scooter.f90:130``); or
         ``run_type``/``beam_type``/``source_type``/``grid_type``/
         ``source_beam_pattern``/``beam_shift``/``n_beams``/
         ``launch_angles_deg``/``ray_step``/``z_box``/``r_box`` (Bellhop, metres),
-        plus the Cerveny/Gaussian beam-shape entries when the deck has them
+        plus the Cerveny/Gaussian beam-shape entries when the deck has them,
+        ``interp_bathymetry`` / ``interp_altimetry`` (``'linear'`` or
+        ``'curvilinear'``, the ``.bty`` / ``.ati`` TYPE letter
+        ``'L'`` / ``'C'``) when the deck reads one,
         and ``single_beam`` for a TopOpt(6) ``'I'`` deck; ``beam_type`` is
         the beam Bellhop runs, ``'G'`` for a letter its ReadRunType does not
         keep (a lowercase ``'c'``, ``ReadEnvironmentBell.f90:380-395``).
@@ -865,11 +882,12 @@ def read_env(
         (TopOpt(3) ``'N'``, ``'M'``, ``'m'``, another frequency law), the
         analytic (``'A'``) or 3-D hexahedral (``'H'``) SSP, a BELLHOP3D
         deck, a gradient sediment medium, a depth-varying water density, a
-        depth-varying water attenuation on repeated depths, a long-format ``.ati`` under an ``'A'`` top, a BOUNCE
+        depth-varying water attenuation on repeated depths, a non-zero
+        water attenuation column under a TopOpt(4) volume law (the engine
+        adds the two), a long-format ``.ati`` under an ``'A'`` top, a BOUNCE
         deck (no source/receiver block), a multi-profile KRAKEN deck, a
         SPARC tail ``write_sparc_env_file`` cannot write back (output times
-        not ``0 .. time_max`` evenly spaced, a non-zero ``alpha``/``beta``/
-        ``V``), a Bellhop launch-angle list that is not one evenly spaced
+        not ``0 .. time_max`` evenly spaced), a Bellhop launch-angle list that is not one evenly spaced
         fan, an unknown boundary or option code.
     ConfigurationError
         No file at ``filepath``, or values an Environment, Source or
@@ -1073,6 +1091,18 @@ def read_env(
             alternatives=["a constant density column"],
             alternatives_label='decks')
     alpha_water = water[:, 4]
+    if absorption is not None and np.any(alpha_water != 0.0):
+        # CRCI converts the row's alpha (AttenUnit(1:1)) and then adds the
+        # TopOpt(4) volume law to it (misc/AttenMod.f90:58, :83-107).
+        raise UnsupportedFeatureError(
+            'read_env', f"{path}: the water rows carry a non-zero "
+            f"attenuation column and TopOpt(4) = {vol_code!r} adds a volume "
+            f"law to it (AttenMod.f90 CRCI); an Environment carries one "
+            f"water absorption law",
+            alternatives=["the volume law with a zero water attenuation "
+                          "column", "the water attenuation column with a "
+                          "blank TopOpt(4)"],
+            alternatives_label='decks')
     if absorption is None and np.any(alpha_water != 0.0):
         if np.allclose(alpha_water, alpha_water[0]):
             absorption = ConstantAbsorption(
@@ -1119,6 +1149,10 @@ def read_env(
         from uacpy.io.bathy_io import read_bathymetry
         bty = read_bathymetry(path.with_suffix('.bty'))
         bathymetry = np.column_stack([bty.ranges, bty.depths])
+        # The interpolation letter is an engine option, not geometry: it goes
+        # back under the writer's keyword so the round trip keeps it.
+        options['interp_bathymetry'] = GEOMETRY_INTERP_BY_CODE[
+            bty.interpolation]
         if bty.is_long_format and botopt[0] == 'A':
             bottom_hs = _range_dependent_halfspace(
                 np.vstack([bty.ranges, bty.depths, bty.sound_speed,
@@ -1138,6 +1172,8 @@ def read_env(
         # The .ati is positive-down on Bellhop's z axis; Environment
         # altimetry is height, positive up.
         altimetry = np.column_stack([ati.ranges, -ati.depths])
+        options['interp_altimetry'] = GEOMETRY_INTERP_BY_CODE[
+            ati.interpolation]
 
     surface = _boundary(top_code, path, top_row, surface_sigma, '.trc')
     bottom = (SeabedColumn(layers=layers, halfspace=bottom_hs) if layers

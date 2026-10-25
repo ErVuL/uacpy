@@ -31,6 +31,7 @@ from uacpy.models.bounce._plan import (
 )
 from uacpy.core.results import ReflectionCoefficient
 from uacpy.tests.conftest import recorded_warnings
+from uacpy.tests.conftest import make_pekeris
 
 pytestmark = pytest.mark.requires_binary
 
@@ -574,6 +575,58 @@ class TestElasticGraniteShearWindow:
         assert float(window.min()) > 0.99
 
 
+def test_compute_reflection_takes_no_receiver():
+    """A reflection table reads no receiver geometry, so the receiver is
+    optional (``receiver=None``): with ``Bounce(rmax=)`` sizing the angular
+    sampling, ``compute_reflection(env, source)`` gives the table the call
+    with a receiver at that range gives."""
+    env = Environment(bathymetry=100.0, ssp=1500.0, bottom=BoundaryProperties(
+        acoustic_type='half-space', sound_speed=1700.0, density=1.8,
+        attenuation=0.5))
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        bare = Bounce(verbose=False, rmax=5000.0).compute_reflection(
+            env, _src(200.0))
+        given = Bounce(verbose=False).compute_reflection(
+            env, _src(200.0), Receiver(depths=[10.0], ranges=[5000.0]))
+    np.testing.assert_array_equal(bare.magnitude, given.magnitude)
+
+
+class TestTheTableCarriesItsCriticalAngle:
+    """A Bounce table of a half-space seabed carries the compressional
+    critical grazing angle arccos(c0/c_p) from the deck's speeds (Jensen et
+    al., sect. 1.6.1; c0 the water at the seafloor, bounce.f90:186-187):
+    33.56° for 1800 m/s under 1500 m/s, NaN for a slower seabed, None for a
+    layered one, whose apparent critical angle moves with frequency
+    (sect. 1.6.3)."""
+
+    @staticmethod
+    def _table(bottom):
+        env = Environment(bathymetry=100.0, ssp=1500.0, bottom=bottom)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            return Bounce(verbose=False).run(env, _src(200.0), _rcv())
+
+    @staticmethod
+    def _halfspace(speed):
+        return BoundaryProperties(acoustic_type='half-space',
+                                  sound_speed=speed, density=1.8,
+                                  attenuation=0.5)
+
+    def test_a_faster_half_space_has_one(self):
+        table = self._table(self._halfspace(1800.0))
+        assert table.critical_angle_deg == pytest.approx(
+            np.degrees(np.arccos(1500.0 / 1800.0)), rel=1e-12)
+
+    def test_a_slower_half_space_has_none_to_give(self):
+        assert np.isnan(self._table(self._halfspace(1450.0)).critical_angle_deg)
+
+    def test_a_layered_seabed_has_no_single_one(self):
+        stack = SeabedColumn.from_presets(layers=[('sand', 8.0)],
+                                          halfspace='granite', elastic=False)
+        assert self._table(Bottom(columns=[stack])).critical_angle_deg is None
+
+
 class TestSandOverGraniteEtalonNulls:
     """bounce.md §4 ('A layer turns a mirror into a filter'): 8 m of sand on
     granite interferes its two returns into nulls near 34° and 60° at 200 Hz
@@ -584,7 +637,7 @@ class TestSandOverGraniteEtalonNulls:
     @pytest.fixture(scope='class')
     def rc(self):
         stack = SeabedColumn.from_presets(layers=[('sand', 8.0)],
-                                          halfspace='granite')
+                                          halfspace='granite', elastic=False)
         env = Environment(name='etalon', bathymetry=100.0,
                           ssp=[(0.0, 1500.0), (100.0, 1500.0)],
                           bottom=Bottom(columns=[stack]))
@@ -719,14 +772,14 @@ class TestGradientSSPAnchorsTheTopHalfspaceAtTheSeabed:
         assert '1540' not in deck.read_text()
 
 
-class TestCLowCannotExceedTheWaterSpeed:
+class TestCLowAboveTheWaterSpeedRunsWithANotice:
     """``bounce.f90:46`` sets ``kMax = omega/cLow`` but ``:195`` references the
     angles to ``k0 = omega/c0`` with ``c0 = HSTop%cP``, the water sound speed at
     the seafloor. ``:198-210`` only computes ``theta`` ``WHERE( k0 > kx )``, so
-    ``cLow > c0`` makes the table start above 0 deg grazing, and
-    ``misc/RefCoef.f90:137-141`` then hands every consumer ``R = 0`` below the
-    first tabulated angle (its warning goes to the ``.prt`` only). Measured cost
-    at 1.3 % above the water speed: mean 5.1 dB, max 25 dB."""
+    ``cLow > c0`` makes the table start above 0 deg grazing, at
+    ``acos(c0/cLow)``, and ``misc/RefCoef.f90:137-141`` hands every consumer
+    ``R = 0`` below it. BOUNCE computes that table as asked: the run keeps the
+    value and a ValidityWarning names the first angle."""
 
     @staticmethod
     def _fixture(c_water):
@@ -741,16 +794,28 @@ class TestCLowCannotExceedTheWaterSpeed:
                 Receiver(depths=50.0, ranges=np.linspace(500.0, 5000.0, 20)))
 
     @pytest.mark.parametrize('c_low', [1520.0, 1560.0, 2000.0])
-    def test_above_the_water_speed_is_refused(self, c_low):
+    def test_above_the_water_speed_the_table_starts_at_its_angle(self, c_low):
         env, src, rcv = self._fixture(1500.0)
-        with pytest.raises(ConfigurationError, match='grazing'):
-            Bounce(verbose=False, c_low=c_low, rmax=5000.0).run(env, src, rcv)
+        first = np.degrees(np.arccos(1500.0 / c_low))
+        with recorded_warnings() as caught:
+            result = Bounce(verbose=False, c_low=c_low, rmax=5000.0).run(
+                env, src, rcv)
+        theta = np.asarray(result.angles_deg)
+        assert theta.min() == pytest.approx(first, abs=1e-3)
+        assert result.run_settings.engine.c_low == c_low
+        said = [str(w.message) for w in caught
+                if issubclass(w.category, uacpy.ValidityWarning)
+                and 'BOUNCE\'s reference speed' in str(w.message)]
+        assert len(said) == 1 and f"starts at {first:.2f} deg" in said[0]
 
     @pytest.mark.parametrize('c_low', [1400.0, 1450.0, 1500.0])
     def test_at_or_below_the_water_speed_tabulates_from_zero(self, c_low):
         env, src, rcv = self._fixture(1500.0)
-        result = Bounce(verbose=False, c_low=c_low, rmax=5000.0).run(
-            env, src, rcv)
+        with recorded_warnings() as caught:
+            result = Bounce(verbose=False, c_low=c_low, rmax=5000.0).run(
+                env, src, rcv)
+        assert not [w for w in caught
+                    if 'BOUNCE\'s reference speed' in str(w.message)]
         theta = np.asarray(result.angles_deg)
         assert theta.min() == pytest.approx(0.0, abs=1e-6), (
             f"c_low={c_low} against 1500 m/s water left the grazing wedge out: "
@@ -808,9 +873,12 @@ class TestRunWithBounceDerivesCLow:
         env, src, rcv = self._fixture(1500.0)
         from uacpy.models import Bellhop
         from uacpy.core.run_settings import RunMode
-        with pytest.raises(ConfigurationError, match='grazing'):
+        with recorded_warnings() as caught:
             Bellhop(verbose=False, backend='fortran').run_with_bounce(
                 env, src, rcv, run_mode=RunMode.COHERENT_TL, c_low=1560.0)
+        assert [w for w in caught
+                if f"starts at {np.degrees(np.arccos(1500 / 1560)):.2f} deg"
+                in str(w.message)]
 
 
 class TestBounceCLowDerivesFromTheEnvironment:
@@ -903,10 +971,13 @@ class TestBounceCLowDerivesFromTheEnvironment:
             _isothermal(1500.0),
             c_low=Bounce(verbose=False, c_low=1234.0).c_low) == 1234.0
 
-    def test_an_explicit_c_low_above_the_water_is_refused(self):
-        with pytest.raises(ConfigurationError, match='grazing'):
-            Bounce(verbose=False, c_low=1560.0, rmax=5000.0).run(
+    def test_an_explicit_c_low_above_the_water_is_used_with_a_notice(self):
+        with recorded_warnings() as caught:
+            result = Bounce(verbose=False, c_low=1560.0, rmax=5000.0).run(
                 _isothermal(1500.0), _SRC, _RCV)
+        assert result.run_settings.engine.c_low == 1560.0
+        assert [w for w in caught if 'grazing' in str(w.message)
+                and issubclass(w.category, uacpy.ValidityWarning)]
 
     def test_a_bare_bounce_tabulates_from_zero_in_cold_fresh_water(self):
         """End to end through the binary: the deck a stock ``Bounce()`` writes
@@ -1226,9 +1297,9 @@ class TestBounceMeshFollowsItsOwnManual:
 
 
 class TestTheAnalyticCoefficientSharesTheEnginesConvention:
-    """EXPERT-7: reflection_coeff returned Brekhovskikh & Lysanov's
-    exp(-iωt) coefficient, the complex conjugate of what Bounce and OASR
-    report. On a fluid seabed the two now agree in phase as well as |R|."""
+    """``reflection_coeff`` reports the coefficient in the convention Bounce
+    and OASR use, the complex conjugate of Brekhovskikh & Lysanov's
+    exp(-iωt) one: on a fluid seabed the two agree in phase as well as |R|."""
 
     def test_phase_matches_bounce_on_a_fluid_seabed(self, tmp_path):
         from uacpy.core.acoustics import reflection_coeff
@@ -1303,7 +1374,7 @@ class TestIrcImpedanceIsOnTheAbsoluteDensityScale:
 
 
 class TestConstructorKnobsAreCheckedAtConstruction:
-    """RA-WAVE-6: a knob no run could use is refused when the model is
+    """A knob no run could use is refused when the model is
     built, with a ``ConfigurationError`` naming it, and ``c_high=None`` is
     the default, as it is on every sibling engine."""
 
@@ -1375,7 +1446,7 @@ class TestConstructorKnobsAreCheckedAtConstruction:
             model.validate_inputs(_halfspace_env(), _src(200.0), _rcv())
 
     def test_c_high_none_is_the_default_however_it_is_set(self):
-        """RA-WAVE-6: ``None`` means the default at construction and when
+        """``None`` means the default at construction and when
         reassigned before a run — one spelling, one table."""
         reassigned = Bounce(verbose=False)
         reassigned.c_high = None
@@ -1391,7 +1462,7 @@ class _Launched(Exception):
 
 
 class TestTheThreeEntryPointsRefuseAlike:
-    """RA-CONTRACT-18 / ARCH-9 for Bounce's own refusals: they live in its
+    """Bounce's own refusals live in its
     ``_validate_engine`` (carriers) and ``_resolve_engine_settings`` (the
     deck), which ``validate_inputs``, ``run_settings`` and ``run`` all run,
     so the three raise the same exception with the same message and
@@ -1409,7 +1480,6 @@ class TestTheThreeEntryPointsRefuseAlike:
         'receiver=None with nothing sizing the table',
         "a 'precalc' seabed",
         'fewer than two tabulated angles',
-        'c_low above the water speed',
         'c_high at or below the derived c_low',
     ])
     def test_validate_inputs_run_settings_and_run_raise_the_same(
@@ -1424,8 +1494,6 @@ class TestTheThreeEntryPointsRefuseAlike:
             env = self._irc_seabed(tmp_path)
         elif label == 'fewer than two tabulated angles':
             model_kw = dict(c_low=1400.0, rmax=1.0)
-        elif label == 'c_low above the water speed':
-            model_kw = dict(c_low=1560.0, rmax=5000.0)
         elif label == 'c_high at or below the derived c_low':
             model_kw = dict(c_high=1300.0)
         model = Bounce(verbose=False, **model_kw)
@@ -1447,7 +1515,7 @@ class TestTheThreeEntryPointsRefuseAlike:
         assert outcomes[0] == outcomes[1] == outcomes[2], outcomes
 
     def test_a_refused_deck_emits_no_weights_warning_first(self):
-        """ARCH-9: the settings refusal comes before the notice that a
+        """The settings refusal comes before the notice that a
         REFLECTION run does not apply ``Source(weights=)``."""
         src = Source(depths=50.0, frequencies=200.0, weights=[2.0])
         with recorded_warnings() as caught:
@@ -1580,6 +1648,13 @@ class TestBounce:
         assert isinstance(result, ReflectionCoefficient)
         assert 'brc_file' in result.metadata
         assert result.metadata['brc_file'] is not None
+        # The angle count has one source, the table's n_angles; the metadata
+        # holds the file paths, described as Result.list_metadata shows.
+        assert 'n_points' not in result.metadata
+        assert result.list_metadata()['brc_file'] == {
+            'value_type': 'str', 'documented_type': 'str',
+            'description': '.brc bottom-reflection-coefficient file written '
+                           'by Bounce.'}
 
         # Check that .brc file persists in work_dir
         import os
@@ -1640,3 +1715,80 @@ class TestBounce:
             env=env_elastic, source=source, receiver=receiver_small,
         )
         assert isinstance(result, ReflectionCoefficient)
+
+
+# ── Bounce refuses a quad SSP interpolation ───────────────────────────────────
+
+def _guard_rcv():
+    return uacpy.Receiver(depths=[50.0], ranges=[1000.0])
+
+
+def _guard_env_for(model_cls):
+    """:func:`_guard_env`, with a rough seabed for OASS and OASSP: both
+    refuse a smooth one in their checking stage, since the mean field would
+    write an empty ``.rhs``; and a rigid floor for SPARC, whose checking
+    stage refuses a half-space (its deck carries only vacuum and rigid
+    bottoms)."""
+    # OASS/OASSP arrive as partials carrying their correlation_length.
+    name = getattr(model_cls, 'func', model_cls).__name__
+    if name == 'SPARC':
+        return uacpy.Environment(
+            name='guards-rigid', bathymetry=100.0, ssp=1500.0,
+            bottom=uacpy.BoundaryProperties(acoustic_type='rigid'))
+    if name not in ('OASS', 'OASSP'):
+        return _guard_env()
+    return uacpy.Environment(
+        name='guards-rough', bathymetry=100.0, ssp=1500.0,
+        bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
+                                        sound_speed=1700.0, density=1.7,
+                                        attenuation=0.5, roughness=0.5))
+
+
+def _guard_env():
+    """Scalar Pekeris env with geoacoustic half-space (RAM's own
+    validate_inputs refuses vacuum/rigid/tabulated bottoms)."""
+    return make_pekeris(name='guards', density=1.7)
+
+
+def test_bounce_rejects_quad_interp_at_construction():
+    """BOUNCE decks carry no water column, so there is no .ssp file for the
+    'quad' scheme to read; the constructor refuses it with the same exception
+    type the other AT wrappers raise for 'quad'. The guard precedes binary
+    resolution in ``__init__``, so no binary is needed."""
+    from uacpy.models.bounce import Bounce
+    with pytest.raises(UnsupportedFeatureError, match="'quad'"):
+        Bounce(interp_ssp='quad')
+
+
+@pytest.mark.requires_binary
+def test_bounce_rejects_a_reassigned_quad_interp_before_the_deck():
+    """The refusal lives in ``_check_knobs``, which every run calls again
+    (stage 2), so 'quad' set after construction is refused as well."""
+    from uacpy.models.bounce import Bounce
+    model = Bounce(verbose=False)
+    model.interp_ssp = 'quad'
+    with pytest.raises(UnsupportedFeatureError, match="'quad'"):
+        model.run_settings(_guard_env_for(Bounce),
+                           uacpy.Source(depths=50.0, frequencies=100.0),
+                           _guard_rcv())
+
+
+@pytest.mark.parametrize('law, said', [('constant', True), ('thorp', False)])
+def test_a_water_row_absorption_bounce_does_not_read_is_said(law, said):
+    """A law written into the water rows' alphaI (a constant here) does not
+    reach a BOUNCE deck, which holds no water rows: the run says it is not
+    used; a TopOpt(4) law (Thorp) reaches the sediment media and nothing is
+    said."""
+    absorption = (uacpy.ConstantAbsorption(value=0.5) if law == 'constant'
+                  else uacpy.Thorp())
+    env = Environment(bathymetry=100.0, ssp=1500.0, absorption=absorption,
+                      bottom=BoundaryProperties(sound_speed=1650.0,
+                                                density=1.9, attenuation=0.8))
+    with recorded_warnings() as caught:
+        Bounce(verbose=False, rmax=5000.0).run_settings(
+            env, Source(depths=50.0, frequencies=100.0),
+            Receiver(depths=[50.0], ranges=[1000.0]))
+    notices = [str(w.message) for w in caught
+               if 'env.absorption (ConstantAbsorption) is not used' in
+               str(w.message)]
+    assert bool(notices) is said

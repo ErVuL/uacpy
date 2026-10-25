@@ -462,16 +462,17 @@ def modes_error_message(basename, original_error=None):
     ``'ACOUSTO-ELASTIC half-space'`` for every ``HS%BC == 'A'``, which is
     the ordinary FLUID half-space letter as well — a plain Pekeris deck
     prints it — so the marker says nothing about shear. And
-    ``backend='krakenc'`` is no remedy here, by construction:
+    ``backend='krakenc'`` is a remedy only where kraken.exe ran:
     :meth:`select_backend` sends any environment with shear
     (``env.bottom.is_elastic`` covers layers and half-space alike) to
-    krakenc already, or raises when ``backend='kraken'`` is forced on
-    one. A run that got here on an elastic seabed WAS krakenc, so being
-    told to try it is worse than being told nothing: the secant failure's
-    remedy names ``backend='krakenc'`` only when the ``.prt`` banner is
-    kraken.exe's (``'Warning in KRAKEN - RootFinderSecant'``,
-    ``kraken.f90:359``, ``:407``; krakenc writes ``'Warning in KRAKENC -
-    RootFinderSecant'``, ``krakenc.f90:388``).
+    krakenc unless ``backend='kraken'`` is forced, and a forced kraken.exe
+    runs the elastic seabed with a notice
+    (:func:`~uacpy.models.kraken._checks.kraken_exe_elastic_notice`).
+    A run that got here through krakenc gains nothing from being told to
+    try it, so the secant failure's remedy names ``backend='krakenc'``
+    only when the ``.prt`` banner is kraken.exe's (``'Warning in KRAKEN -
+    RootFinderSecant'``, ``kraken.f90:359``, ``:407``; krakenc writes
+    ``'Warning in KRAKENC - RootFinderSecant'``, ``krakenc.f90:388``).
     """
     prt_file = basename + '.prt'
     error_msg = "Kraken did not produce valid modes. "
@@ -492,10 +493,12 @@ def modes_error_message(basename, original_error=None):
                                         re.IGNORECASE))
             error_msg += (
                 "Kraken reported 'Failure to converge in "
-                "RootFinderSecant': the root finder is converging slowly "
-                "to interfacial (Scholte / Stoneley) modes. Set c_low to "
-                "the minimum p-wave speed in the problem to exclude those "
-                "modes (kraken.htm, Phase Speed Limits)"
+                "RootFinderSecant': the root finder needed more than its "
+                "iteration limit for a mode, and convergence to interfacial "
+                "(Scholte / Stoneley) modes can be exceptionally slow. Set "
+                "c_low to the minimum p-wave speed in the problem to exclude "
+                "those modes (kraken.htm, the troubleshooting paragraph on "
+                "this message)"
                 + ("." if on_krakenc else
                    ", or use Kraken(backend='krakenc').")
             )

@@ -167,7 +167,7 @@ def test_fetch_bottom_emodnet_hard_substrate(monkeypatch):
 def test_no_coverage_raises(monkeypatch):
     monkeypatch.setattr(seabed, 'http_get',
                         lambda url, **kw: json.dumps({'features': []}).encode())
-    with pytest.raises(DataFetchError, match='European seas only'):
+    with pytest.raises(DataFetchError, match=r'European seas \+ Caribbean only'):
         seabed.fetch_bottom_emodnet((0.0, -140.0))         # mid-Pacific: no EMODnet data
 
 

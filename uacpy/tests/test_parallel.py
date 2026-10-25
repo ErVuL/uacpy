@@ -764,7 +764,7 @@ class _WarningModel:
 
 
 def test_a_workers_warnings_reach_the_caller_and_the_result():
-    """RA-CONTRACT-11: a warning raised in a worker never reached the
+    """A warning raised in a worker never reached the
     caller's filters; every one is recorded per job and re-emitted in the
     calling process under its own category, prefixed with the job label."""
     jobs = [Job(model=_WarningModel(), env='a', source=None, receiver=None,
@@ -818,7 +818,7 @@ def test_a_warning_the_caller_makes_an_error_fails_its_job_and_drops_it():
 
 
 def test_a_worker_launches_its_engines_single_threaded(monkeypatch):
-    """RA-CONTRACT-6: the pool supplies the parallelism, so the worker
+    """The pool supplies the parallelism, so the worker
     initializer makes every engine launch single-threaded (bellhopcxx
     ``-1``) instead of one thread per core per worker."""
     import multiprocessing as mp
@@ -855,7 +855,7 @@ def test_bellhopcxx_in_a_worker_runs_one_thread_and_reads_merged_arrivals(
     monkeypatch.setattr(_launch, '_single_threaded_launches', False)
     def command():
         return build_command(model._exe, 'model', backend=model._resolved_backend,
-                             dimensionality=model.dimensionality)
+                             dimension=model.dimension)
 
     assert '-1' not in command()
     monkeypatch.setattr(_launch, '_single_threaded_launches', True)
@@ -885,3 +885,8 @@ def test_jobs_that_returned_a_field_over_source_depths_join_on_a_new_axis():
     joined = ParallelResult([pair, pair], {}, [1.0, 2.0],
                             coordinate_name='case').stack()
     assert list(joined.coords) == ['case', 'source_depth', 'depth', 'range']
+
+
+def test_parallel_declares_its_public_names():
+    import uacpy.parallel as parallel
+    assert sorted(parallel.__all__) == ['Job', 'ParallelResult', 'run_parallel']

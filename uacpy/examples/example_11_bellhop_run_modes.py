@@ -94,7 +94,8 @@ rays.plot(env=munk, ax=axes[0],
           title=f'Ray paths ({ray_model.n_beams} rays, ±15° launch)')
 axes[0].set_xlim(0, 100)
 # 20-40 km is the axial crossing region, not a convergence zone: a CZ is the
-# near-surface refocusing of bottom-limited rays from a near-surface source.
+# near-surface refocusing of refracted rays that touch neither boundary, in
+# water deeper than the critical depth, from a near-surface source (Etter §3.9).
 # This source sits inside the channel: every ray of the fan turns by
 # refraction except the two outermost, which at ±15° just reach the surface
 # and the bottom (the legend counts them).
@@ -152,8 +153,7 @@ plt.close(fig)
 # ── D. The same eigenray API on a clean Pekeris guide ───────────────────────
 pekeris = uacpy.Environment(
     name='Pekeris', bathymetry=100.0, ssp=1500.0,
-    bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                    sound_speed=1600.0, density=1.5,
+    bottom=uacpy.BoundaryProperties(sound_speed=1600.0, density=1.5,
                                     attenuation=0.5))
 pekeris_source = uacpy.Source(depths=20.0, frequencies=200.0)
 target_range, target_depth = 3000.0, 80.0
@@ -166,7 +166,7 @@ paths = uacpy.Bellhop(backend='fortran', launch_angles_deg=(-30, 30),
 # The multipath structure reads straight off the table: launch angle, how close
 # it came, and how many times it touched each boundary.
 print(f"  Pekeris guide, {len(paths.rays)} eigenrays at 3 km / 80 m:")
-print(paths.to_dataframe()[['launch_angle', 'miss_distance', 'n_top_bounces',
+print(paths.to_dataframe()[['launch_angle_deg', 'miss_distance', 'n_top_bounces',
                             'n_bot_bounces']].to_string(index=False))
 
 fig, ax = paths.plot(env=pekeris,

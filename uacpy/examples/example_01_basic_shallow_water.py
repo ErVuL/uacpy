@@ -26,7 +26,6 @@ env = uacpy.Environment(
     bathymetry=100.0,                   # flat seafloor, m
     ssp=1500.0,                         # isovelocity water column, m/s
     bottom=uacpy.BoundaryProperties(
-        acoustic_type='half-space',
         sound_speed=1600.0,             # sediment, m/s — faster than the water
         density=1.5,                    # g/cm³
         attenuation=0.5,                # dB/wavelength
@@ -38,7 +37,9 @@ receiver = uacpy.Receiver(depths=np.linspace(5, 95, 50),
                           ranges=np.linspace(100, 10000, 100))
 
 # 300 beams over the default ±80° fan, enough to fill a 100 m duct out to
-# 10 km; one frequency runs coherent TL by default.
+# 10 km; one frequency runs coherent TL by default. backend='fortran': the
+# examples pin the single-threaded build, whose field is byte-identical run to
+# run, for reproducible figures; Bellhop() alone takes the fastest build.
 field = uacpy.Bellhop(backend='fortran', n_beams=300).run(env, source, receiver)
 
 fig, axes = plt.subplots(2, 2, figsize=(14, 10))

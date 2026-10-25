@@ -11,33 +11,38 @@ import numpy as np
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.models._spec import ModelSpec
 from uacpy.models._window import (
-    check_pinned_window, scholte_wave_notice, oases_integration_edge,
-    refuse_inverted_window,
+    check_pinned_window, scholte_wave_notice,
+    scholte_waves_within_reach,
 )
+from uacpy.models.oases._sampling import oases_integration_edge
 from uacpy.core.run_settings import EngineSettings, OutputSpec, RunMode
 from uacpy.core.results import Field
 from uacpy.core.exceptions import (
     ConfigurationError, NumericsWarning, UnsupportedFeatureError,
 )
 from uacpy.io.oases_writer import (
-    write_oast_input, oases_wavenumber_bounds,
+    write_oast_input,
     refuse_non_power_of_two_wavenumbers, oases_frequency_sweep,
     refuse_unusable_integration_window, oases_source_layer_speed,
+    check_oast_deck_inputs, oases_option_letters,
 )
 from uacpy.io._parsers import oast_depth_average_field, parse_oast_tl
 from uacpy.models.base import DEFAULT_RUN_TIMEOUT, _host_options
-from uacpy.models.oases._common import (
+from uacpy.models.oases._programs import (
     _OASES_TRAITS, _SCTOUT_BARE_FORT46, _geometry_options,
     _oases_binary, _reject_plane_geometry_letter_on_a_point_source,
     _check_n_wavenumbers_knob, _offset_ignored_notice, _pinned_count_note,
     _reject_unreadable_oast_options, resolve_integration_window,
+    resolve_phase_speed_window,
 )
 from uacpy.models.oases._base import OASES
+from uacpy.models._knobs import boolean_knob
 from uacpy.core.engine_defaults import (
     OASES_PRESSURE_LETTER, OAST_INTEGRATION_OFFSET, OAST_RANGE_MIN, OAST_VREC,
-    default_c_low,
 )
-from uacpy.models._extract import attach_output_paths, result_kwargs
+from uacpy.models._extract import (
+    add_run_note, attach_output_paths, result_kwargs,
+)
 from uacpy.models._launch import require_output
 
 
@@ -48,15 +53,26 @@ _OAST_BASE_NAME = 'oast_run'
 
 #: Native range step, in wavelengths of the slowest water speed, above
 #: which the dB interpolation onto receiver.ranges is warned about —
-#: uacpy's guidance, read off the measurement below (OAST's step is 2*pi
-#: over the wavenumber window, so it follows c_low/c_high, not the
-#: receivers). The default grid sits at 0.5-0.6 wavelengths. Measured on a 100 m Pekeris
-#: guide at 100 and 400 Hz (Scooter on a 0.5 m grid as the truth,
-#: sampled at OAST's native positions and interpolated in dB): at the
-#: native step the error is median 0.01-0.02 dB, p90 <= 0.09 dB, worst
-#: sample 2-14 dB inside a null; at one
-#: wavelength p90 0.13-0.35 dB; at two 0.5-1.3 dB; at four 1.8-3.8 dB,
-#: with the deepest nulls reading up to 20-34 dB shallow.
+#: uacpy's guidance, read off the fluid-seabed measurement below (OAST's
+#: step is 2*pi over the wavenumber window, so it follows c_low/c_high, not
+#: the receivers). The default grid sits at 0.5-0.6 wavelengths. Measured on
+#: a 100 m Pekeris guide (a fluid seabed) at 100 and 400 Hz (Scooter on a
+#: 0.5 m grid as the truth, sampled at OAST's native positions and
+#: interpolated in dB): at the native step the error is median 0.01-0.02 dB,
+#: p90 <= 0.09 dB, worst sample 2-14 dB inside a null; at one wavelength p90
+#: 0.13-0.35 dB; at two 0.5-1.3 dB; at four 1.8-3.8 dB, with the deepest
+#: nulls reading up to 20-34 dB shallow.
+#:
+#: Over an elastic seabed the water wavelength is not the scale near the
+#: interface. Measured on 100 m of 1500 m/s water over cp 1800 / cs 600 m/s,
+#: rho 1.8, 0.1 dB/wavelength both (Scholte wave 523 m/s, 26.2 m at 20 Hz),
+#: source 95 m, receiver 99 m, ranges 3-4 km every 10 m, against OASP's
+#: complex-pressure TL on the same ranges: the default native step is
+#: 9.375 m, 0.125 water wavelengths but 0.36 Scholte wavelengths; OAST's own
+#: samples agree with OASP's to 0.02 dB median (p90 0.07 dB), while the
+#: interpolated TL is off by 0.47 dB median, 1.5 dB p90, 4.1 dB worst. So
+#: within a Scholte wave's reach of its interface the interpolation is
+#: warned at any step (:func:`_warn_on_dB_interpolation`).
 _COARSE_RANGE_STEP_WAVELENGTHS = 1.0
 
 
@@ -153,7 +169,7 @@ def _check_oast_knobs(options, complex_contour, compute_contour,
     string beside the typed option flags it would discard,
     ``compute_contour=True``, whose contour files uacpy does not read, a
     raw line without ``'T'``, the TL table uacpy reads, a raw line whose
-    TL is not a pressure (:func:`~uacpy.models.oases._common.
+    TL is not a pressure (:func:`~uacpy.models.oases._programs.
     _reject_unreadable_oast_options`), and a
     ``vrec`` the option line cannot carry. Run at construction and again
     by every run (:meth:`OAST._validate_engine`), since the attributes
@@ -203,7 +219,7 @@ def _check_oast_knobs(options, complex_contour, compute_contour,
                         f"options={option_line + ' T'!r}), or pass "
                         f"options=None for the default 'K T J'.")
     _reject_unreadable_oast_options(option_line)
-    if vrec and 'd' not in set(option_line) - set(' \t\n'):
+    if vrec and 'd' not in oases_option_letters(option_line):
         raise ConfigurationError(
             f"OAST(vrec={vrec:g}) cannot reach the binary: INFREQ "
             f"reads the fifth frequency-line token only under the "
@@ -260,6 +276,23 @@ def _oast_multi_frequency_refusal(source) -> Exception:
     )
 
 
+def _oast_integration_edge(*, c_low, c_high, n_wavenumbers, frequency,
+                           range_min, range_max, options, env, source):
+    """``(edge, text)``: the slowest phase speed (m/s) OAST's wavenumber
+    integral reaches on these settings, and its statement
+    (:func:`~uacpy.models.oases._sampling.oases_integration_edge`, with the source
+    layer's speed AUTSAM sizes its step with,
+    :func:`~uacpy.io.oases_writer.oases_source_layer_speed`). Stage 3 states
+    it in the Scholte-wave notice and stage 5 in the interpolation warning
+    (:func:`_warn_on_dB_interpolation`)."""
+    return oases_integration_edge(
+        float(c_low), float(c_high), automatic=n_wavenumbers is None,
+        frequency=frequency, range_min=range_min, range_max=range_max,
+        source_speed=oases_source_layer_speed(
+            env, float(np.atleast_1d(source.depths)[0])),
+        full_hankel='f' in options)
+
+
 def _oast_settings(option_line, *, c_low_pinned, c_high_pinned,
                    n_wavenumbers, integration_window, integration_offset,
                    range_min,
@@ -269,34 +302,28 @@ def _oast_settings(option_line, *, c_low_pinned, c_high_pinned,
     projected ``env``: the option line (with ``'P'`` for a line
     Source), Block III's frequency line, Block VII's phase-speed window
     and wavenumber count, and Block VIII's range window. A window whose
-    lower edge (:func:`~uacpy.models._window.oases_integration_edge`)
+    lower edge (:func:`~uacpy.models.oases._sampling.oases_integration_edge`)
     leaves out a Scholte wave the geometry can see is noticed
-    (:func:`~uacpy.models._window.scholte_wave_notice`)."""
+    (:func:`~uacpy.models._window.scholte_wave_notice`). What the writer
+    refuses on the option line, the frequency count and the receiver depths
+    is refused here (:func:`~uacpy.io.oases_writer.check_oast_deck_inputs`),
+    so ``run_settings()`` and ``validate_inputs()`` refuse it too."""
     options = _geometry_options(option_line, source)
-    c_low, c_high = oases_wavenumber_bounds(env)
-    if c_low_pinned is not None:
-        c_low = c_low_pinned
-    if c_high_pinned is not None:
-        c_high = c_high_pinned
-    refuse_inverted_window('OAST', c_low, c_high, c_low=c_low_pinned,
-                           c_high=c_high_pinned)
-    c_low_origin = ('OAST(c_low=…)' if c_low_pinned is not None
-                    else default_c_low(env)[1])
-    c_high_origin = ('OAST(c_high=…)' if c_high_pinned is not None
-                     else "1e8, OASES' no upper limit (oast.tex:487, :568)")
+    c_low, c_low_origin, c_high, c_high_origin = resolve_phase_speed_window(
+        'OAST', env, c_low_pinned=c_low_pinned, c_high_pinned=c_high_pinned)
     frequency_sweep = oases_frequency_sweep(source.frequencies, 'OAST')
+    check_oast_deck_inputs(options, receiver,
+                           n_frequencies=frequency_sweep[2],
+                           dip_angle_deg=dip_angle_deg)
     window, window_notice = resolve_integration_window(
         'OAST', integration_window, n_wavenumbers, 'oast.tex:548-549')
     range_min = OAST_RANGE_MIN if range_min is None else range_min
     range_max = (float(receiver.ranges.max()) if range_max is None
                  else range_max)
-    edge, edge_text = oases_integration_edge(
-        float(c_low), float(c_high), automatic=n_wavenumbers is None,
+    edge, edge_text = _oast_integration_edge(
+        c_low=c_low, c_high=c_high, n_wavenumbers=n_wavenumbers,
         frequency=frequency_sweep[0], range_min=range_min,
-        range_max=range_max,
-        source_speed=oases_source_layer_speed(
-            env, float(np.atleast_1d(source.depths)[0])),
-        full_hankel='f' in options)
+        range_max=range_max, options=options, env=env, source=source)
     notices = tuple(n for n in [scholte_wave_notice(
         env, source, receiver, edge, frequency_sweep[0], model_name='OAST',
         edge_text=edge_text,
@@ -353,21 +380,57 @@ def _write_oast_deck(deck: Path, inputs) -> None:
     )
 
 
-def _warn_if_native_range_step_is_coarse(native_ranges, source,
-                                         env) -> None:
-    """Warn when the dB interpolation onto ``receiver.ranges`` reads
-    from native samples more than a wavelength apart.
+def _warn_on_dB_interpolation(native_ranges, source, receiver, env, *,
+                              edge) -> None:
+    """Warn when the dB interpolation onto ``receiver.ranges`` cannot follow
+    the field between OAST's native samples.
 
-    OAST's native FFT range step is ``2*pi`` over the wavenumber window,
-    so it follows the phase-speed window, not the receivers: about half
-    a wavelength by default, coarse only when ``c_low``/``c_high`` pin
-    a narrow window (see :data:`_COARSE_RANGE_STEP_WAVELENGTHS`).
+    * Near an interface wave. When the source or a receiver lies within one
+      wavelength of an interface whose Scholte wave the window admits (a
+      speed at or above ``edge``, the slowest phase speed the integral
+      reaches; the reach is :func:`~uacpy.models._window.scholte_wave_notice`'s,
+      :func:`~uacpy.models._window.scholte_waves_within_reach`), the field
+      there carries a wave much slower than the water's, whose "amplitude
+      decreases exponentially in both media with distance from the
+      interface" (Brekhovskikh & Lysanov §3.4.2). OAST's native grid
+      resolves it — its step follows the phase-speed window, which reaches
+      the wave — but the dB interpolation between samples does not (the
+      elastic-seabed measurement under
+      :data:`_COARSE_RANGE_STEP_WAVELENGTHS`), so it is warned at any step.
+    * Elsewhere, when the native step exceeds
+      :data:`_COARSE_RANGE_STEP_WAVELENGTHS` wavelengths of the slowest water
+      speed: OAST's native FFT range step is ``2*pi`` over the wavenumber
+      window, about half a wavelength by default, coarse only when
+      ``c_low``/``c_high`` pin a narrow window.
     """
     steps = np.diff(np.asarray(native_ranges, dtype=float))
     if steps.size == 0:
         return
     step = float(np.max(steps))
     frequency = float(np.atleast_1d(source.frequencies)[0])
+    remedy = ("read OAST's own samples from result.components['native'], or "
+              "use OASP (.trf complex pressure on receiver.ranges).")
+    for wave, nearest in scholte_waves_within_reach(env, source, receiver,
+                                                    frequency):
+        if wave.speed < edge:
+            continue
+        wavelength = wave.speed / frequency
+        warnings.warn(
+            f"OAST: receiver.ranges are off OAST's native FFT range grid, so "
+            f"TL is linearly interpolated IN dB between samples {step:.4g} m "
+            f"apart, and the geometry lies within {nearest:.3g} m of an "
+            f"interface whose Scholte wave ({wave.speed:.1f} m/s, "
+            f"{wave.where}; Brekhovskikh & Lysanov §3.4.2, eq. 3.4.29) the "
+            f"window admits, inside its {wavelength:.3g} m wavelength at "
+            f"{frequency:g} Hz. There the wave's amplitude, which "
+            f"\"decreases exponentially in both media with distance from the "
+            f"interface\" (§3.4.2), makes the field vary on its wavelength "
+            f"rather than the water's, which interpolation between OAST's "
+            f"samples does not follow (docs/models/oases.md, \"OAST's native "
+            f"range grid\"). Use OAST's own grid: {remedy}",
+            NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP,
+        )
+        return
     c_water = float(np.min(env.ssp.sound_speed))
     wavelength = c_water / frequency
     if step <= _COARSE_RANGE_STEP_WAVELENGTHS * wavelength:
@@ -381,20 +444,20 @@ def _warn_if_native_range_step_is_coarse(native_ranges, source,
         f"structure between them is not seen (one wavelength is uacpy's "
         f"guidance; docs/models/oases.md shows measured errors). The step "
         f"is 2*pi over the phase-speed window: widen c_low/c_high to "
-        f"refine it, read OAST's own samples from "
-        f"result.components['native'], or use OASP (.trf complex pressure "
-        f"on receiver.ranges).",
+        f"refine it, or {remedy}",
         NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP,
     )
 
 
 def _oast_on_receiver_grid(native: Field, native_ranges, receiver, source,
-                           env) -> Field:
+                           env, *, edge) -> Field:
     """``native``, OAST's TL on its own FFT range grid, on the receiver
     grid: itself when the ranges match, else resampled by linear
     interpolation in dB, keeping ``native`` — the TL OAST computed — as
-    ``result.components['native']``; a coarse native step and ranges
-    outside the native span are warned about."""
+    ``result.components['native']``; an interpolation that cannot follow
+    the field (:func:`_warn_on_dB_interpolation`, ``edge`` the slowest phase
+    speed the integral reaches) and ranges outside the native span are
+    warned about, and every resample is stated in ``run_settings.notes``."""
     receiver_ranges = np.atleast_1d(np.asarray(receiver.ranges, dtype=float))
     receiver_depths = np.atleast_1d(np.asarray(receiver.depths, dtype=float))
     ranges_match = (
@@ -404,11 +467,19 @@ def _oast_on_receiver_grid(native: Field, native_ranges, receiver, source,
     if ranges_match:
         result = native
     else:
-        _warn_if_native_range_step_is_coarse(native_ranges, source, env)
+        _warn_on_dB_interpolation(native_ranges, source, receiver, env,
+                                  edge=edge)
         result = native.resample_to(
             ranges=receiver_ranges, depths=receiver_depths)
         result._components = {**result.components, 'native': native}
         result.metadata['interpolated'] = True
+        steps = np.diff(np.asarray(native_ranges, dtype=float))
+        step = f" (step {steps.max():.4g} m)" if steps.size else ""
+        add_run_note(
+            result, f"receiver.ranges are off OAST's native FFT range "
+                    f"grid{step}, so the TL is OAST's interpolated linearly "
+                    f"in dB onto them; OAST's own samples are "
+                    f"result.components['native']")
         # Interpolation cannot extrapolate: any requested range off
         # the native grid's hull comes back NaN, and the hull does
         # not start at r = 0 — the FFT grid's first sample sits one
@@ -511,7 +582,7 @@ class OAST(OASES):
         is 1e8. A pinned window whose lower edge — the ``CMIN`` OAST's
         automatic sampling (AUTSAM) reaches on the deck's ``c_low``, range
         axis and frequency
-        (:func:`~uacpy.models._window.oases_integration_edge`), or
+        (:func:`~uacpy.models.oases._sampling.oases_integration_edge`), or
         ``c_low`` itself with a pinned ``n_wavenumbers`` — lies above a
         Scholte wave is
         noticed when the source or a receiver lies within one of its
@@ -553,9 +624,9 @@ class OAST(OASES):
     Notes
     -----
     Range-independent wavenumber integration; consumes layered seabed
-    columns natively. **Collapse defaults (overrides of
-    :data:`DEFAULT_COLLAPSE`).** Per-model: ``'ssp': 'mean'`` (the layer
-    stack is kept).
+    columns natively. **Collapse defaults.** The package's
+    (:data:`DEFAULT_COLLAPSE`: the SSP by its track mean); the layer stack
+    is kept.
 
     ``COHERENT_TL`` here returns a **real dB Field** — ``kind='pressure'``,
     ``unit='dB'``, real dtype (transmission loss is the ``unit`` axis of a
@@ -609,7 +680,6 @@ class OAST(OASES):
                   'rough_surface', 'rough_bottom'},
         # A line Source runs in the plane geometry, option 'P'.
         source_types=frozenset({'point', 'line'}),
-        collapse={'ssp': 'mean'},
         traits=_OASES_TRAITS,
     )
     provenance_id = 'oases'
@@ -686,8 +756,9 @@ class OAST(OASES):
         )
 
     def _check_knobs(self) -> None:
-        """Refuse a constructor knob no run could use
-        (:func:`_check_oast_knobs`, a wavenumber count that is not a power
+        """Refuse a constructor knob no run could use (a switch that is
+        not True, False or None, :func:`~uacpy.models._knobs.boolean_knob`;
+        :func:`_check_oast_knobs`, a wavenumber count that is not a power
         of two, :func:`~uacpy.io.oases_writer.
         refuse_non_power_of_two_wavenumbers`, and a pinned phase-speed
         window that is not positive or not ordered,
@@ -695,6 +766,9 @@ class OAST(OASES):
         construction and again by every
         run (:meth:`_validate_engine`), since the attributes can be
         reassigned in between."""
+        for name in ('compute_contour', 'compute_depth_average',
+                     'complex_contour'):
+            boolean_knob(f'OAST: {name}', getattr(self, name), optional=True)
         _check_n_wavenumbers_knob(self.n_wavenumbers)
         if self.n_wavenumbers is not None:
             refuse_non_power_of_two_wavenumbers('OAST', self.n_wavenumbers)
@@ -776,12 +850,16 @@ class OAST(OASES):
 
         OAST writes only real TL (dB) to its ``.plt`` — there is no complex
         pressure on disk — so receiver ranges off OAST's native FFT range
-        grid are obtained by linear interpolation IN dB, which at the
-        default grid's half-wavelength step moves the TL by a median
-        0.01-0.02 dB (p90 <= 0.09 dB) and only the deepest nulls by more
-        (2-14 dB at the worst sample of each measured case); a grid coarser
-        than a wavelength is warned about
-        (:func:`_warn_if_native_range_step_is_coarse`). The TL on OAST's own
+        grid are obtained by linear interpolation IN dB. Over a fluid seabed
+        (a Pekeris guide), at the default grid's half-wavelength step, that
+        moves the TL by a median 0.01-0.02 dB (p90 <= 0.09 dB) and only the
+        deepest nulls by more (2-14 dB at the worst sample of each measured
+        case); near an elastic seabed, within a Scholte wave's reach of the
+        interface, it moved the TL by 0.47 dB median, 4.1 dB worst, where
+        OAST's own samples were 0.02 dB from OASP's (both measurements under
+        :data:`_COARSE_RANGE_STEP_WAVELENGTHS`). Both cases — a grid coarser
+        than a water wavelength, and geometry near an interface wave — are
+        warned about (:func:`_warn_on_dB_interpolation`). The TL on OAST's own
         grid is ``result.components['native']`` whenever the two differ.
         Under option ``'A'`` both carry OAST's depth-averaged TL, on its
         native range grid, as ``components['depth_average']``.
@@ -798,10 +876,10 @@ class OAST(OASES):
         if raw['depth_average'] is not None:
             components['depth_average'] = oast_depth_average_field(
                 raw['depth_average'], native_ranges,
-                **result_kwargs(self.model_name, self.provenance, source,
+                **result_kwargs(self.model_name, self.model_source, source,
                                 backend='oast', frequencies=frequency))
         kw = result_kwargs(
-            self.model_name, self.provenance, source,
+            self.model_name, self.model_source, source,
             backend='oast', frequencies=frequency, components=components,
         )
         kw['metadata'].update(metadata)
@@ -810,11 +888,17 @@ class OAST(OASES):
         native = Field(
             data=tl_data,
             coords={'depth': native_depths, 'range': native_ranges},
-            run_mode=inputs.settings.mode,
+            run_mode=inputs.settings.run_mode,
             **kw,
         )
+        engine = inputs.settings.engine
+        edge, _ = _oast_integration_edge(
+            c_low=engine.c_low, c_high=engine.c_high,
+            n_wavenumbers=engine.n_wavenumbers, frequency=frequency,
+            range_min=engine.range_min, range_max=engine.range_max,
+            options=engine.options, env=inputs.env, source=source)
         result = _oast_on_receiver_grid(native, native_ranges, receiver,
-                                        source, inputs.env)
+                                        source, inputs.env, edge=edge)
 
         attach_output_paths(
             result, inputs.work_dir, deck.stem,
@@ -834,7 +918,8 @@ class OAST(OASES):
     # '.045' is the option-'s' boundary-operator dump (SCTOUT, unoast31.f:1073;
     # FOR045 is set for every run by _oases_subprocess_env). It is listed here
     # because it is an OASS/OASSP *input*: a pinned work_dir that kept a
-    # previous run's .rhs would let the mean-field launch's _require_output
-    # accept it as this run's, which is the reuse this list exists to close.
+    # previous run's .rhs would let the mean-field launch's require_output
+    # (models/_launch.py) accept it as this run's, which is the reuse this
+    # list exists to close.
     _OUTPUT_SUFFIXES = ('.plt', '.plp', '.045')
     _OUTPUT_FORT_FILES = _SCTOUT_BARE_FORT46

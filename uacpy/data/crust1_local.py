@@ -44,12 +44,10 @@ from uacpy.core.exceptions import (
 )
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.data import _cache
-from uacpy.core.geo import (
-    as_coordinate, normalize_lon, central_angle, geodesic_waypoints,
-)
+from uacpy.core.geo import as_coordinate, normalize_lon, geodesic_waypoints
 from uacpy.data._geo import (
     checked_max_points, checked_n_points, checked_explicit_n_points,
-    auto_budget, default_n_points,
+    auto_budget, default_n_points, run_boundary_indices,
     checked_max_distance, checked_offset, cell_half_diagonal_km,
 )
 from uacpy.data.globsed_local import globsed_node
@@ -57,11 +55,12 @@ from uacpy.data._provenance_notice import (licence_notice_text,
                                            provenance_notice)
 from uacpy.data._http import http_get, checked_member_size
 from uacpy.data.sediment import (DEFAULT_BOTTOM_TRANSECT_POINTS,
-                                  _fill_gaps_from_nearest, _warn_filled_gaps)
+                                  _fill_gaps_from_nearest,
+                                  _records_at_waypoint, _warn_filled_gaps)
 from uacpy.data.sources import SOURCES, DataProvenance
 
-__all__ = ['Crust1Profile', 'download_crust1_db', 'fetch_crust1_profile', 'fetch_bottom_crust1',
-           'fetch_bottom_crust1_transect']
+__all__ = ['Crust1Profile', 'download_crust1_db', 'fetch_crust1_profile',
+           'fetch_bottom_crust1', 'fetch_bottom_crust1_transect']
 
 #: Where the model is published: Laske et al.'s page at IGPP. Tried first
 #: although it does not answer (below), so a restored server is preferred to a
@@ -185,7 +184,7 @@ def download_crust1_db(cache_dir=None, *, url: Optional[str] = None,
         try:
             blob = http_get(address, timeout=timeout, verbose=verbose,
                             source='crust1')
-            break
+            break                       # ``address`` is the one that answered
         except DataFetchError as exc:
             failures.append(f"{address}: {exc}")
             log_message('crust1', f"{address} did not answer; trying the next"
@@ -220,7 +219,7 @@ def download_crust1_db(cache_dir=None, *, url: Optional[str] = None,
         digest = hashlib.md5(body).hexdigest()
         if digest != CRUST1_MD5[name]:
             raise DataFetchError(
-                f"{name} from {addresses[0] if not url else url} is not the "
+                f"{name} from {address} is not the "
                 f"published grid: md5 {digest}, expected "
                 f"{CRUST1_MD5[name]}.",
                 remediation="The archive at that address is not CRUST1.0 as "
@@ -266,6 +265,21 @@ def _cell(lat, lon):
     """``(row, col)`` of the 1° cell holding ``(lat, lon)``."""
     return (int(np.clip(89 - np.floor(lat), 0, _NLAT - 1)),
             int(np.clip(np.floor(normalize_lon(lon)) + 180, 0, _NLON - 1)))
+
+
+def _column_identity(lat, lon, *, use_globsed):
+    """What the CRUST1.0 column at ``(lat, lon)`` is built from: its 1° cell
+    and, with ``use_globsed``, the GlobSed node its thickness is read at
+    (``None`` when GlobSed cannot be read, which leaves the native column)."""
+    node = None
+    if use_globsed:
+        from uacpy.data.globsed_local import _grid
+        try:
+            grid = _grid()
+            node = (grid.row(lat), grid.col(lon))
+        except (DataFetchError, ConfigurationError):
+            node = None
+    return _cell(lat, lon), node
 
 
 def _crust1_provenance(lat, lon, *, who, max_distance_km=None):
@@ -384,9 +398,12 @@ def _globsed_thickness(point, *, verbose):
     ``FallbackWarning``: the native column then stands in for the thickness
     the default asked for.
     """
-    from uacpy.data.globsed_local import fetch_sediment_thickness
+    # The grid value alone: the column's 'globsed' record, with the offset
+    # rule, is made once by _bottom_at_point (globsed_node).
+    from uacpy.data.globsed_local import _grid
+    lat, lon = as_coordinate(point)
     try:
-        return fetch_sediment_thickness(point)
+        thickness = float(_grid().thickness(lat, lon))
     except _cache.UnreadableCacheError as exc:
         warnings.warn(
             f"The cached GlobSed grid cannot be read ({exc.message}), so the "
@@ -396,9 +413,12 @@ def _globsed_thickness(point, *, verbose):
             FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
         return None
     except (DataFetchError, ConfigurationError):
+        thickness = float('nan')
+    if not np.isfinite(thickness):
         log_message('crust1', f"GlobSed thickness unavailable at {point}; "
                     "keeping CRUST1.0 native sediment column", verbose=verbose)
         return None
+    return thickness
 
 
 @dataclass(frozen=True, eq=False)
@@ -571,14 +591,28 @@ class _NoWaterLayer(DataFetchError):
     failure propagates."""
 
 
+def _warn_thickness_discarded(where: str, what: str) -> None:
+    """The warning that a sediment thickness met a CRUST1.0 column with no
+    sediment layers: ``where`` names the column(s), ``what`` the thickness."""
+    warnings.warn(
+        f"{where}, so there are no sediment Vp/Vs/density values to build a "
+        f"column from: {what} discarded and the bottom is bare crystalline "
+        f"rock. If the sediment column matters here, build the layers from "
+        f"another source (e.g. uacpy.data.sediment's grain-size backends).",
+        FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
+
+
 def _bottom_at_point(point, *, layer_kw, sediment_thickness=None,
                      use_globsed=True, verbose=False, max_distance_km=None,
-                     who='fetch_bottom_crust1'):
+                     who='fetch_bottom_crust1', discarded=None):
     """One CRUST1.0 column, without the commercial notice.
 
     ``layer_kw`` carries the per-layer keywords of :func:`_layered_from_column`
     (roughness, the four attenuations, ``elastic``), built once per public
     fetch and applied unchanged at every waypoint of a transect.
+    ``discarded``, a list, collects ``(lat, lon)`` of a column whose sediment
+    thickness is discarded instead of warning about it, so a transect gives
+    one counted warning (:func:`_warn_thickness_discarded`).
 
     The notice belongs to a whole fetch, not to each point of one, so the
     transect emits it once and builds its waypoints through here. Suppressing
@@ -613,16 +647,14 @@ def _bottom_at_point(point, *, layer_kw, sediment_thickness=None,
         not _sediment_layer_indices(bnds) and sediment_thickness is not None
         and sediment_thickness >= _MIN_SEDIMENT_M)
     if thickness_discarded:
-        origin = ("the GlobSed total thickness" if globsed_applied
-                  else "the requested sediment_thickness")
-        warnings.warn(
-            f"CRUST1.0 at ({lat:.2f}, {lon:.2f}) has no sediment layers, so "
-            f"there are no sediment Vp/Vs/density values to build a column "
-            f"from: {origin} of {sediment_thickness:g} m is discarded and the "
-            f"bottom is bare crystalline rock. If the sediment column matters "
-            f"here, build the layers from another source (e.g. "
-            f"uacpy.data.sediment's grain-size backends).",
-            FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
+        if discarded is not None:
+            discarded.append((lat, lon))
+        else:
+            origin = ("the GlobSed total thickness" if globsed_applied
+                      else "the requested sediment_thickness")
+            _warn_thickness_discarded(
+                f"CRUST1.0 at ({lat:.2f}, {lon:.2f}) has no sediment layers",
+                f"{origin} of {sediment_thickness:g} m is")
     bottom = _layered_from_column(
         bnds, vp, vs, rho, sediment_thickness=sediment_thickness, **layer_kw)
     # 'globsed' only when the GlobSed value shaped the column; a consulted but
@@ -657,13 +689,15 @@ def fetch_bottom_crust1_transect(start, end, *, n_points=None, max_points=None,
     Each profile rescales its CRUST1.0 sediment column to the local GlobSed
     thickness by default (``use_globsed``); the result carries
     ``.sediment_thickness_source`` (``'globsed'`` if any waypoint used it).
-    ``n_points='auto'`` targets roughly one waypoint per degree of arc —
-    CRUST1.0's native 1° resolution — unlike the probe-and-collapse ``'auto'``
-    of the sample-database bottom fetchers, within the ``max_points`` budget
-    (``None``: 1000, uacpy guidance; a budget below the native count takes
-    that many waypoints, with a ``FallbackWarning``). An explicit
-    ``n_points`` is used as given, and refused when it exceeds an explicit
-    ``max_points``; ``None`` (default) is
+    ``n_points='auto'`` probes ``max_points`` waypoints (``None``: 1000,
+    uacpy guidance) and keeps the two that bracket every change of what a
+    column is built from — its 1° CRUST1.0 cell and, with ``use_globsed``,
+    the GlobSed node its thickness is read at — endpoints anchored: the
+    probe-and-collapse ``'auto'`` of the other bottom transects, so every
+    cell and node the track crosses is read and each change lands within
+    one probe step of where the probe saw it (the ``Bottom`` reads
+    nearest-column). An explicit ``n_points`` is used as given, and refused
+    when it exceeds an explicit ``max_points``; ``None`` (default) is
     :data:`~uacpy.data.sediment.DEFAULT_BOTTOM_TRANSECT_POINTS` (6, uacpy
     guidance), within ``max_points`` when that is set.
 
@@ -672,7 +706,9 @@ def fetch_bottom_crust1_transect(start, end, *, n_points=None, max_points=None,
     1° cell has no water layer (land or grounded ice — a coastal point GEBCO
     puts in water can sit in one) takes the column of the nearest waypoint
     that has one, with a ``FallbackWarning``, as every other bottom transect
-    does; the call raises only when no waypoint has water.
+    does — its record then names its own waypoint, so ``offset_km`` is the
+    distance to the cell it took; the call raises only when no waypoint has
+    water.
     ``max_distance_km`` applies the offset rule at every waypoint, as in
     :func:`fetch_bottom_crust1`.
     """
@@ -683,21 +719,18 @@ def fetch_bottom_crust1_transect(start, end, *, n_points=None, max_points=None,
     n_points = checked_n_points(n_points, 'fetch_bottom_crust1_transect',
                                 allow_auto=True)
     if n_points == 'auto':
-        # CRUST1.0 is a 1-degree cached grid: roughly one waypoint per degree
-        # of arc, within the budget of 'auto'.
-        native = max(2, int(np.degrees(central_angle(start, end))) + 1)
-        n_points = min(native, auto_budget(max_points))
-        if native > n_points:
-            warnings.warn(
-                f"fetch_bottom_crust1_transect: one waypoint per degree needs "
-                f"{native} waypoints; n_points='auto' takes {n_points}, its "
-                f"budget. Raise max_points, or pass an explicit n_points.",
-                FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
+        lats, lons, ranges = geodesic_waypoints(start, end,
+                                                auto_budget(max_points))
+        keep = run_boundary_indices(
+            [_column_identity(la, lo, use_globsed=use_globsed)
+             for la, lo in zip(lats, lons)])
+        lats, lons, ranges = (np.asarray(a)[keep]
+                              for a in (lats, lons, ranges))
     else:
         n_points = checked_explicit_n_points(n_points, max_points,
                                              'fetch_bottom_crust1_transect')
+        lats, lons, ranges = geodesic_waypoints(start, end, n_points)
     _warn_non_commercial()
-    lats, lons, ranges = geodesic_waypoints(start, end, n_points)
     # The notice is emitted once above, for the transect as a whole; the
     # waypoints go through the builder that does not raise it, so no filter
     # window has to be opened over the loop to keep it quiet.
@@ -711,13 +744,21 @@ def fetch_bottom_crust1_transect(start, end, *, n_points=None, max_points=None,
     # error here rather than as a "no water" gap at every waypoint.
     _model()
     profiles = []
+    discarded = []
     for la, lo in zip(lats, lons):
         try:
             profiles.append(_bottom_at_point(
                 (la, lo), layer_kw=layer_kw, use_globsed=use_globsed,
-                max_distance_km=limit, who='fetch_bottom_crust1_transect'))
+                max_distance_km=limit, who='fetch_bottom_crust1_transect',
+                discarded=discarded))
         except _NoWaterLayer:
             profiles.append(None)       # no water layer; filled below
+    if discarded:
+        lat0, lon0 = discarded[0]
+        _warn_thickness_discarded(
+            f"CRUST1.0 has no sediment layers at {len(discarded)} of "
+            f"{len(lats)} waypoints (the first at ({lat0:.2f}, {lon0:.2f}))",
+            "the GlobSed total thickness there is")
     if all(p is None for p in profiles):
         raise DataFetchError(
             "CRUST1.0 has no water layer anywhere along the transect: every "
@@ -725,6 +766,7 @@ def fetch_bottom_crust1_transect(start, end, *, n_points=None, max_points=None,
             remediation="Use an offshore transect, or pick another "
                         "bottom_sources.",
         )
+    gaps = [i for i, p in enumerate(profiles) if p is None]
     profiles, filled = _fill_gaps_from_nearest(profiles, ranges)
     _warn_filled_gaps('CRUST1.0', filled, len(profiles))
     # A filled waypoint shares its neighbour's column object; give each range
@@ -734,6 +776,10 @@ def fetch_bottom_crust1_transect(start, end, *, n_points=None, max_points=None,
         if id(p) in seen:
             profiles[i] = copy.deepcopy(p)
         seen.add(id(p))
+    for i in gaps:
+        halfspace = profiles[i].halfspace
+        halfspace.data_sources = _records_at_waypoint(
+            halfspace.data_sources, (lats[i], lons[i]))
     rdl = Bottom.from_columns(profiles, ranges=np.asarray(ranges))
     rdl.sediment_thickness_source = (
         'globsed' if any(getattr(p, 'sediment_thickness_source', None) == 'globsed'

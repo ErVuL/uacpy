@@ -72,6 +72,11 @@ def _window_pair(who: str, name: str, pair):
             None if high is None else float(high))
 
 
+#: ``(class name, component names)`` the xarray export has said it leaves
+#: out, so the note is given once per process for each.
+_SAID_COMPONENTS_LEFT_OUT: set = set()
+
+
 #: Set while :meth:`Result.to_netcdf` gathers a file's parts: the
 #: components go into groups, so :meth:`Result._identity_attrs` does not
 #: warn that one xarray object leaves them out.
@@ -140,12 +145,6 @@ _UNIVERSAL_METADATA: Dict[str, Tuple[type, str]] = {
         'run_settings, read back as result.run_settings); a result read back '
         'by from_xarray carries the line here.'
     ),
-    # Attached by the shared Field synthesis helpers (``impulse_response`` /
-    # ``synthesize_time_series``), so they are model-independent.
-    'source_model': (
-        str, 'Model that produced the H(f) the time-domain trace was '
-        'synthesised from.'
-    ),
 }
 
 _DOCUMENTED_METADATA: Dict[Tuple[str, str], Tuple[type, str]] = {
@@ -176,15 +175,19 @@ _DOCUMENTED_METADATA: Dict[Tuple[str, str], Tuple[type, str]] = {
         "map k-domain G(k) → r-domain p(r): 'direct_dft', the "
         "trapezoidal-rule matrix-product DFT (there is no FFT on this path)."
     ),
+    # A Scooter run records these two as its settings
+    # (run_settings.source_type, run_settings.engine.knobs[
+    # 'wavenumber_spectrum']); a GreensFunction transform called by hand on a
+    # Scooter .grn has no run record, so its Field carries them.
     ('Scooter', 'source_type'): (
-        str, "Scooter source type passed to GreensFunction.to_field "
+        str, "Source type the hand-called GreensFunction transform took "
         "('point' = point/cylindrical, 'line' = line/Cartesian, 'scaled' = "
         "point with cylindrical spreading removed)."
     ),
     ('Scooter', 'spectrum'): (
         str,
-        "Wavenumber-branch selector the Hankel transform consumed: "
-        "'positive' branch, 'negative' branch, or 'both'."
+        "Wavenumber-branch selector the hand-called GreensFunction "
+        "transform took: 'positive' branch, 'negative' branch, or 'both'."
     ),
     # ───────── SPARC (time-domain FFP) ─────────
     ('SPARC', 'grn_file'): (
@@ -195,8 +198,7 @@ _DOCUMENTED_METADATA: Dict[Tuple[str, str], Tuple[type, str]] = {
     ),
     # Snapshot-mode SPARC attaches the GreensFunction transform keys when
     # the snapshot path computes p(z, r) via time-FFT + Hankel transform.
-    # The ``snapshot_*`` / ``normalize`` / ``absolute_tl_calibrated`` keys
-    # come from :meth:`uacpy.core.results.GreensFunction.snapshot_to_field`,
+    # The ``snapshot_*`` / ``normalize`` keys come from :meth:`uacpy.core.results.GreensFunction.snapshot_to_field`,
     # which users call directly on a .grn (the SPARC wrapper itself runs the
     # time-evolving path); the Field it returns carries the .grn's model.
     ('SPARC', 'transform_method'): (
@@ -227,12 +229,8 @@ _DOCUMENTED_METADATA: Dict[Tuple[str, str], Tuple[type, str]] = {
     ('SPARC', 'normalize'): (
         "str or None", "Source-spectrum deconvolution applied to the "
         "snapshot: 'source' (divide by the spectrum of the source_waveform "
-        "passed) or None (raw field)."
-    ),
-    ('SPARC', 'absolute_tl_calibrated'): (
-        bool, "True when the snapshot was deconvolved by the source "
-        "spectrum, so its TL is on the same absolute scale as "
-        "Scooter / Kraken."
+        "passed; the TL is then on the absolute scale of Scooter / Kraken) "
+        "or None (raw field)."
     ),
     # ───────── Bounce → ReflectionCoefficient ─────────
     ('Bounce', 'brc_file'): (
@@ -240,9 +238,6 @@ _DOCUMENTED_METADATA: Dict[Tuple[str, str], Tuple[type, str]] = {
     ),
     ('Bounce', 'irc_file'): (
         str, '.irc internal-reflection-coefficient file written by Bounce.'
-    ),
-    ('Bounce', 'n_points'): (
-        int, 'Number of angle samples in the reflection-coefficient table.'
     ),
     ('RAM', 'tl_grid_file'): (str, 'tl.grid TL output from Collins backends.'),
     ('RAM', 'tl_line_file'): (
@@ -307,10 +302,6 @@ _DOCUMENTED_METADATA: Dict[Tuple[str, str], Tuple[type, str]] = {
     ('OASR', 'rco_file'): (
         str, 'Complex reflection-coefficient output (.rco).'
     ),
-    ('OASR', 'reflection_type'): (
-        str, "Which reflection coefficient OASR returned: 'P-P' (default), "
-        "'P-SV', 'P-Slow' (Biot only), or 'transmission'."
-    ),
     # ───────── OASP (pulse / broadband transfer function) ─────────
     ('OASP', 'trf_file'): (
         str, 'Transfer-function output (.trf).'
@@ -326,6 +317,14 @@ _DOCUMENTED_METADATA: Dict[Tuple[str, str], Tuple[type, str]] = {
     ),
     ('OASP', 'source_depth'): (
         float, 'Source depth (m) read from the .trf header.'
+    ),
+    # ───────── a file read by hand (a uacpy.io reader: model '') ─────────
+    ('', 'title'): (
+        str, 'Title line of the file header the result was read from.'
+    ),
+    ('', 'fc'): (
+        float, 'OASP carrier (centre) frequency (Hz) read from the .trf '
+               'header (uacpy.io.read_oasp_trf).'
     ),
     # ───────── OASS (reverberation from a rough interface) ─────────
     ('OASS', 'plt_file'): (
@@ -391,14 +390,95 @@ _DOCUMENTED_METADATA: Dict[Tuple[str, str], Tuple[type, str]] = {
 
 def coordinate_axis(name: str, values) -> str:
     """The coordinate ``name`` as a repr axis, in its unit: ``'12 depths
-    5–95 m'``, ``'receiver depth 50 m'``."""
-    word = name.replace('_', ' ')
+    5–95 m'``, ``'receiver depth 50 m'``; a ``_deg`` name reads as its stem
+    (``'91 angles 0–90 deg'``)."""
+    word = name.removesuffix('_deg').replace('_', ' ')
     return axis(values, plural(word), coordinate_unit(name), singular=word)
 
 
 #: A value matches an axis entry within this fraction of the axis span, the
 #: value or 1, whichever is largest (:func:`axis_match_tolerance`).
 _AXIS_MATCH_RTOL = 1e-6
+
+
+def saved_model_source(value):
+    """A ``model_source`` as a save handed it back: ``np.savez`` stores a
+    tuple of records as a 1-D object array (and a lone record as a 0-d
+    one), which is the tuple (the record) again."""
+    if isinstance(value, np.ndarray) and value.dtype == object:
+        return value.item() if value.ndim == 0 else tuple(value.tolist())
+    return value
+
+
+#: How a NetCDF attribute writes a tuple of engine ids (an id holds none).
+_MODEL_SOURCE_ID_SEPARATOR = ', '
+
+
+def source_ids(model_source):
+    """The engine id of ``model_source`` — a record's ``id``, the tuple of
+    the ids of a tuple of records — or ``None``."""
+    records = (model_source if isinstance(model_source, tuple)
+               else (model_source,))
+    ids = tuple(str(r.id) for r in records
+                if getattr(r, 'id', None) is not None)
+    if not ids:
+        return None
+    return ids if isinstance(model_source, tuple) else ids[0]
+
+
+def model_source_id_attr(source_id) -> str:
+    """The NetCDF attribute that writes ``source_id`` (one engine id, or a
+    tuple of them joined by :data:`_MODEL_SOURCE_ID_SEPARATOR`), which
+    :func:`checked_model_source_id` splits back."""
+    return (source_id if isinstance(source_id, str)
+            else _MODEL_SOURCE_ID_SEPARATOR.join(source_id))
+
+
+def checked_model_source_id(value, model_source, who: str):
+    """``model_source_id`` as a result stores it: ``None``, one id, or a
+    tuple of ids (a save's string array or a NetCDF attribute's
+    separator-joined text read back as that tuple); ``None`` when a
+    ``model_source`` is attached, whose ids it then is. Refuses another
+    type, and ids that contradict the attached record(s)."""
+    if isinstance(value, np.ndarray):
+        value = value.item() if value.ndim == 0 else tuple(value.tolist())
+    if isinstance(value, str) and _MODEL_SOURCE_ID_SEPARATOR in value:
+        value = tuple(value.split(_MODEL_SOURCE_ID_SEPARATOR))
+    if isinstance(value, list):
+        value = tuple(value)
+    if value is not None and not (
+            isinstance(value, str) or (
+                isinstance(value, tuple) and value
+                and all(isinstance(v, str) for v in value))):
+        raise ConfigurationError(
+            f"{who}: model_source_id={value!r} must be an engine id (str) "
+            f"or a tuple of them.")
+    if model_source is not None:
+        if value is not None and value != source_ids(model_source):
+            raise ConfigurationError(
+                f"{who}: model_source_id={value!r} contradicts the "
+                f"model_source given, whose id is "
+                f"{source_ids(model_source)!r}.",
+                remediation="Pass one of them: the id is read off the "
+                            "record when the record is attached.")
+        return None
+    return value
+
+
+def joint_model_source(results):
+    """The ``model_source`` of a result derived from ``results``: their
+    engine records in order, a tuple's flattened, each once and ``None``
+    left out — ``None`` when none carries one, the one record when they
+    share it, else the tuple of records."""
+    records = []
+    for result in results:
+        source = getattr(result, 'model_source', None)
+        for record in (source if isinstance(source, tuple) else (source,)):
+            if record is not None and record not in records:
+                records.append(record)
+    if not records:
+        return None
+    return records[0] if len(records) == 1 else tuple(records)
 
 
 def axis_match_tolerance(axis_values, value):
@@ -461,10 +541,23 @@ class Result(DeepCopyMixin, Exportable):
         The phase convention of complex data (:class:`PhaseReference`); an
         unknown value is refused. ``None`` for a result with no phase to
         reference (TL in dB, rays, arrivals).
-    model_source : ModelProvenance, optional
+    model_source : ModelProvenance or tuple of ModelProvenance, optional
         Authorship, licence and citation of the engine that ran
         (:class:`~uacpy.models.provenance.ModelProvenance`), stamped by the
-        model. ``None`` when the engine declares none.
+        model: a record, or a tuple of records for a result derived from
+        several models (:func:`~uacpy.metrics.tl_difference` of two runs),
+        each credited. ``None`` when the engine declares none. A NetCDF
+        file records the id(s) (:attr:`model_source_id`); :meth:`to_dict`
+        keeps the record or the tuple itself.
+    model_source_id : str or tuple of str, optional
+        The engine id(s) of a result whose record is not attached — what
+        :meth:`from_netcdf` reads back, since the record does not travel
+        through a file. The ids are the catalogue's
+        (``uacpy.models.provenance.MODEL_PROVENANCE``: ``'acoustics_toolbox'``,
+        ``'collins_ram'``, …), by which a figure credits the engine; an id the
+        catalogue does not hold is kept and credited by itself. Refused when
+        it contradicts ``model_source``, whose id(s) :attr:`model_source_id`
+        reads instead.
     run_mode : RunMode or str, optional
         The :class:`~uacpy.core.run_settings.RunMode` of the model run this
         result came from, stamped by ``PropagationModel.run`` on every result
@@ -476,7 +569,7 @@ class Result(DeepCopyMixin, Exportable):
         produced by a model run.
     source_level_dB : float, optional
         The drive level of the ``Source`` that produced this result, in dB re
-        1 µPa at 1 m (``Source.source_level_dB``), so
+        1 µPa² m² (``Source.source_level_dB``), so
         :meth:`Field.at_source_level` needs no argument. ``None`` when the
         source stated none.
     source_weights : ndarray, optional
@@ -485,8 +578,8 @@ class Result(DeepCopyMixin, Exportable):
         default. ``None`` on a result no weighted multi-depth run
         produced.
     metadata : dict, optional
-        Model-specific extras no setting states: reader outputs (Bounce's
-        ``n_points``, OAST's ``oast_grid_shape``) and the output-file paths
+        Model-specific extras no setting states: reader outputs (OAST's
+        ``oast_grid_shape``) and the output-file paths
         a pinned ``work_dir`` keeps; the settings a run resolved (RAM's
         grid, Kraken's phase-speed window) are in :attr:`run_settings`. It
         never carries an identity field: a ``metadata`` holding
@@ -523,6 +616,7 @@ class Result(DeepCopyMixin, Exportable):
         frequencies: Optional[Union[float, np.ndarray]] = None,
         phase_reference: Optional[str] = None,
         model_source: Optional[Any] = None,
+        model_source_id: Optional[Union[str, Tuple[str, ...]]] = None,
         run_mode: Optional[str] = None,
         source_level_dB: Optional[float] = None,
         source_weights: Optional[np.ndarray] = None,
@@ -552,11 +646,16 @@ class Result(DeepCopyMixin, Exportable):
         self.run_mode: Optional[str] = run_mode
         self.backend = backend if backend is not None else (model.lower() if model else "")
         # Provenance of the engine that produced this result (a
-        # ``uacpy.models.provenance.ModelProvenance`` or ``None``). Injected centrally
+        # ``uacpy.models.provenance.ModelProvenance``, a tuple of them for a
+        # result derived from several models, or ``None``). Injected centrally
         # by ``models._extract.result_kwargs``; rendered on plots alongside
         # the data-source credit. Mirrors how ``env.data_sources`` carries
         # dataset provenance.
         self.model_source = model_source
+        # The id(s) of an engine whose record is not attached (a result read
+        # from a file); read through the model_source_id property.
+        self._model_source_id = checked_model_source_id(
+            model_source_id, model_source, type(self).__name__)
         # Copy on ingest so a caller mutating their source array (e.g. the
         # ``Source.depths`` a model passed straight through) can't silently
         # corrupt this result.
@@ -617,6 +716,20 @@ class Result(DeepCopyMixin, Exportable):
                     f"ReflectionCoefficient, Field ...).")
             self._components = dict(components)
 
+    @property
+    def model_source_id(self):
+        """The id of the engine behind this result — ``model_source.id``
+        when the record is attached, else the id read from a file (the
+        record does not travel through one) — or a tuple of ids for a result
+        derived from several models (:func:`~uacpy.metrics.tl_difference`
+        of two runs); ``None`` when the result names no engine. Read-only:
+        :meth:`to_netcdf` writes it, :meth:`from_netcdf` reads it back, and
+        a figure credits the engine by it."""
+        source = getattr(self, 'model_source', None)
+        if source is not None:
+            return source_ids(source)
+        return getattr(self, '_model_source_id', None)
+
     #: The names :attr:`components` may carry.
     COMPONENT_NAMES = ('arrivals', 'bounce', 'depth_average', 'mean_field',
                        'native')
@@ -667,6 +780,7 @@ class Result(DeepCopyMixin, Exportable):
             frequencies=self.frequencies,
             phase_reference=self.phase_reference,
             model_source=self.model_source,
+            model_source_id=getattr(self, '_model_source_id', None),
             run_mode=self.run_mode,
             source_level_dB=self.source_level_dB,
             source_weights=self.source_weights,
@@ -693,6 +807,7 @@ class Result(DeepCopyMixin, Exportable):
             'phase_reference': (None if self.phase_reference is None
                                 else PhaseReference(self.phase_reference).value),
             'model_source': self.model_source,
+            'model_source_id': getattr(self, '_model_source_id', None),
             'run_mode': (None if self.run_mode is None
                          else str(getattr(self.run_mode, 'value',
                                           self.run_mode))),
@@ -701,8 +816,8 @@ class Result(DeepCopyMixin, Exportable):
                                else self.source_weights.copy()),
             'metadata': dict(self.metadata),
             # Plain types, like everything else here; from_dict rebuilds it.
-            'run_settings': (None if self._run_settings is None
-                             else self._run_settings.to_dict()),
+            'run_settings': (None if self.run_settings is None
+                             else self.run_settings.to_dict()),
         }
         if self.components:
             out['components'] = {
@@ -714,9 +829,9 @@ class Result(DeepCopyMixin, Exportable):
     #: The identity block :meth:`_identity_dict` writes, which every
     #: result's ``to_dict`` carries and its ``from_dict`` therefore requires.
     _IDENTITY_KEYS = ('model', 'backend', 'source_depths', 'frequencies',
-                      'phase_reference', 'model_source', 'run_mode',
-                      'source_level_dB', 'source_weights', 'metadata',
-                      'run_settings')
+                      'phase_reference', 'model_source', 'model_source_id',
+                      'run_mode', 'source_level_dB', 'source_weights',
+                      'metadata', 'run_settings')
 
     @classmethod
     def _unwrap_saved(cls, d, payload=(), required=(),
@@ -769,7 +884,8 @@ class Result(DeepCopyMixin, Exportable):
             source_depths=d.get('source_depths'),
             frequencies=d.get('frequencies'),
             phase_reference=phase_reference,
-            model_source=d.get('model_source'),
+            model_source=saved_model_source(d.get('model_source')),
+            model_source_id=d.get('model_source_id'),
             run_mode=d.get('run_mode'),
             **source,
             metadata=metadata or None,
@@ -808,20 +924,28 @@ class Result(DeepCopyMixin, Exportable):
         if self.source_depths.size:
             attrs['source_depths'] = np.asarray(self.source_depths,
                                                 dtype=float)
-        source_id = getattr(self.model_source, 'id', None)
+        source_id = self.model_source_id
         if source_id is not None:
-            attrs['model_source_id'] = str(source_id)
+            attrs['model_source_id'] = model_source_id_attr(source_id)
         if self.run_settings is not None:
             import json
             attrs['run_settings'] = json.dumps(
                 _to_json(self.run_settings.to_dict()))
             attrs['run_settings_summary'] = self.run_settings.summary()
-        if self.components and not _WRITING_GROUPS.get():
+        names = tuple(sorted(self.components))
+        said = (type(self).__name__, names)
+        if (names and not _WRITING_GROUPS.get()
+                and said not in _SAID_COMPONENTS_LEFT_OUT):
+            # A routine export note: said once per process for each class
+            # and set of components.
+            _SAID_COMPONENTS_LEFT_OUT.add(said)
             warnings.warn(
-                f"{type(self).__name__}: components {sorted(self.components)} "
-                f"are not held by one xarray object; to_netcdf() writes each "
-                f"as a NetCDF group and from_netcdf() reads them back, and "
-                f"to_dict() nests them.",
+                f"{type(self).__name__}: components {list(names)} are not "
+                f"held by one xarray object, so this export leaves them out; "
+                f"read each as result.components[{names[0]!r}], "
+                f"to_netcdf() writes each as a NetCDF group and "
+                f"from_netcdf() reads them back, and to_dict() nests them. "
+                f"Said once per process.",
                 FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
         return attrs
 
@@ -1034,10 +1158,9 @@ class Result(DeepCopyMixin, Exportable):
         :meth:`_export_attrs` wrote: the source identity
         (``source_level_dB``, ``source_weights``), ``metadata`` every other
         attr outside ``reserved``, the encoded entries restored
-        (:func:`decode_attrs`), with the engine recorded by id as
-        ``metadata['model_source_id']``, since the engine object does not
-        travel through a file, and the ``run_settings`` record rebuilt from
-        its JSON."""
+        (:func:`decode_attrs`), the engine by its id(s) as
+        ``model_source_id``, since the engine record does not travel through
+        a file, and the ``run_settings`` record rebuilt from its JSON."""
         metadata = decode_attrs(
             attrs, (*cls._IDENTITY_ATTRS, *cls._FILE_ATTRS, *reserved))
         source = {tag: metadata.pop(tag, None)
@@ -1046,8 +1169,6 @@ class Result(DeepCopyMixin, Exportable):
         # weights are one per source depth.
         if source['source_weights'] is not None:
             source['source_weights'] = np.atleast_1d(source['source_weights'])
-        if 'model_source_id' in attrs:
-            metadata['model_source_id'] = attrs['model_source_id']
         phase_reference = attrs.get('phase_reference')
         if phase_reference in {m.value for m in PhaseReference}:
             phase_reference = PhaseReference(phase_reference)
@@ -1060,6 +1181,7 @@ class Result(DeepCopyMixin, Exportable):
             model=str(attrs.get('model', '')),
             backend=(str(attrs['backend']) if attrs.get('backend') else None),
             phase_reference=phase_reference,
+            model_source_id=attrs.get('model_source_id'),
             run_mode=attrs.get('run_mode'),
             frequencies=attrs.get('frequencies'),
             source_depths=attrs.get('source_depths'),
@@ -1120,14 +1242,15 @@ class Result(DeepCopyMixin, Exportable):
 
         For each key, return the runtime value type, the documented
         expected type (if uacpy knows about it), and a one-line
-        description. ``Bounce``'s ``'n_points'`` lookup, for example::
+        description. ``Bounce``'s ``'brc_file'`` lookup (a pinned
+        ``work_dir`` keeps the file), for example::
 
             ref = Bounce(work_dir=tmp).run(env, src, rcv)
-            ref.list_metadata()['n_points']
-            # {'value_type': 'int',
-            #  'documented_type': 'int',
-            #  'description': 'Number of angle samples in the '
-            #                 'reflection-coefficient table.'}
+            ref.list_metadata()['brc_file']
+            # {'value_type': 'str',
+            #  'documented_type': 'str',
+            #  'description': '.brc bottom-reflection-coefficient file '
+            #                 'written by Bounce.'}
 
         Undocumented keys still appear (with ``documented_type=None``
         and ``description=None``) so callers can see everything the

@@ -43,7 +43,7 @@ env = uacpy.Environment(name='Shelf', bathymetry=50.0,
                         bottom='sand', absorption=uacpy.Thorp())
 ranges = np.linspace(10.0, 6000.0, 160)
 receiver = uacpy.Receiver(depths=np.linspace(5.0, 45.0, 9), ranges=ranges)
-model = uacpy.Bellhop()
+model = uacpy.Bellhop(backend='fortran')
 # the 1/df = 0.5 s record must hold the pulse and every path to 6 km
 arrivals = model.run(env, uacpy.Source(depths=SOURCE_DEPTH, frequencies=1500.0),
                      uacpy.Receiver(depths=[RECEIVER_DEPTH], ranges=[ranges[-1]]),
@@ -129,8 +129,7 @@ for k, t_i in zip(shot, (stretch - stretch[0]) / SPEED):
     trace = np.asarray(traces.data)[0, k]
     start = int(round((t_i + times[0]) * rate))
     record[start:start + trace.size] += trace
-running = cumulative_sound_exposure_level(record, rate, step=1.0,
-                                          weighting='VHF')
+running = cumulative_sound_exposure_level(record, rate, weighting='VHF')
 per_shot = np.asarray(H_heard.sound_exposure_level(
     source_waveform=waveform, sample_rate=fs, weighting='VHF').data)[0, shot]
 coarse = track_exposure(np.asarray(single['VHF'].at(depth=RECEIVER_DEPTH).data),

@@ -39,8 +39,7 @@ qam = comms.ber_sweep("16qam", ebn0, 200000, rng=rng)
 channel = comms.multipath_channel([1.0, 0.6, 0.3], [0.0, 1 / fs, 2 / fs], sample_rate=fs)
 raw = comms.simulate_link("qpsk", 16.0, 40000, channel=channel, rng=rng)
 equalized = comms.simulate_link("qpsk", 16.0, 40000, channel=channel,
-                                equalizer=comms.DFE(n_ff=12, n_fb=6,
-                                                    forget=0.995), rng=rng)
+                                equalizer=comms.DFE(forget=0.995), rng=rng)
 print(f"  ISI QPSK @16 dB : raw BER {raw.ber:.2e} → DFE BER "
       f"{equalized.ber:.2e}, final MSE "
       f"{10 * np.log10(equalized.mse[-2000:].mean()):.1f} dB")
@@ -57,8 +56,7 @@ arrivals = uacpy.Arrivals(
 taps = arrivals.channel_taps(2000.0, fc=12000.0, normalize=True)
 modelled = comms.simulate_link("qpsk", 16.0, 40000, channel=taps, rng=rng)
 modelled_dfe = comms.simulate_link("qpsk", 16.0, 40000, channel=taps,
-                                   equalizer=comms.DFE(n_ff=12, n_fb=6,
-                                                       forget=0.995), rng=rng)
+                                   equalizer=comms.DFE(forget=0.995), rng=rng)
 print(f"  modelled channel: {arrivals.channel_regime(2000.0)}; "
       f"raw BER {modelled.ber:.2e} → DFE BER {modelled_dfe.ber:.2e}")
 
@@ -111,7 +109,7 @@ spreading_code = comms.m_sequence(5, [5, 2])
 print(f"  DSSS            : N={spreading_code.size}, spreading gain "
       f"{comms.spreading_gain_dB(spreading_code):.1f} dB")
 
-janus_bits = comms.JanusPacket(class_id=16, app_type=0).to_bits()
+janus_bits = comms.JanusPacket().to_bits()
 janus_wav = comms.janus_modulate(janus_bits, sample_rate=48000.0)
 out_bits, crc_ok = comms.janus_demodulate(
     comms.awgn(janus_wav, 12.0, rng=rng).real, 48000.0)

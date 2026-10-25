@@ -515,8 +515,8 @@ class TestNormalisationRunsIntoTheHalfSpace:
         expected = (c['omega'] / modes.k.real) * ratio
         np.testing.assert_allclose(-out.k.imag, expected, rtol=1e-9)
 
-    def test_the_tail_is_what_the_water_only_denominator_was_missing(self):
-        """The pre-fix value divided by the corrected one is exactly
+    def test_the_tail_is_what_a_water_only_denominator_leaves_out(self):
+        """A water-only normalisation's value divided by the full one is exactly
         (I_water + tail)/I_water — the ratio of the two normalisations, with
         nothing else moving."""
         modes, z, phi, gamma, c = _exact_pekeris()
@@ -768,7 +768,7 @@ class TestANearCutoffModeGetsItsBottomTermUnjudged:
     """``with_attenuation`` adds the seabed tail ``psi(D)²/(2 gamma rho_b)`` to
     the normalisation however weakly a trapped mode is bound: the term is the
     closed form's (JKPS §5.9.1), and no warning judges the eigenvalue the
-    mode solver returned (ruling 20, engines give what they give). A leaky
+    mode solver returned (engines give what they give). A leaky
     mode has no such term and is named leaky.
 
     The fixtures use a depth-independent mode shape, which makes the balance
@@ -1045,21 +1045,21 @@ class TestTheGrazingAngleHasOneHomeAndOneGuard:
         return Modes(k=k, phi=phi, depths=z, frequencies=100.0, model='Test')
 
     def test_a_mode_below_the_reference_speed_has_no_angle(self):
-        a = self._modes().grazing_angles(1500.0)
+        a = self._modes().grazing_angles_deg(1500.0)
         assert np.isfinite(a[0]) and np.isfinite(a[1])
         assert np.isnan(a[2]), 'an evanescent mode must not be clipped to 0 deg'
 
     def test_the_angle_is_arccos_of_the_speed_ratio(self):
         m = self._modes()
         speeds = np.asarray(m.phase_speeds, dtype=float)
-        a = m.grazing_angles(1500.0)
+        a = m.grazing_angles_deg(1500.0)
         np.testing.assert_allclose(
             a[0], np.degrees(np.arccos(1500.0 / speeds[0])), rtol=1e-12)
 
     def test_a_non_positive_reference_speed_is_refused(self):
         from uacpy.core.exceptions import ConfigurationError
         with pytest.raises(ConfigurationError, match='must be > 0'):
-            self._modes().grazing_angles(0.0)
+            self._modes().grazing_angles_deg(0.0)
 
 
 def test_the_dropped_mode_warning_can_actually_be_emitted():
@@ -1099,17 +1099,21 @@ def _excitation_modes(**kw):
 
 
 def test_mode_excitation_refuses_a_keyword_it_does_not_use():
-    """A misspelt or styling keyword raises rather than drawing the default
-    figure without a word."""
+    """A misspelt keyword raises rather than drawing the default figure
+    without a word; a style keyword of the stems is drawn."""
     import matplotlib
     matplotlib.use('Agg')
     import uacpy
+    from uacpy.core.exceptions import ConfigurationError
     from uacpy.plot import plot_mode_excitation
 
     src = uacpy.Source(depths=50.0, frequencies=100.0)
     pattern = _excitation_modes().excitation_pattern(src, sound_speed=1500.0)
-    with pytest.raises(TypeError, match='totally_bogus'):
+    with pytest.raises(ConfigurationError, match='totally_bogus'):
         plot_mode_excitation(pattern, totally_bogus=3)
+    import matplotlib.pyplot as plt
+    fig, ax = plot_mode_excitation(pattern, alpha=0.5)
+    plt.close(fig)
 
 
 def test_mode_excitation_credits_its_model_in_any_figure():
@@ -1292,7 +1296,7 @@ def test_the_modal_sum_method_is_named_for_the_pressure_it_returns():
 def test_the_modal_sum_carries_the_phase_reference_of_the_kraken_field():
     """The sum is written in AT's travelling-wave convention, the one
     Kraken's COHERENT_TL field is stamped with; unstamped, the same numbers
-    read as phase-less to every consumer keyed on the tag (ARCH-5)."""
+    read as phase-less to every consumer keyed on the tag."""
     m = _excitation_modes()
     f = m.modal_pressure_field(source_depth=37.0, receiver_depths=[20.0],
                                ranges=[1000.0])

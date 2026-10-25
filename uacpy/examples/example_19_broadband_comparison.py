@@ -12,11 +12,12 @@ Three things make the comparison fair:
 * ONE seabed object, passed to every model. Leaving `bottom=` off would fall
   back to the Environment default for some models while others got an explicit
   half-space — they would then be solving different waveguides.
-* ONE frequency grid, 50-150 Hz at df = 1 Hz. Fine df matters twice over: a
-  coarse grid produces periodic replicas of the impulse response before the
-  geometric arrival when the IFFT window exceeds 1/df, and the Pekeris guide is
-  dispersive, so slower modal group velocities arrive after the first arrival
-  and build a real coda that df has to resolve. The RAM backends size their
+* ONE frequency grid, 50-150 Hz at df = 1 Hz. Fine df matters twice over: the
+  IFFT record is 1/df long, and a response that outlasts it wraps around as
+  replicas before the geometric arrival (JKPS §8.2.1.3: the window must hold
+  the entire transient response), and the Pekeris guide is dispersive, so
+  slower modal group velocities arrive after the first arrival and build a
+  real coda that df has to resolve. The RAM backends size their
   grid from (Q, T) and the rest from the frequencies array; both land here.
 * SPARC is the stated exception: it accepts only vacuum/rigid boundaries and
   refuses the half-space, so it runs over the same water with a rigid floor
@@ -47,7 +48,6 @@ plot.compare(value='magnitude'/'phase')
 """
 
 import os
-import warnings
 from pathlib import Path
 
 import numpy as np
@@ -59,8 +59,7 @@ OUT = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
            or Path(__file__).parent / 'output')
 OUT.mkdir(parents=True, exist_ok=True)
 
-seabed = uacpy.BoundaryProperties(acoustic_type='half-space',
-                                  sound_speed=1600.0, density=1.5,
+seabed = uacpy.BoundaryProperties(sound_speed=1600.0, density=1.5,
                                   attenuation=0.5)
 env = uacpy.Environment(name='Pekeris waveguide', bathymetry=100, ssp=1500,
                         bottom=seabed)
@@ -86,29 +85,20 @@ fields = {
         ('Kraken', uacpy.Kraken()),
     )
 }
-# OASP rebuilds an equispaced grid of its own, so its sweep bounds go on the
-# constructor. It needs the OASES binaries; without them the comparison runs
-# on the other models.
-# OASP returns its own FFT ladder rather than the requested list and says so;
-# that notice is printed.
+# OASP (needs the OASES binaries) builds its own FFT ladder from the
+# constructor's sweep bounds and says so in a notice
 try:
-    with warnings.catch_warnings(record=True) as caught:
-        fields['OASP'] = uacpy.OASP(
-            n_time_samples=512, freq_max=float(frequencies[-1]),
-            freq_min=float(frequencies[0])).run(
-            env, source, receiver, run_mode=uacpy.RunMode.BROADBAND,
-            frequencies=frequencies)
-    for warning in caught:
-        print(f"  noted: {str(warning.message).splitlines()[0]}")
+    fields['OASP'] = uacpy.OASP(
+        n_time_samples=512, freq_max=float(frequencies[-1]),
+        freq_min=float(frequencies[0])).run(
+        env, source, receiver, run_mode=uacpy.RunMode.BROADBAND,
+        frequencies=frequencies)
 except uacpy.ExecutableNotFoundError:
     print("  OASP skipped: OASES executable not found (./install.sh --oases yes)")
 
-# The RAM dispatcher routes by environment: fluid Pekeris + flat surface →
-# mpiramS; the same fluid Pekeris carrying a flat z=0 altimetry line →
-# ramsurf1.5 (the altimetry only selects the code path); backend='ramgeo'
-# forces the third. Only the broadband window (Q, T) is supplied — dr and dz
-# come from the Lytaev optimizer. q_factor=2, record_duration=1 give fc ± 50 Hz at df = 1 Hz, the
-# same grid as the frequencies array above.
+# Three RAM backends: the flat surface routes to mpiramS, a flat altimetry line
+# to ramsurf1.5, backend='ramgeo' forces the third; (Q, T) = (2, 1 s) gives
+# fc ± 50 Hz at df = 1 Hz, the grid above
 flat_env = env
 altimetry_env = uacpy.Environment(name='Pekeris-fluid-altimetry',
                                   bathymetry=env.depth, ssp=1500.0,
@@ -127,9 +117,8 @@ for name, field in fields.items():
     print(f"  {name:18s} H{field.data.shape} over "
           f"{field.frequencies[0]:.0f}-{field.frequencies[-1]:.0f} Hz")
 
-# SPARC marches time directly. n_time_samples sets the output rate over the record output_duration:
-# 4800 over 4 s is 1200 Hz (Nyquist 600 Hz), above the 200 Hz top of the source
-# band. 1001 would give 250 Hz and alias p(t).
+# SPARC marches time directly: 4800 samples over 4 s is 1200 Hz, above twice
+# the 200 Hz top of the source band
 sparc_receiver = uacpy.Receiver(depths=np.array([50.0]),
                                 ranges=np.linspace(500, 5000, 5))
 rigid_floor_env = uacpy.Environment(
@@ -160,13 +149,8 @@ fig, (ax_mag, ax_phase) = plt.subplots(2, 1, figsize=(11, 8), sharex=True,
                                        gridspec_kw={'hspace': 0.25})
 uacpy.plot.compare(spectra, labels=list(fields), value='magnitude', ax=ax_mag,
                    title='Magnitude |H(f)|')
-# The RAW phase cannot be read on this grid, for any model. The bulk travel
-# time is r/c0 = 3.3 s, and a phase sampled every df Hz is unambiguous only for
-# delays under 1/(2·df) — 0.5 s at this 1 Hz grid — so every curve would be
-# aliased, each model by its own sampling. (OASP rebuilds a finer grid of its
-# own, so it aliases differently and merely LOOKS like different physics.)
-# remove_delay takes r/c from each field's own range and leaves the multipath
-# residual, which the grid does resolve: all seven then agree.
+# The raw phase of the 3.3 s bulk delay is aliased on a 1 Hz grid; remove_delay
+# takes r/c out first (docs/guide/results.md, remove_delay)
 compensated = [spectrum.remove_delay(sound_speed=1500.0)
                for spectrum in spectra]
 uacpy.plot.compare(compensated, labels=list(fields), value='phase',
@@ -230,7 +214,7 @@ uacpy.plot.plot_waveform(chirp, fs, ax_tx, time_unit='ms', color='k',
                                f'{chirp_duration * 1000:.0f} ms')
 uacpy.plot.plot_waveform(
     chirp_response.at(depth=TARGET_DEPTH, range=TARGET_RANGE).data, fs, ax_rx,
-    t0=float(chirp_response.times[0]), time_unit='ms', color='b',
+    t_start=float(chirp_response.times[0]), time_unit='ms', color='b',
     linewidth=0.8,
     title=f'Received: Bellhop delay-and-sum at {TARGET_DEPTH:.0f} m, '
           f'{TARGET_RANGE / 1000:.0f} km')

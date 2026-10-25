@@ -128,13 +128,13 @@ def test_an_object_with_no_sources_is_refused_in_the_callers_name(call):
 
 
 def test_a_model_is_refused_as_carrying_no_data_sources():
-    """A model's ``.provenance`` is its engine's record, not a dataset's:
+    """A model's ``.model_source`` is its engine's record, not a dataset's:
     citations() points at the model's ``.citation`` instead of reading it as
     an unknown source id."""
     import uacpy
     with pytest.raises(ConfigurationError,
-                       match='citations: a Scooter carries no data sources; '
-                             'its .provenance is a ModelProvenance') as caught:
+                       match="citations: a Scooter carries no data sources; "
+                             "its .model_source is the engine's record") as caught:
         sources.citations(uacpy.Scooter())
     assert '.citation' in str(caught.value)
 
@@ -260,9 +260,9 @@ class TestEveryPublicHelperOfTheDataLayerIsReachableFromThePackage:
 
         # Pierson-Moskowitz: Hs = 0.0214 U² (U in m/s), so the inverse
         # returns that U, in knots.
-        from uacpy.core.units import ms_to_knots
+        from uacpy.core.units import mps_to_knots
         assert uacpy.data.hs_to_pm_wind(0.0214 * 10.0 ** 2) == pytest.approx(
-            ms_to_knots(10.0))
+            mps_to_knots(10.0))
         assert uacpy.data.hs_to_pm_wind(0.0) == pytest.approx(0.0)
 
     def test_a_measured_density_inverts_to_the_grain_size_that_explains_it(self):
@@ -370,6 +370,29 @@ class TestProvenanceIsData:
             self._prov().offset_km)
         assert table['citation'].iloc[1] == model_provenance(
             'acoustics_toolbox').citation_for('Bellhop')
+
+    def test_a_result_of_several_models_has_one_engine_row_each(self):
+        """A tl_difference carries the tuple of both runs' records; the
+        table lists each engine."""
+        pytest.importorskip('pandas')
+        import numpy as np
+        from uacpy.core.results import Field
+        from uacpy.data import provenance_table
+        from uacpy.metrics import tl_difference
+        from uacpy.models.provenance import model_provenance
+
+        def run(model, source_id):
+            return Field(data=np.full((1, 2), 60.0),
+                         coords={'depth': np.array([10.0]),
+                                 'range': np.array([100.0, 200.0])},
+                         unit='dB', model=model,
+                         model_source=model_provenance(source_id))
+
+        table = provenance_table(tl_difference(run('Bellhop',
+                                                   'acoustics_toolbox'),
+                                               run('RAM', 'collins_ram')))
+        assert table['kind'].tolist() == ['engine', 'engine']
+        assert table['id'].tolist() == ['acoustics_toolbox', 'collins_ram']
 
 
 
@@ -502,3 +525,13 @@ def test_a_sparse_sources_warning_names_its_kind_of_point(fetcher, kind):
                             rf'4\.50 E, 78\.3 km from the requested point '
                             rf'\(43\.20 N, 4\.60 E\)'):
         _geo.checked_offset(prov, who='probe', warn_km=10.0)
+
+
+# ── data_sources=None is no provenance ────────────────────────────────────────
+
+def test_coerce_data_sources_none_is_empty_provenance():
+    """``data_sources=None`` means no provenance and coerces to ``()``,
+    like an empty sequence."""
+    from uacpy.core._provenance import coerce_data_sources
+    assert coerce_data_sources(None, "X") == ()
+    assert coerce_data_sources((), "X") == ()

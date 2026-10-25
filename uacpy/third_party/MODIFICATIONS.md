@@ -410,10 +410,10 @@ the `g0` factor at the end of each `solve` step bakes
 factored-out-carrier convention that holds for the fluid codes.
 
 Every Collins launch reads `pcomplex.bin` via `read_pcomplex_grid`
-(`uacpy.models.ram.collins.read_collins_grid`): one launch for narrowband
-`COHERENT_TL` (`ram.collins.assemble_collins_tl_field`), and one per frequency
+(`uacpy.models.ram._collins.read_collins_grid`): one launch for narrowband
+`COHERENT_TL` (`ram._collins.assemble_collins_tl_field`), and one per frequency
 of the Q/T-derived vector for `BROADBAND` / `TIME_SERIES`
-(`ram.collins.assemble_collins_band_field` stacks them into a broadband `Field`,
+(`ram._collins.assemble_collins_band_field` stacks them into a broadband `Field`,
 complex `data` over `coords={depth, range, frequency}`). Every Collins-backend
 run returns complex pressure, so a binary built from unpatched sources
 does not degrade to real TL — it fails outright, with the wrapper
@@ -464,7 +464,7 @@ quiet-oceans, only `rams0.5.f` (below) carries a uacpy dimension patch.
 Upstream's own bounds checks (`Need to increase parameter …`,
 `ramsurf1.5.f:123-134`) are left as they are: their conditions are written
 against `nz+2` / `np` / `i`, so they keep working at the larger dimensions and
-still stop the run rather than overrun. `uacpy.models.ram.collins._COLLINS_ARRAY_LIMITS`
+still stop the run rather than overrun. `uacpy.models.ram._collins._COLLINS_ARRAY_LIMITS`
 carries the matching per-backend limit and `tests/test_ram_backends.py` asserts
 the two agree by parsing these guard expressions out of the source.
 
@@ -508,7 +508,7 @@ footprint; single-precision accounting would halve both figures.
 
 The bounds-check condition is `2*nz+4`, not the `nz+2` its siblings use —
 copying theirs would have understated rams' capacity by 2×.
-`uacpy.models.ram.collins._COLLINS_ARRAY_LIMITS` carries the same per-backend rate,
+`uacpy.models.ram._collins._COLLINS_ARRAY_LIMITS` carries the same per-backend rate,
 and `tests/test_ram_backends.py` asserts the two agree by parsing these
 guard expressions out of the sources.
 
@@ -1199,7 +1199,7 @@ address at or below the old `:295` moved down by eight.
 `real(kind=wp2)` parameter held `8.3333335816860199E-02` instead of
 `1/12 = 8.3333333333333329E-02` (3.0e-8 relative, on the `k²` mass terms of
 every tridiagonal row). Collins computes it in the working precision
-(`doc/RAM.ORIG/ram1.5.f:110`).
+(`doc/RAM.ORIG/ram1.5.f:243`).
 
 ```diff
 -real(kind=wp2), parameter :: dfact=0.0833333333333333  !  dfact=twelfth
@@ -1699,7 +1699,7 @@ Measured (75 Hz, single frequency, iso 1500 m/s, `dz=1 dr=10 np=4`, seafloor
 100 → 200 m over 1.5 km, outputs at 1/2/3 km) against the same deck padded
 to 4 km: before, `psif` differed by 0 / 31 % / 31 % of its peak at the three
 ranges; after, by exactly 0. The padded deck itself is byte-identical before
-and after. uacpy never reached the defect — `ram.mpirams.prepare_bathymetry` pads
+and after. uacpy never reached the defect — `ram._mpirams.prepare_bathymetry` pads
 every table to the last receiver range, which is why that padding is
 load-bearing — and `tests/test_mpirams_bathymetry_extension.py` now drives
 the binary on the unpadded deck directly.

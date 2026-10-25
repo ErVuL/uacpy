@@ -20,7 +20,8 @@ import numpy as np
 from uacpy._log import log_message
 from uacpy.core.exceptions import DataFetchError
 from uacpy.data import _cache
-from uacpy.core.geo import as_coordinate, normalize_lon
+from uacpy.core.geo import as_coordinate
+from uacpy.data._geo import periodic_lon_index
 from uacpy.data._http import fetch_file
 from uacpy.core.geo import parse_date
 
@@ -165,13 +166,9 @@ class _Climatology:
         row = int(np.clip(round((lat - self._lat0) / self._dlat),
                           0, self.lat.size - 1))
         # NBS serves longitude on [0, 360) (0 → 359.75 at 0.25°) and the cache
-        # keeps that axis, so wrap the query into it before indexing (the same
-        # modulo _netcdf.NetcdfGrid.col applies). Latitude is south-up.
-        lon = self._lon0 + ((normalize_lon(lon) - self._lon0) % 360.0)
-        # The axis spans a full 360 deg, so the index wraps: the half-cell
-        # west of the origin belongs to column 0, not the last column
-        # (same rule as _netcdf.NetcdfGrid.col).
-        col = int(round((lon - self._lon0) / self._dlon)) % self.lon.size
+        # keeps that full-360° axis: the query wraps into it, as on every
+        # periodic grid (_netcdf.NetcdfGrid.col). Latitude is south-up.
+        col = periodic_lon_index(lon, self._lon0, self._dlon, self.lon.size)
         return row, col
 
 

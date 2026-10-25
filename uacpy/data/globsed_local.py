@@ -32,7 +32,6 @@ GLOBSED_URL = ('https://www.ncei.noaa.gov/data/oceans/archive/arc0231/0305030/'
                '1.1/data/0-data/GlobSed/GlobSed_package3/GlobSed-v3.nc')
 
 
-
 def download_globsed_db(cache_dir=None, *, url: Optional[str] = None,
                         timeout=300.0, verbose=False):
     """Download the GlobSed v3 sediment-thickness grid into the cache.

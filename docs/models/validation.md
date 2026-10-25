@@ -223,12 +223,15 @@ holds every builder to it.
 
 ### 3.1 ASA upslope wedge, 25 Hz
 
-Isovelocity water 200 m deep shoaling to the apex at 4 km over a 1700 m/s,
+Isovelocity water 200 m deep shoaling to 0.1 m at 4 km (the apex itself is a
+zero-depth column, which `Bathymetry` refuses) over a 1700 m/s,
 density 1.5 bottom with 0.5 dB/wavelength; source 100 m, receivers 30 and
 150 m. Reference: COUPLE07 Test Case 2, `benchmarks/asa_wedge_25hz_couple07.txt`;
 the same wedge is Fig. 6.8 of *Computational Ocean Acoustics*. The table's
 two deep nulls at 30 m sit at 1.16 and 1.87 km
 (`test_benchmarks_published.py::test_the_asa_wedge_reference_table_places_the_published_nulls`).
+`compare_models(..., seabed='line')` draws each seafloor as a line, to see the
+beams leaving the wedge.
 
 | Engine | RMS 30 m / 150 m | Bound | Null control | Test |
 |---|---|---|---|---|
@@ -329,6 +332,21 @@ COUPLE makes `1/c²` linear between the listed points, and Kraken fed the same
 points `c`-linear sat 3.81 / 3.72 dB median off at 150 / 700 m where
 `1/c²`-linear gives 0.101 / 0.153 dB
 (`benchmarks/pe_workshop_4c_25hz_couple07.txt`). The engine tests here are marked `slow`.
+
+The reference solves its distributed input, which departs from the stated
+problem at two points; the engines below solve the stated problem. COUPLE07's
+Test Case 4 deck (`test4.dat`) gives the sediment top at 159.502 km as
+1496.89 m/s, where the stated rule (0.975 × the 1514.76 m/s seafloor water
+speed, COUPLE07's own Test Case 4 description) gives 1476.89 m/s (its base,
+1927.34 m/s, follows the rule), and the sediment base and the half-space
+below it at 168.847 km as 1915.53 m/s where the rule gives 1914.53 m/s. The table is COUPLE07's output on
+that deck, as distributed (`benchmarks/pe_workshop_4c_25hz_couple07.txt`,
+whose header states both points and the measurement). Measured with RAM's
+automatic grid at 150 m:
+building the 159.502 km column with the deck's speeds moves the 5 km averages
+0.46 dB RMS over the slope and 0.79 dB RMS over the shelf (mean −0.78 dB), and
+against the table the slope / shelf RMS read 0.640 / 0.332 dB instead of the
+0.457 / 0.547 dB below; the 168.847 km base moves them under 0.01 dB.
 
 | Engine | Flat 5-150 km, median / p90 at 150 m and 700 m | Slope / shelf RMS at 150 m | Bounds (flat median, flat p90, slope, shelf) | Test |
 |---|---|---|---|---|

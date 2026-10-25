@@ -72,6 +72,27 @@ def _default_noverlap(window, nperseg: int) -> int:
     return nperseg // 2
 
 
+def _welch_noverlap(noverlap, window, nperseg: int, who: str) -> int:
+    """The ``noverlap`` a Welch segmentation of ``nperseg`` samples hands
+    scipy, the one rule every Welch-based estimator uses: unset (``None``),
+    :func:`_default_noverlap`; given, from 0 to ``nperseg - 1`` samples, and
+    refused otherwise — a negative overlap leaves gaps between the segments
+    (scipy runs it silently) and one of ``nperseg`` or more never advances
+    (scipy refuses it untyped)."""
+    if noverlap is None:
+        return _default_noverlap(window, nperseg)
+    if not 0 <= int(noverlap) < int(nperseg):
+        raise ConfigurationError(
+            f"{who}: noverlap={noverlap} must be from 0 to nperseg - 1 = "
+            f"{int(nperseg) - 1} samples: a negative overlap leaves gaps "
+            f"between the segments, and one of nperseg or more never "
+            f"advances.",
+            remediation=(f"Pass noverlap={int(nperseg) - 1} or less, or "
+                         f"leave it unset for the window's overlap "
+                         f"({_default_noverlap(window, nperseg)} samples)."))
+    return int(noverlap)
+
+
 def _welch_nperseg(nperseg, window, n, who, *, span="the record"):
     """The ``nperseg`` a Welch segmentation hands scipy on ``span``, ``n``
     samples long, the one rule every Welch-based estimator uses.
@@ -113,7 +134,7 @@ def _welch_nperseg(nperseg, window, n, who, *, span="the record"):
     return int(nperseg)
 
 
-def _taper(name, n: int, *, who: str) -> np.ndarray:
+def _taper(name, n: int, *, who: str, given: bool = False) -> np.ndarray:
     """Window of ``n`` samples, shared by the tone extractor, the tone burst
     and the IFFT synthesis.
 
@@ -125,9 +146,12 @@ def _taper(name, n: int, *, who: str) -> np.ndarray:
 
     ``name`` is one of :data:`_WINDOWS`; each caller resolves its own
     ``window=None`` to its documented default first, so ``None`` is refused
-    here. Returns a flat window for ``'boxcar'``, and for a span too short to
-    keep an interior (warning in that case). ``'tukey'`` is scipy's tapered
-    cosine with ``alpha = 0.5`` (half the span tapered, uacpy guidance).
+    here. Returns a flat window for ``'boxcar'``. On a span too short to
+    keep an interior, a window the caller's user set (``given``) is refused,
+    naming the minimum — replacing it would override a user value — and a
+    derived default falls back to no taper with a warning. ``'tukey'`` is
+    scipy's tapered cosine with ``alpha = 0.5`` (half the span tapered,
+    uacpy guidance).
 
     The two callers sit at different depths — the tone extractor is one frame
     below its public method, the synthesis planner three — so the warning
@@ -143,6 +167,13 @@ def _taper(name, n: int, *, who: str) -> np.ndarray:
     if name == 'boxcar':
         return np.ones(n)
     if n < _MIN_TAPERABLE_BINS:
+        if given:
+            raise ConfigurationError(
+                f"{who}: window={name!r} needs at least "
+                f"{_MIN_TAPERABLE_BINS} samples to leave an interior, and "
+                f"this span holds {n}.",
+                remediation="Widen the span, or pass window='boxcar' for no "
+                            "taper.")
         warnings.warn(
             f"{who}: a {n}-sample span is too narrow to taper (a {name!r} "
             f"window needs at least {_MIN_TAPERABLE_BINS} samples to leave an "
@@ -151,14 +182,11 @@ def _taper(name, n: int, *, who: str) -> np.ndarray:
             NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
         return np.ones(n)
-    if name == 'hann':
-        return np.hanning(n)
-    if name == 'hamming':
-        return np.hamming(n)
-    if name == 'blackman':
-        return np.blackman(n)
-    from scipy.signal import windows
-    return windows.tukey(n, alpha=0.5)
+    # Symmetric (fftbins=False): the window spans all n samples, both ends
+    # included.
+    from scipy.signal import get_window
+    return get_window(('tukey', 0.5) if name == 'tukey' else name, n,
+                      fftbins=False)
 
 
 def _spectral_window(spec, n):
@@ -167,7 +195,7 @@ def _spectral_window(spec, n):
     (``('kaiser', 8)``). Periodic (``fftbins=True``) form, the correct
     convention for spectra. The caller resolves ``window=None`` to its own
     documented default first. Distinct from
-    :func:`uacpy.acoustic_signal.windows._taper`, which takes five named
+    :func:`uacpy.acoustic_signal._windows._taper`, which takes five named
     symmetric windows.
     """
     # Deferred: the synthesis imports this module, and uacpy.io loads the

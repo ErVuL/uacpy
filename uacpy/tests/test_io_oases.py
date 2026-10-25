@@ -69,6 +69,49 @@ class TestOASRFrequencyOverride:
         freq_min, freq_max, nfreq = self._freq_line(out)
         assert (freq_min, freq_max, nfreq) == (50.0, 150.0, 3)
 
+    @pytest.mark.parametrize('kwargs, unused', [
+        (dict(n_frequencies=5), 'n_frequencies=5'),
+        (dict(freq_max=400.0), 'freq_max=400.0'),
+        (dict(freq_min=200.0, freq_max=400.0, n_frequencies=5), None)])
+    def test_a_sweep_keyword_without_freq_min_is_said_to_be_unused(
+            self, tmp_path, kwargs, unused):
+        """Without ``freq_min`` the sweep is ``source.frequencies``', so a
+        given ``n_frequencies`` / ``freq_max`` is not read and the writer
+        says so; with ``freq_min`` all three are read and nothing is said."""
+        from uacpy.io.oases_writer import write_oasr_input
+        from uacpy.core import Environment, Source, Receiver
+        from uacpy.tests.conftest import recorded_warnings
+        env = Environment(bathymetry=100.0, ssp=1500.0, bottom='sand')
+        src = Source(depths=50.0, frequencies=[50.0, 100.0, 150.0])
+        rcv = Receiver(depths=[50.0], ranges=[1000.0])
+        out = tmp_path / "oasr.dat"
+        with recorded_warnings() as caught:
+            write_oasr_input(str(out), env, src, rcv, **kwargs)
+        said = [str(w.message) for w in caught if 'is not used' in str(w.message)]
+        if unused is None:
+            assert said == [] and self._freq_line(out) == (200.0, 400.0, 5)
+        else:
+            assert len(said) == 1 and unused in said[0]
+            assert self._freq_line(out) == (50.0, 150.0, 3)
+
+    def test_unset_counts_and_angles_are_the_manuals_worked_deck(
+            self, tmp_path):
+        """``None`` angle bounds and count write OASR_DEFAULT_ANGLES_DEG
+        (0 90 181, oasr.tex:373); a ``freq_min`` without ``n_frequencies``
+        writes one frequency; a set angle bound is written as given."""
+        from uacpy.io.oases_writer import write_oasr_input
+        from uacpy.core import Environment, Source, Receiver
+        env = Environment(bathymetry=100.0, ssp=1500.0, bottom='sand')
+        src = Source(depths=50.0, frequencies=100.0)
+        rcv = Receiver(depths=[50.0], ranges=[1000.0])
+        out = tmp_path / "oasr.dat"
+        write_oasr_input(str(out), env, src, rcv, freq_min=200.0)
+        lines = out.read_text().splitlines()
+        assert self._freq_line(out) == (200.0, 200.0, 1)
+        assert '0.000000 90.000000 181 18' in lines
+        write_oasr_input(str(out), env, src, rcv, angle_max_deg=45.0)
+        assert '0.000000 45.000000 181 18' in out.read_text().splitlines()
+
 
 class TestOaspTrfFrequencyAxis:
     """TRF bin indices are 1-based, so bin k is (k-1)*DLFRQ.
@@ -615,7 +658,7 @@ class TestOasesNegativeRoughnessRejected:
     on assignment; these cases store it past the carrier's checks with
     ``object.__setattr__``, standing in for a carrier gap, and pin the
     writer-side guard behind them. The carrier-side refusal is pinned per
-    node by ``test_input_validation.py::
+    node by ``test_environment.py::
     test_every_carrier_refuses_an_assignment_its_constructor_refuses``.
     """
 

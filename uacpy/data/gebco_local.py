@@ -25,7 +25,6 @@ from uacpy.data._netcdf import NetcdfGrid, netcdf_lock
 __all__ = ['point_depth', 'depths_along', 'region_grid']
 
 
-
 class _GebcoGrid(NetcdfGrid):
     """Nearest-cell accessor over the GEBCO ``elevation`` variable."""
 
@@ -92,6 +91,26 @@ class _GebcoGrid(NetcdfGrid):
 _RELEASE_NAME = re.compile(r'^gebco_(\d{4})\.nc$', re.IGNORECASE)
 
 
+#: The release files and other ``.nc`` files of a GEBCO cache directory, per
+#: ``(directory, its mtime)``: listed once while the directory is unchanged,
+#: so a point read does not glob it again; adding or removing a file changes
+#: the mtime and lists it afresh (a listed release that is gone is re-listed
+#: too, as a removal can fall inside the mtime's resolution).
+_LISTINGS = {}
+_cache.register_cache(_LISTINGS.clear)
+
+
+def _listing(path):
+    """``(releases, others)`` of the ``.nc`` files in ``path``: each
+    release as ``(year, name, path)``, every other file as its path."""
+    releases, others = [], []
+    for p in path.glob('*.nc'):
+        m = _RELEASE_NAME.match(p.name)
+        (releases.append((int(m.group(1)), p.name, p)) if m
+         else others.append(p))
+    return tuple(releases), tuple(others)
+
+
 def _grid_path():
     """The cached GEBCO ``.nc`` this process samples: the newest release.
 
@@ -102,11 +121,12 @@ def _grid_path():
     :func:`uacpy.data.transect_waypoints`.
     """
     path = _cache.require('gebco')
-    releases, others = [], []
-    for p in path.glob('*.nc'):
-        m = _RELEASE_NAME.match(p.name)
-        (releases.append((int(m.group(1)), p.name, p)) if m
-         else others.append(p))
+    key = (str(path), path.stat().st_mtime_ns)
+    releases, others = _cache.memoize(_LISTINGS, key, lambda: _listing(path))
+    if not all(p.exists() for *_, p in releases):
+        _LISTINGS.pop(key, None)
+        releases, others = _cache.memoize(_LISTINGS, key,
+                                          lambda: _listing(path))
     if others:
         warnings.warn(
             f"gebco: {', '.join(sorted(p.name for p in others))} in {path} "

@@ -11,13 +11,14 @@ import warnings
 
 import numpy as np
 
+from uacpy.comms.channel import _whole_count
 from uacpy.comms.coding import ConvCode, _encoded
 from uacpy.comms.constellations import Modulator, slicer
 from uacpy.comms.equalize import DFE, complex_gain
 from uacpy.comms.ofdm import (
-    _schmidl_cox_backoff, equalize_subcarriers, estimate_channel,
-    ofdm_demodulate, ofdm_symbol, remove_cfo, schmidl_cox_metric,
-    schmidl_cox_preamble, schmidl_cox_sync,
+    _SCHMIDL_COX_THRESHOLD, _schmidl_cox_backoff, equalize_subcarriers,
+    estimate_channel, ofdm_demodulate, ofdm_symbol, remove_cfo,
+    schmidl_cox_metric, schmidl_cox_preamble, schmidl_cox_sync,
 )
 from uacpy.comms.phy import (
     downconvert, pulse_shape, rrc_matched_filter, upconvert,
@@ -383,7 +384,9 @@ class OFDMTransmitter(SettingsRepr):
         image gap the receiver's decimation filter rejects).
         """
         from scipy.signal import resample_poly
-        factor = int(oversample)
+        factor = _whole_count(oversample, "OFDMTransmitter.to_passband",
+                              "oversample", "passband samples per baseband "
+                              "sample")
         if fc - sample_rate / (2 * factor) <= 0 or fc + sample_rate / (2 * factor) >= sample_rate / 2:
             raise ConfigurationError(
                 "to_passband: OFDM band fc +/- sample_rate/(2*oversample) "
@@ -449,8 +452,8 @@ class OFDMReceiver(SettingsRepr):
                 n = -(-n // (d * d)) * d * d
         return -(-n // self.modulator.bits_per_symbol)
 
-    def receive(self, baseband, threshold=0.5, *, return_diagnostics=False,
-                n_symbols=None):
+    def receive(self, baseband, threshold=_SCHMIDL_COX_THRESHOLD, *,
+                return_diagnostics=False, n_symbols=None):
         """Baseband OFDM frame -> information bits (sync, channel est, equalize).
 
         ``threshold`` is :func:`~uacpy.comms.schmidl_cox_sync`'s: the timing
@@ -559,7 +562,9 @@ class OFDMReceiver(SettingsRepr):
                 remediation="Pass doppler_scale= to compensate a known scale, "
                             "or scales= to estimate it over that grid, not "
                             "both.")
-        factor = int(oversample)
+        factor = _whole_count(oversample, "OFDMReceiver.from_passband",
+                              "oversample", "passband samples per baseband "
+                              "sample")
         pb = np.asarray(samples, dtype=float)
         if doppler_scale is None:
             probe = upconvert(resample_poly(self.preamble, factor, 1), sample_rate, fc)
@@ -575,7 +580,7 @@ class OFDMReceiver(SettingsRepr):
         return resample_poly(bb, 1, factor)          # LPF + decimate removes 2*fc image
 
     def receive_passband(self, samples, sample_rate, fc, oversample=4, doppler_scale=None,
-                         scales=None, threshold=0.5, *,
+                         scales=None, threshold=_SCHMIDL_COX_THRESHOLD, *,
                          return_diagnostics=False, n_symbols=None):
         """Real passband samples straight to information bits (one call).
 

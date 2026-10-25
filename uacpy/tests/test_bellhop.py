@@ -47,7 +47,7 @@ from uacpy.core import (
     Environment, Source, Receiver, BoundaryProperties,
 )
 from uacpy.core.exceptions import (
-    ConfigurationError, UnsupportedFeatureError,
+    ConfigurationError, ExecutableNotFoundError, UnsupportedFeatureError,
 )
 
 pytestmark = pytest.mark.requires_binary
@@ -99,7 +99,7 @@ def _merge(model):
 def _command(model, base_name, **kw):
     """The argv ``model`` launches the deck ``base_name`` with."""
     return build_command(model._exe, base_name, backend=model._resolved_backend,
-                         dimensionality=model.dimensionality, **kw)
+                         dimension=model.dimension, **kw)
 
 
 def _scan_stdout(model, stdout):
@@ -365,7 +365,7 @@ class TestBellhopRunModes:
 
         sub = rays.window(launch_angle_deg=(-5.0, 5.0))
         assert sub.is_eigen is False
-        assert all(-5.0 <= r['launch_angle'] <= 5.0 for r in sub.rays)
+        assert all(-5.0 <= r['launch_angle_deg'] <= 5.0 for r in sub.rays)
 
         direct = rays.filter_by_bounces(kind='direct')
         assert direct.is_eigen is False
@@ -501,12 +501,16 @@ class TestRunWithBounceConstructorPlumbing:
     """Verify Bellhop.run_with_bounce passes through volume-attenuation /
     c_low / c_high to the spawned Bounce instance."""
 
-    def test_bounce_sees_env_absorption(self, monkeypatch):
-        """env.absorption (Francois-Garrison) flows through Bellhop's
-        BOUNCE route into the deck the Bounce launch writes, with the knobs
-        the call passed."""
+    @pytest.mark.parametrize('law', ['thorp', 'francois_garrison'])
+    def test_bounce_sees_env_absorption(self, monkeypatch, law):
+        """A TopOpt(4) law (Thorp), which AT adds to the sediment media
+        BOUNCE tabulates, flows through Bellhop's BOUNCE route into the deck
+        the Bounce launch writes, with the knobs the call passed; a law the
+        water rows carry (Francois-Garrison on one frequency) does not —
+        a BOUNCE deck holds no water rows, and Bellhop's own deck applies
+        it."""
         from uacpy.models import bounce as bounce_mod
-        from uacpy.core.absorption import FrancoisGarrison
+        from uacpy.core.absorption import FrancoisGarrison, Thorp
 
         captured = {}
 
@@ -517,10 +521,12 @@ class TestRunWithBounceConstructorPlumbing:
 
         monkeypatch.setattr(bounce_mod.Bounce, '_write_input', spy_write)
 
-        fg = FrancoisGarrison(temperature=10.0, salinity=35.0, pH=8.0)
+        absorption = (Thorp() if law == 'thorp' else
+                      FrancoisGarrison(temperature=10.0, salinity=35.0,
+                                       pH=8.0))
         bellhop = Bellhop(verbose=False)
         env = Environment(
-            name='b', bathymetry=100.0, ssp=1500.0, absorption=fg,
+            name='b', bathymetry=100.0, ssp=1500.0, absorption=absorption,
         )
         source = Source(depths=50.0, frequencies=100.0)
         receiver = Receiver(depths=[50.0], ranges=[1000.0])
@@ -529,9 +535,10 @@ class TestRunWithBounceConstructorPlumbing:
                 env=env, source=source, receiver=receiver,
                 c_low=1450.0, c_high=20000.0, rmax=42000.0,
             )
-        assert isinstance(captured.get('absorption'), FrancoisGarrison)
-        assert captured['absorption'].temperature == 10.0
-        assert captured['absorption'].salinity == 35.0
+        if law == 'thorp':
+            assert isinstance(captured.get('absorption'), Thorp)
+        else:
+            assert captured['absorption'] is None
         assert captured['knobs'] == (1450.0, 20000.0, 42000.0)
 
 
@@ -810,6 +817,45 @@ def test_the_time_series_record_is_placed_by_run_alone():
     assert not {'time_window', 't_start'} & set(ctor)
 
 
+def test_a_multi_depth_time_series_traces_each_depth_once():
+    """Two source depths whose records would open at different instants
+    (each just before its own earliest arrival): every depth is traced once
+    and its trace summed again from its own arrivals at the earliest start,
+    so the depths share one time axis; the note says so, and the traces
+    equal a run with that start pinned."""
+    from uacpy.acoustic_signal.generate import ricker_wavelet
+    env = Environment(name='iso', bathymetry=100.0, ssp=1500.0)
+    rcv = Receiver(depths=[30.0], ranges=np.array([1000.0, 2000.0]))
+    fs = 4000.0
+    pulse = ricker_wavelet(np.arange(-0.02, 0.02, 1.0 / fs), 200.0)
+    source = Source(depths=[10.0, 60.0], frequencies=200.0)
+    model = Bellhop(verbose=False, backend='fortran')
+    launches = []
+    run_engine = model._run_engine
+
+    def counted(*args, **kwargs):
+        launches.append(args[1].depths.tolist())
+        return run_engine(*args, **kwargs)
+
+    model._run_engine = counted
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        shared = model.run(env, source, rcv, run_mode=RunMode.TIME_SERIES,
+                           source_waveform=pulse, sample_rate=fs)
+        start = float(shared.coords['time'][0])
+        pinned = Bellhop(verbose=False, backend='fortran').run(
+            env, source, rcv, run_mode=RunMode.TIME_SERIES,
+            source_waveform=pulse, sample_rate=fs, t_start=start)
+    assert launches == [[10.0], [60.0]], launches
+    said = [n for n in shared.run_settings.notes
+            if n.startswith('t_start: every source depth')]
+    assert len(said) == 1 and 'summed again' in said[0], said
+    n = min(shared.coords['time'].size, pinned.coords['time'].size)
+    np.testing.assert_allclose(np.asarray(shared.data)[..., :n],
+                               np.asarray(pinned.data)[..., :n],
+                               rtol=1e-12, atol=1e-15)
+
+
 @pytest.mark.parametrize('backend', ['cuda', 'cxx'])
 def test_an_explicit_bellhop_backend_without_its_binary_raises(monkeypatch,
                                                                backend):
@@ -853,27 +899,44 @@ def test_bellhop_compute_arrivals_and_transfer_function():
 
 
 class TestConstructorValidation:
-    """Binary-affecting ctor args are validated up front (audit H2 + the
-    related ctor-validation cross-cutting theme): a bad value must raise
-    rather than silently mis-drive the binary. Which type it raises follows
+    """Binary-affecting ctor args are validated up front: a bad value must
+    raise rather than silently mis-drive the binary. Which type it raises follows
     the split in ``core/exceptions``: an unrecognised argument is a
     ``ConfigurationError``, a recognised one this wrapper cannot produce is
     an ``UnsupportedFeatureError``."""
 
-    def test_dimensionality_3d_raises(self):
+    def test_dimension_3d_raises(self):
         # '3D' would emit --3D against a 2D-only env file (silent 2D on
         # Fortran, abort on cxx/cuda).
         with pytest.raises(UnsupportedFeatureError,
-                           match="does not support: dimensionality='3D'"):
-            Bellhop(dimensionality='3D')
+                           match="does not support: dimension='3D'") as info:
+            Bellhop(dimension='3D')
+        assert 'not yet' not in str(info.value)
 
-    def test_dimensionality_arbitrary_raises(self):
+    def test_dimension_arbitrary_raises(self):
         with pytest.raises(UnsupportedFeatureError,
-                           match="does not support: dimensionality='foo'"):
-            Bellhop(dimensionality='foo')
+                           match="does not support: dimension='foo'"):
+            Bellhop(dimension='foo')
 
-    def test_dimensionality_2d_ok(self):
-        assert Bellhop(dimensionality='2D').dimensionality == '2D'
+    def test_dimension_2d_ok(self):
+        assert Bellhop(dimension='2D').dimension == '2D'
+
+    def test_the_dimensionality_keyword_is_refused(self):
+        with pytest.raises(TypeError, match='dimensionality'):
+            Bellhop(dimensionality='2D')
+
+    @pytest.mark.parametrize('name, bad', [
+        ('beam_shift', 'no'), ('beam_shift', 1), ('auto_bounce', 'False'),
+        ('auto_bounce', 0)])
+    def test_a_switch_that_is_not_a_bool_is_refused(self, name, bad):
+        """Read by truthiness, ``'no'`` / ``'False'`` would mean True."""
+        with pytest.raises(ConfigurationError,
+                           match=f"{name} must be True"):
+            Bellhop(**{name: bad})
+
+    def test_a_numpy_bool_switch_is_taken(self):
+        model = Bellhop(beam_shift=np.bool_(True), auto_bounce=np.bool_(False))
+        assert model._auto_bounce is False
 
     def test_invalid_beam_type_raises(self):
         # Unknown letters silently map to geometric-hat in the Fortran reader.
@@ -1781,6 +1844,16 @@ class TestBeamCountGuard:
             run_mode=RunMode.COHERENT_TL).dB)
         assert np.all(np.isfinite(tl))
 
+    @pytest.mark.parametrize('n_beams, shown', [
+        (0, "0 (BELLHOP picks the count at run time, angleMod.f90:38-51)"),
+        (51, "51")])
+    def test_the_summary_says_who_picks_an_automatic_beam_count(
+            self, n_beams, shown):
+        settings = Bellhop(n_beams=n_beams, verbose=False).run_settings(
+            self._env(), Source(depths=25.0, frequencies=200.0),
+            Receiver(depths=[50.0], ranges=[1000.0]))
+        assert ('n_beams', shown) in settings.engine.summary_lines()
+
 
 class TestPrecalcBoundaryIsRefused:
     """``ReadEnvironmentBell.f90:459`` accepts the ``'P'`` option letter and
@@ -1828,6 +1901,111 @@ class TestPrecalcBoundaryIsRefused:
             run_mode=RunMode.COHERENT_TL).dB)
         assert np.all(np.isfinite(tl))
 
+
+class TestAReassignedKnobIsCheckedByTheRun:
+    """``_check_knobs`` runs at construction and again in stage 2 (DEV.md
+    §2.3: the attributes can be reassigned in between): a reassigned
+    ``backend`` or ``dimension`` is refused or honoured by the next run, and
+    the range-dependent-SSP capability follows ``interp_ssp`` as it stands."""
+
+    SRC = Source(depths=50.0, frequencies=100.0)
+    RCV = Receiver(depths=[30.0], ranges=[1000.0])
+
+    @pytest.mark.parametrize('name, value, error', [
+        ('backend', 'bogus', ConfigurationError),
+        ('dimension', '3D', UnsupportedFeatureError)])
+    def test_a_reassigned_value_no_run_can_use_is_refused(self, name, value,
+                                                          error):
+        model = Bellhop(backend='fortran')
+        setattr(model, name, value)
+        with pytest.raises(error, match=f"{name}={value!r}"):
+            model.run_settings(make_pekeris(), self.SRC, self.RCV)
+
+    def test_a_reassigned_backend_resolves_its_own_binary(self):
+        model = Bellhop(backend='fortran')
+        try:
+            model.backend = 'cxx'
+            engine = model.run_settings(make_pekeris(), self.SRC,
+                                        self.RCV).engine
+        except ExecutableNotFoundError:
+            pytest.skip('bellhopcxx not installed')
+        assert engine.backend == 'cxx' and engine.knobs['backend'] == 'cxx'
+
+    def test_a_reassigned_interp_ssp_collapses_a_range_dependent_ssp(self):
+        from uacpy.core.ssp import SoundSpeedProfile
+        env = Environment(
+            bathymetry=100.0,
+            ssp=SoundSpeedProfile(
+                depths=np.array([0.0, 100.0]),
+                sound_speed=np.array([[1500.0, 1510.0], [1490.0, 1495.0]]),
+                ranges=np.array([0.0, 5000.0])))
+        model = Bellhop(backend='fortran')
+        assert model.supports_feature('range_dependent_ssp')
+        model.interp_ssp = 'linear'
+        assert not model.supports_feature('range_dependent_ssp')
+        with recorded_warnings() as caught:
+            model.run_settings(env, self.SRC, self.RCV)
+        assert any('range-dependent SSP' in str(w.message)
+                   and 'collapsed' in str(w.message) for w in caught), \
+            [str(w.message) for w in caught]
+
+
+class TestASetKnobTheRunDoesNotUseIsNoticed:
+    """A setting the run does not use gets a notice. The
+    ``.bty`` interpolation is read only when the deck writes a ``.bty``
+    (a bathymetry or a bottom varying with range), the ``.ati`` one only
+    beside an altimetry, ``auto_bounce`` only over a layered bottom; the
+    record states the interpolation each file carries, ``None`` for a file
+    the deck does not write."""
+
+    SRC = Source(depths=50.0, frequencies=100.0)
+    RCV = Receiver(depths=[30.0], ranges=[1000.0, 2000.0])
+    SET = dict(interp_bathymetry='curvilinear', interp_altimetry='curvilinear',
+               auto_bounce=False)
+
+    def _engine(self, env, **knobs):
+        with recorded_warnings() as caught:
+            engine = Bellhop(backend='fortran', **knobs).run_settings(
+                env, self.SRC, self.RCV).engine
+        return engine, [str(w.message) for w in caught
+                        if 'is not used' in str(w.message)]
+
+    def test_set_beside_what_reads_them_each_is_noticed(self):
+        engine, said = self._engine(make_pekeris(), **self.SET)
+        for name in self.SET:
+            assert sum(f"{name}=" in m for m in said) == 1, said
+        assert (engine.interp_bathymetry, engine.interp_altimetry) == (
+            None, None)
+
+    def test_unset_they_say_nothing(self):
+        _engine, said = self._engine(make_pekeris())
+        assert said == []
+
+    @pytest.mark.parametrize('layered', [True, False])
+    def test_auto_bounce_false_is_read_off_the_bottom_as_given(self,
+                                                             layered):
+        """Over a layered bottom ``auto_bounce=False`` chooses the
+        flattening, so it is a setting used and the flattening is one notice
+        naming it; over a half-space it routes nothing and is noticed."""
+        env = _layered_bottom_env() if layered else make_pekeris()
+        with recorded_warnings() as caught:
+            Bellhop(backend='fortran', auto_bounce=False).run_settings(
+                env, self.SRC, self.RCV)
+        said = [str(w.message) for w in caught]
+        unused = [m for m in said if 'auto_bounce=False is not used' in m]
+        flattened = [m for m in said if 'flattened each column' in m]
+        assert len(unused) == (not layered), said
+        assert len(flattened) == layered, said
+        assert all('auto_bounce=False' in m for m in flattened), said
+
+    @pytest.mark.parametrize('pinned, carried', [
+        ('curvilinear', 'curvilinear'), (None, 'linear')])
+    def test_a_range_dependent_seafloor_reads_the_bty_scheme(self, pinned,
+                                                            carried):
+        env = make_pekeris(bathymetry=[(0.0, 100.0), (3000.0, 120.0)])
+        engine, said = self._engine(env, interp_bathymetry=pinned)
+        assert engine.interp_bathymetry == carried
+        assert not [m for m in said if 'interp_bathymetry' in m]
 
 class TestSourceMustBeInsideTheMedium:
     """``bellhop.f90:488-492`` tests ``DistBegTop <= 0 .OR. DistBegBot <= 0``
@@ -2614,6 +2792,24 @@ class TestTheBeamCountTheBinaryChoseIsRecorded:
         assert not [n for n in result.run_settings.notes if 'n_beams' in n]
 
 
+@pytest.mark.parametrize('pinned, letter', [
+    ('spline', 'S'), ('pchip', 'P'), ('n2linear', 'N'), (None, 'C')])
+def test_a_pinned_ssp_scheme_reaches_an_isovelocity_deck_as_given(
+        tmp_path, pinned, letter):
+    """A pinned ``interp_ssp`` is written as given on an isovelocity
+    profile too (a scalar SSP), and the record names the scheme the deck
+    carries."""
+    env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
+    assert env.ssp.kind == 'isovelocity'
+    model = Bellhop(verbose=False, backend='fortran', interp_ssp=pinned,
+                    work_dir=tmp_path, cleanup=False)
+    result = model.run(env, uacpy.Source(depths=25.0, frequencies=200.0),
+                       uacpy.Receiver(depths=[50.0], ranges=[1000.0]))
+    lines = next(tmp_path.rglob('model.env')).read_text().splitlines()
+    assert lines[3].strip("'")[0] == letter
+    assert result.run_settings.engine.interp_ssp == (pinned or 'linear')
+
+
 class TestBellhopTracesOneBeamOfTheFan:
     """``Bellhop(single_beam=k)``: ``TopOpt(6:6) = 'I'`` and ``NBeams k``
     (``angleMod.f90:32-33``), the Bellhop User Guide §6.2 single-beam
@@ -2729,6 +2925,19 @@ class TestBellhopComponentIsRayCentredOnly:
         with recorded_warnings() as caught:
             Bellhop(beam_type=beam_type, component='P', verbose=False)
         assert not [w for w in caught if 'component' in str(w.message)]
+
+    def test_an_inert_component_is_said_by_the_constructor_alone(self):
+        """The constructor says the letter is ignored; the run hands the
+        deck writer no component off the Cerveny beams, so its own
+        unused-knob warning does not repeat it."""
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            model = Bellhop(beam_type='G', component='V', verbose=False)
+        with recorded_warnings() as caught:
+            model.run(make_pekeris(), Source(depths=50.0, frequencies=100.0),
+                      Receiver(depths=[30.0], ranges=[1000.0]))
+        assert not [w for w in caught
+                    if 'Cerveny beam knob' in str(w.message)]
 
 
 class TestBellhopMinimumBeamFan:
@@ -3107,7 +3316,7 @@ def test_positive_launch_angle_traces_a_downward_ray():
     rays = Bellhop(verbose=False, launch_angles_deg=(-10.0, 10.0), n_beams=3).run(
         env, src, rcv, run_mode='rays')
 
-    by_angle = {round(ray['launch_angle']): np.asarray(ray['z']) for ray in rays.rays}
+    by_angle = {round(ray['launch_angle_deg']): np.asarray(ray['z']) for ray in rays.rays}
     assert by_angle[10][1] > by_angle[10][0]      # +10° dives
     assert by_angle[-10][1] < by_angle[-10][0]    # -10° climbs
 
@@ -3482,6 +3691,24 @@ class TestArrivalsKeepTheRequestedDepthAxis:
         assert cells[1][0]['n_arrivals'] == 0
         assert len(cells[1][0]['delays']) == 0
         assert {a['depth_idx'] for a in result.arrivals} == {0}
+
+    def test_a_cell_below_a_sloping_seafloor_is_empty_like_its_tl(self):
+        # Seafloor 60 m at 500 m, 80 m at 1500 m: the 61 m and 66 m rows
+        # are under it at 500 m only (beam tails reach them, unclamped as
+        # they lie above the 150 m deck bottom) and in water at 1500 m.
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            result = Bellhop(verbose=False).run(
+                Environment(bathymetry=[(0.0, 50.0), (5000.0, 150.0)],
+                            ssp=1500.0,
+                            bottom=BoundaryProperties(sound_speed=1600.0,
+                                                      density=1.8,
+                                                      attenuation=0.5)),
+                Source(depths=25.0, frequencies=200.0),
+                Receiver(depths=[40.0, 61.0, 66.0], ranges=[500.0, 1500.0]),
+                run_mode=RunMode.ARRIVALS)
+        cells = {(a['depth_idx'], a['range_idx']) for a in result.arrivals}
+        assert cells == {(0, 0), (0, 1), (1, 1), (2, 1)}
 
     def test_an_in_water_receiver_is_left_as_read(self):
         # The discriminating counterpart: nothing is emptied when every
@@ -3861,6 +4088,14 @@ class TestPairedGridReceiversBelowTheSeafloorAreNoData:
         tl = np.asarray(result.dB, dtype=float)
         assert np.isfinite(tl[0]) and np.isnan(tl[1]), tl
 
+    def test_arrivals_cell_below_a_shoaling_seafloor_is_empty(self):
+        env = Environment(name='shoal', ssp=1500.0,
+                          bathymetry=[(0.0, 100.0), (1000.0, 100.0),
+                                      (2000.0, 40.0)])
+        rcv = Receiver(depths=[50.0, 55.0], ranges=[500.0, 1800.0])
+        result = self._run(env, rcv, RunMode.ARRIVALS)
+        assert {a['range_idx'] for a in result.arrivals} == {0}
+
     def test_broadband_cell_below_the_deck_bottom_is_nan(self):
         env = Environment(name='flat', bathymetry=100.0, ssp=1500.0)
         rcv = Receiver(depths=[30.0, 120.0], ranges=[500.0, 1000.0])
@@ -3919,11 +4154,20 @@ class TestCxxRunTimeWarningsReachTheUser:
         messages = [str(w.message) for w in record
                     if 'BHC_WARN' in str(w.message)]
         assert len(messages) == 1, messages
-        assert "reported 1 non-fatal warning(s)" in messages[0]
+        assert "reported 1 non-fatal diagnostic(s)" in messages[0]
         assert ("BHC_WARN_TOO_FEW_BEAMS: Nalpha is too small; there may be "
                 "gaps between the beams") in messages[0]
         # The timing lines around the block are not diagnoses.
         assert 'Preprocess' not in messages[0]
+
+    def test_a_repeated_line_is_counted_once(self):
+        line = ("BHC_WARN_TOO_FEW_BEAMS: Nalpha is too small; there may be "
+                "gaps between the beams\n")
+        with pytest.warns(UserWarning) as record:
+            _scan_stdout(Bellhop(verbose=False), line + line)
+        messages = [str(w.message) for w in record
+                    if 'BHC_WARN' in str(w.message)]
+        assert "reported 1 non-fatal diagnostic(s)" in messages[0]
 
     def test_the_moved_receiver_line_says_uacpy_returns_nan(self):
         """ReadSzRz moves a receiver below the bottom boundary onto it and
@@ -4054,9 +4298,9 @@ class TestEveryEngineOpensItsRecordWhereAsked:
 
 
 class TestIncoherentTlIsARealLevelOnEveryEngine:
-    """Bellhop kept INCOHERENT/SEMICOHERENT TL as complex Pa with a zero
-    phase that looked real; Kraken and Scooter store real dB. One payload
-    for magnitude sums (Theo's decision on MODELS_B-37)."""
+    """INCOHERENT/SEMICOHERENT TL is real dB on Bellhop as on Kraken and
+    Scooter: one payload for magnitude sums, never a complex Pa whose zero
+    phase looks real."""
 
     @pytest.mark.parametrize('mode', [RunMode.INCOHERENT_TL,
                                       RunMode.SEMICOHERENT_TL])
@@ -4355,7 +4599,7 @@ _RCV = Receiver(depths=[30.0, 60.0], ranges=np.linspace(400.0, 2000.0, 5))
 class TestRunWithBounceRunsThroughTheTemplate:
     """``run_with_bounce`` is ``run`` with the seabed routed through BOUNCE,
     so it applies the source weights, loops a multi-depth BROADBAND source
-    and stamps the settings, as ``run`` does (RA-WAVE-1)."""
+    and stamps the settings, as ``run`` does."""
 
     @staticmethod
     def _model():
@@ -4395,6 +4639,20 @@ class TestRunWithBounceRunsThroughTheTemplate:
         assert arrivals.slab_type is Arrivals
         assert arrivals.coordinate.tolist() == [30.0, 60.0]
 
+    def test_a_set_auto_bounce_is_noticed_as_unused(self):
+        """run_with_bounce routes the seabed whatever ``auto_bounce`` says,
+        so a set value is not used; unset, nothing is said."""
+        for knob, said in ((False, True), (None, False)):
+            model = Bellhop(backend='fortran', verbose=False, beam_type='G',
+                            n_beams=301, auto_bounce=knob)
+            with recorded_warnings() as caught:
+                model.run_with_bounce(_layered_env(), _SRC, _RCV,
+                                      run_mode=RunMode.COHERENT_TL)
+            unused = [str(w.message) for w in caught
+                      if 'auto_bounce=' in str(w.message)
+                      and 'is not used' in str(w.message)]
+            assert bool(unused) is said, unused
+
     def test_the_result_carries_the_route_and_bounce_settings(self):
         result = self._model().run_with_bounce(
             _pekeris_env(), _SRC, _RCV, run_mode=RunMode.COHERENT_TL,
@@ -4402,7 +4660,7 @@ class TestRunWithBounceRunsThroughTheTemplate:
         engine = result.run_settings.engine
         assert result.run_mode == RunMode.COHERENT_TL
         assert engine.bounce_origin == 'run_with_bounce'
-        assert engine.bounce.mode == RunMode.REFLECTION
+        assert engine.bounce.run_mode == RunMode.REFLECTION
         assert engine.bounce.engine.rmax == 3000.0
         assert result.components['bounce'].run_settings == engine.bounce
 
@@ -4509,8 +4767,8 @@ def _never_launch(*_a, **_k):
 class TestCervenyBeamsRefuseTheMagnitudeSumModes:
     """A Cerveny beam's INCOHERENT/SEMICOHERENT level falls as
     ``n_beams**-0.5`` (``influence.f90:140``, ``:282``, ``:772-779``), so
-    those pairs are refused with the geometric beams as the remedy (B3,
-    RA-WAVE-14); COHERENT_TL and the geometric beams stay legal."""
+    those pairs are refused with the geometric beams as the remedy;
+    COHERENT_TL and the geometric beams stay legal."""
 
     @pytest.mark.parametrize('beam_type', ['C', 'R'])
     @pytest.mark.parametrize('mode', [RunMode.INCOHERENT_TL,
@@ -4683,8 +4941,7 @@ class TestTheDefaultBandIsExpandedFromAOneFrequencySource:
 class TestTheBroadbandFieldCarriesTheWaterColumnsFastestSpeed:
     """``Field.to_time_trace`` anchors its window at r / max(c_max, c0), so
     the H(f) Bellhop returns carries the fastest WATER speed: the rays
-    travel in the water, and a faster seabed carries no head wave
-    (RA-WAVE-11)."""
+    travel in the water, and a faster seabed carries no head wave."""
 
     def test_c_max_is_the_fastest_water_not_the_seabed(self):
         from uacpy.core.environment import SoundSpeedProfile
@@ -4709,7 +4966,7 @@ class TestTheBroadbandArrivalsAreAnArrivalsResult:
         arrivals = field.components['arrivals']
         assert isinstance(arrivals, Arrivals)
         assert arrivals.run_mode == RunMode.ARRIVALS
-        assert arrivals.run_settings.mode == RunMode.ARRIVALS
+        assert arrivals.run_settings.run_mode == RunMode.ARRIVALS
         np.testing.assert_array_equal(arrivals.run_settings.frequencies,
                                       [200.0])
 
@@ -4717,7 +4974,7 @@ class TestTheBroadbandArrivalsAreAnArrivalsResult:
 class TestTheBounceRouteWarnsOfWhatIsModelled:
     """BOUNCE reads no surface, and it tabulates one seabed column against
     one seafloor water speed while the ray trace keeps the environment's
-    surface, bathymetry and SSP (JRN-41): the route says so instead of
+    surface, bathymetry and SSP: the route says so instead of
     relaying notices about losses the Bellhop field does not suffer."""
 
     @staticmethod
@@ -4786,14 +5043,14 @@ class TestTheSettingsRecordTheDeck:
         # Equality compares the plain forms, so the nested record is checked
         # for what it is, not only for what it prints.
         assert isinstance(again.bounce, RunSettings)
-        assert again.bounce.mode == RunMode.REFLECTION
+        assert again.bounce.run_mode == RunMode.REFLECTION
         assert pickle.loads(pickle.dumps(engine)) == engine
 
 
 class TestTheAutomaticFanUsesAngleModsReferenceSpeed:
     """angleMod's automatic beam count divides by its module constant
     ``c0 = 1500`` (``angleMod.f90:15``), whatever the water's speed, so the
-    eigenray-file estimate does too (RA-WAVE-10)."""
+    eigenray-file estimate does too."""
 
     def test_a_slow_water_column_keeps_the_1500_divisor(self):
         env = Environment(name='deep', bathymetry=1000.0, ssp=1450.0)
@@ -4805,7 +5062,7 @@ class TestTheAutomaticFanUsesAngleModsReferenceSpeed:
 
 class TestTheBackendDocstringsStateTheRefusal:
     """An explicit backend that is not installed raises; nothing falls back
-    to the Fortran binary (RA-WAVE-2)."""
+    to the Fortran binary."""
 
     def test_the_backend_entry_names_the_error(self):
         # Each engine documents its constructor once (class or __init__).
@@ -4813,7 +5070,7 @@ class TestTheBackendDocstringsStateTheRefusal:
                 if d and 'backend :' in d]
         assert docs, 'no docstring documents the backend parameter'
         for doc in docs:
-            entry = doc[doc.index('backend :'):doc.index('dimensionality :')]
+            entry = doc[doc.index('backend :'):doc.index('dimension :')]
             assert 'ExecutableNotFoundError' in entry
             assert 'falls back' not in entry
 
@@ -4821,7 +5078,7 @@ class TestTheBackendDocstringsStateTheRefusal:
 class TestTheFortranSimpleGaussianBeamSaysItWeightsALineSourceAsAPoint:
     """The Fortran ``InfluenceSGB`` applies the point-source launch weight
     to a line source too (``influence.f90:665``); the ports do not, and the
-    binary is left as built, so the run says so (RA-WAVE-9)."""
+    binary is left as built, so the run says so."""
 
     @staticmethod
     def _said(beam_type, source_type):

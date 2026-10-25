@@ -33,7 +33,7 @@ __all__ = ['cache_root', 'dataset_root', 'prepare_download', 'require',
            'cached_grid_at', 'register_cache', 'invalidate_grids', 'atomic_write',
            'staging_path', 'reading', 'memoize', 'memo_lock', 'per_root_memo',
            'DATASETS',
-           'UnreadableCacheError', 'is_cache_miss']
+           'MissingCacheError', 'UnreadableCacheError', 'is_cache_miss']
 
 # uacpy/uacpy/data/_cache.py → parents[2] is the repo root in the documented
 # clone + `pip install -e .` layout; under a plain wheel install it is
@@ -83,7 +83,8 @@ DATASETS = {
         downloader='uacpy.data.download_sediment_db()'),
     'emodnet': _Dataset(
         'emodnet', 'emodnet', './install.sh --data emodnet',
-        'EMODnet Geology seabed substrate polygons (Folk 5cl, European seas)',
+        'EMODnet Geology seabed substrate polygons (Folk 5cl, European seas + '
+        'Caribbean)',
         downloader='uacpy.data.download_emodnet_db()'),
     'coastline': _Dataset(
         'coastline', 'coastline', './install.sh --data coastline',
@@ -181,7 +182,7 @@ def require(name: str, *relative: str) -> Path:
     path = dataset_root(name).joinpath(*relative)
     if not path.exists():
         target = f"{ds.description} ({path})" if relative else ds.description
-        raise ConfigurationError(
+        raise MissingCacheError(
             f"Offline {name} data not found: {target}.",
             remediation=(
                 f"Run `{ds.install_flag}` from the uacpy repository root"
@@ -280,6 +281,16 @@ def atomic_write(out):
         part.unlink(missing_ok=True)
         raise
     os.replace(part, out)
+
+
+class MissingCacheError(ConfigurationError):
+    """A cached dataset is not installed (:func:`require`).
+
+    A :class:`ConfigurationError` to every caller ("fix the install"); its
+    remediation names the ``install.sh`` flag that downloads the dataset,
+    which a source chain whose live twin could not be reached adds to that
+    failure (:func:`uacpy.data._chain.raise_substantive`).
+    """
 
 
 class UnreadableCacheError(DataFetchError):

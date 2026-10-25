@@ -240,12 +240,12 @@ from uacpy.models import RAM, RunMode
 | `BROADBAND` | `Field` | `H(d, r, f)` transfer function |
 | `TIME_SERIES` | `Field` | `p(d, r, t)` |
 
-Default is `COHERENT_TL` — always. Unlike Kraken, RAM does **not**
-switch to `BROADBAND` when you hand it a frequency vector: a multi-frequency
-`Source` with `COHERENT_TL` raises, telling you which mode you wanted, and a
-`run(frequencies=…)` argument on `COHERENT_TL` **raises** `ConfigurationError`
-(it only means something on `BROADBAND` / `TIME_SERIES`, where it overrides
-`source.frequencies` for that call).
+Default is `COHERENT_TL`, or `BROADBAND` when `run(frequencies=[...])` has
+more than one element, as on every engine with a `BROADBAND` mode. A
+multi-frequency `Source` on the default mode raises, telling you which mode you
+wanted, and a `run(frequencies=…)` argument on an explicit `COHERENT_TL`
+**raises** `ConfigurationError` (it only means something on `BROADBAND` /
+`TIME_SERIES`, where it overrides `source.frequencies` for that call).
 
 There is no `INCOHERENT_TL`: the PE marches a complex field, and there is no
 independent set of paths to sum intensities over.
@@ -277,7 +277,9 @@ array's centre bin marches the array's own bins it is used, and otherwise the ru
 naming both (they contradict each other) — leave the knobs unset to march the array, or drop
 the array to march the `(fc, q_factor, record_duration)` sweep. The grid a `TIME_SERIES`
 pulse implies is a default, not a request: a pinned knob replaces what it names and the
-pulse's grid supplies the other. mpiramS and
+pulse's grid supplies the other. With `output_duration` unset, a `TIME_SERIES` record is
+estimated from the inputs (as on every IFFT engine, [results guide](../guide/results.md)),
+except under a pinned `record_duration`, which is then the record. mpiramS and
 `TIME_SERIES` refuse non-uniform spacing; on `BROADBAND` the Collins backends
 (`backend='ramgeo'` / `'rams'` / `'ramsurf'`) march any increasing list of
 frequencies bin for bin, one subprocess each. `COHERENT_TL` always marches the
@@ -313,7 +315,7 @@ three have defaults:
 | Knob | Default | What it means |
 |---|---|---|
 | `accuracy` | `None` | budget on the single-step Padé error accumulated over the march. Unset → the default chooser's target `1e-3` (Lytaev 2023 §5.1: "In all the examples, target accuracy ε is set to 10⁻³"), relaxed, floored and capped as below, each a log line; pinned → met as given (no relaxation, floor or cap), or refused when no grid on the ladders meets it |
-| `angle_max_deg` | `None` | the widest propagation angle the spectrum must represent. Unset → Lytaev §5.5's `max(θ_src, θ_bottom)`: 30° (the aperture of Lytaev's §5.1 example) widened to the bathymetry's steepest slope; pinned → used as given, never narrowed (a notice citing §5.5 when it is below the slope) |
+| `angle_max_deg` | `None` | the widest propagation angle the spectrum must represent. Unset → Lytaev §5.5's `max(θ_src, θ_bottom)`: 30° (the aperture of Lytaev's §5.1 example) widened to the bathymetry's steepest slope; pinned → used as given, never narrowed (a notice citing §5.5 when it is below the slope). It sets `c0`, the `(dr, dz)` grid and the `zmax` pad: with all four pinned it reaches only the band the grid notices score against, and a notice says it is not used in the march |
 | `c0` | `None` | the PE reference speed; `None` → Lytaev **Eq. (15)** on the accuracy band |
 
 `c0` deserves a note: it is the *algorithmic* expansion point — the speed
@@ -437,16 +439,28 @@ error model does not know about them:
    split-step Padé exponential the optimiser scores: its `rpade` builds
    Crank-Nicolson coefficients and the march is a Crank-Nicolson step in
    range of the rotated square root — second-order in `dr`, with real
-   amplification (`|G| = 1.028` on the propagating band at the Lytaev `dr` of
-   2.46 λ on a 1500/1800 case, where the march diverges; 0.41 / 2.45 / 14.1 dB
-   rms against `krakenc` at 0.2 / 0.6 / 1.8 λ). The λ/5 cap is that
+   amplification: computed from those coefficients
+   (`pe_grid.rotated_cn_growth`, order 8, 45°), up to `|G| = 1.37` per step
+   on the propagating band at `dr` = 2.46 λ, against 1.0004 at 0.2 λ.
+   Measured on the Jensen et al. §4.10.1 guide (100 m of 1500 m/s water over
+   cp 1800 / cs 600 m/s, 1.8 g/cm³, 0.1 dB/λ on both; 100 Hz; source at 50 m,
+   receivers at 30 / 60 / 90 m over 1–5 km), the march read 0.61 / 0.62 /
+   1.25 / 2.23 dB rms from Scooter at `dr` = 0.2 / 0.6 / 1.8 / 2.46 λ
+   (`krakenc` sits 0.07 dB rms from Scooter there). The λ/5 cap is that
    operator's truncation requirement, and the "predicted error" logged for a
    `rams` grid is labelled as the split-step score it is, not this march's
-   error. A `rams` band marches one `dr` sized at its lowest bin, so the bins
-   above it step past the cap (0.6 λ at the top of a 3:1 band; the log line
-   states the fraction): measured on a 100-300 Hz band over a `c_s = 400 m/s`
-   seabed, the step sized at the top changed each bin by 0.26 dB rms (0.73 dB
-   over the top ten) at three times the run time. Pin `dr` to march finer.
+   error. A `rams` band marches one `dr` sized at its top bin, as the fluid
+   backends' bands do, so every bin meets the cap and the stability rule below;
+   a step sized at the lowest bin steps past both above it (a 5.7-277 Hz pulse
+   band over the sand preset marched −35 / −130 / −345 dB "TL" at 277 Hz and
+   0.5 / 1 / 2 km, against 58 / 47 / 57 dB at `dr = 1 m`). The cost is run
+   time, one run either way: measured on a 100-300 Hz band over a
+   `c_s = 400 m/s` seabed, 165 s at the top bin's 1.0 m against 58 s at the
+   lowest bin's 3.0 m, each bin's `|H|` 0.26 dB rms apart (0.73 dB over the
+   top ten); a pinned `dr` sets it as you choose. Where the stability rule
+   predicts a pinned `dr` diverges at some of the band's bins, one warning
+   before the march names those bins and gives the `dr` that holds at every
+   one of them.
 
    The stability rule is where the amplification actually bites. Computed
    from the `rpade` coefficients themselves, the Crank-Nicolson step
@@ -457,18 +471,26 @@ error model does not know about them:
    march survives is a race per metre: those components leave the water on
    every bottom bounce, so the seabed's reflection loss at their grazing
    angle, paid once per `2h/tan θ`, is what drains them. Measured on a 100 m
-   sand channel (`c_s = 300 m/s`), every grid whose growth rate was under
-   that leak rate ran (1 kHz at `dr = 1 m`, 1.5 kHz at 0.5 m, 2 kHz at
-   0.25 m, 5 kHz at 0.04 m) and every grid above it had blown up within the
-   first few hundred metres (1.5 kHz at 1 m, 2 kHz at 0.5 m, 5 kHz at
-   0.1 m); the threshold fell between 0.015 and 0.021 Np/m against a
-   fluid-Rayleigh leak estimate of 0.0147 Np/m, and in 200 m of water
-   1 kHz at 1 m diverged as the halved leak predicts. Because the growth per
+   sand channel (1700 m/s, 1.8 g/cm³, 0.5 dB/λ, `c_s = 300 m/s`; order 6,
+   source and receiver mid-water, out to 2 km), every grid whose growth rate
+   was under that leak rate ran (1 kHz at `dr = 1 m`, 1.5 kHz at 0.5 and
+   0.25 m, 2 kHz at 0.25 m; over 50 m, 1 kHz at 1.5 m) and every grid above
+   it had blown up — non-finite or negative-TL samples — within the first
+   500 m (1.5 kHz at 1 m from 210 m, 2 kHz at 0.5 m from 480 m). On the
+   rule's own rates (`pe_grid.rams_growth_margin`) the grids that ran sit at
+   most 0.0013 Np/m above their leak and the ones that blew up 0.0137 to
+   0.0295 Np/m above it; in 200 m of water 1 kHz at 1 m diverged (from
+   980 m, 0.0069 Np/m above its leak, which the doubled depth halves) and
+   0.5 m ran. That channel's 5 kHz grids are refused on `rams` by
+   rams0.5's depth-slot bound: the λ_s/14 depth step needs 50 856 depth slots
+   against `mz` = 40 004. Because the growth per
    metre scales with `k₀` at a fixed fraction of a wavelength while the leak
    does not, the λ/5 cap alone stops sufficing above a few kHz and in deep
-   water: 5 kHz over 100 m of sand needs 0.050 m against the 0.060 m cap,
-   1 kHz over 1000 m needs 0.14 m against 0.30 m (measured there: 0.5 m
-   diverged, the 0.30 m cap marched 3.4 dB from Kraken, 0.12 m 1.9 dB). The
+   water: on that sand at order 6 the rule needs 0.057 m at 5 kHz over 100 m
+   against the 0.060 m cap, and 0.17 m at 1 kHz over 1000 m against 0.30 m
+   (0.082 m and 0.29 m at the default order 8). Both decks are refused on
+   `rams` by the same depth-slot bound (50 856 and 97 522 slots against
+   `mz` = 40 004). The
    rule keeps the growth
    under half the leak (`RAMS_STABILITY_SAFETY = 2`); the leak is the
    fluid-fluid Rayleigh coefficient with the seabed's attenuation, which
@@ -734,6 +756,15 @@ engine = tl.run_settings.engine
 engine.grids[0].dr, engine.grids[0].dz, engine.c0, engine.grids[0].zmax
 ```
 
+Each grid also names the deck values the run derived: `n_stability` (the
+fluid codes' stability terms), `rams_rotation` (rams0.5's `irot`),
+`n_sediment_points` (mpiramS's `nzs`) and `absorber_attenuation`, the
+attenuation each sediment profile carries at the domain floor in range order
+(a `(compressional, shear)` pair on rams0.5) — `None` where the backend reads
+no such value. `search_accuracy` and `search_angle_max_deg` are the accuracy ε
+and the aperture θ the Lytaev search met after any relaxation (`None` when
+`dr` and `dz` are both pinned).
+
 ---
 
 ## 7. Constructor knobs
@@ -759,8 +790,8 @@ override one the selected backend cannot read.
 | Name | Default | Meaning |
 |---|---|---|
 | `n_stability` | `None` | How many stability constraints, written as given (`0` turns them off). They annihilate the evanescent spectrum (`Re X < −1`) and are what keep the self-starter and the energy-conservation correction well-behaved. `None` → 1: "We have found that ns = 1 or 2 is effective for most problems" (ram.pdf p.3), and Collins' sample deck's `ns = 1`. rams0.5 takes `ns = 1` in its own `epade` call (`rams0.5.f:176`), so a value set there gives a notice. **[mpiramS, ramgeo, ramsurf]** |
-| `stability_range` | `None` | Range (m) beyond which those constraints are switched off. They inject a little artificial attenuation — negligible on ordinary problems, but Collins notes it can matter in deep water at very long range, which is the case this knob exists for. On mpiramS with more than one output range the march compares `rs` against the distance to the *next* output range (`mpiramS/src/ram.f90:68,166,251`), so the receiver spacing, not `rs`, decides where the terms switch off and uacpy warns that the pin is largely inert. `None` keeps the constraints at every range on both kinds of backend, the RAM guide's default: "When rs is set to 0, the stability constraints are used for all ranges" (`ram.pdf` p.7). **[mpiramS, ramgeo, ramsurf]** |
-| `rams_rotation_angle_deg` | `None` | Padé rotation angle, degrees. `None` takes 45° unless that angle's own growth on the steepest propagating components outruns the seabed's leak (§6 constraint 3), then the widest stable angle, per frequency, with a warning (refused when no angle is stable). A float pins it (marched as given; a `NumericsWarning` when unstable); a callable `f → θ` varies it across a band (the run record holds it as its repr, so `from_run_settings` refuses that record). 45° is the tuned angle of one Pekeris-elastic case (`tests/test_cross_model_agreement.py`, at order 6; order 8 reads 0.528 against 0.526 dB rms there), in line with the reference at four Padé terms and up in Milinazzo, Zala & Brooke (1997) Fig. 11. Taking the widest stable angle follows the same paper's "the ability of the Padé approximation to accurately represent the nonpropagating mode wave numbers is much improved" at larger angles; it also notes that higher angles need more terms, and NRL's RAMS guide raises theta only "to the point that you don't see NaN" (`ramsurf/readme.orig`) — the widest is uacpy guidance, measured with the stability rule. **[rams]** |
+| `stability_range` | `None` | Range (m) beyond which those constraints are switched off. They inject a little artificial attenuation — negligible on ordinary problems, but Collins notes it can matter in deep water at very long range, which is the case this knob exists for. On mpiramS with more than one output range the march compares `rs` against the distance to the *next* output range (`mpiramS/src/ram.f90:68,166,251`), so the receiver spacing, not `rs`, decides where the terms switch off and uacpy warns that the pin is largely inert. `None` keeps the constraints at every range on both kinds of backend, the RAM guide's default: "When rs is set to 0, the stability constraints are used for all ranges" (`ram.pdf` p.7). Beside `n_stability=0` there are no terms to switch off, and a set value gives a notice. **[mpiramS, ramgeo, ramsurf]** |
+| `rams_rotation_angle_deg` | `None` | Padé rotation angle, degrees. `None` takes 45° unless that angle's own growth on the steepest propagating components outruns the seabed's leak (§6 constraint 3), then the widest stable angle, per frequency, with a warning (refused when no angle is stable). A float pins it (marched as given; a `NumericsWarning` when unstable); a callable `f → θ` varies it across a band (the run record holds it as its repr, so `from_run_settings` refuses that record). 45° is the tuned angle of one Pekeris-elastic case (`tests/test_cross_model_agreement.py`, at order 6; order 8 reads 0.528 against 0.526 dB rms there), in line with the reference at four Padé terms and up in Milinazzo, Zala & Brooke (1997) Fig. 11. Taking the widest stable angle follows the same paper's "the ability of the Padé approximation to accurately represent the nonpropagating mode wave numbers is much improved" at larger angles; it also notes that higher angles need more terms, and NRL's RAMS guide raises theta only "to the point that you don't see NaN" (`ramsurf/readme.orig`) — the widest is uacpy guidance, measured with the stability rule. Beside `rams_rotation=False` it is written but not used — rams0.5 reads theta only for its rotated coefficients (`rams0.5.f:911-914`) — and gives a notice. **[rams]** |
 | `rams_rotation` | `None` | Padé branch-cut rotation. `None` = on, uacpy guidance: no source prefers the rotated coefficients; the 45° tuning and the stability rule were measured with rotation on. A set value (`True` included) on another backend gets the not-used notice. **[rams]** |
 | `rams_dr_factor` | `None` | Divisor of the optimised `dr` (≥ 1), beside the `λ/5` cap and the stability rule; the tightest wins. `None` → 5.0 (uacpy guidance); a set value is used as given, `1.0` leaving the cap and the rule alone. It divides the automatic `dr` only: beside a pinned `dr`, or on another backend, it gives a notice that it is not used. **[rams]** |
 
@@ -768,8 +799,8 @@ override one the selected backend cannot read.
 
 | Name | Default | Meaning |
 |---|---|---|
-| `absorber_width_wavelengths` | `20.0` | Absorbing layer at the base of the PE domain (below the sediment stack and a pad of real seabed), in wavelengths `c0/f` (`freq_min` on the broadband paths). Sizes `zmax` on every backend. uacpy guidance, measured on lossless seabeds (§9, *The domain floor absorbs*); far thicker than the RAM guide's "the attenuation is increased over the lower few wavelengths of the grid" (`ram.pdf` p.7, about 3 wavelengths in Collins' sample deck) or Jensen et al.'s H/3 (*Computational Ocean Acoustics*, Sect. 6.5.3). |
-| `absorber_attenuation` | `None` | Attenuation at the domain floor, dB/wavelength; drives the attenuation ramp on every backend. `None`: 10, the floor of Collins' sample ramp, `900.0 0.5` / `1000.0 10.0` (`ram.pdf` p.12, Fig. 2; upstream mpiramS used 5, `mpiramS/src/peramx_mpi.f90:391-395`), raised to the seabed's own attenuation at the top of the absorbing layer where that is higher, so the ramp never decreases (`ram.pdf` p.7, "increased over the lower few wavelengths"). A set value is written as given; one below the seabed half-space's attenuation, which makes the ramp decrease, gives a notice. |
+| `absorber_width_wavelengths` | `20.0` | Absorbing layer at the base of the PE domain (below the sediment stack and a pad of real seabed), in wavelengths `c0/f` (`freq_min` on the broadband paths: a pulse whose band reaches a few hertz spends most of the grid on it, §9 *The domain floor absorbs*). Sizes `zmax` on every backend. uacpy guidance, measured on lossless seabeds (§9, *The domain floor absorbs*); far thicker than the RAM guide's "the attenuation is increased over the lower few wavelengths of the grid" (`ram.pdf` p.7, about 3 wavelengths in Collins' sample deck) or Jensen et al.'s H/3 (*Computational Ocean Acoustics*, Sect. 6.5.3). |
+| `absorber_attenuation` | `None` | Attenuation at the domain floor, dB/wavelength; drives the attenuation ramp on every backend (on `rams` the shear attenuation ramps to it too: Collins 1991 §III, "the attenuations are increased artificially in the lower portion of the sediment"). `None`: 10, the floor of Collins' sample ramp, `900.0 0.5` / `1000.0 10.0` (`ram.pdf` p.12, Fig. 2; upstream mpiramS used 5, `mpiramS/src/peramx_mpi.f90:391-395`), raised to the seabed's own attenuation at the top of the absorbing layer where that is higher, so the ramp never decreases (`ram.pdf` p.7, "increased over the lower few wavelengths"). A set value is written as given; one below the seabed half-space's attenuation, which makes the ramp decrease, gives a notice. |
 | `n_sediment_points` | `None` | Sediment-profile control points, written as given (≥ 4). `None` → one per depth cell over the sediment span, `ceil(sedlayer/dz) + 3`, and at least 1000 (uacpy guidance). **[mpiramS]** |
 | `earth_curvature` | `False` | Earth-curvature correction of the water column (depths and speeds), bathymetry, altimetry and source depth (`peramx.f90:268-281`). Off by default so RAM models the flat Earth every other engine does (uacpy guidance; the vendored mpiramS sample deck also runs flat, `mpiramS/in.pe`); turn it on beyond about 56 km, where it moves the first convergence zone about 1 % closer and agrees better with data (Etter §5.5.2). mpiramS applies it inside the binary; the Collins decks get the same formulas from uacpy and their output depth axis is mapped back. **[all backends]** |
 | `collapse` | `None` | Per-feature collapse policy. |
@@ -788,7 +819,7 @@ override one the selected backend cannot read.
 | `backend` | `None` | Force `'mpirams'`, `'ramgeo'`, `'rams'` or `'ramsurf'`. `None` routes by what each code can represent (uacpy guidance; `ramgeo1.5.f:3-4`, `ramsurf1.5.f:3-11`). |
 | `depth_decimation` | `1` | Output depth decimation. `1` = none, as Collins' sample deck ("ndz depth decimation factor for tl.grid (1=no decimation)", `ram.pdf` p.12-13). |
 | `executable` | `None` | Path to the binary of the backend named by `backend` (`s_mpiram` when `backend=None`); auto-detected. A relative path resolves against the working directory at construction. With `backend=None`, a run that dispatches to a Collins backend raises `ConfigurationError` — pin `backend` together with a Collins build. |
-| `work_dir` | `None` | Pin the scratch dir to keep the input decks and outputs. |
+| `work_dir` | `None` | Pin the scratch dir to keep the input decks and outputs. `uacpy.models.ram.envelope_to_pressure` applies the run's conversion (`_pe_phase.psi_to_travelling_wave`) to the complex file a run leaves: an mpiramS `psif.dat` (`uacpy.io.read_psif`) as is, a ramgeo / ramsurf `pcomplex.bin` (`uacpy.io.read_pcomplex_grid`) with `backend=`, `frequency=` and `c0=` (`run_settings.engine.c0`). A rams0.5 `pcomplex.bin` is refused: it holds the dilatation, which the run rescales by `λ(z, r)/λ(z_s, 0)` from its deck's profile sections. |
 | `cleanup` | `None` | Defaults to *keep* when `work_dir` is pinned. |
 | `timeout` | `600.0` | Subprocess timeout (s), positive and finite, or `None` for no limit (anything else is refused at construction). uacpy guidance: a wall-clock guard on the host; no engine reads a time limit. |
 | `use_tmpfs` | `False` | Stage I/O on a RAM filesystem. |
@@ -979,7 +1010,7 @@ grid at a few kHz runs into: the rotated Crank-Nicolson step amplifies the
 steepest propagating components faster than the seabed leaks them once `dr`
 passes a threshold that tightens as `f^{-3/2}` and with water depth (§6
 constraint 3) — 1.5 kHz over 100 m of sand diverges at `dr = 1 m` and runs at
-0.5 m, 5 kHz at 0.1 m and 0.04 m. The automatic grid holds `dr` under it; a
+0.5 m. The automatic grid holds `dr` under it; a
 pinned `dr` above it warns before the march and the divergence warning names
 the step that holds. Stability is not convergence, though: successive halvings from
 1 m still move the median field by 10.0, 4.1 and 1.4 dB, so budget about a
@@ -1036,8 +1067,8 @@ to 2.3 dB in median TL on the Pekeris reference case. If you post-process
 `tl.data` onto a different grid yourself, do the same.
 
 **Water-column absorption needs the patched binaries.** Collins' codes assume
-a lossless water column (RAM guide: *"the density is assigned the value 1 g/cc
-and the attenuation is assumed to vanish"*), so uacpy's build adds one more
+a lossless water column (RAM guide: *"In the water column, the density is
+assigned the value ρw = 1 g/cc and the attenuation is assumed to vanish"*), so uacpy's build adds one more
 profile block per section — `alpha(z)` in dB per local wavelength (a
 `ConstantAbsorption` or a dB/wavelength table written as its value, exactly
 as the Acoustics Toolbox decks carry it; every other law as
@@ -1086,7 +1117,17 @@ two-wavelength pad out to about 17 km at 30°.
 
 **The domain floor absorbs.** `zmax` sits below the seafloor with an absorbing
 layer (20 wavelengths of `c0` by default, ramping to 10 dB/wavelength) so
-nothing reflects off the bottom of the computational box. RAM's attenuation is
+nothing reflects off the bottom of the computational box. On `rams` the shear
+attenuation ramps over the same layer to the same floor: Collins (1991) §III
+increases "the attenuations" (compressional and shear) "in the lower portion of
+the sediment to suppress reflections from the truncated lower boundary", and
+`rams0.5` reads the two as separate blocks (`rams0.5.f:195-196`) with no
+absorber of its own. On JKPS §4.10.1's guide (100 m of water over c_p 1800 /
+c_s 600 m/s, ρ 1.8, 0.1 dB/λ on both waves; 20 Hz, source 50 m, receiver 60 m),
+where the water-borne field leaks into shear waves, `rams` reads 0.06 / 0.12 /
+0.25 dB median |ΔTL| from Scooter over 1–2 / 2–4 / 4–6 km; with the shear
+attenuation held flat to `zmax` the same march read 0.06 / 0.47 / 1.64 dB, too
+loud by a margin growing with range. RAM's attenuation is
 per local wavelength, so the ramp absorbs 100 dB one way on sand and 37 dB on
 hard rock; on a fast seabed nothing reaches the floor anyway and the width is
 inert (hard rock moved 0.000 dB and rock ≤ 0.3 dB between 20 and 40 wavelengths,
@@ -1098,7 +1139,21 @@ into the ramp, and at a converged `dz` on lossless sand at 200 Hz the field is
 1.38 / 1.23 / 1.04 dB rms from Kraken at 20 / 40 / 80 wavelengths — a 1/W
 convergence. With the seabed's own attenuation (0.5 dB/λ sand) the same ladder
 reads 0.74 dB throughout, so raise `absorber_width_wavelengths` only when you model
-a lossless seabed. A truly rigid seabed cannot
+a lossless seabed. On a band (BROADBAND, TIME_SERIES) the width is counted at
+the lowest solved frequency (uacpy guidance: the measurements above are
+single-frequency), and a TIME_SERIES band is the waveform's spectrum down to
+−40 dB, so a pulse whose band reaches a few hertz pays for it in depth points:
+a 100 Hz Ricker at 2 kHz (band 5.7–278 Hz, 100 m of water over 1700 m/s,
+1.7 g/cm³, 0.5 dB/λ, source 25 m, receiver 50 m at 1 km) marches 17 480 depth
+points, 89 % of them the 5606 m absorbing layer sized at 5.7 Hz. The run's
+`NumericsWarning` states that share; `absorber_width_wavelengths=` or a pinned
+`zmax` sets it as you choose (a pinned `zmax`'s cost is logged, and one that
+leaves the absorbing layer no room is said once per band, at its lowest bin).
+On an elastic seabed `rams` holds `dz` to λ_s/14 at the band's top, and that
+domain can need more depth slots than rams0.5's `mz` = 40 004: the run is
+refused, naming the lowest bin that sized the domain and what acts on it —
+`frequencies=` starting higher, a pinned `zmax`, or a fluid seabed
+(`env.without_shear()`, mpiramS). A truly rigid seabed cannot
 be expressed — a bottom with `acoustic_type='rigid'` (or `'vacuum'`, or a
 tabulated-reflection `'file'`/`'precalc'`) raises `UnsupportedFeatureError`
 rather than silently modelling placeholder geoacoustics. A pinned
@@ -1158,8 +1213,9 @@ RAM's measured agreement with closed forms and the published benchmarks, and its
 ## 10. References
 
 - Collins, M. D., *User's Guide for RAM Versions 1.0 and 1.0p*, Naval Research
-  Laboratory, Washington DC — vendored at
-  [`docs/other/RAM.pdf`](../other/RAM.pdf).
+  Laboratory, Washington, DC 20375, undated — vendored with the RAM source
+  as `uacpy/third_party/mpiramS/doc/ram.pdf` and cited on this page as
+  `ram.pdf`, with its page.
 - Collins, M. D., "A split-step Padé solution for the parabolic equation
   method", *JASA* 93(4), 1993.
 - Collins, M. D. & Siegmann, W. L., *Parabolic Wave Equations with
@@ -1178,8 +1234,8 @@ RAM's measured agreement with closed forms and the published benchmarks, and its
   1068–1075, 1991 — the energy-conservation correction that carries RAM across
   sloping interfaces.
 - Lytaev, M., "Mesh Optimization for the Acoustic Parabolic Equation",
-  *Journal of Marine Science and Engineering* 11(3), 496, 2023 — vendored at
-  [`docs/other/RAM_optimal_mesh.pdf`](../other/RAM_optimal_mesh.pdf). The
+  *Journal of Marine Science and Engineering* 11(3), 496, 2023,
+  https://doi.org/10.3390/jmse11030496 (open access, CC BY 4.0). The
   source of `c0`, `accuracy` and `angle_max_deg`.
 - Jensen, Kuperman, Porter & Schmidt, *Computational Ocean Acoustics*, 2nd ed.,
   Springer, 2011 — chapter 6 for the parabolic equation.

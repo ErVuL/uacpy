@@ -1,29 +1,26 @@
 """What a model run does when the install or the work directory is broken.
 
-Each class below is a reproduced failure: a real thing that goes wrong on a
-real install, reaching the caller as a raw OS exception, as a message pointing
-at the wrong file, or as another error entirely because cleanup threw on the
-way out.
+Each class below is a real failure on a real install, held to a typed
+error that names the right file and keeps the model's own error:
 
-**F24-5** a binary that is present but will not exec — the execute bit lost in
+**A binary that is present but will not exec** — the execute bit lost in
 transit, an unexpanded LFS pointer, a wrong-architecture build, a directory
-where the file should be — escaped as ``PermissionError`` or ``OSError
-[Errno 8]``, so ``except UACPYError`` missed it entirely.
+where the file should be — raises a uacpy error, not ``PermissionError`` or
+``OSError [Errno 8]``, which ``except UACPYError`` would miss.
 
-**F24-6** a work directory deleted mid-run was announced as "Executable not
-found: <the work dir>", because CPython sets ``filename`` to the cwd when the
-child's chdir fails; the user goes hunting for a binary that is fine.
+**A work directory deleted mid-run** is named as the work directory, not as
+"Executable not found: <the work dir>": CPython sets ``filename`` to the cwd
+when the child's chdir fails, which would send the user hunting for a binary
+that is fine.
 
-**F24-3** cleanup failures replaced the model's own error. ``Path.exists()``
-re-raises EACCES on 3.13, and both ``_read_prt_if_present`` and
-``cleanup_work_dir`` call it outside the ``try`` their docstrings promise
-covers it — so a
-``ModelExecutionError`` in flight was demoted to ``__context__``, or (via
-``attach_prt_tail``, which runs before ``raise exc``) lost outright.
+**A cleanup failure never replaces the model's own error.** ``Path.exists()``
+re-raises EACCES on 3.13, so a ``_read_prt_if_present`` or
+``cleanup_work_dir`` call outside its ``try`` would demote a
+``ModelExecutionError`` in flight to ``__context__``, or (via
+``attach_prt_tail``, which runs before ``raise exc``) lose it outright.
 
-**F24-7** a read-only work directory died with a raw ``PermissionError`` at
-deck-write time, because the typed writability check validated the work
-directory's PARENT rather than the directory actually written.
+**A read-only work directory** is refused, typed, at deck-write time: the
+writability check reads the directory actually written, not its PARENT.
 """
 
 import errno
@@ -297,15 +294,15 @@ class TestReadOnlyWorkDirIsTyped:
 
 
 class TestFinishHandsBackThePinnedClaim:
-    """**F24-2** — a hole in the round-23 claim machinery.
+    """A failed run hands back its pinned work_dir claim.
 
     A pinned ``work_dir`` makes ``cleanup`` default to False (``base.py``), so
-    the old ``finally: if fm.cleanup: fm.cleanup_work_dir()`` skipped the only
-    deterministic release and left it to the weakref finalizer. But the
+    a ``finally: if fm.cleanup: fm.cleanup_work_dir()`` would skip the only
+    deterministic release and leave it to the weakref finalizer. But the
     FileManager is a local of ``run()``, kept alive by the raised exception's
     traceback — so any caller that retains the exception (``errors.append(e)``,
-    ``pytest.raises``) pins the claim, and the next *thread* to use that
-    directory is refused with "still running".
+    ``pytest.raises``) would pin the claim, and the next *thread* to use that
+    directory would be refused with "still running".
 
     Narrow but real: it needs a pinned work_dir, cleanup False, a raised run,
     a retained exception, and a different live thread. A same-thread retry is
@@ -387,7 +384,7 @@ class TestFinishHandsBackThePinnedClaim:
             except BaseException as exc:  # noqa: BLE001 - classifying it
                 second['error'] = exc
 
-        thread = threading.Thread(target=worker, name='R24-Worker')
+        thread = threading.Thread(target=worker, name='claim-worker')
         thread.start()
         thread.join(timeout=30)
 
@@ -442,7 +439,7 @@ class TestTheBandsWorkDirectoryOutlivesEachLaunch:
 
 
 class TestSignalDeathIsNamed:
-    """**F24-10** — a signalled binary reported only "exit code: -9".
+    """A signalled binary is named by its signal, not as "exit code: -9".
 
     ``subprocess`` encodes a signalled child as ``-signum``, and -9 is the
     shape an out-of-memory kill takes: the most likely real cause of a big

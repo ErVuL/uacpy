@@ -135,6 +135,16 @@ class TestField:
             f"scalar, at depth={field.depths[3]:g} m, "
             f"range={field.ranges[7]:g} m)")
 
+    def test_the_repr_of_a_time_series_names_its_band_not_an_axis(self):
+        """A time series carries the band it was synthesised from, not a
+        frequency axis: the repr writes it as a band, its count beside."""
+        trace = Field(data=np.zeros((1, 1, 8)),
+                      coords={'depth': [10.0], 'range': [100.0],
+                              'time': np.arange(8) / 1000.0},
+                      frequencies=np.linspace(100.0, 2800.0, 28))
+        assert 'band 100–2800 Hz (28 frequencies)' in repr(trace)
+        assert '28 frequencies 100' not in repr(trace)
+
     def test_the_repr_of_an_exposure_map_names_its_band_and_weighting(self):
         """An exposure map pins the waveform's spectral centroid, a
         frequency nobody chose; the repr states the band the map spans and
@@ -247,6 +257,49 @@ class TestField:
         np.testing.assert_allclose(resample_depth_range(*args, dB=True),
                                    [[80 - half]], atol=1e-9)
         np.testing.assert_allclose(resample_depth_range(*args), [[340.0]])
+
+    def test_one_axis_resamples_on_plain_arrays_as_eval_does(self):
+        """``resample_along_axis`` is ``Field.eval`` on plain arrays: a 1-D
+        ``new_coords`` replaces the axis (any axis, either direction, the
+        ends held), a scalar removes it, and ``dB=True`` interpolates the
+        energy next to the no-energy marker."""
+        from uacpy.acoustics import resample_along_axis
+        x = np.array([0.0, 10.0, 20.0, 30.0])
+        values = np.stack([x ** 2, -x], axis=0) + 1j       # (2, 4)
+        new = [-5.0, 5.0, 25.0, 40.0]
+        out = resample_along_axis(values, x, new)
+        assert out.shape == (2, 4)
+        for row in range(2):
+            np.testing.assert_allclose(
+                out[row].real, np.interp(new, x, values[row].real))
+        np.testing.assert_allclose(out.imag, 1.0)
+        np.testing.assert_allclose(
+            resample_along_axis(values.T[::-1], x[::-1], new, axis=0),
+            out.T)
+        for method in ('linear', 'nearest', 'cubic'):
+            field = Field(data=values.real, coords={'depth': [1.0, 2.0],
+                                                    'range': x}, unit='Pa')
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')     # coarse against carrier
+                expected = field.eval(range=12.0, method=method).data
+            np.testing.assert_allclose(
+                resample_along_axis(values.real, x, 12.0, method=method),
+                expected)
+        half = 10 * np.log10(0.5)
+        np.testing.assert_allclose(
+            resample_along_axis([80.0, 600.0, 90.0], [1.0, 2.0, 3.0],
+                                [1.5, 2.0], dB=True), [80 - half, 600.0],
+            atol=1e-9)
+        np.testing.assert_allclose(
+            resample_along_axis([80.0, 600.0, 90.0], [1.0, 2.0, 3.0], 1.5),
+            340.0)
+        for bad, match in (({'coords': x[:3]}, 'one finite coordinate'),
+                           ({'new_coords': [[1.0]]}, 'at most|1-D'),
+                           ({'new_coords': [np.nan]}, 'must be finite')):
+            kwargs = {'coords': x, 'new_coords': [5.0], **bad}
+            with pytest.raises(ConfigurationError,
+                               match=r'^resample_along_axis: .*' + match):
+                resample_along_axis(values, **kwargs)
 
     def test_cubic_is_refused_over_a_no_energy_cell(self):
         """A cubic spline couples every sample of an axis: a marker several
@@ -1410,7 +1463,7 @@ class TestSpectrumAndToneExtraction:
         k = int(np.argmax(np.abs(X[0, 0])))
         assert H.coords['frequency'][k] == self.F0      # exact-bin tone
         # rFFT of A0·cos(2πft+φ0) at the tone bin is (N/2)·A0·e^{iφ0}; the
-        # transfer function carries it times dt (t0 = 0: no rotation).
+        # transfer function carries it times dt (t_start = 0: no rotation).
         assert X[0, 0, k] == pytest.approx(
             (self.N / 2) * self.A0 * np.exp(1j * self.PHI0) / 256.0, rel=1e-9)
 
@@ -1663,8 +1716,8 @@ class TestSliceLabelsMustBeFiniteScalars:
                 range=v, method='linear'),
             'SeabedColumn.layer_at': lambda v: column.layer_at(v),
             'Surface.at': lambda v: surface.at(range=v),
-            'ReflectionCoefficient.at': lambda v: rc.at(angle=v),
-            'ReflectionCoefficient.eval': lambda v: rc.eval(angle=v),
+            'ReflectionCoefficient.at': lambda v: rc.at(angle_deg=v),
+            'ReflectionCoefficient.eval': lambda v: rc.eval(angle_deg=v),
             'ResultStack.at': lambda v: stack.at(source_depth=v),
         }
 
@@ -1727,8 +1780,8 @@ class TestSliceLabelsMustBeFiniteScalars:
         rc = MAKERS['ReflectionCoefficient']()
         tf = _two_path_grid()
         calls = {
-            'ReflectionCoefficient.at': lambda: rc.at(angle=value),
-            'ReflectionCoefficient.eval': lambda: rc.eval(angle=value),
+            'ReflectionCoefficient.at': lambda: rc.at(angle_deg=value),
+            'ReflectionCoefficient.eval': lambda: rc.eval(angle_deg=value),
             'Field.to_time_trace': lambda: tf.to_time_trace(
                 depth=value, range=150.0, sample_rate=2000.0)}
         with warnings.catch_warnings():
@@ -1833,8 +1886,8 @@ class TestSliceLabelsMustBeFiniteScalars:
             model='Test', frequencies=100.0,
         )
         with pytest.raises(ConfigurationError,
-                           match="angle=nan is not a finite label"):
-            rc.at(angle=np.nan)
+                           match="angle_deg=nan is not a finite label"):
+            rc.at(angle_deg=np.nan)
 
     def test_finite_scalar_labels_slice_nearest_and_interpolated(self):
         ssp = _profile_1d()
@@ -1866,7 +1919,7 @@ class TestMaskBelowSeafloorValidatesTheRangeAxis:
         with pytest.raises(ConfigurationError, match='mask_below_seafloor'):
             _field().mask_below_seafloor(np.ones((3, 3)))
 
-    def test_a_sorted_profile_masks_what_it_did_before(self):
+    def test_a_sorted_profile_masks_below_the_interpolated_seafloor(self):
         f = _field()
         rows = [(0.0, 15.0), (300.0, 25.0)]
         masked = np.asarray(f.mask_below_seafloor(rows).data)
@@ -2355,8 +2408,8 @@ class TestFieldRemoveDelay:
                   speeds=SoundSpeeds(water_max=1500.0, water_min=1480.0))
         advanced = H.remove_delay(sound_speed=1500.0)
         for t_start in (None, 'reduced', 0.0):
-            want = H.impulse_response(fs, t_start=t_start)
-            got = advanced.impulse_response(fs, t_start=t_start)
+            want = H.impulse_response(sample_rate=fs, t_start=t_start)
+            got = advanced.impulse_response(sample_rate=fs, t_start=t_start)
             np.testing.assert_array_equal(got.times, want.times)
             np.testing.assert_allclose(got.data, want.data, rtol=0,
                                        atol=1e-12 * np.max(np.abs(want.data)))
@@ -2743,7 +2796,7 @@ class TestTheUnitIsFixedAtConstruction:
     """The unit is resolved once, when a Field is built, and inherited by
     every Field derived from it — a
     selection never re-reads its own storage. Re-read, a pressure trace
-    sliced at one instant (no time axis left) became TL in dB (RES-21)."""
+    sliced at one instant (no time axis left) became TL in dB."""
 
     @pytest.mark.parametrize('select', [
         lambda ts: ts.at(time=0.1),
@@ -2774,7 +2827,7 @@ class TestTheUnitIsFixedAtConstruction:
 
     def test_a_hand_tagged_linear_map_keeps_its_unit_through_max(self):
         # Real magnitudes tagged unit='Pa': max() is the loudest cell. Left
-        # untagged, a real map without a time axis is read as TL (RES-13).
+        # untagged, a real map without a time axis is read as TL.
         amplitudes = np.array([[0.02, 0.001], [0.005, 0.0001]])
         coords = {'depth': np.array([10.0, 20.0]),
                   'range': np.array([100.0, 200.0])}
@@ -2796,7 +2849,7 @@ class TestTheUnitIsFixedAtConstruction:
 
 class TestCoherenceIsOneDecisionOnTheField:
     """``Field.coherent`` answers "is this pressure field a coherent sum" in
-    one place, from inputs every derived Field inherits (ARCH-4)."""
+    one place, from inputs every derived Field inherits."""
 
     def test_a_broadband_slice_is_as_coherent_as_the_narrowband_run(self):
         H = _two_path_grid()
@@ -3052,20 +3105,50 @@ class TestAZeroHertzBinIsCountedOnce:
 
 
 class TestTheTransformOfATraceKeepsItsTag:
-    """``to_transfer_function`` keeps ``TIME_DOMAIN_NATIVE`` on purpose (its
-    spectrum still carries the synthesis's source spectrum or window), and
-    the refusal says so rather than naming SPARC alone."""
+    """``to_transfer_function`` keeps ``TIME_DOMAIN_NATIVE`` and the
+    trace's ``synthesis_window``; the syntheses refuse only what still
+    carries something they would apply a second time — the received
+    spectrum of a pressure trace (its source spectrum) or a band-windowed
+    trace's spectrum (its window) — and take a bare impulse response's
+    transform, which is H."""
 
     _CELL = {'depth': 10.0, 'range': 150.0, 'sample_rate': 2000.0,
              't_start': 0.0}
 
-    def test_the_refusal_names_the_tag_and_both_producers(self):
-        trace = _two_path_grid().to_time_trace(**self._CELL)
+    def test_a_bare_impulse_responses_transform_is_synthesised_as_H(self):
+        grid = _two_path_grid()
+        trace = grid.to_time_trace(**self._CELL)
         back = trace.to_transfer_function()
         assert back.phase_reference == 'time_domain_native'
+        assert (back.unit, back.synthesis_window) == ('Pa', None)
+        again = back.to_time_trace(sample_rate=2000.0, t_start=0.0)
+        np.testing.assert_allclose(again.data, trace.data, rtol=0,
+                                   atol=1e-9 * np.abs(trace.data).max())
+        pulse = np.hanning(40)
+        cell = grid.at(depth=10.0, range=150.0)
+        np.testing.assert_allclose(
+            back.synthesize_time_series(source_waveform=pulse,
+                                        sample_rate=2000.0, t_start=0.0).data,
+            cell.synthesize_time_series(source_waveform=pulse,
+                                        sample_rate=2000.0, t_start=0.0).data,
+            rtol=0, atol=1e-9)
+
+    def test_a_received_spectrum_and_a_windowed_transform_are_refused(self):
+        fs = self._CELL['sample_rate']
+        pulse = np.hanning(40) * np.sin(2 * np.pi * 200.0 * np.arange(40)
+                                        / fs)
+        received = _two_path_grid().to_time_trace(
+            source_waveform=pulse, **self._CELL).to_transfer_function()
         with pytest.raises(ConfigurationError,
-                           match='to_transfer_function of a synthesised'):
-            back.to_time_trace(sample_rate=2000.0)
+                           match=r"received spectrum of a pressure trace"):
+            received.to_time_trace(sample_rate=fs)
+        windowed = _two_path_grid().to_time_trace(window='hann', **self._CELL)
+        with pytest.warns(UserWarning, match="'hann' band window"):
+            back = windowed.to_transfer_function()
+        assert back.unit == 'Pa'
+        with pytest.raises(ConfigurationError,
+                           match=r"synthesised through a 'hann' band window"):
+            back.impulse_response(sample_rate=fs)
 
     def test_a_windowed_trace_warns_that_its_transform_is_windowed(self):
         trace = _two_path_grid().to_time_trace(window='hann', **self._CELL)
@@ -3077,10 +3160,11 @@ class TestTheTransformOfATraceKeepsItsTag:
             warnings.simplefilter('error')
             plain.to_transfer_function()
 
-    def test_a_pressure_traces_transform_is_S_times_H_in_Pa_s(self):
+    def test_a_pressure_traces_transform_is_the_received_spectrum_in_Pa_s(self):
         """An impulse response transforms back to H, in the 'Pa' a model's
-        H carries; a received pressure trace to the spectrum S·H, a density
-        in Pa·s, and is labelled so rather than as H."""
+        H carries; a received pressure trace to the received spectrum
+        (source spectrum × channel transfer function), a density in Pa·s,
+        and is labelled so rather than as H."""
         grid = _two_path_grid()
         h = grid.to_time_trace(**self._CELL)
         assert (h.kind, h.unit) == ('impulse_response', '1/s')
@@ -3094,7 +3178,76 @@ class TestTheTransformOfATraceKeepsItsTag:
         assert (spectrum.kind, spectrum.unit) == ('pressure', 'Pa·s')
         assert 'pressure Pa·s' in repr(spectrum)
         from uacpy.core.results.quantities import label
-        assert label('pressure', 'Pa·s') == 'S·H (Pa·s)'
+        assert label('pressure', 'Pa·s') == 'Received spectrum (Pa·s)'
+
+
+def test_a_fields_table_refusal_names_the_dB_table_route():
+    """A Field is gridded: to_dataframe is refused, naming the labelled
+    form and, for a table of levels, the dB view first; the named route
+    runs."""
+    pytest.importorskip('pandas')
+    pytest.importorskip('xarray')
+    H = Field(data=np.ones((2, 3), dtype=complex),
+              coords={'depth': np.array([10.0, 20.0]),
+                      'range': np.array([100.0, 200.0, 300.0])})
+    with pytest.raises(ConfigurationError,
+                       match=r"(?s)gridded, not a table.*to_xarray\(\)\."
+                             r"to_dataframe\(\).*field\.to_dB\(\)\."
+                             r"to_xarray\(\)\.to_dataframe\(name='TL_dB'\)"):
+        H.to_dataframe()
+    table = H.to_dB().to_xarray().to_dataframe(name='TL_dB')
+    assert len(table) == 6 and list(table.columns) == ['TL_dB']
+
+
+class TestAReceivedSpectrumIsNoLoss:
+    """A received spectrum (unit 'Pa·s': source spectrum × channel transfer
+    function) carries the source, so every route that reads a field as a
+    transmission loss refuses it, naming its dB level instead; the same
+    calls on the transfer function H (unit 'Pa') still work."""
+
+    @staticmethod
+    def _spectrum(unit, sources=1):
+        f = np.array([900.0, 1000.0, 1100.0])
+        rng = np.random.default_rng(3)
+        shape = (sources, 1, 2, f.size)
+        data = rng.normal(size=shape) + 1j * rng.normal(size=shape)
+        coords = {'depth': np.array([10.0]), 'range': np.array([1e3, 2e3]),
+                  'frequency': f}
+        if sources > 1:
+            coords = {'source_depth': np.array([20.0, 40.0]), **coords}
+        else:
+            data = data[0]
+        return Field(data=data, coords=coords, unit=unit,
+                     source_level_dB=170.0)
+
+    def test_tl_is_refused_naming_the_level_routes(self):
+        with pytest.raises(AttributeError, match=r"received spectrum.*"
+                           r"plot\(value='dB'\).*20\*np\.log10"):
+            self._spectrum('Pa·s').tl
+        assert self._spectrum('Pa').tl.shape == (1, 2, 3)
+
+    def test_to_dB_is_refused(self):
+        with pytest.raises(ConfigurationError, match=r"Field\.to_dB: .*"
+                           r"received spectrum.*20\*np\.log10"):
+            self._spectrum('Pa·s').to_dB()
+        assert self._spectrum('Pa').to_dB().unit == 'dB'
+
+    def test_a_source_level_is_refused_as_counted_twice(self):
+        with pytest.raises(ConfigurationError,
+                           match=r"at_source_level: .*received spectrum.*"
+                                 r"second time"):
+            self._spectrum('Pa·s').at_source_level(170.0)
+        assert self._spectrum('Pa').at_source_level(170.0).kind == 'level'
+
+    def test_an_intensity_sum_is_refused_and_a_coherent_one_kept(self):
+        spectra = self._spectrum('Pa·s', sources=2)
+        with pytest.raises(ConfigurationError,
+                           match=r"superpose\(coherent=False\): .*received "
+                                 r"spectrum"):
+            spectra.superpose(coherent=False)
+        assert spectra.superpose(coherent=True).unit == 'Pa·s'
+        assert self._spectrum('Pa', sources=2).superpose(
+            coherent=False).unit == 'dB'
 
 
 class TestIdentityAxesAreNotShifted:
@@ -3110,7 +3263,7 @@ class TestIdentityAxesAreNotShifted:
 
 class TestCountsAndIndicesAreIntegers:
     """A slice ``[:n]`` reads a negative count from the end and ``int()``
-    truncates a float, both silently (RES-16)."""
+    truncates a float, both silently."""
 
     def test_a_float_position_is_refused(self):
         with pytest.raises(ConfigurationError, match='not an integer index'):
@@ -3133,7 +3286,7 @@ class TestCountsAndIndicesAreIntegers:
             arrivals.top_n_by_amplitude(n)
         rays = uacpy.core.results.Rays(rays=[
             {'r': np.array([0.0, 1.0]), 'z': np.array([5.0, 6.0]),
-             'launch_angle': 1.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}])
+             'launch_angle_deg': 1.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}])
         with pytest.raises(ConfigurationError, match='need n >= 1'):
             rays.first_n(n)
         with pytest.raises(ConfigurationError, match='need n >= 1'):
@@ -3155,6 +3308,19 @@ class TestCountsAndIndicesAreIntegers:
     @pytest.mark.parametrize('n,kept', [(1, 1), (np.int64(2), 2), (5, 3)])
     def test_an_integer_mode_count_keeps_that_many(self, n, kept):
         assert self._modes().first_n(n).n_modes == kept
+
+    def test_every_first_n_takes_its_count_with_no_default(self):
+        """Rays.first_n as Modes.first_n, top_n_by_miss and
+        top_n_by_amplitude: the count is the caller's, not an unsourced 10."""
+        import inspect
+        from uacpy.core.results import Arrivals, Modes, Rays
+        for method in (Rays.first_n, Modes.first_n, Rays.top_n_by_miss,
+                       Arrivals.top_n_by_amplitude):
+            n = inspect.signature(method).parameters['n']
+            assert n.default is inspect.Parameter.empty, method.__qualname__
+        with pytest.raises(TypeError, match="missing 1 required positional "
+                                            "argument: 'n'"):
+            uacpy.core.results.Rays(rays=[]).first_n()
 
 
 class TestMetadataSurvivesXarray:

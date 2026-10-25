@@ -5,6 +5,7 @@ round-trip, sparse channel estimation. Pure-Python; no model binary.
 """
 
 import json
+import re
 import warnings
 from pathlib import Path
 
@@ -54,6 +55,11 @@ class TestModulation:
     def test_unknown_scheme_raises(self):
         with pytest.raises(ConfigurationError, match="unknown scheme '32qam'"):
             comms.constellation("32qam")
+        for scheme in (4, None, ['qpsk']):
+            with pytest.raises(ConfigurationError,
+                               match=rf"unknown scheme {re.escape(repr(scheme))}"
+                                     r"; choose from"):
+                comms.constellation(scheme)
 
     def test_plot_helpers_return_fig_ax(self):
         from uacpy.plot import plot_constellation, plot_received_symbols
@@ -63,11 +69,35 @@ class TestModulation:
         fig2, ax2 = plot_received_symbols(mod.constellation, ideal=mod.constellation)
         assert ax2.has_data()
 
+    def test_no_received_symbols_is_refused_like_an_empty_constellation(self):
+        """An empty I/Q panel reads as a result: refused by name, as
+        plot_constellation refuses an empty constellation."""
+        from uacpy.plot import plot_constellation, plot_received_symbols
+        with pytest.raises(ConfigurationError,
+                           match='plot_received_symbols: symbols is empty'):
+            plot_received_symbols([])
+        with pytest.raises(ConfigurationError, match='is empty'):
+            plot_constellation([])
+
+    def test_the_channel_stems_draw_no_baseline(self):
+        """One stem style across the package: no red baseline under the
+        taps, as plot_mode_excitation draws its stems."""
+        import matplotlib.pyplot as plt
+        from uacpy.plot import plot_channel
+        fig, ax = plot_channel(np.array([1.0, 0.5, 0.2]), 1000.0)
+        try:
+            (stems,) = ax.containers
+            assert not stems.baseline.get_visible() or \
+                stems.baseline.get_linestyle() in ('None', 'none', ' ', '')
+        finally:
+            plt.close(fig)
+
     @pytest.mark.parametrize("M", [2, 4])
     def test_dpsk_round_trip(self, M):
         rng = np.random.default_rng(1)
         bits = rng.integers(0, 2, int(np.log2(M)) * 400)
-        out = comms.dpsk_demodulate(comms.dpsk_modulate(bits, M), M)
+        out = comms.dpsk_demodulate(comms.dpsk_modulate(bits, f'dpsk{M}'),
+                                    f'dpsk{M}')
         assert np.array_equal(bits, out[: bits.size])
 
     def test_fsk_round_trip(self):
@@ -75,7 +105,7 @@ class TestModulation:
         bits = rng.integers(0, 2, 200)
         freqs = [1000, 2000, 3000, 4000]
         wav = comms.fsk_modulate(bits, freqs, 0.01, sample_rate=48000)
-        out = comms.fsk_demodulate(wav, freqs, 0.01, 48000)
+        out = comms.fsk_demodulate(wav, 48000, freqs, 0.01)
         assert np.array_equal(bits, out[: bits.size])
 
 
@@ -115,7 +145,7 @@ class TestMetrics:
         assert meas == pytest.approx(theory, rel=0.2)
 
     def test_the_noncoherent_modems_match_their_ber_curves(self):
-        """``ber_theory('dbpsk')`` and ``('bfsk')`` against the package's own
+        """``ber_theory('dpsk2')`` and ``('bfsk')`` against the package's own
         dpsk/fsk demodulators. Expected error counts: ~1300 (DBPSK, 400 000
         bits at 7 dB) and ~2700 (BFSK, 40 000 bits at 6 dB), so rel=0.15 is
         over 5 sigma; the two curves are 3 dB apart, which rel=0.15 tells
@@ -124,11 +154,11 @@ class TestMetrics:
         rng = np.random.default_rng(3)
         g = 10 ** 0.7
         bits = rng.integers(0, 2, 400000)
-        s = dpsk_modulate(bits, 2)
+        s = dpsk_modulate(bits, 'dpsk2')
         r = s + np.sqrt(0.5 / g) * (rng.standard_normal(s.size)
                                     + 1j * rng.standard_normal(s.size))
-        ber = np.mean(dpsk_demodulate(r, 2)[:bits.size] != bits)
-        assert ber == pytest.approx(float(comms.ber_theory('dbpsk', 7.0)),
+        ber = np.mean(dpsk_demodulate(r, 'dpsk2')[:bits.size] != bits)
+        assert ber == pytest.approx(float(comms.ber_theory('dpsk2', 7.0)),
                                     rel=0.15)
         fs, T, freqs = 8000.0, 0.01, [1000.0, 1100.0]
         g = 10 ** 0.6
@@ -136,7 +166,7 @@ class TestMetrics:
         x = fsk_modulate(bits, freqs, T, sample_rate=fs)
         sigma = np.sqrt(np.mean(x ** 2) * T / g * fs / 2)
         out = fsk_demodulate(x + sigma * rng.standard_normal(x.size),
-                             freqs, T, fs)
+                             fs, freqs, T)
         ber = np.mean(out[:bits.size] != bits)
         assert ber == pytest.approx(float(comms.ber_theory('bfsk', 6.0)),
                                     rel=0.15)
@@ -213,6 +243,25 @@ class TestDoppler:
         assert estimate[0] == estimate.best_scale
         assert estimate.scales.shape == estimate.peak_metric.shape
         assert hasattr(estimate, 'plot')
+
+    def test_a_candidate_the_record_cannot_support_is_not_a_zero_metric(self):
+        """With the record exactly the template's length, the compensation
+        that shortens it leaves the template longer than the record: that
+        candidate is not evaluated (NaN, a gap in the curve), not scored 0;
+        the estimate is still the evaluated maximum."""
+        import matplotlib.pyplot as plt
+        fs = 48000.0
+        t = np.arange(4000) / fs
+        template = np.exp(1j * 2 * np.pi * (6000 * t + 0.5 * 4e6 * t ** 2))
+        best, scales, peak = comms.estimate_doppler_scale(
+            template, template, np.array([-2e-3, 0.0, 2e-3]))
+        assert np.isnan(peak).sum() == 1
+        assert np.all(peak[np.isfinite(peak)] > 0)
+        assert best == 0.0
+        fig, ax = comms.estimate_doppler_scale(
+            template, template, np.array([-2e-3, 0.0, 2e-3])).plot()
+        assert np.nanmax(ax.lines[0].get_ydata()) == pytest.approx(1.0)
+        plt.close(fig)
 
     def test_doppler_from_speed_is_the_v_over_c_scale(self):
         """The estimator's output is the same quantity a platform speed maps
@@ -320,6 +369,21 @@ class TestSimulateLinkChannelInput:
                                   rng=np.random.default_rng(0))
         assert out.ber == 0.0
 
+    @pytest.mark.parametrize('name, value', [('sps', 2.5), ('sps', 0),
+                                             ('span', 4.5), ('span', 0),
+                                             ('sps', True)])
+    def test_a_count_that_is_not_whole_is_refused_not_truncated(self, name,
+                                                                value):
+        # int() made sps=2.5 a 2-sample grid in silence; Arrivals.channel_taps
+        # refuses it, and so does the plain-array placer.
+        with pytest.raises(ConfigurationError,
+                           match=f"pulse_shaped_taps: {name} must be a "
+                                 f"whole number"):
+            comms.pulse_shaped_taps([1.0, 0.4], [0.0, 2.0e-3], 1000.0,
+                                    **{name: value})
+        assert comms.pulse_shaped_taps([1.0], [0.0], 1000.0, sps=2.0,
+                                       span=4.0).sps == 2
+
     @pytest.mark.parametrize('channel', ['taps', 'tuple_of_numbers'])
     def test_the_taps_or_a_tuple_of_numbers_is_a_channel(self, channel):
         h = (self._shaped().taps if channel == 'taps' else (1.0, 0.4))
@@ -394,6 +458,24 @@ class TestFadingChannelConvention:
                               rng=np.random.default_rng(0))
         assert comms.fading_taps(2, 4.0, 1.0, sample_rate=100.0,
                                  rng=np.random.default_rng(0)).shape == (2, 4)
+
+    @pytest.mark.parametrize('sample_rate', [0.0, -1000.0, np.nan, np.inf])
+    def test_fading_taps_need_a_positive_finite_rate(self, sample_rate):
+        # 0 was a bare ZeroDivisionError from fftfreq, -1000 accepted.
+        with pytest.raises(ConfigurationError,
+                           match="fading_taps: sample_rate"):
+            comms.fading_taps(2, 8, 1.0, sample_rate=sample_rate,
+                              rng=np.random.default_rng(0))
+
+    @pytest.mark.parametrize('n_taps', [0, -1, 2.5, True, 'two'])
+    def test_fading_taps_need_a_whole_positive_tap_count(self, n_taps):
+        with pytest.raises(ConfigurationError,
+                           match="^fading_taps: n_taps must be a whole "
+                                 "number of tap"):
+            comms.fading_taps(n_taps, 8, 1.0, sample_rate=100.0,
+                              rng=np.random.default_rng(0))
+        assert comms.fading_taps(3.0, 8, 1.0, sample_rate=100.0,
+                                 rng=np.random.default_rng(0)).shape == (3, 8)
 
 
 class TestFadingStatistics:
@@ -611,6 +693,27 @@ class TestCoding:
         flip = rng.choice(coded.size, int(0.03 * coded.size), replace=False)
         coded[flip] ^= 1
         assert np.array_equal(code.decode(coded)[: info.size], info)
+
+    @pytest.mark.parametrize('who', ['conv_encode', 'viterbi_decode',
+                                     'ConvCode'])
+    def test_a_generator_wider_than_the_constraint_length_is_refused(
+            self, who):
+        """K = 7 holds generators below 0o200; 0o200 (eight taps) would have
+        its top tap dropped. 0o177, the widest K = 7 generator, runs."""
+        from uacpy.core.exceptions import ConfigurationError
+        calls = {
+            'conv_encode': lambda polys: comms.conv_encode(
+                [1, 0, 1, 1], polys, 7),
+            'viterbi_decode': lambda polys: comms.viterbi_decode(
+                np.zeros(20, dtype=int), polys, 7),
+            'ConvCode': lambda polys: comms.ConvCode(polys,
+                                                     constraint_length=7),
+        }
+        with pytest.raises(ConfigurationError,
+                           match=rf"^{who}: the generator 0o200 spans 8 taps, "
+                                 r"more than constraint_length=7"):
+            calls[who]((0o171, 0o200))
+        calls[who]((0o171, 0o177))
 
     def test_coded_link_beats_uncoded(self):
         rng = np.random.default_rng(12)
@@ -1307,6 +1410,32 @@ class TestJanus:
         bits_out, ok = comms.janus_demodulate(wav, fs)
         assert ok and np.array_equal(bits_out, bits)
 
+    @pytest.mark.parametrize('fs', [48000.0, 44100.0])
+    def test_the_detection_carries_its_time_axis(self, fs):
+        """``janus_detect`` returns a JanusDetection: it unpacks as
+        ``(start, statistic)``, and ``times`` places each quarter-chip column
+        in seconds, so the statistic peaks at the preamble's own time (0.1 s
+        of lead here; the detector's 2-point max filter across columns puts
+        the peak up to one column early) and ``detected`` says GO-CFAR
+        crossed. 44.1 kHz holds no whole number of samples per chip, so the
+        detector runs on a resampled record and the axis must be in seconds
+        of the canonical rate, not of the recording's."""
+        lead = int(0.1 * fs)
+        wav = np.concatenate([np.zeros(lead), comms.janus_modulate(
+            self._packet().to_bits(), sample_rate=fs)])
+        detection = comms.janus_detect(wav, fs)
+        assert isinstance(detection, comms.JanusDetection)
+        start, statistic = detection
+        assert start == detection.start and statistic is detection.statistic
+        assert detection.detected is True
+        column = (26.0 / janus.BW_INITIAL) / 4    # a quarter of the 6.25 ms chip
+        np.testing.assert_allclose(np.diff(detection.times), column,
+                                   rtol=1e-3)
+        assert detection.times.size == statistic.size
+        peak = detection.times[int(np.argmax(statistic))]
+        assert -column * (1 + 1e-9) <= peak - lead / fs <= 0.0
+        assert abs(start / fs - lead / fs) <= column
+
     def test_doppler_settings_the_run_does_not_read_get_a_notice(self):
         """``start=`` skips the detector and the Doppler stage, and
         ``doppler_max_speed=0`` the Doppler stage: a Doppler setting either
@@ -1337,6 +1466,23 @@ class TestJanus:
                               match=rf"^janus_demodulate: .*{match}"):
                 got = comms.janus_demodulate(wav, fs, **kwargs)
             assert np.array_equal(got.bits, at.bits) and got.crc_ok
+
+    @pytest.mark.parametrize('speed', [-1.0, np.inf, np.nan, '5'])
+    def test_a_doppler_range_that_is_not_one_is_refused(self, speed):
+        """Unset is the documented 5 m/s on the detector and the receiver
+        alike; a negative, non-finite or non-numeric half-range is refused
+        on both rather than skipping the Doppler stage or entering the
+        detector-window formula."""
+        import inspect
+        assert all(inspect.signature(f).parameters['doppler_max_speed']
+                   .default is None
+                   for f in (comms.janus_detect, comms.janus_demodulate))
+        wav = np.zeros(48000)
+        for f in (comms.janus_detect, comms.janus_demodulate):
+            with pytest.raises(ConfigurationError,
+                               match=rf"^{f.__name__}: doppler_max_speed is "
+                                     r"the half-range"):
+                f(wav, 48000.0, doppler_max_speed=speed)
 
     def test_a_doppler_estimate_at_the_search_edge_gets_a_notice(self):
         """The Doppler search spans |a| <= doppler_max_speed/sound_speed and
@@ -2038,6 +2184,25 @@ class TestBerSweepReturnsACurve:
         plt.close(fig)
 
 
+@pytest.mark.parametrize('oversample', [0, 2.7, '4'])
+def test_the_ofdm_passband_refuses_an_oversample_that_is_not_a_count(
+        oversample):
+    """``oversample`` is a whole interpolation factor: 0 divided by zero in
+    the band check and 2.7 ran at 2 under ``int()``."""
+    tx = comms.OFDMTransmitter('qpsk', 64, 16)
+    rx = comms.OFDMReceiver('qpsk', 64, 16)
+    for call, who in (
+            (lambda: tx.to_passband(np.ones(80, complex), sample_rate=48000.0,
+                                    fc=12000.0, oversample=oversample),
+             'OFDMTransmitter.to_passband'),
+            (lambda: rx.from_passband(np.zeros(4096), 48000.0, 12000.0,
+                                      oversample=oversample),
+             'OFDMReceiver.from_passband')):
+        with pytest.raises(ConfigurationError,
+                           match=rf"^{who}: oversample must be a whole number"):
+            call()
+
+
 @pytest.mark.parametrize('make', [
     lambda: comms.fsk_modulate([0, 1], [1000.0, 2000.0], 0.01, 48000.0),
     lambda: comms.Transmitter('qpsk').transmit_passband(
@@ -2202,7 +2367,7 @@ class TestFskToneOrthogonality:
     def _warnings(freqs, dur=0.01, fs=8000.0):
         wav = comms.fsk_modulate([0, 1, 1, 0], freqs, dur, sample_rate=fs)
         with recorded_warnings() as rec:
-            comms.fsk_demodulate(wav, freqs, dur, fs)
+            comms.fsk_demodulate(wav, fs, freqs, dur)
         return [w for w in rec if 'cycles apart' in str(w.message)]
 
     @pytest.mark.parametrize("spacing", [100.0, 200.0])
@@ -2559,6 +2724,18 @@ class TestFskDemodulateCarriesItsModulatorsGuards:
     FS = 8000.0
     FREQS = np.array([1000.0, 2000.0])
 
+    def test_the_rate_comes_right_after_the_samples(self):
+        """A function handed samples takes their rate right after them:
+        ``fsk_demodulate(signal, sample_rate, frequencies,
+        symbol_duration)``."""
+        import inspect
+        assert list(inspect.signature(comms.fsk_demodulate).parameters) == [
+            'signal', 'sample_rate', 'frequencies', 'symbol_duration']
+        bits = np.random.default_rng(3).integers(0, 2, 16)
+        wav = comms.fsk_modulate(bits, self.FREQS, 0.01, sample_rate=self.FS)
+        np.testing.assert_array_equal(
+            comms.fsk_demodulate(wav, self.FS, self.FREQS, 0.01), bits)
+
     def _waveform(self):
         bits = np.random.default_rng(21).integers(0, 2, 32)
         return comms.fsk_modulate(bits, self.FREQS, 0.01, sample_rate=self.FS)
@@ -2568,24 +2745,24 @@ class TestFskDemodulateCarriesItsModulatorsGuards:
         # -0.01 gave nsym < 0 and so an empty bit array; NaN reached int() as a
         # raw ValueError.
         with pytest.raises(ConfigurationError, match="symbol_duration must be"):
-            comms.fsk_demodulate(self._waveform(), self.FREQS, dur, self.FS)
+            comms.fsk_demodulate(self._waveform(), self.FS, self.FREQS, dur)
 
     def test_subsample_symbol_duration_raises_instead_of_dividing_by_zero(self):
         with pytest.raises(ConfigurationError, match="rounds to zero samples"):
-            comms.fsk_demodulate(self._waveform(), self.FREQS, 1e-6, self.FS)
+            comms.fsk_demodulate(self._waveform(), self.FS, self.FREQS, 1e-6)
 
     def test_above_nyquist_tones_raise_instead_of_decoding_their_aliases(self):
         # The correlation bank matched the aliased images and returned
         # plausible-looking bits.
         with pytest.raises(ConfigurationError, match="Nyquist"):
             comms.fsk_demodulate(self._waveform(),
-                                 np.array([1000.0, 7000.0]), 0.01, self.FS)
+                                 self.FS, np.array([1000.0, 7000.0]), 0.01)
 
     def test_a_valid_call_round_trips(self):
         bits = np.random.default_rng(21).integers(0, 2, 32)
         wav = comms.fsk_modulate(bits, self.FREQS, 0.01, sample_rate=self.FS)
         assert np.array_equal(
-            comms.fsk_demodulate(wav, self.FREQS, 0.01, self.FS), bits)
+            comms.fsk_demodulate(wav, self.FS, self.FREQS, 0.01), bits)
 
 
 class TestEstimateChannelNamesTheFrameLayout:
@@ -2816,8 +2993,8 @@ class TestNyquistGuards:
         # decodes to plausible bits unless the demodulator carries the
         # modulator's guard. 'at or above' includes the boundary itself.
         with pytest.raises(ConfigurationError, match='Nyquist'):
-            comms.fsk_demodulate(np.zeros(480), [1000.0, 24000.0], 0.01,
-                                 48000.0)
+            comms.fsk_demodulate(np.zeros(480), 48000.0, [1000.0, 24000.0],
+                                 0.01)
 
     def test_janus_modulate_rejects_a_rate_below_twice_the_band_edge(self):
         # The loopback demodulator correlates with the same aliased tone
@@ -3002,6 +3179,35 @@ class TestAwgnZeroPowerSignal:
         assert np.array_equal(out, np.ones(64))
 
 
+class TestAwgnReferencePower:
+    """``reference_power`` is the power the SNR is referred to: the noise
+    power is ``reference_power / 10**(snr_dB/10)`` whatever the array
+    holds, and unset it is the array's own mean power."""
+
+    def test_the_noise_power_is_referred_to_the_given_power(self):
+        quiet = np.zeros(200_000)
+        for x in (quiet, quiet + 0j):
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")       # no zero-power notice
+                noise = comms.awgn(x, 10.0, reference_power=2.0,
+                                   rng=np.random.default_rng(1))
+            assert np.mean(np.abs(noise) ** 2) == pytest.approx(0.2,
+                                                                rel=0.02)
+
+    def test_unset_it_is_the_signals_own_mean_power(self):
+        x = np.random.default_rng(2).standard_normal(4096) * 3.0
+        own = comms.awgn(x, 6.0, rng=np.random.default_rng(5))
+        named = comms.awgn(x, 6.0, reference_power=np.mean(x ** 2),
+                           rng=np.random.default_rng(5))
+        np.testing.assert_array_equal(own, named)
+
+    @pytest.mark.parametrize('bad', [0.0, -1.0, np.nan, np.inf])
+    def test_a_power_that_is_not_positive_and_finite_is_refused(self, bad):
+        with pytest.raises(ConfigurationError, match='reference_power'):
+            comms.awgn(np.ones(64), 10.0, reference_power=bad,
+                       rng=np.random.default_rng(0))
+
+
 class TestModulateBitValidation:
     def test_bipolar_mseq_chips_raise_naming_the_mapping(self):
         # m_sequence() returns ±1 chips; a -1 label indexed the Gray table from
@@ -3174,7 +3380,7 @@ class TestDpskFskBitValidation:
         with pytest.raises(ConfigurationError,
                            match=r"dpsk_modulate: bits must be 0/1"
                                  r".*\(1 - chips\) // 2"):
-            comms.dpsk_modulate(m_sequence(3), order=2)
+            comms.dpsk_modulate(m_sequence(3), scheme='dpsk2')
 
     def test_fsk_modulate_rejects_bipolar_bits_naming_the_mapping(self):
         # Bits [-1, -1] gave symbol -3, so f[-3] emitted the f[1] tone —
@@ -3187,18 +3393,19 @@ class TestDpskFskBitValidation:
 
     def test_dpsk_modulate_rejects_string_bits(self):
         with pytest.raises(ConfigurationError, match="str"):
-            comms.dpsk_modulate("0101", order=2)
+            comms.dpsk_modulate("0101", scheme='dpsk2')
 
     def test_dpsk_round_trips_zero_one_bits(self):
         bits = np.random.default_rng(20).integers(0, 2, 80)
-        out = comms.dpsk_demodulate(comms.dpsk_modulate(bits, 4), 4)
+        out = comms.dpsk_demodulate(comms.dpsk_modulate(bits, 'dpsk4'),
+                                    'dpsk4')
         np.testing.assert_array_equal(out[:bits.size], bits)
 
     def test_fsk_round_trips_zero_one_bits(self):
         bits = np.random.default_rng(21).integers(0, 2, 40)
         freqs = [1000.0, 2000.0, 3000.0, 4000.0]
         wav = comms.fsk_modulate(bits, freqs, 0.01, sample_rate=48000.0)
-        out = comms.fsk_demodulate(wav, freqs, 0.01, 48000.0)
+        out = comms.fsk_demodulate(wav, 48000.0, freqs, 0.01)
         np.testing.assert_array_equal(out[:bits.size], bits)
 
 
@@ -3418,16 +3625,27 @@ class TestDPSKOrderValidation:
     @pytest.mark.parametrize("M", [0, 1, 3, 12])
     def test_non_power_of_two_order_is_rejected(self, M):
         with pytest.raises(ConfigurationError, match="power of two"):
-            dpsk_modulate(np.array([0, 1, 1, 0]), M)
+            dpsk_modulate(np.array([0, 1, 1, 0]), f'dpsk{M}')
         with pytest.raises(ConfigurationError, match="power of two"):
-            dpsk_demodulate(np.ones(4, complex), M)
+            dpsk_demodulate(np.ones(4, complex), f'dpsk{M}')
 
     @pytest.mark.parametrize("M", [2, 4, 8])
     def test_power_of_two_orders_round_trip(self, M):
         rng = np.random.default_rng(1)
         bits = rng.integers(0, 2, int(np.log2(M)) * 40)
-        out = dpsk_demodulate(dpsk_modulate(bits, M), M)
+        out = dpsk_demodulate(dpsk_modulate(bits, f'dpsk{M}'), f'dpsk{M}')
         assert np.array_equal(bits, out[: bits.size])
+
+    @pytest.mark.parametrize("scheme", [2, 'dbpsk', 'qpsk', 'dpsk', 'DPSK-2'])
+    def test_a_scheme_that_is_not_a_dpsk_name_is_refused(self, scheme):
+        """The order is named as psk_qam_modulate names its schemes,
+        'dpsk' and M; a bare order or another family's name is refused."""
+        with pytest.raises(ConfigurationError,
+                           match=r"^dpsk_modulate: scheme=.* is not a DPSK "
+                                 r"scheme name"):
+            dpsk_modulate(np.array([0, 1, 1, 0]), scheme)
+        assert comms.ber_theory('dpsk2', 7.0) == pytest.approx(
+            0.5 * np.exp(-10 ** 0.7))
 
 
 class TestFadingTapsRefusesNonFiniteDoppler:
@@ -4586,6 +4804,28 @@ class TestJanusChipEnvelopeAndRate:
     @staticmethod
     def _bits():
         return comms.JanusPacket(class_id=16, app_type=0).to_bits()
+
+    @pytest.mark.parametrize('fs', [48000.0, 44100.0])
+    def test_a_tukey_chip_is_the_standard_tukey_window(self, fs):
+        """``window='tukey'`` tapers each chip by the Tukey window of ratio
+        0.05 (2.5 % at each end) as the CMRE reference writes it,
+        external:utils/tukey_window.c — re-derived here from that file, not
+        from scipy: ``w[i] = (1 + cos(pi*(2*i/((n-1)*r) - 1)))/2`` for
+        ``i < floor(r*(n-1)/2) + 1``, mirrored. 44.1 kHz gives chips whose
+        taper length is not a whole number of samples, where a taper
+        normalised to its own floor differs by up to 0.08."""
+        def janus_c(n, r):
+            w = np.ones(n)
+            i = np.arange(int(r * (n - 1) / 2) + 1)
+            w[i] = (1 + np.cos(np.pi * (2.0 * i / ((n - 1) * r) - 1))) / 2.0
+            w[n - 1 - i] = w[i]
+            return w
+        square = comms.janus_modulate(self._bits(), sample_rate=fs)
+        tapered = comms.janus_modulate(self._bits(), sample_rate=fs,
+                                       window='tukey')
+        n = int(round(fs * 26.0 / janus.BW_INITIAL))    # one 6.25 ms chip
+        np.testing.assert_allclose(tapered[:n], square[:n] * janus_c(n, 0.05),
+                                   rtol=0, atol=1e-12)
 
     def test_the_default_chip_is_the_nominal_square_one(self):
         """No taper is spelled 'boxcar', the signature default; None

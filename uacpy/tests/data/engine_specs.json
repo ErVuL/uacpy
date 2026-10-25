@@ -499,7 +499,9 @@
     "consumes_single_mode_frequencies": false,
     "consumes_volume_absorption": false,
     "native_multi_depth_modes": [],
-    "none_receiver_modes": [],
+    "none_receiver_modes": [
+     "REFLECTION"
+    ],
     "pads_pulse_to_output_duration": true,
     "python_stacked_modes": [],
     "receivers_reach_sediment": true,

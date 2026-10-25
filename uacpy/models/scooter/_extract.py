@@ -88,8 +88,8 @@ def assemble_field_from_grn(greens_function, source, receiver, broadband_mode,
     if broadband_mode:
         log(f"Transforming {greens_function.n_frequencies} frequencies to "
             f"range domain...")
-        return greens_function.to_transfer_function(
-            receiver.ranges, **transform_kwargs)
+        return _run_result(greens_function.to_transfer_function(
+            receiver.ranges, **transform_kwargs))
     log("Transforming to range domain (direct-DFT Hankel transform)...")
     nsd = len(greens_function.source_depths)
     # One slab per source depth of the deck, on the Source's own depth
@@ -104,6 +104,18 @@ def assemble_field_from_grn(greens_function, source, receiver, broadband_mode,
                                        **transform_kwargs)
               for i in range(nsd)]
     if nsd == 1:
-        return fields[0]
-    return _stack_fields(fields, depths, coordinate_name='source_depth',
-                         who=f"{model_name}.run")
+        return _run_result(fields[0])
+    return _run_result(_stack_fields(fields, depths,
+                                     coordinate_name='source_depth',
+                                     who=f"{model_name}.run"))
+
+
+def _run_result(field):
+    """The transform's Field as a run result: the source type and the
+    wavenumber branch the transform took are the run's settings
+    (``result.run_settings.source_type`` and
+    ``run_settings.engine.knobs['wavenumber_spectrum']``), so its metadata
+    does not repeat them."""
+    for key in ('source_type', 'spectrum'):
+        field.metadata.pop(key, None)
+    return field

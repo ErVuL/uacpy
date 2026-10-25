@@ -367,7 +367,7 @@ CONVERTED_SITES = [
     ('acoustic_signal/channel.py', 'impulse_response', 2),
     ('acoustic_signal/cqt.py', '_cq_setup', 2),
     # Reached one frame below each of the three histogram doors.
-    ('acoustic_signal/spectral.py', '_probabilistic_estimate', 1),
+    ('acoustic_signal/spectral.py', '_probabilistic_estimate', 2),
     ('acoustic_signal/frf.py', '_etfe_divide', 1),
     ('comms/channel.py', 'awgn', 1),
     ('comms/janus.py', 'JanusPacket.from_bits', 1),
@@ -391,12 +391,12 @@ CONVERTED_SITES = [
     # user's constructor, from an assignment's rebuild and from the
     # in-package factories (``SeabedColumn.collapse_layers``, the CRUST1/GRAW
     # readers) alike.
-    ('core/boundary.py', '_check_geoacoustic_plausibility', 1),
+    ('core/boundary.py', '_check_geoacoustic_plausibility', 2),
     # Reached from a ``Receiver(depths=…)`` and from ``receiver.ranges =
     # None``: the walk serves both, where the ``stacklevel=3`` it replaced
     # named ``_carrier.py`` on the second.
     ('core/receiver.py', 'Receiver.__post_init__', 1),
-    ('core/acoustics/seawater.py', 'sound_speed_mackenzie', 3),
+    ('core/acoustics/seawater.py', 'sound_speed_mackenzie', 4),
     ('core/acoustics/seawater.py', 'sound_speed_delgrosso', 3),
     ('core/acoustics/seawater.py', 'sound_speed_teos10', 4),
     ('core/acoustics/seawater.py', 'sound_speed_unesco', 4),
@@ -412,10 +412,9 @@ CONVERTED_SITES = [
     ('acoustic_signal/_synthesis.py', 'warn_unsolved_bins', 1),
     ('core/results/_field_synthesis.py', '_check_range_span', 1),
     ('acoustic_signal/_synthesis.py', 'reduced_record_starts', 3),
-    ('acoustic_signal/_synthesis.py', 'synthesize_traces', 1),
     # One window builder for the tone extractor and the Fourier synthesis,
     # reached from both at different depths.
-    ('acoustic_signal/windows.py', '_taper', 1),
+    ('acoustic_signal/_windows.py', '_taper', 1),
     # The perturbation and its notices sit in acoustics/modal.py, one or
     # two frames under Modes.with_attenuation and under a direct call, and
     # in helpers of modal_attenuation — depths no hand-counted stacklevel
@@ -434,23 +433,22 @@ CONVERTED_SITES = [
     ('data/gebco_local.py', '_grid_path', 2),
     ('data/mars.py', '_query_bbox', 1),
     ('data/pelagic.py', 'pelagic_lithology', 1),
-    ('data/seaice_local.py', 'sea_ice_surface_transect', 1),
     # Every data-layer source note goes through the two notice helpers,
     # which a fetch decorated with one_provenance_notice collects into one
     # summary warning of its own.
     ('data/_provenance_notice.py', 'provenance_notice', 1),
     ('data/_provenance_notice.py', 'provenance_fallback', 1),
     ('data/_provenance_notice.py', 'one_provenance_notice.decorate.fetch_with_one_provenance_notice', 1),
-    ('io/_fortran_helpers.py', '_warn_non_little_endian', 1),
+    ('io/_fortran_records.py', '_warn_non_little_endian', 1),
+    ('io/_fortran_records.py', 'nearest_frequency_index', 1),
     ('io/bathy_io.py', 'write_bty_long_format', 1),
     ('io/bellhop_writer.py', '_write_quad_ssp_beside', 1),
     # The wavenumber transform and its two range guards moved to
     # core/acoustics/wavenumber.py, out of the .grn reader.
     ('core/acoustics/wavenumber.py', '_warn_zero_ranges', 1),
-    ('io/oalib_reader.py', 'read_shd_bin', 2),
+    ('io/oalib_reader.py', 'read_shd_bin', 3),
     ('io/_parsers.py', '_oast_curve_slots', 1),
     ('io/_parsers.py', '_read_oasp_trf_binary', 1),
-    ('io/oases_writer.py', '_check_n_time_samples', 1),
     ('io/oases_writer.py', '_check_ssp_layer_count', 1),
     ('io/oases_writer.py', '_emit_bottom_layers', 1),
     ('io/oases_writer.py', '_noise_nw', 1),
@@ -464,7 +462,7 @@ CONVERTED_SITES = [
     ('sonar/reverberation.py', '_warn_if_cell_is_not_short', 1),
     ('sonar/scattering.py', '_warn_outside_chapman_harris_fit', 3),
     ('sonar/target_strength.py', '_warn_below_geometric', 1),
-    ('visualization/plots/_common.py', '_plot_warn', 1),
+    ('visualization/plots/_figure.py', '_plot_warn', 1),
     ('models/bellhop/_backend.py', 'warn_on_engine_stdout_warnings', 1),
     # Public functions reached only by a direct call today, where a count of
     # 2 and the walk name the same frame. They take the walk so that one rule
@@ -828,7 +826,7 @@ def test_dev_md_states_the_convention_every_warn_site_follows():
 
 def test_beam_pattern_plot_warnings_name_the_callers_file():
     """``plot_beam_pattern`` runs under ``typed_plot_error``, so a hand-counted
-    ``stacklevel=2`` lands on the decorator's own frame in ``_common.py`` — the
+    ``stacklevel=2`` lands on the decorator's own frame in ``_figure.py`` — the
     user is told to widen a table and handed a line in uacpy. Both doors, the
     free function and ``Source.plot_beam_pattern``, must walk out to the caller
     like every other plotter's warning does."""

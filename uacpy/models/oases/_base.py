@@ -10,7 +10,7 @@ from uacpy.models._launch import _tail, prt_launch, run_launch
 from uacpy.core.exceptions import (
     ConfigurationError, IOWarning, ModelExecutionError,
 )
-from uacpy.models.oases._common import _oases_subprocess_env
+from uacpy.models.oases._programs import _oases_subprocess_env
 from uacpy.io.oases_writer import refuse_boundaries_without_deck_spelling
 from uacpy.models._extract import stamp_result
 
@@ -78,7 +78,7 @@ class OASES(PropagationModel):
         if components:
             result._components = {**result.components, **components}
         return stamp_result(
-            self.model_name, self.provenance, result, source, backend=backend,
+            self.model_name, self.model_source, result, source, backend=backend,
             frequencies=(result.frequencies
                          if isinstance(frequencies, str) else frequencies))
 
@@ -155,8 +155,8 @@ class OASES(PropagationModel):
 
         The base class's pass reads ``<base_name>.prt``, which the Acoustics
         Toolbox writes and OASES does not — so without this, six model classes
-        drop every diagnostic their binary emits. The one this was measured on
-        is the only check of its kind anywhere in the pipeline: an elastic
+        drop every diagnostic their binary emits. One of them is the only
+        check of its kind anywhere in the pipeline: an elastic
         half-space with ``(cs/cp)**2 > 0.75`` makes ``oaseun31.f:204-207``
         print ``>>>>>WARNING: UNPHYSICAL SPEED RATIO``, and nothing on the
         Python side tests that ratio.

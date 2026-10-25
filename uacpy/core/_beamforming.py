@@ -106,11 +106,17 @@ def snapshot_covariance(snapshots, who: str, *,
             f"Bartlett/MVDR surface all-NaN; clean the snapshots first. Got "
             f"{int(np.count_nonzero(bad))} non-finite value(s) of {d.size}, "
             f"first at flat index {int(np.argmax(bad))}.")
-    k = (d @ d.conj().T) / d.shape[1]
-    if loading:
-        n = k.shape[0]
-        k = k + loading * (np.real(np.trace(k)) / n) * np.eye(n)
-    return k
+    return _diagonally_loaded((d @ d.conj().T) / d.shape[1], loading)
+
+
+def _diagonally_loaded(R: np.ndarray, loading: float) -> np.ndarray:
+    """``R + loading · (tr R / N) · I``: the diagonal loading, a fraction
+    of the average eigenvalue ``tr(R)/N``; ``R`` itself when ``loading`` is
+    0."""
+    if not loading:
+        return R
+    n = R.shape[0]
+    return R + loading * (np.real(np.trace(R)) / n) * np.eye(n)
 
 
 def quadratic_form(R: np.ndarray, W: np.ndarray) -> np.ndarray:
@@ -132,8 +138,5 @@ def loaded_inverse(R: np.ndarray, loading: float) -> np.ndarray:
     (``tr R <= 0``) before calling, each with its own diagnostic — that
     policy is deliberately not here.
     """
-    R = np.asarray(R, dtype=complex)
-    n = R.shape[0]
-    if loading:
-        R = R + loading * (np.real(np.trace(R)) / n) * np.eye(n)
-    return np.linalg.inv(R)
+    return np.linalg.inv(_diagonally_loaded(np.asarray(R, dtype=complex),
+                                            loading))

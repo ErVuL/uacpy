@@ -14,7 +14,7 @@ directivity. docs/guide/source-receiver.md §5 and §7 give the reasoning.
 
 Uses: Environment.plot(source_marker_range=) · Kraken(mode_coupling=) ·
 Bathymetry.eval · Field.p over source_depth ·
-Source(beam_pattern=) as element directivity
+Source(beam_pattern=) as element directivity · plot.compare
 """
 
 import os
@@ -45,7 +45,7 @@ env = uacpy.Environment(
     bathymetry=list(zip(bathy_ranges, bathy_depths)),
     ssp=[(0.0, 1520.0), (30.0, 1518.0), (80.0, 1502.0), (200.0, 1498.0)],
     bottom=uacpy.Bottom.from_halfspace(uacpy.BoundaryProperties(
-        acoustic_type='half-space', sound_speed=1700.0, density=1.9,
+        sound_speed=1700.0, density=1.9,
         attenuation=0.5)),
     absorption=uacpy.Thorp(),
 )
@@ -57,13 +57,18 @@ target = uacpy.Source(depths=TARGET_DEPTH, frequencies=FREQ)
 array_as_sources = uacpy.Source(depths=elements, frequencies=FREQ)
 kraken = uacpy.Kraken(mode_coupling='coupled')
 
-fig, ax = env.plot(source=target,
-                   receiver=uacpy.Receiver(depths=elements, ranges=[0.0]),
-                   source_marker_range=9000.0,
-                   title='The array is on the shelf, the target beyond the sill')
-ax.plot([9.0] * N_EL, elements, 'x', color='C1', ms=4,
-        label='where the mirror puts the array')
-ax.legend(fontsize=8, loc='lower left')
+fig, axes = plt.subplots(1, 2, figsize=(14, 4.2))
+env.plot(ax=axes[0], source=target,
+         receiver=uacpy.Receiver(depths=elements, ranges=[0.0]),
+         source_marker_range=9000.0,
+         title='The array is on the shelf, the target beyond the sill')
+# env.plot draws no receiver inside the seabed, so the title counts them
+buried = int(np.sum(elements > float(env.bathymetry.eval(range=9000.0))))
+env.plot(ax=axes[1], source=target,
+         receiver=uacpy.Receiver(depths=elements, ranges=[9000.0]),
+         title=f'The mirror: the array at 9 km, {buried} of {N_EL} elements '
+               f'inside the sill')
+fig.tight_layout()
 fig.savefig(OUT / 'example_43_scene.png', dpi=140, bbox_inches='tight')
 plt.close(fig)
 
@@ -78,13 +83,15 @@ for R in SEPARATIONS:
         name='reversed-about-R',
         bathymetry=list(zip(walk, env.bathymetry.eval(range=R - walk))),
         ssp=env.ssp, bottom=env.bottom, absorption=uacpy.Thorp())
+    p_a = kraken.run(env, array_as_sources, rx_target).p
+    p_b = kraken.run(env, target, rx_array).p
+    p_c = kraken.run(reversed_env, target, rx_array).p
+    p_flat_a = uacpy.Kraken().run(flat, array_as_sources, rx_target).p
+    p_flat_b = uacpy.Kraken().run(flat, target, rx_array).p
+    # element-averaged TL of each
     tl_a, tl_b, tl_c, flat_a, flat_b = (
-        -10.0 * np.log10(np.mean(np.abs(p) ** 2)) for p in (
-            kraken.run(env, array_as_sources, rx_target).p,
-            kraken.run(env, target, rx_array).p,
-            kraken.run(reversed_env, target, rx_array).p,
-            uacpy.Kraken().run(flat, array_as_sources, rx_target).p,
-            uacpy.Kraken().run(flat, target, rx_array).p))
+        -10.0 * np.log10(np.mean(np.abs(p) ** 2))
+        for p in (p_a, p_b, p_c, p_flat_a, p_flat_b))
     physics.append(abs(tl_b - tl_c))
     solver.append(abs(tl_a - tl_c))
     naive.append(abs(tl_a - tl_b))
@@ -116,17 +123,16 @@ for label, response_dB in (
     p = kraken.run(env, shaded, rx_probe).p
     print(f"  {label:28s} {-10.0 * np.log10(np.mean(np.abs(p) ** 2)):6.2f} dB")
 
-# Plots
-fig, ax = plt.subplots(figsize=(7, 4.2))
-km = SEPARATIONS / 1e3
-ax.plot(km, physics, 'C3o-', lw=1.4, label="(b) vs (c): the mirror's cost")
-ax.plot(km, naive, 'C0s--', lw=1.2, label='(a) vs (b): the naive difference')
-ax.plot(km, solver, 'C7^:', lw=1.2, label="(a) vs (c): the solver's residual")
-ax.plot(km, flat_gap, 'k.-', lw=1.0, label='(a) vs (b), flat bottom')
-ax.set(xlabel='Separation (km)', ylabel='|TL difference| (dB)',
-       title='Which end carries the sources')
-ax.legend(fontsize=7)
-ax.grid(alpha=0.3)
+# Plots: each |TL_x − TL_y| against separation is a difference Field
+differences = [uacpy.Field(data=np.asarray(d), coords={'range': SEPARATIONS},
+                           kind='difference', unit='dB')
+               for d in (physics, naive, solver, flat_gap)]
+fig, ax = uacpy.plot.compare(
+    differences, ["(b) vs (c): the mirror's cost",
+                  '(a) vs (b): the naive difference',
+                  "(a) vs (c): the solver's residual",
+                  '(a) vs (b), flat bottom'],
+    figsize=(7, 4.2), title='Which end carries the sources', marker='o')
 fig.tight_layout()
 fig.savefig(OUT / 'example_43_reciprocity.png', dpi=140, bbox_inches='tight')
 plt.close(fig)

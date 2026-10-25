@@ -1,5 +1,5 @@
-"""models/_budget.py: one memory policy for every engine's estimate
-(M-14, decision 40) — over half the free memory announced, over all of it
+"""models/_budget.py: one memory policy for every engine's estimate —
+over half the free memory announced, over all of it
 refused, an unreadable host announced above 2 GiB and never refused — and
 the memory-backed test a work directory's files go through."""
 import tempfile
@@ -28,7 +28,7 @@ class TestTheBudgetWeighsAgainstTheFreeMemory:
 
     def test_the_thresholds_are_half_the_free_memory_and_2_gib(
             self, monkeypatch):
-        """Decision 40's values, in literal bytes: 4 GiB of 8 GiB free is
+        """The thresholds in literal bytes: 4 GiB of 8 GiB free is
         silent and one byte more is announced; 2 GiB on an unreadable host
         is silent and one byte more is announced."""
         assert _weigh(monkeypatch, self.FREE, 4 * 1024 ** 3) is None
@@ -173,3 +173,134 @@ class TestTheWorkDirectoryIsTheOneTheRunWritesInto:
         assert work_dir_is_memory_backed(
             ScratchPolicy(pinned_dir=tmp_path, keeps_files=True,
                           on_tmpfs=False)) is backed
+
+
+class TestTheHostHasOneAvailableMemoryReader:
+    """``uacpy.core._host_memory.available_memory_bytes`` is the one reader
+    the memory budget (``models/_budget.py``) weighs every engine's estimate
+    against: MemAvailable first (in bytes),
+    the sysconf pair without ``/proc/meminfo``, and ``None`` — not a negative
+    size — when sysconf reports -1."""
+
+    @staticmethod
+    def _procfs(monkeypatch, text=None, pages=10):
+        import builtins
+        import io
+        import os
+        real_open = builtins.open
+
+        def fake_open(path, *args, **kwargs):
+            if path == '/proc/meminfo':
+                if text is None:
+                    raise OSError('no procfs')
+                return io.StringIO(text)
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, 'open', fake_open)
+        monkeypatch.setattr(os, 'sysconf', lambda name: (
+            pages if name == 'SC_AVPHYS_PAGES' else 4096))
+        from uacpy.core import _host_memory
+        monkeypatch.setattr(_host_memory, '_cgroup_memory_headroom',
+                            lambda: None)
+
+    def test_memavailable_is_read_in_bytes(self, monkeypatch):
+        from uacpy.core._host_memory import available_memory_bytes
+        self._procfs(monkeypatch, "MemTotal:  100 kB\nMemFree:  1 kB\n"
+                                  "MemAvailable:  12345 kB\n")
+        assert available_memory_bytes() == 12345 * 1024
+
+    def test_without_the_file_the_sysconf_pair_is_used(self, monkeypatch):
+        from uacpy.core._host_memory import available_memory_bytes
+        self._procfs(monkeypatch, None, pages=10)
+        assert available_memory_bytes() == 40960
+
+    def test_an_unknown_page_count_is_none(self, monkeypatch):
+        from uacpy.core._host_memory import available_memory_bytes
+        self._procfs(monkeypatch, None, pages=-1)
+        assert available_memory_bytes() is None
+
+    @staticmethod
+    def _cgroup(tmp_path, lines, files):
+        """A fake ``/proc/self/cgroup`` + cgroup tree under ``tmp_path``."""
+        proc = tmp_path / 'cgroup'
+        proc.write_text('\n'.join(lines) + '\n')
+        root = tmp_path / 'fs'
+        for rel, text in files.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        return str(proc), str(root)
+
+    def test_a_v2_cgroup_limit_caps_the_host_figure(self, tmp_path,
+                                                    monkeypatch):
+        """Inside a container the host's MemAvailable
+        overstates what the job may allocate; the cgroup's
+        ``memory.max - memory.current`` wins when it is smaller, and a
+        parent's limit binds the child."""
+        from uacpy.core import _host_memory
+        proc, root = self._cgroup(tmp_path, ['0::/job/step'], {
+            'job/memory.max': '1000000', 'job/memory.current': '400000',
+            'job/step/memory.max': 'max', 'job/step/memory.current': '300000',
+        })
+        assert _host_memory._cgroup_memory_headroom(proc, root) == 600000
+        monkeypatch.setattr(_host_memory, '_cgroup_memory_headroom',
+                            lambda: 600000)
+        monkeypatch.setattr(_host_memory, '_host_available_memory_bytes',
+                            lambda: 10 ** 12)
+        assert _host_memory.available_memory_bytes() == 600000
+
+    def test_the_inactive_page_cache_counts_as_headroom(self, tmp_path):
+        """A cgroup's usage includes the page cache the kernel reclaims for
+        a new allocation: its inactive file list (``memory.stat``) is
+        headroom, as ``MemAvailable`` counts it on the host; the active
+        list stays counted as used."""
+        from uacpy.core import _host_memory
+        proc, root = self._cgroup(tmp_path, ['0::/job'], {
+            'job/memory.max': '1000000', 'job/memory.current': '900000',
+            'job/memory.stat': 'anon 200000\nfile 700000\n'
+                               'active_file 300000\ninactive_file 400000\n'})
+        assert _host_memory._cgroup_memory_headroom(proc, root) == 500000
+        proc, root = self._cgroup(tmp_path, ['3:memory:/job'], {
+            'memory/job/memory.limit_in_bytes': '2048',
+            'memory/job/memory.usage_in_bytes': '1848',
+            'memory/job/memory.stat': 'cache 1500\ninactive_file 1\n'
+                                      'total_inactive_file 1000\n'})
+        assert _host_memory._cgroup_memory_headroom(proc, root) == 1200
+
+    def test_an_unlimited_or_absent_cgroup_leaves_the_host_figure(self,
+                                                                 tmp_path):
+        from uacpy.core import _host_memory
+        proc, root = self._cgroup(tmp_path, ['0::/job'], {
+            'job/memory.max': 'max', 'job/memory.current': '5'})
+        assert _host_memory._cgroup_memory_headroom(proc, root) is None
+        assert _host_memory._cgroup_memory_headroom(
+            str(tmp_path / 'missing'), root) is None
+
+    def test_a_v1_memory_controller_limit_is_read(self, tmp_path):
+        from uacpy.core import _host_memory
+        proc, root = self._cgroup(
+            tmp_path, ['4:cpu,cpuacct:/x', '3:memory:/job'], {
+                'memory/job/memory.limit_in_bytes': '2048',
+                'memory/job/memory.usage_in_bytes': '48'})
+        assert _host_memory._cgroup_memory_headroom(proc, root) == 2000
+        proc, root = self._cgroup(tmp_path, ['3:memory:/job'], {
+            'memory/job/memory.limit_in_bytes': str(1 << 62),
+            'memory/job/memory.usage_in_bytes': '48'})
+        assert _host_memory._cgroup_memory_headroom(proc, root) is None
+
+    def test_every_engine_weighs_memory_through_the_budget(self):
+        from uacpy.core import _host_memory
+        from uacpy.models import _budget
+        import uacpy.io.grn_reader as grn
+        import uacpy.models.bellhop._plan as bellhop
+        import uacpy.models.kraken._grid as kraken
+        import uacpy.models.ram._mpirams as ram
+        import uacpy.models.scooter._plan as scooter
+        import uacpy.models.sparc._plan as sparc
+        assert (_budget.available_memory_bytes
+                is _host_memory.available_memory_bytes)
+        for mod in (bellhop, kraken, ram, scooter, sparc):
+            assert mod.memory_budget is _budget.memory_budget
+            assert not hasattr(mod, 'available_memory_bytes')
+        assert not hasattr(ram, '_available_memory_bytes')
+        assert not hasattr(grn, 'available_memory_bytes')

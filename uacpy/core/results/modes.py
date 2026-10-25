@@ -15,7 +15,7 @@ from uacpy.core._records import FrozenRecord
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.acoustics.modal import (
     _mode_shapes_at, _modal_attenuation, medium_density_at, modal_excitation,
-    modal_field, _modal_grazing_angles, modal_phase_speeds,
+    modal_field, _modal_grazing_angles_deg, modal_phase_speeds,
 )
 from uacpy.core.boundary import BoundaryProperties
 
@@ -245,10 +245,11 @@ class Modes(Result):
         1/m, ``sqrt(k_m² − k2)`` with ``Re ≥ 0``, from ``Re(k)`` for KRAKEN
         and the full ``k`` for KRAKENC, ``KrakenField/ReadModes.f90:79``,
         ``:254-272``) and ``'phi'`` (``(n_modes,)``, the mode at the
-        interface: the first or last tabulated row). Below the deepest
-        tabulated depth ``D`` a mode continues as
-        ``phi * exp(-gamma * (z - D))``, and above the shallowest the same
-        way. Set by :func:`~uacpy.io.read_modes` from a ``.mod``, and so on
+        interface when the tabulation reaches it: the first or last
+        tabulated row). Below the half-space interface ``D`` the file
+        records (``metadata['bottom_halfspace']['depth']``) a mode continues
+        as ``phi * exp(-gamma * (z - D))``, and above the top interface the
+        same way (``KrakenField/ReadModes.f90:275-279``). Set by :func:`~uacpy.io.read_modes` from a ``.mod``, and so on
         the mode sets :class:`~uacpy.Kraken` returns (an empty dict when no
         half-space is acoustic); ``None`` otherwise, and on the set
         :meth:`with_attenuation` returns, whose ``k`` it no longer matches.
@@ -347,14 +348,32 @@ class Modes(Result):
     def _repr_bits(self) -> list:
         # The count splits into trapped and not when some mode is not
         # trapped (:attr:`trapped`), '8 modes (7 trapped, 1 above the
-        # 1800 m/s seabed)'.
+        # 1800 m/s seabed)'. kraken.exe's real arithmetic solves a fluid
+        # seabed as rigid above its speed (Kraken/BCImpedanceMod.f90:83-88),
+        # so its roots there are a rigid seabed's, which the note says.
         modes = count(self.n_modes, 'mode')
         trapped = self.trapped
+        notes = []
         if trapped is not None and not np.all(trapped):
             above = int(np.sum(~trapped))
-            modes += (f" ({self.n_modes - above} trapped, {above} above "
-                      f"the {self.media.halfspace_sound_speed:g} m/s "
-                      f"seabed)")
+            notes.append(f"{self.n_modes - above} trapped, {above} above "
+                         f"the {self.media.halfspace_sound_speed:g} m/s "
+                         f"seabed" + (", solved there as rigid by kraken.exe"
+                                      if self.backend == 'kraken' else ""))
+        # A shape that is zero at every tabulated depth. Kraken writes one
+        # where inverse iteration failed and keeps the root
+        # (kraken.f90:665-668, krakenc.f90:708-711: "zero out the errant
+        # eigenvector"); the root and .trapped stay the engine's.
+        zero = (int(np.sum(np.all(np.asarray(self.phi) == 0, axis=0)))
+                if np.size(self.phi) else 0)
+        if zero:
+            if not notes and trapped is not None:
+                notes.append(f"{int(np.sum(trapped))} trapped")
+            reason = (": inverse iteration failed" if self.model == 'Kraken'
+                      else "")
+            notes.append(f"{zero} with zero shapes{reason}")
+        if notes:
+            modes += f" ({'; '.join(notes)})"
         return [modes, coordinate_axis('depth', self.depths)]
 
     def to_dict(self) -> dict:
@@ -703,7 +722,7 @@ class Modes(Result):
                 "source depth for the physical angle; 1500.0 for the "
                 "angles Kraken's field.exe shades at), or drop the pattern."
             )
-        angles = self.grazing_angles(sound_speed)
+        angles = self.grazing_angles_deg(sound_speed)
         undefined = ~np.isfinite(angles)
         if np.any(undefined):
             warnings.warn(
@@ -722,7 +741,7 @@ class Modes(Result):
                 np.where(undefined, 0.0, angles)))
         return np.where(undefined, np.nan, weighted)
 
-    def grazing_angles(self, sound_speed: float) -> np.ndarray:
+    def grazing_angles_deg(self, sound_speed: float) -> np.ndarray:
         """Each mode's grazing angle in degrees against ``sound_speed``.
 
         ``theta_m = arccos(c / v_m)``, the dictionary between the modal and
@@ -732,7 +751,7 @@ class Modes(Result):
         ``nan``; clipping the ratio to 1.0 instead would stack those modes on
         broadside, where a patterned source applies its notch to them. On
         plain arrays this is
-        :func:`~uacpy.core.acoustics.modal_grazing_angles`.
+        :func:`~uacpy.core.acoustics.modal_grazing_angles_deg`.
 
         Parameters
         ----------
@@ -741,11 +760,11 @@ class Modes(Result):
         """
         if self.f0 is None:
             raise ConfigurationError(
-                "Modes.grazing_angles: needs the mode set's frequency; this "
-                "Modes has none."
+                "Modes.grazing_angles_deg: needs the mode set's frequency; "
+                "this Modes has none."
             )
-        return _modal_grazing_angles(self.k, self.f0, sound_speed,
-                                    who='Modes.grazing_angles')
+        return _modal_grazing_angles_deg(self.k, self.f0, sound_speed,
+                                         who='Modes.grazing_angles_deg')
 
     @classmethod
     def dispersion(cls, modes_by_frequency) -> "ModeDispersion":
@@ -819,13 +838,11 @@ class Modes(Result):
         for (f, i), v in points.items():
             group[np.searchsorted(group_freqs, f), i] = v
         first = sets[0]
-        source = getattr(first.model_source, 'id', None)
         return ModeDispersion(frequencies=freqs, phase_speeds=phase,
                               group_frequencies=group_freqs,
                               group_speeds=group, model=first.model,
                               backend=first.backend,
-                              model_source_id=(None if source is None
-                                               else str(source)))
+                              model_source_id=first.model_source_id)
 
     def excitation_pattern(self, source, *, sound_speed=None,
                            env=None) -> "ExcitationPattern":
@@ -834,7 +851,7 @@ class Modes(Result):
         free-field pattern folded over ±θ.
 
         The excitation is :meth:`excitation` (``|Σₙ wₙ·φₘ(zₙ)|``, the *mode
-        filter* of Medwin & Clay §11.3.1) at :meth:`grazing_angles`
+        filter* of Medwin & Clay §11.3.1) at :meth:`grazing_angles_deg`
         ``θₘ = arccos(c / vₚ,ₘ)``. The pattern is the same array described
         in free field: its **array beam pattern** ``P(θ) = f(θ)·A(θ)`` when
         the elements are directional, the bare array factor ``A(θ)`` when
@@ -881,7 +898,7 @@ class Modes(Result):
             z_s = float(np.atleast_1d(source.depths)[0])
             sound_speed = float(np.atleast_1d(env.ssp.sound_speed_at(z_s))[0])
         excitation = np.abs(self.excitation(source, sound_speed=sound_speed))
-        angles = self.grazing_angles(sound_speed)
+        angles = self.grazing_angles_deg(sound_speed)
         dropped = int(np.sum(~np.isfinite(angles)))
         # Silent when the source carries a pattern: excitation() has already
         # warned about these same modes against this same reference speed.
@@ -901,15 +918,13 @@ class Modes(Result):
         folded = np.maximum(np.abs(pattern(span, sound_speed=sound_speed)),
                             np.abs(pattern(-span, sound_speed=sound_speed)))
         depths = np.atleast_1d(source.depths)
-        model_source = getattr(self.model_source, 'id', None)
         return ExcitationPattern(
             grazing_angles_deg=angles, excitation=excitation,
             pattern_angles_deg=span, pattern=folded, directional=directional,
             sound_speed=float(sound_speed), n_sources=int(depths.size),
             aperture=float(np.ptp(depths)), model=self.model,
             backend=self.backend,
-            model_source_id=(None if model_source is None
-                             else str(model_source)))
+            model_source_id=self.model_source_id)
 
     def with_attenuation(
         self,
@@ -1118,11 +1133,12 @@ class Modes(Result):
         receiver_depths: np.ndarray,
         ranges: np.ndarray,
         source_density: Optional[float] = None,
+        form: str = 'asymptotic',
     ) -> "Field":
         """Coherent complex pressure field built from the modal sum.
 
-        Asymptotic far-field form of the cylindrical-source modal
-        expansion (large ``k_m·r``), written in the ``e^{i(ωt − k r)}``
+        By default the asymptotic far-field form of the cylindrical-source
+        modal expansion (large ``k_m·r``), written in the ``e^{i(ωt − k r)}``
         convention AT propagates under (``EvaluateMod.f90:34,42``):
 
         ``P(r, z_r) ≈ exp(−iπ/4)·√(2π/r) / ρ_s · Σ_m
@@ -1157,6 +1173,16 @@ class Modes(Result):
             ``ρ(z_s)`` :class:`~uacpy.models.Kraken`'s own field divides by.
             Pass 1.0 to reproduce ``field.exe``'s own output, which omits
             the factor.
+        form : {'asymptotic', 'hankel'}, optional
+            ``'asymptotic'`` (default, the engines' form) is the sum above;
+            ``'hankel'`` the exact sum it approximates,
+            ``(−iπ/ρ_s) Σ ψ_m(z_s) ψ_m(z_r) H0^(2)(k_m r)`` (JKPS
+            sect. 5.2.1), which holds near the source, where the
+            asymptotic form's large-argument replacement of the Hankel
+            function (JKPS eq. 2.39, valid for ``k_m r ≫ 1``) does not.
+            Passed to
+            :func:`~uacpy.core.acoustics.modal_field`, which refuses any
+            other value.
 
         Returns
         -------
@@ -1243,7 +1269,7 @@ class Modes(Result):
             source_density = (DEFAULT_WATER_DENSITY if self.media is None
                               else self.media.density_at(z_s))
         P = modal_field(self.k, phi_zs, phi_zr, r,
-                        source_density=source_density)
+                        source_density=source_density, form=form)
         P[outside, :] = np.nan
         id_kwargs = self.id_kwargs()
         id_kwargs['backend'] = 'modal_sum'
@@ -1366,19 +1392,19 @@ class ExcitationPattern(ExportRecord):
                      'pattern')
     _REPR_UNITS = {'grazing_angles_deg': 'deg', 'pattern_angles_deg': 'deg',
                    'sound_speed': 'm/s', 'aperture': 'm'}
-    _XARRAY_FIELDS = {'grazing_angle': 'grazing_angles_deg',
+    _XARRAY_FIELDS = {'grazing_angle_deg': 'grazing_angles_deg',
                       'excitation': 'excitation',
-                      'pattern_angle': 'pattern_angles_deg',
+                      'pattern_angle_deg': 'pattern_angles_deg',
                       'pattern': 'pattern'}
 
     def _payload(self):
-        return {'grazing_angle': (self.grazing_angles_deg, ('mode',), 'deg'),
+        return {'grazing_angle_deg': (self.grazing_angles_deg, ('mode',), 'deg'),
                 'excitation': (self.excitation, ('mode',), ''),
-                'pattern': (self.pattern, ('pattern_angle',), '')}
+                'pattern': (self.pattern, ('pattern_angle_deg',), '')}
 
     def _coords(self):
         return {'mode': (np.arange(1, self.excitation.size + 1), ''),
-                'pattern_angle': (self.pattern_angles_deg, 'deg')}
+                'pattern_angle_deg': (self.pattern_angles_deg, 'deg')}
 
     def plot(self, **kwargs):
         """Draw this with :func:`uacpy.plot.plot_mode_excitation`; ``kwargs``

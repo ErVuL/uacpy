@@ -21,7 +21,7 @@ from uacpy.core.constants import (
 
 __all__ = [
     'SAMPLES_PER_VERTICAL_WAVELENGTH', 'modal_attenuation', 'mode_shapes_at',
-    'modal_field', 'modal_phase_speeds', 'modal_grazing_angles',
+    'modal_field', 'modal_phase_speeds', 'modal_grazing_angles_deg',
     'modal_excitation', 'medium_density_at',
 ]
 
@@ -46,8 +46,8 @@ def modal_phase_speeds(k, frequency: float) -> np.ndarray:
     return omega / np.real(k)
 
 
-def modal_grazing_angles(k, frequency: float,
-                         sound_speed: float) -> np.ndarray:
+def modal_grazing_angles_deg(k, frequency: float,
+                             sound_speed: float) -> np.ndarray:
     """Each mode's grazing angle in degrees against ``sound_speed``:
     ``θ_m = arccos(c / v_m)``, ``v_m`` the phase speed
     (:func:`modal_phase_speeds`).
@@ -66,12 +66,13 @@ def modal_grazing_angles(k, frequency: float,
     sound_speed : float
         The speed (m/s) the angles are measured against.
     """
-    return _modal_grazing_angles(k, frequency, sound_speed)
+    return _modal_grazing_angles_deg(k, frequency, sound_speed)
 
 
-def _modal_grazing_angles(k, frequency: float, sound_speed: float, *,
-                         who: str = 'modal_grazing_angles') -> np.ndarray:
-    """:func:`modal_grazing_angles` reporting its refusals as ``who``."""
+def _modal_grazing_angles_deg(k, frequency: float, sound_speed: float, *,
+                              who: str = 'modal_grazing_angles_deg'
+                              ) -> np.ndarray:
+    """:func:`modal_grazing_angles_deg` reporting its refusals as ``who``."""
     c = float(sound_speed)
     if not c > 0.0:
         raise ConfigurationError(
@@ -782,9 +783,9 @@ def modal_field(k, phi_zs, phi_zr, ranges, *,
         return _hankel_mode_sum(k, phi_zs, phi_zr, float(source_density), r)
     # AT propagates as e^(i(omega t - k r)) (EvaluateMod.f90), so the
     # range factor here is e^(-i k r) and a decaying mode needs Im(k) <= 0.
-    # Raw Kraken eigenvalues encode decay as k.imag < 0 while
-    # with_attenuation builds k.imag > 0; a passive medium can only
-    # attenuate, so force the sign and accept either input.
+    # Every producer's Modes encode decay as k.imag < 0, while a hand-built
+    # k may carry either sign; a passive medium can only attenuate, so force
+    # the sign and accept either input.
     k = k.real - 1j * np.abs(k.imag)
     # Complex sqrt — preserves the -arg(k)/2 phase contribution that
     # matters for phase-sensitive consumers (MFP, coherent integration).

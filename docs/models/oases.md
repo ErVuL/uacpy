@@ -67,8 +67,8 @@ the shear attenuation disappear:
 ![Bottom loss and TL with and without shear](figures/oases_shear_loss.png)
 
 Left: the plane-wave bottom loss of a granite seabed, computed twice — once
-with the granite's shear speed dropped (what `from_preset` hands you unless
-you ask for `elastic=True`) and once kept. Below its compressional critical
+with the granite's shear speed dropped (what `from_preset(..., elastic=False)`
+hands you, or `env.without_shear()` makes of any environment) and once kept. Below its compressional critical
 angle, `arccos(1490/5750) = 75°`, the wave is evanescent in the fluid rock and
 the granite's small `αp = 0.1 dB/λ` costs only ~0.0015 dB per bounce — near
 enough a perfect mirror, though it is the small `α` that makes it so, not the
@@ -215,22 +215,17 @@ seabed the same way:
 | Range-dependent bottom | ❌ | collapsed to the median column |
 | Sea-surface altimetry | ❌ | dropped |
 | Rigid sea surface | ❌ | refused (`UnsupportedFeatureError`) by `run()`, `run_settings()` and `validate_inputs()` alike, as a rigid seabed is: OASES has no rigid boundary. Pass a vacuum surface, an explicit fluid/elastic half-space, or use Kraken / Scooter / Bellhop, which take a rigid boundary |
-| Multiple source depths | ❌ | one depth per deck; `run()` loops and stacks in the field modes (OAST / OASP / OASSP), OASN / OASR / OASS raise |
+| Multiple source depths | ❌ | one depth per deck; `run()` loops and stacks in the field modes (OAST / OASP / OASSP), OASN / OASS raise; OASR reads no source depth (a plane-wave coefficient), so it runs once whatever the Source's depths |
 
-Collapse defaults, where they differ from the package-wide ones: `OAST`,
-`OASP`, `OASN`, `OASS` and `OASSP` take the **mean** SSP (`ssp='mean'`); `OASR`
-takes the package-wide `'r0'`, and every sub-model the package-wide
-`bottom_range='median'`.
-
-OASR leaves the SSP alone because the water sound speed barely enters a
-reflection coefficient; the layer stack is the whole answer. The layer stack
+Collapse defaults: every sub-model takes the package-wide ones — the SSP's
+track **mean** (`ssp='mean'`) and `bottom_range='median'`. The layer stack
 itself is **never** collapsed — `bottom_layers` stays intact for every OASES
 sub-model.
 
 ### Keeping shear on the environment
 
-`uacpy` drops shear by default when you build a seabed from presets, so that
-the same `Environment` works with every model. Pass `elastic=True` to keep it:
+`uacpy` keeps shear by default when you build a seabed from presets, which
+OASES runs as an elastic medium:
 
 ```python
 env = uacpy.Environment(
@@ -238,14 +233,15 @@ env = uacpy.Environment(
     bathymetry=100.0,
     ssp=[(0.0, 1500.0), (100.0, 1490.0)],
     bottom=uacpy.SeabedColumn.from_presets(
-        layers=[('sand', 8.0)], halfspace='granite', elastic=True,
+        layers=[('sand', 8.0)], halfspace='granite',
     ),
 )
 ```
 
-Without `elastic=True` the granite is a fast fluid: right compressional
-speed, right density, no shear. That is a perfectly good approximation for
-many problems, and it is what the shared `layered_elastic` scenario in
+With `elastic=False` — or `env.without_shear()`, the same seabed as a fluid
+at run time — the granite is a fast fluid: right compressional speed, right
+density, no shear. That is a perfectly good approximation for many problems,
+and it is what the shared `layered_elastic` scenario in
 [`docs/figure_scripts/_common.py`](../figure_scripts/_common.py) uses. It is
 not what you want from a page about OASES.
 
@@ -324,14 +320,14 @@ result you cannot take a phase from. Use `OASP` when you need one.
 
 `OASR` computes the plane-wave reflection coefficient of the layer stack
 alone. No propagation, no source, no range axis — just `R(θ)`, or `R(θ, f)`
-when you sweep frequency.
+when you sweep frequency. The receiver is not read (the deck has no receiver
+block), so `OASR(...).compute_reflection(env, source)` takes none.
 
 ```python
-from uacpy.models import OASR, RunMode
+from uacpy.models import OASR
 
 angles = np.linspace(0.0, 90.0, 181)
-rc = OASR(angles_deg=angles).run(env, source, receiver,
-                             run_mode=RunMode.REFLECTION)
+rc = OASR(angles_deg=angles).compute_reflection(env, source)
 rc.plot(show_phase=True)
 ```
 
@@ -388,7 +384,7 @@ over the fluid sand-over-granite stack — and there the disagreement is
 concentrated on the flank of the null, where the two angle grids differ most.
 Shear is where they part company: both accept elastic layers and both return
 the P-P coefficient (a P-SV coefficient reflected into the water is identically
-zero, so OASR refuses it — see §10), but where the seabed has shear, do not
+zero, which OASR returns with a warning — see §10), but where the seabed has shear, do not
 assume the two agree to the fluid tolerance; run both. OASR also returns the
 transmission coefficient and sweeps frequency in one run, which BOUNCE does
 not.
@@ -623,7 +619,7 @@ noticed as unused.
 
 | Name | Default | Meaning |
 |---|---|---|
-| `n_time_samples` | `None` | FFT length, a power of two (`oasp.tex:129`: NT = 2^M; any other count is refused). `None`: 4096 for the default sweep (uacpy guidance: the manual's worked decks use 2048, `oasp.tex:583`, and 1024, `oasp.tex:773`); for a requested band (`frequencies=`, a TIME_SERIES pulse, COHERENT_TL's source frequency) the smallest power of two whose bins are as fine as the requested spacing. A value set is written as given on every sweep; when its bins are coarser than the requested spacing, a `NumericsWarning` names the count that reaches it. |
+| `n_time_samples` | `None` | FFT length, a power of two (`oasp.tex:129`: NT = 2^M; any other count is refused). `None`: 4096 for the default sweep (uacpy guidance: the manual's worked decks use 2048, `oasp.tex:583`, and 1024, `oasp.tex:773`); for a requested band (`frequencies=`, a TIME_SERIES pulse, COHERENT_TL's source frequency) the smallest power of two whose bins are as fine as the requested spacing. A value set is written as given on every sweep; when its bins are coarser than the requested spacing, a `NumericsWarning` names the count that reaches it. A value set fixes the TIME_SERIES record (`NX·DT`, bins `DLFREQ = 1/(DT·NX)`, `unoasp22.f:237`): with `output_duration` unset the run does not estimate the record from the inputs, and `run_settings.time.output_duration` stays `None`. |
 | `freq_min`, `freq_max` | `None`, `None` | Sweep edges (Hz); `None` derives `0` and `2.5 × fc`. A pinned edge that differs from a band the call names (`run(frequencies=)`, a multi-frequency `Source`) is refused, naming both; beside a band the run derives (a `TIME_SERIES` pulse, `COHERENT_TL`'s source frequency) it gets a notice that it is not used. `0` and `2.5 × FRC` are the manual's worked OASP deck (FRC 5 Hz at `oasp.tex:572`, `0.0 12.5` at `oasp.tex:583`). |
 | `fc` | `None` | Pulse carrier; defaults to the midpoint of the run's frequency band (a single frequency is its own centre). The manual's FRC, "Center frequency of source" (`oasp.tex:84`); OASP only records it (`oasp.tex:278-280`), uacpy derives `freq_max` from it. |
 | `integrand_plot_step` | `None` | `INTF`, the integrand-plot decimation (`unoasp22.f:591`); does **not** thin the `.trf`. `None` writes 0, the manual's worked deck (`oasp.tex:582`; `:772` writes 1): no integrand plots and none of the `.plp`/`.plt` plot files a value > 0 turns on (`unoasp22.f:173`). A whole number ≥ 0. |
@@ -638,21 +634,21 @@ noticed as unused.
 |---|---|---|
 | `angles_deg` | `linspace(0, 90, 181)` | Angle grid, degrees: the grid of the manual's worked OASR deck (`0 90 181 0`, `oasr.tex:373`). |
 | `angle_type` | `'grazing'` | `'grazing'` (native, OASR's default axis: `oasr.tex:151-152`) or `'incidence'`. |
-| `reflection_type` | `None` | `'P-P'` (unset → this, OASR's default: `oasr.tex:138-140`), `'transmission'` (P-P, letter `'t'`) or `'P-SV transmission'` (letters `'S t'`); `'P-SV'` / `'P-Slow'` (Biot) are refused — see below. |
+| `reflection_type` | `None` | `'P-P'` (unset → this, OASR's default: `oasr.tex:138-140`), `'transmission'` (P-P, letter `'t'`), `'P-SV transmission'` (letters `'S t'`) or `'P-SV'` (letter `'S'`, a column of zeros at the seabed, with a notice); `'P-Slow'` (Biot) is refused — see below. |
 | `plot_angle_step` | `None` | Decimation of the angle axis of OASR's **plot** (the `.rco` / `.trc` tables carry every angle); `None` → `max(1, n_angles // 10)` (uacpy guidance: plot only, `unoasr21.f:160-168`); a whole number ≥ 0, `0` leaving the plot out. |
 | `plot_frequency_step` | `None` | `NFOU` (`unoasr21.f:116`), the same decimation for OASR's reflection-vs-frequency **plot**; `None` → `max(1, n_frequencies // 10)` (uacpy guidance); a whole number ≥ 0, `0` leaving the plot out. |
-| `interface_roughness` | `None` | Per-interface RMS roughness (m), top → bottom. |
+| `interface_roughness` | `None` | Per-interface roughness, top → bottom (entry 0 is the water half-space record, whose RG INENVI discards, `oaseun31.f:377`; entry 1 the reflecting water/seabed interface): an RMS roughness (m), an `(RG, CL)` or `(RG, CL, M)` tuple or `{'RG', 'CL', 'M'}` dict for a finite correlation length `CL` (m), or a `{index: entry}` mapping naming only the interfaces it overrides; an entry left out takes the environment's own roughness. OASR's roughness spectrum is OASES' Gaussian, which reads `CL` alone (`oaseun31.f:3689-3692`): OASR never sets the Goff-Jordan switch (`goff = .false.`, `unoasr21.f:69`; its option line has no `'g'`), so a given `M` is written — the record must carry one, "Insignificant for Gaussian spectrum … but a value must be given" (`oasr.tex:213-215`) — and is not used, with a `FallbackWarning`; an entry without `M` writes 2.5, OASES' own Goff-Jordan exponent (the `M` INENVI gives an RMS-only record under `goff`, `oaseun31.f:103-104`). |
 
-`reflection_type='P-SV'` and `'P-Slow'` raise `UnsupportedFeatureError` at
-construction. `'P-Slow'` selects the Biot slow wave, and **no uacpy carrier
-can express a poro-elastic medium** — `SedimentLayer` and
-`BoundaryProperties` carry no porosity, permeability, tortuosity, frame
-moduli or pore-fluid modulus. `'P-SV'` asks for an SV wave reflected back
-into the incident medium, and at the seabed that medium is the water column,
-a fluid, which carries none. Either way OASES would return a column of zeros
-dressed as a result, so the refusal is up front. The raw `options='S T'`
-escape hatch still runs P-SV: the deck is written verbatim, with a
-`ValidityWarning` that the zeros are coming. The P-SV *transmission*
+`reflection_type='P-Slow'` raises `UnsupportedFeatureError` at
+construction: option `'B'` gives the P-Slow wave coefficient, "Only allowed
+for Biot layers" (`oasr.tex:132-134`), and **no uacpy carrier can express a
+poro-elastic medium** — `SedimentLayer` and `BoundaryProperties` carry no
+porosity, permeability, tortuosity, frame moduli or pore-fluid modulus.
+`reflection_type='P-SV'` runs: it asks for an SV wave reflected back into the
+incident medium, and at the seabed that medium is the water column, a fluid,
+which carries none, so OASES returns a column of zeros; a `ValidityWarning`
+says so at construction. A raw `options='S T'` (or `'B T'`) line is written
+verbatim with the same warning. The P-SV *transmission*
 coefficient into the seabed is not zero: `reflection_type='P-SV transmission'`
 writes `'S t'` (oasr.tex:142-145, `unoasr21.f:356-376`), and the result — or
 a raw `options='S t T'` run — is labelled `reflection_type='P-SV
@@ -729,7 +725,7 @@ takes 0.01-0.05 s per frequency.
 | `realization` | `0` | Realisation index `k` (a whole number ≥ 0); the OASES seed is `-123 - k`, so a given `k` repeats. In cylindrical geometry (a point `Source`) the same token sets the azimuthal Fourier order `k/2` (`unoassp30.f:171`): `k` = 0 and 1 are two draws of order 0, `k ≥ 2` a higher order — as a measured illustration, on a 100 m Pekeris guide `k` = 0 and 1 lie within 1 dB of their mean and `k` = 2-7 sit 2-8 dB below it. |
 | `scattered_only` | `True` | Option `'s'`: the `.trf` holds the scattered field alone — as both of the manual's worked OASSP decks (`oassp.tex:592`, `:653`); the program's own default is the total field (`oassp.tex:231-233`). |
 | `mean_field` | `None` | The producer `OASP`; `None` builds one (option line `'K J s'`) from the four band knobs below and the wavenumber knobs. A supplied producer keeps its own `verbose` and `timeout`; its files share OASSP's directory and `cleanup`. Its option line must carry `'s'` (e.g. `OASP(options='K J s')`), or it writes no `.rhs` (`unoasp22.f:250-254`) and is refused, as on `OASS`. |
-| `n_time_samples`, `freq_min`, `freq_max`, `fc` | `None`, `None`, `None`, `None` | Passed to the mean-field `OASP`; exclusive with `mean_field=`. |
+| `n_time_samples`, `freq_min`, `freq_max`, `fc` | `None`, `None`, `None`, `None` | Passed to the mean-field `OASP`; exclusive with `mean_field=`. A pinned `n_time_samples` (here or on the `mean_field`) fixes the TIME_SERIES record, as for OASP. |
 | `integration_offset`, `n_wavenumbers` | `0.0`, `None` | As OASP, on both decks of the chain. |
 | `integration_window` | `None` | As OASP, on the OASSP deck alone (`oassp.tex:490-500`); a mean field takes its own through `mean_field=OASP(integration_window=…)`. |
 | `c_low`, `c_high` | `None`, `None` | As OASP, on both decks; `c_high` is inert in cylindrical geometry (a point Source): OASSP replaces `CMAX` with 1e12 (`unoassp30.f:205-217`), which `run_settings.engine.c_high_origin` states, and a `c_high` you set there — the 1e8 an unset one writes included — is warned as unused (`FallbackWarning`) when `run` writes the deck, once; `write_oassp_input` warns on any `c_high` it is given without `'P'`. When the derived `c_low` makes `oassp2` integrate on more than the 4096 wavenumbers its roughness branch holds (see Gotchas), the unpinned value is the lowest whole m/s whose count fits, at most 0.90 × the slowest compressional speed, on both decks; a `NumericsWarning` names the bound and where the window stops: `oassp2` fixes it in wavenumber at the band's top frequency, `WKMAX = 2π·FREQM/CMIN` (`unoassp30.f:351-352`), so it reaches down to `CMIN` at FREQM and to `CMIN·f/FREQM` at a lower frequency `f`, and each solved Scholte wave (Brekhovskikh & Lysanov eq. 3.4.29) slower than `CMIN` is named with the frequency below which it is inside the window. Over a seabed without shear that ceiling is the derived value itself, so nothing is fitted. A pinned `c_low` or `n_wavenumbers` is written as given. |
@@ -750,19 +746,35 @@ ranges you care about stop moving; 65 536 is OASES' array bound
 
 **OAST's native range grid.** OAST evaluates its Hankel transform on an FFT
 grid of its own choosing, and writes only real TL in dB. If your
-`receiver.ranges` do not land on that grid, uacpy interpolates **in dB** and
-warns — which over-fills sharp interference minima, since a true −80 dB null
-between −40 dB neighbours reads back around −50 dB. The TL OAST computed, on
+`receiver.ranges` do not land on that grid, uacpy interpolates **in dB** —
+which over-fills sharp interference minima, since a true −80 dB null
+between −40 dB neighbours reads back around −50 dB — and warns
+(`NumericsWarning`) when the interpolation cannot follow the field: past one
+water wavelength of native step, and at any step when the source or a
+receiver lies within one Scholte wavelength of an elastic interface whose
+Scholte wave the window admits (the reach of the Scholte-wave notice). Every
+run that interpolates says so in `result.run_settings.notes`. The TL OAST computed, on
 its own grid, is `result.components['native']`: read it, align to its ranges,
 or use OASP when null depth matters. `OASS` evaluates exactly the equispaced
 range axis its deck names (`unoass21.f:262-271`), so a non-equispaced
 `receiver.ranges` is refused with the `np.linspace` remedy, as on `OASP`. The step is `2π` over the wavenumber window, about
 half a wavelength by default; uacpy warns past one wavelength, its guidance. As
-a measured illustration (100 m Pekeris guide at 100 and 400 Hz, a 0.5 m Scooter
-field as the dense reference, sampled at OAST's native positions and
-interpolated in dB), the p90 error is at most 0.09 dB at the native step,
-0.13–0.35 dB at one wavelength, 0.5–1.3 dB at two and 1.8–3.8 dB at four, with
-the deepest nulls reading up to 20–34 dB shallow.
+a measured illustration over a fluid seabed (100 m Pekeris guide at 100 and
+400 Hz, a 0.5 m Scooter field as the dense reference, sampled at OAST's native
+positions and interpolated in dB), the median error is 0.01–0.02 dB and the
+p90 at most 0.09 dB at the native step, 0.13–0.35 dB p90 at one wavelength,
+0.5–1.3 dB at two and 1.8–3.8 dB at four, with the deepest nulls reading up to
+20–34 dB shallow. Those figures do not carry over to an elastic seabed: near
+the interface the field also carries the Scholte wave, whose "amplitude
+decreases exponentially in both media with distance from the interface"
+(Brekhovskikh & Lysanov §3.4.2) and whose wavelength is a fraction of the
+water's. Over cp 1800 / cs 600 m/s (ρ 1.8, 0.1 dB/λ both; Scholte wave
+523 m/s) under 100 m of water at 20 Hz, source at 95 m and a receiver 1 m above
+the bed from 3 to 4 km, the default native step is 9.375 m — 0.125 water
+wavelengths, 0.36 of the 26.2 m Scholte wavelength; OAST's own samples agree
+with OASP's complex-pressure TL to 0.02 dB median, while the interpolated
+field is 0.47 dB median, 1.5 dB p90 and 4.1 dB worst off it. Near an elastic
+seabed, read `result.components['native']` or run OASP.
 
 **Every deck carries one source depth, and (for OAST) one frequency.** A
 multi-frequency `Source` on `OAST.run` raises `UnsupportedFeatureError` naming
@@ -773,9 +785,9 @@ field models (OAST, OASP, OASSP) runs once per depth inside `run()` and comes
 back as one `Field` over `source_depth`. OASP and OASSP hold complex
 pressure, so `field.superpose()` adds the sources with `Source.weights`; OAST
 returns transmission loss in dB with no phase, so its field holds every
-source but only `superpose(coherent=False)` adds them. OASN, OASR and OASS take
+source but only `superpose(coherent=False)` adds them. OASN and OASS take
 a single source depth per run and raise, naming the field modes that take
-several.
+several; OASR reads no source depth and runs once.
 
 **OASSP holds at most 4096 wavenumbers.** Its roughness branch rounds the
 wavenumber count up to a power of two and then indexes arrays sized for half of
@@ -785,7 +797,10 @@ automatic count grows with `min(cref·NX·DT + 2·r_max, 6·r_max)`: over a
 3 km they need 4216. `run()` predicts the count from the deck and raises
 `ConfigurationError` before `oassp2` launches. The remedies are
 `n_wavenumbers=4096` (fewer samples under-resolve the integral), a shorter
-receiver range extent, or a shorter time window. Over a shear seabed the
+receiver range extent, or a shorter time window: the refusal names the knob
+that sets it — fewer `n_time_samples` where that knob pins the record, else a
+shorter `output_duration=` on a TIME_SERIES run (unset, the record is 3 times
+the arrival estimate). Over a shear seabed the
 derived `c_low` (0.90 × the slowest wave, there the Scholte wave under the
 shear speed) multiplies the count: 100 m of water over a 400 m/s-shear
 half-space, receivers out to 1.8 km, needs 6006 at 317.7 m/s (0.90 × its
@@ -819,14 +834,21 @@ uacpy reads the bulk pressure `'K'` (the default) or the normal stress `'N'`
 (negated) from the `.trf`, one of them — `'K'` with `'N'` writes two
 components per record (`'F'` — Filon integration — is fine: it selects an
 integration scheme and adds no `.trf` component); `'t'` (tau-p) replaces the range axis with
-slowness; `'O'` moves the frequency integration onto a complex contour that
-the time-series synthesis cannot undo. Each raises a `ConfigurationError`
+slowness; `'O'` moves the frequency integration onto a complex contour, a
+"time-domain damping which cannot be directly compensated for in the transfer
+functions" (`oasp.tex:41-46`, `oassp.tex:25-31`), which uacpy's time-series
+synthesis does not undo either. Each raises a `ConfigurationError`
 rather than return a wrong answer, as does a custom `options` string without
 `'J'` under automatic wavenumber sampling, which enables the same contour by
 the back door. The default `'K J'` keeps a **real** frequency axis
 (`OMEGIM = 0`) — deliberate and correct, not an oversight. These are valid
 OASES decks, so the public writers `write_oasp_input` / `write_oassp_input`
-write them; only the models, which read the `.trf` back, refuse them.
+write them; only the models, which read the `.trf` back, refuse them. OASSP's
+`'p'` (re-scattering) runs as written, with a `FallbackWarning` that it is not
+used: `oassp2` sets its flag (`unoassp30.f:1038-1041`), but every integration
+routine it runs zeroes the re-scattering term regardless, the test commented
+out ("re-scattering disabled 980402", `oasvun31.f:76-80`, `:336-340`,
+`:962-966`, `:1367-1371`).
 
 **Option letters whose deck block uacpy never writes.** A separate class: the
 letter is valid OASES, but setting its flag makes the program read a block the
@@ -834,7 +856,11 @@ writer does not emit, so the run dies inside Fortran on an `End of file` naming
 only a line number. These raise an `UnsupportedFeatureError` naming the letter and
 the block, and offering the same option string with the letter dropped. (An
 option letter that is not in the program's `GETOPT` table at all is a
-different failure — a bad argument, so a `ConfigurationError`.)
+different failure — a bad argument, so a `ConfigurationError`.) These, and
+every other refusal a deck writer makes on the inputs a model hands it — a
+receiver depth the deck cannot carry, OASP's non-uniform range axis, OASR's
+line without `'T'` — come from `validate_inputs()` and `run_settings()` as
+from `run()`, before any binary is launched.
 
 | Program | Letters | What the deck then demands |
 |---|---|---|
@@ -857,18 +883,20 @@ different failure — a bad argument, so a `ConfigurationError`.)
 | `OASSP` | `b` | A third input file of bistatic data on unit 47 (`unoassp30.f:129`) |
 
 `OAST` *does* write the velocity-profile block, so `'Z'` is supported there, and
-its `'d'` (Doppler) frequency line carries `vrec`. `OASR` needs nothing uacpy
+its `'d'` (moving source/receiver) frequency line carries `vrec`. `OASR` needs nothing uacpy
 omits. Note the case distinction: on `OAST`, `'D'` is TL-vs-depth while `'d'` is
-Doppler; on `OASN`, `GETOPT` accepts either case for the same flag.
+the moving source/receiver option (source and receiver at one speed, so no
+Doppler shift, `oast.tex:215-222`); on `OASN`, `GETOPT` accepts either case for the same flag.
 
 **The layer stack survives, the range axis does not.** `bottom_layers` is
 never collapsed for OASES, but a range-dependent bottom is reduced to its
 median column. If both matter, you need [RAM](ram.md) with an `rams` backend
 and you give up exact elasticity.
 
-**Shear is opt-in on the environment.** `from_presets(...)` and
-`from_preset(...)` drop shear unless you pass `elastic=True`. A "granite"
-seabed that behaves like a fast fluid is usually this.
+**Shear is on by default in the presets.** `from_presets(...)` and
+`from_preset(...)` keep the preset's shear; `elastic=False`, or
+`env.without_shear()` at run time, gives the fluid. A "granite" seabed that
+behaves like a fast fluid was usually built one of those two ways.
 
 OASES's measured agreement with closed forms and the published benchmarks, and its known limits there, are on the [validation page](validation.md).
 

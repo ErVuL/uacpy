@@ -16,6 +16,7 @@ from uacpy.core.exceptions import (
 from uacpy.core.receiver import Receiver
 from uacpy.core.results import Field
 from uacpy.io.oalib_reader import RtsFile
+from uacpy.models._band import ARRIVALS_RECORD_FACTOR
 from uacpy.models._conventions import _source_density
 from uacpy.models._knobs import positive_finite
 from uacpy.models._extract import (
@@ -200,7 +201,7 @@ def warn_on_truncated_window(result, *, pinned_by: Optional[str] = None
     (``'run(output_duration=…)'``), so the advice
     is about that window; ``None`` is the automatic one.
 
-    ``time_max`` is sized from the direct travel time
+    The automatic ``time_max`` is the shared estimate from the inputs
     (``SPARC._resolve_engine_settings``), which does not bound the last
     arrival: in a waveguide that is set by the slowest modal *group*
     velocity, which falls to zero at cutoff, and SPARC's vacuum / rigid
@@ -217,8 +218,10 @@ def warn_on_truncated_window(result, *, pinned_by: Optional[str] = None
     if ratio is None or ratio < RECORD_TAIL_LEVEL:
         return
     if pinned_by is None:
-        cause = ("The auto window is 2.5 direct travel times, which does not "
-                 "bound the slow modal tail of a waveguide — raise it with "
+        cause = ("The auto window is estimated from the inputs (the direct "
+                 "arrival at the slowest speed plus the pulse, times "
+                 f"{ARRIVALS_RECORD_FACTOR:g}), which does not bound the slow "
+                 "modal tail of a waveguide — raise it with "
                  "run(output_duration=...)")
     else:
         cause = (f"The window is the one {pinned_by} set — lengthen it "

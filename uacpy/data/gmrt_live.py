@@ -17,17 +17,16 @@ Every fetch takes ``base_url=``, the services root both endpoints hang under
 
 import numpy as np
 
-from uacpy.core.exceptions import ConfigurationError, DataFetchError
+from uacpy.core.exceptions import DataFetchError
 from uacpy.core.geo import as_coordinate, normalize_lon
-from uacpy.data._geo import depth_from_elevation, nearest_indices
-from uacpy.data._http import http_get
+from uacpy.data._geo import depth_from_elevation, depth_mesh, plain_lon_box
+from uacpy.data._http import USER_AGENT, http_get
 
 __all__ = ['point_depth', 'depths_along', 'region_grid',
            'POINT_URL', 'GRID_URL']
 
 POINT_URL = 'https://www.gmrt.org/services/PointServer'
 GRID_URL = 'https://www.gmrt.org/services/GridServer'
-_USER_AGENT = 'uacpy (+https://github.com/ErVuL/uacpy)'
 
 
 def _endpoint(base_url, server):
@@ -45,7 +44,7 @@ def _elevation(lat, lon, *, timeout, verbose, base_url=None):
     url = (f"{_endpoint(base_url, 'PointServer')}?longitude={lon}"
            f"&latitude={lat}&format=text/plain")
     body = http_get(url, timeout=timeout, verbose=verbose, source='bathymetry',
-                    user_agent=_USER_AGENT).decode('utf-8', 'replace').strip()
+                    user_agent=USER_AGENT).decode('utf-8', 'replace').strip()
     try:
         return float(body.split()[0])
     except (ValueError, IndexError):
@@ -87,21 +86,13 @@ def region_grid(lat_range, lon_range, n_lat, n_lon, *, timeout=120.0,
 
     from uacpy.data._netcdf import netcdf_lock, open_netcdf
 
-    if normalize_lon(lon_range[1]) < normalize_lon(lon_range[0]):
-        raise ConfigurationError(
-            f"gmrt_live: lon_range {lon_range} crosses the antimeridian "
-            f"(end < start means an eastward crossing on the GEBCO/local "
-            f"path), but this service takes plain min<max boxes — the "
-            f"sorted request would silently sweep the long way around.",
-            remediation="Use bathymetry source 'local'/'gebco', or split "
-                        "the request at 180 deg.")
-    lo0, lo1 = sorted((normalize_lon(lon_range[0]), normalize_lon(lon_range[1])))
+    lo0, lo1 = plain_lon_box(lon_range, 'gmrt_live')
     la0, la1 = sorted((float(lat_range[0]), float(lat_range[1])))
     url = (f"{_endpoint(base_url, 'GridServer')}?minlongitude={lo0}"
            f"&maxlongitude={lo1}"
            f"&minlatitude={la0}&maxlatitude={la1}&format=coards&resolution=high")
     blob = http_get(url, timeout=timeout, verbose=verbose, source='bathymetry',
-                    user_agent=_USER_AGENT)
+                    user_agent=USER_AGENT)
     # Parsed in memory, with no scratch file: a high-resolution box runs to
     # tens of MB (up to the 512 MiB http_get cap), which a tmpfs /tmp would
     # hold in RAM a second time.
@@ -143,8 +134,4 @@ def region_grid(lat_range, lon_range, n_lat, n_lon, *, timeout=120.0,
 
     lats = np.linspace(la0, la1, n_lat)
     lons = np.linspace(lo0, lo1, n_lon)
-    ri = nearest_indices(glat, lats)
-    ci = nearest_indices(glon, lons)
-    block = gz[np.ix_(ri, ci)]
-    depth = np.where(block < 0.0, -block, np.nan)
-    return lats, lons, depth
+    return lats, lons, depth_mesh(glat, glon, gz, lats, lons)

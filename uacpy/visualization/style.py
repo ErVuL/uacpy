@@ -17,6 +17,10 @@ DB_VIEW_COLORMAPS = {
     # so it takes a perceptually ordered map rather than a diverging
     # one: the 0 dB peak is the extreme, not the midpoint.
     'ambiguity': 'turbo',
+    # A received level (SL - TL) is the TL field read the other way up:
+    # the reversed TL map (reversed_cmap), so its loud end is red as TL's
+    # is, the colours a pressure field's value='level' view takes too.
+    'level': 'jet',
 }
 
 # The signed linear views (real, imaginary part) of any quantity, and a
@@ -39,6 +43,38 @@ MAGNITUDE_COLORMAP = 'viridis'
 
 # A replica bank's |R| over the candidate (depth, range) grid.
 REPLICA_COLORMAP = 'magma'
+
+# The LS-FIR information matrix of ``plot_lsfir_diagnostics``.
+INFORMATION_MATRIX_COLORMAP = 'viridis'
+
+# The water sound speed on an environment cross-section (the blue family, its
+# 0.25-0.95 band), and the line colours of a range-dependent profile, one per
+# range, on an ordered map.
+WATER_SOUND_SPEED_COLORMAP = 'Blues'
+SSP_RANGE_COLORMAP = 'viridis'
+
+# The seabed property panels of ``plot_bottom_properties``, grouped by
+# quantity so the panels read as one set: the wave speeds on a perceptually
+# uniform map, density neutral (heavier = darker), the attenuations warm
+# (lossier = redder).
+BOTTOM_PROPERTY_COLORMAPS = {
+    'sound_speed': 'viridis',
+    'shear_speed': 'viridis',
+    'density': 'bone_r',
+    'attenuation': 'YlOrRd',
+    'shear_attenuation': 'YlOrRd',
+}
+
+# The fraction at the low end of each BOTTOM_PROPERTY_COLORMAPS map left out:
+# 'bone_r' starts at white and 'YlOrRd' at #ffffcc, so a layer holding a
+# panel's lowest value would be drawn in the white of the blank water column
+# above the seafloor line.
+BOTTOM_PROPERTY_COLORMAP_START = 0.25
+
+# A sea-ice concentration map (``plot_sea_ice_map``), and its land / no-data
+# cells.
+SEA_ICE_MAP_COLORMAP = 'Blues_r'
+SEA_ICE_MAP_LAND_COLOR = '#b8a98f'
 
 # A level image of a signal in dB (a spectrogram, a constant-Q spectrogram,
 # a scalogram, a Wigner-Ville distribution): a perceptually ordered map. The
@@ -167,6 +203,17 @@ RAY_CLASS_COLOURS = {
     'bottom': '#1e88e5',
     'both': '#000000',
 }
+
+# Sonar-equation terms against range (plot_sonar_budget): the echo, the noise
+# background (dashed: flat with range), and the reverberation, whose components
+# take the cycle colours left after those two.
+SONAR_BUDGET_COLOURS = {'echo': 'C0', 'noise': 'C2'}
+REVERBERATION_COLOURS = ('C3', 'C1', 'C4', 'C5', 'C6', 'C8', 'C9')
+
+# The delay span a power delay profile's energy fits in (plot_delay_profile),
+# shaded under the stems.
+ENERGY_SPAN_COLOR = 'C1'
+ENERGY_SPAN_ALPHA = 0.15
 
 # The sea surface line under a ray fan, and a surface (altimetry) range
 # profile; a seabed range profile takes ``BOTTOM_HALFSPACE_COLOR``.

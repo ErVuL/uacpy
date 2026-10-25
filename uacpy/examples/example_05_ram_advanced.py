@@ -40,7 +40,6 @@ bottom = uacpy.Bottom.from_halfspaces(
     sound_speed=np.array([1500, 1580, 1640, 1700]),
     density=np.array([1.2, 1.5, 1.8, 2.0]),
     attenuation=np.array([1.0, 0.7, 0.5, 0.3]),
-    acoustic_type='half-space',
 )
 
 env = uacpy.Environment(

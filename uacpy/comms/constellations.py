@@ -70,7 +70,7 @@ def constellation(scheme):
     scheme : str
         A scheme of :data:`SCHEMES`, in any case.
     """
-    s = scheme.lower()
+    s = scheme.lower() if isinstance(scheme, str) else None
     if s in SCHEMES:
         family, order = SCHEMES[s]
         return _psk_lut(order) if family == 'psk' else _qam_lut(order)
@@ -232,21 +232,37 @@ def _require_power_of_two_m(who: str, order):
             f"{who}: M must be a power of two >= 2 (got {order!r})")
 
 
-def dpsk_modulate(bits, order: int = 2):
+def _dpsk_order(scheme, who: str) -> int:
+    """The M of a DPSK scheme name ``'dpsk<M>'`` (``'dpsk2'``, ``'dpsk4'``
+    …), M a power of two >= 2 (:func:`_require_power_of_two_m`)."""
+    name = str(scheme).lower() if isinstance(scheme, str) else ''
+    if not (name.startswith('dpsk') and name[4:].isdigit()):
+        raise ConfigurationError(
+            f"{who}: scheme={scheme!r} is not a DPSK scheme name; it is "
+            f"'dpsk' and the order M, a power of two >= 2: 'dpsk2', "
+            f"'dpsk4', 'dpsk8' ….")
+    order = int(name[4:])
+    _require_power_of_two_m(who, order)
+    return order
+
+
+def dpsk_modulate(bits, scheme):
     """Differential M-PSK: encode phase *differences* (no carrier-phase reference).
 
     Robust to slow carrier-phase drift — common in non-coherent UW links.
-    ``order`` must be a power of two >= 2, as in :func:`fsk_modulate`.
+    ``scheme`` names the order as :func:`psk_qam_modulate` names its
+    schemes: ``'dpsk2'`` (binary), ``'dpsk4'``, ``'dpsk8'`` …, the order a
+    power of two >= 2, as in :func:`fsk_modulate`.
 
     Parameters
     ----------
     bits : array_like of int
         Information bits, 0/1.
-    order : int, optional
-        The M of M-DPSK, a power of two >= 2. Default 2.
+    scheme : str
+        ``'dpsk<M>'``, M a power of two >= 2.
     """
     bits = _require_binary_bits("dpsk_modulate", bits)
-    _require_power_of_two_m("dpsk_modulate", order)
+    order = _dpsk_order(scheme, "dpsk_modulate")
     sym = _bits_to_labels(bits, int(np.log2(order)))
     # Gray constellation: bit-label `l` sits on phase point `p` with gray(p) = l,
     # the same labelling as the coherent `_psk_lut`.
@@ -256,18 +272,18 @@ def dpsk_modulate(bits, order: int = 2):
     return np.exp(1j * phase)  # length len(sym)+1 (incl. reference symbol)
 
 
-def dpsk_demodulate(symbols, order: int = 2):
+def dpsk_demodulate(symbols, scheme):
     """Inverse of :func:`dpsk_modulate` (differential phase detection).
 
     Parameters
     ----------
     symbols : array_like
         Received symbols, the reference symbol first.
-    order : int, optional
-        The M :func:`dpsk_modulate` used. Default 2.
+    scheme : str
+        The ``'dpsk<M>'`` scheme :func:`dpsk_modulate` used.
     """
     s = np.asarray(symbols, dtype=complex).ravel()
-    _require_power_of_two_m("dpsk_demodulate", order)
+    order = _dpsk_order(scheme, "dpsk_demodulate")
     if s.size < 2:
         return np.zeros(0, dtype=int)
     dphi = np.angle(s[1:] * np.conj(s[:-1])) % (2 * np.pi)
@@ -352,7 +368,8 @@ def _warn_unless_orthogonal_tones(f, duration):
             ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
 
-def fsk_demodulate(signal, frequencies, symbol_duration: float, sample_rate: float):
+def fsk_demodulate(signal, sample_rate: float, frequencies,
+                   symbol_duration: float):
     """Non-coherent M-FSK detection (per-symbol max tone energy) -> bit array.
 
     A trailing partial symbol (fewer than one symbol period of samples) is
@@ -369,12 +386,13 @@ def fsk_demodulate(signal, frequencies, symbol_duration: float, sample_rate: flo
     ----------
     signal : array_like
         The real received waveform, starting on a symbol boundary.
+    sample_rate : float
+        Its sample rate (Hz), right after the samples, as on every function
+        handed samples.
     frequencies : array_like
         The tone frequencies :func:`fsk_modulate` used (Hz).
     symbol_duration : float
         Symbol duration (s).
-    sample_rate : float
-        Sample rate (Hz).
     """
     f = np.atleast_1d(np.asarray(frequencies, dtype=float))
     M = f.size

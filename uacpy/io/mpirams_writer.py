@@ -65,14 +65,14 @@ def write_mpirams_inpe(
     record_duration : float
         Time window width (s)
     zs : float
-        Source depth (m), the deck's ``zsrc(1)`` (``peramx.f90:76``).
+        Source depth (m), the deck's ``zsrc(1)`` (``peramx.f90:77``).
     dz : float
         Depth accuracy parameter (m).
     dr : float
         Range accuracy parameter (m).
     n_pade : int
         Number of Padé coefficients. :class:`~uacpy.models.RAM` runs 8
-        when unset (ruling 29), the value of Collins's sample ``ram.in``
+        when unset, the value of Collins's sample ``ram.in``
         (``third_party/mpiramS/doc/RAM.ORIG/ram.in``, ``c0 np ns rs`` =
         ``1600.0 8 1 0.0``, beside ``dz`` 2 m and ``dr`` 500 m).
     n_stability : int
@@ -104,14 +104,20 @@ def write_mpirams_inpe(
         n_sediment_points-3 interior, domain floor] (``mpiramS/src/ram.f90:334-342``).
     cs : ndarray, optional
         Sediment sound speed perturbation relative to water, shape (n_sediment_points,).
+        ``None`` writes upstream mpiramS's hardcoded bottom, spread over
+        the points: 0 m/s at the surface and seafloor points, +200 m/s
+        below (``MODIFICATIONS.md``, "Configurable sediment properties").
     rho : ndarray, optional
         Sediment density relative to the water column (dimensionless),
-        shape (n_sediment_points,).
+        shape (n_sediment_points,). ``None`` writes upstream's 1.2 at
+        every point.
     attn : ndarray, optional
         Sediment attenuation in dB/wavelength, shape (n_sediment_points,). Enters the
         sediment wavenumber as ``k = (omega/c)(1 + i*eta*attn)`` with
         ``eta = 1/(40*pi*log10(e))`` — the dB/wavelength-to-nepers factor
-        (``mpiramS/src/ram.f90:289``, ``:361``).
+        (``mpiramS/src/ram.f90:289``, ``:361``). ``None`` writes upstream's
+        0.5 dB/wavelength, 5 on the domain-floor point (uacpy's RAM model
+        always passes the three from ``env.bottom``).
     range_dependent_sediment : bool, optional
         Read the sediment from ``sed_filename`` instead of the three rows (peramx.f90:105-107); written 0/1.
     sed_filename : str, optional
@@ -347,7 +353,7 @@ def write_mpirams_sediment(
         list-directed read of exactly ``n_sediment_points`` values, so a longer row is
         truncated with no diagnostic. Omitting it trusts the caller to keep
         the two decks consistent, which is what
-        ``models/ram/mpirams.py`` does by building both from one plan.
+        ``models/ram/_mpirams.py`` does by building both from one plan.
     """
     ranges_km = m_to_km(ranges)
     n_profiles = len(ranges_km)

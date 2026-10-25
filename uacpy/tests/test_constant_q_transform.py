@@ -447,6 +447,7 @@ def test_the_transform_plotter_draws_the_magnitude_on_a_log_axis():
     _, ax = plot_constant_q_transform(cqt.frequencies, cqt.coefficients)
     drawn = ax.lines[0].get_ydata()
     assert ax.get_xscale() == "log"
+    assert ax.get_ylabel() == "|X_cq| (Pa)"         # the coefficients' unit
     np.testing.assert_allclose(drawn, np.abs(cqt.coefficients))
     assert np.isrealobj(drawn)
     plt.close("all")

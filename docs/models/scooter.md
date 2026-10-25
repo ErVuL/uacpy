@@ -114,11 +114,10 @@ band-limited transfer functions, SPARC to watch a pulse propagate.
 | Multiple source depths | ✅ (`COHERENT_TL`) | the deck takes the depth vector and one wavenumber sweep writes every depth into the `.grn` (its `NSz` axis), transformed one depth at a time onto the Field's `source_depth` axis; `BROADBAND` / `TIME_SERIES` loop through `run()` (one deck per depth) |
 | Source beam pattern | ❌ | |
 
-The SSP collapse differs from the package-wide one: Scooter takes the
-**mean** SSP rather than the profile at `r = 0`, because a single spectral
-solve should represent the whole track rather than its near field. The bottom
-takes the package default, the **median** column, and bathymetry its `'max'`.
-Override any of them per run:
+Scooter takes the package's collapse defaults (uacpy guidance, one rule for
+every engine that solves one profile): the SSP's track **mean**, the
+**median** bottom column and the deepest bathymetry (`'max'`). Override any
+of them per run:
 
 ```python
 Scooter(collapse={'bathymetry': 'mean', 'ssp': 'r0'})
@@ -180,14 +179,14 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 | `rmax_factor` | `None` | Spectral `RMax = receiver.ranges.max() × this`, positive and finite. `None` ⇒ `2.0` in every run mode, the ratio of the toolbox's own Scooter decks, narrowband and broadband (`tests/Munk/MunkS.env`, `tests/BroadBand/MunkS.env`: RMax 200 km for receivers to 100 km); `doc/scooter.htm` asks only that RMax reach the farthest receiver — "You can get increased accuracy by making Rmax larger than the largest receiver range; however, run time will increase in direct proportion". |
 | `wavenumber_spectrum` | `'positive'` | Which wavenumber branch the transform integrates: `'positive'`, `'negative'`, `'both'`. `'positive'` is the manual's recommendation (`doc/fields.htm`: "'P' Positive (recommended)"). |
 | `stabilizing_attenuation_off` | `False` | Zero Scooter's contour offset. Leave it alone unless you know why. `False` keeps SCOOTER's own default, `Atten = Deltak` unless TOPOPT(7:7) is `'0'` (`scooter.f90:129-130`; `doc/EnvironmentalFile.htm`). |
-| `taper` | `0.0` | Hanning roll-off of the wavenumber kernel over this fraction of the spectral span at **each** edge, applied before the transform. `0` = off, matching `fieldsco.m`, which disables it and calls it *"user play (at your own risk)"*. A rectangular edge's sidelobes fall at 6 dB/octave, a Hann edge's at 18 (Abraham, *Underwater Acoustic Signal Processing*, Sect. 4.10). A Green's function of fewer than four phase speeds has no room for a roll-off at each edge, and a run that returns one refuses a positive taper (`ConfigurationError`: `taper=0` or more wavenumbers). See the gotcha below before raising it. |
+| `taper` | `None` | Hanning roll-off of the wavenumber kernel over this fraction of the spectral span at **each** edge, applied before the transform. `None` is `0`, off, matching `fieldsco.m`, which disables it and calls it *"user play (at your own risk)"*. A rectangular edge's sidelobes fall at 6 dB/octave, a Hann edge's at 18 (Abraham, *Underwater Acoustic Signal Processing*, Sect. 4.10). A Green's function of fewer than four phase speeds has no room for a roll-off at each edge, and a run that returns one refuses a positive taper (`ConfigurationError`: `taper=0` or more wavenumbers). See the gotcha below before raising it. |
 
 **The depth mesh**
 
 | Name | Default | Meaning |
 |---|---|---|
 | `n_mesh` | `None` | Finite-element points **per medium** (a total count, not a density): one count for every medium, or one per medium, water first (`n_mesh=[400, 1200]` refines the sediment alone), each a whole number ≥ 0 written as given (a fraction, a negative count, or a list whose length is not the deck's number of media is refused). `None` ⇒ `0`, Scooter picks from frequency: the manual's automatic mesh (`doc/EnvironmentalFile.htm`: "If you type 0 for the number of mesh points, the code will calculate NMESH automatically"), which `scooter.f90:106-110` scales with frequency and floors at 100 points. |
-| `interp_ssp` | `None` | SSP connection scheme; `'isovelocity'` shape forces `'C'` regardless. Unset → `'linear'` (AT `'C'`), the manual's choice when unsure (`doc/EnvironmentalFile.htm`: "If your not sure which option to take, I'd suggest you use 'C'."). |
+| `interp_ssp` | `None` | SSP connection scheme, written as given (an isovelocity profile included). Unset → `'linear'` (AT `'C'`), the manual's choice when unsure (`doc/EnvironmentalFile.htm`: "If your not sure which option to take, I'd suggest you use 'C'."). `run_settings(...).engine.interp_ssp` records the scheme the deck carries. |
 
 **Execution**
 
@@ -249,6 +248,8 @@ path lands in `field.metadata['grn_file']`:
 import tempfile
 from pathlib import Path
 from uacpy.io import read_grn_file
+from uacpy.models import Kraken
+from uacpy.plot import plot_greens_function
 
 def run_with_greens_function(env, source, receiver, **knobs):
     with tempfile.TemporaryDirectory() as tmp:
@@ -257,7 +258,8 @@ def run_with_greens_function(env, source, receiver, **knobs):
 
 _, grn = run_with_greens_function(env, source, receiver)
 k = grn.wavenumbers()                            # k = 2πf / c
-G = np.abs(grn.data[0, 0])                     # (n_rd, n_k)
+modes = Kraken().compute_modes(env, source)
+...  # plot_greens_function(grn): |G(k, z)| on top, the cut at the source depth (modes=modes) below
 ```
 
 ![Scooter Green's function](figures/scooter_greens_function.png)
@@ -361,7 +363,8 @@ elastic = uacpy.Environment(
 
 The 8 m sand layer is meshed as a second medium, so the layer resonance is
 solved rather than approximated by a reflection coefficient. `from_presets`
-drops shear by default; passing `elastic=True` keeps it — `c_s = 3000 m/s` in
+keeps the presets' shear by default (`elastic=True`, written out above;
+`elastic=False` drops it) — `c_s = 3000 m/s` in
 the granite, 110 m/s in the sand — and Scooter carries those into the
 finite-element system natively. No auto-BOUNCE, no fluid approximation.
 
@@ -425,13 +428,12 @@ from uacpy.models import Bellhop, Kraken
 
 env, source, _ = shallow_water()
 line = uacpy.Receiver(depths=50.0, ranges=np.linspace(50.0, 5000.0, 400))
-reference = np.asarray(Scooter().run(env, source, line).dB,
-                       dtype=float).ravel()
+reference = Scooter().run(env, source, line)
 others = [('Kraken (normal modes)', Kraken(), 'C1'),
           ('Bellhop (hat beams)', Bellhop(n_beams=3000), 'C2')]
 for label, model, colour in others:
-    tl = np.asarray(model.run(env, source, line).dB, dtype=float).ravel()
-    ...  # plot tl, and |tl - reference|
+    tl = model.run(env, source, line)
+    ...  # tl.plot(), and uacpy.metrics.tl_difference(tl, reference).plot()
 ```
 
 ![Scooter benchmark](figures/scooter_benchmark.png)
@@ -499,7 +501,8 @@ collapsed to 400.0 m (method='max', range 100.0–400.0 m). Override via
 
 The top panel answers a different question than the one asked: a flat 400 m
 guide, with energy filling the whole box — including everything under the
-dashed line, which is seabed on the real track. The bottom panel is
+seafloor line (`plot_field(env=env, seabed='line')`), which is seabed on the
+real track. The bottom panel is
 [Bellhop](bellhop.md) on the same shelf with the slope kept, and there the
 field stays in the water and follows the bottom down. Neither panel is a bug.
 The top one is what a stratified solver can say about a non-stratified ocean,
@@ -533,7 +536,16 @@ about stop moving; each doubling doubles the wavenumber count.
 the k-window width (`∝ f`) divided by `Δk` (`∝ 1/RMax`), so doubling either
 doubles the work: with the default window, 200 Hz out to 5 km gives 5965
 wavenumbers in the channel of §6, 400 Hz or 10 km give 11931. Scooter is cheap in shallow water at low frequency and expensive in
-the deep ocean at high frequency — the opposite of Bellhop.
+the deep ocean at high frequency — the opposite of Bellhop. A broadband or
+`TIME_SERIES` run solves that integral once per frequency and writes the whole
+Green's function into a `.grn` of one `8 B × Nk` record per frequency, source
+depth and receiver depth (plus ten header records), so `run_settings(...)` states the cost before any run:
+`engine.n_wavenumbers`, `engine.peak_memory_bytes` and the `frequencies` it
+solves; at `verbose='info'` each launch logs the same count and the `.grn`
+size, naming its work directory. Past 10⁸ wavenumber samples (frequencies ×
+`Nk`, uacpy guidance) the run states its cost in a `NumericsWarning` whatever
+the host's free memory — a 1 kHz pulse over a 0.5 s record to 5 km in 100 m of
+water is 1353 frequencies × 81 896 wavenumbers.
 
 **Receivers below the deepest interface come back `NaN`.** The finite-element
 mesh stops at the bottom of the last modelled medium, and `scooter.exe` would
@@ -546,6 +558,19 @@ the mesh reaches it.
 at `0` lets Scooter size the mesh from the frequency, which is usually what you
 want; raise it if the result changes when you do. A list gives each medium its
 own count, water first, so a convergence study can refine one medium at a time.
+
+**Near an elastic seabed, vary `n_mesh`.** The automatic mesh takes 20 points
+per wavelength of the medium's last sound speed read (its shear speed when the
+medium is elastic) at the deck frequency, at least 10
+(`misc/ReadEnvironmentMod.f90:100-105`), then scales the count with frequency
+and floors it at 100 points per medium (`scooter.f90:106-110`). Measured on the
+Jensen et al. §4.10.1 guide (100 m of 1500 m/s water, 1.0 g/cm³, over a
+half-space of cp 1800 / cs 600 m/s, 1.8 g/cm³, 0.1 dB/λ on both; 20 Hz;
+3–4 km every 10 m), against a 4000-point water mesh: with the source at 95 m
+and the receiver at 99 m, 1 m above the seabed, the default 100 points read a
+median 0.86 dB off, 400 points 0.05 dB and 1000 points 0.008 dB; with the
+source at 50 m and the receiver at 60 m the default read 0.0007 dB off. The
+default stays the toolbox's; refine it until the near-bed field stops moving.
 
 **`n_mesh` below 100 does nothing.** Scooter floors the count at 100
 points per medium (`scooter.f90:110`), and the `.prt` still echoes back the
@@ -631,8 +656,10 @@ by `e^{εr}` to restore the true range decay. Setting
 `stabilizing_attenuation_off=True` zeroes it, which is occasionally what a
 convergence study wants and otherwise a way to let wrap-around back into a
 result that will still look plausible. As a measured illustration, on a 100 m
-Pekeris guide the run without it read 6.7 dB from Kraken at 5 km, against
-0.075 dB with it.
+Pekeris guide (1500 m/s water over 1700 m/s, 1.8 g/cm³, 0.5 dB/λ; 100 Hz;
+source and receiver at 50 m) the run without it read a median 1.4 dB from
+Kraken over 4.5–5.5 km, against 0.06 dB with it; over the same seabed without
+loss, 7.7 dB against 0.03 dB.
 
 Scooter's measured agreement with closed forms and the published benchmarks, and its known limits there, are on the [validation page](validation.md).
 

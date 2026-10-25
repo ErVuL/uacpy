@@ -45,10 +45,10 @@ def test_the_peak_wavelength_reads_standard_gravity():
     from uacpy.core.altimetry import sea_surface_n_points
     # 1000.8 peak wavelengths of 8 samples: 1001 + 1 at standard gravity,
     # 1002 + 1 at 9.81 (a 0.034 % shorter wavelength)
-    from uacpy.core.units import ms_to_knots
+    from uacpy.core.units import mps_to_knots
     lam = 2.0 * np.pi * 10.0 ** 2 / constants.STANDARD_GRAVITY
     # The wind argument is in knots: 10 m/s converted with the package's own factor.
-    _, needed = sea_surface_n_points(1000.8 * lam / 8.0, ms_to_knots(10.0))
+    _, needed = sea_surface_n_points(1000.8 * lam / 8.0, mps_to_knots(10.0))
     assert needed == 1002
 
 

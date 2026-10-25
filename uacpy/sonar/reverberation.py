@@ -38,6 +38,7 @@ import numpy as np
 from uacpy.core.constants import DEFAULT_SOUND_SPEED
 from uacpy.core.exceptions import ConfigurationError, ValidityWarning
 from uacpy.core._warn_frames import USER_FRAME_SKIP
+from uacpy.sonar.sonar_equation import _keep_no_energy_marker
 from uacpy.core._validate import require_positive_finite_scalar
 
 
@@ -45,9 +46,9 @@ def _check_ranges(who: str, ranges) -> np.ndarray:
     """Slant ranges as a float array, refusing negatives.
 
     A negative slant range has no meaning, and the formulas do not report one:
-    ``20*log10(r)`` and ``10*log10(cell)`` both go NaN, so the level came back
-    as NaN carrying a bare ``invalid value encountered in log10`` from numpy
-    rather than anything naming the argument. ``r == 0`` stays NaN — it is the
+    ``20*log10(r)`` and ``10*log10(cell)`` both go NaN, so the level would
+    come back as NaN carrying a bare ``invalid value encountered in log10``
+    from numpy rather than anything naming the argument. ``r == 0`` stays NaN — it is the
     package's no-data convention and the cell there genuinely has zero area —
     but it is produced deliberately below instead of falling out of inf - inf.
     """
@@ -57,8 +58,8 @@ def _check_ranges(who: str, ranges) -> np.ndarray:
     # pass every ``<`` comparison and would produce a NaN level indistinguishable
     # from the deliberate zero-range one. ``isfinite`` carries the other half of
     # the message's "and finite", which the sign test alone does not: ``+inf >= 0``
-    # is True, so an infinite range reached the formula and came back as exactly
-    # that ambiguous NaN — the spreading term's ``-2*20*log10(inf)`` against the
+    # is True, so an infinite range would reach the formula and come back as
+    # exactly that ambiguous NaN — the spreading term's ``-2*20*log10(inf)`` against the
     # cell term's ``+10*log10(inf)`` is the inf - inf this guard exists to avoid.
     invalid = ~np.isfinite(r) | ~(r >= 0.0)
     if np.any(invalid):
@@ -179,6 +180,8 @@ def _reverberation(who, beam_name, beam_value, cell_power, ranges,
     zero_range = r == 0.0
     with np.errstate(divide="ignore", invalid="ignore"):
         out = source_level_dB - 2.0 * tl + s + 10.0 * np.log10(cell)
+    # A no-energy TL cell keeps the marker, as the echo path does.
+    out = _keep_no_energy_marker(out, tl)
     return np.where(zero_range, np.nan, out)
 
 
@@ -210,12 +213,17 @@ def boundary_reverberation(
         SLANT ranges from the sonar to the scattering cell (m) — see the
         module docstring for why, and for the horizontal-range conversion.
     source_level_dB : float
-        Source level (dB re 1 µPa²·m², ISO 18405).
+        Source level (dB re 1 µPa² m², ISO 18405).
     scattering_strength_dB : float or array
         Boundary scattering strength ``S_b`` (dB); scalar or per-range (e.g.
         Lambert's law evaluated at the grazing angle of each range).
     pulse_length : float
-        Transmit pulse length ``tau`` (s).
+        Transmit pulse length ``tau`` (s): the transmit duration ``T_p`` of
+        Abraham's cell (Eqs. 2.62-2.63, 3.238), the level at the hydrophone
+        before matched filtering, whose ``10·log10(T_p·W)`` gain the
+        detection threshold credits after it (Eq. 2.65). A compressed pulse
+        length (about ``1/W``) already credits that gain, so the threshold
+        used with it must not credit it again.
     horizontal_beamwidth : float
         Equivalent two-way horizontal beamwidth ``Phi`` (rad).
     sound_speed : float
@@ -256,11 +264,13 @@ def volume_reverberation(
     ranges : array_like
         Slant ranges to the scattering cell (m).
     source_level_dB : float
-        Source level (dB re 1 µPa²·m²).
+        Source level (dB re 1 µPa² m²).
     scattering_strength_dB : float or array_like
         Volume scattering strength ``S_v`` (dB re 1/m).
     pulse_length : float
-        Transmit pulse length (s).
+        Transmit pulse length (s), the transmit duration as on
+        :func:`boundary_reverberation` (Abraham Eqs. 3.235-3.236, a cell
+        ``c·T_p/2`` deep).
     solid_angle_beamwidth : float
         Equivalent two-way solid-angle beamwidth (sr).
     sound_speed : float, optional

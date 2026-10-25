@@ -20,6 +20,9 @@ from uacpy.models._spec import (
     _SINGLE_FREQUENCY_MODES, EngineTraits, ModelSpec,
 )
 from uacpy.core.run_settings import Notice, OutputSpec, RunMode
+from uacpy.io.at_codes import writes_alpha_per_ssp_row
+from uacpy.core.acoustics.boundaries import critical_angle_deg
+from uacpy.core.boundary import BoundaryType
 from uacpy.core.results import PhaseReference, ReflectionCoefficient
 from uacpy.models._defaults import DEFAULT_C_MIN
 from uacpy.core.exceptions import (
@@ -32,11 +35,13 @@ from uacpy.models._knobs import whole_count
 from uacpy.io.refl_io import (
     read_reflection_coefficient, dedupe_reflection_file, _scale_irc_impedance,
 )
-from uacpy.io.oalib_writer import write_bounce_input_file
+from uacpy.io.oalib_writer import (
+    single_profile_ssp_interp, write_bounce_input_file,
+)
 from uacpy.models.bounce._plan import (
     check_knobs, check_phase_speed_window, refuse_precalc_seabed,
     refuse_too_few_angles, refuse_unsized_table,
-    reject_c_low_above_the_water, resolve_c_high, resolve_c_low,
+    c_low_above_the_water_notice, resolve_c_high, resolve_c_low,
     resolve_n_mesh,
     resolve_rmax, tabulated_angle_count,
 )
@@ -112,12 +117,14 @@ class Bounce(PropagationModel):
       ``c_high=None`` → ``DEFAULT_C_MAX_UNBOUNDED`` this tabulates the full
       0–90° grazing span in cold and brackish water as well as ordinary sea
       water. Lower ``c_high`` to concentrate the samples on a narrower
-      angular band. ``c_low`` cannot be raised past the water sound speed —
-      that truncates the grazing wedge instead (``run()`` refuses it).
+      angular band. A ``c_low`` above the water sound speed at the seafloor
+      runs as given: the table then starts above 0° grazing, and the run
+      says at which angle.
     - TopOpt position 4 reads ``env.absorption``; AT adds a lettered volume
       term (Thorp, Biological) to the sediment media BOUNCE tabulates. A law
       the water SSP rows carry (Francois-Garrison, a constant, a table)
-      does not reach it: a BOUNCE deck holds no water rows. ``supports_feature(
+      does not reach it: a BOUNCE deck holds no water rows, and the run
+      says so (``FallbackWarning``). ``supports_feature(
       'volume_attenuation')`` still answers ``False`` (see
       ``consumes_volume_absorption`` below).
 
@@ -256,12 +263,13 @@ class Bounce(PropagationModel):
             that sentence's example, not its rule, so a column with any water
             slower than 1400 m/s needs the lower value.
             Must be strictly positive (BOUNCE rejects ``c_low <= 0`` — the
-            angular grid is derived from ``kx = omega/c``) and must not
-            exceed the water sound speed at the seafloor, which BOUNCE takes
-            as its reference speed (``bounce.f90:186-195``): above it the
-            table starts at ``atan2(sqrt(k0**2 - kMax**2), kMax)`` rather
-            than 0 deg and the grazing wedge is unrecoverable. ``run()``
-            raises rather than emit such a table.
+            angular grid is derived from ``kx = omega/c``). Above the water
+            sound speed at the seafloor, which BOUNCE takes as its reference
+            speed (``bounce.f90:186-190``), the table starts at
+            ``atan2(sqrt(k0**2 - kMax**2), kMax)`` rather than 0 deg and a
+            consumer reads ``R = 0`` below it (``misc/RefCoef.f90:137-141``);
+            the run tabulates it as given with a ``ValidityWarning`` naming
+            that angle.
         c_high : float, optional
             Maximum phase velocity (m/s) for tabulation. ``None`` (default)
             resolves at ``run()`` time to ``DEFAULT_C_MAX_UNBOUNDED``, 1e9, which
@@ -420,11 +428,21 @@ class Bounce(PropagationModel):
         refuse_too_few_angles(n_angles, frequency, c_low, rmax=rmax,
                               rmax_origin=rmax_origin, c_high=c_high)
         self._log(f"NkTab = {n_angles} tabulated angles", level='debug')
-        reject_c_low_above_the_water(env, c_low)
         seabed_type = env.bottom.halfspace_at(range=0.0).acoustic_type
         n_mesh = resolve_n_mesh(env, frequency, self.n_mesh)
         self._log(f"mesh points per medium = {n_mesh}", level='debug')
-        notices = []
+        notices = [c_low_above_the_water_notice(env, c_low)]
+        if writes_alpha_per_ssp_row(env.absorption):
+            # A water-row law goes into the water SSP rows' alphaI, and a
+            # BOUNCE deck holds no water rows (the TopOpt(4) laws reach the
+            # sediment media instead).
+            notices.append(Notice(
+                "env.absorption not used",
+                f"{self.model_name}: env.absorption "
+                f"({type(env.absorption).__name__}) is not used: it is "
+                f"written into the water rows of a deck, and a BOUNCE deck "
+                f"holds none (only a TopOpt(4) law, Thorp or Biological, "
+                f"reaches its sediment media).", FallbackWarning))
         if self._caller_set('n_mesh') and not n_mesh:
             notices.append(Notice(
                 "n_mesh not used",
@@ -448,8 +466,9 @@ class Bounce(PropagationModel):
             rmax_origin=rmax_origin,
             n_angles=n_angles,
             n_mesh=tuple(n_mesh),
+            interp_ssp=single_profile_ssp_interp(self.interp_ssp),
             staged_table_suffix=_STAGED_TABLE_SUFFIX.get(seabed_type),
-            notices=tuple(notices),
+            notices=tuple(n for n in notices if n is not None),
         )
 
     def _write_input(self, inputs) -> Path:
@@ -549,18 +568,20 @@ class Bounce(PropagationModel):
         work directory outlives the run, the ``brc_file`` / ``irc_file`` paths
         a consumer reads through ``acoustic_type='file'`` / ``'precalc'``.
         The deck's window and RMax are the run settings'
-        (``run_settings.engine``)."""
+        (``run_settings.engine``), and the table carries its compressional
+        critical angle (:func:`_critical_angle_deg`) as
+        ``critical_angle_deg``."""
         settings = inputs.settings
         engine = settings.engine
         table = ReflectionCoefficient(
             angles_deg=raw.angles_deg,
             magnitude=raw.magnitude,
             phase=raw.phase,
+            critical_angle_deg=_critical_angle_deg(inputs.env, engine),
             **result_kwargs(
-                self.model_name, self.provenance, inputs.source,
+                self.model_name, self.model_source, inputs.source,
                 frequencies=float(settings.frequencies[0]),
                 phase_reference=settings.output.phase_reference,
-                n_points=raw.n_angles,
             ),
         )
         attach_output_paths(
@@ -573,3 +594,25 @@ class Bounce(PropagationModel):
         )
         self._log("Simulation complete")
         return table
+
+
+def _critical_angle_deg(env, engine) -> Optional[float]:
+    """The table's compressional critical grazing angle,
+    ``arccos(c0 / c_p)`` (Jensen et al., *Computational Ocean Acoustics*,
+    sect. 1.6.1), from the speeds the deck states: ``c0`` its top
+    half-space, the water at the seafloor
+    (:func:`~uacpy.io.oalib_writer.write_bounce_input_file`), which
+    ``bounce.f90:186-187`` takes as the reference speed, and ``c_p`` the
+    seabed half-space's. NaN for a half-space slower than the water (sect.
+    1.6.1: "a critical angle only exists when the sound speed of the second
+    medium is higher than that of the first"); ``None`` for a deck with
+    sediment media (``engine.n_mesh`` not empty), whose apparent critical
+    angle moves with frequency (sect. 1.6.3, Fig. 1.26: "from around 33.6°
+    at low frequencies to 14.6° at high frequencies"), and for a seabed with
+    no compressional speed (vacuum, rigid, a tabulated file)."""
+    halfspace = env.bottom.halfspace_at(range=0.0)
+    if (engine.n_mesh or not BoundaryType.from_string(
+            halfspace.acoustic_type).is_geoacoustic):
+        return None
+    c0 = float(np.atleast_1d(env.ssp.sound_speed_at(float(env.depth)))[0])
+    return critical_angle_deg(float(halfspace.sound_speed), c0)

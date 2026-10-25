@@ -81,7 +81,7 @@ def test_sparc_deconvolved_spectrum_matches_the_rigid_guide_modal_sum():
     """SPARC's snapshot field, Fourier-transformed and divided by the
     analytic source spectrum, gives the exact rigid-guide modal-sum TL at
     every (depth, range, bin) cell, with no common gain: SPARC is on the
-    package's unit-source level (RA-WAVE-3), so a field at half the
+    package's unit-source level, so a field at half the
     pressure reads a 6.02 dB gain and fails.
 
     Measured over 2 depths x 3 ranges x 5 bins (30 cells): common gain
@@ -160,7 +160,7 @@ def rigid_guide_image_sum(t, z_s, z_r, r, depth, c, n_images=60):
 
 @pytest.mark.parametrize('output_mode', ['R', 'D', 'S'])
 def test_sparc_p_of_t_is_the_unit_source_image_sum(output_mode):
-    """RA-WAVE-3: SPARC's p(t) for the caller's own waveform is the exact
+    """SPARC's p(t) for the caller's own waveform is the exact
     image sum of a unit point source, on every output mode — not half of
     it. ``sparc.f90:529-535`` forces the march with the bare load
     ``deltat2·S(t)`` (JKPS eq. 8.36's ``−S(t)δ(z − z_s)``, whose field is

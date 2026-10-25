@@ -18,7 +18,7 @@ from uacpy.core.exceptions import ConfigurationError, FallbackWarning
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core._validate import real_array_or_none
 from uacpy.core.results import quantities as _quantities
-from uacpy.core.results._base import PhaseReference
+from uacpy.core.results._base import PhaseReference, axis_match_tolerance
 
 
 #: The kinds whose values are the power behind a loss or a level, so that
@@ -74,7 +74,9 @@ def _check_field_weightable(field, weights, *, where: str,
     refusal names the intensity sum (:func:`_dB_weight_refusal`).
     """
     w = np.atleast_1d(np.asarray(weights, dtype=np.complex128))
-    time_domain = 'time' in field.coords
+    # A snapshot (time pinned by ``at``) is real Pa as the trace it was cut
+    # from, so it takes the trace's real weights.
+    time_domain = 'time' in field.coords or 'time' in field.pinned
     if not time_domain and not field.is_complex:
         raise _dB_weight_refusal(field.unit, where=where, sources=sources)
     if not field.is_complex and np.any(w.imag != 0.0):
@@ -194,6 +196,14 @@ def superpose_field(field, weights=None, *, coherent: bool = True,
             f"({', '.join(_INTENSITY_SUM_KINDS)}).",
             remediation="Superpose the propagation field the run returned, "
                         "then derive this quantity from the sum.")
+    from uacpy.core.results.field import (_RECEIVED_SPECTRUM_UNIT,
+                                          _received_spectrum_refusal)
+    if field.unit == _RECEIVED_SPECTRUM_UNIT:
+        # Its real-dB sum would come back as a pressure field in dB, which
+        # reads as TL.
+        raise ConfigurationError(_received_spectrum_refusal(
+            f"{who}(coherent=False)",
+            "its intensity sum would come back as one in dB"))
     if np.any(w.imag != 0.0):
         warnings.warn(
             f"{who}(coherent=False): an intensity sum carries no phase, so "
@@ -335,7 +345,6 @@ def _check_labels(slabs, coordinate, coordinate_name: str, who: str, *,
     ``frequencies``, or that coordinate pinned — is the field of that value,
     so its label must be it (within a deck's rounding,
     :func:`~uacpy.core.results._base.axis_match_tolerance`)."""
-    from uacpy.core.results._base import axis_match_tolerance
     from uacpy.core.results.field import _AXIS_IDENTITY_ATTR
     if not np.all(np.isfinite(coordinate)):
         raise ConfigurationError(
@@ -737,8 +746,10 @@ def components_at_source_depths(components, depths, *,
             continue
         index = []
         for z in depths:
-            hit = np.flatnonzero(np.isclose(axis, z, rtol=0.0,
-                                            atol=1e-9 * max(1.0, abs(z))))
+            # The tolerance the source-weight selection (_weights_held) uses,
+            # so a label narrows the components and the weights alike.
+            hit = np.flatnonzero(np.abs(np.asarray(axis, dtype=float) - z)
+                                 <= axis_match_tolerance(axis, z))
             if hit.size:
                 index.append(int(hit[0]))
         if len(index) != depths.size:

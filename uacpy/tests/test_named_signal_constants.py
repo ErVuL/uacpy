@@ -25,6 +25,17 @@ def test_the_constants_hold_their_values():
     assert results_base._AXIS_MATCH_RTOL == 1e-6
 
 
+def test_the_schmidl_cox_threshold_is_one_named_default():
+    """``schmidl_cox_sync`` and the two OFDM receive methods read one
+    constant, not three literals."""
+    from uacpy.comms import ofdm
+    assert ofdm._SCHMIDL_COX_THRESHOLD == 0.5
+    for function in (ofdm.schmidl_cox_sync, transceiver.OFDMReceiver.receive,
+                     transceiver.OFDMReceiver.receive_passband):
+        default = inspect.signature(function).parameters['threshold'].default
+        assert default is ofdm._SCHMIDL_COX_THRESHOLD, function.__qualname__
+
+
 def test_the_noise_synthesiser_defaults_to_its_named_nfft():
     nfft = inspect.signature(generate.synthesize_noise_from_psd).parameters[
         'nfft']

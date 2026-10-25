@@ -10,19 +10,19 @@ docs/guide/sonar.md §3 reads the two detection maps, docs/guide/arrays.md
 Uses: Kraken(mode_coupling='coupled') · Bellhop · Field.p over source_depth ·
 beamform_field (narrowband and broadband) · BeamformedField.to_time_trace ·
 Field.to_time_trace(source_waveform=) · RunMode.BROADBAND · compare_models ·
-passive_signal_excess_field(array_gain_dB=<grid>) · Field.plot(value='envelope')
+passive_signal_excess_field(array_gain_dB=<grid>) · Field.plot(value='envelope') ·
+acoustics.mask_below_seafloor
 """
 
 import os
-import warnings
 from pathlib import Path
 
 import numpy as np
 import matplotlib.pyplot as plt
 import uacpy
+from uacpy.acoustics import mask_below_seafloor, power_to_dB
 from uacpy.acoustic_signal import (beamform_field, independent_beams,
                                    shading_taper, tone_burst)
-from uacpy.models import RunMode
 from uacpy.plot import compare_models
 from uacpy.sonar import (detection_ranges_field, detection_threshold_energy,
                          passive_signal_excess_field, per_look_false_alarm,
@@ -35,7 +35,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 FREQ, C_REF = 200.0, 1500.0          # Hz, m/s
 N_EL, ARRAY_DEPTH = 24, 120.0        # elements at lambda/2 about this depth (m)
 TARGET_DEPTH = 60.0                  # m
-SL, NL = 120.0, 75.0                 # band-integrated, dB re 1 µPa²
+SL, NL = 120.0, 75.0                 # band-integrated: dB re 1 µPa² m², dB re 1 µPa²
 PD, PF = 0.5, 1e-4                   # Pf of the whole scan
 BW_HZ, INT_S = 10.0, 10.0
 SIGMA_DB = 8.0
@@ -53,7 +53,7 @@ env = uacpy.Environment(
     bathymetry=list(zip(bathy_ranges, bathy_depths)),
     ssp=[(0.0, 1520.0), (30.0, 1518.0), (80.0, 1502.0), (200.0, 1498.0)],
     bottom=uacpy.Bottom.from_halfspace(uacpy.BoundaryProperties(
-        acoustic_type='half-space', sound_speed=1700.0, density=1.9,
+        sound_speed=1700.0, density=1.9,
         attenuation=0.5)),
     absorption=uacpy.Thorp(),
 )
@@ -82,16 +82,13 @@ dt = detection_threshold_energy(pd=PD, pf=per_look_false_alarm(PF, n_looks),
                                 bandwidth=BW_HZ, integration_time=INT_S)
 se, pd_map, r_by_z = {}, {}, {}
 for label, p_map in pressure.items():
-    with warnings.catch_warnings(record=True) as caught:   # Bellhop's blank cells
-        warnings.simplefilter('always')
-        scan = beamform_field(p_map, elements, angles, FREQ, sound_speed=C_REF,
-                              weights=taper)
-    for warning in caught:
-        print(f"noted ({label}): {str(warning.message).splitlines()[0]}")
-    with np.errstate(divide='ignore', invalid='ignore'):
-        gain = np.where(in_water, scan.array_gain(), np.nan)
-        tl_map = np.where(in_water, -10.0 * np.log10(scan.element_power),
-                          np.nan)
+    # Bellhop's blank cells give a notice here
+    scan = beamform_field(p_map, elements, angles, FREQ, sound_speed=C_REF,
+                          weights=taper)
+    gain = mask_below_seafloor(scan.array_gain(), plane_depths, ranges,
+                               env.bathymetry)
+    tl_map = mask_below_seafloor(-power_to_dB(scan.element_power, ref=1.0),
+                                 plane_depths, ranges, env.bathymetry)
     tl = uacpy.Field(data=tl_map,
                      coords={'depth': plane_depths, 'range': ranges},
                      model=label)
@@ -120,8 +117,8 @@ plt.close(fig)
 band = np.linspace(FREQ - 60.0, FREQ + 60.0, 97)
 H = bellhop.run(env, uacpy.Source(depths=TARGET_DEPTH, frequencies=band),
                 uacpy.Receiver(depths=elements, ranges=[R_SHOT]),
-                run_mode=RunMode.BROADBAND)
-beams = beamform_field(np.asarray(H.data)[:, 0, :], elements, angles, band,
+                run_mode=uacpy.RunMode.BROADBAND)
+beams = beamform_field(H.at(range=R_SHOT), elements, angles, band,
                        sound_speed=C_REF, weights=taper)
 _, pulse = tone_burst(FREQ, 10, sample_rate=FS)
 t_start = R_SHOT / float(np.max(env.ssp.sound_speed))   # fastest water path

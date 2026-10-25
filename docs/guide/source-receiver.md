@@ -37,7 +37,7 @@ receiver = uacpy.Receiver(depths=np.linspace(1.0, 99.0, 100),
 | `source_type` | `'point'` | Source *geometry*: `'point'`, `'line'`, `'scaled'` — [§4](#4-source_type--what-the-source-physically-is). |
 | `beam_pattern` | `None` | Directivity, `(N, 2)` of `[angle_deg, level_dB]`, the `BeamPatternTable` `read_source_beam_pattern` returns, or a `.sbp` path — [§5](#5-beam_pattern--a-directional-source). |
 | `weights` | `None` → all `1` | Complex drive of each depth, summed by `Field.superpose()`; on a one-depth `Source` the run applies it to the field it returns — [§3](#3-source-depth--one-or-several). |
-| `source_level_dB` | `None` | dB re 1 µPa at 1 m for a unit-weight element; recorded as every result's `source_level_dB` attribute so `Field.at_source_level()` turns TL into a received level. The engines never read it: TL is unchanged. |
+| `source_level_dB` | `None` | dB re 1 µPa² m² for a unit-weight element; recorded as every result's `source_level_dB` attribute so `Field.at_source_level()` turns TL into a received level. The engines never read it: TL is unchanged. |
 
 | `Receiver(...)` | Default | Meaning |
 |---|---|---|
@@ -277,10 +277,15 @@ env, _, _ = shallow_water()
 ranges = np.linspace(100.0, 5000.0, 400)
 receiver = uacpy.Receiver(depths=60.0, ranges=ranges)
 
-curves = {}
+fields = {}
 for kind in ('point', 'line', 'scaled'):
     source = uacpy.Source(depths=25.0, frequencies=200.0, source_type=kind)
-    curves[kind] = Kraken().run(env, source, receiver).to_dB().data.ravel()
+    fields[kind] = Kraken().run(env, source, receiver)
+
+uacpy.plot.compare(list(fields.values()), list(fields))
+uacpy.plot.compare([uacpy.metrics.tl_difference(fields['point'], fields[kind])
+                    for kind in ('scaled', 'line')],
+                   ['point − scaled', 'point − line'])
 ```
 
 ![Point vs line vs scaled](figures/srcrcv_spreading.png)
@@ -393,10 +398,15 @@ Source(beam_pattern=...) or use one of Bellhop, Kraken.
 
 Two details that decide whether your pattern does what you meant:
 
+- **On Bellhop the angle is the launch declination, positive downward**
+  (`ray2D(1)%t = [COS(alpha), SIN(alpha)]/c`, `bellhop.f90:453`, over a depth
+  axis that increases downward): a lobe at +20° points below the horizontal.
 - **The angle axis must span what the engine asks for.** Bellhop queries
   *launch* angles (the reference `shaded.sbp` covers ±180°); Kraken queries
   *mode* angles in [0°, 90°]. Bellhop refuses a pattern that does not cover
-  its launch fan (`ConfigurationError` naming both spans); Kraken holds a
+  its launch fan (`ConfigurationError` naming both spans): it clamps the table
+  index but not the interpolation weight (`bellhop.f90:269-274`), so a table
+  that stops short would be extrapolated on linear amplitude. Kraken holds a
   pattern that stops short at its end sample.
 - **Interpolation happens in amplitude, not in dB.** The engines convert levels
   with `10**(dB/20)` *before* interpolating between your samples
@@ -441,9 +451,9 @@ time-domain p(t) use RunMode.TIME_SERIES.
 ```
 
 Ask for the mode you want. The one place a frequency vector *does* pick the
-mode for you is [Kraken](../models/kraken.md)'s per-call override
-`run(..., frequencies=…)`, which defaults to `BROADBAND` when handed more than
-one value:
+mode for you is the per-call `run(..., frequencies=…)`, which defaults to
+`BROADBAND` when handed more than one value, on every engine with that mode
+([Kraken](../models/kraken.md) here):
 
 ```python
 >>> Kraken().run(env, source, point, frequencies=np.linspace(150., 250., 8))
@@ -635,10 +645,15 @@ is 108 m while Bellhop's is 100 m.
 
 ### A receiver is a grid; a track is indexed out of it
 
-A `Receiver` always means the depth × range cross-product: every model
-returns the full grid. Paired samples — `depths[i]` with `ranges[i]`, a
-glider track — come from a grid over the track's distinct values, indexed
-by the pairs:
+A `Receiver` means the depth × range cross-product: every model returns the
+full grid, except Bellhop with `grid_type='I'`, which pairs the i-th depth
+with the i-th range (equal lengths) and returns one receiver per pair along
+the range axis, the depths on `aux_coords['receiver_depth']`. BELLHOP sorts
+both lists before pairing (`SourceReceiverPositions.f90:224`, `:268`), so
+those pairs are always a monotone diagonal
+([Bellhop §5](../models/bellhop.md#5-constructor-knobs)). Arbitrary paired
+samples — `depths[i]` with `ranges[i]`, a glider track — come from a grid
+over the track's distinct values, indexed by the pairs:
 
 ```python
 zu, iz = np.unique(track_depths, return_inverse=True)

@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 from uacpy.core.exceptions import ConfigurationError
+from uacpy.core.environment import Bottom
 
 
 class TestBathyIOTypedErrors:
@@ -224,3 +225,39 @@ class TestATableBuildsOnlyTheCarrierItCanHold:
         frame = read_bathymetry(p).to_dataframe()
         assert list(frame.columns) == ['range', 'depth']
         assert frame['depth'].tolist() == [100.0, 150.0]
+
+
+# ── the long-format .bty rows ─────────────────────────────────────────────────
+
+def test_bty_long_format_rows_are_bathymetry_nodes_plus_column_switches(tmp_path):
+    """The written rows are the union of the bathymetry nodes and the switch
+    midway between the bottom's columns; the switch row carries the next
+    column (Bellhop holds a row's geoacoustics to its right), depth is
+    interpolated onto every row, and there is no other row."""
+    from uacpy.io.bathy_io import write_bty_long_format
+
+    bathy = np.array([[0.0, 100.0],
+                      [3_000.0, 130.0],
+                      [9_000.0, 200.0]])
+    rd_bot = Bottom.from_halfspaces(
+        np.array([0.0, 6_000.0]),
+        sound_speed=np.array([1600.0, 1800.0]),
+        density=np.array([1.5, 1.9]),
+        attenuation=np.array([0.3, 0.5]),
+        acoustic_type='half-space',
+    )
+    out = tmp_path / 'test.bty'
+    write_bty_long_format(out, bathy, rd_bot)
+    lines = [ln.split() for ln in out.read_text().splitlines() if ln.strip()
+             and not ln.strip().startswith("'")]
+    n_rows = int(lines[0][0])
+    rows = [list(map(float, row)) for row in lines[1:1 + n_rows]]
+    # Bathymetry nodes 0, 3, 9 km; the one switch (midway 0 -> 6 km) is the
+    # 3 km node itself; the 6 km bottom node is not a row.
+    assert [r[0] for r in rows] == [0.0, 3.0, 9.0]
+    assert n_rows == 3
+    by_range = {r[0]: r for r in rows}
+    assert by_range[0.0][2] == pytest.approx(1600.0)    # first column
+    assert by_range[3.0][2] == pytest.approx(1800.0)    # switch row: next column
+    assert by_range[3.0][1] == pytest.approx(130.0)     # depth at its node
+    assert by_range[9.0][2] == pytest.approx(1800.0)    # still the second column

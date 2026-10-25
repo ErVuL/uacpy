@@ -32,7 +32,9 @@ def apply_weighting(level_dB, *, frequency, weighting, axis: int = -1):
     ``W(f)`` is :func:`~uacpy.acoustics.frequency_weighting`'s, so
     ``weighting`` takes the three forms every ``weighting=`` takes, and a
     frequency at or below 0 Hz (a spectrum's DC bin) carries no weight:
-    ``-inf`` there.
+    ``-inf`` there. A no-energy bin (the -600 dB marker
+    :func:`~uacpy.acoustics.no_energy_mask` reads) holds no level to weight
+    and stays the marker, as in :func:`weighted_level`.
 
     Parameters
     ----------
@@ -57,14 +59,22 @@ def apply_weighting(level_dB, *, frequency, weighting, axis: int = -1):
             f"values; got shape {f.shape}.")
     weight = frequency_weighting(frequency, weighting)
     if level.ndim == 0 or f.ndim == 0:
-        return level + weight
+        return _weighted(level, weight)
     axis = normalize_axis(level, axis, "apply_weighting")
     if level.shape[axis] != f.size:
         raise ConfigurationError(
             f"apply_weighting: level_dB has {level.shape[axis]} samples "
             f"along axis={axis} (shape {level.shape}) but frequency has "
             f"{f.size}; one level per frequency along axis=.")
-    return np.moveaxis(np.moveaxis(level, axis, -1) + weight, -1, axis)
+    return np.moveaxis(_weighted(np.moveaxis(level, axis, -1), weight),
+                       -1, axis)
+
+
+def _weighted(level, weight):
+    """``level + weight``, the no-energy marker cells of ``level`` left as
+    they are: the marker is no level, so a weighting does not move it."""
+    level, weight = np.broadcast_arrays(level, weight)
+    return np.where(no_energy_mask(level), level, level + weight)[()]
 
 
 def weighted_level(psd_dB, *, frequency, weighting, axis: int = -1):

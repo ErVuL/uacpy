@@ -30,7 +30,7 @@ from uacpy.core.constants import (
     REFERENCE_SALINITY, REFERENCE_TEMPERATURE,
 )
 from uacpy.core.exceptions import ConfigurationError
-from uacpy.core._validate import water_property
+from uacpy.core._validate import water_point_values, water_property
 
 __all__ = [
     'absorption_thorp', 'PH_SCALES', 'ph_to_nbs',
@@ -152,7 +152,13 @@ def ph_to_nbs(pH, scale, *, temperature, salinity):
         The scale ``pH`` is on. ``'nbs'`` returns it unchanged.
     temperature, salinity : float or array
         In-situ temperature (°C) and Practical Salinity of the water the pH
-        was measured in; broadcast against ``pH``.
+        was measured in.
+
+    ``pH``, ``temperature`` and ``salinity`` are each a single value or an
+    array of values, one per water point; the arrays have one shape and are
+    never broadcast against each other. There is no depth here, so a
+    profile is not accepted: ``(depth, value)`` pairs have no depth to be
+    put on, and a two-column array is read as values.
 
     Returns
     -------
@@ -165,11 +171,13 @@ def ph_to_nbs(pH, scale, *, temperature, salinity):
             remediation="Use 'nbs' (Francois-Garrison's own), 'total' "
                         "(GLODAP, Copernicus BGC) or 'seawater'.",
         )
-    p = np.asarray(pH, dtype=float)
+    water = water_point_values(who='ph_to_nbs', pH=pH,
+                               temperature=temperature, salinity=salinity)
+    p = water['pH']
     if scale == 'nbs':
         return float(p) if np.ndim(p) == 0 else p
-    t_k = np.asarray(temperature, dtype=float) + 273.15
-    s = np.asarray(salinity, dtype=float)
+    t_k = water['temperature'] + 273.15
+    s = water['salinity']
     f_h = 1.2948 - 0.002036 * t_k + (0.0004607 - 0.000001475 * t_k) * s * s
     out = p - np.log10(f_h)
     return float(out) if np.ndim(out) == 0 else out
@@ -180,6 +188,7 @@ def absorption_francois_garrison(
     temperature: _ArrayLike = REFERENCE_TEMPERATURE,
     salinity: _ArrayLike = REFERENCE_SALINITY,
     pH: _ArrayLike = REFERENCE_PH,
+    *,
     depth: Optional[_ArrayLike] = None,
 ) -> np.ndarray:
     """Francois–Garrison 1982 seawater volume attenuation in dB/km.

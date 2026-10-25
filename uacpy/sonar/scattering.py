@@ -30,7 +30,7 @@ from scipy.optimize import brentq
 from uacpy.core.acoustics import bubble_surface_loss
 from uacpy.core.exceptions import ConfigurationError, ValidityWarning
 from uacpy.core._validate import require_positive_finite_scalar
-from uacpy.core.units import knots_to_ms, ms_to_knots
+from uacpy.core.units import knots_to_mps, mps_to_knots
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.constants import DEFAULT_SOUND_SPEED
 
@@ -179,11 +179,12 @@ def coherent_reflection_factor(frequency, rms_roughness, grazing_deg,
     scattered field, which is reverberation. Multiply a smooth-interface
     reflection coefficient by this to get the mean (coherent) one.
 
-    The formula is itself a small-roughness result — JKPS introduces it "if
-    the roughness is small with respect to the acoustic wavelength" — so it
-    decays far faster than reality once ``P`` passes 1. Brekhovskikh & Lysanov
-    Sect. 1 report that the measured coherence parameter follows ``exp(-P^2)``
-    well, and that for ``P >> 1`` the coherent component is close to zero.
+    JKPS introduces the formula "if the roughness is small with respect to
+    the acoustic wavelength". Brekhovskikh & Lysanov §1.6 (Fig. 1.25) find
+    that the measured coherence parameter — the ratio of the coherent
+    INTENSITY to the total — follows ``exp(-P^2)``, the square of this
+    amplitude factor, "rather well", and that for ``P >> 1`` the coherent
+    component is close to zero.
 
     Parameters
     ----------
@@ -331,11 +332,11 @@ def _warn_outside_chapman_harris_fit(theta, frequency_hz: float,
             ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
 
-    wind_ms = float(knots_to_ms(wind_speed_kn))
+    wind_ms = float(knots_to_mps(wind_speed_kn))
     if wind_ms > _CH_MAX_WIND_MS:
         warnings.warn(
             f"chapman_harris_surface: wind speed {float(wind_speed_kn):g} kn "
-            f"exceeds the {float(ms_to_knots(_CH_MAX_WIND_MS)):.3g} kn "
+            f"exceeds the {float(mps_to_knots(_CH_MAX_WIND_MS)):.3g} kn "
             f"({_CH_MAX_WIND_MS:g} m/s) ceiling "
             f"of the measurements Chapman & Harris (1962) fitted "
             f"(JKPS Sect. 1.7.1).",
@@ -514,10 +515,10 @@ def chapman_harris_surface(*, frequency: float, grazing_deg,
     # lambert_bottom; silence only the divide warning that case raises. A
     # NEGATIVE or non-finite angle is bad input, diagnosed like lambert_bottom
     # rather than silenced. Written as ``~(theta >= 0)`` so NaN is caught:
-    # ``nan < 0`` is False, and a NaN angle otherwise returned a NaN level with
-    # no warning at all. ``isfinite`` is needed alongside it because ``+inf``
-    # satisfies ``>= 0`` and so escaped the warning entirely — and it is the one
-    # bad angle that does NOT go to NaN: ``log10(inf/30)`` is +inf, so the level
+    # ``nan < 0`` is False, and a NaN angle would otherwise give a NaN level
+    # with no warning at all. ``isfinite`` is needed alongside it because
+    # ``+inf`` satisfies ``>= 0`` and would escape the warning entirely — and
+    # it is the one bad angle that does NOT go to NaN: ``log10(inf/30)`` is +inf, so the level
     # comes back +inf, which is why the warning promises a non-finite level
     # rather than NaN specifically.
     if np.any(~np.isfinite(theta) | ~(theta >= 0)):
@@ -547,7 +548,7 @@ def column_scattering_strength(sv_dB, thickness: float):
     # Negated admissible condition so a NaN thickness is refused instead of
     # propagating into a silent NaN column strength. ``isfinite`` is the other
     # half of the message's "and finite": ``inf > 0`` is True, so an infinitely
-    # thick layer returned an infinite column strength, which then poisons any
+    # thick layer would give an infinite column strength, which poisons any
     # boundary strength it is combined with.
     if not np.isfinite(thickness) or not (thickness > 0.0):
         raise ConfigurationError(
@@ -660,7 +661,7 @@ def _strength(theta_deg: np.ndarray, f_hz: float, wind_mps: float) -> np.ndarray
     # Eq. 16: the two-way passage through the bubble layer. SBL is a power
     # loss; the helper returns the amplitude multiplier 10^(-SBL/20), so its
     # square is 10^(-SBL/10).
-    extinction = bubble_surface_loss(ms_to_knots(wind_mps), f_hz, grazing_deg=theta_deg) ** 2
+    extinction = bubble_surface_loss(mps_to_knots(wind_mps), f_hz, grazing_deg=theta_deg) ** 2
     sigma_r = sigma_r1 * extinction
     with np.errstate(divide='ignore'):
         return 10.0 * np.log10(sigma_r + sigma_b)
@@ -718,7 +719,7 @@ def apl_uw_surface_backscatter(*, frequency: float, grazing_deg,
             f"within 0-90 deg; got {grazing_deg!r}.")
     f = require_positive_finite_scalar(
         frequency, "apl_uw_surface_backscatter", "frequency", " Hz")
-    u = float(knots_to_ms(wind_speed_kn))    # TR 9407's U, in m/s
+    u = float(knots_to_mps(wind_speed_kn))    # TR 9407's U, in m/s
     if not (np.isfinite(u) and u >= 0.0):
         raise ConfigurationError(
             f"apl_uw_surface_backscatter: wind_speed_kn must be >= 0 and "
@@ -733,7 +734,7 @@ def apl_uw_surface_backscatter(*, frequency: float, grazing_deg,
     if u > _MAX_COMPARED_WIND_MPS:
         warnings.warn(
             f"apl_uw_surface_backscatter: wind_speed_kn {float(wind_speed_kn):g} "
-            f"kn is above the {float(ms_to_knots(_MAX_COMPARED_WIND_MPS)):.3g} kn "
+            f"kn is above the {float(mps_to_knots(_MAX_COMPARED_WIND_MPS)):.3g} kn "
             f"({_MAX_COMPARED_WIND_MPS:g} m/s) of the strongest wind TR 9407 "
             f"compared the model with (NOREX85, Figure 8, p. II-14); the "
             f"value is an extrapolation with no accuracy statement.",

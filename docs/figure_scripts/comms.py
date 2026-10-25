@@ -14,7 +14,7 @@ from figure_scripts._common import shallow_water
 
 import uacpy
 from uacpy import comms
-from uacpy.acoustic_signal import channel_response, lfm_chirp
+from uacpy.acoustic_signal import channel_response, lfm_chirp, spectrogram
 from uacpy.models import Bellhop, RunMode
 from uacpy.plot import (
     plot_ber_curve,
@@ -23,6 +23,7 @@ from uacpy.plot import (
     plot_doppler_ambiguity,
     plot_eye_diagram,
     plot_received_symbols,
+    plot_subcarriers,
     plot_sync_metric,
 )
 
@@ -213,7 +214,7 @@ def ofdm():
     start, cfo = comms.schmidl_cox_sync(rx, N_SC)
     x = comms.remove_cfo(rx[start:], cfo)
     h_est = comms.estimate_channel(x[blk:2 * blk], tx.pilot_values, N_SC, CP)
-    h_true = np.fft.fft(channel, N_SC)
+    h_true = comms.subcarrier_response(channel, N_SC)
 
     ideal = tx.modulator.constellation
     blocks = []
@@ -226,33 +227,21 @@ def ofdm():
     symbols = np.concatenate(blocks)
     h_dB = np.tile(20 * np.log10(np.abs(h_est)), len(blocks))
 
-    k = np.arange(N_SC) - N_SC // 2
     fig, axes = plt.subplots(1, 2, figsize=ROW2)
-    axes[0].plot(k, np.fft.fftshift(20 * np.log10(np.abs(h_true) + 1e-12)),
-                 'k-', lw=1.2, label='true |H|')
-    axes[0].plot(k, np.fft.fftshift(20 * np.log10(np.abs(h_est) + 1e-12)),
-                 'C0.', ms=3, label='pilot LS estimate')
-    axes[0].set_xlabel('Subcarrier')
-    axes[0].set_ylabel('|H| (dB)')
-    axes[0].set_title('Channel across the 256 subcarriers')
-    axes[0].grid(alpha=0.3)
+    plot_subcarriers(h_true, ax=axes[0], color='k', lw=1.2, label='true |H|')
+    plot_subcarriers(h_est, ax=axes[0], color='C0', ls='none', marker='.',
+                     ms=3, label='pilot LS estimate',
+                     title='Channel across the 256 subcarriers')
     axes[0].legend(fontsize=9)
 
     ax = axes[1]
-    dots = ax.scatter(symbols.real, symbols.imag, c=h_dB, cmap='viridis',
-                      s=7, alpha=0.8, vmin=-15, vmax=6)
-    ax.scatter(ideal.real, ideal.imag, marker='x', s=80, color='k', zorder=5)
-    fig.colorbar(dots, ax=ax, label='subcarrier |H| (dB)')
-    ax.axhline(0, color='k', lw=0.5)
-    ax.axvline(0, color='k', lw=0.5)
+    plot_received_symbols(symbols, ax=ax, ideal=ideal, c=h_dB,
+                          cmap='viridis', s=7, alpha=0.8, vmin=-15, vmax=6,
+                          title=f'Equalized QPSK, coloured by |H| — '
+                                f'CRC {"OK" if crc_ok else "FAIL"}')
+    fig.colorbar(ax.collections[0], ax=ax, label='subcarrier |H| (dB)')
     ax.set_xlim(-2.6, 2.6)
     ax.set_ylim(-2.6, 2.6)
-    ax.set_aspect('equal')
-    ax.grid(alpha=0.3)
-    ax.set_xlabel('In-phase')
-    ax.set_ylabel('Quadrature')
-    ax.set_title(f'Equalized QPSK, coloured by |H| — '
-                 f'CRC {"OK" if crc_ok else "FAIL"}')
 
     fig.suptitle('OFDM: 256 subcarriers, 32-sample cyclic prefix, '
                  '3-path channel at 22 dB SNR', fontweight='bold', fontsize=12)
@@ -388,24 +377,20 @@ def janus():
 
     rx = np.concatenate([np.zeros(8000), waveform, np.zeros(4000)])
     rx = comms.awgn(rx, 6.0, rng=rng).real
-    start, statistic = comms.janus_detect(rx, fs)
+    detection = comms.janus_detect(rx, fs)
     decoded, reception = comms.janus_receive(rx, fs)
 
     fig, axes = plt.subplots(1, 2, figsize=ROW2)
-    axes[0].specgram(rx, NFFT=256, Fs=fs, noverlap=224, cmap='viridis')
+    spectrogram(rx, fs, nperseg=256, noverlap=224).plot(
+        ax=axes[0], show_colorbar=False, title='FH-BFSK over 13 tone pairs')
     axes[0].set_ylim(janus_mod.FC_INITIAL - janus_mod.BW_INITIAL,
                      janus_mod.FC_INITIAL + janus_mod.BW_INITIAL)
     axes[0].axhline(janus_mod.FC_INITIAL, color='w', ls='--', lw=0.8)
-    axes[0].set_xlabel('Time (s)')
-    axes[0].set_ylabel('Frequency (Hz)')
-    axes[0].set_title('FH-BFSK over 13 tone pairs')
-    axes[1].plot(statistic, lw=0.9)
-    axes[1].axvline(int(np.argmax(statistic)), color='g', ls=':', lw=1.2,
-                    label=f'preamble at sample {start}')
-    axes[1].set_xlabel('Alignment column (¼ chip)')
-    axes[1].set_ylabel('CFAR statistic')
-    axes[1].set_title('GO-CFAR preamble detector')
-    axes[1].grid(alpha=0.3)
+    plot_sync_metric(detection, axes[1], lw=0.9,
+                     title='GO-CFAR preamble detector')
+    axes[1].axvline(detection.times[int(np.argmax(detection.statistic))],
+                    color='g', ls=':', lw=1.2,
+                    label=f'preamble at sample {detection.start}')
     axes[1].legend(fontsize=9)
     fig.suptitle(f'JANUS baseline packet at 6 dB SNR — class '
                  f'{decoded.class_id}, CRC {"OK" if reception.crc_ok else "FAIL"}',
@@ -424,7 +409,9 @@ def bellhop_channel():
     arrivals = Bellhop(n_beams=4000, launch_angles_deg=(-10.0, 10.0)).run(
         env, source, point, run_mode=RunMode.ARRIVALS)
 
-    gains = arrivals.received_amplitudes
+    fc = source.frequencies[0]
+    gains = (arrivals.received_amplitudes
+             * np.exp(-2j * np.pi * fc * arrivals.delays))
     delays = arrivals.delays - arrivals.delays.min()
     channel = comms.multipath_channel(gains, delays, sample_rate=BAUD)
     channel /= np.abs(channel).max()

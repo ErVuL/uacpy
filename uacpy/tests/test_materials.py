@@ -7,7 +7,7 @@ import pytest
 import uacpy
 from uacpy.core.exceptions import ConfigurationError
 from uacpy.core.environment import (
-    BoundaryProperties, SedimentLayer, SeabedColumn,
+    BoundaryProperties, SedimentLayer, SeabedColumn, Bottom, Environment,
 )
 from uacpy.core.constants import DEFAULT_WATER_DENSITY
 from uacpy.core.materials import MATERIALS, list_materials, get_material
@@ -111,6 +111,13 @@ class TestMaterialsCatalog:
         table.loc['sand', 'density'] = 3.0
         assert MATERIALS['sand']['density'] != 3.0
 
+    def test_materials_table_states_each_columns_unit(self):
+        pytest.importorskip('pandas')
+        units = uacpy.materials_table().attrs['units']
+        assert set(units) == set(MATERIALS['sand'])
+        assert (units['sound_speed'], units['density'], units['attenuation'],
+                units['porosity']) == ('m/s', 'g/cm³', 'dB/λ', '%')
+
     def test_materials_table_without_pandas_names_the_xarray_extra(
             self, monkeypatch):
         """Without pandas the call refuses with a ConfigurationError whose
@@ -194,23 +201,55 @@ class TestMaterialsCatalog:
 
 
 class TestBoundaryPropertiesFromPreset:
-    def test_sand_halfspace_fluid_by_default(self):
+    def test_sand_halfspace_keeps_its_shear_by_default(self):
         bp = BoundaryProperties.from_preset('sand')
         assert bp.acoustic_type == 'half-space'
         assert bp.sound_speed == 1650.0
         assert bp.density == pytest.approx(1.9 * DEFAULT_WATER_DENSITY)
         assert bp.attenuation == 0.8
-        assert bp.shear_speed == 0.0
-        assert bp.shear_attenuation == 0.0
-        assert bp.grain_size_phi == 3.34
-
-    def test_elastic_keeps_shear(self):
-        bp = BoundaryProperties.from_preset('sand', elastic=True)
         assert bp.shear_speed == 110.0
         assert bp.shear_attenuation == 2.5
+        assert bp.grain_size_phi == 3.34
 
-    def test_shear_override_wins_over_fluid_default(self):
+    @pytest.mark.parametrize('name', ['sand', 'limestone'])
+    def test_every_preset_door_keeps_the_shear_unless_elastic_is_false(
+            self, name):
+        """JKPS §1.6: rock "must be modeled as elastic"; every preset door
+        keeps the table's shear by default and ``elastic=False`` drops it."""
+        m = get_material(name)
+        doors = {
+            'BoundaryProperties': lambda **kw: BoundaryProperties.from_preset(
+                name, **kw),
+            'SedimentLayer': lambda **kw: SedimentLayer.from_preset(
+                name, thickness=5.0, **kw),
+            'SeabedColumn': lambda **kw: SeabedColumn.from_presets(
+                [(name, 5.0)], halfspace=name, **kw).halfspace,
+            'Bottom': lambda **kw: Bottom.from_presets(
+                [(name, 5.0)], halfspace=name, **kw).columns[0].layers[0],
+            'Environment': lambda **kw: (
+                Environment(bathymetry=100.0, bottom=name)
+                if not kw else Environment(
+                    bathymetry=100.0,
+                    bottom=BoundaryProperties.from_preset(name, **kw))
+            ).bottom.columns[0].halfspace,
+        }
+        for door, build in doors.items():
+            elastic, fluid = build(), build(elastic=False)
+            assert (elastic.shear_speed, elastic.shear_attenuation) == (
+                m['shear_speed'], m['shear_attenuation']), door
+            assert (fluid.shear_speed, fluid.shear_attenuation) == (
+                0.0, 0.0), door
+
+    def test_elastic_false_gives_the_fluid(self):
+        bp = BoundaryProperties.from_preset('sand', elastic=False)
+        assert bp.shear_speed == 0.0
+        assert bp.shear_attenuation == 0.0
+
+    def test_shear_override_wins_over_the_preset(self):
         bp = BoundaryProperties.from_preset('sand', shear_speed=300.0)
+        assert bp.shear_speed == 300.0
+        bp = BoundaryProperties.from_preset('sand', elastic=False,
+                                            shear_speed=300.0)
         assert bp.shear_speed == 300.0
 
     def test_overrides_apply_last(self):
@@ -321,3 +360,15 @@ class TestHamiltonAttenuationFollowsThe1972GrainSizeRegressions:
         from uacpy.core.sediment import hamilton_attenuation, grain_size_to_geoacoustics
         props = grain_size_to_geoacoustics(5.4, model='hamilton')
         assert props['attenuation'] == pytest.approx(hamilton_attenuation(5.4) * props['sound_speed'] / 1000.0, rel=1e-9)
+
+
+# ── get_material refuses a name outside the presets ───────────────────────────
+
+@pytest.mark.parametrize('name, says', [('wood', "preset 'wood'"),
+                                        (5, 'got int 5'),
+                                        (None, 'got NoneType None')])
+def test_get_material_refuses_a_name_that_is_not_a_preset_typed(name, says):
+    # get_material(5) raised AttributeError ('int' has no 'strip').
+    from uacpy.core.materials import get_material
+    with pytest.raises(ConfigurationError, match=says):
+        get_material(name)

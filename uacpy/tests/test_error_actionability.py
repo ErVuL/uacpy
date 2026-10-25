@@ -95,7 +95,7 @@ class TestTruncatedFortranRecordsNameTheFile:
     from."""
 
     def test_eof_on_the_record_head_names_the_file_and_offset(self, tmp_path):
-        from uacpy.io._fortran_helpers import read_fortran_record
+        from uacpy.io._fortran_records import read_fortran_record
         p = tmp_path / 'truncated.trf'
         p.write_bytes(b'\x01\x02')
         with open(p, 'rb') as f:
@@ -110,7 +110,7 @@ class TestTruncatedFortranRecordsNameTheFile:
         p = tmp_path / 'shorttail.trf'
         # A complete 4-byte head and payload, then a truncated tail marker.
         p.write_bytes((4).to_bytes(4, 'little') + b'abcd' + b'\x00')
-        from uacpy.io._fortran_helpers import read_fortran_record
+        from uacpy.io._fortran_records import read_fortran_record
         with open(p, 'rb') as f:
             with pytest.raises(
                     FileFormatError,
@@ -125,7 +125,7 @@ class TestTruncatedFortranRecordsNameTheFile:
         p = tmp_path / 'whole.trf'
         p.write_bytes((4).to_bytes(4, 'little') + (7).to_bytes(4, 'little')
                       + (4).to_bytes(4, 'little'))
-        from uacpy.io._fortran_helpers import read_fortran_record
+        from uacpy.io._fortran_records import read_fortran_record
         with open(p, 'rb') as f:
             assert read_fortran_record(f, 'i') == (7,)
 
@@ -582,7 +582,7 @@ def _guard_cases():
         inverse_complex_cepstrum, inverse_cwt, wigner_ville,
     )
     from uacpy.acoustic_signal.gathers import (
-        fk_transform, inverse_fk, inverse_radon, inverse_taup,
+        fk_transform, inverse_fk, adjoint_radon, adjoint_taup,
         radon_transform, taup_transform,
     )
     from uacpy.comms.janus import janus_decode
@@ -603,17 +603,17 @@ def _guard_cases():
          lambda: fk_transform(np.zeros((8, 4)), 1000.0, 1.0, nfft=(8, 4, 2)),
          ('got 3 entries',)),
         ('radon_transform_data_ndim',
-         lambda: radon_transform(np.zeros(8), 1000.0, 1.0, [1.0],
-                                 'parabolic'),
+         lambda: radon_transform(np.zeros(8), 1000.0, 1.0, moveout=[1.0],
+                                 kind='parabolic'),
          ('got shape (8,)',)),
-        ('inverse_radon_bare_panel',
-         lambda: inverse_radon(np.zeros(8)),
+        ('adjoint_radon_bare_panel',
+         lambda: adjoint_radon(np.zeros(8)),
          ('radon_transform returned', 'got ndarray')),
         ('taup_transform_data_ndim',
          lambda: taup_transform(np.zeros(8), 1000.0, 1.0),
          ('got shape (8,)',)),
-        ('inverse_taup_bare_panel',
-         lambda: inverse_taup(np.zeros(8)),
+        ('adjoint_taup_bare_panel',
+         lambda: adjoint_taup(np.zeros(8)),
          ('taup_transform returned', 'got ndarray')),
         ('inverse_fk_bare_spectrum',
          lambda: inverse_fk(np.zeros(8)),
@@ -647,16 +647,16 @@ def _guard_cases():
         ('cepstrum_data_scalar',
          lambda: cepstrum(np.float64(0.0)),
          ('got a scalar',)),
-        ('complex_cepstrum_data_ndim',
-         lambda: complex_cepstrum(np.zeros((2, 3))),
-         ('got shape (2, 3)',)),
+        ('complex_cepstrum_data_scalar',
+         lambda: complex_cepstrum(np.float64(0.0)),
+         ('got a scalar',)),
         ('inverse_complex_cepstrum_type',
          lambda: inverse_complex_cepstrum(np.zeros(8)),
          ('Got ndarray',)),
-        ('inverse_complex_cepstrum_ndim',
+        ('inverse_complex_cepstrum_delay_per_channel',
          lambda: inverse_complex_cepstrum(
              ComplexCepstrum(cepstrum=np.zeros((2, 3)), delay=0)),
-         ('got shape (2, 3)',)),
+         ('shape (2,); got ()',)),
         # ── acoustic_signal/detect.py ────────────────────────────────────
         ('matched_filter_replica_ndim',
          lambda: matched_filter(np.zeros(8), np.zeros((2, 3))),
@@ -844,7 +844,7 @@ def test_read_fortran_record_reports_a_stream_without_a_name():
     """The file name comes from ``f.name``, which a BytesIO does not have.
     The message must still render rather than raising AttributeError from
     inside the error path."""
-    from uacpy.io._fortran_helpers import read_fortran_record
+    from uacpy.io._fortran_records import read_fortran_record
     with pytest.raises(
             FileFormatError,
             match='Unexpected EOF reading Fortran record head') as exc:

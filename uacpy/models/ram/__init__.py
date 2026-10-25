@@ -25,7 +25,7 @@ Run modes by backend:
 - rams0.5 / ramsurf1.5 / ramgeo: ``COHERENT_TL`` natively, plus ``BROADBAND``
   and ``TIME_SERIES`` via the patched complex-envelope output
   (``pcomplex.bin``), one binary launch per frequency bin
-  (:func:`~uacpy.models.ram.collins.resolve_collins_band` resolves the grids,
+  (:func:`~uacpy.models.ram._collins.resolve_collins_band` resolves the grids,
   one launch each: :meth:`RAM._n_launches`). See
   ``third_party/MODIFICATIONS.md`` for the upstream patch.
 
@@ -37,11 +37,14 @@ written (``RAM().run_settings(env, source, receiver).engine``, a
 The lower boundary at zmax is an absorbing layer in all four backends, not a
 rigid Neumann floor: mpiramS ramps the sediment attenuation to
 ``absorber_attenuation`` over the deepest ``absorber_width_wavelengths``
-wavelengths of the PE domain, and ``ram.collins.collins_range_segments`` writes
-the same ramp into each Collins profile section.
+wavelengths of the PE domain, and ``ram._collins.collins_range_segments`` writes
+the same ramp into each Collins profile section — on rams into the shear
+attenuation too (Collins 1991 §III: "the attenuations are increased artificially
+in the lower portion of the sediment").
 """
 
 from uacpy.models.ram._model import RAM
+from uacpy.models.ram._pe_phase import envelope_to_pressure
 from uacpy.models.ram._settings import RamGrid, RamSettings
 
-__all__ = ['RAM', 'RamGrid', 'RamSettings']
+__all__ = ['RAM', 'RamGrid', 'RamSettings', 'envelope_to_pressure']

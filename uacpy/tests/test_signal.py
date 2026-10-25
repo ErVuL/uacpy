@@ -17,6 +17,7 @@ The statistics themselves are in ``test_spectral_estimators.py``, the
 frequency-response fit in ``test_frequency_response.py``.
 """
 
+import re
 import warnings
 
 import numpy as np
@@ -79,14 +80,14 @@ class TestGenerators:
         return np.diff(phase) / (2.0 * np.pi * dt)
 
     def test_gaussian_pulse_centred_at_delay(self):
-        # dt = 1e-4 s puts delay (index 500) and delay+duration (index 600)
+        # dt = 1e-4 s puts delay (index 500) and delay+half_width (index 600)
         # exactly on the grid, so the peak and the 1/e point are exact.
         time = np.linspace(0, 0.1, 1001)
-        s = gaussian_pulse(time, delay=0.05, duration=0.01)
+        s = gaussian_pulse(time, delay=0.05, half_width=0.01)
         assert len(s) == len(time)
         assert int(np.argmax(s)) == 500          # envelope peak at delay
         assert s[500] == 1.0
-        # exp(-((t-delay)/duration)^2): one duration off the peak is 1/e.
+        # exp(-((t-delay)/half_width)^2): one half_width off the peak is 1/e.
         assert s[600] == pytest.approx(np.exp(-1.0), rel=1e-12)
         assert s[400] == pytest.approx(np.exp(-1.0), rel=1e-12)
 
@@ -166,6 +167,22 @@ class TestGenerators:
         freqs = np.fft.rfftfreq(len(s), 1.0 / fs)
         peak = freqs[np.argmax(np.abs(S))]
         assert abs(peak - f) < (fs / len(s)) * 2
+
+    @pytest.mark.parametrize('call', [
+        lambda w: tone_burst(1000.0, 1, sample_rate=3000.0, **w),
+        lambda w: __import__('uacpy').acoustic_signal.tone_phasor(
+            np.ones(3), np.arange(3) / 3000.0, 1000.0, **w)],
+        ids=['tone_burst', 'tone_phasor'])
+    def test_a_set_window_too_long_for_the_span_is_refused(self, call):
+        """A 3-sample span leaves a window no interior: a window the caller
+        set is refused naming the 4-sample minimum, 'boxcar' runs, and the
+        default falls back to no taper with its warning."""
+        with pytest.raises(ConfigurationError,
+                           match=r"window='blackman' needs at least 4"):
+            call({'window': 'blackman'})
+        call({'window': 'boxcar'})
+        with pytest.warns(UserWarning, match='too narrow to taper'):
+            call({})
 
     def test_tone_burst_dt_equals_inverse_sample_rate(self):
         """``tone_burst`` builds ``time`` so ``dt == 1 / sample_rate``
@@ -288,6 +305,25 @@ class TestProcessing:
                                       rng=np.random.default_rng(7))[1],
             synthesize_noise_from_psd(1e-6 / (1 + (f / 100) ** 2), f, **pkw,
                                       rng=np.random.default_rng(7))[1])
+
+    def test_a_top_frequency_on_nyquist_by_rounding_is_on_it(self):
+        """``np.logspace(1, log10(24000), 500)[-1]`` is 24000.00000000002:
+        on a 48 kHz synthesis that endpoint is the Nyquist frequency, not
+        above it, so nothing is dropped and nothing warns; one part in 1e9
+        above it is power above Nyquist, named."""
+        from uacpy.acoustic_signal.generate import synthesize_noise_from_psd
+        f = np.logspace(1, np.log10(24000.0), 500)
+        assert f[-1] > 24000.0
+        psd = np.full(f.size, 1e-6)
+        kw = dict(duration=0.05, nfft=1024, sample_rate=48000.0,
+                  rng=np.random.default_rng(1))
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            synthesize_noise_from_psd(psd, f, **kw)
+        f_above = f.copy()
+        f_above[-1] = 24000.0 * (1.0 + 1e-9)
+        with pytest.warns(UserWarning, match='above the Nyquist frequency'):
+            synthesize_noise_from_psd(psd, f_above, **kw)
 
 
 class TestDecidecadeBands:
@@ -422,9 +458,7 @@ def test_signal_symbols_resolve():
     for name in ('lfm_chirp', 'hfm_chirp', 'tone_burst', 'gaussian_pulse',
                  'ricker_wavelet', 'make_bandlimited_noise',
                  'synthesize_time_series',
-                 'welch', 'welch',
-                 'probabilistic_welch',
-                 'probabilistic_welch',
+                 'welch', 'probabilistic_welch',
                  'sound_exposure', 'constant_q', 'spectrogram', 'stft',
                  'SpectrogramResult', 'STFTResult', 'CWTResult',
                  'WignerVilleResult',
@@ -766,7 +800,7 @@ class TestWaveformDegenerateInputs:
                            match='nwave: frequency must be > 0'):
             nwave(time, 0.0)
         with pytest.raises(ConfigurationError,
-                           match='gaussian_pulse: duration must be > 0'):
+                           match='gaussian_pulse: half_width must be > 0'):
             gaussian_pulse(time, 0.05, 0.0)
         with pytest.raises(ConfigurationError,
                            match='ricker_wavelet: frequency must be > 0'):
@@ -792,7 +826,7 @@ class TestWaveformDegenerateInputs:
                 (lambda: ricker_wavelet(time, np.inf),
                  r"ricker_wavelet: frequency must be > 0 Hz and finite"),
                 (lambda: gaussian_pulse(time, 0.05, np.nan),
-                 r"gaussian_pulse: duration must be > 0 s and finite"),
+                 r"gaussian_pulse: half_width must be > 0 s and finite"),
                 (lambda: lfm_chirp(100.0, 500.0, np.inf, sample_rate=8000.0),
                  r"lfm_chirp: duration must be > 0 s and finite"),
                 (lambda: tone_burst(100.0, np.inf, sample_rate=8000.0),
@@ -979,7 +1013,18 @@ class TestMakeMseqProbe:
 
     def _probe(self, duration=5.0):
         from uacpy.acoustic_signal.generate import make_mseq_probe
-        return make_mseq_probe(self.FMIN, self.FMAX, sample_rate=self.FS, duration=duration)
+        return make_mseq_probe(self.FMIN, self.FMAX, duration,
+                               sample_rate=self.FS)
+
+    def test_duration_is_positional_as_on_the_chirps(self):
+        """``make_mseq_probe(freq_min, freq_max, duration, *, sample_rate)``
+        as ``lfm_chirp(freq_start, freq_end, duration, *, sample_rate)``; the
+        keyword spelling gives the same probe."""
+        from uacpy.acoustic_signal.generate import make_mseq_probe
+        np.testing.assert_array_equal(
+            self._probe(3.0),
+            make_mseq_probe(self.FMIN, self.FMAX, sample_rate=self.FS,
+                            duration=3.0))
 
     def test_length_is_exactly_the_requested_duration(self):
         assert self._probe().size == 50_000     # round(5.0 * 10 kHz)
@@ -1312,7 +1357,7 @@ class TestNyquistGuardsSplitGeneratorsFromAnalysers:
                                      0.01, sample_rate=fs)),
         ('fsk_demodulate',
          lambda f, fs: _fsk_demodulate(np.zeros(1000),
-                                       np.array([1000.0, f]), 0.01, fs)),
+                                       fs, np.array([1000.0, f]), 0.01)),
     ])
     def test_a_generator_refuses_exactly_nyquist_and_accepts_just_below(
             self, name, call):
@@ -1393,12 +1438,33 @@ class TestPositiveScalarGuardsCoverEveryAcousticSignalEntryPoint:
         with pytest.raises(ConfigurationError, match='sample_rate'):
             call(self.DATA_1D, bad)
 
+    @pytest.mark.parametrize('bad', BAD_SCALARS + [True, '1000', 1j])
+    def test_snapshots_takes_its_rate_by_the_shared_rule(self, bad):
+        """``snapshots`` reads ``sample_rate`` as every sibling does: a
+        bool, text or a complex value is refused by name, not cast."""
+        from uacpy.acoustic_signal import snapshots
+        with pytest.raises(ConfigurationError, match='sample_rate'):
+            snapshots(self.DATA_2D, bad, 100.0, nperseg=16)
+
+    @pytest.mark.parametrize('freq, ok', [(0.0, True), (500.0, True),
+                                          (500.1, False), ('100', False),
+                                          (True, False)])
+    def test_snapshots_takes_any_frequency_up_to_nyquist(self, freq, ok):
+        """0 Hz to Nyquist is the range, both ends in; a frequency that is
+        not one real number is refused by name."""
+        from uacpy.acoustic_signal import snapshots
+        if ok:
+            snapshots(self.DATA_2D, 1000.0, freq, nperseg=16)
+        else:
+            with pytest.raises(ConfigurationError, match='frequency'):
+                snapshots(self.DATA_2D, 1000.0, freq, nperseg=16)
+
     @pytest.mark.parametrize('bad', BAD_SCALARS)
     @pytest.mark.parametrize('name, call', [
         ('taup_transform', lambda d, b: _taup_transform(d, b, 1.0)),
         ('radon_transform',
-         lambda d, b: _radon_transform(d, b, 1.0, np.array([1500.0]),
-                                       'hyperbolic')),
+         lambda d, b: _radon_transform(d, b, 1.0, moveout=np.array([1500.0]),
+                                       kind='hyperbolic')),
     ])
     def test_a_bad_sample_rate_on_a_gather_raises(self, name, call, bad):
         with pytest.raises(ConfigurationError, match='sample_rate'):
@@ -1408,8 +1474,8 @@ class TestPositiveScalarGuardsCoverEveryAcousticSignalEntryPoint:
     @pytest.mark.parametrize('name, call', [
         ('taup_transform', lambda d, b: _taup_transform(d, 1000.0, b)),
         ('radon_transform',
-         lambda d, b: _radon_transform(d, 1000.0, b, np.array([1500.0]),
-                                       'hyperbolic')),
+         lambda d, b: _radon_transform(d, 1000.0, b, moveout=np.array([1500.0]),
+                                       kind='hyperbolic')),
     ])
     def test_a_bad_sensor_spacing_raises(self, name, call, bad):
         with pytest.raises(ConfigurationError, match='dx'):
@@ -1652,6 +1718,23 @@ class TestSignalAxisGuardsRefuseAnEmptyAxis:
                                           np.arange(n, dtype=float) + 1.0,
                                           sample_rate=1000.0)
 
+    @pytest.mark.parametrize('method', ['linear', 'log', 'pchip', 'nearest'])
+    @pytest.mark.parametrize('bad', [-1e-6, np.nan])
+    def test_synthesize_noise_from_psd_refuses_a_psd_that_is_not_one(
+            self, method, bad):
+        """A negative or NaN density is refused by every method, never
+        zeroed into the realisation."""
+        from uacpy.acoustic_signal.generate import (
+            synthesize_noise_from_psd)
+        psd = np.array([1e-6, bad, 1e-6, 1e-6])
+        with pytest.raises(ConfigurationError,
+                           match=rf"psd is a power spectral density, finite "
+                                 rf"and non-negative; got 1 value\(s\) that "
+                                 rf"are not, first {re.escape(repr(bad))} at "
+                                 rf"20 Hz\."):
+            synthesize_noise_from_psd(psd, np.array([10.0, 20.0, 40.0, 80.0]),
+                                      sample_rate=1000.0, method=method)
+
     def test_a_well_formed_axis_runs_through_all_three(self):
         f = np.linspace(100.0, 4000.0, 64)
         calls = self._calls()
@@ -1862,7 +1945,7 @@ def _signal_results():
         Cepstrum, ComplexCepstrum, CWTResult, SpectrogramResult, STFTResult,
         WignerVilleResult,
     )
-    from uacpy.comms.janus import JanusReception
+    from uacpy.comms.janus import JanusDetection, JanusReception
     from uacpy.comms.link import BerCurve
     from uacpy.comms.sync import DopplerEstimate
     from uacpy.acoustic_signal.cqt import CQSpectrogramResult, CQTResult
@@ -1876,6 +1959,7 @@ def _signal_results():
     from uacpy.acoustic_signal.channel import ChannelResponse
     from uacpy.comms.metrics import BerTheory
     from uacpy.sonar.detection import RocCurve
+    from uacpy.models.pe_grid import GridChoice, GrowthMargin
     x = np.arange(4.0)
     return {
         'ChannelResponse': ChannelResponse(x, x + 1j),
@@ -1902,6 +1986,8 @@ def _signal_results():
         'JanusReception': JanusReception(x, False, detected=True,
                                          start=3, doppler_scale=1e-4,
                                          statistic=x),
+        'JanusDetection': JanusDetection(3, x, times=x / 640.0,
+                                         detected=True),
         'BerCurve': BerCurve(x, x, scheme='16qam', n_bits=10,
                              channel=[1.0, 0.5], n_train=7),
         'DopplerEstimate': DopplerEstimate(1e-3, x * 1e-3, x / 4.0),
@@ -1919,6 +2005,15 @@ def _signal_results():
         'TauPResult': TauPResult(x, x, x, sample_rate=1000.0, dx=2.0, nx=4),
         'FKResult': FKResult(x, x, x, x, scaling='raw'),
         'NoiseComponents': NoiseComponents(x, x, x, x, x, x),
+        # The PE-grid measurements (uacpy.models), a None field included.
+        'GridChoice': GridChoice(
+            dr=10.0, dz=0.5, predicted_error=1e-3, growth=0.0, c0=1500.0,
+            kz_max=0.2, alpha=1.0 / 12.0, n_pade=8, xi_min=-0.5,
+            xi_max=0.1, xi_stab_min=-1.0, xi_stab_max=0.0,
+            trapped_end_binds=True),
+        'GrowthMargin': GrowthMargin(
+            floor=1e-5, floor_leak=2e-5, floor_xi=-0.3, floor_excess=-1e-5,
+            growth=3e-5, leak=None, xi=-0.2, grazing_deg=12.0, excess=1e-6),
     }
 
 
@@ -2080,7 +2175,7 @@ class TestASavedResultNamesWhatItLacks:
                                  r"result holds no 'levels_dB' field"):
             BandLevels.from_xarray(ds)
 
-    def test_an_xarray_field_listed_and_not_written_was_none(self):
+    def test_an_xarray_field_listed_and_not_written_reads_back_none(self):
         pytest.importorskip('xarray')
         r = _signal_results()['ChannelTaps']
         ds = r.to_xarray()
@@ -2146,3 +2241,60 @@ def test_a_window_of_none_is_the_documented_hann(call):
     taper is spelled ``'boxcar'``."""
     np.testing.assert_array_equal(call(None), call('hann'))
     assert not np.allclose(call('boxcar'), call('hann'))
+
+
+# ── the shared signal guards (core/_validate.py) ──────────────────────────────
+
+class TestTheRealSignalGuard:
+    """``require_real_signal`` refuses complex input before the float cast
+    that would drop its imaginary part, then a wrong dimension, then an empty
+    or non-finite signal; a real signal of the asked dimension comes back as
+    float."""
+
+    def test_complex_input_is_refused_with_the_callers_reason(self):
+        from uacpy.core._validate import require_real_signal
+        with pytest.raises(ConfigurationError,
+                           match=r"f: data must be real \(got complex "
+                                 r"input\); because") as exc:
+            require_real_signal(np.array([1.0, 1j]), "f", why="; because",
+                                remediation="Do this.")
+        assert 'Do this.' in str(exc.value)
+
+    @pytest.mark.parametrize('ndim, shape', [(1, (2, 3)), (2, (6,))])
+    def test_a_wrong_dimension_is_refused(self, ndim, shape):
+        from uacpy.core._validate import require_real_signal
+        with pytest.raises(ConfigurationError,
+                           match=rf"must be {ndim}-D \(nt\); got shape"):
+            require_real_signal(np.ones(shape), "f", ndim=ndim,
+                                shape_hint=" (nt)")
+
+    def test_a_nan_is_refused_and_a_real_signal_returns_as_float(self):
+        from uacpy.core._validate import require_real_signal
+        with pytest.raises(ConfigurationError, match="NaN or Inf"):
+            require_real_signal(np.array([1.0, np.nan]), "f")
+        out = require_real_signal(np.array([1, 2, 3]), "f")
+        assert out.dtype == float and out.tolist() == [1.0, 2.0, 3.0]
+
+
+class TestTheAxisGuard:
+    """``normalize_axis`` returns the non-negative axis index, on both sides of
+    each end of the array's axes, and refuses a non-integer."""
+
+    @pytest.mark.parametrize('axis, index', [(-3, 0), (-1, 2), (0, 0), (2, 2)])
+    def test_every_axis_of_the_array_is_admitted(self, axis, index):
+        from uacpy.core._validate import normalize_axis
+        assert normalize_axis(np.ones((2, 3, 4)), axis, "f") == index
+
+    @pytest.mark.parametrize('axis', [-4, 3])
+    def test_an_axis_past_either_end_is_refused(self, axis):
+        from uacpy.core._validate import normalize_axis
+        with pytest.raises(ConfigurationError,
+                           match=rf"f: axis={axis} is not an axis of an array "
+                                 r"with shape \(2, 3, 4\)"):
+            normalize_axis(np.ones((2, 3, 4)), axis, "f")
+
+    def test_a_non_integer_axis_is_refused(self):
+        from uacpy.core._validate import normalize_axis
+        with pytest.raises(ConfigurationError,
+                           match="f: axis must be an integer; got 'x'"):
+            normalize_axis(np.ones(3), 'x', "f")

@@ -21,13 +21,15 @@ from uacpy.core.run_settings import RunMode
 from uacpy.io.oases_writer import oases_frequency_sweep
 from uacpy.core.environment import SoundSpeedProfile
 from uacpy.core.exceptions import (
-    ConfigurationError, ExecutableNotFoundError, UnsupportedFeatureError,
+    ConfigurationError, ExecutableNotFoundError, FallbackWarning,
+    UnsupportedFeatureError, ValidityWarning,
 )
 from uacpy.tests.conftest import make_halfspace
 from uacpy.tests.conftest import recorded_warnings
 from uacpy.tests.conftest import make_pekeris
 from uacpy.models._launch import raise_on_fortran_fatal
 from uacpy.models._extract import mask_source_axis
+from uacpy.core.exceptions import ProvenanceWarning
 
 
 class _FakeProc:
@@ -896,7 +898,7 @@ class TestOASPSweepDerivation:
             assert 'n_time_samples=128 or more' in said[0]
 
     def test_coherent_tl_runs_the_sweep_frequencies_f_would_run(self):
-        """OASES-1: a COHERENT_TL run asks for its source frequency, so its
+        """A COHERENT_TL run asks for its source frequency, so its
         sweep is the one ``frequencies=[f]`` gives — ``FR1 = f`` and the bin
         at ``f`` (``unoasp22.f:237-248``) — not the 2047-bin default sweep
         whose nearest bin sat at 99.976 Hz (29 deg of phase at 5 km)."""
@@ -910,7 +912,7 @@ class TestOASPSweepDerivation:
         assert default.engine.marched_frequencies.size <= 2
 
     def test_an_unpinned_nx_gives_the_record_the_duration_asks_for(self):
-        """OASES-6: without ``n_time_samples``, a TIME_SERIES run sizes NX
+        """Without ``n_time_samples``, a TIME_SERIES run sizes NX
         from the pulse grid's ``Δf = 1/output_duration`` alone, so the
         record ``1/DLFREQ`` is ``output_duration`` rounded up to a power of
         two of samples — not the 4096-sample floor that made a 1 s request
@@ -981,31 +983,54 @@ class TestOASPSweepDerivation:
         assert engine.n_time_samples == 4096
 
 
-class TestOASRShearReflectionTypesAreRefused:
+class TestOASRZeroValuedReflectionTypes:
     """OASR reflects off the seabed, so the incident medium is the water
     column — a fluid, which carries no SV wave. `oasr.tex:143-145` defines
     option 'S' as the P-SV reflection coefficient, which is therefore
-    identically zero for every environment uacpy can express: OASES writes a
-    column of zeros to the .rco and uacpy returned it as a result. 'P-Slow'
-    is the Biot slow wave and needs a poro-elastic medium no carrier has."""
+    identically zero for every environment uacpy can express; OASES computes
+    it and writes a column of zeros to the .rco, so the run goes ahead with a
+    ValidityWarning saying so, whichever spelling asks for it. 'P-Slow'
+    (option 'B') is "Only allowed for Biot layers" (`oasr.tex:132-134`) and
+    no carrier expresses one, so the typed knob is refused."""
 
-    @pytest.mark.parametrize('reflection_type', ['P-SV', 'P-Slow'])
-    def test_zero_valued_reflection_types_raise(self, reflection_type):
-        with pytest.raises(UnsupportedFeatureError, match='zeros'):
-            uacpy.OASR(reflection_type=reflection_type)
+    @pytest.mark.requires_oases
+    def test_p_sv_runs_with_the_zero_coefficient_warning(self):
+        with pytest.warns(ValidityWarning, match='column of zeros'):
+            model = uacpy.OASR(reflection_type='P-SV')
+        engine = model.run_settings(
+            make_pekeris(), Source(depths=50.0, frequencies=100.0),
+            Receiver(depths=[30.0], ranges=[100.0])).engine
+        assert engine.reflection_type == 'P-SV'
+        assert engine.options.split() == ['S', 'T']
+
+    def test_p_slow_is_refused_citing_the_manual(self):
+        with pytest.raises(UnsupportedFeatureError,
+                           match=r'Only allowed for Biot layers.*'
+                                 r'oasr\.tex:132-134'):
+            uacpy.OASR(reflection_type='P-Slow')
+
+    def test_a_reflection_type_naming_no_coefficient_is_refused(self):
+        """The list it gives is what OASR runs: 'P-Slow' is not in it."""
+        with pytest.raises(ConfigurationError,
+                           match='reflection_type must be one of') as err:
+            uacpy.OASR(reflection_type='P-Q')
+        assert "'P-SV transmission'" in str(err.value)
+        assert 'P-Slow' not in str(err.value)
 
     @pytest.mark.requires_oases
     @pytest.mark.parametrize('reflection_type', [None, 'P-P', 'transmission'])
     def test_usable_reflection_types_are_untouched(self, reflection_type):
         # The discriminating half — measured max|R| 0.999947 (P-P) and
-        # 1.273706 (transmission); the guard must not reach them.
+        # 1.273706 (transmission); the warning must not reach them.
         kwargs = ({} if reflection_type is None
                   else {'reflection_type': reflection_type})
-        uacpy.OASR(**kwargs)
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', ValidityWarning)
+            uacpy.OASR(**kwargs)
 
-    def test_the_docstrings_list_the_refused_types_as_refused(self):
-        # help(OASR) and the §18 table must not offer 'P-SV'/'P-Slow' as
-        # values that run: every paragraph naming them names the refusal.
+    def test_the_docstrings_say_what_each_zero_valued_type_does(self):
+        # help(OASR) and the §18 table name the warning for 'P-SV' and the
+        # refusal for 'P-Slow'.
         import inspect
         import re
         # Each engine documents its constructor once (class or __init__).
@@ -1016,11 +1041,64 @@ class TestOASRShearReflectionTypesAreRefused:
             section = inspect.cleandoc(doc).split('reflection_type :')[1]
             # The entry ends at the next unindented parameter line.
             section = re.split(r'\n\S', section)[0]
-            assert "'P-SV'" in section
+            assert "'P-SV'" in section and 'ValidityWarning' in section
+            assert "'P-Slow'" in section
             assert 'UnsupportedFeatureError' in section
 
 
-@pytest.mark.requires_oases  # runs OASP
+@pytest.mark.requires_oases
+class TestOasrInterfaceRoughnessEntries:
+    """``OASR(interface_roughness=)`` takes a list, an array or a sparse
+    ``{index: entry}`` mapping (index 1 the water/seabed interface), and each
+    entry is an RMS roughness or an ``(RG, CL[, M])`` tuple / dict. OASR's
+    roughness spectrum is OASES' Gaussian (``goff = .false.``,
+    ``unoasr21.f:69``), which reads CL and not M (``oaseun31.f:3689-3692``):
+    a given M is noticed as unused, and an entry without one still carries
+    its CL to the deck, with the 2.5 the record must hold."""
+
+    @staticmethod
+    def _settings(roughness):
+        return uacpy.OASR(interface_roughness=roughness).run_settings(
+            make_pekeris(), Source(depths=50.0, frequencies=1000.0),
+            Receiver(depths=[30.0], ranges=[100.0]))
+
+    def test_a_mapping_overrides_the_interfaces_it_names(self):
+        assert self._settings({1: 0.3}).engine.interface_roughness == (
+            None, 0.3)
+
+    def test_an_array_is_its_entries(self):
+        assert self._settings(
+            np.array([0.0, 0.3])).engine.interface_roughness == (0.0, 0.3)
+
+    def test_a_mapping_key_that_is_no_index_is_refused(self):
+        with pytest.raises(ConfigurationError, match='interface indices'):
+            uacpy.OASR(interface_roughness={'seabed': 0.3})
+
+    def test_a_correlation_length_without_m_reaches_the_deck(self, tmp_path):
+        from uacpy.io.oases_writer import write_oasr_input
+        deck = tmp_path / 'r.dat'
+        write_oasr_input(deck, make_pekeris(),
+                         Source(depths=50.0, frequencies=1000.0),
+                         Receiver(depths=[30.0], ranges=[100.0]),
+                         interface_roughness=[None, (0.3, 10.0)])
+        # Record 1 of Block III is the water half-space, record 2 the
+        # seabed half-space below interface 1.
+        seabed = deck.read_text().splitlines()[4].split()
+        assert seabed[-3:] == ['-0.3000', '10.0000', '2.5000']
+
+    def test_a_given_m_is_noticed_as_unused(self):
+        with pytest.warns(FallbackWarning,
+                          match=r'M=1\.6 at interface 1 is not used'):
+            self._settings([None, (0.3, 10.0, 1.6)])
+
+    @pytest.mark.parametrize('roughness', [[None, (0.3, 10.0)], [None, 0.3],
+                                           {1: {'RG': 0.3, 'CL': 10.0}}])
+    def test_an_entry_without_m_draws_no_notice(self, roughness):
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', FallbackWarning)
+            self._settings(roughness)
+
+
 class TestOASPFrequencyGridSubstitution:
     """OASP is a pulse model: its frequency axis is the FFT ladder implied by
     the time window, not the bins the caller names. Asking for 3 returned 820
@@ -1118,6 +1196,19 @@ class TestOASRContourOptionIsLogSwept:
             warnings.filterwarnings('ignore', message='.*licence.*')
             warnings.filterwarnings('ignore', message='.*redistributable.*')
             self._run(None, np.linspace(10.0, 10000.0, 5))
+
+
+def test_oasr_computes_reflection_without_a_receiver():
+    """The OASR deck has no receiver block, so ``compute_reflection(env,
+    source)`` runs and gives the table the call with a receiver gives."""
+    env = make_pekeris(sound_speed=1600.0)
+    src = uacpy.Source(depths=25.0, frequencies=100.0)
+    alone = uacpy.OASR().compute_reflection(env, src)
+    beside = uacpy.OASR().compute_reflection(
+        env, src, uacpy.Receiver(depths=[50.0], ranges=[1000.0]))
+    np.testing.assert_array_equal(alone.coefficient, beside.coefficient)
+    np.testing.assert_array_equal(alone.angles_deg, beside.angles_deg)
+    assert alone.run_settings == beside.run_settings
 
 
 class TestOptionLineFitsGETOPT:
@@ -1274,10 +1365,22 @@ class TestReflectionTypeProvenance:
         assert self._rt(options='S T') == 'P-SV'
         assert self._rt(options='B T') == 'P-Slow'
 
-    def test_the_last_parameter_letter_wins(self):
-        # GETOPT reassigns IPARM on every parameter letter it meets.
-        assert self._rt(options='N S T') == 'P-SV'
-        assert self._rt(options='S N T') == 'P-P'
+    def test_a_repeated_parameter_letter_is_one_parameter(self):
+        # GETOPT skips a letter it has met (IF (IOUT(n).GT.0) GO TO 50,
+        # unoasr21.f:351, :359, :367).
+        assert self._rt(options='N N T') == 'P-P'
+        assert self._rt(options='S T S') == 'P-SV'
+
+    def test_two_parameter_letters_are_refused(self):
+        # Two different letters make GETOPT STOP with 'ONLY ONE FIELD
+        # PARAMETER ALLOWED' (unoasr21.f:429), so no label is recorded for
+        # such a line: the preview refuses it, as run() does.
+        for options in ('N S T', 'S N T'):
+            with pytest.raises(ConfigurationError,
+                               match='2 field parameters'):
+                uacpy.OASR(options=options).validate_inputs(
+                    _oast_pekeris_env(), _oast_source(), _oast_receiver(),
+                    RunMode.REFLECTION)
 
     def test_no_parameter_letter_falls_back_to_the_oases_default(self):
         assert self._rt(options='T') == 'P-P'
@@ -1360,7 +1463,7 @@ class TestAReassignedKnobIsCheckedByEveryRun:
 
     @pytest.mark.parametrize('key,ctor,name,bad,match', [
         ('oast', {}, 'vrec', 5.0, "cannot reach the binary"),
-        ('oasr', {}, 'reflection_type', 'P-SV', 'column of zeros'),
+        ('oasr', {}, 'reflection_type', 'P-Slow', 'Only allowed for Biot'),
         ('oasp', {'freq_max': 200.0}, 'freq_min', 300.0, 'is not below'),
         ('oassp', {}, 'correlation_length', 0.0, 'degenerate'),
         ('oassp', {}, 'roughness_spectrum', 'Pink',
@@ -2010,17 +2113,19 @@ class TestOasesArrayBoundsArePreflighted:
                              uacpy.Source(depths=50.0, frequencies=100.0),
                              _flat_receiver(), n_time_samples=200000)
 
-    def test_a_non_power_of_two_transform_length_warns_with_the_rounding(
+    def test_a_non_power_of_two_transform_length_is_refused_with_the_rounding(
             self, tmp_path):
+        # As OASP refuses it: OASES would round 3000 up to 4096.
         from uacpy.io.oases_writer import write_oasp_input
-        with pytest.warns(UserWarning, match='rounds it up to 4096'):
+        with pytest.raises(ConfigurationError,
+                           match='rounds any other count up to 4096'):
             write_oasp_input(tmp_path / 'oasp_run.dat', _pekeris(),
                              uacpy.Source(depths=50.0, frequencies=100.0),
                              _flat_receiver(), n_time_samples=3000)
 
     def test_the_range_axis_starts_at_the_first_receiver_range(
             self, tmp_path):
-        """OASES-4: the Receiver is the one place a run's ranges come from.
+        """The Receiver is the one place a run's ranges come from.
         Block VIII's R0 is the first receiver range, and a ``range_start=``
         that would shift every range is a keyword the deck does not read."""
         from uacpy.io.oases_writer import write_oasp_input, write_oassp_input
@@ -2969,6 +3074,71 @@ class TestOaspRecordsItsTimeSampleCount:
         assert tf.synthesis_floor == 256
 
 
+class TestAPinnedOaspRecordIsTheRecord:
+    """A pinned ``n_time_samples`` fixes OASP's TIME_SERIES record (bins
+    ``DLFREQ = 1/(DT*NX)``, unoasp22.f:237), so the run does not estimate
+    the record from the inputs: the waveform as given, and a record that
+    states no ``output_duration`` it did not return. Unpinned, the run
+    estimates it (three times the record that holds the arrivals the inputs
+    bound, Jensen et al. sect. 8.2.1.3).
+
+    Case: 100 m of 1500 m/s water over a 1700 m/s half-space, source 50 m,
+    receivers 20/50/80 m at 200-1800 m, a 0.1 s Hann-windowed 100 Hz tone at
+    400 Hz; with NX = 256 the trace spans 0.99 s whatever record is asked
+    for."""
+
+    FS = 400.0
+
+    @staticmethod
+    def _carriers():
+        env = Environment(bathymetry=100.0, ssp=1500.0,
+                          bottom=make_halfspace(1700.0, density=1.8,
+                                                attenuation=0.5))
+        rcv = Receiver(depths=np.array([20.0, 50.0, 80.0]),
+                       ranges=np.array([200.0, 600.0, 1000.0, 1400.0,
+                                        1800.0]))
+        return env, Source(depths=50.0, frequencies=100.0), rcv
+
+    def _pulse(self):
+        t = np.arange(40) / self.FS
+        return np.hanning(40) * np.sin(2.0 * np.pi * 100.0 * t)
+
+    def _settings(self, model):
+        env, src, rcv = self._carriers()
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            return model.run_settings(
+                env, src, rcv, run_mode=RunMode.TIME_SERIES,
+                source_waveform=self._pulse(), sample_rate=self.FS)
+
+    def test_a_pinned_fft_length_leaves_the_record_unsized(self):
+        time = self._settings(OASP(n_time_samples=256)).time
+        assert time.output_duration is None
+        assert time.output_duration_origin is None
+        assert np.asarray(time.source_waveform).size == 40
+
+    def test_an_unpinned_fft_length_estimates_the_record(self):
+        time = self._settings(OASP()).time
+        # Three times the 1.2975 s record that holds the arrivals.
+        assert time.output_duration == pytest.approx(3.8925)
+        assert time.output_duration_origin.startswith(
+            'estimated from the inputs')
+
+    @pytest.mark.requires_oases
+    def test_a_pinned_run_runs_on_its_own_record(self):
+        env, src, rcv = self._carriers()
+        with warnings.catch_warnings(record=True) as said:
+            warnings.simplefilter('always')
+            result = OASP(n_time_samples=256).run(
+                env, src, rcv, run_mode=RunMode.TIME_SERIES,
+                source_waveform=self._pulse(), sample_rate=self.FS)
+        assert not [w for w in said if 'so the record is estimated from '
+                    'the inputs' in str(w.message)]
+        assert result.run_settings.time.output_duration is None
+        times = np.asarray(result.coords['time'])
+        assert times.size == 391 and times[-1] < 1.0
+
+
 class TestLogSweptFrequenciesRequireAPositiveLowerBound:
     """OASR option 'C' makes the kernel sweep logarithmic and takes
     ``F1LOG = LOG(FREQ1)`` (``unoasr21.f:123``). A zero bound aborts the
@@ -3617,7 +3787,7 @@ class TestOasesAnnouncesTheScholteWaveItsWindowLeavesOut:
         1600 m/s for a source in the sediment layer, 1510 / 1520 m/s for
         one under the 30 m / 0 m samples of the profile — each move it."""
         from uacpy.io.oases_writer import oases_source_layer_speed
-        from uacpy.models._window import oases_integration_edge
+        from uacpy.models.oases._sampling import oases_integration_edge
         env = {
             'limestone': lambda: Environment(bathymetry=30.0, ssp=1500.0,
                                              bottom='limestone'),
@@ -3800,7 +3970,7 @@ class TestOasesAnnouncesTheScholteWaveItsWindowLeavesOut:
         for c_low 300 with it 3 km out, and 93.7614 for c_low 600 with it
         89.3 m out, where the RMIN a tenth of its range sets carries the
         count to 4096 (``oasnun22.f:452``, measured)."""
-        from uacpy.models._window import oasn_discrete_integration_edge
+        from uacpy.models.oases._sampling import oasn_discrete_integration_edge
         for c_low, first, cmin in ((600.0, 3000.0, 375.183),
                                    (300.0, 3000.0, 187.546),
                                    (600.0, 89.3, 93.7614)):
@@ -3827,7 +3997,7 @@ class TestOasesAnnouncesTheScholteWaveItsWindowLeavesOut:
 
 
 class TestOasesSaysWhatARunDoesNotUse:
-    """Ruling 23a: a setting the run does not read gets a notice."""
+    """A setting the run does not read gets a notice."""
 
     @staticmethod
     def _oasn_notices(model, mode):
@@ -3908,6 +4078,47 @@ class TestOasesSaysWhatARunDoesNotUse:
                     if 'OASP(fc=250) changes nothing computed' in n.message
                     ]) == 1
 
+    @pytest.mark.parametrize('deep_level, said', [
+        (0.0, True), (0.009, True), (-5.0, True), (0.01, False),
+        (40.0, False)])
+    def test_a_deep_sheet_depth_without_the_deep_source_is_said(
+            self, deep_level, said):
+        """NOIPAR reads DPSD only under DPLEVDB >= 0.01
+        (oasnun22.f:324-325): both sides of the gate, and a negative level,
+        which disables the sheet too."""
+        hits = [m for m in self._oasn_notices(
+            OASN(surface_noise_level_dB=40.0, deep_noise_level_dB=deep_level,
+                 deep_source_depth=30.0), RunMode.COVARIANCE)
+            if 'deep_source_depth=30) is not used' in m]
+        assert bool(hits) is said
+        assert not [m for m in self._oasn_notices(
+            OASN(surface_noise_level_dB=40.0, deep_noise_level_dB=deep_level),
+            RunMode.COVARIANCE) if 'deep_source_depth' in m]
+
+    @staticmethod
+    def _oass_notices(mode, **knobs):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            return [n.message for n in uacpy.OASS(
+                correlation_length=10.0, verbose=False, **knobs).run_settings(
+                make_pekeris(roughness=0.5),
+                Source(depths=50.0, frequencies=100.0),
+                Receiver(depths=[20.0, 40.0],
+                         ranges=np.linspace(200.0, 2000.0, 10)),
+                mode).engine.notices]
+
+    @pytest.mark.parametrize('mode, said', [(RunMode.REVERBERATION, True),
+                                            (RunMode.COVARIANCE, False)])
+    def test_oass_gains_off_the_covariance_run_are_said(self, mode, said):
+        """OASS applies the element gains in REVCOV alone
+        (oassun26.f:1056, option 'a')."""
+        hits = [m for m in self._oass_notices(mode,
+                                              receiver_gains_dB=[0.0, 20.0])
+                if 'receiver_gains_dB=...) is not used' in m]
+        assert bool(hits) is said
+        assert not [m for m in self._oass_notices(mode)
+                    if 'receiver_gains_dB' in m]
+
 
 class TestTheRoughnessNoticeTakesTheMediumAboveTheInterface:
     """The Rayleigh parameter's wavenumber is that of the medium the
@@ -3931,7 +4142,7 @@ class TestTheRoughnessNoticeTakesTheMediumAboveTheInterface:
                              ids=['seafloor', 'below-the-layer'])
     def test_the_speed_is_the_layer_above(self, offset, speed):
         from uacpy.io.oases_writer import oass_bottom_interfaces
-        from uacpy.models.oases._common import _roughness_notice
+        from uacpy.models.oases._programs import _roughness_notice
         from uacpy.sonar.scattering import _non_perturbative_roughness_notice
         env = self._env()
         first_bottom, _ = oass_bottom_interfaces(env)
@@ -3989,3 +4200,144 @@ class TestABoundaryWithoutADeckSpellingIsRefusedBeforeTheRun:
         settings = self._call('OASR', make_pekeris(surface=self.RIGID),
                               'run_settings', tmp_path)
         assert settings.engine is not None
+
+
+class TestTheDeckWritersRefusalsComeBeforeTheRun:
+    """What an OASES deck writer refuses — an option letter its program
+    does not test or whose input it never writes, a frequency-contour letter
+    on one frequency, a range axis or receiver depths the deck cannot carry,
+    an OASR line without its table letter or with two field parameters, a
+    receiver array the gains do not fit, a noise-block wavenumber total past
+    NP — is refused by the model's stage 3 too, through the writer's own
+    ``check_<program>_deck_inputs``, so ``validate_inputs()`` and
+    ``run_settings()`` refuse what ``run()`` refuses (DEV.md §2.2). The
+    receiver grids are equispaced in range unless the case is about the
+    range axis, so nothing else is refused."""
+
+    _RANGES = np.linspace(200.0, 2000.0, 10)
+    CASES = [
+        ('OAST', dict(options='K T J q'), None, None,
+         ConfigurationError, r"\['q'\] are not option letters"),
+        ('OAST', dict(options='K T J' + ' ' * 40 + 'A'), None, None,
+         ConfigurationError, 'over the 40 GETOPT reads'),
+        ('OAST', dict(options='K T J o'), None, None,
+         ConfigurationError, "option 'o' plots contours"),
+        ('OAST', {}, [10.0, 10.004, 50.0], None,
+         ConfigurationError, 'both write as 10.00 m'),
+        ('OASP', dict(options='K J E'), None, None,
+         UnsupportedFeatureError, r"option letter\(s\) \['E'\]"),
+        ('OASP', {}, None, [500.0, 700.0, 1500.0, 4000.0],
+         ConfigurationError, 'uniform range axis'),
+        ('OASP', dict(dip_angle_deg=30.0), None, None,
+         ConfigurationError, 'dip_angle_deg=30.0 is only read'),
+        ('OASN', dict(surface_noise_level_dB=60.0, n_wavenumbers=30000),
+         None, None, ConfigurationError, 'three-band total'),
+        ('OASN', dict(surface_noise_level_dB=60.0,
+                      receiver_gains_dB=[0.0, 20.0]),
+         [10.0, 20.0, 50.0], None,
+         ConfigurationError, 'receiver_gains_dB has 2 entries'),
+        ('OASR', dict(options='N'), None, None,
+         ConfigurationError, "has no 'T'"),
+        ('OASR', dict(options='N S T'), None, None,
+         ConfigurationError, '2 field parameters'),
+        ('OASR', dict(options='N T C'), None, None,
+         ConfigurationError, "option 'C' plots contours"),
+        ('OASS', dict(correlation_length=10.0, options='r q'), None, None,
+         ConfigurationError, r"\['q'\] are not option letters"),
+        ('OASS', dict(correlation_length=10.0,
+                      receiver_gains_dB=[0.0, 20.0]),
+         [10.0, 20.0, 50.0], None,
+         ConfigurationError, 'receiver_gains_dB has 2 entries'),
+    ]
+    _MODES = {'OASR': RunMode.REFLECTION, 'OASS': RunMode.REVERBERATION}
+
+    @pytest.mark.parametrize('how', ['validate_inputs', 'run_settings'])
+    @pytest.mark.parametrize('name, knobs, depths, ranges, error, match',
+                             CASES)
+    def test_the_preview_refuses_what_the_writer_refuses(
+            self, name, knobs, depths, ranges, error, match, how):
+        model = getattr(uacpy, name)(verbose=False, **knobs)
+        receiver = Receiver(
+            depths=[30.0] if depths is None else depths,
+            ranges=self._RANGES if ranges is None else ranges)
+        with pytest.raises(error, match=match):
+            getattr(model, how)(make_pekeris(roughness=0.5),
+                                Source(depths=50.0, frequencies=100.0),
+                                receiver, self._MODES.get(name))
+
+    def test_a_deck_the_writers_accept_previews(self):
+        # The same carriers with the default knobs pass every preview, so
+        # each case above is refused for its own input alone.
+        for name in ('OAST', 'OASP', 'OASN', 'OASR', 'OASS'):
+            knobs = {'OASN': dict(surface_noise_level_dB=60.0),
+                     'OASS': dict(correlation_length=10.0)}.get(name, {})
+            getattr(uacpy, name)(verbose=False, **knobs).validate_inputs(
+                make_pekeris(roughness=0.5),
+                Source(depths=50.0, frequencies=100.0),
+                Receiver(depths=[10.0, 20.0, 50.0], ranges=self._RANGES),
+                self._MODES.get(name))
+
+
+@pytest.mark.requires_oases
+@pytest.mark.parametrize('name', ['OAST', 'OASP', 'OASN', 'OASS', 'OASSP'])
+def test_a_pinned_phase_speed_window_is_stored_as_floats(name):
+    """Every OASES program with a phase-speed window stores the pinned edges
+    as floats (an integer type passed in is not kept), so the records the
+    six write compare alike."""
+    knobs = {'OASS': dict(correlation_length=10.0),
+             'OASSP': dict(correlation_length=10.0)}.get(name, {})
+    model = getattr(uacpy, name)(c_low=np.int64(1400), c_high=np.int64(3000),
+                                 verbose=False, **knobs)
+    assert type(model.c_low) is float and type(model.c_high) is float
+
+
+class TestAnOasesSwitchIsABool:
+    """A switch read by truthiness would take a text read from a file
+    ('no') or a number as True, so every OASES switch takes True or False
+    (None where unset means "derived"), NumPy bools included, and refuses
+    anything else by name (models/_knobs.boolean_knob)."""
+
+    _CASES = [('OAST', 'compute_contour', {}),
+              ('OAST', 'compute_depth_average', {}),
+              ('OAST', 'complex_contour', {}),
+              ('OASS', 'multiple_scattering', dict(correlation_length=10.0)),
+              ('OASSP', 'scattered_only', dict(correlation_length=10.0))]
+
+    @pytest.mark.parametrize('name, knob, base', _CASES)
+    @pytest.mark.parametrize('bad', ['no', 1, 0.0])
+    def test_a_switch_that_is_not_a_bool_is_refused_by_name(self, name, knob,
+                                                            base, bad):
+        with pytest.raises(ConfigurationError,
+                           match=rf'{name}: {knob} must be True'):
+            getattr(uacpy, name)(verbose=False, **base, **{knob: bad})
+
+    @pytest.mark.requires_oases
+    @pytest.mark.parametrize('name, knob, base', _CASES)
+    def test_a_numpy_bool_switch_is_taken(self, name, knob, base):
+        # compute_contour=True is refused for its own reason (no contour
+        # file is read), so False is the value every switch takes.
+        model = getattr(uacpy, name)(verbose=False, **base,
+                                     **{knob: np.bool_(False)})
+        assert not getattr(model, knob)
+
+
+# ── the OASES licence notice ──────────────────────────────────────────────────
+
+@pytest.mark.requires_oases
+def test_the_oases_licence_notice_warns_once_per_process(monkeypatch):
+    """The licence notice is a ProvenanceWarning the first time an OASES
+    engine is built in a process, and silent for every later one, OAST or
+    another OASES program alike (one source, ``oases``)."""
+    from uacpy.models import base as models_base
+    from uacpy.models.oases import OASR, OAST
+    monkeypatch.setattr(models_base, '_WARNED_MODEL_PROVENANCE', set())
+
+    def licence_notices(cls):
+        with recorded_warnings() as rec:
+            cls()
+        return [w for w in rec if issubclass(w.category, ProvenanceWarning)
+                and 'OASES' in str(w.message)]
+
+    assert len(licence_notices(OAST)) == 1
+    assert licence_notices(OAST) == []
+    assert licence_notices(OASR) == []

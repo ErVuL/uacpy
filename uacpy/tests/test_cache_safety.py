@@ -179,7 +179,7 @@ def test_the_seaice_npz_round_trips_nan_and_dtype(cache):
     np.savez_compressed(cache / 'seaice' / seaice_local.INDEX_FILE,
                         N=grid, S=south,
                         years=np.array([2019, 2023], np.int32))
-    back = seaice_local.sea_ice_grid(3, hemi='N').concentration
+    back = seaice_local.fetch_sea_ice_grid(3, hemi='N').concentration
     assert back.dtype == np.float32
     assert np.array_equal(back, grid[2], equal_nan=True)
     assert np.isnan(back[0, 0])
@@ -187,7 +187,7 @@ def test_the_seaice_npz_round_trips_nan_and_dtype(cache):
 
 # ── staging must not follow a pre-placed symlink ─────────────────────────────
 
-def test_a_symlink_at_the_old_staging_name_does_not_redirect_the_write(
+def test_a_symlink_at_the_part_file_name_does_not_redirect_the_write(
         tmp_path):
     """The pre-placed ``<out>.part`` link must be left untouched: the content
     lands in the cache, the victim file outside it keeps its bytes, and the

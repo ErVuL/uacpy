@@ -31,6 +31,11 @@ OUT = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
            or Path(__file__).parent / 'output')
 OUT.mkdir(parents=True, exist_ok=True)
 
+# Parameters: the phased array's steering, and the directional source's tilt,
+# beamwidth and sidelobe floor
+STEER_DEG = 5.0
+TILT_DEG, BEAMWIDTH_DEG, FLOOR_DB = 20.0, 24.0, -40.0
+
 
 bathymetry = np.array([[0, 100], [10000, 150], [20000, 300], [30000, 500]])
 env = uacpy.Environment(
@@ -41,8 +46,7 @@ env = uacpy.Environment(
         bathymetry[:, 0].astype(float),
         sound_speed=np.array([1600, 1650, 1700, 1750]),   # hardening
         density=np.array([1.5, 1.7, 1.9, 2.1]),
-        attenuation=np.array([0.8, 0.6, 0.4, 0.3]),       # less lossy
-        acoustic_type='half-space'),
+        attenuation=np.array([0.8, 0.6, 0.4, 0.3])),       # less lossy
     absorption=uacpy.Thorp(),
 )
 source = uacpy.Source(depths=75.0, frequencies=100.0)
@@ -60,20 +64,14 @@ cerveny = uacpy.Bellhop(
     r_loop=10000.0, n_image=2, ib_win=4, beam_shift=True).run(
     env, source, receiver)
 
-# Geometry lives on the Source, not the model: same Bellhop, different source.
-# 'line' is an infinite coherent line source (Cartesian spreading) rather than
-# a point source (cylindrical).
+# Line source: geometry lives on the Source (Cartesian spreading, not cylindrical)
 line = uacpy.Bellhop(backend='fortran', beam_type='B', n_beams=500).run(
     env, uacpy.Source(depths=source.depths, frequencies=source.frequencies,
                       source_type='line'),
     receiver)
 
-# Three source depths in ONE binary call — the Bellhop binary loops the source
-# axis natively. The shelf is 100 m deep at r=0, so every source must sit in
-# the water column there. The default n_beams lets Bellhop count the beams itself
-# (angleMod.f90:44-50): the larger of 0.3·r·f/c0 at the farthest receiver
-# (1800 at 30 km and 300 Hz) and π/atan(D/(10·r)), which keeps each beam thin
-# against the water depth (about 1900 for the 500 m end of the shelf).
+# Three source depths in ONE binary call (all inside the 100 m water at r = 0);
+# the default n_beams lets Bellhop count the beams (docs/models/bellhop.md §5)
 array_source = uacpy.Source(depths=[20.0, 50.0, 80.0], frequencies=300.0)
 multi = uacpy.Bellhop(backend='fortran', launch_angles_deg=(-85, 85)).run(
     env, array_source, receiver)
@@ -88,15 +86,8 @@ for depth in multi.coords['source_depth']:
     print(f"    source depth {depth:5.1f} m → median TL "
           f"{np.median(finite):.1f} dB")
 
-# The engines are linear in the source amplitude, so the field is also a
-# vertical array: superpose(weights) returns one complex Field holding
-# Σ wᵢ·pᵢ over the sources. The weight exp(-i·k·n·d·sinθ) on the n-th element
-# cancels the path-length lead n·d·sinθ of a ray launched at θ (positive
-# downward, like Bellhop's launch angle), so the three unit sources add in
-# phase along that direction. At 300 Hz the 30 m spacing is nearly 6 λ, so
-# the same alignment recurs every asin(λ/d) ≈ 10°: the array's directivity is
-# a comb of lobes shifted by θ, not the single beam a λ/2 pair would steer.
-STEER_DEG = 5.0
+# Phased array: superpose(weights) sums wᵢ·pᵢ; exp(-i·k·n·d·sinθ) steers it θ
+# down (d ≈ 6 λ at 300 Hz, so grating lobes recur every ≈10°, arrays.md §2)
 array_depths = multi.coords['source_depth']
 c_at_array = env.ssp.eval(depth=float(array_depths.mean())).value
 k_at_array = 2 * np.pi * 300.0 / c_at_array
@@ -113,26 +104,14 @@ rays = uacpy.Bellhop(backend='fortran', beam_type='g', n_beams=50,
                      beam_shift=True).run(
     env, source, receiver, run_mode=uacpy.RunMode.RAYS)
 
-# A beam pattern is an (angle_deg, level_dB re peak) table. The angle axis is
-# Bellhop's launch declination α, so POSITIVE IS DOWNWARD (ray2D(1)%t =
-# [COS(α), SIN(α)]/c, bellhop.f90:453, over a depth axis that increases
-# downward): this beam is tilted below the horizontal, aimed down the shelf.
-#
-# A projector is specified by its beamwidth, and beam_pattern is an angular
-# weighting on the launch amplitude, so the table is a main lobe BEAMWIDTH wide
-# between its -3 dB points with the nulls and sidelobes a smooth lobe implies.
-# sinc is -3 dB at 0.442946, so that constant sets the width; the nulls are
-# true zeros, so the levels are floored to keep the table finite.
-TILT_DEG, BEAMWIDTH_DEG, FLOOR_DB = 20.0, 24.0, -40.0
+# Directional source: a sinc lobe BEAMWIDTH wide between its -3 dB points,
+# tilted TILT_DEG below the horizontal (positive angles point down,
+# docs/guide/source-receiver.md §5)
 pattern_angles = np.linspace(-90.0, 90.0, 721)
 lobe = 0.442946 * (pattern_angles - TILT_DEG) / (0.5 * BEAMWIDTH_DEG)
 pattern_levels = 20.0 * np.log10(
     np.maximum(np.abs(np.sinc(lobe)), 10.0 ** (FLOOR_DB / 20.0)))
-# The table has to cover every launch angle α spans. Bellhop clamps the table
-# index but not the interpolation weight (bellhop.f90:269-274), so a table that
-# stops short is EXTRAPOLATED on linear amplitude — the outer beams come back
-# louder than declared and phase-inverted — and uacpy refuses the run rather
-# than let that reach the field.
+# the table covers every launch angle (a shorter one is refused)
 directional_source = uacpy.Source(
     depths=source.depths, frequencies=source.frequencies,
     beam_pattern=np.column_stack([pattern_angles, pattern_levels]))
@@ -208,9 +187,8 @@ fig.savefig(OUT / 'example_04_superposed_array.png', dpi=150,
             bbox_inches='tight')
 plt.close(fig)
 
-# The directivity beside the field it produces. The polar axes are oriented
-# like the TL panels next to them — 0° along increasing range, positive angles
-# downward — so the lobe points at the water it ensonifies.
+# The directivity beside the field it produces (polar axes oriented like the
+# TL panels: 0° along range, positive angles down)
 fig = plt.figure(figsize=(18, 5.5))
 directional_source.plot_beam_pattern(
     ax=fig.add_subplot(1, 3, 1, projection='polar'),
@@ -222,10 +200,8 @@ uacpy.plot.plot_field(gaussian, omni_ax, env=env, show_colorbar=False,
 dir_ax = fig.add_subplot(1, 3, 3)
 uacpy.plot.plot_field(directional, dir_ax, env=env, show_colorbar=False,
                  title="Directional source\n(.sbp, RunType(3:3) = '*')")
-# Room for the two-line panel titles: add_subplot fills more of the figure than
-# plt.subplots leaves, so the default top margin puts the suptitle through them.
-# This has to come BEFORE the colorbar: the bar takes its space from the panels
-# as they stand, and a later subplots_adjust moves the panels back over it.
+# room for the two-line titles; before the colorbar, which takes its space
+# from the panels as they stand
 fig.subplots_adjust(top=0.74)
 uacpy.plot.shared_colorbar(fig, (omni_ax, dir_ax), label='TL (dB)')
 fig.suptitle('Source directivity shapes the field', fontsize='x-large',

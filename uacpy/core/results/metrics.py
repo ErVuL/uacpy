@@ -33,7 +33,7 @@ depths are not the question.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field as _dataclass_field
 from typing import Optional, Tuple
 
 import warnings
@@ -42,6 +42,9 @@ import numpy as np
 
 from uacpy.core.acoustics.levels import no_energy_mask
 from uacpy.core.results.field import Field
+from uacpy.core.results._base import (_window_pair, joint_model_source,
+                                     model_source_id_attr, saved_model_source,
+                                     source_ids)
 from uacpy.core.exceptions import (ConfigurationError, FallbackWarning,
                                    ValidityWarning)
 from uacpy.core._export import ExportRecord
@@ -61,14 +64,22 @@ def _warn_no_energy_cells(n: int, fname: str) -> None:
 
 
 def _resolve_window(
-    coords: np.ndarray, window: Optional[Tuple[float, float]]
+    coords: np.ndarray, window: Optional[Tuple[float, float]], who: str,
+    name: str
 ) -> np.ndarray:
-    """Boolean mask selecting ``coords`` inside ``window`` (inclusive).
+    """Boolean mask selecting ``coords`` inside ``window`` (inclusive),
+    read as every ``window`` on a result reads its pair (:func:`_window_pair`:
+    either end ``None`` leaves it open, an inverted pair is refused).
     ``window=None`` returns an all-True mask."""
     if window is None:
         return np.ones_like(coords, dtype=bool)
-    lo, hi = window
-    return (coords >= lo) & (coords <= hi)
+    lo, hi = _window_pair(who, name, window)
+    keep = np.ones_like(coords, dtype=bool)
+    if lo is not None:
+        keep &= coords >= lo
+    if hi is not None:
+        keep &= coords <= hi
+    return keep
 
 
 #: Fraction of an axis' own smallest cell within which two samples are one
@@ -275,7 +286,7 @@ def _tl_fields(field, reference, range_window, depth_window, fname):
         shape = [1] * tl_field.ndim
         shape[i] = values.size
         region = region & _resolve_window(
-            values, windows[axis]).reshape(shape)
+            values, windows[axis], fname, f"{axis}_window").reshape(shape)
     for axis, window in windows.items():
         if window is not None and axis not in field.coords:
             raise ConfigurationError(
@@ -339,9 +350,12 @@ def tl_rmse(
         real dB arrays of one shape. A Field on a frequency or time axis
         raises; a Field and an array together raise.
     range_window : (float, float), optional
-        ``(rmin, rmax)`` (m) inclusive. Defaults to all ranges. Fields only.
+        ``(rmin, rmax)`` (m) inclusive, either end ``None`` to leave it open
+        (an inverted pair is refused), as every ``window`` on a result.
+        Defaults to all ranges. Fields only.
     depth_window : (float, float), optional
-        ``(zmin, zmax)`` (m) inclusive. Defaults to all depths. Fields only.
+        ``(zmin, zmax)`` (m) inclusive, read the same way. Defaults to all
+        depths. Fields only.
 
     Returns
     -------
@@ -370,9 +384,10 @@ def tl_max_error(
         Two TL Fields of one ``kind``, or two real dB arrays of one shape
         (see :func:`tl_rmse`).
     range_window : (float, float), optional
-        ``(rmin, rmax)`` (m) inclusive; Fields only.
+        ``(rmin, rmax)`` (m) inclusive, either end ``None`` to leave it
+        open; Fields only.
     depth_window : (float, float), optional
-        ``(zmin, zmax)`` (m) inclusive; Fields only.
+        ``(zmin, zmax)`` (m) inclusive, read the same way; Fields only.
     """
     diff, kept = _tl_pair(field, reference, range_window, depth_window,
                           fname='tl_max_error')
@@ -398,9 +413,10 @@ def tl_bias(
         Two TL Fields of one ``kind``, or two real dB arrays of one shape
         (see :func:`tl_rmse`).
     range_window : (float, float), optional
-        ``(rmin, rmax)`` (m) inclusive; Fields only.
+        ``(rmin, rmax)`` (m) inclusive, either end ``None`` to leave it
+        open; Fields only.
     depth_window : (float, float), optional
-        ``(zmin, zmax)`` (m) inclusive; Fields only.
+        ``(zmin, zmax)`` (m) inclusive, read the same way; Fields only.
     """
     diff, kept = _tl_pair(field, reference, range_window, depth_window,
                           fname='tl_bias')
@@ -410,22 +426,29 @@ def tl_bias(
 def _rmse_on_coarser_shared_axis(r_a, tl_a, r_b, tl_b, fname: str) -> float:
     """RMS of ``tl_a - tl_b`` (dB) on the coarser of two increasing range
     axes clipped to their shared span, each curve read there by
-    ``np.interp``; no-energy cells are NaN (counted by a FallbackWarning)
-    and drop out with the other non-finite cells. ``nan`` when the axes
-    share no range or no finite cell."""
-    n_marker = int(np.count_nonzero(no_energy_mask(tl_a))
-                   + np.count_nonzero(no_energy_mask(tl_b)))
-    _warn_no_energy_cells(n_marker, fname)
-    tl_a = np.where(no_energy_mask(tl_a), np.nan, tl_a)
-    tl_b = np.where(no_energy_mask(tl_b), np.nan, tl_b)
-
+    ``np.interp``; no-energy cells are NaN (those the interpolation reads
+    counted by a FallbackWarning) and drop out with the other non-finite
+    cells. ``nan`` when the axes share no range or no finite cell."""
     def _spacing(r):
         return float(np.median(np.diff(r))) if r.size > 1 else float('inf')
     common = r_a if _spacing(r_a) >= _spacing(r_b) else r_b
     common = common[(common >= max(r_a[0], r_b[0]))
                     & (common <= min(r_a[-1], r_b[-1]))]
+
+    def _markers_read(r, tl):
+        # np.interp returns a sample a point falls on as it is, and reads
+        # the next sample only for a point strictly between two.
+        j = np.clip(np.searchsorted(r, common, side='right') - 1,
+                    0, r.size - 1)
+        between = (common > r[j]) & (j + 1 < r.size)
+        read = np.unique(np.concatenate([j, j[between] + 1]))
+        return int(np.count_nonzero(no_energy_mask(tl[read])))
+    _warn_no_energy_cells(_markers_read(r_a, tl_a) + _markers_read(r_b, tl_b),
+                          fname)
     if common.size == 0:
         return float('nan')
+    tl_a = np.where(no_energy_mask(tl_a), np.nan, tl_a)
+    tl_b = np.where(no_energy_mask(tl_b), np.nan, tl_b)
     residual = np.interp(common, r_a, tl_a) - np.interp(common, r_b, tl_b)
     finite = np.isfinite(residual)
     return (float(np.sqrt(np.mean(residual[finite] ** 2)))
@@ -608,7 +631,11 @@ def tl_difference(field, reference) -> Field:
     -------
     Field
         ``kind='difference'``, ``unit='dB'``, on ``field``'s axes and pinned
-        coordinates. ``.plot()`` draws it with
+        coordinates, with the ``frequencies`` and ``source_depths`` the two
+        fields share (each unset when they differ) and the engines of both
+        as ``model_source`` — the tuple of their records, or the one record
+        two runs of one engine share — so its figure credits both.
+        ``.plot()`` draws it with
         :func:`uacpy.plot.plot_field_difference` (a diverging map
         symmetric about zero).
     """
@@ -625,7 +652,23 @@ def tl_difference(field, reference) -> Field:
     marker = no_energy_mask(tl_field) | no_energy_mask(tl_reference)
     return Field(data=np.where(marker, np.nan, tl_field - tl_reference),
                  coords=dict(field.coords), pinned=dict(field.pinned or {}),
-                 kind='difference', unit='dB')
+                 kind='difference', unit='dB',
+                 model_source=joint_model_source((field, reference)),
+                 **_shared_identity(field, reference))
+
+
+def _shared_identity(field: Field, reference: Field) -> dict:
+    """The ``frequencies`` and ``source_depths`` two fields share, as
+    constructor keywords of a field derived from both (each left out when
+    the two differ, or neither states it)."""
+    shared = {}
+    for name in ('frequencies', 'source_depths'):
+        mine, theirs = getattr(field, name), getattr(reference, name)
+        if (mine is not None and theirs is not None
+                and np.shape(mine) == np.shape(theirs) and np.size(mine)
+                and np.array_equal(mine, theirs)):
+            shared[name] = np.array(mine, dtype=float)
+    return shared
 
 
 @dataclass(frozen=True, eq=False)
@@ -653,6 +696,12 @@ class FieldStatistics(ExportRecord):
     kinds : tuple of str
         Each field's quantity (``Field.kind``), so the values are read as
         what they are (``'pressure'``: transmission loss).
+    model_source : ModelProvenance or tuple of ModelProvenance, optional
+        The engines of the fields: a record, or a tuple of records for
+        fields of several engines, as :attr:`Field.model_source` holds it,
+        so the figure credits each. ``None`` when no field carries one.
+        :meth:`to_dict` keeps it; :meth:`to_xarray` writes the engines' ids
+        (``attrs['model_source_id']``), as a Field's export does.
     """
 
     labels: Tuple[str, ...]
@@ -661,6 +710,8 @@ class FieldStatistics(ExportRecord):
     rms_dB: np.ndarray
     depth: float
     kinds: Tuple[str, ...]
+    model_source: Optional[object] = _dataclass_field(default=None,
+                                                      repr=False)
 
     _ARRAY_FIELDS = ('mean_dB', 'std_dB', 'rms_dB')
     _XARRAY_FIELDS = {'mean_dB': 'mean_dB', 'std_dB': 'std_dB',
@@ -670,6 +721,8 @@ class FieldStatistics(ExportRecord):
         object.__setattr__(self, 'labels', tuple(str(s) for s in self.labels))
         object.__setattr__(self, 'kinds', tuple(str(s) for s in self.kinds))
         object.__setattr__(self, 'depth', float(self.depth))
+        object.__setattr__(self, 'model_source',
+                           saved_model_source(self.model_source))
         for name in self._ARRAY_FIELDS:
             object.__setattr__(self, name,
                                np.asarray(getattr(self, name), dtype=float))
@@ -692,6 +745,19 @@ class FieldStatistics(ExportRecord):
         return {'field': (np.asarray(self.labels), ''),
                 'other_field': (np.asarray(self.labels), '')}
 
+    def to_xarray(self):
+        """These statistics as an ``xarray.Dataset`` (see
+        :class:`~uacpy.core._export.CarrierExport`), the engines written as
+        their ids in ``attrs['model_source_id']`` (the records themselves
+        do not travel through a file)."""
+        import dataclasses
+        dataset = super(FieldStatistics, dataclasses.replace(
+            self, model_source=None)).to_xarray()
+        ids = source_ids(self.model_source)
+        if ids is not None:
+            dataset.attrs['model_source_id'] = model_source_id_attr(ids)
+        return dataset
+
     def plot(self, **kwargs):
         """Draw these statistics with
         :func:`uacpy.plot.plot_field_statistics`; ``kwargs`` reach it.
@@ -703,8 +769,10 @@ def field_statistics(fields, labels=None, *, depth: float) -> FieldStatistics:
     """Several fields compared at one depth: each one's mean and standard
     deviation along range, and the pairwise RMS difference between them.
 
-    Each field is cut at ``depth`` (``field.at(depth=depth)``); the mean
-    and standard deviation are over the cut's finite cells that carry
+    Each field is cut at ``depth`` (``field.at(depth=depth)``); a field
+    with no depth axis (a range cut) is used as it is, with a
+    ``FallbackWarning`` when the depth it was read at is not ``depth``. The
+    mean and standard deviation are over the cut's finite cells that carry
     energy (a no-energy cell, the 600 dB marker, is no level). Each
     off-diagonal entry is :func:`tl_rmse_on_shared_ranges` — over the ranges
     both fields computed, on the coarser range axis — and is NaN for a pair
@@ -726,7 +794,8 @@ def field_statistics(fields, labels=None, *, depth: float) -> FieldStatistics:
     Returns
     -------
     FieldStatistics
-        ``.plot()`` draws the two panels.
+        ``.plot()`` draws the two panels; its ``model_source`` is the
+        fields' engines (a record, or the tuple of records of several).
     """
     fname = 'field_statistics'
     if isinstance(fields, dict):
@@ -759,7 +828,21 @@ def field_statistics(fields, labels=None, *, depth: float) -> FieldStatistics:
                 f"{fname}: {name!r} is a {type(f).__name__}, not a Field.")
     means, stds = [], []
     for name, f in kept:
-        cut = f.at(depth=depth)
+        # A range cut (no depth axis) is used as it is, as the pair metric
+        # uses it; ``depth`` then selects none of its cells.
+        if 'depth' in f.coords:
+            cut = f.at(depth=depth)
+        else:
+            cut = f
+            at = cut.pinned.get('depth')
+            if at is None or not np.isclose(float(at), float(depth),
+                                            rtol=1e-6, atol=1e-6):
+                warnings.warn(
+                    f"{fname}: {name!r} has no depth axis (a range cut"
+                    + ("" if at is None else f" read at {float(at):g} m")
+                    + f"), so depth={depth:g} m selects none of its cells; "
+                    f"its statistics are over the cut as given.",
+                    FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
         spread = [axis for axis, values in cut.coords.items()
                   if np.size(values) > 1 and axis != 'range']
         if spread:
@@ -791,7 +874,9 @@ def field_statistics(fields, labels=None, *, depth: float) -> FieldStatistics:
     return FieldStatistics(labels=tuple(name for name, _ in kept),
                            mean_dB=np.array(means), std_dB=np.array(stds),
                            rms_dB=rms, depth=float(depth),
-                           kinds=tuple(f.kind for _, f in kept))
+                           kinds=tuple(f.kind for _, f in kept),
+                           model_source=joint_model_source(
+                               f for _, f in kept))
 
 
 __all__ = ["tl_rmse", "tl_max_error", "tl_bias",

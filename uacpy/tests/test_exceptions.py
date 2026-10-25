@@ -217,10 +217,10 @@ class TestRunNoticesCarryTheirCause:
         from uacpy.models import RAM
         model = RAM(verbose=False, rams_rotation_angle_deg=60.0)
         sink = []
-        model._warn_on_mpirams_only_overrides('mpirams', notices=sink)
+        model._note_settings_the_backend_ignores('mpirams', notices=sink)
         assert len(sink) == 1 and sink[0].category is uacpy.FallbackWarning
         with pytest.warns(uacpy.FallbackWarning, match='ignores these'):
-            model._warn_on_mpirams_only_overrides('mpirams')
+            model._note_settings_the_backend_ignores('mpirams')
 
     def test_a_notice_keeps_its_class_through_pickle_and_copy(self):
         import copy
@@ -325,6 +325,9 @@ class TestErrorMessages:
                                     context="Source"))
         assert "Source depth (100.04 m) exceeds resolvable depth (100 m)" in msg
         assert "Set source depth to ≤ 100 m" in msg
+        # A depth typed in km reads as one far past the bound: the remedy
+        # names the bathymetry too.
+        assert "or check env.bathymetry (depths in metres)." in msg
 
     def test_unsupported_feature_lists_alternatives(self):
         error = UnsupportedFeatureError(
@@ -469,7 +472,7 @@ class TestTypedFormatErrorConvertsParsesOnly:
     ``.bty`` the type reserved for a failed model run."""
 
     def test_a_missing_file_reaches_the_caller_from_the_reader(self, tmp_path):
-        from uacpy.io._fortran_helpers import typed_format_error
+        from uacpy.io._fortran_records import typed_format_error
 
         @typed_format_error
         def read_undecided(path):
@@ -481,7 +484,7 @@ class TestTypedFormatErrorConvertsParsesOnly:
             read_undecided(tmp_path / 'absent.dat')
 
     def test_a_parse_failure_is_converted(self, tmp_path):
-        from uacpy.io._fortran_helpers import typed_format_error
+        from uacpy.io._fortran_records import typed_format_error
 
         @typed_format_error
         def read_with_parse_error(path):
@@ -865,7 +868,7 @@ class TestCapabilityLimitsAreUnsupportedFeatureErrors:
         is needed to reach it."""
         from uacpy.models.bellhop import Bellhop
         with pytest.raises(UnsupportedFeatureError, match='3D'):
-            Bellhop(dimensionality='3D')
+            Bellhop(dimension='3D')
 
     def test_an_unknown_bellhop_backend_stays_a_configuration_error(self):
         """The neighbouring guard in the same ``__init__``: ``'cpu'`` is not a
@@ -1068,7 +1071,7 @@ class TestTypedErrorsReplaceBareOnes:
 
 
 def test_a_timed_out_binary_with_invalid_bytes_raises_the_timeout(tmp_path):
-    """RA-CONTRACT-2: ``TimeoutExpired.stdout`` is raw bytes even under
+    """``TimeoutExpired.stdout`` is raw bytes even under
     ``encoding=``; decoding it strictly turned a timeout into a bare
     ``UnicodeDecodeError`` naming no model. It is decoded with
     ``errors='replace'``, like the pipe."""

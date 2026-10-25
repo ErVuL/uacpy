@@ -1,10 +1,11 @@
 """Frequency-response estimation. Four functions estimate a transfer
-function from one input/output record pair and return an :class:`FRFResult`:
+function from one input/output record pair, or from a 2-D block of them
+averaged (``measurements_axis=``), and return an :class:`FRFResult`:
 :func:`frf_welch` (H1/H2 from Welch spectra, with the coherence), :func:`etfe`
 (the empirical transfer function estimate), :func:`periodic_etfe` (the ETFE
 of the period-averaged records) and :func:`lsfir` (a least-squares FIR fit,
 with order selection). :class:`FRF` is the configuration of one of them, run
-on a record pair or averaged over a block of measurements.
+on a record pair or a block of measurements.
 """
 
 from __future__ import annotations
@@ -17,8 +18,8 @@ import numpy as np
 import scipy.signal as _sig
 from scipy.linalg import get_lapack_funcs, toeplitz
 from uacpy.acoustic_signal._results import PlottedResult
-from uacpy.acoustic_signal.windows import (
-    _DEFAULT_NPERSEG, _default_noverlap, _welch_nperseg,
+from uacpy.acoustic_signal._windows import (
+    _welch_noverlap, _welch_nperseg,
 )
 from uacpy.core.exceptions import (
     ConfigurationError, NumericsWarning, ValidityWarning,
@@ -281,8 +282,9 @@ def _paired_records(x, y, who):
         raise ConfigurationError(
             f"{who}: x and y must be 1-D records; got shapes {x.shape} and "
             f"{y.shape}.",
-            remediation="Pass one measurement, or average a block of them "
-                        "with FRF().compute(x, y, sample_rate).")
+            remediation="Pass one record pair, or pass measurements_axis=, "
+                        "the axis that runs over the measurements, to "
+                        "average a 2-D block of them.")
     if x.shape != y.shape:
         raise ConfigurationError(
             f"{who}: x and y must hold records of the same length; "
@@ -294,10 +296,48 @@ def _paired_records(x, y, who):
     return x, y
 
 
+def _paired_block(x, y, measurements_axis, who):
+    """``x`` and ``y`` as one record pair (1-D, ``measurements_axis``
+    unset) or as a block of record pairs, rows = measurements (2-D, the
+    measurements along ``measurements_axis``), each row a pair
+    :func:`_paired_records` accepts."""
+    if measurements_axis is None:
+        return _paired_records(x, y, who)
+    x = np.asarray(x)
+    y = np.asarray(y)
+    if x.ndim != 2 or y.ndim != 2:
+        raise ConfigurationError(
+            f"{who}: measurements_axis={measurements_axis!r} names the "
+            f"measurements axis of a 2-D block (measurements x samples); got "
+            f"shapes {x.shape} and {y.shape}.",
+            remediation="Pass x and y as 2-D blocks, or leave "
+                        "measurements_axis unset for one record pair.")
+    if (isinstance(measurements_axis, bool)
+            or not isinstance(measurements_axis, numbers.Integral)
+            or not -2 <= measurements_axis <= 1):
+        raise ConfigurationError(
+            f"{who}: measurements_axis={measurements_axis!r} is not an axis "
+            f"of a 2-D block.",
+            remediation="Pass 0 when the rows are the measurements, 1 when "
+                        "the columns are.")
+    x = np.moveaxis(x, measurements_axis, 0)
+    y = np.moveaxis(y, measurements_axis, 0)
+    if x.shape[0] != y.shape[0]:
+        raise ConfigurationError(
+            f"{who}: x and y must have the same number of measurements; "
+            f"got {x.shape[0]} and {y.shape[0]}.")
+    if x.shape[0] == 0:
+        raise ConfigurationError(
+            f"{who}: x and y hold no measurements (zero rows).")
+    for x_i, y_i in zip(x, y):
+        _paired_records(x_i, y_i, who)
+    return x, y
+
+
 def frf_welch(x, y, sample_rate, *, estimator="H1", nperseg=None,
-              noverlap=None, **welch_options):
+              noverlap=None, measurements_axis=None, **welch_options):
     """The H1 or H2 transfer function, and the coherence, from Welch
-    spectra of one input/output record pair.
+    spectra of one input/output record pair or of a block of them.
 
     Dedicated to stationary signals. Under the scipy convention ``Sxy =
     csd(x, y) = E[X*·Y]``::
@@ -314,7 +354,8 @@ def frf_welch(x, y, sample_rate, *, estimator="H1", nperseg=None,
     Parameters
     ----------
     x, y : array_like
-        Input (reference) and output records, 1-D, of one length.
+        Input (reference) and output records, 1-D, of one length; or 2-D
+        blocks of them with ``measurements_axis``.
     sample_rate : float
         Sampling frequency (Hz).
     estimator : {'H1', 'H2'}
@@ -332,6 +373,14 @@ def frf_welch(x, y, sample_rate, *, estimator="H1", nperseg=None,
         record, so the random error of H1 and of the coherence falls (to
         about three quarters of the unoverlapped error on a known FIR
         system).
+    measurements_axis : int, optional
+        Unset, ``x`` and ``y`` are one record pair, 1-D. Given, they are 2-D
+        blocks of record pairs and this is the axis that runs over the
+        measurements (time along the other): the measurements' Welch
+        spectra ``Sxx``, ``Syy`` and ``Sxy`` are averaged first and H1, H2
+        and the coherence formed from the averages, as a two-channel
+        analyser does (Jacobsen & Juhl, *Fundamentals of General Linear
+        Acoustics*, App. B.7.3).
     **welch_options
         Further :func:`scipy.signal.welch` / :func:`scipy.signal.csd`
         keywords (``window``, ``detrend``, ...). ``fs`` and ``scaling`` are
@@ -352,7 +401,7 @@ def frf_welch(x, y, sample_rate, *, estimator="H1", nperseg=None,
             "options — the sample rate is the sample_rate argument, and the "
             "spectral scaling is fixed to 'density' internally (the transfer "
             "function is a spectral ratio, so a common scaling cancels).")
-    x, y = _paired_records(x, y, "frf_welch")
+    x, y = _paired_block(x, y, measurements_axis, "frf_welch")
     sample_rate = require_positive_finite_scalar(
         sample_rate, "frf_welch", "sample_rate", " Hz")
     params = dict(nperseg=nperseg, noverlap=noverlap, **welch_options)
@@ -374,8 +423,8 @@ def _welch_frf(x, y, sample_rate, estimator, params, who):
     window = params.get("window", "hann")
     params["nperseg"] = _welch_nperseg(params.get("nperseg"), window,
                                        x.shape[-1], who)
-    if params.get("noverlap") is None:
-        params["noverlap"] = _default_noverlap(window, params["nperseg"])
+    params["noverlap"] = _welch_noverlap(params.get("noverlap"), window,
+                                         params["nperseg"], who)
     freqs, Pxx = _sig.welch(x, sample_rate, scaling="density", **params)
     _, Pyy = _sig.welch(y, sample_rate, scaling="density", **params)
     # ``Pxy`` holds csd(y, x) = Syx = conj(Sxy); the H1 expression
@@ -400,9 +449,9 @@ def _welch_frf(x, y, sample_rate, estimator, params, who):
                      coherence=coh)
 
 
-def etfe(x, y, sample_rate):
+def etfe(x, y, sample_rate, *, measurements_axis=None):
     """The empirical transfer function estimate ``rfft(y) / rfft(x)`` of one
-    input/output record pair.
+    input/output record pair, or the averaged estimate of a block of them.
 
     The ETFE is unbiased but **not consistent**: it spends one complex
     datum per frequency bin, so its variance does not fall as the record
@@ -416,9 +465,18 @@ def etfe(x, y, sample_rate):
     Parameters
     ----------
     x, y : array_like
-        Input (reference) and output records, 1-D, of one length.
+        Input (reference) and output records, 1-D, of one length; or 2-D
+        blocks of them with ``measurements_axis``.
     sample_rate : float
         Sampling frequency (Hz).
+    measurements_axis : int, optional
+        Unset, ``x`` and ``y`` are one record pair, 1-D. Given, they are 2-D
+        blocks of record pairs and this is the axis that runs over the
+        measurements (time along the other): the estimate is
+        ``Σ X*·Y / Σ |X|²`` over the measurements, the averaged transient
+        estimate of Jacobsen & Juhl, *Fundamentals of General Linear
+        Acoustics*, App. B.6.2 (the mean of the ratios ``Y/X`` is not it;
+        see :func:`_pooled_etfe`).
 
     Returns
     -------
@@ -429,19 +487,20 @@ def etfe(x, y, sample_rate):
         :func:`periodic_etfe`'s at ``period=nperseg``): the ETFE spends one
         raw rfft bin per frequency, so its grid is set by the record length.
     """
-    x, y = _paired_records(x, y, "etfe")
+    x, y = _paired_block(x, y, measurements_axis, "etfe")
     sample_rate = require_positive_finite_scalar(
         sample_rate, "etfe", "sample_rate", " Hz")
-    X = np.fft.rfft(x)
-    Y = np.fft.rfft(y)
-    freqs = np.fft.rfftfreq(x.size, d=1 / sample_rate)
-    tf = _etfe_divide(Y, X, "etfe")
+    X = np.fft.rfft(x, axis=-1)
+    Y = np.fft.rfft(y, axis=-1)
+    freqs = np.fft.rfftfreq(x.shape[-1], d=1 / sample_rate)
+    tf = (_etfe_divide(Y, X, "etfe") if x.ndim == 1
+          else _pooled_etfe(X, Y, "etfe"))
     return FRFResult(freqs, tf, method="etfe")
 
 
-def periodic_etfe(x, y, sample_rate, *, period):
-    """The ETFE of one input/output record pair averaged over whole periods
-    of a periodic excitation.
+def periodic_etfe(x, y, sample_rate, *, period, measurements_axis=None):
+    """The ETFE of one input/output record pair (or of a block of them)
+    averaged over whole periods of a periodic excitation.
 
     Coherently averaging the *time records* over whole periods (not their
     spectra) is what buys back the consistency the raw :func:`etfe` lacks:
@@ -451,27 +510,36 @@ def periodic_etfe(x, y, sample_rate, *, period):
     Parameters
     ----------
     x, y : array_like
-        Input (reference) and output records, 1-D, of one length.
+        Input (reference) and output records, 1-D, of one length; or 2-D
+        blocks of them with ``measurements_axis``.
     sample_rate : float
         Sampling frequency (Hz).
     period : int
         The excitation's period in samples, a whole number of at least 1
         (2.5, ``True`` or ``'64'`` is refused); the frequency grid is its
         rfft grid, ``k * sample_rate / period`` up to Nyquist.
+    measurements_axis : int, optional
+        Unset, ``x`` and ``y`` are one record pair, 1-D. Given, they are 2-D
+        blocks of record pairs and this is the axis that runs over the
+        measurements (time along the other): each measurement is
+        period-averaged, then the estimate is ``Σ X*·Y / Σ |X|²`` over the
+        measurements, as :func:`etfe` forms it (Jacobsen & Juhl, App.
+        B.6.2).
 
     Returns
     -------
     FRFResult
         ``method='periodic_etfe'``.
     """
-    x, y = _paired_records(x, y, "periodic_etfe")
+    x, y = _paired_block(x, y, measurements_axis, "periodic_etfe")
     sample_rate = require_positive_finite_scalar(
         sample_rate, "periodic_etfe", "sample_rate", " Hz")
     period = _whole_period(period, "periodic_etfe")
-    X = np.fft.rfft(_period_average(x, period, "periodic_etfe"))
-    Y = np.fft.rfft(_period_average(y, period, "periodic_etfe"))
+    X = np.fft.rfft(_period_average(x, period, "periodic_etfe"), axis=-1)
+    Y = np.fft.rfft(_period_average(y, period, "periodic_etfe"), axis=-1)
     freqs = np.fft.rfftfreq(period, d=1 / sample_rate)
-    tf = _etfe_divide(Y, X, "periodic_etfe")
+    tf = (_etfe_divide(Y, X, "periodic_etfe") if x.ndim == 1
+          else _pooled_etfe(X, Y, "periodic_etfe"))
     return FRFResult(freqs, tf, method="periodic_etfe")
 
 
@@ -514,9 +582,9 @@ def _pooled_etfe(X, Y, who):
 
 
 def lsfir(x, y, sample_rate, *, order, n_samples=None, max_order=4096,
-          stop_count=50, nperseg=_DEFAULT_NPERSEG):
-    """A least-squares FIR fit of one input/output record pair, with its
-    frequency response.
+          stop_count=50, nperseg=None, measurements_axis=None):
+    """A least-squares FIR fit of one input/output record pair (or of each
+    pair of a block), with its frequency response.
 
     The fit solves the covariance-method normal equations (information
     matrix and vector) for the FIR taps; given a criterion instead of an
@@ -525,7 +593,8 @@ def lsfir(x, y, sample_rate, *, order, n_samples=None, max_order=4096,
     Parameters
     ----------
     x, y : array_like
-        System input (reference) and output, 1-D, of one length.
+        System input (reference) and output, 1-D, of one length; or 2-D
+        blocks of them with ``measurements_axis``.
     sample_rate : float
         Sampling rate in Hz.
     order : int or {'AIC', 'BIC', 'FPE', 'CP'}
@@ -535,14 +604,26 @@ def lsfir(x, y, sample_rate, *, order, n_samples=None, max_order=4096,
         The leading samples the fit uses (``order <= n_samples``); all of
         them when unset.
     max_order : int
-        Highest order a criterion search tries.
+        Highest order a criterion search tries; 4096 by default (uacpy
+        guidance).
     stop_count : int
         A criterion search stops after this many consecutive orders with no
-        improvement.
-    nperseg : int
+        improvement; 50 by default (uacpy guidance).
+    nperseg : int, optional
         The frequency response is evaluated on the rfft grid of ``nperseg``
         samples, so it lines up bin for bin with :func:`frf_welch`, and
-        with :func:`periodic_etfe` at ``period=nperseg``.
+        with :func:`periodic_etfe` at ``period=nperseg``. Unset, it is
+        :func:`frf_welch`'s own: 8192 samples (uacpy guidance), or the
+        whole record when that is shorter. A given one is used as given:
+        any grid samples the FIR's response.
+    measurements_axis : int, optional
+        Unset, ``x`` and ``y`` are one record pair, 1-D. Given, they are 2-D
+        blocks of record pairs and this is the axis that runs over the
+        measurements (time along the other): each pair is fitted on its own
+        (``n_samples`` and ``order`` apply to each) and the result is the
+        mean of their FIR responses, which is linear in each output record;
+        each ``lsfir`` attribute is then a tuple with one entry per
+        measurement, since fits of different orders have no mean.
 
     Returns
     -------
@@ -580,9 +661,21 @@ def lsfir(x, y, sample_rate, *, order, n_samples=None, max_order=4096,
     order longer than the excited band can support reaches easily — a
     100 Hz - 20 kHz sweep at fs = 48 kHz does it at order 512.
     """
-    u, y = _paired_records(x, y, "lsfir")
+    u, y = _paired_block(x, y, measurements_axis, "lsfir")
     sample_rate = require_positive_finite_scalar(
         sample_rate, "lsfir", "sample_rate", " Hz")
+    if u.ndim == 2:
+        results = [lsfir(u_i, y_i, sample_rate, order=order,
+                         n_samples=n_samples, max_order=max_order,
+                         stop_count=stop_count, nperseg=nperseg)
+                   for u_i, y_i in zip(u, y)]
+        per_fit = {name: tuple(getattr(r, name) for r in results)
+                   for name in ("impulse_response", "order", "rcond",
+                                "information_matrix", "information_vector")}
+        return FRFResult(
+            results[0].frequencies,
+            np.mean([r.transfer_function for r in results], axis=0),
+            method="lsfir", criterion=results[0].criterion, **per_fit)
     N = u.size if n_samples is None else int(n_samples)
     if not 1 <= N <= u.size:
         raise ConfigurationError(
@@ -715,9 +808,13 @@ def lsfir(x, y, sample_rate, *, order, n_samples=None, max_order=4096,
     g, rcond = _solve_info_matrices(Minfo, Vinfo, m)
 
     # Frequency response on the nperseg rfft grid, so an lsfir result
-    # lines up bin-for-bin with a welch one, and with a periodic_etfe one whose
-    # period is nperseg ('etfe' uses the full-record grid instead).
-    freqs = np.fft.rfftfreq(int(nperseg), d=1.0 / sample_rate)
+    # lines up bin-for-bin with a welch one (unset, the same segment
+    # frf_welch derives for this record under its default window), and with
+    # a periodic_etfe one whose period is nperseg ('etfe' uses the
+    # full-record grid instead).
+    n_grid = (_welch_nperseg(None, "hann", u.size, "lsfir") if nperseg is None
+              else int(nperseg))
+    freqs = np.fft.rfftfreq(n_grid, d=1.0 / sample_rate)
     _, h = _sig.freqz(g, worN=freqs, fs=sample_rate)
     return FRFResult(freqs, h, method="lsfir", impulse_response=g,
                      order=int(m), criterion=criterion, rcond=rcond,
@@ -812,10 +909,10 @@ class FRF(SettingsRepr):
     each record pair or block :meth:`compute` is given.
 
     The estimation itself is :func:`frf_welch`, :func:`etfe`,
-    :func:`periodic_etfe` and :func:`lsfir`, which take one record pair and
-    return an :class:`FRFResult`; this class holds which one runs and with
-    what settings, and averages it over the measurements of a 2-D block. It
-    keeps no result: every :meth:`compute` returns its own.
+    :func:`periodic_etfe` and :func:`lsfir`, which take one record pair, or
+    a 2-D block of them with ``measurements_axis=``, and return an
+    :class:`FRFResult`; this class holds which one runs and with what
+    settings. It keeps no result: every :meth:`compute` returns its own.
     """
 
     def __init__(self, method="welch", estimator=None, order=None, *,
@@ -859,7 +956,8 @@ class FRF(SettingsRepr):
         **kwargs
             Welch options (``nperseg``, ``noverlap``, ``window``, ...), as on
             :func:`frf_welch`, with its defaults; ``nperseg`` is also the
-            ``'lsfir'`` grid (unset, :func:`lsfir`'s 8192).
+            ``'lsfir'`` grid (unset, the segment :func:`frf_welch` derives:
+            8192 samples, or the whole record when shorter).
 
         A setting the chosen method does not read is refused, naming the
         method that reads it: ``estimator`` and the Welch options are
@@ -934,7 +1032,9 @@ class FRF(SettingsRepr):
             period-averaged first), H1 or H2 and the coherence from the
             averaged Welch spectra for ``'welch'``. For ``'lsfir'``, the
             mean of the measurements' FIR responses, with each ``'lsfir'``
-            attribute a tuple of one entry per measurement.
+            attribute a tuple of one entry per measurement. It is the
+            estimator function's result, a block passed with
+            ``measurements_axis=0``.
         """
         method, period, params = self.method, self.period, dict(self.params)
         estimator = "H1" if self.estimator is None else self.estimator
@@ -943,76 +1043,14 @@ class FRF(SettingsRepr):
         fit_options = {name: value for name, value in (
             ("max_order", self.max_order), ("stop_count", self.stop_count),
             ("nperseg", params.get("nperseg"))) if value is not None}
-
-        # Convert inputs to 2D arrays (rows = measurements)
-        x = np.asarray(x)
-        y = np.asarray(y)
-        single_measurement = x.ndim == 1
-        if x.ndim == 1:
-            x = x.reshape(1, -1)
-        if y.ndim == 1:
-            y = y.reshape(1, -1)
-        if x.shape[0] != y.shape[0]:
-            raise ConfigurationError(
-                f"FRF.compute: x and y must have the same number of measurements; "
-                f"got x.shape[0]={x.shape[0]}, y.shape[0]={y.shape[0]}."
-            )
-        if x.shape[0] == 0:
-            raise ConfigurationError(
-                "FRF.compute: x and y hold no measurements (zero rows)")
-        # Every estimator pairs x[n] with y[n] sample by sample, so the
-        # records must match: refused here once, for the whole block.
-        if x.shape != y.shape:
-            raise ConfigurationError(
-                f"FRF.compute: x and y must hold records of the same length; "
-                f"got {x.shape[1]} and {y.shape[1]} samples.",
-                remediation="Trim both records to a common span before "
-                            "computing the FRF.")
-        sample_rate = require_positive_finite_scalar(
-            sample_rate, "FRF.compute", "sample_rate", " Hz")
-
-        if single_measurement:
-            x_1, y_1 = x[0], y[0]
-            if method == "welch":
-                return frf_welch(x_1, y_1, sample_rate, estimator=estimator,
-                                 **params)
-            if method == "etfe":
-                return etfe(x_1, y_1, sample_rate)
-            if method == "periodic_etfe":
-                return periodic_etfe(x_1, y_1, sample_rate, period=period)
-
-        if method == "lsfir":
-            results = [lsfir(x_i, y_i, sample_rate, order=order,
-                             n_samples=x_i.size, **fit_options)
-                       for x_i, y_i in zip(x, y)]
-            if single_measurement:
-                return results[0]
-            # Each row's FIR response is linear in its output record, so the
-            # block's response is the mean of the rows' responses, all on the
-            # nperseg rfft grid.
-            per_fit = {name: tuple(getattr(r, name) for r in results)
-                       for name in ("impulse_response", "order", "rcond",
-                                    "information_matrix",
-                                    "information_vector")}
-            return FRFResult(
-                results[0].frequencies,
-                np.mean([r.transfer_function for r in results], axis=0),
-                method=method, criterion=results[0].criterion, **per_fit)
-
-        # A block: the measurements' spectra are averaged first and the
-        # transfer function formed from the averages (_welch_frf,
-        # _pooled_etfe), on the grid every row shares — the nperseg rfft grid
-        # for 'welch', the period's for 'periodic_etfe', the full-record one for
-        # 'etfe'.
-        for x_i, y_i in zip(x, y):
-            _paired_records(x_i, y_i, "FRF.compute")
+        # One record pair, or a 2-D block with the measurements on its rows:
+        # the estimator functions take both and average a block themselves.
+        block = {} if np.ndim(x) == 1 else {"measurements_axis": 0}
         if method == "welch":
-            return _welch_frf(x, y, sample_rate, estimator, params,
-                              "FRF.compute")
+            return frf_welch(x, y, sample_rate, estimator=estimator, **block,
+                             **params)
+        if method == "etfe":
+            return etfe(x, y, sample_rate, **block)
         if method == "periodic_etfe":
-            x = _period_average(x, period, "FRF.compute")
-            y = _period_average(y, period, "FRF.compute")
-        freqs = np.fft.rfftfreq(x.shape[1], d=1 / sample_rate)
-        tf = _pooled_etfe(np.fft.rfft(x, axis=-1), np.fft.rfft(y, axis=-1),
-                          "FRF.compute")
-        return FRFResult(freqs, tf, method=method)
+            return periodic_etfe(x, y, sample_rate, period=period, **block)
+        return lsfir(x, y, sample_rate, order=order, **block, **fit_options)

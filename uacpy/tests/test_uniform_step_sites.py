@@ -77,3 +77,63 @@ def test_each_site_follows_the_one_tolerance(site, tmp_path, monkeypatch):
         _call(site, tmp_path)
     monkeypatch.setattr(_validate, 'UNIFORM_STEP_RTOL', 1e-3)
     _call(site, tmp_path)
+
+
+# ── the one decider ───────────────────────────────────────────────────────────
+
+class TestOneUniformStepDecider:
+    """``steps_are_uniform`` decides "are these axis steps equal" for both
+    transforms that ask it (``Field.to_transfer_function``'s time axis and
+    ``uniform_frequency_step``'s frequency axis), at ``UNIFORM_STEP_RTOL``.
+    The axes the package writes pass; an axis with a real step error is
+    refused."""
+
+    #: float64 ``arange`` time axis, 2**23 samples at 96 kHz: step jitter
+    #: 1.16e-9 relative, which a 1e-9 tolerance refused.
+    LONG_TIME = np.arange(2 ** 23) / 96000.0
+    #: 3000 bins of 1/3 Hz from 10 Hz, printed ``%.12g`` as an AT deck writes
+    #: them and read back: step jitter 2.0e-8 relative.
+    DECK_FREQS = np.array([float('%.12g' % (10.0 + i / 3.0))
+                           for i in range(3000)])
+
+    @staticmethod
+    def _jitter(axis):
+        steps = np.diff(axis)
+        return float(np.max(np.abs(steps - steps.mean())) / steps.mean())
+
+    def test_the_constant(self):
+        from uacpy.core._validate import UNIFORM_STEP_RTOL
+        assert UNIFORM_STEP_RTOL == 1e-6
+
+    def test_the_measured_axes_carry_the_jitter_they_were_measured_at(self):
+        assert self._jitter(self.LONG_TIME) > 1e-9
+        assert self._jitter(self.DECK_FREQS) > 1e-8
+
+    def test_a_long_float64_time_axis_transforms(self):
+        from uacpy.core.results import Field
+        trace = Field(data=np.zeros(self.LONG_TIME.size),
+                      coords={'time': self.LONG_TIME},
+                      frequencies=1000.0, kind='pressure')
+        H = trace.to_transfer_function()
+        assert 'frequency' in H.coords
+
+    def test_a_deck_printed_frequency_axis_has_one_step(self):
+        from uacpy.acoustic_signal.channel import uniform_frequency_step
+        assert uniform_frequency_step(self.DECK_FREQS) == pytest.approx(
+            1.0 / 3.0, rel=1e-6)
+
+    def test_a_time_axis_with_a_real_step_error_is_refused(self):
+        t = np.arange(64) / 1000.0
+        t[40:] += 1e-4 / 1000.0          # one step 1e-4 too long
+        from uacpy.core.results import Field
+        trace = Field(data=np.zeros(t.size), coords={'time': t},
+                      frequencies=100.0, kind='pressure')
+        with pytest.raises(ConfigurationError, match='not uniformly spaced'):
+            trace.to_transfer_function()
+
+    def test_a_frequency_axis_with_a_real_step_error_is_refused(self):
+        from uacpy.acoustic_signal.channel import uniform_frequency_step
+        f = np.arange(64) * 0.5 + 10.0
+        f[40:] += 1e-4 * 0.5
+        with pytest.raises(ConfigurationError, match='uniformly spaced'):
+            uniform_frequency_step(f)

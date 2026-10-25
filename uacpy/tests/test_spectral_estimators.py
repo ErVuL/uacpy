@@ -349,11 +349,12 @@ class TestEveryLadderComesFromOneBuilder:
     def test_standard_bands_are_the_bands_sound_exposure_reports_on(
             self, band_type):
         from uacpy.acoustic_signal import standard_bands
+        count = {'n_bands': 30} if band_type == 'linear' else {}
         est = _band_exposure(np.zeros(int(self.FS)), self.FS,
-                             band_type=band_type)
+                             band_type=band_type, **count)
         want = np.column_stack(standard_bands(
             8.9125, 22387.0, band_type=band_type, sample_rate=self.FS,
-            n_bands=30))
+            **count))
         np.testing.assert_array_equal(np.asarray(est.bands), want)
         np.testing.assert_array_equal(est.frequencies, want[:, 1])
 
@@ -385,14 +386,57 @@ class TestEveryLadderComesFromOneBuilder:
         with pytest.raises(ConfigurationError, match='unknown band_type'):
             standard_bands(10.0, 100.0, band_type='fifth_octave')
         with pytest.raises(ConfigurationError,
-                           match='n_bands must be positive'):
+                           match="band_type='linear' cuts the range into "
+                                 "n_bands equal-width bands, and n_bands "
+                                 "was not given"):
             standard_bands(10.0, 100.0, band_type='linear')
+        with pytest.raises(ConfigurationError,
+                           match='n_bands must be positive'):
+            standard_bands(10.0, 100.0, band_type='linear', n_bands=0)
+        assert len(standard_bands(10.0, 100.0, band_type='linear',
+                                  n_bands=1)[1]) == 1
         with pytest.raises(ConfigurationError,
                            match='require freq_min > 0 and freq_max > freq_min'
                            ) as caught:
             standard_bands(100.0, 10.0)
         assert 'Pass a positive freq_min (Hz) below freq_max' in str(
             caught.value)
+
+    @pytest.mark.parametrize('door', ['sound_exposure',
+                                      'probabilistic_sound_exposure',
+                                      'standard_bands'])
+    def test_n_bands_is_the_linear_count_alone(self, door):
+        """``n_bands`` counts the bands of ``'linear'`` only: missing there it
+        is refused (the ladder has no count of its own); given with a
+        standard ladder it changes nothing, and one FallbackWarning says it
+        is not used; unset with one, no notice."""
+        from uacpy import acoustic_signal as S
+        from uacpy.core.exceptions import FallbackWarning
+        x = np.random.default_rng(2).standard_normal(int(2 * self.FS))
+        if door == 'standard_bands':
+            def call(**kw):
+                return np.vstack(S.standard_bands(
+                    20.0, 400.0, sample_rate=self.FS, **kw))
+        else:
+            def call(**kw):
+                r = getattr(S, door)(x, self.FS, freq_min=20.0,
+                                     freq_max=400.0, **kw)
+                return r.pdf if door.startswith('prob') else r.power
+        with pytest.raises(ConfigurationError, match='n_bands was not given'):
+            call(band_type='linear')
+        assert call(band_type='linear', n_bands=4).shape[-1] == 4
+        for ladder in ('decidecade', 'octave'):
+            with recorded_warnings() as quiet:
+                plain = call(band_type=ladder)
+            assert not [w for w in quiet
+                        if issubclass(w.category, FallbackWarning)]
+            with recorded_warnings() as rec:
+                given = call(band_type=ladder, n_bands=5)
+            np.testing.assert_array_equal(given, plain)
+            notes = [w for w in rec if issubclass(w.category, FallbackWarning)]
+            assert len(notes) == 1 and (
+                f"{door}: n_bands=5 is not used: band_type={ladder!r}"
+                in str(notes[0].message))
 
     @pytest.mark.parametrize('nperseg, refused', [(None, False), (2048, False),
                                                   ('default', False),
@@ -428,6 +472,35 @@ class TestEveryLadderComesFromOneBuilder:
         np.testing.assert_array_equal(got.centers, want.centers)
         np.testing.assert_array_equal(got.levels_dB, want.levels_dB)
         assert got.levels_dB.shape[0] == 2 and got.ref == 1.0
+
+    @pytest.mark.parametrize('band_type', ['decidecade', 'octave'])
+    def test_band_levels_take_the_span_sound_exposure_reports_on(
+            self, band_type):
+        """Unset, the span is every band overlapping the grid, both end
+        bands NaN; ``freq_min`` / ``freq_max`` select the bands
+        ``sound_exposure`` reports that span on (20-2000 Hz, inside the
+        4 kHz Nyquist), every one covered (so finite), through the function
+        and the method alike."""
+        import uacpy.acoustic_signal as sig
+        fs = 8000.0
+        x = np.random.default_rng(3).standard_normal(int(4 * fs))
+        est = sig.welch(x, fs, nperseg=4096)
+        whole = sig.band_levels(est.power, est.frequencies,
+                                band_type=band_type)
+        assert np.isnan(whole.levels_dB[0]) and np.isnan(whole.levels_dB[-1])
+        span = sig.band_levels(est.power, est.frequencies,
+                               band_type=band_type, freq_min=20.0,
+                               freq_max=2000.0)
+        exposure = sig.sound_exposure(x, fs, band_type=band_type,
+                                      freq_min=20.0, freq_max=2000.0)
+        np.testing.assert_array_equal(span.centers, exposure.frequencies)
+        assert np.all(np.isfinite(span.levels_dB))
+        inside = np.isin(whole.centers, span.centers)
+        np.testing.assert_array_equal(span.levels_dB,
+                                      whole.levels_dB[inside])
+        via_method = est.band_levels(band_type=band_type, freq_min=20.0,
+                                     freq_max=2000.0)
+        np.testing.assert_array_equal(via_method.levels_dB, span.levels_dB)
 
     def test_band_levels_of_another_statistic_are_refused(self):
         """Band levels integrate a density: a per-bin spectrum (its bins
@@ -494,7 +567,7 @@ class TestEveryLadderComesFromOneBuilder:
         result = band_levels(np.full(f.size, 1e-10), f, ref=ref)
         fig, ax = result.plot()
         try:
-            # The micro prefix appears exactly when the levels are re 1 µPa.
+            # The micro prefix appears exactly when ref is 1 µPa.
             assert ('µPa' in ax.get_ylabel()) == (ref == 1e-6)
             assert len(ax.patches) == result.centers.size
         finally:
@@ -534,6 +607,26 @@ class TestEveryLadderComesFromOneBuilder:
         with pytest.raises(ConfigurationError,
                            match='has no standard band edges'):
             band_levels(np.ones(f.size), f, band_type='linear')
+
+
+@pytest.mark.parametrize('ref, scaling, unit', [
+    (1e-6, 'density', 'dB re 1 µPa²/Hz'),
+    (20e-6, 'density', 'dB re (20 µPa)²/Hz'),
+    (1.0, 'spectrum', 'dB re 1 Pa²'),
+    (2e-7, 'exposure', 'dB re (2e-07 Pa)²·s')])
+def test_a_level_unit_squares_its_whole_reference(ref, scaling, unit):
+    """The unit a result states for its dB levels squares the reference
+    number and unit together, as the plotters caption it: '2e-05 Pa²' is
+    another reference than '(2e-05 Pa)²'; bare only when the number is 1."""
+    from uacpy.acoustic_signal._results import level_unit
+    from uacpy.visualization.plots.signal import _level_unit
+    assert level_unit(ref, scaling) == unit
+    power = {'density': 'Pa²/Hz', 'spectrum': 'Pa²', 'exposure': 'Pa²·s'}
+    assert unit == 'dB re ' + _level_unit(ref, power[scaling])
+    if scaling == 'density':
+        x = np.random.default_rng(0).standard_normal(4000)
+        assert probabilistic_welch(x, 1000.0, ref=ref).units[
+            'level_edges_dB'] == unit
 
 
 class TestPPSDCarriesTheScalingItsLevelsAreStatedAgainst:
@@ -705,12 +798,55 @@ class TestPpsdNoverlap:
         x = self._sig()
         # 0.1 s at 8 kHz: an 800-sample time segment, so nperseg is 800.
         with pytest.raises(ConfigurationError,
-                           match=r"^probabilistic_welch: noverlap=800 is not "
-                                 r"shorter than the Welch segment "
-                                 r"\(nperseg=800 samples\)"):
+                           match=r"^probabilistic_welch: noverlap=800 must be "
+                                 r"from 0 to nperseg - 1 = 799 samples"):
             probabilistic_welch(x, self.FS, segment_duration=0.1, noverlap=800)
         r = probabilistic_welch(x, self.FS, segment_duration=0.1, noverlap=799)
         assert r.frequencies.size == 401
+
+    @pytest.mark.parametrize('name', ['welch', 'spectrogram', 'stft', 'frf',
+                                      'probabilistic_welch'])
+    def test_every_welch_segmentation_takes_an_overlap_inside_the_segment(
+            self, name):
+        """One rule on every Welch segmentation: a negative overlap (gaps
+        scipy runs silently) and one of nperseg or more (scipy's untyped
+        ValueError) are refused typed; 0 and nperseg - 1 run."""
+        import uacpy.acoustic_signal as acs
+        x = self._sig(1)
+        calls = {
+            'welch': lambda ov: acs.welch(x, self.FS, nperseg=256,
+                                          noverlap=ov),
+            'spectrogram': lambda ov: acs.spectrogram(x, self.FS, nperseg=256,
+                                                      noverlap=ov),
+            'stft': lambda ov: acs.stft(x, self.FS, nperseg=256, noverlap=ov),
+            'frf': lambda ov: acs.frf_welch(x, x, self.FS, nperseg=256,
+                                            noverlap=ov),
+            'probabilistic_welch': lambda ov: probabilistic_welch(
+                x, self.FS, segment_duration=0.5, nperseg=256, noverlap=ov),
+        }
+        for bad in (-1, 256):
+            with pytest.raises(ConfigurationError,
+                               match=rf"noverlap={bad} must be from 0 to "
+                                     r"nperseg - 1 = 255 samples"):
+                calls[name](bad)
+        for good in (0, 255):
+            calls[name](good)
+
+    @pytest.mark.parametrize('percent, refused', [
+        (-1.0, True), (0.0, False), (99.0, False), (100.0, True)])
+    def test_the_time_segment_overlap_is_a_percentage_inside_the_segment(
+            self, percent, refused):
+        x = self._sig(2)
+        call = lambda: probabilistic_welch(  # noqa: E731
+            x, self.FS, segment_duration=0.5, nperseg=256,
+            segment_overlap_percent=percent)
+        if refused:
+            with pytest.raises(ConfigurationError,
+                               match=r"segment_overlap_percent=.* must be "
+                                     r"from 0 up to, not including, 100"):
+                call()
+        else:
+            call()
 
     def test_nperseg_resolves_on_the_time_segment(self):
         """Unset: the whole 800-sample time segment, silently (no 4x coarser
@@ -998,21 +1134,30 @@ class TestDecidecadeGuards:
 
 
 class TestSilentZerosAreAnnounced:
-    def test_sel_warns_for_bands_holding_no_fft_bin(self):
-        # 'linear' bands are used as given, so a freq_max above Nyquist produces
-        # whole bands that sum to exactly 0 Pa²·s — indistinguishable from a
-        # measured silence. The octave ladders clamp instead.
+    def test_sel_bands_above_nyquist_are_nan_with_one_warning(self):
+        """'linear' bands are used as given, so a freq_max above Nyquist
+        gives bands the record never sampled: wholly above it (no FFT bin,
+        a sum of exactly 0 that would read as a measured silence) or across
+        it (the sampled part alone). Both are NaN, named in one warning; the
+        octave ladders drop such bands instead. At fs 2 kHz the 583-1067 Hz
+        band crosses the 1 kHz Nyquist and the four above it lie beyond."""
         rng = np.random.default_rng(0)
         x = rng.normal(size=4000)
-        with pytest.warns(UserWarning, match="no FFT bin"):
-            r = _band_exposure(x, 2000.0, band_type='linear', freq_min=100.0, freq_max=3000.0,
-                    n_bands=6)
-        assert np.all(r.power[2:] == 0.0)
-        # Bands entirely below Nyquist stay silent about it.
+        with recorded_warnings() as rec:
+            r = _band_exposure(x, 2000.0, band_type='linear', freq_min=100.0,
+                               freq_max=3000.0, n_bands=6)
+        assert np.isfinite(r.power[0]) and r.power[0] > 0
+        assert np.all(np.isnan(r.power[1:]))
+        notes = [str(w.message) for w in rec if 'above Nyquist' in str(w.message)]
+        assert len(notes) == 1 and '5 of 6 bands' in notes[0]
+        assert '583.3-1067,' in notes[0]
+        # A top band whose upper edge is Nyquist itself is wholly sampled and
+        # measured, and the remedy the warning prints clears it.
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            _band_exposure(x, 2000.0, band_type='linear', freq_min=100.0, freq_max=900.0,
-                n_bands=4)
+            full = _band_exposure(x, 2000.0, band_type='linear', freq_min=100.0,
+                                  freq_max=1000.0, n_bands=4)
+        assert np.all(np.isfinite(full.power)) and np.all(full.power > 0)
 
     @pytest.mark.parametrize(
         "estimator", ["welch",
@@ -1950,7 +2095,7 @@ class TestTheLevelOfAnEstimate:
     def test_a_unit_tone_reads_its_power_re_one_micropascal_squared(self):
         """A sine of 1 Pa amplitude holds 0.5 Pa² on its bin: 10 log10(0.5 /
         (1e-6)²) = 116.99 dB re 1 µPa², and 10 log10(0.5 / (2e-5)²) =
-        90.97 dB re 20 µPa²."""
+        90.97 dB re (20 µPa)²."""
         from uacpy.core.constants import REFERENCE_PRESSURE_AIR
         est = welch(self._tone(), self.FS, scaling='spectrum', nperseg=1000)
         peak = int(np.argmax(est.power))
@@ -1995,7 +2140,7 @@ def test_the_default_overlap_keeps_every_independent_sample_of_the_window():
     """Half a segment under hann and 78.3 % (rounded up) under flat-top, whose
     independent sample rate eta_w = 4.60 allows a spacing of N/4.60 at most;
     other windows keep half a segment."""
-    from uacpy.acoustic_signal.windows import _default_noverlap
+    from uacpy.acoustic_signal._windows import _default_noverlap
     assert _default_noverlap('hann', 1024) == 512
     assert _default_noverlap('hann', 1025) == 512
     assert _default_noverlap('flattop', 1024) == 802       # ceil(0.7826 * 1024)
@@ -2009,7 +2154,7 @@ def test_the_flattop_overlap_is_abrahams_rule_on_the_window_itself():
     """eta_w by Abraham's Eq. 4.122, N (sum w^2)^2 / sum R_w^2, on scipy's
     flattop: the constant is that window's, not a rounded figure."""
     from scipy.signal import get_window
-    from uacpy.acoustic_signal.windows import _FLATTOP_OVERLAP
+    from uacpy.acoustic_signal._windows import _FLATTOP_OVERLAP
     w = get_window('flattop', 4096)
     r = np.correlate(w, w, mode='full')
     eta = w.size * np.sum(w ** 2) ** 2 / np.sum(r ** 2)
@@ -2202,6 +2347,92 @@ class TestLevelHistogramIsTheArrayForm:
         from uacpy.core.exceptions import ConfigurationError
         with pytest.raises(ConfigurationError, match='got a scalar'):
             level_histogram(60.0, [59.0, 61.0])
+
+    def test_a_no_energy_level_is_left_out_with_one_notice(self):
+        """The -600 dB marker of a silent segment is no level: averaged in,
+        one of five moves the mean from 63.125 to -69.5 dB. Left out, the
+        statistics are the four levels' (the window reaches -700 dB so the
+        histogram would hold it too); a deep real level (-599.9 dB, just
+        inside the marker test) stays in."""
+        from uacpy.acoustic_signal import level_histogram
+        from uacpy.core.exceptions import FallbackWarning
+        four = np.array([60.0, 61.0, 61.5, 70.0])
+        edges = np.arange(-700.0, 100.0)
+        with recorded_warnings() as rec:
+            pdf, mean, std = level_histogram(np.append(four, -600.0), edges)
+        assert mean == 63.125
+        assert std == pytest.approx(np.std(four), rel=1e-12)
+        assert np.array_equal(pdf, level_histogram(four, edges)[0])
+        notes = [w for w in rec if issubclass(w.category, FallbackWarning)]
+        assert len(notes) == 1 and '1 of 5 levels carry no energy' in str(
+            notes[0].message)
+        deep = np.append(four, -599.9)
+        with recorded_warnings() as rec:
+            _, mean_deep, _ = level_histogram(deep, edges)
+        assert mean_deep == pytest.approx(np.mean(deep), rel=1e-12)
+        assert not rec
+
+    def test_a_population_of_markers_alone_keeps_the_marker(self):
+        """A column that carries no energy at all is described by the
+        marker (mean -600 dB, spread 0) and gives no notice; the column
+        beside it that carries energy drops its one marker."""
+        from uacpy.acoustic_signal import level_histogram
+        levels = np.array([[-600.0, 60.0], [-600.0, 62.0], [-600.0, -600.0]])
+        with recorded_warnings() as rec:
+            _, mean, std = level_histogram(levels, np.arange(50.0, 70.0))
+        assert mean.tolist() == [-600.0, 61.0] and std.tolist() == [0.0, 1.0]
+        assert len(rec) == 1 and '1 of 6 levels' in str(rec[0].message)
+
+    @pytest.mark.parametrize('estimator', ['probabilistic_welch',
+                                           'probabilistic_sound_exposure'])
+    def test_a_silent_segment_is_left_out_of_the_estimators_mean(self,
+                                                                estimator):
+        """One silent second in ten: mean_dB and std_dB are those of the
+        nine segments that carry energy, one FallbackWarning names the
+        estimator, and the silent tenth (10 % > the 5 % window-loss bar) is
+        not reported as levels the window lost."""
+        from uacpy import acoustic_signal as S
+        from uacpy.core.exceptions import FallbackWarning, NumericsWarning
+        fs = 2000.0
+        x = np.random.default_rng(4).standard_normal(int(10 * fs))
+        x[int(4 * fs):int(5 * fs)] = 0.0
+        with recorded_warnings() as rec:
+            r = getattr(S, estimator)(x, fs, segment_duration=1.0,
+                                      segment_overlap_percent=0)
+        silent = np.all(r.segment_levels_dB == -600.0, axis=1)
+        assert silent.tolist() == [False] * 4 + [True] + [False] * 5
+        kept = r.segment_levels_dB[~silent]
+        assert np.allclose(r.mean_dB, kept.mean(axis=0), rtol=1e-12)
+        assert np.allclose(r.std_dB, kept.std(axis=0), rtol=1e-12)
+        notes = [w for w in rec if issubclass(w.category, FallbackWarning)]
+        assert len(notes) == 1 and str(notes[0].message).startswith(
+            f'{estimator}: {r.frequencies.size} of ')
+        assert not [w for w in rec if issubclass(w.category, NumericsWarning)]
+
+    def test_constant_q_frames_of_silence_are_left_out(self):
+        """The constant-Q twin pools frames per bin; its silent frames are
+        left out the same way, with one notice for every bin."""
+        from uacpy.acoustic_signal import probabilistic_constant_q
+        from uacpy.core.exceptions import FallbackWarning
+        fs = 2000.0
+        x = np.random.default_rng(5).standard_normal(int(10 * fs))
+        gap = x.copy()
+        gap[int(4 * fs):int(6 * fs)] = 0.0
+        kw = dict(freq_min=100.0, bins_per_octave=3)
+        clean = probabilistic_constant_q(x, fs, **kw)
+        with recorded_warnings() as rec:
+            r = probabilistic_constant_q(gap, fs, **kw)
+        assert np.max(np.abs(r.mean_dB - clean.mean_dB)) < 0.5
+        assert np.all(r.std_dB < 8.0)
+        notes = [w for w in rec if issubclass(w.category, FallbackWarning)]
+        assert len(notes) == 1 and 'probabilistic_constant_q' in str(
+            notes[0].message)
+
+    def test_a_silent_record_says_so(self):
+        from uacpy.acoustic_signal import probabilistic_welch
+        with pytest.warns(UserWarning, match='every segment carries no energy'):
+            r = probabilistic_welch(np.zeros(8000), 2000.0)
+        assert np.all(r.mean_dB == -600.0) and np.all(r.std_dB == 0.0)
 
     @pytest.mark.parametrize('q, ok', [(0, True), (100, True), ([0, 50], True),
                                        (-0.1, False), (100.1, False),

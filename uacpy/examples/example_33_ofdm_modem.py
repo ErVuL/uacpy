@@ -9,7 +9,8 @@ phase tracking, Viterbi decode, check the CRC.
 
 Uses: comms.OFDMTransmitter.transmit_passband ·
 OFDMReceiver.receive_passband(return_diagnostics=) ·
-comms.estimate_doppler_scale · comms.awgn · OFDMTransmitter.to_passband ·
+comms.compensate_doppler · comms.estimate_doppler_scale · comms.awgn ·
+OFDMTransmitter.to_passband ·
 ReceiverDiagnostics.channel_estimate ·
 uacpy.io.write_wav · acoustic_signal.spectrogram · plot_sync_metric ·
 plot_subcarriers · plot_received_symbols
@@ -20,7 +21,6 @@ from pathlib import Path
 
 import numpy as np
 import matplotlib.pyplot as plt
-from scipy.signal import resample_poly
 import uacpy
 from uacpy import comms
 from uacpy.acoustic_signal import spectrogram
@@ -52,28 +52,27 @@ print(f"  waveform : {waveform.size} real samples, "
 impulse_response = np.zeros(60)
 impulse_response[[0, 25, 51]] = [1.0, 0.5, 0.3]
 received = comms.apply_channel(waveform, impulse_response)
-received = resample_poly(received, 100015, 100000)
+received = comms.compensate_doppler(received, 1.5e-4)   # time base × (1 + 150 ppm)
 received = np.concatenate([np.zeros(37), received])
 snr_dB = 24.0
 received = comms.awgn(received, snr_dB, rng=rng)
 
 receiver = comms.OFDMReceiver("qpsk", nsc, cp, code=code)
-scale, _, _ = comms.estimate_doppler_scale(
+doppler = comms.estimate_doppler_scale(
     received,
     tx.to_passband(tx.preamble, sample_rate=fs, fc=fc, oversample=oversampling),
     np.linspace(-3e-4, 3e-4, 31))
-# return_diagnostics keeps the Schmidl-Cox timing metric the receiver searched,
-# the per-subcarrier channel it equalised by and the phase-corrected payload
-# symbols it decided on; n_symbols trims those to the data symbols frame_bits
-# filled, dropping the block's zero padding.
+# return_diagnostics keeps the timing metric, channel estimate and decided
+# symbols; n_symbols trims them to the data symbols (no zero padding)
 diag = receiver.receive_passband(
-    received, fs, fc, oversample=oversampling, doppler_scale=scale,
+    received, fs, fc, oversample=oversampling,
+    doppler_scale=doppler.best_scale,
     return_diagnostics=True,
     n_symbols=receiver.payload_symbol_count(frame_bits.size))
 payload, crc_ok = comms.unpack_frame(diag.bits)
 print(f"  channel  : 3-path ({impulse_response.nonzero()[0][-1]}-sample "
       f"spread) + 150 ppm Doppler, {snr_dB:.0f} dB SNR")
-print(f"  Doppler  : {scale * 1e3:+.2f}e-3 estimated, resampled out")
+print(f"  Doppler  : {doppler.best_scale * 1e3:+.2f}e-3 estimated, resampled out")
 print(f"  CRC      : {'OK' if crc_ok else 'FAIL'}, "
       f"payload match {payload == message}")
 print(f"  recovered: {payload[:60]!r}{'...' if len(payload) > 60 else ''}")

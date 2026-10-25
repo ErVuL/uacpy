@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Union
 
 from uacpy.core.results import GreensFunction
-from uacpy.io._fortran_helpers import (
+from uacpy.io._fortran_records import (
     DirectAccessFile, _bound_counts, require_model_output, typed_format_error,
 )
 from uacpy.io.oalib_reader import (
@@ -59,8 +59,11 @@ def read_grn_file(filepath: Union[str, Path]) -> GreensFunction:
         SPARC snapshot 0, ``sparc.f90:313``); ``title`` the title line.
         A SCOOTER file carries the record-4 vector as ``frequencies``; a
         SPARC snapshot carries it as ``times`` and its REC=3 source
-        frequency ``freq0`` as ``frequencies``. ``model`` is ``'SPARC'``,
-        ``'Scooter'`` or ``''`` by the title's prefix.
+        frequency ``freq0`` as ``frequencies``. ``model`` is empty (the
+        file, not a model run, is the source), as on every ``uacpy.io``
+        reader, and ``backend`` names the solver the title records
+        (``'sparc'``, ``'scooter'`` or ``''``), as on
+        :func:`~uacpy.io.modes_reader.read_modes`.
     """
     filepath = Path(filepath)
     require_model_output(filepath, 'read_grn_file')
@@ -144,8 +147,8 @@ def read_grn_file(filepath: Union[str, Path]) -> GreensFunction:
             daf.record_words, nk, f4).reshape(nfreq, nsd, nrd, nk)
 
     is_sparc = title.upper().startswith('SPARC')
-    model = ('SPARC' if is_sparc
-             else 'Scooter' if title.upper().startswith('SCOOTER') else '')
+    backend = ('sparc' if is_sparc
+               else 'scooter' if title.upper().startswith('SCOOTER') else '')
     return GreensFunction(
         data=G,
         phase_speeds=cVec,
@@ -155,5 +158,5 @@ def read_grn_file(filepath: Union[str, Path]) -> GreensFunction:
         times=freqVec if is_sparc else None,
         stabilizing_attenuation=float(atten),
         title=title,
-        model=model,
+        model='', backend=backend,
     )

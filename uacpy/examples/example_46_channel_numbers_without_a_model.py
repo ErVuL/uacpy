@@ -12,8 +12,9 @@ truncate_response · broadband_loss · uniform_frequency_step ·
 tone_phasor · spl · peak_level · sound_exposure_level ·
 impulse_response_from_transfer_function ·
 transfer_function_from_impulse_response · pulse_shaped_taps ·
-modal_attenuation · modal_field · hankel_transform · wavenumber_taper ·
-tl_rmse_on_shared_ranges
+modal_attenuation · mode_shapes_at · modal_field · hankel_transform ·
+wavenumber_taper ·
+tl_rmse_on_shared_ranges · plot_delay_profile · plot_channel_response
 """
 
 import os
@@ -33,8 +34,8 @@ from uacpy.acoustic_signal import (COHERENCE_BANDWIDTH_FACTORS,
                                    uniform_frequency_step)
 from uacpy.comms import pulse_shaped_taps
 from uacpy.acoustics import (hankel_transform, modal_attenuation,
-                             modal_field, peak_level, sound_exposure_level,
-                             spl, wavenumber_taper)
+                             modal_field, mode_shapes_at, peak_level,
+                             sound_exposure_level, spl, wavenumber_taper)
 from uacpy.metrics import tl_rmse_on_shared_ranges
 
 OUT = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
@@ -72,8 +73,8 @@ t = np.arange(int(0.25 * fs)) / fs
 f_tone = 3137.0                                   # not on a DFT bin
 record = 0.8 * np.exp(-((t - 0.10) / 0.03) ** 2) * np.sin(2 * np.pi * f_tone * t + 0.7)
 phasor = tone_phasor(record, t, f_tone)
-print(f"\nC. rms {spl(record):.2f} dB re 1 µPa, peak {peak_level(record):.2f} "
-      f"dB re 1 µPa, SEL {sound_exposure_level(record, fs):.2f} dB re 1 µPa²·s")
+print(f"\nC. rms {spl(record):.2f} dB re 1 µPa², peak {peak_level(record):.2f} "
+      f"dB re 1 µPa², SEL {sound_exposure_level(record, fs):.2f} dB re 1 µPa²·s")
 print(f"   tone at {f_tone} Hz: |A| = {abs(phasor):.5f}, "
       f"phase {np.degrees(np.angle(phasor)):+.2f} deg")
 
@@ -99,8 +100,8 @@ alpha_m = modal_attenuation(k, psi, z, 1e-4, frequency=freq, sound_speed_z=c0,
 print(f"\nE. modal attenuation for 1e-4 dB/m: "
       f"{np.array2string(alpha_m, precision=8)} Np/m")
 ranges = np.linspace(100.0, 20000.0, 400)
-psi_zs = np.array([np.interp(25.0, z, psi[:, m]) for m in range(4)])
-psi_zr = np.column_stack([np.interp([50.0], z, psi[:, m]) for m in range(4)])
+psi_zs = mode_shapes_at(psi, z, 25.0)[0]
+psi_zr = mode_shapes_at(psi, z, [50.0])
 lossless = uacpy.Field(
     data=modal_field(k, psi_zs, psi_zr, ranges, source_density=rho),
     coords={'depth': np.array([50.0]), 'range': ranges}, frequencies=freq)
@@ -116,8 +117,8 @@ for k_pole, strength in ((0.38, 1.0), (0.30, 0.6)):
     G_k[0] += strength / ((k_grid - k_pole) + 0.0015j)
 taper = wavenumber_taper(k_grid, freq, 1400.0, 1900.0)
 r_out = np.linspace(200.0, 6000.0, 300)
-p_full = hankel_transform(G_k, k_grid, r_out, attenuation=0.0)
-p_cut = hankel_transform(G_k * taper, k_grid, r_out, attenuation=0.0)
+p_full = hankel_transform(G_k, k_grid, r_out, contour_attenuation=0.0)
+p_cut = hankel_transform(G_k * taper, k_grid, r_out, contour_attenuation=0.0)
 for pole in (0.38, 0.30):
     print(f"F. pole at c = {2 * np.pi * freq / pole:.0f} m/s keeps "
           f"{taper[int(np.argmin(np.abs(k_grid - pole)))]:.4f} of the taper")
@@ -137,21 +138,18 @@ print(f"G. untapered vs tapered: "
 
 # Plots
 fig, axes = plt.subplots(2, 2, figsize=(12, 8))
-axes[0, 0].stem(delays * 1e3, powers, basefmt=' ')
-axes[0, 0].axvspan(0.0, span99 * 1e3, color='tab:orange', alpha=0.15,
-                   label=f'99 % energy span {span99 * 1e3:.1f} ms')
-axes[0, 0].set(xlabel='Delay (ms)', ylabel='Power (linear)',
-               title=f'A. A measured power delay profile '
-                     f'(rms spread {spread * 1e3:.1f} ms)')
-axes[0, 0].legend(fontsize=8)
+uacpy.plot.plot_delay_profile(delays, powers, ax=axes[0, 0],
+                              energy_span=span99,
+                              title=f'A. A measured power delay profile '
+                                    f'(rms spread {spread * 1e3:.1f} ms)')
 
-axes[0, 1].plot(freqs * 1e-3, 20 * np.log10(np.abs(H)), lw=0.8,
-                label='all four paths')
-axes[0, 1].plot(freqs * 1e-3, 20 * np.log10(np.abs(gated)), lw=1.2,
-                label='gated to ±2 ms')
-axes[0, 1].set(xlabel='Frequency (kHz)', ylabel='|H| (dB)',
-               title=f'B. Its transfer function — band average '
-                     f'{band_loss:.1f} dB, gated {gated_loss:.1f} dB')
+uacpy.plot.plot_channel_response(freqs, H, ax=axes[0, 1], lw=0.8,
+                                 label='all four paths')
+uacpy.plot.plot_channel_response(freqs, gated, ax=axes[0, 1], lw=1.2,
+                                 label='gated to ±2 ms',
+                                 title=f'B. Its transfer function — band '
+                                       f'average {band_loss:.1f} dB, gated '
+                                       f'{gated_loss:.1f} dB')
 axes[0, 1].legend(fontsize=8)
 
 uacpy.plot.plot_waveform(record, fs, axes[1, 0], time_unit='ms', lw=0.6,

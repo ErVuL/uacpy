@@ -44,15 +44,6 @@ __all__ = [
 ]
 
 
-# Half-space fields a ``Surface`` write follows through to the stored
-# boundaries. The same nine names ``Bottom`` delegates, and the same set
-# object: the two carriers hold their boundaries in the same
-# ``BoundaryProperties``, so a field added to one is a field added to both,
-# and restating the list here let them drift apart silently.
-_SURFACE_DELEGATED = _HALFSPACE_DELEGATED
-
-
-
 # eq=False: a dataclass __eq__ over ndarray fields raises; compare by identity.
 @carrier(eq=False)
 class Surface(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
@@ -265,7 +256,8 @@ class Surface(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         Uniform ``'file'``/``'precalc'`` nodes collapse to their shared
         reflection file with only the roughness reduced, and raise when the
         files differ (tables cannot be blended), again mirroring
-        :meth:`Bottom.collapse_range`.
+        :meth:`Bottom.collapse_range`. An averaged node keeps a ``name`` or
+        ``grain_size_phi`` only when every node carries the same one.
 
         Parameters
         ----------
@@ -293,7 +285,7 @@ class Surface(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     def __getattr__(self, name):
         # Forward BoundaryProperties reads to the r = 0 node so a Surface
         # stands in for a single BoundaryProperties.
-        if name in _SURFACE_DELEGATED:
+        if name in _HALFSPACE_DELEGATED:
             return getattr(self.nodes[0], name)
         raise AttributeError(
             f"{type(self).__name__!r} object has no attribute {name!r}.")
@@ -304,7 +296,7 @@ class Surface(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         # ``surface.roughness`` would report the new value while ``at()``,
         # ``collapse_range()``, the repr and every writer — all of which read
         # ``nodes`` — would keep the previous one.
-        if name in _SURFACE_DELEGATED and 'nodes' in self.__dict__:
+        if name in _HALFSPACE_DELEGATED and 'nodes' in self.__dict__:
             _delegate_write('Surface', self.nodes, name, value,
                             noun='nodes', hint='.nodes[i]')
             return

@@ -80,7 +80,7 @@ def test_density_transect(graw_cache):
     track = graw_local.fetch_seabed_density_transect(
         (30.5, -40.5), (32.5, -40.5), n_points=4)
     ranges, rho = track.ranges, track.data
-    assert (track.quantity, track.unit) == ('seabed_density', 'g/cm3')
+    assert (track.quantity, track.unit) == ('seabed_density', 'g/cm³')
     # One record per waypoint, each naming the node its density came from.
     assert [p.source.id for p in track.provenance] == ['graw'] * 4
     assert [p.requested_point for p in track.provenance] == \

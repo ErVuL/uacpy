@@ -16,6 +16,7 @@ from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.exceptions import (ConfigurationError, DataFetchError,
                                    FallbackWarning)
 from uacpy.data import _cache
+from uacpy.data._http import ServiceUnreachableError
 
 __all__ = ['CACHE_BACKEND', 'MissingPrerequisiteError', 'SourceProvider',
            'SourceChain', 'first_answer', 'lower_source_spec',
@@ -44,7 +45,11 @@ def raise_substantive(errors):
     is raised in preference to a bare ``ConfigurationError`` ("cache not
     installed", missing prerequisite), so the caller sees the real cause
     rather than the last fallback's complaint. Ties keep the first
-    ``DataFetchError``, else the last error.
+    ``DataFetchError``, else the last error. When every ``DataFetchError`` is
+    a :class:`~uacpy.data._http.ServiceUnreachableError` (no live service was
+    reached), the remediation of each installed copy found missing
+    (:class:`~uacpy.data._cache.MissingCacheError`) is added to the raised
+    one's, since installing the data is then a fix too.
 
     An empty ``errors`` means the chain ran no source at all — an empty source
     list, not a fetch failure — so it raises :class:`ConfigurationError`
@@ -58,7 +63,19 @@ def raise_substantive(errors):
                         "(bottom_sources=(), source=(), …) selects none.",
         )
     data_errs = [e for e in errors if isinstance(e, DataFetchError)]
-    raise (data_errs[0] if data_errs else errors[-1])
+    chosen = data_errs[0] if data_errs else errors[-1]
+    if data_errs and all(isinstance(e, ServiceUnreachableError)
+                         for e in data_errs):
+        # Only transport failures: no source answered about the data, so the
+        # installed copies the chain found missing are a remedy too.
+        installs = list(dict.fromkeys(
+            e.remediation for e in errors
+            if isinstance(e, _cache.MissingCacheError) and e.remediation))
+        if installs:
+            chosen.remediation = "\n".join(
+                [r for r in (chosen.remediation,) if r]
+                + [f"Or install the data offline: {r}" for r in installs])
+    raise chosen
 
 
 def first_answer(attempts, call, *, cached=lambda backend:

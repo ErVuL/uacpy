@@ -183,40 +183,29 @@ def interpolate_dB(values, interpolate, *, method, who):
                     interpolate(np.where(marker, 0.0, v)))
 
 
-def collapse_axis(arr, axis_values, value, method='linear', *, axis=0,
-                  name='axis', who, several="", dB=False):
-    """Collapse ``arr`` along ``axis`` at coordinate ``value``.
-
-    Returns ``(reduced_array, coord)`` where ``reduced_array`` has ``axis``
-    removed and ``coord`` is the coordinate the slice sits at (the nearest
-    stored value for ``'nearest'``, else the requested value clamped into
-    range). ``value`` must be a finite scalar; a NaN/inf or array-valued
-    label raises ``ConfigurationError``, and so does a ``'nearest'`` label
-    large enough to absorb the whole axis
-    (:func:`_reject_label_absorbing_axis`). ``axis_values`` is the 1-D
-    coordinate vector, ascending or descending; a non-monotonic axis raises
-    ``ConfigurationError`` for the interpolating methods, ``name`` labels
-    the axis in these errors and ``who``, the call, opens them (``several``
-    as on :func:`finite_scalar_label`). Values outside the axis ends use
-    constant extrapolation. ``dB=True`` reads ``arr`` as dB values (levels
-    or losses): next to a no-energy cell the energy is interpolated
-    (:func:`interpolate_dB`).
-    """
+def _resample_axis(arr, axis_values, labels, method, *, axis, name, who,
+                   dB):
+    """``(resampled, at)``: ``arr`` with ``axis`` replaced by one sample per
+    entry of ``labels`` (a 1-D array of finite coordinates), and the
+    coordinate each sample sits at — the nearest stored value for
+    ``'nearest'``, else the label clamped into the axis span (constant
+    extrapolation past the ends). The rules are :func:`collapse_axis`'s."""
     if method not in INTERP_METHODS:
         raise ConfigurationError(
             f"{who}: interpolation method must be one of {INTERP_METHODS}; "
             f"got {method!r}."
         )
-    label = finite_scalar_label(value, name, who=who, several=several,
-                                    coords=axis_values)
     x = np.asarray(axis_values, dtype=float)
+    labels = np.asarray(labels, dtype=float)
     n = x.size
     if n <= 1:
-        return np.take(arr, 0, axis=axis), float(x[0])
+        index = np.zeros(labels.size, dtype=int)
+        return np.take(arr, index, axis=axis), np.full(labels.size, float(x[0]))
     if method == 'nearest':
-        _reject_label_absorbing_axis(x, label, name, who=who)
-        i = int(np.argmin(np.abs(x - label)))
-        return np.take(arr, i, axis=axis), float(x[i])
+        for label in labels:
+            _reject_label_absorbing_axis(x, float(label), name, who=who)
+        index = np.argmin(np.abs(x[None, :] - labels[:, None]), axis=1)
+        return np.take(arr, index, axis=axis), x[index]
 
     # searchsorted and the clamp below both read the axis as ascending, so a
     # descending one is walked in reverse together with the data it indexes.
@@ -231,11 +220,16 @@ def collapse_axis(arr, axis_values, value, method='linear', *, axis=0,
             f"use method='nearest'."
         )
 
-    v = float(min(max(label, float(x[0])), float(x[-1])))   # clamp
+    v = np.clip(labels, float(x[0]), float(x[-1]))
     if method == 'linear':
-        j = int(np.clip(np.searchsorted(x, v), 1, n - 1))
-        x0, x1 = float(x[j - 1]), float(x[j])
-        w = 0.0 if x1 == x0 else (v - x0) / (x1 - x0)
+        j = np.clip(np.searchsorted(x, v), 1, n - 1)
+        x0, x1 = x[j - 1], x[j]
+        span = x1 - x0
+        w = np.where(span == 0.0, 0.0,
+                     (v - x0) / np.where(span == 0.0, 1.0, span))
+        shape = [1] * np.ndim(arr)
+        shape[axis] = v.size
+        w = w.reshape(shape)
 
         def interpolate(values):
             return (np.take(values, j - 1, axis=axis) * (1.0 - w)
@@ -257,11 +251,121 @@ def collapse_axis(arr, axis_values, value, method='linear', *, axis=0,
         def interpolate(values):
             moved = np.moveaxis(np.asarray(values), axis, -1)
             if np.iscomplexobj(moved):
-                return _interp1d(moved.real) + 1j * _interp1d(moved.imag)
-            return _interp1d(moved)
+                out = _interp1d(moved.real) + 1j * _interp1d(moved.imag)
+            else:
+                out = _interp1d(moved)
+            return np.moveaxis(out, -1, axis)
     if dB:
         return interpolate_dB(arr, interpolate, method=method, who=who), v
     return interpolate(arr), v
+
+
+def collapse_axis(arr, axis_values, value, method='linear', *, axis=0,
+                  name='axis', who, several="", dB=False):
+    """Collapse ``arr`` along ``axis`` at coordinate ``value``.
+
+    Returns ``(reduced_array, coord)`` where ``reduced_array`` has ``axis``
+    removed and ``coord`` is the coordinate the slice sits at (the nearest
+    stored value for ``'nearest'``, else the requested value clamped into
+    range). ``value`` must be a finite scalar; a NaN/inf or array-valued
+    label raises ``ConfigurationError``, and so does a ``'nearest'`` label
+    large enough to absorb the whole axis
+    (:func:`_reject_label_absorbing_axis`). ``axis_values`` is the 1-D
+    coordinate vector, ascending or descending; a non-monotonic axis raises
+    ``ConfigurationError`` for the interpolating methods, ``name`` labels
+    the axis in these errors and ``who``, the call, opens them (``several``
+    as on :func:`finite_scalar_label`). Values outside the axis ends use
+    constant extrapolation. ``dB=True`` reads ``arr`` as dB values (levels
+    or losses): next to a no-energy cell the energy is interpolated
+    (:func:`interpolate_dB`). It is :func:`resample_along_axis` at one
+    coordinate.
+    """
+    label = finite_scalar_label(value, name, who=who, several=several,
+                                coords=axis_values)
+    out, at = _resample_axis(arr, axis_values, [label], method, axis=axis,
+                             name=name, who=who, dB=dB)
+    return np.take(out, 0, axis=axis), float(at[0])
+
+
+def resample_along_axis(values, coords, new_coords, *, axis=-1,
+                        method='linear', dB=False):
+    """``values`` along one axis, resampled from its coordinates ``coords``
+    onto ``new_coords``.
+
+    Each new sample is interpolated from the stored samples around it:
+    ``method='linear'`` (default), ``'nearest'`` (the stored sample nearest
+    each new coordinate, nothing interpolated) or ``'cubic'`` (a cubic
+    spline along the axis, at least 4 samples). Complex values are
+    interpolated as their real and imaginary parts; every other axis of
+    ``values`` is carried through. A new coordinate past either end of
+    ``coords`` takes the end sample (constant extrapolation), as
+    ``numpy.interp`` does. :meth:`uacpy.Field.eval` is this on a Field, one
+    coordinate per axis; :func:`resample_depth_range` resamples a
+    ``(depth, range)`` grid in one call.
+
+    A level or loss marks a cell no energy reached with the marker ``±600``
+    dB (:func:`~uacpy.acoustics.no_energy_mask`), which has no dB value to
+    interpolate. ``dB=True`` says ``values`` are such dB values: a new
+    sample next to a marker is interpolated in energy (the marker counting
+    as zero) and converted back, so halfway between an 80 dB loss and a
+    no-energy cell reads 83.01 dB; one between two markers is the marker,
+    and every other sample is the dB interpolation unchanged.
+    ``method='cubic'`` is refused on dB values that hold the marker.
+    ``dB=False`` (default) interpolates the numbers as they are.
+
+    Parameters
+    ----------
+    values : array_like
+        Real or complex samples; ``axis`` is the one resampled.
+    coords : array_like
+        The stored coordinates of that axis, 1-D, one per sample, finite,
+        ascending or descending (monotonic for ``'linear'`` and
+        ``'cubic'``).
+    new_coords : float or array_like
+        The coordinates to resample onto: a 1-D array replaces the axis by
+        ``len(new_coords)`` samples; a scalar removes it.
+    axis : int, optional
+        The axis of ``values`` to resample. Default ``-1``.
+    method : {'linear', 'nearest', 'cubic'}, optional
+        Interpolation scheme. Default ``'linear'``.
+    dB : bool, optional
+        ``values`` are real dB levels or losses; interpolate the energy next
+        to a no-energy cell (above). Default ``False``.
+
+    Returns
+    -------
+    ndarray
+        ``values`` with ``axis`` resampled.
+
+    Raises
+    ------
+    ConfigurationError
+        An axis ``values`` does not have, ``coords`` that are not one finite
+        coordinate per sample, ``new_coords`` that are not finite or not at
+        most 1-D, an unknown ``method``, ``coords`` that are not monotonic
+        for an interpolating method, ``'cubic'`` on fewer than 4 samples, or
+        with ``dB=True``: complex values, ``'cubic'`` over the no-energy
+        marker, or both the loss and the level marker.
+    """
+    who = "resample_along_axis"
+    arr = np.asarray(values)
+    if arr.ndim == 0:
+        raise ConfigurationError(
+            f"{who}: values must have an axis to resample; got a scalar.")
+    axis = normalize_axis(arr, axis, who)
+    x = require_real_array(coords, f"{who}: coords")
+    if x.ndim != 1 or x.size != arr.shape[axis] or not np.all(np.isfinite(x)):
+        raise ConfigurationError(
+            f"{who}: coords must be one finite coordinate per sample of axis "
+            f"{axis} ({arr.shape[axis]}); got shape {x.shape}.")
+    new = require_real_array(new_coords, f"{who}: new_coords")
+    if new.ndim > 1 or not np.all(np.isfinite(new)):
+        raise ConfigurationError(
+            f"{who}: new_coords must be finite, one coordinate or a 1-D "
+            f"axis; got shape {new.shape}.")
+    out, _ = _resample_axis(arr, x, np.atleast_1d(new), method, axis=axis,
+                            name='coords', who=who, dB=dB)
+    return np.take(out, 0, axis=axis) if new.ndim == 0 else out
 
 
 class _RangeProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
@@ -282,10 +386,12 @@ class _RangeProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     # Declaration hooks: a subclass states what it holds, so ``__repr__`` and
     # ``_plot_range_profile`` tell the carriers apart by declaration rather
     # than by type-sniffing a concrete field name. ``_VALUE_FIELD`` names the
-    # value vector; ``_VALUE_LABEL`` is the noun for it, capitalised into the
-    # plot's y-label; ``_AXIS_DOWN`` is True when the value grows downward
-    # (depth), which inverts that axis.
+    # value vector and ``_PAYLOAD_NAME`` its export name (the data variable
+    # ``to_xarray`` writes); ``_VALUE_LABEL`` is the noun for it, capitalised
+    # into the plot's y-label; ``_AXIS_DOWN`` is True when the value grows
+    # downward (depth), which inverts that axis.
     _VALUE_FIELD: str = ''
+    _PAYLOAD_NAME: str = ''
     _VALUE_LABEL: str = ''
     _VALUE_UNIT: str = 'm'
     _AXIS_DOWN: bool = False
@@ -297,11 +403,17 @@ class _RangeProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
     # The export protocol: the value vector on the range axis.
     def _payload(self):
-        return {self._VALUE_FIELD[:-1]: (self._values, ('range',),
-                                         self._VALUE_UNIT)}
+        return {self._PAYLOAD_NAME: (self._values, ('range',),
+                                     self._VALUE_UNIT)}
 
     def _coords(self):
         return {'range': (self.ranges, 'm')}
+
+    def _table(self):
+        # A (range, value) profile is a table, one row per node, as
+        # ``to_pairs`` gives it.
+        return {'range': np.asarray(self.ranges),
+                self._PAYLOAD_NAME: np.asarray(self._values)}
 
     def _validate_values(self) -> None:
         """Subclass hook: guard the value vector (sign / finiteness)."""
@@ -393,15 +505,16 @@ class _RangeProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     #: The plotter :func:`uacpy.plot.plot_carrier` draws this profile with.
     _plotter = 'plot_range_profile'
 
-    def plot(self, ax=None, *, title=None, figsize=(10, 4), **kwargs):
+    def plot(self, ax=None, **kwargs):
         """Plot the profile against range.
 
         Depth-valued profiles (:class:`~uacpy.core.bathymetry.Bathymetry`)
         point their axis downward; height-valued ones
         (:class:`~uacpy.core.altimetry.Altimetry`) keep it upward. Draws
-        through :func:`uacpy.plot.plot_range_profile`."""
-        return plotter('plot_carrier')(self, ax=ax, title=title,
-                                       figsize=figsize, **kwargs)
+        through :func:`uacpy.plot.plot_range_profile`, which takes the
+        remaining ``kwargs`` (``title=``, ``figsize=``, …) and holds their
+        defaults."""
+        return plotter('plot_carrier')(self, ax=ax, **kwargs)
 
 
 def resample_depth_range(values, depths, ranges, new_depths, new_ranges, *,

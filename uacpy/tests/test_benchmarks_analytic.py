@@ -10,10 +10,9 @@ caught here.
 
 References
 ----------
-* Porter, *The KRAKEN Normal Mode Program* (SACLANTCEN SM-245, 1991): Pekeris
-  normal-mode theory, the characteristic equation, and the modal-sum
-  transmission loss (eq. 2.19). (Freely distributed with the Acoustics
-  Toolbox; ``docs/KrakenNormalModeProgram_2001.pdf``.)
+* Porter, *The KRAKEN Normal Mode Program* (SACLANT Undersea Research
+  Centre, 17 May 2001): Pekeris normal-mode theory, the characteristic
+  equation, and the modal-sum transmission loss (eq. 2.19).
 * Brekhovskikh & Lysanov, *Fundamentals of Ocean Acoustics*: Rayleigh
   plane-wave reflection coefficient.
 * Buckingham & Tolstoy, JASA 87, 1990: the analytical 'ideal wedge'
@@ -570,6 +569,16 @@ def test_bounce_reflection_matches_rayleigh():
     drop = theta[R_num < 0.99]
     assert drop.size and abs(drop[0] - theta_c) < 3.0, (drop[:3], theta_c)
 
+    # Below critical the phase is positive, as PhaseReference.TRAVELLING_WAVE
+    # states: the negative of the principal-root form's angle (measured
+    # 8.4e-9 rad off it on this grid).
+    tir = below & (theta > 1.0)
+    phase = np.asarray(rc.phase, dtype=float)[tir]
+    assert tir.sum() >= 3 and np.all(phase > 0.0), phase
+    np.testing.assert_allclose(
+        phase, -np.angle(rayleigh_reflection(theta[tir], C_W, C_B, RHO_WATER,
+                                             RHO_B)), atol=1e-6, rtol=0)
+
 
 @pytest.mark.requires_oases
 def test_oasr_reflection_matches_rayleigh():
@@ -590,6 +599,16 @@ def test_oasr_reflection_matches_rayleigh():
     far = (np.abs(theta - theta_c) > 2.0) & (theta > 1.0) & (theta < 89.0)
     np.testing.assert_allclose(R_num[far], R_ana[far], atol=1e-3, rtol=0,
                                err_msg=f"theta={theta}\nnum={R_num}\nana={R_ana}")
+
+    # Below critical the phase is positive, as PhaseReference.TRAVELLING_WAVE
+    # states: the negative of the principal-root form's angle (measured
+    # 9.3e-6 rad off it).
+    tir = (theta > 1.0) & (theta < theta_c - 3.0)
+    phase = np.asarray(rc.phase, dtype=float)[tir]
+    assert tir.sum() >= 3 and np.all(phase > 0.0), phase
+    np.testing.assert_allclose(
+        phase, -np.angle(rayleigh_reflection(theta[tir], C_W, C_B, RHO_WATER,
+                                             RHO_B)), atol=1e-4, rtol=0)
 
 
 def test_bellhop_lloyd_mirror():

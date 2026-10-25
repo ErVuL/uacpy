@@ -181,6 +181,26 @@ class TestBlockMMSEEqualizerIsScaleInvariant:
 
 
 class TestEqualization:
+    @pytest.mark.parametrize('call, message', [
+        (lambda rx, c: comms.lms_equalizer(rx, c, n_taps=0),
+         r"^lms_equalizer: n_taps must be >= 1"),
+        (lambda rx, c: comms.rls_equalizer(rx, c, n_taps=0),
+         r"^rls_equalizer: n_taps must be >= 1"),
+        (lambda rx, c: comms.rls_equalizer(rx, c, forget=0.0),
+         r"^rls_equalizer: the RLS forgetting factor"),
+        (lambda rx, c: comms.DFE(n_ff=0).equalize(rx, c),
+         r"^DFE.equalize: n_ff must be >= 1"),
+        (lambda rx, c: comms.dfe_equalizer(rx, c, n_ff=0),
+         r"^dfe_equalizer: n_ff must be >= 1"),
+        (lambda rx, c: comms.dfe_equalizer(rx, c, step=0.02, forget=0.99),
+         r"^dfe_equalizer: step=0\.02 is the LMS step size")])
+    def test_a_refusal_names_the_function_called(self, call, message):
+        """The three doors share one adaptive core; its refusals open with
+        the function the user called and that function's parameter."""
+        rx = np.ones(64, dtype=complex)
+        with pytest.raises(ConfigurationError, match=message):
+            call(rx, Modulator('qpsk').constellation)
+
     def test_a_dfe_step_with_rls_is_refused(self):
         """``step`` is the LMS step and ``forget`` switches to RLS, which
         reads no step: the pair is refused naming both. Unset, the LMS step
@@ -199,6 +219,32 @@ class TestEqualization:
         given, _ = comms.DFE(n_ff=5, n_fb=2,
                              step=LMS_DEFAULT_STEP).equalize(rx, cst)
         np.testing.assert_array_equal(unset, given)
+
+    @pytest.mark.parametrize('adapt', [{}, {'step': 0.02},
+                                       {'forget': 0.995, 'pll_gain': 0.05}])
+    def test_the_dfe_object_runs_the_dfe_function(self, adapt):
+        """``DFE(...).equalize`` is ``dfe_equalizer`` with its settings,
+        and with no feedback taps and no PLL the function is the linear
+        LMS / RLS equaliser of the same feedforward length."""
+        rng = np.random.default_rng(3)
+        sym = (rng.choice([-1, 1], 400) + 1j * rng.choice([-1, 1], 400)) \
+            / np.sqrt(2)
+        rx = sym + 0.4 * np.roll(sym, 1)
+        cst = comms.Modulator("qpsk").constellation
+        train = np.concatenate([np.zeros(3, complex), sym[:100]])
+        held = comms.DFE(n_ff=7, n_fb=3, **adapt).equalize(rx, cst, train)
+        called = comms.dfe_equalizer(rx, cst, 7, 3, train=train, **adapt)
+        for a, b in zip(held, called):
+            np.testing.assert_array_equal(a, b)
+        linear = comms.dfe_equalizer(rx, cst, n_ff=7, n_fb=0, step=0.02,
+                                     train=train)
+        lms = comms.lms_equalizer(rx, cst, n_taps=7, step=0.02, train=train)
+        np.testing.assert_array_equal(linear[0], lms[0])
+        rls = comms.rls_equalizer(rx, cst, n_taps=7, forget=0.995,
+                                  train=train)
+        np.testing.assert_array_equal(
+            comms.dfe_equalizer(rx, cst, 7, 0, forget=0.995, train=train)[0],
+            rls[0])
 
     def test_dfe_opens_closed_eye(self):
         rng = np.random.default_rng(0xACED)

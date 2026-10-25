@@ -50,23 +50,33 @@ def test_tf_stacked_mag_dB_and_phase():
     assert ax_mag.lines[0].get_xdata().shape == _FREQS.shape
 
 
-def test_the_spectrum_of_a_received_trace_is_captioned_s_times_h():
-    """The transform of a received pressure trace is S·H (Pa·s), the source
-    spectrum times the channel: its dB view is captioned -20·log10|S·H|, not
-    TL, and its level view |S·H|; a transfer function H keeps its captions."""
+def test_the_spectrum_of_a_received_trace_is_drawn_as_its_level():
+    """The transform of a received pressure trace is the received spectrum
+    (Pa·s, source spectrum × channel transfer function): its dB view is its
+    level +20·log10|x| re 1 Pa·s, drawn upward and captioned so, not TL, and
+    its level view the same; a transfer function H keeps its TL view."""
     f = np.linspace(100.0, 1000.0, 10)
-    data = 1e-3 * np.exp(1j * f / 100.0)
+    data = 1e-3 * np.exp(1j * f / 100.0) * (1.0 + f / 1000.0)
     spectrum = Field(data=data, coords={'frequency': f}, kind='pressure',
                      unit='Pa·s')
+    level = 20.0 * np.log10(np.abs(data))
+    np.testing.assert_allclose(spectrum.dB, level, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(spectrum.view('level'), level, rtol=0,
+                               atol=1e-12)
     fig, ax = spectrum.plot()
-    assert ax.get_ylabel() == '−20·log10|S·H| (dB re 1 Pa·s)'
+    assert ax.get_ylabel() == 'Received spectrum level (dB re 1 Pa·s)'
+    np.testing.assert_allclose(ax.lines[0].get_ydata(), level, rtol=0,
+                               atol=1e-12)
+    assert not ax.yaxis_inverted()
     plt.close(fig)
     fig, (ax_mag, _) = spectrum.plot_transfer_function()
-    assert ax_mag.get_ylabel() == '|S·H| (dB re 1 Pa·s)'
+    assert ax_mag.get_ylabel() == 'Received spectrum level (dB re 1 Pa·s)'
     plt.close(fig)
     transfer = Field(data=data, coords={'frequency': f})
+    np.testing.assert_allclose(transfer.dB, -level, rtol=0, atol=1e-12)
     fig, ax = transfer.plot()
     assert ax.get_ylabel() == 'TL (dB)'
+    assert ax.yaxis_inverted()
     plt.close(fig)
     fig, (ax_mag, _) = transfer.plot_transfer_function()
     assert ax_mag.get_ylabel() == '|H| (dB)'
@@ -202,7 +212,7 @@ def test_ir_draws_the_trace_it_is_handed():
 
 def test_ir_draws_one_cell_of_a_grids_impulse_response():
     H = _broadband(n_depth=3, n_range=4)
-    cell = H.impulse_response(_FS).at(depth=25.0, range=1000.0)
+    cell = H.impulse_response(sample_rate=_FS).at(depth=25.0, range=1000.0)
     fig, ax = cell.plot_impulse_response()
     # The grid's records run on its reduced time, and the trace says so.
     assert ax.get_xlabel() == 'Reduced time t − r/1500 m/s (s)'
@@ -214,7 +224,7 @@ def test_ir_refuses_a_transfer_function_naming_the_calls_that_make_h():
     """The plotter draws h(t); it computes no synthesis from an H(f)."""
     with pytest.raises(ConfigurationError,
                        match=r"(?s)h\(t\).*to_time_trace.*"
-                             r"impulse_response\(fs\)"):
+                             r"impulse_response\(sample_rate=fs\)"):
         _broadband().plot_impulse_response()
     assert not plt.get_fignums()                        # no leaked figure
 
@@ -311,7 +321,7 @@ def test_ir_carries_model_credit():
 
 
 def test_ir_multireceiver_without_reduction_raises():
-    grid = _broadband(n_depth=3, n_range=4).impulse_response(_FS)
+    grid = _broadband(n_depth=3, n_range=4).impulse_response(sample_rate=_FS)
     with pytest.raises(ConfigurationError, match='Select one cell first'):
         grid.plot_impulse_response()
     assert not plt.get_fignums()                        # no leaked figure

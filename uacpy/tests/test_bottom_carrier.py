@@ -232,15 +232,47 @@ class TestLayeredColumn:
         c = SeabedColumn(_layers(), _hs(cp=1800, rho=1.9, a=0.3)).collapse_layers('volume_average')
         assert c.sound_speed == pytest.approx(1720.0)
 
-    def test_collapse_carries_halfspace_roughness(self):
-        # roughness is an interface property held by the half-space; the
-        # layer-derived collapses must preserve it, not reset to 0.
+    def test_collapse_carries_the_seafloor_roughness(self):
+        # A material's roughness is the interface at its top: the layer
+        # collapses report the seafloor's (the first layer's), the
+        # half-space collapse the half-space as given.
         hs = _hs(cp=1800)
         hs.roughness = 0.25
-        col = SeabedColumn(_layers(), hs)
-        assert col.collapse_layers('top_layer').roughness == 0.25
-        assert col.collapse_layers('volume_average').roughness == 0.25
+        layers = _layers()
+        layers[0] = SedimentLayer(thickness=10, sound_speed=1600, density=1.5,
+                                  attenuation=0.4, roughness=0.4)
+        col = SeabedColumn(layers, hs)
+        assert col.collapse_layers('top_layer').roughness == 0.4
+        assert col.collapse_layers('volume_average').roughness == 0.4
         assert col.collapse_layers('halfspace').roughness == 0.25
+
+    def test_a_collapse_names_only_the_material_its_numbers_come_from(self):
+        """Sand over a gravel half-space: the top layer is sand with no grain
+        size (as ``at(depth=0)`` reads it), a volume average is no single
+        material, and only the half-space reduction is gravel at ϕ = -1."""
+        col = SeabedColumn.from_presets([('sand', 10.0)], halfspace='gravel')
+        top = col.collapse_layers('top_layer')
+        assert (top.name, top.grain_size_phi) == ('sand', None)
+        at_top = col.at(depth=0.0)
+        assert (at_top.name, at_top.grain_size_phi) == ('sand', None)
+        blend = col.collapse_layers('volume_average')
+        assert (blend.name, blend.grain_size_phi) == (None, None)
+        deep = col.collapse_layers('halfspace')
+        assert (deep.name, deep.grain_size_phi) == ('gravel', -1.0)
+
+    def test_the_scattering_parameters_of_a_top_layer_collapse_are_the_tops(
+            self):
+        """``BottomParameters.from_bottom`` reads a grain size first: the
+        top-layer collapse gives the sand top's parameters, not gravel's."""
+        from uacpy.sonar import BottomParameters
+        col = SeabedColumn.from_presets([('sand', 10.0)], halfspace='gravel')
+        whole = BottomParameters.from_bottom(col, water_sound_speed=1500.0)
+        top = BottomParameters.from_bottom(col.collapse_layers('top_layer'),
+                                           water_sound_speed=1500.0)
+        assert top.spectral_strength == pytest.approx(
+            whole.spectral_strength, rel=1e-12)
+        assert top.density_ratio == pytest.approx(whole.density_ratio,
+                                                  rel=1e-12)
 
 
 # ─── carrier construction ───────────────────────────────────────────────────
@@ -394,6 +426,23 @@ class TestRDHalfspace:
         assert b.collapse_range('mean').columns[0].halfspace.roughness == pytest.approx(1.0)
         assert b.collapse_range('median').columns[0].halfspace.roughness == pytest.approx(1.0)
 
+    @pytest.mark.parametrize('far', ['sand', 'gravel'])
+    def test_a_reduction_keeps_a_name_only_when_every_column_shares_it(
+            self, far):
+        """Sand at 0 m and ``far`` at 5 km: the median, the mean and the
+        linear blend carry sand's name and grain size only when both columns
+        are sand."""
+        b = Bottom.from_columns(
+            [SeabedColumn.from_halfspace(BoundaryProperties.from_preset(n))
+             for n in ('sand', far)], ranges=[0, 5000])
+        same = far == 'sand'
+        sand_phi = BoundaryProperties.from_preset('sand').grain_size_phi
+        for reduced in (b.collapse_range('median').columns[0].halfspace,
+                        b.collapse_range('mean').columns[0].halfspace,
+                        b.halfspace_at(range=2000.0, method='linear')):
+            assert reduced.name == ('sand' if same else None)
+            assert reduced.grain_size_phi == (sand_phi if same else None)
+
 
 # ─── range-dependent layered: nearest only ──────────────────────────────────
 
@@ -488,6 +537,19 @@ def test_seabedcolumn_copy_is_deep():
 
 # ─── from_halfspaces roughness ─────────────────────────────────────────────
 
+@pytest.mark.parametrize('field, value', [
+    ('sound_speed', "1600"), ('density', True), ('ranges', ["0", "1000"])])
+def test_from_halfspaces_refuses_values_that_are_not_real_numbers(
+        field, value):
+    """Each per-range value is read through the carriers' one validator, so
+    text and bools are refused rather than cast to floats."""
+    kwargs = dict(ranges=[0.0, 1000.0], sound_speed=1600.0, density=1.5,
+                  attenuation=0.5)
+    kwargs[field] = value
+    with pytest.raises(ConfigurationError, match=field):
+        Bottom.from_halfspaces(**kwargs)
+
+
 def test_from_halfspaces_roughness_scalar():
     b = Bottom.from_halfspaces([0.0, 5000.0], sound_speed=[1600.0, 1700.0],
                                density=[1.5, 1.6], attenuation=[0.5, 0.4],
@@ -536,14 +598,19 @@ def test_collapse_over_parameter_free_halfspace(kind, method):
 
     Those types carry no acoustic parameters, so handing the reduced cp/rho/a
     to ``BoundaryProperties`` trips its explicit-conflict guard. Only the
-    interfacial ``roughness`` survives.
+    interfacial ``roughness`` survives: the seafloor's (the first layer's)
+    on a layer collapse, the half-space's on ``'halfspace'``.
     """
+    layers = _layers()
+    layers[0] = SedimentLayer(thickness=10, sound_speed=1600, density=1.5,
+                              attenuation=0.4, roughness=0.4)
     col = SeabedColumn(
-        layers=_layers(),
+        layers=layers,
         halfspace=BoundaryProperties(acoustic_type=kind, roughness=1.5))
     out = col.collapse_layers(method)
     assert out.acoustic_type == kind
-    assert out.roughness == pytest.approx(1.5)
+    assert out.roughness == pytest.approx(1.5 if method == 'halfspace'
+                                          else 0.4)
 
 
 def test_collapse_over_file_halfspace_keeps_reflection_file():
@@ -600,13 +667,16 @@ def test_at_depth_carries_layer_roughness():
 
 def test_collapse_reports_the_seabed_surface_roughness():
     """The counterpart of the line above: a reduction over the whole stack has
-    only one interface to report, so it stays on the half-space's number."""
+    one interface to report, the seafloor, whose roughness is the first
+    layer's (0.35), not the buried base of the stack (0.1)."""
     col = SeabedColumn(
         layers=[SedimentLayer(thickness=10, sound_speed=1600, density=1.5,
                               attenuation=0.4, roughness=0.35)],
         halfspace=_hs())
     col.halfspace.roughness = 0.1
-    assert col.collapse_layers('volume_average').roughness == pytest.approx(0.1)
+    assert col.collapse_layers('volume_average').roughness == pytest.approx(
+        0.35)
+    assert col.collapse_layers('top_layer').roughness == pytest.approx(0.35)
 
 
 class TestAccessorsReturnCopies:
@@ -796,7 +866,7 @@ class TestBoundaryPropertiesRoughnessSign:
                           roughness=-1.0)
 
 
-# ─── mixed-type blending guards (2026-08 audit) ────────────────────────────
+# ─── mixed-type blending guards ────────────────────────────────────────────
 
 def test_halfspace_at_mixed_types_defaults_to_nearest():
     """Mixed-type columns must not blend: the default reads the nearest
@@ -1175,7 +1245,7 @@ class TestAtAndIselReturnCopies:
 class TestConstructionNeverAliasesTheCallersObjects:
     """A seabed or surface carrier holds copies of the nodes it is built
     from, so an edit the caller makes to a layer, a half-space or a column
-    afterwards never reaches the carrier (D22)."""
+    afterwards never reaches the carrier."""
 
     def test_a_column_copies_its_layers_and_half_space(self):
         layer = SedimentLayer(thickness=10.0, sound_speed=1650.0, density=1.9)
@@ -1561,3 +1631,233 @@ def test_the_acoustic_properties_are_keyword_only():
     assert (layer.thickness, layer.sound_speed) == (5.0, 1600.0)
     half = BoundaryProperties('half-space', density=1.8, sound_speed=1600.0)
     assert half.acoustic_type == 'half-space'
+
+
+# ── seabed axes, acoustic_type, half-space limits and the attenuation ceiling ──
+
+def test_rd_bottom_ranges_must_be_strictly_increasing():
+    with pytest.raises(ConfigurationError, match="strictly increasing"):
+        Bottom.from_halfspaces(
+            np.array([0.0, 5000.0, 3000.0]),
+            sound_speed=np.array([1600.0, 1700.0, 1800.0]),
+            density=np.array([1.5, 1.6, 1.7]),
+            attenuation=np.array([0.3, 0.4, 0.5]),
+            acoustic_type='half-space',
+        )
+
+
+def test_rd_bottom_shear_array_length_validated():
+    # A mismatched explicit shear array must raise ConfigurationError at
+    # construction (not a bare numpy ValueError later inside at()).
+    with pytest.raises(ConfigurationError, match="shear_speed length"):
+        Bottom.from_halfspaces(
+            np.array([0.0, 1000.0, 2000.0]),
+            sound_speed=np.array([1600.0, 1700.0, 1800.0]),
+            density=np.array([1.5, 1.6, 1.7]),
+            attenuation=np.array([0.3, 0.4, 0.5]),
+            shear_speed=np.array([200.0, 300.0]),     # length 2 != 3
+        )
+
+
+def test_sediment_layer_rejects_negative_attenuation():
+    with pytest.raises(ConfigurationError, match="attenuation must be .*non-negative"):
+        SedimentLayer(thickness=5, sound_speed=1600, density=1.6, attenuation=-0.1)
+
+
+def test_rd_layered_bottom_ranges_must_be_strictly_increasing():
+    layer = SedimentLayer(thickness=5, sound_speed=1600, density=1.6, attenuation=0.4)
+    hs = BoundaryProperties(acoustic_type='half-space',
+                            sound_speed=1800, density=2.0, attenuation=0.1)
+    lb = SeabedColumn(layers=[layer], halfspace=hs)
+    with pytest.raises(ConfigurationError, match="strictly increasing"):
+        Bottom.from_columns([lb, lb, lb], ranges=np.array([0.0, 1000.0, 500.0]))
+
+
+def test_acoustic_type_takes_each_value_in_any_case():
+    assert BoundaryProperties(acoustic_type='HALF-SPACE').acoustic_type \
+        == 'half-space'
+    assert BoundaryProperties(acoustic_type='Rigid').acoustic_type == 'rigid'
+
+
+@pytest.mark.parametrize('alias', ['halfspace', 'elastic', 'half_space',
+                                   'HALF_SPACE', 'A', 'v', 'R', 'f', 'p'])
+def test_acoustic_type_refuses_every_other_spelling(alias):
+    with pytest.raises(ConfigurationError, match="not recognized"):
+        BoundaryProperties(acoustic_type=alias)
+
+
+def test_acoustic_type_typo_rejected():
+    with pytest.raises(ConfigurationError, match="not recognized"):
+        BoundaryProperties(acoustic_type='vaccum')
+
+
+def test_rd_bottom_acoustic_type_validated():
+    with pytest.raises(ConfigurationError, match="not recognized"):
+        Bottom.from_halfspaces(
+            np.array([0.0, 1000.0]),
+            sound_speed=np.array([1600.0, 1700.0]),
+            density=np.array([1.5, 1.6]),
+            attenuation=np.array([0.3, 0.4]),
+            acoustic_type='spam-eggs',
+        )
+
+
+def test_rd_bottom_halfspace_at_steps_to_the_nearest_column_at_the_midpoint():
+    rd = Bottom.from_halfspaces(
+        np.array([0.0, 5_000.0]),
+        sound_speed=np.array([1600.0, 1800.0]),
+        density=np.array([1.5, 1.9]),
+        attenuation=np.array([0.3, 0.5]),
+        acoustic_type='half-space',
+    )
+    below = rd.halfspace_at(range=2_500.0 - 1e-6)
+    above = rd.halfspace_at(range=2_500.0 + 1e-6)
+    assert (below.sound_speed, below.density) == (1600.0, 1.5)
+    assert (above.sound_speed, above.density) == (1800.0, 1.9)
+
+
+class TestHalfSpaceSoundSpeedMustBePositive:
+    """``misc/ReadEnvironmentMod.f90:292`` aborts a ``'A'`` half-space whose
+    compressional speed *or* density vanishes. uacpy mirrored only the density
+    half, so ``sound_speed=0`` gave a Kraken ``ModelExecutionError`` (``TopBot:
+    Sound speed or density vanishes in halfspace``) and Bellhop an all-NaN field
+    at exit 0 — the same carrier, two different wrong outcomes."""
+
+    def test_zero_sound_speed_on_a_half_space_is_refused(self):
+        with pytest.raises(uacpy.core.exceptions.ConfigurationError,
+                           match='sound_speed'):
+            uacpy.core.BoundaryProperties(sound_speed=0.0, density=1.7)
+
+    def test_a_real_half_space_is_untouched(self):
+        bp = uacpy.core.BoundaryProperties(sound_speed=1600.0, density=1.7)
+        assert bp.acoustic_type == 'half-space'
+
+    @pytest.mark.parametrize('kind', ['vacuum', 'rigid'])
+    def test_types_that_never_use_the_speed_are_untouched(self, kind):
+        """vacuum/rigid carry placeholder speeds the deck never emits, so the
+        guard must be keyed on the resolved acoustic_type, not on the field."""
+        assert uacpy.core.BoundaryProperties(
+            acoustic_type=kind).acoustic_type == kind
+
+
+class TestAttenuationCeiling:
+    """``misc/AttenMod.f90`` converts attenuation to an imaginary sound speed
+    (:73 for ``AttenUnit 'W'``, which uacpy always writes, then :113) and aborts
+    at :116 once that exceeds the real part. Substituting one into the other
+    leaves a bound on alpha alone, independent of frequency and sound speed:
+    ``8.6858896 * 2*pi``. The Acoustics-Toolbox solvers (Kraken, Scooter,
+    SPARC, Bounce, Bellhop-Fortran) abort above it, so their deck writers
+    refuse it; OASES (``oaseun31.f:1522-1523``) and RAM (``ramgeo1.5.f:199``)
+    take any attenuation, so the carriers keep the value and warn."""
+
+    @staticmethod
+    def _env(**bottom):
+        from uacpy.core.boundary import BoundaryProperties
+        with recorded_warnings():
+            hs = BoundaryProperties(sound_speed=1800.0, density=2.0,
+                                    shear_speed=bottom.pop('shear_speed', 0.0),
+                                    **bottom)
+        return uacpy.Environment(bathymetry=100.0, ssp=1500.0, bottom=hs)
+
+    @staticmethod
+    def _scooter_deck(env, path):
+        from uacpy.io.oalib_writer import write_scooter_env_file
+        write_scooter_env_file(
+            path, env, uacpy.Source(depths=50.0, frequencies=100.0),
+            uacpy.Receiver(depths=[50.0], ranges=[1000.0]),
+            interp_ssp='linear', n_mesh=0, rmax=5000.0, c_low=1400.0,
+            c_high=2000.0)
+
+    def test_the_constant_is_the_one_the_fortran_implies(self):
+        from uacpy.core.deck_limits import MAX_ATTENUATION
+        assert MAX_ATTENUATION == pytest.approx(54.57505391,
+                                                                 abs=1e-7)
+
+    @pytest.mark.parametrize('alpha', [54.6, 60.0, 1e6])
+    def test_above_the_ceiling_a_carrier_warns_and_an_at_deck_refuses(
+            self, alpha, tmp_path):
+        with pytest.warns(ValidityWarning, match='OASES and RAM take it'):
+            uacpy.core.BoundaryProperties(sound_speed=1800.0, density=2.0,
+                                          attenuation=alpha)
+        with pytest.raises(uacpy.core.exceptions.ConfigurationError,
+                           match='bottom half-space attenuation = .* exceeds'):
+            self._scooter_deck(self._env(attenuation=alpha),
+                               tmp_path / 's.env')
+
+    def test_an_oases_deck_takes_an_attenuation_past_the_at_ceiling(
+            self, tmp_path):
+        from uacpy.io.oases_writer import write_oast_input
+        out = tmp_path / 'o.dat'
+        write_oast_input(out, self._env(attenuation=60.0),
+                         uacpy.Source(depths=50.0, frequencies=100.0),
+                         uacpy.Receiver(depths=[50.0], ranges=[1000.0]))
+        assert '60' in out.read_text()
+
+    def test_the_at_deck_takes_the_ceiling_itself(self, tmp_path):
+        from uacpy.core.deck_limits import MAX_ATTENUATION
+        self._scooter_deck(
+            self._env(attenuation=MAX_ATTENUATION),
+            tmp_path / 's.env')
+
+    @pytest.mark.parametrize('alpha', [0.0, 0.5, 2.0, 54.0])
+    def test_below_the_ceiling_is_accepted(self, alpha):
+        """54.0 must still pass: the measured Kraken/Scooter transition sits
+        between 54.0 and 54.6, so a rounder bound would reject legal input."""
+        assert uacpy.core.BoundaryProperties(
+            sound_speed=1800.0, density=2.0, attenuation=alpha) is not None
+
+    @pytest.mark.parametrize('channel', ['attenuation', 'shear_attenuation'])
+    @pytest.mark.parametrize('alpha, warns', [(10.0, False), (10.5, True),
+                                              (50.0, True)])
+    def test_a_value_past_every_seabed_warns_of_its_unit(self, channel,
+                                                         alpha, warns):
+        """JKPS Table 1.3 tops out at 1.0 dB/wavelength compressional and
+        2.5 shear; past ten, a dB/km or dB/m value typed as dB/wavelength is
+        the likelier reading. Accepted (under the solver ceiling), with a
+        warning naming the unit and the converter; 10.0 is silent."""
+        from uacpy.core.boundary import SedimentLayer
+        for build in (
+                lambda: uacpy.core.BoundaryProperties(
+                    sound_speed=1800.0, density=2.0, shear_speed=400.0,
+                    **{channel: alpha}),
+                lambda: SedimentLayer(thickness=1.0, sound_speed=1600.0,
+                                      density=1.7, shear_speed=300.0,
+                                      **{channel: alpha})):
+            with recorded_warnings() as record:
+                build()
+            said = [str(w.message) for w in record
+                    if 'JKPS Table 1.3' in str(w.message)]
+            assert bool(said) is warns, said
+            if warns:
+                assert 'convert_attenuation_units' in said[0]
+
+    def test_every_material_preset_is_silent(self):
+        from uacpy.core.materials import MATERIALS
+        with recorded_warnings() as record:
+            for name in MATERIALS:
+                uacpy.core.BoundaryProperties.from_preset(name)
+        assert not [w for w in record if 'JKPS Table 1.3' in str(w.message)]
+
+    def test_the_shear_channel_is_bounded_too(self, tmp_path):
+        from uacpy.core.boundary import SedimentLayer
+        with pytest.warns(ValidityWarning, match='shear_attenuation'):
+            SedimentLayer(thickness=1.0, sound_speed=1600.0, density=1.7,
+                          attenuation=0.5, shear_attenuation=100.0)
+        with pytest.raises(uacpy.core.exceptions.ConfigurationError,
+                           match='half-space shear_attenuation = 100'):
+            self._scooter_deck(self._env(shear_speed=400.0,
+                                         shear_attenuation=100.0),
+                               tmp_path / 's.env')
+
+    def test_sediment_layers_are_bounded_too(self, tmp_path):
+        from uacpy.core.boundary import BoundaryProperties, SedimentLayer
+        from uacpy.core.bottom import SeabedColumn
+        with recorded_warnings():
+            layer = SedimentLayer(thickness=10.0, sound_speed=1600.0,
+                                  density=1.7, attenuation=1e6)
+        env = uacpy.Environment(bathymetry=100.0, ssp=1500.0, bottom=SeabedColumn(
+            layers=[layer], halfspace=BoundaryProperties(
+                sound_speed=1800.0, density=2.0, attenuation=0.5)))
+        with pytest.raises(uacpy.core.exceptions.ConfigurationError,
+                           match='bottom layer 0 attenuation = 1e\\+06'):
+            self._scooter_deck(env, tmp_path / 's.env')

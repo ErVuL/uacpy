@@ -9,7 +9,7 @@ from typing import Dict, Optional, Union
 import numpy as np
 
 from uacpy.models.base import DEFAULT_RUN_TIMEOUT, _host_options
-from uacpy.models._knobs import whole_count
+from uacpy.models._knobs import boolean_knob, whole_count
 from uacpy.models._spec import ModelSpec
 from uacpy.models._window import (
     check_pinned_window, refuse_inverted_window,
@@ -28,11 +28,12 @@ from uacpy.io.oases_writer import (
     write_oass_input, oass_bottom_interfaces, oases_wavenumber_bounds,
     refuse_non_equispaced_oass_ranges, refuse_unintegrable_spectral_exponent,
     refuse_unusable_correlation_length, _OASES_MAX_WAVENUMBERS, _check_oass_range_count, _OASS_REVERB_OPTIONS,
+    check_oass_deck_inputs, oases_option_letters,
 )
 from uacpy.io._parsers import parse_oast_tl
 from uacpy.io.oases_reader import read_oasn_covariance
-from uacpy.models.oases._common import (
-    C_LOW_MATCH_RTOL,
+from uacpy.models.oases._programs import (
+    C_LOW_MATCH_RTOL, DERIVED_C_HIGH_ORIGIN,
     _OASES_TRAITS, _OASS_MIN_MEAN_FIELD_ROUGHNESS, _OASS_SPECTRA,
     _OASS_SURFACE_INTERFACE, _geometry_options, _oases_binary,
     _reject_plane_geometry_letter_on_a_point_source,
@@ -271,7 +272,7 @@ def _reject_unreadable_oass_options(options: str,
     products in one deck) belongs to ``write_oass_input`` and is not
     repeated here.
     """
-    chars = set(str(options)) - set(' \t\n')
+    chars = oases_option_letters(options)
 
     contours = sorted({'C', 'D'} & chars)
     if contours:
@@ -408,7 +409,7 @@ def _reject_unusable_mean_field_options(mean_field) -> None:
     # string by _oast_options.
     mean_options = _oast_options(mean.options, mean.complex_contour,
                                  mean.compute_depth_average)
-    chars = set(mean_options) - set(' \t\n')
+    chars = oases_option_letters(mean_options)
     # SCTOUT gates the whole boundary-operator dump.
     _require_mean_field_rhs(
         'OASS', mean, mean_options, 'oaseun31.f:1899-1900',
@@ -481,7 +482,7 @@ def _oass_settings(name: str, mean_settings, projection_notices, *,
             notices.append(message_notice(notice, ValidityWarning))
     if c_high is None:
         cmax = oases_wavenumber_bounds(env)[1]
-        c_high_origin = "1e8, OASES' no upper limit (oast.tex:487, :568)"
+        c_high_origin = DERIVED_C_HIGH_ORIGIN
     else:
         cmax, c_high_origin = c_high, f'{name}(c_high=…)'
     refuse_inverted_window(name, float(c_low), float(cmax),
@@ -496,6 +497,17 @@ def _oass_settings(name: str, mean_settings, projection_notices, *,
     spectral_exponent, unused = resolve_spectral_exponent(
         name, spectral_exponent, goff=bool(set(options) & {'g', 'G'}))
     notices.append(message_notice(unused, FallbackWarning))
+    # The element gains INPRCV reads reach only the covariance routine
+    # REVCOV (oassun26.f:1056), which runs under option 'a'
+    # (unoass21.f:430-432, :646-653); the reverberation curves (REVRAN /
+    # REVINT, :358, :383) never read them.
+    if receiver_gains_dB is not None and 'a' not in oases_option_letters(options):
+        notices.append(message_notice(
+            f"{name}(receiver_gains_dB=...) is not used: OASS applies the "
+            f"element gains in its covariance routine alone (REVCOV, "
+            f"oassun26.f:1056), run under option 'a' (unoass21.f:430-432), "
+            f"and this run's option line {options!r} carries no 'a'.",
+            FallbackWarning))
     return OASSSettings(
         options=options,
         interface=interface,
@@ -537,12 +549,12 @@ class OASS(_ScatteringPostProcessor):
     covariance is a power spectral density in Pa²/Hz. It is
     computed at zero range offset (``oass.tex:255-258``) for the array the
     deck carries on the z axis (``X = Y = 0``), i.e. a vertical array at the
-    source's range: ``receiver.ranges`` place no receiver. For a receiver
-    inside an elastic layer ``σ_zz`` is built from both the compressional
-    and the shear potentials (``oasaun31.f:1489-1491``) and is not ``-p``:
-    there the covariance is that of the normal stress. They size the
+    source's range: ``receiver.ranges`` place no receiver. They size the
     mean field's run, whose wavenumber sampling the integral reuses (2 %
-    between a 0.2-2 km and a 0.5-0.9 km axis, 100 m Pekeris, 100 Hz).
+    between a 0.2-2 km and a 0.5-0.9 km axis, 100 m Pekeris, 100 Hz). For a
+    receiver inside an elastic layer ``σ_zz`` is built from both the
+    compressional and the shear potentials (``oasaun31.f:1489-1491``) and is
+    not ``-p``: there the covariance is that of the normal stress.
 
     OASS is a **post-processor**. It consumes the mean-field boundary
     operators an OAST run writes with option ``'s'`` into a ``.rhs``
@@ -618,6 +630,9 @@ class OASS(_ScatteringPostProcessor):
         from it warns.
     receiver_gains_dB : ndarray, optional
         Per-element gain (dB), Block VI column 5. Scalar or one per element.
+        OASS applies it in its covariance routine alone (REVCOV,
+        ``oassun26.f:1056``, option ``'a'``, a COVARIANCE run); on a
+        REVERBERATION run it is not used, and the run says so.
     options : str, optional
         Raw OASS option letters, written verbatim; ``None`` derives them from
         ``run_mode`` plus ``roughness_spectrum`` / ``multiple_scattering``,
@@ -648,8 +663,8 @@ class OASS(_ScatteringPostProcessor):
     ``kind='reverberation'`` — ``-10·log10 E[|p_scat|²]``, **not**
     transmission loss, so it does not compare against a TL field.
 
-    **Collapse defaults (overrides of :data:`DEFAULT_COLLAPSE`).** Per-model:
-    ``'ssp': 'mean'`` (the layer stack is kept).
+    **Collapse defaults.** The package's (:data:`DEFAULT_COLLAPSE`: the
+    SSP by its track mean); the layer stack is kept.
 
     Examples
     --------
@@ -665,8 +680,8 @@ class OASS(_ScatteringPostProcessor):
     # median bottom column.
     spec = ModelSpec(
         modes=(RunMode.REVERBERATION, RunMode.COVARIANCE),
-        # The layered stack OASP solves the mean field on (INENVI is shared
-        # verbatim between the binaries), so the capabilities are OASP's;
+        # The layered stack OAST solves the mean field on (INENVI is shared
+        # verbatim between the binaries), so the capabilities are OAST's;
         # a rough interface is column 7 (RG) of its layer record
         # (oaseun31.f:54).
         supports={'layered_bottom', 'elastic_media',
@@ -674,7 +689,6 @@ class OASS(_ScatteringPostProcessor):
         # Both decks run in plane geometry for a line Source, option 'P'
         # (unoass21.f:654-656).
         source_types=frozenset({'point', 'line'}),
-        collapse={'ssp': 'mean'},
         traits=_OASES_TRAITS,
     )
     provenance_id = 'oases'
@@ -735,7 +749,8 @@ class OASS(_ScatteringPostProcessor):
         if interface is not None:
             whole_count('OASS: interface', interface, 1)
         self.interface = int(interface) if interface is not None else None
-        self.multiple_scattering = bool(multiple_scattering)
+        self.multiple_scattering = boolean_knob('OASS: multiple_scattering',
+                                                multiple_scattering)
         self.mean_field = mean_field
         self.c_low = float(c_low) if c_low is not None else None
         self.c_high = float(c_high) if c_high is not None else None
@@ -786,6 +801,7 @@ class OASS(_ScatteringPostProcessor):
         construction and again by every
         run (:meth:`_validate_engine`), since the attributes can be
         reassigned in between."""
+        boolean_knob('OASS: multiple_scattering', self.multiple_scattering)
         check_pinned_window('OASS', c_low=self.c_low, c_high=self.c_high)
         _check_oass_knobs(
             correlation_length=self.correlation_length,
@@ -826,13 +842,16 @@ class OASS(_ScatteringPostProcessor):
     def _resolve_engine_settings(self, env, source, receiver, settings, *,
                                  given_env, request=None) -> 'OASSSettings':
         """Stage 3: the mean field's settings, from its producer, and
-        :func:`_oass_settings` over them for this model's knobs."""
+        :func:`_oass_settings` over them for this model's knobs; what the
+        OASS writer refuses on those settings is refused here
+        (:func:`~uacpy.io.oases_writer.check_oass_deck_inputs`), before a
+        mean field runs."""
         mean_settings, projection_notices = (
             self._build_mean_field()._producer_settings(
                 env, source.at_depth(0), receiver, RunMode.COHERENT_TL))
-        return _oass_settings(
+        engine = _oass_settings(
             type(self).__name__, mean_settings, projection_notices,
-            options=_oass_options(self.options, settings.mode,
+            options=_oass_options(self.options, settings.run_mode,
                                   self.roughness_spectrum,
                                   self.multiple_scattering),
             interface=self.interface, c_low_pinned=self.c_low,
@@ -841,6 +860,13 @@ class OASS(_ScatteringPostProcessor):
             spectral_exponent=self.spectral_exponent,
             rms_roughness=self.rms_roughness,
             receiver_gains_dB=self.receiver_gains_dB, env=env, source=source)
+        check_oass_deck_inputs(
+            engine.options, env, receiver, interface=engine.interface,
+            correlation_length=engine.correlation_length,
+            spectral_exponent=engine.spectral_exponent,
+            rms_roughness=engine.rms_roughness,
+            receiver_gains_dB=engine.receiver_gains_dB)
+        return engine
 
     #: Why a missing .rhs means what it means, for the refusal.
     _RHS_HINT = ("The producer ran but left no boundary operators; check "
@@ -912,7 +938,7 @@ class OASS(_ScatteringPostProcessor):
         reader returns it — the reverberation table (FOR020 ``.plt``) or the
         covariance (``.xsm``) — with the wavenumber count oass2 echoed."""
         proc = inputs.prepared.process
-        if inputs.settings.mode == RunMode.COVARIANCE:
+        if inputs.settings.run_mode == RunMode.COVARIANCE:
             cov_path = require_output(
                 self.model_name, [inputs.work_dir / f'{deck.stem}.xsm'],
                 what='a covariance file', process=proc,
@@ -975,7 +1001,7 @@ class OASS(_ScatteringPostProcessor):
         )
         if nwvno is not None:
             extras['n_integrated_wavenumbers'] = nwvno
-        if inputs.settings.mode == RunMode.COVARIANCE:
+        if inputs.settings.run_mode == RunMode.COVARIANCE:
             result = self._covariance_result(inputs, deck[1], product,
                                              extras)
         else:
@@ -1028,7 +1054,7 @@ class OASS(_ScatteringPostProcessor):
         native_depths = oass_out['depths']
         native_ranges = oass_out['ranges']
         kw = result_kwargs(
-            self.model_name, self.provenance, source,
+            self.model_name, self.model_source, source,
             backend='oass',
             oass_quantity='reverberation_loss_dB',
             **extras,

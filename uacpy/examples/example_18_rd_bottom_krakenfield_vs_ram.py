@@ -62,7 +62,7 @@ def two_column_bottom(near_layers, near_halfspace, far_layer, far_halfspace):
                                         density=rho, attenuation=alpha)
                     for thickness, cp, rho, alpha in layers],
             halfspace=uacpy.BoundaryProperties(
-                acoustic_type='half-space', sound_speed=halfspace[0],
+                sound_speed=halfspace[0],
                 density=halfspace[1], attenuation=halfspace[2]))
 
     return uacpy.Bottom.from_columns(
@@ -167,14 +167,9 @@ fig.suptitle('Range-dependent bottom — adiabatic vs coupled modes vs RAM\n'
              f'{receiver.ranges[-1] / 1000:.0f} km of a '
              f'{BATHYMETRY[0, 1]:.0f}-{BATHYMETRY[-1, 1]:.0f} m slope',
              fontsize='large', fontweight='bold', y=0.995)
-# Margins first: each bar takes its space from the panels as they stand, so a
-# subplots_adjust after them would move the panels back over the bars.
-# wspace leaves the gap between column 3 and the TL-cut column room for the
-# upper bar, its label, and column 4's own tick labels and y label.
+# Margins before the bars, which take their space from the panels as they stand
 fig.subplots_adjust(left=0.05, top=0.90, bottom=0.06, wspace=0.40, hspace=0.30)
-# Two bars, because there are two quantities: one over the six TL panels,
-# one over the four residuals. Asking for a single bar across both would
-# be refused — they are not on one scale, and could not honestly share one.
+# Two bars for two quantities: TL over six panels, Δ TL over the residuals
 uacpy.plot.shared_colorbar(fig, axes[:2, :3], label='TL (dB)')
 uacpy.plot.shared_colorbar(fig, axes[2, :], label='Δ TL (dB)')
 fig.savefig(OUT / 'example_18_rd_krakenfield_vs_ram.png', dpi=150)

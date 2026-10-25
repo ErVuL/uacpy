@@ -80,10 +80,9 @@ def phase_speed_window():
         axes[0].plot(np.arange(1, modes.n_modes + 1),
                      modes.phase_speeds, 'o-', color=colour,
                      markersize=4, label=f'{label} — {modes.n_modes} modes')
-        tl = model.run(env, source, line)
-        axes[1].plot(np.asarray(line.ranges) / 1000.0,
-                     np.asarray(tl.dB, dtype=float).ravel(),
-                     color=colour, linewidth=1.0, label=label)
+        model.run(env, source, line).plot(
+            ax=axes[1], color=colour, linewidth=1.0, label=label,
+            title='Resulting TL at 50 m depth')
 
     for c, name in ((c_water, f'min water speed ({c_water:.0f} m/s)'),
                     (c_bottom, f'bottom speed ({c_bottom:.0f} m/s)')):
@@ -95,13 +94,8 @@ def phase_speed_window():
     axes[0].legend(fontsize=8, loc='lower right')
     axes[0].grid(True, alpha=0.3)
 
-    axes[1].set_xlabel('Range (km)')
-    axes[1].set_ylabel('TL (dB)')
-    axes[1].set_title('Resulting TL at 50 m depth', fontweight='bold',
-                      fontsize=11)
-    axes[1].invert_yaxis()
+    axes[1].title.set(fontweight='bold', fontsize=11)
     axes[1].legend(fontsize=8)
-    axes[1].grid(True, alpha=0.3)
 
     fig.suptitle('Kraken — the phase-speed window bounds the mode set',
                  fontweight='bold', fontsize=13)
@@ -169,13 +163,9 @@ def deep_water_modes():
 
     fig, axes = plt.subplots(1, 2, figsize=(10.0, 5.6), sharey=True,
                              gridspec_kw={'width_ratios': [1.0, 2.2]})
-    axes[0].plot(pairs[:, 1], pairs[:, 0], color='C0', linewidth=1.4)
+    env.ssp.plot(ax=axes[0], color='C0', linewidth=1.4, title='Munk profile')
     axes[0].axhline(axis_depth, color='C3', linestyle='--', linewidth=1.0)
-    axes[0].set_xlabel('Sound speed (m/s)')
-    axes[0].set_ylabel('Depth (m)')
-    axes[0].set_title('Munk profile', fontweight='bold', fontsize=11)
-    axes[0].grid(True, alpha=0.3)
-    axes[0].invert_yaxis()
+    axes[0].title.set(fontweight='bold', fontsize=11)
 
     plot_modes_heatmap(modes, n_modes=60, ax=axes[1],
                        title=f'First 60 of {modes.n_modes} modes @ 50 Hz')

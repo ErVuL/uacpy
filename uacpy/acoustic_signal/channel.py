@@ -30,7 +30,7 @@ from typing import Optional, Tuple
 from uacpy.core._validate import (
     normalize_axis, real_array_or_none, real_scalar_or_none,
     require_finite_signal, require_positive_finite_scalar,
-    require_strictly_increasing, steps_are_uniform,
+    require_strictly_increasing, steps_are_uniform, whole_number_or_none,
 )
 from uacpy.acoustic_signal._synthesis import (
     ARRIVAL_IR_MARGIN_SAMPLES, arrival_ir_margin, band_sum, record_samples,
@@ -116,7 +116,8 @@ def fractional_delay_taps(frac: float, half_len: int = _FRAC_DELAY_HALF_LEN,
 
 def impulse_response(amplitudes, delays, *, sample_rate: float,
                      n_samples: Optional[int] = None, fractional: bool = True):
-    """Channel impulse response from discrete arrivals.
+    """Channel impulse response from discrete arrivals ``(amplitudes,
+    delays)``.
 
     Places each arrival ``amplitudes[i]`` at delay ``delays[i]``. With
     ``fractional=True`` the arrival is placed with a windowed-sinc
@@ -199,7 +200,7 @@ def impulse_response(amplitudes, delays, *, sample_rate: float,
         else:
             n_samples = 1
     else:
-        count = _whole_number_or_none(n_samples)
+        count = whole_number_or_none(n_samples)
         if count is None or count < 1:
             raise ConfigurationError(
                 f"impulse_response: n_samples must be a whole number of "
@@ -267,7 +268,7 @@ def impulse_response(amplitudes, delays, *, sample_rate: float,
 def simulate_reception(amplitudes, delays, *, source_waveform,
                        sample_rate: float):
     """Received signal = ``source_waveform`` convolved with the channel IR
-    of an arrival list.
+    of an arrival list ``(amplitudes, delays)``.
 
     Returns ``(t, received)`` with ``t`` the output time axis (s, from the
     emission) and ``received`` of length ``len(source_waveform) + len(h) -
@@ -637,7 +638,8 @@ def channel_response(h, sample_rate: Optional[float] = None, *,
     sample_rate : float
         Sample rate (Hz); required for array taps.
     nfft : int, optional
-        Transform length; ``None`` is ``max(1024, 2 * len(h))``.
+        Transform length, a whole number of bins no shorter than ``h``;
+        ``None`` is ``max(1024, 2 * len(h))``.
 
     Returns
     -------
@@ -670,7 +672,16 @@ def channel_response(h, sample_rate: Optional[float] = None, *,
             "transform.")
     fs = require_positive_finite_scalar(
         sample_rate, "channel_response", "sample_rate", " Hz")
-    n = max(1024, 2 * ir.size) if nfft is None else int(nfft)
+    if nfft is None:
+        n = max(1024, 2 * ir.size)
+    else:
+        n = whole_number_or_none(nfft)
+        if n is None or n < 1:
+            raise ConfigurationError(
+                f"channel_response: nfft={nfft!r} is not a whole number of "
+                f"frequency bins >= 1.",
+                remediation=f"Pass a whole nfft >= {ir.size} (the taps), or "
+                            f"None for max(1024, 2 * {ir.size}).")
     if n < ir.size:
         raise ConfigurationError(
             f"channel_response: nfft={n} is shorter than the {ir.size}-tap "
@@ -683,15 +694,15 @@ def channel_response(h, sample_rate: Optional[float] = None, *,
 
 
 def transfer_function_from_impulse_response(h, sample_rate: float, *,
-                                            t0: float = 0.0, band=None,
+                                            t_start: float = 0.0, band=None,
                                             frequencies=None,
                                             axis: int = -1):
     """One-sided ``H(f)`` from a real impulse response — the inverse of
     :func:`impulse_response_from_transfer_function`.
 
-    For an ``h`` whose first sample sits at ``t0``::
+    For an ``h`` whose first sample sits at ``t_start``::
 
-        H(f) = rfft(h) * exp(-2j pi f t0)
+        H(f) = rfft(h) * exp(-2j pi f t_start)
 
     Returns ``(frequencies, H)``, both 1-D, with ``frequencies`` running
     from 0 to the Nyquist frequency unless ``band`` narrows it.
@@ -716,8 +727,8 @@ def transfer_function_from_impulse_response(h, sample_rate: float, *,
     lattice, refuses a grid ending on it.
 
     **The rotation is what makes it an inverse.** A record starting at
-    ``t0`` carries that offset in every sample, so a bare ``rfft`` returns
-    ``H`` multiplied by ``exp(+2j pi f t0)`` — right in magnitude, wrong in
+    ``t_start`` carries that offset in every sample, so a bare ``rfft`` returns
+    ``H`` multiplied by ``exp(+2j pi f t_start)`` — right in magnitude, wrong in
     phase. Checked against a two-path ``H``: with the rotation the round
     trip reproduces it to ``max|err| = 0.0000``; without it, 3.16. Magnitude
     alone looks perfect either way, which is why this is easy to get wrong
@@ -751,7 +762,7 @@ def transfer_function_from_impulse_response(h, sample_rate: float, *,
         though it were one would double the positive-frequency content.
     sample_rate : float
         Rate (Hz) ``h`` is sampled at, positive and finite.
-    t0 : float, default 0.0
+    t_start : float, default 0.0
         Time (s) of ``h[0]``. Leave at 0 for a response that starts at the
         origin; pass the record's start for one that does not, e.g.
         ``Field.to_time_trace``'s ``times[0]``.
@@ -779,7 +790,7 @@ def transfer_function_from_impulse_response(h, sample_rate: float, *,
     ConfigurationError
         A zero-dimensional ``h`` or one with fewer than two samples along
         ``axis``, an ``axis`` the array does not have, a non-positive or
-        non-finite ``sample_rate``, a non-finite ``t0``, a ``band``
+        non-finite ``sample_rate``, a non-finite ``t_start``, a ``band``
         keeping no bin, ``band`` and ``frequencies`` together, or a
         ``frequencies`` outside ``[0, sample_rate/2]``, not spaced
         ``sample_rate/len(h)``, or ending on the Nyquist frequency of an
@@ -788,14 +799,14 @@ def transfer_function_from_impulse_response(h, sample_rate: float, *,
     return _transfer_function_from_impulse_response(
         h,
         sample_rate,
-        t0=t0,
+        t_start=t_start,
         band=band,
         frequencies=frequencies,
         axis=axis)
 
 
 def _transfer_function_from_impulse_response(h, sample_rate: float, *,
-                                            t0: float = 0.0, band=None,
+                                            t_start: float = 0.0, band=None,
                                             frequencies=None,
                                             axis: int = -1, who=None):
     """:func:`transfer_function_from_impulse_response` reporting its refusals as ``who``."""
@@ -813,9 +824,9 @@ def _transfer_function_from_impulse_response(h, sample_rate: float, *,
         samples = samples.real
     samples = samples.astype(float)
     fs = require_positive_finite_scalar(sample_rate, who, "sample_rate", " Hz")
-    if not np.isfinite(float(t0)):
+    if not np.isfinite(float(t_start)):
         raise ConfigurationError(
-            f"{who}: t0 must be finite; got {t0!r}.")
+            f"{who}: t_start must be finite; got {t_start!r}.")
     n_time = samples.shape[axis]
     if frequencies is not None:
         if band is not None:
@@ -827,7 +838,7 @@ def _transfer_function_from_impulse_response(h, sample_rate: float, *,
             np.moveaxis(samples, axis, -1), fs, freqs, who), -1, axis)
         shape = [1] * H.ndim
         shape[axis] = freqs.size
-        rotation = np.exp(-2j * np.pi * freqs * float(t0)).reshape(shape)
+        rotation = np.exp(-2j * np.pi * freqs * float(t_start)).reshape(shape)
         return freqs, H * rotation
     frequencies = np.fft.rfftfreq(n_time, 1.0 / fs)
     H = np.fft.rfft(samples, axis=axis)
@@ -835,7 +846,7 @@ def _transfer_function_from_impulse_response(h, sample_rate: float, *,
     # the result; broadcasting it needs that shape, not a bare 1-D vector.
     shape = [1] * H.ndim
     shape[axis] = frequencies.size
-    H = H * np.exp(-2j * np.pi * frequencies * float(t0)).reshape(shape)
+    H = H * np.exp(-2j * np.pi * frequencies * float(t_start)).reshape(shape)
     if band is not None:
         low, high = float(band[0]), float(band[1])
         # An edge bin sits ON `low` or `high` by construction whenever the
@@ -1293,7 +1304,8 @@ def arrival_transfer_function(frequencies, amplitudes, delays, *,
                               delays_imag=None, phases=None,
                               phase_offset: float = 0.0, trace_frequency=None,
                               absorption=None):
-    """``H(f)`` of a discrete multipath arrival list.
+    """``H(f)`` of a discrete multipath arrival list, as
+    ``(frequencies, amplitudes, delays)``.
 
     .. math::
         H(f) = \\sum_i A_i\\,e^{i\\varphi_i}\\,
@@ -1555,8 +1567,8 @@ def _arrival_grid_transfer_function(frequencies, cells, *,
 
 
 
-def received_amplitudes(amplitudes, delays_imag, phases, frequency: float,
-                        *, trace_frequency: Optional[float] = None,
+def received_amplitudes(frequency: float, amplitudes, *, delays_imag=None,
+                        phases=None, trace_frequency: Optional[float] = None,
                         absorption=None) -> np.ndarray:
     """Complex amplitude each ray arrival delivers at ``frequency`` (Hz):
     ``|A| · exp(e) · exp(i·phase)``.
@@ -1574,16 +1586,17 @@ def received_amplitudes(amplitudes, delays_imag, phases, frequency: float,
 
     Parameters
     ----------
+    frequency : float
+        Frequency (Hz) to evaluate at — first, as on
+        :func:`arrival_transfer_function`.
     amplitudes : array_like
         Geometric arrival amplitudes, as non-negative magnitudes (a sign
         belongs in ``phases`` as ``pi``; a negative entry is refused, as
         :func:`arrival_transfer_function` refuses it).
-    delays_imag : array_like
-        Imaginary travel times (s).
-    phases : array_like
-        Arrival phases (rad).
-    frequency : float
-        Frequency (Hz) to evaluate at.
+    delays_imag : array_like, optional
+        Imaginary travel times (s); ``None`` is no absorption (zeros).
+    phases : array_like, optional
+        Arrival phases (rad); ``None`` is zero phase.
     trace_frequency : float, optional
         Frequency (Hz) the arrivals were traced at; ``None`` is
         ``frequency``.
@@ -1603,8 +1616,10 @@ def received_amplitudes(amplitudes, delays_imag, phases, frequency: float,
     """
     who = "received_amplitudes"
     amplitude = _arrival_magnitudes(amplitudes, who)
-    delays_imag = np.asarray(delays_imag, dtype=float).ravel()
-    phase = np.asarray(phases, dtype=float).ravel()
+    delays_imag = (np.zeros(amplitude.size) if delays_imag is None
+                   else np.asarray(delays_imag, dtype=float).ravel())
+    phase = (np.zeros(amplitude.size) if phases is None
+             else np.asarray(phases, dtype=float).ravel())
     for name, column in (('delays_imag', delays_imag), ('phases', phase)):
         if column.size != amplitude.size:
             raise ConfigurationError(
@@ -1639,7 +1654,11 @@ def remove_delay(H, frequencies, delay, *, axis: int = -1) -> np.ndarray:
         onto a single frequency (``axis`` is then not read).
     delay : float or array_like
         Seconds, signed (a negative one adds delay); an array broadcasts
-        against ``H`` (one delay per range, say, for reduced time).
+        against ``H`` with numpy's rules, the frequency axis kept: one
+        delay per range of a ``(depth, range, frequency)`` ``H`` is
+        ``delays[:, None]`` (shape ``(n_range, 1)``), for reduced time.
+        A 1-D array lines up with the LAST axis, which is the frequency
+        axis there.
     axis : int, keyword-only
         The frequency axis of ``H``.
 
@@ -1666,12 +1685,24 @@ def remove_delay(H, frequencies, delay, *, axis: int = -1) -> np.ndarray:
         hertz = hertz.reshape(shape)
     else:
         hertz = float(hertz)
-    if not np.all(np.isfinite(np.asarray(delay, dtype=float))):
+    tau = np.asarray(delay, dtype=float)
+    if not np.all(np.isfinite(tau)):
         raise ConfigurationError(
             f"remove_delay: delay={delay!r} is not finite.",
             remediation="Pass the delay to remove in seconds, usually the "
                         "geometric travel time r/c.")
-    return H * np.exp(2j * np.pi * hertz * delay)
+    try:
+        np.broadcast_shapes(H.shape, np.shape(hertz), tau.shape)
+    except ValueError:
+        raise ConfigurationError(
+            f"remove_delay: a delay of shape {tau.shape} does not broadcast "
+            f"against H of shape {H.shape} with its frequencies on axis "
+            f"{axis}.",
+            remediation="Give one delay, or an array numpy broadcasts "
+                        "against H with the frequency axis kept: one delay "
+                        "per range of a (depth, range, frequency) H is "
+                        "delays[:, None].") from None
+    return H * np.exp(2j * np.pi * hertz * tau)
 
 
 def broadband_loss(H, weights=None, *, axis: int = -1):
@@ -1684,8 +1715,9 @@ def broadband_loss(H, weights=None, *, axis: int = -1):
     with ``w(f) = |S(f)|²`` the source's power spectrum. This is **the**
     transmission loss of a transient: the frequency average of the
     *coherent* ``|H|²``, weighted by the spectrum the signal actually puts
-    on each bin (Ainslie, *Sonar Performance Modeling*, sect. 11.3.3,
-    Eq. 11.46 and its footnote 13 for the coloured-spectrum form). The
+    on each bin (Ainslie, *Principles of Sonar Performance Modelling*,
+    sect. 11.3.3, Eq. 11.46 and its footnote 13 for the coloured-spectrum
+    form). The
     same quantity appears as Abraham's pulse loss
     ``∫|U|²df / ∫|H|²|U|²df`` (sect. 3.2.4.2) and as Ainslie's total path
     loss (sect. 3.3.2.1).
@@ -1862,7 +1894,8 @@ def synthesize_time_series(H, *, frequencies, source_waveform, sample_rate: floa
         (``'reduced'``); here either word is refused, as is an array.
     window : {'boxcar', 'hann', 'hamming', 'blackman', 'tukey'} or None
         Spectral window across the band; ``'boxcar'`` (default; ``None``
-        takes it too) leaves the received signal ``S·H`` unfiltered.
+        takes it too) leaves the received spectrum, source spectrum ×
+        channel transfer function, unfiltered.
     axis : int, default -1
         Frequency axis of ``H``.
 
@@ -1899,7 +1932,7 @@ def synthesize_time_series(H, *, frequencies, source_waveform, sample_rate: floa
     spectra = moved.reshape(-1, freqs.size)
     warn_unsolved_bins(spectra, who=who)
     traces, elapsed, _, _ = synthesize_cells(spectra, source_spectrum, plan,
-                                             t_start, who=who)
+                                             t_start)
     out = traces.reshape(moved.shape[:-1] + (traces.shape[-1],))
     return t_start + elapsed, np.moveaxis(out, -1, axis)
 
@@ -1967,12 +2000,7 @@ def _warn_if_response_wraps(h, offset, record, who: str) -> None:
     """
     power = np.abs(h) ** 2
     total = power.sum(axis=-1)
-    # The FAR HALF of the record from the window, not the whole complement.
-    # Energy just outside the window is what a cut is FOR — a genuine late
-    # path being removed — and counting it would warn on channels that
-    # cannot fold at all: two equal paths 100 ms apart in a 500 ms record
-    # read 50 %.
-    #
+    # The far half of the record from the window (the docstring says why).
     # ``offset`` is the caller's own circular distance from the window
     # centre, passed in rather than re-derived. Recovering it here as
     # ``argmax(taper)`` gives a rectangular window's left edge, not its
@@ -2288,16 +2316,6 @@ def _require_phase_offset(phase_offset, who: str) -> float:
     return value
 
 
-def _whole_number_or_none(value) -> Optional[int]:
-    """``value`` as an ``int`` when it is one finite whole real number (an
-    integer, or a float with no fraction), ``None`` otherwise — a bool, a
-    string, a sequence, NaN, 2.5 (:func:`real_scalar_or_none`)."""
-    number = real_scalar_or_none(value)
-    if number is None or not np.isfinite(number) or number != int(number):
-        return None
-    return int(number)
-
-
 def _arrival_band(band, fs: float, who: str) -> Tuple[float, float]:
     """``band`` of an arrival list's impulse response as ``(low, high)``
     Hz — two real numbers by the package's one rule (a bool in the pair is
@@ -2350,8 +2368,8 @@ def arrival_impulse_response(amplitudes, delays, *, sample_rate: float,
                              phase_offset: float = 0.0, trace_frequency=None,
                              absorption=None, t_start=None, n_samples=None,
                              band=None):
-    """Real impulse response (taps) of a discrete multipath arrival list, at
-    exactly ``sample_rate``: the channel :func:`apply_impulse_response`
+    """Real impulse response (taps) of a discrete multipath arrival list
+    ``(amplitudes, delays)``, at exactly ``sample_rate``: the channel :func:`apply_impulse_response`
     plays a waveform through.
 
     The taps of :func:`arrival_transfer_function` — each path's amplitude,
@@ -2580,7 +2598,7 @@ def _arrival_grid_impulse_response(columns, *, sample_rate, phase_offset,
                                 f"or state its length ({length_knob}).")
         else:
             n_samples = 1
-    count = _whole_number_or_none(n_samples)
+    count = whole_number_or_none(n_samples)
     if count is None or count < 1:
         raise ConfigurationError(
             f"{who}: n_samples must be a whole number of samples, at least "
@@ -2819,7 +2837,8 @@ def simulate_arrival_reception(amplitudes, delays, *,
                                fractional: bool = True,
                                absorption=None) -> Tuple[np.ndarray, np.ndarray]:
     """
-    Received waveform from a sparse arrival list, with carrier and absorption.
+    Received waveform from a sparse arrival list ``(amplitudes, delays)``,
+    with carrier and absorption.
 
     Every arrival delivers the source waveform at its delay, rotated by its
     phase from caustics and boundary reflections and filtered by its volume
@@ -3139,6 +3158,12 @@ def _arrival_columns(amplitudes, delays, delays_imag, phases,
     return amps, delays, delays_imag, phases
 
 
+#: Least quiet tail (samples) a reception window keeps after its last copy:
+#: a path between samples is a band-limited impulse whose ``1/(π n)`` ring
+#: is down to 4 % of its peak eight samples on (uacpy guidance).
+_RECEPTION_QUIET_TAIL_SAMPLES = 8
+
+
 def _reception_window(min_delay: float, max_delay: float, n_source: int,
                       sample_rate: float, t_start: Optional[float],
                       output_duration: Optional[float], who: str
@@ -3154,8 +3179,8 @@ def _reception_window(min_delay: float, max_delay: float, n_source: int,
     source duration for a pulse, but never longer than the arrivals' delay
     span — a long signal through a short channel is not padded with a
     second signal length of silence — nor shorter than eight samples
-    (``_FRAC_DELAY_HALF_LEN``), so a lone arrival's window does not close
-    on the last sample of its copy: a path between samples is a
+    (``_RECEPTION_QUIET_TAIL_SAMPLES``), so a lone arrival's window does
+    not close on the last sample of its copy: a path between samples is a
     band-limited impulse whose ``1/(π n)`` ring is down to 4 % of its peak
     eight samples on. The lead-in keeps the earliest arrival's leading edge
     inside the window, and the ``max(0, ...)`` stops the clock from starting
@@ -3166,7 +3191,8 @@ def _reception_window(min_delay: float, max_delay: float, n_source: int,
         t_start = max(0.0, min_delay - 0.1 * src_duration)
     if output_duration is None:
         tail = min(src_duration, max(max_delay - min_delay,
-                                     _FRAC_DELAY_HALF_LEN / sample_rate))
+                                     _RECEPTION_QUIET_TAIL_SAMPLES
+                                     / sample_rate))
         output_duration = (max_delay - t_start) + src_duration + tail
         if output_duration * sample_rate < 1.0:
             end = max_delay + src_duration + tail
@@ -3203,9 +3229,11 @@ def delayandsum(
     absorption=None,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Convolve a source waveform with the channel a Bellhop arrival record
-    describes: ``(time, signal)``, the axis first as from every sibling. ``trace_frequency`` is the frequency the arrivals were traced
-    at and ``absorption`` the traced environment's law, which together scale
-    the volume absorption across the waveform's band.
+    describes: ``(time, signal)``, the axis first as from every sibling.
+
+    ``trace_frequency`` is the frequency the arrivals were traced at and
+    ``absorption`` the traced environment's law, which together scale the
+    volume absorption across the waveform's band.
 
     The reader's per-receiver dict unpacked into
     :func:`~uacpy.acoustic_signal.simulate_arrival_reception`, which is the
@@ -3307,7 +3335,7 @@ def _arrival_count(cell, who: str, where: str = "") -> int:
     n_delays = int(np.size(cell.get('delays', ())))
     count = n_delays
     if 'n_arrivals' in cell:
-        count = _whole_number_or_none(cell['n_arrivals'])
+        count = whole_number_or_none(cell['n_arrivals'])
         if count is None or count < 0:
             raise ConfigurationError(
                 f"{who}: an arrival cell{where} states n_arrivals="

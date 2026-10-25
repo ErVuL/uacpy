@@ -64,13 +64,19 @@ def read_numeric_knob(model_name: str, name: str, value):
     return int(value) if integral else number
 
 
+def is_positive_finite(value) -> bool:
+    """Whether ``value`` is one positive finite real number (by
+    :func:`is_real_number`: a bool or text is not)."""
+    return bool(is_real_number(value) and np.isfinite(value) and value > 0)
+
+
 def positive_finite(name: str, value, *, optional: bool = False) -> None:
-    """Refuse ``value`` unless it is a positive finite real number (a
-    ``bool`` is not one); ``None`` passes when ``optional`` (the knob is
-    unset)."""
+    """Refuse ``value`` unless it is a positive finite real number
+    (:func:`is_positive_finite`); ``None`` passes when ``optional`` (the
+    knob is unset)."""
     if optional and value is None:
         return
-    if not (is_real_number(value) and np.isfinite(value) and value > 0):
+    if not is_positive_finite(value):
         when = ' if set' if optional else ''
         raise ConfigurationError(
             f"{name} must be positive and finite{when}; got {value!r}.")
@@ -93,6 +99,24 @@ def read_numeric_knobs(cls, args, kwargs):
         bound.arguments[name] = read_numeric_knob(
             cls.__name__, name, bound.arguments[name])
     return bound.args[1:], bound.kwargs
+
+
+def boolean_knob(name: str, value, *, optional: bool = False):
+    """``value`` as a Python ``bool`` when it is one (a ``bool`` or a NumPy
+    bool), ``None`` left as ``None`` when ``optional`` (the knob is unset);
+    anything else is refused, naming the knob. A switch read by truthiness
+    would take a number or a text read from a file (``'no'``, ``'False'``)
+    as ``True``."""
+    if optional and value is None:
+        return None
+    if isinstance(value, (bool, np.bool_)):
+        return bool(value)
+    allowed = 'True, False or None' if optional else 'True or False'
+    try:
+        read = f", which a switch read by truthiness would take as {bool(value)}"
+    except (TypeError, ValueError):
+        read = ""
+    raise ConfigurationError(f"{name} must be {allowed}; got {value!r}{read}.")
 
 
 def is_whole_number(value) -> bool:

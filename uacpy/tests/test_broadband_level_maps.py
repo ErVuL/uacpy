@@ -260,8 +260,9 @@ class TestTheBandAverageIsTheLossABandwidthSees:
             two_path_field().to_dB().broadband_loss()
 
     def test_the_spectrum_of_a_received_trace_is_refused(self):
-        # A pressure trace transforms to S·H (Pa·s), whose band mean
-        # carries the source spectrum; an impulse response transforms to H.
+        # A pressure trace transforms to the received spectrum (Pa·s),
+        # whose band mean carries the source spectrum; an impulse response
+        # transforms to H.
         fs = 8000.0
         t = np.arange(800) / fs
         x = np.zeros((1, 1, t.size))
@@ -269,9 +270,9 @@ class TestTheBandAverageIsTheLossABandwidthSees:
         coords = {'depth': [10.0], 'range': [100.0], 'time': t}
         trace = Field(data=x, coords=coords, kind='pressure', unit='Pa')
         with pytest.raises(ConfigurationError,
-                           match=r"^Field.broadband_loss: this field is the "
-                                 r"spectrum S·H of a received pressure "
-                                 r"trace \(unit 'Pa·s'\)"):
+                           match=r"^Field.broadband_loss: this field is a "
+                                 r"received spectrum \(unit 'Pa·s', the "
+                                 r"transform of a received pressure trace"):
             trace.to_transfer_function().broadband_loss()
         response = Field(data=x * fs, coords=coords, kind='impulse_response')
         assert np.isfinite(
@@ -542,7 +543,7 @@ class TestTheExposureLevelIsTheEnergyOneTransmissionDelivers:
         # A zero H (or a trace zero throughout) received no energy: the map
         # says so with the marker no_energy_mask finds, -600 dB whatever the
         # reference, as at_source_level does, not a level a quiet cell
-        # could read (-180 dB re 1 µPa, -206 dB re 20 µPa).
+        # could read (-180 dB re 1 µPa², -206 dB re (20 µPa)²).
         from uacpy.acoustics import no_energy_mask
         field = free_field(ranges=(100.0, 200.0))
         data = np.array(field.data, copy=True)
@@ -620,7 +621,7 @@ class TestTheExposureLevelIsTheEnergyOneTransmissionDelivers:
 
     def test_the_source_level_rides_on_the_waveform_amplitude(self):
         # There is no source-level argument, so the recipe that stands in for
-        # one is pinned here: a waveform at SL dB re 1 µPa at 1 m, through
+        # one is pinned here: a waveform at SL dB re 1 µPa² m², through
         # 100 m of spherical spreading, must land on SL - 40 + 10log10(T).
         source_level, speed = 190.0, SPEED
         f = np.arange(25.0, 4000.0, 25.0)
@@ -985,6 +986,20 @@ class TestATimeDomainFieldIntegratesTheTracesItHolds:
         assert traces.sound_exposure_level(
             weighting='LF').weighting == 'LF'
 
+    def test_the_trace_map_states_its_band_and_no_reduced_time(self):
+        """No time axis, so no reduction speed; the band the traces were
+        synthesised on is stated, as the H(f) route states it."""
+        field, _, traces = self.pair()
+        reduced = traces.replace(reduction_speed=1500.0)
+        f = np.asarray(field.coords['frequency'])
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            for level in (reduced.sound_exposure_level(),
+                          reduced.peak_sound_pressure_level()):
+                assert level.reduction_speed is None
+                assert level.band == (f.min(), f.max())
+                assert 'time reduced' not in repr(level)
+
     def test_a_waveform_on_traces_and_none_on_h_are_refused(self):
         field, x, traces = self.pair()
         with pytest.raises(ConfigurationError, match='takes no source'):
@@ -1094,6 +1109,38 @@ class TestATrackMapSumsTheSingleEventMap:
         with pytest.raises(ConfigurationError, match='single-event SEL map'):
             free_field().track_exposure([0.0], closest_approach=[100.0])
 
+    def test_the_repr_says_a_track_maps_range_is_the_closest_approach(self):
+        sel = self.single_event_map()
+        assert 'track sum' not in repr(sel)
+        positions = np.arange(-400.0, 401.0, 200.0)
+        total = sel.track_exposure(positions, closest_approach=[600.0])
+        assert ("track sum of 5 events, range = closest-approach distance"
+                in repr(total))
+        each = sel.track_exposure(positions, closest_approach=[600.0],
+                                  per_event=True)
+        assert ("track exposure per event, range = closest-approach "
+                "distance" in repr(each))
+
+    def test_the_per_event_map_is_refused_as_a_track_product(self):
+        """The per-event output leaves track_events unset, but its range
+        axis is the closest-approach distance too; fed back, its distances
+        would be read as source ranges (and its plan view the same)."""
+        sel = self.single_event_map()
+        positions = np.arange(-400.0, 401.0, 200.0)
+        # Distances 600-900 m hold every re-summed event (700-806 m), so
+        # nothing but the guard stops the meaningless sum.
+        each = sel.track_exposure(positions, closest_approach=[600.0, 900.0],
+                                  per_event=True)
+        assert each.track_events is None and 'position' in each.coords
+        with pytest.raises(ConfigurationError,
+                           match='already a track product'):
+            each.track_exposure(positions, closest_approach=[700.0])
+        plan = sel.track_exposure(positions, closest_approach=[600.0, 900.0],
+                                  along=[0.0, 200.0], per_event=True)
+        with pytest.raises(ConfigurationError,
+                           match='already a track product'):
+            plan.track_exposure(positions, closest_approach=[700.0])
+
     @staticmethod
     def band_route_level_map(source_level=170.0):
         """The band route's received-level map: the band-averaged loss of a
@@ -1160,7 +1207,7 @@ class TestThePeakIsTheOtherHalfOfTheDualMetric:
 
     def test_it_is_a_level_of_its_own_kind(self):
         """Not ``'level'``: a peak map and a mean-square received-level map
-        are both dB re 1 µPa and are not the same reading of the field."""
+        are both dB re 1 µPa² and are not the same reading of the field."""
         out = self.quiet(free_field(ranges=(100.0,)), self.burst())
         assert (out.kind, out.unit) == ('peak_pressure', 'dB')
         assert not is_loss(out.kind)
@@ -1350,8 +1397,8 @@ class TestADerivedMapStatesWhatItHolds:
         assert self.h_field().to_dB().coherent is True
 
     @pytest.mark.parametrize('ref, sel_label, peak_label', [
-        (1e-6, 'SEL (dB re 1 µPa²·s)', 'Peak SPL (dB re 1 µPa)'),
-        (20e-6, 'SEL (dB re (20 µPa)²·s)', 'Peak SPL (dB re 20 µPa)'),
+        (1e-6, 'SEL (dB re 1 µPa²·s)', 'Peak SPL (dB re 1 µPa²)'),
+        (20e-6, 'SEL (dB re (20 µPa)²·s)', 'Peak SPL (dB re (20 µPa)²)'),
     ])
     def test_an_exposure_map_is_labelled_with_the_reference_it_is_in(
             self, ref, sel_label, peak_label):

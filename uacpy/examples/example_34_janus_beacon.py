@@ -7,8 +7,8 @@ the initial band, through delay + reverberation + noise, then detected and
 decoded.
 
 Uses: comms.JanusPacket · comms.janus_transmit / janus_detect /
-janus_receive · acoustic_signal.spectrogram · plot_sync_metric ·
-uacpy.io.write_wav
+janus_receive · acoustic_signal.spectrogram ·
+JanusDetection.plot (plot_sync_metric) · uacpy.io.write_wav
 """
 
 import os
@@ -34,7 +34,7 @@ fs = 48000.0
 app_data = np.zeros(34, dtype=int)
 app_data[:16] = comms.bytes_to_bits(b"SOS")[:16]
 packet = comms.JanusPacket(class_id=16, app_type=0, app_data=app_data,
-                           mobility=1, tx_rx=1)
+                           mobility=1)
 print(f"  packet   : 64 bits, v{janus.JANUS_VERSION}, class {packet.class_id}, "
       f"app type {packet.app_type}")
 print(f"  band     : Fc={janus.FC_INITIAL / 1e3:.2f} kHz, "
@@ -55,16 +55,14 @@ echo = np.zeros_like(received)
 echo[delay:] = 0.4 * received[:received.size - delay]
 received = received + echo
 snr_dB = 12.0
-# The SNR is referred to the clean beacon's power, not to the echo-laden record,
-# so the noise is scaled here rather than by comms.awgn (which refers it to the
-# power of the array it is given).
-received = received + np.sqrt(
-    np.mean(waveform ** 2) / 10 ** (snr_dB / 10)) * rng.standard_normal(
-        received.size)
+# The SNR is referred to the clean beacon's power, not to the echo-laden record.
+received = comms.awgn(received, snr_dB, reference_power=np.mean(waveform ** 2),
+                      rng=rng)
 
 # janus_detect returns the GO-CFAR statistic the receiver searches;
 # janus_receive detects, demodulates, decodes and parses the packet.
-start, metric = comms.janus_detect(received, fs)
+detection = comms.janus_detect(received, fs)
+start = detection.start
 decoded, reception = comms.janus_receive(received, fs)
 print(f"  preamble : detected at sample {start} (GO-CFAR)")
 print(f"  CRC      : {'OK' if reception.crc_ok else 'FAIL'}")
@@ -80,13 +78,8 @@ spectrogram(waveform, fs, nperseg=256, noverlap=224).plot(
     title='FH-BFSK waveform — hopping over 13 tone pairs')
 axes[0].axhline(janus.FC_INITIAL, color='w', ls='--', lw=0.8)
 
-uacpy.plot.plot_sync_metric(metric, ax=axes[1],
-                            title='GO-CFAR preamble detection statistic')
-axes[1].axvline(int(np.argmax(metric)), color='g', ls=':', lw=1,
-                label='detected preamble')
-# The statistic is one value per quarter-chip alignment, not per sample.
-axes[1].set_xlabel('Alignment column (¼-chip)')
-axes[1].set_ylabel('CFAR statistic')
+detection.plot(ax=axes[1], title='GO-CFAR preamble detection statistic')
+axes[1].axvline(start / fs, color='g', ls=':', lw=1, label='detected preamble')
 axes[1].legend()
 
 fig.savefig(OUT / 'example_34_janus_beacon.png', dpi=120)

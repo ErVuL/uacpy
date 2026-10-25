@@ -1,6 +1,7 @@
 """Time-resolved views of a signal: when its content occurs.
 
-:func:`spectrogram`, :func:`stft`, :func:`cwt` / :func:`inverse_cwt`,
+:func:`spectrogram`, :func:`stft` / :func:`inverse_stft`, :func:`cwt` /
+:func:`inverse_cwt`,
 :func:`wigner_ville`, the analytic signal and its :func:`envelope` and
 :func:`instantaneous_frequency`, and the cepstra (:func:`cepstrum`,
 :func:`complex_cepstrum` / :func:`inverse_complex_cepstrum`).
@@ -33,7 +34,7 @@ from scipy.special import gamma
 from uacpy.acoustic_signal.spectral import (
     _require_bin_scaling, _time_axis_last, _warn_two_sided,
 )
-from uacpy.acoustic_signal.windows import _default_noverlap, _welch_nperseg
+from uacpy.acoustic_signal._windows import _welch_noverlap, _welch_nperseg
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -170,9 +171,17 @@ class STFTResult(PlottedResult,
     radians. :meth:`plot` draws ``|coefficients|²``, the two-sided density
     (or band power), with :func:`~uacpy.plot.plot_spectrogram`, which reads
     the panel kind from :attr:`mode`.
+
+    The segmentation :func:`stft` used rides along too — ``sample_rate``
+    (Hz), ``window`` (as given), ``nperseg``, ``noverlap`` and ``nfft``
+    (samples, resolved) and ``detrend`` — and :func:`inverse_stft` reads it
+    back, so the result goes back whole; edited coefficients keep it through
+    ``result._replace(coefficients=edited)``. A result built by hand holds
+    ``None`` there and cannot be inverted.
     """
 
-    _attrs = ("scaling",)
+    _attrs = ("scaling", "sample_rate", "window", "nperseg", "noverlap",
+              "nfft", "detrend")
     _plotter = "plot_spectrogram"
     _plot_fields = ("frequencies", "times", "coefficients")
     _plot_defaults = ("scaling", "mode")
@@ -181,9 +190,17 @@ class STFTResult(PlottedResult,
     #: coefficients, drawn as their square.
     mode = "complex"
 
-    def __new__(cls, frequencies, times, coefficients, scaling="density"):
+    def __new__(cls, frequencies, times, coefficients, scaling="density", *,
+                sample_rate=None, window=None, nperseg=None, noverlap=None,
+                nfft=None, detrend=None):
         self = super().__new__(cls, frequencies, times, coefficients)
         self.scaling = str(scaling)
+        self.sample_rate = None if sample_rate is None else float(sample_rate)
+        self.window = window
+        self.nperseg = None if nperseg is None else int(nperseg)
+        self.noverlap = None if noverlap is None else int(noverlap)
+        self.nfft = None if nfft is None else int(nfft)
+        self.detrend = detrend
         return self
 
     def _field_units(self):
@@ -317,7 +334,8 @@ _MAX_WIGNER_CELLS = _MAX_SURFACE_BYTES // 8
 
 
 # Largest fraction of a complex signal's energy ``wigner_ville`` accepts at
-# negative frequencies (-30 dB); more would draw visible ridges at fs/2 - f.
+# negative frequencies (-30 dB; uacpy guidance); more would draw visible
+# ridges at fs/2 - f.
 _WIGNER_NEGATIVE_ENERGY_MAX = 1e-3
 
 
@@ -582,7 +600,7 @@ def _reconstruction_constants(wavelet, w0, order):
     return float(np.sum(in_band / scales) * dj), float(psi0_zero)
 
 
-def cwt(data, sample_rate, frequencies=None, wavelet="morlet", *, w0=None,
+def cwt(data, sample_rate, *, frequencies=None, wavelet="morlet", w0=None,
         order=None, n_frequencies=64, axis=-1):
     """Continuous wavelet transform with a selectable wavelet (FFT-based).
 
@@ -606,8 +624,9 @@ def cwt(data, sample_rate, frequencies=None, wavelet="morlet", *, w0=None,
         ``'paul'`` (complex, best time resolution), ``'dog'`` (real Derivative
         Of Gaussian; ``order=2`` is the Mexican-hat / Ricker wavelet).
     w0 : float, optional
-        Morlet central (non-dimensional) frequency; ``>= 5`` keeps it
-        admissible. Unset, 6 (Torrence & Compo 1998, Eq. 1). ``'paul'`` and
+        Morlet central (non-dimensional) frequency, used as given. Unset, 6,
+        which Torrence & Compo (1998, §3b, Eq. 1) take "to satisfy the
+        admissibility condition (Farge 1992)". ``'paul'`` and
         ``'dog'`` do not read it: a given one gets a ``FallbackWarning``.
     order : int, optional
         Wavelet order ``m``. Unset, 4 for ``'paul'``, 2 for ``'dog'``.
@@ -857,9 +876,12 @@ def cepstrum(data, sample_rate=None, *, window="boxcar", nfft=None,
         Zero-pad the FFT to ``nfft >= n_samples`` bins (finer quefrency
         spacing). ``None`` uses the record length.
     lifter : None, int, or 1-D array
-        Quefrency liftering — see :func:`_apply_lifter`. ``None`` returns the
-        raw cepstrum; a positive int keeps low quefrencies (spectral envelope),
-        a negative int keeps high quefrencies (pitch / echo structure).
+        Quefrency liftering. ``None`` returns the raw cepstrum; a positive
+        int ``L`` keeps the quefrencies ``|q| <= L`` samples (spectral
+        envelope) and zeros the rest; a negative int zeros ``|q| <= |L|``
+        and keeps the rest (pitch / echo structure); an array of one weight
+        per quefrency multiplies the cepstrum element-wise (a symmetric
+        weighting is the caller's).
     axis : int, optional
         The time axis of ``data``. Default ``-1``.
 
@@ -905,7 +927,9 @@ class ComplexCepstrum(PlottedResult,
 
     ``sample_rate`` rides as an attribute and :attr:`quefrencies` is the
     axis of ``cepstrum``: ``arange(n) / sample_rate`` seconds when the rate
-    was given, ``arange(n)`` samples otherwise, as :func:`cepstrum`'s are.
+    was given, ``arange(n)`` samples otherwise, as :func:`cepstrum`'s are. A
+    multichannel ``cepstrum`` carries the channel axes first and the
+    quefrencies last, and ``delay`` then holds one integer per channel.
     """
 
     _attrs = ("sample_rate",)
@@ -920,9 +944,9 @@ class ComplexCepstrum(PlottedResult,
 
     @property
     def quefrencies(self):
-        """The quefrency of each entry of ``cepstrum``: seconds when
-        ``sample_rate`` is set, samples otherwise."""
-        n = np.size(self.cepstrum)
+        """The quefrency of each entry of ``cepstrum`` along its last axis:
+        seconds when ``sample_rate`` is set, samples otherwise."""
+        n = np.shape(self.cepstrum)[-1]
         return (np.arange(n, dtype=float) if self.sample_rate is None
                 else np.arange(n) / float(self.sample_rate))
 
@@ -930,7 +954,12 @@ class ComplexCepstrum(PlottedResult,
         return {"cepstrum": "", "delay": "samples"}
 
     def _declared_dims(self):
-        return {"cepstrum": ("quefrencies",)}
+        ndim = np.ndim(self.cepstrum)
+        channels = tuple(f"cepstrum_dim{i}" for i in range(ndim - 1))
+        dims = {"cepstrum": channels + ("quefrencies",)}
+        if ndim > 1:
+            dims["delay"] = channels
+        return dims
 
     def _axis_coords(self):
         return {"quefrencies": (
@@ -938,7 +967,7 @@ class ComplexCepstrum(PlottedResult,
             "samples" if self.sample_rate is None else "s")}
 
 
-def complex_cepstrum(data, sample_rate=None):
+def complex_cepstrum(data, sample_rate=None, *, axis=-1):
     """Complex cepstrum with the linear-phase (rotation) term removed.
 
     Returns ``ComplexCepstrum(cepstrum, delay)``. ``delay`` is the integer
@@ -966,35 +995,43 @@ def complex_cepstrum(data, sample_rate=None):
     Parameters
     ----------
     data : array_like
-        A real 1-D signal.
+        Real signal, time along ``axis``; every other axis is a channel, as
+        on :func:`cepstrum`.
     sample_rate : float, optional
         Sample rate (Hz) of ``data``, for the quefrency axis in seconds.
+    axis : int, optional
+        The time axis of ``data``. Default ``-1``. A multichannel result
+        carries the channel axes first and the quefrencies last, with one
+        ``delay`` per channel.
     """
-    xr = require_real_signal(
-        data, "complex_cepstrum",
+    xr, axis = _real_record(
+        data, axis, "complex_cepstrum",
         why="; the homomorphic cepstrum is defined for a real signal.")
-    spectrum = np.fft.fft(xr)
-    n = xr.size
+    xr = np.moveaxis(xr, axis, -1)
+    spectrum = np.fft.fft(xr, axis=-1)
+    n = xr.shape[-1]
     mag = np.maximum(np.abs(spectrum), np.finfo(float).tiny)
-    phase = np.unwrap(np.angle(spectrum))
+    phase = np.unwrap(np.angle(spectrum), axis=-1)
     # Remove the linear-phase term: round the end-to-end ramp to a whole
     # number of samples and subtract it, so the residual phase carries only
     # the echo structure.
     # A delay of d samples is the phase ramp -2*pi*d*k/n, so the ramp's
     # coefficient is -d: negate it, and ``delay`` is the delay in samples
     # (positive for a late signal), as the docstring says.
-    delay = -int(np.round(phase[n // 2] * n / (2.0 * np.pi * (n // 2)))) if n > 1 else 0
-    phase = phase + 2.0 * np.pi * delay * np.arange(n) / n
+    delay = (-np.round(phase[..., n // 2] * n / (2.0 * np.pi * (n // 2)))
+             .astype(int) if n > 1 else np.zeros(xr.shape[:-1], dtype=int))
+    phase = phase + 2.0 * np.pi * delay[..., None] * np.arange(n) / n
     log_spectrum = np.log(mag) + 1j * phase
     if sample_rate is not None:
         sample_rate = require_positive_finite_scalar(
             sample_rate, "complex_cepstrum", "sample_rate", " Hz")
-    return ComplexCepstrum(np.fft.ifft(log_spectrum), delay,
+    return ComplexCepstrum(np.fft.ifft(log_spectrum, axis=-1),
+                           int(delay) if delay.ndim == 0 else delay,
                            sample_rate=sample_rate)
 
 
-def inverse_complex_cepstrum(c):
-    """Invert :func:`complex_cepstrum`: ``x = real(ifft(exp(fft(c))))``.
+def inverse_complex_cepstrum(cepstrum):
+    """Invert :func:`complex_cepstrum`: ``x = real(ifft(exp(fft(cepstrum))))``.
 
     Takes the :class:`ComplexCepstrum` namedtuple :func:`complex_cepstrum`
     returns (the imaginary part of its ``cepstrum`` field is significant —
@@ -1005,28 +1042,36 @@ def inverse_complex_cepstrum(c):
 
     Parameters
     ----------
-    c : ComplexCepstrum
-        What :func:`complex_cepstrum` returned, both fields.
+    cepstrum : ComplexCepstrum
+        What :func:`complex_cepstrum` returned, both fields; a multichannel
+        one (quefrencies last, one ``delay`` per channel) gives back one
+        signal per channel, time last.
     """
-    if not isinstance(c, ComplexCepstrum):
+    if not isinstance(cepstrum, ComplexCepstrum):
         raise ConfigurationError(
-            "inverse_complex_cepstrum: c must be the ComplexCepstrum "
+            "inverse_complex_cepstrum: cepstrum must be the ComplexCepstrum "
             "namedtuple returned by complex_cepstrum — its delay field "
             "restores the linear-phase term the forward transform removed, "
             "and a bare cepstrum array carries no delay. Pass the "
             "complex_cepstrum result unchanged, or "
             "ComplexCepstrum(cepstrum=your_array, delay=your_delay). "
-            f"Got {type(c).__name__}.")
-    c, delay = c.cepstrum, int(c.delay)
-    cr = np.asarray(c, dtype=complex)
-    if cr.ndim != 1:
+            f"Got {type(cepstrum).__name__}.")
+    cr = np.asarray(cepstrum.cepstrum, dtype=complex)
+    delay = np.asarray(cepstrum.delay)
+    if cr.ndim < 1 or delay.shape != cr.shape[:-1] or (
+            delay.dtype.kind not in "iu"
+            and not np.all(delay == np.round(delay))):
         raise ConfigurationError(
-            f"inverse_complex_cepstrum: c must be 1-D; got shape {cr.shape}.")
-    n = cr.size
-    log_spectrum = np.fft.fft(cr)
+            f"inverse_complex_cepstrum: delay must hold one whole number of "
+            f"samples per channel of the cepstrum, shape {cr.shape[:-1]}; "
+            f"got {delay.shape}.",
+            remediation="Pass the complex_cepstrum result unchanged.")
+    n = cr.shape[-1]
+    log_spectrum = np.fft.fft(cr, axis=-1)
     # Restore the linear-phase term complex_cepstrum took out.
-    log_spectrum = log_spectrum - 1j * 2.0 * np.pi * delay * np.arange(n) / n
-    return np.real(np.fft.ifft(np.exp(log_spectrum)))
+    log_spectrum = (log_spectrum - 1j * 2.0 * np.pi
+                    * delay.astype(float)[..., None] * np.arange(n) / n)
+    return np.real(np.fft.ifft(np.exp(log_spectrum), axis=-1))
 
 
 #: The segment taper :func:`spectrogram` and :func:`stft` take when
@@ -1036,9 +1081,10 @@ _SHORT_TIME_WINDOW = "hann"
 
 def _short_time_panel(data, sample_rate, *, window, nperseg, noverlap, nfft,
                       detrend, scaling, mode, axis, who):
-    """``(f, t, panel)`` of :func:`scipy.signal.spectrogram` in ``mode``
-    (``'psd'`` or ``'complex'``), after the checks :func:`spectrogram` and
-    :func:`stft` share; refusals name ``who``."""
+    """``(f, t, panel, segmentation)``: :func:`scipy.signal.spectrogram` in
+    ``mode`` (``'psd'`` or ``'complex'``), after the checks
+    :func:`spectrogram` and :func:`stft` share, with the resolved
+    segmentation an :class:`STFTResult` records; refusals name ``who``."""
     data = _time_axis_last(data, axis, who)
     data = require_finite_signal(data, who)
     _warn_two_sided(who, data)
@@ -1055,11 +1101,19 @@ def _short_time_panel(data, sample_rate, *, window, nperseg, noverlap, nfft,
             f"{who}: nperseg must be an integer number of samples of "
             f"at least 1, or None for the default; got {nperseg!r}.")
     nperseg = _welch_nperseg(nperseg, window, np.shape(data)[-1], who)
-    if noverlap is None:
-        noverlap = _default_noverlap(window, nperseg)
-    return _sig.spectrogram(data, sample_rate, window=window,
-                            nperseg=nperseg, noverlap=noverlap, nfft=nfft,
-                            detrend=detrend, scaling=scaling, mode=mode)
+    noverlap = _welch_noverlap(noverlap, window, nperseg, who)
+    f, t, panel = _sig.spectrogram(data, sample_rate, window=window,
+                                   nperseg=nperseg, noverlap=noverlap,
+                                   nfft=nfft, detrend=detrend,
+                                   scaling=scaling, mode=mode)
+    # scipy detrends nothing for a falsy ``detrend`` (``None`` among them,
+    # which the result also uses for "not recorded"), so the record states
+    # that as False, the spelling :func:`inverse_stft` reads.
+    segmentation = dict(sample_rate=sample_rate, window=window,
+                        nperseg=nperseg, noverlap=int(noverlap),
+                        nfft=nperseg if nfft is None else int(nfft),
+                        detrend=detrend if detrend else False)
+    return f, t, panel, segmentation
 
 
 def spectrogram(data, sample_rate, *, window=_SHORT_TIME_WINDOW,
@@ -1082,7 +1136,7 @@ def spectrogram(data, sample_rate, *, window=_SHORT_TIME_WINDOW,
     on :func:`welch`; a given ``nperseg`` is used as given, and refused when
     longer than the record. ``noverlap=None`` (default) is the window's
     overlap on that segment, as on :func:`welch` (half a segment for hann);
-    pass an int to override. ``nfft`` (zero-pad length) and ``detrend`` mirror
+    pass an int from 0 to ``nperseg - 1`` to override. ``nfft`` (zero-pad length) and ``detrend`` mirror
     :func:`uacpy.acoustic_signal.welch`: ``detrend`` is ``'constant'``
     (subtract each segment's mean, scipy's default), ``'linear'``, a
     callable, or ``False``. A segment holding part of a pulse has a mean the
@@ -1122,7 +1176,7 @@ def spectrogram(data, sample_rate, *, window=_SHORT_TIME_WINDOW,
     axis : int, optional
         The time axis of a multichannel ``data``, as on :func:`welch`.
     """
-    f, t, Sxx = _short_time_panel(
+    f, t, Sxx, _ = _short_time_panel(
         data, sample_rate, window=window, nperseg=nperseg, noverlap=noverlap,
         nfft=nfft, detrend=detrend, scaling=scaling, mode="psd", axis=axis,
         who="spectrogram")
@@ -1153,6 +1207,12 @@ def stft(data, sample_rate, *, window=_SHORT_TIME_WINDOW,
     (the time axis of a multichannel ``data``: ``coefficients`` then carries
     ``(..., frequency, time)``).
 
+    The result records the segmentation, and :func:`inverse_stft` returns
+    the record from it. The default ``detrend='constant'`` removes each
+    segment's mean, which the coefficients then do not hold: pass
+    ``detrend=False`` for a transform to invert (``None`` runs the same no
+    detrending, and the result records it as ``False``).
+
     Parameters
     ----------
     data : array_like
@@ -1162,8 +1222,102 @@ def stft(data, sample_rate, *, window=_SHORT_TIME_WINDOW,
     window, nperseg, noverlap, nfft, detrend, scaling, axis : optional
         As on :func:`spectrogram`.
     """
-    f, t, Z = _short_time_panel(
+    f, t, Z, segmentation = _short_time_panel(
         data, sample_rate, window=window, nperseg=nperseg, noverlap=noverlap,
         nfft=nfft, detrend=detrend, scaling=scaling, mode="complex",
         axis=axis, who="stft")
-    return STFTResult(f, t, Z, scaling=scaling)
+    return STFTResult(f, t, Z, scaling=scaling, **segmentation)
+
+
+def inverse_stft(S):
+    """The record an :class:`STFTResult` came from, over the span its
+    segments cover.
+
+    Each segment's windowed record ``w[n]·x[m·H + n]`` is the inverse DFT of
+    its coefficients (undoing :func:`stft`'s scaling), and the segments are
+    overlap-added with the window and divided by the summed squared window,
+
+        ``x[j] = Σ_m w[j - m·H]·y_m[j - m·H] / Σ_m w[j - m·H]²``,
+
+    ``H = nperseg - noverlap`` the hop: the discrete reconstruction formula
+    of the windowed Fourier transform (Mallat, *A Wavelet Tour of Signal
+    Processing*, §4.2.3, Theorem 4.2, eq. 4.28, which discretises Theorem
+    4.1), whose divisor is 1 at a hop of one sample with a unit-norm window.
+    On unedited coefficients the record comes back to rounding; on edited
+    ones it is the least-squares record of the edited panel.
+
+    Parameters
+    ----------
+    S : STFTResult
+        What :func:`stft` returned, whole, from ``detrend=False``: its
+        ``coefficients`` (any leading channel axes, then ``(frequencies,
+        times)``) with the ``sample_rate``, ``window``, ``nperseg``,
+        ``noverlap``, ``nfft`` and ``scaling`` the forward call used. Edited
+        coefficients go back as ``S._replace(coefficients=edited)``.
+
+    Returns
+    -------
+    ndarray
+        The record, time on the last axis after the channel axes, from the
+        first sample of the record ``stft`` read (time 0) to the end of its
+        last whole segment, ``(n_segments - 1)·H + nperseg`` samples: the
+        samples after the last whole segment were never read. A sample no
+        segment's window weights (``Σ w² = 0``, the first sample under the
+        default periodic Hann window) is not observed and comes back NaN.
+        Real for a real record (one-sided coefficients), complex for a
+        complex one.
+    """
+    who = "inverse_stft"
+    if not isinstance(S, STFTResult):
+        raise ConfigurationError(
+            f"{who}: takes the STFTResult stft returned, which carries the "
+            f"segmentation the inverse needs; got {type(S).__name__}.",
+            remediation="Pass the stft result whole; for edited "
+                        "coefficients, result._replace(coefficients=edited).")
+    if S.nperseg is None or S.sample_rate is None or S.window is None:
+        raise ConfigurationError(
+            f"{who}: this STFTResult records no segmentation (sample_rate, "
+            f"window, nperseg, noverlap, nfft), so the segments cannot be "
+            f"placed back on a time axis.",
+            remediation="Pass the result stft(..., detrend=False) returned, "
+                        "whole.")
+    if S.detrend is not False:
+        raise ConfigurationError(
+            f"{who}: the forward transform ran with detrend={S.detrend!r}, "
+            f"which removed part of each segment (its mean for 'constant'), "
+            f"so the coefficients do not hold the whole record.",
+            remediation="Compute the transform with stft(..., "
+                        "detrend=False).")
+    nperseg, noverlap, nfft = S.nperseg, S.noverlap, S.nfft
+    Z = np.asarray(S.coefficients)
+    frequencies = np.atleast_1d(np.asarray(S.frequencies, dtype=float))
+    if Z.ndim < 2 or Z.shape[-2] != frequencies.size:
+        raise ConfigurationError(
+            f"{who}: coefficients must be (..., n_frequencies, n_times) "
+            f"matching frequencies; got coefficients shape {Z.shape} and "
+            f"{frequencies.size} frequencies.")
+    window = (np.asarray(S.window, dtype=float)
+              if not isinstance(S.window, (str, tuple))
+              else _sig.get_window(S.window, nperseg))
+    # The factor scipy's spectrogram multiplies the complex transform by:
+    # the square root of the density or spectrum normalisation.
+    if S.scaling == "density":
+        factor = np.sqrt(1.0 / (S.sample_rate * np.sum(window ** 2)))
+    else:
+        factor = np.sqrt(1.0 / np.sum(window) ** 2)
+    # A real record has one-sided coefficients (no negative frequency).
+    if np.any(frequencies < 0):
+        segments = np.fft.ifft(Z / factor, n=nfft, axis=-2)
+    else:
+        segments = np.fft.irfft(Z / factor, n=nfft, axis=-2)
+    segments = segments[..., :nperseg, :]
+    hop = nperseg - noverlap
+    n_segments = Z.shape[-1]
+    n_out = (n_segments - 1) * hop + nperseg
+    weighted = np.zeros(Z.shape[:-2] + (n_out,), dtype=segments.dtype)
+    weight = np.zeros(n_out)
+    for m in range(n_segments):
+        weighted[..., m * hop: m * hop + nperseg] += window * segments[..., m]
+        weight[m * hop: m * hop + nperseg] += window ** 2
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(weight > 0, weighted / weight, np.nan)

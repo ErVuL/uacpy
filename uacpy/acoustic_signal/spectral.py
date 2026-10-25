@@ -15,17 +15,17 @@ from collections import namedtuple
 import numpy as np
 import scipy.signal as _sig
 from uacpy.core.exceptions import (
-    ConfigurationError, NumericsWarning, ValidityWarning,
+    ConfigurationError, FallbackWarning, NumericsWarning, ValidityWarning,
 )
 from uacpy.core.constants import REFERENCE_PRESSURE_WATER
-from uacpy.core.acoustics import power_to_dB
+from uacpy.core.acoustics import no_energy_mask, power_to_dB
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core._validate import (
     _MAX_CHANNELS_GUESSED, refuse_non_finite_samples, require_finite_signal,
     require_positive_finite_scalar,
 )
-from uacpy.acoustic_signal.windows import (
-    _DEFAULT_NPERSEG, _default_noverlap, _welch_nperseg,
+from uacpy.acoustic_signal._windows import (
+    _DEFAULT_NPERSEG, _welch_noverlap, _welch_nperseg,
 )
 from uacpy.acoustic_signal._results import (
     POWER_UNITS, PlottedResult, level_unit,
@@ -394,11 +394,12 @@ class SpectralEstimate(PlottedResult,
         """
         return power_to_dB(self.power, ref)
 
-    def band_levels(self, *, band_type="decidecade",
-                    ref=REFERENCE_PRESSURE_WATER):
+    def band_levels(self, *, band_type="decidecade", freq_min=None,
+                    freq_max=None, ref=REFERENCE_PRESSURE_WATER):
         """The estimate integrated into the band levels of a standard
         ladder: :func:`~uacpy.acoustic_signal.band_levels` of ``power`` over
-        ``frequencies`` (``band_type``, ``ref`` passed on), a
+        ``frequencies`` (``band_type``, ``freq_min``, ``freq_max``, ``ref``
+        passed on), a
         :class:`~uacpy.acoustic_signal.BandLevels` with one band row per
         channel of a multichannel estimate.
 
@@ -423,7 +424,7 @@ class SpectralEstimate(PlottedResult,
         # Deferred: bands imports this module at load time.
         from uacpy.acoustic_signal.bands import band_levels
         return band_levels(self.power, self.frequencies, band_type=band_type,
-                           ref=ref)
+                           freq_min=freq_min, freq_max=freq_max, ref=ref)
 
     def _field_units(self):
         return {"frequencies": "Hz", "power": POWER_UNITS[self.scaling]}
@@ -442,8 +443,10 @@ class ProbabilisticSpectralEstimate(
     overlap:
 
     ``mean_dB`` / ``std_dB``
-        Per-frequency summaries over *all* segments, so they are not clipped
-        by ``level_min_dB`` / ``level_max_dB`` the way the histogram is.
+        Per-frequency summaries over every segment that carries energy, so
+        they are not clipped by ``level_min_dB`` / ``level_max_dB`` the way
+        the histogram is; a silent segment's no-energy level is left out
+        (:func:`level_histogram`).
     ``level_step_dB``
         Height of one histogram bin, the ``level_step_dB`` it was asked for.
     ``scaling`` / ``method`` / ``bands`` / ``band_type``
@@ -457,7 +460,8 @@ class ProbabilisticSpectralEstimate(
     ``segment_levels_dB`` / ``segment_times``
         The level (dB) of every segment at every frequency,
         ``(n_segments, n_frequencies)``, the population the histogram,
-        ``mean_dB`` and ``std_dB`` are taken over, and the centre time (s)
+        ``mean_dB`` and ``std_dB`` are taken over (no-energy levels aside),
+        and the centre time (s)
         of each segment within its record. With several records the
         segments are pooled record by record, so the times restart with
         each. ``None`` for a constant-Q histogram, whose frames per bin
@@ -560,6 +564,26 @@ def _check_band_type(band_type, who):
         raise ConfigurationError(
             f"{who}: unknown band_type {band_type!r}.",
             remediation=f"Use one of {BAND_TYPES}.")
+
+
+def _check_n_bands(band_type, n_bands, who):
+    """``n_bands`` is the band count of ``band_type='linear'`` alone: that
+    ladder has no count of its own, so an unset one is refused; the
+    geometric ladders' bands are fixed by IEC 61260-1, so a given one is not
+    used, and a notice says so."""
+    if band_type == "linear" and n_bands is None:
+        raise ConfigurationError(
+            f"{who}: band_type='linear' cuts the range into n_bands "
+            f"equal-width bands, and n_bands was not given.",
+            remediation="Pass n_bands, the number of bands, or use "
+                        "band_type='decidecade' or 'octave', whose bands "
+                        "the standard fixes.")
+    if band_type in ("decidecade", "octave") and n_bands is not None:
+        warnings.warn(
+            f"{who}: n_bands={n_bands!r} is not used: band_type="
+            f"{band_type!r} is a standard ladder whose bands IEC 61260-1 "
+            f"fixes; n_bands is the band count of band_type='linear'.",
+            FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
 
 def _estimate(data, sample_rate, *, method="welch", scaling="density",
@@ -689,11 +713,10 @@ def _estimate(data, sample_rate, *, method="welch", scaling="density",
     nperseg = _welch_nperseg(options.get("nperseg"), window,
                              np.shape(data)[-1], who)
     noverlap = options.get("noverlap")
-    if noverlap is None:
-        # The overlap is sized on the segment scipy will use.
-        segment = _scipy_segment(window, nperseg, np.shape(data)[-1])
-        noverlap = (0 if scaling == "exposure"
-                    else _default_noverlap(window, segment))
+    # The overlap is sized on the segment scipy will use.
+    segment = _scipy_segment(window, nperseg, np.shape(data)[-1])
+    noverlap = (0 if noverlap is None and scaling == "exposure"
+                else _welch_noverlap(noverlap, window, segment, who))
     freqs, Pxx = _welch_in_batches(
         data, sample_rate, window=window, nperseg=nperseg, noverlap=noverlap,
         nfft=options.get("nfft"),
@@ -749,11 +772,13 @@ def welch(data, sample_rate, *, scaling="density", nperseg=None,
         is used as given, and refused when longer than the record.
         ``noverlap=None`` keeps every independent sample the default windows
         yield: half a segment under hann, 78.3 % under flattop (Abraham
-        §9.2.10.1, :func:`~uacpy.acoustic_signal.windows._default_noverlap`).
+        §9.2.10.1, :func:`~uacpy.acoustic_signal._windows._default_noverlap`).
         Any other window also takes half a segment (uacpy guidance: one
         overlap for every window but flat-top), short of that rule for a
         window with a larger independent sample rate (Blackman needs
-        58.5 %): pass ``noverlap`` for it.
+        58.5 %): pass ``noverlap`` for it. A given ``noverlap`` outside 0 to
+        ``nperseg - 1`` is refused: a negative one leaves gaps between the
+        segments, and one of ``nperseg`` or more never advances.
         ``average='median'`` is the robust choice for a record with
         transients in it — a passing ship moves the mean of the periodograms
         and leaves the median on the background. ``detrend`` is
@@ -841,9 +866,10 @@ def constant_q(data, sample_rate, *, scaling="density", freq_min=20.0, freq_max=
         guidance); an unset
         ``freq_max`` ends the ladder at the last bin below the first one whose
         negative-frequency image leaks more than 0.01 dB into a tone's
-        level — measured at 0.4525·fs for 12 bins per octave, 0.4795·fs for
-        24 and 0.4935·fs for 48 (longer kernels reject the image closer to
-        Nyquist). An explicit ``freq_max`` above that is honoured, with a
+        level — measured at 8 kHz at 0.4525·fs for 12 bins per octave,
+        0.4795·fs for 24 and 0.4935·fs for 48 (longer kernels reject the
+        image closer to Nyquist); the ladder is anchored at ``freq_min``, so
+        the fraction moves with ``sample_rate``. An explicit ``freq_max`` above that is honoured, with a
         warning naming how high those bins read a tone.
     bins_per_octave : int, optional
         Bins per octave, which fixes Q. Default 24 (uacpy guidance).
@@ -873,7 +899,7 @@ def constant_q(data, sample_rate, *, scaling="density", freq_min=20.0, freq_max=
 
 
 def sound_exposure(data, sample_rate, *, band_type="decidecade",
-                   n_bands=30, nperseg=None, batch_size=None, freq_min=8.9125,
+                   n_bands=None, nperseg=None, batch_size=None, freq_min=8.9125,
                    freq_max=22387, integration_time=None, weighting=None,
                    axis=None):
     """Sound exposure per standard band, in Pa²·s — ISO 18405's SEL, linear.
@@ -894,8 +920,12 @@ def sound_exposure(data, sample_rate, *, band_type="decidecade",
         by default, ``'octave'`` (both IEC 61260-1 base-10) or
         ``'linear'``.
     n_bands : int, optional
-        How many equal-width bands ``band_type='linear'`` cuts; ignored by
-        the geometric ladders, which are fixed by the standard.
+        How many equal-width bands ``band_type='linear'`` cuts, required
+        there. The geometric ladders' bands are fixed by the standard: given
+        with one of them, ``n_bands`` is not used and a ``FallbackWarning``
+        says so. Linear bands are used as given, so one reaching above
+        Nyquist is ``NaN`` (the record never sampled it), with a warning;
+        the geometric ladders drop such a band.
     nperseg : int, optional
         FFT segment length; the sample rate by default, i.e. 1 Hz bins.
     batch_size : int, optional
@@ -954,6 +984,7 @@ def sound_exposure(data, sample_rate, *, band_type="decidecade",
     # for the energy in one FFT bin, multiply a welch spectrum by the
     # record's duration.
     _check_band_type(band_type, "sound_exposure")
+    _check_n_bands(band_type, n_bands, "sound_exposure")
     if np.ndim(data) == 0:
         raise ConfigurationError(
             "sound_exposure: data is a single number, not a record.",
@@ -1010,9 +1041,12 @@ def _probabilistic_estimate(
     window is ``NaN`` throughout. The plotter draws a 0 bin blank rather
     than as the lowest colour.
 
-    ``mean_dB`` and ``std_dB`` are taken over *all* segments, so they are not
+    ``mean_dB`` and ``std_dB`` are taken over every segment that carries
+    energy, so they are not
     clipped by ``level_min_dB`` / ``level_max_dB`` the way the histogram is; if levels fall
-    outside that window the two stop describing the same population.
+    outside that window the two stop describing the same population. A
+    silent segment's no-energy level (-600 dB) is left out of the histogram
+    and of both, with one notice counting them (:func:`level_histogram`).
 
     Every level in the result is dB re ``ref**2`` (per Hz, since the default
     ``scaling='density'``), and the result carries ``ref`` back so a consumer
@@ -1089,12 +1123,14 @@ def _probabilistic_estimate(
             f"({sample_rate} Hz) is {segment_duration * sample_rate:g} samples, "
             "which truncates to an empty time segment; require segment_duration "
             f">= 1/sample_rate ({1.0 / sample_rate:g} s).")
+    if not 0.0 <= float(segment_overlap_percent) < 100.0:
+        raise ConfigurationError(
+            f"{who}: segment_overlap_percent={segment_overlap_percent} must "
+            f"be from 0 up to, not including, 100: a negative overlap leaves "
+            f"gaps between the time segments, and 100 or more never "
+            f"advances.")
     overlap_samples = int(segment_samples * segment_overlap_percent / 100)
     step = segment_samples - overlap_samples
-    if step <= 0:
-        raise ConfigurationError(
-            f"{who}: segment_overlap_percent ({segment_overlap_percent}) too high — chunks never "
-            "advance; require segment_overlap_percent < 100.")
 
     window = (_BAND_WINDOW if band_type is not None else
               _DEFAULT_WINDOW[method][scaling]) if window is None else window
@@ -1107,16 +1143,7 @@ def _probabilistic_estimate(
         nps = _welch_nperseg(
             nperseg, window, segment_samples, who,
             span=f"one time segment (segment_duration={segment_duration} s)")
-        nov = (_default_noverlap(window, nps) if noverlap is None
-               else int(noverlap))
-        if nov >= nps:
-            raise ConfigurationError(
-                f"{who}: noverlap={noverlap} is not shorter than the Welch "
-                f"segment (nperseg={nps} samples), so the segments never "
-                f"advance.",
-                remediation=(f"Pass noverlap={nps - 1} or less, or leave it "
-                             f"unset for the window's overlap "
-                             f"({_default_noverlap(window, nps)} samples)."))
+        nov = _welch_noverlap(noverlap, window, nps, who)
     psd_list = []
     segment_times = []
     bands = None                 # set by the band method, whose values sit
@@ -1152,15 +1179,24 @@ def _probabilistic_estimate(
         # crops the answer; the band and kernel methods were built inside it.
         freqs, psd_array = _crop_to_range(freqs, psd_array, freq_min, freq_max)
     psd_segments_dB = power_to_dB(psd_array, ref)
-    pdf_matrix, mean_psd, std_psd = level_histogram(psd_segments_dB,
-                                                    level_edges_dB)
-    if np.all(np.isnan(pdf_matrix)):
+    pdf_matrix, mean_psd, std_psd, n_left_out, n_levels = _level_statistics(
+        who, psd_segments_dB, level_edges_dB)
+    _warn_no_energy_levels(who, n_left_out, n_levels)
+    energetic = psd_segments_dB[~no_energy_mask(psd_segments_dB)]
+    if energetic.size == 0:
+        warnings.warn(
+            f"{who}: every segment carries no energy (the -600 dB marker of "
+            f"a silent record), so pdf is all-NaN and mean_dB is the marker. "
+            f"Check that the record holds signal.",
+            NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
+    elif np.all(np.isnan(pdf_matrix)):
         warnings.warn(
             f"{who}: no PSD level falls inside the histogram window "
             f"[level_min_dB={level_min_dB:g}, level_max_dB={level_max_dB:g}] dB — the segments span "
-            f"{float(np.min(psd_segments_dB)):.1f} to "
-            f"{float(np.max(psd_segments_dB)):.1f} dB re ref² — so pdf is "
-            f"all-NaN (mean_dB/std_dB still cover every segment). Widen "
+            f"{float(np.min(energetic)):.1f} to "
+            f"{float(np.max(energetic)):.1f} dB re ref² — so pdf is "
+            f"all-NaN (mean_dB/std_dB cover every segment that carries "
+            f"energy). Widen "
             f"level_min_dB/level_max_dB to cover that span, or pass ref in the data's "
             f"own pressure unit (µPa-scaled samples against the default "
             f"Pa-based ref read 120 dB high).",
@@ -1255,8 +1291,20 @@ def level_histogram(levels_dB, level_edges_dB, *, axis=0):
     inside ``[level_edges_dB[0], level_edges_dB[-1]]``, and a bin holding no level
     is 0. A population with no level inside the window has no density at
     all: its whole column is ``NaN``.
-    ``mean_dB`` and ``std_dB`` are taken over every level of the slice,
-    inside the window or not.
+    ``mean_dB`` and ``std_dB`` are taken over every level of the slice that
+    carries energy, inside the window or not.
+
+    A no-energy level — the -600 dB marker a silent segment gets from
+    :func:`~uacpy.core.acoustics.power_to_dB`, found by
+    :func:`~uacpy.core.acoustics.no_energy_mask` — is not a level: the dB
+    of zero energy is undefined, and averaging the marker in moves the
+    mean by however far the marker sits from the record. In a population
+    that carries energy those levels are left out of ``pdf``, ``mean_dB``
+    and ``std_dB``, and one ``FallbackWarning`` counts them. A population
+    whose every level is the marker carries no energy at all: its
+    ``mean_dB`` is the marker and its ``std_dB`` 0. Percentiles
+    (:func:`level_percentiles`) are order statistics and keep the marker,
+    which sorts below every level.
 
     Parameters
     ----------
@@ -1285,18 +1333,33 @@ def level_histogram(levels_dB, level_edges_dB, *, axis=0):
     >>> float(mean), round(float(std), 3)
     (63.125, 4.006)
     """
+    pdf, mean_dB, std_dB, n_left_out, n_levels = _level_statistics(
+        "level_histogram", levels_dB, level_edges_dB, axis)
+    _warn_no_energy_levels("level_histogram", n_left_out, n_levels)
+    return pdf, mean_dB, std_dB
+
+
+def _level_statistics(who, levels_dB, level_edges_dB, axis=0):
+    """:func:`level_histogram`'s computation, without its notice:
+    ``(pdf, mean_dB, std_dB, n_left_out, n_levels)``, ``n_left_out`` the
+    no-energy levels left out of populations that carry energy, so an
+    estimator that calls it per bin can give one notice for all of them."""
     levels = np.asarray(levels_dB, dtype=float)
     edges = np.asarray(level_edges_dB, dtype=float)
     if edges.ndim != 1 or edges.size < 2 or np.any(np.diff(edges) <= 0):
         raise ConfigurationError(
-            f"level_histogram: level_edges_dB must be 1-D, at least 2 long and "
+            f"{who}: level_edges_dB must be 1-D, at least 2 long and "
             f"increasing; got shape {edges.shape}.")
     if levels.ndim == 0:
         raise ConfigurationError(
-            "level_histogram: levels_dB must have an axis to histogram "
+            f"{who}: levels_dB must have an axis to histogram "
             "along; got a scalar.")
     moved = np.moveaxis(levels, axis, 0)
     columns = moved.reshape(moved.shape[0], -1)
+    marker = no_energy_mask(columns)
+    # A population of markers alone carries no energy and keeps them: its
+    # mean is the marker. Elsewhere the markers are not levels.
+    left_out = marker & ~marker.all(axis=0)
     pdf = np.zeros((edges.size - 1, columns.shape[1]))
     for i in range(columns.shape[1]):
         # density=True over a population with no level inside the window
@@ -1304,10 +1367,33 @@ def level_histogram(levels_dB, level_edges_dB, *, axis=0):
         # is the intended "nothing observed" answer, so numpy's
         # RuntimeWarning is suppressed and the estimators name the case.
         with np.errstate(invalid="ignore", divide="ignore"):
-            hist, _ = np.histogram(columns[:, i], bins=edges, density=True)
+            hist, _ = np.histogram(columns[~left_out[:, i], i], bins=edges,
+                                   density=True)
         pdf[:, i] = hist
-    return (pdf.reshape((edges.size - 1,) + moved.shape[1:]),
-            np.mean(levels, axis=axis), np.std(levels, axis=axis))
+    out_shape = moved.shape[1:]
+    if left_out.any():
+        kept = ~left_out
+        n_kept = kept.sum(axis=0)
+        mean = np.where(kept, columns, 0.0).sum(axis=0) / n_kept
+        std = np.sqrt(np.where(kept, (columns - mean) ** 2, 0.0).sum(axis=0)
+                      / n_kept)
+        mean, std = mean.reshape(out_shape), std.reshape(out_shape)
+    else:
+        mean, std = np.mean(levels, axis=axis), np.std(levels, axis=axis)
+    return (pdf.reshape((edges.size - 1,) + out_shape), mean, std,
+            int(left_out.sum()), int(columns.size))
+
+
+def _warn_no_energy_levels(who, n_left_out, n_levels):
+    """Say how many no-energy levels a histogram left out of its
+    statistics, so ``mean_dB`` is never silently over fewer segments than
+    the caller counted."""
+    if n_left_out:
+        warnings.warn(
+            f"{who}: {n_left_out} of {n_levels} levels carry no energy (the "
+            f"-600 dB marker of silence) and are left out of pdf, mean_dB "
+            f"and std_dB, which describe the levels that carry energy.",
+            FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
 
 def level_percentiles(levels_dB, q, *, axis=0):
@@ -1354,13 +1440,15 @@ def _warn_levels_outside_window(who, columns, freqs, level_edges_dB):
     frequency). ``np.histogram(density=True)`` normalises a column over the
     levels inside ``[level_edges_dB[0], level_edges_dB[-1]]`` alone, so a column
     that lost 90 % of them still integrates to 1 and every quantile read off
-    it describes the surviving 10 %.
+    it describes the surviving 10 %. No-energy levels are not levels (see
+    :func:`level_histogram`) and are not counted: a silent column has
+    nothing the window could lose.
     """
     lo, hi = float(level_edges_dB[0]), float(level_edges_dB[-1])
     outside = np.full(len(columns), np.nan)
     for i, col in enumerate(columns):
         col = np.asarray(col)
-        col = col[np.isfinite(col)]
+        col = col[np.isfinite(col) & ~no_energy_mask(col)]
         if col.size:
             outside[i] = np.mean((col < lo) | (col > hi))
     lossy = np.flatnonzero(outside > _LEVELS_OUTSIDE_WARN_FRACTION)
@@ -1374,7 +1462,8 @@ def _warn_levels_outside_window(who, columns, freqs, level_edges_dB):
         f"{100 * outside[worst]:.0f} % at {float(freqs[worst]):.4g} Hz). Each "
         f"pdf column is normalised over the levels inside the window only, "
         f"so its quantiles describe that part alone; mean_dB and std_dB "
-        f"still cover every level. Widen level_min_dB/level_max_dB to keep them all.",
+        f"cover every level that carries energy, in the window or not. Widen "
+        f"level_min_dB/level_max_dB to keep them all.",
         NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
 
@@ -1404,17 +1493,24 @@ def probabilistic_welch(
         As on :func:`welch`, with the time segment in place of the record:
         unset, ``nperseg`` is 8192 samples or the whole time segment when
         that is shorter; a given ``nperseg`` longer than the time segment,
-        or a ``noverlap`` not shorter than ``nperseg``, is refused.
+        or a ``noverlap`` outside 0 to ``nperseg - 1``, is refused. Each time
+        segment's estimate is :func:`scipy.signal.welch` with no
+        zero-padding (``nfft = nperseg``) and the mean of its periodograms
+        (``average='mean'``); :func:`welch`'s ``nfft`` and ``average`` are
+        not taken here.
     segment_duration : float, optional
         Seconds per time segment — the interval each sample of the histogram
         describes.
     segment_overlap_percent : float, optional
-        How far consecutive time segments overlap, in percent.
+        How far consecutive time segments overlap, in percent, from 0 up to,
+        not including, 100.
     level_step_dB : float, optional
         Height of one level bin, in dB.
     level_min_dB, level_max_dB : float, optional
         The level window the histogram covers; levels outside it are absent
-        from ``pdf`` but still counted in ``mean_dB`` / ``std_dB``. Each
+        from ``pdf`` but counted in ``mean_dB`` / ``std_dB``. A silent
+        segment's no-energy level is left out of all three, with one notice
+        counting them (:func:`level_histogram`). Each
         ``pdf`` column is normalised over the levels inside the window, so
         a warning names any frequency losing more than 5 % of its levels.
     ref : float, optional
@@ -1480,7 +1576,9 @@ def probabilistic_constant_q(
         Height of one level bin, in dB.
     level_min_dB, level_max_dB : float, optional
         The level window the histogram covers; levels outside it are absent
-        from ``pdf`` but still counted in ``mean_dB`` / ``std_dB``. Each
+        from ``pdf`` but counted in ``mean_dB`` / ``std_dB``. A silent
+        segment's no-energy level is left out of all three, with one notice
+        counting them (:func:`level_histogram`). Each
         ``pdf`` column is normalised over the levels inside the window, so
         a warning names any frequency losing more than 5 % of its levels.
     ref : float, optional
@@ -1508,7 +1606,7 @@ def probabilistic_constant_q(
 
 def probabilistic_sound_exposure(
         data, sample_rate, *, segment_duration=1.0, segment_overlap_percent=50, level_step_dB=1.0,
-        level_min_dB=0, level_max_dB=150, band_type="decidecade", n_bands=30,
+        level_min_dB=0, level_max_dB=150, band_type="decidecade", n_bands=None,
         nperseg=None, batch_size=None, freq_min=8.9125, freq_max=22387,
         integration_time=None, ref=REFERENCE_PRESSURE_WATER, axis=None,
         weighting=None):
@@ -1537,12 +1635,15 @@ def probabilistic_sound_exposure(
         Seconds per time segment — here, the record each exposure integrates,
         which is why the level axis moves with it.
     segment_overlap_percent : float, optional
-        How far consecutive time segments overlap, in percent.
+        How far consecutive time segments overlap, in percent, from 0 up to,
+        not including, 100.
     level_step_dB : float, optional
         Height of one level bin, in dB.
     level_min_dB, level_max_dB : float, optional
         The level window the histogram covers; levels outside it are absent
-        from ``pdf`` but still counted in ``mean_dB`` / ``std_dB``. Each
+        from ``pdf`` but counted in ``mean_dB`` / ``std_dB``. A silent
+        segment's no-energy level is left out of all three, with one notice
+        counting them (:func:`level_histogram`). Each
         ``pdf`` column is normalised over the levels inside the window, so
         a warning names any frequency losing more than 5 % of its levels.
     ref : float, optional
@@ -1560,6 +1661,7 @@ def probabilistic_sound_exposure(
         descriptors; ``.plot()`` draws the histogram.
     """
     _check_band_type(band_type, "probabilistic_sound_exposure")
+    _check_n_bands(band_type, n_bands, "probabilistic_sound_exposure")
     return _probabilistic_estimate(
         data, sample_rate, scaling="exposure", band_type=band_type,
         n_bands=n_bands, nperseg=nperseg, batch_size=batch_size,

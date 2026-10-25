@@ -6,7 +6,7 @@ already catalogues for ocean datasets (:mod:`uacpy.data.sources`). This is the
 model-side equivalent: one :class:`ModelProvenance` per upstream program, keyed in
 :data:`MODEL_PROVENANCE`. A model names its entry by ``id`` in its
 ``provenance_id`` class attribute, so ``PropagationModel`` can surface the
-record and the citation (``model.provenance`` / ``model.citation``) and — mirroring the
+record and the citation (``model.model_source`` / ``model.citation``) and — mirroring the
 non-commercial fetch warning in ``data/`` — emit a one-time ``ProvenanceWarning`` when
 a licence-restricted engine (OASES) is instantiated.
 

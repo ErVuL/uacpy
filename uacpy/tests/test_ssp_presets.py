@@ -62,11 +62,9 @@ class TestMackenzie:
 
 
 class TestIsovelocityShapeMustBeTrue:
-    """``resolve_ssp_topopt`` turns ``kind='isovelocity'`` into AT
-    ``TopOpt(1)='C'`` on the grounds that any connection scheme over constant
-    data is constant. That reasoning only holds if the data *is* constant, so
-    the declaration is checked rather than trusted — otherwise the deck
-    silently flattens a gradient."""
+    """``kind='isovelocity'`` declares constant data; the declaration is
+    checked rather than trusted, so a gradient labelled isovelocity is
+    refused instead of passing for constant."""
 
     def test_a_gradient_declared_isovelocity_is_rejected(self):
         with pytest.raises(ConfigurationError, match='isovelocity'):
@@ -80,10 +78,9 @@ class TestIsovelocityShapeMustBeTrue:
         assert ssp.kind == 'isovelocity'
 
     def test_the_shape_does_not_swallow_an_invalid_interp(self):
-        """``resolve_ssp_topopt`` validates the model's ``interp_ssp`` before
-        the ``kind='isovelocity'`` shortcut returns ``'C'``, so an
-        unrecognised scheme raises on an isovelocity env exactly as it does on
-        any other."""
+        """``resolve_ssp_topopt`` validates the model's ``interp_ssp`` on an
+        isovelocity env exactly as on any other: an unrecognised scheme
+        raises."""
         from uacpy.core.environment import Environment
         from uacpy.io.oalib_writer import resolve_ssp_topopt
         env = Environment(bathymetry=200.0, ssp=SoundSpeedProfile.from_pairs(

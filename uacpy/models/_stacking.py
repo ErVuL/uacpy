@@ -11,6 +11,7 @@ from typing import List
 import numpy as np
 
 from uacpy._log import log_message
+from uacpy.core.exceptions import ConfigurationError
 from uacpy.core.results import Field, ResultStack
 from uacpy.core.run_settings import RunMode, RunSettings
 from uacpy.core.results._superposition import (_check_field_weightable,
@@ -106,7 +107,7 @@ def _one_time_axis(slabs) -> bool:
 
 def run_per_source_depth(source, settings: RunSettings, run_one, *,
                          pad_time_axes: bool, model_name: str, verbose,
-                         scratch_subdir):
+                         scratch_subdir, resynthesize_at=None):
     """One single-depth engine run, ``run_one(single_depth_source,
     settings)``, per ``source.depths`` entry, joined over ``source_depth``,
     and the settings the runs used. The same env, receiver, mode and
@@ -126,10 +127,13 @@ def run_per_source_depth(source, settings: RunSettings, run_one, *,
     to the longest (``pad_time_axes``, set when the caller gave no
     ``output_duration``). Records that open at different instants — an
     engine that starts each just before that depth's earliest arrival —
-    are run again, every depth with ``t_start`` the earliest of those
-    starts, when the caller gave no ``t_start``; the settings returned say
-    so in a note. ``scratch_subdir(name)`` is the model's redirect of its
-    pinned work directory (:func:`~uacpy.models._workspace.scratch_subdir`);
+    are summed again from each depth's own output, with ``t_start`` the
+    earliest of those starts, when the caller gave no ``t_start``:
+    ``resynthesize_at(i, slab, settings)`` returns depth ``i``'s trace under
+    ``settings`` with no launch, ``None`` when the engine cannot, which is
+    refused. The settings returned say so in a note.
+    ``scratch_subdir(name)`` is the model's redirect of its pinned work
+    directory (:func:`~uacpy.models._workspace.scratch_subdir`);
     ``model_name`` and ``verbose`` name the model in the log and the
     refusal."""
     n = int(source.depths.size)
@@ -161,22 +165,38 @@ def run_per_source_depth(source, settings: RunSettings, run_one, *,
         return slabs
 
     slabs = run_every_depth(settings)
-    if (not _one_time_axis(slabs) and settings.mode == RunMode.TIME_SERIES
+    if (not _one_time_axis(slabs) and settings.run_mode == RunMode.TIME_SERIES
             and settings.time is not None and settings.time.t_start is None):
         starts = [float(s.coords['time'][0]) for s in slabs]
         t_start = min(starts)
         note = (f"t_start: every source depth's record opens at "
                 f"{t_start:.6g} s, the earliest of the depths' own starts "
-                f"({', '.join(f'{t:.6g}' for t in starts)} s), so the "
-                f"depths share one time axis")
+                f"({', '.join(f'{t:.6g}' for t in starts)} s), each depth's "
+                f"trace summed again there from its own run's output, so "
+                f"the depths share one time axis")
         log_message(model_name,
                     f"the {n} depths' records open at different instants; "
-                    f"running every depth again with t_start={t_start:.6g} s",
+                    f"summing every depth again at t_start={t_start:.6g} s",
                     verbose=verbose, level='info')
         settings = settings._replace(
             time=dataclasses.replace(settings.time, t_start=t_start),
             notes=settings.notes + (note,))
-        slabs = run_every_depth(settings)
+        retimed = [None if resynthesize_at is None
+                   else resynthesize_at(i, slab, settings)
+                   for i, slab in enumerate(slabs)]
+        if any(slab is None for slab in retimed):
+            raise ConfigurationError(
+                f"{model_name}.run: the source depths' records open at "
+                f"different instants ({', '.join(f'{t:.6g}' for t in starts)}"
+                f" s), and {model_name} cannot sum them again on one time "
+                f"axis without a second launch.",
+                remediation="Pass t_start= (one record start for every "
+                            "depth).")
+        for old, new in zip(slabs, retimed):
+            new.__dict__.setdefault(
+                '_run_notes', old.__dict__.get('_run_notes', ()))
+        slabs = (_pad_time_slabs_to_common_axis(retimed) if pad_time_axes
+                 else retimed)
     _stamp_source_weights(slabs, source)
     if isinstance(slabs[0], Field):
         result = _stack_fields(slabs, source.depths,
@@ -221,9 +241,9 @@ def refuse_a_weight_the_output_cannot_take(source: 'Source',
     if (settings.source_weights is None or not settings.weights_applied
             or out is None or out.result_type != 'Field'):
         return
-    time_domain = settings.mode == RunMode.TIME_SERIES
+    time_domain = settings.run_mode == RunMode.TIME_SERIES
     declared = SimpleNamespace(
-        coords={'time': None} if time_domain else {},
+        coords={'time': None} if time_domain else {}, pinned={},
         is_complex=out.unit == 'Pa' and not time_domain,
         unit=out.unit, phase_reference=out.phase_reference)
     if source.depths.size == 1:
@@ -240,7 +260,7 @@ def refuse_a_weight_the_output_cannot_take(source: 'Source',
 
 def run_depth_loop(source, settings: RunSettings, run_one, *,
                    pad_time_axes: bool, model_name: str, verbose,
-                   scratch_subdir):
+                   scratch_subdir, resynthesize_at=None):
     """The source-depth loop and the weights of stages 4-5 around
     ``run_one(source, settings) -> result``, which launches the engine for
     the ``Source`` it is handed under ``settings``: once per depth, joined
@@ -248,13 +268,13 @@ def run_depth_loop(source, settings: RunSettings, run_one, *,
     :func:`run_per_source_depth`), once with the unit copy of a weighted
     one-depth source (:func:`apply_single_source_weight`), or once with the
     whole source. Returns the result and the settings the run used.
-    ``model_name``, ``verbose`` and ``scratch_subdir`` are the model's (see
-    :func:`run_per_source_depth`)."""
+    ``model_name``, ``verbose``, ``scratch_subdir`` and ``resynthesize_at``
+    are the model's (see :func:`run_per_source_depth`)."""
     if settings.depth_loop == 'per_depth':
         return run_per_source_depth(
             source, settings, run_one, pad_time_axes=pad_time_axes,
             model_name=model_name, verbose=verbose,
-            scratch_subdir=scratch_subdir)
+            scratch_subdir=scratch_subdir, resynthesize_at=resynthesize_at)
     n_depths = int(source.depths.size)
     if (n_depths == 1 and settings.source_weights is not None
             and settings.weights_applied):

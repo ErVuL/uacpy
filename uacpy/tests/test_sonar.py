@@ -14,7 +14,7 @@ from decimal import Decimal
 from fractions import Fraction
 
 import numpy as np
-from uacpy.core.units import ms_to_knots
+from uacpy.core.units import mps_to_knots
 import pytest
 from scipy.stats import norm
 
@@ -81,6 +81,18 @@ class TestReverberation:
         # Independent hand value (TL=60, cell=7500 m², 10log10(7500)=38.751):
         # 220 - 120 - 40 + 38.751 = 98.751 dB — anchors the formula, not just
         # re-derives it.
+        assert rl[0] == pytest.approx(98.751, abs=0.01)
+
+    def test_a_no_energy_cell_keeps_the_marker(self):
+        """A 600 dB TL cell (no energy) reads the -600 dB level marker, as
+        the echo level does, not SL - 1200 + S + cell."""
+        from uacpy.core.constants import NO_ENERGY_DB
+        r = np.array([1000.0, 2000.0])
+        tl = np.array([60.0, NO_ENERGY_DB])
+        rl = sonar.boundary_reverberation(
+            r, 220.0, -40.0, pulse_length=0.1,
+            horizontal_beamwidth=0.1, sound_speed=1500.0, tl_dB=tl)
+        assert rl[1] == -NO_ENERGY_DB
         assert rl[0] == pytest.approx(98.751, abs=0.01)
 
     def test_tl_dB_callable_matches_precomputed(self):
@@ -435,6 +447,17 @@ class TestDetection:
     def test_albersheim_integration_lowers_snr(self):
         assert sonar.albersheim_snr(0.9, 1e-6, 10) < sonar.albersheim_snr(0.9, 1e-6, 1)
 
+    @pytest.mark.parametrize('n_pulses', [2.7, True, '2', float('nan')])
+    def test_albersheim_refuses_a_count_that_is_not_a_whole_number(
+            self, n_pulses):
+        """A set count is used as given, never truncated (2.7 is not 2)."""
+        with pytest.raises(ConfigurationError, match='n_pulses'):
+            sonar.albersheim_snr(0.5, 1e-4, n_pulses=n_pulses)
+
+    def test_albersheim_takes_a_whole_float_count_as_that_count(self):
+        assert sonar.albersheim_snr(0.5, 1e-4, n_pulses=2.0) == \
+            sonar.albersheim_snr(0.5, 1e-4, n_pulses=2)
+
     def test_detection_threshold_energy_formula(self):
         dt = sonar.detection_threshold_energy(0.9, 0.01, 100.0, 1.0,
                                               exact=False)
@@ -642,18 +665,20 @@ class TestSignalExcessField:
         assert se.sonar_budget['mode'] == 'active'
 
     def test_the_recorded_budget_is_the_sonar_budget_dict(self):
-        # Every budget records all nine terms, None for one not supplied, as
-        # SonarBudget.to_dict() writes them.
-        terms = {'mode', 'source_level_dB', 'detection_threshold_dB',
-                 'noise_level_dB', 'target_strength_dB',
-                 'reverberation_level_dB', 'directivity_index_dB',
-                 'array_gain_dB', 'processing_loss_dB'}
+        # Every budget records its class and all nine terms, None for one
+        # not supplied and an array term as an array, as SonarBudget.to_dict()
+        # writes them.
+        terms = {'__class__', 'mode', 'source_level_dB',
+                 'detection_threshold_dB', 'noise_level_dB',
+                 'target_strength_dB', 'reverberation_level_dB',
+                 'directivity_index_dB', 'array_gain_dB', 'processing_loss_dB'}
         field, _ = self._tl_field()
         se = sonar.passive_signal_excess_field(
             field, source_level_dB=140.0, noise_level_dB=60.0,
             directivity_index_dB=15.0, detection_threshold_dB=3.0,
         )
         assert se.sonar_budget == {
+            '__class__': 'uacpy.sonar.SonarBudget',
             'mode': 'passive', 'source_level_dB': 140.0,
             'detection_threshold_dB': 3.0, 'noise_level_dB': 60.0,
             'target_strength_dB': None, 'reverberation_level_dB': None,
@@ -670,8 +695,12 @@ class TestSignalExcessField:
         assert budget['mode'] == 'active'
         assert budget['noise_level_dB'] is None
         assert budget['directivity_index_dB'] is None
-        assert budget['reverberation_level_dB'] == rl.tolist()
+        assert isinstance(budget['reverberation_level_dB'], np.ndarray)
+        assert np.array_equal(budget['reverberation_level_dB'], rl)
         assert budget['array_gain_dB'] == 12.0
+        # A copy, its arrays too: the map's own record is not edited.
+        budget['reverberation_level_dB'][0] = 0.0
+        assert se_act.sonar_budget['reverberation_level_dB'][0] == rl[0]
 
     def test_se_field_kind_and_unit(self):
         # The SE Field is tagged kind='signal_excess' and reports unit='dB'
@@ -3058,6 +3087,27 @@ class TestBottomForwardLoss:
         # no frequency argument at all: the model has none (IV.B.1)
         assert apl_uw_bottom_loss(20.0, p) == apl_uw_bottom_loss(20.0, p)
 
+    @pytest.mark.parametrize('sediment', ['medium sand', 'medium silt', 'rock'])
+    def test_the_report_coefficient_is_the_packages_fluid_one_conjugated(
+            self, sediment):
+        """TR 9407 Eqs. 30-33 in the report's ratios are
+        ``conj(reflection_coeff(...))`` of the same fluid half-space, for
+        any water: one coefficient, two notations, opposite phase
+        conventions."""
+        from uacpy.acoustics import reflection_coeff
+        from uacpy.sonar.bottom_scattering import _rayleigh
+        p = BottomParameters.from_sediment(sediment)
+        theta = np.arange(1.0, 90.0, 1.0)
+        for c_w, rho_w in ((1500.0, 1.027), (1480.0, 1.0)):
+            report = _rayleigh(np.deg2rad(theta), p)[0]
+            package = reflection_coeff(
+                theta, sound_speed=p.speed_ratio * c_w,
+                density=p.density_ratio * rho_w,
+                attenuation=40.0 * np.pi * np.log10(np.e) * p.loss_parameter,
+                water_sound_speed=c_w, water_density=rho_w)
+            np.testing.assert_allclose(report, np.conj(package), rtol=0.0,
+                                       atol=1e-13)
+
 
 class TestBottomParameters:
 
@@ -3267,14 +3317,14 @@ class TestSurfaceBackscatter:
         -19 dB at 60 deg; Figure 8 (NOREX85, 18 kHz, 17 m/s): about -27, -21
         and -17 dB at 15, 40 and 60 deg. Read off the plots to +-2 dB."""
         flip = apl_uw_surface_backscatter(frequency=15e3,
-                                          grazing_deg=[10.0, 20.0, 30.0], wind_speed_kn=ms_to_knots(3.5))
+                                          grazing_deg=[10.0, 20.0, 30.0], wind_speed_kn=mps_to_knots(3.5))
         assert np.all((-50.0 < flip) & (flip < -43.0))
         saxon = apl_uw_surface_backscatter(frequency=70e3,
-                                           grazing_deg=[30.0, 60.0], wind_speed_kn=ms_to_knots(8.0))
+                                           grazing_deg=[30.0, 60.0], wind_speed_kn=mps_to_knots(8.0))
         assert saxon[0] == pytest.approx(-24.0, abs=2.0)
         assert saxon[1] == pytest.approx(-19.0, abs=2.0)
         norex = apl_uw_surface_backscatter(frequency=18e3,
-                                           grazing_deg=[15.0, 40.0, 60.0], wind_speed_kn=ms_to_knots(17.0))
+                                           grazing_deg=[15.0, 40.0, 60.0], wind_speed_kn=mps_to_knots(17.0))
         assert np.abs(norex - np.array([-27.0, -21.0, -17.0])).max() < 2.5
 
     def test_the_bubble_extinction_reads_the_grazing_angle(self, monkeypatch):
@@ -3295,7 +3345,7 @@ class TestSurfaceBackscatter:
         monkeypatch.setattr(scattering, 'bubble_surface_loss', spy)
         grazing = np.array([20.0, 75.0, 89.0])
         apl_uw_surface_backscatter(frequency=60e3, grazing_deg=grazing,
-                                   wind_speed_kn=ms_to_knots(15.0))
+                                   wind_speed_kn=mps_to_knots(15.0))
         assert seen
         assert any(np.allclose(g, grazing) for g in seen)
 
@@ -3303,19 +3353,19 @@ class TestSurfaceBackscatter:
         """II.B.3: the curves stop moving with wind above about 8 m/s;
         Figure 2: every curve ends between about +3 and +8 dB at 90 deg."""
         mid = [float(apl_uw_surface_backscatter(
-            frequency=25e3, grazing_deg=30.0, wind_speed_kn=ms_to_knots(u)))
+            frequency=25e3, grazing_deg=30.0, wind_speed_kn=mps_to_knots(u)))
             for u in (3, 5, 8, 10, 15)]
         assert mid[0] < mid[1] < mid[2]
         assert abs(mid[3] - mid[4]) < 5.0
         top = [float(apl_uw_surface_backscatter(
-            frequency=25e3, grazing_deg=90.0, wind_speed_kn=ms_to_knots(u)))
+            frequency=25e3, grazing_deg=90.0, wind_speed_kn=mps_to_knots(u)))
             for u in (3, 10, 15)]
         assert all(2.0 < v < 9.0 for v in top)
         assert top[0] > top[2], "a rougher sea spreads the specular peak"
 
     def test_below_half_a_degree_is_a_linear_extrapolation(self):
         s = apl_uw_surface_backscatter(frequency=25e3,
-                                       grazing_deg=[0.0, 0.25, 0.5, 1.0], wind_speed_kn=ms_to_knots(8.0))
+                                       grazing_deg=[0.0, 0.25, 0.5, 1.0], wind_speed_kn=mps_to_knots(8.0))
         assert np.all(np.isfinite(s))
         assert s[1] == pytest.approx(0.5 * (s[0] + s[2]))
         assert s[2] - s[0] == pytest.approx(s[3] - s[2])
@@ -3323,7 +3373,7 @@ class TestSurfaceBackscatter:
     def test_out_of_band_frequency_warns_and_bad_inputs_raise(self):
         with pytest.warns(UserWarning, match='12-70 kHz'):
             apl_uw_surface_backscatter(frequency=5e3,
-                                       grazing_deg=20.0, wind_speed_kn=ms_to_knots(8.0))
+                                       grazing_deg=20.0, wind_speed_kn=mps_to_knots(8.0))
         with warnings.catch_warnings():
             warnings.simplefilter('error')
             # a calm sea is valid
@@ -3334,7 +3384,7 @@ class TestSurfaceBackscatter:
                                        grazing_deg=20.0, wind_speed_kn=-1.0)
         with pytest.raises(ConfigurationError, match='0-90'):
             apl_uw_surface_backscatter(frequency=25e3,
-                                       grazing_deg=-5.0, wind_speed_kn=ms_to_knots(8.0))
+                                       grazing_deg=-5.0, wind_speed_kn=mps_to_knots(8.0))
 
     def test_wind_above_the_strongest_compared_with_data_warns(self):
         """NOREX85's 17 m/s (Figure 8) is the strongest wind the report
@@ -3342,10 +3392,10 @@ class TestSurfaceBackscatter:
         with warnings.catch_warnings():
             warnings.simplefilter('error')
             apl_uw_surface_backscatter(frequency=25e3, grazing_deg=20.0,
-                                       wind_speed_kn=ms_to_knots(17.0))
+                                       wind_speed_kn=mps_to_knots(17.0))
         with pytest.warns(UserWarning, match='NOREX85'):
             apl_uw_surface_backscatter(frequency=25e3, grazing_deg=20.0,
-                                       wind_speed_kn=ms_to_knots(17.5))
+                                       wind_speed_kn=mps_to_knots(17.5))
 
     def test_every_argument_is_keyword_only(self):
         """The two surface models took (wind, frequency) in opposite
@@ -3628,7 +3678,11 @@ class TestSonarBudgetCarriesOneBudget:
         se = getattr(sonar, f'{mode}_signal_excess_field')(field, **terms)
         budget = sonar.SonarBudget(mode, **terms)
         assert np.array_equal(budget.signal_excess_field(field).data, se.data)
-        assert se.sonar_budget == budget.to_dict()
+        recorded, written = se.sonar_budget, budget.to_dict()
+        assert set(recorded) == set(written)
+        assert all(np.array_equal(recorded[k], written[k])
+                   if isinstance(written[k], np.ndarray)
+                   else recorded[k] == written[k] for k in written)
 
     @pytest.mark.parametrize('name', sorted(_BUDGETS))
     def test_the_recorded_dict_rebuilds_the_map_bit_exactly(self, name):
@@ -3707,6 +3761,33 @@ class TestSonarBudgetCarriesOneBudget:
         assert back == budget
         assert not back.array_gain_dB.flags.writeable
         assert not back.reverberation_level_dB.flags.writeable
+
+    @pytest.mark.parametrize('name', ['passive', 'active_both'])
+    def test_a_budget_has_every_records_exports(self, name, tmp_path):
+        """``to_dict`` names the class and keeps an array term an array;
+        ``to_xarray`` / ``to_netcdf`` round-trip the budget exactly."""
+        pytest.importorskip('xarray')
+        budget = sonar.SonarBudget(**_BUDGETS[name])
+        d = budget.to_dict()
+        assert d['__class__'] == 'uacpy.sonar.SonarBudget'
+        if name == 'active_both':
+            assert isinstance(d['reverberation_level_dB'], np.ndarray)
+        assert sonar.SonarBudget.from_dict(d) == budget
+        assert sonar.SonarBudget.from_xarray(budget.to_xarray()) == budget
+        budget.to_netcdf(tmp_path / 'budget.nc')
+        assert sonar.SonarBudget.from_netcdf(tmp_path / 'budget.nc') == budget
+
+    def test_a_saved_signal_excess_map_keeps_its_array_budget(self, tmp_path):
+        """The map's NetCDF holds its budget, array terms included, and the
+        budget rebuilt from the file is the one the map was built with."""
+        pytest.importorskip('xarray')
+        from uacpy.core.results import Field
+        field, _ = _budget_tl_field()
+        budget = sonar.SonarBudget(**_BUDGETS['active_both'])
+        se = budget.signal_excess_field(field)
+        se.to_netcdf(tmp_path / 'se.nc')
+        back = Field.from_netcdf(tmp_path / 'se.nc')
+        assert sonar.SonarBudget.from_dict(back.sonar_budget) == budget
 
     def test_equal_budgets_compare_and_hash_equal(self):
         a = sonar.SonarBudget(**_BUDGETS['passive_grid'])

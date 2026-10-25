@@ -12,6 +12,7 @@ from uacpy.models._projection import (
     DEFAULT_COLLAPSE, _max_roughness, _smooth_surface,
 )
 from uacpy.core.run_settings import Notice
+from uacpy.models._checks import FLUID_SEABED_ROUTES
 from uacpy.core.run_settings import RunMode
 from uacpy.core.bathymetry import Bathymetry
 from uacpy.core.environment import Environment
@@ -145,7 +146,8 @@ def reject_solid_over_liquid_column(col, *, model_name) -> None:
             "(solid-over-liquid interface inside the bottom stack) — "
             "kraken.f90:170 spans the elastic medium with "
             "FirstAcoustic..LastAcoustic and krakenc.exe aborts on it",
-            alternatives=['OAST', "RAM(backend='rams')"],
+            alternatives=['OAST', "RAM(backend='rams')",
+                          f"a fluid seabed ({FLUID_SEABED_ROUTES})"],
         )
     if halfspace_fluid:
         raise UnsupportedFeatureError(
@@ -154,7 +156,8 @@ def reject_solid_over_liquid_column(col, *, model_name) -> None:
             "(solid-over-liquid bottom interface) — KRAKENC's fluid "
             "half-space condition does not set the elastic vector it shoots "
             "up through the layer (BCImpedancecMod.f90:84-86, 124-127)",
-            alternatives=['Scooter', 'OAST'],
+            alternatives=['Scooter', 'OAST',
+                          f"a fluid seabed ({FLUID_SEABED_ROUTES})"],
         )
 
 
@@ -166,7 +169,7 @@ def reject_rough_elastic_layer(env: Environment,
     interfaces are not allowed"* whenever an ELASTIC medium carries a
     non-zero ``SSP%sigma``, and ``sigma`` belongs to the interface at the
     **top** of its own medium — which the writer takes from that layer's
-    own ``roughness`` (``oalib_writer:1072``). The model's spec advertises
+    own ``roughness`` (``oalib_writer.write_layer_sections``). The model's spec advertises
     ``rough_bottom`` and ``elastic_media`` separately and both are true;
     it is only this pairing that the binaries refuse.
 
@@ -193,6 +196,7 @@ def reject_rough_elastic_layer(env: Environment,
                     'Set that layer roughness to 0 (a rough elastic '
                     'half-space is accepted)',
                     'Scooter', 'OAST',
+                    f"a fluid seabed ({FLUID_SEABED_ROUTES})",
                 ],
             )
 
@@ -243,7 +247,7 @@ def drop_roughness_on_tabulated_top(env, *, model_name):
     return env
 
 
-def reflection_table_boundaries(env, *, top_reflection_file) -> list:
+def reflection_table_boundaries(env) -> list:
     """Boundaries of ``env`` that carry a tabulated reflection coefficient.
 
     Returns human-readable labels (empty when there are none). Every range
@@ -252,8 +256,6 @@ def reflection_table_boundaries(env, *, top_reflection_file) -> list:
     projected, so a table anywhere on the axis still ends up in the deck.
     """
     labels = []
-    if top_reflection_file is not None:
-        labels.append("surface (Kraken(top_reflection_file=...) → '.trc')")
     for p in env.surface.nodes:
         if p.acoustic_type in _REFLECTION_TABLE_TYPES:
             labels.append(f"surface (acoustic_type={p.acoustic_type!r})")
@@ -274,9 +276,9 @@ def modes_single_profile(env: Environment, *, collapse,
     reduced by the model's resolved ``collapse`` method for it: the
     caller's ``collapse=``, else the package defaults every engine reduces
     by (``_projection.DEFAULT_COLLAPSE``: the seabed by its track median,
-    the bathymetry by its deepest point, the SSP and the surface at r = 0).
-    ``collapse={'bottom_range': 'r0', 'bathymetry': 'r0'}`` takes the
-    source's column. The methods may take the water column and the seabed
+    the bathymetry by its deepest point, the SSP by its track mean, the
+    surface at r = 0). ``collapse={'bottom_range': 'r0', 'bathymetry':
+    'r0', 'ssp': 'r0'}`` takes the source's column. The methods may take the water column and the seabed
     from different ranges. The warning names what each quantity was
     reduced by.
     """
@@ -294,7 +296,7 @@ def modes_single_profile(env: Environment, *, collapse,
         f"range-dependent environment is reduced to one profile: "
         f"{', '.join(f'{key} by {collapse[key]!r}' for key in varying)} "
         f"(collapse=; collapse={{'bottom_range': 'r0', 'bathymetry': "
-        f"'r0'}} takes the source's column).",
+        f"'r0', 'ssp': 'r0'}} takes the source's column).",
         FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP,
     )
     ssp = (env.ssp.collapse_range(collapse['ssp'])
@@ -367,7 +369,8 @@ def mask_elastic_mode_depths(modes, env, *, model_name) -> None:
         "extrapolation of the acoustic column, not a mode shape. "
         "Returning NaN at those depths. Pass "
         "Kraken(mode_depths=...) to keep the grid in the acoustic "
-        "media, or use Scooter / OAST for the elastic sub-bottom.",
+        "media, or use Scooter / OAST for the elastic sub-bottom. "
+        f"{FLUID_SEABED_ROUTES}",
         FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP,
     )
 
@@ -447,7 +450,8 @@ def partition_elastic_subbottom(env, receiver, elastic_spans, *, model_name):
         "the field; returning NaN there. Depths in a fluid sediment layer "
         "*above* the elastic one are computed normally (a fluid layer "
         "below it is refused up front — see "
-        "``reject_acoustic_below_elastic``).", FallbackWarning,
+        "``reject_acoustic_below_elastic``). "
+        f"{FLUID_SEABED_ROUTES}", FallbackWarning,
     )
     # ``misc/SourceReceiverPositions.f90:212`` ERROUTs on an empty receiver
     # vector, so a deck whose every requested depth sits in the sub-bottom
@@ -556,12 +560,12 @@ def kraken_exe_elastic_notice(env, *, backend,
         f"reduce CHIGH so that only trapped (non-leaky) modes are computed'; "
         f"'KRAKEN does not at allow for losses in elastic media due to "
         f"material attenuation. Thus, for attenuating elastic media, KRAKENC "
-        f"should be used.' Use backend='krakenc', or backend=None, for both.",
+        f"should be used.' Use backend='krakenc', or backend=None, for both. "
+        f"{FLUID_SEABED_ROUTES}",
         ValidityWarning)
 
 
-def backend_origin(env, *, forced_backend, leaky_modes,
-                   top_reflection_file) -> str:
+def backend_origin(env, *, forced_backend, leaky_modes) -> str:
     """Why :meth:`select_backend` picked the binary it picked, for
     :attr:`KrakenSettings.backend_origin`."""
     if forced_backend is not None:
@@ -570,8 +574,7 @@ def backend_origin(env, *, forced_backend, leaky_modes,
         return "leaky_modes=True: complex eigenvalues"
     if env.bottom.is_elastic or env.surface.is_elastic:
         return "an elastic medium: complex eigenvalues"
-    tables = reflection_table_boundaries(
-        env, top_reflection_file=top_reflection_file)
+    tables = reflection_table_boundaries(env)
     if tables:
         return f"a reflection table on the {', '.join(tables)}"
     return "a fluid environment: real arithmetic"

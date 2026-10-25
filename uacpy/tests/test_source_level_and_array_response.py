@@ -53,7 +53,7 @@ def test_at_source_level_subtracts_the_loss_from_the_source_level():
 def test_a_level_is_its_own_kind_so_it_is_not_labelled_transmission_loss():
     """The colorbar comes from ``kind``; a level that inherited 'pressure'
     would be captioned "TL (dB)" and read backwards on a 1-D cut."""
-    from uacpy.visualization.plots._common import _is_loss_view, _value_label
+    from uacpy.visualization.plots._values import _is_loss_view, _value_label
     out = _complex_field(0.01 + 0.0j).at_source_level(180.0)
     assert out.kind == 'level'
     assert out.unit == 'dB'
@@ -76,7 +76,7 @@ def test_a_cell_no_energy_reached_stays_marked_in_the_level_field():
     """The loss marker (|TL| = 600 dB for zero pressure) comes back as the
     level view of the marker, -600 dB, which no_energy_mask recognises —
     not as SL - 600 = -420 dB, a finite level every mask and metric reads
-    as real (RC-1)."""
+    as real."""
     from uacpy.core.acoustics import no_energy_mask
     from uacpy.core.constants import NO_ENERGY_DB
     data = np.full((2, 3), 0.01 + 0.0j)
@@ -392,10 +392,10 @@ def test_a_coupled_run_survives_a_receiver_next_to_the_surface():
 
 @pytest.mark.requires_binary
 def test_the_excitation_plot_shows_an_upward_steered_main_lobe():
-    """F15: the curve used to be drawn over [0, 90] only, so an array
-    steered upward had its main lobe off-plot and a sidelobe 12 dB down
-    normalised to 0 dB. A mode is a standing wave and responds to both
-    halves, so the comparable free-field quantity is folded over ±θ."""
+    """The curve spans ±θ: a mode is a standing wave and responds to both
+    halves, so the comparable free-field quantity is folded over ±θ. Drawn
+    over [0, 90] only, an array steered upward would have its main lobe
+    off-plot and a sidelobe 12 dB down normalised to 0 dB."""
     import matplotlib
     matplotlib.use('Agg')
     from uacpy.models.kraken import Kraken
@@ -430,7 +430,7 @@ def test_a_multi_source_total_is_not_captioned_transmission_loss():
     so the array's gain sits inside the number and it can go NEGATIVE.
     Calling that "TL" is what JKPS §1.3.4 and Porter's own guide define
     against a single source, so the caption has to say what it really is."""
-    from uacpy.visualization.plots._common import _value_label
+    from uacpy.visualization.plots._values import _value_label
     fields = [_complex_field(0.5 + 0.0j) for _ in range(2)]
     total = _over_source_depth(fields, [10.0, 20.0]).superpose()
     label = _value_label(total, 'dB')

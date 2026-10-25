@@ -28,6 +28,15 @@ from uacpy.models._registry import engines_supporting
 from uacpy.models._band import _real_pulse
 
 
+#: The two routes to a fluid seabed, which a refusal or a notice an elastic
+#: seabed triggers names: every preset carries its shear by default.
+FLUID_SEABED_ROUTES = (
+    "For a fluid seabed, env.without_shear() returns the environment with "
+    "every shear speed and shear attenuation set to 0, and "
+    "from_preset(name, elastic=False) / from_presets(..., elastic=False) "
+    "builds a preset without them.")
+
+
 def check_carrier_types(model_name: str, env, source, receiver, *,
                         allow_none_receiver: bool = False) -> None:
     """Raise :class:`ConfigurationError` unless ``run()``'s three
@@ -130,10 +139,10 @@ def warn_receivers_within_a_wavelength(
         f"the source (the farthest at {farthest:g} m, the wavelength "
         f"{wavelength:.3g} m at {float(freqs.max()):g} Hz in "
         f"{float(water.min()):g} m/s water), where the far-field sums the "
-        f"models evaluate do not hold. Ranges are in metres: "
-        f"ranges=np.linspace(0.5, 5, 10) is 0.5-5 m, and kilometres are "
-        f"written 1000 times larger; frequencies are in Hz, and kilohertz "
-        f"are written 1000 times larger too.",
+        f"models evaluate do not hold. Ranges are in metres (e.g. "
+        f"ranges=np.linspace(0.5, 5, 10) is 0.5-5 m, and 0.5-5 km is "
+        f"np.linspace(500, 5000, 10)); frequencies are in Hz, and "
+        f"kilohertz are written 1000 times larger.",
         ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP,
     )
 
@@ -297,10 +306,11 @@ def total_media_depth(env: 'Environment') -> float:
     Deepest modelled interface (m): the water column plus all sediment
     layer thicknesses. Below this lies the semi-infinite halfspace.
 
-    Full-waveguide spectral solvers (Scooter, SPARC) resolve the field
-    through the water and every fluid/elastic sediment layer, so the
-    valid receiver range extends to this depth — not merely to
-    ``env.depth`` (the seafloor).
+    The engines whose ``receivers_reach_sediment`` trait is set (Scooter,
+    SPARC, Kraken, the OASES programs, RAM) resolve the field through the
+    water and every fluid/elastic sediment layer, so the valid receiver
+    range extends to this depth — not merely to ``env.depth`` (the
+    seafloor).
     """
     depth = float(env.depth)
     if env.bottom.is_layered:
@@ -447,7 +457,7 @@ def validate_geometry(model, env, source, receiver, run_mode) -> None:
     :meth:`~uacpy.models.base.PropagationModel._validate_geometry`): the beam
     pattern it reads or not, a multi-depth source on a mode that stacks
     none, the source depths (``model._check_source_depths``), a source on
-    the pressure-release surface, and the receiver grid.
+    a pressure-release (vacuum) surface, and the receiver grid.
 
     A REFLECTION run reads none of it, so nothing is checked: a plane-wave
     reflection coefficient is independent of where the source and the
@@ -459,7 +469,7 @@ def validate_geometry(model, env, source, receiver, run_mode) -> None:
     if run_mode == RunMode.REFLECTION:
         return
     if (source.beam_pattern is not None
-            and not model._supports_source_beam_pattern):
+            and not model.supports_feature('source_beam_pattern')):
         raise ConfigurationError(
             f"{model.model_name} does not read a source beam pattern; "
             f"drop Source(beam_pattern=...) or use one of "
@@ -467,7 +477,7 @@ def validate_geometry(model, env, source, receiver, run_mode) -> None:
         )
 
     # Whether a multi-depth Source is legal is a question about the
-    # MODE, not about the model: ``_supports_multi_source_depth`` says
+    # MODE, not about the model: ``multi_source_depth`` says
     # the engine batches depths into one deck *somewhere*, which is the
     # declarative capability the matrix prints, and would wave through a
     # mode of that same engine which stacks nothing (Kraken MODES).
@@ -486,19 +496,22 @@ def validate_geometry(model, env, source, receiver, run_mode) -> None:
 
     resolvable_depth = model._check_source_depths(env, source)
 
-    # A source exactly at z = 0 sits on the pressure-release sea surface,
-    # where the boundary forces p ≈ 0: a field run then returns a
-    # degenerate result (a null / saturated-TL sentinel, or — in RAM — an
+    # A source exactly at z = 0 under a pressure-release (vacuum) sea
+    # surface sits where the boundary forces p = 0: a field run then returns
+    # a degenerate result (a null / saturated-TL sentinel, or — in RAM — an
     # unphysical normalisation) that a valid-looking ``Source(depths=0)``
-    # hides. Reflection coefficients and mode shapes don't propagate a
-    # source field, so the warning doesn't apply to those.
-    if (run_mode not in (RunMode.REFLECTION, RunMode.MODES)
+    # hides. A rigid or half-space surface does not force p = 0, so nothing
+    # is said there. Reflection coefficients and mode shapes don't propagate
+    # a source field, so the warning doesn't apply to those.
+    vacuum_surface = {str(node.acoustic_type)
+                      for node in env.surface.nodes} == {'vacuum'}
+    if (run_mode not in (RunMode.REFLECTION, RunMode.MODES) and vacuum_surface
             and np.any(np.asarray(source.depths) == 0.0)):
         warnings.warn(
             f"{model.model_name}: a source at depth 0 m is on the "
-            f"pressure-release sea surface, where the field is ~0 — the "
-            f"result is degenerate (null / saturated TL, model-dependent). "
-            f"Use a small positive depth (e.g. 1 m).",
+            f"pressure-release sea surface, where the boundary forces p = 0 "
+            f"— the result is degenerate (null / saturated TL, "
+            f"model-dependent). Use a small positive depth (e.g. 1 m).",
             ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
 
@@ -545,6 +558,11 @@ def check_source_depths(model, env, source) -> float:
         exc = InvalidDepthError(
             float(source.depths.max()), resolvable_depth, "Source",
         )
+        # The seafloor depth beside it, in its unit: a bathymetry typed in
+        # kilometres reads as a guide a few metres deep.
+        exc.remediation = (f"{exc.remediation}; the seafloor of this "
+                           f"environment is {float(env.depth):g} m deep "
+                           f"(env.bathymetry, in metres)")
         note = model._source_below_domain_note(env, resolvable_depth)
         if note:
             # Message enrichment only. ``InvalidDepthError.__reduce__``
@@ -626,10 +644,10 @@ def require_timeseries_signal(model_name: str, run_mode: 'RunMode',
     A complex waveform is refused whatever its imaginary part, and a
     ``(time, signal)`` pair or a 2-D array with the pair hint.
 
-    Used by every wrapper that synthesises p(t) from a broadband
-    transfer function (Bellhop, RAM, Scooter, Kraken, OASP), and by
-    SPARC for the series a ``pulse_type`` opening with ``'F'`` / ``'B'``
-    stages as ``STSFIL``.
+    Used by every TIME_SERIES wrapper — Bellhop's delay-and-sum and the
+    IFFT engines (Kraken, OASP, OASSP, RAM, Scooter) — and by SPARC for the
+    series a ``pulse_type`` opening with ``'F'`` / ``'B'`` stages as
+    ``STSFIL``.
     """
     if run_mode == RunMode.TIME_SERIES and (
         source_waveform is None or sample_rate is None

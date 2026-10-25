@@ -30,7 +30,10 @@ def steering_vectors(positions, angles_deg, frequency: float,
     ``k = 2*pi*f/sound_speed``,
     ``theta`` measured from broadside and positive downward (the declination
     sign of ``Bellhop/bellhop.f90:453``). ``positions`` are element
-    coordinates along the array axis (m).
+    coordinates along the array axis (m). On any line array a wave at
+    ``+theta`` reaches the element with the smallest coordinate first (its
+    delay grows as ``z_n*sin(theta)/sound_speed``): on a vertical array with
+    ``z`` down, a downward-travelling wave.
 
     The ``-j`` is the conjugate of Acoustics-Toolbox ``planewave_rep.m:32``
     because every consumer here applies the vector in Hermitian form —
@@ -46,7 +49,8 @@ def steering_vectors(positions, angles_deg, frequency: float,
     positions : array_like
         Element coordinates along the array axis (m).
     angles_deg : array_like
-        Angles from broadside (deg), positive downward.
+        Angles from broadside (deg); ``+theta`` reaches the smallest
+        coordinate first (positive downward on a vertical array).
     frequency : float
         Frequency (Hz).
     sound_speed : float, optional

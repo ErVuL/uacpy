@@ -17,7 +17,7 @@ from uacpy.core._validate import (
     normalize_axis, require_finite_signal, require_positive_finite_scalar,
 )
 from uacpy.core._warn_frames import USER_FRAME_SKIP
-from uacpy.acoustic_signal.windows import _taper
+from uacpy.acoustic_signal._windows import _taper
 from uacpy.core._fourier import _BLOCK_ELEMENTS, dtft_at
 
 
@@ -134,7 +134,10 @@ def _tone_phasor(data, times, frequency, *, window: str = _TONE_WINDOW,
     if not np.isfinite(frequency):
         raise ConfigurationError(
             f"{who}: frequency must be finite (Hz); got {frequency!r}.")
-    win = _taper(_TONE_WINDOW if window is None else window, t.size, who=who)
+    # A window other than the default is the caller's own choice, refused
+    # rather than replaced on a span too short to taper.
+    win = _taper(_TONE_WINDOW if window is None else window, t.size, who=who,
+                 given=window not in (None, _TONE_WINDOW))
     weight = np.sum(win)
     # The one DTFT kernel (core/_fourier), at the frequency itself.
     transform = dtft_at(data, t, frequency, window=win, axis=axis) / weight
@@ -176,8 +179,6 @@ def _chirp_step(freqs: np.ndarray, n: int, sample_rate: float) -> Optional[float
     return df if drift * max(n, 1) <= 1e-10 * sample_rate else None
 
 
-
-
 def waveform_spectrum_at(
     waveform: np.ndarray, sample_rate: float, frequencies: np.ndarray,
 ) -> np.ndarray:
@@ -199,12 +200,14 @@ def waveform_spectrum_at(
     anchored at ``t = 0`` plus periodisation at ``1/df_src`` in time. On a
     half-bin-offset grid that is a >100% median error in ``S(f)``.
 
-    A real waveform is evaluated on ``[0, fs/2]``; frequencies outside it
-    return 0 — a band-limited source carries no out-of-band energy, the DTFT
-    would alias there, and a real waveform's negative-frequency spectrum is
-    the conjugate of the positive one. A complex (baseband or analytic)
-    waveform has independent content at ``-f`` and ``+f``, so it is evaluated
-    on ``[-fs/2, fs/2]`` and returns 0 outside that.
+    Every waveform is evaluated on ``[-fs/2, fs/2]``; frequencies outside it
+    return 0 — a band-limited source carries no out-of-band energy, and the
+    DTFT would alias there. A real waveform's transform is conjugate
+    symmetric, ``S(-f) = conj(S(f))`` (Oppenheim, Willsky & Nawab, *Signals
+    and Systems*, §5.3.4; Abraham, *Underwater Acoustic Signal Processing*,
+    §7.3.1), and the sum above gives exactly that at a negative frequency:
+    redundant with the positive half, not zero. A complex (baseband or
+    analytic) waveform has independent content at ``-f`` and ``+f``.
 
     Parameters
     ----------
@@ -241,8 +244,7 @@ def waveform_spectrum_at(
     n = wf.size
 
     out = np.zeros(frequencies.size, dtype=np.complex128)
-    freq_min = -0.5 * fs if np.iscomplexobj(wf) else 0.0
-    in_band = (frequencies >= freq_min) & (frequencies <= 0.5 * fs)
+    in_band = np.abs(frequencies) <= 0.5 * fs
     if not np.any(in_band):
         return out
 

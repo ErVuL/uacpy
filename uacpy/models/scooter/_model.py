@@ -13,7 +13,8 @@ from uacpy.core.exceptions import (
     ConfigurationError, FallbackWarning, ModelExecutionError, NumericsWarning,
 )
 from uacpy.models._launch import (
-    BinarySearch, attach_prt_tail, require_output, run_prt_binary,
+    AT_RECEIVER_MOVED_NOTE, BinarySearch, attach_prt_tail, require_output,
+    run_prt_binary,
 )
 from uacpy.models.base import (
     DEFAULT_RUN_TIMEOUT, PropagationModel, _host_options,
@@ -26,6 +27,7 @@ from uacpy.models._checks import (
     reject_malformed_irc_bottom, reject_precalc_surface, total_media_depth,
 )
 from uacpy.models._projection import _max_roughness, _smooth_surface
+from uacpy.models._band import BAND_MODES
 from uacpy.models._spec import EngineTraits, ModelSpec
 from uacpy.core.run_settings import OutputSpec, RunMode
 from uacpy.core.results import GreensFunction, PhaseReference
@@ -36,22 +38,23 @@ from uacpy.io.grn_reader import read_grn_file
 from uacpy.io.oalib_writer import (
     write_scooter_env_file, reject_coarse_at_mesh,
     reject_unsupported_ssp_interp,
-    reject_biological_edges_under_neighbour_interp,
+    reject_biological_edges_under_neighbour_interp, single_profile_ssp_interp,
 )
 from uacpy.models.scooter._extract import assemble_field_from_grn
 from uacpy.models._window import (
     DEFAULT_C_MAX_UNBOUNDED, scholte_wave_notice, resolve_window,
 )
 from uacpy.models.scooter._plan import (
-    _BROADBAND_MODES, _deck_nk,
+    _deck_nk,
     _nk_consequence, check_knobs, deck_max_frequency,
-    green_cube_axes, mesh_floor_notice, refuse_nonpositive_range,
+    green_cube_axes, launch_cost_line, mesh_floor_notice,
+    refuse_nonpositive_range, solve_work_notice,
     refuse_taper_on_too_few_wavenumbers, refuse_too_few_wavenumbers,
-    reject_fluid_below_elastic,
+    reject_fluid_below_elastic, SCOOTER_TAPER,
     reject_oversized_green_cube, resolve_rmax_factor, steep_path_notice,
 )
 from uacpy.models.scooter._settings import ScooterSettings
-from uacpy.core.engine_defaults import SCOOTER_N_MESH
+from uacpy.core.engine_defaults import SCOOTER_N_MESH, default_c_low
 from uacpy.models._extract import (
     attach_output_paths, finish_broadband, mask_unresolvable_depths,
     stamp_result,
@@ -76,9 +79,9 @@ class Scooter(PropagationModel):
     ``.grn`` is converted to range-domain TL via the in-tree Python
     Hankel transform (:meth:`~uacpy.core.results.GreensFunction.to_field`).
 
-    **Collapse defaults (overrides of :data:`DEFAULT_COLLAPSE`).**
-    Per-model: ``'ssp': 'mean'`` (the layer stack is kept since Scooter
-    consumes layered seabed columns natively).
+    **Collapse defaults.** The package's (:data:`DEFAULT_COLLAPSE`: the
+    SSP by its track mean); the layer stack is kept since Scooter consumes
+    layered seabed columns natively.
 
     Defaults auto-derived at ``run()`` time:
 
@@ -123,11 +126,12 @@ class Scooter(PropagationModel):
         modes=(RunMode.COHERENT_TL, RunMode.BROADBAND, RunMode.TIME_SERIES),
         supports={'layered_bottom', 'elastic_media', 'rough_surface'},
         source_types=frozenset({'point', 'line', 'scaled'}),
-        collapse={'ssp': 'mean'},
         traits=EngineTraits(
             consumes_run_t_start=True,
             # TopOpt position 4 carries env.absorption to the engine.
             consumes_volume_absorption=True,
+            # The note on ReadSzRz's moved-receiver .prt line.
+            prt_line_notes=(AT_RECEIVER_MOVED_NOTE,),
             # Meshes through the sediment stack.
             receivers_reach_sediment=True,
             # scooter.exe solves the depth-separated equation for every
@@ -172,7 +176,7 @@ class Scooter(PropagationModel):
         rmax_factor: Optional[float] = None,
         interp_ssp: Optional[str] = None,
         wavenumber_spectrum: str = 'positive',
-        taper: float = 0.0,
+        taper: Optional[float] = None,
         stabilizing_attenuation_off: bool = False,
         use_tmpfs: bool = False,
         verbose: Union[bool, str] = False,
@@ -249,8 +253,8 @@ class Scooter(PropagationModel):
             ``env.ssp`` to 1-D before the deck is written and the
             range-dependent auto-pick never applies. Explicit values:
             ``'linear'``, ``'n2linear'``, ``'pchip'``,
-            ``'spline'``. ``env.ssp.kind='isovelocity'`` always forces
-            ``'C'`` regardless.
+            ``'spline'``, written as given, over an isovelocity profile
+            too.
         wavenumber_spectrum : {'positive', 'negative', 'both'}, optional
             FLP Option(2:2) in AT nomenclature. uacpy writes no ``.flp`` —
             the letter is applied by the in-tree Hankel transform, which
@@ -261,8 +265,8 @@ class Scooter(PropagationModel):
         taper : float, optional
             Hanning roll-off applied to the wavenumber kernel over this fraction
             of the spectral span at EACH edge, before the Hankel transform
-            (``fieldsco.m:taper``). Default ``0`` — OFF, matching the reference
-            implementation, which sets ``cmin=1e-10, cmax=1e30`` and calls the
+            (``fieldsco.m:taper``). ``None`` (default) is ``0`` — OFF, matching
+            the reference implementation, which sets ``cmin=1e-10, cmax=1e30`` and calls the
             feature "user play (at your own risk)"
             (``Matlab/Scooter/fieldsco.m:23-32``). COA Sect. 4.5 gives the reason
             to taper: the wavenumber beyond which the integrand is negligible
@@ -307,13 +311,14 @@ class Scooter(PropagationModel):
 
         self.c_low = c_low
         self.c_high = c_high
-        self.taper = 0.0 if taper is None else taper
+        self.taper = taper
         self.interp_ssp = interp_ssp
         self.n_mesh = n_mesh
         self.rmax_factor = rmax_factor
         self.wavenumber_spectrum = wavenumber_spectrum
         self._check_knobs()
-        self.taper = float(self.taper)
+        if self.taper is not None:
+            self.taper = float(self.taper)
 
         self.stabilizing_attenuation_off = bool(stabilizing_attenuation_off)
         if self.stabilizing_attenuation_off:
@@ -321,9 +326,11 @@ class Scooter(PropagationModel):
             # ``k + i*Atten``, which is what holds the modal poles off the
             # integration path. Zeroing it puts them back on a fixed-Δk grid that
             # cannot resolve them: measured against Kraken on a 100 m Pekeris
-            # guide at 100 Hz, TL is 6.7 dB out at 5 km even with the inverse
-            # transform using the correct Atten = 0, versus 0.075 dB with the
-            # stabiliser left on.
+            # guide (1500 over 1700 m/s, 1.8 g/cm³, 0.5 dB/λ; 100 Hz; source
+            # and receiver at 50 m), TL is a median 1.4 dB out over
+            # 4.5-5.5 km even with the inverse transform using the correct
+            # Atten = 0 (7.7 dB over a lossless seabed), versus 0.06 dB
+            # (0.03 dB) with the stabiliser left on.
             warnings.warn(
                 "Scooter(stabilizing_attenuation_off=True) removes the contour "
                 "offset that keeps the modal poles off the integration path "
@@ -369,10 +376,15 @@ class Scooter(PropagationModel):
         )
         return env
 
+    def _resolved_taper(self) -> float:
+        """``taper`` as the run uses it: the value set, else
+        :data:`~uacpy.models.scooter._plan.SCOOTER_TAPER` (off)."""
+        return SCOOTER_TAPER if self.taper is None else self.taper
+
     def _check_knobs(self) -> None:
         """Refuse a knob no run could use
         (:func:`~uacpy.models.scooter._plan.check_knobs`)."""
-        check_knobs(taper=self.taper, c_low=self.c_low,
+        check_knobs(taper=self._resolved_taper(), c_low=self.c_low,
                     c_high=self.c_high,
                     wavenumber_spectrum=self.wavenumber_spectrum,
                     n_mesh=self.n_mesh, rmax_factor=self.rmax_factor)
@@ -417,12 +429,12 @@ class Scooter(PropagationModel):
         unpinned bound is derived, fewer than two wavenumber samples, a
         Green's-function cube over the memory this host has free.
         """
-        broadband = settings.mode in _BROADBAND_MODES
+        broadband = settings.run_mode in BAND_MODES
         deck_frequencies = settings.frequencies if broadband else None
         if broadband:
             if deck_frequencies is None:
                 raise ConfigurationError(
-                    f"Scooter.run(run_mode={settings.mode.name}): the source "
+                    f"Scooter.run(run_mode={settings.run_mode.name}): the source "
                     f"pulse implies no frequency grid (it needs at least two "
                     f"samples).",
                     remediation="Pass frequencies= to set the grid, or a "
@@ -467,11 +479,19 @@ class Scooter(PropagationModel):
         f_deck = deck_max_frequency(source, deck_frequencies)
         nk = _deck_nk(rmax, f_deck, cl, ch)
         refuse_too_few_wavenumbers(nk, rmax, f_deck, cl, ch)
-        refuse_taper_on_too_few_wavenumbers(self.taper, nk)
+        refuse_taper_on_too_few_wavenumbers(self._resolved_taper(), nk)
 
+        # A derived c_low below the one the same seabed without shear
+        # derives was set by an elastic medium (its shear speed or a Scholte
+        # wave), and the memory notice or refusal names the fluid routes.
+        shear_c_low = (window.c_low_origin
+                       if self.c_low is None
+                       and cl < default_c_low(env.without_shear())[0]
+                       else None)
         peak, headroom = reject_oversized_green_cube(
             nk, *green_cube_axes(source, receiver, settings),
             rmax=rmax, f_deck=f_deck, c_low=cl, c_high=ch,
+            shear_c_low=shear_c_low,
         )
 
         # The conditions the run warns about, decided here once; the
@@ -493,6 +513,8 @@ class Scooter(PropagationModel):
                              "below the wave speed to include it, at the "
                              "cost of more wavenumbers.")),
             headroom,
+            solve_work_notice(nk, green_cube_axes(source, receiver,
+                                                  settings)[0], peak),
         ]
         notices = [n for n in notices if n is not None]
         return ScooterSettings(
@@ -505,10 +527,11 @@ class Scooter(PropagationModel):
             rmax_factor_origin=multiplier_origin,
             n_mesh=(tuple(int(n) for n in n_mesh) if np.ndim(n_mesh)
                     else int(n_mesh)),
+            interp_ssp=single_profile_ssp_interp(self.interp_ssp),
             mesh_reference_frequency=freq0,
             deck_max_frequency=f_deck,
             n_wavenumbers=nk,
-            taper=self.taper,
+            taper=self._resolved_taper(),
             peak_memory_bytes=peak,
             notices=tuple(n for n in notices if n is not None),
         )
@@ -537,7 +560,7 @@ class Scooter(PropagationModel):
             deck, inputs.env, inputs.source, inputs.receiver,
             interp_ssp=self.interp_ssp,
             frequencies=(np.array(settings.frequencies)
-                         if settings.mode in _BROADBAND_MODES else None),
+                         if settings.run_mode in BAND_MODES else None),
             # TopOpt position 7: '0' zeroes out Scooter's stabilising
             # attenuation (scooter.f90:81,129-130). Left blank otherwise —
             # Scooter keeps Atten=Deltak, the default stabiliser.
@@ -550,7 +573,14 @@ class Scooter(PropagationModel):
 
     def _launch(self, inputs, deck: Path) -> None:
         """Stage 4: run ``scooter.exe`` on the deck through the shared
-        binary-launch helper, clearing a stale ``.grn`` first."""
+        binary-launch helper, clearing a stale ``.grn`` first, after one
+        info line stating the launch's cost (:func:`~uacpy.models.scooter.
+        _plan.launch_cost_line`)."""
+        n_frequencies, n_source_depths, n_receiver_depths, _n_ranges = (
+            green_cube_axes(inputs.source, inputs.receiver, inputs.settings))
+        self._log(launch_cost_line(
+            inputs.settings.engine, n_frequencies, n_source_depths,
+            n_receiver_depths, inputs.work_dir))
         self._log("Running...")
         run_prt_binary(self._launch_context(), [str(self._exe), deck.stem],
                        inputs.work_dir, deck.stem, stale_outputs=('.grn',))
@@ -602,9 +632,10 @@ class Scooter(PropagationModel):
         settings = inputs.settings
         source = inputs.source
         env = inputs.env
-        broadband = settings.mode in _BROADBAND_MODES
+        broadband = settings.run_mode in BAND_MODES
         result = assemble_field_from_grn(
-            raw, source, inputs.receiver, broadband, taper=self.taper,
+            raw, source, inputs.receiver, broadband,
+            taper=settings.engine.taper,
             spectrum=self.wavenumber_spectrum, model_name=self.model_name,
             log=self._log)
         # Each source depth of the deck on its own (a one-depth field is its
@@ -633,7 +664,7 @@ class Scooter(PropagationModel):
             freqs = (np.array(settings.frequencies, dtype=float) if broadband
                      else float(source.frequencies[0]))
             stamp_result(
-                self.model_name, self.provenance, slab, slab_source,
+                self.model_name, self.model_source, slab, slab_source,
                 backend='scooter', frequencies=freqs,
                 phase_reference=PhaseReference.TRAVELLING_WAVE.value)
 

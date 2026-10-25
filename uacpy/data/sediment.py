@@ -1,35 +1,32 @@
 """Seafloor sediment samples, and range-dependent seabeds sampled from them.
 
-Unlike bathymetry and sound speed, there is **no reliable global, no-auth point
-service** for seabed geoacoustics: usSEABED / dbSEABED are sparse survey
-compilations (US waters, frequently empty at an arbitrary coordinate), so a
-"fetch sediment at lat/lon" call would return nothing almost everywhere. The
-durable, verifiable contribution is therefore the *conversion*: a mean grain
-size (Wentworth ϕ) or a named sediment class into a model-ready bottom, by
-:meth:`BoundaryProperties.from_grain_size
-<uacpy.core.environment.BoundaryProperties.from_grain_size>` and
-:meth:`BoundaryProperties.from_preset
-<uacpy.core.environment.BoundaryProperties.from_preset>`.
+This module holds the seabed-sample record (:class:`SeabedSample`) and the
+sampling of a point fetcher along a transect into a range-dependent
+``Bottom`` (:func:`range_dependent_bottom_along`, :func:`transect_fetcher`).
 
-The lat/lon seabed fetchers built on this conversion live in their own
-modules: EMODnet substrate for European seas (:mod:`uacpy.data.seabed` live,
+The lat/lon seabed fetchers live in their own modules: EMODnet substrate for
+European seas + Caribbean (:mod:`uacpy.data.seabed` live,
 :mod:`uacpy.data.emodnet_local` cached), the NCEI grain-size / DECK41 samples
 (:mod:`uacpy.data.sediment_db`), AusSeabed MARS (:mod:`uacpy.data.mars`), the
 Diesing deep-sea map (:mod:`uacpy.data.diesing_local`), the Graw density grid
 (:mod:`uacpy.data.graw_local`) and the global pelagic rule
 (:mod:`uacpy.data.pelagic`); ``fetch_environment(bottom_sources=...)`` chains
 them. Where none covers a site, build the seabed from a grain size or class
-with those two constructors.
+with :meth:`BoundaryProperties.from_grain_size
+<uacpy.core.environment.BoundaryProperties.from_grain_size>` or
+:meth:`BoundaryProperties.from_preset
+<uacpy.core.environment.BoundaryProperties.from_preset>`.
 
 The ϕ → ``sound_speed`` / ``density`` / ``attenuation`` conversion itself lives
 in :mod:`uacpy.core.sediment` (``grain_size_to_geoacoustics`` and its inverse
 ``grain_size_from_density``), so a bottom can be built without importing the data
-layer. This module holds the seabed-sample record (:class:`SeabedSample`) and
-the sampling of a point fetcher along a transect into a range-dependent
-``Bottom`` (:func:`range_dependent_bottom_along`, :func:`transect_fetcher`).
+layer. It is the part every route shares: unlike bathymetry and sound speed,
+there is no reliable global, no-auth point service for seabed geoacoustics —
+usSEABED / dbSEABED are sparse survey compilations (US waters, frequently
+empty at an arbitrary coordinate).
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, List, Mapping, Optional, Tuple, Union
 
 import numpy as np
@@ -140,7 +137,7 @@ def water_sound_speed_at(water_sound_speed, lat: float, lon: float):
 
     A float is used as given; a ``(lat, lon) -> m/s`` callable is evaluated, so
     a range-dependent water column scales every seabed column to the sound speed
-    over *its* own seafloor. ``None`` keeps the Hamilton reference.
+    over *its* own seafloor. ``None`` keeps the package's one water (1500 m/s).
     """
     return (water_sound_speed(lat, lon) if callable(water_sound_speed)
             else water_sound_speed)
@@ -162,9 +159,10 @@ def range_dependent_bottom_along(
     cached file that cannot be read says nothing about the waypoint, and its
     remediation (re-install the dataset) is the one that applies. Each
     sampled column's ``data_sources`` provenance and ``grain_size_phi`` are carried onto the
-    corresponding column of the returned ``Bottom``, so a filled gap carries
-    the record of the sample that filled it — which names where that sample was
-    *fetched*, not the range it was applied at.
+    corresponding column of the returned ``Bottom``; a filled gap carries the
+    record of the sample that filled it with the gap's own waypoint as its
+    ``requested_point`` (:func:`_records_at_waypoint`), so its ``offset_km``
+    is how far the data it took stand from where it is applied.
 
     With ``n_points='auto'`` the transect is probed at ``max_points`` points
     and each run of identical seabeds collapses to the probe columns
@@ -207,13 +205,18 @@ def range_dependent_bottom_along(
             remediation="Use a transect the source covers, or pass an explicit "
                         "grain size / class for a uniform bottom.",
         )
+    gaps = {i for i, p in enumerate(props) if p is None}
     props, filled = _fill_gaps_from_nearest(props, np.asarray(ranges))
     _warn_filled_gaps(source_label, filled, len(props))
+    records = [_records_at_waypoint(p.data_sources, (lats[i], lons[i]))
+               if i in gaps else tuple(p.data_sources)
+               for i, p in enumerate(props)]
     if n_points == 'auto':
         reps = run_boundary_indices([_seabed_identity(p) for p in props])
     else:
         reps = list(range(len(props)))
     props = [props[r] for r in reps]
+    records = [records[r] for r in reps]
     rr = np.asarray(ranges)[reps]
     bottom = Bottom.from_halfspaces(
         rr,
@@ -231,13 +234,28 @@ def range_dependent_bottom_along(
     # single-point fetch does. ϕ takes no parameter on ``from_halfspaces``
     # because it does not define geoacoustics on its own — it is set after the
     # conversion has, exactly as ``from_grain_size`` retains it.
-    for column, source_props in zip(bottom.columns, props):
+    for column, source_props, column_records in zip(bottom.columns, props,
+                                                    records):
         # ``BoundaryProperties.data_sources`` is a declared field that
         # ``__post_init__`` coerces to a tuple (None -> ()), so it always
         # exists here — as the bare ``grain_size_phi`` read below assumes.
-        column.halfspace.data_sources = tuple(source_props.data_sources)
+        column.halfspace.data_sources = column_records
         column.halfspace.grain_size_phi = source_props.grain_size_phi
     return bottom
+
+
+def _records_at_waypoint(records, waypoint):
+    """The ``records`` of the sample that filled a transect gap, re-pointed
+    at the gap's own ``waypoint`` ``(lat, lon)``: ``requested_point`` is the
+    waypoint, so ``offset_km`` is the distance from it to the data it took,
+    and a cell read is marked as not the waypoint's own (the waypoint's cell
+    had no data, which is why it was a gap)."""
+    point = (float(waypoint[0]), float(waypoint[1]))
+    return tuple(
+        replace(rec, requested_point=point,
+                **({'from_neighbour_cell': True}
+                   if rec.point_kind == 'cell' else {}))
+        for rec in records)
 
 
 def transect_fetcher(point_fn: Callable[..., BoundaryProperties], label: str,
@@ -248,9 +266,9 @@ def transect_fetcher(point_fn: Callable[..., BoundaryProperties], label: str,
     :func:`range_dependent_bottom_along`, under ``label`` in its coverage
     messages. The returned ``transect(start, end, *, n_points=None,
     max_points=None, **options)`` passes ``options`` to ``point_fn`` at every
-    waypoint; ``water_sound_speed`` and ``depth`` also take a ``(lat, lon) ->
-    value`` callable, evaluated per waypoint, so each column scales to the
-    water over its own seafloor. ``preload`` runs once before any waypoint:
+    waypoint; ``water_sound_speed``, ``water_density`` and ``depth`` also
+    take a ``(lat, lon) -> value`` callable, evaluated per waypoint, so each
+    column scales to the water over its own seafloor. ``preload`` runs once before any waypoint:
     a source whose files are read up front reports an unreadable cache as
     itself rather than as a gap at every waypoint. The point fetcher is
     ``transect.point_fetcher``, whose signature names the options.
@@ -264,6 +282,8 @@ def transect_fetcher(point_fn: Callable[..., BoundaryProperties], label: str,
             if 'water_sound_speed' in kwargs:
                 kwargs['water_sound_speed'] = water_sound_speed_at(
                     kwargs['water_sound_speed'], lat, lon)
+            if callable(kwargs.get('water_density')):
+                kwargs['water_density'] = kwargs['water_density'](lat, lon)
             if callable(kwargs.get('depth')):
                 kwargs['depth'] = kwargs['depth'](lat, lon)
             return point_fn((lat, lon), **kwargs)
@@ -313,9 +333,9 @@ def _warn_filled_gaps(source_label, filled, n_total):
         f"have no seabed data and were filled from the nearest covered "
         f"waypoint, up to {worst_km:.0f} km away. The seabed over those "
         f"stretches is the covered sample's, not a measurement at those "
-        f"ranges, and the per-column provenance names where each sample "
-        f"was fetched rather than the range it was applied at. Narrow the "
-        f"transect to the covered region, or name a source that spans it.")
+        f"ranges; each filled column's provenance records how far its data "
+        f"stand from its own waypoint. Narrow the transect to the covered "
+        f"region, or name a source that spans it.")
 
 
 def _fill_gaps_from_nearest(values: List, ranges):

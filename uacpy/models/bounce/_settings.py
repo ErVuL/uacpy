@@ -35,6 +35,11 @@ class BounceSettings(EngineSettings):
         Angles the binary tabulates for this deck (``bounce.f90:45-49``).
     n_mesh : tuple of int
         Mesh points per sediment medium (empty for a bare half-space).
+    interp_ssp : str
+        The SSP interpolation the deck carries: the constructor's, or for
+        ``None`` ``'linear'``, the rule of every deck that holds one
+        sound-speed profile
+        (:func:`~uacpy.io.oalib_writer.single_profile_ssp_interp`).
     staged_table_suffix : str or None
         The reflection table a ``'file'`` seabed stages next to the deck as
         an input of this launch (``'.brc'``), kept out of the pre-launch
@@ -49,6 +54,7 @@ class BounceSettings(EngineSettings):
     rmax_origin: str
     n_angles: int
     n_mesh: Tuple[int, ...]
+    interp_ssp: str
     staged_table_suffix: Optional[str]
 
     def __post_init__(self):

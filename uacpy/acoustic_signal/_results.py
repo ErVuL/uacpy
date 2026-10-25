@@ -21,16 +21,26 @@ from uacpy.core._export import (Exportable, decode_attrs, encode_attrs,
 from uacpy.core._plotting import plotter
 from uacpy.core._repr import axis, build, value_bit
 from uacpy.core.exceptions import ConfigurationError
+from uacpy.core.constants import (REFERENCE_PRESSURE_AIR,
+                                  REFERENCE_PRESSURE_WATER)
 
-#: The spelling of the reference pressure in a dB unit: the package's
-#: underwater reference, 1 µPa, by name, and any other in Pa.
-_MICROPASCAL = 1e-6
-
-
-def reference_text(ref: float) -> str:
-    """The reference pressure ``ref`` (Pa) as a unit string: ``'1 µPa'``
-    for the underwater reference, else ``'<ref> Pa'``."""
-    return '1 µPa' if float(ref) == _MICROPASCAL else f'{float(ref):g} Pa'
+def squared_reference_text(ref: float, unit: str = 'Pa') -> str:
+    """The squared reference ``ref`` of a level, number and unit squared
+    together, as the plotters caption it: ``'1 µPa²'`` for the underwater
+    reference, ``'(20 µPa)²'`` for the air one, ``'(2e-07 Pa)²'`` for any
+    other; ``unit`` names the unit of ``ref`` (Pa unless a record's own,
+    e.g. a gather's). Bare only when the number is 1, where ``1 µPa²`` and
+    ``(1 µPa)²`` are one quantity; ``2e-05 Pa²`` would read as a different
+    reference from ``(2e-05 Pa)²`` — the parentheses the SEL and peak
+    captions use (``'SEL (dB re (20 µPa)²·s)'``)."""
+    ref = float(ref)
+    if ref == REFERENCE_PRESSURE_WATER:
+        text = f'1 µ{unit}'
+    elif ref == REFERENCE_PRESSURE_AIR:
+        text = f'20 µ{unit}'
+    else:
+        text = f'{ref:g} {unit}'
+    return f'{text}²' if text.startswith('1 ') else f'({text})²'
 
 
 #: The unit of a linear spectral statistic of a pressure record in Pa, by the
@@ -49,9 +59,9 @@ RESULT_FIELDS_ATTR = 'uacpy_result_fields'
 def level_unit(ref: float, scaling: str) -> str:
     """The unit of a level in dB of the statistic ``scaling`` names, re the
     reference pressure ``ref`` (Pa): ``'dB re 1 µPa²/Hz'`` for a density
-    re 1 µPa."""
-    suffix = {'density': '²/Hz', 'spectrum': '²', 'exposure': '²·s'}[scaling]
-    return f'dB re {reference_text(ref)}{suffix}'
+    at ``ref`` = 1 µPa, ``'dB re (20 µPa)²/Hz'`` at 20 µPa."""
+    suffix = {'density': '/Hz', 'spectrum': '', 'exposure': '·s'}[scaling]
+    return f'dB re {squared_reference_text(ref)}{suffix}'
 
 
 class ResultTuple(Exportable):
@@ -97,7 +107,7 @@ class ResultTuple(Exportable):
     def __repr__(self) -> str:
         """One line: each coordinate field as an axis, each other field by
         its size, in its unit, then each attribute that is a number or a
-        word (an array or an object attribute is left out)."""
+        word (an array, an object or a private attribute is left out)."""
         units = self._field_units()
         coords = self._coords()
         bits = []
@@ -109,6 +119,8 @@ class ResultTuple(Exportable):
                 bits.append(value_bit(name, value, unit))
         for name in self._attrs:
             value = getattr(self, name)
+            if name.startswith('_'):
+                continue
             if isinstance(value, (str, bool, int, float, np.number)):
                 bits.append(value_bit(name, value))
         return build(type(self).__name__, bits)

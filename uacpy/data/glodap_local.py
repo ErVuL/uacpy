@@ -37,10 +37,10 @@ GLODAP_URL = ('https://glodap.info/glodap_files/v2.2023/'
 # The pH variable inside the mapped product; the depth axis is a separate
 # coordinate variable (the mapped files name it ``Depth``). Only in-situ pH on
 # the total scale is read: the product's ``pHts25p0`` is pH at 25 °C and 0 dbar,
-# another quantity, so a file holding only that is refused, not relabelled.
-_PH_VARS = ('pHtsinsitutp', 'ph')
+# another quantity, and a bare ``ph`` names no scale, so a file holding only
+# one of those is refused, not relabelled.
+_PH_VARS = ('pHtsinsitutp',)
 _DEPTH_VARS = ('depth', 'depth_surface')
-
 
 
 def download_glodap_db(cache_dir=None, *, url: Optional[str] = None,
@@ -207,9 +207,12 @@ def _ph_profile(point, *, max_distance_km, who, read_at=None) -> PHProfile:
 
 
 def fetch_ph(point, *, reference_depth=None, max_distance_km=None):
-    """Representative seawater pH at a ``(lat, lon)`` point.
+    """Representative seawater pH at a ``(lat, lon)`` point, on the total
+    scale at in-situ temperature and pressure.
 
-    Samples the GLODAP column and returns the value at ``reference_depth`` (m,
+    The value is a bare float on GLODAP's scale: pass ``ph_scale='total'``
+    with it to :class:`~uacpy.core.absorption.FrancoisGarrison`, which reads
+    pH on the NBS scale by default. Samples the GLODAP column and returns the value at ``reference_depth`` (m,
     nearest level), or at the column's **mid-depth** when ``None``. The pH
     column ends at the GLODAP seafloor level, which need not be another
     column's; pass ``reference_depth`` to pin the row to that column's

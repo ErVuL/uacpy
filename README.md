@@ -80,7 +80,8 @@ models — consistent `Environment` / `Source` / `Receiver` construction and
 - **Communications** (`uacpy.comms`) — digital modems (PSK/QAM/OFDM…), equalization, FEC, and the **NATO JANUS** standard.
 - **Modelled channels for modems** — `Arrivals.channel_taps(symbol_rate, fc=…)` turns a Bellhop arrivals result into symbol-spaced baseband taps (`ChannelTaps`) that `comms.simulate_link(channel=…)` runs directly, with `Arrivals.coherence_bandwidth` and `Arrivals.channel_regime` to say whether the link is flat or frequency-selective.
 - **Multi-source superposition** — a `Source(depths=[…], weights=[…])` runs on every field model and returns one `Field` with a leading `source_depth` axis; `Field.superpose()` sums it as Σ wᵢ·pᵢ with complex weights, so a phased vertical array is one run and one call.
-- **Ambient noise** (`uacpy.noise`) — Wenz spectra (wind / shipping / rain / thermal).
+- **Ambient noise** (`uacpy.noise`) — Wenz spectra (turbulence / wind / shipping / rain / thermal).
+- **Noise impact** — auditory-weighted SEL against the Southall et al. (2019) `EXPOSURE_THRESHOLDS`, and `Field.track_exposure` for the cumulative exposure along a moving source's track.
 - **Standards & metrics** — sound speed, decidecade bands, a ship's monopole source level from a measured radiated noise level (ISO 17208) or, without one, the mean merchant-ship spectrum of Wales & Heitmeyer (2002, no speed term), marine‑mammal weighting.
 - **Visualization** — TL maps, rays, modes, fields, cross‑model comparisons.
 
@@ -93,13 +94,11 @@ cache:
 ``` python
 import numpy as np
 import uacpy
-from uacpy.models import Bellhop
 
 env = uacpy.Environment(
     bathymetry=100.0,                                    # flat 100 m seabed
     ssp=1500.0,                                          # isovelocity water, m/s
     bottom=uacpy.BoundaryProperties(
-        acoustic_type='half-space',
         sound_speed=1650.0, density=1.8, attenuation=0.6,
     ),
 )
@@ -107,7 +106,7 @@ source   = uacpy.Source(depths=25.0, frequencies=200.0)
 receiver = uacpy.Receiver(depths=np.linspace(1, 99, 100),
                           ranges=np.linspace(50, 5000, 250))
 
-field = Bellhop().run(env, source, receiver)          # complex pressure, Pa
+field = uacpy.Bellhop().run(env, source, receiver)    # complex pressure, Pa
 field.plot(env=env, source=source)
 ```
 
@@ -149,7 +148,6 @@ transect at 800 Hz: about two minutes of the Fortran Bellhop on one core, about
 import numpy as np, matplotlib.pyplot as plt
 import uacpy
 from uacpy import data
-from uacpy.models import Bellhop, RunMode
 
 # 1. Fetch a real range-dependent environment from GPS + date — GEBCO bathymetry,
 #    WOA23 sound speed, NCEI seabed and the site's own Francois-Garrison water
@@ -168,7 +166,7 @@ rcv = uacpy.Receiver(depths=np.linspace(1, env.depth, 150),
 # Bellhop takes the absorption from the range-0 column of a range-dependent
 # profile and says so in a FallbackWarning ('Q'); here that moves the loss by
 # under 1 %, and the fetched depth-varying absorption is kept as the real water.
-tl  = Bellhop().run(env, src, rcv, run_mode=RunMode.COHERENT_TL)
+tl  = uacpy.Bellhop().run(env, src, rcv, run_mode=uacpy.RunMode.COHERENT_TL)
 
 # 3. One call → the figure above: map · transmission loss · environment.
 #    The left map is pluggable (map_fn=); the default is the bathymetry map.
@@ -184,7 +182,7 @@ plt.show()
 
 ## 📦 Installation
 
-uacpy v0.5.0 is distributed from this GitHub repository only — there is no
+uacpy is distributed from this GitHub repository only — there is no
 PyPI package, because the propagation models are compiled on your machine by
 `./install.sh`, which no wheel can carry. Install by cloning, as below.
 
@@ -372,7 +370,7 @@ rm -rf uacpy
 Three entry points, depending on what you need:
 
 - **[`docs/`](./docs/README.md) — the guided documentation.** 22 pages (24
-  counting the two index READMEs) with 139
+  counting the two index READMEs) with 138
   generated figures: one per model (Bellhop, Kraken, RAM, Scooter, SPARC,
   Bounce, OASES), a [validation page](./docs/models/validation.md) with each
   engine's measured agreement with the published benchmarks, plus guides to
@@ -404,7 +402,9 @@ python uacpy/examples/example_01_basic_shallow_water.py
 The module form, `python -m uacpy.examples.example_01_…`, works too (from a
 source checkout; the examples are not part of the wheel). See the
 [examples index](./DOCUMENTATION.md#17-examples-index) for a description
-of each one.
+of each one. The Bellhop examples pin `Bellhop(backend='fortran')`, the
+single-threaded build whose field is byte-identical run to run, for
+reproducible figures; `Bellhop()` alone takes the fastest build installed.
 
 ## 📏 Validation at a glance
 
@@ -544,6 +544,8 @@ contributions are welcome.
 
 - **🧊 Full 3‑D propagation** — Bellhop3D and 3‑D modes; most of the plumbing already
   exists.
+- **🧭 Nx2D propagation** — Bellhop3D's Nx2D run: a 2‑D computation along each receiver
+  bearing, neglecting horizontal refraction, over a 3‑D environment.
 - **🚤 Moving platforms** — per‑arrival Doppler for a moving source or receiver in the
   received signal (as the Acoustics Toolbox's `delayandsum.m` does), then arrivals
   recomputed along a track.
@@ -664,10 +666,11 @@ redistributed by UACPY); all are permissive and GPL-3.0-compatible.
 | **copernicusmarine** | Copernicus operational sound speed — the optional `[copernicus]` extra, not installed by default | EUPL-1.2 (lists GPL-3.0 as compatible) |
 | **xarray** | `Field.to_xarray` / `Field.from_xarray` (and NetCDF through them) — the optional `[xarray]` extra, not installed by default | Apache-2.0 |
 
-Test/development tooling (`pytest`, `pytest-xdist`, `setuptools`, `xarray`
-— the `[test]` extra — plus `pytest-cov`, `black`, `flake8`, `mypy` in
-`[dev]`) is not required at runtime; all of it is MIT- or Apache-2.0-licensed
-(xarray is Apache-2.0).
+Test/development tooling (`pytest`, `pytest-xdist`, `setuptools`, `xarray`,
+`h5netcdf`, `h5py` — the `[test]` extra — plus `pytest-cov`, `black`,
+`flake8`, `mypy` in `[dev]`) is not required at runtime; all of it is MIT-,
+Apache-2.0- or BSD-3-Clause-licensed (`h5netcdf` and `h5py` are BSD-3-Clause,
+xarray is Apache-2.0).
 
 
 ### External data sources
@@ -697,12 +700,12 @@ fetcher reads the service's module constant, as the composites
 | **Argo** float profiles (`ssp_sources='argo'`, via Ifremer ERDDAP) | sound speed (real in-situ profiles) | **Free and unrestricted** (Argo data policy) | "These data were collected and made freely available by the International Argo Program (argo.ucsd.edu)"; Argo (2024), Argo GDAC, SEANOE, doi:[10.17882/42182](https://doi.org/10.17882/42182) |
 | **GLODAPv2.2016b** Mapped Climatology (`--data glodap`, feeds `with_absorption`) | seawater pH (Francois-Garrison absorption) | **CC-BY 4.0** | Lauvset, S.K., *et al.* (2016). *A new global interior ocean mapped climatology: the 1×1 GLODAP version 2.* Earth Syst. Sci. Data 8, 325--340. doi:[10.5194/essd-8-325-2016](https://doi.org/10.5194/essd-8-325-2016) |
 | **Copernicus BGC** global biogeochemistry reanalysis (`ssp_sources='copernicus'` + `with_absorption`) | seawater pH (operational, date-specific) | [Copernicus Marine License](https://marine.copernicus.eu/user-corner/service-commitments-and-licence) (free; **commercial use allowed**) | "E.U. Copernicus Marine Service Information; *&lt;product DOI&gt;*"; GLOBAL_MULTIYEAR_BGC_001_029 |
-| **EMODnet Geology** --- seabed substrate (`bottom_sources='emodnet'`) | sediment (European seas) | **CC-BY 4.0** | "EMODnet Geology seabed substrate (emodnet.ec.europa.eu), CC-BY 4.0" |
+| **EMODnet Geology** --- seabed substrate (`bottom_sources='emodnet'`) | sediment (European seas + Caribbean) | **CC-BY 4.0** | "EMODnet Geology seabed substrate (emodnet.ec.europa.eu), CC-BY 4.0" |
 | **AusSeabed MARS** database (`bottom_sources='mars'`) | sediment (Australian margin, point samples) | **CC-BY 4.0** | Geoscience Australia (2020). *Marine Sediments (MARS) Database.* AusSeabed data portal |
 | **NCEI Seafloor Sediment Grain-Size Database** (NOAA, G00127; `bottom_sources='grainsize'`) | sediment (global, public-domain samples) | U.S. Government work --- public domain | National Geophysical Data Center (1976), *The NGDC Seafloor Sediment Grain Size Database*, NOAA NCEI, doi:[10.7289/V5G44N6W](https://doi.org/10.7289/V5G44N6W) |
 | **DECK41** Surficial Seafloor Sediment Descriptions (NOAA NCEI, G02094; a hand-placed `deck41.csv` read by `bottom_sources='grainsize'`, never downloaded) | sediment (global, dominant-lithology descriptions) | U.S. Government work --- public domain | Bershad, S. & Weiss, M. (1976). *Deck41 Surficial Seafloor Sediment Description Database.* NOAA NCEI (G02094), doi:[10.7289/V5VD6WCZ](https://doi.org/10.7289/V5VD6WCZ) |
 | **Diesing 2020** global deep-sea seafloor lithology (`bottom_sources='diesing'`) | sediment (global deep-sea, >500 m) | **CC-BY 4.0** | Diesing, M. (2020). *Deep-sea sediments of the global ocean.* Earth Syst. Sci. Data 12, 3367--3381. doi:[10.5194/essd-12-3367-2020](https://doi.org/10.5194/essd-12-3367-2020); data: PANGAEA doi:[10.1594/PANGAEA.911692](https://doi.org/10.1594/PANGAEA.911692) |
-| **Pelagic model** (`bottom_sources='pelagic'`, depth/latitude classifier) | sediment (global open-ocean fallback, modelled) | **Public domain** (first-principles model) | after Diesing (2020) & Berger, W.H. (1974), *Deep-sea sedimentation* |
+| **Pelagic model** (`bottom_sources='pelagic'`, depth/latitude classifier) | sediment (global open-ocean fallback, modelled) | **Public domain** (an empirical depth/latitude rule) | after Diesing (2020) & Berger, W.H. (1974), *Deep-sea sedimentation* |
 | **GlobSed** total sediment thickness (NOAA NCEI) | sediment thickness (low-frequency seabed) | U.S. Government work --- public domain | Straume, E.O., *et al.* (2019). *GlobSed: Updated total sediment thickness in the world's oceans.* Geochem. Geophys. Geosyst. 20, 1756--1772. doi:[10.1029/2018GC008115](https://doi.org/10.1029/2018GC008115) |
 | **CRUST1.0** global crustal model (`bottom_sources='crust1'`) | layered seabed Vp/Vs/density (low-frequency) | **No formal licence** --- verify before commercial use | Laske, G., Masters, G., Ma, Z. & Pasyanos, M. (2013). *Update on CRUST1.0 --- a 1-degree global model of Earth's crust.* Geophys. Res. Abstr. 15, EGU2013-2658 |
 | **Graw 2021** predicted seabed bulk density (`bottom_sources='graw'`, `--data graw`) | seabed density (measured-density half-space) | **CC-BY 4.0** | Graw, J.H., Wood, W.T. & Phrampus, B.J. (2021). *Predicting global marine sediment density using the random forest regressor machine learning algorithm.* J. Geophys. Res. Solid Earth 126; data: Zenodo doi:[10.5281/zenodo.3762390](https://doi.org/10.5281/zenodo.3762390) |

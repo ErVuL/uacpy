@@ -22,7 +22,8 @@ from figure_scripts._common import (deep_water, shallow_water,
 
 import uacpy
 from uacpy.models import Bellhop, Kraken, RAM, RunMode
-from uacpy.plot import shared_colorbar
+from uacpy.metrics import tl_difference
+from uacpy.plot import compare, shared_colorbar
 
 # Write into docs/guide/figures/ rather than docs/models/figures/.
 GUIDE = True
@@ -88,34 +89,28 @@ def spreading():
     ranges = np.linspace(100.0, 5000.0, 400)
     receiver = uacpy.Receiver(depths=60.0, ranges=ranges)
 
-    curves = {}
+    fields = {}
     for kind in ('point', 'line', 'scaled'):
         source = uacpy.Source(depths=25.0, frequencies=200.0, source_type=kind)
-        curves[kind] = Kraken().run(env, source, receiver).to_dB().data.ravel()
+        fields[kind] = Kraken().run(env, source, receiver)
 
     fig, axes = plt.subplots(2, 1, figsize=(9.0, 6.4), sharex=True)
-    for kind in ('point', 'line', 'scaled'):
-        axes[0].plot(ranges, curves[kind], lw=1.2,
-                     label=f"source_type='{kind}'")
-    axes[0].set_ylabel('Transmission loss (dB)')
-    axes[0].invert_yaxis()
+    compare(list(fields.values()),
+            [f"source_type='{kind}'" for kind in fields], ax=axes[0], lw=1.2,
+            title='Source geometry — Kraken, 200 Hz, receiver at 60 m')
+    axes[0].title.set(fontweight='bold', fontsize=12)
     axes[0].legend(fontsize=9, loc='lower left')
-    axes[0].set_title('Source geometry — Kraken, 200 Hz, receiver at 60 m',
-                      fontweight='bold', fontsize=12)
+    axes[0].set_xlabel('')
 
-    axes[1].plot(ranges, 10.0 * np.log10(ranges), color='0.4', lw=5.0,
+    # The reference curve the differences are read against
+    axes[1].plot(ranges / 1e3, 10.0 * np.log10(ranges), color='0.4', lw=5.0,
                  alpha=0.35, solid_capstyle='butt', label=r'$10\log_{10} r$')
-    axes[1].plot(ranges, curves['point'] - curves['scaled'], lw=1.4,
-                 label='point − scaled')
-    axes[1].plot(ranges, curves['point'] - curves['line'], lw=1.2,
-                 label='point − line')
-    axes[1].set_xlabel('Range (m)')
-    axes[1].set_ylabel('Difference (dB)')
+    compare([tl_difference(fields['point'], fields['scaled']),
+             tl_difference(fields['point'], fields['line'])],
+            ['point − scaled', 'point − line'], ax=axes[1], lw=1.3,
+            title='The whole difference is the cylindrical-spreading term')
+    axes[1].title.set(fontweight='bold', fontsize=11)
     axes[1].legend(fontsize=9, loc='lower right')
-    axes[1].set_title('The whole difference is the cylindrical-spreading term',
-                      fontweight='bold', fontsize=11)
-    for ax in axes:
-        ax.grid(True, alpha=0.3)
     fig.tight_layout()
     return fig
 
@@ -153,20 +148,15 @@ def below_the_domain():
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         for model in (Bellhop(n_beams=4000), Kraken(), RAM()):
-            field = model.run(env, source, receiver).to_dB()
-            cuts[model.model_name] = field.isel(range=0).data
+            cuts[model.model_name] = model.run(env, source,
+                                               receiver).isel(range=0)
 
-    fig, ax = plt.subplots(figsize=(6.6, 5.6))
-    for name, tl in cuts.items():
-        ax.plot(tl, receiver.depths, lw=1.3, label=name)
+    fig, ax = compare(list(cuts.values()), list(cuts), figsize=(6.6, 5.6),
+                      lw=1.3)
     ax.axhline(env.depth, color='saddlebrown', lw=2.0)
     ax.text(0.985, env.depth - 2.0, 'seabed, 100 m',
             transform=ax.get_yaxis_transform(), color='saddlebrown',
             fontsize=9, va='bottom', ha='right')
-    ax.set_xlabel('Transmission loss (dB)')
-    ax.set_ylabel('Receiver depth (m)')
-    ax.invert_yaxis()
-    ax.grid(True, alpha=0.3)
     ax.legend(fontsize=9)
     ax.set_title('Receivers below the seabed, 200 Hz at 3 km\n'
                  '(a source down there raises InvalidDepthError instead)',

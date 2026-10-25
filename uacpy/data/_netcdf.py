@@ -9,7 +9,8 @@ from uacpy.core.exceptions import (ConfigurationError, DataFetchError,
                                    FallbackWarning)
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.data import _cache
-from uacpy.data._geo import cell_half_diagonal_km, checked_offset
+from uacpy.data._geo import (cell_half_diagonal_km, checked_offset,
+                             periodic_lon_index)
 from uacpy.data.sources import SOURCES, DataProvenance
 
 __all__ = ['open_netcdf', 'netcdf_lock', 'NetcdfGrid']
@@ -63,7 +64,7 @@ def open_netcdf(path, *, memory=None):
         from netCDF4 import Dataset
     except ImportError:
         raise ConfigurationError(
-            "Reading local GEBCO/WOA23 grids requires the netCDF4 package.",
+            "Reading the local NetCDF grids requires the netCDF4 package.",
             remediation="netCDF4 ships with the default uacpy install; reinstall "
                         "with `pip install -e .`, or `pip install netCDF4`.",
         )
@@ -238,7 +239,7 @@ class NetcdfGrid:
         # warn when the query is off the grid altogether.
         if (abs(self._nlon * self._dlon - 360.0) < 1e-6
                 or abs((self._nlon - 1) * self._dlon - 360.0) < 1e-6):
-            lon = self._lon0 + ((float(lon) - self._lon0) % 360.0)
-            return int(round((lon - self._lon0) / self._dlon)) % self._nlon
+            return periodic_lon_index(lon, self._lon0, self._dlon,
+                                      self._nlon)
         return self._bounded('longitude', float(lon), self._lon0, self._dlon,
                              self._nlon)

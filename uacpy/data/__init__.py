@@ -13,10 +13,11 @@
   is ``BoundaryProperties.from_grain_size`` / ``from_preset``), your own
   seabed samples → a range-dependent ``Bottom`` along a transect
   (:func:`bottom_from_samples`), *or* a fetched seafloor — EMODnet
-  substrate (European seas), the NCEI grain-size DB, the AusSeabed MARS samples (Australian margin), the
-  Diesing 2020 deep-sea map, the Graw 2021 seabed-density grid, a pelagic
-  depth/latitude fallback (all surficial), or GlobSed thickness + CRUST1.0 → a
-  layered elastic bottom for low-frequency work.
+  substrate (European seas + Caribbean), the NCEI grain-size DB, the
+  AusSeabed MARS samples (Australian margin), the Diesing 2020 deep-sea
+  map, the Graw 2021 seabed-density grid, a pelagic depth/latitude fallback
+  (all surficial), or GlobSed thickness + CRUST1.0 → a layered elastic
+  bottom for low-frequency work.
 - **Surface**: NSIDC sea-ice concentration → an elastic ice-canopy
   ``BoundaryProperties`` (:func:`fetch_sea_ice_surface`), so an ice-covered
   point replaces the free surface with a pack-ice boundary.
@@ -93,9 +94,9 @@ from uacpy.data.graw_local import (
 )
 from uacpy.data.seaice_local import (
     download_seaice_db, fetch_sea_ice_concentration,
-    fetch_sea_ice_concentration_transect, SeaIceGrid, sea_ice_grid,
+    fetch_sea_ice_concentration_transect, SeaIceGrid, fetch_sea_ice_grid,
     sea_ice_pixel,
-    sea_ice_surface, fetch_sea_ice_surface, sea_ice_surface_transect,
+    sea_ice_surface, fetch_sea_ice_surface, fetch_sea_ice_surface_transect,
     SEA_ICE_TYPICAL_ROUGHNESS,
 )
 from uacpy.data.environment import (
@@ -173,10 +174,10 @@ __all__ = [
     'fetch_sea_ice_concentration',
     'fetch_sea_ice_concentration_transect',
     'SeaIceGrid',
-    'sea_ice_grid',
+    'fetch_sea_ice_grid',
     'sea_ice_pixel',
     'sea_ice_surface',
-    'fetch_sea_ice_surface', 'sea_ice_surface_transect',
+    'fetch_sea_ice_surface', 'fetch_sea_ice_surface_transect',
     'SEA_ICE_TYPICAL_ROUGHNESS',
     # capstone
     'fetch_environment',

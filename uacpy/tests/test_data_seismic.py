@@ -6,6 +6,7 @@ run fully offline. Skipped where netCDF4 (the grid dependency) is unavailable.
 """
 
 import io
+import re
 import tarfile
 import threading
 import warnings
@@ -281,6 +282,18 @@ def test_crust1_transect(cache):
     assert rdl.sediment_thickness_source == 'globsed'   # GlobSed applied per point
 
 
+def test_crust1_transect_over_zero_sediment_cells_warns_once_with_a_count(
+        cache):
+    """A transect whose waypoints all sit on a zero-sediment column gives
+    one discard warning counting them, not one per waypoint."""
+    with recorded_warnings() as rec:
+        crust1_local.fetch_bottom_crust1_transect(
+            (82.5, -56.8), (82.5, -56.2), n_points=3)
+    said = [str(w.message) for w in rec
+            if 'no sediment layers' in str(w.message)]
+    assert len(said) == 1 and 'at 3 of 3 waypoints' in said[0]
+
+
 def _land_north_of(monkeypatch, lat_min):
     """Make every CRUST1.0 cell at or north of ``lat_min`` dry land."""
     column = crust1_local._column
@@ -304,6 +317,20 @@ def test_crust1_transect_fills_a_land_waypoint_from_its_neighbour(
     assert rdl.columns[2] is not rdl.columns[1]
     assert (rdl.columns[2].total_thickness()
             == rdl.columns[1].total_thickness())
+    # The filled column's records name its own waypoint, so its offset is the
+    # distance to the 30-31°N cell it took; the source column's are untouched.
+    from uacpy.core.geo import great_circle_km
+    filled = rdl.columns[2].halfspace.data_sources
+    assert [r.requested_point for r in filled] == pytest.approx(
+        [(31.0, -40.0)] * len(filled))
+    crust1 = filled[0]
+    assert crust1.source.id == 'crust1' and crust1.from_neighbour_cell is True
+    assert crust1.data_point == (30.5, -39.5)
+    assert crust1.offset_km == pytest.approx(
+        great_circle_km(31.0, -40.0, 30.5, -39.5))
+    source = rdl.columns[1].halfspace.data_sources[0]
+    assert source.requested_point == pytest.approx((30.5, -40.0))
+    assert source.from_neighbour_cell is False
 
 
 def test_crust1_transect_raises_a_waypoint_read_error_rather_than_filling(
@@ -447,17 +474,76 @@ def test_crust1_transect_accepts_max_points(cache):
             (30.0, -40.0), (31.0, -40.0), n_points=4, max_points=3)
 
 
+def _crust1_cells_read(bottom):
+    """The 1° cells (floor lat, floor lon) a CRUST1.0 transect's columns
+    read, from their 'crust1' records."""
+    return [tuple(int(np.floor(v)) for v in col.halfspace.data_sources[0]
+                  .data_point) for col in bottom.columns]
+
+
+@pytest.mark.parametrize('use_globsed, n_columns', [(False, 4), (True, 8)])
+def test_crust1_auto_transect_keeps_the_waypoints_bracketing_each_change(
+        cache, use_globsed, n_columns):
+    """'auto' probes the budget and keeps the two waypoints around each
+    change of cell (at 31°N) and, with GlobSed, of its 1° node (nearest
+    node: at 30.5 and 31.5°N in this cache), endpoints anchored."""
+    from uacpy.core.geo import geodesic_waypoints
+    rdl = crust1_local.fetch_bottom_crust1_transect(
+        (30.2, -40.0), (31.8, -40.0), n_points='auto',
+        use_globsed=use_globsed)
+    assert len(rdl.columns) == n_columns
+    cells = _crust1_cells_read(rdl)
+    first_31 = cells.index((31, -40))
+    assert cells[:first_31] == [(30, -40)] * first_31
+    _, _, probe_ranges = geodesic_waypoints((30.2, -40.0), (31.8, -40.0),
+                                            1000)
+    step = float(probe_ranges[1] - probe_ranges[0])
+    assert rdl.ranges[first_31] - rdl.ranges[first_31 - 1] == pytest.approx(
+        step)
+
+
+def test_crust1_auto_transect_reads_every_cell_an_oblique_track_crosses(
+        cache):
+    """(60, -30) → (62, 0) crosses tens of 1° cells, more than one per
+    degree of arc: every cell the probe crosses is read."""
+    from uacpy.core.geo import geodesic_waypoints
+    lats, lons, _ = geodesic_waypoints((60.0, -30.0), (62.0, 0.0), 1000)
+    crossed = {(int(np.floor(la)), int(np.floor(lo)))
+               for la, lo in zip(lats, lons)}
+    rdl = crust1_local.fetch_bottom_crust1_transect(
+        (60.0, -30.0), (62.0, 0.0), n_points='auto', use_globsed=False)
+    assert set(_crust1_cells_read(rdl)) == crossed
+    assert len(crossed) > 30
+
+
 def test_crust1_auto_transect_takes_its_budget(cache):
-    # 'auto' wants one waypoint per degree (11 over 10 degrees of a
-    # meridian); a budget of 4 takes 4, announced; the default budget takes
-    # all 11.
-    from uacpy.core.exceptions import FallbackWarning
-    assert len(crust1_local.fetch_bottom_crust1_transect(
-        (30.0, -40.0), (40.0, -40.0), n_points='auto').columns) == 11
-    with pytest.warns(FallbackWarning, match='needs 11 waypoints'):
-        rdl = crust1_local.fetch_bottom_crust1_transect(
-            (30.0, -40.0), (40.0, -40.0), n_points='auto', max_points=4)
-    assert len(rdl.columns) == 4
+    """max_points is the probe: 4 waypoints over a meridian crossing the
+    31° line keep all 4 (two runs of two)."""
+    rdl = crust1_local.fetch_bottom_crust1_transect(
+        (30.2, -40.0), (31.8, -40.0), n_points='auto', max_points=4,
+        use_globsed=False)
+    assert _crust1_cells_read(rdl) == [(30, -40), (30, -40), (31, -40),
+                                       (31, -40)]
+
+
+def test_a_crust1_column_reads_its_globsed_node_once(cache, monkeypatch):
+    """The thickness and the column's 'globsed' record come from one
+    offset-rule pass, so a far node gives one note, not two."""
+    from uacpy.data import globsed_local
+    calls = []
+
+    def counted(original):
+        def wrapper(*args, **kwargs):
+            calls.append(kwargs.get('who'))
+            return original(*args, **kwargs)
+        return wrapper
+    monkeypatch.setattr(globsed_local, 'globsed_node',
+                        counted(globsed_local.globsed_node))
+    monkeypatch.setattr(crust1_local, 'globsed_node',
+                        counted(crust1_local.globsed_node))
+    bottom = crust1_local.fetch_bottom_crust1((30.0, -40.0))
+    assert bottom.sediment_thickness_source == 'globsed'
+    assert calls == ['fetch_bottom_crust1']
 
 
 def test_crust1_transect_without_max_points_is_uncapped(cache):
@@ -516,6 +602,7 @@ def test_a_water_sound_speed_crust1_does_not_use_is_announced(cache, speed,
      ["fetch_bottom: depth=3000.0", "fetch_bottom: model='apl-uw'"]),
     ({'hamilton_fit': 'abyssal-plain'},
      ["fetch_bottom: hamilton_fit='abyssal-plain'"]),
+    ({'water_density': 1.0233}, ["fetch_bottom: water_density=1.0233"]),
     ({}, []),
 ])
 def test_the_settings_crust1_does_not_read_are_announced(cache, monkeypatch,
@@ -875,6 +962,26 @@ def test_crust1_falls_back_to_a_mirror_when_the_publisher_does_not_answer(
     monkeypatch.setattr(crust1_local, 'http_get', fake_get)
     out = crust1_local.download_crust1_db(cache_dir=str(tmp_path / 'c'))
     assert sorted(p.name for p in out.iterdir()) == sorted(bodies)
+
+
+def test_a_digest_mismatch_names_the_address_that_served_the_archive(
+        tmp_path, monkeypatch):
+    """The publisher did not answer and a mirror served a wrong grid: the
+    refusal names the mirror, the address to avoid."""
+    from uacpy.data import crust1_local
+
+    def fake_get(url, **kwargs):
+        if url == crust1_local.CRUST1_URL:
+            raise DataFetchError('HTTP 403 Forbidden', remediation='')
+        return _crust1_tarball({name: b'1.0\n'
+                                for name in crust1_local.CRUST1_MD5})
+
+    monkeypatch.setattr(crust1_local, 'http_get', fake_get)
+    mirror = crust1_local.CRUST1_MIRROR_URLS[0]
+    with pytest.raises(DataFetchError,
+                       match=rf"from {re.escape(mirror)} is not the "
+                             rf"published grid"):
+        crust1_local.download_crust1_db(cache_dir=str(tmp_path / 'c'))
 
 
 def test_a_grid_that_is_not_the_published_one_is_refused(tmp_path,

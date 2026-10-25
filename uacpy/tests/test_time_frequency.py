@@ -585,7 +585,7 @@ def test_spectrogram_matches_scipy():
 def test_timefreq_plots():
     fs = 1000.0
     x = np.sin(2 * np.pi * 50 * np.arange(1024) / fs)
-    fr, _, W = cwt(x, fs, np.linspace(20, 200, 40))
+    fr, _, W = cwt(x, fs, frequencies=np.linspace(20, 200, 40))
     fig, ax = plot_cwt(fr, W, fs)
     assert ax.collections
     plt.close(fig)
@@ -687,6 +687,19 @@ def test_smoothed_pseudo_wvd_matches_per_lag_reference():
     np.testing.assert_allclose(W.distribution, W_ref, atol=1e-12)
 
 
+def test_cwt_takes_its_options_by_keyword():
+    """As spectrogram / stft / wigner_ville: everything after the rate is a
+    keyword, so ``cwt(x, fs, freqs)`` is refused, not read as frequencies."""
+    import inspect
+    params = inspect.signature(cwt).parameters
+    assert [n for n, p in params.items()
+            if p.kind is p.POSITIONAL_OR_KEYWORD] == ['data', 'sample_rate']
+    x = np.random.default_rng(0).standard_normal(256)
+    with pytest.raises(TypeError, match='positional argument'):
+        cwt(x, FS, np.array([50.0, 100.0]))
+    assert cwt(x, FS, frequencies=np.array([50.0, 100.0])).frequencies.size == 2
+
+
 def test_cwt_rejects_complex_input():
     xc = np.exp(2j * np.pi * 0.1 * np.arange(512))
     with pytest.raises(ConfigurationError, match="complex"):
@@ -769,10 +782,10 @@ def test_cwt_and_spectrogram_reject_nonpositive_sample_rate():
 def test_inverse_cwt_warns_off_log2_uniform_scale_grid():
     fs = 1000.0
     x = np.sin(2 * np.pi * 50 * np.arange(2048) / fs)
-    lin = cwt(x, fs, np.linspace(10, 400, 64))
+    lin = cwt(x, fs, frequencies=np.linspace(10, 400, 64))
     with pytest.warns(UserWarning, match="log2"):
         inverse_cwt(lin)
-    single = cwt(x, fs, np.array([50.0]))
+    single = cwt(x, fs, frequencies=np.array([50.0]))
     with pytest.warns(UserWarning, match="single scale"):
         inverse_cwt(single)
     # cwt's default log-spaced grid reconstructs silently at the right level.
@@ -1057,6 +1070,92 @@ class TestTheShortTimeTransformStatesItsUnit:
             self._tone(), self.FS, nperseg=self.N))
         assert fig.axes[-1].get_ylabel() == "Level (dB re 1 µPa²/Hz)"
         plt.close(fig)
+
+
+class TestTheShortTimeTransformInverts:
+    """``inverse_stft`` overlap-adds the segments the coefficients hold with
+    the window, over the summed squared window (Mallat Theorem 4.2, eq.
+    4.28): the record ``stft(detrend=False)`` read comes back over its whole
+    segments, the samples no window weights NaN."""
+
+    FS = 1000.0
+
+    @pytest.mark.parametrize('kw, n_out, n_nan', [
+        ({}, 5000, 1),                                   # one 5000-sample segment
+        ({'nperseg': 256}, 4992, 1),                     # 38 whole hops of 128
+        ({'nperseg': 256, 'noverlap': 200}, 4960, 1),
+        ({'nperseg': 255, 'nfft': 512, 'window': 'boxcar'}, 4991, 0),
+        ({'nperseg': 128, 'scaling': 'spectrum',
+          'window': ('kaiser', 8.0)}, 4992, 0),
+        ({'nperseg': 100, 'noverlap': 0, 'window': np.hamming(100)}, 5000, 0),
+    ], ids=['default', 'hann-256', 'overlap-200', 'boxcar-padded',
+            'kaiser-spectrum', 'array-window'])
+    def test_the_record_comes_back_over_its_whole_segments(self, kw, n_out,
+                                                           n_nan):
+        from uacpy.acoustic_signal import inverse_stft, stft
+        x = np.random.default_rng(0).standard_normal(5000)
+        back = inverse_stft(stft(x, self.FS, detrend=False, **kw))
+        assert back.shape == (n_out,) and np.isrealobj(back)
+        seen = np.isfinite(back)
+        assert int((~seen).sum()) == n_nan
+        if n_nan:
+            assert not seen[0]          # the periodic Hann window's zero
+        np.testing.assert_allclose(back[seen], x[:n_out][seen], rtol=0,
+                                   atol=1e-9)
+
+    def test_complex_and_multichannel_records_come_back(self):
+        from uacpy.acoustic_signal import inverse_stft, stft
+        rng = np.random.default_rng(1)
+        z = rng.standard_normal(3000) + 1j * rng.standard_normal(3000)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')      # the two-sided-axis notice
+            back = inverse_stft(stft(z, self.FS, detrend=False, nperseg=256))
+        assert np.iscomplexobj(back) and back.size == 2944
+        np.testing.assert_allclose(back[1:], z[1:2944], atol=1e-9)
+        x = rng.standard_normal((2, 3, 4000))
+        back = inverse_stft(stft(x, self.FS, detrend=False, nperseg=512))
+        assert back.shape == (2, 3, 3840)
+        np.testing.assert_allclose(back[..., 1:], x[..., 1:3840], atol=1e-9)
+
+    def test_edited_coefficients_go_back_through_replace(self):
+        """Zeroing the panel above 150 Hz removes a 300 Hz tone and keeps
+        a 50 Hz one in the interior of the record."""
+        from uacpy.acoustic_signal import inverse_stft, stft
+        t = np.arange(8000) / self.FS
+        low = np.cos(2 * np.pi * 50.0 * t)
+        S = stft(low + np.cos(2 * np.pi * 300.0 * t), self.FS, detrend=False,
+                 nperseg=256)
+        masked = S._replace(coefficients=np.where(
+            S.frequencies[:, None] > 150.0, 0.0, S.coefficients))
+        assert masked.nperseg == 256 and masked.detrend is False
+        back = inverse_stft(masked)
+        inner = slice(256, back.size - 256)
+        np.testing.assert_allclose(back[inner], low[inner], atol=1e-5)
+
+    def test_a_transform_it_cannot_invert_is_refused(self):
+        from uacpy.acoustic_signal import STFTResult, inverse_stft, stft
+        x = np.random.default_rng(2).standard_normal(1000)
+        with pytest.raises(ConfigurationError,
+                           match="detrend='constant'") as caught:
+            inverse_stft(stft(x, self.FS, nperseg=128))
+        assert 'detrend=False' in caught.value.remediation
+        bare = STFTResult(np.arange(3.0), np.arange(2.0),
+                          np.zeros((3, 2), complex))
+        with pytest.raises(ConfigurationError, match='records no segmentation'):
+            inverse_stft(bare)
+        with pytest.raises(ConfigurationError, match='takes the STFTResult'):
+            inverse_stft(np.zeros((3, 2), complex))
+
+    def test_a_detrend_of_none_is_the_no_detrend_it_runs(self):
+        # scipy detrends nothing for None, so the record says False and the
+        # transform inverts like detrend=False's.
+        from uacpy.acoustic_signal import inverse_stft, stft
+        x = np.random.default_rng(4).standard_normal(4096)
+        S = stft(x, self.FS, detrend=None, nperseg=256)
+        assert S.detrend is False
+        np.testing.assert_array_equal(
+            inverse_stft(S),
+            inverse_stft(stft(x, self.FS, detrend=False, nperseg=256)))
 
 
 def test_a_spectrogram_window_of_none_is_its_documented_hann():

@@ -62,10 +62,10 @@ def _cgroup_memory_headroom(cgroup_file: str = '/proc/self/cgroup',
     more meaning none.
 
     The usage a cgroup is charged includes its page cache ("Userland
-    memory - page cache and anonymous memory", external: Linux kernel
-    documentation, admin-guide/cgroup-v2, "Memory"), which the kernel
-    reclaims for a new allocation as it does on the host, where
-    ``MemAvailable`` counts "the size of the file LRU lists" (external:
+    memory - page cache and anonymous memory", Linux kernel documentation,
+    admin-guide/cgroup-v2, "Memory"), which the kernel reclaims for a new
+    allocation as it does on the host, where ``MemAvailable`` counts "the
+    size of the file LRU lists" (Linux kernel documentation,
     filesystems/proc, ``/proc/meminfo``). The inactive file list
     (``memory.stat``) is taken off the usage for that reason, as
     :func:`available_memory_bytes` reads ``MemAvailable`` rather than

@@ -25,7 +25,7 @@ from uacpy.core._validate import (
 )
 from uacpy.acoustic_signal._results import PlottedResult, level_unit
 from uacpy.acoustic_signal.spectral import (
-    _BAND_WINDOW, _TARGET_BATCH_SAMPLES, _estimate,
+    _BAND_WINDOW, _TARGET_BATCH_SAMPLES, _check_n_bands, _estimate,
 )
 
 
@@ -40,10 +40,11 @@ _REF_FREQ = 1000.0
 #: The ladder each :data:`~uacpy.acoustic_signal.spectral.BAND_TYPES` name
 #: stands for, as ``(bands per octave, base)``: both base 10, the one base
 #: IEC 61260-1:2014 specifies (octave ratio ``G = 10**(3/10)``). The base-10
-#: third-octave is the decidecade, a tenth of a decade — ISO 18405's term,
-#: "the nearly equivalent and preferred decidecade" to the third-octave
-#: (Abraham, *Underwater Acoustic Signal Processing*, §3.3.1.1) — so it has
-#: that one name, and one octave is exactly three decidecades.
+#: third-octave is the decidecade, a tenth of a decade (the term of ISO
+#: 18405), "the nearly equivalent and preferred decidecade" to the
+#: third-octave in Abraham's words (*Underwater Acoustic Signal Processing*,
+#: §3.3.1.1) — so it has that one name, and one octave is exactly three
+#: decidecades.
 _LADDERS = {"octave": (1, 10), "decidecade": (3, 10)}
 
 #: Slack, in band steps, under which a frequency counts as ON a band edge.
@@ -140,7 +141,7 @@ def octave_bands(freq_min, freq_max, *, base=10):
 
 
 def decidecade_bands(freq_min, freq_max):
-    """Decidecade band ``(lower, center, upper)`` edges spanning ``[freq_min, freq_max]``.
+    """Decidecade band ``(lower, centers, upper)`` edges spanning ``[freq_min, freq_max]``.
 
     Centre frequencies are ``1000 * 10^(n/10)`` (IEC 61260-1 base-10); band edges
     are ``center * 10^(±1/20)``. Returns three arrays of equal length covering
@@ -254,8 +255,10 @@ def standard_bands(freq_min, freq_max, *, band_type="decidecade",
     sample_rate : float, optional
         Drop standard bands whose upper edge is above its Nyquist.
     n_bands : int, optional
-        Band count of ``band_type='linear'``.
+        Band count of ``band_type='linear'``, required there; given with a
+        geometric ladder, it is not used and a ``FallbackWarning`` says so.
     """
+    _check_n_bands(band_type, n_bands, "standard_bands")
     return _standard_bands(freq_min, freq_max, band_type=band_type,
                            sample_rate=sample_rate, n_bands=n_bands,
                            who="standard_bands",
@@ -294,7 +297,7 @@ def _fractional_bin_weights(nperseg, sample_rate, bands):
 
 def _band_estimate(data, sample_rate, *,
                    freq_min=8.9125, freq_max=22387, band_type="decidecade",
-                   n_bands=30, nperseg=None, window=_BAND_WINDOW,
+                   n_bands=None, nperseg=None, window=_BAND_WINDOW,
                    batch_size=None, weighting=None, who="sound_exposure",
                    **welch_kwargs):
     """Standard-band estimate: one value per IEC 61260-1 / ISO 18405 band.
@@ -417,21 +420,25 @@ def _band_estimate(data, sample_rate, *,
         gain = 10.0 ** (frequency_weighting(
             np.fft.rfftfreq(nperseg, 1.0 / sample_rate), weighting) / 10.0)
         band_bins = [(idx, weight * gain[idx]) for idx, weight in band_bins]
-    # A band no bin reaches sums to exactly 0 Pa²·s, which reads as a measured
-    # silence rather than as "not measured" — 'linear' bands are used as given,
-    # so a freq_max above Nyquist produces whole empty bands (the octave ladders
-    # clamp to Nyquist instead).
-    empty = [k for k, (idx, _) in enumerate(band_bins) if idx.size == 0]
-    if empty:
-        named = ', '.join(f"{bands[k][0]:.4g}-{bands[k][2]:.4g}" for k in empty[:4])
-        if len(empty) > 4:
-            named += f", ... ({len(empty)} in all)"
+    # 'linear' bands are used as given (the standard ladders drop a band cut
+    # by Nyquist), so a freq_max above Nyquist gives bands the record never
+    # sampled: wholly above it (no bin reaches them, a sum of exactly 0 that
+    # would read as a measured silence) or across it (the sampled part alone,
+    # which would read as the band). Neither is a measurement: NaN, outside
+    # the record's domain, with one warning naming them.
+    nyquist = sample_rate / 2.0
+    unmeasured = [k for k, (idx, _) in enumerate(band_bins)
+                  if idx.size == 0 or bands[k][2] > nyquist]
+    if unmeasured:
+        named = ', '.join(f"{bands[k][0]:.4g}-{bands[k][2]:.4g}"
+                          for k in unmeasured[:4])
+        if len(unmeasured) > 4:
+            named += f", ... ({len(unmeasured)} in all)"
         warnings.warn(
-            f"{who}: {len(empty)} of {len(bands)} bands overlap no FFT "
-            f"bin and "
-            f"are returned as exactly 0 Pa²·s, which is not a measurement: "
-            f"{named} Hz. A band above Nyquist ({sample_rate / 2:g} Hz) has no "
-            f"data at all. Lower freq_max.",
+            f"{who}: {len(unmeasured)} of {len(bands)} bands reach above "
+            f"Nyquist ({nyquist:g} Hz), where the record holds no data, and "
+            f"are returned as NaN, not as a measurement: {named} Hz. Lower "
+            f"freq_max to {nyquist:g} Hz or below, or raise sample_rate.",
             NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
     out = np.zeros(np.shape(data)[:-1] + (len(bands),))
 
@@ -459,6 +466,7 @@ def _band_estimate(data, sample_rate, *,
         for k, (idx, weight) in enumerate(band_bins):
             out[..., k] += per_bin[..., idx] @ weight
 
+    out[..., unmeasured] = np.nan
     centers = np.array([b[1] for b in bands], dtype=float)
     return centers, out, np.asarray(bands, dtype=float)
 
@@ -543,7 +551,8 @@ class BandLevels(PlottedResult, namedtuple("BandLevels", "centers levels_dB")):
         return super().plot(**kwargs)
 
 
-def _band_levels(psd, frequencies, band_type, ref, axis, who):
+def _band_levels(psd, frequencies, band_type, ref, axis, who, *,
+                 freq_min=None, freq_max=None):
     """:func:`band_levels` for ``who``, which its messages name."""
     if band_type not in _LADDERS:
         raise ConfigurationError(
@@ -605,10 +614,16 @@ def _band_levels(psd, frequencies, band_type, ref, axis, who):
             f"bin is dropped, so the grid spans no {word} band. Use a "
             f"longer FFT so the one-sided grid holds at least two positive "
             f"frequencies.")
-    freq_min = frequencies[pos].min()
-    freq_max = frequencies[pos].max()
-    lower, centers, upper = _overlapping_bands(freq_min, freq_max,
-                                               *_LADDERS[band_type], who)
+    grid_min = frequencies[pos].min()
+    grid_max = frequencies[pos].max()
+    if freq_min is None and freq_max is None:
+        lower, centers, upper = _overlapping_bands(grid_min, grid_max,
+                                                   *_LADDERS[band_type], who)
+    else:
+        lower, centers, upper = _standard_bands(
+            grid_min if freq_min is None else float(freq_min),
+            grid_max if freq_max is None else float(freq_max),
+            band_type=band_type, sample_rate=None, n_bands=None, who=who)
     rows = psd.reshape(-1, frequencies.size)
     levels = np.full((rows.shape[0], centers.size), np.nan)
     n_coarse = 0
@@ -621,8 +636,8 @@ def _band_levels(psd, frequencies, band_type, ref, axis, who):
         # covered part, which is not that band's level — measured 3.8 dB
         # (first band) and 3.2 dB (last) off their own trend on a flat PSD,
         # and 5.5 dB low on the realistic psd -> band_levels path.
-        if (lo < freq_min * (1.0 - BAND_EDGE_RTOL)
-                or hi > freq_max * (1.0 + BAND_EDGE_RTOL)):
+        if (lo < grid_min * (1.0 - BAND_EDGE_RTOL)
+                or hi > grid_max * (1.0 + BAND_EDGE_RTOL)):
             continue
         interior = frequencies[(frequencies > lo) & (frequencies < hi)]
         if interior.size < 2:
@@ -644,8 +659,8 @@ def _band_levels(psd, frequencies, band_type, ref, axis, who):
                       lower=lower, upper=upper, band_type=band_type, ref=ref)
 
 
-def band_levels(psd, frequencies, *, band_type="decidecade",
-                ref=REFERENCE_PRESSURE_WATER, axis=-1):
+def band_levels(psd, frequencies, *, band_type="decidecade", freq_min=None,
+                freq_max=None, ref=REFERENCE_PRESSURE_WATER, axis=-1):
     """Integrate a one-sided PSD into the band levels of a standard ladder.
 
     Parameters
@@ -658,6 +673,13 @@ def band_levels(psd, frequencies, *, band_type="decidecade",
     band_type : {'decidecade', 'octave'}
         The ladder: :func:`decidecade_bands` (the default) or
         :func:`octave_bands`, both IEC 61260-1 base-10.
+    freq_min, freq_max : float, optional
+        The band span (Hz). Unset, every band of the ladder overlapping the
+        grid's positive frequencies. Given (either or both, the unset end at
+        the grid's), the bands :func:`standard_bands` selects on
+        ``[freq_min, freq_max]`` — the bands :func:`sound_exposure` reports
+        that span on, where the record's Nyquist frequency does not cut them;
+        a band reaching past the grid is ``nan`` either way.
     ref : float
         Reference pressure (default ``1e-6`` Pa = 1 µPa, the water standard).
     axis : int, optional
@@ -667,12 +689,12 @@ def band_levels(psd, frequencies, *, band_type="decidecade",
     Returns
     -------
     BandLevels
-        ``centers`` [Hz] and ``levels`` [dB re ``ref²``] of every band of the
-        ladder overlapping the grid, with the band edges, ``band_type`` and
-        ``ref``; bands with no spectral support are ``nan``, and a covered
-        band that carries no power is ``-inf``. ``levels`` carries the bands
-        LAST: shape ``(n_bands,)`` for one spectrum, the other axes of
-        ``psd`` followed by the bands for several.
+        ``centers`` [Hz] and ``levels_dB`` [dB re ``ref²``] of every band of
+        the span, with the band edges, ``band_type`` and ``ref``; bands with
+        no spectral support are ``nan``, and a covered band that carries no
+        power is ``-inf``. ``levels_dB`` carries the bands LAST: shape
+        ``(n_bands,)`` for one spectrum, the other axes of ``psd`` followed
+        by the bands for several.
 
     Notes
     -----
@@ -683,16 +705,18 @@ def band_levels(psd, frequencies, *, band_type="decidecade",
     the ends of ``frequencies`` is returned as ``nan`` — a partial integral is
     not a band level.
 
-    **The first and last band are normally ``nan``, and that is structural.**
-    The band set is every band of the ladder *overlapping*
-    ``[min(frequencies), max(frequencies)]``, so the band holding the first
-    frequency starts below it and the band holding the last ends above it
-    unless both land exactly on band edges — which no ``rfftfreq`` grid
-    does. Those two ``nan`` levels are the diagnostic; they are not warned
-    about, because a warning that fires on every well-formed call cannot
-    distinguish "the grid is too short" from "the function was called". The
-    returned arrays stay parallel to the ladder function on the same span,
-    so a caller masks with ``np.isfinite(levels)``.
+    **Unset, the first and last band are normally ``nan``, and that is
+    structural.** The band set is then every band of the ladder
+    *overlapping* ``[min(frequencies), max(frequencies)]``, so the band
+    holding the first frequency starts below it and the band holding the
+    last ends above it unless both land exactly on band edges — which no
+    ``rfftfreq`` grid does. Those two ``nan`` levels are the diagnostic; they
+    are not warned about, because a warning that fires on every well-formed
+    call cannot distinguish "the grid is too short" from "the function was
+    called". The returned arrays stay parallel to the ladder function on the
+    same span, so a caller masks with ``np.isfinite(levels_dB)``; or passes
+    ``freq_min`` / ``freq_max`` inside the grid to ask for the covered bands
+    alone.
 
     A band holding fewer than two interior grid points rests almost entirely on
     its interpolated edges; a ``NumericsWarning`` names how many such bands
@@ -703,4 +727,5 @@ def band_levels(psd, frequencies, *, band_type="decidecade",
     overlap-weighted bin sums do, so the two carry the same band widths on
     the same ladder.
     """
-    return _band_levels(psd, frequencies, band_type, ref, axis, "band_levels")
+    return _band_levels(psd, frequencies, band_type, ref, axis, "band_levels",
+                        freq_min=freq_min, freq_max=freq_max)

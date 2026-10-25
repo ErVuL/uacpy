@@ -21,7 +21,7 @@ from uacpy.core.exceptions import (
     ConfigurationError, DataFetchError, FallbackWarning, IOWarning,
 )
 from uacpy.data._http import http_get
-from uacpy.visualization.plots._common import _plot_warn
+from uacpy.visualization.plots._figure import _plot_warn
 
 __all__ = ['land_polygons', 'download_coastline', 'NATURAL_EARTH_URL',
            'COASTLINE_RESOLUTIONS']

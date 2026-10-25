@@ -95,6 +95,24 @@ def _poly_bits(poly, constraint_length):
     return [(poly >> (constraint_length - 1 - i)) & 1 for i in range(constraint_length)]
 
 
+def _generator_taps(polys, constraint_length, who):
+    """Each generator's ``constraint_length`` taps, refused when a generator
+    is wider than ``constraint_length`` bits (its high taps would be dropped
+    silently)."""
+    k = int(constraint_length)
+    for p in polys:
+        if int(p) >> k:
+            raise ConfigurationError(
+                f"{who}: the generator {oct(int(p))} spans "
+                f"{int(p).bit_length()} taps, more than "
+                f"constraint_length={k}; its taps above the first {k} "
+                f"would be dropped.",
+                remediation=f"Pass constraint_length={int(p).bit_length()} "
+                            f"for these generators, or generators below "
+                            f"{oct(1 << k)} for constraint_length={k}.")
+    return [_poly_bits(int(p), k) for p in polys]
+
+
 def _encoded(code, bits):
     """``bits`` through ``code``'s encoder, or as an integer array when there
     is no code: the transmitted bit stream of a link with optional FEC."""
@@ -112,13 +130,14 @@ def conv_encode(bits, polys=DEFAULT_POLYS, constraint_length=DEFAULT_CONSTRAINT_
     bits : array_like of int
         Information bits, 0/1.
     polys : tuple of int, optional
-        Generator polynomials, octal taps. Default
+        Generator polynomials, octal taps, each at most
+        ``constraint_length`` bits wide (a wider one is refused). Default
         :data:`DEFAULT_POLYS`, the K=7 maximum-free-distance pair.
     constraint_length : int, optional
         Constraint length K. Default 7.
     """
     b = list(_require_binary_bits("conv_encode", bits)) + [0] * (constraint_length - 1)
-    taps = [_poly_bits(p, constraint_length) for p in polys]
+    taps = _generator_taps(polys, constraint_length, "conv_encode")
     reg = [0] * constraint_length
     out = []
     for bit in b:
@@ -149,7 +168,7 @@ def viterbi_decode(coded, polys=DEFAULT_POLYS, constraint_length=DEFAULT_CONSTRA
     n = len(polys)
     c = np.asarray(coded, dtype=int).ravel()
     c = c[: (c.size // n) * n]            # drop a trailing partial symbol (garbage)
-    taps = [_poly_bits(p, constraint_length) for p in polys]
+    taps = _generator_taps(polys, constraint_length, "viterbi_decode")
     n_states = 1 << (constraint_length - 1)
 
     def outputs(state, bit):
@@ -266,6 +285,7 @@ class ConvCode(SettingsRepr):
                  interleave_depth=None):
         self.polys = tuple(polys)
         self.constraint_length = int(constraint_length)
+        _generator_taps(self.polys, self.constraint_length, "ConvCode")
         self.interleave_depth = interleave_depth
 
     @property

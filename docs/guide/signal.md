@@ -30,7 +30,7 @@ processing are in [`sonar.md`](sonar.md).
 |---|---|---|
 | give me a signal | `generate` | chirps, tone bursts, Ricker/Gaussian/N-wave, the SPARC pulse library; m-sequences and BPSK; PSD-to-time-series realisation, band-limited noise (SNR mixing is `uacpy.comms.awgn`) |
 | measure this signal | `spectral`, `cqt`, `timefreq`, `bands`, `spectrum_at` | `welch`, `constant_q`, `sound_exposure` and a `probabilistic_` twin of each; the constant-Q transform and spectrogram; Hilbert, spectrogram, wavelet, Wigner-Ville, cepstrum; decidecade (ISO 18405) band edges and levels; the phasor of a tone in a record |
-| what does this array see | `beamforming`, `gathers` | beamforming and steering vectors (see [`arrays.md`](arrays.md)), plus the f-k, tau-p and Radon gather transforms **and their inverses** — the ones that take a receiver spacing `dx` |
+| what does this array see | `beamforming`, `gathers` | beamforming and steering vectors (see [`arrays.md`](arrays.md)), plus the f-k, tau-p and Radon gather transforms, **the f-k inverse and the tau-p / Radon adjoints** — the ones that take a receiver spacing `dx` |
 | is my transmission in there | `detect` | matched filter, pulse compression, processing gain, ambiguity |
 | what did the channel do to it | `frf`, `channel`, `delay_profile`, `dispersion` | frequency-response estimation (`frf_welch`, `etfe`, `periodic_etfe`, `lsfir`, and `FRF` to configure one), impulse response and received-signal simulation, delay spread and coherence bandwidth, modal group speeds and waveguide warping |
 
@@ -90,12 +90,12 @@ the signal.
 | `hfm_chirp(freq_start, freq_end, duration, *, sample_rate)` | `(t, s)` | hyperbolic sweep, a.k.a. linear period modulation |
 | `tone_burst(frequency, n_cycles, *, sample_rate, window='hann')` | `(t, s)` | Hann-gated by default (`None` selects that default); `window='boxcar'` for a hard gate |
 | `ricker_wavelet(times, frequency, delay=None)` | `s` | second derivative of a Gaussian, AT centring `u = 2πFt − 8`. `delay` centres it where you ask instead and **broadcasts against `times`**, so one call lays a pulse on every trace of a moveout gather |
-| `gaussian_pulse(times, delay, duration)` | `s` | `exp(−((t − delay)/duration)²)` |
+| `gaussian_pulse(times, delay, half_width)` | `s` | `exp(−((t − delay)/half_width)²)`: `half_width` is the 1/e half-width, σ·√2 |
 | `nwave(times, frequency)` | `s` | `sin(ωt) − ½sin(2ωt)`, forced to zero outside `[0, 1/f]` |
 | `sparc_pulse(times, frequency, pulse_type)` | `(s, title)` | the 11-shape SPARC library, `pulse_type` its one-letter code (`'C'` the sinc, `'S'` the single sine; a word is refused); `frequency` is the characteristic frequency in Hz, and the second return is the shape's name |
 | `m_sequence(n_register, taps=None)` | `s` | maximum-length sequence, `2**n − 1` chips of ±1 (standard BPSK mapping bit 0 → +1, bit 1 → −1); `taps=None` takes the Acoustics-Toolbox `mseq.m` primitive polynomial for `2 ≤ n ≤ 15`, explicit `taps` any primitive one. The same function is `uacpy.comms.m_sequence` |
 | `bpsk_modulate(chips, fc, *, sample_rate, chip_rate)` | `s` | one carrier cycle-block per chip; requires an integer `sample_rate / chip_rate` |
-| `make_mseq_probe(freq_min, freq_max, *, sample_rate, duration)` | `probe` | 0.2 s leader + whole periods of `m_sequence(10)`, BPSK'd at `(freq_min + freq_max)/2`, zero-filled to exactly `round(duration · sample_rate)` samples |
+| `make_mseq_probe(freq_min, freq_max, duration, *, sample_rate)` | `probe` | 0.2 s leader + whole periods of `m_sequence(10)`, BPSK'd at `(freq_min + freq_max)/2`, zero-filled to exactly `round(duration · sample_rate)` samples |
 
 ```python
 import numpy as np
@@ -111,10 +111,12 @@ t_lfm, lfm = lfm_chirp(200.0, 1200.0, 0.10, sample_rate=fs)
 t_hfm, hfm = hfm_chirp(200.0, 1200.0, 0.10, sample_rate=fs)
 t_burst, burst = tone_burst(400.0, 8, sample_rate=fs)
 ricker = ricker_wavelet(t, 200.0)
-gauss = gaussian_pulse(t, delay=0.05, duration=0.012)
+gauss = gaussian_pulse(t, delay=0.05, half_width=0.012)
 nw = nwave(t - 0.02, 200.0)
 hann4, hann4_title = sparc_pulse(t - 0.02, 200.0, 'H')
 chips = m_sequence(6)
+
+uacpy.plot.plot_waveform(lfm, fs, time_unit='ms')      # one call per panel
 ```
 
 ![Waveform catalogue](figures/signal_waveforms.png)
@@ -201,12 +203,12 @@ utilities guide.
 | `constant_q(data, sample_rate, *, scaling='density', freq_min=20.0, freq_max=None, bins_per_octave=24, window='hann', integration_time=None, axis=None)` | same, on geometric bins | Pa²/Hz or Pa² per bin, linear |
 | `probabilistic_welch(data, sample_rate, *, scaling='density', segment_duration=1.0, segment_overlap_percent=50, level_step_dB=1.0, level_min_dB=0, level_max_dB=150, nperseg=None, noverlap=None, detrend='constant', window=None, freq_min=None, freq_max=None, integration_time=None, ref=1e-6, axis=None)` | `ProbabilisticSpectralEstimate(frequencies, level_edges_dB, pdf)` carrying `.mean_dB`, `.std_dB`, `.level_step_dB`, `.segment_duration`, `.ref`, `.scaling`, `.method`, `.bands` | dB histogram per frequency |
 | `probabilistic_constant_q(data, sample_rate, *, scaling='density', freq_min=20.0, …, level_step_dB=1.0, level_min_dB=0, level_max_dB=150, ref=1e-6)` | same, one sample per frame rather than per segment | dB histogram per frequency |
-| `sound_exposure(data, sample_rate, *, band_type='decidecade', n_bands=30, nperseg=None, batch_size=None, freq_min=8.9125, freq_max=22387, integration_time=None, weighting=None, axis=None)` | `SpectralEstimate` carrying `.bands`, `.band_type` | Pa²·s per standard band — the ISO 18405 sound exposure; `.plot()` / `plot_band_levels(result, ref=1e-6)` gives dB re 1 µPa²·s |
+| `sound_exposure(data, sample_rate, *, band_type='decidecade', n_bands=None, nperseg=None, batch_size=None, freq_min=8.9125, freq_max=22387, integration_time=None, weighting=None, axis=None)` | `SpectralEstimate` carrying `.bands`, `.band_type` | Pa²·s per standard band — the ISO 18405 sound exposure; `.plot()` / `plot_band_levels(result, ref=1e-6)` gives dB re 1 µPa²·s |
 | `probabilistic_sound_exposure(data, sample_rate, *, segment_duration=1.0, …, band_type='decidecade', …, ref=1e-6)` | `ProbabilisticSpectralEstimate` carrying `.bands` | dB re 1 µPa²·s histogram, one sample per segment |
 | `decidecade_bands(freq_min, freq_max)` | `(lower, centers, upper)` of every IEC 61260-1 base-10 band overlapping the range, `0 < freq_min <= freq_max`; `decidecade_bands(f, f)` is the band holding `f` (every band bounded by `f` when `f` is a band edge) | Hz |
 | `octave_bands(freq_min, freq_max, *, base=10)` | the same for the IEC 61260-1 octaves, every third decidecade (`base=2`: exact octaves) | Hz |
 | `standard_bands(freq_min, freq_max, *, band_type='decidecade', sample_rate=None, n_bands=None)` | `(lower, centers, upper)`: the bands `sound_exposure` reports that range on | Hz |
-| `band_levels(psd, frequencies, *, band_type='decidecade', ref=1e-6, axis=-1)` | `BandLevels(centers, levels_dB)` on the `band_type` ladder, carrying `.lower`, `.upper`, `.band_type`, `.ref`; `psd` may hold one spectrum per channel (frequency along `axis`, the last by default as `welch` returns them), and `levels_dB` then holds one band row per channel, bands last; `.plot()` draws it (`.plot(channel=i)` for one row of a multichannel result); a density estimate gives its own, `welch(x, fs).band_levels(band_type=, ref=)` (another scaling refused) | dB re `ref²` |
+| `band_levels(psd, frequencies, *, band_type='decidecade', freq_min=None, freq_max=None, ref=1e-6, axis=-1)` | `BandLevels(centers, levels_dB)` on the `band_type` ladder — unset, every band overlapping the grid (the two end bands normally `NaN`, partly outside it); `freq_min`/`freq_max` select the bands `sound_exposure` reports that span on — carrying `.lower`, `.upper`, `.band_type`, `.ref`; `psd` may hold one spectrum per channel (frequency along `axis`, the last by default as `welch` returns them), and `levels_dB` then holds one band row per channel, bands last; `.plot()` draws it (`.plot(channel=i)` for one row of a multichannel result); a density estimate gives its own, `welch(x, fs).band_levels(band_type=, freq_min=, freq_max=, ref=)` (another scaling refused) | dB re `ref²` |
 
 `welch`'s unset `nperseg` takes 8192 samples (uacpy guidance: about 1 Hz bins
 at an 8 kHz rate), or the whole record when that is shorter; a given `nperseg`
@@ -348,8 +350,10 @@ than read a tone's level) take the same rule. Any other window you pass also
 gets half a segment (uacpy guidance: one overlap for every window but
 flat-top), which meets the rule only where `eta_w` ≤ 2 (rectangular
 1.50, Hamming 1.90): Kaiser β = 2.5π (2.31) needs 56.7 % and Blackman (2.41)
-58.5 % (Abraham Eq. 4.122 and Table 4.2), so pass `noverlap=` for those —
-Abraham adds that overlapping more still improves the estimate.
+58.5 %, so pass `noverlap=` for those — Abraham adds that overlapping more
+still improves the estimate. These `eta_w` are Abraham's Eq. 4.122 on scipy's
+periodic windows; his Table 4.2 prints the symmetric N = 128 values, 1.91 /
+2.33 / 2.43 for Hamming / Kaiser / Blackman, and the conclusion is the same.
 
 `window=` is yours on `welch`, `probabilistic_welch`, `spectrogram` and
 `constant_q`; `noverlap=` and `detrend=` on `welch`, `probabilistic_welch` and
@@ -415,7 +419,14 @@ percentiles off them, over every segment, where a quantile read off `pdf` is
 clipped by `level_min_dB`/`level_max_dB`. A `pdf` bin no segment fell in is 0,
 so a column integrates (`pdf[:, i].sum() * level_step_dB == 1`) and cumulates
 as it stands; a frequency with no level inside the window is a `NaN` column,
-and the plot draws empty bins blank. Both go through user-level functions on plain
+and the plot draws empty bins blank. A silent segment (digital silence, a
+zero-padded gap, a duty-cycled recorder's blank) has no level: `power_to_dB`
+gives it the −600 dB no-energy marker, and averaged in, one silent second in
+100 s would move `mean_dB` by about −7 dB and `std_dB` from ~6 to ~68 dB. So
+the marker is left out of `pdf`, `mean_dB` and `std_dB` wherever the population
+carries energy, with one `FallbackWarning` counting the levels left out; a
+frequency that is silent in every segment keeps the marker as its `mean_dB`.
+`.percentiles(q)` keeps it too, below every level. Both go through user-level functions on plain
 arrays: `level_histogram(levels_dB, level_edges_dB, *, axis=0)` returns
 `(pdf, mean_dB, std_dB)`, the histogram every `probabilistic_*` estimator
 builds, and `level_percentiles(levels_dB, q, *, axis=0)` returns the
@@ -431,16 +442,21 @@ octave. This is the convention underwater soundscape and ship-radiated-noise
 reporting uses, and it is also where the familiar third-octave centre
 frequencies come from: the standard series is built on powers of `10^(1/10)`,
 which is why 1, 10, 100 and 1000 Hz all land on band centres. The base-10
-third-octave *is* the decidecade — ISO 18405's term, "the nearly equivalent and
-preferred decidecade" (Abraham, §3.3.1.1) — so the package has that one name
-for it.
+third-octave *is* the decidecade (the term of ISO 18405), "the nearly
+equivalent and preferred decidecade" in Abraham's words (§3.3.1.1) — so the
+package has that one name for it.
 
 `sound_exposure` is written on that same ladder: its `band_type` defaults to
 `'decidecade'` and shares `decidecade_bands`'s edges exactly, so a band level
 and a band exposure are stated over the same bands. `band_type='octave'` is
 the IEC 61260-1 base-10 octave, every third decidecade (`10^(3/10)` wide, so
 the band four octaves above 1 kHz is centred on 15.85 kHz, not 16 kHz), and
-`'linear'` cuts `n_bands` equal-width bands. The same names select the same
+`'linear'` cuts `n_bands` equal-width bands — a count it has no default for, so
+it is refused unset; given with a standard ladder, whose bands IEC 61260-1
+fixes, `n_bands` is not used and a `FallbackWarning` says so. The standard
+ladders drop a band Nyquist cuts; `'linear'` bands are used as typed, so one
+that reaches above Nyquist — wholly or across it — is `NaN` (the record never
+sampled it), named in one `NumericsWarning`. The same names select the same
 ladders everywhere: `octave_bands` gives the octave edges (`base=2` for exact
 octaves), `standard_bands(band_type=...)` the bands `sound_exposure` reports a
 range on, and `band_levels(band_type=...)` a PSD's levels on them.
@@ -531,7 +547,7 @@ grid is too coarse at the bottom of the band set — raise `nperseg`.
 | Call | Returns | Use |
 |---|---|---|
 | `tone_phasor(data, times, frequency, *, window='hann', axis=-1)` | complex | amplitude and phase of **one** tone in a record: the window-weighted least-squares fit at the known frequency (`window=None` is the `'hann'` default, `'boxcar'` the unweighted fit) |
-| `waveform_spectrum_at(waveform, sample_rate, frequencies)` | `S(f)` | the **whole** spectrum, at whatever frequencies you ask for |
+| `waveform_spectrum_at(waveform, sample_rate, frequencies)` | `S(f)` | the **whole** spectrum, at whatever frequencies you ask for in `[-fs/2, fs/2]` (0 outside); a real waveform's negative half is `conj(S(\|f\|))` |
 
 
 `tone_phasor` evaluates the transform **at** the frequency rather than
@@ -584,14 +600,14 @@ the pair at the frequency is exact off-bin.
 | `envelope(data, *, axis=-1)` | instantaneous amplitude, `abs(analytic_signal(data))` | no |
 | `instantaneous_frequency(data, sample_rate, *, axis=-1)` | Hz, shaped as `data` | no |
 | `spectrogram(data, sample_rate, *, window='hann', nperseg=None, noverlap=None, nfft=None, detrend='constant', scaling='density', axis=None)` | `SpectrogramResult(frequencies, times, power)`, the short-time power spectral density; `nperseg` and `noverlap=None` resolve as on `welch` (8192 samples or the whole shorter record; half a segment) | no |
-| `stft(data, sample_rate, *, window='hann', nperseg=None, noverlap=None, nfft=None, detrend='constant', scaling='density', axis=None)` | `STFTResult(frequencies, times, coefficients)`: the complex transform on the same segments, Pa/√Hz (`'density'`) or Pa (`'spectrum'`, a tone of amplitude A reads A/2), no one-sided doubling; `np.abs` / `np.angle` give magnitude and phase; `.plot()` draws `\|coefficients\|²` captioned two-sided | no |
-| `cwt(data, sample_rate, frequencies=None, wavelet='morlet', *, w0=None, order=None, n_frequencies=64, axis=-1)` | `CWTResult(frequencies, times, coefficients)`; `times` is `arange(n) / sample_rate`; a multichannel record's channel axes come first; carries `.sample_rate`, `.wavelet`, `.w0`, `.order`; unset `w0` is 6 (Morlet), unset `order` 4 (Paul) or 2 (DOG), and a setting the wavelet does not read gets a `FallbackWarning` | `inverse_cwt(W)`, the result whole, every channel, approximately |
+| `stft(data, sample_rate, *, window='hann', nperseg=None, noverlap=None, nfft=None, detrend='constant', scaling='density', axis=None)` | `STFTResult(frequencies, times, coefficients)`: the complex transform on the same segments, Pa/√Hz (`'density'`) or Pa (`'spectrum'`, a tone of amplitude A reads A/2), no one-sided doubling; `np.abs` / `np.angle` give magnitude and phase; `.plot()` draws `\|coefficients\|²` captioned two-sided; carries the segmentation (`.sample_rate`, `.window`, `.nperseg`, `.noverlap`, `.nfft`, `.detrend`) | `inverse_stft(S)`, the result whole, from `detrend=False` (the default `'constant'` removes each segment's mean): exact over the whole segments (Mallat Th. 4.2, eq. 4.28), a sample no window weights NaN |
+| `cwt(data, sample_rate, *, frequencies=None, wavelet='morlet', w0=None, order=None, n_frequencies=64, axis=-1)` | `CWTResult(frequencies, times, coefficients)`; `times` is `arange(n) / sample_rate`; a multichannel record's channel axes come first; carries `.sample_rate`, `.wavelet`, `.w0`, `.order`; unset `w0` is 6 (Morlet), unset `order` 4 (Paul) or 2 (DOG), and a setting the wavelet does not read gets a `FallbackWarning` | `inverse_cwt(W)`, the result whole, every channel, approximately |
 | `wigner_ville(data, sample_rate, *, analytic=None, lag_smoothing=None, time_smoothing=None, nfft=None)` | `WignerVilleResult(frequencies, times, distribution)` | no |
 | `cepstrum(data, sample_rate=None, *, window='boxcar', nfft=None, lifter=None, axis=-1)` | `Cepstrum(quefrencies, cepstrum)`, the real cepstrum on its quefrency axis: seconds when `sample_rate` is given, samples otherwise; a multichannel record's channel axes come first | no — phase is discarded |
-| `complex_cepstrum(data, sample_rate=None)` | `ComplexCepstrum(cepstrum, delay)` — the **complex** cepstrum, and the linear-phase samples removed that its inverse needs back; `.quefrencies` is its axis (seconds when `sample_rate` is given) | `inverse_complex_cepstrum`, exactly |
+| `complex_cepstrum(data, sample_rate=None, *, axis=-1)` | `ComplexCepstrum(cepstrum, delay)` — the **complex** cepstrum, and the linear-phase samples removed that its inverse needs back; `.quefrencies` is its axis (seconds when `sample_rate` is given); a multichannel record's channel axes come first, the quefrencies last, one `delay` per channel | `inverse_complex_cepstrum`, exactly |
 | `constant_q_transform(data, sample_rate, *, freq_min=20.0, freq_max=None, bins_per_octave=24, window='hann')` | `CQTResult(frequencies, coefficients)` — one centred frame, complex | no |
 | `constant_q_spectrogram(data, sample_rate, *, freq_min=20.0, freq_max=None, bins_per_octave=24, hop=None, window='hann', scaling='density')` | `CQSpectrogramResult(frequencies, times, power)` carrying `.scaling` | no |
-| `constant_q(data, sample_rate, *, scaling='density', freq_min=20.0, freq_max=None, bins_per_octave=24, window='hann', integration_time=None, axis=None)` | `SpectralEstimate(frequencies, power)` — unset `freq_max` stops below the near-Nyquist bins whose image leaks into a tone's level (0.4795·fs at 24 bins per octave) | no |
+| `constant_q(data, sample_rate, *, scaling='density', freq_min=20.0, freq_max=None, bins_per_octave=24, window='hann', integration_time=None, axis=None)` | `SpectralEstimate(frequencies, power)` — unset `freq_max` stops below the near-Nyquist bins whose image leaks into a tone's level (0.4795·fs at 24 bins per octave and 8 kHz; the ladder is anchored at `freq_min`, so the fraction moves with the sample rate) | no |
 | `probabilistic_constant_q(data, sample_rate, *, scaling='density', freq_min=20.0, …, level_step_dB=1.0, level_min_dB=0, level_max_dB=150, ref=1e-6)` | `ProbabilisticSpectralEstimate(frequencies, level_edges_dB, pdf)` with `.segment_duration = None` and `.method = 'constant_q'` | no |
 
 `cwt` offers three analysing wavelets: `'morlet'` (complex, best frequency
@@ -678,7 +694,7 @@ peaks 30 Hz apart. The long window (middle) resolves the tones into two crisp
 horizontal lines at 100 and 130 Hz and turns the click into a fat ellipse
 spanning 0.25 s and 500 Hz. Same signal, same estimator, one parameter.
 
-The wavelet (right) is **not** a way out of the trade — it is a different place
+The wavelet (right, on a log frequency axis: its frequencies are geometric) is **not** a way out of the trade — it is a different place
 to stand in it, and the place moves with frequency. `Δf/f` is constant, so the
 time resolution keeps improving as you go up: at 500 Hz the CWT places the click
 in 3.7 ms against the short window's 11.7 ms (−3 dB widths, and the click's own
@@ -756,16 +772,17 @@ edit the quefrency domain, transform back.
 
 ---
 
-## 5. Gather transforms, and why the inverses are free functions
+## 5. Gather transforms, and why the inverses and adjoints are free functions
 
 Three duals decompose a `(n_time, n_space)` gather by apparent slowness or
-wavenumber. Each has a standalone inverse.
+wavenumber. The f-k transform has a standalone inverse; the tau-p and Radon
+transforms have standalone adjoints.
 
-| Forward | Returns | Inverse |
+| Forward | Returns | Inverse (f-k) / adjoint (tau-p, Radon) |
 |---|---|---|
 | `fk_transform(data, sample_rate, dx, *, nperseg=None, noverlap=None, window='boxcar', nfft=None, scaling='density', axis=None)` | `FKResult(frequencies, wavenumbers, power, spectrum)`, carrying `.scaling` (`'density'` or `'raw'`, the `scaling=` passed) | `inverse_fk(fk)`, the result whole (a masked spectrum: `fk._replace(spectrum=…)`) |
-| `taup_transform(data, sample_rate, dx, slownesses=None, n_slownesses=None, p_max=None, *, x0=0.0, window='boxcar', nfft=None, axis=None)` | `TauPResult(slownesses, taus, panel)`; unset, the axis is 201 slownesses over ±1e-3 s/m (uacpy guidance); `n_slownesses`/`p_max` given with `slownesses` get a `FallbackWarning` | `inverse_taup(taup)`, the result whole, carrying `.sample_rate`, `.dx`, `.nx`, `.x0` |
-| `radon_transform(data, sample_rate, dx, moveout, kind, x0=0.0, *, axis=None)` | `RadonResult(moveout, taus, panel)`, carrying `.kind` and the geometry | `inverse_radon(R)`, the result whole |
+| `taup_transform(data, sample_rate, dx, *, slownesses=None, n_slownesses=None, p_max=None, x0=0.0, window='boxcar', nfft=None, axis=None)` | `TauPResult(slownesses, taus, panel)`; unset, the axis is 201 slownesses over ±1e-3 s/m (uacpy guidance); `n_slownesses`/`p_max` given with `slownesses` get a `FallbackWarning` | `adjoint_taup(taup)`, the result whole, carrying `.sample_rate`, `.dx`, `.nx`, `.x0` |
+| `radon_transform(data, sample_rate, dx, *, moveout, kind, x0=0.0, axis=None)` | `RadonResult(moveout, taus, panel)`, carrying `.kind` and the geometry | `adjoint_radon(R)`, the result whole |
 
 Each forward transform takes the gather `(nt, nx)`; `axis=1` names a
 `(nx, nt)` one. With `axis=None` (the default) time is axis 0, and a gather
@@ -778,25 +795,46 @@ and `'hyperbolic'` (`t = √(τ² + (x/v)²)`, a velocity in m/s). The linear
 family `t = τ + p·x` (slowness in s/m) is the slant stack `taup_transform`
 computes, and `kind='linear'` is refused with that pointer.
 
-**The design rule: an inverse is a free function that takes the forward
+The transforms are the published ones: the slant stack of Claerbout (1985,
+*Imaging the Earth's Interior*, §5.2 eq. 6) and Yilmaz (2001, *Seismic Data
+Analysis*, §6.3 eq. 6-4b) — the τ-p plane-wave decomposition of Stoffa et al.
+(1981) — computed as Beylkin's (1987) fast discrete Radon transform; the
+hyperbolic velocity stack of Thorson & Claerbout (1985) and the parabolic
+moveout of Hampson (1986, eq. 10), in Yilmaz's discrete forms (§6.4); the f-k
+transform with Yilmaz's kernel `exp(−iωt + ikx)` (App. A eq. A-40), whose
+density is Blake's wavenumber-frequency spectrum (*Mechanics of Flow-Induced
+Sound and Vibration*, vol. 1, §2.7.2). The slant stack's alias bound
+`|p| ≤ 1/(2·f·Δx)` is the trace-spacing criterion of Milkereit, Mooney &
+Kohler (1985). The least-squares inverses those papers develop are not
+computed.
+
+**The design rule: an inverse or adjoint is a free function that takes the forward
 result whole, never a method on it.** There is no `fk.inverse()`:
-`inverse_fk(fk)`, `inverse_taup(r)`, `inverse_radon(R)` and `inverse_cwt(W)`
+`inverse_fk(fk)`, `adjoint_taup(r)`, `adjoint_radon(R)`, `inverse_stft(S)` and `inverse_cwt(W)`
 read the coefficients and the geometry the forward call recorded on its result
-(`sample_rate`, `dx`, `nx`, `x0`; Radon's `kind`; the CWT's `wavelet`, `w0`,
-`order`), so nothing is re-typed and a wrong `dx` or `x0` cannot misplace the
+(`sample_rate`, `dx`, `nx`, `x0`; Radon's `kind`; the STFT's segmentation; the
+CWT's `wavelet`, `w0`, `order`), so nothing is re-typed and a wrong `dx` or `x0` cannot misplace the
 back-projection. A gather transform is almost never an end in itself; you run
 it *in order to* edit the coefficients and come back, and an edited panel goes
 back through `_replace`, which keeps the geometry:
 `inverse_fk(fk._replace(spectrum=masked))`. `unwarp_signal` and
 `inverse_complex_cepstrum` take their forward results the same way.
 
-`inverse_fk` is a true inverse and round-trips to machine precision.
-`inverse_taup` and `inverse_radon` are adjoints — back-projections, not
-least-squares inverses. Two things follow, and the amplitude one shows up first:
-the adjoint carries no normalisation, so a round trip comes back scaled by
-roughly the number of slowness or moveout traces you asked for — a few hundred
-on the default axis — and it is band-limited on top of that. Fit a scalar if you
-need amplitudes back; do not read either effect as a bug.
+`inverse_fk` is a true inverse and round-trips to machine precision: a real
+gather comes back real, a complex (analytic or baseband) one complex.
+`adjoint_taup` and `adjoint_radon` are adjoints — back-projections, not
+inverses — so a round trip comes back *filtered*, not scaled. On the slant
+stack the filter is a gain of about `1/(|f|·Δx·Δp)` on a uniform slowness axis
+of step `Δp`: the adjoint pair `R*R` of Beylkin (1987) eq. (1.2)–(1.3), whose
+sums carry the `Δx` and `Δp` weights uacpy's do not. Low frequencies come back
+amplified relative to high ones, so no single scalar restores the amplitudes.
+What restores them is the rho filter — each panel trace's spectrum multiplied
+by `|f|·Δx·Δp` before the back-projection (`|f|` itself is the rho filter, and
+`Δx·Δp` puts back the weights the sums leave out; Claerbout 1985, *Imaging the Earth's
+Interior*, §5.2 eq. 15; Yilmaz 2001, *Seismic Data Analysis*, §6.3), exact
+only in the limit of an unbounded aperture and slowness range; uacpy does not
+apply it. The curved Radon families need a more involved rho-type filter
+(Claerbout 1985 §3.5). Do not read the filtered round trip as a bug.
 
 ### Filtering between the two
 
@@ -814,6 +852,7 @@ mask[(ff > 0) & (kk < 0)] = 0.0
 mask[(ff < 0) & (kk > 0)] = 0.0
 down = inverse_fk(fk._replace(spectrum=spectrum * mask))
 fig, ax = fk.plot(reference='peak', dynamic_range_dB=40.0, sound_speed=1500.0)
+uacpy.Field(data=down.T, coords={'depth': depths, 'time': times}).plot()
 ```
 
 ![f-k filtering round trip](figures/signal_fk_filter.png)
@@ -875,8 +914,7 @@ more than one segment has no phase and cannot be inverted. Re-run fk_transform
 with nperseg=None for an invertible spectrum.
 ```
 
-It also refuses the whole `FKResult` tuple, since the fourth field is what it
-wants. Decide up front whether you are estimating power or filtering.
+Decide up front whether you are estimating power or filtering.
 
 ---
 
@@ -891,7 +929,7 @@ wants. Decide up front whether you are estimating power or filtering.
 | `impulse_response_from_transfer_function(H, *, frequencies, sample_rate, t_start=0.0, n_samples=None, axis=-1)` | `(t, h)` | one-sided `H(f)` → real taps at exactly `sample_rate`, the record starting at `t_start` (one per cell for an N-D `H`) |
 | `synthesize_time_series(H, *, frequencies, source_waveform, sample_rate, t_start, window='boxcar', axis=-1)` | `(t, p)` | `H(f)` and a transmitted waveform → the received pressure signal at exactly `sample_rate`; `t_start` required |
 | `channel_response(h, sample_rate=None, *, nfft=None)` | `ChannelResponse` `(f, H)` | complex IR (or a `ChannelTaps`) → two-sided `H(f)`, complex; `sample_rate` required for array taps, a `ChannelTaps` brings its own; `.plot()` draws `\|H\|` in dB |
-| `transfer_function_from_impulse_response(h, sample_rate, *, t0=0.0, band=None, frequencies=None, axis=-1)` | `(f, H)` | real IR → one-sided `H(f)`; given the grid `h` was synthesised on as `frequencies=`, the exact inverse of `impulse_response_from_transfer_function` on any grid, except a line on the Nyquist frequency (it keeps only the cosine; an odd-length record refuses a grid ending there) |
+| `transfer_function_from_impulse_response(h, sample_rate, *, t_start=0.0, band=None, frequencies=None, axis=-1)` | `(f, H)` | real IR → one-sided `H(f)`; given the grid `h` was synthesised on as `frequencies=`, the exact inverse of `impulse_response_from_transfer_function` on any grid, except a line on the Nyquist frequency (it keeps only the cosine; an odd-length record refuses a grid ending there) |
 | `arrival_transfer_function(frequencies, amplitudes, delays, *, delays_imag=None, phases=None, phase_offset=0.0, trace_frequency=None, absorption=None)` | `H(f)` | a sparse arrival list → its transfer function; `trace_frequency` and `absorption` scale the `Im τ` absorption to each `f` by the law |
 | `arrival_grid_transfer_function(frequencies, cells, *, phase_offset=0.0, trace_frequency=None, absorption=None)` | `H(i, j, f)` | the same at every receiver of a grid (`cells[i][j]`, one arrival list per receiver); a cell whose arrival list is empty is 0, the empty sum — what `Arrivals.transfer_function()` and Bellhop's BROADBAND sum (Bellhop then NaNs its `r = 0` cells, which it never evaluates) |
 | `arrival_impulse_response(amplitudes, delays, *, sample_rate, delays_imag=None, phases=None, phase_offset=0.0, trace_frequency=None, absorption=None, t_start=None, n_samples=None, band=None)` | `(t, h)` | a sparse arrival list → its real taps at exactly `sample_rate`: the taps of `arrival_transfer_function` (each path's phase and its absorption at every frequency), the in-phase part of every path built on a record of its own about it (8193 samples at most, so a list costs its arrivals, not its span) and the quadrature part rotated once on the whole record, which keeps the delay span (at least 256 samples) either side and is tapered to zero. A finite record cannot rotate a path's phase below about one over that margin (188 Hz at 48 kHz for a lone arrival); `simulate_arrival_reception` can. An arrival outside a stated record (`t_start=`, `n_samples=`) is left out, with a warning naming its share of the energy; a stated record closer to its arrivals than the margin is built padded to the margin and cut back, so its taps are the response's own samples |
@@ -900,8 +938,8 @@ wants. Decide up front whether you are estimating power or filtering.
 | `truncate_response(H, *, frequencies, duration, origin='peak', window='boxcar', axis=-1)` | `H(f)` | keep only the paths within ±`duration` of the response centre; `'boxcar'` (the default, which `None` selects) is the rectangular gate, `'hann'` the tapered one |
 | `rms_delay_spread(delays, powers)` | s | energy-weighted spread of a power delay profile |
 | `energy_support(delays, powers, fraction=0.999)` | s | delay span holding that share of the energy — what a synthesis window has to cover |
-| `synthesis_band(delays, powers, *, bandwidth, fc, output_duration=None, energy_fraction=None, margin=None)` | Hz | the frequency grid that synthesises the profile un-aliased: a record of `margin × energy_support` (unset `margin` 1.2, uacpy guidance) or `output_duration` (a `margin` given with it gets a `FallbackWarning`: it is not used), never shorter than `1/bandwidth`; warns with the fold when the record does not reach the last arrival (`Arrivals.synthesis_band` wraps it) |
-| `received_amplitudes(amplitudes, delays_imag, phases, frequency, *, trace_frequency=None, absorption=None)` | complex | what each arrival delivers, `\|A\|·exp(e)·exp(i·phase)` with the `Im τ` absorption applied (`Arrivals.received_amplitudes` wraps it) |
+| `synthesis_band(delays, powers, *, bandwidth, fc, output_duration=None, energy_fraction=None, margin=None, t_start=None, reduction_speed=None, ranges=None)` | Hz | the frequency grid that synthesises the profile un-aliased: a record of `margin × energy_support` (unset `margin` 1.2, uacpy guidance) or `output_duration` (a `margin` given with it gets a `FallbackWarning`: it is not used), never shorter than `1/bandwidth`; `t_start='reduced', reduction_speed=c, ranges=r` budgets each range's own record on `t − |r|/c` (Jensen et al. sect. 8.2.1.3, eq. 8.15), the reduced delays plus the record's lead; warns with the fold when the record does not reach the last arrival (`Arrivals.synthesis_band` wraps it) |
+| `received_amplitudes(frequency, amplitudes, *, delays_imag=None, phases=None, trace_frequency=None, absorption=None)` | complex | what each arrival delivers, `\|A\|·exp(e)·exp(i·phase)` with the `Im τ` absorption applied (`Arrivals.received_amplitudes` wraps it) |
 | `remove_delay(H, frequencies, delay, *, axis=-1)` | `H(f)` | `H·exp(+2πi·f·τ)`: advance a transfer function by a known delay, magnitude untouched (`Field.remove_delay` wraps it) |
 | `spectral_centroid(frequencies, weights, *, axis=-1)` | Hz (one per channel for N-D `weights`) | the weighted mean frequency, the plain mean for zero weights — the frequency a band-collapsing reducer pins |
 | `coherence_bandwidth(delays, powers, *, convention=None, factor=None)` | Hz | `1/(k·τ_rms)`; unset, `convention='inverse_spread'` (`k = 1`); `convention` and `factor` together are refused |
@@ -928,7 +966,7 @@ propagation model reports as equal would then come back differing by up to
 time, at the wrong level. The windowed sinc is flat to ~0.01 dB below
 `f/fs = 0.35` and rolls off above it (worst fractional delay: −0.58 dB at 0.40,
 −4.1 dB at 0.45, −11 dB at 0.48), so keep the signal's band below `0.35·fs`
-with these taps; `arr.impulse_response(fs)` (below) holds the band up to the
+with these taps; `arr.impulse_response(sample_rate=fs)` (below) holds the band up to the
 Nyquist frequency.
 
 An arrival sitting within 8 samples of either end of the response has its
@@ -960,7 +998,7 @@ complex tap of `impulse_response` / `simulate_reception`, for a band below
 `0.35·fs`; `arr.amplitudes` is the geometric column, lossless water, which
 can rank the paths wrongly by tens of dB at high frequency. For a band wide
 enough that the
-absorption changes across it, `arr.impulse_response(fs)` builds the real
+absorption changes across it, `arr.impulse_response(sample_rate=fs)` builds the real
 passband taps from the arrival transfer function on the record's own `rfft`
 grid — each path's phase and its absorption at every frequency — and
 `.apply(source_waveform=tx, sample_rate=fs)` plays the waveform through them
@@ -1054,8 +1092,8 @@ t_rx, rx = apply_impulse_response(h, source_waveform=recording,
 ```
 
 On a model result the two are one method each:
-[`Field.impulse_response(fs)`](results.md#6-from-hf-to-pt) and
-`Arrivals.impulse_response(fs)` return every cell's `h`, and
+[`Field.impulse_response(sample_rate=fs)`](results.md#6-from-hf-to-pt) and
+`Arrivals.impulse_response(sample_rate=fs)` return every cell's `h`, and
 `.apply(source_waveform=, sample_rate=)` convolves.
 
 ### 6.0 These take plain arrays
@@ -1139,7 +1177,7 @@ channel, including the negative frequencies a baseband response has.
 
 `transfer_function_from_impulse_response` is the **inverse** of
 `impulse_response_from_transfer_function`: one-sided, band-restricted, and
-rotated by `t0`. It takes `axis=`, so a `(depth, range, time)` block of
+rotated by `t_start`. It takes `axis=`, so a `(depth, range, time)` block of
 responses transforms in one call.
 
 ```python
@@ -1163,8 +1201,8 @@ negative frequencies. `band=(low, high)` returns the record's own `rfft` bins
 instead, which are the grid only when it starts on a multiple of its spacing.
 
 The rotation is what makes it an inverse rather than merely a spectrum. A
-record that starts at `t0` carries that offset in every sample, so a bare
-`rfft` returns `H` multiplied by `exp(+2πi f t0)` — right in modulus, wrong in
+record that starts at `t_start` carries that offset in every sample, so a bare
+`rfft` returns `H` multiplied by `exp(+2πi f t_start)` — right in modulus, wrong in
 angle, which stays invisible until two of them interfere.
 
 **Two conventions live here, and each is self-consistent.** The pair above is
@@ -1309,16 +1347,14 @@ order 1500–1700× the time of linear interpolation (0.4 s at 2048 samples,
 
 ```python
 from uacpy.acoustic_signal import (
-    modal_group_speeds, impulse_response_from_transfer_function, warp_signal,
+    impulse_response_from_transfer_function, warp_signal,
 )
 
 # Ideal 100 m isovelocity waveguide, perfectly rigid seabed, receiver at 5 km.
-kr = [Kraken().compute_modes(env, uacpy.Source(depths=20.0,
-                                               frequencies=float(f))).k
-      for f in sweep]
-n_modes = min(len(k) for k in kr)
-k_matrix = np.real(np.array([k[:n_modes] for k in kr]))
-v_group = modal_group_speeds(sweep, k_horizontal=k_matrix)
+mode_sets = [Kraken().compute_modes(env, uacpy.Source(depths=20.0,
+                                                      frequencies=float(f)))
+             for f in sweep]
+uacpy.Modes.dispersion(mode_sets).plot(n_modes=4)   # phase and group speed
 
 H = Kraken().run(env, uacpy.Source(depths=20.0, frequencies=frequencies),
                  uacpy.Receiver(depths=50.0, ranges=5000.0),
@@ -1333,8 +1369,10 @@ fs_warp = 1.0 / float(t_warp[1] - t_warp[0])
 
 ![Modal dispersion and warping](figures/signal_warping.png)
 
-Left: group speed per mode, computed from Kraken's own wavenumbers across a
-30–70 Hz sweep. Four modes, because that is how many the 100 m rigid-bottom
+Left: phase (solid) and group (dashed) speed per mode, `Modes.dispersion`
+of Kraken's own mode sets across a 30–70 Hz sweep — the group speed the finite
+difference of the wavenumbers between neighbouring sets, the arithmetic of
+`modal_group_speeds`. Four modes, because that is how many the 100 m rigid-bottom
 guide supports at 30 Hz — mode `m` cuts on at `(2m−1)·c/4D`, giving 3.75, 11.25,
 18.75 and 26.25 Hz below 30 Hz. Mode 1 is nearly non-dispersive at 1490–1500
 m/s; mode 4 runs at 760 m/s near its cutoff and has still not caught up by
@@ -1368,7 +1406,7 @@ which is why the figure uses a rigid bottom and isovelocity water.
 |---|---|---|
 | `synthesize_noise_from_psd(psd, frequencies, duration=1, *, nfft=65536, sample_rate=None, method='linear', rng=None)` | `(t, x)` | realise a time series matching a target one-sided PSD, at that PSD's absolute level; `sample_rate` defaults to `2·frequencies[-1]`, and `nfft` (any even integer ≥ 4) is used as given |
 | `make_bandlimited_noise(fc, bandwidth, duration, *, sample_rate, psd_level_dB=None, ref=1e-6, n_channels=1, rng=None)` | `(t, noise)` | band-limited Gaussian noise: **unit-RMS**, or in **Pa** at an in-band density `psd_level_dB` re `ref²`/Hz |
-| `uacpy.comms.awgn(signal, snr_dB, *, rng=None)` | ndarray | white noise set **relative** to the signal's own power |
+| `uacpy.comms.awgn(signal, snr_dB, *, reference_power=None, rng=None)` | ndarray | white noise set **relative** to the signal's own power |
 
 **Three questions, three functions.** Noise at a stated SNR relative to a
 signal is `awgn` — no units ever enter. Noise at an *absolute* level is one of
@@ -1391,7 +1429,7 @@ correlation is zero — which is what array-gain claims in
 Putting a received signal at a source level is a separate multiply, not a job
 of the noise function. A record `rx` computed for a 0 dB source (pressure re
 1 m, what a model's arrivals give) becomes pressure in Pa at source level `SL`
-(dB re 1 µPa at 1 m) as `rx * 1e-6 * 10**(SL/20)`; add the noise to that.
+(dB re 1 µPa² m²) as `rx * 1e-6 * 10**(SL/20)`; add the noise to that.
 
 `synthesize_noise_from_psd` resamples the target onto the FFT-native grid, so
 `frequencies` may be uniform, log-spaced or coarse — Wenz curves drop straight in. Use
@@ -1414,8 +1452,9 @@ a spectrum into samples.
 ## 10. System identification — `frf_welch`, `etfe`, `periodic_etfe`, `lsfir`
 
 Four functions estimate a transfer function from one input/output record pair
-and return an `FRFResult`, whose fields are the response and whose attributes
-carry what else the method produced:
+— or from a 2-D block of them, with `measurements_axis=` naming the axis that
+runs over the measurements — and return an `FRFResult`, whose fields are the
+response and whose attributes carry what else the method produced:
 
 ```python
 from uacpy.acoustic_signal import frf_welch, lsfir
@@ -1427,20 +1466,25 @@ result.coherence
 fit = lsfir(x, y, sample_rate, order='CP')       # the order Mallows' Cp selects
 fit.order, fit.impulse_response
 fit.plot()                                       # plot_frf: magnitude over phase
+
+block = frf_welch(X, Y, sample_rate, measurements_axis=0)   # rows = measurements
 ```
 
 | Function | Estimate | Attributes beyond the response |
 |---|---|---|
-| `frf_welch(x, y, sample_rate, *, estimator='H1', nperseg=None, noverlap=None, **welch_options)` | `'H1'` = `Sxy/Sxx`, minimises output-noise bias; `'H2'` = `Syy/Syx`, minimises input-noise bias. For stationary signals | `estimator`, `coherence` |
-| `etfe(x, y, sample_rate)` | `rfft(y) / rfft(x)` over the whole record: unbiased, not consistent | — |
-| `periodic_etfe(x, y, sample_rate, *, period)` | the ETFE of the records averaged over whole periods | — |
-| `lsfir(x, y, sample_rate, *, order, n_samples=None, max_order=4096, stop_count=50, nperseg=8192)` | a least-squares FIR fit; `order` is the FIR order or a criterion — Akaike's `'AIC'` (`log V + 2m/N`), Schwarz's `'BIC'` (`log V + m·log N/N`), Akaike's `'FPE'` (`V·(N+m)/(N−m)`), or Mallows' `'CP'` — on the fit's loss `V`, the mean squared residual over the `N` samples, for `m` taps | `impulse_response`, `order`, `criterion`, `rcond`, `information_matrix`, `information_vector` |
+| `frf_welch(x, y, sample_rate, *, estimator='H1', nperseg=None, noverlap=None, measurements_axis=None, **welch_options)` | `'H1'` = `Sxy/Sxx`, minimises output-noise bias; `'H2'` = `Syy/Syx`, minimises input-noise bias. For stationary signals | `estimator`, `coherence` |
+| `etfe(x, y, sample_rate, *, measurements_axis=None)` | `rfft(y) / rfft(x)` over the whole record: unbiased, not consistent | — |
+| `periodic_etfe(x, y, sample_rate, *, period, measurements_axis=None)` | the ETFE of the records averaged over whole periods | — |
+| `lsfir(x, y, sample_rate, *, order, n_samples=None, max_order=4096, stop_count=50, nperseg=None, measurements_axis=None)` | a least-squares FIR fit; `order` is the FIR order or a criterion — Akaike's `'AIC'` (`log V + 2m/N`), Schwarz's `'BIC'` (`log V + m·log N/N`), Akaike's `'FPE'` (`V·(N+m)/(N−m)`), or Mallows' `'CP'` — on the fit's loss `V`, the mean squared residual over the `N` samples, for `m` taps | `impulse_response`, `order`, `criterion`, `rcond`, `information_matrix`, `information_vector` |
 
 Every attribute a method does not produce is `None`, and `method` names the
 estimator that ran. Given a criterion, `lsfir` searches FIR orders up to
 `max_order`, stopping early after `stop_count` consecutive non-improvements;
 `order` is the one it settled on and `criterion` the criterion, which is `None`
-when the order was given. Draw a result with `.plot()`, the coherence with
+when the order was given (`max_order` 4096 and `stop_count` 50 are uacpy
+guidance). Unset, `lsfir`'s `nperseg` — the grid its response is evaluated
+on — is the segment `frf_welch` derives for the same record, 8192 samples or
+the whole record when shorter, so the two line up bin for bin. Draw a result with `.plot()`, the coherence with
 `plot_coherence(result)` (a `frf_welch` result carries one), and a fit's
 normal equations with `plot_lsfir_diagnostics(fit)` (an `lsfir` result; both
 also take the arrays, named as the result's attributes).
@@ -1455,14 +1499,14 @@ pair or 2-D block of measurements it is given:
 | `order` | `None` (`512`, uacpy guidance) | the `lsfir` order — **or** an order-selection criterion |
 | `period` (keyword) | `None` | the excitation period in samples that `'periodic_etfe'` requires (its rfft grid is the result's); refused under another method |
 | `max_order`, `stop_count` (keywords) | `None` (`lsfir`'s `4096`, `50`) | the `lsfir` criterion search's bounds |
-| other keywords | `frf_welch`'s | Welch options, as on `frf_welch`; `nperseg` is also the `'lsfir'` grid (unset, `lsfir`'s 8192) |
+| other keywords | `frf_welch`'s | Welch options, as on `frf_welch`; `nperseg` is also the `'lsfir'` grid (unset, `frf_welch`'s: 8192 samples, or the whole record when shorter) |
 
 A setting the chosen `method` does not read is refused, naming the method that
 reads it, as `period=` is: `estimator` and the Welch options are `'welch'`'s
 (`nperseg` also `'lsfir'`'s), `order` is `'lsfir'`'s, and `max_order` /
 `stop_count` are read only by an `'lsfir'` order criterion.
 
-`compute(x, y, sample_rate)` returns an `FRFResult`. Given a 2-D block of rows, the measurements' spectra are
+`compute(x, y, sample_rate)` returns an `FRFResult`, the chosen function's (a 2-D block goes to it with `measurements_axis=0`). Given a 2-D block of rows, the measurements' spectra are
 averaged first and the transfer function formed from the averages, as a
 two-channel analyser does (Jacobsen & Juhl, App. B.6.2 and B.7.3):
 `Σ X*·Y / Σ |X|²` for `'etfe'` and `'periodic_etfe'`, H1 or H2 and the coherence from
@@ -1531,11 +1575,13 @@ Set `nperseg` deliberately.
 **An f-k panel is invertible only when it came from one segment.** Setting
 `nperseg` so that more than one block fits buys a consistent power estimate and
 costs you `spectrum`, which comes back `None`. See
-[§5](#5-gather-transforms-and-why-the-inverses-are-free-functions).
+[§5](#5-gather-transforms-and-why-the-inverses-and-adjoints-are-free-functions).
 
-**`inverse_taup` and `inverse_radon` are adjoints, not inverses.** A round trip
-comes back unnormalised and band-limited by construction. `inverse_fk` is the
-exact one.
+**`adjoint_taup` and `adjoint_radon` are adjoints, not inverses.** A round trip
+comes back filtered — on the slant stack by a gain of about `1/(|f|·Δx·Δp)` —
+so no scalar gives the amplitudes back (see
+[§5](#5-gather-transforms-and-why-the-inverses-and-adjoints-are-free-functions)).
+`inverse_fk` is the exact one.
 
 **`wigner_ville` cross-terms are real output, not artefacts to be ignored.**
 Every pair of components contributes one, at their midpoint. If you need a
@@ -1568,8 +1614,9 @@ it a figure or a test is irreproducible.
 - **Sonar** — [sonar](sonar.md) for the sonar equation, detection theory and
   matched-field processing; this page supplies the waveform and the
   processing gain that feed it.
-- **Communications** — [comms](comms.md), which builds on `simulate_reception`
-  and the coded sequences here.
+- **Communications** — [comms](comms.md), which builds on `impulse_response`
+  and `apply_impulse_response` (its tap channels) and the coded sequences
+  here.
 - **Noise** — [noise](noise.md) for the physical spectra that
   `synthesize_noise_from_psd` realises.
 - **Geometry and water** — [environment](environment.md),

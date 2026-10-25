@@ -319,7 +319,7 @@ class TestWarningSourceTags:
 ])
 def test_log_enabled_answers_what_log_message_would_print(verbose, level,
                                                           prints, capsys):
-    """RA-CONTRACT-8: callers build a whole binary stdout into a DEBUG line
+    """Callers build a whole binary stdout into a DEBUG line
     only when it will print; the gate is the one ``log_message`` applies,
     so ``verbose=True`` (INFO) skips it."""
     assert _log._log_enabled(verbose, level) is prints

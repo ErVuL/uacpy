@@ -19,8 +19,9 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 
 import numpy as np
 
-__all__ = ['FieldsRepr', 'SettingsRepr', 'SHOWN_VALUES', 'knob', 'settings_repr', 'num', 'qty', 'axis', 'extent', 'array_bit', 'value_bit',
-           'build', 'count', 'fields_repr', 'plural', 'unit_of']
+__all__ = ['FieldsRepr', 'SettingsRepr', 'SHOWN_VALUES', 'knob',
+           'settings_repr', 'num', 'qty', 'axis', 'extent', 'array_bit',
+           'value_bit', 'build', 'count', 'fields_repr', 'plural', 'unit_of']
 
 #: The longest list a repr shows value by value; a longer one is a count
 #: and an extent.

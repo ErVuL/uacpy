@@ -18,7 +18,7 @@ import numpy as np
 
 from uacpy._log import _resolve_threshold
 from uacpy.core.exceptions import ConfigurationError
-from uacpy.models._knobs import is_real_number
+from uacpy.models._knobs import boolean_knob, is_real_number
 from uacpy.models._projection import DEFAULT_COLLAPSE, VALID_COLLAPSE_METHODS
 
 
@@ -59,6 +59,25 @@ def check_host_parameters(cls, declared: inspect.Signature) -> None:
                 f"PropagationModel.__init__'s: {p} against {base}.")
 
 
+def refuse_tmpfs_beside_a_work_dir(model_name: str, *, use_tmpfs,
+                                   work_dir) -> None:
+    """Refuse ``use_tmpfs=True`` beside a pinned ``work_dir``: both say
+    where the scratch files go, and a named directory cannot be relocated
+    to ``/dev/shm``. Checked at construction (so ``.copy(work_dir=…)`` of a
+    tmpfs model too) and again in stage 2, since the attributes can be
+    reassigned in between."""
+    if not use_tmpfs or work_dir is None:
+        return
+    raise ConfigurationError(
+        f"{model_name}(use_tmpfs=True, work_dir={str(work_dir)!r}): the two "
+        f"settings contradict each other — use_tmpfs=True asks for a fresh "
+        f"scratch directory on /dev/shm, work_dir= names the directory the "
+        f"files go in, which cannot be relocated.",
+        remediation="Drop work_dir= for RAM-backed scratch files, or drop "
+                    "use_tmpfs=True to keep them in work_dir (a work_dir "
+                    "under /dev/shm is RAM-backed itself).")
+
+
 def set_host_options(
     model,
     *,
@@ -75,6 +94,11 @@ def set_host_options(
     under the user's keys, which ``model._user_collapse`` keeps so the
     spec's defaults cannot override them)."""
     _resolve_threshold(verbose)  # validate up front
+    name = type(model).__name__
+    use_tmpfs = boolean_knob(f"{name}: use_tmpfs", use_tmpfs)
+    cleanup = boolean_knob(f"{name}: cleanup", cleanup, optional=True)
+    refuse_tmpfs_beside_a_work_dir(name, use_tmpfs=use_tmpfs,
+                                   work_dir=work_dir)
     model.use_tmpfs = use_tmpfs
     model.verbose = verbose
     model.work_dir = work_dir
@@ -83,7 +107,7 @@ def set_host_options(
     # new work_dir instead of carrying an auto-derived True onto a
     # caller-supplied directory and deleting it.
     model._cleanup_explicit = cleanup is not None
-    model.cleanup = (work_dir is None) if cleanup is None else bool(cleanup)
+    model.cleanup = (work_dir is None) if cleanup is None else cleanup
     # ``communicate(timeout=…)`` takes a positive finite number of seconds
     # (inf overflows it, nan is refused by it, 0 kills every launch) or
     # ``None``, its own "no limit", which every launch passes on as given.

@@ -7,7 +7,7 @@ from uacpy.acoustic_signal import bands
 from uacpy.comms import equalize
 from uacpy.core.acoustics import levels
 from uacpy.io import bellhop_writer, env_reader, oases_writer
-from uacpy.models.oases import _common as oases_common
+from uacpy.models.oases import _programs as oases_programs
 
 
 def test_the_thresholds_hold_their_values():
@@ -17,7 +17,7 @@ def test_the_thresholds_hold_their_values():
     assert oases_writer.MIN_SPECTRAL_EXPONENT == 1.5
     assert oases_writer.OASN_LEVEL_DEAD_BAND_DB == 0.01
     assert oases_writer.ISOVELOCITY_RTOL == 1e-6
-    assert oases_common.C_LOW_MATCH_RTOL == 1e-6
+    assert oases_programs.C_LOW_MATCH_RTOL == 1e-6
     assert levels.BAND_EDGE_RTOL == 1e-12
     assert bands.BAND_EDGE_RTOL is levels.BAND_EDGE_RTOL
     assert equalize.LMS_DEFAULT_STEP == 0.01

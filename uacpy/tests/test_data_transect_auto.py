@@ -283,15 +283,15 @@ def test_module_all_covers_what_the_package_reexports():
         ss: ['fetch_ssp', 'fetch_ssp_transect', 'ssp_transect_sampling',
              'fetch_ts_profile', 'extend_ssp_below_data'],
         seaice_local: ['fetch_sea_ice_concentration', 'sea_ice_surface',
-                       'fetch_sea_ice_surface', 'sea_ice_surface_transect'],
+                       'fetch_sea_ice_surface', 'fetch_sea_ice_surface_transect'],
     }
     for module, names in expected.items():
         missing = [n for n in names if n not in module.__all__]
         assert not missing, f"{module.__name__}.__all__ omits {missing}"
-    # sea_ice_surface_transect is the one of these the package re-exports and
+    # fetch_sea_ice_surface_transect is the one of these the package re-exports and
     # fetch_environment calls, so it must also resolve on uacpy.data.
-    assert 'sea_ice_surface_transect' in data.__all__
-    assert callable(data.sea_ice_surface_transect)
+    assert 'fetch_sea_ice_surface_transect' in data.__all__
+    assert callable(data.fetch_sea_ice_surface_transect)
 
 
 @pytest.mark.parametrize('bad', [1, 0, -3])
@@ -375,7 +375,7 @@ _ALL_TRANSECT_ENTRY_POINTS = _TRANSECT_HELPERS + [
     ('uacpy.data.sound_speed', 'ssp_transect_sampling', {}),
     ('uacpy.data.bathymetry', 'bathy_transect_sampling', {}),
     ('uacpy.data.crust1_local', 'fetch_bottom_crust1_transect', {}),
-    ('uacpy.data.seaice_local', 'sea_ice_surface_transect', {'month': 3}),
+    ('uacpy.data.seaice_local', 'fetch_sea_ice_surface_transect', {'month': 3}),
 ]
 
 
@@ -401,7 +401,7 @@ _AUTO_DEFAULT_ENTRY_POINTS = [
     ('uacpy.data.sound_speed', 'ssp_transect_sampling', {}),
     ('uacpy.data.copernicus', 'fetch_ssp_transect_operational',
      {'date': '2026-08-15'}),
-    ('uacpy.data.seaice_local', 'sea_ice_surface_transect', {'month': 3}),
+    ('uacpy.data.seaice_local', 'fetch_sea_ice_surface_transect', {'month': 3}),
 ]
 
 

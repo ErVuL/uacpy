@@ -38,7 +38,7 @@ import numpy as np
 
 from uacpy.core._export import ExportRecord
 
-from uacpy.io._fortran_helpers import require_model_output, typed_format_error
+from uacpy.io._fortran_records import require_model_output, typed_format_error
 from uacpy.io._parsers import parse_pcomplex_grid, parse_tl_grid
 from uacpy.core.exceptions import ConfigurationError, FileFormatError
 
@@ -127,8 +127,9 @@ def read_tl_line(filepath: Union[str, Path]) -> PeGrid:
         The file is absent.
     ~uacpy.core.exceptions.FileFormatError
         The file holds no rows, or does not carry two columns.
-        An empty ``tl.line`` is what a run that died before its first output
-        range leaves behind, so it is named rather than indexed into.
+        An empty ``tl.line`` is what a run that died during setup, before
+        its starting field, leaves behind, so it is named rather than
+        indexed into.
 
     Notes
     -----
@@ -162,12 +163,13 @@ def read_tl_line(filepath: Union[str, Path]) -> PeGrid:
         data = np.loadtxt(str(filepath), ndmin=2)
     if data.size == 0:
         raise FileFormatError(
-            f"{filepath}: the file holds no rows. RAM writes one "
-            f"(range, TL) row per output range step, so an empty tl.line "
-            f"means the run stopped before its first output range.",
-            remediation="Check the run log and ram.in's rmax / dr / ndr "
-                        "row — an ndr larger than the number of march steps "
-                        "produces no output.",
+            f"{filepath}: the file holds no rows. RAM writes a (range, TL) "
+            f"row once its starting field is built (setup's outpt, "
+            f"ramgeo1.5.f:172) and then at every march step dr, ahead of the "
+            f"ndr gate of tl.grid (:420-425), so an empty tl.line means the "
+            f"run stopped during setup, before its starting field.",
+            remediation="Check the binary's own messages for why setup "
+                        "stopped; ndr does not gate this file.",
         )
     if data.shape[1] < 2:
         raise FileFormatError(

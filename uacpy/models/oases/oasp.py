@@ -14,11 +14,11 @@ from uacpy.models._extract import (
     _restore_requested_axis, attach_output_paths, finish_broadband,
     mask_source_axis, result_kwargs,
 )
-from uacpy.models._band import FREQUENCY_ARRAY_FIELDS, BandResolution
+from uacpy.models._band import BAND_MODES, FREQUENCY_ARRAY_FIELDS, BandResolution
 from uacpy.models._spec import ModelSpec
 from uacpy.models._knobs import is_real_number, positive_finite, whole_count
 from uacpy.models._window import (
-    check_pinned_window, refuse_inverted_window, scholte_wave_notice,
+    check_pinned_window, scholte_wave_notice,
 )
 from uacpy.core.run_settings import EngineSettings, OutputSpec, RunMode
 from uacpy.core.results import Field, PhaseReference
@@ -27,18 +27,19 @@ from uacpy.core.exceptions import (
 )
 from uacpy.io.oases_writer import (
     OASP_FREQ_MAX_PER_CENTER, oasp_centre_frequency, write_oasp_input,
-    oases_frequency_sweep, oases_wavenumber_bounds,
+    oases_frequency_sweep,
     water_ac_anchor_frequency, refuse_unusable_integration_window,
-    oases_layer_records,
+    oases_layer_records, check_oasp_deck_inputs,
 )
 from uacpy.io._parsers import oasp_trf_pressure, parse_oasp_trf
 from uacpy.models.base import DEFAULT_RUN_TIMEOUT, _host_options
-from uacpy.models.oases._common import (
+from uacpy.models.oases._programs import (
     _OASES_TRAITS, _SCTOUT_BARE_FORT46, _geometry_options,
     _oases_binary, _reject_plane_geometry_letter_on_a_point_source,
     _reject_wavenumber_overrun, _warn_if_water_ac_extrapolates,
     _check_n_wavenumbers_knob, _offset_ignored_notice, _pinned_count_note,
     _reject_unreadable_trf_options, resolve_integration_window,
+    resolve_phase_speed_window,
 )
 from uacpy.models.oases._sampling import (
     _oasp_fft_grid, _oasp_marched_frequencies, _oasp_wavenumber_top,
@@ -48,7 +49,7 @@ from uacpy.models.oases._base import OASES
 from uacpy.models._notices import message_notice
 from uacpy.core.engine_defaults import (
     OASES_PRESSURE_LETTER, OASP_FREQ_MIN, OASP_INTEGRATION_OFFSET,
-    OASP_N_TIME_SAMPLES, default_c_low,
+    OASP_N_TIME_SAMPLES,
 )
 from uacpy.models._launch import require_output
 
@@ -344,7 +345,7 @@ def _oasp_sweep(mode, source, requested, *, knob_fc,
             fc_origin = 'OASP(fc=…)'
             notices.append(message_notice(
                 f"OASP(fc={knob_fc:g}) changes nothing computed: OASP only "
-                f"writes FRC to the transfer-function file (oasp.tex:276-278), "
+                f"writes FRC to the transfer-function file (oasp.tex:278-280), "
                 f"and this run sweeps {fmin_user:g}-{freq_max:g} Hz, the band "
                 f"it was asked for.", FallbackWarning))
         else:
@@ -520,7 +521,11 @@ def _oasp_settings(mode, requested, *, options, c_low_pinned,
     wavenumber count. A window whose edge
     (:func:`_oasp_scholte_notice`) leaves out a Scholte wave the geometry
     can see is noticed, unless the run is the mean field OASSP builds
-    (``scholte_notice`` False), whose own fitted-``c_low`` rule speaks."""
+    (``scholte_notice`` False), whose own fitted-``c_low`` rule speaks.
+    What the writer refuses on the option line, the range axis and the
+    receiver depths is refused here
+    (:func:`~uacpy.io.oases_writer.check_oasp_deck_inputs`), so
+    ``run_settings()`` and ``validate_inputs()`` refuse it too."""
     sweep = _oasp_sweep(mode, source, requested,
                         knob_fc=knob_fc,
                         knob_freq_min=knob_freq_min,
@@ -529,17 +534,10 @@ def _oasp_settings(mode, requested, *, options, c_low_pinned,
                         band_named=band_named)
     options = _geometry_options(
         options if options is not None else _OASP_DEFAULT_OPTIONS, source)
-    c_low, c_high = oases_wavenumber_bounds(env)
-    if c_low_pinned is not None:
-        c_low = c_low_pinned
-    if c_high_pinned is not None:
-        c_high = c_high_pinned
-    refuse_inverted_window('OASP', c_low, c_high, c_low=c_low_pinned,
-                           c_high=c_high_pinned)
-    c_low_origin = ('OASP(c_low=…)' if c_low_pinned is not None
-                    else default_c_low(env)[1])
-    c_high_origin = ('OASP(c_high=…)' if c_high_pinned is not None
-                     else "1e8, OASES' no upper limit (oast.tex:487, :568)")
+    check_oasp_deck_inputs('write_oasp_input', options, receiver,
+                           dip_angle_deg=dip_angle_deg)
+    c_low, c_low_origin, c_high, c_high_origin = resolve_phase_speed_window(
+        'OASP', env, c_low_pinned=c_low_pinned, c_high_pinned=c_high_pinned)
     notices = list(sweep.notices)
     # OASP reads the offset token under 'J' or 'd' (unoasp22.f:126-133) and
     # otherwise sets OFFDB = OFFDBIN = 0 at :365. The producer OASSP builds
@@ -692,8 +690,8 @@ class OASP(OASES):
     inside an elastic layer, a stress built from both the compressional and
     the shear potentials (``oasaun31.f:1489-1491``).
 
-    **Collapse defaults (overrides of :data:`DEFAULT_COLLAPSE`).**
-    Per-model: ``'ssp': 'mean'`` (the layer stack is kept).
+    **Collapse defaults.** The package's (:data:`DEFAULT_COLLAPSE`: the
+    SSP by its track mean); the layer stack is kept.
 
     Examples
     --------
@@ -728,7 +726,6 @@ class OASP(OASES):
                   'rough_surface', 'rough_bottom'},
         # A line Source runs in the plane geometry, option 'P'.
         source_types=frozenset({'point', 'line'}),
-        collapse={'ssp': 'mean'},
         traits=dataclasses.replace(
             _OASES_TRAITS,
             consumes_run_t_start=True,
@@ -796,7 +793,10 @@ class OASP(OASES):
             ``output_duration`` asked for, rounded up to that power of two.
             A value given is written as given in every case, and must be a
             power of two (oasp.tex:129 ``NT = 2^M``); a notice says when
-            its bins are coarser than a requested spacing.
+            its bins are coarser than a requested spacing. It fixes the
+            TIME_SERIES record, so with ``output_duration`` unset the run
+            does not size the record to the arrivals
+            (:meth:`_record_is_pinned_by_a_knob`).
         freq_min : float, optional
             Lower edge of the OASP broadband sweep (Hz), at least 0 and
             below ``freq_max`` when that is pinned. ``None`` (default) is
@@ -936,7 +936,7 @@ class OASP(OASES):
         """Stage 2: the family's boundary refusals
         (:meth:`OASES._validate_engine`), then the refusals of an option
         line the ``.trf`` reader cannot
-        read back (:func:`~uacpy.models.oases._common._reject_unreadable_trf_options`)
+        read back (:func:`~uacpy.models.oases._programs._reject_unreadable_trf_options`)
         and of a raw ``'P'`` with a point Source."""
         super()._validate_engine(env, source, receiver, run_mode,
                                  request=request)
@@ -946,6 +946,14 @@ class OASP(OASES):
             'OASP', (self.options if self.options is not None
                      else _OASP_DEFAULT_OPTIONS),
             self.options, source, 'unoasp22.f:946-948')
+
+    def _record_is_pinned_by_a_knob(self) -> bool:
+        """A pinned ``n_time_samples`` fixes the TIME_SERIES record: OASP's
+        bins are ``DLFREQ = 1/(DT·NX)`` apart (``unoasp22.f:237``) with DT
+        at the band's Nyquist (:func:`_oasp_sweep`), so the trace spans
+        ``NX·DT`` whatever record is asked for, and the run does not size
+        the record to the arrivals."""
+        return self.n_time_samples is not None
 
     def _requested_frequencies(self, mode, source, frequencies, time):
         """The frequencies (Hz) a call asks OASP for, which its sweep is
@@ -976,7 +984,7 @@ class OASP(OASES):
         band (``spec.traits.announced_band_modes``).
         """
         ladder = settings.engine.marched_frequencies
-        if settings.mode == RunMode.COHERENT_TL:
+        if settings.run_mode == RunMode.COHERENT_TL:
             ladder = ladder[[_nearest_bin(
                 ladder, settings.engine.requested_frequencies[0])]]
         return ladder
@@ -985,7 +993,7 @@ class OASP(OASES):
                                  given_env, request=None) -> 'OASPSettings':
         """Stage 3: :func:`_oasp_settings` for this model's knobs."""
         return _oasp_settings(
-            settings.mode, settings.frequencies, options=self.options,
+            settings.run_mode, settings.frequencies, options=self.options,
             c_low_pinned=self.c_low, c_high_pinned=self.c_high,
             n_wavenumbers=self.n_wavenumbers,
             integration_offset=self.integration_offset,
@@ -996,7 +1004,7 @@ class OASP(OASES):
             knob_freq_min=self.freq_min, knob_freq_max=self.freq_max,
             knob_n_time_samples=self.n_time_samples,
             env=env, source=source, receiver=receiver,
-            band_named=_band_named(settings.mode, source, request),
+            band_named=_band_named(settings.run_mode, source, request),
             offset_notice=not self._offset_said_by_owner,
             scholte_notice=not self._scholte_said_by_owner)
 
@@ -1061,7 +1069,7 @@ class OASP(OASES):
         # (n_depth, n_range, n_frequencies): the trailing axis is the
         # variable dim.
         pressure = oasp_trf_pressure(raw, 'OASP', deck.with_suffix('.trf'))
-        if settings.mode in (RunMode.BROADBAND, RunMode.TIME_SERIES):
+        if settings.run_mode in BAND_MODES:
             _warn_if_trf_grid_replaced_request(engine.requested_frequencies,
                                                raw['freq'])
             result = Field(
@@ -1074,7 +1082,7 @@ class OASP(OASES):
                 # OASP's FFT length NX: the synthesis floors its own at it.
                 synthesis_floor=engine.n_time_samples,
                 **result_kwargs(
-                    self.model_name, self.provenance, source,
+                    self.model_name, self.model_source, source,
                     phase_reference=PhaseReference.TRAVELLING_WAVE.value,
                     backend='oasp',
                     frequencies=raw['freq'],
@@ -1084,7 +1092,11 @@ class OASP(OASES):
             )
             result = mask_source_axis(self.model_name, result, source)
             if settings.time is not None:
-                result = finish_broadband(self.model_name, result, settings)
+                result = finish_broadband(
+                    self.model_name, result, settings,
+                    record_knob=('n_time_samples'
+                                 if self._record_is_pinned_by_a_knob()
+                                 else None))
         else:
             # COHERENT_TL: the bin at the source frequency, as complex
             # narrowband pressure on (n_depth, n_range). Users get TL via
@@ -1102,7 +1114,7 @@ class OASP(OASES):
                 },
                 synthesis_floor=engine.n_time_samples,
                 **result_kwargs(
-                    self.model_name, self.provenance, source,
+                    self.model_name, self.model_source, source,
                     phase_reference=settings.output.phase_reference,
                     backend='oasp',
                     frequencies=float(raw['freq'][freq_idx]),
@@ -1126,7 +1138,8 @@ class OASP(OASES):
         'FOR002': 'src',
     }
     # '.045'/'.046' are the option-'s' kernel files (SCTOUT, unoasp22.f:1039;
-    # unit 46 opened at :253). They are OASSP *inputs* — _run_mean_field
+    # unit 46 opened at :253). They are OASSP *inputs* — the mean-field
+    # check (_mean_field._require_mean_field_files, OASSP's override)
     # requires both from this run's stem — so a pinned work_dir holding a
     # previous sweep's pair would hand oassp2 the wrong kernels, and they are
     # megabytes each.

@@ -42,7 +42,12 @@ The sum is written in the `e^(−iωt)` convention, where a decaying mode has
 `Im(k_m) > 0`. `Modes.k` is in the Acoustics Toolbox's `e^(+iωt)` convention,
 where decay is `Im(k_m) < 0` — what Kraken writes and what
 `Modes.with_attenuation` writes too — so a hand-written sum over `modes.k` uses
-`e^(−i k_m r)`, or the conjugate of the sum above. The package's modal sums
+`e^(−i k_m r)`, or the conjugate of the sum above. The sum is JKPS's (§5.2.1),
+for the source whose free-field pressure is `e^(ikR)/(4πR)`; uacpy's Field is
+the pressure re a unit source, 1 Pa at 1 m, so a hand-written sum is that sum
+× 4π (22.0 dB). `ρ(z_s)` is the density at the source, `env.water_density`
+(1.027 g/cm³ by default): pass `water_density=1.0` to an `Environment` to
+reproduce a textbook benchmark. The package's modal sums
 (`Modes.modal_pressure_field`, `uacpy.acoustics.modal_field`) also decay a mode
 by `|Im(k_m)|` when a `Modes` built by hand carries the other sign.
 
@@ -118,7 +123,7 @@ nonsense.
 |---|---|---|
 | High frequency / `D/λ ≳ 20` | Hundreds of modes; Bellhop is far cheaper | [Bellhop](bellhop.md) |
 | You need ray paths or arrival times | A mode has no geometry | [Bellhop](bellhop.md) |
-| Near field, or below the modal cutoff | The continuous spectrum is not in the sum | [Scooter](scooter.md), [OASES](oases.md) |
+| Near field, or below the modal cutoff | The continuous spectrum is not in the sum (and the default window keeps modes above the seabed speed, solved as rigid by `kraken.exe`: §6.4–§6.5, `leaky_modes=True`) | [Scooter](scooter.md), [OASES](oases.md) |
 | Steep slopes, long range, strong range dependence | Segmentation + adiabatic/coupled is an approximation | [RAM](ram.md) |
 | A rough or moving sea surface | Altimetry is dropped | [Bellhop](bellhop.md) |
 | A true elastic *modal* decomposition | `krakenc` handles elastic media with complex wavenumbers, but AT's elastic-mode solver `krakel.exe` is not wrapped | [OASES](oases.md) |
@@ -130,10 +135,11 @@ nonsense.
 | Feature | Native? | Note |
 |---|:--:|---|
 | Range-dependent bathymetry | ✅ | segmented into per-range profiles |
-| Range-dependent SSP | ✅ | as above; the `MODES` path takes `r = 0` (the package default) unless `collapse=` sets `'ssp'` |
+| Range-dependent SSP | ✅ | as above; the `MODES` path takes the track mean (the package default) unless `collapse=` sets `'ssp'` |
 | Layered bottom | ✅ | meshed as extra media — modes continue into the sediment |
-| Elastic media (shear) | ✅ | requires `backend='krakenc'`, auto-selected |
+| Elastic media (shear) | ✅ | auto-selects `krakenc`; a forced `backend='kraken'` runs it too, computing the trapped, shear-lossless part only, with a `ValidityWarning` ([below](#real-or-complex-arithmetic-kraken-vs-krakenc)) |
 | Rough surface / bottom (`sigma`) | ✅ | |
+| Tabulated sea-surface reflection | ✅ | `env.surface = Surface(nodes=[BoundaryProperties(acoustic_type='file', reflection_file='top.trc')])`, staged as `<root>.trc` (`misc/RefCoef.f90:64-76`), auto-selects `krakenc`; its roughness is dropped with a warning (the scatter term is zero on a tabulated top) |
 | Source beam pattern | ✅ | staged as an `.sbp` |
 | Range-dependent bottom | ✅ | each profile block carries the seabed column at its own range, layers included (every block is a full environment, `kraken.f90:42-46`); the `MODES` path takes the track median (the package default, as every engine) unless `collapse=` sets `'bottom_range'` |
 | Sea-surface altimetry | ❌ | dropped; flat surface |
@@ -146,7 +152,7 @@ collapse default: bathymetry, SSP and bottom are all segmented on the field
 path, and `compute_modes` reduces each range-dependent quantity by the
 `collapse=` method you set for it, else by the package defaults every engine
 uses — the seabed by its track median, the bathymetry by its deepest point,
-the SSP and the surface at `r = 0`. Each segment's seafloor is the
+the SSP by its track mean and the surface at `r = 0`. Each segment's seafloor is the
 bathymetry's depth at its range as the deck writes every depth, to 1e-6 m.
 `Bottom.at` takes
 the nearest column, so a profile carries whichever column lies closest to its
@@ -163,7 +169,7 @@ them:
 |---|---|---|
 | `'kraken'` | `kraken.exe` | real eigenvalues; attenuation added by perturbation |
 | `'krakenc'` | `krakenc.exe` | complex eigenvalues: shear, leaky modes |
-| `None` (default) | auto | `krakenc.exe` when the environment carries shear, `leaky_modes=True`, or a tabulated reflection coefficient (a `'file'` / `'precalc'` boundary or `top_reflection_file=`); `kraken.exe` otherwise |
+| `None` (default) | auto | `krakenc.exe` when the environment carries shear, `leaky_modes=True`, or a tabulated reflection coefficient (a `'file'` / `'precalc'` boundary); `kraken.exe` otherwise |
 
 Real-arithmetic `kraken.exe` will *run* an elastic bottom — it has first-class
 elastic branches — but it computes the trapped, shear-lossless part of the
@@ -208,9 +214,9 @@ KRAKENC's root-finder restart option (`TopOpt(5:5) = '.'`,
 restart starts from `RANDOM_NUMBER` draws (`krakenc.f90:393-395`) and the
 toolbox sets no seed, so uacpy writes the deck with it off.
 
-Note the `elastic=True` above: `from_presets` fluid-approximates its presets by
-default, so `halfspace='granite'` on its own gives you granite's compressional
-speed with the shear dropped — and stays on `kraken.exe`.
+`from_presets` keeps the presets' shear by default (`elastic=True`, written out
+above); `elastic=False` gives granite's compressional speed with the shear
+dropped — and stays on `kraken.exe`.
 
 **Over a fluid seabed the two binaries part above the seabed speed.** The
 derived window reaches past the seabed's compressional speed — `c_high` is 1.05
@@ -288,7 +294,7 @@ from uacpy.models import Kraken, RunMode
 | `TIME_SERIES` | `Field` | `p(d, r, t)` |
 
 Default is `COHERENT_TL`, or `BROADBAND` when `frequencies=` has more than one
-element.
+element, as on every engine with a `BROADBAND` mode.
 
 **A line source is normalised per frequency.** With
 `Source(source_type='line')` each bin of `H(f)` is scaled to unit amplitude at
@@ -375,7 +381,7 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 
 | Name | Default | Meaning |
 |---|---|---|
-| `mode_points_per_meter` | `None` (derived: 10 pts/wavelength, floor 1.5) | Density of the depth grid `ψ_m(z)` is returned on, spanning water plus sediment. The caller's receiver depths join that grid, so a range-independent or adiabatic **field** does not interpolate between tabulated points and this knob does not move it (measured 2.9e-7 relative between 2 and 20 pts/m). It sets the accuracy of `compute_modes`' own output, and of a **coupled** run, whose coupling integrals `EvaluateCMMod` forms from the tabulated shapes (2.6e-2 dB across the same pair). The 10 points per wavelength are the manual's coupled-mode sampling (`doc/kraken.htm`: "Fine sampling (about 10 points/wavelength) is needed to calculate the coupling integrals accurately"; `doc/field.htm`); the 1.5 points/m floor is uacpy guidance (unmeasured). A `MODES` run with a receiver (tabulated on the receiver depths) or a pinned `mode_depths` does not use it, and says so. |
+| `mode_points_per_meter` | `None` (derived: 10 pts/wavelength, floor 1.5) | Density of the depth grid `ψ_m(z)` is returned on, spanning water plus sediment. The caller's receiver depths join that grid, so a range-independent or adiabatic **field** does not interpolate between tabulated points and this knob does not move it (measured 2.9e-7 relative between 2 and 20 pts/m). It sets the accuracy of `compute_modes`' own output, and of a **coupled** run, whose coupling integrals `EvaluateCMMod` forms from the tabulated shapes (2.6e-2 dB across the same pair). The 10 points per wavelength are the manual's coupled-mode sampling (`doc/kraken.htm`: "Fine sampling (about 10 points/wavelength) is needed to calculate the coupling integrals accurately"; `doc/field.htm`); the 1.5 points/m floor is uacpy guidance (unmeasured), and so is reading an elastic layer's shear speed as the slowest medium: no mode is sampled inside an elastic medium (`kraken.f90:266`, `:560-565`), so the term only densifies the grid in the water column (measured on a 20 m `c_s` = 400 m/s layer at 200 Hz: 5.0 pts/m instead of 1.5, TL 0.033 dB mean apart). A `MODES` run with a receiver (tabulated on the receiver depths) or a pinned `mode_depths` does not use it, and says so. |
 | `mode_depths` | `None` | Pin the grid of a `MODES` run with no receiver (`compute_modes`) explicitly instead. Any other run does not use it, and says so. |
 
 **Range dependence**
@@ -389,10 +395,9 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 
 | Name | Default | Meaning |
 |---|---|---|
-| `top_reflection_file` | `None` | A `.trc` reflection table; overrides the surface condition and is staged next to the `.env`. |
 | `backend` | `None` | `'kraken'`, `'krakenc'`, or `None` to auto-select (§3): kraken.exe for a fluid environment, whose real arithmetic solves a fluid seabed as rigid above its speed (`Kraken/BCImpedanceMod.f90:83-88`), where KRAKENC computes leaky modes; a default run says nothing of it, and `backend='kraken'` or a `c_high` above the seabed speed gives one `ValidityWarning`. `run_settings(...).engine.backend` records the program that ran. |
 | `executable`, `field_executable` | `None`, `None` | Paths to the modes binary and `field.exe`; auto-detected. A relative path resolves against the working directory at construction. |
-| `work_dir` | `None` | Pin the scratch dir to keep the `.env` / `.mod` / `.shd` / `.prt`. |
+| `work_dir` | `None` | Pin the scratch dir to keep the `.env` / `.mod` / `.shd` / `.prt`. `uacpy.io.read_shd_file(result.metadata['shd_file'])` reads the `.shd` in field.exe's own normalisation; `uacpy.models.kraken.shd_to_pressure(field, source, env, coupled=False)` applies the run's factors to it (−1, a line source's `e^{-iπ/4}·√k0` and the coupled evaluator's `i`, `1/ρ(z_s)`) and returns the run's pressure. |
 | `cleanup` | `None` | Defaults to *keep* when `work_dir` is pinned. |
 | `use_tmpfs` | `False` | Stage scratch files in RAM. |
 | `timeout` | `600.0` | Subprocess timeout (s), positive and finite, or `None` for no limit (anything else is refused at construction). uacpy guidance: a wall-clock guard on the host; no engine reads a time limit. |
@@ -445,14 +450,18 @@ fig, ax = modes.plot(
 Fourteen modes at 200 Hz in 100 m of water — eleven trapped, plus three that the
 default ceiling's 5 % overshoot keeps past the 1650 m/s bottom speed, and which
 are therefore leaky in the sense of §6.5. The repr counts them apart, `14 modes
-(11 trapped, 3 above the 1650 m/s seabed)`, from the half-space speed the `.mod`
+(11 trapped, 3 above the 1650 m/s seabed, solved there as rigid by kraken.exe)`
+on this kraken.exe run, from the half-space speed the `.mod`
 file records (`modes.media.halfspace_sound_speed`); over an elastic, rigid or
 vacuum seabed that speed is `None` and the count is plain. Mode `m` has `m − 1` zero crossings,
 and the higher the index the steeper the equivalent ray and the more
 of the mode's energy sits near the seabed — which is why high-order modes
 attenuate fastest. All five go to zero at the pressure-release surface; none of
 them goes to zero at the seafloor, because the sediment is not rigid and the
-mode leaks into it.
+mode leaks into it. To sum the field from these modes by hand, §1 writes the
+sum: `Modes.k` decays as `Im k < 0` (`e^(+iωt)`), so it takes `e^(−i k_m r)`,
+the ×4π of the 1 Pa-at-1 m source and `ρ(z_s) = modes.media.density_at(z_s)`
+(`uacpy.acoustics.modal_field` does it).
 
 ### 6.2 All of them at once
 
@@ -516,11 +525,11 @@ cases = [
 for label, kwargs, colour in cases:
     model = Kraken(**kwargs)
     modes = model.compute_modes(env, source)
-    tl = model.run(env, source, line)
+    ...  # model.run(env, source, line).plot() on the right panel
 ```
 
 The left panel plots each set's `modes.phase_speeds`; the right
-panel plots each `tl`.
+panel plots each run's TL.
 
 ![Kraken phase-speed window](figures/kraken_phase_speed_window.png)
 
@@ -551,10 +560,11 @@ A mode of phase speed `c_p` carries energy up to grazing angle
 holds; a run whose receivers see a steeper direct or surface-reflected path
 says so in a notice. *Illustration (measured, not a rule):* on a 100 m
 Pekeris guide (1500 m/s water, seabed `c_b` 1650 m/s, ρ 1.5 g/cm³,
-0.5 dB/λ; 200 Hz, source at 50 m, receiver at 75 m) the default window read
-11.9 dB above Scooter (`c_high=1e9`, `taper=0.05`) at 200 m and 1.0 dB at
-400 m; `leaky_modes=True` (krakenc, ten times the window) was within 0.04 dB
-at 200, 400, 800 and 2000 m.
+0.5 dB/λ; 200 Hz, source at 50 m, receiver at 75 m) the default window read a
+TL 11.9 dB higher — a quieter field — than Scooter's (`c_high=1e9`,
+`taper=0.05`) at 200 m and 1.0 dB higher at 400 m; `leaky_modes=True`
+(krakenc, ten times the window) was within 0.04 dB at 200, 400, 800 and
+2000 m.
 
 ### 6.5 Leaky modes
 
@@ -742,12 +752,10 @@ Nothing about normal modes is restricted to shallow water — the constraint is
 the mode *count*, and at 50 Hz even a 5000 m column is tractable:
 
 ```python
-from uacpy.core.ssp import SoundSpeedProfile
-
 env = uacpy.Environment(
     name='Deep water (Munk)',
     bathymetry=5000.0,
-    ssp=SoundSpeedProfile.from_munk(5000.0),
+    ssp=uacpy.SoundSpeedProfile.from_munk(5000.0),
     bottom=uacpy.BoundaryProperties(
         acoustic_type='half-space',
         sound_speed=1600.0, density=1.8, attenuation=0.2,
@@ -780,9 +788,9 @@ and `field.exe` once on the `.mod` it wrote; the field is `field.exe`'s `.shd`
 with the package's conventions applied (the overall −1 against Scooter's
 Hankel path, the `1/ρ(z_s)` that `EvaluateMod.f90:34` leaves out) and nothing
 else. No second solve checks, diagnoses or replaces the binary's answer. The
-only further launches obtain the binary's own answer after it stopped: a band
-deck runs again without the bins it stopped on, and a bin the deck left
-without a field is solved on a deck of its own. Judging the result is the
+only further launches are the ones the engine forces after it stopped: a band
+deck runs again without the bins it stopped on, because `field.exe` cannot
+read a mode file holding a zero-mode record. Judging the result is the
 user's; this section gives what theory says about reading it, and how to
 check it.
 
@@ -854,21 +862,21 @@ up to 130 dB quieter at 26 Hz.
 - *A band's bins with no mode.* A multi-frequency `.mod` holding a zero-mode
   record cannot be read by `field.exe`, so the band deck runs again without
   each bin the binary stopped on (one extra solve per such bin) and without
-  the bins whose table it printed empty. A bin above the first summed one
-  that the deck left without a field (no level at any receiver, or not
-  summed) is solved again on a deck of its own — krakenc kept only a
-  579 m/s root at 35 Hz on a 31-1999 Hz deck over sand, zeroed its
-  eigenvector (an empty sum), and solved the bin alone;
-  `result.run_settings.notes` names the bins solved that way. Every bin the
-  binary found no mode at, wherever it sits in the band, is `NaN` in H(f),
+  the bins whose table it printed empty. A bin `field.exe` summed to zero at
+  every receiver keeps that answer — no energy, the 600 dB floor in dB
+  views — and one `NumericsWarning` names those frequencies: krakenc kept
+  only a 579 m/s root at 35 Hz on a 31-1999 Hz deck over sand and zeroed its
+  eigenvector when inverse iteration failed (`krakenc.f90:708-711`, named in
+  its `.prt` warning, which the run relays); solving such a frequency on its
+  own is your choice. Every bin the binary found no mode at, wherever it sits in the band, is `NaN` in H(f),
   listed in `result.no_mode_bins` and named in one `ValidityWarning`; every
   synthesis from that H(f) — a `TIME_SERIES` run, `impulse_response`,
   `to_time_trace`, `synthesize_time_series`, `sound_exposure_level`,
   `peak_sound_pressure_level` — takes them as zero, the empty modal sum
-  (krakenc over sand, 0.5-60 Hz: its search keeps spurious roots at 0.5
-  and 1 Hz and none at 41 bins above them, all zero in a synthesis). A bin
-  whose own solve sums no field either keeps the deck's and is named in a
-  `NumericsWarning`. A band with no bin left is refused.
+  (krakenc over sand, 0.5-60 Hz: its band deck keeps no mode at 32 bins and
+  spurious roots `field.exe` sums to zero at 13 more, all zero in a
+  synthesis). A band
+  with no bin left is refused.
 - *Every mode faster than the seabed.* Where every mode the binary kept is
   faster than the bottom half-space's compressional speed — a fluid
   half-space's as its `.mod` records it (`kraken.f90:602-605`), an elastic
@@ -967,7 +975,14 @@ not finish in 240 s (rigid, 50 Hz), or kept no mode (vacuum, 200 Hz).
 
 - *Vary `n_mesh`* (0, then two and four times the mesh the run used, from
   `run_settings(...).engine`): a sum that moves with the mesh at the same
-  wavenumbers has eigenvectors that have not converged (above).
+  wavenumbers has eigenvectors that have not converged (above). krakenc's
+  own mesh refinement tests convergence on one root only, mode
+  `KEY = 2·M/3 + 1` of the `M` it found (`krakenc.f90:273`, stopping when
+  `Error·1000·RMax < 1`, `:82`), so an interface root it does not test can stay
+  unconverged on the automatic mesh: on the Jensen et al. §4.10.1 guide
+  (cp 1800 / cs 600 m/s, 20 Hz) the two roots make `KEY` the water mode, and
+  the Scholte root on the automatic mesh was 6.7e-5 1/m short of the
+  converged one — 13.4° of phase over 3.5 km.
 - *Vary the window.* A mode at the edge of a pinned `c_low` / `c_high` can
   fall out of it — kraken.exe counts its modes on its coarsest mesh,
   where they are slower than the speed it reports (30 m of 1500 m/s water
@@ -1046,12 +1061,28 @@ sum and needs none — the modes do not depend on the source depth — so a
 multi-depth `Source` returns one `Modes` whose `source_depths` lists every
 depth, where `Modes.excitation(source)` reads the shapes.
 
+**A band longer than field.exe reads whole runs in blocks.** field.exe holds at
+most `MaxNfreq = 1000` frequencies (`KrakenField/field.f90:24`, its
+`freqVec( MaxNfreq )` at :164), so a `BROADBAND` / `TIME_SERIES` band longer
+than that runs as the fewest decks of at most 1000 contiguous frequencies,
+their sizes within one of each other, each solved by the modes binary and
+summed by field.exe; the fields are joined in frequency order into one result,
+and one notice states the number of field.exe passes. Every deck carries the
+band's own settings (`n_mesh`, window, tabulation depths), and the modes
+binary solves each frequency of a deck on its own (`Kraken/kraken.f90:56-118`),
+so the values are those of one deck: measured bit for bit on a 41-bin band cut
+into three decks, on kraken and krakenc. `run_settings.engine.launches` lists
+one launch per deck. A `TIME_SERIES` record the run estimates
+([results guide](../guide/results.md)) goes past 1000 bins the same way.
+
 **`compute_modes` on a range-dependent environment solves one profile.** Modes
 are a stratified concept, so the modes path reduces each range-dependent
 quantity by the `collapse=` method you set for it, else by the package
-defaults (seabed: track median; bathymetry: deepest point; SSP and surface:
-`r = 0`), as every stratified engine does, and warns, naming what each was
-reduced by. `collapse={'bottom_range': 'r0', 'bathymetry': 'r0'}` takes the
+defaults (SSP: track mean, as on every engine that solves one profile;
+seabed: track median; bathymetry: deepest point; surface: `r = 0`;
+[collapse policy](../guide/environment.md#7-collapse-policy)), and warns,
+naming what each was reduced by.
+`collapse={'bottom_range': 'r0', 'bathymetry': 'r0', 'ssp': 'r0'}` takes the
 source's column. Only the *field* path segments.
 
 **Adiabatic mode theory is not reciprocal.** Swapping source and receiver depth
@@ -1065,9 +1096,11 @@ not remove it. The same swap on a range-independent channel reproduces to
 computes TL once and reuses it in both directions, compute it in the direction
 you actually need.
 
-**`field.exe` sometimes exits non-zero on a successful run.** That is a known
-Fortran teardown issue upstream; uacpy warns and reads the `.shd` anyway. A
-*missing* `.shd` is a real failure and raises.
+**`field.exe` sometimes exits non-zero on a successful run.** When its
+`.prt` holds the "Field completed successfully" line, which `field.f90:240`
+writes after closing the `.shd` and as its last statement, only the program's
+exit can have failed; uacpy then warns and reads the `.shd` anyway. Without
+that line, or with a *missing* `.shd`, the run is a real failure and raises.
 
 Kraken's measured agreement with closed forms and the published benchmarks, and its known limits there, are on the [validation page](validation.md).
 
@@ -1075,8 +1108,8 @@ Kraken's measured agreement with closed forms and the published benchmarks, and 
 
 ## 8. References
 
-- Porter, M. B., *The KRAKEN Normal Mode Program*, 2001 — vendored at
-  [`docs/other/KrakenNormalModeProgram_2001.pdf`](../other/KrakenNormalModeProgram_2001.pdf).
+- Porter, M. B., *The KRAKEN Normal Mode Program*, SACLANT Undersea Research
+  Centre, 17 May 2001 — the program's manual.
 - Porter, M. B. & Reiss, E. L., "A numerical method for ocean-acoustic normal
   modes", *JASA* 76(1), 1984 — the finite-difference algorithm.
 - Porter, M. B. & Reiss, E. L., "A numerical method for bottom-interacting

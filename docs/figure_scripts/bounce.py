@@ -27,7 +27,6 @@ GRID = dict(c_low=1400.0, c_high=1e9, rmax=10_000.0)
 # BOUNCE reads no source or receiver geometry. A Receiver is still required by
 # the uniform ``run()`` signature — it is consulted only for ``range_max``,
 # which ``rmax`` above has already pinned.
-PROBE = uacpy.Receiver(depths=50.0, ranges=10_000.0)
 
 WATER_SPEED = 1500.0
 
@@ -45,7 +44,7 @@ def seabed(bottom):
 def reflection(bottom, frequency=200.0):
     """Plane-wave reflection coefficient of ``bottom`` at ``frequency``."""
     source = uacpy.Source(depths=25.0, frequencies=frequency)
-    return Bounce(**GRID).run(seabed(bottom), source, PROBE)
+    return Bounce(**GRID).compute_reflection(seabed(bottom), source)
 
 
 def reflection_coefficient():
@@ -75,7 +74,7 @@ def attenuation_ladder():
             sound_speed=1650.0, density=1.9, attenuation=alpha,
         ))
         rc.plot(ax=ax, label=f'α = {alpha:g} dB/λ', linestyle=style, lw=1.6)
-    theta_c = uacpy.acoustics.critical_angle(1650.0, WATER_SPEED)
+    theta_c = uacpy.acoustics.critical_angle_deg(1650.0, WATER_SPEED)
     ax.axvline(theta_c, color='0.35', lw=1.0,
                label=f'critical angle {theta_c:.1f}°')
     ax.set_xlim(0.0, 90.0)
@@ -99,13 +98,14 @@ def material_presets():
     names = ['clay', 'silt', 'sand', 'gravel', 'limestone', 'granite']
     fig, ax = plt.subplots(figsize=WIDE)
     for i, name in enumerate(names):
-        bottom = uacpy.BoundaryProperties.from_preset(name)
+        bottom = uacpy.BoundaryProperties.from_preset(name, elastic=False)
         rc = reflection(bottom)
         colour = f'C{i}'
         rc.plot(ax=ax, label=f'{name} ({bottom.sound_speed:.0f} m/s)',
                 color=colour, lw=1.6)
-        if bottom.sound_speed > WATER_SPEED:
-            theta_c = uacpy.acoustics.critical_angle(bottom.sound_speed, WATER_SPEED)
+        # The table's own critical angle; NaN under a slower seabed
+        theta_c = rc.critical_angle_deg
+        if np.isfinite(theta_c):
             ax.plot([theta_c], [np.interp(theta_c, rc.angles_deg, rc.magnitude)],
                     'o', color=colour, ms=5.0)
     ax.set_xlim(0.0, 90.0)
@@ -127,7 +127,7 @@ def shear_loss():
     radiates a shear wave the fluid approximation cannot know about, and the
     reflection coefficient drops accordingly.
     """
-    fluid = uacpy.BoundaryProperties.from_preset('granite')
+    fluid = uacpy.BoundaryProperties.from_preset('granite', elastic=False)
     elastic = uacpy.BoundaryProperties.from_preset('granite', elastic=True)
 
     fig, (ax_r, ax_p) = plt.subplots(2, 1, figsize=(9.0, 6.4), sharex=True)
@@ -138,8 +138,8 @@ def shear_loss():
         rc.plot(ax=ax_p, value='phase', label=label, linestyle=style,
                 lw=1.6, title='')
 
-    theta_s = uacpy.acoustics.critical_angle(elastic.shear_speed, WATER_SPEED)
-    theta_p = uacpy.acoustics.critical_angle(elastic.sound_speed, WATER_SPEED)
+    theta_s = uacpy.acoustics.critical_angle_deg(elastic.shear_speed, WATER_SPEED)
+    theta_p = uacpy.acoustics.critical_angle_deg(elastic.sound_speed, WATER_SPEED)
     for ax in (ax_r, ax_p):
         ax.axvline(theta_s, color='0.35', lw=1.0,
                    label=f'shear critical {theta_s:.0f}°')
@@ -160,9 +160,9 @@ def shear_loss():
 
 def layered_stack():
     """A thin sediment layer turns a smooth mirror into an interference filter."""
-    bare = uacpy.BoundaryProperties.from_preset('granite')
+    bare = uacpy.BoundaryProperties.from_preset('granite', elastic=False)
     stack = uacpy.SeabedColumn.from_presets(
-        layers=[('sand', 8.0)], halfspace='granite')
+        layers=[('sand', 8.0)], halfspace='granite', elastic=False)
 
     fig, (ax_r, ax_p) = plt.subplots(2, 1, figsize=(9.0, 6.4), sharex=True)
     for bottom, label, style in [(bare, 'bare granite', '--'),
@@ -195,9 +195,8 @@ def frequency_dependence():
     """
     env, _, _ = layered_elastic()
     freqs = np.linspace(100.0, 2000.0, 72)
-    tables = [Bounce(**GRID).run(env, uacpy.Source(depths=25.0,
-                                                   frequencies=float(f)),
-                                 PROBE)
+    tables = [Bounce(**GRID).compute_reflection(
+                  env, uacpy.Source(depths=25.0, frequencies=float(f)))
               for f in freqs]
     rc = uacpy.ReflectionCoefficient.stack(
         tables, angles_deg=np.linspace(0.0, 90.0, 601))

@@ -90,8 +90,9 @@ There is no `Field.dtype` — the storage axis is read off `.data.dtype`, or as
 the boolean `.is_complex`.
 
 Bellhop's `COHERENT_TL` hands back complex pressure — `unit='Pa'`, as the
-one-line summaries above show. `.to_dB()` is the step that moves it onto the dB
-side of the `.unit` axis:
+one-line summaries above show: the pressure re a unit source, 1 Pa at 1 m
+([Units & Conventions](../../DOCUMENTATION.md#15-units--conventions)).
+`.to_dB()` is the step that moves it onto the dB side of the `.unit` axis:
 
 ```python
 >>> tl_dB = result.to_dB()
@@ -109,13 +110,13 @@ in `.coords`, as a `time` or `frequency` entry.
 |---|---|---|---|---|
 | complex | a `frequency` axis | `'pressure'` | `'Pa'` | `H(f)` |
 | real | a `time` axis, synthesised with a source | `'pressure'` | `'Pa'` | `p(t)` |
-| real | a `time` axis, `impulse_response(fs)`, `to_time_trace(sample_rate=fs)` with no waveform | `'impulse_response'` | `'1/s'` | band-limited impulse response `h(t)` |
+| real | a `time` axis, `impulse_response(sample_rate=fs)`, `to_time_trace(sample_rate=fs)` with no waveform | `'impulse_response'` | `'1/s'` | band-limited impulse response `h(t)` |
 | complex | neither | `'pressure'` | `'Pa'` | complex pressure `p` |
 | real | neither | `'pressure'` | `'dB'` | transmission loss, dB |
 
 Real data alone does not mean dB — a time trace is linear, which is why
 `.unit` consults the axes too. The one row that is tagged rather than derived
-is the impulse response: `impulse_response(fs)` (and `to_time_trace` with no
+is the impulse response: `impulse_response(sample_rate=fs)` (and `to_time_trace` with no
 waveform, one cell of it) returns `Σ H(f)·e^{2πift}·Δf`, a pressure ratio re
 the unit source times hertz, so per second; with a source waveform the trace
 is the received pressure `p(t)`.
@@ -207,7 +208,7 @@ cell, and a 1-D cut of either draws its value axis downward.
 
 The consequence worth internalising: **operations that change the dtype or the
 axes change what the field is**. `pressure.to_dB()` moves `Pa` to `dB`.
-`H.at(frequency=300)` drops the frequency axis. `H.impulse_response(fs)`
+`H.at(frequency=300)` drops the frequency axis. `H.impulse_response(sample_rate=fs)`
 returns to the time domain. You never declare any of it.
 
 ### Canonical layouts
@@ -218,13 +219,13 @@ uses the same order: `source_depth → depth → range → frequency` (or `time`
 | `coords` | `.unit` | Produced by |
 |---|---|---|
 | `{depth, range}`, complex | `Pa` | `COHERENT_TL` from every field model |
-| `{depth, range}`, real | `dB` | Kraken `INCOHERENT_TL`, OAST `COHERENT_TL`, any `.to_dB()` |
+| `{depth, range}`, real | `dB` | every engine's `INCOHERENT_TL`, Bellhop's `SEMICOHERENT_TL`, OAST `COHERENT_TL`, any `.to_dB()` |
 | `{depth, range, frequency}` | `Pa` | `BROADBAND` |
 | `{depth, range, time}` | `Pa` | `TIME_SERIES` (natively from [SPARC](../models/sparc.md)) |
 | `{time}` | `Pa` | `to_time_trace(...)` on one cell, with a `source_waveform` |
 | `{time}` | `1/s` | `to_time_trace(...)` on one cell with no waveform — the impulse response, `kind='impulse_response'` |
-| `{depth, range, time}` | `1/s` | `Field.impulse_response(fs)`, `Arrivals.impulse_response(fs)` — every cell's `h(t)`, on the reduced time `t − r/c` (`.reduction_speed`) by default; `.apply(source_waveform=…, sample_rate=…)` turns it into `p(t)` in `Pa` |
-| `{depth, range, frequency}`, complex | `Pa·s` | `.to_transfer_function()` of a pressure trace — the received spectrum `S(f)·H(f)`, not `H` (an impulse response's transform is `H`, in `Pa`); `.broadband_loss()` refuses it, its band mean carrying the source spectrum |
+| `{depth, range, time}` | `1/s` | `Field.impulse_response(sample_rate=fs)`, `Arrivals.impulse_response(sample_rate=fs)` — every cell's `h(t)`, on the reduced time `t − r/c` (`.reduction_speed`) by default; `.apply(source_waveform=…, sample_rate=…)` turns it into `p(t)` in `Pa` |
+| `{depth, range, frequency}`, complex | `Pa·s` | `.to_transfer_function()` of a pressure trace — the received spectrum (source spectrum × channel transfer function), not `H` (an impulse response's transform is `H`, in `Pa`); `.broadband_loss()` refuses it, its band mean carrying the source spectrum |
 | `{source_depth, depth, range}` | `Pa` | a run over a multi-depth `Source` (§5), summed by `.superpose()`; the replica bank of [matched-field processing](sonar.md) (`replica_bank` returns a `Replicas`) |
 
 Every row but the impulse response is `kind='pressure'`; a model producing
@@ -250,7 +251,7 @@ still a function of. `pinned` is the running record of where you are standing.
 |---|---|---|
 | `.at(depth=60.0)` | nearest **stored sample** to the label | no |
 | `.isel(depth=0)` | positional index (negatives allowed) | no |
-| `.eval(depth=60.0, method='linear')` | interpolated onto the label | **yes** |
+| `.eval(depth=60.0, method='linear')` | interpolated onto the label (plain arrays: `uacpy.acoustics.resample_along_axis`) | **yes** |
 | `.max()` | the loudest cell, every axis at once | no |
 | `.loudest_along('depth')` | per remaining point, the loudest sample along one axis (largest level, least loss, largest `|p|`); a Field over the other axes, no-energy marker kept where all are silent | no |
 
@@ -462,9 +463,9 @@ range, time)` for traces. Bellhop and Kraken write every depth into one deck
 in their TL modes, and so does Scooter in `COHERENT_TL`; the other modes and
 engines run once per depth inside `run()` and join the fields. A `TIME_SERIES` run puts
 every depth on one time axis: an engine that opens each depth's record just
-before that depth's earliest arrival (Bellhop) runs every depth again at the
-earliest of those starts, and `run_settings.notes` says so — pass `t_start=`
-to choose the start yourself.
+before that depth's earliest arrival (Bellhop) sums every depth's own
+arrivals again at the earliest of those starts, with no second launch, and
+`run_settings.notes` says so — pass `t_start=` to choose the start yourself.
 
 `field.superpose()` adds the sources' complex pressure — the elements of one
 array, driven with a fixed relative phase — and `superpose(coherent=False)`
@@ -479,9 +480,9 @@ of one are refused.
 
 Either total keeps transmission loss's reference — one unit source at 1 m —
 so the array's gain sits inside the number and the map is captioned *Total
-level*, not TL. Give the `Source` a `source_level_dB=` and
+propagation loss (dB re 1 source @ 1 m)*, not TL. Give the `Source` a `source_level_dB=` and
 `total.at_source_level()` returns an absolute received level instead, in dB
-re 1 µPa, which carries no such ambiguity. See example 40.
+re 1 µPa², which carries no such ambiguity. See example 40.
 
 ![One Field over source_depth, one panel per depth](figures/results_stack.png)
 
@@ -592,7 +593,7 @@ These methods turn it into time:
 |---|---|---|
 | `.to_time_trace(depth=…, range=…, sample_rate=…)` | one `(depth, range)` cell | `Field`, `coords={'time'}` (`{'source_depth', 'time'}` for a multi-depth field: each source's trace) — that cell's `impulse_response`, or with `source_waveform=` its `synthesize_time_series`, at exactly `sample_rate` on absolute time |
 | `.synthesize_time_series(source_waveform=…, sample_rate=…, t_start=None)` | a source waveform | `Field`, `coords={'depth', 'range', 'time'}` — every cell convolved on the circular `1/Δf` record, at exactly `sample_rate`; `t_start='reduced'` gives each range its own record on the reduced time `t − r/c` |
-| `.impulse_response(sample_rate, t_start='reduced')` | a rate | `Field` of `kind='impulse_response'` (1/s) on `(depth, range, time)` — every cell's `h(t)` at exactly that rate, each range on its own reduced-time record (`.reduction_speed` holds `c`); a number or `None` puts every range on one shared record, with a warning when the range span takes longer to cross than the record lasts |
+| `.impulse_response(*, sample_rate, t_start='reduced')` | a rate | `Field` of `kind='impulse_response'` (1/s) on `(depth, range, time)` — every cell's `h(t)` at exactly that rate, each range on its own reduced-time record (`.reduction_speed` holds `c`); a number or `None` puts every range on one shared record, with a warning when the range span takes longer to cross than the record lasts |
 | `.apply(source_waveform=…, sample_rate=…)` on that impulse response | a waveform of any length | `Field` of `kind='pressure'` — the linear convolution, `N + M − 1` samples; one range comes back on absolute time |
 | `.truncate_response(duration, *, origin='peak', window='boxcar')` | a pulse length | `Field`, same coords — `H(f)` with its impulse response cut to what a pulse that long can overlap. `H(f)` as a model returns it is the **continuous-wave** answer, every path at once; two copies of a `T`-long pulse interfere only where they overlap, so arrivals more than `T` apart arrive separately and do not add. The window reaches `duration` **either side** of the origin. Works on any model's `H`, which is the point — a wave model has no paths to drop, so it has to be found in the response. Warns when the response is still live in the half of the `1/Δf` record furthest from the window, a sign of a fold (which cannot be told from an early arrival); a path just past the record's end folds near the origin and is not seen, so size the grid from the arrivals (`Arrivals.synthesis_band`) |
 
@@ -606,7 +607,8 @@ The model-level one is `RunMode.TIME_SERIES` with `source_waveform=`
 and `sample_rate=` runs the solver straight to `p(t)` on Bellhop, Kraken,
 Scooter, RAM, SPARC, OASP and OASSP — see
 [example 19](../../uacpy/examples/example_19_broadband_comparison.py), which
-reconstructs a chirp at one receiver across eight solvers.
+turns eight solvers into time traces at one receiver, Bellhop also through a
+chirp.
 
 Use `to_time_trace` when you already hold an `H(f)` — from a `BROADBAND` run
 you made for the level maps above, say — and want a receiver's waveform out
@@ -633,7 +635,7 @@ model solves. The impulse response does not: it needs the record to hold the
 convolution:
 
 ```python
-ir = H.impulse_response(fs)                       # every cell's h(t) at fs
+ir = H.impulse_response(sample_rate=fs)                       # every cell's h(t) at fs
 rx = ir.at(depth=60.0, range=2000.0).apply(source_waveform=recording,
                                            sample_rate=fs)
 ```
@@ -679,6 +681,28 @@ Bellhop arrivals at 3 kHz), with 33 ms of rms delay spread, it chose
 10 Hz would have given 100 ms and folded 18 of the 34 arrivals back onto the
 early trace.
 
+**On a range grid, budget the record you will synthesise.** By default the
+grid holds one record every cell shares (`t_start=None`, as
+`Field.synthesize_time_series` places it), so it spans the travel time across
+the section. `Field.impulse_response` gives each range its own record on the
+reduced time `t − |r|/c` instead — the "running" time window of Jensen et al.
+(*Computational Ocean Acoustics*, sect. 8.2.1.3, eq. 8.15) — and needs only
+each range's dispersion. Ask for that budget with the speed the field will be
+reduced by (its `reduction_speed`: for Bellhop the environment's fastest water
+sound speed):
+
+```python
+f = arrivals.synthesis_band(bandwidth=200.0, fc=1000.0,
+                            t_start='reduced', reduction_speed=1500.0)
+```
+
+Ten ranges 1-10 km with three paths 0, 10 and 30 ms after `r/1500` take 1449
+frequencies shared, 13 reduced: the window holds every path's `τ − |r|/c` from
+the reduced origin on, plus the lead the record opens before `|r|/c`. On plain
+arrays it is `acoustic_signal.synthesis_band(delays, powers, …,
+t_start='reduced', reduction_speed=c, ranges=r)`, `r` each arrival's receiver
+range.
+
 **Add the pulse yourself.** That default budgets the *arrivals* only, so a
 20 ms pulse through a 2.7 ms channel can be handed a 5 ms record —
 `synthesis_band` stays silent because the arrivals do fit, and the synthesis
@@ -696,11 +720,12 @@ Several times over, not a token factor: the pulse has to fit *and* the band
 edge's precursor needs somewhere to sit; example 45 budgets 6×.
 
 **Two routes to a received signal, and they are not identical.** The wave
-route above keeps `H(f)` across the band. The path route —
-`Arrivals.channel_taps` / `acoustic_signal.simulate_reception` — freezes the
-arrival amplitudes at one carrier, which is the tap model's narrowband
-assumption, so the two differ wherever the arrival amplitudes change across
-the signal's band. For modem work `Arrivals.channel_regime(symbol_rate)` says
+route above keeps `H(f)` across the band. The tap route —
+`Arrivals.channel_taps` — freezes the arrival amplitudes at one carrier, which
+is the tap model's narrowband assumption, so the two differ wherever the
+arrival amplitudes change across the signal's band. (The arrival family,
+`Arrivals.synthesize_time_series` and `acoustic_signal.simulate_arrival_reception`,
+does not: it applies each arrival's absorption at every frequency.) For modem work `Arrivals.channel_regime(symbol_rate)` says
 which regime you are in (the channel above: frequency-selective, 33 ms of
 spread = 65 symbols at 2 kBd).
 
@@ -719,11 +744,15 @@ returns every bin up to Nyquist, but a trace synthesised from a 100–995 Hz
 field supports nothing outside that — the rest are the synthesis's own edges,
 and returning them would invent data. The band comes from the Field's
 identity, or from `band=`. A trace synthesised from a grid — every
-`impulse_response`, `to_time_trace` and `synthesize_time_series` result —
-comes back at exactly
-that grid's frequencies, also when the grid does not start on a multiple of
-`Δf` (every default BROADBAND grid) and its lines fall between the record's
-`rfft` bins.
+`impulse_response`, `to_time_trace` and `synthesize_time_series` result, the
+trace carrying the band it was synthesised on — comes back at exactly that
+grid's frequencies when `sample_rate` is a whole multiple of the grid's
+spacing `Δf`, also when the grid does not start on a multiple of `Δf` (every
+default BROADBAND grid) and its lines fall between the record's `rfft` bins.
+At any other `sample_rate` the record holds the next whole number of samples
+above `sample_rate/Δf`, its `rfft` bins are not the grid's lines, and the
+transform returns those bins inside the band — leaked values, not `H` — with
+a warning.
 
 The result is a complex `['…', 'frequency']` Field, so
 `plot_transfer_function`, `broadband_loss` and `truncate_response` all take
@@ -732,7 +761,20 @@ round trip closes to 7e-16 with the default `window='boxcar'` and differs
 visibly with the window on, which is the window working, not the transform
 failing.
 
-The method is a wrapper: the transform, the `t0` rotation and the band cut are
+From a pressure trace (unit `'Pa'`) the transform is the received spectrum,
+source spectrum × channel transfer function, a density in `'Pa·s'` — not
+`H`. It carries the source, so it is no loss: its dB view is its level,
+`+20·log10|x|` re 1 Pa·s, and `x.plot()` draws it upward captioned "Received
+spectrum level (dB re 1 Pa·s)". Every route that reads a field as a
+transmission loss refuses it. `.tl`, `.to_dB()`, `.at_source_level()` (which
+would count the source twice) and `.superpose(coherent=False)` name
+`x.plot(value='dB')` and `20*np.log10(abs(x.data))` instead; `.broadband_loss()`,
+whose band mean would carry the source spectrum, names the routes to `H`:
+transform an impulse response (`impulse_response(...).to_transfer_function()`
+is `H`), or give the source to the model's `H` with `source_spectrum=` or
+`source_waveform=`.
+
+The method is a wrapper: the transform, the `t_start` rotation and the band cut are
 [`transfer_function_from_impulse_response`](signal.md#61-going-back-h--h),
 which you can call on your own arrays. What the Field adds is the axis
 bookkeeping, the band read off its identity, the metadata, and the `dt` that
@@ -840,7 +882,7 @@ sel = H.sound_exposure_level(source_waveform=tone_burst(40e3, 800, sample_rate=f
 
 There is **no source-level argument** — the level rides on the waveform's
 amplitude, because `synthesize_time_series` reproduces the source waveform
-where `H` is unity. For a source level `SL` in dB re 1 µPa at 1 m:
+where `H` is unity. For a source level `SL` in dB re 1 µPa² m²:
 
 ```python
 unit = waveform / np.sqrt(np.mean(waveform ** 2))
@@ -888,7 +930,7 @@ waveform's own rate, the trace a recorder at that rate holds.
 Its band window defaults to `'boxcar'` (no taper), as `synthesize_time_series`'s
 does, because a window removes energy the integral is defined to count: a
 5-cycle 500 Hz burst over a 25 Hz–4 kHz band reads 52.675 dB flat and
-35.676 dB with a Hann, 17 dB light, purely because 500 Hz sits low in the
+35.572 dB with a Hann, 17 dB light, purely because 500 Hz sits low in the
 band. A band narrower than the waveform costs the SEL the energy outside it,
 and the warning `sound_exposure_level` gives then states the band's share of
 the waveform's energy ("the band holds 91.5 % ..., -0.39 dB"); widen the band
@@ -944,7 +986,38 @@ Acoustics*, sect. 8.2.1.3) — below the water speed at the Airy phase (sect.
 2.4.5.2), and not known to the Field — so a quiet record can still cut a slower
 modal tail or a steep bottom-bounce multiple. `t_start=` replaces that placement, on `impulse_response` /
 `to_time_trace` / `synthesize_time_series` and on a model's `TIME_SERIES` run
-alike. The span check times the receiver ranges with `surface` (else
+alike. On a model's `TIME_SERIES` run with `output_duration` unset, the IFFT
+engines (Kraken, Scooter, RAM, OASP, OASSP) run once on a record estimated from
+the inputs. Its base is the record that holds the arrivals the inputs bound: it
+opens just before the nearest receiver range at the fastest speed of the
+waveguide (Jensen et al., sect. 8.2.1.3, eq. 8.15, `t_min ≤ r/c_max`) and
+reaches the farthest range at the slowest speed, plus the pulse. That bound is
+the slowest straight path. The modes' group velocity falls below the water
+speed at the Airy phase, "the so-called Airy phase forming the tail of a
+transient modal arrival" (sect. 2.4.5.2), and Jensen et al. size the window by
+that minimum (eq. 8.16), which is known only after the mode computation. At
+short range, "the steep bottom and surface-bounce signals and their multiples
+will constitute the 'tail' of the signal", and "the time window is best
+determined by trial and error, i.e. by increasing T until a stable result is
+obtained" (sect. 8.2.1.3). The record is three times that bound
+(`models._band.ARRIVALS_RECORD_FACTOR`, uacpy guidance), a factor chosen by
+measurement: one run on it held the response, with no fold warning, in 58 of
+63 cases (Kraken, Scooter, RAM and OASP; 100 m of water over sand, fluid and
+elastic, clay, silt, gravel, limestone and granite, a 200 m shelf and 1000 m of
+water over sand; 1 to 20 km; Ricker pulses at 50, 200 and 1000 Hz), for three
+times the solves of the bound alone. The five it did not hold are on Scooter,
+RAM and OASP: 1 km and 5 km in 1000 m of water at 50 Hz, and 1 km on the
+shelf at 200 Hz. Kraken runs a band past field.exe's 1000 frequencies as
+several field.exe decks, joined into one result
+([Kraken](../models/kraken.md)). `run_settings.time.output_duration` holds the
+record the result used and `output_duration_origin` says it was estimated; a
+`run_settings()` preview reports it with its solves. Where a record is short,
+the fold warning measured on the trace says so and names the
+`output_duration=` to pass: the estimate when the record in use is shorter,
+otherwise twice the record, the trial and error of sect. 8.2.1.3 being the
+caller's; a record an engine knob fixes (OASP's or OASSP's `n_time_samples`)
+gets that knob named instead. A record the caller set (`output_duration=`) is the record, passed
+as given. The span check times the receiver ranges with `surface` (else
 `waveguide_min`). `Field.synthesis_floor` is the FFT length the producer's own
 transform used (mpiramS's `Nsam`, OASP's `NX`, OASSP's `NT`), a record of the
 run; the synthesis sizes its own record from `sample_rate` and `Δf`. Both are
@@ -954,9 +1027,9 @@ refused.
 
 Other knobs: `window=` applies a spectral window across the whole band
 before the IFFT. It defaults to `'boxcar'`, no window, on every route
-(`None` takes that documented default too) — the received signal
-is `S(f)·H(f)` with no extra filter (Jensen et al., *Computational Ocean
-Acoustics*, sect. 8.2.1.1), whereas a Hann there costs 0.8–7.7 dB on
+(`None` takes that documented default too) — the received spectrum is the
+source spectrum times the channel transfer function, with no extra filter
+(Jensen et al., *Computational Ocean Acoustics*, sect. 8.2.1.1), whereas a Hann there costs 0.8–7.7 dB on
 ordinary pulses. A bare impulse response's hard band edges then ring
 (highest sidelobe 13 dB below the peak untapered, 32 dB with a Hann:
 Abraham, *Underwater Acoustic Signal Processing*, sect. 4.10 and 4.10.6), so
@@ -1097,14 +1170,14 @@ map with `event_duration=`:
 
 ```python
 from uacpy.acoustics import frequency_weighting
-from uacpy.units import knots_to_ms
+from uacpy.units import knots_to_mps
 
 f = np.asarray(H.coords['frequency'])                       # the BROADBAND grid
 density = 10 ** (150.0 / 10) * np.minimum(1.0, (100.0 / f) ** 2)  # µPa²/Hz at 1 m
 weighted = density * 10 ** (frequency_weighting(f, 'LF') / 10)
 loss = H.broadband_loss(source_spectrum=np.sqrt(density), weighting='LF')
 level = loss.at_source_level(10 * np.log10(np.sum(weighted) * (f[1] - f[0])))
-dt, speed = 1.0, knots_to_ms(10.0)
+dt, speed = 1.0, knots_to_mps(10.0)
 passage = level.track_exposure(np.arange(-5000.0, 5000.0, speed * dt),
                                closest_approach=np.linspace(20.0, 2000.0, 40),
                                event_duration=dt)
@@ -1147,7 +1220,7 @@ back into a solver, so they chain freely:
 
 | `Rays` | |
 |---|---|
-| `.rays` | list of dicts: `r`, `z` (metres), `launch_angle`, `n_top_bounces`, `n_bot_bounces` |
+| `.rays` | list of dicts: `r`, `z` (metres), `launch_angle_deg`, `n_top_bounces`, `n_bot_bounces` |
 | `.is_eigen` | `True` for an eigenray solve, set from the run type |
 | `.filter_by_bounces(kind=…, top=…, bot=…)` | `'direct'` / `'surface'` / `'bottom'` / `'both'`, or exact counts / `(lo, hi)` ranges |
 | `.window(launch_angle_deg=(lo, hi))`, `.first_n(n)`, `.filter(predicate)` | subsets |
@@ -1160,7 +1233,7 @@ a single point.
 
 | `Arrivals` | |
 |---|---|
-| `.arrivals` | list of dicts: `delay`, `amplitude`, `phase`, bounce counts, `source_angle`, `receiver_angle`, `kind`, cell indices — built from the table on each call |
+| `.arrivals` | list of dicts: `delay`, `amplitude`, `phase`, bounce counts, `source_angle_deg`, `receiver_angle_deg`, `kind`, cell indices — built from the table on each call |
 | `.by_receiver` | the nested `[source][depth][range]` cells `read_arr_file` builds, regrouped from the table on each call |
 | `.delays`, `.delays_imag`, `.amplitudes`, `.phases`, `.n_top_bounces`, `.n_bot_bounces`, `.kinds` | bulk read-only views of the table — `phases` is converted to **radians** |
 | `.receiver_depth`, `.receiver_range` | the receiver (m) each arrival reaches; `.n_arrivals` the row count |
@@ -1172,9 +1245,9 @@ a single point.
 | `.at_receiver(receiver=None)` / `.plot(receiver=None)` | one receiver cell's arrivals, as `Arrivals`, and the stem plot of that channel; a multi-cell set needs `receiver=(depth, range)` and is refused without it, as every channel statistic below is. A cell nothing reaches is silent through every channel product — an empty `Arrivals`, zeros from `.transfer_function`, one zero tap from `.impulse_response` — while the statistics (spread, support, coherence bandwidth, regime, taps) refuse it: an empty profile has none |
 | `.rms_delay_spread(receiver=None)` | energy-weighted width of the arrival pattern (s) — how much the multipath smears a pulse, and far less tail-driven than `ptp(delays)`. Like every channel statistic below it is one receiver's: a multi-cell set needs `receiver=(depth, range)`, as `.transfer_function` does, because pooling cells would read the travel-time difference between receivers as spread |
 | `.energy_support(fraction=0.999, receiver=None)` | delay span holding that share of the energy (s) — the span a synthesis window has to cover, unmoved by a faint straggler the way `ptp(delays)` is |
-| `.synthesis_band(bandwidth=…, output_duration=…)` | frequency grid to synthesise these arrivals on — a record is `1/Δf` long, so the window, not the bandwidth, decides the spacing. State `output_duration` (seconds) or let it come from `energy_support`; anything left outside folds back onto the early trace, and it says so |
-| `.impulse_response(sample_rate, *, t_start='reduced', output_duration=None, band=None, receiver=None)` | every receiver's `h(t)` at exactly `sample_rate` as a `Field` of `kind='impulse_response'`: the real passband taps of `.transfer_function` on the record's own `rfft` grid — each path's received amplitude, phase and absorption at every frequency, never the geometric column — each range on its own record in reduced time `t − \|r\|/c`, `c` the fastest first arrival's `r/τ`, opening a margin before its first arrival; `.apply(source_waveform=…, sample_rate=…)` plays a signal of any length through it |
-| `.synthesize_time_series(source_waveform=…, sample_rate=…, output_duration=None, t_start=None)` | every receiver's received waveform on ONE clock, as a time-domain `Field` on `(depth, range, time)` (a paired grid's receivers on `range`), silent where nothing arrived: each arrival's absorbed, phase-rotated copy of the waveform at its delay — every cell's own reception (`simulate_arrival_reception`: the waveform and its Hilbert transform through the cell's in-phase and quadrature taps), placed on the shared window |
+| `.synthesis_band(bandwidth=…, output_duration=…, t_start=None, reduction_speed=None)` | frequency grid to synthesise these arrivals on — a record is `1/Δf` long, so the window, not the bandwidth, decides the spacing. State `output_duration` (seconds) or let it come from `energy_support`; anything left outside folds back onto the early trace, and it says so. `t_start='reduced', reduction_speed=c` budgets each range's own record on `t − |r|/c` (the `Field.impulse_response` default) instead of one shared record |
+| `.impulse_response(*, sample_rate, t_start='reduced', output_duration=None, band=None, receiver=None)` | every receiver's `h(t)` at exactly `sample_rate` as a `Field` of `kind='impulse_response'`: the real passband taps of `.transfer_function` on the record's own `rfft` grid — each path's received amplitude, phase and absorption at every frequency, never the geometric column — each range on its own record in reduced time `t − \|r\|/c`, `c` the fastest first arrival's `r/τ`, opening a margin before its first arrival; `.apply(source_waveform=…, sample_rate=…)` plays a signal of any length through it |
+| `.synthesize_time_series(source_waveform=…, sample_rate=…, output_duration=None, t_start=None, receiver=None)` | every receiver's received waveform on ONE clock, as a time-domain `Field` on `(depth, range, time)` (a paired grid's receivers on `range`; one cell with `receiver=(depth, range)`, as `impulse_response` takes it), silent where nothing arrived: each arrival's absorbed, phase-rotated copy of the waveform at its delay — every cell's own reception (`simulate_arrival_reception`: the waveform and its Hilbert transform through the cell's in-phase and quadrature taps), placed on the shared window, which on a range grid holds the travel time across the section — each range on its own reduced-time record is `arr.impulse_response(sample_rate=fs).apply(source_waveform=w, sample_rate=fs)` |
 | `.transfer_function(frequencies, *, receiver=None)` | `H(f) = Σ aᵢ(f)·e^{iφᵢ}·e^{−i2πfτᵢ}` as a single-cell broadband `Field`, with `aᵢ(f)` the received amplitude at each `f`: the absorption in `Im τ`, exact at `f0`, is scaled to each `f` by `.absorption` (the traced environment's absorption, stamped by Bellhop) — as `α(f)/α(f0)` for Thorp and Francois-Garrison, exact; linearly in `f` for a constant dB/λ law (exact), a Biological layer, a measured table or a hand-built list — the same expression `RunMode.BROADBAND` evaluates, reproduced to floating point. It exists separately because these arrivals can be **filtered first**: `arr.window(delay=(t0, t0 + T)).transfer_function(grid)` is the channel a `T`-long pulse sees, and which paths belong in the sum is a question about the signal, not about the channel |
 | `.channel_taps(symbol_rate, fc=…, sps=1, pulse=None)` | the arrivals as a modem's baseband channel: `ChannelTaps` whose `.taps[k]` is `Σ aᵢ·e^{iφᵢ}·e^{−i2πf_cτᵢ}·g(kT − τᵢ)` with `aᵢ` the received amplitude at the carrier and `g` the pulse — by default the raised cosine at `sps=1` (transmit pulse times matched filter: the channel at the decision instants) and the root-raised-cosine transmit half above it; `pulse='nearest'` bins to the nearest sample, exactly `comms.multipath_channel`. `comms.simulate_link(..., channel=taps)` takes the `sps=1` set; a multi-cell result needs `receiver=(depth, range)` |
 | `.coherence_bandwidth(convention=None, factor=None, receiver=None)`, `.channel_regime(symbol_rate, convention=…, factor=…, receiver=None)` | `1/(k·τ_rms)` with `k = 1` when unset — the convention APL-UW and Abraham state (APL-UW TR 9407 §II.7.b: the inverse of the delay spread measures the coherence bandwidth; Abraham §8.8.1: `W < 1/σ_t`). Rappaport's 0.5- and 0.9-correlation rules are the named options `'rappaport_0.5'` (`k = 5`) and `'rappaport_0.9'` (`k = 50`), and `factor=k` sets any other (refused together with a `convention`). The regime is the verdict for one symbol rate: signal bandwidth, coherence bandwidth, ISI in symbols, the convention used and `frequency_selective` — true when the symbol band is wider than the coherence bandwidth |
@@ -1190,8 +1263,10 @@ are read from it, so they cannot disagree.
 `.n_bot_bounces`, `.kinds` (the multipath class `'direct'` / `'surface'` /
 `'bottom'` / `'both'`, by the rule `Arrivals.kinds`, `filter_by_bounces(kind=)`
 and the ray-fan plot's colours use; on hand-built `Rays` or `Arrivals` that
-carry no `n_top_bounces` / `n_bot_bounces`, `.kinds` and `filter_by_bounces`
-are refused, as the class has no answer), `.lengths` (path length, m) and
+carry no `n_top_bounces` / `n_bot_bounces`, `.n_top_bounces`,
+`.n_bot_bounces`, `.kinds` and `filter_by_bounces` are refused, as the class
+has no answer, and `.to_dataframe()` has no count columns), `.lengths` (path
+length, m) and
 `.miss_distances` (m, NaN until a miss filter measures them), `.n_rays` and
 `len(rays)`; its
 `.to_dataframe()` is one row per ray, and `.to_xarray()` holds the polylines
@@ -1208,10 +1283,12 @@ Every result type answers the same calls, derived from the arrays it holds:
 | `.to_xarray()` / `Type.from_xarray(obj)` | labelled: every array on its named dimensions, every coordinate on its axis, each with its CF `units` |
 | `.to_netcdf(path)` | NetCDF of `to_xarray()`, complex data as real and imaginary parts on a trailing `_pfnc_complex` dimension (index 0 real, 1 imaginary): `netCDF4.Dataset(path, auto_complex=True)` (netCDF4 >= 1.7) reads it back as complex |
 | `Type.from_netcdf(path)` / `uacpy.Result.from_netcdf(path)` | the result `.to_netcdf` wrote, identity and components included; `Result.from_netcdf` reads any type, the class the file names |
-| `.to_dataframe()` | one row per record, for the tabular types: `Arrivals`, `Rays`, `Modes` (`mode`, `k_real`, `k_imag`, `phase_speed`, `group_speed`, `attenuation_dB_per_km`) and `ReflectionCoefficient` (long form); `df.attrs['units']` maps every column to its unit (`''` for a count, a label or a ratio); a gridded type refuses it and names `to_xarray()` |
+| `.to_dataframe()` | one row per record, for the tabular types: `Arrivals`, `Rays`, `Modes` (`mode`, `k_real`, `k_imag`, `phase_speed`, `group_speed`, `attenuation_dB_per_km`) and `ReflectionCoefficient` (long form); `df.attrs['units']` maps every column to its unit (`''` for a count, a label or a ratio); a gridded type refuses it and names `to_xarray()` — a TL table is `field.to_dB().to_xarray().to_dataframe(name='TL_dB')`, whose column xarray otherwise names after the field's `kind` (`pressure`), with no unit |
 
-The units are SI unsuffixed, angles in degrees, and each axis's unit is the
-one `uacpy.core.results.quantities.COORDINATE_UNITS` states.
+The units are SI unsuffixed; a degree angle carries `_deg` in a record key, a
+column or a coordinate as in an attribute (`launch_angle_deg`, `angle_deg`), and
+each axis's unit is the one `uacpy.core.results.quantities.COORDINATE_UNITS`
+states.
 
 ### Modes and reflection coefficients
 
@@ -1237,7 +1314,8 @@ mode at the interface `phi`, with which a mode continues as
 `uacpy.acoustics.modal_attenuation` (JKPS Eq. 5.176 over the normalisation of Eq. 5.169, the first-order
 perturbation) and `uacpy.acoustics.modal_field` (the asymptotic modal
 sum; `form='hankel'` sums the exact Hankel functions instead, as the
-`uacpy.analytic` reference fields do), so a mode set from another solver, a
+`uacpy.analytic` reference fields do, and holds near the source —
+`modes.modal_pressure_field(..., form='hankel')` passes it on), so a mode set from another solver, a
 file or an analytic waveguide reaches the same code. A source array's
 free-field pattern is on plain arrays too: `uacpy.acoustics.array_factor`
 (the point-source geometry) and `uacpy.acoustics.element_directivity` (a
@@ -1254,9 +1332,9 @@ p = modal_field(k, phi[z_s_index], phi_at_receivers, ranges)        # complex Pa
 
 The modal tables are on plain arrays as well:
 `modal_phase_speeds(k, frequency)` (`ω/Re k`, behind
-`Modes.phase_speeds`), `modal_grazing_angles(k, frequency,
+`Modes.phase_speeds`), `modal_grazing_angles_deg(k, frequency,
 sound_speed)` (`arccos(c/v)`, NaN for a mode evanescent at `c`, behind
-`Modes.grazing_angles`) and `modal_excitation(phi_at_sources, weights,
+`Modes.grazing_angles_deg`) and `modal_excitation(phi_at_sources, weights,
 directivity=None)` (`Σ wₙ φₘ(zₙ)`, times the element response, behind
 `Modes.excitation`). `uacpy.acoustics.medium_density_at(depth, tops,
 densities, bottom_depth, halfspace_density)` is the `ρ(z)` of a stack of
@@ -1283,7 +1361,7 @@ Similarly `uacpy.acoustics.hankel_transform` turns a wavenumber-domain
 `fieldsco.m`, not an FFT), and `wavenumber_taper` builds the `c_low`/`c_high`
 phase-speed window that decides which physics a spectral run keeps. Both
 work on any `G(k)`, not only on a `.grn` file's. On a `.grn` file, the
-`attenuation=` to undo at frequency `f_i` is `gf.contour_attenuation(f_i)`,
+`contour_attenuation=` to undo at frequency `f_i` is `gf.contour_attenuation(f_i)`,
 the value the `GreensFunction` transforms use: on a SCOOTER file that
 frequency's `Δk_i = k[1] − k[0]` of `gf.wavenumbers(f_i)` (0 when the header's
 `stabilizing_attenuation` is 0), since the header records the first
@@ -1299,7 +1377,12 @@ delta_k=…, rmax=…)` gathers the window, the period and that verdict in one
 
 `Modes` carries `k` (complex horizontal wavenumbers, shape `(n_modes,)`),
 `phi` (mode shapes, `(n_depths, n_modes)`) and `depths`. `n_modes` is derived
-from `len(k)`, so it can never desync. Beyond plotting it does real work:
+from `len(k)`, so it can never desync. `k` is in the Acoustics Toolbox's
+`e^(+iωt)` convention, where a mode decays as `Im k < 0`, so a modal sum
+written by hand over `modes.k` uses `e^(−i k_m r)`: the [Kraken
+page](../models/kraken.md#1-what-it-solves) writes the whole sum (× 4π for
+uacpy's 1 Pa at 1 m source, `ρ(z_s) = modes.media.density_at(z_s)`), and
+`Modes.modal_pressure_field` / `uacpy.acoustics.modal_field` compute it. Beyond plotting it does real work:
 `first_n(n)` trims `k` and `phi` together, `phase_speeds` gives
 `ω/Re(k)`, `group_speeds_between(other)` differences two nearby frequencies,
 `with_attenuation(alpha_dB_per_m, sound_speed_z=…)` applies a first-order
@@ -1325,7 +1408,13 @@ mask of the modes slower than that speed, trapped in the duct; a mode at or
 above it radiates into the seabed (Jensen et al., *Computational Ocean
 Acoustics*, sect. 2.4.5.1). It is `None` without a recorded seabed speed, and
 the repr counts the split: `8 modes (7 trapped, 1 above the 1800 m/s
-seabed)`.
+seabed)`. The count is of the roots the binary returned: near a mode's cut-off
+kraken.exe and krakenc can keep different roots, one trapped where the other
+has none ([Kraken §7](../models/kraken.md#7-gotchas), *Compare the
+binaries*). A root whose inverse iteration failed keeps its root and gets a
+zero shape from the binary ("zero out the errant eigenvector",
+`krakenc.f90:708-711`); the repr counts those too, `3 modes (3 trapped; 2 with
+zero shapes: inverse iteration failed)`, and `trapped` stays the roots'.
 
 `ReflectionCoefficient` holds `angles_deg` (grazing), `magnitude` and
 `phase` (radians), either 1-D or frequency-resolved (`is_broadband`). Its
@@ -1334,7 +1423,9 @@ seabed)`.
 keeps `angles_deg` as a length-1 axis, because the angle is this type's permanent
 abscissa. Two derived views save the hand
 arithmetic: `.coefficient` is the complex `R·exp(iφ)` (the package's
-travelling-wave phase, comparable with `reflection_coeff`), and `.dB` is the
+travelling-wave phase, in the Acoustics Toolbox's `e^{+iωt}` time convention —
+[Bounce](../models/bounce.md) states it — comparable with `reflection_coeff`),
+and `.dB` is the
 bottom loss `-20·log10 R` (negative for a transmission table with `R > 1`),
 which `rc.plot(value='loss')` draws.
 See [Bounce](../models/bounce.md).
@@ -1402,12 +1493,13 @@ Every result, gridded or sparse, carries the same identity surface:
 |---|---|---|
 | `model` | `str` | wrapper class that produced it — `'Bellhop'`, `'Kraken'`, `'RAM'` |
 | `backend` | `str` | the concrete binary that ran — `'cuda'`, `'krakenc'`, `'mpirams'` |
-| `model_source` | `ModelProvenance` or `None` | engine provenance: authors, licence, citation, URL. Drawn as the credit line on plots. |
+| `model_source` | `ModelProvenance`, a tuple of them, or `None` | engine provenance: authors, licence, citation, URL — a tuple of records for a result derived from several models (`tl_difference` of two runs). Drawn as the credit line on plots. |
+| `model_source_id` | `str`, a tuple of `str`, or `None` | read-only: the engine id(s) — the record's `id` when attached, else the id(s) a file recorded (`to_netcdf` writes it, `from_netcdf` reads it back; the record itself does not travel through a file). A reloaded result's figure credits its engine by it. |
 | `source_depths` | ndarray | source depths of the run, metres |
 | `frequencies` | ndarray or `None` | plural-only: 1-D, length ≥ 1. `f0` gives the scalar; `n_frequencies` the count. |
 | `phase_reference` | `str` or `None` | phase convention of a complex payload — below |
 | `run_mode` | `RunMode` or `None` | the mode of the model run the result came from, carried onto every result derived from it; an OAST `COHERENT_TL` field stores real dB and is still coherent. `None` for a result built by hand |
-| `source_level_dB` | `float` or `None` | the `Source`'s drive level, dB re 1 µPa at 1 m, which `Field.at_source_level()` applies when given no argument |
+| `source_level_dB` | `float` or `None` | the `Source`'s drive level, dB re 1 µPa² m², which `Field.at_source_level()` applies when given no argument |
 | `source_weights` | ndarray or `None` | the `Source` weights of a multi-depth run, one per source depth, which `Field.superpose()` applies by default; a selection keeps the weights of the depths it keeps, and one plane carries none |
 | `metadata` | `dict` | model-specific extras; it never holds an identity field, and a `metadata=` carrying `source_level_dB` or `source_weights` is refused |
 | `run_settings` | `RunSettings` or `None` | everything the run resolved: the knobs as given, every derived value, the frequency grid, the notices. `Model.from_run_settings(result.run_settings)` rebuilds the engine that repeats the run. It survives `to_dict` / `from_dict`, and `to_xarray` / `to_netcdf` write it as the JSON attribute `run_settings` that `from_xarray` / `from_netcdf` read back. `None` for a result built by hand |
@@ -1430,9 +1522,12 @@ normalises at the wrapper boundary and records the answer:
 | `'time_domain_native'` | the payload is already in time — `p(t)`, or `h(t)` from `impulse_response` | [SPARC](../models/sparc.md), and everything `impulse_response` / `to_time_trace` / `synthesize_time_series` returns |
 
 This is what lets one IFFT path serve every model. It also lets that path
-refuse work it cannot do: handing a `'time_domain_native'` field to the
-synthesis raises rather than inverting a spectrum that was never a travelling
-wave. `PhaseReference` subclasses `str`, so `result.phase_reference ==
+refuse work it cannot do: the transform of a `'time_domain_native'` trace is
+refused by the synthesis when it still carries what the synthesis would apply
+a second time — a received spectrum (`'Pa·s'`, the source spectrum on it) or
+the spectrum of a band-windowed trace (`synthesis_window` set) — while the
+transform of a bare impulse response (`'Pa'`, no window) is `H` and
+synthesises as a model's does. `PhaseReference` subclasses `str`, so `result.phase_reference ==
 'travelling_wave'` just works.
 
 ### `components` — the results a result was built from

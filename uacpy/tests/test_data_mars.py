@@ -415,7 +415,8 @@ def test_auto_chain_reaches_no_mars_request_outside_australia(monkeypatch,
         raise AssertionError(f"MARS issued a request: {url}")
 
     monkeypatch.setattr(seabed_mod, 'fetch_bottom_emodnet', no_emodnet)
-    monkeypatch.setattr(pelagic_mod, '_water_depth', lambda *a, **k: 5000.0)
+    monkeypatch.setattr(pelagic_mod, '_water_depth',
+                        lambda *a, **k: (5000.0, 'api'))
     monkeypatch.setattr(mars, 'http_get', boom)
     env = data.fetch_environment((43.2, 7.5), bathymetry=2000.0, ssp=1500.0,
                                  bottom_sources='auto')

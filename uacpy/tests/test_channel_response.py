@@ -538,6 +538,17 @@ class TestChannelResponseIsObtainableWithoutDrawingIt:
         with pytest.raises(ConfigurationError, match='shorter than the 37-tap'):
             channel_response(self._taps(), self.FS, nfft=8)
 
+    @pytest.mark.parametrize('nfft', [2048.5, 0.4, 0, -64, True, 'auto'])
+    def test_an_nfft_that_is_not_a_whole_bin_count_is_refused(self, nfft):
+        """Truncated by int() it would silently give another grid (2048.5
+        -> 2048 bins); the bin count is a whole number >= 1, as the sibling
+        sample counts are. A whole float is that number."""
+        with pytest.raises(ConfigurationError,
+                           match='not a whole number of frequency bins'):
+            channel_response(self._taps(), self.FS, nfft=nfft)
+        assert channel_response(self._taps(), self.FS,
+                                nfft=2048.0)[0].size == 2048
+
     def test_channel_taps_bring_their_own_rate(self):
         """A ChannelTaps sits at ``symbol_rate * sps`` samples per second,
         so it is transformed at that rate; a second rate is refused, and
@@ -589,14 +600,14 @@ class TestTheTwoDirectionsShareOneConvention:
         assert np.abs(H_back - ref).max() < 1e-12
 
     def test_a_started_record_carries_its_offset_out(self):
-        """``t0`` rotates the phase back; without it the modulus is right
+        """``t_start`` rotates the phase back; without it the modulus is right
         and the angle is not, which nothing but an interference notices."""
         fs, n = 2000.0, 512
         t0 = 0.125
         h = np.zeros(n)
         h[40] = 1.0
-        f_rot, H_rot = transfer_function_from_impulse_response(h, fs, t0=t0)
-        _f, H_raw = transfer_function_from_impulse_response(h, fs, t0=0.0)
+        f_rot, H_rot = transfer_function_from_impulse_response(h, fs, t_start=t0)
+        _f, H_raw = transfer_function_from_impulse_response(h, fs, t_start=0.0)
         assert np.abs(np.abs(H_rot) - np.abs(H_raw)).max() < 1e-12
         expected = H_raw * np.exp(-2j * np.pi * f_rot * t0)
         assert np.abs(H_rot - expected).max() < 1e-12
@@ -616,11 +627,11 @@ class TestABlockOfResponsesTransformsInOneCall:
 
     def test_each_cell_matches_the_same_cell_transformed_alone(self):
         block = self._block()
-        _f, H = transfer_function_from_impulse_response(block, FS, t0=0.02)
+        _f, H = transfer_function_from_impulse_response(block, FS, t_start=0.02)
         for i in range(2):
             for j in range(3):
                 _f1, H1 = transfer_function_from_impulse_response(
-                    block[i, j], FS, t0=0.02)
+                    block[i, j], FS, t_start=0.02)
                 assert np.array_equal(H[i, j], H1)
 
     def test_the_time_axis_need_not_be_last(self):
@@ -1063,9 +1074,31 @@ class TestAnArrivalGridSharesOneClock:
         with pytest.raises(ConfigurationError,
                            match=r"^received_amplitudes: (delays_imag|phases) "
                                  r"holds \d value\(s\) for 3 amplitude"):
-            received_amplitudes([1.0, 0.5, 0.2], imag, phases, 1000.0)
-        assert received_amplitudes([1.0, 0.5, 0.2], [0.0] * 3, [0.0] * 3,
-                                   1000.0).shape == (3,)
+            received_amplitudes(1000.0, [1.0, 0.5, 0.2], delays_imag=imag,
+                                phases=phases)
+        assert received_amplitudes(1000.0, [1.0, 0.5, 0.2],
+                                   delays_imag=[0.0] * 3,
+                                   phases=[0.0] * 3).shape == (3,)
+
+    def test_received_amplitudes_take_the_frequency_first_and_optional_columns(
+            self):
+        """The signature of arrival_transfer_function: the frequency first,
+        the Im tau and phase columns keyword-only and optional (None is
+        zeros: no absorption, zero phase)."""
+        import inspect
+        from uacpy.acoustic_signal import received_amplitudes
+        params = inspect.signature(received_amplitudes).parameters
+        assert list(params)[:2] == ['frequency', 'amplitudes']
+        assert all(params[name].kind is inspect.Parameter.KEYWORD_ONLY
+                   and params[name].default is None
+                   for name in ('delays_imag', 'phases'))
+        np.testing.assert_array_equal(
+            received_amplitudes(1000.0, [1.0, 0.5]),
+            received_amplitudes(1000.0, [1.0, 0.5], delays_imag=[0.0, 0.0],
+                                phases=[0.0, 0.0]))
+        np.testing.assert_allclose(
+            received_amplitudes(1000.0, [1.0, 0.5], phases=[0.0, np.pi]),
+            [1.0, -0.5], rtol=0, atol=1e-15)
 
     @pytest.mark.parametrize('rows, match', [
         ([[0], [1, 2]], r"cells\[1\] holds 2 arrival list\(s\) and cells\[0\] "

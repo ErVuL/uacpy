@@ -192,13 +192,16 @@ def test_a_bottom_class_name_literal(stub_fetchers):
 
 
 @pytest.mark.parametrize('name', ['sand', 'basalt'])
-def test_a_bottom_class_name_is_the_fluid_preset_environment_reads(
+def test_a_bottom_class_name_is_the_preset_environment_reads(
         stub_fetchers, name):
+    """The same preset Environment(bottom=name) builds, elastic as every
+    preset is by default."""
     fetched = env_mod.fetch_environment((43.2, 7.5), bottom=name)
     built = Environment(bathymetry=2000.0, bottom=name)
     halfspace = fetched.bottom.columns[0].halfspace
     assert halfspace == built.bottom.columns[0].halfspace
-    assert halfspace.shear_speed == 0.0
+    assert halfspace.shear_speed == BoundaryProperties.from_preset(
+        name).shear_speed > 0.0
 
 
 @pytest.mark.parametrize('phi', [1800.0, 20.5, -20.5, float('nan'),
@@ -632,7 +635,8 @@ def test_bottom_auto_falls_back_to_pelagic(tmp_path, monkeypatch, stub_fetchers)
     def no_emodnet(point, **kw):
         raise DataFetchError("European seas only")
     monkeypatch.setattr(seabed_mod, 'fetch_bottom_emodnet', no_emodnet)
-    monkeypatch.setattr(pelagic_mod, '_water_depth', lambda *a, **k: 5000.0)
+    monkeypatch.setattr(pelagic_mod, '_water_depth',
+                        lambda *a, **k: (5000.0, 'api'))
     env = env_mod.fetch_environment((43.2, 7.5), bottom_sources='auto')
     assert env.bottom is not None
     assert env.data_sources[-1].source.id == 'pelagic'
@@ -1119,6 +1123,50 @@ def test_fetch_bottom_forwards_the_sources_own_options(monkeypatch):
     assert calls[1]['basement_attenuation'] == 0.05
 
 
+def test_a_water_density_reaches_every_grain_size_conversion(monkeypatch):
+    """fetch_bottom(water_density=) carries the density ratio against the
+    water given, as the per-source fetchers do; on a transect a (lat, lon)
+    callable is read at each column, on one source and on a chain alike."""
+    from uacpy import data
+    from uacpy.data import sediment_db
+    seen = []
+
+    def grainsize(point, **kw):
+        seen.append(kw.get('water_density'))
+        return BoundaryProperties.from_grain_size(
+            2.0, water_density=kw.get('water_density'))
+    monkeypatch.setattr(sediment_db, 'fetch_bottom_grainsize', grainsize)
+    monkeypatch.setattr(sediment_db, '_samples', lambda: None)
+    bp = data.fetch_bottom((45.0, -20.0), source='grainsize', depth=4000.0,
+                           water_density=1.0233)
+    assert seen == [1.0233]
+    assert bp.density == BoundaryProperties.from_grain_size(
+        2.0, water_density=1.0233).density
+
+    def site(lat, lon):
+        return 1.020 + 0.001 * (-20.0 - lon)        # 1.020 → 1.022 westward
+    for source in ('grainsize', ('grainsize', 'pelagic')):
+        seen.clear()
+        data.fetch_bottom_transect((45.0, -20.0), (45.0, -22.0),
+                                   source=source, n_points=3, depth=4000.0,
+                                   water_density=site)
+        assert seen == pytest.approx([1.020, 1.021, 1.022], abs=1e-6)
+
+
+def test_a_keyword_fetch_bottom_sets_itself_is_refused_with_drop_it(
+        monkeypatch):
+    """Every keyword the call supplies that is a parameter binds to it, so
+    one that arrives as a source option is one the call sets itself."""
+    from uacpy import data
+    _recording_crust1(monkeypatch)
+    with pytest.raises(ConfigurationError,
+                       match="'cache_only' is set by fetch_bottom") as raised:
+        data.fetch_bottom((45.0, -20.0), source='crust1', depth=4000.0,
+                          cache_only=True)
+    assert raised.value.remediation == (
+        "Drop cache_only=: fetch_bottom sets it itself.")
+
+
 @pytest.mark.parametrize('source, options, match', [
     ('crust1', {'sediment_attenuaton': 0.5}, "takes no option 'sediment_att"),
     (('crust1', 'pelagic'), {'use_globsed': False},
@@ -1449,7 +1497,7 @@ def _block_all_fetchers(monkeypatch):
                       (argo, 'fetch_ssp_argo'),
                       (env_mod, '_fetch_bottom'),
                       (seaice_local, 'fetch_sea_ice_surface'),
-                      (seaice_local, 'sea_ice_surface_transect')]:
+                      (seaice_local, 'fetch_sea_ice_surface_transect')]:
         monkeypatch.setattr(mod, name, _recorder(f'{mod.__name__}.{name}'))
     return calls
 
@@ -1618,9 +1666,9 @@ def test_an_abyssal_environment_reaches_a_phi_literal_and_is_refused_with_apl_uw
 @pytest.mark.parametrize('preset', ['auto', 'local'])
 def test_grain_size_sample_beats_pelagic_ooze_off_cape_hatteras(preset):
     """At 36 N 75 W the grain-size database holds a sand sample 124 km away.
-    Leaving it out of 'auto' handed back the pelagic model's ooze instead --
-    rho*c 2245 against the sample's 3608, a 61 % error in the impedance that
-    sets the bottom reflection coefficient."""
+    Leaving it out of 'auto' would hand back the pelagic model's ooze instead
+    -- rho*c 2285 against the sample's 3760: the sample's impedance, the term
+    that sets the bottom reflection coefficient, is 65 % above the ooze's."""
     import warnings
     from uacpy.data import sediment_db
     point = (36.0, -75.0)
@@ -1635,12 +1683,13 @@ def test_grain_size_sample_beats_pelagic_ooze_off_cape_hatteras(preset):
             order, point, transect=False, cache_only=True, depth=40.0)
     assert source == 'grainsize'
     assert bottom.sound_speed == pytest.approx(sample.sound_speed, rel=1e-9)
-    # The sample is coarse sand, and coarse of 1 ϕ the grain-size conversion
-    # evaluates the Hamilton & Bachman (T) regression on TR 9407's coarse
-    # branch. The ratio is carried back to the package's one water, the
-    # nominal 1500 m/s.
-    assert bottom.sound_speed == pytest.approx(1805.5, abs=0.5)
-    assert bottom.density == pytest.approx(2.152, abs=0.01)
+    # The sample is medium sand (Folk & Ward graphic mean 1.68 ϕ), inside the
+    # Hamilton & Bachman (T) regressions' own 1-9 ϕ domain: V_p = 1819.5 m/s
+    # over their 1528 m/s water, the ratio carried back to the package's one
+    # water, the nominal 1500 m/s; ρ likewise over 1.026 to 1.027 g/cm³.
+    assert bottom.grain_size_phi == pytest.approx(1.677, abs=1e-3)
+    assert bottom.sound_speed == pytest.approx(1786.1, abs=0.5)
+    assert bottom.density == pytest.approx(2.105, abs=0.01)
 
 
 def test_with_absorption_declares_a_fetched_ph_on_the_total_scale(
@@ -1797,6 +1846,41 @@ def test_every_grain_size_provider_takes_the_model_keyword():
     assert flags == {'emodnet': True, 'grainsize': True, 'crust1': False,
                      'graw': True, 'diesing': True, 'mars': True,
                      'pelagic': True}
+
+
+def test_each_bottom_fetcher_receives_the_chain_keywords_declared_for_it():
+    """``_bottom_fetch`` hands a fetcher the chain's keywords its signature
+    takes (``_taken_by``). The table below declares what each provider's
+    fetchers receive — point and transect, cached and live twin — so a
+    fetcher that renames one of them fails here instead of silently
+    running on its own default."""
+    chain = {'water_sound_speed', 'water_density', 'roughness', 'n_points',
+             'max_points', 'timeout', 'verbose'}
+    water = {'roughness', 'water_density', 'water_sound_speed'}
+    along = {'n_points', 'max_points'}
+    declared = {          # (id, cached twin) -> (point, transect)
+        ('emodnet', True): (water | {'verbose'}, water | along | {'verbose'}),
+        ('emodnet', False): (water | {'verbose', 'timeout'},
+                             water | along | {'verbose', 'timeout'}),
+        ('grainsize', None): (water, water | along),
+        ('crust1', None): ({'roughness', 'verbose'}, {'roughness'} | along),
+        ('graw', None): (water, water | along),
+        ('diesing', None): (water | {'verbose'}, water | along | {'verbose'}),
+        ('mars', None): (water | {'verbose', 'timeout'},
+                         water | along | {'verbose', 'timeout'}),
+        ('pelagic', True): (water | {'verbose', 'timeout'},
+                            water | along | {'verbose', 'timeout'}),
+        ('pelagic', False): (water | {'verbose', 'timeout'},
+                             water | along | {'verbose', 'timeout'}),
+    }
+    seen = {}
+    for provider in env_mod._BOTTOM_PROVIDERS:
+        twins = (True, False) if provider.has_cached_variant else (None,)
+        for cached in twins:
+            pair = provider.resolve(*(() if cached is None else (cached,)))
+            seen[provider.id, cached] = tuple(
+                set(env_mod._taken_by(fn, dict.fromkeys(chain))) for fn in pair)
+    assert seen == declared
 
 
 @pytest.mark.parametrize('axis, spelling', [
@@ -1964,7 +2048,7 @@ class TestATransectGivesOneProvenanceNotice:
     TRANSECTS = ['fetch_bottom_transect', 'fetch_ssp_transect',
                  'fetch_ssp_transect_operational',
                  'fetch_sea_ice_concentration_transect',
-                 'sea_ice_surface_transect', 'fetch_seabed_density_transect',
+                 'fetch_sea_ice_surface_transect', 'fetch_seabed_density_transect',
                  'fetch_sediment_thickness_transect', 'fetch_wind_transect']
 
     @pytest.mark.parametrize('name', TRANSECTS)

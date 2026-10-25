@@ -553,6 +553,25 @@ class TestMarineMammalWeighting:
         assert weighted_level(power_to_dB(np.zeros(200)), frequency=f,
                               weighting=group) == -600.0
 
+    def test_apply_weighting_leaves_a_marker_bin_the_marker(self):
+        """A +3 dB table and OCA's +0.006 dB peak near 5.7 kHz: the marker
+        bins stay -600 dB (``no_energy_mask`` still reads them) while the
+        level bins take the weight."""
+        from uacpy.acoustics import no_energy_mask
+        from uacpy.noise import apply_weighting
+        f = np.array([100.0, 1000.0, 2000.0])
+        level = np.array([[-600.0, 80.0, -600.0], [70.0, -600.0, 90.0]])
+        out = apply_weighting(level, frequency=f,
+                              weighting=([10.0, 5000.0], [3.0, 3.0]))
+        np.testing.assert_array_equal(
+            out, np.where(level == -600.0, -600.0, level + 3.0))
+        np.testing.assert_array_equal(no_energy_mask(out),
+                                      no_energy_mask(level))
+        assert apply_weighting(-600.0, frequency=5733.9,
+                               weighting='OCA') == -600.0
+        assert apply_weighting(-600.0, frequency=f,
+                               weighting='OCA').tolist() == [-600.0] * 3
+
     def test_weighted_level_refuses_fewer_than_two_frequencies(self):
         """The integral over frequency spans no bandwidth on fewer than two
         samples, so a scalar and a one-element spectrum both raise the typed

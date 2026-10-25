@@ -368,10 +368,10 @@ class _FakeResult:
 
 _EXAMPLE = EXAMPLES_DIR / "example_05_ram_advanced.py"
 
-# Example 05's output before its handler was de-silenced: the status line
-# went to stdout with no ✗ marker and no class name, and print_exc() put the
-# traceback on stderr — the old stdout-only, marker-gated scan passed both.
-_OLD_SWALLOWED_STDOUT = """\
+# An example output whose broad handler swallows a real defect: the status
+# line goes to stdout with no ✗ marker and no class name, and print_exc() puts
+# the traceback on stderr — a stdout-only, marker-gated scan would pass both.
+_SWALLOWED_DEFECT_STDOUT = """\
 2. Running RAM (parabolic equation)...
   RAM error: mpiramS sediment file: cs profile(s) start with a negative \
 value (min -21.32), which the binary's profile counter reads as a '-1 \
@@ -381,7 +381,7 @@ range' header sentinel (peramx.f90:128-131) — the deck cannot express it.
 ✓ Example 05 complete
 """
 
-_OLD_SWALLOWED_STDERR = """\
+_SWALLOWED_DEFECT_STDERR = """\
 Traceback (most recent call last):
   File "example_05_ram_advanced.py", line 163, in <module>
     result_ram = ram.run(env, source, receiver)
@@ -395,23 +395,23 @@ profile counter reads as a '-1 range' header sentinel (peramx.f90:128-131) \
 
 
 def test_detector_fails_on_a_traceback_or_an_unmarked_ram_error_line():
-    """The exact output that once sailed through must now fail — via the
-    stderr traceback and via the unmarked stdout "RAM error:" line, each on
-    its own, so removing either print path cannot re-open the hole."""
+    """A swallowed defect fails the detector via the stderr traceback and via
+    the unmarked stdout "RAM error:" line, each on its own, so removing either
+    print path cannot open a hole."""
     with pytest.raises(AssertionError, match="swallowed|traceback"):
         _check_no_swallowed_failure(
             _EXAMPLE,
-            _FakeResult(_OLD_SWALLOWED_STDOUT, _OLD_SWALLOWED_STDERR),
+            _FakeResult(_SWALLOWED_DEFECT_STDOUT, _SWALLOWED_DEFECT_STDERR),
         )
     with pytest.raises(AssertionError,
                        match='printed a traceback for a real defect'):
         _check_no_swallowed_failure(
-            _EXAMPLE, _FakeResult(stderr=_OLD_SWALLOWED_STDERR),
+            _EXAMPLE, _FakeResult(stderr=_SWALLOWED_DEFECT_STDERR),
         )
     with pytest.raises(AssertionError,
                        match='a broad handler swallowed a real defect'):
         _check_no_swallowed_failure(
-            _EXAMPLE, _FakeResult(stdout=_OLD_SWALLOWED_STDOUT),
+            _EXAMPLE, _FakeResult(stdout=_SWALLOWED_DEFECT_STDOUT),
         )
 
 
@@ -916,7 +916,7 @@ def test_example_10_band_power_window_holds_the_sweep():
 #: re-derives an exported formula teaches the reader to bypass it.
 _HAND_ROLLED = {
     "/ 10 ** (snr_dB / 10)) * rng.standard_normal": "comms.awgn",
-    "np.arccos(": "uacpy.acoustics.critical_angle / Modes.grazing_angles",
+    "np.arccos(": "uacpy.acoustics.critical_angle_deg / Modes.grazing_angles_deg",
     ".k.real": "Modes.phase_speeds",
     "record['delay']": "Arrivals.delays",
     "marker='*'": "plot_field(source=)",

@@ -363,7 +363,7 @@ def warp_signal(data, sample_rate: float, range: float,
         ``'sinc'`` (the default) is the Whittaker-Shannon interpolation of
         Eq. (C12), ``y(t) = sum_n y[n] sinc(t f_s - n)``, which the paper
         advises (App. C): linear interpolation "sometimes creates high
-        frequency artifacts in the warped data. Therefore, we advise using
+        frequency artifacts in the warped signal. Therefore, we advise using
         the Whittaker-Shannon interpolation". ``'linear'`` is
         :func:`numpy.interp`, the fast option. :func:`unwarp_signal` reads
         the choice off the result, so both directions use it.

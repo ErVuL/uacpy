@@ -22,7 +22,7 @@ from matplotlib.transforms import Bbox
 
 import uacpy
 from uacpy import (Bathymetry, Bottom, BoundaryProperties, Environment,
-                   SeabedColumn, SedimentLayer)
+                   SeabedColumn, SedimentLayer, Source)
 from uacpy.core.bottom import Bottom as _Bottom
 from uacpy.core.acoustics.levels import no_energy_mask
 from uacpy.core.constants import REFERENCE_PRESSURE_WATER
@@ -33,6 +33,7 @@ from uacpy.core.results import (
     Covariance, Replicas, GreensFunction,
 )
 from uacpy.acoustic_signal.spectral import ProbabilisticSpectralEstimate
+from uacpy.acoustic_signal._results import squared_reference_text
 from uacpy.noise import WenzNoise
 from uacpy.visualization import plots
 from uacpy.visualization.plots import plot_beam_pattern, plot_field
@@ -47,7 +48,7 @@ from uacpy.visualization.plots.maps import (_lon_label_value,
 from uacpy.visualization.plots.noise import plot_source_level, plot_wenz
 from uacpy.visualization.plots.rays_modes import plot_rays, plot_modes_heatmap
 from uacpy.visualization.plots.signal import (_clamped_freq_limits,
-                                              _log_freq_xlim, _ref_label,
+                                              _log_freq_xlim,
                                               plot_constant_q_spectrogram,
                                               plot_band_levels,
                                               plot_frf, plot_ppsd, plot_psd,
@@ -145,7 +146,7 @@ class TestCompareModelsDrawsGeometry:
     def test_the_source_marker_reaches_every_panel(self):
         import uacpy
         from uacpy.plot import compare_models
-        from uacpy.visualization.plots._common import SOURCE_MARKER_STYLE
+        from uacpy.visualization.style import SOURCE_MARKER_STYLE
         src = uacpy.Source(depths=60.0, frequencies=200.0)
         fig, axes = compare_models(self._fields(), labels=['A', 'B'],
                                    source=src)
@@ -182,7 +183,7 @@ class TestEnvironmentPlotCanMoveTheSource:
 
     def _source_x(self, **kw):
         import uacpy
-        from uacpy.visualization.plots._common import SOURCE_MARKER_STYLE
+        from uacpy.visualization.style import SOURCE_MARKER_STYLE
         fig, ax = self._env().plot(source=uacpy.Source(depths=60.0,
                                                        frequencies=200.0),
                                    **kw)
@@ -352,6 +353,22 @@ class TestStackedTraces:
     """``stacked=True`` draws one vertically offset trace per row of a 2-D
     field carrying a ``time`` axis, and is rejected anywhere else."""
 
+    def test_the_stack_takes_the_caption_the_other_views_draw(self):
+        """``title=None`` draws the pinned axes, as the line and map views
+        of the same field do; ``''`` draws none."""
+        t = np.linspace(0.0, 0.1, 50)
+        field = Field(data=np.ones((3, t.size)),
+                      coords={'range': [1e3, 2e3, 3e3], 'time': t},
+                      pinned={'depth': 50.0}, model='Synth',
+                      frequencies=100.0)
+        line_fig, line_ax = plots.plot_field(field.at(range=1e3))
+        assert line_ax.get_title() == 'Depth = 50 m, Range = 1 km'
+        plt.close(line_fig)
+        for title, drawn in ((None, 'Depth = 50 m'), ('', '')):
+            fig, ax = plots.plot_field(field, stacked=True, title=title)
+            assert ax.get_title() == drawn
+            plt.close(fig)
+
     def test_rejected_on_a_field_without_a_time_axis(self, tl_field):
         with pytest.raises(ConfigurationError,
                            match=r"stacked=True.*requires a 2-D field with "
@@ -434,6 +451,49 @@ class TestStackedTraces:
         assert 'each trace to its peak' in ax.get_ylabel()
         plt.close(fig)
 
+    def test_the_stack_labels_share_one_number_of_decimals(self):
+        """0.1, 0.5983, 1.097 km on one axis is read as three precisions:
+        the labels take one number of decimals, the fewest at which every
+        value reads back to itself."""
+        from uacpy.visualization.plots.fields import _stack_tick_labels
+        assert _stack_tick_labels([0.1, 0.5983, 1.097, 3.09]) == [
+            '0.1000', '0.5983', '1.0970', '3.0900']
+        assert _stack_tick_labels([10.0, 20.0, 30.0]) == ['10', '20', '30']
+        assert _stack_tick_labels([1.04, 1.06, 1.15]) == [
+            '1.04', '1.06', '1.15']
+
+    @pytest.mark.parametrize('ranges_km, labels', [
+        # A 0.25 km grid: one decimal would read 1.2 / 1.8 / 2.2 / 2.8.
+        ([1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75],
+         ['1.25', '1.50', '1.75', '2.00', '2.25', '2.50', '2.75']),
+        # A 1.125 km grid: no decimal would read 0 / 2 / 3 / 4 / 5.
+        ([0.5, 1.625, 2.75, 3.875, 5.0],
+         ['0.500', '1.625', '2.750', '3.875', '5.000']),
+    ])
+    def test_every_stack_label_reads_its_trace_back(self, ranges_km, labels):
+        from uacpy.visualization.plots.fields import _stack_tick_labels
+        assert _stack_tick_labels(ranges_km) == labels
+
+    def test_a_grid_of_no_short_decimal_takes_the_spacing_rule(self):
+        """A 0.409 km step needs more than four decimals to read back, so its
+        labels take the decimals the spacing needs, all alike and distinct."""
+        from uacpy.visualization.plots.fields import _stack_tick_labels
+        ranges = np.linspace(0.5, 5.0, 12)
+        labels = _stack_tick_labels(ranges)
+        assert labels[:3] == ['0.5', '0.9', '1.3']
+        assert len(set(labels)) == len(labels)
+
+    def test_a_grid_a_deck_rounded_to_the_millimetre_reads_as_its_spacing(
+            self):
+        """A range axis written at six decimals of km (the AT vector record)
+        reads back at six decimals; it is no short decimal, so it takes the
+        spacing rule as the unrounded grid does, not six-digit labels."""
+        from uacpy.visualization.plots.fields import _stack_tick_labels
+        exact = np.linspace(0.2, 1.2, 24)
+        labels = _stack_tick_labels(np.round(exact, 6))
+        assert labels == _stack_tick_labels(exact)
+        assert labels[:3] == ['0.20', '0.24', '0.29']
+
     def test_global_keeps_the_true_amplitudes(self):
         f = self._spreading()
         fig, ax = plots.plot_field(f, stacked=True, normalize='global')
@@ -492,6 +552,16 @@ class TestCompare:
     def test_rejects_2d_input(self, tl_field):
         with pytest.raises(ConfigurationError, match="1 surviving axis"):
             plots.compare([tl_field, tl_field])
+
+    def test_a_cut_passed_to_compare_itself_is_named(self, tl_field):
+        """``compare(fields, depth=…)`` cuts nothing: the refusal names the
+        stray keyword and shows the cut that works."""
+        with pytest.raises(ConfigurationError,
+                           match=r"\(depth= reached compare as a matplotlib "
+                                 r"keyword, which cuts nothing\)\.") as caught:
+            plots.compare([tl_field, tl_field], depth=30.0)
+        assert 'f1.at(depth=20.0)' in caught.value.remediation
+        assert not plt.get_fignums()
 
     def test_rejects_empty_input(self):
         with pytest.raises(ConfigurationError, match="no fields to plot"):
@@ -632,7 +702,7 @@ class TestAFieldOverSourceDepthsPlotsOnePanelPerDepth:
         plt.close(fig)
 
     def test_captions_read_in_the_unit_the_axes_are_drawn_in(self):
-        from uacpy.visualization.plots._common import _coordinate_caption
+        from uacpy.visualization.plots._values import _coordinate_caption
         assert _coordinate_caption('range', 12500.0) == 'Range = 12.5 km'
         assert _coordinate_caption('source_depth', 20.0) == \
             'Source depth = 20 m'
@@ -644,10 +714,10 @@ class TestPlotRays:
             rays=[
                 {'r': np.linspace(0, 5000, 50),
                  'z': 50 + 20 * np.sin(np.linspace(0, 5, 50)),
-                 'launch_angle': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0},
+                 'launch_angle_deg': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0},
                 {'r': np.linspace(0, 5000, 50),
                  'z': 50 + 30 * np.cos(np.linspace(0, 6, 50)),
-                 'launch_angle': 5.0, 'n_top_bounces': 1, 'n_bot_bounces': 0},
+                 'launch_angle_deg': 5.0, 'n_top_bounces': 1, 'n_bot_bounces': 0},
             ],
             receiver_depths=np.array([50.0]),
             receiver_ranges=np.array([2000.0]),
@@ -656,18 +726,30 @@ class TestPlotRays:
         fig, ax = rays.plot(env=env)
         plt.close(fig)
 
+    def test_a_geometry_overlay_is_refused_naming_the_switches(self):
+        """The ray plot draws the run's own source and receivers, so a
+        ``source=`` / ``receiver=`` meant as an overlay is refused by name,
+        before any figure, pointing at ``show_source`` / ``show_receivers``."""
+        rays = Rays(rays=[{'r': np.linspace(0, 100, 5), 'z': np.full(5, 10.0),
+                           'launch_angle_deg': 0.0}], model='Bellhop')
+        with pytest.raises(ConfigurationError,
+                           match=r"^Rays\.plot: source=, receiver= is not a "
+                                 r"keyword of the ray plot") as caught:
+            rays.plot(source=object(), receiver=object())
+        assert 'show_source=False' in caught.value.remediation
+        assert not plt.get_fignums()
+
     def test_edge_receiver_visible_via_xlim_margin(self, env):
         # A single receiver at the max range must be visible — not clipped to
         # the spine. Solved by an x-axis right margin (NOT clip_on=False, which
         # would paint out-of-view receivers across a later zoom). Markers keep
         # default clipping so a zoom hides them correctly.
-        from uacpy.visualization.plots._common import (
-            ZORDER_RECEIVERS, ZORDER_SOURCE,
-        )
+        from uacpy.visualization.plots._overlays import (ZORDER_RECEIVERS,
+                                                         ZORDER_SOURCE)
         rays = Rays(
             rays=[{'r': np.linspace(0, 2000, 50),
                    'z': 50 + 10 * np.sin(np.linspace(0, 5, 50)),
-                   'launch_angle': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}],
+                   'launch_angle_deg': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}],
             receiver_depths=np.array([50.0]),
             receiver_ranges=np.array([2000.0]),
             source_depths=np.array([10.0]),
@@ -686,11 +768,11 @@ class TestPlotRays:
         # Regression (example_11b): a wide receiver grid must NOT paint
         # markers outside a user-set zoom window — they carry clip_on so
         # matplotlib clips them to the axes.
-        from uacpy.visualization.plots._common import ZORDER_RECEIVERS
+        from uacpy.visualization.plots._overlays import ZORDER_RECEIVERS
         rays = Rays(
             rays=[{'r': np.linspace(0, 100000, 60),
                    'z': 500 + 100 * np.sin(np.linspace(0, 8, 60)),
-                   'launch_angle': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}],
+                   'launch_angle_deg': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}],
             receiver_depths=np.array([500.0]),
             receiver_ranges=np.linspace(0.0, 100000.0, 21),  # 0–100 km
             source_depths=np.array([50.0]),
@@ -706,13 +788,12 @@ class TestPlotRays:
     def test_marker_sizes_visible(self, env):
         # Source/receiver markers are bumped in ray plots (receiver more) so
         # they read clearly against the ray fan.
-        from uacpy.visualization.plots._common import (
-            ZORDER_RECEIVERS, ZORDER_SOURCE,
-        )
+        from uacpy.visualization.plots._overlays import (ZORDER_RECEIVERS,
+                                                         ZORDER_SOURCE)
         rays = Rays(
             rays=[{'r': np.linspace(0, 2000, 50),
                    'z': 50 + 10 * np.sin(np.linspace(0, 5, 50)),
-                   'launch_angle': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}],
+                   'launch_angle_deg': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}],
             receiver_depths=np.array([50.0]),
             receiver_ranges=np.array([2000.0]),
             source_depths=np.array([10.0]),
@@ -729,11 +810,11 @@ class TestPlotRays:
         # dots: 39 = 13 × 3 gives every 3rd range (14 dots); 29 is prime, so
         # depth takes 10 rounded-linspace dots. Each axis ends on its last
         # receiver.
-        from uacpy.visualization.plots._common import ZORDER_RECEIVERS
+        from uacpy.visualization.plots._overlays import ZORDER_RECEIVERS
         rays = Rays(
             rays=[{'r': np.linspace(0, 2000, 10),
                    'z': np.linspace(10, 60, 10),
-                   'launch_angle': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}],
+                   'launch_angle_deg': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}],
             receiver_depths=np.linspace(5.0, 25.0, 30),
             receiver_ranges=np.linspace(100.0, 2000.0, 40),
             model='Bellhop',
@@ -758,7 +839,7 @@ class TestPlotRays:
         The indices stay within the cap and run first to last; an exact
         stride makes every gap equal, and otherwise gaps differ by at most one
         sample and none is a single sample."""
-        from uacpy.visualization.plots._common import _lattice_indices
+        from uacpy.visualization.plots._overlays import _lattice_indices
         idx = _lattice_indices(n, cap)
         assert idx.size == expected <= cap
         assert idx[0] == 0 and idx[-1] == n - 1
@@ -772,7 +853,7 @@ class TestPlotRays:
         def ray(z_peak, n_top, n_bot):
             return {'r': np.linspace(0, 1500, 10),
                     'z': np.linspace(10, z_peak, 10),
-                    'launch_angle': 0.0, 'n_top_bounces': n_top,
+                    'launch_angle_deg': 0.0, 'n_top_bounces': n_top,
                     'n_bot_bounces': n_bot}
         bounces = {'direct': (0, 0), 'surface': (1, 0),
                    'bottom': (0, 1), 'both': (2, 3)}
@@ -785,7 +866,7 @@ class TestPlotRays:
     def test_ray_class_colours_and_legend_counts(self):
         # Multipath class mapping: direct = red, surface-reflected = green,
         # bottom-reflected = blue, both = black; the legend counts each class.
-        from uacpy.visualization.plots._common import ZORDER_RAYS
+        from uacpy.visualization.plots._overlays import ZORDER_RAYS
         rays = self._classed_rays(['direct', 'surface', 'bottom', 'both'])
         fig, ax = rays.plot()
         ray_lines = [ln for ln in ax.lines if ln.get_zorder() == ZORDER_RAYS]
@@ -799,7 +880,7 @@ class TestPlotRays:
         """The plotter reads ``Rays.kinds``, the one class rule, rather than
         classifying the bounce counts itself: a ``kinds`` answering 'both'
         for every ray paints the whole fan black and counts it as 'both'."""
-        from uacpy.visualization.plots._common import ZORDER_RAYS
+        from uacpy.visualization.plots._overlays import ZORDER_RAYS
         rays = self._classed_rays(['direct', 'surface', 'bottom'])
         monkeypatch.setattr(Rays, 'kinds', property(
             lambda self: np.array(['both'] * self.n_rays, dtype=object)))
@@ -817,7 +898,7 @@ class TestPlotRays:
         rays = Rays(
             rays=[{'r': np.linspace(0, 1500, 10),
                    'z': np.full(10, 99.5),
-                   'launch_angle': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}],
+                   'launch_angle_deg': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}],
             receiver_depths=np.array([99.5]),
             receiver_ranges=np.array([1500.0]),
             model='Bellhop',
@@ -844,7 +925,7 @@ class TestPlotRays:
         rays = Rays(
             rays=[{'r': np.linspace(0, 1500, 10),
                    'z': np.full(10, 99.5),
-                   'launch_angle': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}],
+                   'launch_angle_deg': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}],
             receiver_depths=np.array([99.5]),
             receiver_ranges=np.array([1500.0]),
             model='Bellhop',
@@ -883,7 +964,7 @@ class TestPlotRays:
         rays = Rays(
             rays=[{'r': np.linspace(0, 1500, 10),
                    'z': np.linspace(10, 80, 10),
-                   'launch_angle': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}],
+                   'launch_angle_deg': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}],
             receiver_depths=np.array([50.0]),
             receiver_ranges=np.array([2000.0]),
             model='Bellhop',
@@ -899,7 +980,7 @@ class TestPlotRays:
         return Rays(
             rays=[{'r': np.linspace(0, 1500, 10),
                    'z': np.linspace(10, 80, 10),
-                   'launch_angle': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}],
+                   'launch_angle_deg': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}],
             receiver_depths=np.array([150.0]),
             receiver_ranges=np.array([2000.0]),
             model='Bellhop',
@@ -926,7 +1007,7 @@ class TestPlotRays:
         rays = Rays(
             rays=[{'r': np.linspace(0, 1500, 10),
                    'z': np.linspace(10, 80, 10),
-                   'launch_angle': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}],
+                   'launch_angle_deg': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}],
             receiver_depths=np.array([50.0]),
             receiver_ranges=np.array([2000.0]),
             model='Bellhop',
@@ -948,12 +1029,12 @@ class TestPlotArrivals:
         arr = Arrivals(
             arrivals=[
                 {'delay': 0.5, 'amplitude': 1.0, 'phase': 0.0,
-                 'n_top_bounces': 0, 'n_bot_bounces': 0, 'source_angle': 0,
-                 'receiver_angle': 0, 'kind': 'direct',
+                 'n_top_bounces': 0, 'n_bot_bounces': 0, 'source_angle_deg': 0,
+                 'receiver_angle_deg': 0, 'kind': 'direct',
                  'src_idx': 0, 'depth_idx': 0, 'range_idx': 0},
                 {'delay': 0.7, 'amplitude': 0.5, 'phase': 1.0,
-                 'n_top_bounces': 1, 'n_bot_bounces': 0, 'source_angle': 0,
-                 'receiver_angle': 0, 'kind': 'surface',
+                 'n_top_bounces': 1, 'n_bot_bounces': 0, 'source_angle_deg': 0,
+                 'receiver_angle_deg': 0, 'kind': 'surface',
                  'src_idx': 0, 'depth_idx': 0, 'range_idx': 0},
             ],
             receiver_depths=np.array([50.0]),
@@ -974,6 +1055,13 @@ class TestPlotCovariance:
         assert len(ax.images) == 1
         assert ax.get_title() == 'Covariance at 200.0 Hz'
         plt.close(fig)
+
+    def test_without_a_frequency_the_default_caption_is_drawn(self):
+        cov = Covariance(covariance=np.eye(3)[None].astype(complex))
+        for title, drawn in ((None, 'Covariance'), ('', ''), ('C', 'C')):
+            fig, ax = cov.plot(title=title)
+            assert ax.get_title() == drawn
+            plt.close(fig)
 
     def test_the_covariance_and_replica_maps_take_a_colormap(self):
         """Every other heatmap view takes ``cmap=``; these two had their
@@ -1122,7 +1210,7 @@ class TestDataAttributionFootnote:
         from uacpy.data.sources import SOURCES, DataProvenance
         woa = SOURCES['woa23'].attribution
         law = uacpy.FrancoisGarrison(
-            10.0, 35.0, 8.0,
+            temperature=10.0, salinity=35.0, pH=8.0,
             data_sources=(DataProvenance(source=SOURCES['woa23']),))
         own, _ = law.table([1000.0, 10000.0]).plot()
         caller, ax = plt.subplots()
@@ -1358,6 +1446,25 @@ class TestPlotBottomProperties:
         assert 1450.0 in set(np.unique(drawn[np.isfinite(drawn)]))
         plt.close(fig)
 
+    @pytest.mark.parametrize('prop', ['density', 'attenuation'])
+    def test_the_layer_of_lowest_value_is_not_drawn_in_the_water_colour(
+            self, prop):
+        """The density and attenuation maps start at white / #ffffcc; the
+        layer holding a panel's minimum (the thin layer's 1.4 g/cm³ and
+        0.2 dB/λ here) must not take the white of the blank water column."""
+        from matplotlib.colors import to_rgb
+        fig, axes = plots.plot_bottom_properties(
+            self._deep_thin_layer(2.0), properties=[prop],
+            show_data_credit=None)
+        ax = axes.ravel()[0]
+        mesh = ax.collections[0]
+        values = np.asarray(mesh.get_array(), dtype=float)
+        lowest = mesh.cmap(mesh.norm(np.nanmin(values)))[:3]
+        # #ffffcc sits 0.2 from white; the map's 0.25 point 0.46 (bone_r).
+        assert np.linalg.norm(np.subtract(lowest,
+                                          to_rgb(ax.get_facecolor()))) > 0.3
+        plt.close(fig)
+
     def test_the_depth_axis_spans_the_seabed_not_the_water_above_it(self):
         fig, axes = plots.plot_bottom_properties(
             self._deep_thin_layer(2.0), properties=['cp'],
@@ -1384,12 +1491,59 @@ class TestPlotModes:
         fig, _ = modes.plot()
         plt.close(fig)
 
+    def test_mode_shapes_mark_the_untrapped_roots_and_the_seabed(self, modes):
+        """A mode at or above the seabed speed (``modes.trapped`` False) is
+        dotted, labelled and counted in the caption, and the seabed of the
+        set's media table — the top of the first medium below the water, or
+        the half-space top — is the seafloor line; a set with no table draws
+        neither."""
+        from uacpy.core.results import MediaTable
+        fastest = int(np.argmax(modes.phase_speeds))
+        cb = float(modes.phase_speeds[fastest]) - 1.0
+        for media, seabed in (
+                (MediaTable(water_density=1.0, tops=(0.0,), densities=(1.0,),
+                            bottom_depth=100.0, halfspace_sound_speed=cb),
+                 100.0),
+                (MediaTable(water_density=1.0, tops=(0.0, 100.0),
+                            densities=(1.0, 1.6), bottom_depth=110.0,
+                            halfspace_sound_speed=cb), 100.0)):
+            own = Modes(k=modes.k, phi=modes.phi, depths=modes.depths,
+                        model='Test', frequencies=100.0, media=media)
+            fig, ax = plots.plot_mode_shapes(own)
+            curves = {ln.get_label(): ln for ln in ax.lines
+                      if ln.get_label().startswith('m=')}
+            assert curves.pop(f'm={fastest + 1} (not trapped)'
+                               ).get_linestyle() == ':'
+            assert {ln.get_linestyle() for ln in curves.values()} == {'-'}
+            assert ax.get_title() == 'Mode functions (n=5, 1 not trapped)'
+            floor = [ln for ln in ax.lines
+                     if np.allclose(ln.get_ydata(), seabed)]
+            assert len(floor) == 1 and max(ax.get_ylim()) > seabed
+            plt.close(fig)
+        fig, ax = plots.plot_mode_shapes(own, linestyle='-')
+        assert {ln.get_linestyle() for ln in ax.lines
+                if ln.get_label().startswith('m=')} == {'-'}
+        plt.close(fig)
+        fig, ax = plots.plot_mode_shapes(modes)
+        assert ax.get_title() == 'Mode functions (n=5)'
+        assert len(ax.lines) == modes.n_modes
+        assert {ln.get_linestyle() for ln in ax.lines} == {'-'}
+        plt.close(fig)
+
     def test_plot_mode_wavenumbers(self, modes):
         fig, _ = plots.plot_mode_wavenumbers(modes)
         plt.close(fig)
 
     def test_plot_modes_heatmap(self, modes):
         fig, _ = plots.plot_modes_heatmap(modes)
+        plt.close(fig)
+
+    def test_an_unset_excitation_range_draws_the_stated_40_dB_floor(
+            self, modes):
+        pattern = modes.excitation_pattern(
+            Source(depths=25.0, frequencies=100.0), sound_speed=1500.0)
+        fig, ax = plots.plot_mode_excitation(pattern)
+        assert ax.get_ylim()[0] == -40.0
         plt.close(fig)
 
 
@@ -1402,6 +1556,57 @@ class TestPlotReflectionCoefficient:
             model='Bounce',
         )
         fig, _ = rc.plot()
+        plt.close(fig)
+
+    def test_a_bounce_tables_critical_angle_is_ruled(self):
+        """A Bounce run carries its critical angle (NaN under a slower
+        seabed, None over a layered one); the loss view rules a finite one,
+        draws no rule for NaN, and refuses None naming the routes that
+        carry one."""
+        kw = dict(angles_deg=np.linspace(0, 90, 91), model='Bounce',
+                  magnitude=np.linspace(1.0, 0.1, 91), phase=np.zeros(91))
+        fig, ax = ReflectionCoefficient(critical_angle_deg=33.557, **kw).plot(
+            value='loss', mark_critical=True)
+        rules = [ln for ln in ax.lines if np.ptp(ln.get_xdata()) == 0.0]
+        assert len(rules) == 1 and rules[0].get_xdata()[0] == 33.557
+        plt.close(fig)
+        fig, ax = ReflectionCoefficient(critical_angle_deg=float('nan'),
+                                        **kw).plot(value='loss',
+                                                   mark_critical=True)
+        assert len(ax.lines) == 1
+        plt.close(fig)
+        with pytest.raises(ConfigurationError,
+                           match='critical_angle_deg is None') as info:
+            ReflectionCoefficient(**kw).plot(value='loss', mark_critical=True)
+        assert 'Bounce' in info.value.remediation
+
+    def test_an_unlabelled_line_is_named_by_the_tables_model(self):
+        """A legend the caller adds over two runs reads the model, and a
+        table no model computed keeps the quantity's name."""
+        kw = dict(angles_deg=np.linspace(0, 90, 91),
+                  magnitude=np.linspace(1.0, 0.0, 91), phase=np.zeros(91))
+        for model, expected in (('Bounce', 'Bounce'), ('', '|R|')):
+            fig, ax = ReflectionCoefficient(model=model, **kw).plot()
+            assert ax.lines[0].get_label() == expected
+            plt.close(fig)
+
+    def test_an_unlabelled_overlay_takes_the_next_colour(self):
+        """A second table drawn on the same axes, with no label, is another
+        colour (the cycle's next), and the axis no longer wears the first
+        line's colour; a lone line still does."""
+        import matplotlib as mpl
+        from matplotlib.colors import to_hex
+        kw = dict(angles_deg=np.linspace(0, 90, 91), phase=np.zeros(91))
+        fig, ax = ReflectionCoefficient(
+            magnitude=np.linspace(1.0, 0.1, 91), **kw).plot(value='loss')
+        assert to_hex(ax.yaxis.label.get_color()) == to_hex(
+            ax.lines[0].get_color())
+        ReflectionCoefficient(magnitude=np.linspace(0.9, 0.2, 91),
+                              **kw).plot(value='loss', ax=ax)
+        first, second = (to_hex(ln.get_color()) for ln in ax.lines)
+        assert first != second
+        assert to_hex(ax.yaxis.label.get_color()) == to_hex(
+            mpl.rcParams['axes.labelcolor'])
         plt.close(fig)
 
     def test_broadband(self):
@@ -1661,7 +1866,7 @@ class TestTLLimits:
     """The fixed TL colour scale used everywhere TL is drawn."""
 
     def test_fixed_limits(self):
-        from uacpy.visualization.plots._common import _TL_LIMITS
+        from uacpy.visualization.plots._values import _TL_LIMITS
         assert _TL_LIMITS == (20.0, 120.0)
 
 
@@ -1746,6 +1951,87 @@ class TestTheRocPlotterDrawsACurveItIsHanded:
         with pytest.raises(ConfigurationError, match=r'roc_curve\(d\)'):
             plots.plot_roc(2.0)
         assert not plt.get_fignums()
+
+
+class TestTheSonarBudgetDrawsTheTermsItIsHanded:
+    """``plot_sonar_budget`` draws each term of the active sonar equation it
+    is given against range, and computes nothing."""
+
+    RANGES = np.linspace(200.0, 10_000.0, 25)
+
+    def test_each_term_is_one_named_line_on_the_km_axis(self):
+        el = np.linspace(120.0, 60.0, self.RANGES.size)
+        rl = np.linspace(110.0, 40.0, self.RANGES.size)
+        fig, ax = plots.plot_sonar_budget(
+            self.RANGES, echo_level_dB=el, reverberation_level_dB=rl,
+            noise_background_dB=45.0)
+        echo, reverb, noise = ax.lines
+        assert [echo.get_label(), reverb.get_label(), noise.get_label()] == [
+            'echo level  EL', 'reverberation  RL', 'noise background  NL − DI']
+        np.testing.assert_allclose(echo.get_xdata(), self.RANGES / 1e3)
+        np.testing.assert_array_equal(echo.get_ydata(), el)
+        np.testing.assert_array_equal(reverb.get_ydata(), rl)
+        # A number is a level flat over the ranges, drawn dashed.
+        np.testing.assert_array_equal(noise.get_ydata(), 45.0)
+        assert noise.get_linestyle() == '--'
+        assert ax.get_xlabel() == 'Range (km)'
+        assert ax.get_ylabel() == 'Level (dB)'
+        plt.close(fig)
+
+    def test_a_mapping_draws_one_line_per_component(self):
+        components = {'surface': np.full(self.RANGES.size, 70.0),
+                      'bottom': np.full(self.RANGES.size, 80.0)}
+        fig, ax = plots.plot_sonar_budget(
+            self.RANGES, reverberation_level_dB=components)
+        assert [line.get_label() for line in ax.lines] == ['surface',
+                                                           'bottom']
+        assert len({line.get_color() for line in ax.lines}) == 2
+        plt.close(fig)
+
+    def test_a_no_energy_sample_breaks_its_line(self):
+        from uacpy.core.constants import NO_ENERGY_DB
+        el = np.full(self.RANGES.size, 90.0)
+        el[5] = -NO_ENERGY_DB
+        fig, ax = plots.plot_sonar_budget(self.RANGES, echo_level_dB=el)
+        drawn = ax.lines[0].get_ydata()
+        assert np.isnan(drawn[5]) and np.all(np.delete(drawn, 5) == 90.0)
+        plt.close(fig)
+
+    def test_a_callers_style_replaces_the_default(self):
+        fig, ax = plots.plot_sonar_budget(
+            self.RANGES, noise_background_dB=45.0, ls=':', c='k')
+        (noise,) = ax.lines
+        assert noise.get_linestyle() == ':' and noise.get_color() == 'k'
+        plt.close(fig)
+
+    @pytest.mark.parametrize('terms, match', [
+        ({}, 'no term to draw'),
+        ({'echo_level_dB': np.zeros(3)}, r'echo_level_dB has shape \(3,\)'),
+        ({'reverberation_level_dB': {'bottom': np.zeros(4)}},
+         r"reverberation_level_dB\['bottom'\] has shape"),
+        ({'reverberation_level_dB': {}}, 'empty mapping'),
+    ])
+    def test_what_it_cannot_draw_is_refused(self, terms, match):
+        with pytest.raises(ConfigurationError, match=match):
+            plots.plot_sonar_budget(self.RANGES, **terms)
+        assert not plt.get_fignums()
+
+
+def test_a_scattering_law_is_drawn_against_grazing_angle():
+    grazing = np.linspace(1.0, 45.0, 45)
+    strength = uacpy.sonar.lambert_bottom(grazing)
+    fig, ax = plots.plot_scattering_strength(grazing, strength,
+                                             label='Lambert')
+    (line,) = ax.lines
+    np.testing.assert_array_equal(line.get_xdata(), grazing)
+    np.testing.assert_array_equal(line.get_ydata(), strength)
+    assert ax.get_xlabel() == 'Grazing angle (°)'
+    assert ax.get_ylabel() == 'Scattering strength (dB)'
+    assert ax.get_legend() is not None
+    plt.close(fig)
+    with pytest.raises(ConfigurationError, match='one strength per angle'):
+        plots.plot_scattering_strength(grazing, strength[:-1])
+    assert not plt.get_fignums()
 
 
 class TestBathymetryMap:
@@ -2359,7 +2645,7 @@ class TestSeaIce:
         plt.close(fig)
 
     def test_the_sea_ice_map_takes_contours_by_the_map_rule(self):
-        """``contours=`` on every map plotter (ruling 6): concentration levels
+        """``contours=`` on every map plotter: concentration levels
         on the image's own pixel grid, one outside the grid's range reported
         and the others drawn."""
         from uacpy.data import SeaIceGrid
@@ -2405,7 +2691,7 @@ def test_a_difference_field_is_drawn_as_a_signed_residual_not_a_loss():
     """
     from uacpy.core.results import quantities as _q
     from uacpy.core.results import Field
-    from uacpy.visualization.plots._common import _TL_LIMITS, _is_loss_view
+    from uacpy.visualization.plots._values import _is_loss_view, _TL_LIMITS
     from uacpy.visualization.plots.fields import _value_style
 
     depths = np.linspace(5, 95, 12)
@@ -2684,7 +2970,7 @@ def test_a_footnote_centred_under_a_panel_keeps_its_column():
     the block, not its lines: each line starts where it starts in the
     bottom-left footnote (matplotlib centres every line of a multi-line
     text on its own unless told otherwise)."""
-    from uacpy.visualization.plots._common import _draw_credit
+    from uacpy.visualization.plots._credits import _draw_credit
     models = ['BELLHOP — ONE', 'RAM — TWO']
     data = ['GEBCO — THREE', 'WOA — FOUR']
     starts = []
@@ -2722,7 +3008,8 @@ def test_the_overview_credits_by_its_own_show_data_credit():
 
 
 def _grid_figures():
-    """The three grid plotters whose figure holds a shared colorbar."""
+    """The multi-panel plotters that open their own constrained figure,
+    each holding a colorbar."""
     r, z = np.linspace(100.0, 5000.0, 60), np.linspace(1.0, 99.0, 30)
 
     def tl(offset):
@@ -2742,25 +3029,36 @@ def _grid_figures():
         'plot_source_depth_panels': lambda: plots.plot_source_depth_panels(
             by_source, env=env),
         'plot_bottom_properties': lambda: plots.plot_bottom_properties(env),
+        'plot_overview': lambda: plot_overview(
+            env, _bathy_grid(np.linspace(58.0, 61.0, 20),
+                             np.linspace(2.0, 5.0, 25),
+                             np.full((20, 25), 300.0)),
+            tl=tl(0.0), map_kwargs=dict(basemap=False)),
+        'plot_lsfir_diagnostics': lambda: plots.plot_lsfir_diagnostics(
+            np.eye(8) + 0.1, np.linspace(-1.0, 1.0, 8),
+            np.linspace(1.0, 0.0, 8)),
     }
 
 
 @pytest.mark.parametrize('name', ['compare_models', 'plot_source_depth_panels',
-                                  'plot_bottom_properties'])
+                                  'plot_bottom_properties', 'plot_overview',
+                                  'plot_lsfir_diagnostics'])
 def test_a_users_tight_layout_on_a_grid_figure_keeps_the_constrained_layout(name):
     """matplotlib refuses to switch a figure holding a colorbar from the
     constrained engine to the tight one (RuntimeError "Colorbar layout of
     new layout engine not compatible with old engine"); the grid plotters'
     figure takes ``fig.tight_layout()`` and ``plt.tight_layout()`` without
     an error or a warning, keeps its constrained engine, and leaves every
-    Axes where it was (the engine settles within two draws, measured: the
-    second moves a panel by up to 1.3e-5 of the figure, the third by
-    5e-10). A tight-layout setting it does not read is told."""
+    Axes where it was (the engine settles within three draws, measured: the
+    second moves a panel by up to 1.3e-4 of the figure, the third by 2e-7,
+    the fourth by 4e-10 on plot_overview, whose map panel keeps its aspect;
+    the grid plotters settle a draw sooner). A tight-layout setting it does
+    not read is told."""
     out = _grid_figures()[name]()
     fig = out[0] if isinstance(out, tuple) else out
     try:
-        fig.canvas.draw()
-        fig.canvas.draw()
+        for _ in range(3):
+            fig.canvas.draw()
         before = [tuple(ax.get_position().bounds) for ax in fig.axes]
         with recorded_warnings() as caught:
             fig.tight_layout()
@@ -3208,6 +3506,26 @@ class TestTheDifferenceMapIsDrawnAsAResidual:
         for fig, _ in figures:
             plt.close(fig)
 
+    def test_only_the_difference_mesh_takes_the_no_energy_grey(self):
+        """A mesh the caller drew earlier on the same ``ax=`` keeps its own
+        colormap: only the mesh this call drew gets the grey bad colour."""
+        from matplotlib.colors import to_rgba
+        from uacpy.visualization.style import NO_ENERGY_COLOR
+        fig, ax = plt.subplots()
+        theirs = ax.pcolormesh(np.arange(3.0), np.arange(3.0),
+                               np.ones((2, 2)), cmap='viridis')
+        uacpy.plot.plot_field_difference(self._difference(), ax=ax)
+        try:
+            ours = [c for c in ax.collections
+                    if isinstance(c, mcoll.QuadMesh) and c is not theirs]
+            assert ours and all(
+                tuple(c.get_cmap().get_bad()) == to_rgba(NO_ENERGY_COLOR)
+                for c in ours)
+            assert tuple(theirs.get_cmap().get_bad()) != to_rgba(
+                NO_ENERGY_COLOR)
+        finally:
+            plt.close(fig)
+
     def test_the_colormap_is_the_callers_to_choose(self):
         """The default is the residual's diverging map; ``cmap=`` replaces it
         rather than colliding with a hard-coded one."""
@@ -3436,7 +3754,7 @@ class TestTheSourceMarkerClearsTheAxisEdge:
         rcv = uacpy.Receiver(depths=d, ranges=r)
         fig, ax = plt.subplots(figsize=(fig_width, 2.4))
         tl.plot(env=env, receiver=rcv, ax=ax, show_colorbar=False)
-        from uacpy.visualization.plots._common import _draw_geometry
+        from uacpy.visualization.plots._overlays import _draw_geometry
         _draw_geometry(ax, uacpy.Source(depths=[30.0], frequencies=200.0),
                        source_range=source_marker_range)
         return fig, ax
@@ -3505,7 +3823,7 @@ class TestTheSourceMarkerClearsTheAxisEdge:
         """``rays.plot()`` starts its axis at r = 0 too."""
         rays = Rays(
             rays=[{'r': np.linspace(0, 2000, 10), 'z': np.linspace(30, 60, 10),
-                   'launch_angle': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}],
+                   'launch_angle_deg': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}],
             source_depths=np.array([30.0]),
             receiver_depths=np.array([50.0]),
             receiver_ranges=np.array([2000.0]),
@@ -3554,8 +3872,9 @@ class TestAStackedViewLabelsOnlyAsManyTracesAsFit:
         was legible already."""
         fig, ax, r = self._stack(9)
         assert len(ax.get_yticks()) == 9
-        assert [t.get_text() for t in ax.get_yticklabels()] == [
-            f"{v:.4g}" for v in r]
+        labels = [t.get_text() for t in ax.get_yticklabels()]
+        # 0.1, 1.0875, 2.075 … km: four decimals read every one back.
+        assert labels == [f"{v:.4f}" for v in r]
         plt.close(fig)
 
     def test_every_label_names_the_trace_it_sits_on(self):
@@ -3570,7 +3889,10 @@ class TestAStackedViewLabelsOnlyAsManyTracesAsFit:
                                   for ln in ax.get_lines()])
         for pos, tick in zip(ax.get_yticks(), ax.get_yticklabels()):
             i = int(np.argmin(np.abs(trace_offsets - pos)))
-            assert tick.get_text() == f"{r[i]:.4g}", (pos, tick.get_text())
+            text = tick.get_text()
+            decimals = len(text.partition('.')[2])
+            assert float(text) == pytest.approx(
+                r[i], abs=0.5 * 10.0 ** -decimals), (pos, text)
         plt.close(fig)
 
 
@@ -4003,8 +4325,8 @@ class TestStackedTracesLabelRangeInKm:
         fig, ax = plots.plot_field(f, stacked=True)
         assert ax.get_ylabel().startswith('Range (km) (stacked')
         labels = [tl.get_text() for tl in ax.get_yticklabels()]
-        assert labels[0] == '0.1' and labels[-1] == '1'
-        # Significant digits, not one decimal: 0.325 km and 0.55 km must not
+        assert labels[0] == '0.100' and labels[-1] == '1.000'
+        # Decimals that read every trace back: 0.325 km and 0.55 km must not
         # collapse to the same tick label.
         assert len(set(labels)) == len(labels)
         plt.close(fig)
@@ -4406,14 +4728,20 @@ class TestTimeSnapshotsValidateCoords:
 
 
 class TestReferenceLabel:
+    """The plotters caption every level with the one formatter the
+    results use (``acoustic_signal._results.squared_reference_text``)."""
     def test_named_references_keep_their_micro_pascal_shorthand(self):
-        # Spaced as the results' units spell it: 'dB re 1 µPa²'.
-        assert _ref_label(1e-6) == "1 µ"
-        assert _ref_label(20e-6) == "20 µ"
+        # The square covers the whole reference: (20 µPa)², as the SEL and
+        # peak captions write it; a reference of 1 needs no parentheses.
+        assert squared_reference_text(1e-6) == "1 µPa²"
+        assert squared_reference_text(20e-6) == "(20 µPa)²"
 
     def test_custom_reference_renders_as_a_compact_number(self):
-        assert _ref_label(1.0) == "1 "
-        assert _ref_label(2e-7) == "2e-07 "
+        assert squared_reference_text(1.0) == "1 Pa²"
+        assert squared_reference_text(2e-7) == "(2e-07 Pa)²"
+        # A record's own unit (an f-k gather's) takes the same spelling.
+        assert squared_reference_text(1e-6, "x") == "1 µx²"
+        assert squared_reference_text(2.0, "x") == "(2 x)²"
 
 
 def test_rays_plot_with_mismatched_ray_arrays_raises_typed_error_and_closes_figures():
@@ -4685,6 +5013,36 @@ class TestTheNoEnergyCellIsDrawnApart:
                                        to_rgba(NO_ENERGY_COLOR))
             assert len(values) == 1 and len(values[0].get_paths()) == 5
             np.testing.assert_allclose(values[0].get_array(), 60.0)
+        finally:
+            plt.close(fig)
+
+    def test_a_mid_water_nan_cell_keeps_its_whole_footprint_blank(self):
+        """Column 3 has no value from 60 m down, far above the 98 m seabed:
+        its 50 m cell is not carried into the NaN cell below it, while every
+        other column's 90 m cell is carried from its 95 m edge down to the
+        seabed line."""
+        depths = np.linspace(10.0, 100.0, 10)
+        ranges = np.linspace(500.0, 4000.0, 8)
+        p = np.full((10, 8), 1e-3, dtype=complex)
+        p[9, :] = np.nan                   # 100 m: below the 98 m seabed
+        p[5:, 3] = np.nan                  # 60-100 m in mid-water, column 3
+        field = Field(data=p, coords={'depth': depths, 'range': ranges},
+                      model='Synthetic', source_depths=np.array([50.0]),
+                      frequencies=100.0)
+        env = uacpy.Environment(name='e', bathymetry=98.0, ssp=1500.0)
+        fig, ax = plot_field(field, env=env)
+        try:
+            strips = [c for c in ax.collections
+                      if type(c) is mcoll.PolyCollection
+                      and c.get_array() is not None]
+            assert len(strips) == 1
+            paths = strips[0].get_paths()
+            assert len(paths) == 7
+            column_3 = (ranges[3] - 250.0) / 1e3, (ranges[3] + 250.0) / 1e3
+            assert not any(column_3[0] < path.vertices[:, 0].mean()
+                           < column_3[1] for path in paths)
+            assert all(path.vertices[:, 1].max() == pytest.approx(98.0)
+                       for path in paths)
         finally:
             plt.close(fig)
 
@@ -5154,6 +5512,37 @@ def _ppsd_result(level_lo, level_hi, ref=1e-6):
         ref=ref)
 
 
+def test_the_ppsd_title_spaces_the_segment_unit():
+    """SI spacing between the segment length and its unit."""
+    fig, ax = plot_ppsd(_ppsd_result(60.0, 90.0))
+    try:
+        assert ax.get_title() == 'PPSD (1 s)'
+    finally:
+        plt.close(fig)
+
+
+@pytest.mark.parametrize('statistics, labels, n_lines', [
+    (('mean', 'std'), ['Mean level', 'Mean level ± STD'], 3),
+    (('mean',), ['Mean level'], 1),
+    (('std',), ['Mean level ± STD'], 2),
+    ((), None, 0)])
+def test_the_ppsd_draws_the_statistics_asked_for(statistics, labels, n_lines):
+    """``statistics=`` picks the lines over the histogram; ``()`` leaves the
+    histogram alone, with no legend."""
+    with recorded_warnings() as rec:
+        fig, ax = plot_ppsd(_ppsd_result(60.0, 90.0), statistics=statistics)
+    try:
+        assert len(ax.lines) == n_lines
+        legend = ax.get_legend()
+        assert ([t.get_text() for t in legend.get_texts()] if legend
+                else None) == labels
+        assert not [w for w in rec if 'legend' in str(w.message)]
+    finally:
+        plt.close(fig)
+    with pytest.raises(ConfigurationError, match='statistics must be'):
+        plot_ppsd(_ppsd_result(60.0, 90.0), statistics='mean')
+
+
 def _cq_ppsd_result(level_lo, level_hi, ref=1e-6):
     r = _ppsd_result(level_lo, level_hi, ref)
     return ProbabilisticSpectralEstimate(
@@ -5167,24 +5556,24 @@ class TestALevelAxisNamesTheReferenceItWasComputedAgainst:
     ``ref=``. A caller working in Pascals got an axis labelled 120 dB away from
     the numbers printed on it, and nothing anywhere could catch that."""
 
-    @pytest.mark.parametrize('ref, shown', [(1e-6, '1 µ'), (1.0, '1 '),
-                                            (20e-6, '20 µ')])
+    @pytest.mark.parametrize('ref, shown', [(1e-6, '1 µPa²'), (1.0, '1 Pa²'),
+                                            (20e-6, '(20 µPa)²')])
     def test_the_ppsd_level_axis_carries_the_result_reference(self, ref, shown):
         fig, ax = plot_ppsd(_ppsd_result(60.0, 90.0, ref))
-        assert ax.get_ylabel() == f"Level (dB re {shown}Pa²/Hz)"
+        assert ax.get_ylabel() == f"Level (dB re {shown}/Hz)"
         plt.close(fig)
 
-    @pytest.mark.parametrize('ref, shown', [(1e-6, '1 µ'), (1.0, '1 '),
-                                            (20e-6, '20 µ')])
+    @pytest.mark.parametrize('ref, shown', [(1e-6, '1 µPa²'), (1.0, '1 Pa²'),
+                                            (20e-6, '(20 µPa)²')])
     def test_a_constant_q_histogram_level_axis_carries_it_too(self, ref,
                                                                shown):
         fig, ax = plot_ppsd(_cq_ppsd_result(60.0, 90.0, ref))
-        assert ax.get_ylabel() == f"Level (dB re {shown}Pa²)"
+        assert ax.get_ylabel() == f"Level (dB re {shown})"
         plt.close(fig)
 
-    @pytest.mark.parametrize('ref, shown', [(1e-6, '1 µPa'),
-                                            (20e-6, '20 µPa'),
-                                            (1.0, '1 (gather unit)')])
+    @pytest.mark.parametrize('ref, shown', [(1e-6, '1 µPa²'),
+                                            (20e-6, '(20 µPa)²'),
+                                            (1.0, '1 (gather unit)²')])
     def test_the_fk_colourbar_carries_its_reference(self, ref, shown):
         """``plot_fk`` converts with ``power_to_dB(power, ref)``, so its
         colourbar is an absolute level, not a relative one. The gather
@@ -5195,7 +5584,7 @@ class TestALevelAxisNamesTheReferenceItWasComputedAgainst:
         k = np.linspace(-1.0, 1.0, 9)
         fig, ax = plot_fk(f, k, np.ones((8, 9)), ref=ref, scaling='raw')
         assert fig.axes[-1].get_ylabel() == \
-            f"|FK|² (dB re {shown}², unnormalised)"
+            f"|FK|² (dB re {shown}, unnormalised)"
         plt.close(fig)
 
 
@@ -5897,6 +6286,25 @@ def test_plot_source_level_takes_a_caller_supplied_marker():
     plt.close(fig)
 
 
+@pytest.mark.parametrize('scaling, xlabel, unit', [
+    ('band', 'Band centre (Hz)', 'dB re 1 µPa² m²)'),
+    ('density', 'Frequency (Hz)', 'dB re 1 µPa² m²/Hz)')])
+def test_plot_source_level_labels_band_levels_or_a_density(scaling, xlabel,
+                                                           unit):
+    """A density (the Wales & Heitmeyer spectrum) is drawn in its own unit,
+    per hertz on a frequency axis, never captioned as band levels."""
+    f = np.geomspace(30.0, 1200.0, 50)
+    fig, ax = plot_source_level(
+        f, uacpy.noise.ship_source_level_wales_heitmeyer(f), scaling=scaling)
+    try:
+        assert ax.get_xlabel() == xlabel
+        assert ax.get_ylabel().endswith(unit)
+    finally:
+        plt.close(fig)
+    with pytest.raises(ConfigurationError, match="scaling must be 'band'"):
+        plot_source_level(f, f, scaling='spectrum')
+
+
 def test_ray_plot_rejects_an_unknown_colour_mode():
     """A typo'd ``color_by`` fell through to the monochrome branch and dropped
     the per-class legend, so the fan came back looking like a deliberate
@@ -6132,10 +6540,10 @@ def test_panels_share_one_pooled_scale():
 @pytest.mark.parametrize("value, expected", [
     ('dB', 'TL (dB)'),
     ('level', '|H| (dB)'),
-    ('magnitude', '|p|'),
+    ('magnitude', '|p| (Pa)'),
     ('phase', 'Phase (rad)'),
-    ('real', 'Re(p)'),
-    ('imag', 'Im(p)'),
+    ('real', 'Re(p) (Pa)'),
+    ('imag', 'Im(p) (Pa)'),
 ])
 def test_the_shared_colorbar_names_the_quantity(value, expected):
     """The colorbar carried the raw ``value`` string for every non-dB view, so
@@ -6144,6 +6552,23 @@ def test_the_shared_colorbar_names_the_quantity(value, expected):
     panels = list(axes.ravel())
     labels = [a.get_ylabel() for a in fig.axes if a not in panels]
     assert expected in labels
+
+
+def test_the_magnitude_of_a_received_spectrum_is_captioned_as_one():
+    """|X(f)| of a received trace's transform is the received spectrum's
+    modulus (Pa·s), captioned with the registry's label, not a pressure's
+    |p|; a transfer function's modulus keeps |p|."""
+    f = np.linspace(100.0, 1000.0, 10)
+    data = 1e-3 * np.exp(1j * f / 100.0)
+    spectrum = Field(data=data, coords={'frequency': f}, kind='pressure',
+                     unit='Pa·s')
+    fig, ax = spectrum.plot(value='magnitude')
+    assert ax.get_ylabel() == 'Received spectrum (Pa·s)'
+    plt.close(fig)
+    fig, ax = Field(data=data, coords={'frequency': f}).plot(
+        value='magnitude')
+    assert ax.get_ylabel() == '|p| (Pa)'
+    plt.close(fig)
 
 
 def test_the_shared_colorbar_names_the_quantity_not_transmission_loss():
@@ -6255,7 +6680,7 @@ def _overview(**kwargs):
 
 @pytest.mark.parametrize("tl_kwargs, expected", [
     (None, 'TL (dB)'),
-    (dict(value='magnitude'), '|p|'),
+    (dict(value='magnitude'), '|p| (Pa)'),
     (dict(value='phase'), 'Phase (rad)'),
 ])
 def test_the_overview_colorbar_follows_tl_kwargs(tl_kwargs, expected):
@@ -6627,7 +7052,7 @@ def test_a_keyword_matplotlib_rejects_is_a_configuration_error():
     ``AttributeError: QuadMesh.set() got an unexpected keyword argument``;
     it is the caller's keyword, so it is typed and named. Any other
     AttributeError is a defect and still propagates as itself."""
-    from uacpy.visualization.plots._common import typed_plot_error
+    from uacpy.visualization.plots._figure import typed_plot_error
     with pytest.raises(ConfigurationError, match="totally_bogus"):
         plot_spectrogram(*_flat_spectrogram(140.0), totally_bogus=3)
 
@@ -6849,7 +7274,7 @@ def _rays_to_receiver():
     return Rays(
         rays=[{'r': np.linspace(0, 1000, 20),
                'z': np.linspace(10, 90, 20),
-               'launch_angle': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}],
+               'launch_angle_deg': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}],
         receiver_depths=np.array([50.0]),
         receiver_ranges=np.array([1000.0]),
         source_depths=np.array([10.0]),
@@ -6901,7 +7326,7 @@ def test_the_legend_does_not_cover_the_receiver(env):
     # plot gives it — a one-entry key is too small to reach the corner.
     rays = Rays(
         rays=[{'r': np.linspace(0, 1000, 20),
-               'z': np.linspace(95, 99, 20), 'launch_angle': float(a),
+               'z': np.linspace(95, 99, 20), 'launch_angle_deg': float(a),
                'n_top_bounces': top, 'n_bot_bounces': bot}
               for a, top, bot in ((0.0, 0, 0), (1.0, 1, 0), (2.0, 1, 1))],
         receiver_depths=np.array([99.0]),
@@ -7392,7 +7817,7 @@ class TestThePlottersDrawTheirDefaultsAndRefuseWhatTheyCannotDraw:
     def test_a_probability_field_defaults_to_its_linear_view(self):
         """A real, dimensionless field has no dB view to fall back on, so the
         default view is the raw samples."""
-        from uacpy.visualization.plots._common import _default_value
+        from uacpy.visualization.plots._values import _default_value
 
         class Prob:
             coords = {'depth': np.array([1.0]), 'range': np.array([1.0])}
@@ -7412,7 +7837,7 @@ class TestThePlottersDrawTheirDefaultsAndRefuseWhatTheyCannotDraw:
         reads. Spelling one out of the ``kind`` tag instead gave a lowercase
         'probability of detection' next to the registry's own capitalised
         colorbar on the dedicated plotter."""
-        from uacpy.visualization.plots._common import _value_label
+        from uacpy.visualization.plots._values import _value_label
 
         class Q:
             coords = {'depth': np.array([1.0]), 'range': np.array([1.0])}
@@ -7427,7 +7852,7 @@ class TestThePlottersDrawTheirDefaultsAndRefuseWhatTheyCannotDraw:
         from uacpy.visualization.plots.noise import plot_source_level
         with pytest.raises(ConfigurationError, match='constellation is empty'):
             plot_constellation(np.array([]))
-        with pytest.raises(ConfigurationError, match='c is empty'):
+        with pytest.raises(ConfigurationError, match='cepstrum is empty'):
             plot_cepstrum(np.array([]))
         with pytest.raises(ConfigurationError, match='level_dB is empty'):
             plot_source_level(np.array([100.0]), np.array([]))
@@ -7478,6 +7903,29 @@ class TestThePlottersDrawTheirDefaultsAndRefuseWhatTheyCannotDraw:
         # 100 m over 3 km: isotropic would be a 1:30 sliver; the floor is 4:1.
         assert self._snapshot_aspect(100.0, 3000.0) == pytest.approx(
             0.25 / (100.0 / 3000.0) / 1000.0)
+
+    @pytest.mark.parametrize('depth, range_m, floored', [
+        (100.0, 3000.0, True), (100.0, 500.0, False)])
+    def test_the_animation_draws_the_snapshot_panel_aspect(self, depth,
+                                                           range_m, floored):
+        """``animate_field`` draws the same (depth, range) panel as
+        ``plot_time_snapshots``, so it takes the same default aspect: the
+        4:1 floor on a long shallow panel, ``'auto'`` elsewhere."""
+        from uacpy.visualization.plots.animation import animate_field
+        d = np.linspace(0, depth, 11)
+        r = np.linspace(0, range_m, 61)
+        f = Field(data=np.random.default_rng(0).normal(size=(11, 61, 5)),
+                  coords={'depth': d, 'range': r,
+                          'time': np.linspace(0, 1, 5)},
+                  model='Synth', frequencies=100.0)
+        anim = animate_field(f)
+        aspect = anim._fig.axes[0].get_aspect()
+        plt.close(anim._fig)
+        assert aspect == self._snapshot_aspect(depth, range_m)
+        if floored:
+            assert aspect == pytest.approx(0.25 / (depth / range_m) / 1000.0)
+        else:
+            assert aspect == 'auto'
 
     @pytest.mark.parametrize('depth, range_m', [
         (100.0, 3000.0), (50.0, 20000.0), (5.0, 400.0), (1000.0, 60000.0),
@@ -7565,7 +8013,7 @@ class TestThePlottersDrawTheirDefaultsAndRefuseWhatTheyCannotDraw:
         plt.close('all')
 
     def test_the_imshow_extent_is_the_flipped_cell_edge_extent(self):
-        from uacpy.visualization.plots._common import _imshow_extent
+        from uacpy.visualization.plots._grids import _imshow_extent
         r = np.array([1000.0, 2000.0, 3000.0]); z = np.array([10.0, 30.0, 50.0])
         assert _imshow_extent(r, z) == pytest.approx((0.5, 3.5, 60.0, 0.0))
 
@@ -7655,8 +8103,9 @@ def test_the_range_axis_label_and_its_pinned_subtitle_share_one_unit_entry():
     """``_AXIS_LABELS['range']`` is read by the pinned-cut subtitle ("Range =
     1.5 km") and must name the unit every range axis is drawn in, so the
     generic ``_coord_label`` agrees with the km axis ``_coord_axis`` builds."""
-    from uacpy.visualization.plots._common import (
-        _AXIS_LABELS, _coord_axis, _coord_label, _pinned_subtitle)
+    from uacpy.visualization.plots._values import (_AXIS_LABELS, _coord_axis,
+                                                   _coord_label,
+                                                   _pinned_subtitle)
     values, label = _coord_axis(np.array([1500.0]), 'range')
     assert values == pytest.approx([1.5])
     assert label == 'Range (km)'
@@ -7674,7 +8123,7 @@ def test_a_band_averaged_map_is_titled_with_its_band_not_its_centroid():
     frequency the map is not. Both record ``band`` for this,
     and the subtitle prefers it. A field that really is at one frequency
     carries no ``band`` and must be unaffected."""
-    from uacpy.visualization.plots._common import _pinned_subtitle
+    from uacpy.visualization.plots._values import _pinned_subtitle
     narrow = Field(data=np.zeros((2, 2)),
                    coords={'depth': np.arange(2.0), 'range': np.arange(2.0)},
                    pinned={'frequency': 1000.0},
@@ -7701,8 +8150,9 @@ def test_an_exposure_map_is_captioned_by_the_band_it_spans():
     the weighting the exposure was taken under; a band loss keeps
     'average'. The colorbar names the weighting, a track sum names its
     events, and its range axis is the distance from the track."""
-    from uacpy.visualization.plots._common import (
-        _coord_label, _pinned_subtitle, _value_label)
+    from uacpy.visualization.plots._values import (_coord_label,
+                                                   _pinned_subtitle,
+                                                   _value_label)
 
     def band_map(kind, **kw):
         return Field(data=np.zeros((2, 2)),
@@ -7900,7 +8350,7 @@ class TestAmbiguityIsARegisteredQuantity:
     def test_it_is_a_level_and_not_a_loss(self):
         """More of it is a better match, so a 1-D cut through it must read
         upward — unlike TL, where the least of it is the loudest."""
-        from uacpy.visualization.plots._common import _is_loss_view
+        from uacpy.visualization.plots._values import _is_loss_view
 
         assert _is_loss_view(self._surface(), 'dB') is False
 
@@ -8471,6 +8921,13 @@ class TestGreensFunctionPlot:
                 200.0, 300.0, nfreq),
             title='SCOOTER - test', model='Scooter')
 
+    def test_an_unset_dynamic_range_draws_the_stated_60_dB_window(self):
+        fig, ax = plots.plot_greens_function(self._grn())
+        mesh = next(c for c in ax.collections
+                    if isinstance(c, mcoll.QuadMesh))
+        assert mesh.get_clim() == (-60.0, 0.0)
+        plt.close(fig)
+
     def test_image_axes_are_wavenumber_and_depth(self):
         fig, ax = plots.plot_greens_function(self._grn())
         assert 'k_r' in ax.get_xlabel()
@@ -8617,6 +9074,18 @@ class TestWavenumberSamplingPlot:
             plots.plot_wavenumber_sampling(200.0, 1400.0, 1e9, 1e-3)
         assert not plt.get_fignums()
 
+    def test_the_title_states_its_ranges_in_km(self):
+        """The alias period and the farthest receiver are ranges: km, the
+        unit of every range axis in the package."""
+        fig, ax = _sampled_axis(200.0, 1400.0, 1e9, 2 * np.pi / 62832.0,
+                                rmax=60000.0)
+        try:
+            title = ax.get_title()
+            assert '= 62.8 km' in title and 'farthest receiver 60 km' in title
+            assert ' m ' not in title and not title.endswith(' m')
+        finally:
+            plt.close(fig)
+
     def test_window_spans_omega_over_c_high_to_omega_over_c_low(self):
         f, c_lo, c_hi = 200.0, 1400.0, 1e9
         fig, ax = _sampled_axis(f, c_lo, c_hi, 1e-3)
@@ -8647,7 +9116,7 @@ class TestWavenumberSamplingPlot:
 
     def test_alias_period_is_two_pi_over_delta_k(self):
         fig, ax = _sampled_axis(200.0, 1400.0, 1e9, 2 * np.pi / 7000.0)
-        assert '7000' in ax.get_title()
+        assert ax.get_title().endswith('= 7 km')
         plt.close(fig)
 
     def test_a_seabed_slower_than_the_water_has_no_trapped_band(self):
@@ -8848,7 +9317,8 @@ class TestMatchedFieldSurface:
 
 
 class TestAmbiguityDecibelScale:
-    """``plot_ambiguity(value='dB')`` — sidelobes live tens of dB down."""
+    """``plot_ambiguity(reference='peak')`` — sidelobes live tens of dB
+    down."""
 
     @staticmethod
     def _chi():
@@ -8867,7 +9337,7 @@ class TestAmbiguityDecibelScale:
     def test_decibels_are_relative_to_the_peak_and_floored(self):
         delays, doppler, chi = self._chi()
         fig, ax = plots.plot_ambiguity(delays, doppler, chi,
-                                       value='dB', dynamic_range_dB=40.0)
+                                       reference='peak', dynamic_range_dB=40.0)
         data = ax.images[0].get_array()
         assert data.max() == pytest.approx(0.0, abs=1e-9)
         assert data.min() == pytest.approx(-40.0, abs=1e-9)
@@ -8877,7 +9347,8 @@ class TestAmbiguityDecibelScale:
     def test_rejects_a_surface_with_no_positive_peak(self):
         delays, doppler, chi = self._chi()
         with pytest.raises(ConfigurationError, match='dB scale'):
-            plots.plot_ambiguity(delays, doppler, np.zeros_like(chi), value='dB')
+            plots.plot_ambiguity(delays, doppler, np.zeros_like(chi),
+                                 reference='peak')
 
 
 class TestBroadbandReflectionOrientation:
@@ -8983,7 +9454,7 @@ def _one_call_per_title_spelling(title):
             lambda: plots.plot_wenz(
                 WenzNoise(freqs, wind_speed_kn=10.0, shipping_level='medium'),
                 title=title),
-        'noise.plot_roc':
+        'sonar.plot_roc':
             lambda: plots.plot_roc(uacpy.sonar.roc_curve(2.0), title=title),
         'signal.plot_psd':
             lambda: plots.plot_psd(freqs, np.abs(rng.normal(size=freqs.size)) + 1e-9,
@@ -9344,25 +9815,25 @@ def test_the_frequency_axis_can_be_read_linearly():
 def test_the_axis_direction_follows_the_data_layers_loss_vocabulary(monkeypatch):
     """One declaration of which kinds are losses, and the plotter reads it.
 
-    `_common` used to keep a private `_LOSS_KINDS` tuple beside a data-layer
-    comment asserting that "a new kind is declared in one place and both read
-    it". It was declared in two. A third kind added to one of them would have
-    made `Field.max` report the loud end while a 1-D cut drew its value axis
-    the other way, with nothing to notice. Monkeypatching the one source must
+    The plotting module that decides a view's axis direction (`_values`)
+    keeps no private `_LOSS_KINDS` tuple of its own: a second declaration
+    beside the data layer's would let a kind added to one of them make
+    `Field.max` report the loud end while a 1-D cut drew its value axis the
+    other way, with nothing to notice. Monkeypatching the one source must
     therefore move the plotter.
     """
     import types
     from uacpy.core.results import quantities
-    from uacpy.visualization.plots import _common
+    from uacpy.visualization.plots import _values
 
     reverb = types.SimpleNamespace(kind='reverberation', is_complex=False,
                                    unit='dB')
-    assert _common._is_loss_view(reverb, 'dB')
-    assert not hasattr(_common, '_LOSS_KINDS'), (
-        '_common has grown its own copy of the loss vocabulary again')
+    assert _values._is_loss_view(reverb, 'dB')
+    assert not hasattr(_values, '_LOSS_KINDS'), (
+        '_values holds its own copy of the loss vocabulary')
 
     monkeypatch.setattr(quantities, 'LOSS_KINDS', ('pressure',))
-    assert not _common._is_loss_view(reverb, 'dB'), (
+    assert not _values._is_loss_view(reverb, 'dB'), (
         'the plotter did not follow the data layer')
 
 
@@ -9413,6 +9884,54 @@ def test_plotting_the_seabed_from_the_seabed_says_why_it_needs_the_environment()
         plot_bottom_properties(env.bottom)
     fig = plot_bottom_properties(env)          # the right call is unchanged
     plt.close(fig[0] if isinstance(fig, tuple) else fig)
+
+
+def test_arrivals_without_bounce_counts_are_drawn_unclassified():
+    """A table with no bounce counts carries no class (Arrivals.kinds
+    refuses it): its stems are grey and keyed 'unclassified (n)', never
+    'direct'."""
+    import matplotlib.colors as mcolors
+    cell = {"delays": np.array([1.0, 1.2, 1.5]),
+            "amplitudes": np.array([1.0, 0.5, 0.2]), "phases": np.zeros(3)}
+    arr = Arrivals(by_receiver=[[[cell]]], receiver_depths=np.array([100.0]),
+                   receiver_ranges=np.array([1000.0]), frequencies=1e3)
+    fig, ax = plots.plot_arrivals(arr)
+    try:
+        assert [t.get_text() for t in ax.get_legend().get_texts()] == [
+            'unclassified (3)']
+        heads = [ln for ln in ax.lines if ln.get_marker() == 'o']
+        assert len(heads) == 3
+        assert {mcolors.to_rgb(ln.get_color()) for ln in heads} == {
+            mcolors.to_rgb('0.5')}
+    finally:
+        plt.close(fig)
+
+
+@pytest.mark.parametrize('kwargs, colour, legend', [
+    ({}, '0.5', ['unclassified (2)']),
+    ({'color_by': None}, plots.rays_modes.RAY_CLASS_COLOURS['bottom'], None),
+    ({'color': 'k'}, 'k', None),
+], ids=['by-class', 'one-colour', 'color'])
+def test_a_ray_fan_without_bounce_counts_is_drawn(kwargs, colour, legend):
+    """A fan from another tracer carries no bounce counts: it is drawn in
+    one colour without reading a class, and by class it is grey and
+    'unclassified' rather than refused."""
+    import matplotlib.colors as mcolors
+    rays = Rays(rays=[{'r': np.array([0.0, 1000.0]),
+                       'z': np.array([10.0, 50.0])},
+                      {'r': np.array([0.0, 1500.0]),
+                       'z': np.array([10.0, 80.0])}])
+    fig, ax = plot_rays(rays, **kwargs)
+    try:
+        drawn = [ln for ln in ax.lines if len(ln.get_xdata()) == 2]
+        assert len(drawn) == 2
+        assert {mcolors.to_rgb(ln.get_color()) for ln in drawn} == {
+            mcolors.to_rgb(colour)}
+        leg = ax.get_legend()
+        assert (None if leg is None
+                else [t.get_text() for t in leg.get_texts()]) == legend
+    finally:
+        plt.close(fig)
 
 
 def test_the_arrivals_legend_counts_add_up_to_what_is_drawn():
@@ -9556,6 +10075,31 @@ class TestTheWaveformPlotterDrawsWhatItIsAsked:
         # are not the same picture with a different caption.
         assert fixed.max() < -5.0
 
+    def test_the_reference_is_spelled_as_on_every_level_plotter(self):
+        """``reference='peak'`` (the default) is dB re the trace's peak and
+        ``None`` the absolute level re 1 µPa, as on the image plotters; the
+        window reaches ``dynamic_range_dB`` below the peak level either
+        way."""
+        x = self._burst()
+        peak_dB = 20.0 * np.log10(
+            np.max(np.abs(uacpy.acoustic_signal.envelope(x))) / 1e-6)
+        try:
+            _fig, ax = uacpy.plot.plot_waveform(
+                x, self.FS, value='envelope_dB', reference='peak')
+            _t, re_peak = self._drawn(ax)
+            _fig2, ax2 = uacpy.plot.plot_waveform(
+                x, self.FS, value='envelope_dB', reference=None)
+            _t2, absolute = self._drawn(ax2)
+            labels = ax.get_ylabel(), ax2.get_ylabel()
+            bottoms = ax.get_ylim()[0], ax2.get_ylim()[0]
+        finally:
+            plt.close('all')
+        assert labels == ('Envelope (dB re peak)', 'Envelope (dB re 1 µPa)')
+        assert re_peak.max() == pytest.approx(0.0)
+        assert absolute.max() == pytest.approx(peak_dB)
+        np.testing.assert_allclose(absolute - peak_dB, re_peak, atol=1e-9)
+        assert bottoms == pytest.approx((-60.0, peak_dB - 60.0))
+
     def test_milliseconds_rescale_the_axis_and_say_so(self):
         x = self._burst()
         try:
@@ -9583,14 +10127,14 @@ class TestTheWaveformPlotterDrawsWhatItIsAsked:
             plt.close('all')
         assert labels == ['sent', 'received'], labels
 
-    def test_t0_places_the_first_sample(self):
+    def test_t_start_places_the_first_sample(self):
         """A bare array carries no time origin, so a trace that starts after
         a travel time, or one being lined up on another's peak, needs one
         stated. Without it every signal is drawn as if it began at zero."""
         x = self._burst()
         try:
             _fig, ax = uacpy.plot.plot_waveform(
-                x, self.FS, t0=-0.004, time_unit='ms')
+                x, self.FS, t_start=-0.004, time_unit='ms')
             t, _y = self._drawn(ax)
         finally:
             plt.close('all')
@@ -9599,14 +10143,19 @@ class TestTheWaveformPlotterDrawsWhatItIsAsked:
 
     @pytest.mark.parametrize('kwargs,message', [
         ({'value': 'rms'}, 'value must be'),
+        ({'value': 'pressure'}, "value must be 'real'"),
         ({'time_unit': 'us'}, 'time_unit must be'),
         ({'value': 'envelope_dB', 'reference': -1.0}, 'positive, finite'),
+        ({'value': 'envelope_dB', 'reference': 'max'},
+         "reference must be 'peak'"),
+        ({'value': 'envelope', 'reference': None},
+         "reference= is the dB reference of value='envelope_dB'"),
         ({'value': 'envelope_dB', 'dynamic_range_dB': np.inf},
          'dynamic_range_dB=inf must be'),
         ({'value': 'envelope_dB', 'dynamic_range_dB': -40.0},
          'dynamic_range_dB=-40.0 must be'),
         ({'dynamic_range_dB': 40.0}, "floors the dB axis of value='envelope_dB'"),
-        ({'t0': np.nan}, 't0 must be'),
+        ({'t_start': np.nan}, 't_start must be'),
     ])
     def test_it_refuses_what_it_cannot_draw(self, kwargs, message):
         with pytest.raises(ConfigurationError, match=message):
@@ -9622,12 +10171,15 @@ class TestTheWaveformPlotterDrawsWhatItIsAsked:
             uacpy.plot.plot_waveform(
                 tone_burst(self.F0, 80, sample_rate=self.FS), self.FS)
 
-    def test_it_refuses_a_silence_with_no_reference(self):
-        """An all-zero trace has no peak to refer to, and a floor-flat line
-        would read as silence measured rather than silence handed in."""
+    @pytest.mark.parametrize('reference', ['peak', None, 2.0])
+    def test_it_refuses_a_silence_in_decibels(self, reference):
+        """An all-zero trace has no peak level to floor under, and a
+        floor-flat line would read as silence measured rather than silence
+        handed in."""
         with pytest.raises(ConfigurationError, match='everywhere zero'):
             uacpy.plot.plot_waveform(
-                np.zeros(64), self.FS, value='envelope_dB')
+                np.zeros(64), self.FS, value='envelope_dB',
+                reference=reference)
 
     @pytest.mark.parametrize('rate', [0.0, -1.0, np.nan])
     def test_it_refuses_a_sample_rate_that_is_not_one(self, rate):
@@ -9643,13 +10195,13 @@ class TestTheWaveformPlotterDrawsWhatItIsAsked:
     def test_a_time_trace_plots_the_envelope_views_of_its_samples(self,
                                                                   value):
         """``trace.plot(value='envelope')`` is the picture
-        ``plot_waveform(trace.data, fs, t0=…, value='envelope')`` draws, so a
+        ``plot_waveform(trace.data, fs, t_start=…, value='envelope')`` draws, so a
         time Field need not be unpacked into arrays for it."""
         trace = self._trace()
         try:
             _fig, ax = trace.plot(value=value)
             _fig, ax_w = uacpy.plot.plot_waveform(
-                trace.data, self.FS, t0=1.5, value=value)
+                trace.data, self.FS, t_start=1.5, value=value)
             (t, y), (t_w, y_w) = self._drawn(ax), self._drawn(ax_w)
         finally:
             plt.close('all')
@@ -9658,6 +10210,20 @@ class TestTheWaveformPlotterDrawsWhatItIsAsked:
         assert ax.get_ylim()[0] == ax_w.get_ylim()[0]
         assert ax.get_ylabel() == ('|envelope| (Pa)' if value == 'envelope'
                                    else 'Envelope (dB re peak)')
+
+    def test_the_samples_view_is_named_real_on_both_doors(self):
+        """``plot_waveform(value='real')`` draws the samples a time Field's
+        ``plot(value='real')`` draws: one name for one view."""
+        trace = self._trace()
+        try:
+            _fig, ax = trace.plot(value='real')
+            _fig, ax_w = uacpy.plot.plot_waveform(
+                trace.data, self.FS, t_start=1.5, value='real')
+            (t, y), (t_w, y_w) = self._drawn(ax), self._drawn(ax_w)
+        finally:
+            plt.close('all')
+        np.testing.assert_allclose(t, t_w)
+        np.testing.assert_allclose(y, y_w)
 
     @pytest.mark.parametrize('cut, message', [
         (lambda f: Field(data=np.vstack([f.data, f.data]),
@@ -9789,6 +10355,21 @@ class TestALinePlotLeavesTheNoEnergyMarkerOut:
             y = np.asarray(ax.lines[0].get_ydata(), dtype=float)
             assert np.isnan(y[:3]).all() and np.isfinite(y[3:]).all()
             assert min(ax.get_ylim()) > 0.0
+        finally:
+            plt.close(fig)
+
+    @pytest.mark.parametrize('ref, spelled', [(1e-6, '1 µPa²·s'),
+                                              (20e-6, '(20 µPa)²·s')])
+    def test_a_cumulative_exposure_axis_squares_its_whole_reference(
+            self, ref, spelled):
+        """The 20 µPa exposure reads re (20 µPa)²·s, the SEL caption's own
+        spelling, not 20 µPa²·s."""
+        from uacpy.core.acoustics.levels import cumulative_sound_exposure_level
+        exposure = cumulative_sound_exposure_level(np.full(400, 1e-3), 100.0,
+                                                   ref=ref)
+        fig, ax = exposure.plot()
+        try:
+            assert ax.get_ylabel() == f'Cumulative SEL (dB re {spelled})'
         finally:
             plt.close(fig)
 
@@ -10147,6 +10728,106 @@ def test_sea_ice_refuses_what_it_cannot_draw(env, bad, match):
         env.plot(sea_ice=value, x_max=50_000.0)
 
 
+@pytest.mark.parametrize('value, refused', [
+    (85, True), (-0.01, True), (1.0001, True), (float('nan'), True),
+    (0.0, False), (1.0, False), (0.85, False)])
+def test_a_uniform_sea_ice_is_a_concentration_0_to_1(env, value, refused):
+    """85 meaning 85 % would saturate to full pack on the 0-1 colour
+    scale: a scalar outside [0, 1] is refused naming it, the two ends
+    are drawn."""
+    if refused:
+        with pytest.raises(ConfigurationError,
+                           match=rf'sea_ice={value!r} is not a concentration'):
+            env.plot(sea_ice=value)
+    else:
+        fig, _ = env.plot(sea_ice=value)
+        plt.close(fig)
+
+
+def test_the_sea_ice_caption_is_boxed_over_the_markers(env):
+    """The caption sits at a fixed height, where a receiver marker can be:
+    it is boxed and drawn over the markers, as the source legend is."""
+    from uacpy.visualization.plots._overlays import ZORDER_LEGEND
+    fig, ax = env.plot(sea_ice=0.8)
+    try:
+        (caption,) = [t for t in ax.texts
+                      if t.get_text() == 'sea-ice concentration']
+        assert caption.get_bbox_patch() is not None
+        assert caption.get_zorder() == ZORDER_LEGEND
+    finally:
+        plt.close(fig)
+
+
+@pytest.mark.parametrize('plotter, name', [
+    ('plot_signal_excess', 'cmap'), ('plot_detection_probability', 'cmap'),
+    ('plot_modes_heatmap', 'cmap'), ('plot_radon', 'cmap'),
+    ('plot_taup', 'cmap'), ('plot_ppsd', 'cmap'),
+    ('plot_spectrogram', 'cmap'), ('plot_constant_q_spectrogram', 'cmap'),
+    ('plot_cwt', 'cmap'), ('plot_wigner_ville', 'cmap'),
+    ('plot_bathymetry_map', 'cmap'), ('plot_sea_ice_map', 'cmap'),
+    ('plot_greens_function', 'dynamic_range_dB'),
+    ('plot_matched_field', 'dynamic_range_dB'),
+    ('plot_mode_excitation', 'dynamic_range_dB'),
+    ('plot_spectrogram', 'dynamic_range_dB'),
+    ('plot_constant_q_spectrogram', 'dynamic_range_dB'),
+])
+def test_an_unset_colour_default_is_spelled_none(plotter, name):
+    """One spelling for a default the house style resolves: the signature
+    default is ``None``, meaning "derive it", and the docstring states the
+    value it resolves to, so no plotter spells such a default as a literal
+    colormap or dB number."""
+    sig = inspect.signature(getattr(uacpy.plot, plotter))
+    assert sig.parameters[name].default is None
+
+
+def test_the_unset_colormaps_draw_the_house_maps():
+    """``None`` resolves to the map the literal default named, so the
+    pictures do not move."""
+    from uacpy.visualization.style import (LEVEL_IMAGE_COLORMAP, PPSD_COLORMAP,
+                                           PROBABILITY_COLORMAP)
+    depths, ranges = np.linspace(0.0, 100.0, 6), np.linspace(100.0, 900.0, 5)
+    se = Field(data=np.linspace(-10.0, 10.0, 30).reshape(6, 5),
+               coords={'depth': depths, 'range': ranges},
+               kind='signal_excess', unit='dB')
+    pd = Field(data=np.linspace(0.0, 1.0, 30).reshape(6, 5),
+               coords={'depth': depths, 'range': ranges},
+               kind='probability_of_detection', unit='1')
+    f = np.linspace(10.0, 100.0, 8)
+    sxx = np.ones((8, 5))
+    drawn = {
+        'signal excess': plot_signal_excess(se),
+        'P_D': plot_detection_probability(pd),
+        'spectrogram': plot_spectrogram(f, np.arange(5.0), sxx),
+        'ppsd': plot_ppsd(_ppsd_result(60.0, 90.0)),
+    }
+    expected = {'signal excess': 'RdBu_r', 'P_D': PROBABILITY_COLORMAP,
+                'spectrogram': LEVEL_IMAGE_COLORMAP, 'ppsd': PPSD_COLORMAP}
+    try:
+        for key, (fig, ax) in drawn.items():
+            artist = (ax.collections + ax.images)[0]
+            assert artist.get_cmap().name == expected[key], key
+    finally:
+        plt.close('all')
+
+
+def test_a_received_level_map_takes_the_level_views_colours():
+    """``at_source_level`` gives a kind 'level' Field; it is drawn in the
+    colours the same field's ``value='level'`` view takes (the reversed TL
+    map), not a fallback."""
+    depths, ranges = np.linspace(0.0, 100.0, 6), np.linspace(100.0, 900.0, 5)
+    p = (1e-3 / np.sqrt(ranges))[None, :] * np.ones((6, 1)) + 0j
+    field = Field(data=p, coords={'depth': depths, 'range': ranges},
+                  frequencies=100.0)
+    fig_a, ax_a = plot_field(field, value='level')
+    fig_b, ax_b = plot_field(field.at_source_level(180.0))
+    try:
+        assert (_fields._value_mesh(ax_a).get_cmap().name
+                == _fields._value_mesh(ax_b).get_cmap().name == 'jet')
+    finally:
+        plt.close(fig_a)
+        plt.close(fig_b)
+
+
 def _fake_radon_result(kind):
     """A carrier named RadonResult that carries its moveout family."""
     from collections import namedtuple
@@ -10219,6 +10900,84 @@ def test_compare_overlays_single_depth_runs_as_range_cuts():
         plt.close(fig)
 
 
+def _se_cut(offset):
+    """A signal-excess range cut crossing zero once, near 2.5 km + offset."""
+    r = np.linspace(500.0, 5000.0, 40)
+    se = 10.0 - 4.0 * (r - offset) / 1000.0
+    return Field(data=se[None, :], coords={'depth': np.array([50.0]),
+                                           'range': r},
+                 kind='signal_excess', unit='dB')
+
+
+def test_compare_draws_signal_excess_cuts_as_plot_field_does():
+    """Each cut is plot_field's line view: the SE = 0 dB line is drawn once
+    for the overlay, the detected ranges are shaded when one cut is drawn
+    (as plot_field shades them) and not under several curves."""
+    fig, ax = compare([_se_cut(0.0), _se_cut(800.0)], labels=['a', 'b'])
+    try:
+        zero = [ln for ln in ax.lines if ln.get_label() == 'SE = 0 dB']
+        assert len(zero) == 1
+        assert not ax.patches
+        assert [t.get_text() for t in ax.get_legend().get_texts()] == [
+            'a', 'SE = 0 dB', 'b']
+    finally:
+        plt.close(fig)
+    fig_one, ax_one = plot_field(_se_cut(0.0))
+    fig, ax = compare([_se_cut(0.0)], labels=['a'])
+    try:
+        assert len(ax.patches) == len(ax_one.patches) == 1
+    finally:
+        plt.close(fig)
+        plt.close(fig_one)
+
+
+def test_a_detection_probability_cut_marks_its_half_line():
+    """A P_D range cut draws the P_D = 0.5 line, the SE = 0 boundary on the
+    transition curve, as a signal-excess cut draws SE = 0 dB; once on a
+    compare overlay."""
+    r = np.linspace(500.0, 5000.0, 30)
+    pd = Field(data=np.linspace(0.95, 0.05, 30)[None, :],
+               coords={'depth': np.array([50.0]), 'range': r},
+               kind='probability_of_detection', unit='1')
+    fig, ax = plot_field(pd)
+    try:
+        half = [ln for ln in ax.lines if ln.get_label().startswith('P_D = 0.5')]
+        assert len(half) == 1 and tuple(half[0].get_ydata()) == (0.5, 0.5)
+    finally:
+        plt.close(fig)
+    fig, ax = compare([pd, pd], labels=['a', 'b'])
+    try:
+        assert len([ln for ln in ax.lines
+                    if ln.get_label().startswith('P_D = 0.5')]) == 1
+    finally:
+        plt.close(fig)
+
+
+def test_compare_marks_a_one_sample_cut_and_takes_the_envelope_views():
+    """A one-sample cut gets plot_field's marker, so it is not an empty
+    panel, and a time trace takes the envelope views plot_field takes."""
+    one = Field(data=np.array([[1e-3]], dtype=complex),
+                coords={'depth': np.array([50.0]),
+                        'range': np.array([1000.0])})
+    fig, ax = compare([one.at(depth=50.0), one.at(depth=50.0)],
+                      labels=['a', 'b'])
+    try:
+        assert [ln.get_marker() for ln in ax.lines] == ['o', 'o']
+    finally:
+        plt.close(fig)
+    a, b = [f.at(depth=10.0, range=200.0) for f in _wavefield_pair()]
+    for value in ('envelope', 'envelope_dB'):
+        fig_c, ax_c = compare([a, b], value=value)
+        fig_p, ax_p = plot_field(a, value=value)
+        try:
+            np.testing.assert_allclose(ax_c.lines[0].get_ydata(),
+                                       ax_p.lines[0].get_ydata())
+            assert ax_c.get_ylabel() == ax_p.get_ylabel()
+        finally:
+            plt.close(fig_c)
+            plt.close(fig_p)
+
+
 def test_compare_captions_the_sample_its_cuts_are_pinned_at():
     # Field.at takes the nearest sample: a cut asked at 50 m on a grid
     # holding 49 m sits at 49 m, and compare says so as plot_field does for
@@ -10272,10 +11031,11 @@ def test_a_colour_window_on_a_one_axis_difference_is_refused():
                                     vmax=5.0)
 
 
-def test_the_difference_keeps_the_pins_and_credits_no_model(complex_field):
+def test_the_difference_keeps_the_pins_and_credits_both_models(
+        complex_field):
     """A sliced pair keeps its 'Frequency = …' subtitle. The difference is a
-    metric of two models, produced by neither, so its figure credits no
-    model."""
+    metric of two models, so its figure credits both engines, each by its
+    record (credits follow the result)."""
     from uacpy.models.provenance import model_provenance
     a = Field(data=complex_field.data, coords=dict(complex_field.coords),
               pinned={'frequency': 250.0}, model='Bellhop',
@@ -10286,8 +11046,88 @@ def test_the_difference_keeps_the_pins_and_credits_no_model(complex_field):
     fig, ax = uacpy.metrics.tl_difference(a, b).plot()
     try:
         assert ax.get_title() == 'Frequency = 250 Hz'
-        credit = ' '.join(t.get_text() for t in fig.texts)
-        assert 'Bellhop' not in credit and 'RAM' not in credit, credit
+        credit = fig.get_supxlabel()
+        for source_id in ('acoustics_toolbox', 'collins_ram'):
+            record = model_provenance(source_id)
+            assert f"{record.name} — {record.attribution}" in credit, credit
+    finally:
+        plt.close(fig)
+
+
+@pytest.mark.parametrize('difference_first', [False, True])
+def test_a_figure_of_two_runs_and_their_difference_credits_each_engine_once(
+        complex_field, difference_first):
+    """A composed figure lists each source once: the difference's operands
+    are the engines the panels already credit, so they add nothing, and
+    each engine is spelled the way its own panel spells it, whichever panel
+    is drawn first."""
+    from uacpy.models.provenance import model_provenance
+    a = Field(data=complex_field.data, coords=dict(complex_field.coords),
+              model='Kraken',
+              model_source=model_provenance('acoustics_toolbox'))
+    b = Field(data=complex_field.data * 0.5, coords=dict(complex_field.coords),
+              model='RAM', model_source=model_provenance('collins_ram'))
+    fig, axes = plt.subplots(1, 3)
+    try:
+        draws = [lambda: a.plot(ax=axes[0]), lambda: b.plot(ax=axes[1]),
+                 lambda: uacpy.metrics.tl_difference(a, b).plot(ax=axes[2])]
+        for draw in (draws[2:] + draws[:2] if difference_first else draws):
+            draw()
+        lines = fig.get_supxlabel().splitlines()
+        models = [line.split(':', 1)[-1].strip() for line in lines
+                  if not line.lstrip().startswith('Data:')]
+        at = model_provenance('acoustics_toolbox')
+        ram = model_provenance('collins_ram')
+        assert models == [f"Kraken — {at.attribution}",
+                          f"RAM — {ram.attribution}"], lines
+    finally:
+        plt.close(fig)
+
+
+def test_a_difference_of_one_engine_family_adds_no_credit_beside_its_runs(
+        complex_field):
+    """Two runs of one engine family (Kraken and Scooter share the Acoustics
+    Toolbox record) and their difference: the difference names the record
+    only, so beside the runs' own credits it adds nothing."""
+    from uacpy.models.provenance import model_provenance
+    at = model_provenance('acoustics_toolbox')
+    a = Field(data=complex_field.data, coords=dict(complex_field.coords),
+              model='Kraken', model_source=at)
+    b = Field(data=complex_field.data * 0.5, coords=dict(complex_field.coords),
+              model='Scooter', model_source=at)
+    fig, axes = plt.subplots(1, 3)
+    try:
+        uacpy.metrics.tl_difference(a, b).plot(ax=axes[2])
+        a.plot(ax=axes[0])
+        b.plot(ax=axes[1])
+        lines = fig.get_supxlabel().splitlines()
+        assert [line.split(':', 1)[-1].strip() for line in lines] == [
+            f"Kraken — {at.attribution}", f"Scooter — {at.attribution}"], lines
+    finally:
+        plt.close(fig)
+
+
+def test_the_field_statistics_figure_credits_every_fields_engine():
+    """FieldStatistics carries its fields' engine records
+    (``model_source``), so its figure credits each."""
+    from uacpy.models.provenance import model_provenance
+    r = np.linspace(100.0, 1000.0, 10)
+
+    def run(model, source_id, level):
+        return Field(data=np.full((1, r.size), level),
+                     coords={'depth': np.array([50.0]), 'range': r},
+                     model=model, frequencies=100.0, unit='dB',
+                     model_source=model_provenance(source_id))
+
+    stats = uacpy.metrics.field_statistics(
+        {'Kraken': run('Kraken', 'acoustics_toolbox', 60.0),
+         'RAM': run('RAM', 'collins_ram', 63.0)}, depth=50.0)
+    fig, _ = stats.plot()
+    try:
+        credit = fig.get_supxlabel()
+        for source_id in ('acoustics_toolbox', 'collins_ram'):
+            record = model_provenance(source_id)
+            assert f"{record.name} — {record.attribution}" in credit, credit
     finally:
         plt.close(fig)
 
@@ -10314,6 +11154,41 @@ def test_plot_frf_refuses_a_single_axes_by_name():
     with pytest.raises(ConfigurationError, match=r'\(ax_mag, ax_phase\)'):
         plot_frf(f, np.ones(20, dtype=complex), ax=ax)
     plt.close(fig)
+
+
+def test_a_modelled_and_a_measured_transfer_function_draw_one_picture():
+    """plot_transfer_function (a model's H(f) Field) and plot_frf (a
+    measured FRF's arrays) draw one transfer function identically: the same
+    floored |H| (dB) and wrapped phase lines, labels, log axes, grid and
+    legend, so the two overlay on one pair."""
+    f = np.linspace(100.0, 2000.0, 64)
+    H = (np.exp(-2j * np.pi * f * 0.01)
+         * (1.0 + 0.5 * np.exp(-2j * np.pi * f * 0.003)))
+    field = Field(data=H[:, None, None],
+                  coords={'frequency': f, 'depth': np.array([50.0]),
+                          'range': np.array([1000.0])})
+    fig_m, (mag_m, ph_m) = plots.plot_transfer_function(field, label='model')
+    fig_f, (mag_f, ph_f) = plot_frf(f, H, label='model')
+    try:
+        for a, b in ((mag_m, mag_f), (ph_m, ph_f)):
+            np.testing.assert_allclose(a.lines[0].get_ydata(),
+                                       b.lines[0].get_ydata())
+            assert (a.get_ylabel(), a.get_xlabel(), a.get_xscale(),
+                    a.get_ylim() if a is ph_m else None) == (
+                b.get_ylabel(), b.get_xlabel(), b.get_xscale(),
+                b.get_ylim() if b is ph_f else None)
+            gm = a.xaxis.get_gridlines()[0]
+            gf = b.xaxis.get_gridlines()[0]
+            assert (gm.get_visible(), gm.get_alpha()) == (
+                gf.get_visible(), gf.get_alpha())
+        assert mag_m.get_title().startswith(mag_f.get_title())
+        assert ([t.get_fontsize() for t in mag_m.get_legend().get_texts()]
+                == [t.get_fontsize()
+                    for t in mag_f.get_legend().get_texts()])
+        assert ph_m.get_legend() is None and ph_f.get_legend() is None
+    finally:
+        plt.close(fig_m)
+        plt.close(fig_f)
 
 
 def test_arrivals_draw_a_default_title_naming_the_receiver():
@@ -10487,7 +11362,7 @@ def test_plot_band_levels_names_the_reference_it_is_given():
 #: The one spelling per idea across the plotters: a dB floor is
 #: ``dynamic_range_dB`` (positive), an index is ``*_index``, a switch is
 #: ``show_*``, normalisation is ``normalize``, a reference pressure ``ref``.
-_RETIRED_PLOTTER_KEYWORDS = {
+_NON_CANONICAL_PLOTTER_KEYWORDS = {
     'dynamic_range', 'vmin_dB', 'floor_dB', 'freq_idx', 'sensor_idx',
     'y_idx', 'bottom_colorbar', 'legend', 'normalise', 'ref_label'}
 
@@ -10501,7 +11376,7 @@ def test_no_plotter_takes_a_second_spelling_of_a_keyword():
                  _rm.plot_arrivals, _rm.plot_covariance, _rm.plot_replicas]
     offenders = {f"{p.__name__}({name}=)" for p in plotters
                  for name in inspect.signature(p).parameters
-                 if name in _RETIRED_PLOTTER_KEYWORDS}
+                 if name in _NON_CANONICAL_PLOTTER_KEYWORDS}
     assert not offenders, sorted(offenders)
 
 
@@ -10517,7 +11392,7 @@ def test_every_dynamic_range_dB_is_a_positive_number_of_dB(bad):
             dynamic_range_dB=bad)
     with pytest.raises(ConfigurationError, match='dynamic_range_dB'):
         plots.plot_ambiguity(np.arange(4.0), np.arange(3.0), surface,
-                             value='dB', dynamic_range_dB=bad)
+                             reference='peak', dynamic_range_dB=bad)
     assert not plt.get_fignums()
 
 
@@ -10530,15 +11405,12 @@ def test_the_ambiguity_floor_is_refused_on_the_linear_view():
 @pytest.mark.parametrize('draw, views', [
     (lambda **kw: plots.plot_arrivals(_arrivals_at_levels([1.0, 0.5]), **kw),
      ('magnitude', 'dB')),
-    (lambda **kw: plots.plot_ambiguity(np.arange(4.0), np.arange(3.0),
-                                       np.ones((3, 4)), **kw),
-     ('magnitude', 'dB')),
     (lambda **kw: plots.plot_beam_power(np.linspace(-90.0, 90.0, 7),
                                         np.linspace(1.0, 2.0, 7), **kw),
      ('dB', 'power')),
 ])
 def test_the_decibel_view_is_a_value_on_every_plotter(draw, views):
-    """"Draw it in dB" is one ``value=`` view on the arrivals, ambiguity and
+    """"Draw it in dB" is one ``value=`` view on the arrivals and
     beam-power plotters, as on ``plot_field``: each named view draws, an
     unknown one is refused naming them, the floor is refused off the dB view,
     and a ``dB=`` keyword is refused."""
@@ -10556,19 +11428,23 @@ def test_the_decibel_view_is_a_value_on_every_plotter(draw, views):
     assert not plt.get_fignums()
 
 
-def test_the_matched_field_floor_sits_dynamic_range_dB_below_the_peak():
+@pytest.mark.parametrize('dynamic_range_dB, window', [(15.0, 15.0),
+                                                     (None, 20.0)])
+def test_the_matched_field_floor_sits_dynamic_range_dB_below_the_peak(
+        dynamic_range_dB, window):
+    """Unset, the window is the 20 dB the docstring states."""
     from uacpy.core.results import ambiguity_field
     surface = np.array([[1.0, 1e-9], [0.5, 0.1]])
     fig, ax = plots.plot_matched_field(
         ambiguity_field(surface, {'depth': np.array([10.0, 20.0]),
                                   'range': np.array([0.0, 1000.0])},
                         reference_unit='1'),
-        dynamic_range_dB=15.0)
+        dynamic_range_dB=dynamic_range_dB)
     try:
         mesh = next(c for c in ax.collections
                     if isinstance(c, mcoll.QuadMesh))
-        assert mesh.get_clim() == (-15.0, 0.0)
-        assert np.nanmin(mesh.get_array()) == pytest.approx(-15.0)
+        assert mesh.get_clim() == (-window, 0.0)
+        assert np.nanmin(mesh.get_array()) == pytest.approx(-window)
     finally:
         plt.close(fig)
 
@@ -10804,8 +11680,11 @@ class TestBandLevelsPlotNamesItsLadderAndReference:
         plt.close(fig)
 
     @pytest.mark.parametrize('ref, spelled', [
-        (1e-6, '1 µPa²'), (20e-6, '20 µPa²'), (1.0, '1 Pa²')])
+        (1e-6, '1 µPa²'), (20e-6, '(20 µPa)²'), (1.0, '1 Pa²'),
+        (2e-7, '(2e-07 Pa)²')])
     def test_the_reference_is_spaced(self, ref, spelled):
+        """The square covers the whole reference whenever its number is
+        not 1: (20 µPa)², the spelling of the SEL and peak captions."""
         fig, ax = plots.plot_band_levels([100.0, 125.0], [60.0, 61.0],
                                          ref=ref,
                                          **_decidecade_edges([100.0, 125.0]))
@@ -10816,7 +11695,7 @@ class TestBandLevelsPlotNamesItsLadderAndReference:
 def test_the_credit_footnote_lists_the_model_above_the_data():
     """A figure crediting both a model and data sources draws the ``Model:``
     group on the top lines of its footnote and the ``Data:`` group below."""
-    from uacpy.visualization.plots._common import _draw_credit
+    from uacpy.visualization.plots._credits import _draw_credit
     fig = plt.figure()
     fig.add_subplot()
     _draw_credit(fig, ['GEBCO 2024 Grid', 'World Ocean Atlas 2023'],
@@ -10979,6 +11858,25 @@ class TestATrackPlanViewDrawsTheMapAroundItsLine:
         fig, ax = plots.plot_track_exposure(plan, contours=[level])
         assert any(isinstance(c, mcoll.Collection) and c is not ax.collections[0]
                    for c in ax.collections)
+
+    def test_the_criteria_contours_are_black_as_on_every_map(self):
+        """Near the track the map is at viridis' yellow end, where a white
+        line vanishes: the contours and their labels are black."""
+        import matplotlib.colors as mcolors
+        plan = self.plan()
+        level = float(np.median(plan.data))
+        fig, ax = plots.plot_track_exposure(plan, contours=[level])
+        try:
+            lines = [c for c in ax.collections
+                     if type(c).__name__.endswith('ContourSet')]
+            assert lines
+            for c in lines:
+                assert {mcolors.to_hex(rgba) for rgba in c.get_edgecolor()} \
+                    == {'#000000'}
+            assert {mcolors.to_hex(t.get_color()) for t in ax.texts
+                    if t.get_text().endswith(' dB')} <= {'#000000'}
+        finally:
+            plt.close(fig)
 
     def test_a_level_outside_the_map_is_reported_and_the_others_drawn(self):
         plan = self.plan()
@@ -11145,7 +12043,7 @@ def test_an_environment_draws_on_a_positional_axes(env):
 def test_only_an_index_error_gets_the_array_remedy(error, remedied):
     """An index past the end is what an empty or mismatched array raises; a
     bad value explains itself and is not told to check its arrays."""
-    from uacpy.visualization.plots._common import typed_plot_error
+    from uacpy.visualization.plots._figure import typed_plot_error
 
     @typed_plot_error
     def draw():
@@ -11221,7 +12119,7 @@ def test_a_mode_heatmap_and_a_covariance_draw_a_fixed_window_without_a_bar():
 def test_the_sonar_map_and_the_tl_map_draw_one_receiver_lattice():
     """The sonar maps' docstrings promise "the markers plot_field uses": the
     same receivers come out the same size on both."""
-    from uacpy.visualization.plots._common import ZORDER_RECEIVERS
+    from uacpy.visualization.plots._overlays import ZORDER_RECEIVERS
     receiver = uacpy.Receiver(depths=np.array([20.0, 50.0]),
                               ranges=np.array([1000.0, 3000.0]))
     se = _se_field(6, 8)
@@ -11239,7 +12137,7 @@ def test_the_source_level_axis_names_the_unit_the_producers_state():
     """``uacpy.noise`` states source levels in the ISO 18405 form."""
     fig, ax = plot_source_level(np.array([63.0, 125.0]),
                                 np.array([150.0, 148.0]))
-    assert ax.get_ylabel() == 'Source level (dB re 1 µPa²·m²)'
+    assert ax.get_ylabel() == 'Source level (dB re 1 µPa² m²)'
     plt.close(fig)
 
 
@@ -11284,7 +12182,7 @@ class TestALevelMapIsCaptionedAgainstItsOwnReference:
     @pytest.mark.parametrize('kind, unit, ref_pa, label', [
         ('sound_exposure', 'Pa²·s', 20e-6, 'SEL (dB re (20 µPa)²·s)'),
         ('sound_exposure', 'Pa²·s', 1e-6, 'SEL (dB re 1 µPa²·s)'),
-        ('peak_pressure', 'Pa²', 20e-6, 'Peak SPL (dB re 20 µPa)')])
+        ('peak_pressure', 'Pa²', 20e-6, 'Peak SPL (dB re (20 µPa)²)')])
     def test_the_map_colourbar_names_the_reference(self, kind, unit, ref_pa,
                                                    label):
         fig, ax = plot_field(self._map(kind, ref_pa, unit))
@@ -11381,3 +12279,113 @@ class TestAnAxesPassedAfterACarrierIsRefusedNamingAx:
             assert uacpy.plot.plot_roc(carrier, ax=ax)[1] is ax
         finally:
             plt.close(fig)
+
+
+class TestEverySingleArtistPlotterTakesStyleKeywords:
+    """The thirteen single-artist plotters forward the matplotlib keywords
+    they do not name to the artist they draw, as the rest of the family
+    does (plotting.md lists the multi-panel ones that do not)."""
+
+    @staticmethod
+    def _calls():
+        from uacpy import comms
+        from uacpy.core.results import (Covariance, GreensFunction, Replicas)
+        from uacpy.core.results.modes import ExcitationPattern
+        from uacpy.data.bathymetry import BathyGrid
+        omega = 2.0 * np.pi * 100.0
+        return {
+            'plot_arrivals': lambda kw: plots.plot_arrivals(
+                _arrivals_at_levels([1.0, 0.5]), **kw),
+            'plot_channel': lambda kw: plots.plot_channel(
+                comms.pulse_shaped_taps([1.0, 0.5], [0.0, 0.002], 1000.0),
+                **kw),
+            'plot_covariance': lambda kw: plots.plot_covariance(
+                Covariance(covariance=np.eye(3)[None].astype(complex)), **kw),
+            'plot_dispersion': lambda kw: plots.plot_dispersion(
+                _dispersion(3), **kw),
+            'plot_greens_function': lambda kw: plots.plot_greens_function(
+                GreensFunction(data=np.ones((1, 1, 2, 8), np.complex64),
+                               phase_speeds=omega / np.linspace(
+                                   omega / 1700.0, omega / 1400.0, 8),
+                               receiver_depths=[10.0, 20.0],
+                               source_depths=[5.0], frequencies=100.0,
+                               title='SCOOTER - test'), **kw),
+            'plot_mode_excitation': lambda kw: plots.plot_mode_excitation(
+                ExcitationPattern(
+                    grazing_angles_deg=np.linspace(2.0, 30.0, 4),
+                    excitation=np.linspace(0.1, 0.8, 4),
+                    pattern_angles_deg=np.linspace(0.0, 90.0, 91),
+                    pattern=np.linspace(0.0, 7.0, 91), directional=False,
+                    sound_speed=1500.0, n_sources=7, aperture=60.0), **kw),
+            'plot_mode_speeds': lambda kw: plots.plot_mode_speeds(
+                _modes(3), **kw),
+            'plot_mode_wavenumbers': lambda kw: plots.plot_mode_wavenumbers(
+                _modes(3), **kw),
+            'plot_modes_heatmap': lambda kw: plots.plot_modes_heatmap(
+                _modes(3), **kw),
+            'plot_replicas': lambda kw: plots.plot_replicas(
+                Replicas(replicas=np.ones((1, 3, 4, 2), dtype=complex),
+                         candidates={'depth': np.linspace(10.0, 50.0, 3),
+                                     'range': np.linspace(1e3, 4e3, 4)},
+                         frequencies=200.0), **kw),
+            'plot_wavenumber_sampling':
+                lambda kw: plots.plot_wavenumber_sampling(
+                    uacpy.acoustics.wavenumber_sampling(
+                        100.0, c_low=1400.0, c_high=1e9, delta_k=1e-3,
+                        rmax=5000.0), **kw),
+            'plot_bathymetry_map': lambda kw: plots.plot_bathymetry_map(
+                BathyGrid(lats=np.linspace(56.0, 57.0, 4),
+                          lons=np.linspace(2.0, 3.0, 5),
+                          depths=np.full((4, 5), 100.0)),
+                basemap=False, **kw),
+        }
+
+    @pytest.mark.parametrize('plotter', [
+        'plot_arrivals', 'plot_channel', 'plot_covariance', 'plot_dispersion',
+        'plot_greens_function', 'plot_mode_excitation', 'plot_mode_speeds',
+        'plot_mode_wavenumbers', 'plot_modes_heatmap', 'plot_replicas',
+        'plot_wavenumber_sampling', 'plot_bathymetry_map'])
+    def test_an_alpha_reaches_the_artist_drawn(self, plotter):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            fig, ax = self._calls()[plotter]({'alpha': 0.37})
+        try:
+            artists = [*ax.lines, *ax.collections, *ax.images, *ax.patches]
+            assert any(a.get_alpha() == 0.37 for a in artists), plotter
+        finally:
+            plt.close(fig)
+
+    def test_the_sea_ice_image_takes_them_too(self, monkeypatch):
+        import uacpy.data.seaice_local as sil
+        monkeypatch.setattr(sil, 'sea_ice_pixel', lambda pt, hemi='N': (2, 3))
+        grid = sil.SeaIceGrid(concentration=np.full((448, 304), 0.5),
+                              hemi='N', month=3)
+        fig, ax = plots.plot_sea_ice_map(grid, alpha=0.37)
+        try:
+            assert ax.images[0].get_alpha() == 0.37
+        finally:
+            plt.close(fig)
+
+    def test_a_keyword_no_stem_artist_has_is_refused(self):
+        from uacpy import comms
+        with pytest.raises(ConfigurationError,
+                           match=r"^plot_channel: markersizzle is not a "
+                                 r"keyword of the stems"):
+            plots.plot_channel(comms.pulse_shaped_taps([1.0], [0.0], 1000.0),
+                               markersizzle=3)
+        assert not plt.get_fignums()
+
+    def test_the_delay_profile_stems_take_them_as_the_channel_stems_do(self):
+        from matplotlib.colors import to_rgba
+        fig, ax = plots.plot_delay_profile([0.0, 1e-3], [1.0, 0.5],
+                                           color='r', markerfmt='s')
+        try:
+            stems = ax.containers[0]
+            assert stems.markerline.get_color() == 'r'
+            assert stems.markerline.get_marker() == 's'
+            assert tuple(stems.stemlines.get_colors()[0]) == to_rgba('r')
+        finally:
+            plt.close(fig)
+        with pytest.raises(ConfigurationError,
+                           match=r"^plot_delay_profile: markersizzle is not"):
+            plots.plot_delay_profile([0.0], [1.0], markersizzle=3)

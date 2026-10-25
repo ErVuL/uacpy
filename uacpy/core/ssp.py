@@ -67,9 +67,9 @@ def _columns_on_union_axis(columns, depths=None):
     every cast's own depths — as the columns of ``matrix``. A cast holds its
     end values beyond its own depths (``np.interp``'s constant-edge fill).
     The union keeps every cast's nodes: an axis taken from one cast would
-    drop the others' and re-interpolate across the gaps
-    (:meth:`SoundSpeedProfile.from_casts`'s stacking, which the data layer's
-    transect assembler calls too)."""
+    drop the others' and re-interpolate across the gaps. The stacking of
+    :meth:`SoundSpeedProfile.from_casts`, its one caller (the data layer's
+    transect assembler reaches it through ``from_casts``)."""
     if depths is None:
         axis = np.unique(np.concatenate(
             [np.asarray(z, dtype=float) for z, _ in columns]))
@@ -100,11 +100,10 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         Range axis in **metres**, monotonically increasing. ``None`` for 1-D.
     kind : str
         Declaration of what the data represents:
-        ``'measured'`` (default), ``'isovelocity'`` or ``'munk'``. Only
-        ``'isovelocity'`` actually overrides ``TopOpt(1)`` (forces ``'C'`` —
-        any connection scheme over constant data is constant). The other
-        values are informational metadata; the model's ``interp_ssp`` kwarg
-        drives the AT character, and its scheme names (``'analytic'``,
+        ``'measured'`` (default), ``'isovelocity'`` or ``'munk'``. Every
+        value is informational metadata: the model's ``interp_ssp`` kwarg
+        drives the AT character (over a constant sound speed every scheme
+        gives the same speed), and its scheme names (``'analytic'``,
         ``'n2linear'``) are refused here, naming ``interp_ssp=``.
     """
     depths: np.ndarray
@@ -125,6 +124,11 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
                       'range': 'ranges'}
 
     def _payload(self):
+        # A range-independent profile has no range coordinate, so its one
+        # column is written on depth alone.
+        if self.ranges is None:
+            return {'sound_speed': (self.sound_speed[:, 0], ('depth',),
+                                    'm/s')}
         return {'sound_speed': (self.sound_speed, ('depth', 'range'), 'm/s')}
 
     def _coords(self):
@@ -200,12 +204,8 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
                 f"SoundSpeedProfile: kind={self.kind!r} not in "
                 f"{_VALID_SSP_KINDS}."
             )
-        # ``isovelocity`` is the one kind a writer acts on rather than merely
-        # records: it lets the AT deck declare TopOpt(1)='C' on the grounds
-        # that any connection scheme over constant data is constant
-        # (``resolve_ssp_topopt``). That reasoning only holds if the data
-        # really is constant, so the declaration is checked instead of
-        # trusted — otherwise a gradient is silently flattened.
+        # ``isovelocity`` declares constant data; the declaration is checked
+        # rather than trusted, so a gradient cannot be labelled constant.
         if self.kind == 'isovelocity' and float(np.ptp(self.sound_speed)) > 0.0:
             raise ConfigurationError(
                 f"SoundSpeedProfile: kind='isovelocity' but the data spans "
@@ -467,7 +467,9 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
             data = col.reshape(-1, 1)
         if depth is None:
             if range is None:
-                return self
+                # Nothing selected: the whole profile, as a copy like every
+                # other selection, so editing it never edits this one.
+                return self.copy()
             return self._replace(sound_speed=data, ranges=out_ranges)
         c, dv = collapse_axis(data[:, 0], self.depths, depth, method,
                               axis=0, name='depth', who=who)
@@ -489,7 +491,7 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
             )
         return float(self.sound_speed.flat[0])
 
-    def collapse_range(self, method: str = 'r0') -> 'SoundSpeedProfile':
+    def collapse_range(self, method: str = 'mean') -> 'SoundSpeedProfile':
         """Collapse a 2-D profile to 1-D using ``method``.
 
         Returns a copy, also when the profile is already 1-D (as
@@ -499,7 +501,10 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         Parameters
         ----------
         method : {'r0', 'rmax', 'mean', 'median'}, optional
-            The reduction (see above). Default ``'r0'``.
+            The reduction (see above). Default ``'mean'``, the reduction
+            every engine that solves one profile applies to a
+            range-dependent SSP by default (``collapse={'ssp': 'mean'}``),
+            so the method and a run answer the same call the same way.
 
         Methods
         -------
@@ -508,7 +513,7 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
                        weighing the same whatever its spacing (a node mean,
                        not a range average).
         ``'median'`` : depth-wise median over the range columns.
-        ``'rmax'``   : keep the last (deepest range) column.
+        ``'rmax'``   : keep the last (farthest range) column.
         """
         # Validated before the early return: a range-independent
         # carrier has nothing to reduce, and returning before the check

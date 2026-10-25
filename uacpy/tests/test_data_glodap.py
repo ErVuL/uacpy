@@ -126,14 +126,17 @@ def test_ph_reference_depth_picks_the_nearest_level(glodap_cache):
                                  reference_depth=500.0) == pytest.approx(8.05)
 
 
-def test_a_file_holding_only_ph_at_25_degrees_is_an_unreadable_cache(
-        tmp_path, monkeypatch):
+@pytest.mark.parametrize('ph_var', ['pHts25p0', 'ph'])
+def test_a_file_holding_no_in_situ_ph_is_an_unreadable_cache(
+        tmp_path, monkeypatch, ph_var):
     """``pHts25p0`` is pH at 25 °C and 0 dbar, not the in-situ pH the reader
-    serves, so a file holding only it is refused as unreadable."""
+    serves, and a bare ``ph`` names no scale, temperature or pressure: a file
+    holding only one of them is refused as unreadable, not read as in-situ
+    total-scale pH."""
     root = tmp_path / 'ph25_cache'
     monkeypatch.setenv('UACPY_DATA_CACHE', str(root))
     _cache.invalidate_grids()
-    _write_glodap(root, ph_var='pHts25p0')
+    _write_glodap(root, ph_var=ph_var)
     with pytest.raises(_cache.UnreadableCacheError, match='missing an expected'):
         glodap_local.fetch_ph_profile((31.5, -40.5))
 

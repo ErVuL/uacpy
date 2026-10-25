@@ -369,8 +369,8 @@ class TestSparcDeckTail:
     """``doc/sparc.htm``: OPT(5:5) selects the calculation type, and the
     deck ends with the documented extra blocks in order — PULSE (quoted),
     FMin FMax, NRr, Rr (km) '/', NTout, Tout '/', then
-    TSTART TMULT ALPHA BETA V, with ALPHA = BETA = V = 0 in uacpy's
-    fixed scheme (the doc's own sample deck ends the same way)."""
+    TSTART TMULT ALPHA BETA V, with ALPHA = BETA = V = 0 unless set (the
+    doc's own sample deck ends the same way)."""
 
     def test_output_mode_sits_in_topopt_position_five(self, tmp_path):
         lines = _write_sparc(tmp_path / 'sp.env').read_text().splitlines()

@@ -9,14 +9,16 @@ from typing import Optional, Tuple
 import numpy as np
 
 from uacpy.core.exceptions import (
+    NumericsWarning,
     ConfigurationError, FallbackWarning, UnsupportedFeatureError,
 )
 from uacpy.io.oalib_writer import writable_layers
-from uacpy.core.run_settings import RunMode
 from uacpy.models._window import (
     check_pinned_window, steep_path_notice as _steep_path_notice,
 )
+from uacpy.models._band import BAND_MODES
 from uacpy.models._budget import memory_budget
+from uacpy.models._checks import FLUID_SEABED_ROUTES
 from uacpy.models._knobs import positive_finite, whole_count
 from uacpy.core.run_settings import Notice
 
@@ -31,15 +33,16 @@ from uacpy.core.run_settings import Notice
 #: direct proportion").
 SCOOTER_RMAX_FACTOR = 2.0
 
+#: The taper an unset ``Scooter(taper=)`` takes: 0, off, as the reference
+#: transform sets it (``Matlab/Scooter/fieldsco.m:23-32``, which calls
+#: tapering "user play (at your own risk)").
+SCOOTER_TAPER = 0.0
+
 # Bytes per (nk x nr) element the k->r transform holds at peak: the complex128
 # phase array it exponentiates in place (16) plus the complex64 kernel that
 # array is cast to (8). Measured against peak RSS at nk x nr = 120000 x 499,
 # an estimate built on this bounds the real peak by 1.17x.
 _TRANSFORM_BYTES_PER_ELEMENT = 24
-
-# The modes whose deck carries a frequency vector and whose .grn is
-# transformed at every frequency at once.
-_BROADBAND_MODES = frozenset({RunMode.BROADBAND, RunMode.TIME_SERIES})
 
 # The wavenumber branches the k->r transform integrates (``hankel_transform``'s
 # ``spectrum``).
@@ -263,7 +266,7 @@ def green_cube_axes(source, receiver,
     source depth at a time.
     """
     n_frequencies = 1
-    if settings.mode in _BROADBAND_MODES and settings.frequencies.size > 1:
+    if settings.run_mode in BAND_MODES and settings.frequencies.size > 1:
         n_frequencies = int(settings.frequencies.size)
     n_source_depths = (1 if settings.depth_loop == 'per_depth' else
                        int(np.atleast_1d(np.asarray(source.depths)).size))
@@ -318,16 +321,81 @@ def green_cube_detail(nk: int, n_frequencies: int, n_source_depths: int,
     return cube, peak, detail
 
 
+#: Wavenumber samples (frequencies × Nk) past which a Scooter run states its
+#: cost when its settings are resolved. uacpy guidance: the order of a 5 km
+#: TIME_SERIES run (1353 frequencies × Nk = 81 896, 1.1e8 samples, 1.77 GB
+#: at peak) that the memory notice, keyed on the host's free memory, does not
+#: announce on a large host.
+LARGE_SOLVE_WORK = 1e8
+
+
+def solve_work_notice(n_wavenumbers: int, n_frequencies: int,
+                      peak_bytes: float) -> Optional[Notice]:
+    """The notice of a run whose wavenumber samples (``n_frequencies`` ×
+    ``n_wavenumbers``) reach :data:`LARGE_SOLVE_WORK`: what it solves and
+    the peak memory it reaches; ``None`` below."""
+    work = int(n_frequencies) * int(n_wavenumbers)
+    if work < LARGE_SOLVE_WORK:
+        return None
+    return Notice(
+        f"{int(n_frequencies)} frequencies × Nk = {int(n_wavenumbers)}",
+        f"Scooter: this run solves {int(n_frequencies)} frequencies with "
+        f"Nk = {int(n_wavenumbers)} wavenumbers each ({work:.3g} wavenumber "
+        f"samples, about {peak_bytes / 1024 ** 3:.2f} GiB at peak in this "
+        f"process); run_settings(...) states it without running. Fewer "
+        f"frequencies (a shorter output_duration= or a coarser frequencies= "
+        f"grid) or a shorter range (fewer wavenumbers) cost less.",
+        NumericsWarning)
+
+
+def launch_cost_line(engine, n_frequencies: int, n_source_depths: int,
+                     n_receiver_depths: int, work_dir) -> str:
+    """The line a launch logs before it starts: the frequencies it solves,
+    the ``Nk`` wavenumbers each solve integrates (``scooter.f90:69``), the
+    ``.grn`` it writes into ``work_dir`` and the peak memory the read and
+    transform reach, from the settings record ``engine``
+    (:class:`~uacpy.models.scooter.ScooterSettings`) and the cube axes of
+    :func:`green_cube_axes`.
+
+    The ``.grn`` is a direct-access file of ``10`` header records and one
+    record per (frequency, source depth, receiver depth) Green's function
+    (``scooter.f90:588``), each ``4·LRecl`` bytes with ``LRecl =
+    MAX(41, 2·Nfreq, NSz, NRz, 2·Nk)`` words: the phase speeds stand in
+    for the ranges, so ``NRr = Nk`` (``scooter.f90:134-136``,
+    ``misc/RWSHDFile.f90:100-113``; the bearing and source x/y axes are
+    one dummy each)."""
+    nk = int(engine.n_wavenumbers)
+    n_records = int(n_frequencies) * int(n_source_depths) * int(
+        n_receiver_depths)
+    words = max(41, 2 * int(n_frequencies), 2, int(n_source_depths),
+                int(n_receiver_depths), 2 * nk)
+    grn = 4 * words * (10 + n_records)
+    return (
+        f"{int(n_frequencies)} frequencies × Nk = {nk} wavenumbers each "
+        f"(scooter.f90:69, RMax = {engine.rmax:g} m, top deck frequency "
+        f"{engine.deck_max_frequency:g} Hz): a {grn / 1024 ** 2:.1f} MiB "
+        f".grn in {work_dir} and about "
+        f"{engine.peak_memory_bytes / 1024 ** 2:.1f} MiB at peak in this "
+        f"process; run_settings(...) states engine.n_wavenumbers and "
+        f"engine.peak_memory_bytes without running.")
+
+
 def reject_oversized_green_cube(
     nk: int, n_frequencies: int, n_source_depths: int,
     n_receiver_depths: int, n_ranges: int, *, rmax: float,
     f_deck: float, c_low: float, c_high: float,
+    shear_c_low: Optional[str] = None,
 ) -> Tuple[int, Optional[Notice]]:
     """``(peak, headroom)``: the deck's peak memory in bytes
     (:func:`green_cube_detail`) and the notice
     :func:`~uacpy.models._budget.memory_budget` gives for it (``None`` when
     it says nothing). Raises when the peak is more than the host reports
     free.
+
+    ``shear_c_low`` is where a ``c_low`` an elastic medium set came from
+    (the derived window's origin; ``None`` otherwise): the remediation then
+    says so and names the routes to a fluid seabed
+    (:data:`~uacpy.models._checks.FLUID_SEABED_ROUTES`).
     """
     cube, peak, detail = green_cube_detail(
         nk, n_frequencies, n_source_depths, n_receiver_depths, n_ranges,
@@ -339,7 +407,10 @@ def reject_oversized_green_cube(
             "Peak memory scales with Nk, which grows with RMax = "
             "receiver.ranges.max() x rmax_factor, with the top deck "
             "frequency and with the width of the c_low/c_high phase-speed "
-            "window. Fewer receiver depths or ranges shrink it too."))
+            "window. Fewer receiver depths or ranges shrink it too."
+            + (f" The elastic seabed sets c_low = {c_low:.1f} m/s "
+               f"({shear_c_low}). {FLUID_SEABED_ROUTES}"
+               if shear_c_low is not None else "")))
 
 
 def mesh_floor_notice(freq0, freqs, *,

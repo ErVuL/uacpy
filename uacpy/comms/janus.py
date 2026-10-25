@@ -54,10 +54,11 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from uacpy.acoustic_signal._results import ResultTuple
+from uacpy.acoustic_signal._results import PlottedResult, ResultTuple
 
 from uacpy.comms.coding import conv_encode, viterbi_decode
 from numpy.lib.stride_tricks import sliding_window_view
+from scipy.signal import windows as _sig_windows
 
 from uacpy.core._export import CarrierExport
 from uacpy.core._repr import FieldsRepr
@@ -66,7 +67,7 @@ from uacpy.core.exceptions import (
     ConfigurationError, FallbackWarning, IOWarning, NumericsWarning,
 )
 from uacpy.core._warn_frames import USER_FRAME_SKIP
-from uacpy.core._validate import (require_below_nyquist,
+from uacpy.core._validate import (real_scalar_or_none, require_below_nyquist,
                                   require_positive_finite_scalar)
 from uacpy.comms.constellations import _require_binary_bits
 
@@ -98,6 +99,13 @@ _N_TOTAL_CHIPS = _PREAMBLE_CHIPS + _N_CODED   # 176: 32 preamble + 144 data
 
 WAKEUP_GAP = 0.4                   # s silence after wake-up tones (CMRE JANUS_WUT_GAP)
 DEFAULT_DOPPLER_MAX_SPEED = 5.0    # m/s search half-range (CMRE, external:parameters.c:63)
+
+#: Total tapered fraction of a chip under ``window='tukey'``: 2.5 % at each
+#: end, the standard's option (Potter et al. 2014, §II.I), the ratio the CMRE
+#: reference's Tukey window takes (external:defaults.h:55
+#: ``JANUS_TUKEY_RATIO``). :func:`scipy.signal.windows.tukey` is that window
+#: (external:utils/tukey_window.c, equal to rounding).
+_TUKEY_RATIO = 0.05
 # Maximum-likelihood Doppler bank (_estimate_doppler): scales per grid, the
 # coarse start-offset step and the fine offset half-width (samples).
 _ML_SCALE_STEPS = 21
@@ -222,7 +230,6 @@ class JanusPacket(FieldsRepr, CarrierExport):
             and np.array_equal(np.asarray(self.app_data),
                                np.asarray(other.app_data))
         )
-
 
     def to_bits(self):
         """Encode to the 64-bit packet (56 payload bits + 8-bit CRC)."""
@@ -448,9 +455,10 @@ def janus_modulate(bits64, *, sample_rate, fc=FC_INITIAL, bandwidth=BW_INITIAL,
     smoothly modulate the initial and final 2.5% of the window" (Potter et
     al. 2014, §II.I). ``window='boxcar'`` (the default) is that nominal
     square chip, and ``None`` derives that default; ``window='tukey'`` is
-    the option, a tapered
-    cosine over 5 % of the chip (2.5 % at each end) that softens the edge
-    transient a rectangular chip radiates. The CMRE
+    the option, the Tukey (tapered-cosine) window over 5 % of the chip
+    (2.5 % at each end), as the CMRE reference's external:utils/tukey_window.c
+    computes it, that softens the edge transient a rectangular chip
+    radiates. The CMRE
     reference tapers too, but differently — external:modulator.c:78-90 puts a
     Hamming half-taper over ``lt/16`` samples (6.25 %) at each end, from 0.08
     rather than from 0 — so neither setting is sample-identical to it, and the
@@ -531,25 +539,10 @@ def janus_modulate(bits64, *, sample_rate, fc=FC_INITIAL, bandwidth=BW_INITIAL,
         f = _tone_freq(fh[k], chip_bits[k], freq_min, fsw)
         n = bounds[k + 1] - bounds[k]
         t = np.arange(n) / fs
-        win = _tukey(n, 0.05) if window == 'tukey' else 1.0
+        win = (_sig_windows.tukey(n, _TUKEY_RATIO) if window == 'tukey'
+               else 1.0)
         chips.append(np.cos(2 * np.pi * f * t) * win)
     return np.concatenate(chips)
-
-
-def _tukey(n, alpha):
-    """Tukey (tapered-cosine) window; ``alpha`` is the **total** tapered
-    fraction, so each end gets ``alpha/2`` of the length."""
-    if alpha <= 0:
-        return np.ones(n)
-    w = np.ones(n)
-    edge = int(np.floor(alpha * (n - 1) / 2.0))
-    if edge < 1:
-        return w
-    k = np.arange(edge)
-    taper = 0.5 * (1 + np.cos(np.pi * (k / edge - 1)))
-    w[:edge] = taper
-    w[-edge:] = taper[::-1]
-    return w
 
 
 def _chip_energy(seg, freq, sample_rate):
@@ -612,6 +605,12 @@ def _resample_stretch(x, scale, lo, hi):
     return np.interp(pos, np.arange(first, end), x[first:end])
 
 
+def _column_samples(chip_duration, sample_rate):
+    """Samples between two columns of the chips-alignment statistic: a
+    quarter chip (``_CHIP_OVERSAMPLING`` columns per chip)."""
+    return int(round(chip_duration * sample_rate / _CHIP_OVERSAMPLING))
+
+
 def _chips_alignment(x, sample_rate, freq_min, fsw, fh, chip_duration, max_speed):
     """CMRE chips-alignment detection statistic (Goertzel bank, batch form).
 
@@ -621,7 +620,7 @@ def _chips_alignment(x, sample_rate, freq_min, fsw, fh, chip_duration, max_speed
     summed over the 32-chip preamble pattern. Returns ``(statistic, hop_samples)``.
     """
     chip = chip_duration * sample_rate
-    hstep = int(round(chip / _CHIP_OVERSAMPLING))
+    hstep = _column_samples(chip_duration, sample_rate)
     tones = _preamble_tones(fh, freq_min, fsw)
     # Goertzel window length, from CMRE external:chips_alignment.c:143-144
     # (``_DOPPLER_C0`` is that file's hard-coded 1540 m/s). At
@@ -773,9 +772,48 @@ def _detect_near(x, guess, sample_rate, freq_min, fsw, fh, chip_duration,
     return None if start is None else lo + start
 
 
+class JanusDetection(PlottedResult,
+                     namedtuple("JanusDetection", "start statistic")):
+    """What :func:`janus_detect` returns: the preamble ``start`` (sample
+    index in the recording; ``None`` when the recording is too short for the
+    detector to run) and the chips-alignment ``statistic`` it searched, one
+    value per quarter-chip column (``None`` with ``start``).
+
+    The tuple is the detection, so ``start, statistic = janus_detect(x, fs)``
+    unpacks it. Attributes:
+
+    ``times``
+        The time (s, from the recording's first sample) at which each
+        column's analysis frame begins: the statistic's own axis, one
+        quarter chip apart. The detector's 2-point max filter across columns
+        (CMRE ``chips_alignment``) lets the peak sit up to one column before
+        the preamble's own time.
+    ``detected``
+        Whether the GO-CFAR threshold was crossed (``False``: ``start`` is
+        the statistic's argmax), as on :class:`JanusReception`.
+
+    :meth:`plot` draws the statistic against ``times`` with
+    :func:`~uacpy.plot.plot_sync_metric`.
+    """
+
+    _attrs = ("times", "detected")
+    _plotter = "plot_sync_metric"
+
+    def __new__(cls, start, statistic, *, times=None, detected=None):
+        self = super().__new__(cls, start, statistic)
+        self.times = None if times is None else np.asarray(times, dtype=float)
+        self.detected = None if detected is None else bool(detected)
+        return self
+
+    def _field_units(self):
+        return {"start": "", "statistic": None}
+
+
 def janus_detect(waveform, sample_rate, fc=FC_INITIAL, bandwidth=BW_INITIAL,
-                 chip_duration=None, hop_sequence=None, doppler_max_speed=DEFAULT_DOPPLER_MAX_SPEED):
-    """Locate the 32-chip preamble (CMRE GO-CFAR). Returns ``(start, statistic)``.
+                 chip_duration=None, hop_sequence=None, doppler_max_speed=None):
+    """Locate the 32-chip preamble (CMRE GO-CFAR). Returns a
+    :class:`JanusDetection` ``(start, statistic)`` carrying the statistic's
+    time axis ``times`` and ``detected``.
 
     The recording is resampled once to a canonical rate (integer samples/chip)
     before the Goertzel-bank + GO-CFAR detector runs; ``start`` is mapped back to a
@@ -807,9 +845,10 @@ def janus_detect(waveform, sample_rate, fc=FC_INITIAL, bandwidth=BW_INITIAL,
     hop_sequence : array_like of int, optional
         Frequency-hop indices, each in 0..12; ``None`` is the JANUS sequence.
     doppler_max_speed : float, optional
-        Half-range (m/s) of the radial speeds searched. It shortens the
-        detector's Goertzel window as well as bounding the Doppler estimate;
-        0 disables the Doppler compensation. Default 5.
+        Half-range (m/s) of the radial speeds searched, finite and
+        non-negative. It shortens the detector's Goertzel window as well as
+        bounding the Doppler estimate; 0 disables the Doppler compensation.
+        Unset, 5 (:data:`DEFAULT_DOPPLER_MAX_SPEED`).
     """
     sample_rate = require_positive_finite_scalar(
         sample_rate, "janus_detect", "sample_rate", " Hz")
@@ -821,13 +860,19 @@ def janus_detect(waveform, sample_rate, fc=FC_INITIAL, bandwidth=BW_INITIAL,
     chip_duration = 1.0 / fsw if chip_duration is None else chip_duration
     fh = (FH_SEQUENCE if hop_sequence is None else
           _require_hop_sequence(hop_sequence, "janus_detect"))
+    doppler_max_speed = _doppler_max_speed(doppler_max_speed, "janus_detect")
     fs = float(sample_rate)
     _, fs_c = _canonical_fs(chip_duration, fs)
     xc = _resample(np.asarray(waveform, dtype=float), fs_c / fs)
-    start, stat, _ = _detect(xc, fs_c, freq_min, fsw, fh, chip_duration, doppler_max_speed)
+    start, stat, detected = _detect(xc, fs_c, freq_min, fsw, fh, chip_duration,
+                                    doppler_max_speed)
+    times = (None if stat is None else
+             np.arange(np.size(stat)) * _column_samples(chip_duration, fs_c)
+             / fs_c)
     if start is None:
-        return None, stat
-    return int(round(start * fs / fs_c)), stat
+        return JanusDetection(None, stat, times=times, detected=False)
+    return JanusDetection(int(round(start * fs / fs_c)), stat, times=times,
+                          detected=detected)
 
 
 def _estimate_doppler(x, start, freq_min, fsw, fh, chip_duration, sample_rate, max_speed, sound_speed):
@@ -960,6 +1005,22 @@ class JanusReception(ResultTuple,
         return {"bits": "", "crc_ok": ""}
 
 
+def _doppler_max_speed(value, who):
+    """The radial-speed half-range (m/s) a JANUS receiver searches:
+    :data:`DEFAULT_DOPPLER_MAX_SPEED` when ``value`` is ``None``, else
+    ``value``, refused unless finite and non-negative (0 disables the
+    Doppler stage)."""
+    if value is None:
+        return DEFAULT_DOPPLER_MAX_SPEED
+    speed = real_scalar_or_none(value)
+    if speed is None or not np.isfinite(speed) or speed < 0.0:
+        raise ConfigurationError(
+            f"{who}: doppler_max_speed is the half-range (m/s) of the radial "
+            f"speeds searched, a finite number >= 0 (0 disables the Doppler "
+            f"compensation); got {value!r}.")
+    return speed
+
+
 def _notice_unused_doppler_settings(start, doppler_max_speed, sound_speed):
     """A ``FallbackWarning`` naming each Doppler setting
     :func:`janus_demodulate` will not read: both when ``start`` is given (it
@@ -1059,8 +1120,8 @@ def janus_demodulate(waveform, sample_rate, fc=FC_INITIAL, bandwidth=BW_INITIAL,
     _require_band_sampled(sample_rate, fc, bandwidth, "janus_demodulate",
                           "the recording holds those tones aliased")
     _notice_unused_doppler_settings(start, doppler_max_speed, sound_speed)
-    if doppler_max_speed is None:
-        doppler_max_speed = DEFAULT_DOPPLER_MAX_SPEED
+    doppler_max_speed = _doppler_max_speed(doppler_max_speed,
+                                           "janus_demodulate")
     if sound_speed is None:
         sound_speed = DEFAULT_SOUND_SPEED
     freq_min, fsw = _band_params(fc, bandwidth)

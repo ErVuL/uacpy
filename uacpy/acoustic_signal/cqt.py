@@ -27,9 +27,10 @@ from uacpy.acoustic_signal._results import POWER_UNITS, PlottedResult
 from uacpy.acoustic_signal.timefreq import SpectrogramResult
 from uacpy.acoustic_signal.spectral import (
     ProbabilisticSpectralEstimate, _BIN_SCALINGS, _level_edges,
-    _split_records, _warn_levels_outside_window, level_histogram,
+    _level_statistics, _split_records, _warn_levels_outside_window,
+    _warn_no_energy_levels,
 )
-from uacpy.acoustic_signal.windows import _IMAGE_BIAS_WARN_DB
+from uacpy.acoustic_signal._windows import _IMAGE_BIAS_WARN_DB
 
 
 class CQTResult(PlottedResult,
@@ -338,7 +339,8 @@ def _check_scaling(scaling, who):
 def _resolve_hop(hop, kernels, n_samples, who):
     """The spectrogram's cell width in samples: ``hop``, or by default an
     eighth of the longest kernel, capped so a short record still has eight
-    cells."""
+    cells (uacpy guidance). The lowest bin's kernel sets it for every bin,
+    so the high bins are resolved no finer in time than the lowest."""
     n_lowest = kernels[0][0]
     if hop is None:
         hop = max(1, min(n_lowest // 8, max(1, n_samples // 8)))
@@ -486,7 +488,11 @@ def constant_q_spectrogram(data, sample_rate, *, freq_min=20.0, freq_max=None,
     bins_per_octave : int, optional
         Bins per octave, which fixes Q. Default 24 (uacpy guidance).
     hop : int, optional
-        Cell width in samples; ``None`` is an eighth of the longest kernel.
+        Cell width in samples; ``None`` is an eighth of the longest kernel
+        (the lowest bin's), capped so a short record still has eight cells
+        (uacpy guidance). That one width serves every bin, so the high bins
+        get no finer time cells than the lowest; pass a smaller ``hop`` for
+        them.
     window : str, optional
         Kernel taper. Default ``'hann'``, which ``None`` also selects.
     scaling : {'density', 'spectrum'}, optional
@@ -540,7 +546,8 @@ def _probabilistic_constant_q(data, sample_rate, *, window, scaling, who,
     ``|X|**2`` tends toward one dof and the offset climbs toward
     ``10*(gamma+ln2)/ln(10)`` = 5.52 dB — measured 5.24 dB at
     ``f_k/fs = 0.4995`` (same four seeds). This
-    does not contradict "broadband noise is not affected" above: the band
+    does not contradict the near-Nyquist warning these bins raise
+    ("Broadband noise in the same bins is unaffected"): the band
     *power* there is unchanged, and it is the shape of its distribution, hence
     the mean of the logs, that moves. ``probabilistic_welch`` carries the same bias wherever
     its own ``nperseg`` spans the whole ``segment_duration`` chunk (the unset
@@ -578,6 +585,7 @@ def _probabilistic_constant_q(data, sample_rate, *, window, scaling, who,
     # and the outside-the-window check; the linear powers are released as
     # their levels are taken.
     levels = []
+    n_left_out = n_levels = 0
     for i in range(freqs.size):
         with np.errstate(divide="ignore"):
             vals = power_to_dB(pooled[i], ref)
@@ -587,7 +595,11 @@ def _probabilistic_constant_q(data, sample_rate, *, window, scaling, who,
         if vals.size == 0:
             pdf[:, i] = np.nan
             continue
-        pdf[:, i], mean_dB[i], std_dB[i] = level_histogram(vals, level_edges_dB)
+        pdf[:, i], mean_dB[i], std_dB[i], n_out, n = _level_statistics(
+            who, vals, level_edges_dB)
+        n_left_out, n_levels = n_left_out + n_out, n_levels + n
+    # One notice for every bin's no-energy frames, as the Welch twin gives.
+    _warn_no_energy_levels(who, n_left_out, n_levels)
     _warn_levels_outside_window(who, levels, freqs, level_edges_dB)
     # The reference, the scaling and the method are part of what the levels
     # MEAN, so they travel with them rather than being restated by every

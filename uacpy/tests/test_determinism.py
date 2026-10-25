@@ -273,7 +273,7 @@ def test_no_shipped_module_freezes_a_set_into_an_order_without_sorting() -> None
     set is order-free by construction, and a function returning one leaves the
     ordering decision — and this gate's verdict — with its caller. The three
     places the package iterates a set directly are covered by the same
-    argument: ``_oases_option_chars`` builds one for character membership, and
+    argument: ``oases_option_letters`` builds one for character membership, and
     ``_apply_spec`` and ``_close_figures_since`` loop over one for a
     per-element side effect, none of which is an ordered output.
 

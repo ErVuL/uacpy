@@ -355,8 +355,9 @@ def fetch_argo_profile(
     # Real-time surface PRES may be slightly negative with QC 1 (Argo's
     # global-range test admits -5 dbar; Argo Quality Control Manual for CTD
     # and Trajectory Data): floor it at the surface so the depth
-    # conversion cannot place a node above 0 m, then keep the first sample of
-    # each exactly repeated level so the depths stay strictly increasing.
+    # conversion cannot place a node above 0 m, then keep, of each exactly
+    # repeated level, the row that sorts first (by the pressure as recorded,
+    # then T and S) so the depths stay strictly increasing.
     lev[:, 0] = np.maximum(lev[:, 0], 0.0)
     lev = lev[np.unique(lev[:, 0], return_index=True)[1]]
     time = prof.get('time')

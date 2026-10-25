@@ -277,7 +277,8 @@ def lms_equalizer(received, constellation, n_taps=11, step=LMS_DEFAULT_STEP,
         the equalizer runs decision-directed. ``None`` runs
         decision-directed from the start.
     """
-    return _dfe_core(received, constellation, n_taps, 0, step, None, 0.0, train)
+    return _dfe_core(received, constellation, n_taps, 0, step, None, 0.0, train,
+                     who="lms_equalizer", taps_name="n_taps")
 
 
 def rls_equalizer(received, constellation, n_taps=11,
@@ -310,7 +311,74 @@ def rls_equalizer(received, constellation, n_taps=11,
         the equalizer runs decision-directed. ``None`` runs
         decision-directed from the start.
     """
-    return _dfe_core(received, constellation, n_taps, 0, 0.0, forget, 0.0, train)
+    return _dfe_core(received, constellation, n_taps, 0, 0.0, forget, 0.0, train,
+                     who="rls_equalizer", taps_name="n_taps")
+
+
+def dfe_equalizer(received, constellation, n_ff=12, n_fb=6, step=None,
+                  forget=None, pll_gain=0.0, train=None):
+    """Adaptive decision-feedback equalizer with an optional carrier-phase
+    PLL, symbol-spaced. Returns ``(eq_symbols, mse)``.
+
+    ``n_ff`` feedforward taps act on the received samples; ``n_fb`` feedback
+    taps cancel the ISI of past *decisions*. The taps adapt by LMS
+    (``step``) or by RLS (``forget``); ``pll_gain > 0`` tracks the residual
+    carrier phase jointly with the taps (Stojanovic, Catipovic & Proakis
+    1994, the phase-coherent receiver). Trains on ``train`` symbols while
+    available, then runs decision-directed. With ``n_fb=0`` and no PLL it is
+    the linear :func:`lms_equalizer` / :func:`rls_equalizer`; :class:`DFE`
+    holds these settings for :func:`~uacpy.comms.simulate_link` and
+    ``CommsReceiver`` and its :meth:`DFE.equalize` is this function.
+
+    Alignment: the feedforward taps start as a centre spike at index
+    ``n_ff // 2``, so ``train`` must be the transmitted symbols delayed by
+    ``n_ff // 2`` (zero-padded in front), and ``eq_symbols[n_ff // 2:]`` lines
+    up with the transmitted sequence (see :func:`lms_equalizer`).
+
+    Parameters
+    ----------
+    received : array_like
+        The received symbols, one sample per symbol.
+    constellation : array_like
+        The symbol set the decisions are sliced to (Gray-mapped).
+    n_ff, n_fb : int, optional
+        Feedforward / feedback tap counts. Default 12 / 6 (uacpy guidance).
+    step : float, optional
+        LMS step size. Unset, :data:`LMS_DEFAULT_STEP` when ``forget`` is
+        None. RLS reads no step, so a ``step`` given with ``forget`` is
+        refused.
+    forget : float, optional
+        RLS forgetting factor in (0, 1]; selects RLS adaptation.
+    pll_gain : float, optional
+        Proportional gain ``kp`` of the second-order carrier PLL, in radians
+        of phase correction per radian of phase error per symbol; the
+        integral gain is ``kp**2/4`` (critical damping). Default ``0``, no
+        PLL.
+    train : array_like, optional
+        Training symbols, delayed by ``n_ff // 2`` (see above). ``None`` runs
+        decision-directed from the start.
+    """
+    return _dfe_equalizer(received, constellation, n_ff, n_fb, step, forget,
+                          pll_gain, train, who="dfe_equalizer")
+
+
+def _refuse_step_with_forget(step, forget, who):
+    """Refuse an LMS ``step`` given beside the RLS ``forget``."""
+    if step is not None and forget is not None:
+        raise ConfigurationError(
+            f"{who}: step={step!r} is the LMS step size and "
+            f"forget={forget!r} switches to RLS adaptation, which reads "
+            f"no step.",
+            remediation="Pass step= for LMS or forget= for RLS, not both.")
+
+
+def _dfe_equalizer(received, constellation, n_ff, n_fb, step, forget,
+                   pll_gain, train, *, who):
+    """:func:`dfe_equalizer` reporting its refusals as ``who``."""
+    _refuse_step_with_forget(step, forget, who)
+    step = LMS_DEFAULT_STEP if step is None else float(step)
+    return _dfe_core(received, constellation, int(n_ff), int(n_fb), step,
+                     forget, float(pll_gain), train, who=who)
 
 
 class DFE(SettingsRepr):
@@ -336,17 +404,16 @@ class DFE(SettingsRepr):
         of phase correction per radian of phase error per symbol; the
         integral gain is ``kp**2/4`` (critical damping). ``0`` disables the
         PLL.
+
+    The settings :func:`~uacpy.comms.simulate_link`, ``ber_sweep`` and
+    ``CommsReceiver(equalizer=)`` take; :meth:`equalize` runs
+    :func:`dfe_equalizer` with them.
     """
 
     def __init__(self, n_ff: int = 12, n_fb: int = 6, *,
                  step: Optional[float] = None,
                  forget=None, pll_gain: float = 0.0):
-        if step is not None and forget is not None:
-            raise ConfigurationError(
-                f"DFE: step={step!r} is the LMS step size and "
-                f"forget={forget!r} switches to RLS adaptation, which reads "
-                f"no step.",
-                remediation="Pass step= for LMS or forget= for RLS, not both.")
+        _refuse_step_with_forget(step, forget, "DFE")
         self.n_ff = int(n_ff)
         self.n_fb = int(n_fb)
         self.step = None if step is None else float(step)
@@ -366,23 +433,28 @@ class DFE(SettingsRepr):
         ``train`` must be the transmitted symbols delayed by
         :attr:`output_delay` (zero-padded in front); the output lags ``received``
         by the same amount, so ``eq_symbols[output_delay:]`` lines up with
-        the transmitted sequence (see :func:`lms_equalizer`)."""
-        step = LMS_DEFAULT_STEP if self.step is None else self.step
-        return _dfe_core(received, constellation, self.n_ff, self.n_fb, step,
-                         self.forget, self.pll_gain, train)
+        the transmitted sequence (see :func:`lms_equalizer`). It is
+        :func:`dfe_equalizer` with this object's settings."""
+        return _dfe_equalizer(received, constellation, self.n_ff, self.n_fb,
+                              self.step, self.forget, self.pll_gain, train,
+                              who="DFE.equalize")
 
 
-def _dfe_core(received, constellation, n_ff, n_fb, step, forget, pll_gain, train):
+def _dfe_core(received, constellation, n_ff, n_fb, step, forget, pll_gain, train,
+              *, who, taps_name="n_ff"):
+    """The adaptive equaliser every entry point runs; refusals name ``who``,
+    the function called, and ``taps_name``, its feed-forward length's
+    parameter."""
     received = np.asarray(received, dtype=complex).ravel()
     c = np.asarray(constellation, dtype=complex)
     N = received.size
     ntaps = n_ff + n_fb
     if n_ff < 1:
         raise ConfigurationError(
-            f"equalizer: n_ff must be >= 1; got {n_ff}.")
+            f"{who}: {taps_name} must be >= 1; got {n_ff}.")
     if forget is not None and not 0.0 < float(forget) <= 1.0:
         raise ConfigurationError(
-            f"equalizer: the RLS forgetting factor must be in (0, 1]; got "
+            f"{who}: the RLS forgetting factor must be in (0, 1]; got "
             f"{forget!r}. The inverse-correlation update divides by it, so 0 "
             f"or a negative value makes the taps non-finite."
         )

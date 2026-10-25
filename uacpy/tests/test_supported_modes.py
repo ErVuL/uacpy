@@ -290,6 +290,14 @@ class TestTheTraitsAreCheckedWhenTheClassIsDefined:
                 spec=self._spec(benign_fortran_fatals=['No modes']),
                 provenance_id='acoustics_toolbox')
 
+    def test_the_prt_line_notes_are_pairs_of_strings(self):
+        _concrete_double(spec=self._spec(prt_line_notes=(('moved', 'note'),)),
+                         provenance_id='acoustics_toolbox')
+        with pytest.raises(TypeError, match='prt_line_notes must be a tuple '
+                                            r'of \(str, str\) pairs'):
+            _concrete_double(spec=self._spec(prt_line_notes=('moved',)),
+                             provenance_id='acoustics_toolbox')
+
     def test_traits_of_another_type_are_refused(self):
         from uacpy.models._spec import ModelSpec
         with pytest.raises(TypeError, match='spec.traits must be an '

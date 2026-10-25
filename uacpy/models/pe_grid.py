@@ -52,10 +52,12 @@ the internal march grid.
 
 from __future__ import annotations
 
-from typing import NamedTuple, Optional, Tuple
+from collections import namedtuple
+from typing import Optional, Tuple
 
 import numpy as np
 
+from uacpy.acoustic_signal._results import ResultTuple
 from uacpy.core.exceptions import ConfigurationError
 
 #: The Padé order ``[p/p]`` a default RAM run marches (``RAM(n_pade=)``) and
@@ -65,10 +67,28 @@ from uacpy.core.exceptions import ConfigurationError
 #: Toolbox's RAM writer (``Matlab/Slicer/write_ram_in.m:82``).
 DEFAULT_N_PADE = 8
 
+#: Source aperture (degrees) a default RAM run takes before its seabed term,
+#: and the grid functions here score by default: the aperture of the worked
+#: example in Lytaev (2023) §5.1 ("We will proceed from the maximum
+#: propagation angle θmax = 30°"). Jensen et al. (*Computational Ocean
+#: Acoustics*, Sect. 6.2.4) treat the aperture as application-dependent ("a
+#: 20° equation for one application and a 30° equation for another").
+DEFAULT_ANGLE_MAX_DEG = 30.0
 
-class GridChoice(NamedTuple):
+#: Grid-accuracy target (the total budget ``max |τ · n_steps|``) a default
+#: RAM run takes and the grid functions here score by default: the target of
+#: every example in Lytaev (2023) §5.1, "In all the examples, target
+#: accuracy ε is set to 10⁻³".
+DEFAULT_RAM_ACCURACY = 1e-3
+
+
+class GridChoice(ResultTuple, namedtuple('GridChoice', (
+        'dr', 'dz', 'predicted_error', 'growth', 'c0', 'kz_max', 'alpha',
+        'n_pade', 'xi_min', 'xi_max', 'xi_stab_min', 'xi_stab_max',
+        'trapped_end_binds'))):
     """The ``(Δx, Δz)`` :func:`optimize_grid` chose (or scored), with the
-    bands it was scored on.
+    bands it was scored on: a named tuple with the package's result
+    exports (``to_dict`` / ``to_xarray`` / ``to_netcdf``).
 
     Attributes
     ----------
@@ -95,36 +115,23 @@ class GridChoice(NamedTuple):
         Whether the steepest scored component is the seabed's
         critical-angle mode.
     """
-    dr: float
-    dz: float
-    predicted_error: float
-    growth: float
-    c0: float
-    kz_max: float
-    alpha: float
-    n_pade: int
-    xi_min: float
-    xi_max: float
-    xi_stab_min: float
-    xi_stab_max: float
-    trapped_end_binds: bool
 
-    def to_dict(self) -> dict:
-        """The fields as a plain dict, which :meth:`from_dict` reads
-        back."""
-        return dict(self._asdict())
+    __slots__ = ()
 
-    @classmethod
-    def from_dict(cls, d) -> 'GridChoice':
-        """The choice :meth:`to_dict` wrote."""
-        return cls(**d)
+    def _field_units(self):
+        return {'dr': 'm', 'dz': 'm', 'predicted_error': '', 'growth': '',
+                'c0': 'm/s', 'kz_max': 'rad/m', 'alpha': '', 'n_pade': '',
+                'xi_min': '', 'xi_max': '', 'xi_stab_min': '',
+                'xi_stab_max': '', 'trapped_end_binds': ''}
 
 
-class GrowthMargin(NamedTuple):
+class GrowthMargin(ResultTuple, namedtuple('GrowthMargin', (
+        'floor', 'floor_leak', 'floor_xi', 'floor_excess', 'growth', 'leak',
+        'xi', 'grazing_deg', 'excess'), defaults=(None,) * 5)):
     """How far a rams0.5 march sits from divergence
     (:func:`rams_growth_margin`): the rotation's own ``dr``-independent
     growth (``floor*``) and, for a given ``dr``, the step's (``None``
-    without one).
+    without one). A named tuple with the package's result exports.
 
     Attributes
     ----------
@@ -144,25 +151,13 @@ class GrowthMargin(NamedTuple):
         ``growth − leak/safety``; positive means the rule predicts
         divergence.
     """
-    floor: float
-    floor_leak: float
-    floor_xi: float
-    floor_excess: float
-    growth: Optional[float] = None
-    leak: Optional[float] = None
-    xi: Optional[float] = None
-    grazing_deg: Optional[float] = None
-    excess: Optional[float] = None
 
-    def to_dict(self) -> dict:
-        """The fields as a plain dict, which :meth:`from_dict` reads
-        back."""
-        return dict(self._asdict())
+    __slots__ = ()
 
-    @classmethod
-    def from_dict(cls, d) -> 'GrowthMargin':
-        """The margin :meth:`to_dict` wrote."""
-        return cls(**d)
+    def _field_units(self):
+        return {'floor': 'Np/m', 'floor_leak': 'Np/m', 'floor_xi': '',
+                'floor_excess': 'Np/m', 'growth': 'Np/m', 'leak': 'Np/m',
+                'xi': '', 'grazing_deg': '°', 'excess': 'Np/m'}
 
 
 class GridInfeasibleError(ConfigurationError):
@@ -330,7 +325,7 @@ def _numerov_error(dz: float, k0: float, angle_max_rad: float, *,
     kz = np.linspace(kz_min, 0.0, n_samples)
     s = np.sin(0.5 * kz * dz)
     # Continuous: Δz²·k_z².  Discrete (with optional Numerov α):
-    #   D_{Δz} e^{ikz·} → (1/Δz²)·(-4 sin² + α·16 sin⁴) · e^{ikz·}
+    #   D_{Δz} e^{ikz·} → (1/Δz²)·(-4 sin² − α·16 sin⁴) · e^{ikz·}
     discrete_neg_kz2 = (-4.0 * s ** 2 - alpha * 16.0 * s ** 4) / (dz ** 2)
     # Compare with exact -k_z².
     return float(np.max(np.abs(discrete_neg_kz2 - (-(kz ** 2)))))
@@ -446,7 +441,10 @@ def _step_error(
                 return float('inf'), float('inf')
         if not scored.all():
             # The propagating part outside the aperture is damped or garbled
-            # by design (Collins' ns constraint); reported, not thresholded.
+            # by design (Collins' ns constraint): the Padé approximant's
+            # precision falls away from ξ = 0 and "a stable numerical scheme
+            # should suppress the waves with wave numbers outside the desired
+            # segment" (Lytaev 2022, §4.1, §5.2); reported, not thresholded.
             g = float(np.max(np.abs(pq[~scored])))
             growth = float('inf') if not np.isfinite(g) else max(growth, g - 1.0)
     return err_max, growth
@@ -514,7 +512,8 @@ def _bands(
     Accuracy band ``[xi_min, xi_max]``: ``(c₀/c_min)² − 1`` down to the
     lower of Lytaev §4.1's aperture end ``−sin²θ + (c₀/c_max)² − 1`` and
     the trapped-mode end ``(c₀/c_max_all)² − 1`` — the component grazing
-    the fastest medium at its critical angle (``trapped_end_binds``).
+    the fastest medium at its critical angle (``trapped_end_binds``; this
+    end is uacpy guidance, measured as the module docstring states).
     Stability band ``[xi_stab_min, xi_stab_max]``: the whole medium's hull
     with the aperture term. ``kz_max_over_k0``: the steepest scored
     component's vertical wavenumber over ``k₀`` — ``sin θ`` while the
@@ -594,6 +593,13 @@ LADDER_RATIO = 1.5
 #: reached λ/200 were λ/65 (5 kHz) and λ/90 (10 kHz).
 DZ_LADDER_STEPS_PER_WAVELENGTH = 200.0
 
+#: The fine end of the Δx ladder: a range step of one eighth of the
+#: reference wavelength ``c0/f``, never below 0.5 m; the ladder rises from
+#: there to half the range (uacpy guidance: the search scores every rung, so
+#: the end only bounds where it starts).
+DX_LADDER_STEPS_PER_WAVELENGTH = 8.0
+DX_LADDER_MIN = 0.5
+
 
 def dz_ladder_end(frequency: float, c_min: float) -> float:
     """The fine end (m) of the Δz search ladder: :data:`DZ_MIN`, or
@@ -621,8 +627,8 @@ def optimize_grid(
     c_max: float,
     rmax: float,
     c0: float,
-    angle_max_deg: float = 30.0,
-    eps: float = 1e-3,
+    angle_max_deg: float = DEFAULT_ANGLE_MAX_DEG,
+    eps: float = DEFAULT_RAM_ACCURACY,
     n_pade: int = DEFAULT_N_PADE,
     alpha: float = 0.0,
     tau_cache: Optional[dict] = None,
@@ -656,9 +662,11 @@ def optimize_grid(
         default via :func:`optimal_c0` before calling in here; pass any
         pinned user value through unchanged.
     angle_max_deg : float
-        Maximum propagation angle in **degrees**. Default 30°.
+        Maximum propagation angle in **degrees**. Default
+        :data:`DEFAULT_ANGLE_MAX_DEG` (30°, Lytaev 2023 §5.1).
     eps : float
-        Total accuracy budget (max ``|τ · n_steps|``). Default 1e-3.
+        Total accuracy budget (max ``|τ · n_steps|``). Default
+        :data:`DEFAULT_RAM_ACCURACY` (1e-3, Lytaev 2023 §5.1).
         Unused with ``grid``.
     n_pade : int
         Padé order ``p`` of the ``[p/p]`` approximant. Default
@@ -671,7 +679,7 @@ def optimize_grid(
         Memo for the per-step error τ(Δx, Δz), shareable across calls. τ is
         a property of the grid and the medium; ``eps`` is only the threshold
         it is compared against, so RAM's ε-relaxation ladder
-        (``ram.grid.optimize_grid_relaxing``) otherwise rescores an identical
+        (``ram._grid.optimize_grid_relaxing``) otherwise rescores an identical
         candidate set on every retry. Each key carries every input τ depends
         on, so a cache handed to a call with different physics misses rather
         than answering from the wrong medium. This is **not** a search knob:
@@ -715,13 +723,14 @@ def optimize_grid(
     held = (None, None) if grid is None else tuple(grid)
     score_only = None not in held
     dx_candidates = ([float(held[0])] if held[0] is not None else
-                     _ladder(max(0.5, c0_use / frequency / 8.0), dx_top))
+                     _ladder(max(DX_LADDER_MIN, c0_use / frequency
+                                 / DX_LADDER_STEPS_PER_WAVELENGTH), dx_top))
     if held[1] is not None:
         dz_candidates = [float(held[1])]
     else:
         # The ladder deliberately runs below any caller's own Δz floor. Floors
         # are applied to the RESULT (RAM's ``c_min/(15 f)`` cost floor,
-        # ``ram.grid.compute_grid_lytaev``), so a rung under the floor still
+        # ``ram._grid.compute_grid_lytaev``), so a rung under the floor still
         # selects a marchable grid once floored — and flooring the ladder
         # instead was measured to make the marched field WORSE, because the
         # extra ε relaxation it forces licenses a coarser Δx (800 Hz over 2 km
@@ -789,7 +798,7 @@ def grid_error(
     c_max: float,
     rmax: float,
     c0: float,
-    angle_max_deg: float = 30.0,
+    angle_max_deg: float = DEFAULT_ANGLE_MAX_DEG,
     n_pade: int = DEFAULT_N_PADE,
     alpha: float = 0.0,
     tau_cache: Optional[dict] = None,
@@ -868,14 +877,15 @@ def rams_dz_shear_cap(c_shear_min: float, frequency: float,
 # grazing angle, once per ``2h/tan θ`` of range. Measured on a 100 m sand
 # channel (1700 m/s, 1.8 g/cm³, 0.5 dB/λ, c_s = 300 m/s): every grid whose
 # growth rate was under the leak rate ran (1 kHz at dr = 1 m, 1.5 kHz at
-# 0.5 m, 2 kHz at 0.25 m, 5 kHz at 0.04 m) and every grid above it returned
-# a field that had blown up within the first few hundred metres (1.5 kHz at
-# 1 m, 2 kHz at 0.5 m, 5 kHz at 0.1 m). Scored with the leak below
-# (np = 6, θ = 45°, c0 = 1591 m/s), the growth/leak ratio is at most 0.98 on
-# every grid that ran and at least 1.31 on every grid that diverged, so the
-# fluid-Rayleigh leak estimate places the threshold where it was measured.
-# On a 200 m channel 1 kHz at dr = 1 m diverged (ratio 1.85), as the halved
-# leak rate predicts. At np = 8, the RAM default, the same channel was
+# 0.5 m, 2 kHz at 0.25 m; over 50 m, 1 kHz at 1.5 m) and every grid above it
+# returned a field that had blown up within the first 500 m (1.5 kHz at 1 m,
+# 2 kHz at 0.5 m); the channel's 5 kHz grids are refused by rams0.5's
+# depth-slot bound (50 856 slots against mz = 40 004). Scored with the leak
+# below (np = 6, θ = 45°, c0 = 1591 m/s), the growth/leak ratio is at most
+# 1.06 on every grid that ran and at least 1.90 on every grid that
+# diverged, so the fluid-Rayleigh leak estimate places the threshold where
+# it was measured. On a 200 m channel 1 kHz at dr = 1 m diverged (ratio
+# 1.90), as the halved leak rate predicts. At np = 8, the RAM default, the same channel was
 # marched again against a converged dr = 0.2 m run (a grid counted as growing
 # when its field 1.5-2 km out read more than 6 dB louder than that run's):
 # every grid at a growth/leak ratio up to 0.96 ran and every grid from 1.16
@@ -965,8 +975,9 @@ def rotated_growth_floor(xi, k0: float, n_pade: int,
     """The part of :func:`rotated_cn_growth` no range step removes: the
     per-metre amplification ``−k0·Im s(ξ)`` (Np/m) of the rotated square
     root ``s(ξ)`` itself, which is what the Crank-Nicolson step converges
-    to as ``dr → 0``. At θ = 45° it peaks at 3.7e-4 Np/m per kHz with
-    np = 6 and 2.3e-4 with np = 8 just above cutoff (ξ ≈ −0.89) — a
+    to as ``dr → 0``. At θ = 45° it peaks just above cutoff, at 3.7e-4
+    Np/m per kHz with np = 6 (ξ ≈ −0.89) and 2.3e-4 with np = 8
+    (ξ ≈ −0.93) — a
     rotation that maps the steepest propagating components slightly into
     the lower half-plane — and it falls below 1e-6 Np/m per kHz at
     θ ≤ 20°.
@@ -1135,7 +1146,8 @@ def rams_stable_dr(dr_max: float, *, frequency: float, c0: float,
     ``k0·dr``), so a bisection on ``log dr`` finds the boundary to 1 %.
     Returns ``None`` when the rotation's own growth already exceeds the leak
     (``floor_excess > 0``): a smaller ``rams_rotation_angle_deg`` or a higher order is then
-    the only remedy — see :func:`rams_stable_theta`.
+    the only remedy — see :func:`rams_stable_theta`; also ``None`` when no
+    step down to ``2⁻³⁰`` of the ceiling is found stable.
 
     Parameters
     ----------
@@ -1188,7 +1200,7 @@ def rams_stable_dr(dr_max: float, *, frequency: float, c0: float,
         if rams_growth_margin(dr_lo, **params).excess <= 0.0:
             break
     else:
-        return dr_lo
+        return None
     for _ in range(12):
         mid = float(np.sqrt(dr_hi * dr_lo))
         if rams_growth_margin(mid, **params).excess <= 0.0:
@@ -1196,7 +1208,6 @@ def rams_stable_dr(dr_max: float, *, frequency: float, c0: float,
         else:
             dr_hi = mid
     return dr_lo
-
 
 
 #: Rotation angles tried, largest first, when the default rotation's own

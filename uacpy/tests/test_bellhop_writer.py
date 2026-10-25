@@ -29,6 +29,7 @@ from uacpy.io.oalib_writer import write_ssp_section
 import io
 from uacpy.tests.conftest import warning_messages
 from uacpy.tests.test_bellhop import _run_type_record
+from uacpy.core.environment import SoundSpeedProfile
 
 _RD_SSP = 'range-dependent SSP'
 
@@ -540,6 +541,43 @@ class TestTheWriterRefusesASingleBeamForInfluenceRuns:
         assert (tmp_path / 'w.env').exists()
 
 
+def test_an_unset_run_type_writes_the_coherent_tl_letter(tmp_path):
+    """``run_type=None`` resolves to ``BELLHOP_RUN_TYPE``, 'C': the deck is
+    the one ``run_type='C'`` writes."""
+    env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
+    src = uacpy.Source(depths=25.0, frequencies=100.0)
+    rcv = uacpy.Receiver(depths=[50.0], ranges=[1000.0, 2000.0])
+    write_bellhop_env_file(tmp_path / 'unset.env', env, src, rcv)
+    write_bellhop_env_file(tmp_path / 'c.env', env, src, rcv, run_type='C')
+    assert ((tmp_path / 'unset.env').read_text()
+            == (tmp_path / 'c.env').read_text())
+
+
+class TestTheWriterRefusesAMultiFrequencySource:
+    """A Bellhop deck's frequency record is one value and Bellhop accepts no
+    broadband TopOpt(6) 'B' (ReadEnvironmentBell.f90:337-342), so a Source
+    with several frequencies is refused rather than written for its first;
+    the Bellhop model hands the writer one carrier frequency."""
+
+    def _write(self, tmp_path, frequencies):
+        env = Environment(name='w', bathymetry=100.0, ssp=1500.0)
+        write_bellhop_env_file(
+            tmp_path / 'w.env', env,
+            Source(depths=50.0, frequencies=frequencies),
+            Receiver(depths=[50.0], ranges=[1000.0]))
+
+    def test_a_band_is_refused(self, tmp_path):
+        with pytest.raises(ConfigurationError,
+                           match=r'carries 2 frequencies \(100-200 Hz\)'):
+            self._write(tmp_path, [100.0, 200.0])
+        assert not (tmp_path / 'w.env').exists()
+
+    def test_one_frequency_is_written(self, tmp_path):
+        self._write(tmp_path, [100.0])
+        assert (tmp_path / 'w.env').read_text().splitlines()[1].split()[
+            0] == '100.000000'
+
+
 class TestALongFormatBtyWritesTheNearestColumnStep:
     """A range-dependent half-space is a step function of range: each column
     holds up to the midpoint with its neighbour (``Bottom.halfspace_at``,
@@ -868,6 +906,39 @@ def test_a_cerveny_deck_with_no_knobs_writes_the_documented_defaults(tmp_path):
                for name in CERVENY_DEFAULTS if name != 'component')
 
 
+class TestCervenyKnobsOffACervenyBeamAreNoticed:
+    """Bellhop reads the two Cerveny beam records only for beam_type 'C' or
+    'R' (ReadEnvironmentBell.f90:195-216), so the writer leaves them out for
+    any other beam; a knob given there is not used and the writer says so.
+    A component of 'P' is the deck default the Bellhop model passes on every
+    run, so it alone says nothing."""
+
+    def _write(self, tmp_path, **knobs):
+        write_bellhop_env_file(
+            tmp_path / 'b.env', Environment(bathymetry=100.0, ssp=1500.0),
+            Source(depths=25.0, frequencies=100.0),
+            Receiver(depths=[50.0], ranges=[1000.0, 2000.0]), **knobs)
+
+    @pytest.mark.parametrize('beam_type', [None, 'G', 'B', 'S', 'g'])
+    def test_a_knob_on_another_beam_is_noticed(self, beam_type, tmp_path):
+        with pytest.warns(uacpy.FallbackWarning,
+                          match=r'beam_width_type, component, r_loop are '
+                                r'not used'):
+            self._write(tmp_path, beam_type=beam_type, beam_width_type='M',
+                        r_loop=5000.0, component='V')
+        assert "'M" not in (tmp_path / 'b.env').read_text()
+
+    @pytest.mark.parametrize('knobs', [dict(beam_type='G', component='P'),
+                                       dict(beam_type='G'),
+                                       dict(beam_type='C', r_loop=5000.0),
+                                       dict(beam_type='R', component='V')])
+    def test_knobs_the_deck_reads_or_its_default_component_say_nothing(
+            self, knobs, tmp_path):
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', uacpy.FallbackWarning)
+            self._write(tmp_path, **knobs)
+
+
 class TestARangeDependentProfileHoldsTheRange0Absorption:
     """Under a range-dependent ``'Q'`` profile Bellhop takes the imaginary
     sound speed from the ``.env`` rows alone (``Bellhop/sspMod.f90:520``),
@@ -1106,3 +1177,110 @@ class TestTheSourceDecidesTheRunTypeSourceLetters:
             self._run_type(tmp_path, Source(depths=25.0, frequencies=100.0,
                                             beam_pattern=pattern),
                            source_beam_pattern=flag)
+
+
+# ── the .env SSP block and the quad .ssp file ─────────────────────────────────
+
+def test_bellhop_env_ssp_block_uses_range_zero_profile(tmp_path):
+    """The .env SSP block is the profile at r=0 even when the 2-D SSP carries
+    no r=0 column: the grid here starts at 1000 m, so r=0 is the constant
+    back-extrapolation of the first profile."""
+    from uacpy.io.bellhop_writer import write_bellhop_env_file
+
+    ssp = SoundSpeedProfile.from_2d(
+        depths=np.array([0.0, 100.0]),
+        ranges=np.array([1_000.0, 5_000.0]),
+        matrix=np.array([[1500.0, 1480.0], [1490.0, 1470.0]])
+    )
+    env = Environment(bathymetry=100.0, ssp=ssp)
+    src = uacpy.Source(depths=10.0, frequencies=100.0)
+    rcv = uacpy.Receiver(depths=np.array([50.0]),
+                         ranges=np.array([2_500.0]))
+    env_path = tmp_path / 'test.env'
+    write_bellhop_env_file(env_path, env, src, rcv)
+
+    # AT's SSP block opens with the medium mesh line ``NMESH SIGMA ZMAX,``
+    # (trailing comma, e.g. ``2  0.0  100.0,``) and then runs one
+    # ``z c ... /`` record per depth, so the comma opens the block and the
+    # first line without a ``/`` closes it.
+    block = []
+    in_ssp = False
+    for line in env_path.read_text().splitlines():
+        stripped = line.strip()
+        if not in_ssp and stripped.endswith(",") and "0.0" in stripped:
+            in_ssp = True
+            continue
+        if in_ssp:
+            parts = stripped.split()
+            if not parts or "/" not in line:
+                break
+            block.append((float(parts[0]), float(parts[1])))
+
+    assert len(block) >= 2
+    # Surface sound speed of the first profile (r = 1000 m), which constant
+    # back-extrapolation carries to r=0 unchanged.
+    assert block[0][1] == pytest.approx(1500.0, abs=1e-3)
+
+
+def test_bellhop_quad_ssp_emits_unchanged_ssp_file(tmp_path):
+    """Bellhop should pass ssp.ranges/.sound_speed through verbatim to .ssp,
+    independent of bathymetry / receiver grids — plus one prepended
+    negative-range guard column so back-scattered rays do not trip
+    bellhopcuda's BHC_ERR_OUTSIDE_SSP (x < Seg.r[0]) range-box check."""
+    from uacpy.io.bellhop_writer import write_bellhop_env_file
+
+    ssp = SoundSpeedProfile.from_2d(
+        depths=np.array([0.0, 100.0]),
+        ranges=np.array([0.0, 1_000.0, 5_000.0]),
+        matrix=np.array([[1500.0, 1495.0, 1485.0],
+                         [1480.0, 1475.0, 1465.0]])
+    )
+    env = Environment(bathymetry=100.0, ssp=ssp)
+    src = uacpy.Source(depths=10.0, frequencies=100.0)
+    rcv = uacpy.Receiver(depths=np.array([50.0]),
+                         ranges=np.array([2_000.0]))
+    env_path = tmp_path / 'rdssp.env'
+    write_bellhop_env_file(env_path, env, src, rcv, interp_ssp='quad')
+    ssp_path = env_path.with_suffix('.ssp')
+    assert ssp_path.exists()
+
+    lines = ssp_path.read_text().splitlines()
+    # AT/bellhopcuda LDIFile expects Npts and the range vector on
+    # separate records (one line each), then one line per depth row.
+    # Npts == 3 real columns + 1 prepended guard column.
+    assert lines[0].strip() == '4', (
+        f"line 1 must contain only Npts; got {lines[0]!r}"
+    )
+    ranges_km = list(map(float, lines[1].split()))
+    # r_box = 1.2 * 2000 m = 2400 m -> guard at -1.1 * r_box = -2.64 km.
+    assert ranges_km[0] == pytest.approx(-2.64)
+    assert ranges_km[1:] == [0.0, 1.0, 5.0]
+    # Two depths -> two SSP rows; the guard column duplicates the first
+    # real profile, the rest pass through verbatim.
+    assert len(lines) >= 4
+    row0 = list(map(float, lines[2].split()))
+    row1 = list(map(float, lines[3].split()))
+    assert row0 == [1500.0, 1500.0, 1495.0, 1485.0]
+    assert row1 == [1480.0, 1480.0, 1475.0, 1465.0]
+
+
+@pytest.mark.parametrize('fan', [(-80.0, 0.0, 80.0), (80.0,), 80.0])
+def test_a_launch_angle_sequence_of_another_length_is_refused(tmp_path, fan):
+    """The deck line holds two values ended by '/' (angleMod.f90:58); a
+    third would leave half the fan out with no notice, so the writer
+    refuses it as the Bellhop model does."""
+    env = Environment(bathymetry=100.0, ssp=1500.0)
+    with pytest.raises(ConfigurationError, match="write_bellhop_env_file"
+                       r"\(launch_angles_deg=.*2-element sequence"):
+        write_bellhop_env_file(
+            tmp_path / 'fan.env', env, Source(depths=25.0, frequencies=100.0),
+            Receiver(depths=[50.0], ranges=[1000.0]), launch_angles_deg=fan)
+
+
+def test_a_launch_angle_pair_is_written_as_given(tmp_path):
+    env = Environment(bathymetry=100.0, ssp=1500.0)
+    path = tmp_path / 'fan.env'
+    write_bellhop_env_file(path, env, Source(depths=25.0, frequencies=100.0),
+                           Receiver(depths=[50.0], ranges=[1000.0]),
+                           launch_angles_deg=(-35.5, 20.0))
+    assert '-35.500000 20.000000 /' in path.read_text()

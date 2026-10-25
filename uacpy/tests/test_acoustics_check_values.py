@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 
 # bubble_surface_loss takes knots; the handbook's winds below are its m/s
-from uacpy.core.units import ms_to_knots
+from uacpy.core.units import mps_to_knots
 
 from uacpy.core.constants import DEFAULT_SOUND_SPEED, DEFAULT_WATER_DENSITY
 
@@ -156,6 +156,34 @@ class TestSeawaterDensityEOS80CheckValues:
         assert Environment(bathymetry=100.0,
                            water_density=rho).water_density == rho
 
+    def test_arrays_of_one_shape_are_evaluated_point_by_point(self):
+        t, s = np.array([5.0, 10.0, 20.0]), np.array([34.0, 35.0, 36.0])
+        np.testing.assert_array_equal(
+            density(t, s), [density(a, b) for a, b in zip(t, s)])
+        np.testing.assert_array_equal(density(t, 35.0),
+                                      [density(a, 35.0) for a in t])
+
+    def test_two_arrays_of_different_shapes_are_not_broadcast(self):
+        """A (2,) temperature against a (2, 1) salinity is refused, not
+        evaluated on a 2 x 2 grid."""
+        with pytest.raises(ConfigurationError,
+                           match=r"density: the water arrays have different "
+                                 r"shapes \(temperature \(2,\), salinity "
+                                 r"\(2, 1\)\)"):
+            density(np.array([5.0, 10.0]), np.array([[35.0], [36.0]]))
+
+    def test_a_two_column_array_is_values_with_no_depth_to_put_pairs_on(self):
+        """``density`` has no depth: [[0, 10], [100, 5]] is four
+        temperatures, as documented, and a profile record is refused."""
+        from uacpy.core._water import WaterProfile
+        pairs = np.array([[0.0, 10.0], [100.0, 5.0]])
+        np.testing.assert_array_equal(
+            density(pairs), np.vectorize(density)(pairs))
+        with pytest.raises(ConfigurationError,
+                           match="temperature is a profile on depths"):
+            density(WaterProfile(np.array([0.0, 100.0]),
+                                 np.array([10.0, 5.0])))
+
 
 class TestBubbleResonance:
     """``bubble_resonance`` is Medwin & Clay eq. (8.2.13) — the Minnaert
@@ -214,31 +242,31 @@ class TestBubbleSurfaceLoss:
 
     def test_reference_value_at_10ms_20khz_normal_incidence(self):
         # a = 1.26e-3·10^1.57·20^0.85 = 0.598 dB → multiplier 0.9335.
-        assert bubble_surface_loss(ms_to_knots(10.0), 20000.0, grazing_deg=90.0) == \
+        assert bubble_surface_loss(mps_to_knots(10.0), 20000.0, grazing_deg=90.0) == \
             pytest.approx(0.93354, abs=1e-4)
 
     def test_multiplier_bounded_and_monotonic_in_wind(self):
-        m3 = bubble_surface_loss(ms_to_knots(3.0), 20000.0, 90.0)
-        m10 = bubble_surface_loss(ms_to_knots(10.0), 20000.0, 90.0)
+        m3 = bubble_surface_loss(mps_to_knots(3.0), 20000.0, 90.0)
+        m10 = bubble_surface_loss(mps_to_knots(10.0), 20000.0, 90.0)
         assert 0.0 < m10 < m3 <= 1.0
 
     def test_continuous_across_the_6ms_breaking_wave_threshold(self):
-        below = bubble_surface_loss(ms_to_knots(5.999), 20000.0, 90.0)
-        at = bubble_surface_loss(ms_to_knots(6.0), 20000.0, 90.0)
+        below = bubble_surface_loss(mps_to_knots(5.999), 20000.0, 90.0)
+        at = bubble_surface_loss(mps_to_knots(6.0), 20000.0, 90.0)
         assert below == pytest.approx(at, abs=1e-4)
 
     def test_grazing_angle_enters_as_one_over_its_sine(self):
         # The dB loss scales exactly as 1/sin(grazing): twice the normal-
         # incidence loss at 30 degrees.
-        db90 = -20.0 * np.log10(bubble_surface_loss(ms_to_knots(10.0), 20000.0, 90.0))
-        db30 = -20.0 * np.log10(bubble_surface_loss(ms_to_knots(10.0), 20000.0, 30.0))
+        db90 = -20.0 * np.log10(bubble_surface_loss(mps_to_knots(10.0), 20000.0, 90.0))
+        db30 = -20.0 * np.log10(bubble_surface_loss(mps_to_knots(10.0), 20000.0, 30.0))
         assert db30 / db90 == pytest.approx(2.0, rel=1e-9)
 
     def test_the_angle_is_grazing_not_from_the_normal(self):
         # A shallow ray loses more than a steep one; a from-the-normal
         # reading of the argument would give the reverse order.
-        steep = bubble_surface_loss(ms_to_knots(10.0), 20000.0, 80.0)
-        shallow = bubble_surface_loss(ms_to_knots(10.0), 20000.0, 10.0)
+        steep = bubble_surface_loss(mps_to_knots(10.0), 20000.0, 80.0)
+        shallow = bubble_surface_loss(mps_to_knots(10.0), 20000.0, 10.0)
         assert shallow < steep
 
 
@@ -338,13 +366,13 @@ class TestBubbleSurfaceLossAcceptsSequences:
     def test_list_and_ndarray_inputs_agree(self):
         freqs = [10000.0, 20000.0]
         angles = [90.0, 72.8]
-        from_lists = bubble_surface_loss(ms_to_knots(8.0), freqs, angles)
-        from_arrays = bubble_surface_loss(ms_to_knots(8.0), np.asarray(freqs), np.asarray(angles))
+        from_lists = bubble_surface_loss(mps_to_knots(8.0), freqs, angles)
+        from_arrays = bubble_surface_loss(mps_to_knots(8.0), np.asarray(freqs), np.asarray(angles))
         np.testing.assert_allclose(from_lists, from_arrays)
 
     def test_list_inputs_take_the_low_wind_branch_too(self):
-        got = bubble_surface_loss(ms_to_knots(3.0), [10000.0], [78.5])
-        want = bubble_surface_loss(ms_to_knots(3.0), np.array([10000.0]), np.array([78.5]))
+        got = bubble_surface_loss(mps_to_knots(3.0), [10000.0], [78.5])
+        want = bubble_surface_loss(mps_to_knots(3.0), np.array([10000.0]), np.array([78.5]))
         np.testing.assert_allclose(got, want)
 
 
@@ -479,7 +507,7 @@ class TestPressureCalibratesVoltsToPascals:
         assert float(volts[0]) == pytest.approx(0.0562341, rel=1e-6)
 
     def test_the_chain_to_spl_needs_no_reference_argument(self):
-        # dB re 1 µPa is 20*log10 of the µPa count, so the expected level
+        # dB re 1 µPa² is 20*log10 of the µPa count, so the expected level
         # carries no pascal factor: a return in µPa would read 120 dB high.
         volts = np.full(256, 1e-3)
         level = spl(pressure_from_recording(volts, sensitivity_dB=self.SENSITIVITY,
@@ -511,10 +539,11 @@ class TestBubbleSurfaceLossValidatesItsInputs:
         mixture = inspect.signature(bubble_sound_speed).parameters
         assert 'wind_speed_kn' in surface and 'windspeed' not in surface
         assert 'grazing_deg' in surface and 'angle' not in surface
-        assert 'sound_speed' in mixture and 'c' not in mixture
+        assert 'water_sound_speed' in mixture and 'c' not in mixture
+        assert 'sound_speed' not in mixture
         assert ('gas_sound_speed' in mixture and 'gas_density_ratio' in mixture
                 and 'c_gas' not in mixture)
-        assert bubble_sound_speed(1e-5, sound_speed=1500.0) == \
+        assert bubble_sound_speed(1e-5, water_sound_speed=1500.0) == \
             bubble_sound_speed(1e-5)
         assert bubble_sound_speed(1e-5, gas_sound_speed=340.0,
                                   gas_density_ratio=1000.0) == \
@@ -524,23 +553,23 @@ class TestBubbleSurfaceLossValidatesItsInputs:
                                            float('inf')])
     def test_a_non_positive_frequency_is_refused(self, frequency):
         with pytest.raises(ConfigurationError, match='frequency'):
-            bubble_surface_loss(ms_to_knots(10.0), frequency, 90.0)
+            bubble_surface_loss(mps_to_knots(10.0), frequency, 90.0)
 
     def test_one_bad_entry_in_a_frequency_array_is_enough(self):
         with pytest.raises(ConfigurationError, match='frequency'):
-            bubble_surface_loss(ms_to_knots(10.0), np.array([20000.0, -1.0]), 90.0)
+            bubble_surface_loss(mps_to_knots(10.0), np.array([20000.0, -1.0]), 90.0)
 
     @pytest.mark.parametrize('grazing', [-1e-9, -1.0, 90.0 + 1e-9, 180.0,
                                          float('nan')])
     def test_a_grazing_angle_outside_0_to_90_is_refused(self, grazing):
         with pytest.raises(ConfigurationError, match='grazing_deg'):
-            bubble_surface_loss(ms_to_knots(10.0), 20000.0, grazing)
+            bubble_surface_loss(mps_to_knots(10.0), 20000.0, grazing)
 
     @pytest.mark.parametrize('grazing', [0.0, 90.0])
     def test_both_ends_of_the_grazing_range_are_accepted(self, grazing):
         with warnings.catch_warnings():
             warnings.simplefilter('error')
-            assert 0.0 <= bubble_surface_loss(ms_to_knots(10.0), 20000.0, grazing) <= 1.0
+            assert 0.0 <= bubble_surface_loss(mps_to_knots(10.0), 20000.0, grazing) <= 1.0
 
     def test_zero_grazing_is_the_zero_limit_and_stays_quiet(self):
         """``sin(0) = 0`` is the ``1/sin → ∞`` limit, whose multiplier is
@@ -548,22 +577,22 @@ class TestBubbleSurfaceLossValidatesItsInputs:
         divide-by-zero RuntimeWarning."""
         with warnings.catch_warnings():
             warnings.simplefilter('error')
-            assert bubble_surface_loss(ms_to_knots(10.0), 20000.0, 0.0) == 0.0
+            assert bubble_surface_loss(mps_to_knots(10.0), 20000.0, 0.0) == 0.0
 
     def test_a_zero_grazing_entry_in_an_angle_array_stays_quiet(self):
         with warnings.catch_warnings():
             warnings.simplefilter('error')
-            got = bubble_surface_loss(ms_to_knots(10.0), 20000.0, np.array([90.0, 0.0]))
+            got = bubble_surface_loss(mps_to_knots(10.0), 20000.0, np.array([90.0, 0.0]))
         np.testing.assert_allclose(got, [0.93354, 0.0], atol=1e-5)
 
     def test_the_handbook_values_and_the_cosecant_angle_law_are_reproduced(self):
-        assert bubble_surface_loss(ms_to_knots(10.0), 20000.0, 90.0) == pytest.approx(
+        assert bubble_surface_loss(mps_to_knots(10.0), 20000.0, 90.0) == pytest.approx(
             0.93354, abs=1e-4)
-        below = bubble_surface_loss(ms_to_knots(5.999), 20000.0, 90.0)
+        below = bubble_surface_loss(mps_to_knots(5.999), 20000.0, 90.0)
         assert below == pytest.approx(
-            bubble_surface_loss(ms_to_knots(6.0), 20000.0, 90.0), abs=1e-4)
-        db90 = -20.0 * np.log10(bubble_surface_loss(ms_to_knots(10.0), 20000.0, 90.0))
-        db20 = -20.0 * np.log10(bubble_surface_loss(ms_to_knots(10.0), 20000.0, 20.0))
+            bubble_surface_loss(mps_to_knots(6.0), 20000.0, 90.0), abs=1e-4)
+        db90 = -20.0 * np.log10(bubble_surface_loss(mps_to_knots(10.0), 20000.0, 90.0))
+        db20 = -20.0 * np.log10(bubble_surface_loss(mps_to_knots(10.0), 20000.0, 20.0))
         assert db20 / db90 == pytest.approx(1.0 / np.sin(np.radians(20.0)),
                                             rel=1e-9)
 
@@ -587,7 +616,7 @@ class TestArrayCapableHelpersAnnotateArrayReturns:
         ('density',
          dict(temperature=np.array([10.0, 20.0]), salinity=35.0),
          dict(temperature=10.0, salinity=35.0)),
-        ('doppler',
+        ('doppler_shifted_frequency',
          dict(speed=np.array([1.0, 2.0]), frequency=1000.0),
          dict(speed=1.0, frequency=1000.0)),
         ('bubble_resonance',
@@ -730,7 +759,7 @@ class TestTeos10SoundSpeedEvaluatesTheGibbsFunction:
         (manual appendix O, Table O.1; rms 0.035 m/s), so at depth it
         reproduces Del Grosso and exposes the ~0.6 m/s pressure bias of the
         uncorrected Chen–Millero polynomial (APL-UW TR 9407, "Chen-Millero-Li
-        Equation"). Measured 2026-09-07 at the audit's deep fixture point."""
+        Equation"), measured at the deep fixture point below."""
         t, s, p = 2.0, 34.7, 5000.0
         c = sound_speed_teos10(t, s, pressure_dbar=p)
         assert abs(c - sound_speed_delgrosso(t, s, pressure_dbar=p)) < 0.05
@@ -797,8 +826,8 @@ class TestEveryDefaultDescribesOneReferenceWater:
         assert max(speeds) - min(speeds) < 0.1
 
     def test_standalone_water_defaults_read_the_package_constants(self):
-        from uacpy.core.acoustics import doppler, reflection_coeff
-        assert doppler(15.0, 1000.0) == pytest.approx(
+        from uacpy.core.acoustics import doppler_shifted_frequency, reflection_coeff
+        assert doppler_shifted_frequency(15.0, 1000.0) == pytest.approx(
             1000.0 * (1 + 15.0 / DEFAULT_SOUND_SPEED), rel=1e-15)
         angles = np.linspace(0.0, 90.0, 7)
         np.testing.assert_allclose(
@@ -990,6 +1019,47 @@ class TestAnalyticReferenceFields:
         # The residual is the truncated image sum's, not the modal sum's.
         assert np.abs(modal - images).max() < 1e-3 * np.abs(images).max()
 
+    @staticmethod
+    def _deep_rigid_guide():
+        """5 km of water over a rigid bottom at 3.1 kHz: kD/pi + 1/2 gives
+        20 667 propagating modes."""
+        from uacpy import Environment, Receiver, Source
+        from uacpy.core.boundary import BoundaryProperties
+        env = Environment(bathymetry=5000.0, ssp=1500.0, water_density=1.0,
+                          bottom=BoundaryProperties(acoustic_type='rigid'))
+        return (env, Source(depths=[1250.0], frequencies=[3100.0]),
+                Receiver(depths=[2500.0], ranges=[3000.0, 10000.0]))
+
+    def test_the_ideal_waveguide_sums_every_propagating_mode(self):
+        """JKPS Eq. 2.150 written out over every propagating mode plus 200
+        evanescent ones: the reference matches it however many modes the
+        guide holds."""
+        from scipy.special import hankel1
+        from uacpy import analytic
+        env, src, rx = self._deep_rigid_guide()
+        depth, zs, z, r = 5000.0, 1250.0, 2500.0, rx.ranges
+        k = 2 * np.pi * 3100.0 / 1500.0
+        n_prop = int(np.floor(k * depth / np.pi + 0.5))
+        assert n_prop == 20667
+        kz = (np.arange(1, n_prop + 201) - 0.5) * np.pi / depth
+        kr = np.sqrt((k ** 2 - kz ** 2).astype(complex))
+        kr = np.where(kr.imag < 0, -kr, kr)
+        psi = lambda zz: np.sqrt(2.0 / depth) * np.sin(kz * zz)
+        expected = (-1j * np.pi) * (psi(zs) * psi(z)) @ np.conj(
+            hankel1(0, np.outer(kr, r)))
+        field = analytic.ideal_waveguide(env, src, rx)
+        np.testing.assert_allclose(field.data[0], expected, rtol=1e-9)
+
+    def test_the_ideal_waveguide_sum_is_the_same_in_any_mode_block(
+            self, monkeypatch):
+        from uacpy import analytic
+        env, src, rx = self._deep_rigid_guide()
+        whole = analytic.ideal_waveguide(env, src, rx).data
+        # 1500 modes per block: the 20 683 kept modes in 14 blocks.
+        monkeypatch.setattr(analytic, '_MODE_BLOCK_ELEMENTS', 3000)
+        blocks = analytic.ideal_waveguide(env, src, rx).data
+        np.testing.assert_allclose(blocks, whole, rtol=1e-12)
+
     def test_closed_forms_refuse_what_they_do_not_model(self):
         from uacpy import Environment, analytic
         from uacpy.core.boundary import BoundaryProperties
@@ -1035,6 +1105,30 @@ class TestAnalyticReferenceFields:
         flat = Environment(bathymetry=100, ssp=1500, bottom=bottom,
                            altimetry=[(0.0, 0.0), (1000.0, 0.0)])
         assert np.isfinite(getattr(analytic, closed_form)(flat, src, rx).tl).all()
+
+    @pytest.mark.parametrize('closed_form', ['ideal_waveguide', 'pekeris'])
+    @pytest.mark.parametrize('where', ['surface', 'seabed'])
+    def test_a_rough_boundary_is_refused(self, closed_form, where):
+        from uacpy import Environment, analytic
+        from uacpy.core.boundary import BoundaryProperties
+        src, rx = self._geometry()
+
+        def env(roughness):
+            seabed = dict(roughness=roughness if where == 'seabed' else 0.0)
+            bottom = (BoundaryProperties(acoustic_type='rigid', **seabed)
+                      if closed_form == 'ideal_waveguide' else
+                      BoundaryProperties(acoustic_type='half-space',
+                                         sound_speed=1700.0, density=1.5,
+                                         attenuation=0.0, **seabed))
+            surface = BoundaryProperties(
+                roughness=roughness if where == 'surface' else 0.0)
+            return Environment(bathymetry=100, ssp=1500, bottom=bottom,
+                               surface=surface)
+        with pytest.raises(ConfigurationError,
+                           match=rf"{where} roughness of 2 m\. Set it to 0\."):
+            getattr(analytic, closed_form)(env(2.0), src, rx)
+        assert np.isfinite(
+            getattr(analytic, closed_form)(env(0.0), src, rx).tl).all()
 
     def test_the_pekeris_field_records_its_media_as_the_package_spells_them(
             self):
@@ -1265,7 +1359,7 @@ class TestTheHankelTransformAnnouncesTheAliasPeriod:
         from uacpy.core.acoustics import hankel_transform
         with recorded_warnings() as caught:
             hankel_transform(self.G, self.k, np.array([100.0, r_max]),
-                             attenuation=0.0)
+                             contour_attenuation=0.0)
         return any('alias period' in str(w.message) for w in caught)
 
     def test_inside_the_alias_period_is_quiet(self):
@@ -1278,7 +1372,7 @@ class TestTheHankelTransformAnnouncesTheAliasPeriod:
     def test_past_ten_over_dk_is_refused(self):
         from uacpy.core.acoustics import hankel_transform
         with pytest.raises(ConfigurationError, match='alias periods'):
-            hankel_transform(self.G, self.k, np.array([1001.0]), attenuation=0.0)
+            hankel_transform(self.G, self.k, np.array([1001.0]), contour_attenuation=0.0)
 
     def test_the_public_name_is_its_own_function(self):
         import inspect
@@ -1301,9 +1395,9 @@ class TestTheHankelTransformAnnouncesTheAliasPeriod:
             with pytest.raises(ConfigurationError,
                                match='^hankel_transform: k is not uniformly'):
                 hankel_transform(self.G, k, np.array([100.0]),
-                                 attenuation=0.0)
+                                 contour_attenuation=0.0)
         else:
-            hankel_transform(self.G, k, np.array([100.0]), attenuation=0.0)
+            hankel_transform(self.G, k, np.array([100.0]), contour_attenuation=0.0)
 
     @pytest.mark.parametrize('call', ['hankel_transform', 'wavenumber_taper'])
     def test_a_descending_grid_is_refused(self, call):
@@ -1313,7 +1407,7 @@ class TestTheHankelTransformAnnouncesTheAliasPeriod:
         import uacpy.core.acoustics as acoustics
         k = self.k[::-1]
         run = {'hankel_transform': lambda kk, G: acoustics.hankel_transform(
-                   G, kk, np.array([100.0]), attenuation=0.0),
+                   G, kk, np.array([100.0]), contour_attenuation=0.0),
                'wavenumber_taper': lambda kk, G: acoustics.wavenumber_taper(
                    kk, 100.0, 1400.0, 1600.0)}[call]
         with pytest.raises(ConfigurationError,
@@ -1326,7 +1420,7 @@ class TestTheHankelTransformAnnouncesTheAliasPeriod:
         omega = 2.0 * np.pi * 100.0
         k = omega / np.linspace(1700.0, 1400.0, 399)
         with pytest.raises(ConfigurationError, match='not uniformly spaced'):
-            hankel_transform(self.G, k, np.array([100.0]), attenuation=0.0)
+            hankel_transform(self.G, k, np.array([100.0]), contour_attenuation=0.0)
 
 
 class TestSnapshotFrequencyComponentRefusesInItsOwnName:
@@ -1373,16 +1467,17 @@ class TestSnapshotFrequencyComponentRefusesInItsOwnName:
 
 
 def test_doppler_and_the_comms_scale_factor_are_one_relation():
-    """``uacpy.acoustics.doppler`` and ``comms.doppler_from_speed`` share the default
-    sound speed, so ``doppler(v, f) == f·(1 + doppler_from_speed(v))``."""
+    """``uacpy.acoustics.doppler_shifted_frequency`` and
+    ``comms.doppler_from_speed`` share the default sound speed, so
+    ``doppler_shifted_frequency(v, f) == f·(1 + doppler_from_speed(v))``."""
     from uacpy.comms import doppler_from_speed
-    from uacpy.core.acoustics import doppler
-    assert doppler(5.0, 10_000.0) == pytest.approx(
+    from uacpy.core.acoustics import doppler_shifted_frequency
+    assert doppler_shifted_frequency(5.0, 10_000.0) == pytest.approx(
         10_000.0 * (1 + doppler_from_speed(5.0)), rel=1e-15)
     # The sound speed is the package's keyword, not ``c``.
-    assert doppler(5.0, 10_000.0, sound_speed=1450.0) == pytest.approx(
+    assert doppler_shifted_frequency(5.0, 10_000.0, sound_speed=1450.0) == pytest.approx(
         10_000.0 * (1 + 5.0 / 1450.0), rel=1e-15)
-    assert 'doppler_from_speed' in doppler.__doc__
+    assert 'doppler_from_speed' in doppler_shifted_frequency.__doc__
 
 
 class TestSumLevelsIsThePowerSum:
@@ -1440,9 +1535,9 @@ class TestAPlainListIsAnArray:
                                       density(10, np.array([35.0, 36.0])))
 
     def test_doppler(self):
-        from uacpy.core.acoustics import doppler
-        np.testing.assert_array_equal(doppler([1, 2], 1000),
-                                      doppler(np.array([1.0, 2.0]), 1000))
+        from uacpy.core.acoustics import doppler_shifted_frequency
+        np.testing.assert_array_equal(doppler_shifted_frequency([1, 2], 1000),
+                                      doppler_shifted_frequency(np.array([1.0, 2.0]), 1000))
 
     def test_pressure_from_recording(self):
         from uacpy.core.acoustics import pressure_from_recording
@@ -1521,9 +1616,9 @@ def test_insitu_from_potential_follows_the_water_property_rule(theta):
     from uacpy.core.acoustics.seawater import insitu_from_potential
     p = [0.0, 1000.0, 2000.0]
     with pytest.raises(ConfigurationError,
-                       match=r'^insitu_from_potential: theta'):
-        insitu_from_potential(salinity=35.0, theta=theta, pressure_dbar=p)
-    assert insitu_from_potential(salinity=35.0, theta=[2.0, 2.0, 2.0],
+                       match=r'^insitu_from_potential: potential_temperature'):
+        insitu_from_potential(salinity=35.0, potential_temperature=theta, pressure_dbar=p)
+    assert insitu_from_potential(salinity=35.0, potential_temperature=[2.0, 2.0, 2.0],
                                  pressure_dbar=p).shape == (3,)
 
 
@@ -1537,7 +1632,7 @@ def test_insitu_from_potential_round_trips_over_the_ocean_range():
             # One pressure per salinity: a water array is never broadcast
             # against its coordinate.
             p = np.full_like(sal, pres)
-            insitu = insitu_from_potential(salinity=sal, theta=theta,
+            insitu = insitu_from_potential(salinity=sal, potential_temperature=theta,
                                            pressure_dbar=p)
             back = _shift_adiabatically(sal, insitu * _IPTS68_PER_ITS90, p,
                                         0.0) / _IPTS68_PER_ITS90
@@ -1551,7 +1646,7 @@ def test_insitu_from_potential_runs_the_ipts68_routines_on_ipts68():
     10000 dbar that is 32.74610 degC, where feeding ITS-90 unconverted gives
     32.74639."""
     from uacpy.core.acoustics.seawater import insitu_from_potential
-    got = float(insitu_from_potential(salinity=35.0, theta=30.0,
+    got = float(insitu_from_potential(salinity=35.0, potential_temperature=30.0,
                                       pressure_dbar=10000.0))
     assert got == pytest.approx(32.74610, abs=5e-5)
 
@@ -1560,19 +1655,19 @@ def test_insitu_from_potential_takes_keywords_only():
     """A temperature-first positional call, (2.0, 35, 4000), read 2 °C as
     the salinity and returned 36.1 °C; by keyword the order cannot slip."""
     from uacpy.core.acoustics import insitu_from_potential
-    got = insitu_from_potential(theta=2.0, salinity=35.0, pressure_dbar=4000.0)
+    got = insitu_from_potential(potential_temperature=2.0, salinity=35.0, pressure_dbar=4000.0)
     assert float(got) == pytest.approx(2.34, abs=0.01)
     with pytest.raises(TypeError, match="takes 0 positional arguments"):
         insitu_from_potential(2.0, 35.0, 4000.0)
     with pytest.raises(TypeError, match="unexpected keyword argument 'pres'"):
-        insitu_from_potential(salinity=34.7, theta=1.5, pres=5000.0)
+        insitu_from_potential(salinity=34.7, potential_temperature=1.5, pres=5000.0)
 
 
 def test_insitu_from_potential_is_warmer_and_grows_with_pressure():
     """Compression warms a parcel, so in-situ exceeds potential below 0 dbar."""
     from uacpy.core.acoustics.seawater import insitu_from_potential
     pres = np.array([0.0, 1000.0, 5000.0, 10000.0])
-    excess = insitu_from_potential(salinity=34.7, theta=1.5,
+    excess = insitu_from_potential(salinity=34.7, potential_temperature=1.5,
                                    pressure_dbar=pres) - 1.5
     assert excess[0] == pytest.approx(0.0, abs=1e-12)
     assert np.all(np.diff(excess) > 0.0)
@@ -1585,7 +1680,7 @@ def test_potential_temperature_costs_about_two_m_per_s_at_5000_dbar():
     from uacpy.core.acoustics.seawater import (SOUND_SPEED_FORMULAS,
                                                insitu_from_potential)
     sal, theta, pres = 34.7, 1.5, 5000.0
-    insitu = float(insitu_from_potential(salinity=sal, theta=theta,
+    insitu = float(insitu_from_potential(salinity=sal, potential_temperature=theta,
                                          pressure_dbar=pres))
     for name in ('unesco', 'delgrosso', 'teos10'):
         speed_fn = SOUND_SPEED_FORMULAS[name]
@@ -1829,7 +1924,7 @@ def test_pairs_without_the_coordinate_are_refused(name):
 
 
 @pytest.mark.parametrize('name', ['sound_speed_unesco', 'sound_speed_delgrosso',
-                                  'sound_speed_teos10'])
+                                  'sound_speed_teos10', 'sound_speed_mackenzie'])
 def test_pairs_at_a_pressure_are_refused(name):
     """Pairs are a profile on depths, so an equation evaluated at a pressure
     refuses them rather than reading the pressures as their depths."""
@@ -2004,7 +2099,7 @@ def test_an_array_without_the_coordinate_is_refused(name):
 
 
 @pytest.mark.parametrize('name', ['sound_speed_unesco', 'sound_speed_delgrosso',
-                                  'sound_speed_teos10'])
+                                  'sound_speed_teos10', 'sound_speed_mackenzie'])
 def test_a_pressure_equation_holds_water_arrays_to_the_pressure_shape(name):
     """At ``pressure_dbar=`` the coordinate is the pressure: an array of its
     shape is read point by point, one off it is refused."""
@@ -2024,6 +2119,24 @@ def test_a_pressure_equation_holds_water_arrays_to_the_pressure_shape(name):
         eq(t[:2], 35.0, pressure_dbar=p)
     with pytest.raises(ConfigurationError, match=r'salinity has shape \(3, 1\)'):
         eq(t, np.full((3, 1), 35.0), pressure_dbar=p)
+
+
+def test_mackenzie_at_a_pressure_is_mackenzie_at_its_depth():
+    """Mackenzie (1981) is stated in depth: ``pressure_dbar=`` is converted
+    to depth at ``latitude`` (Leroy & Parthiot), as its siblings convert
+    ``depth=`` to pressure; both coordinates at once are refused, and a
+    latitude beside ``depth=`` is said to be unused."""
+    from uacpy.core.acoustics import seawater as sw
+    for lat in (None, 10.0, 70.0):
+        z = sw.pressure_dbar_to_depth(3000.0, 45.0 if lat is None else lat)
+        assert sw.sound_speed_mackenzie(4.0, 34.8, pressure_dbar=3000.0,
+                                        latitude=lat) == pytest.approx(
+            sw.sound_speed_mackenzie(4.0, 34.8, depth=float(z)), rel=1e-12)
+    assert isinstance(sw.sound_speed_mackenzie(10, 35, depth=100), float)
+    with pytest.raises(ConfigurationError, match='not both'):
+        sw.sound_speed_mackenzie(10.0, 35.0, depth=5.0, pressure_dbar=5.0)
+    with pytest.warns(UserWarning, match='latitude=30.0 is not used'):
+        sw.sound_speed_mackenzie(10.0, 35.0, depth=5.0, latitude=30.0)
 
 
 class TestTheWaterProfileRecordHoldsACarriersPairs:
@@ -2196,7 +2309,7 @@ def test_a_pressure_equation_refuses_ambiguous_coordinates(name):
     with pytest.raises(ConfigurationError, match='not both'):
         eq(10.0, 35.0, depth=100.0, pressure_dbar=100.0)
     # A latitude with pressure_dbar= contradicts nothing; it is unused, and
-    # announced as such (ruling 23a), the answer that of pressure alone.
+    # announced as such, the answer that of pressure alone.
     with pytest.warns(FallbackWarning, match='latitude=45.0 is not used'):
         got = eq(10.0, 35.0, pressure_dbar=100.0, latitude=45.0)
     assert got == eq(10.0, 35.0, pressure_dbar=100.0)

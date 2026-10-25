@@ -115,7 +115,18 @@ class TimeSettings(FrozenRecord):
     sample_rate : float or None
         Sample rate (Hz) of ``source_waveform``.
     output_duration : float or None
-        The record length (s) the caller asked for.
+        The record length (s): the caller's, else, on the engines that
+        synthesise the trace by inverse FFT, the one the run estimated from
+        its inputs, ``models._band.ARRIVALS_RECORD_FACTOR`` (3, uacpy
+        guidance) times the record that holds the arrivals the inputs bound
+        (``models._band.arrivals_record``, JKPS sect. 8.2.1.3). OASP and
+        OASSP synthesise on their own FFT ladder (``NX`` a power of two), so
+        their trace can be longer than this record: a ``FallbackWarning``
+        gives its length, and the result's ``time`` axis holds it.
+    output_duration_origin : str or None
+        Where ``output_duration`` came from: ``None`` for the caller's value
+        (or no record); else how the run estimated the record
+        (``models._band.ESTIMATED_RECORD_ORIGIN``).
     t_start : float or None
         The time (s after emission) of the record's first sample; ``None``
         opens the record just before the earliest arrival.
@@ -124,6 +135,7 @@ class TimeSettings(FrozenRecord):
     source_waveform: Optional[np.ndarray] = None
     sample_rate: Optional[float] = None
     output_duration: Optional[float] = None
+    output_duration_origin: Optional[str] = None
     t_start: Optional[float] = None
 
     _ARRAY_FIELDS = ('source_waveform',)
@@ -374,7 +386,7 @@ class RunSettings(FrozenRecord):
     ----------
     model : str
         The model class name.
-    mode : RunMode
+    run_mode : RunMode
         The run mode, resolved once (``run_mode=None`` is the model's
         default, which on Kraken depends on ``frequencies=``).
     frequencies : ndarray or None
@@ -384,7 +396,7 @@ class RunSettings(FrozenRecord):
     source_type : str
         ``'point'``, ``'line'`` or ``'scaled'``.
     source_level_dB : float or None
-        The source level (dB re 1 µPa at 1 m) the result is referenced to.
+        The source level (dB re 1 µPa² m²) the result is referenced to.
     depth_loop : str
         ``'single'`` (one source depth), ``'per_depth'`` (one engine run
         per depth, joined over ``source_depth``: one Field, or a
@@ -412,7 +424,7 @@ class RunSettings(FrozenRecord):
     """
 
     model: str
-    mode: Any
+    run_mode: Any
     frequencies: Optional[np.ndarray]
     source_depths: np.ndarray
     source_type: str = 'point'
@@ -445,8 +457,8 @@ class RunSettings(FrozenRecord):
     # ── text forms ──────────────────────────────────────────────────────
 
     def _lines(self):
-        mode = getattr(self.mode, 'name', self.mode)
-        lines = [('model', self.model), ('mode', str(mode)),
+        mode = getattr(self.run_mode, 'name', self.run_mode)
+        lines = [('model', self.model), ('run mode', str(mode)),
                  ('frequencies', array_summary(self.frequencies, 'Hz')),
                  ('source', f"{array_summary(self.source_depths, 'm')}, "
                             f"{self.source_type}"
@@ -476,7 +488,7 @@ class RunSettings(FrozenRecord):
 
     def summary(self) -> str:
         """The settings on one line (what a NetCDF attribute stores)."""
-        mode = getattr(self.mode, 'value', self.mode)
+        mode = getattr(self.run_mode, 'value', self.run_mode)
         bits = [self.model, str(mode),
                 f"f {array_summary(self.frequencies, 'Hz')}",
                 f"source {array_summary(self.source_depths, 'm')} "
@@ -517,7 +529,7 @@ class RunSettings(FrozenRecord):
         if weights is not None:
             d['source_weights'] = np.array(
                 [complex(re, im) for re, im in weights])
-        d['mode'] = RunMode(d['mode'])
+        d['run_mode'] = RunMode(d['run_mode'])
         for key, klass in (('time', TimeSettings),
                            ('waveguide', WaveguideSpeeds),
                            ('output', OutputSpec)):

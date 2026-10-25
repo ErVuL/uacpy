@@ -200,6 +200,12 @@ class ResultStack(Result):
         return self.slabs[0].model_source
 
     @property
+    def model_source_id(self) -> Optional[Union[str, tuple]]:
+        """Engine provenance id of the first slab, which a slab keeps
+        through a NetCDF save without its record attached."""
+        return self.slabs[0].model_source_id
+
+    @property
     def phase_reference(self) -> Optional[str]:
         return self.slabs[0].phase_reference
 
@@ -234,7 +240,7 @@ class ResultStack(Result):
 
     @property
     def source_level_dB(self) -> Optional[float]:
-        """The drive level (dB re 1 µPa at 1 m) of the ``Source`` that
+        """The drive level (dB re 1 µPa² m²) of the ``Source`` that
         produced the stack, as every slab records it."""
         return self.slabs[0].source_level_dB
 

@@ -22,22 +22,38 @@ from uacpy.core.exceptions import ConfigurationError, NumericsWarning
 from uacpy.core._validate import require_positive_finite_scalar
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.results._base import PhaseReference
-from uacpy.core.results.field import Field
+from uacpy.core.results.field import Field, _RECEIVED_SPECTRUM_UNIT
 
 
 def _refuse_time_domain_native(tf: "Field", who: str) -> None:
-    """Refuse a Field whose payload is ``p(t)`` or the transform of one."""
-    if tf.phase_reference == 'time_domain_native':
-        raise ConfigurationError(
-            f"{who}: this field is tagged phase_reference="
-            f"'time_domain_native' — it is p(t), or the spectrum of a p(t) "
-            f"(SPARC's H(f), or Field.to_transfer_function of a synthesised "
-            f"trace), which still carries the source spectrum or band window "
-            f"the trace was made with. Synthesising it again would apply "
-            f"that a second time. Read the time-domain Field itself (a "
-            f"RunMode.TIME_SERIES run, or the trace it was transformed "
-            f"from), or synthesise from the model's BROADBAND H(f)."
-        )
+    """Refuse the transform of a time-domain trace that still carries what
+    the synthesis would apply a second time: the received spectrum of a
+    pressure trace (unit ``'Pa·s'``, the source spectrum on it) or the
+    spectrum of a trace synthesised through a band window (its
+    :attr:`~Field.synthesis_window` recorded). The transform of a bare
+    impulse response (unit ``'Pa'``, no window) is ``H`` and goes
+    through."""
+    if tf.phase_reference != 'time_domain_native':
+        return
+    if tf.unit == _RECEIVED_SPECTRUM_UNIT:
+        carried = ("the received spectrum of a pressure trace (unit "
+                   "'Pa·s'): source spectrum × channel transfer function, "
+                   "the source spectrum still on it")
+    elif tf.synthesis_window is not None:
+        carried = (f"the spectrum of a trace synthesised through a "
+                   f"{tf.synthesis_window!r} band window, the window still "
+                   f"on it")
+    else:
+        return
+    raise ConfigurationError(
+        f"{who}: this field is {carried}. Synthesising it again would apply "
+        f"that a second time.",
+        remediation="Read the time-domain Field itself (a "
+                    "RunMode.TIME_SERIES run, or the trace it was "
+                    "transformed from), synthesise from the model's "
+                    "BROADBAND H(f), or transform an impulse response "
+                    "synthesised with window='boxcar' (the default): that "
+                    "transform is H.")
 
 
 def _stamped_speeds(tf: "Field"):
@@ -230,8 +246,7 @@ def _synthesize_time_series(
     warn_unsolved_bins(spectra, who=who, cell_label=_cell_labels(tf),
                        frequencies=plan.freqs)
     out, elapsed, head_dB, tail_dB = synthesize_cells(
-        spectra, source_spectrum, plan, np.tile(starts, n_cells // n_r),
-        who=who)
+        spectra, source_spectrum, plan, np.tile(starts, n_cells // n_r))
     time_vec = origin + elapsed
     out = out.reshape(lead + (plan.n_samples,))
     # The two placement checks ask whether each arrival lands inside its
@@ -262,11 +277,14 @@ def _synthesize_time_series(
     # (output paths attached under a pinned work_dir, the run settings), as
     # on every other derived Field.
     id_kwargs = tf.id_kwargs()
+    # The trace carries the band it was synthesised on, which
+    # Field.to_transfer_function inverts at, whatever the parent's
+    # identity holds (a Field built from data and coords holds none).
+    id_kwargs['frequencies'] = plan.freqs
     # The payload is p(t) from here on, whatever convention H(f) carried.
     id_kwargs['phase_reference'] = PhaseReference.TIME_DOMAIN_NATIVE
     # A trace is another quantity than H(f): its coherence is decided anew.
     id_kwargs['coherent'] = None
-    id_kwargs['metadata'].update({'source_model': tf.model})
     id_kwargs['synthesis_window'] = recorded_band_window(window)
     id_kwargs['reduction_speed'] = reduction_speed
     return tf.replace(
@@ -328,8 +346,9 @@ def _impulse_response(
             reduced_call="Field.impulse_response(..., t_start='reduced'), "
                          "its default")
     id_kwargs = tf.id_kwargs()
+    # The band synthesised, as on _synthesize_time_series's trace.
+    id_kwargs['frequencies'] = plan.freqs
     id_kwargs['phase_reference'] = PhaseReference.TIME_DOMAIN_NATIVE
-    id_kwargs['metadata'].update({'source_model': tf.model})
     id_kwargs['synthesis_window'] = recorded_band_window(window)
     id_kwargs['reduction_speed'] = reduction_speed
     return tf.replace(

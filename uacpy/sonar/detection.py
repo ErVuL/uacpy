@@ -23,6 +23,7 @@ import numpy as np
 from scipy.stats import gamma, norm
 
 from uacpy.acoustic_signal._results import PlottedResult
+from uacpy.core._validate import require_real_scalar
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.exceptions import (
     ConfigurationError, NumericsWarning, ValidityWarning,
@@ -225,7 +226,13 @@ def albersheim_snr(pd: float, pf: float, n_pulses: int = 1) -> float:
     pd = _check_prob(pd, "pd")
     pf = _check_prob(pf, "pf")
     _check_operating_point(pd, pf, "albersheim_snr")
-    n = int(n_pulses)
+    # A count is used as given: 2.7 is refused, not truncated to 2.
+    n = require_real_scalar(n_pulses, "albersheim_snr n_pulses")
+    if not float(n).is_integer():
+        raise ConfigurationError(
+            f"albersheim_snr: n_pulses must be a whole number of samples; "
+            f"got {n_pulses!r}.")
+    n = int(n)
     if n < 1:
         raise ConfigurationError(
             f"albersheim_snr: n_pulses must be >= 1; got {n}.")
@@ -351,9 +358,9 @@ def scan_false_alarm(pf_look: float, n_looks: float) -> float:
     "Looks" are resolution cells of any kind, not only beams: Ainslie counts
     "100 beams and 1000 frequencies ... 10^5 detection opportunities (and
     therefore also 10^5 false alarm opportunities) every second"
-    (*Sonar Performance Modelling*, 7). :func:`independent_beams
-    <uacpy.acoustic_signal.independent_beams>` counts only the spatial
-    factor.
+    (*Principles of Sonar Performance Modelling*, 7).
+    :func:`independent_beams <uacpy.acoustic_signal.independent_beams>`
+    counts only the spatial factor.
 
     Parameters
     ----------
@@ -431,11 +438,11 @@ def detection_threshold_energy(
         warning outside its 1 dB envelope.
     """
     # Negated admissible condition so NaN is refused: a NaN bandwidth or
-    # integration time otherwise returned a silent NaN threshold.
+    # integration time would otherwise give a silent NaN threshold.
     # ``isfinite`` is the other half of the message's "and finite": the sign
-    # test admits ``+inf``, and an infinite bandwidth or integration time drove
-    # ``d/(w*t)`` to zero for a ``DT`` of -inf — "no signal at all is needed",
-    # the most dangerous direction for a threshold to be wrong in.
+    # test admits ``+inf``, and an infinite bandwidth or integration time
+    # drives ``d/(w*t)`` to zero for a ``DT`` of -inf — "no signal at all is
+    # needed", the most dangerous direction for a threshold to be wrong in.
     if (not np.isfinite(bandwidth) or not (bandwidth > 0.0)
             or not np.isfinite(integration_time)
             or not (integration_time > 0.0)):
@@ -446,7 +453,6 @@ def detection_threshold_energy(
         )
     d = detection_index(pd, pf)
     m = float(bandwidth) * float(integration_time)
-    value = 5.0 * np.log10(d / m)
     # The envelope is policed against the exact threshold at *this* operating
     # point rather than against a bound fitted over the (Pd, Pf, M) space. Two
     # Gamma quantiles cost ~100 us, and the criterion then is the promise: the
@@ -466,6 +472,7 @@ def detection_threshold_energy(
             )
             return float("nan")
         return float(exact_dB)
+    value = 5.0 * np.log10(d / m)
     with np.errstate(invalid="ignore"):
         error_dB = value - exact_dB
     if np.isfinite(error_dB):

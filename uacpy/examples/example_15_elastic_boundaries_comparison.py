@@ -6,7 +6,7 @@ on one environment:
 1. Kraken alone. It detects the shear speed and switches to krakenc for complex
    modes — one call, nothing to manage.
 2. BOUNCE first, writing reflection coefficients to a .brc file, then Scooter
-   reading that file through acoustic_type='file'. More steps, but the .brc is
+   reading that file through reflection_file=. More steps, but the .brc is
    reusable across runs and shareable.
 
 BOUNCE writes both .brc and .irc: Bellhop, Scooter and krakenc read .brc, while
@@ -14,12 +14,12 @@ plain Kraken needs .irc (kraken.f90:47-48 aborts on a tabulated-'F' bottom), and
 SPARC reads neither.
 
 Uses: Kraken auto-detection · Bounce(work_dir=) · BoundaryProperties(
-acoustic_type='file', reflection_file=) · ReflectionCoefficient.plot ·
-plot_field · plot.compare · metrics.tl_difference · uacpy.acoustics.critical_angle
+reflection_file=) · ReflectionCoefficient.plot(
+mark_critical=) · critical_angle_deg · plot_field · plot.compare ·
+metrics.tl_difference
 """
 
 import os
-import time
 from pathlib import Path
 
 import numpy as np
@@ -30,26 +30,7 @@ OUT = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
            or Path(__file__).parent / 'output')
 OUT.mkdir(parents=True, exist_ok=True)
 
-N_REPEATS = 3
-
-
-def median_time(call, repeats=N_REPEATS):
-    """(result, median seconds) for ``call``, after a discarded warm-up.
-
-    One cold call mostly measures process and binary load, which would land on
-    whichever model happened to run first.
-    """
-    call()
-    times = []
-    for _ in range(repeats):
-        started = time.perf_counter()
-        result = call()
-        times.append(time.perf_counter() - started)
-    return result, float(np.median(times))
-
-
 bottom = uacpy.BoundaryProperties(
-    acoustic_type='half-space',
     sound_speed=1600.0,        # compressional, m/s
     shear_speed=400.0,         # shear > 0 is what makes the seabed ELASTIC
     density=1.8,
@@ -66,29 +47,24 @@ receiver = uacpy.Receiver(depths=np.linspace(5, 95, 91),
                           ranges=np.linspace(300, 10000, 98))
 
 # Approach 1: Kraken sees shear_speed > 0 and routes itself to krakenc.
-kraken_tl, t_kraken = median_time(
-    lambda: uacpy.Kraken().run(env, source, receiver))
+kraken_tl = uacpy.Kraken().run(env, source, receiver)
 
 # Approach 2: BOUNCE writes the reflection coefficients, Scooter reads them.
 # A pinned work_dir keeps the .brc/.irc files after the run.
-bounce, t_bounce = median_time(
-    lambda: uacpy.Bounce(c_low=1400.0, c_high=10000.0, rmax=10000.0,
-                         work_dir=OUT / 'bounce_brc').run(
-        env=env, source=source,
-        receiver=uacpy.Receiver(depths=np.array([50.0]),
-                                ranges=np.array([1000.0]))))
+bounce = uacpy.Bounce(c_low=1400.0, c_high=10000.0, rmax=10000.0,
+                      work_dir=OUT / 'bounce_brc').run(
+    env=env, source=source,
+    receiver=uacpy.Receiver(depths=np.array([50.0]), ranges=np.array([1000.0])))
 env_from_file = uacpy.Environment(
     name="Scooter with BOUNCE reflection coefficients",
     bathymetry=100.0, ssp=1500.0,
     bottom=uacpy.BoundaryProperties(
-        acoustic_type='file',
         reflection_file=bounce.metadata['brc_file'],
         sound_speed=1600.0, density=1.8, attenuation=0.2),
 )
-scooter_tl, t_scooter = median_time(
-    lambda: uacpy.Scooter(c_low=bounce.run_settings.engine.c_low,
-                          c_high=bounce.run_settings.engine.c_high).run(
-        env_from_file, source, receiver))
+scooter_tl = uacpy.Scooter(c_low=bounce.run_settings.engine.c_low,
+                           c_high=bounce.run_settings.engine.c_high).run(
+    env_from_file, source, receiver)
 
 residual = uacpy.metrics.tl_difference(kraken_tl, scooter_tl)
 mean_diff = float(np.nanmean(np.abs(residual.data)))
@@ -100,11 +76,8 @@ max_diff = float(np.nanmax(np.abs(residual.data)))
 print(f"  |Kraken − Scooter|: mean {mean_diff:.2f} dB, "
       f"95th pct {p95_diff:.2f} dB, worst cell {max_diff:.2f} dB")
 print(f"  {len(bounce.angles_deg)} reflection angles, "
-      f"|R| in [{bounce.magnitude.min():.3f}, {bounce.magnitude.max():.3f}]")
-# The timing ratio belongs to this grid and frequency; the .brc is reusable,
-# so a second run pays Scooter alone.
-print(f"  timing: Kraken {t_kraken:.3f} s against BOUNCE {t_bounce:.3f} s + "
-      f"Scooter {t_scooter:.3f} s (medians of {N_REPEATS})")
+      f"|R| in [{bounce.magnitude.min():.3f}, {bounce.magnitude.max():.3f}], "
+      f"critical angle {bounce.critical_angle_deg:.1f}°")
 
 fig, axes = plt.subplots(2, 3, figsize=(18, 9))
 uacpy.plot.plot_field(kraken_tl, axes[0, 0], vmin=50, vmax=100,
@@ -115,15 +88,11 @@ residual.plot(
     ax=axes[0, 2], vmax=max(5, max_diff),
     title=f'Kraken − Scooter (mean |Δ| {mean_diff:.2f} dB)')
 
-# The BOUNCE result plots itself: |R| against grazing angle.
-bounce.plot(ax=axes[1, 0])
-# Mark the compressional critical angle, arccos(c_water / c_p): |R| is 1 below
-# it and falls past it. The shear speed (400 m/s) is below the water speed, so
+# The BOUNCE result plots itself: |R| against grazing angle, with its
+# compressional critical angle arccos(c_water / c_p) ruled — |R| is 1 below it
+# and falls past it. The shear speed (400 m/s) is below the water speed, so
 # there is no shear critical angle.
-critical = uacpy.acoustics.critical_angle(bottom.sound_speed, float(env.ssp.sound_speed.min()))
-axes[1, 0].axvline(critical, color='r', ls='--', lw=1.5, alpha=0.7)
-axes[1, 0].text(critical + 2, 0.5, f'critical\n≈{critical:.1f}°', color='red',
-                fontsize='small')
+bounce.plot(ax=axes[1, 0], mark_critical=True)
 
 labels = ['Kraken (auto)', 'Scooter (BOUNCE)']
 # A receiver range, so both fields are cut at the same sample (Field.at picks

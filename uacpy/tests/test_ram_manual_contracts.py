@@ -40,7 +40,7 @@ from uacpy.core.receiver import Receiver
 from uacpy.core.source import Source
 from uacpy.io.mpirams_writer import write_mpirams_inpe
 from uacpy.io.ramsurf_writer import write_ram_in
-from uacpy.models.ram import mpirams as ram_mpirams, collins as ram_collins
+from uacpy.models.ram import _mpirams as ram_mpirams, _collins as ram_collins
 from uacpy.tests.conftest import make_pekeris
 
 THIRD_PARTY = Path(__file__).resolve().parents[1] / 'third_party'
@@ -140,7 +140,7 @@ class TestInPeRecordOrderMatchesPeramx:
 class TestCollinsDeckFilenamesMatchTheVendoredOpens:
     """Each Collins binary hardcodes its own input filename (``ramgeo``
     README: "Reads ``ramgeo.in``"; ``readme.orig``: "ram.in (the input to
-    RAM)", "rams.in (the input to RAMS)"). ``ram.collins.collins_in_name``
+    RAM)", "rams.in (the input to RAMS)"). ``ram._collins.collins_in_name``
     carries the mapping; parse the ``open(unit=1,...)`` out of each vendored
     source so a vendor refresh that renames a deck fails here, not as a hung
     binary waiting on a file that was never written."""
@@ -491,7 +491,7 @@ class TestBellhopcudaDivergenceFixtures:
     def test_expected_divergences_are_3d_family_or_one_arrivals_case(self):
         self._need_fixtures()
         # The only nomatch lists shipped are for run modes the wrapper
-        # cannot emit (3D / Nx2D, rejected via dimensionality='2D' only)...
+        # cannot emit (3D / Nx2D, rejected via dimension='2D' only)...
         nomatch_files = sorted(
             p.name for p in self.DIR.glob('*_nomatch.txt'))
         assert nomatch_files == [

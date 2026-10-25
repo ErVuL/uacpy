@@ -18,7 +18,8 @@ from uacpy.core.exceptions import (
     ConfigurationError, DataFetchError,
 )
 from uacpy.core.geo import (EARTH_RADIUS, as_coordinate, central_angle,
-                            geodesic_waypoints, great_circle_km)
+                            geodesic_waypoints, great_circle_km,
+                            normalize_lon)
 from uacpy.data._provenance_notice import provenance_notice
 
 __all__ = [
@@ -325,6 +326,44 @@ def require_month(month, who: str) -> int:
             f"{who}: month={month!r} is not an integer month 1-12; a fraction "
             f"would be truncated to a month you did not ask for.")
     return int(value)
+
+
+def plain_lon_box(lon_range, who):
+    """``(lo0, lo1)``, the ``lon_range`` box of a live grid service that takes
+    plain min < max boxes, longitudes in [-180, 180).
+
+    An end west of the start means an eastward crossing of the antimeridian
+    on the GEBCO / local path; sorted for such a service it would sweep the
+    long way around, so it is refused, naming ``who``."""
+    if normalize_lon(lon_range[1]) < normalize_lon(lon_range[0]):
+        raise ConfigurationError(
+            f"{who}: lon_range {lon_range} crosses the antimeridian "
+            f"(end < start means an eastward crossing on the GEBCO/local "
+            f"path), but this service takes plain min<max boxes — the "
+            f"sorted request would silently sweep the long way around.",
+            remediation="Use bathymetry source 'local'/'gebco', or split "
+                        "the request at 180 deg.")
+    return tuple(sorted((normalize_lon(lon_range[0]),
+                         normalize_lon(lon_range[1]))))
+
+
+def depth_mesh(glat, glon, elevation, lats, lons) -> np.ndarray:
+    """Water depth (m, positive down) on the ``lats`` × ``lons`` mesh, each
+    node the nearest node of the served ``(glat, glon)`` elevation grid; land
+    (elevation ≥ 0) and no-data nodes are NaN."""
+    block = np.asarray(elevation, dtype=float)[
+        np.ix_(nearest_indices(glat, lats), nearest_indices(glon, lons))]
+    return np.where(block < 0.0, -block, np.nan)
+
+
+def periodic_lon_index(lon, lon0, dlon, n) -> int:
+    """Index of the node nearest ``lon`` on a full-360° longitude axis of
+    ``n`` nodes from ``lon0`` in steps of ``dlon``, whatever its convention
+    ([-180, 180), [0, 360) or an offset origin): the query is wrapped into the
+    axis' own period, and the half step west of the origin belongs to node 0,
+    not the last."""
+    lon = lon0 + ((float(lon) - lon0) % 360.0)
+    return int(round((lon - lon0) / dlon)) % n
 
 
 def nearest_indices(axis, queries) -> np.ndarray:

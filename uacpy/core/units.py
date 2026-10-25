@@ -77,7 +77,7 @@ def rad_to_deg(x):
 KNOTS_PER_M_PER_S = 3600.0 / 1852.0
 
 
-def ms_to_knots(x):
+def mps_to_knots(x):
     """Convert a wind speed in m/s to knots.
 
     Parameters
@@ -88,7 +88,7 @@ def ms_to_knots(x):
     return np.asarray(x, dtype=float) * KNOTS_PER_M_PER_S
 
 
-def knots_to_ms(x):
+def knots_to_mps(x):
     """Convert a wind speed in knots to m/s.
 
     Parameters
@@ -239,7 +239,7 @@ def wind_speed_to_beaufort(speed, *, units="kn"):
             f"{units!r}.")
     kn = np.asarray(speed, dtype=float)
     if units == "m/s":
-        kn = np.asarray(ms_to_knots(kn), dtype=float)
+        kn = np.asarray(mps_to_knots(kn), dtype=float)
     if not np.all(kn >= 0.0):
         bad = kn[~(kn >= 0.0)].ravel()[0]
         raise ConfigurationError(
@@ -264,11 +264,11 @@ def _in_wind_units(kn, units, who):
     if units not in ("kn", "m/s"):
         raise ConfigurationError(
             f"{who}: units must be 'kn' or 'm/s'; got {units!r}.")
-    out = np.asarray(kn if units == "kn" else knots_to_ms(kn), dtype=float)
+    out = np.asarray(kn if units == "kn" else knots_to_mps(kn), dtype=float)
     return float(out) if out.ndim == 0 else out
 
 
 __all__ = ["km_to_m", "m_to_km", "deg_to_rad", "rad_to_deg",
-           "KNOTS_PER_M_PER_S", "ms_to_knots", "knots_to_ms",
+           "KNOTS_PER_M_PER_S", "mps_to_knots", "knots_to_mps",
            "BEAUFORT_SCALE", "beaufort_to_wind_speed",
            "sea_state_to_wind_speed", "wind_speed_to_beaufort"]

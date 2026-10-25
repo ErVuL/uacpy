@@ -12,7 +12,16 @@ from uacpy.core.exceptions import ConfigurationError
 from uacpy.core.results import Field
 from uacpy.core.results._superposition import split_source_depths
 from uacpy.visualization.style import LINEAR_VIEW_COLORMAP
-from uacpy.visualization.plots._common import DEPTH_AXIS_HEADROOM, ZORDER_SOURCE, _coordinate_caption, _depth_range_heatmap, _draw_geometry, _draw_result_credit, _grid_figure, _overlay_seafloor, _painted_x_span, _time_trace_label, typed_plot_error
+from uacpy.visualization.plots._credits import _draw_result_credit
+from uacpy.visualization.plots._figure import _grid_figure, typed_plot_error
+from uacpy.visualization.plots._grids import (_depth_range_heatmap,
+                                              _painted_x_span)
+from uacpy.visualization.plots._overlays import (DEPTH_AXIS_HEADROOM,
+                                                 _draw_geometry,
+                                                 _overlay_seafloor,
+                                                 ZORDER_SOURCE)
+from uacpy.visualization.plots._values import (_coordinate_caption,
+                                               _time_trace_label)
 
 
 _TIME_AXES = ('depth', 'range', 'time')
@@ -94,6 +103,11 @@ def _pmax_percentile(data) -> float:
     return p if p > 0 else (float(np.max(np.abs(finite))) or 1.0)
 
 
+#: Most frames an animation takes when ``frame_stride`` is unset (uacpy
+#: guidance: 10 s at the default 30 fps).
+_DEFAULT_MAX_FRAMES = 300
+
+
 @typed_plot_error
 def animate_field(
     field: 'Field',
@@ -108,7 +122,7 @@ def animate_field(
     show_seafloor: bool = True,
     show_time: bool = True,
     title: Optional[str] = None,
-    aspect: str = 'auto',
+    aspect=None,
     show_colorbar: bool = True,
     figsize: Tuple[float, float] = (8, 4.5),
 ):
@@ -128,8 +142,8 @@ def animate_field(
         time is ``n_frames / fps``.
     frame_stride : int, optional
         Sub-sample the time axis. ``None`` (default) caps the animation
-        at ~300 frames via ``max(1, n_t // 300)``. Set to 1 to render
-        every sample (large outputs).
+        at 300 frames: the stride is ``ceil(n_t / 300)``. Set to 1 to
+        render every sample (large outputs).
     p_max : float, optional
         Symmetric colour-scale range ``[-p_max, +p_max]``. ``None``
         (default) uses the 99.5th percentile of ``|data|`` over the
@@ -154,11 +168,13 @@ def animate_field(
     title : str, optional
         Custom title prefix. ``None`` uses ``f"{field.model} — p(d, r, t)"``.
     aspect : str or float, optional
-        The axes aspect. ``'auto'`` (default)
-        stretches the heatmap to fill the axes — fine for wide-aspect
-        domains. Use ``'equal'`` when the range and depth extents are
-        comparable (small-domain visualisations) so isotropic wavefronts
-        stay round instead of being stretched into ellipses.
+        The axes aspect, as on :func:`plot_time_snapshots` (the same
+        (depth, range) panel). ``None`` (default) stretches a panel whose
+        range axis spans more than ten times its depth axis to a 4:1 floor
+        — at least a quarter as tall as it is wide — and gives every other
+        panel ``'auto'``. Pass a number to override, e.g. ``aspect=1/1000``
+        for an isotropic panel (range in km, depth in m: wavefronts
+        round).
     show_colorbar : bool, optional
         Draw the pressure colorbar, labelled from the field's own kind and
         unit as :func:`plot_field` labels it. Default True.
@@ -190,7 +206,7 @@ def animate_field(
     n_t = times.size
 
     if frame_stride is None:
-        frame_stride = max(1, n_t // 300)
+        frame_stride = max(1, -(-n_t // _DEFAULT_MAX_FRAMES))
     # A stride of 0 divides by zero inside `np.arange`, and a negative one
     # yields an empty frame index that fails later as an IndexError blaming the
     # caller's arrays. The test is numeric, not `isinstance(int)`, so the
@@ -217,7 +233,7 @@ def animate_field(
     # both take set_array in _update below.
     im = _depth_range_heatmap(
         ax, ranges, depths, data[:, :, frame_idx[0]],
-        aspect=aspect,
+        aspect=_snapshot_aspect(depths, ranges) if aspect is None else aspect,
         cmap=cmap,
         vmin=-p_max, vmax=p_max,
         zorder=1,
@@ -489,8 +505,11 @@ def plot_time_snapshots(
             )
             row_mappables[i] = im
             if env is not None:
+                # The seafloor overlay extends the depth axis to the seabed;
+                # rows computed below it (into the sediment) stay on it.
                 _overlay_seafloor(ax, env, ranges, painted=im)
-                ax.set_ylim(float(env.depth) * DEPTH_AXIS_HEADROOM, 0)
+                ax.set_ylim(max(max(ax.get_ylim()),
+                                float(env.depth) * DEPTH_AXIS_HEADROOM), 0)
             else:
                 ax.set_ylim(depths[-1], depths[0])
             # From the source out to the far edge of the last painted cell.

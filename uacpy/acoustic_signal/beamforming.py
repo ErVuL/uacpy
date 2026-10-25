@@ -27,9 +27,9 @@ from uacpy.acoustic_signal._results import PlottedResult, ResultTuple
 from uacpy.core._export import join_complex
 from uacpy.core.acoustics.arrays import steering_vectors
 from uacpy.core._validate import (
-    require_finite_signal, require_positive_finite_scalar,
+    require_finite_signal, require_positive_finite_scalar, require_real_scalar,
 )
-from uacpy.acoustic_signal.windows import _default_noverlap, _fk_tapers
+from uacpy.acoustic_signal._windows import _default_noverlap, _fk_tapers
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -141,11 +141,8 @@ def snapshots(data, sample_rate, frequency, *, nperseg, noverlap=None,
             f"shaped {d.shape}; pass 0 for (n_samples, n_elements) or 1 for "
             f"(n_elements, n_samples).") from exc
     nt, nx = d.shape
-    fs = float(sample_rate)
-    if not fs > 0 or not np.isfinite(fs):
-        raise ConfigurationError(
-            f"snapshots: sample_rate must be a positive finite number of Hz; "
-            f"got {sample_rate!r}.")
+    fs = require_positive_finite_scalar(sample_rate, "snapshots",
+                                        "sample_rate", " Hz")
     seg = int(nperseg)
     if seg < 1 or seg > nt:
         raise ConfigurationError(
@@ -154,7 +151,9 @@ def snapshots(data, sample_rate, frequency, *, nperseg, noverlap=None,
     if not 0 <= ov < seg:
         raise ConfigurationError(
             f"snapshots: noverlap ({ov}) must be in [0, nperseg={seg}).")
-    f0 = float(frequency)
+    # 0 Hz is a bin like any other here, so this is a range check on one
+    # real number rather than the positive-scalar rule.
+    f0 = require_real_scalar(frequency, "snapshots: frequency", hint=" Hz")
     nyquist = fs / 2.0
     if not 0.0 <= f0 <= nyquist:
         raise ConfigurationError(
@@ -609,7 +608,7 @@ class BeamformedField(PlottedResult, _BeamformedFields):
         Parameters
         ----------
         source_level_dB : float
-            Source level in dB re 1 µPa @ 1 m.
+            Source level in dB re 1 µPa² m².
         noise_level_dB : float
             **Per-element, wideband** noise level in dB at the receiver (dB
             re 1 µPa², already integrated over the signal bandwidth). The
@@ -783,10 +782,15 @@ def beamform_field(pressure, positions, angles_deg, frequency, *,
 
     Parameters
     ----------
-    pressure : ndarray
+    pressure : ndarray or Field
         Complex pressure, element axis FIRST: ``(n_elements, *grid)``. The
         grid may be anything — ``(n_ranges,)``, ``(n_depths, n_ranges)`` —
-        and comes back unchanged behind the angle axis.
+        and comes back unchanged behind the angle axis. A complex pressure
+        :class:`~uacpy.Field` is read as a vertical array: its ``depth``
+        axis holds the elements, its other axes are the grid in their order
+        (their coordinates the ``grid_coords`` unless given), and its
+        ``frequency`` axis, when it has one, goes last — so a model run at
+        the array's receivers goes in whole.
     positions : array_like
         Element positions (m), one per element of ``pressure``'s first axis.
     angles_deg : array_like
@@ -839,6 +843,12 @@ def beamform_field(pressure, positions, angles_deg, frequency, *,
     >>> float(beams.best_angle_deg[0]), round(float(beams.array_gain()[0]), 2)
     (20.0, 12.04)
     """
+    # Deferred, as BeamformedField.to_time_trace's: a Field is the result
+    # layer's carrier, read here only when one is handed in.
+    from uacpy.core.results import Field
+    if isinstance(pressure, Field):
+        pressure, grid_coords = _field_element_block(pressure, frequency,
+                                                     grid_coords)
     p = np.asarray(pressure)
     if p.dtype == object or p.size == 0:
         # Refuses an empty or non-numeric pressure in the shared words.
@@ -923,6 +933,47 @@ def beamform_field(pressure, positions, angles_deg, frequency, *,
                            freqs, grid_coords=grid_coords)
 
 
+def _field_element_block(field, frequency, grid_coords):
+    """A pressure Field as :func:`beamform_field`'s array, ``depth`` (the
+    elements) first and ``frequency`` last, with the grid axes' coordinates
+    as ``grid_coords`` unless given; refused when it holds no phase, no
+    depth axis, or a band other than ``frequency``."""
+    if field.kind != 'pressure' or not field.is_complex:
+        raise ConfigurationError(
+            f"beamform_field: the Field holds {field.kind!r} "
+            f"({field.data.dtype}), and a beam sums complex pressure: the "
+            f"phase across the elements is what steers it.",
+            remediation="Pass the complex pressure Field the model returns "
+                        "(not its TL), or the complex array, element axis "
+                        "first.")
+    axes = field.axes
+    if 'depth' not in axes:
+        raise ConfigurationError(
+            f"beamform_field: a Field is read as a vertical array, its "
+            f"elements on the depth axis, and this one has axes {axes}.",
+            remediation="Pass the complex array with the element axis "
+                        "first for another geometry.")
+    grid = [a for a in axes if a not in ('depth', 'frequency')]
+    order = ['depth'] + grid + (['frequency'] if 'frequency' in axes else [])
+    if 'frequency' in axes:
+        band = np.asarray(field.coords['frequency'], dtype=float)
+        given = np.atleast_1d(np.asarray(frequency, dtype=float))
+        if given.shape != band.shape or not np.allclose(given, band,
+                                                        rtol=1e-12, atol=0):
+            raise ConfigurationError(
+                f"beamform_field: the Field's frequency axis holds "
+                f"{band.size} bins ({band.min():g}-{band.max():g} Hz), and "
+                f"frequency= gives {given.size} "
+                f"({given.min():g}-{given.max():g} Hz); each bin is steered "
+                f"at its own frequency, so they must be the same.",
+                remediation="Pass frequency=field.coords['frequency'].")
+    data = np.transpose(np.asarray(field.data),
+                        [axes.index(a) for a in order])
+    if grid_coords is None:
+        grid_coords = {a: np.asarray(field.coords[a]) for a in grid}
+    return data, grid_coords
+
+
 def _checked_grid_coords(grid_coords, grid_shape, band: bool) -> dict:
     """``grid_coords`` as ``{name: float copy}``, one 1-D array per axis of
     ``grid_shape`` and as long as it; refused otherwise."""
@@ -951,8 +1002,9 @@ def plane_wave_array_gain(weights) -> float:
 
     ``AG = |sum w|^2 / ||w||^2`` — the coherent sum of the weights against
     the noise power a unit-norm version of them passes. For an unshaded
-    array this is ``10log10(N)``; a Hann taper spends about 1.95 dB of it on
-    sidelobes.
+    array this is ``10log10(N)``; a Hann taper (:func:`shading_taper`)
+    spends ``10log10(N) - AG = -10log10((sum w)^2 / (N sum w^2))`` of it on
+    sidelobes, which depends on N: 2.34 dB at N = 8, 1.90 dB at N = 32.
 
     **Broadside, not "matched".** For a real taper the two are the same
     thing: the weights are in phase, so the wave they are matched to is the
@@ -1169,7 +1221,7 @@ def _decorrelation_spacing(positions, weights, frequency, sound_speed,
     scan really has are fewer than the *resolution* argument suggests.
 
     This is deliberately NOT the resolution criterion — "half the
-    first-null beamwidth (FNBW/2)" (Balanis, *Antenna Theory*, 2) — which
+    first-null beamwidth (FNBW/2)" (Balanis, *Antenna Theory*, §2.5) — which
     answers a different question: whether two SOURCES can be told apart.
     A false-alarm count is about when two beams' NOISE stops being shared,
     and those coincide only for an unshaded array, where both reduce to
@@ -1194,8 +1246,8 @@ def _decorrelation_spacing(positions, weights, frequency, sound_speed,
     return float(grid[rising[0] + 1])
 
 
-def independent_beams(positions, angles_deg, frequency,
-                      sound_speed: float = DEFAULT_SOUND_SPEED, *,
+def independent_beams(positions, angles_deg, frequency, *,
+                      sound_speed: float = DEFAULT_SOUND_SPEED,
                       weights=None) -> float:
     """How many INDEPENDENT looks a scan over ``angles_deg`` really holds.
 

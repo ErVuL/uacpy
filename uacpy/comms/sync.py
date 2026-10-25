@@ -308,7 +308,7 @@ def detect_frames(received, preamble, threshold=PREAMBLE_THRESHOLD,
 _MAX_DOPPLER_SCALE = 0.1
 
 
-def doppler_from_speed(speed, sound_speed=DEFAULT_SOUND_SPEED):
+def doppler_from_speed(speed, sound_speed=None):
     """Doppler scale factor ``a = v/c`` (positive when range is closing).
 
     ``speed`` may be a scalar (returns a float) or an array (returns an
@@ -317,16 +317,19 @@ def doppler_from_speed(speed, sound_speed=DEFAULT_SOUND_SPEED):
     This is the dimensionless scale a receiver compensates
     (:func:`compensate_doppler`, :func:`estimate_doppler_scale`). The
     Doppler-shifted *frequency* a tone of frequency ``f`` arrives at is
-    :func:`uacpy.acoustics.doppler`.
+    :func:`uacpy.acoustics.doppler_shifted_frequency`.
 
     Parameters
     ----------
     speed : float or array_like
         Radial speed (m/s), positive when the range is closing.
     sound_speed : float, optional
-        Sound speed (m/s). Default
-        :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`.
+        Sound speed (m/s). ``None`` (default) is
+        :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`, the default of
+        :func:`uacpy.acoustics.doppler_shifted_frequency` too.
     """
+    if sound_speed is None:
+        sound_speed = DEFAULT_SOUND_SPEED
     c = require_positive_finite_scalar(
         sound_speed, "doppler_from_speed", "sound_speed", " m/s",
         why=" a = v/c divides by it.")
@@ -429,7 +432,9 @@ class DopplerEstimate(PlottedResult, namedtuple(
 
     ``best_scale`` is the estimate (``a = v/c``, the scanned candidate with
     the highest metric), ``scales`` the candidates scanned and
-    ``peak_metric`` the matched-filter metric at each. The tuple unpacks as
+    ``peak_metric`` the matched-filter metric at each, NaN at a candidate
+    the record cannot support (the template longer than the compensated
+    record), which was not evaluated. The tuple unpacks as
     ``best_scale, scales, peak_metric = estimate_doppler_scale(...)``.
     :meth:`plot` draws the ambiguity curve with
     :func:`~uacpy.plot.plot_doppler_ambiguity`, which marks ``best_scale``.
@@ -504,8 +509,8 @@ def estimate_doppler_scale(received, template, scales=None):
         scales = np.asarray(scales, dtype=float)
         peak = _metric_scan(r, t, scales)
         _reject_all_zero_metric(peak, r, t, scales)
-        return DopplerEstimate(float(scales[int(np.argmax(peak))]), scales,
-                               peak)
+        return DopplerEstimate(float(scales[int(np.nanargmax(peak))]),
+                               scales, peak)
 
     grid = np.linspace(-DOPPLER_SCALE_MAX, DOPPLER_SCALE_MAX,
                        DOPPLER_SCALE_COUNT)
@@ -517,14 +522,15 @@ def estimate_doppler_scale(received, template, scales=None):
     coarse_idx = np.unique(np.append(np.arange(0, grid.size, stride),
                                      grid.size - 1))
     coarse_peak = _metric_scan(r, t, grid[coarse_idx])
-    if not np.any(coarse_peak > 0):
+    if not _any_metric(coarse_peak):
         # A metric confined to a sliver narrower than the coarse spacing is
         # the one case the coarse pass can miss; scan the full grid before
         # concluding the surface is all-zero.
         peak = _metric_scan(r, t, grid)
         _reject_all_zero_metric(peak, r, t, grid)
-        return DopplerEstimate(float(grid[int(np.argmax(peak))]), grid, peak)
-    centre = int(coarse_idx[int(np.argmax(coarse_peak))])
+        return DopplerEstimate(float(grid[int(np.nanargmax(peak))]), grid,
+                               peak)
+    centre = int(coarse_idx[int(np.nanargmax(coarse_peak))])
     fine_idx = np.arange(max(0, centre - (stride - 1)),
                          min(grid.size, centre + stride))
     fine_peak = _metric_scan(r, t, grid[fine_idx])
@@ -538,7 +544,7 @@ def estimate_doppler_scale(received, template, scales=None):
     keep[1:] = idx[1:] != idx[:-1]
     idx, vals = idx[keep], vals[keep]
     scales_out = grid[idx]
-    return DopplerEstimate(float(scales_out[int(np.argmax(vals))]),
+    return DopplerEstimate(float(scales_out[int(np.nanargmax(vals))]),
                            scales_out, vals)
 
 
@@ -593,8 +599,9 @@ def _coarse_stride(n_samples: int, grid_step: float) -> int:
 
 def _metric_scan(r, t, scales):
     """Peak matched-filter metric of ``compensate_doppler(r, a)`` against ``t``
-    for each candidate ``a``; candidates the record cannot support score 0."""
-    peak = np.zeros(scales.size)
+    for each candidate ``a``; a candidate the record cannot support is NaN,
+    not evaluated (a 0 would read as a measured metric)."""
+    peak = np.full(scales.size, np.nan)
     for i, a in enumerate(scales):
         try:
             comp = compensate_doppler(r, float(a))
@@ -606,10 +613,15 @@ def _metric_scan(r, t, scales):
     return peak
 
 
+def _any_metric(peak):
+    """Whether any candidate was evaluated and scored above 0."""
+    return bool(np.any(np.where(np.isfinite(peak), peak, 0.0) > 0))
+
+
 def _reject_all_zero_metric(peak, r, t, scales):
     """Raise when no candidate produced a metric — the argmax of an all-zero
     surface would return the scan edge as a confident estimate."""
-    if not np.any(peak > 0):
+    if not _any_metric(peak):
         raise ConfigurationError(
             f"estimate_doppler_scale: no scale candidate produced a metric "
             f"(template of {t.size} samples vs record of {r.size}) — the "

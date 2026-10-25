@@ -269,6 +269,54 @@ def warn_if_rams_step_unstable(env, fc, dr, *, notices=None, knobs):
     )
 
 
+def warn_if_rams_band_step_unstable(env, grids, *, sizing_frequency,
+                                    notices=None, knobs):
+    """One notice for a rams band whose one ``dr`` the stability rule
+    predicts to diverge at some of its bins: the bins, the worst one's
+    growth against its leak, and the step that holds at every one of them.
+
+    The band marches the same step at every bin, the caller's ``dr`` or
+    the automatic one sized at ``sizing_frequency``; the notice says which,
+    so an automatic step is never called pinned."""
+    unstable = []
+    for grid in grids:
+        stab = rams_stability(env, grid.frequency, dr=grid.dr,
+                              theta=grid.rams_rotation_angle_deg, knobs=knobs)
+        if stab is not None and stab['margin'].excess > 0.0:
+            unstable.append((grid, stab))
+    if not unstable:
+        return
+    drs = sorted({g.dr for g, _ in unstable})
+    dr_text = (f"{drs[0]:.4g} m" if len(drs) == 1
+               else f"{drs[0]:.4g}-{drs[-1]:.4g} m")
+    freqs = [g.frequency for g, _ in unstable]
+    step = (f"the pinned dr={dr_text}" if knobs.dr is not None
+            else f"the automatic band step dr={dr_text}, sized at "
+                 f"{sizing_frequency:.4g} Hz,")
+    worst_grid, worst = max(unstable, key=lambda u: u[1]['margin'].excess)
+    m = worst['margin']
+    text = (f"RAM:rams: {step} is predicted to diverge at "
+            f"{len(unstable)} of {len(grids)} bins "
+            f"({min(freqs):.1f}-{max(freqs):.1f} Hz).")
+    holding = [s['dr'] for _, s in unstable if s['dr'] is not None]
+    if holding:
+        text += (f" At f={worst_grid.frequency:.1f} Hz its rotated "
+                 f"Crank-Nicolson step amplifies the steepest propagating "
+                 f"components (grazing {m.grazing_deg:.0f}°) at "
+                 f"{m.growth:.2e} Np/m against the {m.leak:.2e} Np/m this "
+                 f"seabed leaks them at, inside the rule's "
+                 f"{RAMS_STABILITY_SAFETY:g}× safety margin; dr <= "
+                 f"{min(holding):.4g} m holds at every one of them: pass "
+                 f"dr= at or below it.")
+    rotation_limited = [(g, s) for g, s in unstable if s['dr'] is None]
+    if rotation_limited:
+        g, s = rotation_limited[0]
+        text += (f" At f={g.frequency:.1f} Hz no step holds: "
+                 f"{rams_rotation_remedy(s, knobs=knobs)}")
+    give_notice(notices, text, NumericsWarning,
+                skip_file_prefixes=USER_FRAME_SKIP)
+
+
 def rams_level_drift_dB(dr, *, freq, c0, c_min, c_max_all,
                          max_range, theta, knobs):
     """Level drift (dB) the rams0.5 rotated Crank-Nicolson step
@@ -398,10 +446,11 @@ def resolve_collins_thetas(env, kind: str, frequencies, *,
                             notices=None, knobs) -> list:
     """The rotation angle each Collins launch's deck carries: rams0.5's
     (:func:`resolve_rams_rotation_angle`), with one warning for every bin whose
-    default angle the stability rule lowered; the fluid codes'
-    :func:`theta_for_freq`, which their row 5 does not read."""
+    default angle the stability rule lowered; ``None`` for each bin of the
+    fluid codes, whose row 5 holds their stability terms instead
+    (``c0, np, ns, rs``: ``ramgeo1.5.f:108``, ``ramsurf1.5.f:80``)."""
     if kind != 'rams':
-        return [theta_for_freq(float(f), knobs=knobs) for f in frequencies]
+        return [None] * len(frequencies)
     thetas, lowered = [], []
     for f in frequencies:
         lowering = rams_rotation_angle_lowering(env, float(f), knobs=knobs)

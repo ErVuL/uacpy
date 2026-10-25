@@ -52,7 +52,8 @@ GRAW_URL = 'https://zenodo.org/records/3762390/files/Dataset_S2.nc'
 # What the grid holds, measured over its own 6 208 522 finite cells (the other
 # third is land): 0.9615 to 2.2107 g/cm³, median 1.4267, and 59.9 % of them
 # below 1.448 g/cm³, the density the continental-terrace relation reaches at its
-# 9 ϕ end against the default water (its vertex, 1.418, lies past 9 ϕ). Those are not artefacts — only 0.12 % of cells fall below 1.2, and the
+# 9 ϕ end against the default water (its vertex, 1.418, lies past 9 ϕ).
+# Those are not artefacts — only 0.12 % of cells fall below 1.2, and the
 # bulk sits at 1.30-1.42, which is what Hamilton & Bachman's Table IV measures
 # for abyssal clay (1.352 and 1.414). They are ordinary deep-ocean mud, which
 # is to say **they are not continental terrace**: over this grid the
@@ -209,7 +210,7 @@ def fetch_seabed_density_transect(start, end, *, n_points=None,
     g = _grid()
     rho = np.array([g.density(la, lo) for la, lo in zip(lats, lons)])
     return AlongTrack(ranges=np.asarray(ranges), lats=np.asarray(lats),
-                      lons=np.asarray(lons), data=rho, unit='g/cm3',
+                      lons=np.asarray(lons), data=rho, unit='g/cm³',
                       quantity='seabed_density', provenance=records)
 
 
@@ -254,7 +255,7 @@ def fetch_bottom_graw(point, *, roughness=0.0, water_sound_speed=None,
     note at the top of this module gives the resolution along the rest of
     the range.
     ``water_sound_speed`` (m/s) scales the velocity ratio to the in-situ
-    near-seabed water; ``None`` uses the Hamilton reference.
+    near-seabed water; ``None`` uses the package's one water (1500 m/s).
     ``water_density`` (g/cm³) is the near-seabed water the measured density
     is a ratio to in the grain-size inversion; ``None`` uses the package's
     one water (1.027). ``model`` picks

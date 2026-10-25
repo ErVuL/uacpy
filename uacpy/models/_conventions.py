@@ -35,7 +35,6 @@ def _line_source_unit_at_1m(c_source: float, frequencies) -> np.ndarray:
     return np.sqrt(2.0 * np.pi * f / float(c_source))
 
 
-
 def _source_sound_speed(env, source) -> float:
     """Sound speed at the (first) source depth — the ``c(z_s)`` in the
     line-source reference wavenumber ``k0 = 2πf / c(z_s)``."""

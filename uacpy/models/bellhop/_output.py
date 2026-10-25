@@ -214,8 +214,9 @@ def assemble(env, source, receiver, result, work_dir, base_name, run_type,
         # depth. Restore the requested depth axis with NaN there,
         # then NaN below the local seafloor too, by convention (a
         # range-dependent .bty leaves sub-seafloor receivers above the
-        # deck depth unclamped, and beam tails can still reach them),
-        # matching the RAM / Scooter / SPARC below-domain convention. The irregular grid
+        # deck depth unclamped, and beam tails can still reach them):
+        # NaN outside the deck's domain, the package's mark of a cell the
+        # engine did not model. The irregular grid
         # (RunType(5:5)='I') carries no depth axis: its pairs are
         # masked in place. The r = 0 cells and the unpadded first range
         # column Bellhop never evaluates go first, on either grid.
@@ -384,14 +385,19 @@ def mask_paired_receivers_below_seafloor(field, receiver, env, *,
 def restore_arrival_depths(result, receiver, env, *, model_name,
                            grid_type):
     """Reattach the requested depth axis to an ARRIVALS result and empty
-    (``n_arrivals = 0``) the cells BELLHOP clamped onto the deck bottom
-    (``misc/SourceReceiverPositions.f90:136-139``) — the arrivals
-    counterpart of the TL modes' ``_restore_depths_and_mask`` in
-    :func:`assemble`. On a paired grid (``grid_type='I'``) depth ``i``
-    is range cell ``i``."""
+    (``n_arrivals = 0``) the cells below the local seafloor — those BELLHOP
+    clamped onto the deck bottom (``misc/SourceReceiverPositions.f90:136-139``)
+    and, on a range-dependent ``.bty``, the unclamped ones above the deck
+    depth that beam tails can still reach — the arrivals counterpart of the
+    TL modes' ``_restore_depths_and_mask`` in :func:`assemble` and of
+    :func:`restore_broadband_depth_axis`. On a paired grid
+    (``grid_type='I'``) depth ``i`` is range cell ``i``."""
     depths = np.atleast_1d(np.asarray(receiver.depths, dtype=float))
-    below = depths > float(env.depth)
+    ranges = np.atleast_1d(np.asarray(receiver.ranges, dtype=float))
     paired = grid_is_paired(grid_type)
+    cells = (depths.size,) if paired else (depths.size, ranges.size)
+    below = np.isnan(mask_below_seafloor(np.zeros(cells), depths, ranges,
+                                         env.bathymetry, paired=paired))
     for slab in _slabs_of(result):
         if slab.receiver_depths.size != depths.size:
             raise ModelExecutionError(
@@ -401,7 +407,8 @@ def restore_arrival_depths(result, receiver, env, *, model_name,
                         f"for {depths.size} requested; the depth axis "
                         f"cannot be reattached."),
             )
-        slab._empty_cells(below, by='range_idx' if paired else 'depth_idx')
+        slab._empty_cells(below, by=('range_idx' if paired
+                                     else ('depth_idx', 'range_idx')))
         slab.receiver_depths = depths
     return result
 

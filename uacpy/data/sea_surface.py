@@ -17,7 +17,7 @@ import numpy as np
 
 from uacpy.core.altimetry import Altimetry
 from uacpy.core.altimetry import SEA_SURFACE_CALM_WIND, generate_sea_surface
-from uacpy.core.units import knots_to_ms, ms_to_knots
+from uacpy.core.units import knots_to_mps, mps_to_knots
 from uacpy._log import log_message
 from uacpy.core.geo import as_coordinate
 from uacpy.data._geo import checked_max_days, checked_max_distance
@@ -76,7 +76,7 @@ def hs_to_pm_wind(hs):
     float
         The PM reference wind in knots.
     """
-    return float(ms_to_knots(_pm_wind_ms(hs)))
+    return float(mps_to_knots(_pm_wind_ms(hs)))
 
 
 @one_provenance_notice(subject="the surface's data",
@@ -172,7 +172,7 @@ def _wave_surface(backend, point, *, date, max_days, timeout, verbose,
                     max_distance_km=max_distance_km)
     u = _pm_wind_ms(w.hs)
     log_message('waves', f"Hs {w.hs:.2f} m ({w.provenance.source.id}) → "
-                f"PM wind {float(ms_to_knots(u)):.1f} kn", verbose=verbose)
+                f"PM wind {float(mps_to_knots(u)):.1f} kn", verbose=verbose)
     return _altimetry(_surface(rmax, u, n_points, rng), w.provenance)
 
 
@@ -181,15 +181,15 @@ def _wind_surface(backend, point, *, date, timeout, verbose, max_distance_km,
     """A :data:`_SEA_SURFACE_CHAIN` fetch from the NBS wind (``backend`` is
     the live ``'nbs'`` or the cached ``'local'`` climatology): the
     realization of the 10 m wind scaled to the 19.5 m reference height."""
-    from uacpy.data.wind_live import wind_at
-    knots, wind_prov = wind_at(point, date=date, source=backend,
+    from uacpy.data.wind_live import _wind_at
+    knots, wind_prov = _wind_at(point, date=date, source=backend,
                                timeout=timeout, verbose=verbose,
                                max_distance_km=max_distance_km,
                                who='fetch_sea_surface')
-    u = float(knots_to_ms(knots)) * _U10_TO_U195
+    u = float(knots_to_mps(knots)) * _U10_TO_U195
     kind = 'climatology' if backend == 'local' else 'live'
     log_message('wind', f"U10 {knots:.1f} kn (nbs {kind}) → PM wind "
-                f"{float(ms_to_knots(u)):.1f} kn", verbose=verbose)
+                f"{float(mps_to_knots(u)):.1f} kn", verbose=verbose)
     # The wind reading's own record: the 0.25° cell read and the live step
     # (or the cached climatology's month and reference period), through the
     # offset rule already.
@@ -226,5 +226,5 @@ def _surface(rmax, wind_ms, n_points, rng):
     # realization stands in for a flat surface either way. Sizing, cap and
     # the under-resolution warning are generate_sea_surface's.
     wind_ms = max(wind_ms, SEA_SURFACE_CALM_WIND)
-    return generate_sea_surface(rmax, ms_to_knots(wind_ms), n_points=n_points,
+    return generate_sea_surface(rmax, mps_to_knots(wind_ms), n_points=n_points,
                                 rng=rng)

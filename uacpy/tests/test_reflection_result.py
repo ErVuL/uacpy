@@ -36,7 +36,7 @@ class TestReflectionCoefficientCarriesTransmissionValuesAboveOne:
         assert float(self._rc().magnitude.max()) == pytest.approx(self.ABOVE_ONE)
 
     def test_a_sample_above_one_survives_slicing(self):
-        sliced = self._rc().at(angle=45.0)
+        sliced = self._rc().at(angle_deg=45.0)
         assert float(sliced.magnitude[0]) == pytest.approx(self.ABOVE_ONE)
 
     def test_a_reflection_run_is_not_given_a_bound_it_never_had(self):
@@ -78,14 +78,14 @@ class TestReflectionCoefficientChainAccessors:
     def test_at_angle_keeps_broadband(self):
         from uacpy.core.results import ReflectionCoefficient
         rc = self._broadband_rc()
-        sliced = rc.at(angle=45.0)
+        sliced = rc.at(angle_deg=45.0)
         assert isinstance(sliced, ReflectionCoefficient)
         assert sliced.angles_deg.shape == (1,)
         assert sliced.magnitude.shape == (1, 3)
 
     def test_at_both_collapses_to_single_value(self):
         rc = self._broadband_rc()
-        sliced = rc.at(angle=45.0, frequency=100.0)
+        sliced = rc.at(angle_deg=45.0, frequency=100.0)
         assert sliced.angles_deg.shape == (1,)
         assert sliced.magnitude.shape == (1,)
 
@@ -102,9 +102,9 @@ class TestReflectionCoefficientChainAccessors:
 
     @pytest.mark.parametrize('slice_call', [
         lambda rc: rc.at(frequency=100.0),
-        lambda rc: rc.at(angle=45.0),
+        lambda rc: rc.at(angle_deg=45.0),
         lambda rc: rc.isel(frequency=1),
-        lambda rc: rc.isel(angle=10),
+        lambda rc: rc.isel(angle_deg=10),
         lambda rc: rc.eval(frequency=120.0),
     ])
     def test_slicing_keeps_provenance(self, slice_call):
@@ -122,7 +122,7 @@ class TestReflectionCoefficientChainAccessors:
 
     def test_at_angle_selects_one_angle(self):
         rc = self._broadband_rc()
-        by_angle = rc.at(angle=45.0)
+        by_angle = rc.at(angle_deg=45.0)
         assert by_angle.angles_deg.shape == (1,)
 
     def test_at_unknown_axis_raises(self):
@@ -138,17 +138,17 @@ class TestReflectionCoefficientChainAccessors:
 
     def test_isel_positional_angle(self):
         rc = self._broadband_rc()
-        s = rc.isel(angle=2)
+        s = rc.isel(angle_deg=2)
         assert s.angles_deg.shape == (1,) and s.angles_deg[0] == rc.angles_deg[2]
         assert s.magnitude.shape == (1, 3)
 
     def test_isel_oob_raises_indexerror(self):
         with pytest.raises(IndexError, match='is out of bounds for axis 0'):
-            self._broadband_rc().isel(angle=999)
+            self._broadband_rc().isel(angle_deg=999)
 
     def test_eval_interpolates_off_grid_angle(self):
         rc = self._broadband_rc()              # 1° grid → 30.5° is off-grid
-        s = rc.eval(angle=30.5)
+        s = rc.eval(angle_deg=30.5)
         assert s.angles_deg[0] == pytest.approx(30.5)
         expect = 0.5 * (np.cos(np.deg2rad(30)) ** 2
                         + np.cos(np.deg2rad(31)) ** 2)   # linear of cos^2
@@ -156,7 +156,7 @@ class TestReflectionCoefficientChainAccessors:
 
     def test_eval_method_cubic(self):
         rc = self._broadband_rc()
-        s = rc.eval(angle=30.5, method='cubic')
+        s = rc.eval(angle_deg=30.5, method='cubic')
         assert s.magnitude[0, 0] == pytest.approx(np.cos(np.deg2rad(30.5)) ** 2, abs=1e-3)
 
 
@@ -179,21 +179,21 @@ class TestReflectionCoefficientExtrapolationIsAnnounced:
     @pytest.mark.parametrize('angle', [5.0, 80.0])
     def test_out_of_range_angle_warns_and_cites_the_solver(self, angle):
         with pytest.warns(UserWarning, match='RefCoef.f90'):
-            self._rc().eval(angle=angle)
+            self._rc().eval(angle_deg=angle)
 
     def test_in_range_angle_is_silent_and_interpolates(self):
         with warnings.catch_warnings():
             warnings.simplefilter('error')
-            out = self._rc().eval(angle=25.0)
+            out = self._rc().eval(angle_deg=25.0)
         assert float(np.asarray(out.magnitude).ravel()[0]) == pytest.approx(0.6)
 
     def test_isel_takes_an_index_and_must_not_warn(self):
-        # The discriminating case: isel's `angle` is a positional index, so
+        # The discriminating case: isel's `angle_deg` is a positional index, so
         # comparing it against degrees is meaningless. A guard on the shared
         # funnel that forgets this fires a bogus warning on every isel.
         with warnings.catch_warnings():
             warnings.simplefilter('error')
-            self._rc().isel(angle=2)
+            self._rc().isel(angle_deg=2)
 
 
 class TestReflectionEvalInterpolatesPhaseAsAtDoesAndSaysSo:
@@ -217,7 +217,7 @@ class TestReflectionEvalInterpolatesPhaseAsAtDoesAndSaysSo:
 
     @staticmethod
     def _phi_at(rc, angle):
-        return float(np.ravel(rc.eval(angle=angle).phase)[0])
+        return float(np.ravel(rc.eval(angle_deg=angle).phase)[0])
 
     def test_a_wrapped_table_interpolates_through_zero_across_the_cut(self):
         # 3.0 and -3.0 are 0.283 rad apart the long way round; read as plain
@@ -247,15 +247,15 @@ class TestReflectionEvalInterpolatesPhaseAsAtDoesAndSaysSo:
     def test_nearest_and_at_are_untouched_by_the_cut(self):
         rc = self._rc([2.5, 3.0, -3.0])
         # Both return a tabulated sample, so neither can land between branches.
-        assert float(np.ravel(rc.eval(angle=25.0, method='nearest').phase)[0]) \
+        assert float(np.ravel(rc.eval(angle_deg=25.0, method='nearest').phase)[0]) \
             in (3.0, -3.0)
-        assert float(np.ravel(rc.at(angle=25.0).phase)[0]) in (3.0, -3.0)
+        assert float(np.ravel(rc.at(angle_deg=25.0).phase)[0]) in (3.0, -3.0)
 
     def test_eval_documents_the_precondition_and_cites_the_toolbox_line(self):
         doc = ' '.join(ReflectionCoefficient.eval.__doc__.split())
         assert 'unwrapped' in doc
         assert 'misc/RefCoef.f90:119' in doc
-        assert 'eval(angle=25)' in doc and '3.1416' in doc
+        assert 'eval(angle_deg=25)' in doc and '3.1416' in doc
 
 
 class TestReflectionCoefficientCarriesTheTravellingWavePhaseSign:
@@ -280,7 +280,7 @@ class TestReflectionCoefficientCarriesTheTravellingWavePhaseSign:
         assert rc.phase_reference == 'time_domain_native'
 
     def test_a_slice_keeps_the_stamp(self):
-        assert self._rc().at(angle=20.0).phase_reference == 'travelling_wave'
+        assert self._rc().at(angle_deg=20.0).phase_reference == 'travelling_wave'
 
 
 class TestAReflectionTableHasItsComplexAndLossViews:
@@ -306,9 +306,10 @@ class TestAReflectionTableHasItsComplexAndLossViews:
 
 
 class TestAReflectionCoefficientIsAMagnitudeAndAPhase:
-    """``R`` is the magnitude and ``phi`` the phase: a complex ``R`` kept its
-    real part (not |R|) and lost the phase behind a bare ComplexWarning
-    (RES-8); ``from_complex`` is the complex entry point (A1)."""
+    """``R`` is the magnitude and ``phi`` the phase, both real: a complex
+    ``R`` is refused, since a cast would keep its real part (not |R|) and
+    drop the phase behind a bare ComplexWarning; ``from_complex`` is the
+    complex entry point."""
 
     def test_a_complex_r_is_refused_with_the_constructor_to_use(self):
         with pytest.raises(ConfigurationError, match='from_complex'):
@@ -328,7 +329,7 @@ class TestAReflectionCoefficientIsAMagnitudeAndAPhase:
         theta = np.array([10.0, 20.0, 30.0])
         phase = np.array([2.5, 3.0, 3.5])       # crosses +pi
         R = np.array([0.9, 0.8, 0.7]) * np.exp(1j * phase)
-        table = ReflectionCoefficient.from_complex(theta, R)
+        table = ReflectionCoefficient.from_complex(theta, coefficient=R)
         np.testing.assert_allclose(table.magnitude, [0.9, 0.8, 0.7], rtol=1e-15)
         np.testing.assert_allclose(table.phase, phase, rtol=1e-15)
         np.testing.assert_allclose(table.coefficient, R, rtol=1e-15)
@@ -345,7 +346,7 @@ class TestAReflectionCoefficientIsAMagnitudeAndAPhase:
         table = ReflectionCoefficient(angles_deg=[10.0, 20.0], magnitude=[0.9, 0.8],
                                       phase=[0.3, 0.5])
         with pytest.raises(ConfigurationError, match='not an integer index'):
-            table.isel(angle=1.5)
+            table.isel(angle_deg=1.5)
 
 
 class TestNarrowbandTablesStackIntoOneBroadbandTable:
@@ -431,7 +432,7 @@ class TestReflectionType:
         assert _table().reflection_type is None
 
     def test_a_slice_carries_it(self):
-        sliced = _table(reflection_type='transmission').at(angle=20.0)
+        sliced = _table(reflection_type='transmission').at(angle_deg=20.0)
         assert sliced.reflection_type == 'transmission'
 
     def test_to_dict_round_trips_it(self):

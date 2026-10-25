@@ -224,8 +224,9 @@ def test_every_model_wrapper_is_reachable_from_the_top_level():
 
 
 #: The subpackages whose ``__init__`` resolves its names on first access
-#: from an ``_EXPORTS`` table (``{name: defining module}``).
-_LAZY_PACKAGES = ('uacpy.core', 'uacpy.models')
+#: from an ``_EXPORTS`` table (``{name: defining module}``; the signal
+#: package names its sub-modules relative to itself).
+_LAZY_PACKAGES = ('uacpy.core', 'uacpy.models', 'uacpy.acoustic_signal')
 
 
 @pytest.mark.parametrize('package', _LAZY_PACKAGES)
@@ -235,7 +236,9 @@ def test_each_lazy_package_restates_its_table_for_type_checkers(package):
     names: what a checker reads in place of ``__getattr__``."""
     import importlib
     module = importlib.import_module(package)
-    table = {name: (target, name) for name, target in module._EXPORTS.items()}
+    table = {name: (target if target.startswith('uacpy.')
+                    else f'{package}.{target}', name)
+             for name, target in module._EXPORTS.items()}
     mirror = _statically_re_imported_targets(Path(module.__file__))
     assert mirror == table, (
         f"{package}: static mirror and lazy table differ; only in the "
@@ -538,21 +541,20 @@ def test_the_restated_export_lists_stay_in_sync():
     assert core_drift == [], f"uacpy re-exports a different core object: {core_drift}"
 
 
-
 def test_uacpy_acoustics_is_an_importable_module_over_core_acoustics():
     """The docs name ``uacpy.acoustics``; ``from uacpy.acoustics import spl``
     must work as well as attribute access, and the facade carries exactly the
-    core package's names, each the same object, and the three it adds from
+    core package's names, each the same object, and the four it adds from
     where their results live (``bottom_loss_curve``, a ReflectionCoefficient;
-    ``resample_depth_range``, the grid library's regrid;
-    ``mask_below_seafloor``, beside the bathymetry carrier)."""
+    ``resample_depth_range`` and ``resample_along_axis``, the grid library's
+    regrids; ``mask_below_seafloor``, beside the bathymetry carrier)."""
     import uacpy
     import uacpy.core.acoustics as core_acoustics
     from uacpy.acoustics import spl
     assert spl is core_acoustics.spl
     assert sorted(uacpy.acoustics.__all__) == sorted(
         [*core_acoustics.__all__, 'bottom_loss_curve', 'resample_depth_range',
-         'mask_below_seafloor'])
+         'resample_along_axis', 'mask_below_seafloor'])
     drifted = [n for n in core_acoustics.__all__
                if getattr(uacpy.acoustics, n) is not getattr(core_acoustics, n)]
     assert drifted == [], drifted
@@ -575,9 +577,16 @@ def test_the_root_namespace_offers_no_stdlib_helper():
     assert 'importlib' not in dir(uacpy)
 
 
-def test_parallel_declares_its_public_names():
-    import uacpy.parallel as parallel
-    assert sorted(parallel.__all__) == ['Job', 'ParallelResult', 'run_parallel']
+@pytest.mark.parametrize('module', ['uacpy.analytic', 'uacpy.acoustics',
+                                    'uacpy.parallel'])
+def test_a_module_facade_lists_only_its_public_names(module):
+    """``dir()`` of a facade module is its ``__all__`` (plus dunders): the
+    numpy, scipy and helper names it imports at module level stay out, as
+    on the package facades."""
+    import importlib
+    mod = importlib.import_module(module)
+    listed = {n for n in dir(mod) if not n.startswith('__')}
+    assert listed == set(mod.__all__)
 
 
 def test_the_child_stack_limit_and_its_opt_out_are_documented():
@@ -637,20 +646,15 @@ class TestPublicReexports:
         # Estimators/transforms are free functions; FRF is a class. Each
         # estimator is named for the statistic it returns, so the doors are
         # what a call site reaches for.
-        for name in ('welch', 'welch',
-                     'sound_exposure', 'constant_q',
-                     'constant_q',
-                     'probabilistic_welch',
-                     'probabilistic_welch',
-                     'probabilistic_sound_exposure',
-                     'probabilistic_constant_q',
+        for name in ('welch', 'sound_exposure', 'constant_q',
+                     'probabilistic_welch', 'probabilistic_sound_exposure',
                      'probabilistic_constant_q',
                      'FRF', 'fk_transform', 'spectrogram'):
             assert hasattr(sig, name), f"uacpy.acoustic_signal.{name} not reachable"
             assert name in sig.__all__, f"{name} missing from __all__"
-        for retired in RETIRED_SPECTRAL_NAMES:
-            assert not hasattr(sig, retired), (
-                f"{retired} is back: there is one function per statistic, "
+        for forbidden in FORBIDDEN_SPECTRAL_NAMES:
+            assert not hasattr(sig, forbidden), (
+                f"{forbidden} is defined: there is one function per statistic, "
                 f"each carrying only the parameters it can honour — no "
                 f"alias that hides which statistic it is, and no general "
                 f"estimator whose arguments have to be policed against one "
@@ -676,12 +680,13 @@ class TestPublicReexports:
                    for n in source.__all__)
 
 
-#: Every name the spectral reshape retired. The attribute check below sees
-#: only the package namespace; the text sweep sees docstrings, comments,
-#: error messages, guides and examples — which is where all of them actually
-#: survived a rename, because a ``psd(``-shaped search does not match
-#: ``from uacpy.acoustic_signal import ..., psd`` on its own line.
-RETIRED_SPECTRAL_NAMES = (
+#: Spectral names the package does not use: one function per statistic
+#: (``welch``, ``constant_q``, ``sound_exposure`` …), no alias and no general
+#: estimator. The attribute check below sees only the package namespace; the
+#: text sweep sees docstrings, comments, error messages, guides and examples,
+#: which a ``psd(``-shaped search misses (``from uacpy.acoustic_signal import
+#: ..., psd`` on its own line).
+FORBIDDEN_SPECTRAL_NAMES = (
     'psd', 'ppsd', 'sel', 'spectral_estimate',
     'probabilistic_spectral_estimate', 'power_spectral_density',
     'power_spectrum', 'constant_q_psd', 'constant_q_spectrum',
@@ -692,23 +697,23 @@ RETIRED_SPECTRAL_NAMES = (
 )
 
 
-#: The retired names that are also ordinary short words: ``psd`` is a
+#: The forbidden names that are also ordinary short words: ``psd`` is a
 #: parameter of ``band_levels``, ``sel`` a local in half a dozen
 #: readers, ``mode='psd'`` scipy's own. For these, only an API-SHAPED
 #: reference counts — a code span, an import, a Sphinx role or a call.
-_SHORT_RETIRED = ('psd', 'ppsd', 'sel')
+_SHORT_FORBIDDEN = ('psd', 'ppsd', 'sel')
 
 
-#: Spellings that legitimately contain a retired name: the live functions
-#: whose names embed one, and the one place the guide explains the short
-#: names are gone.
-_RETIREMENT_ALLOWED = (
+#: Spellings that legitimately contain a forbidden name: the live functions
+#: whose names embed one, and the guide sentence that says the short names
+#: are not used.
+_FORBIDDEN_NAME_ALLOWED = (
     'synthesize_noise_from_psd', 'plot_psd', 'plot_ppsd',
     'as_psd', 'integrate_psd',
     'sound_exposure', 'isel',
     # xarray's own selector, which several readers document by name
     "sel(method='nearest')", '.sel(',
-    'RETIRED_SPECTRAL_NAMES', '_RETIREMENT_ALLOWED', '_SHORT_RETIRED',
+    'FORBIDDEN_SPECTRAL_NAMES', '_FORBIDDEN_NAME_ALLOWED', '_SHORT_FORBIDDEN',
     'no `psd` / `ppsd`',
 )
 
@@ -728,12 +733,11 @@ def _api_shaped(name):
     )]
 
 
-def test_no_retired_spectral_name_survives_in_text():
-    """The rename has to reach prose, not just the namespace.
-
-    Every defect this sweep would have caught lived in a docstring, a comment,
-    a runtime error message, a guide or an example — places a ``hasattr``
-    check cannot see and a call-shaped grep does not match.
+def test_no_forbidden_spectral_name_appears_in_text():
+    """A forbidden spectral name is absent from the prose as from the
+    namespace: docstrings, comments, runtime error messages, guides and
+    examples are places a ``hasattr`` check cannot see and a call-shaped grep
+    does not match.
     """
     import re
     from pathlib import Path
@@ -746,15 +750,15 @@ def test_no_retired_spectral_name_survives_in_text():
         + [root / 'DOCUMENTATION.md'])
     assert len(targets) > 100, f"sweep found only {len(targets)} files"
 
-    long_names = [n for n in RETIRED_SPECTRAL_NAMES if n not in _SHORT_RETIRED]
-    short_patterns = {n: _api_shaped(n) for n in _SHORT_RETIRED}
+    long_names = [n for n in FORBIDDEN_SPECTRAL_NAMES if n not in _SHORT_FORBIDDEN]
+    short_patterns = {n: _api_shaped(n) for n in _SHORT_FORBIDDEN}
     hits = []
     for path in targets:
         if path.name == Path(__file__).name:
             continue
         for lineno, line in enumerate(path.read_text(encoding='utf-8')
                                       .splitlines(), 1):
-            if any(ok in line for ok in _RETIREMENT_ALLOWED):
+            if any(ok in line for ok in _FORBIDDEN_NAME_ALLOWED):
                 continue
             if line.lstrip().startswith(('def ', 'async def ')):
                 continue        # a local helper may share an ordinary word
@@ -767,5 +771,5 @@ def test_no_retired_spectral_name_survives_in_text():
             if found is not None:
                 hits.append(f"{path.relative_to(root)}:{lineno}: {found}"
                             f" -> {line.strip()[:90]}")
-    assert not hits, "retired spectral names still in the text:\n  " + \
+    assert not hits, "forbidden spectral names in the text:\n  " + \
         "\n  ".join(hits[:25])

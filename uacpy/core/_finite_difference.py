@@ -2,7 +2,9 @@
 
 ``v_g = dω/dk_r`` is formed by differencing horizontal wavenumbers that a mode
 solver wrote to a file. KRAKEN's ``.mod`` record is ``COMPLEX*8``
-(``ReadModes.f90:243``), so ``k_r`` arrives with 24 mantissa bits and two
+(written as ``CMPLX( k )``, ``Kraken/kraken.f90:111``; read into a default
+``COMPLEX`` array, ``KrakenField/ReadModes.f90:203,216``), so ``k_r``
+arrives with 24 mantissa bits and two
 neighbouring frequencies differ by a whole number of float32 steps. The
 difference of two such values carries about one step of quantization noise
 whatever the arithmetic that follows is done in, so the *relative* error the

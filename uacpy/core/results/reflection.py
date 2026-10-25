@@ -1,5 +1,5 @@
 """Reflection-coefficient result type, and the plane-wave bottom loss of a
-fluid seabed (:func:`bottom_loss_curve`) built as one."""
+seabed (:func:`bottom_loss_curve`) built as one."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from collections.abc import Mapping
 import numpy as np
 from typing import Optional, Sequence
 
-from uacpy.core.acoustics.boundaries import critical_angle, reflection_coeff
+from uacpy.core.acoustics.boundaries import critical_angle_deg, reflection_coeff
 from uacpy.core.acoustics.levels import transmission_loss_dB
 from uacpy.core.bottom import Bottom
 from uacpy.core.constants import (DEFAULT_SOUND_SPEED,
@@ -66,7 +66,7 @@ class ReflectionCoefficient(Result):
     ``reflection_type``: ``'transmission'`` for a transmission
     coefficient), an attribute of the table (a ``metadata`` carrying
     ``reflection_type`` is refused); ``None`` is a reflection
-    coefficient. :attr:`critical_angle` is the boundary's compressional
+    coefficient. :attr:`critical_angle_deg` is the boundary's compressional
     critical grazing angle (degrees) when the table's producer knows it —
     :func:`bottom_loss_curve` does — NaN for a boundary slower than the
     water (it has none), ``None`` when not known.
@@ -113,7 +113,7 @@ class ReflectionCoefficient(Result):
                     f"|R| and phase its phase (radians), both real.",
                     remediation="For a complex coefficient use "
                                 "ReflectionCoefficient.from_complex(angles_deg, "
-                                "R_complex, frequencies=...).")
+                                "coefficient, frequencies=...).")
         # Copy on ingest (small arrays) so caller-side mutation can't corrupt
         # this result.
         self.angles_deg = np.atleast_1d(np.array(angles_deg, dtype=float))
@@ -129,7 +129,7 @@ class ReflectionCoefficient(Result):
                 "a sign belongs in phase (a phase of pi).",
                 remediation="For a signed or complex coefficient use "
                             "ReflectionCoefficient.from_complex(angles_deg, "
-                            "R_complex, frequencies=...).")
+                            "coefficient, frequencies=...).")
         if self.magnitude.ndim == 1:
             self.magnitude = self.magnitude.reshape(-1)
             self.phase = self.phase.reshape(-1)
@@ -166,12 +166,12 @@ class ReflectionCoefficient(Result):
             )
 
     @classmethod
-    def from_complex(cls, angles_deg, R_complex, frequencies=None, *,
+    def from_complex(cls, angles_deg, coefficient, frequencies=None, *,
                      critical_angle_deg: Optional[float] = None
                      ) -> "ReflectionCoefficient":
-        """A table from the complex coefficient ``R_complex = |R|·e^{iφ}``.
+        """A table from the complex coefficient ``coefficient = |R|·e^{iφ}``.
 
-        ``magnitude`` is ``|R_complex|`` and ``phase`` its angle, unwrapped
+        ``magnitude`` is ``|coefficient|`` and ``phase`` its angle, unwrapped
         along ``angles_deg`` (per frequency column for a 2-D table), which is the form
         :meth:`eval` interpolates and ``misc/RefCoef.f90:119`` assumes. The
         coefficient must be in the package's travelling-wave convention, as
@@ -183,14 +183,14 @@ class ReflectionCoefficient(Result):
         ----------
         angles_deg : array_like, shape ``(n_angles,)``
             Grazing angles in degrees.
-        R_complex : array_like, shape ``(n_angles,)`` or ``(n_angles, n_frequencies)``
+        coefficient : array_like, shape ``(n_angles,)`` or ``(n_angles, n_frequencies)``
             The complex reflection coefficient.
         frequencies : array_like, optional
             Hz; required for a 2-D table.
         critical_angle_deg : float, optional
             The boundary's critical grazing angle (deg), when known.
         """
-        coefficient = np.asarray(R_complex)
+        coefficient = np.asarray(coefficient)
         return cls(angles_deg=angles_deg, magnitude=np.abs(coefficient),
                    phase=np.unwrap(np.angle(coefficient), axis=0),
                    frequencies=frequencies, critical_angle_deg=critical_angle_deg)
@@ -339,7 +339,7 @@ class ReflectionCoefficient(Result):
         return transmission_loss_dB(self.magnitude)
 
     def _repr_bits(self) -> list:
-        return [coordinate_axis('angle', self.angles_deg), self.reflection_type]
+        return [coordinate_axis('angle_deg', self.angles_deg), self.reflection_type]
 
     def to_dict(self) -> dict:
         """Serialise this table to plain arrays: ``angles_deg`` (degrees),
@@ -359,14 +359,15 @@ class ReflectionCoefficient(Result):
         }
 
     def _axes(self):
-        return ('angle', 'frequency') if self.magnitude.ndim == 2 else ('angle',)
+        return (('angle_deg', 'frequency') if self.magnitude.ndim == 2
+                else ('angle_deg',))
 
     def _payload(self):
         return {'magnitude': (self.magnitude, self._axes(), ''),
                 'phase': (self.phase, self._axes(), 'rad')}
 
     def _coords(self):
-        coords = {'angle': (self.angles_deg, coordinate_unit('angle'))}
+        coords = {'angle_deg': (self.angles_deg, coordinate_unit('angle_deg'))}
         if self.magnitude.ndim == 2:
             coords['frequency'] = (self.frequencies,
                                    coordinate_unit('frequency'))
@@ -374,14 +375,14 @@ class ReflectionCoefficient(Result):
 
     def _table(self):
         """Long form: one row per angle (per angle and frequency for a
-        broadband table), columns ``angle`` (deg), ``frequency`` (Hz, a
+        broadband table), columns ``angle_deg``, ``frequency`` (Hz, a
         broadband table only), ``magnitude`` and ``phase`` (rad)."""
         if self.magnitude.ndim == 1:
-            return {'angle': self.angles_deg.copy(),
+            return {'angle_deg': self.angles_deg.copy(),
                     'magnitude': self.magnitude.copy(),
                     'phase': self.phase.copy()}
         n_f = len(self.frequencies)
-        return {'angle': np.repeat(self.angles_deg, n_f),
+        return {'angle_deg': np.repeat(self.angles_deg, n_f),
                 'frequency': np.tile(np.asarray(self.frequencies), len(self.angles_deg)),
                 'magnitude': self.magnitude.ravel().copy(),
                 'phase': self.phase.ravel().copy()}
@@ -396,7 +397,7 @@ class ReflectionCoefficient(Result):
 
     @classmethod
     def _from_export(cls, arrays, attrs):
-        return cls(angles_deg=arrays['angle'], magnitude=arrays['magnitude'],
+        return cls(angles_deg=arrays['angle_deg'], magnitude=arrays['magnitude'],
                    phase=arrays['phase'],
                    reflection_type=attrs.get('reflection_type'),
                    critical_angle_deg=attrs.get('critical_angle_deg'),
@@ -423,11 +424,11 @@ class ReflectionCoefficient(Result):
                    critical_angle_deg=d['critical_angle_deg'], **identity)
 
     def at(self, **kwargs) -> "ReflectionCoefficient":
-        """Nearest-sample slice along the ``angle`` and/or ``frequency`` axis.
+        """Nearest-sample slice along the ``angle_deg`` and/or ``frequency`` axis.
 
         The generic ``Field.at``-style form: each kwarg names an axis and gives
         a value; the nearest stored sample is selected (never fabricated) and
-        that axis collapsed. Axes are ``angle`` (the abscissa) and
+        that axis collapsed. Axes are ``angle_deg`` (the abscissa, degrees) and
         ``frequency``; ``frequency=`` is valid only for broadband
         (2-D) coefficients. See :meth:`eval` (interpolate) and :meth:`isel`
         (positional index).
@@ -465,7 +466,7 @@ class ReflectionCoefficient(Result):
         same assumption, so a table that steps across the ±π branch cut
         interpolates *through* the short way rather than around it. On
         ``angles_deg = [10, 20, 30]`` with ``phase = [2.5, 3.0, -3.0]`` radians,
-        ``eval(angle=25)`` returns 0.0 where the unwrapped table returns
+        ``eval(angle_deg=25)`` returns 0.0 where the unwrapped table returns
         3.1416 — a phase reversal reported as no phase shift at all.
 
         Nothing here unwraps for you, and that is deliberate: silently
@@ -481,14 +482,14 @@ class ReflectionCoefficient(Result):
                             who='ReflectionCoefficient.eval')
 
     def _resolve_axes(self, kwargs, who):
-        valid = {'angle', 'frequency'}
+        valid = {'angle_deg', 'frequency'}
         unknown = sorted(set(kwargs) - valid)
         if unknown:
             raise ConfigurationError(
                 f"ReflectionCoefficient.{who}: unknown axis {unknown}; "
-                f"available: ['angle', 'frequency']."
+                f"available: ['angle_deg', 'frequency']."
             )
-        angle = kwargs.get('angle')
+        angle = kwargs.get('angle_deg')
         frequency = kwargs.get('frequency')
         if frequency is not None and not self.is_broadband:
             raise ConfigurationError(
@@ -502,7 +503,7 @@ class ReflectionCoefficient(Result):
         # Warn rather than return 0 — a lone carrier with a different
         # extrapolation rule would be a worse trap, and 0 is AT's kill
         # convention, not a claim about R at that angle.
-        # ``isel``'s angle is a positional index, not degrees, so the
+        # ``isel``'s angle_deg is a positional index, not degrees, so the
         # comparison below is meaningless there. A label is checked (one
         # real finite number, the rule every selection shares) before the
         # warning speaks of it.
@@ -514,14 +515,14 @@ class ReflectionCoefficient(Result):
                                 who=f"ReflectionCoefficient.{who}",
                                 coords=self.frequencies)
         if angle is not None:
-            a = finite_scalar_label(angle, 'angle',
+            a = finite_scalar_label(angle, 'angle_deg',
                                     who=f"ReflectionCoefficient.{who}",
                                     coords=self.angles_deg)
         if angle is not None and np.size(self.angles_deg):
             lo, hi = float(np.min(self.angles_deg)), float(np.max(self.angles_deg))
             if a < lo or a > hi:
                 warnings.warn(
-                    f"ReflectionCoefficient.{who}: angle {angle} is outside the "
+                    f"ReflectionCoefficient.{who}: angle_deg={angle} is outside the "
                     f"tabulated range {lo:g}-{hi:g} deg; the end value is held "
                     f"(the returned .angles_deg records the angle actually used). "
                     f"Acoustics-Toolbox does not hold — "
@@ -547,9 +548,9 @@ class ReflectionCoefficient(Result):
         freqs = self.frequencies
         if angle is not None:
             R, av = collapse_axis(R, self.angles_deg, angle, method, axis=0,
-                                  name='angle', who=who)
+                                  name='angle_deg', who=who)
             phi, _ = collapse_axis(phi, self.angles_deg, angle, method, axis=0,
-                                   name='angle', who=who)
+                                   name='angle_deg', who=who)
             R, phi, theta = R[None, ...], phi[None, ...], np.array([av])
         if frequency is not None:
             R, fv = collapse_axis(R, self.frequencies, frequency, method,
@@ -563,7 +564,7 @@ class ReflectionCoefficient(Result):
         R, phi, theta = self.magnitude, self.phase, self.angles_deg
         freqs = self.frequencies
         if angle is not None:
-            ai = _integer_index(angle, "ReflectionCoefficient.isel: angle")
+            ai = _integer_index(angle, "ReflectionCoefficient.isel: angle_deg")
             theta = self.angles_deg[[ai]]                 # raises IndexError if OOB
             R = R[[ai], ...] if R.ndim == 2 else R[[ai]]
             phi = phi[[ai], ...] if phi.ndim == 2 else phi[[ai]]
@@ -578,36 +579,40 @@ class ReflectionCoefficient(Result):
 def bottom_loss_curve(
     material,
     *,
-    grazing_angles_deg: Optional[np.ndarray] = None,
+    grazing_deg: Optional[np.ndarray] = None,
     water_sound_speed: float = DEFAULT_SOUND_SPEED,
     water_density: float = DEFAULT_WATER_DENSITY,
 ) -> ReflectionCoefficient:
-    """Plane-wave fluid–fluid reflection of a seabed against grazing angle,
-    as a :class:`ReflectionCoefficient` whose loss view is the bottom loss.
+    """Plane-wave reflection of a seabed against grazing angle — fluid, or
+    elastic when the seabed carries a shear speed — as a
+    :class:`ReflectionCoefficient` whose loss view is the bottom loss.
 
     :func:`~uacpy.core.acoustics.reflection_coeff` swept over grazing angle
     for a seabed given by name, properties or carrier, with its critical
-    angle (:func:`~uacpy.core.acoustics.critical_angle`) carried as
+    angle (:func:`~uacpy.core.acoustics.critical_angle_deg`) carried as
     ``critical_angle_deg``. ``rc.plot(value='loss')`` draws the loss
     ``-20·log10|R|`` (``rc.dB``), ``mark_critical=True`` rules the critical
-    angle, and ``label=``/``ax=`` overlay several seabeds. Shear is ignored
-    (fluid–fluid only): a preset name is its fluid curve, and a carrier or
-    dict whose ``shear_speed`` is positive
-    (``BoundaryProperties.from_preset(name, elastic=True)``, the half-space
-    of an elastic environment) is evaluated as that fluid with a
-    :class:`~uacpy.core.exceptions.FallbackWarning`. An elastic seabed also
-    loses energy to shear waves (Jensen et al., *Computational Ocean
-    Acoustics*, §1.6.2, Eq. 1.61), most between the shear and compressional
-    critical angles: lossless basalt (c_p 5250, c_s 2500 m/s) loses 2.7-3.4 dB
-    per bounce at 55-70° grazing where this curve gives 0 dB. The elastic
-    coefficient is :func:`~uacpy.core.acoustics.reflection_coeff` with
-    ``shear_speed=`` (Brekhovskikh & Lysanov Eq. 3.4.22), as BOUNCE and OASR
-    compute it.
+    angle, and ``label=``/``ax=`` overlay several seabeds. A preset name is
+    the seabed ``BoundaryProperties.from_preset(name)`` builds, elastic by
+    default (its shear kept). A seabed whose ``shear_speed`` is positive
+    (such a preset, a carrier or dict carrying shear, the half-space of an
+    elastic environment) gives the elastic coefficient, its ``shear_speed``
+    and ``shear_attenuation`` passed to
+    :func:`~uacpy.core.acoustics.reflection_coeff` (Brekhovskikh & Lysanov
+    Eq. 3.4.22), as BOUNCE and OASR compute it; the fluid curve is
+    ``bottom_loss_curve(BoundaryProperties.from_preset(name, elastic=False))``
+    (or the half-space of ``env.without_shear()``). An elastic seabed also
+    loses energy to shear waves (Jensen
+    et al., *Computational Ocean Acoustics*, §1.6.2, Eq. 1.61), most between
+    the shear and compressional critical angles: lossless basalt (c_p 5250,
+    c_s 2500 m/s, ρ 2.7 g/cm³) loses 2.8-3.6 dB per bounce at 55-70°
+    grazing against the default water, where its fluid curve gives 0 dB.
 
     Parameters
     ----------
     material : str, dict, BoundaryProperties, SedimentLayer or Bottom
-        Preset name (``'sand'``, ``'silt'``, …), a dict carrying
+        Preset name (``'sand'``, ``'silt'``, …; the seabed
+        ``BoundaryProperties.from_preset(name)`` builds), a dict carrying
         ``sound_speed`` (m/s), ``density`` (g/cm³), ``attenuation``
         (dB/λ_p), a seabed carrier holding those three attributes — e.g.
         ``env.bottom.halfspace_at(range=0.0)`` — or an unlayered,
@@ -619,7 +624,7 @@ def bottom_loss_curve(
         at every angle (0 dB loss), their three numbers construction
         placeholders that are not read; a ``'file'`` or ``'precalc'``
         boundary carries its loss in a reflection table and is refused.
-    grazing_angles_deg : array_like, optional
+    grazing_deg : array_like, optional
         Grazing-angle grid in degrees (``0`` = parallel to interface,
         ``90`` = normal incidence). Default ``np.linspace(0, 90, 181)``.
     water_sound_speed, water_density : float
@@ -633,16 +638,16 @@ def bottom_loss_curve(
     Returns
     -------
     ReflectionCoefficient
-        Narrowband (no frequency: a fluid–fluid coefficient does not depend
-        on it): ``angles_deg``, ``magnitude`` ``|R|``, ``phase`` (rad),
+        Narrowband (no frequency: with attenuations in dB/λ the coefficient
+        does not depend on it): ``angles_deg``, ``magnitude`` ``|R|``, ``phase`` (rad),
         ``critical_angle_deg`` (NaN for a seabed slower than the water or a
         rigid / pressure-release boundary). ``rc.dB`` is the bottom loss
         ``-20·log10|R|``.
     """
     who = 'bottom_loss_curve'
-    if grazing_angles_deg is None:
-        grazing_angles_deg = np.linspace(0.0, 90.0, 181)
-    grazing_angles_deg = np.asarray(grazing_angles_deg, dtype=float)
+    if grazing_deg is None:
+        grazing_deg = np.linspace(0.0, 90.0, 181)
+    grazing_deg = np.asarray(grazing_deg, dtype=float)
     if isinstance(material, Bottom):
         # A Bottom has one half-space only when unlayered and
         # range-independent; dropping the layers or choosing a range would
@@ -663,9 +668,11 @@ def bottom_loss_curve(
                             "bottom_loss_curve(bottom.halfspace_at(range=r)).")
         material = material.halfspace_at(range=0.0)
     if isinstance(material, str):
-        from uacpy.core.materials import get_material
-        m = get_material(material)
-    elif isinstance(material, Mapping):
+        # A name is the seabed BoundaryProperties.from_preset builds from it
+        # (elastic by default: the preset's shear kept), read as a carrier.
+        from uacpy.core.boundary import BoundaryProperties
+        material = BoundaryProperties.from_preset(material)
+    if isinstance(material, Mapping):
         m = dict(material)
     elif all(hasattr(material, k)
              for k in ('sound_speed', 'density', 'attenuation')):
@@ -684,12 +691,13 @@ def bottom_loss_curve(
             # reflect totally at every angle.
             sign = 1.0 if acoustic_type == 'rigid' else -1.0
             return ReflectionCoefficient.from_complex(
-                grazing_angles_deg,
-                np.full(grazing_angles_deg.shape, sign, dtype=complex),
+                grazing_deg,
+                np.full(grazing_deg.shape, sign, dtype=complex),
                 critical_angle_deg=float('nan'))
         m = {k: getattr(material, k)
              for k in ('sound_speed', 'density', 'attenuation')}
         m['shear_speed'] = getattr(material, 'shear_speed', 0.0)
+        m['shear_attenuation'] = getattr(material, 'shear_attenuation', 0.0)
     else:
         raise ConfigurationError(
             f"{who}: material must be a preset name, a dict or a "
@@ -703,28 +711,17 @@ def bottom_loss_curve(
             f"got {sorted(m)}. Plane-wave bottom loss needs sound_speed, "
             f"density and attenuation together — none has a default.",
             remediation="Name a preset instead for its tabulated values.")
-    shear_speed = (0.0 if isinstance(material, str)
-                   else float(m.get('shear_speed') or 0.0))
-    if shear_speed > 0.0:
-        warnings.warn(
-            f"{who}: the seabed's shear speed ({shear_speed:g} "
-            f"m/s) is ignored. This is the fluid-fluid Rayleigh curve; an "
-            f"elastic seabed also loses energy to shear waves (Jensen et al., "
-            f"Computational Ocean Acoustics, §1.6.2, Eq. 1.61), most between "
-            f"the shear and compressional critical angles, where this curve "
-            f"can report total reflection. The elastic coefficient is "
-            f"acoustics.reflection_coeff(..., shear_speed=, "
-            f"shear_attenuation=), as BOUNCE and OASR compute it.",
-            FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
     R = reflection_coeff(
-        grazing_angles_deg,
+        grazing_deg,
         sound_speed=float(m['sound_speed']),
         density=float(m['density']),
         attenuation=float(m['attenuation']),
+        shear_speed=float(m.get('shear_speed') or 0.0),
+        shear_attenuation=float(m.get('shear_attenuation') or 0.0),
         water_sound_speed=float(water_sound_speed),
         water_density=float(water_density),
     )
     return ReflectionCoefficient.from_complex(
-        grazing_angles_deg, R,
-        critical_angle_deg=critical_angle(float(m['sound_speed']),
+        grazing_deg, R,
+        critical_angle_deg=critical_angle_deg(float(m['sound_speed']),
                                           float(water_sound_speed)))

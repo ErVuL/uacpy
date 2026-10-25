@@ -4,7 +4,7 @@ Layout:
 
 * ``oalib_writer`` / ``oalib_reader`` — shared Acoustics Toolbox / OALIB
   formats (``.env``, ``.shd``, ``.arr``, ``.ray``, ``.ssp``, ``.flp``,
-  ``.rts``, ``.ts``).
+  ``.rts``).
 * ``modes_reader`` — Kraken normal-mode files, binary ``.mod`` and ASCII
   ``.moa``, read into the ``Modes`` carrier (kept separate from
   ``oalib_reader`` because of size and self-containment).
@@ -28,7 +28,7 @@ Layout:
   ``read_env`` share.
 * ``input_checks`` — what a reader or writer checks before it trusts its
   input (``reject_unknown_kwargs``, ``_collapsed_pair_index``).
-* ``_fortran_helpers`` — private low-level Fortran-record helpers.
+* ``_fortran_records`` — private low-level Fortran-record helpers.
 * ``_parsers`` — the raw output-file parsers the engines read (OAST
   ``.plp``/``.plt``, OASP ``.trf``, Collins grids); package-internal.
 
@@ -39,13 +39,12 @@ Five names here read and write the BELLHOP3D / FIELD3D formats:
 ``read_boundary_3d`` and ``write_bty_3d`` (``bathy_io``), ``read_ssp_3d``
 and ``read_flp3d`` (``oalib_reader``), ``write_field3dflp``
 (``oalib_writer``). **They are deliberately retained and are not dead
-code.** No uacpy model runs ``bellhop3d`` or ``field3d`` yet — Bellhop's
+code.** No uacpy model runs ``bellhop3d`` or ``field3d`` — Bellhop's
 RunType position 6 is hardwired to the 2-D blank and
-``Bellhop(dimensionality='3D')`` raises — so nothing in the 2-D public API calls them; the 2-D readers refuse
+``Bellhop(dimension='3D')`` raises — so nothing in the 2-D public API calls them; the 2-D readers refuse
 3-D input and name them as what a future implementer builds on.
 ``uacpy/tests/test_io_public_names_without_callers.py`` pins all five, so a
-dead-code sweep meets that test before proposing their removal a second
-time.
+dead-code sweep meets that test before proposing their removal.
 """
 
 from uacpy.io.oalib_reader import (

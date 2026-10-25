@@ -15,7 +15,7 @@ from uacpy.io.bellhop_writer import (
 )
 from uacpy.core.deck_limits import NO_RECEIVER_RANGE_FALLBACK
 from uacpy.io.oalib_writer import resolve_ssp_interp
-from uacpy.models._band import _real_pulse
+from uacpy.models._band import BAND_MODES, _real_pulse
 from uacpy.models._defaults import (
     DEFAULT_BROADBAND_BANDWIDTH_FACTOR, DEFAULT_BROADBAND_N_FREQUENCIES,
 )
@@ -115,8 +115,9 @@ _MAX_RAY_STEPS = {'cuda': 100_000, 'cxx': 100_000, 'fortran': 1_000_000}
 #: uacpy guidance, measured: 50 m of water over sand, 125 Hz, receivers to
 #: 150 km (``r_box`` 180 km) — the depth/50 step of 1 m (180 000 steps)
 #: cut every ray on bellhopcuda and read the 600 dB no-energy marker from
-#: 100 km on, while 2 m (90 000 steps) and 10 m read the Fortran build's
-#: 75.7 / 80.5 / 81.8 / 83.4 dB at 50 / 100 / 120 / 150 km.
+#: 100 km on, while the derived 3.6 m (2 × 180 km over bellhopcuda's
+#: 100 000 steps) reads the Fortran build's 75.7 / 80.5 / 81.8 / 83.4 dB at
+#: 50 / 100 / 120 / 150 km.
 _RAY_STEP_HEADROOM = 2.0
 
 
@@ -147,7 +148,7 @@ def carrier_frequency(source, mode) -> float:
     ``frequencies[0]`` would map a [50, 350] band to fc = 50, the
     footgun ``ram._band.resolve_broadband_grid`` avoids too."""
     freqs = np.atleast_1d(np.asarray(source.frequencies, dtype=float))
-    if mode in (RunMode.BROADBAND, RunMode.TIME_SERIES) and freqs.size > 1:
+    if mode in BAND_MODES and freqs.size > 1:
         return float(0.5 * (freqs.min() + freqs.max()))
     return float(freqs[0])
 
@@ -157,7 +158,7 @@ def carrier_source(source, mode, fc) -> Source:
     BROADBAND / TIME_SERIES a copy at the one carrier frequency the
     arrivals are traced at (the ``'A'`` deck takes a single
     frequency)."""
-    if mode not in (RunMode.BROADBAND, RunMode.TIME_SERIES):
+    if mode not in BAND_MODES:
         return source
     return Source(
         depths=source.depths,
@@ -170,7 +171,7 @@ def carrier_source(source, mode, fc) -> Source:
 def launch_source(inputs: StageInputs) -> Source:
     """:func:`carrier_source` of the launch's own source."""
     return carrier_source(
-        inputs.source, inputs.settings.mode,
+        inputs.source, inputs.settings.run_mode,
         inputs.settings.engine.fc)
 
 
@@ -626,7 +627,7 @@ def gaussian_beam_band_notice(run_mode, frequencies, fc, *, beam_type,
     +0.74 / -0.40 dB at ±25 % and +1.41 / -0.88 dB at ±50 % (median |ΔTL|
     1.14 dB at -50 %), and on a 5 km Munk profile, 25-475 Hz, ±0.13 dB at
     ±50 %."""
-    if (run_mode not in (RunMode.BROADBAND, RunMode.TIME_SERIES)
+    if (run_mode not in BAND_MODES
             or beam_type != 'B' or frequencies is None or not fc):
         return None
     f = np.atleast_1d(np.asarray(frequencies, dtype=float))
@@ -665,7 +666,7 @@ def beam_type_run_mode_notice(run_mode, *, beam_type) -> Optional[str]:
     # actually reach a receiver. The other beam types reach
     # WriteRay2D only through ApplyContribution (:629-652), which
     # the caller enters only inside its own `n < RadiusMax` test
-    # (:475 for 'G', :595 for 'B').
+    # (:475 for 'G', :594 for 'B').
     #
     # Measured on a 100 m Pekeris at 200 Hz, 300 beams, receivers at
     # 400/500/600 m: 736 rays against 132 for 'G' with one receiver

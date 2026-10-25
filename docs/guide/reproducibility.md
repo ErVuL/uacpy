@@ -223,7 +223,13 @@ export OMP_NUM_THREADS=1
    `source.to_netcdf(path)`, `receiver.to_netcdf(path)`, each read back by
    its class's `from_netcdf`). The rebuilt engine has the first run's
    derived values pinned, so on another environment it keeps them rather
-   than deriving new ones.
+   than deriving new ones. To change one knob of the replay and keep the
+   others, copy it with the override — for a Kraken record,
+   `PropagationModel.from_run_settings(rs).copy(c_high=1700.0)`. A knob that
+   derives others needs those reset to `None` beside it: `leaky_modes=True`
+   sets Kraken's `c_high` (and backend) itself, so it takes
+   `.copy(leaky_modes=True, c_high=None, backend=None)`; a refusal names the
+   values the record pinned.
 
 ---
 

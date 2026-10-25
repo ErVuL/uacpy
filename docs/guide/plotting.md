@@ -1,6 +1,6 @@
 # Plotting — one convention, one workhorse
 
-> `uacpy.plot` · 77 public plotters · every result and every drawable carrier
+> `uacpy.plot` · 80 public plotters · every result and every drawable carrier
 > renders itself with `.plot()`
 
 There are two halves to the plotting surface. Anything that is a uacpy object
@@ -65,20 +65,20 @@ sig.constant_q_transform(x, fs).plot()        # CQTResult
 sig.ambiguity_function(x, fs).plot()          # AmbiguityResult
 sig.fk_transform(panel, fs, dx).plot()        # FKResult
 sig.taup_transform(panel, fs, dx).plot()      # TauPResult
-sig.radon_transform(panel, fs, dx, p).plot()  # RadonResult
+sig.radon_transform(panel, fs, dx, moveout=q, kind='parabolic').plot()  # RadonResult
 uacpy.Thorp().table(f).plot()                 # AbsorptionCoefficient
 WenzNoise(f, wind_speed_kn=15).plot()         # WenzNoise
 arrivals.channel_taps(...).plot()             # ChannelTaps
 env.ssp.plot()                                # SoundSpeedProfile
-uacpy.data.fetch_bathy_grid(lats, lons).plot()   # BathyGrid
+uacpy.data.fetch_bathy_grid(lat_range, lon_range).plot()   # BathyGrid
 ```
 
 Every one returns `(fig, ax)`, and every one takes `ax=` so it composes.
 A few records have no `.plot()`: `Bottom` and `Surface` (a sub-bottom axis
 needs the bathymetry, so `plot_bottom_properties(env)` draws the seabed),
 `acoustic_signal.ChannelRegime`, `comms.LinkResult`,
-and the data records other than `BathyGrid` (`TSProfile`, `ArgoProfile` …: what
-plots is the profile or seabed built from them).
+and the data records other than `BathyGrid` and `SeaIceGrid` (`TSProfile`,
+`ArgoProfile` …: what plots is the profile or seabed built from them).
 
 `.plot()` is the one obvious way, not the only way. Each delegates to the free
 plotter named in its docstring, and **that plotter takes either spelling** —
@@ -129,8 +129,8 @@ and forwards the rest of your keywords to the plotter it picked:
 | `Field` | heatmap / line cut / stacked traces | `plot_field` (public) |
 | `Field` over `source_depth` and `depth` (a multi-depth run) | one titled `depth`-by-`range` panel per source depth | `plot_source_depth_panels` |
 | `Field` of kind `'difference'` (`uacpy.metrics.tl_difference`) | the signed residual on a diverging map symmetric about zero, ±max\|Δ\| (or `vmax=`), a cell with no difference grey | `plot_field_difference` |
-| `Rays` | the ray fan, coloured by boundary interaction (`color=` paints it one colour) | `plot_rays` |
-| `Arrivals` | amplitude-vs-delay stems; `value='dB'` draws the level axis instead, bounded `dynamic_range_dB` dB (default 60) under the loudest arrival | `plot_arrivals` |
+| `Rays` | the ray fan, coloured by boundary interaction (`color=` paints it one colour; rays without bounce counts are grey, 'unclassified') | `plot_rays` |
+| `Arrivals` | amplitude-vs-delay stems, coloured by boundary interaction (grey, 'unclassified', without bounce counts); `value='dB'` draws the level axis instead, bounded `dynamic_range_dB` dB (default 60) under the loudest arrival | `plot_arrivals` |
 | `Modes` | the depth eigenfunctions ψ(z) | `plot_mode_shapes` |
 | `ReflectionCoefficient` | \|R(θ)\| (and phase in radians with `show_phase=True`; `label=`/`color=`/line keywords overlay several tables, `mark_critical=True` rules a carried critical angle); `value='loss'` draws the decibel loss `-20·log10 \|R\|` instead (`rc.dB`, cut at 120 dB), `value='phase'` the phase (rad) as the line; broadband draws \|R(θ,f)\| as a heatmap, with `angle_on_x=True` to share an angle axis with a narrowband panel, `frequency_unit='Hz'`, `vmin`/`vmax`, `cmap` and `show_colorbar`. A knob of the other branch is refused, not ignored | `plot_reflection_coefficient` |
 | `Covariance` | the CSDM as an image; `cmap`, `vmin`/`vmax` and `show_colorbar` style it | `plot_covariance` |
@@ -141,6 +141,16 @@ the keywords `rays.plot(...)` takes, and `plot_rays(rays)` draws the same
 picture as `rays.plot()`. The *alternate* views of `Modes` that `.plot()` does
 not give you — `plot_mode_wavenumbers`, `plot_mode_speeds` and
 `plot_modes_heatmap` — are public too.
+
+Every plotter whose picture is one kind of artist forwards the matplotlib
+keywords it does not name (`linewidth=`, `alpha=` …) to it — the image, the
+mesh, the curves, or the stems and their markers (a keyword `Axes.stem` does
+not take is set on those). These take only their own keywords, and refuse any
+other: the multi-panel `plot_bottom_properties`, `plot_overview`,
+`plot_field_statistics`, `plot_lsfir_diagnostics` and `plot_time_snapshots`;
+`plot_environment`, whose one panel holds the water, the seabed and the
+profiles as different artists; and `animate_field`, which returns a
+`FuncAnimation`. Style their artists through the axes they return.
 
 ### Carriers
 
@@ -179,7 +189,7 @@ in this documentation goes through it.
 
 ```python
 plot_field(field, ax=None, *, env=None, source=None, receiver=None,
-           value=None, vmin=None, vmax=None, cmap=None, title=None,
+           seabed=None, value=None, vmin=None, vmax=None, cmap=None, title=None,
            label=None, figsize=(10, 5), stacked=False, stack_offset=None,
            normalize=None, show_colorbar=None, contours=None, **mpl_kw)
 ```
@@ -279,7 +289,7 @@ the explicit depths of `plot_bathymetry_map`): a level outside the map's
 range is reported in one warning and the others are drawn, and a map held at
 one sample on an axis draws no contour, with a warning, while the map itself
 renders. `plot_bathymetry_map` also takes `contours=True` (its default
-isobaths, 0–6000 m every 200 m); a number there is one isobath, as on every
+isobaths, 0–5800 m every 200 m); a number there is one isobath, as on every
 map.
 
 Note the second row. `env=` keys on the **axes**, not just on the branch: a
@@ -566,8 +576,9 @@ figure the result is drawn in: the one the plotter creates, or yours when you
 pass `ax=` or `fig=`. Each plotter adds what it drew, so the footnote of a
 composed figure lists every model and data source in it once, in the order
 drawn, several models one per line under `Model:` as `compare_models` lists
-them (the figure above credits Bellhop and Kraken). A result that carries no
-model provenance (a `tl_difference`, a `Field` built from your own arrays) and
+them (the figure above credits Bellhop and Kraken). A result derived from
+several models (a `tl_difference`, `field_statistics`) adds each of them; one
+that carries no model provenance (a `Field` built from your own arrays) and
 bare arrays add nothing. Panels drawn into a `SubFigure` are credited in the
 footnote of the figure it belongs to; `plot_overview` credits by its own
 `show_data_credit=`. The footnote is the figure's `supxlabel`, the bottom label
@@ -607,7 +618,7 @@ reduce-then-plot view of one receiver cell:
 | Method | Draws |
 |---|---|
 | `H.plot_transfer_function(ax=None, label=None, …)` | 20·log10\|H\| (autoscaled, a null on `plot_frf`'s 120 dB floor) over arg(H) in radians, two stacked panels sharing a log frequency axis — `plot_frf`'s convention, so a model and a measurement overlay on one pair (`label=` names each) |
-| `ir.plot_impulse_response(ax=None, …)` | an impulse response `h(t)` (1/s) it is handed — `H.to_time_trace(depth=…, range=…, sample_rate=fs)`, or one cell of `H.impulse_response(fs)`; an `H(f)` is refused |
+| `ir.plot_impulse_response(ax=None, …)` | an impulse response `h(t)` (1/s) it is handed — `H.to_time_trace(depth=…, range=…, sample_rate=fs)`, or one cell of `H.impulse_response(sample_rate=fs)`; an `H(f)` is refused |
 
 Both squeeze singleton axes and require the field to reduce to a single
 `(depth, range)` cell — `H.at(depth=…, range=…).plot_transfer_function()`.
@@ -633,7 +644,7 @@ rng = np.random.default_rng(0)
 sample_rate = 4000.0
 trace = _time_series().isel(depth=0).at(range=1000.0)
 # Model pressure is referenced to a unit source at 1 m; scale it to a
-# 170 dB re 1 µPa @ 1 m projector so the dB axes read physically.
+# 170 dB re 1 µPa² m² projector so the dB axes read physically.
 p_t = 316.0 * np.asarray(trace.data, dtype=float)
 
 # detrend=False on both: the synthesised pressure has no DC to remove,
@@ -675,11 +686,12 @@ here it returns `(fig, ax)`.
 Two conventions to know before reading the levels:
 
 - **dB references are the plotter's, not the data's.** The acoustic plotters
-  take `ref=1e-6` (1 µPa) and their default axis limits assume ocean-ambient
-  levels. A model field is pressure for a *unit* source at 1 m, not the pressure
-  at a real projector — multiply by the source amplitude in Pa (above, 316 Pa
-  ≈ 170 dB re 1 µPa @ 1 m) before reading a dB axis, or the trace sits below
-  `ymin` and the panel looks empty.
+  take `ref=1e-6` (1 µPa). A model field is pressure for a *unit* source at
+  1 m, not the pressure at a real projector — multiply by the source amplitude
+  in Pa (above, 316 Pa ≈ 170 dB re 1 µPa² m²) before reading a dB axis as a
+  received level. `plot_psd`, `plot_ppsd` and `plot_band_levels` fit their
+  level window to what they draw; `plot_wenz` and `plot_weighting` keep a fixed
+  one, under which a unit-source trace sits below `ymin`.
 - **`draw_sound_cone`, `draw_slowness_line` and `draw_contours` are overlays,
   not plots.** They take an existing `ax` as their first positional argument
   and annotate an f-k or τ-p panel, or a map, you already drew.
@@ -695,7 +707,7 @@ detection probability and the ROC.
 
 ## 7. Reference — every public plotter
 
-All 77 plotters in `uacpy.plot.__all__`, plus the two coastline calls they
+All 80 plotters in `uacpy.plot.__all__`, plus the two coastline calls they
 draw land with — `__all__` holds plotters and nothing else, so
 `from uacpy.plot import *` binds no submodule name such as `signal` or
 `noise`. **ax** marks a single-axes plotter you can
@@ -715,7 +727,8 @@ existing figure) and the three `draw_*` overlays; every entry takes
 | `plot_transfer_function(field, ax=None, *, title=None, label=None, figsize=(8, 6), dynamic_range_dB=None)` | — | a broadband field at one receiver cell: 20·log10\|H\| (autoscaled, a null on a floor `dynamic_range_dB` — 120 dB unless given — below the peak, as `plot_frf` draws it; a no-energy sample is a gap) over arg(H) in radians, captioned "Frequency response — <the cell>" by default, two stacked panels on a log frequency axis (`label=` names an overlay) (`ax=` takes the pair); `field.plot_transfer_function()` is the object form |
 | `plot_impulse_response(field, ax=None, *, title=None, figsize=(8, 4))` | ✓ | an impulse response `h(t)` (1/s) at one receiver cell, as `H.to_time_trace(depth=…, range=…, sample_rate=fs)` returns it (an `H(f)` is refused); `field.plot_impulse_response()` is the object form |
 | `plot_field(field, ax=None, …)` | ✓ | the workhorse — §2 |
-| `compare(fields, labels=None, ax=None, *, value=None)` | ✓ | overlay several 1-D sliced fields on one axes; `fields` is a list or a `{label: field}` dict, as for `compare_models` and `uacpy.metrics.field_statistics`, and all three drop `None` entries (a model that did not run); untitled, it is captioned with the coordinate its cuts share (`Depth = 49 m` for `at(depth=50.0)` on a 49 m grid row), as `plot_field` captions one cut |
+| `plot_source_depth_panels(field, *, env=None, ncols=None, title=None, figsize=None, fig=None, **kwargs)` | — | what `field.plot()` draws for a field over `source_depth` (a multi-depth run): one `plot_field` panel per source depth, titled by its depth, the source marked on each (depth, range) panel; `ncols` panels per row (up to 3 unset); `fig=` draws the grid into a subfigure; `**kwargs` go to `plot_field` for every panel |
+| `compare(fields, labels=None, ax=None, *, value=None)` | ✓ | overlay several 1-D sliced fields on one axes; `fields` is a list or a `{label: field}` dict, as for `compare_models` and `uacpy.metrics.field_statistics`, and all three drop `None` entries (a model that did not run); each cut is `plot_field`'s line view (a one-sample cut's marker, a time trace's envelope views, a signal-excess cut's SE = 0 dB line, drawn once; the detected ranges are shaded for one cut only); untitled, it is captioned with the coordinate its cuts share (`Depth = 49 m` for `at(depth=50.0)` on a 49 m grid row), as `plot_field` captions one cut |
 | `compare_models(fields, labels=None, *, env=None, seabed=None, ncols=None, contours=None, fig=None, **mpl_kw)` | — | side-by-side heatmap grid, one shared colourbar; `seabed='line'` draws each panel's seafloor as a line, as `plot_field` does; every field must be 2-D once its length-1 axes drop (1-D cuts go to `compare`); `fig=` draws into a `Figure`/`SubFigure` you lay out, `**mpl_kw` reaches every panel's `pcolormesh` |
 | `plot_field_difference(difference, ax=None, *, env=None, vmax=None, cmap=None)` | ✓ | the difference map `d = uacpy.metrics.tl_difference(field, reference)` (`field - reference` in dB; `d.plot()` is the same picture) on a diverging map (`RdBu_r` unless `cmap=` is given), symmetric about zero; positive where `field` reads higher (more loss for TL). The window is `[-vmax, +vmax]`, by default the data's span ±max\|Δ\| — the window `plot_field(d)` and `compare_models` give it too; `vmin=` is refused, as on `plot_signal_excess`; a cell with no difference (no energy, or no number, in either field: NaN) is drawn in the no-energy grey, not the neutral colour of agreement |
 | `plot_field_statistics(statistics, *, fig=None)` | — | the `FieldStatistics` `uacpy.metrics.field_statistics(fields, depth=…)` returns (`.plot()` is the same picture): two bars per field at one depth — its mean and, beside it, its standard deviation (separate bars, not error bars) — plus the pairwise RMS-difference matrix |
@@ -734,13 +747,13 @@ existing figure) and the three `draw_*` overlays; every entry takes
 |---|---|---|
 | `plot_rays(rays, ax=None, *, env=None, …)` | ✓ | the ray fan of a `Rays` result, coloured by boundary interaction; `rays.plot()` is the same picture |
 | `plot_arrivals(arrivals, ax=None, *, …)` | ✓ | amplitude-vs-delay stems of an `Arrivals` result; `arrivals.plot()` is the same picture |
-| `plot_mode_shapes(modes, ax=None, *, n_modes=None, mode_numbers=None, label=None, color=None, …)` | ✓ | the mode shapes ψ_m(z) as overlaid curves (`modes.plot()` is the same picture); `mode_numbers=` draws chosen modes, 1-based (`np.flatnonzero(mask) + 1` for the modes a criterion picks); `color=` paints a set one colour and `label=` gives it one legend entry, so two sets overlay on one `ax=` |
+| `plot_mode_shapes(modes, ax=None, *, n_modes=None, mode_numbers=None, label=None, color=None, …)` | ✓ | the mode shapes ψ_m(z) as overlaid curves (`modes.plot()` is the same picture); `mode_numbers=` draws chosen modes, 1-based (`np.flatnonzero(mask) + 1` for the modes a criterion picks); `color=` paints a set one colour and `label=` gives it one legend entry, so two sets overlay on one `ax=`; a mode that is not trapped (`modes.trapped` False, the continuous spectrum, JKPS §2.4.5.1) is dotted and labelled `(not trapped)`, and the seabed of the set's `modes.media` table is the dashed seafloor line |
 | `plot_mode_wavenumbers(modes, ax=None)` | ✓ | `Re(k_m)` vs mode index, with `Im(k_m)` when non-zero → [Kraken](../models/kraken.md) |
 | `plot_modes_heatmap(modes, ax=None, *, n_modes=None, mode_numbers=None, …)` | ✓ | ψ_m(z) as a (depth, mode index) image; chosen modes that do not run consecutively sit side by side, each column labelled with its number |
 | `plot_mode_speeds(modes, ax=None, *, seabed_sound_speed=None, …)` | ✓ | phase speed per mode index, plus group speed when the result carries it; the trapped/leaky boundary and count at the seabed speed the result records (`modes.media.halfspace_sound_speed`, counted by `modes.trapped`), or at `seabed_sound_speed` when given |
 | `plot_mode_attenuation(modes, ax=None, *, seabed_sound_speed=None, label=None, color=None, …)` | ✓ | modal attenuation `\|Im k_m\|` against phase speed, log-log, the seabed speed ruled (the result's, or `seabed_sound_speed`); `label=`/`color=`/`marker=` overlay a default and a `leaky_modes=True` set |
 | `plot_dispersion(dispersion, ax=None, *, n_modes=None, mode_numbers=None, …)` | ✓ | phase and group speed vs frequency — the dispersion diagram of the `ModeDispersion` `uacpy.Modes.dispersion(modes_by_frequency)` returns (`.plot()` is the same picture); the first 3 modes unless `n_modes=` or `mode_numbers=` (not both) says otherwise |
-| `plot_greens_function(greens_function, ax=None, *, frequency_index=0, depth=None, modes=None, dynamic_range_dB=60, …)` | ✓ | \|G(k_r, z)\| from a Scooter `.grn`; `modes=` marks the trapped eigenvalues on it |
+| `plot_greens_function(greens_function, ax=None, *, frequency_index=0, depth=None, modes=None, dynamic_range_dB=None, …)` | ✓ | \|G(k_r, z)\| from a Scooter `.grn`; `modes=` marks the trapped eigenvalues on it; the dB window is 60 dB under the panel peak unless `dynamic_range_dB=` says otherwise |
 | `plot_wavenumber_sampling(sampling, ax=None, *, …)` | ✓ | the k_r axis a Hankel transform is sampled on, with the wrap-around limit `rmax` implies: the `WavenumberSampling` record `acoustics.wavenumber_sampling(f, c_low=…, c_high=…, delta_k=…, rmax=…)` computes, whose `.plot()` is this call |
 | `plot_reflection_coefficient(rc, ax=None, *, value='magnitude', show_phase=None, mark_critical=None, label=None, color=None, …)` | ✓ | a `ReflectionCoefficient` (`rc.plot()` is the same picture): the line \|R\|(θ) of a narrowband table (`value='loss'` for `-20·log10\|R\|`, `value='phase'` for the phase in radians; `show_phase=True` overlays the phase on a twin axis; `mark_critical=True` rules the critical angle the table carries; `label=`/`color=`/line keywords overlay several tables), or the map \|R\|(θ, f) of a broadband one (`ReflectionCoefficient.stack([...], angles_deg=…)` builds it from one table per frequency) |
 | `plot_covariance(covariance, ax=None, *, …)` / `plot_replicas(replicas, ax=None, *, …)` | ✓ | a `Covariance` (CSDM image) / one element's replica magnitude over the candidate grid; each `.plot()` is the same picture |
@@ -759,13 +772,13 @@ draws the group speed only where the backend filled it — `krakenc` does,
 
 | Plotter | ax | Draws |
 |---|---|---|
-| `plot_mode_excitation(pattern, ax=None, *, show_array_factor=True, dynamic_range_dB=40.0)` | ✓ | the `ExcitationPattern` `modes.excitation_pattern(source, sound_speed=…)` (or `env=…`) returns — one of the two is required: the angle axis is measured against that speed, so the call refuses to default it; `.plot()` is the same picture. What a source array drives, both ways on one angle axis: a stem per mode at its grazing angle, height `|Σₙ wₙ·φₘ(zₙ)|` (the waveguide's answer — Medwin & Clay §11.3.1, *mode filters*), over the free-field pattern of the same array — its **array beam pattern** `P(θ)=f(θ)·A(θ)` when the elements are directional, the bare array factor `A(θ)` when not (Butler & Sherman §7.1.1). They agree while the pattern is symmetric in ±θ and part company once steering breaks it, which is why both are drawn |
+| `plot_mode_excitation(pattern, ax=None, *, show_array_factor=True, dynamic_range_dB=None)` (40 dB when unset) | ✓ | the `ExcitationPattern` `modes.excitation_pattern(source, sound_speed=…)` (or `env=…`) returns — one of the two is required: the angle axis is measured against that speed, so the call refuses to default it; `.plot()` is the same picture. What a source array drives, both ways on one angle axis: a stem per mode at its grazing angle, height `|Σₙ wₙ·φₘ(zₙ)|` (the waveguide's answer — Medwin & Clay §11.3.1, *mode filters*), over the free-field pattern of the same array — its **array beam pattern** `P(θ)=f(θ)·A(θ)` when the elements are directional, the bare array factor `A(θ)` when not (Butler & Sherman §7.1.1). They agree while the pattern is symmetric in ±θ and part company once steering breaks it, which is why both are drawn |
 | `plot_beam_pattern(pattern=None, ax=None, *, polar=True, mirror=False, fill=True, rmin=None)` | ✓ | the `.sbp` directivity table, on polar axes oriented like the field: 0° along increasing range, positive angles downward. `source.plot_beam_pattern()` is the object form; `None` draws the flat 0 dB circle Bellhop substitutes for an omni source |
-| `plot_beam_power(beams, *, ax=None, at=None, normalize=True, value='dB', label=None)` | ✓ | a scanned beam's power against **look** angle, from the `BeamformedField` that `beamform_field` returns; `beams.plot()` is the object form. The receive dual of `plot_beam_pattern` — that one is a *launch* fan and labels itself so. `at=` picks the point when the beamformer ran over a grid, or the bin when it ran over a band — an index, or coordinates such as `at={'range': 4000.0}` read off its `grid_coords`; the title names the point |
+| `plot_beam_power(beams, *, ax=None, at=None, reference='peak', value='dB', label=None)` | ✓ | a scanned beam's power against **look** angle, from the `BeamformedField` that `beamform_field` returns; `beams.plot()` is the object form. The receive dual of `plot_beam_pattern` — that one is a *launch* fan and labels itself so. `at=` picks the point when the beamformer ran over a grid, or the bin when it ran over a band — an index, or coordinates such as `at={'range': 4000.0}` read off its `grid_coords`; the title names the point |
 
 The polar orientation is not cosmetic. The `.sbp` angle axis *is* Bellhop's
-launch declination `alpha` — Bellhop's `check_beam_pattern_spans_the_fan`
-compares the two directly — and `ray2D(1)%t = [COS(alpha), SIN(alpha)]/c`
+launch declination `alpha` — a Bellhop run refuses, angle for angle, a
+pattern that does not span its `launch_angles_deg` fan — and `ray2D(1)%t = [COS(alpha), SIN(alpha)]/c`
 (`Bellhop/bellhop.f90:453`) over a depth axis that is positive downward sends
 `alpha > 0` deeper. A lobe drawn below the horizontal is therefore a lobe that
 ensonifies the water below the source in the TL image beside it.
@@ -800,7 +813,7 @@ against an omni one.
 | `plot_ssp(env_or_ssp, ax=None, *, depths=None, ranges=None, figsize=(5, 6), label=None, color=None, show_legend=None, …)` | ✓ | the sound-speed profile `c(z)`, one line per range column, from an `Environment`, a `SoundSpeedProfile`, or bare speeds (m/s) on `depths=` (and `ranges=` for a 2-D array); `ssp.plot()` is the object form |
 | `plot_range_profile(profile, ax=None, *, figsize=(10, 4), …)` | ✓ | a `Bathymetry` (axis down) or an `Altimetry` (axis up) against range; `bathymetry.plot()` is the object form |
 | `plot_bottom_properties(env, *, properties=None, n_ranges=240, n_depths=200, fig=None)` | — | small-multiples seabed cross-sections, one panel per property → [environment](environment.md) |
-| `uacpy.acoustics.bottom_loss_curve(material).plot(value='loss', ax=None, label=None, mark_critical=None, …)` (`plot_reflection_coefficient`) | ✓ | plane-wave bottom loss of a fluid seabed against grazing angle — a preset name, a property dict, a seabed carrier (`BoundaryProperties`, or an unlayered range-independent `Bottom` such as `env.bottom`); one call per seabed, overlaid through `ax=` and `label=` on one water (`bottom_loss_curve(..., water_sound_speed=…)`: the critical angle is the ratio of the two speeds). `mark_critical=True` rules the critical angle the table carries, in the line's colour; a seabed slower than the water has none and gets no rule |
+| `uacpy.acoustics.bottom_loss_curve(material).plot(value='loss', ax=None, label=None, mark_critical=None, …)` (`plot_reflection_coefficient`) | ✓ | plane-wave bottom loss of a seabed against grazing angle — fluid, or elastic when it carries a shear speed (every preset by default; `from_preset(name, elastic=False)` for the fluid curve) — a preset name, a property dict, a seabed carrier (`BoundaryProperties`, or an unlayered range-independent `Bottom` such as `env.bottom`); one call per seabed, overlaid through `ax=` and `label=` on one water (`bottom_loss_curve(..., water_sound_speed=…)`: the critical angle is the ratio of the two speeds). `mark_critical=True` rules the critical angle the table carries, in the line's colour; a seabed slower than the water has none and gets no rule |
 | `plot_absorption(coefficient, ax=None, *, frequencies=None, depths=None, label=None, title=None, …)` | ✓ | draws an `AbsorptionCoefficient`, or a bare dB/km array on `frequencies=` (and `depths=`): α(f) log-log, or α(f, z) as a heatmap. A law is refused — evaluate it first. `Thorp().table(f).plot()` is the object form |
 
 ### Maps
@@ -809,7 +822,7 @@ against an omni one.
 |---|---|---|
 | `plot_bathymetry_map(grid, *, ax=None, …)` or `plot_bathymetry_map(lats, lons, depth, ax=None, *, transect=None, relief=True, …)` | ✓ | a fetched bathymetry grid as a geographic map; a `BathyGrid` passed whole credits its own source, and `grid.plot()` is this call → [external data](data.md) |
 | `plot_overview(env, map_data, *, tl=None, source=None, receiver=None, sea_ice=None, fig=None, …)` | — | one-call composite: map + TL + environment cross-section; `sea_ice=` a concentration 0–1 (uniform along the section) or the `AlongTrack` `fetch_sea_ice_concentration_transect` returns |
-| `plot_sea_ice_map(grid, ax=None, *, transect=None, …)` | ✓ | sea-ice concentration on a polar map: `grid` is the `SeaIceGrid` `sea_ice_grid(month, hemi=…)` returns, whose hemisphere places the graticule, transect and zoom on its NSIDC cells; it credits its own `provenance`, and `grid.plot()` is this call → [external data](data.md) |
+| `plot_sea_ice_map(grid, ax=None, *, transect=None, …)` | ✓ | sea-ice concentration on a polar map: `grid` is the `SeaIceGrid` `fetch_sea_ice_grid(month, hemi=…)` returns, whose hemisphere places the graticule, transect and zoom on its NSIDC cells; it credits its own `provenance`, and `grid.plot()` is this call → [external data](data.md) |
 
 Every map above draws land from the same source, and the two calls behind it
 are public so a map of your own can use it. They live on `uacpy.visualization`
@@ -831,24 +844,24 @@ Every one consumes the output of the same-named routine in
 
 | Plotter | ax | Consumes |
 |---|---|---|
-| `plot_waveform(signal, sample_rate, ax=None, *, value='pressure', t0=0.0, time_unit='s', …)` | ✓ | a bare 1-D waveform and its rate — the elementary time-domain view. `value='envelope'` draws `acoustic_signal.envelope` of the signal handed in (the plotter calls the public transform; call it yourself for the numbers) and `'envelope_dB'` the same in decibels, floored `dynamic_range_dB` (default 60) below its reference because `20·log10` of a silence is `-inf`. `t0` states the first sample's time, which a bare array cannot carry and a `Field` over `{'time'}` does. Overlay by handing the axis back. A gridded result plots itself instead — `Field({'time'}).plot()`, and `.plot(value='envelope')` / `'envelope_dB'` on one trace |
+| `plot_waveform(signal, sample_rate, ax=None, *, value='real', t_start=0.0, reference='peak', time_unit='s', …)` | ✓ | a bare 1-D waveform and its rate — the elementary time-domain view. `value='envelope'` draws `acoustic_signal.envelope` of the signal handed in (the plotter calls the public transform; call it yourself for the numbers) and `'envelope_dB'` the same in decibels — re the trace's peak with `reference='peak'` (default), the absolute level re 1 µPa with `reference=None`, or re a positive amplitude given as a number — floored `dynamic_range_dB` (default 60) below the trace's peak level because `20·log10` of a silence is `-inf`. `t_start` states the first sample's time, which a bare array cannot carry and a `Field` over `{'time'}` does. Overlay by handing the axis back. A gridded result plots itself instead — `Field({'time'}).plot()`, and `.plot(value='envelope')` / `'envelope_dB'` on one trace |
 | `plot_psd(frequencies, psd_linear, ax=None, *, ref=1e-6, freq_scale='log', …)` | ✓ | a `SpectralEstimate` from `welch` or `constant_q` — the spectrum in dB, labelled from its own scaling (also `.plot()`) |
-| `plot_ppsd(result, ax=None, …)` | ✓ | a `ProbabilisticSpectralEstimate` from `probabilistic_welch`, `probabilistic_sound_exposure` or `probabilistic_constant_q` — 2-D histogram of levels on a log frequency axis, the title naming a constant-Q estimate (also `.plot()`) |
+| `plot_ppsd(result, ax=None, *, statistics=('mean', 'std'), …)` | ✓ | a `ProbabilisticSpectralEstimate` from `probabilistic_welch`, `probabilistic_sound_exposure` or `probabilistic_constant_q` — 2-D histogram of levels on a log frequency axis (`statistics=` the mean / ±STD lines over it, `()` none), the title naming a constant-Q estimate (also `.plot()`) |
 | `plot_band_levels(result, *, ax=None, …)` or `plot_band_levels(centers, levels_dB, ax=None, *, lower=None, upper=None, ref=None, band_type=None, ymin=None, ymax=None, …)` | ✓ | band levels as bars, each spanning its band's edges on a log frequency axis, the level window fitted to the bars (as `plot_psd`'s): a `BandLevels` (`band_levels`; levels in dB re `ref`², its edges, `ref` and `band_type`), a banded `SpectralEstimate` (`sound_exposure`; Pa² band power converted to dB re `ref`², labelled from its scaling — SEL, band power, band density), or arrays in dB with `lower=`/`upper=` edges; each record's `.plot()` is this call |
-| `plot_spectrogram(frequencies, times, Sxx, ax=None, *, freq_min=1, vmin=None, vmax=None, dynamic_range_dB=60.0, cmap='viridis', …)` | ✓ | `spectrogram`; `freq_min`/`freq_max` bound the frequency axis, `vmin`/`vmax` the level (colour) window, by default the panel's peak and 60 dB below it; drawn as an antialiased image, which blends every frequency row into the pixel row it shares, so a one-bin tonal stays visible when thousands of rows share a few hundred pixels (`freq_max=` or a taller figure shows it at its own level); an unevenly spaced grid is drawn as a mesh; `reference='peak'` draws the level in dB re the panel's peak (0 dB at the top of the window), for comparing shapes rather than levels |
+| `plot_spectrogram(frequencies, times, Sxx, ax=None, *, freq_min=1, vmin=None, vmax=None, dynamic_range_dB=None, cmap=None, …)` (60 dB, viridis when unset) | ✓ | `spectrogram`; `freq_min`/`freq_max` bound the frequency axis, `vmin`/`vmax` the level (colour) window, by default the panel's peak and 60 dB below it; drawn as an antialiased image, which blends every frequency row into the pixel row it shares, so a one-bin tonal stays visible when thousands of rows share a few hundred pixels (`freq_max=` or a taller figure shows it at its own level); an unevenly spaced grid is drawn as a mesh; `reference='peak'` draws the level in dB re the panel's peak (0 dB at the top of the window), for comparing shapes rather than levels |
 | `plot_constant_q_transform(frequencies, coefficients, ax=None, *, label=None, …)` | ✓ | `constant_q_transform` — one frame's \|X_cq\|, linear |
-| `plot_constant_q_spectrogram(frequencies, times, power, ax=None, *, scaling=None, …)` | ✓ | `constant_q_spectrogram` (log frequency) |
+| `plot_constant_q_spectrogram(frequencies, times, power, ax=None, *, scaling=None, reference=None, …)` | ✓ | `constant_q_spectrogram` (log frequency); `reference='peak'` draws dB re the panel's peak, as on `plot_spectrogram` |
 | `plot_cwt(result, *, ax=None, reference=None, dynamic_range_dB=None, …)` or `plot_cwt(frequencies, W, sample_rate, ax=None, …)` | ✓ | `cwt` — scalogram \|W\| on the result's own `times`; `reference='peak'` draws it in dB re its peak on a `dynamic_range_dB` (default 60) window |
 | `plot_wigner_ville(frequencies, times, W, ax=None, …)` | ✓ | `wigner_ville` |
-| `plot_cepstrum(c, ax=None, *, sample_rate=None, …)` | ✓ | a `Cepstrum` on its own quefrencies, a `ComplexCepstrum`, or a bare cepstrum array vs quefrency |
-| `plot_fk(frequencies, wavenumbers, power, ax=None, *, scaling=None, wavenumber_unit='rad/m', sound_speed=None, …)` | ✓ | `fk_transform` — f-k panel in dB, labelled from the result's scaling: `plot_fk(result)` draws a density (`scaling='density'`) as PSD in Pa²·m/(Hz·rad), or Pa²·m/Hz with `wavenumber_unit='cycles/m'` (axis `ν = k/2π`, panel ×2π), and the raw `|FK|²` as unnormalised power; bare arrays need `scaling='density'` or `'raw'`, and a `scaling=` that contradicts the result raises; the colour window autoscales, or spans `dynamic_range_dB` below the peak when given; `reference='peak'` draws dB re the panel's peak (window 60 dB unless `dynamic_range_dB=`) |
+| `plot_cepstrum(cepstrum, ax=None, *, sample_rate=None, …)` | ✓ | a `Cepstrum` on its own quefrencies, a `ComplexCepstrum`, or a bare cepstrum array vs quefrency |
+| `plot_fk(frequencies, wavenumbers, power, ax=None, *, scaling=None, wavenumber_unit='rad/m', sound_speed=None, …)` | ✓ | `fk_transform` — f-k panel in dB, labelled from the result's scaling: `plot_fk(result)` draws a density (`scaling='density'`) as PSD in Pa²·m/(Hz·rad), or Pa²·m/Hz with `wavenumber_unit='cycles/m'` (axis `ν = k/2π`, panel ×2π), and the raw `|FK|²` as unnormalised power; bare arrays need `scaling='density'` or `'raw'`, and a `scaling=` that contradicts the result raises; the colour window spans `dynamic_range_dB` (60 dB unless given) below the panel's peak, as the spectrogram's does; `reference='peak'` draws dB re the panel's peak on the same window |
 | `plot_taup(slownesses, taus, taup, ax=None, *, sound_speed=None, …)` | ✓ | `taup_transform` |
 | `plot_radon(moveout, taus, R, ax=None, *, kind=None, …)` | ✓ | `radon_transform`; `kind` (`'parabolic'`/`'hyperbolic'`) names and scales the moveout axis, read from a `RadonResult`; bare arrays need `kind=`, anything else is refused, and the linear (slant-stack) panel is `plot_taup`'s |
 | `draw_sound_cone(ax, freq_max, k_max, sound_speed, *, wavenumber_unit='rad/m', …)` | overlay | the `f = c·k/2π` cone on an f-k axis (`f = c·ν` over cycles/m) |
 | `draw_slowness_line(ax, tau_max, sound_speed, …)` | overlay | `p = ±1/c` on a τ-p axis |
-| `plot_ambiguity(delays, doppler_shifts, chi, ax=None, *, value='magnitude', dynamic_range_dB=None, …)` | ✓ | `ambiguity_function` — range-Doppler surface; `value='dB'` shows it re its peak, where the sidelobes are, down to `dynamic_range_dB` (40 when unset) |
-| `plot_matched_field(field, ax=None, *, dynamic_range_dB=20, true_position=None, …)` | ✓ | the ambiguity `Field` a matched-field processor returns (`sonar.bartlett` / `sonar.mvdr` over a `replica_bank`, `Covariance.bartlett` / `.mvdr`, or `ambiguity_field`), already in dB re its peak. Draws one (depth, range) or (depth, x) plane: select a frequency or `y` plane with `field.at(...)` when either axis holds more than one value. Such a surface's `.plot()` draws here too; `env=` draws the seabed, and the colour window is `dynamic_range_dB=` (not `vmin=`/`vmax=`) |
-| `plot_beam_power(angles_deg, power, ax=None, *, value='dB', normalize=True, label=None, …)` | ✓ | a Bartlett / MVDR / MUSIC angular spectrum as arrays, the same plotter as a `BeamformedField`'s → [arrays](arrays.md) |
+| `plot_ambiguity(delays, doppler_shifts, chi, ax=None, *, reference=None, dynamic_range_dB=None, …)` | ✓ | `ambiguity_function` — range-Doppler surface, linear `|χ|`; `reference='peak'` shows it in dB re its peak, where the sidelobes are, down to `dynamic_range_dB` (40 when unset) |
+| `plot_matched_field(field, ax=None, *, dynamic_range_dB=None, true_position=None, …)` (20 dB when unset) | ✓ | the ambiguity `Field` a matched-field processor returns (`sonar.bartlett` / `sonar.mvdr` over a `replica_bank`, `Covariance.bartlett` / `.mvdr`, or `ambiguity_field`), already in dB re its peak. Draws one (depth, range) or (depth, x) plane: select a frequency or `y` plane with `field.at(...)` when either axis holds more than one value. Such a surface's `.plot()` draws here too; `env=` draws the seabed, and the colour window is `dynamic_range_dB=` (not `vmin=`/`vmax=`) |
+| `plot_beam_power(angles_deg, power, ax=None, *, reference='peak', value='dB', label=None, …)` | ✓ | a Bartlett / MVDR / MUSIC angular spectrum as arrays, the same plotter as a `BeamformedField`'s → [arrays](arrays.md) |
 | `plot_frf(result, *, ax=None, …)` or `plot_frf(frequencies, tf, ax=None, *, label=None, ymin=None, ymax=None, …)` | 2-tuple | an `FRFResult` (`.plot()` draws through it) — magnitude (dB, autoscaled unless `ymin=`/`ymax=`, a null on a floor `dynamic_range_dB` — 120 dB unless given — below the peak) over phase (radians, wrapped) on a log frequency axis, captioned "Frequency response" in an (8, 6) figure: `plot_transfer_function`'s convention |
 | `plot_coherence(result, *, ax=None, …)` or `plot_coherence(frequencies, coherence, ax=None, …)` | ✓ | a `frf_welch` result's `.coherence` vs frequency |
 | `plot_lsfir_diagnostics(result, *, fig=None, …)` or `plot_lsfir_diagnostics(information_matrix, information_vector, impulse_response, …)` | — | an `lsfir` result's `.information_matrix`, `.information_vector`, `.impulse_response`; `fig=` draws the three panels into a figure of yours |
@@ -860,13 +873,14 @@ Every one consumes the output of the same-named routine in
 | Plotter | ax | Draws |
 |---|---|---|
 | `plot_channel(taps, *, ax=None, …)` or `plot_channel(h, sample_rate, ax=None, *, delays=None, …)` | ✓ | \|h[n]\| against delay (`taps.plot()` is the same picture). From a `ChannelTaps` the delay axis is its `delays`; bare arrays without `delays` get `arange(n)/fs`, which is right only for taps referenced to their own first sample |
+| `plot_delay_profile(delays, powers, ax=None, *, energy_span=None, …)` | ✓ | a power delay profile, one stem of power per arrival against delay (ms), the input of `acoustic_signal.rms_delay_spread` / `energy_support` / `coherence_bandwidth` / `channel_regime`; `energy_span=` (s) shades a span you computed, from the first arrival, as `energy_support` measures it |
 | `plot_channel_response(response, *, ax=None, dynamic_range_dB=None, …)` or `plot_channel_response(frequencies, response, …)` | ✓ | \|H(f)\| in dB, two-sided about 0 Hz, of the `ChannelResponse` `acoustic_signal.channel_response(h, fs)` (or `channel_response(taps)`, at `symbol_rate × sps`) returns; `.plot()` is the same picture; a null is drawn on a floor `dynamic_range_dB` (120 dB) below the peak |
 | `plot_subcarriers(response, ax=None, *, dynamic_range_dB=None, …)` | ✓ | channel magnitude `\|H[k]\|` (dB) across the OFDM subcarriers, of the response `uacpy.comms.subcarrier_response(channel, n_subcarriers)` returns (or a channel estimate), unshifted so `k` is the subcarrier index |
 | `plot_constellation(constellation, ax=None, *, scheme='', annotate=True, …)` | ✓ | the ideal Gray-labelled constellation |
 | `plot_received_symbols(symbols, ax=None, *, ideal=None, …)` | ✓ | received symbols, optionally over the ideal points |
-| `plot_eye_diagram(signal, samples_per_symbol, ax=None, *, n_symbols=2, …)` | ✓ | overlaid symbol windows |
+| `plot_eye_diagram(signal, sps, ax=None, *, n_symbols=2, …)` | ✓ | overlaid symbol windows |
 | `plot_convergence(mse, ax=None, *, label=None, …)` | ✓ | equaliser learning curve (MSE vs symbol, dB) |
-| `plot_sync_metric(metric, ax=None, *, threshold=None, …)` | ✓ | synchronisation metric vs sample index |
+| `plot_sync_metric(metric, ax=None, *, threshold=None, …)` | ✓ | synchronisation metric vs sample index, or the `JanusDetection` `comms.janus_detect` returns, its GO-CFAR statistic against its own time axis (s) |
 | `plot_doppler_ambiguity(estimate, ax=None, …)` | ✓ | peak correlation vs Doppler scale of a `DopplerEstimate`, its `best_scale` marked |
 | `plot_ber_curve(curve, *, ax=None, …)` or `plot_ber_curve(ebn0_dB, ber_measured, ax=None, *, n_bits=None, …)` | ✓ | measured BER vs Eb/N0 (a `BerCurve` passed whole supplies its `n_bits`), or a `BerTheory` from `comms.ber_theory_curve(scheme, ebn0_dB)` as a dashed black line; each `.plot()` is the same call, and `ax=` overlays them. A zero-error point measured no BER and is not drawn on the line; with `n_bits=` it is a hollow ▽ at `1/n_bits`, the smallest rate that run resolves. With a theory line on the axes, the BER axis stops one decade below the lowest rate any measured curve there resolved |
 
@@ -876,8 +890,10 @@ Every one consumes the output of the same-named routine in
 |---|---|---|
 | `plot_wenz(wenz, ax=None, *, show_components=True, …)` | ✓ | a Wenz ambient-noise spectrum and its components → [noise](noise.md) |
 | `plot_weighting(frequencies, weighting_dB, ax=None, *, label=None, ymin=-40.0, ymax=5.0, …)` | ✓ | a marine-mammal auditory weighting curve, the values `uacpy.noise.auditory_weighting(f, group)` returns; `ax=` overlays several groups; `ymin=-120` shows the high-frequency groups' whole fall-off |
-| `plot_source_level(frequencies, level_dB, ax=None, *, label=None, …)` | ✓ | a ship source-level spectrum |
+| `plot_source_level(frequencies, level_dB, ax=None, *, scaling='band', label=None, …)` | ✓ | a ship source-level spectrum: band levels (dB re 1 µPa² m² on band centres), or `scaling='density'` a spectral density (dB re 1 µPa² m²/Hz) such as `ship_source_level_wales_heitmeyer`'s |
 | `plot_roc(curve, *, ax=None, label=None, …)` or `plot_roc(pfa, pd, ax=None, …)` | ✓ | the `RocCurve` `uacpy.sonar.roc_curve(d)` returns (`.plot()` is the same picture; the line is labelled by its deflection), `P_D` vs log `P_F`; `ax=` overlays several → [sonar](sonar.md) |
+| `plot_sonar_budget(ranges, *, echo_level_dB=None, reverberation_level_dB=None, noise_background_dB=None, ax=None, …)` | ✓ | the active sonar equation's terms against range (km): the echo level, the reverberation (one array, or a `{label: levels}` mapping of components) and the noise background `NL − DI` dashed, each one level per range or one number, flat with range; it draws what it is handed (no sum, crossover or excess), on a "Level (dB)" axis whose band reference is the budget's → [sonar](sonar.md) |
+| `plot_scattering_strength(grazing_deg, strength_dB, ax=None, *, label=None, …)` | ✓ | a boundary scattering law (`sonar.lambert_bottom`, `apl_uw_bottom_backscatter`, `chapman_harris_surface`) against grazing angle; `label=` overlays several → [sonar](sonar.md) |
 | `plot_cumulative_exposure(exposure, ax=None, *, criterion_dB=None, criterion_label=None, label=None, …)` | ✓ | the running SEL of a record against time, the `CumulativeExposure` `uacpy.acoustics.cumulative_sound_exposure_level` returns (`.plot()` is the same picture); `criterion_dB=` rules an exposure criterion, crossed where the curve meets it |
 
 ---

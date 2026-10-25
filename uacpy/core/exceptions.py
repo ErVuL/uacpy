@@ -197,7 +197,8 @@ class InvalidDepthError(UACPYError):
                    f"reaches: the seafloor, or the bottom of the modelled "
                    f"sediment for a solver that computes the field in the "
                    f"sediment")
-        remediation = f"Set {context.lower()} depth to ≤ {depth_max:g} m"
+        remediation = (f"Set {context.lower()} depth to ≤ {depth_max:g} m, "
+                       f"or check env.bathymetry (depths in metres).")
         super().__init__(message, remediation)
         self.depth = depth
         self.depth_max = depth_max

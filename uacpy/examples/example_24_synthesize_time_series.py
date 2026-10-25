@@ -22,8 +22,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 
 env = uacpy.Environment(
     name='Pekeris', bathymetry=100.0, ssp=1500.0,
-    bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                    sound_speed=1700.0, density=1.5,
+    bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
                                     attenuation=0.5))
 f_center = 200.0
 source = uacpy.Source(depths=20.0, frequencies=f_center)

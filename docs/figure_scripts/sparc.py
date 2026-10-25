@@ -71,9 +71,9 @@ def single_trace():
     trace.plot(ax=axes[0])
     axes[0].set_title('p(t) at (800 m, 50 m)', fontweight='bold', fontsize=11)
 
-    S_H = trace.to_transfer_function(band=(0.0, 700.0))
-    freqs, spectrum = S_H.coords['frequency'], S_H.data.ravel()
-    axes[1].semilogy(freqs, np.abs(spectrum) + 1e-30, linewidth=1.0)
+    received = trace.to_transfer_function(band=(0.0, 700.0))
+    received.plot(ax=axes[1], value='magnitude', linewidth=1.0)
+    axes[1].set_yscale('log')
     band = p.run_settings.engine
     for edge, label in ((band.freq_min, f'freq_min = {band.freq_min:g} Hz'),
                         (band.freq_max, f'freq_max = {band.freq_max:g} Hz')):
@@ -82,9 +82,6 @@ def single_trace():
                          xytext=(4, -12), textcoords='offset points',
                          color='crimson', fontsize=9)
     axes[1].set_xlim(0.0, 700.0)
-    axes[1].set_xlabel('Frequency (Hz)')
-    axes[1].set_ylabel('|S·H| (Pa·s)')
-    axes[1].grid(True, alpha=0.3)
     axes[1].set_title('and its spectrum — freq_min / freq_max bound the wavenumbers '
                       'marched', fontweight='bold', fontsize=11)
     fig.suptitle('SPARC — the received pulse and the pulse band',

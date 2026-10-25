@@ -444,11 +444,15 @@ class LaunchContext(NamedTuple):
     benign_fatals : tuple of str
         The ERROUT messages the engine's traits call benign
         (``spec.traits.benign_fortran_fatals``).
+    prt_line_notes : tuple of (str, str)
+        The notes the engine's traits add to its ``.prt`` warning lines
+        (``spec.traits.prt_line_notes``).
     """
     model_name: str
     run: Callable
     log: Optional[Callable] = None
     benign_fatals: Tuple[str, ...] = ()
+    prt_line_notes: Tuple[Tuple[str, str], ...] = ()
 
 
 def run_launch(context: LaunchContext, launch: Launch):
@@ -494,7 +498,8 @@ def prt_launch(context: LaunchContext, cmd, work_dir, base_name, *,
                                base_name, benign=context.benign_fatals)
 
     def warned(result):
-        warn_on_prt_warnings(context.model_name, work_dir, base_name)
+        warn_on_prt_warnings(context.model_name, work_dir, base_name,
+                             notes=context.prt_line_notes)
 
     return Launch(
         argv=tuple(cmd), cwd=work_dir, env=env, timeout=timeout,
@@ -682,28 +687,21 @@ def terminate_process_group(proc) -> None:
                 pipe.close()
 
 
-#: Notes appended to a forwarded ``.prt`` line: what uacpy's result does
-#: with it, or what the binary's source does next. ``ReadSzRz``
-#: (``misc/SourceReceiverPositions.f90:135-138``) moves a receiver below the
-#: deck's bottom boundary onto it, and Bellhop and Scooter, the binaries that
-#: print it, return NaN at receivers below that boundary
-#: (``mask_unresolvable_depths``: the seafloor on Bellhop, the deepest
-#: sediment interface on Scooter), not the moved receiver's field. After an
-#: inverse iteration that does not converge, KRAKEN and KRAKENC zero the
-#: mode's eigenvector and keep its root (``kraken.f90:665-668``,
-#: ``krakenc.f90:708-711``).
-_PRT_LINE_NOTES = {
-    'Receiver below or too near the bottom bdry has been moved up':
-        ' [uacpy returns NaN at receivers below the deck\'s bottom boundary '
-        '(the deepest interface it carries), not the moved receiver\'s '
-        'field]',
-    'Inverse iteration failed to converge':
-        ' [the binary zeroes this mode\'s shape and keeps its root, so the '
-        'mode adds nothing to the field; docs/models/kraken.md §7]',
-}
+#: The note an Acoustics-Toolbox engine adds to the ``.prt`` line of the
+#: shared ``ReadSzRz`` (``misc/SourceReceiverPositions.f90:135-138``), which
+#: moves a receiver below the deck's bottom boundary onto it: the engines
+#: return NaN at receivers below that boundary (``mask_unresolvable_depths``:
+#: the seafloor on Bellhop, the deepest sediment interface on Scooter), not
+#: the moved receiver's field. The AT engines that read receivers list it in
+#: their ``spec.traits.prt_line_notes``.
+AT_RECEIVER_MOVED_NOTE = (
+    'Receiver below or too near the bottom bdry has been moved up',
+    ' [uacpy returns NaN at receivers below the deck\'s bottom boundary '
+    '(the deepest interface it carries), not the moved receiver\'s field]')
 
 
-def warn_on_prt_warnings(model_name: str, work_dir, base_name) -> None:
+def warn_on_prt_warnings(model_name: str, work_dir, base_name, *,
+                         notes=()) -> None:
     """Surface the binary's own non-fatal ``Warning in ...`` lines.
 
     The AT binaries write both fatals and *non-fatal* diagnoses to the
@@ -717,8 +715,8 @@ def warn_on_prt_warnings(model_name: str, work_dir, base_name) -> None:
     verbatim rather than reinterpreted, with the ``mode = N`` line KRAKEN
     and KRAKENC write just before a warning about one mode
     (``krakenc.f90:709-710``); a line uacpy's handling overrides, or one
-    whose consequence the source states, carries a note
-    (:data:`_PRT_LINE_NOTES`).
+    whose consequence the source states, carries the note ``notes`` (the
+    engine's ``spec.traits.prt_line_notes``) pairs with it.
     """
     text = _read_prt_if_present(Path(work_dir) / f"{base_name}.prt", tail_bytes=200000)
     if not text:
@@ -732,8 +730,7 @@ def warn_on_prt_warnings(model_name: str, work_dir, base_name) -> None:
                 line = f"{line} ({' '.join(previous.split())})"
             if line not in seen:
                 seen.add(line)
-                lines.append(line + next((note for key, note
-                                          in _PRT_LINE_NOTES.items()
+                lines.append(line + next((note for key, note in notes
                                           if key in line), ''))
         if line:
             previous = line

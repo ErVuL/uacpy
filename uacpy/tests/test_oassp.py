@@ -23,7 +23,7 @@ from uacpy.core.exceptions import (
     ConfigurationError, ModelExecutionError, NumericsWarning,
     UnsupportedFeatureError, ValidityWarning,
 )
-from uacpy.models.oases._common import _reject_wavenumber_overrun
+from uacpy.models.oases._programs import _reject_wavenumber_overrun
 from uacpy.models.oases._sampling import (
     _oassp_wavenumber_count, _oassp_wavenumber_sampling,
 )
@@ -90,7 +90,7 @@ def _write(tmp_path, env=None, receiver=None, **kwargs):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# W3 — deck structure, parsed back off disk
+# Deck structure, parsed back off disk
 # ─────────────────────────────────────────────────────────────────────────────
 
 class TestDeckStructure:
@@ -194,7 +194,7 @@ class TestDeckStructure:
 class TestWriterGuards:
 
     def test_unknown_option_letter_raises(self, tmp_path):
-        # G9: OASSP's GETOPT closes with an empty ELSE (unoassp30.f:1050-1051),
+        # OASSP's GETOPT closes with an empty ELSE (unoassp30.f:1050-1051),
         # so a typo'd letter produces no diagnostic anywhere.
         with pytest.raises(ConfigurationError,
                            match="are not option letters this binary tests"):
@@ -217,7 +217,7 @@ class TestWriterGuards:
         beside 'K' write a valid OASSP deck, which the public writer writes;
         the OASSP model refuses them, its .trf being one uacpy cannot read
         back as one pressure."""
-        from uacpy.models.oases._common import _reject_unreadable_trf_options
+        from uacpy.models.oases._programs import _reject_unreadable_trf_options
         lines = _write(tmp_path, options=f'K J s {letter}')
         assert letter in lines[1]
         with pytest.raises(ConfigurationError,
@@ -243,7 +243,7 @@ class TestWriterGuards:
                 run_mode=RunMode.BROADBAND)
 
     def test_volume_scattering_is_refused_by_name(self, tmp_path):
-        # D2: a negative CL is OASES' switch to the twelve-token record
+        # A negative CL is OASES' switch to the twelve-token record
         # (oaseun31.f:76-90); SKW / M / RMS / GAM have no carrier field.
         with pytest.raises(UnsupportedFeatureError,
                            match='does not support: volume scattering') as exc:
@@ -263,13 +263,13 @@ class TestWriterGuards:
     @pytest.mark.parametrize('exponent', [1.2, 1.5, float('inf')])
     def test_spectral_exponent_below_the_integrability_bound_raises(
             self, tmp_path, exponent):
-        # G10: oassp.tex:356-362 — the power spectrum is not integrable; an
+        # oassp.tex:356-362: the power spectrum is not integrable; an
         # infinite exponent is no exponent the deck can carry.
         with pytest.raises(ConfigurationError, match="spectral_exponent"):
             _write(tmp_path, spectral_exponent=exponent)
 
     def test_smooth_interface_raises(self, tmp_path):
-        # G3: pow = |ROUGH(INTFCE)| comes from this deck (unoassp30.f:601,
+        # pow = |ROUGH(INTFCE)| comes from this deck (unoassp30.f:601,
         # :613), and SCTRHS skips ROUGH2 < 1e-10 in the producer
         # (oaseun31.f:2310), so the whole chain returns zero.
         with pytest.raises(ConfigurationError, match="nothing to scatter"):
@@ -294,7 +294,7 @@ class TestWriterGuards:
             _write(tmp_path, receiver=rcv)
 
     def test_c_high_without_plane_geometry_warns(self, tmp_path):
-        # G12: unoassp30.f:205-217 forces CMAXIN = 1e12 in cylindrical
+        # unoassp30.f:205-217 forces CMAXIN = 1e12 in cylindrical
         # geometry, so the deck's value never reaches the integration.
         with pytest.warns(UserWarning, match="Full Hankel"):
             _write(tmp_path, c_high=1.0e5)
@@ -427,6 +427,25 @@ class TestScatteringOptionContracts:
             uacpy.OASSP(correlation_length=10.0, multiple_scattering=True)
 
     @pytest.mark.requires_oases
+    @pytest.mark.parametrize('options, noticed', [('K J s p', True),
+                                                  ('K J s', False)])
+    def test_a_raw_rescattering_letter_is_noticed_as_unused(
+            self, options, noticed):
+        # A raw 'p' reaches the deck as given; oassp2 then zeroes ROUGH2
+        # whatever RESCAT holds (oasvun31.f:76-80 and three siblings), so the
+        # run says the letter is not used, and a line without it says nothing.
+        with recorded_warnings() as caught:
+            uacpy.OASSP(correlation_length=5.0, options=options,
+                        n_time_samples=256, freq_min=400.0, freq_max=600.0,
+                        verbose=False).run_settings(
+                _env(), _source(), _receiver(n_depths=2))
+        hits = [w for w in caught
+                if "option 'p' (re-scattering) is not used" in str(w.message)]
+        assert bool(hits) is noticed
+        assert all(issubclass(w.category, uacpy.FallbackWarning)
+                   for w in hits)
+
+    @pytest.mark.requires_oases
     def test_oass_honours_multiple_scattering(self):
         # The discriminating counterpart — the asymmetry is real, not a
         # blanket refusal. oassun26.f:491, :685, :901 all test .not.rescat.
@@ -485,7 +504,7 @@ class TestModelConfiguration:
                         roughness_spectrum='goff-jordan')
 
     def test_mean_field_is_exclusive_with_the_fft_grid_knobs(self):
-        # G11: OASSP reads NT/FR1/FR2/DT back out of the .rhs, so a value set
+        # OASSP reads NT/FR1/FR2/DT back out of the .rhs, so a value set
         # here and a mean field that disagrees cannot both be honoured.
         with pytest.raises(ConfigurationError, match="mean_field"):
             uacpy.OASSP(correlation_length=5.0, n_time_samples=256,
@@ -777,7 +796,7 @@ class TestChain:
 
     def test_broadband_returns_the_scattered_field_on_the_mean_fields_grid(
             self, tmp_path):
-        # R7: whatever band was asked for, the .trf's frequency axis is the
+        # Whatever band was asked for, the .trf's frequency axis is the
         # mean field's, because OASSP substitutes Block VIII from the .rhs
         # (unoassp30.f:181-188). Asking for the substitution to be a no-op is
         # the whole point of reading the header back.
@@ -886,7 +905,7 @@ class TestChain:
                     if 'Full Hankel' in str(w.message)]) == 1
 
     def test_realization_is_reproducible_and_distinct(self, tmp_path):
-        # R5/R6. unoassp30.f:535 ISEED = -123 - msft_0.
+        # The seed: unoassp30.f:535 ISEED = -123 - msft_0.
         a = _run(realization=0)
         b = _run(realization=0)
         c = _run(realization=1)
@@ -906,7 +925,7 @@ class TestChain:
         assert np.all(np.isfinite(result.data))
 
     def test_work_dir_hygiene(self, tmp_path):
-        # R8: no fort.68/69/70/71/85, no dum.dum, no .045/.046 survive a
+        # No fort.68/69/70/71/85, no dum.dum, no .045/.046 survive a
         # cleanup=True run, and the user's own files do.
         keep = tmp_path / 'keepme.txt'
         keep.write_text('x')
@@ -1166,13 +1185,15 @@ class TestRoughnessBranchWavenumberBound:
     def test_the_crashing_grid_is_refused_before_launch(self, tmp_path):
         text, rcv = self._deck(tmp_path, np.linspace(500.0, 3000.0, 3))
         with pytest.raises(ConfigurationError, match='4216') as err:
-            _reject_roughness_wavenumber_overflow(text, rcv)
+            _reject_roughness_wavenumber_overflow(
+                text, rcv, shorter_record='fewer n_time_samples')
         assert 'n_wavenumbers=4096' in str(err.value.remediation)
 
     @pytest.mark.requires_oases
     def test_the_running_grid_passes(self, tmp_path):
         text, rcv = self._deck(tmp_path, [500.0, 1000.0, 1500.0])
-        _reject_roughness_wavenumber_overflow(text, rcv)
+        _reject_roughness_wavenumber_overflow(
+                text, rcv, shorter_record='fewer n_time_samples')
 
     @pytest.mark.requires_oases
     @pytest.mark.parametrize('nw, refused', [(4096, False), (4097, True)])
@@ -1183,9 +1204,9 @@ class TestRoughnessBranchWavenumberBound:
         guard = _reject_roughness_wavenumber_overflow
         if refused:
             with pytest.raises(ConfigurationError, match='4097'):
-                guard(text, rcv)
+                guard(text, rcv, shorter_record='fewer n_time_samples')
         else:
-            guard(text, rcv)
+            guard(text, rcv, shorter_record='fewer n_time_samples')
 
     def test_the_overflow_is_refused_by_every_entry_point_before_a_launch(
             self, monkeypatch):
@@ -1325,9 +1346,22 @@ class TestAnUnpinnedCLowFitsTheRoughnessBranchOverAShearSeabed:
                       'at FREQM = 248.05 Hz it reaches down to 406.7 m/s',
                       'the Scholte wave at 353.1 m/s is inside the window '
                       'below 215.3 Hz and left out above it', 'eq. 3.4.29',
-                      'n_wavenumbers=4096'):
+                      'n_wavenumbers=4096', 'env.without_shear()',
+                      'from_preset(name, elastic=False)',
+                      'takes its documented c_low, 1350 m/s, which fits'):
             assert token in fits[0], token
         assert 'between 317.748 and 501 m/s are left out' not in fits[0]
+
+    def test_the_fluid_seabed_the_notice_names_runs_its_documented_c_low(self):
+        """The notice's fluid route keeps the documented c_low: over
+        ``env.without_shear()`` it is 1350 m/s and the deck fits."""
+        with warnings.catch_warnings(record=True) as said:
+            warnings.simplefilter('always')
+            settings = OASSP(correlation_length=5.0,
+                             n_time_samples=256).run_settings(
+                self._env().without_shear(), self.SRC, self._receiver())
+        assert settings.engine.c_low == 1350.0
+        assert not [w for w in said if 'past oassp2' in str(w.message)]
 
     def test_the_fitted_window_stops_where_oassp2_prints_cmin(self):
         """oassp2 run on the fitted deck printed ``Cmin,Cmax=
@@ -1389,7 +1423,7 @@ class TestAnUnpinnedCLowFitsTheRoughnessBranchOverAShearSeabed:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# OASES-7 — the mean field describes the problem the OASSP deck describes
+# The mean field describes the problem the OASSP deck describes
 # ─────────────────────────────────────────────────────────────────────────────
 
 
@@ -1540,6 +1574,26 @@ class TestThePinnedSweepEdgesFollowTheCallsBand:
                 frequencies=np.linspace(450.0, 550.0, 5))
         assert 'OASSP(freq_min=400, freq_max=600)' in str(exc.value)
 
+    def test_edges_beside_a_multi_frequency_source_are_refused_by_oassp(self):
+        """A multi-frequency Source names a BROADBAND band as frequencies=
+        does (as on OASP), so the refusal is OASSP's own, naming the call
+        the user made, not the producer OASP's."""
+        band_source = uacpy.Source(depths=100.0,
+                                   frequencies=np.linspace(450.0, 550.0, 5))
+        with pytest.raises(ConfigurationError,
+                           match='contradict each other') as exc:
+            self._model(freq_min=400.0).run_settings(
+                _env(), band_source, _receiver(n_depths=2),
+                run_mode=RunMode.BROADBAND)
+        assert 'OASSP(freq_min=400)' in str(exc.value)
+        assert 'OASP(freq_min' not in str(exc.value).replace('OASSP(', '')
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            mean = self._model().run_settings(
+                _env(), band_source, _receiver(n_depths=2),
+                run_mode=RunMode.BROADBAND).engine.mean_field.engine
+        assert mean.freq_min <= 450.0 and mean.freq_max >= 550.0
+
     def test_edges_beside_a_pulse_band_are_said_unused(self):
         fs = 4000.0
         t = np.arange(80) / fs
@@ -1560,6 +1614,89 @@ class TestThePinnedSweepEdgesFollowTheCallsBand:
                 _env(), _source(), _receiver(n_depths=2),
                 run_mode=RunMode.BROADBAND).engine.mean_field.engine
         assert mean.freq_min == 400.0
+
+
+class TestAPinnedMeanFieldRecordIsTheRecord:
+    """The mean field owns the FFT grid, so a pinned NX — OASSP's
+    ``n_time_samples`` or the supplied ``mean_field``'s — fixes the
+    TIME_SERIES record and the run does not estimate it from the inputs;
+    unpinned, it does (as OASP, test_oases.py::
+    TestAPinnedOaspRecordIsTheRecord)."""
+
+    FS = 4000.0
+
+    def _time(self, model, receiver=None):
+        t = np.arange(80) / self.FS
+        pulse = np.hanning(80) * np.sin(2 * np.pi * 500.0 * t)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            return model.run_settings(
+                _env(), _source(),
+                _receiver(n_depths=2) if receiver is None else receiver,
+                run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
+                sample_rate=self.FS).time
+
+    @pytest.mark.parametrize('model', [
+        lambda: OASSP(correlation_length=5.0, n_time_samples=512),
+        lambda: OASSP(correlation_length=5.0, mean_field=uacpy.OASP(
+            options='K J s', n_time_samples=512))],
+        ids=['own_knob', 'mean_field_knob'])
+    def test_a_pinned_fft_length_leaves_the_record_unsized(self, model):
+        time = self._time(model())
+        assert time.output_duration is None
+        assert time.output_duration_origin is None
+        assert np.asarray(time.source_waveform).size == 80
+
+    def test_the_fold_warning_names_the_knob_that_pins_the_record(self):
+        """The fold warning's remedy names the knob that fixes the record:
+        OASSP's own ``n_time_samples``, else the supplied mean field's;
+        ``None`` (the ``output_duration=`` remedy) when neither pins it."""
+        assert OASSP(correlation_length=5.0,
+                     n_time_samples=512)._record_knob() == 'n_time_samples'
+        assert OASSP(correlation_length=5.0, mean_field=uacpy.OASP(
+            options='K J s', n_time_samples=512))._record_knob() == (
+            "the mean field's n_time_samples")
+        assert OASSP(correlation_length=5.0)._record_knob() is None
+
+    def test_the_wavenumber_bound_refusal_names_the_knob_that_sets_the_record(
+            self):
+        """The refusal's remedy names what shortens the mean field's NX·DT:
+        ``output_duration=`` on a TIME_SERIES record the run estimated
+        (three times the arrival estimate, here past 4096 wavenumbers at
+        1 km), ``n_time_samples`` when that knob pins the record."""
+        t = np.arange(80) / self.FS
+        pulse = np.hanning(80) * np.sin(2 * np.pi * 500.0 * t)
+        rcv = uacpy.Receiver(depths=np.linspace(60.0, 127.0, 2),
+                             ranges=np.array([1000.0]))
+        said = {}
+        for key, model in (
+                ('estimated', OASSP(correlation_length=5.0)),
+                ('pinned', OASSP(correlation_length=5.0,
+                                 n_time_samples=4096))):
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                with pytest.raises(ConfigurationError,
+                                   match='past the 4096') as err:
+                    model.run_settings(
+                        _env(), _source(), rcv,
+                        run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
+                        sample_rate=self.FS)
+            said[key] = str(err.value.remediation)
+        assert 'output_duration=' in said['estimated']
+        assert 'times the arrival estimate' in said['estimated']
+        assert 'n_time_samples' not in said['estimated']
+        assert 'fewer n_time_samples' in said['pinned']
+        assert 'output_duration' not in said['pinned']
+
+    def test_an_unpinned_fft_length_estimates_the_record(self):
+        # One range: at 1 km the estimated record's NX·DT takes the
+        # automatic count past the 4096 wavenumbers the roughness branch
+        # holds, which the run refuses.
+        time = self._time(OASSP(correlation_length=5.0), uacpy.Receiver(
+            depths=np.linspace(60.0, 127.0, 2), ranges=np.array([500.0])))
+        assert time.output_duration > 80 / self.FS
+        assert time.output_duration_origin.startswith(
+            'estimated from the inputs')
 
 
 @pytest.mark.requires_oases
@@ -1593,3 +1730,24 @@ class TestTheSpectralExponentResolvesFromNone:
         assert bool(messages) is said, messages
 
 
+# ── OASSP refuses the complex frequency contour ───────────────────────────────
+
+@pytest.mark.requires_binary
+@pytest.mark.requires_oases
+def test_oassp_rejects_complex_contour_options():
+    """A custom options string that leaves the complex frequency contour on
+    ('O', or no 'J' under automatic sampling — unoassp30.f:285-290, :983,
+    :382-385) writes a spectrum the time-series synthesis cannot undo."""
+    from uacpy.models.oases import OASSP
+    from uacpy.models.oases._programs import _reject_unreadable_trf_options
+
+    def check(model):
+        _reject_unreadable_trf_options('OASSP', model.options,
+                                       model.n_wavenumbers)
+
+    with pytest.raises(ConfigurationError, match="'O'"):
+        check(OASSP(correlation_length=5.0, options='N J s O'))
+    with pytest.raises(ConfigurationError, match="'J'"):
+        check(OASSP(correlation_length=5.0, options='N s'))
+    # The typed-flag default path always carries 'J' and never 'O'.
+    check(OASSP(correlation_length=5.0))

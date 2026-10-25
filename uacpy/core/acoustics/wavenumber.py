@@ -287,7 +287,7 @@ def hankel_transform(
     k: np.ndarray,
     ranges: np.ndarray,
     *,
-    attenuation: float,
+    contour_attenuation: float,
     source_type: str = 'point',
     spectrum: str = 'positive',
 ) -> np.ndarray:
@@ -330,7 +330,9 @@ def hankel_transform(
     G_src : (nrd, nk) complex
     k     : (nk,) wavenumber grid (rad/m), strictly increasing
     ranges : (nr,) output ranges (m)
-    attenuation : stabilising attenuation (added to k along the +i axis)
+    contour_attenuation : the contour offset (1/m) the kernel was evaluated
+        on, the imaginary part added to ``k`` (``k + 1j*contour_attenuation``);
+        for a ``.grn`` file it is ``gf.contour_attenuation(f)``
     source_type, spectrum : see table above
     """
     who = "hankel_transform"
@@ -364,7 +366,7 @@ def hankel_transform(
     _require_ascending_k(k, who)
     # fieldsco.m:109-111's own guard: the uniform-dk DFT is periodic in range
     # with period 2*pi/dk, and beyond ~10/dk the wrapped tail is amplified
-    # exponentially by the exp(+attenuation*r) stabilisation compensation (+70 dB
+    # exponentially by the exp(+contour_attenuation*r) stabilisation compensation (+70 dB
     # measured one alias period out) — refuse rather than return garbage.
     r_max = float(np.max(np.abs(ranges))) if np.size(ranges) else 0.0
     # 10/dk, not 2*pi/dk: fieldsco's threshold is about 1.6 alias
@@ -391,7 +393,7 @@ def hankel_transform(
             f"afterwards (ranges_fit_alias_period(dk, rmax) is False). "
             f"Refine dk (a longer spectral RMax) or shorten the ranges.",
             NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
-    ck = k + 1j * attenuation
+    ck = k + 1j * contour_attenuation
     abs_r = np.abs(ranges)
     # Carry the kernel at the .grn's own precision. ``G`` is written complex64
     # (``scooter.f90`` declares ``Green`` COMPLEX), so promoting it to
@@ -400,7 +402,7 @@ def hankel_transform(
     # cancellation, the two paths agree to within 0.03 dB. The PHASE is a
     # different matter: ``k*r`` reaches ~1e5 rad here, so ``phase`` and the
     # exponential are evaluated in double and only the RESULT is cast down.
-    # That result is not unit-modulus -- it carries ``exp(attenuation*r)``, ~2.2 at
+    # That result is not unit-modulus -- it carries ``exp(contour_attenuation*r)``, ~2.2 at
     # the far receiver here -- but it is bounded, so the cast costs relative
     # precision only.
     dt = G_src.dtype if G_src.dtype == np.complex64 else np.complex128
@@ -435,9 +437,9 @@ def hankel_transform(
     # a 40 kHz near-field deck -- so each temporary the chain would allocate
     # costs as much again; ``out=phase`` and the in-place operators keep the
     # double-precision array plus its cast-down copy, and nothing else.
-    # ``phase`` is complex because the contour offset ``attenuation`` is its
+    # ``phase`` is complex because the contour offset ``contour_attenuation`` is its
     # imaginary part, and every branch stays complex: cos of a complex
-    # argument carries the exp(attenuation*r) stabilisation, exactly as
+    # argument carries the exp(contour_attenuation*r) stabilisation, exactly as
     # exp(-i.phase) + exp(+i.phase) does.
     if spectrum == 'both':
         np.cos(phase, out=phase)

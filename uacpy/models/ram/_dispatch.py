@@ -6,6 +6,7 @@ from uacpy.core.environment import (
     Environment,
 )
 from uacpy.core.exceptions import ConfigurationError
+from uacpy.models._checks import FLUID_SEABED_ROUTES
 
 
 def prefer_ramgeo(env: Environment, run_mode) -> bool:
@@ -25,13 +26,13 @@ def prefer_ramgeo(env: Environment, run_mode) -> bool:
       and uacpy emits one pair per layer top and base — so a layer is a
       constant run and each interface is a one-cell step. mpiramS instead
       samples the column onto a UNIFORM ladder of ``nzs`` control points
-      (``mpirams.sample_layered_column``) and ``gorp`` (``ram.f90:373-403``)
+      (``_mpirams.sample_layered_column``) and ``gorp`` (``ram.f90:373-403``)
       interpolates between those, so every interface is a ramp one
       control-point interval wide, wherever the interface happens to fall.
     * **The interval that ramp is wide.** That ladder spans ``sedlayer``,
       which grows with the domain depth; with a fixed ``nzs`` the
       interface resolution degrades as ``zmax`` grows (1.04 dB rms at
-      zmax=700 m against 400 m). :func:`mpirams.prepare_bottom_properties`
+      zmax=700 m against 400 m). :func:`_mpirams.prepare_bottom_properties`
       sizes ``nzs`` from ``sedlayer/dz`` to hold that interval at one
       depth cell, which bounds the effect but does not remove the ramp.
     """
@@ -47,8 +48,9 @@ def validate_forced_backend(backend: str, env: Environment) -> None:
     if backend in ('mpirams', 'ramgeo', 'ramsurf') and elastic:
         raise ConfigurationError(
             f"RAM(backend={backend!r}) is a fluid PE and cannot model the "
-            f"elastic bottom (shear>0) in this environment. Use "
-            f"backend='rams', or backend=None for automatic dispatch."
+            f"elastic bottom (shear>0) in this environment.",
+            remediation=("Use backend='rams', or backend=None for automatic "
+                         "dispatch. " + FLUID_SEABED_ROUTES),
         )
     if backend in ('mpirams', 'ramgeo', 'rams') and rough:
         raise ConfigurationError(
@@ -113,9 +115,9 @@ def check_rams_top_layer_carries_shear(env: Environment) -> None:
                 f"starts is NaN; no grid or Padé setting changes that.",
                 remediation=("Give every column's surficial material a "
                              "shear speed (shear_speed > 0) so rams "
-                             "marches the whole track as a solid, or set "
-                             "every shear_speed to 0 so a fluid PE "
-                             "(mpiramS / ramgeo) runs instead."),
+                             "marches the whole track as a solid, or run "
+                             "a fluid seabed so a fluid PE (mpiramS / "
+                             "ramgeo) runs instead. " + FLUID_SEABED_ROUTES),
             )
         if col.layers and float(col.layers[0].shear_speed) <= 0.0:
             where = (f"column {i} " if multi else "")
@@ -128,8 +130,9 @@ def check_rams_top_layer_carries_shear(env: Environment) -> None:
                 f"sample NaN; no grid or Padé setting changes that.",
                 remediation=("Give the top layer a shear speed "
                              "(shear_speed > 0) so rams marches it as a "
-                             "solid, or set every shear_speed to 0 so the "
-                             "layered fluid PE (ramgeo) runs instead."),
+                             "solid, or run a fluid seabed so the layered "
+                             "fluid PE (ramgeo) runs instead. "
+                             + FLUID_SEABED_ROUTES),
             )
 
 

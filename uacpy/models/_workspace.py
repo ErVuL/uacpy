@@ -9,13 +9,12 @@ import os
 import shutil
 import tempfile
 import threading
-import warnings
 import weakref
 from pathlib import Path
 from typing import NamedTuple, Optional, Union
 
-from uacpy.core._warn_frames import USER_FRAME_SKIP
-from uacpy.core.exceptions import ConfigurationError, FallbackWarning
+from uacpy.core.exceptions import ConfigurationError
+from uacpy.models._host import refuse_tmpfs_beside_a_work_dir
 
 
 # Pinned work dirs currently claimed by a running model: resolved path ->
@@ -634,6 +633,10 @@ def setup_file_manager(work_dir, *, model_name: str, use_tmpfs: bool,
     The claim comes back through the manager's release hook.
     """
     if work_dir is not None:
+        # The model refuses this pair at construction and in stage 2; a
+        # stand-in driving this recipe directly gets the same refusal.
+        refuse_tmpfs_beside_a_work_dir(model_name, use_tmpfs=use_tmpfs,
+                                       work_dir=work_dir)
         claim = _claim_work_dir(work_dir, model_name, cleans_up=cleanup)
         try:
             # base_dir is the *parent*: FileManager validates that it
@@ -642,14 +645,6 @@ def setup_file_manager(work_dir, *, model_name: str, use_tmpfs: bool,
             # itself.
             parent = Path(work_dir).parent
             parent.mkdir(parents=True, exist_ok=True)
-            if use_tmpfs:
-                warnings.warn(
-                    f"{model_name}(use_tmpfs=True) is ignored for the "
-                    f"pinned work_dir {work_dir} — a named directory "
-                    f"cannot be relocated to /dev/shm. Drop work_dir= for "
-                    f"RAM-backed I/O, or point work_dir at a tmpfs mount.",
-                    FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP,
-                )
             fm = FileManager(
                 use_tmpfs=False,
                 base_dir=parent,

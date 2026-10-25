@@ -4,18 +4,18 @@ All noise plotting lives here; the ``uacpy.noise`` modules are pure computation
 and import no matplotlib. Each function takes what it draws as its leading
 positional arguments (a ``WenzNoise``, the frequency and weighting arrays
 of a hearing group, the frequency and level arrays of a source spectrum, a
-``RocCurve``). The target ``ax`` follows
+``CumulativeExposure``). The target ``ax`` follows
 them, so its position depends on how many there are — pass it by keyword; a
 new figure is made when it is ``None``. Each returns ``(fig, ax)``, as
 :func:`plot_field` does.
 """
 import numpy as np
-from uacpy.visualization.plots._common import (fig_ax, typed_plot_error,
-                                               _carrier_or_arrays,
-                                               _no_energy_as_gap,
-                                               _require_nonempty, _title_or)
+from uacpy.visualization.plots._figure import (fig_ax, _title_or,
+                                               typed_plot_error)
+from uacpy.visualization.plots._inputs import _require_nonempty
+from uacpy.visualization.plots._values import _no_energy_as_gap
 from uacpy.core.exceptions import ConfigurationError
-from uacpy.visualization.plots.signal import _ref_label
+from uacpy.visualization.plots.signal import _level_unit
 
 
 
@@ -160,17 +160,26 @@ def plot_weighting(frequencies, weighting_dB=None, ax=None, *, label=None,
 
 
 @typed_plot_error
-def plot_source_level(frequencies, level_dB, ax=None, *, label=None, title=None,
-                      figsize=(8, 4), **mpl_kw):
-    """Plot a ship source-level spectrum (dB re 1 µPa²·m² vs band centre),
-    the ISO 18405 unit :mod:`uacpy.noise` states its source levels in.
+def plot_source_level(frequencies, level_dB, ax=None, *, scaling='band',
+                      label=None, title=None, figsize=(8, 4), **mpl_kw):
+    """Plot a ship source-level spectrum, in the ISO 18405 units
+    :mod:`uacpy.noise` states its source levels in: band levels (dB re
+    1 µPa² m² against the band centre, ``scaling='band'``, the default, as
+    ``monopole_source_level`` returns them) or a spectral density (dB re
+    1 µPa² m²/Hz against frequency, ``scaling='density'``, as
+    :func:`~uacpy.noise.ship_source_level_wales_heitmeyer` returns it).
+    The two differ by ``10·log10(bandwidth)`` per band, so the axis labels
+    follow ``scaling``.
 
     Parameters
     ----------
     frequencies : array_like
-        Band centre frequencies (Hz).
+        Band centre frequencies (Hz), or the frequencies of a density.
     level_dB : array_like
-        Source level per band (dB re 1 µPa²·m²).
+        Source level per band (dB re 1 µPa² m²), or the density level
+        (dB re 1 µPa² m²/Hz).
+    scaling : {'band', 'density'}, optional
+        Which of the two ``level_dB`` is. Default ``'band'``.
     ax : matplotlib.axes.Axes, optional
         Existing axes; a new figure is made when omitted.
     label : str, optional
@@ -183,6 +192,11 @@ def plot_source_level(frequencies, level_dB, ax=None, *, label=None, title=None,
     **mpl_kw
         Matplotlib keywords for the line.
     """
+    if scaling not in ('band', 'density'):
+        raise ConfigurationError(
+            f"plot_source_level: scaling must be 'band' (band levels, dB re "
+            f"1 µPa² m²) or 'density' (a spectral density, dB re "
+            f"1 µPa² m²/Hz); got {scaling!r}.")
     _require_nonempty('plot_source_level', frequencies=frequencies, level_dB=level_dB)
     f = np.asarray(frequencies, dtype=float)
     lv = np.asarray(level_dB, dtype=float)
@@ -190,10 +204,16 @@ def plot_source_level(frequencies, level_dB, ax=None, *, label=None, title=None,
     fig, ax = fig_ax(ax, figsize)
     # setdefault: a caller restyling the marker through **mpl_kw would
     # otherwise collide with the hardcoded one and raise a raw TypeError.
-    mpl_kw.setdefault("marker", "o")
+    # One marker per band; a density is a curve.
+    if scaling == 'band':
+        mpl_kw.setdefault("marker", "o")
     ax.semilogx(f, lv, label=label, **mpl_kw)
-    ax.set_xlabel("Decidecade band centre (Hz)")
-    ax.set_ylabel("Source level (dB re 1 µPa²·m²)")
+    if scaling == 'band':
+        ax.set_xlabel("Band centre (Hz)")
+        ax.set_ylabel("Source level (dB re 1 µPa² m²)")
+    else:
+        ax.set_xlabel("Frequency (Hz)")
+        ax.set_ylabel("Source level (dB re 1 µPa² m²/Hz)")
     ax.set_title(_title_or(title, "Ship radiated noise"))
     ax.grid(which="both", alpha=0.3)
     if label:
@@ -203,66 +223,6 @@ def plot_source_level(frequencies, level_dB, ax=None, *, label=None, title=None,
         # plot_constellation does: on the default figsize the x label
         # otherwise ends below the canvas.
         fig.tight_layout()
-    return fig, ax
-
-
-@typed_plot_error
-def plot_roc(pfa, pd=None, ax=None, *, label=None, title=None,
-             figsize=(6.5, 5), **mpl_kw):
-    """Receiver Operating Characteristic — detection probability ``P_D`` vs
-    false-alarm probability ``P_F`` (log ``P_F`` axis).
-
-    Draws a :class:`~uacpy.sonar.RocCurve` — ``plot_roc(curve)``, the call
-    ``uacpy.sonar.roc_curve(d).plot()`` makes — or the two arrays. Several
-    curves share one axes through ``ax=``::
-
-        fig, ax = uacpy.sonar.roc_curve(1.0).plot()
-        uacpy.sonar.roc_curve(3.0).plot(ax=ax)
-
-    Parameters
-    ----------
-    pfa : RocCurve or array_like
-        The curve, or the false-alarm probability of each point.
-    pd : array_like, optional
-        The detection probability of each point, with array input.
-    ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
-    label : str, optional
-        Legend label of the line. ``None`` names a ``RocCurve`` by its
-        deflection (``d'=2 (d=4.0)``, the detection index ``d = d'²``);
-        array input has none.
-    title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(6.5, 5)`` by default; unused when
-        ``ax`` is given.
-    **mpl_kw
-        Matplotlib keywords for the line.
-    """
-    given = pfa
-    _unpacked = _carrier_or_arrays(
-        pfa, (pd,), count=2, who='plot_roc',
-        carrier=(('RocCurve',), ('pfa', 'pd')), fields=('pfa', 'pd'))
-    if _unpacked is not None:
-        pfa, pd = _unpacked
-        deflection = getattr(given, 'deflection', None)
-        if label is None and deflection is not None:
-            label = f"d'={deflection:.2g} (d={deflection ** 2:.1f})"
-    elif pd is None:
-        raise ConfigurationError(
-            "plot_roc: pass one RocCurve, plot_roc(uacpy.sonar.roc_curve(d)), "
-            "or both arrays, plot_roc(pfa, pd).")
-    _require_nonempty('plot_roc', pfa=pfa, pd=pd)
-    fig, ax = fig_ax(ax, figsize)
-    ax.semilogx(np.asarray(pfa, float), np.asarray(pd, float), label=label,
-                **mpl_kw)
-    ax.set_xlabel("Probability of false alarm  $P_F$")
-    ax.set_ylabel("Probability of detection  $P_D$")
-    ax.set_ylim(0.0, 1.0)
-    ax.set_title(_title_or(title, "Receiver operating characteristic"))
-    ax.grid(which="both", alpha=0.3)
-    if ax.get_legend_handles_labels()[0]:
-        ax.legend(loc="lower right", fontsize='small')
     return fig, ax
 
 
@@ -320,7 +280,7 @@ def plot_cumulative_exposure(exposure, ax=None, *, criterion_dB=None,
                    label=(f'criterion {float(criterion_dB):g} dB'
                           if criterion_label is None else criterion_label))
     ax.set_xlabel('Time (s)')
-    ax.set_ylabel(f'Cumulative SEL (dB re {_ref_label(exposure.ref)}Pa²·s)')
+    ax.set_ylabel(f'Cumulative SEL (dB re {_level_unit(exposure.ref, "Pa²·s")})')
     ax.set_title(_title_or(title, 'Cumulative sound exposure level'))
     ax.grid(True, alpha=0.3)
     if ax.get_legend_handles_labels()[0]:

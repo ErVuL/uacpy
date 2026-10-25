@@ -8,7 +8,7 @@ Provides:
 
 * ``.shd`` — :func:`read_shd_file`, :func:`read_shd_bin`,
   :func:`read_shd_asc` (ASCII shade file)
-* ``.arr`` — :func:`read_arr_file` (Bellhop arrivals, ASCII)
+* ``.arr`` — :func:`read_arr_file` (Bellhop arrivals, ASCII or binary)
 * ``.ray`` — :func:`read_ray_file` (Bellhop rays, ASCII)
 * ``.ssp`` — :func:`read_ssp_2d`, :func:`read_ssp_3d`
 * ``.flp`` — :func:`read_flp`, :func:`read_flp3d`
@@ -25,7 +25,7 @@ foundation a future 3-D implementer builds on, together with
 :func:`~uacpy.io.bathy_io.write_bty_3d` and
 :func:`~uacpy.io.oalib_writer.write_field3dflp`;
 ``uacpy/tests/test_io_public_names_without_callers.py`` pins them against a
-dead-code sweep proposing their removal a second time.
+dead-code sweep proposing their removal.
 """
 
 import re
@@ -34,7 +34,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from pathlib import Path
-from typing import Union, Tuple, Dict, Any, NamedTuple, Optional
+from typing import Union, Tuple, Dict, NamedTuple, Optional
 
 from uacpy.core._export import ExportRecord
 from uacpy.core._warn_frames import USER_FRAME_SKIP
@@ -45,16 +45,17 @@ from uacpy.core.exceptions import (
 from uacpy.core.results import (
     Field, ResultStack, Arrivals, Rays,
 )
+from uacpy.core.results.field import SHD_FILE_BACKEND
 from uacpy.core.ssp import SoundSpeedProfile
 from uacpy.io.at_codes import BELLHOP_GRID_TYPES
-from uacpy.io._fortran_helpers import (
+from uacpy.io._fortran_records import (
     DirectAccessFile, _bound_counts, detect_endian, read_fortran_record,
     read_vector as _read_vector, require_model_output,
     require_user_input,
     typed_format_error,
     fortran_float,
     expand_repeat_counts,
-    list_directed_int,
+    list_directed_int, nearest_frequency_index,
     read_list_directed_values, split_fortran_tokens, take_tokens,
     strip_fortran_comment as _strip_fortran_comment,
     strip_fortran_quotes as _strip_fortran_quotes)
@@ -69,7 +70,7 @@ def read_shd_file(filepath: Union[str, Path]):
       * :class:`Field` (complex pressure) when the file carries a single
         source depth — the common case. A single-frequency file gives a
         narrowband field; a multi-frequency file (a broadband Kraken
-        ``field.exe`` or Bellhop run) gives a broadband one with
+        ``field.exe`` run) gives a broadband one with
         ``'frequency'`` as the last axis, in the file's frequency order.
       * one :class:`Field` with a leading ``'source_depth'`` axis when the
         file carries several source depths (``source_depths`` lists them),
@@ -83,7 +84,10 @@ def read_shd_file(filepath: Union[str, Path]):
     applies its own sign and line-source factor. So
     ``read_shd_file(r.metadata['shd_file'])`` can differ from the model
     result ``r`` in sign, phase and (line source) level. The returned field
-    says so by carrying ``phase_reference=None`` and an empty ``model``.
+    says so by carrying ``backend='shd file'``, ``phase_reference=None`` and
+    an empty ``model``, and its printout states it.
+    :func:`uacpy.models.kraken.shd_to_pressure` brings a Kraken ``.shd`` onto
+    the package convention.
 
     A rectilinear file (``PlotType == 'rectilin  '``) gives
     ``coords={'depth', 'range'}``. An irregular file (``'irregular '``) gives
@@ -213,7 +217,7 @@ def read_shd_file(filepath: Union[str, Path]):
         return Field(
             data=data,
             coords={**source_axis, 'range': receiver_ranges, **freq_coords},
-            model='', backend='',
+            model='', backend=SHD_FILE_BACKEND,
             source_depths=source_depths,
             frequencies=freqs,
             aux_coords={'receiver_depth': ('range', receiver_depths)},
@@ -222,7 +226,7 @@ def read_shd_file(filepath: Union[str, Path]):
         data=data,
         coords={**source_axis, 'depth': receiver_depths,
                 'range': receiver_ranges, **freq_coords},
-        model='', backend='',
+        model='', backend=SHD_FILE_BACKEND,
         source_depths=source_depths,
         frequencies=freqs,
     )
@@ -400,18 +404,18 @@ class ShdFile(ExportRecord):
     _ARRAY_FIELDS = ('frequencies', 'bearings_deg', 'source_x', 'source_y',
                      'source_depths', 'receiver_depths', 'receiver_ranges',
                      'pressure')
-    _XARRAY_FIELDS = {'pressure': 'pressure', 'bearing': 'bearings_deg',
+    _XARRAY_FIELDS = {'pressure': 'pressure', 'bearing_deg': 'bearings_deg',
                       'source_depth': 'source_depths',
                       'range': 'receiver_ranges',
                       'receiver_depth': 'receiver_depths'}
 
     def _payload(self):
         return {'pressure': (self.pressure,
-                             ('bearing', 'source_depth', 'row', 'range'),
+                             ('bearing_deg', 'source_depth', 'row', 'range'),
                              '')}
 
     def _coords(self):
-        coords = {'bearing': (self.bearings_deg, 'deg'),
+        coords = {'bearing_deg': (self.bearings_deg, 'deg'),
                   'source_depth': (self.source_depths, 'm'),
                   'range': (self.receiver_ranges, 'm')}
         # The receiver depths label the 'row' axis of a rectilinear file
@@ -474,13 +478,15 @@ def read_shd_bin(
         :attr:`ShdFile.source_x` returns (the deck states Sx/Sy in km and
         ``ReadVector`` scales them by 1000 before the file is written,
         ``misc/SourceReceiverPositions.f90:87-88, :277``). Given with
-        ``ys``, reads only the source closest to that point; ``None``
+        ``ys``, reads only the source closest to that point (a
+        ``FallbackWarning`` when the file holds none at it); ``None``
         reads the first source.
     ys : float, optional
         Source y-coordinate in metres. Required when ``xs`` is given.
     frequency : float, optional
-        Frequency in Hz. If provided for broadband runs, selects closest
-        frequency. If None, reads first frequency.
+        Frequency in Hz. If provided for broadband runs, selects the closest
+        frequency (a ``FallbackWarning`` when the file holds none at it). If
+        None, reads first frequency.
 
     Returns
     -------
@@ -499,8 +505,10 @@ def read_shd_bin(
         beam sum where no Bellhop beam reaches (``bellhop.f90:240-241``
         zeroes the grid before the sum), an empty KRAKEN modal sum
         (``KrakenField/EvaluateMod.f90:27-31``), a receiver on a
-        pressure-release boundary in Scooter's ``fields.exe``
-        (``Scooter/scooter.f90:635-638``). A few zeros at ``r = 0`` are
+        pressure-release boundary in a Scooter run — the zero is set by
+        ``scooter.exe``'s top-boundary row (``Scooter/scooter.f90:635-638``)
+        and carried into the ``.shd`` by ``fields.exe``. A few zeros at
+        ``r = 0`` are
         not a field value, and a model wrapper that knows the run says so
         with NaN there: Bellhop's point-source scale factor is set to 0 at
         ``r = 0`` (``Bellhop/influence.f90:786-787``) and KRAKEN's
@@ -628,7 +636,8 @@ def read_shd_bin(
         # so there is no frequency to select there.
         ifreq = 0
         if frequency is not None:
-            ifreq = int(np.argmin(np.abs(freqVec - frequency)))
+            ifreq = nearest_frequency_index(freqVec, frequency,
+                                            'read_shd_bin')
         if (xs is None) != (ys is None):
             raise ConfigurationError(
                 f"read_shd_bin: xs= and ys= select one source position "
@@ -675,6 +684,13 @@ def read_shd_bin(
             idxX = np.argmin(x_diff)
             y_diff = np.abs(s_y - float(ys))
             idxY = np.argmin(y_diff)
+            if (x_diff[idxX] > 1e-6 * max(abs(float(xs)), 1.0)
+                    or y_diff[idxY] > 1e-6 * max(abs(float(ys)), 1.0)):
+                warnings.warn(
+                    f"read_shd_bin: the file holds no source at (xs, ys) = "
+                    f"({float(xs):g}, {float(ys):g}) m; the closest, "
+                    f"({float(s_x[idxX]):g}, {float(s_y[idxY]):g}) m, is read.",
+                    FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
             # Source x/y replace frequency as the outer strides here:
             # Bellhop/bellhop3D.f90:407-410 builds exactly this index, so the
@@ -857,7 +873,7 @@ def _merge_bracketing_pairs(omega, amps, phases, delays_r, delays_i,
     records, making the read result backend-invariant with sequential
     Fortran as the reference.
 
-    Records are visited in ``(source_angle, delay)`` order — sequential
+    Records are visited in ``(source_angle_deg, delay)`` order — sequential
     Bellhop traces rays in launch-angle order, so that is the order
     ``AddArr`` received them in — and each record is tested against the
     **last kept** record under :data:`_ADDARR_PHASE_TOL`. A merge adds the
@@ -1082,8 +1098,8 @@ def read_arr_file(filepath: Union[str, Path], *, grid_type: str = 'R',
         so re-running it on the file tests aggregate against aggregate and
         merges neighbours the engine refused to.
         ``True``: apply that merge to each receiver cell, then sort its
-        arrivals on the total key ``(delay, amplitude, phase, source_angle,
-        receiver_angle, n_top_bounces, n_bot_bounces)``. Two records merge iff
+        arrivals on the total key ``(delay, amplitude, phase, source_angle_deg,
+        receiver_angle_deg, n_top_bounces, n_bot_bounces)``. Two records merge iff
         ``omega·|Δdelay| < 0.05`` (complex delay) and ``|Δphase| < 0.05``
         rad, with ``omega = 2π·freq`` from the file header
         (``ArrMod.f90:8`` ``PhaseTol = 0.05``; amplitudes add, delay and
@@ -1175,14 +1191,14 @@ def read_arr_file(filepath: Union[str, Path], *, grid_type: str = 'R',
             stream = _AsciiArrivals(filepath)
         if flag_text == "'3D'":
             raise FileFormatError(
-                "3-D arrivals format (the '3D' tag written by BELLHOP3D) is "
-                "not yet available in uacpy: its records carry ten values per "
+                "3-D arrivals format (the '3D' tag written by BELLHOP3D, "
+                "which uacpy does not run: Bellhop(dimension='3D') is "
+                "refused) is not read: its records carry ten values per "
                 "arrival plus a receiver-bearing loop (Bellhop/ArrMod.f90:"
                 "256-302), and this parser has no axis for either. The "
-                "BELLHOP3D / FIELD3D file readers uacpy already ships — "
+                "BELLHOP3D / FIELD3D file readers uacpy ships — "
                 "uacpy.io.read_boundary_3d, read_ssp_3d and read_flp3d — are "
-                "what a 3-D arrivals reader would be built beside when 3-D "
-                "support lands.",
+                "what a 3-D arrivals reader would be built beside.",
                 remediation="Re-run in 2-D (bellhop.exe), which writes the "
                             "eight-value '2D' arrivals file this reader "
                             "parses.",
@@ -1276,7 +1292,9 @@ def read_ray_file(filepath: Union[str, Path]):
     ``NSz == 1`` or a :class:`ResultStack` of :class:`Rays` slabs for
     ``NSz > 1``. ``EIGENRAYS`` files write a variable number of rays
     per source; this reader leaves them flat (the Bellhop wrapper
-    loops Python-side for multi-source eigenrays to disambiguate).
+    loops Python-side for multi-source eigenrays to disambiguate), and a
+    flat return for ``NSz > 1`` — rays of several sources the file gives no
+    way to tell apart — comes with an ``IOWarning`` saying so.
 
     The ``.ray`` format is ASCII only — the only two ``.ray`` OPENs in the
     Acoustics-Toolbox tree, ``Bellhop/ReadEnvironmentBell.f90:556`` and
@@ -1326,14 +1344,14 @@ def read_ray_file(filepath: Union[str, Path]):
         if coord_system != 'rz':
             raise FileFormatError(
                 f"read_ray_file: {filepath} declares coordinate system "
-                f"{coord_system!r}; the 3-D 'xyz' layout is not yet available "
-                f"in uacpy and only the 2-D 'rz' one is read here. An 'xyz' "
+                f"{coord_system!r}; only the 2-D 'rz' layout is read here, "
+                f"and the 3-D 'xyz' one is BELLHOP3D's, which uacpy does not "
+                f"run (Bellhop(dimension='3D') is refused). An 'xyz' "
                 f"file stores (x, y, z) per point and its take-off angle in "
                 f"radians, so reading it as (range, depth) would return the y "
                 f"column as depth. The BELLHOP3D / FIELD3D readers uacpy "
-                f"already ships — uacpy.io.read_boundary_3d, read_ssp_3d and "
-                f"read_flp3d — are what an 'xyz' ray reader would join when "
-                f"3-D support lands.",
+                f"ships — uacpy.io.read_boundary_3d, read_ssp_3d and "
+                f"read_flp3d — are what an 'xyz' ray reader would join.",
                 remediation="Re-run in 2-D (bellhop.exe), which writes the "
                             "'rz' ray file this reader parses.",
             )
@@ -1398,7 +1416,7 @@ def read_ray_file(filepath: Union[str, Path]):
                 {
                     "r": np.array(ray_r),
                     "z": np.array(ray_z),
-                    "launch_angle": alpha,
+                    "launch_angle_deg": alpha,
                     "n_top_bounces": n_top_bounces,
                     "n_bot_bounces": n_bot_bounces,
                 }
@@ -1411,6 +1429,15 @@ def read_ray_file(filepath: Union[str, Path]):
         # bracketing heuristic — the .ray file therefore has neither a
         # fixed block size nor a monotonic alpha pattern). The Bellhop
         # wrapper handles multi-source EIGENRAYS by looping in Python.
+        if n_sz > 1:
+            warnings.warn(
+                f"read_ray_file: {filepath} holds rays from {n_sz} source "
+                f"depths, but its {len(rays)} rays do not split into "
+                f"{n_sz} blocks of {n_alpha} (an eigenray file writes only "
+                f"the rays that reach a receiver), and no ray record names "
+                f"its source; they come back as one Rays mixing every "
+                f"source.",
+                IOWarning, skip_file_prefixes=USER_FRAME_SKIP)
         return Rays(rays=rays, model='', backend='')
 
     # RAYS mode: every (source, alpha) pair writes one ray. The block
@@ -1430,9 +1457,9 @@ def read_ray_file(filepath: Union[str, Path]):
 def read_prt(filepath: Union[str, Path], *, tail_bytes: Optional[int] = None) -> str:
     """Read an Acoustics-Toolbox ``.prt`` log.
 
-    AT binaries (Kraken/Scooter/Sparc/Bounce) dump fatal-error detail and
-    run diagnostics to ``<base>.prt`` instead of stderr. Returns the log
-    text.
+    AT binaries (Bellhop/Kraken/Scooter/Sparc/Bounce) dump fatal-error
+    detail and run diagnostics to ``<base>.prt`` instead of stderr. Returns
+    the log text.
 
     Parameters
     ----------
@@ -1455,7 +1482,7 @@ def read_prt(filepath: Union[str, Path], *, tail_bytes: Optional[int] = None) ->
             if size > tail_bytes:
                 fh.seek(size - tail_bytes)
             return fh.read().decode('utf-8', errors='replace')
-    return path.read_text(encoding='utf-8', errors='ignore')
+    return path.read_text(encoding='utf-8', errors='replace')
 
 
 
@@ -1772,7 +1799,11 @@ class FlpFile(ExportRecord):
         same character as ``Comp``: ``'H'``/``'V'`` displacement,
         ``'T'``/``'N'`` stress in elastic media, ``ReadModes.f90:315-324``);
         ``option[3]`` the mode summation (``'C'`` coherent, ``'I'``
-        incoherent).
+        incoherent). The word is kept as the file spells it: a blank
+        column 4, which field.exe reads as ``'C'``
+        (``KrakenField/field.f90:92-93``, ``CASE ( 'C', ' ' )``), stays
+        ``' '``; a word of 3 characters or fewer is stored with the ``'C'``
+        field.exe implies.
     component : str
         ``option[2]``, the component selector.
     n_modes : int
@@ -1893,12 +1924,13 @@ def read_flp(filepath: Union[str, Path]) -> FlpFile:
                             "GreensFunction.to_field.")
         opt = _strip_fortran_quotes(option_record)
 
-        # Fill missing option columns with reasonable placeholders:
-        # positions 2-3 (coupling override, elastic component) default to
-        # ' ' and position 4 to 'C' (coherent). Pad to three columns FIRST
-        # so a one-letter option never lands the 'C' in the component
-        # column (padding in two steps instead turns 'R' into 'R C', i.e.
-        # comp = 'C').
+        # Fill missing option columns as field.exe reads them blank:
+        # positions 2-3 (coupling override, elastic component) stay ' ' and
+        # position 4 becomes 'C' (coherent), the reading of a blank column 4
+        # (KrakenField/field.f90:92-93, CASE ( 'C', ' ' )). Pad to three
+        # columns FIRST so a one-letter option never lands the 'C' in the
+        # component column (padding in two steps instead turns 'R' into
+        # 'R C', i.e. comp = 'C').
         opt = opt.ljust(3)
         if len(opt) <= 3:
             opt += "C"
@@ -1911,18 +1943,19 @@ def read_flp(filepath: Union[str, Path]) -> FlpFile:
         M_limit = list_directed_int(f.readline())
         # ReadVector Sorts every vector it returns
         # (misc/SourceReceiverPositions.f90); rProf included (field.f90:106).
-        r_prof, _ = _read_vector(f)
+        # Each vector is named as field.f90's ReadVector call names it.
+        r_prof, _ = _read_vector(f, 'profile ranges')
         r_prof = np.sort(r_prof)
 
         # Receiver ranges pass through Sort in the Fortran
         # (misc/SourceReceiverPositions.f90:268).
-        r_rcv, _ = _read_vector(f)
+        r_rcv, _ = _read_vector(f, 'receiver ranges')
         r_rcv = np.sort(km_to_m(r_rcv))
         pos_temp = _read_sz_rz(f)
         # Rro is read by AT with Units='m' (KrakenField/field.f90:147), so the
         # column is already metres on disk — no conversion.
         # Rro passes through the same Sort (field.f90:147).
-        r_offsets, _ = _read_vector(f)
+        r_offsets, _ = _read_vector(f, 'receiver range offsets')
         r_offsets = np.sort(r_offsets)
 
     return FlpFile(title=title, option=opt, component=comp, n_modes=M_limit,
@@ -1941,8 +1974,8 @@ def _read_sz_rz(fid) -> Dict[str, np.ndarray]:
     # SubTab is followed by Sort in the Fortran
     # (misc/SourceReceiverPositions.f90:224,268), so the solver computes on
     # ascending depth axes whatever order the deck listed them in.
-    sz, _ = _read_vector(fid)
-    rz, _ = _read_vector(fid)
+    sz, _ = _read_vector(fid, 'source depths')
+    rz, _ = _read_vector(fid, 'receiver depths')
 
     return {"sz": np.sort(sz), "rz": np.sort(rz)}
 
@@ -2010,118 +2043,6 @@ class Flp3dFile(ExportRecord):
 
 
 @typed_format_error
-def _parse_flp3d(filepath: Union[str, Path]) -> Dict[str, Any]:
-    """The FIELD3D ``.flp`` as a dict (``title``, ``opt``, ``method``, ``tesselation_check``,
-    ``sbp_flag``, ``M_limit``, ``pos``, ``nodes``, ``elements``)."""
-    filepath = Path(filepath)
-    if not filepath.suffix:
-        filepath = filepath.with_suffix(".flp")
-    require_user_input(filepath, 'read_flp3d')
-
-    def _sorted_vector(fid, label):
-        values, n = _read_vector(fid)
-        if n <= 0:
-            raise FileFormatError(
-                f"read_flp3d: {filepath} declares {n} {label}; ReadVector "
-                f"ERROUTs on a non-positive count "
-                f"(misc/SourceReceiverPositions.f90:212).",
-                remediation="Check the count line above that vector — a "
-                            "misaligned deck reads the wrong record as it.",
-            )
-        return np.sort(values), n
-
-    # The title record holds bytes the engine cut to width, so undecodable
-    # bytes are replaced.
-    with open(filepath, "r", encoding='utf-8', errors='replace') as f:
-        title = _strip_fortran_quotes(f.readline())
-        opt = _strip_fortran_quotes(f.readline())
-        # Fortran blank-pads the record into CHARACTER(LEN=7)
-        # (field3d.f90:152), so a short option word reads as blanks in the
-        # columns it omits rather than shifting the later ones.
-        opt_padded = opt.ljust(7)
-        M_limit = list_directed_int(f.readline())
-
-        s_x, _ = _sorted_vector(f, "source x-coordinates")
-        s_y, _ = _sorted_vector(f, "source y-coordinates")
-        pos_temp = _read_sz_rz(f)
-        r_rcv, _ = _sorted_vector(f, "receiver ranges")
-        theta, _ = _sorted_vector(f, "receiver bearings")
-
-        n_nodes = list_directed_int(f.readline())
-        if n_nodes <= 0:
-            raise FileFormatError(
-                f"read_flp3d: {filepath} declares {n_nodes} nodes; the "
-                f"triangulation needs at least one (field3d.f90:184-186).",
-                remediation="Check the node count line above the node table.",
-            )
-        node_x, node_y, mode_files = [], [], []
-        for i in range(n_nodes):
-            # ``READ x( I ), y( I ), ModeFileName( I )`` (field3d.f90:192) is
-            # list-directed, so it keeps consuming records until three values
-            # are read and then discards the rest of the final one — which is
-            # what lets the shipped decks carry trailing annotations.
-            # ModeFileName is a CHARACTER item, and a list-directed READ
-            # takes a whole delimited literal as ONE value: splitting the
-            # record on whitespace broke ``'my modes'`` in two and left the
-            # node pointing at a mode file called ``my``.
-            tokens: list = []
-            while len(tokens) < 3:
-                line = f.readline()
-                if line == '':
-                    raise FileFormatError(
-                        f"read_flp3d: {filepath} ended inside the node table "
-                        f"— node {i + 1} of {n_nodes} is incomplete.",
-                        remediation="The deck is truncated; verify it was "
-                                    "written completely.",
-                    )
-                tokens.extend(
-                    expand_repeat_counts(split_fortran_tokens(line)))
-            node_x.append(fortran_float(tokens[0]))
-            node_y.append(fortran_float(tokens[1]))
-            # Undelimit, honouring the doubled-quote escape; an unquoted
-            # name such as the writer's DUMMY passes through as itself.
-            mode_files.append(_strip_fortran_quotes(tokens[2]))
-
-        n_elts = list_directed_int(f.readline())
-        if n_elts <= 0:
-            raise FileFormatError(
-                f"read_flp3d: {filepath} declares {n_elts} elements; the "
-                f"triangulation needs at least one (field3d.f90:199-201).",
-                remediation="Check the element count line above the element "
-                            "table.",
-            )
-        elements = np.array([
-            read_list_directed_values(
-                f, 3, f"element {i + 1} of {n_elts} (3 node indices)",
-                filepath)
-            for i in range(n_elts)
-        ], dtype=int)
-
-    return {
-        "title": title,
-        "opt": opt,
-        "method": opt_padded[:3],
-        "tesselation_check": opt_padded[3] == 'T',
-        "sbp_flag": opt_padded[6],
-        "M_limit": M_limit,
-        "pos": {
-            # Sx/Sy are 'km' vectors (field3d.f90:174-175) and Rr is a 'km'
-            # vector (SourceReceiverPositions.f90:156); ReadVector scales each
-            # by 1000 (:233-235). Sz/Rz are 'm' and theta 'degrees', so
-            # neither is converted.
-            "s": {"x": km_to_m(s_x), "y": km_to_m(s_y),
-                  "z": pos_temp["sz"]},
-            "r": {"z": pos_temp["rz"], "r": km_to_m(r_rcv),
-                  "theta": theta},
-        },
-        # field3d.f90:195-196 converts the node coordinates km -> m too.
-        "nodes": {"x": km_to_m(np.array(node_x)),
-                  "y": km_to_m(np.array(node_y)),
-                  "mode_file": mode_files},
-        "elements": elements,
-    }
-
-
 def read_flp3d(filepath: Union[str, Path]) -> Flp3dFile:
     """
     Read the FIELD3D field-parameter deck (``.flp``) — the 3-D sibling of
@@ -2193,18 +2114,98 @@ def read_flp3d(filepath: Union[str, Path]) -> Flp3dFile:
     See :func:`~uacpy.io.oalib_writer.write_field3dflp`, whose example
     writes a deck this reads back.
     """
-    d = _parse_flp3d(filepath)
-    pos = d['pos']
+    filepath = Path(filepath)
+    if not filepath.suffix:
+        filepath = filepath.with_suffix(".flp")
+    require_user_input(filepath, 'read_flp3d')
+
+    def _sorted_vector(fid, label):
+        # read_vector refuses a non-positive count, as ReadVector does.
+        values, n = _read_vector(fid, label)
+        return np.sort(values), n
+
+    # The title record holds bytes the engine cut to width, so undecodable
+    # bytes are replaced.
+    with open(filepath, "r", encoding='utf-8', errors='replace') as f:
+        title = _strip_fortran_quotes(f.readline())
+        opt = _strip_fortran_quotes(f.readline())
+        # Fortran blank-pads the record into CHARACTER(LEN=7)
+        # (field3d.f90:152), so a short option word reads as blanks in the
+        # columns it omits rather than shifting the later ones.
+        opt_padded = opt.ljust(7)
+        M_limit = list_directed_int(f.readline())
+
+        s_x, _ = _sorted_vector(f, "source x-coordinates")
+        s_y, _ = _sorted_vector(f, "source y-coordinates")
+        pos_temp = _read_sz_rz(f)
+        r_rcv, _ = _sorted_vector(f, "receiver ranges")
+        theta, _ = _sorted_vector(f, "receiver bearings")
+
+        n_nodes = list_directed_int(f.readline())
+        if n_nodes <= 0:
+            raise FileFormatError(
+                f"read_flp3d: {filepath} declares {n_nodes} nodes; the "
+                f"triangulation needs at least one (field3d.f90:184-186).",
+                remediation="Check the node count line above the node table.",
+            )
+        node_x, node_y, mode_files = [], [], []
+        for i in range(n_nodes):
+            # ``READ x( I ), y( I ), ModeFileName( I )`` (field3d.f90:192) is
+            # list-directed, so it keeps consuming records until three values
+            # are read and then discards the rest of the final one — which is
+            # what lets the shipped decks carry trailing annotations.
+            # ModeFileName is a CHARACTER item, and a list-directed READ
+            # takes a whole delimited literal as ONE value: splitting the
+            # record on whitespace broke ``'my modes'`` in two and left the
+            # node pointing at a mode file called ``my``.
+            tokens: list = []
+            while len(tokens) < 3:
+                line = f.readline()
+                if line == '':
+                    raise FileFormatError(
+                        f"read_flp3d: {filepath} ended inside the node table "
+                        f"— node {i + 1} of {n_nodes} is incomplete.",
+                        remediation="The deck is truncated; verify it was "
+                                    "written completely.",
+                    )
+                tokens.extend(
+                    expand_repeat_counts(split_fortran_tokens(line)))
+            node_x.append(fortran_float(tokens[0]))
+            node_y.append(fortran_float(tokens[1]))
+            # Undelimit, honouring the doubled-quote escape; an unquoted
+            # name such as the writer's DUMMY passes through as itself.
+            mode_files.append(_strip_fortran_quotes(tokens[2]))
+
+        n_elts = list_directed_int(f.readline())
+        if n_elts <= 0:
+            raise FileFormatError(
+                f"read_flp3d: {filepath} declares {n_elts} elements; the "
+                f"triangulation needs at least one (field3d.f90:199-201).",
+                remediation="Check the element count line above the element "
+                            "table.",
+            )
+        elements = np.array([
+            read_list_directed_values(
+                f, 3, f"element {i + 1} of {n_elts} (3 node indices)",
+                filepath)
+            for i in range(n_elts)
+        ], dtype=int)
+
+    # Sx/Sy are 'km' vectors (field3d.f90:174-175) and Rr is a 'km' vector
+    # (SourceReceiverPositions.f90:156); ReadVector scales each by 1000
+    # (:233-235). Sz/Rz are 'm' and theta 'degrees', so neither is
+    # converted. field3d.f90:195-196 converts the node coordinates km -> m
+    # too.
     return Flp3dFile(
-        title=d['title'], option=d['opt'], method=d['method'],
-        tesselation_check=d['tesselation_check'], sbp_flag=d['sbp_flag'],
-        n_modes=d['M_limit'], source_x=pos['s']['x'],
-        source_y=pos['s']['y'], source_depths=pos['s']['z'],
-        receiver_depths=pos['r']['z'], receiver_ranges=pos['r']['r'],
-        bearings_deg=pos['r']['theta'], node_x=d['nodes']['x'],
-        node_y=d['nodes']['y'],
-        node_mode_files=tuple(d['nodes']['mode_file']),
-        elements=d['elements'])
+        title=title, option=opt, method=opt_padded[:3],
+        tesselation_check=opt_padded[3] == 'T', sbp_flag=opt_padded[6],
+        n_modes=M_limit, source_x=km_to_m(s_x), source_y=km_to_m(s_y),
+        source_depths=pos_temp["sz"], receiver_depths=pos_temp["rz"],
+        receiver_ranges=km_to_m(r_rcv), bearings_deg=theta,
+        node_x=km_to_m(np.array(node_x)), node_y=km_to_m(np.array(node_y)),
+        node_mode_files=tuple(mode_files), elements=elements)
+
+
 
 
 def _read_time_series_stream(filepath: Path, who: str):

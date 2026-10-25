@@ -20,7 +20,8 @@ shading_taper · sonar.detection_threshold_energy · per_look_false_alarm ·
 passive_signal_excess_field(array_gain_dB=<grid>) ·
 transition_probability_field · detection_ranges_field ·
 plot_field / plot_detection_probability with env/receiver overlays ·
-draw_contours (a second field's contour over a map)
+draw_contours (a second field's contour over a map) ·
+acoustics.mask_below_seafloor
 """
 
 import os
@@ -29,6 +30,7 @@ from pathlib import Path
 import numpy as np
 import matplotlib.pyplot as plt
 import uacpy
+from uacpy.acoustics import mask_below_seafloor, power_to_dB
 from uacpy.plot import draw_contours, plot_detection_probability, plot_field
 from uacpy.acoustic_signal import (beamform_field, independent_beams,
                                    matched_replica_gain,
@@ -44,7 +46,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 FREQ, C_REF = 200.0, 1500.0          # Hz, m/s
 N_EL, ARRAY_DEPTH = 24, 120.0        # elements at lambda/2 about this depth (m)
 TARGET_DEPTH = 60.0                  # m
-SL, NL = 120.0, 75.0                 # band-integrated, dB re 1 µPa²
+SL, NL = 120.0, 75.0                 # band-integrated: dB re 1 µPa² m², dB re 1 µPa²
 PD, PF = 0.5, 1e-4                   # Pf of the whole scan
 BW_HZ, INT_S = 10.0, 10.0
 SIGMA_DB = 8.0
@@ -61,7 +63,7 @@ env = uacpy.Environment(
     bathymetry=list(zip(bathy_ranges, bathy_depths)),
     ssp=[(0.0, 1520.0), (30.0, 1518.0), (80.0, 1502.0), (200.0, 1498.0)],
     bottom=uacpy.Bottom.from_halfspace(uacpy.BoundaryProperties(
-        acoustic_type='half-space', sound_speed=1700.0, density=1.9,
+        sound_speed=1700.0, density=1.9,
         attenuation=0.5)),
     absorption=uacpy.Thorp(),
 )
@@ -110,9 +112,10 @@ print(f"{n_looks:.1f} independent looks -> DT = {dt:.2f} dB")
 # Sonar equation over the plane, with the constant and the realised array gain
 scan = beamform_field(p_map, elements, angles, FREQ, sound_speed=C_REF,
                       weights=taper)
-with np.errstate(divide='ignore', invalid='ignore'):
-    ag_map = np.where(in_water, scan.array_gain(), np.nan)
-    tl_map = np.where(in_water, -10.0 * np.log10(scan.element_power), np.nan)
+ag_map = mask_below_seafloor(scan.array_gain(), plane_depths, ranges,
+                             env.bathymetry)
+tl_map = mask_below_seafloor(-power_to_dB(scan.element_power, ref=1.0),
+                             plane_depths, ranges, env.bathymetry)
 print(f"realised AG over the water: median {np.nanmedian(ag_map):.1f} dB")
 tl = uacpy.Field(data=tl_map, coords={'depth': plane_depths, 'range': ranges},
                  model='Kraken')
@@ -129,39 +132,27 @@ for label, gain in (('constant', ag_plane), ('realised', ag_map)):
           f"above threshold")
 
 # Plots
-km = ranges / 1e3
-fig, axes = plt.subplots(2, 2, figsize=(14, 8.4))
+fig, axes = plt.subplots(1, 3, figsize=(21, 4.8))
 lo, hi = np.nanpercentile(tl_map, [1, 99])
-plot_field(tl, ax=axes[0, 0], env=env, receiver=array_at_origin,
+plot_field(tl, ax=axes[0], env=env, receiver=array_at_origin,
            vmin=float(np.floor(lo / 5) * 5), vmax=float(np.ceil(hi / 5) * 5),
            title='1. Target-to-array loss, mean of 24 elements')
-draw_contours(axes[0, 0], se['realised'], [0.0], label='SE = 0, realised AG')
-draw_contours(axes[0, 0], se['constant'], [0.0], color='C3', ls='--',
+draw_contours(axes[0], se['realised'], [0.0], label='SE = 0, realised AG')
+draw_contours(axes[0], se['constant'], [0.0], color='C3', ls='--',
               label=f'SE = 0, AG = {ag_plane:.1f} dB')
-axes[0, 0].legend(fontsize=7, loc='upper right', framealpha=0.85)
+axes[0].legend(fontsize=7, loc='upper right', framealpha=0.85)
 
-row.plot(ax=axes[0, 1], at=int(np.argmin(np.abs(ranges - 5000.0))),
+row.plot(ax=axes[1], at=int(np.argmin(np.abs(ranges - 5000.0))),
          color='C0', lw=1.3)
-axes[0, 1].set(ylim=(-30, 2), title='2. The arrival fan at 5 km')
+axes[1].set(ylim=(-30, 2), title='2. The arrival fan at 5 km')
 
-ax = axes[1, 0]
-ax.plot(km, ag_row, 'C0-', lw=1.3, label='realised by the best beam')
-ax.axhline(float(np.median(ag_matched)), color='C4', ls='-.', lw=1.3,
-           label=f'matched replica ({np.median(ag_matched):.1f} dB)')
-ax.axhline(ag_plane, color='C3', ls='--', lw=1.2,
-           label=f'matched plane wave ({ag_plane:.1f} dB)')
-ax.set(xlabel='Range (km)', ylabel='Array gain (dB)',
-       title=f'3. Array gain on the {TARGET_DEPTH:.0f} m row')
-ax.legend(fontsize=8, loc='lower left')
-ax.grid(alpha=0.3)
-
-plot_detection_probability(pd_map['realised'], ax=axes[1, 1], env=env,
+plot_detection_probability(pd_map['realised'], ax=axes[2], env=env,
                            receiver=array_at_origin, contours=(0.5,),
-                           title=f'4. Pd vs target position, realised AG '
+                           title=f'3. Pd vs target position, realised AG '
                                  f'(scan Pf = {PF:g})')
-draw_contours(axes[1, 1], pd_map['constant'], [0.5], color='C3', ls='--',
+draw_contours(axes[2], pd_map['constant'], [0.5], color='C3', ls='--',
               label='Pd = 0.5 if AG were constant')
-axes[1, 1].legend(fontsize=7, loc='upper right', framealpha=0.85)
+axes[2].legend(fontsize=7, loc='upper right', framealpha=0.85)
 fig.tight_layout()
 fig.savefig(OUT / 'example_42_chain.png', dpi=140, bbox_inches='tight')
 plt.close(fig)

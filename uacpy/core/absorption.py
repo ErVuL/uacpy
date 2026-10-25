@@ -41,7 +41,7 @@ from __future__ import annotations
 import warnings
 
 import numpy as np
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass, field
 # ``Tuple`` is read by name: it is in Biological's ``init_annotations``
 # string, which ``typing.get_type_hints`` evaluates in this namespace.
 from typing import Any, Dict, List, Optional, Tuple, Union  # noqa: F401
@@ -59,7 +59,8 @@ from uacpy.core.acoustics.attenuation import (
     absorption_francois_garrison, ph_to_nbs, absorption_thorp,
 )
 from uacpy.core._validate import (
-    require_finite, require_non_negative, warn_attenuation_past_at_ceiling,
+    require_finite, require_non_negative, require_real_scalar,
+    warn_attenuation_past_at_ceiling,
     water_pairs, water_property, water_shape,
 )
 from uacpy.core._warn_frames import USER_FRAME_SKIP
@@ -787,21 +788,22 @@ class FrancoisGarrison(Absorption):
     Mediterranean 38.5 ‰ lies inside the boric-acid data though past the
     MgSO4 term's 30–35 ‰; a Baltic 7 ‰ lies outside both, and the boric term
     then extrapolates in ``sqrt(S/35)``), and ``pH``
-    outside 7.7..8.3 (the seawater range, Mellen et al. 1987; TR 9407 warns
-    of discrepancies "as high as 40 % below 1 kHz" for pH under 7.7 or over
-    8.2); :meth:`table` and every engine's evaluation warn for a frequency under 200 Hz or over
+    outside 7.7..8.3 (the seawater range, Mellen et al. 1987; how much the pH
+    matters, TR 9407 §I.B: its pH-8 table used for waters of pH under 7.7 or
+    over 8.2 is off by "as high as 40% below 1 kHz"); :meth:`table` and every
+    engine's evaluation warn for a frequency under 200 Hz or over
     1 MHz. The authors quote 5 % accuracy inside the measured range and
     about 10 % outside their frequency range; TR 9407 §I.B adds that the
     absorption in a particular area "may vary by ±10 % from the given
     equation".
 
-    The ``__init__`` is written out (``init=False``) so the envelope warning
-    names the caller's line whether the model is built by hand or by
-    :meth:`from_temperature_salinity` from a fetched T/S/pH column: a
-    generated ``__init__`` lives in the pseudo-file ``<string>``, which the
-    attribution walk cannot step over. ``@dataclass`` still supplies
-    ``__repr__`` / ``__eq__`` / ``fields()`` from the annotations; a test
-    pins the signature against them.
+    The water is passed by keyword (``FrancoisGarrison(temperature=10,
+    salinity=35, pH=8)``), so a temperature and a salinity cannot swap
+    places. The constructor is ``@carrier``'s (:mod:`uacpy.core._carrier`),
+    a package frame, so the envelope warning names the caller's line
+    whether the model is built by hand or by :meth:`from_temperature_salinity`
+    from a fetched T/S/pH column; a test pins its signature against the
+    fields.
 
     **Every engine sees the same α(z)**: the formula at each depth, with the
     water there. The Acoustics-Toolbox decks carry it in every water SSP
@@ -856,7 +858,9 @@ class FrancoisGarrison(Absorption):
 
     # Each water property takes a single value (constant water) or
     # (depth, value) pairs, an (M, 2) array; a law has no evaluation depth,
-    # so an array of values alone is refused (_profile_values).
+    # so an array of values alone is refused (_profile_values). Keyword-only:
+    # a temperature and a salinity cannot swap places.
+    _: KW_ONLY
     temperature: Union[float, np.ndarray] = REFERENCE_TEMPERATURE
     salinity: Union[float, np.ndarray] = REFERENCE_SALINITY
     pH: Union[float, np.ndarray] = REFERENCE_PH
@@ -1431,6 +1435,8 @@ class ConstantAbsorption(Absorption):
 
     def __post_init__(self):
         Absorption.__post_init__(self)
+        object.__setattr__(self, 'value', require_real_scalar(
+            self.value, "ConstantAbsorption.value", hint="dB/λ"))
         if not (self.value >= 0):
             raise ConfigurationError(
                 f"ConstantAbsorption.value must be "

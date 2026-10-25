@@ -228,6 +228,10 @@ class Exportable:
     identity and constructor.
     """
 
+    #: A sentence a gridded type adds to its ``to_dataframe`` refusal (a
+    #: Field: its dB table).
+    _TABLE_HINT = ''
+
     def _payload(self) -> Dict[str, Tuple[np.ndarray, Tuple[str, ...], str]]:
         raise NotImplementedError
 
@@ -259,9 +263,11 @@ class Exportable:
     def values(self, name: Optional[str] = None) -> np.ndarray:
         """A read-only view of the primary payload, or of the one named.
 
-        The payload names are those ``to_dict`` writes; a write through the
-        view raises, so the stored array cannot be changed by accident.
-        ``.copy()`` gives a writeable array.
+        The payload names are the data variables :meth:`to_xarray` writes
+        (a ``Bathymetry``'s ``'depth'``, where ``to_dict`` writes the
+        constructor field ``depths``); an unknown name is refused listing
+        them. A write through the view raises, so the stored array cannot be
+        changed by accident. ``.copy()`` gives a writeable array.
         """
         payload = self._payload()
         if not payload:
@@ -294,25 +300,28 @@ class Exportable:
         ------
         ConfigurationError
             A type whose data are gridded rather than tabular (its labelled
-            form is ``to_xarray``), or one that holds no array at all (an
-            ``Environment``, a ``Source``: its fields are in ``to_dict``).
+            form is ``to_xarray``), or one that holds no data values (an
+            ``Environment``, a ``Source``, a ``Receiver``: its fields are in
+            ``to_dict``).
         """
         who = f"{type(self).__name__}.to_dataframe"
         table = self._table()
         if table is None and not self._payload():
             raise ConfigurationError(
                 f"{who}: {_with_article(type(self).__name__)} holds no "
-                f"array, so there is no table to give; its fields are "
+                f"data values, so there is no table to give; its fields are "
                 f"attributes.",
-                remediation="Use to_dict() for its fields; a carrier it "
-                            "holds may give its own table "
-                            "(env.bottom.to_dataframe()).")
+                remediation="Use to_dict() for its fields (a Receiver's "
+                            "grid() gives the depth and range of every "
+                            "receiver); a carrier it holds may give its own "
+                            "table (env.bottom.to_dataframe()).")
         if table is None:
             raise ConfigurationError(
                 f"{who}: {_with_article(type(self).__name__)} is gridded, "
                 f"not a table.",
                 remediation="Use to_xarray() for the labelled form; "
-                            "to_xarray().to_dataframe() flattens it.")
+                            "to_xarray().to_dataframe() flattens it."
+                            + self._TABLE_HINT)
         pandas = require_extra('pandas', who)
         frame = pandas.DataFrame(table)
         units = self._table_units()
@@ -400,7 +409,7 @@ def complex_netcdf_backend():
     """The NetCDF backend that reads a file holding complex values
     natively (h5netcdf's ``invalid_netcdf``, netCDF4's compound type):
     ``'h5netcdf'`` when it can write (h5netcdf and its h5py backend are
-    both installed; recent h5netcdf no longer pulls h5py in), else
+    both installed; h5netcdf does not require h5py), else
     ``'netcdf4'`` when netCDF4 1.7.1 or later is, else ``None``. A file
     this package writes needs none (:func:`split_complex`)."""
     import importlib.metadata
@@ -877,8 +886,9 @@ class CarrierExport(Exportable):
 
 
 class ExportRecord(FieldsRepr, CarrierExport):
-    """The export protocol on a record a reader or a fetcher returns: a
-    ``@dataclass(frozen=True, eq=False)`` whose array fields, named in
+    """The export protocol on a record a reader, a fetcher or a
+    computation returns, usually a ``@dataclass(frozen=True, eq=False)``,
+    whose array fields, named in
     ``_ARRAY_FIELDS``, are held as read-only views of the arrays passed,
     with the one-line :class:`FieldsRepr`.
 

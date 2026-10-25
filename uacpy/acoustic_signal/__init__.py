@@ -36,7 +36,8 @@ Every transform/estimator is a **pure function** returning plain arrays (or a
 small data-only namedtuple such as ``SpectralEstimate``):
 ``welch`` / ``constant_q`` / ``sound_exposure`` / ``spectrogram``
 / ``fk_transform`` / ``radon_transform`` / ``taup_transform``,
-with an ``inverse_<name>`` where an inverse is meaningful. Configure via keyword
+with a way back to the gather (``inverse_fk``, an exact inverse; ``adjoint_taup``
+and ``adjoint_radon``, adjoints). Configure via keyword
 arguments (``functools.partial`` for the rare configure-once case). This module
 imports **no plotting** — all visualisation lives in
 :mod:`uacpy.visualization` (``plot_psd``, ``plot_fk``, ``plot_spectrogram`` …).
@@ -46,12 +47,13 @@ hold one of them configured.
 
 Output dtype
 ------------
-Two estimators preserve a ``float32`` input and the rest promote to
+Three estimators preserve a ``float32`` input and the rest promote to
 ``float64``; nothing here downcasts. Measured on a ``float32`` record:
 
 ==============================  ===============================
 Welch spectra, ``spectrogram``  ``.power`` stays ``float32``
                                 (the axes are always ``float64``)
+``stft``                        ``.coefficients`` are ``complex64``
 ``envelope``, ``cepstrum``,     promote to ``float64``
 the histogram estimators,
 ``constant_q`` and
@@ -61,22 +63,24 @@ the histogram estimators,
 ``fk_transform``
 ==============================  ===============================
 
-The split follows what each estimator's backend does — the two that preserve
-are the scipy ``welch``/``stft`` wrappers — and it is stated rather than
-enforced because making the eight agree would change the dtype a Welch
-estimate and ``spectrogram`` return today. Stacking a Welch estimate against
-a constant-Q one therefore promotes; cast explicitly if a pipeline depends on
-the width.
+The split follows what each estimator's backend does — the three that
+preserve wrap scipy's ``welch``/``stft``, which return the input's width —
+and it is stated, not enforced: each estimator returns what its backend
+computes. Stacking a Welch estimate against a constant-Q one therefore
+promotes; cast explicitly if a pipeline depends on the width.
 
 Lazy loading
 ------------
 Sub-modules import on first attribute access (PEP 562), not at package
-import. This matters beyond convenience: :mod:`uacpy.io` needs only
-``generate.sparc_pulse`` (numpy-only), and an eager ``__init__`` here
-dragged scipy.signal/scipy.stats into every ``import uacpy``.
+import, so ``import uacpy`` loads no scipy.signal / scipy.stats: :mod:`uacpy.io`
+needs only ``generate.sparc_pulse`` (numpy-only), and naming it imports that
+one sub-module. An
+``if TYPE_CHECKING:`` block restates the table as imports, so a type checker
+sees every name typed rather than as ``Any``.
 """
 
 import importlib as _importlib
+import typing as _typing
 
 # Sub-modules, importable on demand as attributes of this package, in the
 # order the docstring above lists them. ``__all__`` lists functions, classes
@@ -129,7 +133,7 @@ _EXPORTS = {
     'pulse_compression': 'detect',
     # arrays: gather transforms
     'fk_transform': 'gathers', 'inverse_fk': 'gathers',
-    'inverse_radon': 'gathers', 'inverse_taup': 'gathers',
+    'adjoint_radon': 'gathers', 'adjoint_taup': 'gathers',
     'radon_transform': 'gathers', 'taup_transform': 'gathers',
     'FKResult': 'gathers', 'TauPResult': 'gathers',
     'RadonResult': 'gathers',
@@ -175,6 +179,7 @@ _EXPORTS = {
     'complex_cepstrum': 'timefreq', 'cwt': 'timefreq', 'envelope': 'timefreq',
     'instantaneous_frequency': 'timefreq',
     'inverse_complex_cepstrum': 'timefreq', 'inverse_cwt': 'timefreq',
+    'inverse_stft': 'timefreq',
     'wigner_ville': 'timefreq', 'SpectrogramResult': 'timefreq',
     'STFTResult': 'timefreq',
     'CWTResult': 'timefreq', 'WignerVilleResult': 'timefreq',
@@ -189,6 +194,76 @@ _EXPORTS = {
     'standard_bands': 'bands', 'band_levels': 'bands',
     'BandLevels': 'bands',
 }
+
+if _typing.TYPE_CHECKING:
+    # Static mirror of ``_EXPORTS`` for PEP 561 consumers: a checker reads
+    # these imports instead of inferring ``Any`` from ``__getattr__``. The
+    # body never runs, so nothing is imported eagerly. Kept in step with the
+    # table by ``tests/test_lazy_imports.py``.
+    from uacpy.acoustic_signal.generate import (  # noqa: F401
+        bpsk_modulate, gaussian_pulse, hfm_chirp, lfm_chirp, m_sequence,
+        make_bandlimited_noise, make_mseq_probe, nwave, ricker_wavelet,
+        sparc_pulse, synthesize_noise_from_psd, tone_burst,
+    )
+    from uacpy.acoustic_signal.spectral import (  # noqa: F401
+        BAND_TYPES, constant_q, level_histogram, level_percentiles,
+        probabilistic_constant_q, probabilistic_sound_exposure,
+        probabilistic_welch, ProbabilisticSpectralEstimate, sound_exposure,
+        spectral_centroid, SpectralEstimate, welch,
+    )
+    from uacpy.acoustic_signal.cqt import (  # noqa: F401
+        constant_q_spectrogram, constant_q_transform, CQSpectrogramResult,
+        CQTResult,
+    )
+    from uacpy.acoustic_signal.bands import (  # noqa: F401
+        band_levels, BandLevels, decidecade_bands, octave_bands,
+        standard_bands,
+    )
+    from uacpy.acoustic_signal.timefreq import (  # noqa: F401
+        analytic_signal, Cepstrum, cepstrum, complex_cepstrum, ComplexCepstrum,
+        cwt, CWTResult, envelope, instantaneous_frequency,
+        inverse_complex_cepstrum, inverse_cwt, inverse_stft, spectrogram,
+        SpectrogramResult, stft, STFTResult, wigner_ville, WignerVilleResult,
+    )
+    from uacpy.acoustic_signal.spectrum_at import (  # noqa: F401
+        tone_phasor, waveform_spectrum_at,
+    )
+    from uacpy.acoustic_signal.beamforming import (  # noqa: F401
+        bartlett, beamform_field, BeamformedField, independent_beams,
+        matched_replica_gain, music_spectrum, mvdr, plane_wave_array_gain,
+        realised_array_gain, shading_taper, Snapshots, snapshots,
+        steering_vectors,
+    )
+    from uacpy.acoustic_signal.gathers import (  # noqa: F401
+        fk_transform, FKResult, inverse_fk, adjoint_radon, adjoint_taup,
+        radon_transform, RadonResult, taup_transform, TauPResult,
+    )
+    from uacpy.acoustic_signal.detect import (  # noqa: F401
+        ambiguity_function, AmbiguityResult, matched_filter,
+        processing_gain_dB, pulse_compression,
+    )
+    from uacpy.acoustic_signal.frf import (  # noqa: F401
+        etfe, FRF, frf_welch, FRFResult, lsfir, periodic_etfe,
+    )
+    from uacpy.acoustic_signal.channel import (  # noqa: F401
+        apply_impulse_response, apply_impulse_response_blocks,
+        arrival_grid_impulse_response, arrival_grid_transfer_function,
+        arrival_impulse_response, arrival_transfer_function, broadband_loss,
+        channel_response, ChannelResponse, delayandsum, fractional_delay_taps,
+        impulse_response, impulse_response_from_transfer_function,
+        received_amplitudes, remove_delay, simulate_arrival_grid,
+        simulate_arrival_reception, simulate_reception, synthesize_time_series,
+        transfer_function_from_impulse_response, truncate_response,
+        uniform_frequency_step,
+    )
+    from uacpy.acoustic_signal.delay_profile import (  # noqa: F401
+        channel_regime, ChannelRegime, coherence_bandwidth,
+        COHERENCE_BANDWIDTH_FACTORS, energy_support, rms_delay_spread,
+        synthesis_band,
+    )
+    from uacpy.acoustic_signal.dispersion import (  # noqa: F401
+        modal_group_speeds, unwarp_signal, warp_signal, Warped,
+    )
 
 __all__ = list(_EXPORTS)
 
@@ -208,5 +283,6 @@ def __getattr__(name):
 
 def __dir__():
     # The public names, loaded or not, plus the module's dunders; the
-    # private loader tables and the ``_importlib`` alias stay out.
+    # private loader tables and the ``_importlib`` / ``_typing`` aliases
+    # stay out.
     return sorted(set(__all__) | {n for n in globals() if n.startswith('__')})

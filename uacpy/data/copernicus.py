@@ -32,8 +32,9 @@ column is therefore converted with
 gradient)
 before it leaves this module, the raw T/S accessor
 (:func:`fetch_ts_profile_operational`) included. The correction is small in the upper ocean and
-not negligible below it — at S=34.7 it is +0.64 m/s at 2000 m, +1.97 m/s at
-5000 m and +4.98 m/s at 10000 m. WOA23 and Argo report in-situ temperature
+not negligible below it — at S=34.7 and a potential temperature of 2 °C
+(TEOS-10, 45° N) it is +0.62 m/s at 2000 m, +2.02 m/s at 5000 m and
++4.93 m/s at 10000 m. WOA23 and Argo report in-situ temperature
 already, so all three SSP routes agree on the deep column.
 
 Unlike every other network source in this layer, these fetchers take no
@@ -51,7 +52,7 @@ from typing import Optional, Tuple, Union
 import numpy as np
 
 from uacpy.core.environment import SoundSpeedProfile
-from uacpy.core.exceptions import DataFetchError
+from uacpy.core.exceptions import ConfigurationError, DataFetchError
 from uacpy.core.geo import (
     Coordinate, as_coordinate, normalize_lon, geodesic_waypoints,
 )
@@ -113,10 +114,11 @@ BGC_PRODUCTS = (
 )
 BGC_PH_VAR = 'ph'                    # sea-water pH (total scale)
 # Max days the nearest available time step may sit from the requested date
-# before it counts as out-of-coverage and raises (the tolerance the other dated
-# SSP sources share — cf. argo.DEFAULT_MAX_DAYS=15). Inside a product's
-# coverage the nearest step is within one time step of the date, so this
-# guards the coverage edge. uacpy guidance (policy), not a physical bound.
+# before it counts as out-of-coverage and raises. Its own value, not Argo's
+# 15 (argo.DEFAULT_MAX_DAYS, whose comment says why that one is tighter):
+# inside a product's coverage the nearest step is within one time step of the
+# date — up to a month for the monthly products — so this guards the coverage
+# edge. uacpy guidance (policy), not a physical bound.
 DEFAULT_MAX_DAYS = 31
 
 
@@ -250,11 +252,12 @@ def fetch_ssp_operational(
     Raises
     ------
     ConfigurationError
-        Unknown ``formula``.
+        Unknown ``formula``, or ``copernicusmarine`` (an optional extra) is
+        not installed.
     DataFetchError
-        ``copernicusmarine`` is not installed / not authenticated, the
-        service fails, the location has no profile, or the nearest available
-        time step is more than ``max_days`` from ``date``.
+        ``copernicusmarine`` is not authenticated, the service fails, the
+        location has no profile, or the nearest available time step is more
+        than ``max_days`` from ``date``.
     """
     formula = canonical_formula(formula, 'fetch_ssp_operational')
     lat, lon = as_coordinate(point)
@@ -392,7 +395,7 @@ def fetch_ssp_transect_operational(
                 remediation="Keep the transect within the dataset's wet domain.",
             )
         pressure = depth_to_pressure_dbar(depths, la)
-        t_insitu = insitu_from_potential(salinity=sal, theta=temp,
+        t_insitu = insitu_from_potential(salinity=sal, potential_temperature=temp,
                                          pressure_dbar=pressure)
         c = np.asarray(sound_speed_at_depth(
             t_insitu, sal, depths, formula=formula,
@@ -517,7 +520,7 @@ def _ts_column(point, *, date, max_days, dataset_id, verbose):
         )
     # thetao is potential temperature; every caller wants in-situ.
     temp = insitu_from_potential(
-        salinity=sal, theta=temp,
+        salinity=sal, potential_temperature=temp,
         pressure_dbar=depth_to_pressure_dbar(depths, lat))
     return depths, temp, sal, actual, product
 
@@ -804,21 +807,25 @@ def fetch_ph_operational(
     verbose: Union[bool, str] = False,
     max_distance_km: Optional[float] = None,
 ) -> float:
-    """Date-specific seawater pH from Copernicus Marine biogeochemistry.
+    """Date-specific seawater pH from Copernicus Marine biogeochemistry, on
+    the total scale.
 
+    The value is a bare float on the product's scale: pass
+    ``ph_scale='total'`` with it to
+    :class:`~uacpy.core.absorption.FrancoisGarrison`, which reads pH on the
+    NBS scale by default.
     The operational counterpart of the cached GLODAP climatology
     (:func:`uacpy.data.fetch_ph`): returns the pH at ``reference_depth`` (m,
     nearest finite level), or at the **mid-depth** of the finite levels when
-    ``None`` — the depth :func:`uacpy.data.fetch_environment` reads its one
-    pH at beside a fetched T/S profile. Pass ``reference_depth`` to pin the
-    row to a T/S column of a different extent (``fetch_environment`` does).
+    ``None`` (uacpy guidance). :func:`uacpy.data.fetch_environment` reads the
+    whole column instead, as ``(depth, pH)`` pairs.
     ``dataset_id=None`` picks
     the dataset by date from :data:`BGC_PRODUCTS`, as the physics fetchers
     pick theirs.
 
-    Raises ``DataFetchError`` when ``copernicusmarine`` is unavailable, the
-    service fails, the location has no column, or the nearest time step is more
-    than ``max_days`` from ``date``.
+    Raises ``ConfigurationError`` when ``copernicusmarine`` is not installed,
+    and ``DataFetchError`` when the service fails, the location has no column,
+    or the nearest time step is more than ``max_days`` from ``date``.
 
     The value is raw and carries no provenance;
     :func:`uacpy.data.fetch_environment` with ``with_absorption=True``
@@ -849,6 +856,18 @@ def fetch_ph_operational(
     verbose : bool or str, optional
         Logging gate passed through to ``log_message``.
     """
+    depth, ph = _ph_column_operational(
+        point, date=date, max_days=max_days, dataset_id=dataset_id,
+        verbose=verbose, max_distance_km=max_distance_km)
+    return value_at_depth(depth, ph, reference_depth)
+
+
+def _ph_column_operational(point, *, date, max_days=DEFAULT_MAX_DAYS,
+                           dataset_id=None, verbose=False,
+                           max_distance_km=None):
+    """The Copernicus BGC pH column at ``point``: ``(depth, pH)`` on its
+    finite levels, the read :func:`fetch_ph_operational` takes one row of
+    (its parameters, refusals and provenance checks)."""
     lat, lon = as_coordinate(point)
     # Both refused before the dataset is opened (a login-gated remote read).
     limit = checked_max_distance(max_distance_km, 'fetch_ph_operational')
@@ -884,7 +903,7 @@ def fetch_ph_operational(
             "(on land or outside the dataset domain).",
             remediation="Pick an ocean location/date within the dataset.",
         )
-    return value_at_depth(depth[finite], ph[finite], reference_depth)
+    return depth[finite], ph[finite]
 
 
 _LOGIN_HINT = ("Run `copernicusmarine login` (free account) and check "
@@ -904,11 +923,14 @@ def _open_dataset(marine, dataset_id, *, remediation=_LOGIN_HINT):
 
 
 def _import_copernicusmarine():
+    """The ``copernicusmarine`` toolbox; a ``ConfigurationError`` (fix the
+    install) when the optional extra is absent, which a source chain passes
+    over as it does any refusal."""
     try:
         import copernicusmarine
         return copernicusmarine
     except ImportError as exc:
-        raise DataFetchError(
+        raise ConfigurationError(
             "The 'copernicusmarine' toolbox is required for operational SSP "
             "but is not installed.",
             remediation="`copernicusmarine` is an optional extra: install it "

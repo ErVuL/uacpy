@@ -1,12 +1,15 @@
 """Gather transforms in ``uacpy.acoustic_signal.gathers`` — tau-p, Radon, f-k.
 
 The three ways a multichannel gather is re-expressed: slowness (tau-p),
-moveout curvature (Radon) and frequency-wavenumber (f-k), each with its
-inverse. What is pinned here is what a caller depends on and cannot see:
+moveout curvature (Radon) and frequency-wavenumber (f-k); f-k has an exact
+inverse, tau-p and Radon have adjoints. What is pinned here is what a caller
+depends on and cannot see:
 
-* **Round trips.** Every forward/inverse pair returns the gather it was given,
-  which is the only statement that covers the scaling, the axis order and the
-  wavenumber sign at once.
+* **Round trips.** The f-k forward/inverse pair returns the gather it was
+  given, which is the only statement that covers the scaling, the axis order
+  and the wavenumber sign at once. The tau-p and Radon adjoints return the
+  event in shape and position, filtered (the slant stack's gain law is
+  pinned).
 * **The sign convention.** ``k = omega / c`` for a wave travelling towards
   increasing ``x``, the same direction tau-p and Radon call positive, so a
   panel read from one transform can be compared with another.
@@ -19,6 +22,8 @@ The figures these produce are exercised in ``test_transform_plots.py``.
 """
 
 
+import pickle
+
 import numpy as np
 import pytest
 
@@ -28,8 +33,8 @@ from uacpy.acoustic_signal import (
     TauPResult,
     fk_transform,
     inverse_fk,
-    inverse_radon,
-    inverse_taup,
+    adjoint_radon,
+    adjoint_taup,
     radon_transform,
     taup_transform,
 )
@@ -118,15 +123,35 @@ class TestTauP:
 
     def test_compute_then_standalone_inverse(self):
         g = _linear_gather(1 / 1500.0, 0.05)
-        rec = inverse_taup(taup_transform(g, FS, DX, p_max=1 / 1000.0,
+        rec = adjoint_taup(taup_transform(g, FS, DX, p_max=1 / 1000.0,
                                           n_slownesses=241))
         assert rec.shape == g.shape
-        # inverse_taup is the adjoint slant stack, not an exact inverse: a
+        # adjoint_taup is the adjoint slant stack, not an exact inverse: a
         # finite slowness fan and 48 traces leave amplitude taper and aliasing
         # fringes. 0.85 asks that the event be recovered in shape and position,
         # which is what the adjoint promises; it is not a round-trip bound.
         # The same figure governs the two other reconstruction checks below.
         assert np.corrcoef(g.ravel(), rec.ravel())[0, 1] > 0.85
+
+    def test_the_adjoint_round_trip_gain_goes_as_one_over_frequency(self):
+        """The round trip is the gather filtered by about ``1/(|f|·dx·dp)``
+        (Beylkin 1987 eq. 1.2-1.3 with sums carrying no ``dx·dp``), so no
+        scalar restores it: the best-fit gain of a Gaussian-windowed tone
+        follows the law at each frequency and falls 4x from 30 to 120 Hz.
+        16 traces at dx = 2 m keep every tone below the 250 Hz alias bound of
+        the default ±1e-3 s/m axis; the finite aperture pulls the 30 Hz gain
+        about 10 % under the law, hence the 15 % band."""
+        fs, dx, nt, nx = 1000.0, 2.0, 1024, 16
+        t, x = np.arange(nt) / fs, np.arange(nx) * dx
+        gains = {}
+        for f0 in (30.0, 60.0, 120.0):
+            tt = t[:, None] - 0.5 - 2e-4 * x[None, :]
+            g = np.cos(2 * np.pi * f0 * tt) * np.exp(-(tt / 0.08) ** 2)
+            r = taup_transform(g, fs, dx)
+            dp = r.slownesses[1] - r.slownesses[0]
+            gains[f0] = np.sum(adjoint_taup(r) * g) / np.sum(g * g)
+            assert gains[f0] == pytest.approx(1 / (f0 * dx * dp), rel=0.15)
+        assert 3.2 < gains[30.0] / gains[120.0] < 4.4
 
     def test_requires_2d(self):
         with pytest.raises(ConfigurationError, match='data must be 2-D'):
@@ -151,7 +176,7 @@ class TestRadon:
     def test_hyperbolic_peak_velocity(self):
         v0, tau0 = 1500.0, 0.08
         vels = np.linspace(1200, 2000, 81)
-        m, tau, R = radon_transform(_hyperbolic_gather(v0, tau0), FS, DX, vels,
+        m, tau, R = radon_transform(_hyperbolic_gather(v0, tau0), FS, DX, moveout=vels,
                                     kind='hyperbolic')
         i, j = np.unravel_index(np.argmax(np.abs(R)), R.shape)
         # Two velocity nodes and three time samples of slack: the hyperbolic
@@ -163,27 +188,27 @@ class TestRadon:
     def test_parabolic_runs(self):
         g = _linear_gather(1 / 2000.0, 0.05)
         q = np.linspace(-1e-6, 1e-6, 41)
-        m, tau, R = radon_transform(g, FS, DX, q, kind='parabolic')
+        m, tau, R = radon_transform(g, FS, DX, moveout=q, kind='parabolic')
         assert R.shape == (41, NT)
 
     def test_inverse_reconstructs(self):
         g = _hyperbolic_gather(1500.0, 0.08)
         vels = np.linspace(1200, 2000, 81)
-        back = inverse_radon(radon_transform(g, FS, DX, vels,
+        back = adjoint_radon(radon_transform(g, FS, DX, moveout=vels,
                                              kind='hyperbolic'))
         assert back.shape == g.shape
         assert np.corrcoef(g.ravel(), back.ravel())[0, 1] > 0.85
 
     def test_bad_kind_raises(self):
         with pytest.raises(ConfigurationError, match='kind must be one of'):
-            radon_transform(np.zeros((NT, NX)), FS, DX, [1.0], kind='cubic')
+            radon_transform(np.zeros((NT, NX)), FS, DX, moveout=[1.0], kind='cubic')
         with pytest.raises(ConfigurationError, match='kind must be one of'):
             _radon_result(np.zeros((1, NT)), [1.0], FS, DX, NX, 'cubic')
 
     def test_the_linear_family_is_sent_to_the_slant_stack(self):
         """The linear moveout is taup_transform's, one implementation."""
         for call in (lambda: radon_transform(np.zeros((NT, NX)), FS, DX,
-                                             [1e-4], kind='linear'),
+                                             moveout=[1e-4], kind='linear'),
                      lambda: _radon_result(np.zeros((1, NT)), [1e-4], FS, DX,
                                            NX, 'linear')):
             with pytest.raises(ConfigurationError,
@@ -201,6 +226,21 @@ class TestFKInverse:
     def test_exact_round_trip(self):
         g = _linear_gather(1 / 1500.0, 0.05)
         assert np.max(np.abs(inverse_fk(fk_transform(g, FS, DX)) - g)) < 1e-9
+
+    def test_a_complex_gather_round_trips_complex(self):
+        rng = np.random.default_rng(3)
+        d = rng.standard_normal((64, 8)) + 1j * rng.standard_normal((64, 8))
+        fk = fk_transform(d, FS, DX)
+        back = inverse_fk(fk)
+        assert np.iscomplexobj(back)
+        assert np.max(np.abs(back - d)) < 1e-9
+        # A masked spectrum, a pickle and a saved result keep the record.
+        assert np.iscomplexobj(inverse_fk(fk._replace(spectrum=fk.spectrum)))
+        assert np.iscomplexobj(inverse_fk(pickle.loads(pickle.dumps(fk))))
+        assert np.iscomplexobj(inverse_fk(FKResult.from_dict(fk.to_dict())))
+        assert '_complex_input' not in repr(fk)
+        # A real gather comes back real.
+        assert not np.iscomplexobj(inverse_fk(fk_transform(d.real, FS, DX)))
 
     def test_calibrated_psd_parseval(self):
         rng = np.random.default_rng(0)
@@ -309,25 +349,25 @@ class TestBringYourOwn:
     def test_a_panel_that_does_not_match_its_axis_is_refused(self):
         r = _taup_result(np.zeros((2, 10)), [1.0, 2.0], FS, DX, NX)
         with pytest.raises(ConfigurationError,
-                           match=r'inverse_taup: the panel \(shape \(3, 10\)\) '
+                           match=r'adjoint_taup: the panel \(shape \(3, 10\)\) '
                                  r'must be 2-D with one row per slowness '
                                  r'value \(2\)'):
-            inverse_taup(r._replace(panel=np.zeros((3, 10))))
+            adjoint_taup(r._replace(panel=np.zeros((3, 10))))
 
 
 class TestRadonHyperbolicMoveoutValidation:
     def test_forward_rejects_nonpositive_velocity(self):
         with pytest.raises(ConfigurationError, match="> 0"):
-            radon_transform(np.zeros((NT, NX)), FS, DX, [0.0, 1500.0],
+            radon_transform(np.zeros((NT, NX)), FS, DX, moveout=[0.0, 1500.0],
                             kind='hyperbolic')
 
     def test_inverse_rejects_nonpositive_velocity(self):
         with pytest.raises(ConfigurationError, match="> 0"):
-            inverse_radon(_radon_result(np.zeros((2, NT)), [-1.0, 1500.0],
+            adjoint_radon(_radon_result(np.zeros((2, NT)), [-1.0, 1500.0],
                                         FS, DX, NX, 'hyperbolic'))
 
     @pytest.mark.parametrize('transform', [
-        lambda d: radon_transform(d, FS, DX, [0.0, 1e-4], kind='parabolic'),
+        lambda d: radon_transform(d, FS, DX, moveout=[0.0, 1e-4], kind='parabolic'),
         lambda d: taup_transform(d, FS, DX, slownesses=[0.0, 1e-4])])
     def test_a_complex_gather_is_refused_not_real_cast(self, transform):
         with pytest.raises(ConfigurationError, match="must be real"):
@@ -339,13 +379,13 @@ class TestRadonHyperbolicMoveoutValidation:
 
     def test_positive_velocities_yield_finite_panel(self):
         m, tau, R = radon_transform(_hyperbolic_gather(1500.0, 0.08), FS, DX,
-                                    np.linspace(1200, 2000, 5),
+                                    moveout=np.linspace(1200, 2000, 5),
                                     kind='hyperbolic')
         assert np.all(np.isfinite(R))
 
 
 class TestRadonAdjointness:
-    """``inverse_radon`` is the exact transpose of ``radon_transform``.
+    """``adjoint_radon`` is the exact transpose of ``radon_transform``.
 
     It scatters each Radon sample along the moveout curve with the forward
     interpolation's own weights. Gathering instead — reading the curve back
@@ -368,12 +408,12 @@ class TestRadonAdjointness:
             e = np.zeros(nt * nx)
             e[j] = 1.0
             L[:, j] = radon_transform(e.reshape(nt, nx), self.FS_S, self.DX_S,
-                                      mv, kind=kind).panel.ravel()
+                                      moveout=mv, kind=kind).panel.ravel()
         A = np.zeros((nt * nx, nt * nm))
         for j in range(nt * nm):
             e = np.zeros(nt * nm)
             e[j] = 1.0
-            A[:, j] = inverse_radon(_radon_result(
+            A[:, j] = adjoint_radon(_radon_result(
                 e.reshape(nm, nt), mv, self.FS_S, self.DX_S, nx,
                 kind)).ravel()
         return L, A
@@ -390,9 +430,9 @@ class TestRadonAdjointness:
         rng = np.random.default_rng(11)
         x = rng.standard_normal((self.NT_S, self.NX_S))
         y = rng.standard_normal((mv.size, self.NT_S))
-        lhs = np.sum(radon_transform(x, self.FS_S, self.DX_S, mv,
+        lhs = np.sum(radon_transform(x, self.FS_S, self.DX_S, moveout=mv,
                                      kind=kind).panel * y)
-        rhs = np.sum(x * inverse_radon(_radon_result(
+        rhs = np.sum(x * adjoint_radon(_radon_result(
             y, mv, self.FS_S, self.DX_S, self.NX_S, kind)))
         assert lhs == pytest.approx(rhs, rel=1e-12)
 
@@ -416,7 +456,7 @@ class TestRadonAdjointness:
         assert np.sqrt((dx / 1.0) ** 2) > 3 / fs     # the ULP overshoot
         R = np.zeros((1, nt))
         R[0, 0] = 1.0                                # tau = 0 only
-        out = inverse_radon(_radon_result(R, [1.0], fs, dx, nx, 'hyperbolic'))
+        out = adjoint_radon(_radon_result(R, [1.0], fs, dx, nx, 'hyperbolic'))
         assert out[3, 1] == pytest.approx(1.0, rel=1e-12)
 
 
@@ -428,7 +468,7 @@ class TestTheInversesTakeTheForwardResultWhole:
     ``_replace``, which keeps the geometry. A bare array is refused."""
 
     @pytest.mark.parametrize('inverse, forward', [
-        (inverse_taup, 'taup_transform'), (inverse_radon, 'radon_transform'),
+        (adjoint_taup, 'taup_transform'), (adjoint_radon, 'radon_transform'),
         (inverse_fk, 'fk_transform')])
     def test_a_bare_array_is_refused(self, inverse, forward):
         with pytest.raises(ConfigurationError,
@@ -443,9 +483,9 @@ class TestTheInversesTakeTheForwardResultWhole:
         assert (r.sample_rate, r.dx, r.nx, r.x0) == (FS, DX, NX, 30.0)
         filtered = r._replace(panel=0.5 * r.panel)
         assert (filtered.dx, filtered.nx, filtered.x0) == (DX, NX, 30.0)
-        np.testing.assert_allclose(inverse_taup(filtered),
-                                   0.5 * inverse_taup(r), rtol=1e-12)
-        R = radon_transform(g, FS, DX, [1e-6], kind='parabolic', x0=30.0)
+        np.testing.assert_allclose(adjoint_taup(filtered),
+                                   0.5 * adjoint_taup(r), rtol=1e-12)
+        R = radon_transform(g, FS, DX, moveout=[1e-6], kind='parabolic', x0=30.0)
         assert (R.kind, R.sample_rate, R.dx, R.nx, R.x0) == (
             'parabolic', FS, DX, NX, 30.0)
 
@@ -457,9 +497,9 @@ class TestTheInversesTakeTheForwardResultWhole:
         ps = np.linspace(-1e-3, 1e-3, 21)
         r = taup_transform(g, FS, DX, slownesses=ps, x0=100.0)
         np.testing.assert_array_equal(
-            inverse_taup(r), inverse_taup(_taup_result(r.panel, ps, FS, DX, NX,
+            adjoint_taup(r), adjoint_taup(_taup_result(r.panel, ps, FS, DX, NX,
                                                        x0=100.0)))
-        assert not np.allclose(inverse_taup(r), inverse_taup(
+        assert not np.allclose(adjoint_taup(r), adjoint_taup(
             _taup_result(r.panel, ps, FS, DX, NX)))
 
 
@@ -469,28 +509,28 @@ class TestReferenceOffset:
     def test_taup_x0_shifts_the_panel_by_p_times_x0(self):
         g = _linear_gather(1 / 1500.0, 0.05)
         ps = np.array([1e-3])
-        base = taup_transform(g, FS, DX, ps).panel[0]
-        moved = taup_transform(g, FS, DX, ps, x0=50.0).panel[0]
+        base = taup_transform(g, FS, DX, slownesses=ps).panel[0]
+        moved = taup_transform(g, FS, DX, slownesses=ps, x0=50.0).panel[0]
         assert np.argmax(moved) - np.argmax(base) == pytest.approx(
             round(1e-3 * 50.0 * FS), abs=1)
 
-    def test_inverse_taup_stays_adjoint_under_x0(self):
+    def test_adjoint_taup_stays_adjoint_under_x0(self):
         rng = np.random.default_rng(7)
         nt, nx = 64, 8
         d = rng.standard_normal((nt, nx))
         ps = np.linspace(-1e-3, 1e-3, 9)
         y = rng.standard_normal((ps.size, nt))
-        lhs = np.sum(taup_transform(d, FS, DX, ps, x0=20.0).panel * y)
-        rhs = np.sum(d * inverse_taup(_taup_result(y, ps, FS, DX, nx,
+        lhs = np.sum(taup_transform(d, FS, DX, slownesses=ps, x0=20.0).panel * y)
+        rhs = np.sum(d * adjoint_taup(_taup_result(y, ps, FS, DX, nx,
                                                    x0=20.0)))
         assert lhs == pytest.approx(rhs, rel=1e-10)
 
 
 def _adjoint_delay_kernel(nt, m):
-    """One output trace of ``inverse_taup`` for a unit tau-p sample delayed by
+    """One output trace of ``adjoint_taup`` for a unit tau-p sample delayed by
     ``m`` samples, evaluated from the transform's definition.
 
-    ``inverse_taup`` takes the rfft of the tau axis, multiplies bin ``k`` by
+    ``adjoint_taup`` takes the rfft of the tau axis, multiplies bin ``k`` by
     ``exp(-i·omega_k·p·x)`` and irffts. A unit sample at ``tau0`` has rfft
     ``exp(-i·omega_k·tau0)``, so the spectrum handed to the irfft is
     ``exp(-2πi·k·m/nt)`` with ``m = (tau0 + p·x)·fs`` — a pure delay of ``m``
@@ -515,7 +555,7 @@ def _adjoint_delay_kernel(nt, m):
 class TestTauPAbsoluteScale:
     """The absolute gain of the tau-p pair, which adjointness alone leaves free.
 
-    ``TestReferenceOffset::test_inverse_taup_stays_adjoint_under_x0`` pins the
+    ``TestReferenceOffset::test_adjoint_taup_stays_adjoint_under_x0`` pins the
     forward transform only *against* the inverse: multiplying both by the same
     constant preserves ``<L d, y> == <d, A y>`` exactly, so the pair's joint
     scale passes it unchallenged. These two fix the adjoint's gain against the
@@ -534,7 +574,7 @@ class TestTauPAbsoluteScale:
         nx, dx, x0, j0 = 3, 20.0, 20.0, 20
         u = np.zeros((1, self.NT_S))
         u[0, j0] = 1.0
-        out = inverse_taup(_taup_result(u, [self.P], self.FS_S, dx, nx,
+        out = adjoint_taup(_taup_result(u, [self.P], self.FS_S, dx, nx,
                                         x0=x0))
         for ix in range(nx):
             m = j0 + self.P * (ix * dx - x0) * self.FS_S
@@ -552,7 +592,7 @@ class TestTauPAbsoluteScale:
         nx, dx, x0, j0 = 4, 6.4, 1.6, 20
         u = np.zeros((1, self.NT_S))
         u[0, j0] = 1.0
-        out = inverse_taup(_taup_result(u, [self.P], self.FS_S, dx, nx,
+        out = adjoint_taup(_taup_result(u, [self.P], self.FS_S, dx, nx,
                                         x0=x0))
         for ix in range(nx):
             m = j0 + self.P * (ix * dx - x0) * self.FS_S
@@ -618,6 +658,28 @@ def test_fk_averaging_reduces_variance():
 def test_fk_average_panel_not_invertible():
     _, _, _, spec = fk_transform(_gather(), 1000.0, 5.0, nperseg=32)
     assert spec is None
+
+
+@pytest.mark.parametrize('kw, unused', [
+    ({'noverlap': 8}, True),                          # whole record, one segment
+    ({'nperseg': None, 'noverlap': 0}, True),
+    ({'nperseg': 32, 'noverlap': 8}, False),          # several segments: used
+    ({'nperseg': 32}, False),
+    ({}, False)])
+def test_an_overlap_on_a_single_segment_gets_a_notice(kw, unused):
+    """``noverlap`` sets the overlap between segments; on a record that holds
+    one (``nperseg=None``) it is not used, and a FallbackWarning says so,
+    with the panel the one an unset ``noverlap`` gives."""
+    from uacpy.core.exceptions import FallbackWarning
+    d = _gather()
+    with recorded_warnings() as rec:
+        got = fk_transform(d, 1000.0, 5.0, **kw)
+    notes = [w for w in rec if issubclass(w.category, FallbackWarning)
+             and 'noverlap' in str(w.message)]
+    assert len(notes) == (1 if unused else 0)
+    if unused:
+        np.testing.assert_array_equal(
+            got.power, fk_transform(d, 1000.0, 5.0).power)
 
 
 def test_inverse_fk_roundtrip_and_none_guard():
@@ -744,7 +806,7 @@ class TestTauPSpatialAliasing:
         band = 1.0 / (2.0 * f * self.DX)
         assert p0 > band                       # the event is out of band
         ps = np.linspace(-band, band, 1001)    # scan the band, as one should
-        r = taup_transform(self._tone(f, p0), self.FS, self.DX, ps)
+        r = taup_transform(self._tone(f, p0), self.FS, self.DX, slownesses=ps)
         peak = r.slownesses[np.argmax(np.abs(r.panel).max(axis=1))]
         assert peak == pytest.approx(p0 - 1.0 / (f * self.DX),
                                      abs=2 * (ps[1] - ps[0]))
@@ -758,7 +820,7 @@ class TestTauPSpatialAliasing:
         band = 1.0 / (2.0 * f * self.DX)
         assert p0 < band                       # the event is in band
         ps = np.linspace(-band, band, 1001)
-        r = taup_transform(self._tone(f, p0), self.FS, self.DX, ps)
+        r = taup_transform(self._tone(f, p0), self.FS, self.DX, slownesses=ps)
         peak = r.slownesses[np.argmax(np.abs(r.panel).max(axis=1))]
         assert peak == pytest.approx(p0, abs=2 * (ps[1] - ps[0]))
 
@@ -876,7 +938,7 @@ class TestRadonOffsetAxisOrigin:
         fs, nx, dx = 100.0, 5, 10.0
         data = np.zeros((64, nx))
         data[20, 2] = 1.0
-        r = radon_transform(data, fs, dx, np.array([-1e-5, 0.0, 1e-5]),
+        r = radon_transform(data, fs, dx, moveout=np.array([-1e-5, 0.0, 1e-5]),
                             kind="parabolic", x0=2 * dx)
         col = r.panel[:, 20]
         assert abs(col[0]) > 0
@@ -889,7 +951,7 @@ class TestHyperbolicMoveoutGuardBoundaries:
     def test_sub_unity_velocity_is_legal(self):
         from uacpy.acoustic_signal.gathers import radon_transform
         data = np.random.default_rng(0).normal(size=(32, 4))
-        radon_transform(data, 100.0, 10.0, np.array([0.5]),
+        radon_transform(data, 100.0, 10.0, moveout=np.array([0.5]),
                         kind="hyperbolic")
 
     def test_zero_velocity_raises(self):
@@ -897,7 +959,7 @@ class TestHyperbolicMoveoutGuardBoundaries:
         data = np.zeros((32, 4))
         with pytest.raises(ConfigurationError,
                            match='hyperbolic moveout is a velocity'):
-            radon_transform(data, 100.0, 10.0, np.array([0.0]),
+            radon_transform(data, 100.0, 10.0, moveout=np.array([0.0]),
                             kind="hyperbolic")
 
 
@@ -941,29 +1003,44 @@ class TestFkTransformSegmentGeometry:
         from uacpy.acoustic_signal.gathers import fk_transform
         fk_transform(self._data(nt=8), 100.0, 10.0, nperseg=4, noverlap=2)
 
+    def test_a_time_space_window_list_takes_the_time_taper_overlap(self):
+        # The segments split the time axis, so a flat-top time taper gets
+        # the flat-top overlap whatever tapers the space axis.
+        from uacpy.acoustic_signal._windows import _default_noverlap
+        from uacpy.acoustic_signal.gathers import fk_transform
+        d = np.random.default_rng(5).standard_normal((256, 4))
+        kw = dict(nperseg=32, window=['flattop', 'hann'])
+        flat = _default_noverlap('flattop', 32)
+        assert flat > 16
+        got = fk_transform(d, 100.0, 10.0, **kw).power
+        np.testing.assert_array_equal(
+            got, fk_transform(d, 100.0, 10.0, noverlap=flat, **kw).power)
+        assert not np.allclose(
+            got, fk_transform(d, 100.0, 10.0, noverlap=16, **kw).power)
+
 
 class TestInverseRadonOffsetAxisOrigin:
-    """``inverse_radon`` builds the same ``arange(nx)·dx − x0`` offset
+    """``adjoint_radon`` builds the same ``arange(nx)·dx − x0`` offset
     axis: a single parabolic Radon sample back-projects onto ``t = tau``
     exactly at the x = 0 trace."""
 
     def test_zero_offset_trace_takes_tau(self):
-        from uacpy.acoustic_signal.gathers import inverse_radon
+        from uacpy.acoustic_signal.gathers import adjoint_radon
         fs, dx, nx = 100.0, 10.0, 5
         R = np.zeros((3, 64))
         R[2, 20] = 1.0  # curvature q = +1e-5 s/m², tau index 20
-        out = inverse_radon(_radon_result(R, [-1e-5, 0.0, 1e-5], fs, dx, nx,
+        out = adjoint_radon(_radon_result(R, [-1e-5, 0.0, 1e-5], fs, dx, nx,
                                           "parabolic", x0=2 * dx))
         col = out[:, 2]
         assert col.argmax() == 20
 
     def test_hyperbolic_guard_boundaries(self):
-        from uacpy.acoustic_signal.gathers import inverse_radon
+        from uacpy.acoustic_signal.gathers import adjoint_radon
         R = np.zeros((1, 32))
-        inverse_radon(_radon_result(R, [0.5], 100.0, 10.0, 4, "hyperbolic"))
+        adjoint_radon(_radon_result(R, [0.5], 100.0, 10.0, 4, "hyperbolic"))
         with pytest.raises(ConfigurationError,
                            match='hyperbolic moveout is a velocity'):
-            inverse_radon(_radon_result(R, [0.0], 100.0, 10.0, 4,
+            adjoint_radon(_radon_result(R, [0.0], 100.0, 10.0, 4,
                                         "hyperbolic"))
 
 
@@ -981,11 +1058,25 @@ def test_a_gather_shaped_like_space_by_time_warns(name, shape, warns):
     from uacpy.tests.conftest import warning_messages
     data = np.random.default_rng(0).standard_normal(shape)
     fn = getattr(acoustic_signal, name)
-    extra = {'radon_transform': (np.linspace(0.0, 1e-5, 3), 'parabolic')
-             }.get(name, ())
-    msgs = warning_messages(lambda: fn(data, 1000.0, 1.0, *extra),
+    extra = {'radon_transform': {'moveout': np.linspace(0.0, 1e-5, 3),
+                                 'kind': 'parabolic'}}.get(name, {})
+    msgs = warning_messages(lambda: fn(data, 1000.0, 1.0, **extra),
                             'looks like a (traces, time) array')
     assert len(msgs) == (1 if warns else 0)
+
+
+@pytest.mark.parametrize('transform', [radon_transform, taup_transform,
+                                       fk_transform])
+def test_the_gather_transforms_take_every_option_after_dx_by_keyword(
+        transform):
+    """One placement for the three: the gather, its sample rate and the
+    spacing positionally, every option a keyword
+    (``radon_transform(g, fs, dx, moveout=q, kind='parabolic')``)."""
+    import inspect
+    params = inspect.signature(transform).parameters
+    assert [n for n, p in params.items()
+            if p.kind is p.POSITIONAL_OR_KEYWORD] == ['data', 'sample_rate',
+                                                       'dx']
 
 
 class TestTheGatherTransformsShareTheirGuards:
@@ -1012,8 +1103,8 @@ class TestTheGatherTransformsTakeTheTimeAxis:
     @pytest.mark.parametrize('call', [
         lambda d, **k: fk_transform(d, FS, DX, **k).power,
         lambda d, **k: taup_transform(d, FS, DX, n_slownesses=21, **k).panel,
-        lambda d, **k: radon_transform(d, FS, DX, np.linspace(0, 1e-6, 5),
-                                       'parabolic', **k).panel,
+        lambda d, **k: radon_transform(d, FS, DX, moveout=np.linspace(0, 1e-6, 5),
+                                       kind='parabolic', **k).panel,
     ])
     def test_a_transposed_gather_with_axis_1_is_the_same_panel(self, call):
         from uacpy.tests.conftest import warning_messages

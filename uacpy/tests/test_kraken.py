@@ -28,6 +28,7 @@ from uacpy.models import Kraken
 from uacpy.core.run_settings import RunMode
 from uacpy.core import Environment, BoundaryProperties, Source, Receiver
 from uacpy.models import _launch as launch_module
+from uacpy.models._checks import FLUID_SEABED_ROUTES
 from uacpy.models.kraken import (
     _checks, _grid, _launch, _modes, _segments, _window,
 )
@@ -153,7 +154,7 @@ class TestRangeDependentBroadbandRunsPerFrequency:
         assert looped.run_settings.engine.route == 'band_by_frequency'
         assert looped.model == 'Kraken'
         assert looped.backend == 'kraken'
-        assert looped.model_source is model.provenance
+        assert looped.model_source is model.model_source
         np.testing.assert_array_equal(looped.source_depths, [60.0])
         assert looped.source_level_dB == 170.0
 
@@ -219,6 +220,27 @@ class TestKrakenBackendSelection:
         # environment's own (fluid) dispatch. Resolution only — no run.
         assert self._launched(Kraken(verbose=False, leaky_modes=True),
                               self._fluid()) == 'krakenc.exe'
+
+    def test_kraken_exe_over_an_elastic_preset_names_the_fluid_routes(self):
+        """Every preset carries its shear: kraken.exe forced over one says
+        what it drops and names the two routes to a fluid seabed."""
+        env = Environment(bathymetry=100.0, ssp=1500.0, bottom='sand')
+        with recorded_warnings() as caught:
+            Kraken(verbose=False, backend='kraken').run_settings(
+                env, Source(depths=50.0, frequencies=100.0),
+                Receiver(depths=[30.0], ranges=[1000.0]))
+        said = [str(w.message) for w in caught
+                if 'kraken.exe over elastic media' in str(w.message)]
+        assert len(said) == 1 and 'without_shear()' in said[0], said
+        assert 'elastic=False' in said[0]
+
+    @pytest.mark.parametrize('bad', ['no', 1])
+    def test_a_leaky_modes_that_is_not_a_bool_is_refused(self, bad):
+        """Read by truthiness, ``leaky_modes='no'`` would dispatch to
+        krakenc and search for leaky modes."""
+        with pytest.raises(ConfigurationError,
+                           match='leaky_modes must be True or False'):
+            Kraken(verbose=False, leaky_modes=bad)
 
     def test_force_kraken_on_elastic_runs_kraken_exe(self):
         """kraken.exe has elastic branches (kraken.f90:177-195); a forced
@@ -316,13 +338,16 @@ class TestKrakenBroadband:
 class TestATimeSeriesRunNamesItself:
     """A TIME_SERIES run synthesises its pulse through the Field synthesis
     under the run's own name: its refusals and notices say ``Kraken.run``,
-    the call the user made. A range span longer than the record is said in
-    the run's one fold warning, with a remedy a run takes
-    (``output_duration=``), which clears it."""
+    the call the user made. A chosen record shorter than the range span is
+    said in the run's one fold warning, with a remedy a run takes
+    (``output_duration=`` of the record estimated from the inputs), which
+    clears it; an unset record holds the span."""
 
     @staticmethod
     def _run(**kw):
-        env = Environment(bathymetry=100.0, ssp=1500.0, bottom='sand')
+        env = Environment(
+            bathymetry=100.0, ssp=1500.0,
+            bottom=BoundaryProperties.from_preset('sand', elastic=False))
         fs = 1000.0
         pulse = np.sin(2 * np.pi * 100.0 * np.arange(40) / fs) * np.hanning(40)
         with recorded_warnings() as record:
@@ -335,14 +360,23 @@ class TestATimeSeriesRunNamesItself:
                 if 'range span' in str(w.message)]
 
     def test_the_range_span_is_said_in_the_runs_one_fold_warning(self):
-        span = self._run()
+        span = self._run(output_duration=0.5)
         assert len(span) == 1, span
         assert span[0].startswith('Kraken.run(run_mode=TIME_SERIES): ')
         assert 'the receiver range span (2000 m' in span[0]
-        assert 'output_duration=, at least 1.33s for the range span' in span[0]
+        named = re.search(r'output_duration=([0-9.]+), the record estimated '
+                          r'from the inputs', span[0])
+        # 4 km at 1500 m/s plus the 0.04 s pulse, from before 2 km at the
+        # sand's 1650 m/s: more than the 1.33 s the span alone takes.
+        assert named and float(named.group(1)) > 2000.0 / 1500.0, span[0]
 
     def test_the_remedy_it_names_clears_it(self):
-        assert self._run(output_duration=1.5) == []
+        named = re.search(r'output_duration=([0-9.]+),',
+                          self._run(output_duration=0.5)[0])
+        assert self._run(output_duration=float(named.group(1))) == []
+
+    def test_an_unset_record_holds_the_span(self):
+        assert self._run() == []
 
     def test_a_record_shorter_than_the_pulse_is_refused_by_the_run(self):
         # frequencies= every 20 Hz makes a 0.05 s record for a 0.1 s pulse.
@@ -358,103 +392,52 @@ class TestATimeSeriesRunNamesItself:
                 sample_rate=fs, frequencies=np.arange(40.0, 200.0, 20.0))
 
 
-class TestABandBinTheDeckLeftNaNIsSolvedOnItsOwnDeck:
-    """krakenc's band deck can leave a bin without a field that it solves
-    alone (30 m over sand, leaky modes: at 35 Hz the deck kept only a
-    579 m/s root whose eigenvector failed inverse iteration and was zeroed,
-    an empty sum). The run solves such a bin again on a deck of its own,
-    and warns only for a bin whose own solve sums no field either."""
+class TestABandBinFieldExeSummedToZeroIsNoEnergy:
+    """krakenc's band deck can sum a bin to zero (30 m over sand, leaky
+    modes: at 35 Hz the deck kept only a 579 m/s root whose eigenvector
+    failed inverse iteration and was zeroed, krakenc.f90:708-711). The run
+    keeps that answer — no energy — names the frequency once, and solves
+    nothing again."""
 
     @staticmethod
     def _case():
-        env = Environment(bathymetry=30.0, ssp=1500.0, bottom='sand',
+        env = Environment(bathymetry=30.0, ssp=1500.0,
+                          bottom=BoundaryProperties.from_preset(
+                              'sand', elastic=False),
                           absorption=uacpy.Thorp())
         receiver = Receiver(depths=np.array([2.0, 15.0, 28.0]),
                             ranges=np.linspace(50.0, 5000.0, 20))
         return env, receiver, np.array([33.0, 35.0, 37.0])
 
-    def test_the_failed_bin_equals_its_own_narrowband_solve(self):
+    def test_the_zero_sum_bin_is_kept_and_named_on_one_solve(
+            self, monkeypatch):
         env, receiver, freqs = self._case()
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
+        launched = _counting_launches(monkeypatch)
+        with recorded_warnings() as caught:
             band = Kraken(verbose=False, leaky_modes=True).run(
                 env, Source(depths=15.0, frequencies=freqs), receiver,
                 run_mode=RunMode.BROADBAND, frequencies=freqs)
-            alone = Kraken(verbose=False, leaky_modes=True).run(
-                env, Source(depths=15.0, frequencies=35.0), receiver)
+        assert (launched['modes'], launched['field']) == (1, 1), launched
+        assert not np.any(np.abs(band.data[..., 1]) > 0.0)
         assert np.all(np.isfinite(band.data))
-        np.testing.assert_allclose(band.data[..., 1], alone.data,
-                                   rtol=1e-12, atol=0.0)
+        assert np.all(np.abs(band.data[..., [0, 2]]).max(axis=(0, 1)) > 0.0)
+        named = [str(w.message) for w in caught
+                 if "modal sum is zero at every receiver" in str(w.message)]
+        assert len(named) == 1 and '(35 Hz)' in named[0], named
+        assert issubclass(next(
+            w.category for w in caught
+            if "modal sum is zero" in str(w.message)), uacpy.NumericsWarning)
+        assert not band.run_settings.notes
 
-    def test_the_record_names_the_bins_solved_on_their_own_deck(self):
-        """``run_settings.notes`` of the result says which bins came from a
-        deck of their own; the preview, resolved before any launch, cannot,
-        and a band whose deck solves every bin says nothing."""
-        env, receiver, freqs = self._case()
-        model = Kraken(verbose=False, leaky_modes=True)
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            band = model.run(env, Source(depths=15.0, frequencies=freqs),
-                             receiver, run_mode=RunMode.BROADBAND,
-                             frequencies=freqs)
-            preview = model.run_settings(
-                env, Source(depths=15.0, frequencies=freqs), receiver,
-                run_mode=RunMode.BROADBAND, frequencies=freqs)
-            clean = Kraken(verbose=False).run(
+    def test_a_band_whose_bins_all_carry_a_field_names_none(self):
+        freqs = np.array([33.0, 35.0, 37.0])
+        with recorded_warnings() as caught:
+            Kraken(verbose=False).run(
                 _pekeris(depth=100.0), Source(depths=50.0, frequencies=freqs),
                 Receiver(depths=[50.0], ranges=[1000.0]),
                 run_mode=RunMode.BROADBAND, frequencies=freqs)
-        said = [n for n in band.run_settings.notes if 'deck of its own' in n]
-        assert said == ['frequencies 35 Hz: the band deck left them without '
-                        'a field; each was solved again on a deck of its own '
-                        '(bin_<index>/ in the work directory)']
-        assert not [n for n in preview.notes if 'deck of its own' in n]
-        assert not [n for n in clean.run_settings.notes
-                    if 'deck of its own' in n]
-
-    def test_a_bin_nan_on_its_own_deck_too_is_named(self, monkeypatch):
-        env, receiver, freqs = self._case()
-        band_field = Kraken._band_field
-
-        def fail_alone(self, inputs, launch, raw, exe, frequencies):
-            field = band_field(self, inputs, launch, raw, exe, frequencies)
-            if np.size(frequencies) == 1:
-                field = field.replace(data=np.full_like(field.data, np.nan))
-            return field
-
-        monkeypatch.setattr(Kraken, '_band_field', fail_alone)
-        with recorded_warnings() as record:
-            band = Kraken(verbose=False, leaky_modes=True).run(
-                env, Source(depths=15.0, frequencies=freqs), receiver,
-                run_mode=RunMode.BROADBAND, frequencies=freqs)
-        named = [str(w.message) for w in record
-                 if 'returned no field' in str(w.message)]
-        assert len(named) == 1 and '(35 Hz)' in named[0], named
-        assert np.all(np.isnan(band.data[..., 1]))
-        assert np.all(np.isfinite(band.data[..., [0, 2]]))
-
-    def test_a_bin_whose_own_solve_fails_is_named_not_raised(self,
-                                                            monkeypatch):
-        env, receiver, freqs = self._case()
-        run_launch = Kraken._run_launch
-
-        def fail_alone(self, inputs, launch, deck):
-            if inputs.work_dir.name.startswith('bin_'):
-                raise ModelExecutionError('Kraken', 2, stderr='no modes')
-            return run_launch(self, inputs, launch, deck)
-
-        monkeypatch.setattr(Kraken, '_run_launch', fail_alone)
-        with recorded_warnings() as record:
-            band = Kraken(verbose=False, leaky_modes=True).run(
-                env, Source(depths=15.0, frequencies=freqs), receiver,
-                run_mode=RunMode.BROADBAND, frequencies=freqs)
-        named = [str(w.message) for w in record
-                 if 'on a deck of its own' in str(w.message)]
-        assert len(named) == 1, named
-        assert 'failed on a deck of its own at 35 Hz (' in named[0]
-        # The bin keeps the band deck's empty sum.
-        assert not np.any(np.abs(band.data[..., 1]) > 0.0)
-        assert np.all(np.isfinite(band.data[..., [0, 2]]))
+        assert not [w for w in caught
+                    if "modal sum is zero" in str(w.message)]
 
 
 def _halfspace_env(depth, speed, attenuation=0.0, **halfspace):
@@ -473,29 +456,33 @@ def _soft_elastic_env():
 
 
 def _sand():
-    """30 m of water over the 'sand' preset (cp 1650 m/s)."""
-    return Environment(bathymetry=30.0, ssp=1500.0, bottom='sand',
+    """30 m of water over the fluid 'sand' preset (cp 1650 m/s)."""
+    return Environment(bathymetry=30.0, ssp=1500.0,
+                       bottom=BoundaryProperties.from_preset(
+                           'sand', elastic=False),
                        absorption=uacpy.Thorp())
 
 
 def _sand_slope():
     """30 to 32 m of water over 2 km of 'sand'."""
     return Environment(bathymetry=np.array([[0.0, 30.0], [2000.0, 32.0]]),
-                       ssp=1500.0, bottom='sand', absorption=uacpy.Thorp())
+                       ssp=1500.0,
+                       bottom=BoundaryProperties.from_preset(
+                           'sand', elastic=False),
+                       absorption=uacpy.Thorp())
 
 
 def _counting_launches(monkeypatch):
     """Count every modes-binary and field.exe launch: ``{'modes': n,
-    'field': n, 'through': n}``, ``through`` the modes launches outside a
-    bin's own deck that ran through without stopping."""
+    'field': n, 'through': n}``, ``through`` the modes launches that ran
+    through without stopping."""
     counts = {'modes': 0, 'field': 0, 'through': 0}
     run_modes, run_field = Kraken._run_kraken_executable, Kraken._run_field_exe
 
     def modes(self, base_name, work_dir, *args, **kwargs):
         stop = run_modes(self, base_name, work_dir, *args, **kwargs)
         counts['modes'] += 1
-        counts['through'] += (stop is None
-                              and not Path(work_dir).name.startswith('bin_'))
+        counts['through'] += stop is None
         return stop
 
     def field(self, *args, **kwargs):
@@ -648,7 +635,8 @@ class TestABinTheBinaryFindsNoModeAtIsNoData:
     them in the binary's words; a band with no other bin is a typed
     refusal.
     50 m of water over 1800 m/s at 0.5 dB/wavelength: neither binary finds
-    a mode in its window below 14 Hz."""
+    a mode in its window below 14 Hz, and krakenc's band deck none at 18 Hz
+    either (the band deck's answer, kept)."""
 
     _RECEIVER = Receiver(depths=np.array([5.0, 15.0, 25.0]),
                          ranges=np.linspace(100.0, 3000.0, 10))
@@ -662,18 +650,20 @@ class TestABinTheBinaryFindsNoModeAtIsNoData:
             Source(depths=15.0, frequencies=frequencies), self._RECEIVER,
             run_mode=RunMode.BROADBAND, frequencies=frequencies)
 
-    @pytest.mark.parametrize('backend', ['kraken', 'krakenc'])
-    def test_the_bins_with_no_mode_are_nan_and_counted(self, backend):
+    @pytest.mark.parametrize('backend, bins, listed', [
+        ('kraken', (0, 1, 2), '3 of 7 band frequencies (8, 10, 12 Hz'),
+        ('krakenc', (0, 1, 2, 5), '4 of 7 band frequencies (8, 10, 12, 18 Hz')])
+    def test_the_bins_with_no_mode_are_nan_and_counted(self, backend, bins,
+                                                       listed):
         with recorded_warnings() as record:
             band = self._band(backend=backend)
-        assert band.no_mode_bins == (0, 1, 2)
-        assert np.all(np.isnan(band.data[..., :3]))
-        assert not np.any(np.all(np.isnan(band.data[..., 3:]), axis=(0, 1)))
+        assert band.no_mode_bins == bins
+        nan = np.all(np.isnan(band.data), axis=(0, 1))
+        assert tuple(np.flatnonzero(nan)) == bins
         said = [str(w.message) for w in record
-                if 'found no mode at 3 of 7' in str(w.message)]
-        assert len(said) == 1, said
-        assert ("(8, 10, 12 Hz; 'No modes for given phase speed interval')"
-                in said[0])
+                if 'found no mode at ' + listed in str(w.message)]
+        assert len(said) == 1, [str(w.message) for w in record]
+        assert "'No modes for given phase speed interval')" in said[0]
 
     def test_a_synthesis_takes_them_as_zero(self):
         fs = 200.0
@@ -695,19 +685,20 @@ class TestABinTheBinaryFindsNoModeAtIsNoData:
         assert not [w for w in record
                     if 'hold no mode of the normal-mode' in str(w.message)]
 
-    def test_no_mode_bins_above_spurious_roots_are_zero_in_a_synthesis(self):
-        """krakenc over sand, 0.5-60 Hz: its search keeps spurious roots at
-        0.5 and 1 Hz (summed: an empty sum) and no mode at 41 bins above
-        them, which every synthesis takes as zero, as it does a band's
-        leading no-mode bins."""
+    def test_no_mode_bins_among_spurious_roots_are_zero_in_a_synthesis(self):
+        """krakenc over sand, 0.5-60 Hz: its band deck keeps no mode at 32
+        bins and spurious roots field.exe sums to zero at 13 more, which
+        every synthesis takes as zero, as it does a band's leading no-mode
+        bins."""
         frequencies = np.arange(0.5, 60.1, 0.5)
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
+        with recorded_warnings() as record:
             band = self._band(_sand(), frequencies, backend='krakenc')
         bins = band.no_mode_bins
-        assert len(bins) == 41 and frequencies[bins[0]] > 1.0, bins
+        assert len(bins) == 32, bins
         nan_bins = np.all(np.isnan(np.asarray(band.data)), axis=(0, 1))
         assert tuple(np.flatnonzero(nan_bins)) == bins
+        assert [m for m in map(str, (w.message for w in record))
+                if 'modal sum is zero at every receiver at 13 of 120' in m]
         fs = 200.0
         t = np.arange(64) / fs
         pulse = np.sin(2 * np.pi * 30.0 * t) * np.hanning(t.size)
@@ -717,7 +708,7 @@ class TestABinTheBinaryFindsNoModeAtIsNoData:
         assert np.all(np.isfinite(np.asarray(sel.data)))
         named = [str(w.message) for w in record
                  if 'hold no mode' in str(w.message)]
-        assert len(named) == 1 and '41 bin(s)' in named[0], named
+        assert len(named) == 1 and '32 bin(s)' in named[0], named
 
     def test_a_band_with_no_mode_at_any_bin_is_refused_in_its_words(self):
         with pytest.raises(
@@ -825,11 +816,10 @@ class TestModesAllFasterThanTheSeabedAreReturnedAndNamed:
                 '(r = 3000 m): none is trapped') in said[0]
         assert '§6.9.2' in said[0]
 
-    def test_a_bin_solved_on_its_own_deck_is_named_once(self):
+    def test_a_band_bin_with_no_trapped_mode_is_named_once(self):
         """50 m over 1800 m/s at 0.5 dB/wavelength, leaky search, 8-20 Hz:
-        the band deck's sum holds no field at 8 Hz, so that bin is solved
-        again on a deck of its own; both solves keep only modes faster than
-        the seabed, and the warning names the bin once."""
+        the band keeps only modes faster than the seabed at 8 and 10 Hz,
+        and the warning names those bins once."""
         _band, said = self._run(_halfspace_env(50.0, 1800.0, 0.5),
                                 np.arange(8.0, 22.0, 2.0), leaky_modes=True)
         assert len(said) == 1, said
@@ -915,6 +905,32 @@ class TestABinaryStopIsATypedError:
         assert launched['modes'] == 1, launched
         assert np.all(np.isfinite(np.asarray(self._run(env, 30.035).data)))
 
+    def test_the_refusal_states_what_the_run_shows(self, tmp_path):
+        """The run shows that krakenc kept no root in its window; the
+        refusal says so, quotes the warnings its .prt printed, names the
+        first modal cut-off as one documented cause (not as the cause) and,
+        for this fluid guide, kraken.exe as an alternative."""
+        env = _halfspace_env(30.0, 1650.0)
+        with pytest.raises(ConfigurationError,
+                           match='krakenc.exe found no mode at 30.035 Hz'
+                           ) as info:
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                Kraken(verbose=False, backend='krakenc', work_dir=tmp_path,
+                       cleanup=False).run(
+                    env, Source(depths=15.0, frequencies=30.035),
+                    self._RECEIVER)
+        message = str(info.value)
+        assert 'it kept no root there' in message
+        assert 'is one documented cause' in message
+        printed = sorted({line.strip() for prt in tmp_path.rglob('*.prt')
+                          for line in prt.read_text(errors='replace')
+                          .splitlines()
+                          if line.strip().startswith('Warning in KRAKEN')})
+        assert all(line in message for line in printed), (printed, message)
+        assert ('Its .prt reports' in message) is bool(printed)
+        assert "backend='kraken'" in info.value.remediation
+
     def test_kraken_exe_stopping_on_its_first_solve(self):
         """30 m over a rigid seabed, f01 = c/4D = 12.5 Hz: at 12.4875 Hz
         kraken.exe's zero-mode branch re-OPENs its mode file and gfortran
@@ -927,6 +943,27 @@ class TestABinaryStopIsATypedError:
                                  r"statement'\)"):
             self._run(env, 12.4875)
         assert np.all(np.isfinite(np.asarray(self._run(env, 12.6).data)))
+
+    def test_kraken_exe_over_a_slow_shear_basement_names_its_empty_window(
+            self):
+        """kraken.exe lowers c_high to an elastic half-space's shear speed
+        (kraken.f90:209): over limestone with cs 1500 m/s under 1500 m/s
+        water the window it searches is 1500..1500 m/s, empty at every
+        frequency, so the refusal names that window and the binary that
+        keeps the deck's, not the modal cut-off."""
+        env = Environment(
+            bathymetry=100.0, ssp=1500.0, water_density=1.0,
+            bottom=BoundaryProperties(
+                acoustic_type='half-space', sound_speed=3000.0,
+                shear_speed=1500.0, density=2.4, attenuation=0.1,
+                shear_attenuation=0.2))
+        with pytest.raises(ConfigurationError,
+                           match=re.escape("window it searched is "
+                                           "c_low..c_high = 1500..1500 m/s")
+                           ) as info:
+            self._run(env, 100.0, backend='kraken')
+        assert "backend='krakenc'" in info.value.remediation
+        assert 'cut-off' not in str(info.value)
 
     def test_a_pinned_window_is_named(self):
         """30 m over 1650 m/s at 0.5 dB/wavelength, 36 Hz: the trapped mode
@@ -941,16 +978,20 @@ class TestABinaryStopIsATypedError:
             'Leave c_low and c_high unset'), info.value.remediation
         assert np.all(np.isfinite(np.asarray(self._run(env, 36.0).data)))
 
-    @pytest.mark.parametrize('kraken, lead, interior', [
-        ({'backend': 'krakenc'}, 8, [30.25, 30.75, 31.25, 32.0]),
-        ({'leaky_modes': True}, 10, [30.75, 31.25, 32.0])],
+    @pytest.mark.parametrize('kraken, lead, interior, reason, zero', [
+        ({'backend': 'krakenc'}, 8, [30.25, 30.75, 31.25, 32.0],
+         'No modes for given phase speed interval', '(34.25 Hz)'),
+        ({'leaky_modes': True}, 10, [30.75, 31.25],
+         'an empty mode table in its .prt', '(32, 34.25 Hz)')],
         ids=['krakenc', 'leaky'])
-    def test_a_band_through_krakencs_lost_modes_returns(self, kraken, lead,
-                                                        interior):
+    def test_a_band_through_krakencs_lost_modes_returns(
+            self, kraken, lead, interior, reason, zero):
         """The lossless guide's band 28-40 Hz: krakenc finds no mode up to
-        29.75 Hz (30.25 Hz on the leaky search) and, after a mode at 30 Hz
-        (on krakenc), at the bins above where it prints an empty mode table:
-        all of them are no-mode bins, NaN and named in one warning."""
+        29.75 Hz (30.25 Hz on the leaky search) and at interior bins above:
+        those are no-mode bins, NaN and named in one warning with the
+        binary's reason. Where field.exe summed the modes kept to zero at
+        every receiver, that answer is kept and named in one
+        NumericsWarning."""
         frequencies = np.arange(28.0, 40.0, 0.25)
         band, said = self._band(_halfspace_env(30.0, 1650.0), frequencies,
                                 **kraken)
@@ -960,7 +1001,9 @@ class TestABinaryStopIsATypedError:
                  and 'found no mode at' in m]
         assert len(named) == 1, said
         assert f"found no mode at {lead + len(interior)} of 48" in named[0]
-        assert 'an empty mode table in its .prt' in named[0]
+        assert reason in named[0]
+        empty = [m for m in said if 'modal sum is zero' in m]
+        assert len(empty) == 1 and zero in empty[0], empty
         assert not [m for m in said if 'were not summed' in m]
         nan_bins = np.all(np.isnan(np.asarray(band.data)), axis=(0, 1))
         assert set(interior) <= set(frequencies[nan_bins])
@@ -1364,7 +1407,8 @@ def test_a_teardown_exit_is_read_only_after_the_field_completed(
 
     monkeypatch.setattr(model, '_run_subprocess', fake_run)
     if completed:
-        with pytest.warns(UserWarning, match='known Fortran cleanup issue'):
+        with pytest.warns(UserWarning,
+                          match="after its 'Field completed successfully'"):
             shd = model._run_field_exe(fm.work_dir, 'model', 'RC C')
         assert shd == fm.work_dir / 'model.shd'
     else:
@@ -1383,6 +1427,34 @@ def test_empty_shd_reports_no_usable_output(tmp_path, monkeypatch):
 
     with pytest.raises(ModelExecutionError, match="no usable .shd"):
         model._run_field_exe(fm.work_dir, 'model', 'RC C')
+
+
+def test_the_field_deck_rounds_its_mode_depth_count(monkeypatch):
+    """The field deck tabulates the modes on ``mode_depth_count`` points over
+    the total depth, rounded to the nearest: 100.3 m at a pinned 2 points per
+    metre is 201 points (200.6), with the receiver depth merged in."""
+    from uacpy.models.kraken import _grid
+
+    class _Tabulated(Exception):
+        pass
+
+    seen = []
+
+    def stop_at_the_tabulation(mode_depths, source):
+        seen.append(np.asarray(mode_depths, dtype=float))
+        raise _Tabulated
+
+    monkeypatch.setattr(kraken_model_module, 'check_field_tabulation_size',
+                        stop_at_the_tabulation)
+    assert _grid.mode_depth_count(100.3, 2.0) == 201
+    with pytest.raises(_Tabulated), warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        Kraken(mode_points_per_meter=2.0, verbose=False).run(
+            _halfspace_env(100.3, 1700.0), Source(depths=50.0,
+                                                  frequencies=100.0),
+            Receiver(depths=[30.0], ranges=[1000.0]))
+    expected = _grid.merge_depths(np.linspace(0.0, 100.3, 201), [30.0], 100.3)
+    assert seen[0].size == np.asarray(expected).size
 
 
 def test_two_receiver_depths_are_not_range_offset():
@@ -1754,14 +1826,13 @@ class TestRangeDependentElasticMesh:
         assert set(ngs) == {2000}, (
             f"pinned n_mesh did not round-trip: {sorted(set(ngs))}")
 
-    def test_top_reflection_file_reaches_the_range_dependent_deck(self,
+    def test_a_tabulated_surface_reaches_the_range_dependent_deck(self,
                                                                   tmp_path):
         """``_write_field_env`` branches to ``write_multi_profile_env`` and
-        never calls ``_write_kraken_env``, so the knob has to be expressed on
-        the projected environment rather than inside the single-profile
-        writer. Expressed there only, the range-dependent deck carries a
-        vacuum ``TopOpt`` and no staged ``.trc`` — a silently different
-        surface on exactly the runs the knob routes to krakenc."""
+        never calls ``_write_kraken_env``: a tabulated ``env.surface``
+        reaches that deck as ``TopOpt(2:2)='F'`` with the table staged as
+        ``<root>.trc`` (``misc/RefCoef.f90:64-76``)."""
+        from uacpy.core.surface import Surface
         from uacpy.io.oalib_writer import write_multi_profile_env
         from uacpy.models.kraken._segments import segment_environment_by_range
 
@@ -1772,8 +1843,10 @@ class TestRangeDependentElasticMesh:
             ssp=1500.0,
             bottom=BoundaryProperties(acoustic_type='half-space',
                                       sound_speed=1800.0, density=1.8,
-                                      attenuation=0.3))
-        model = Kraken(top_reflection_file=trc, verbose=False)
+                                      attenuation=0.3),
+            surface=Surface(nodes=[BoundaryProperties(
+                acoustic_type='file', reflection_file=str(trc))]))
+        model = Kraken(verbose=False)
         projected = model._project_environment(env)
         assert projected.surface.acoustic_type == 'file'
 
@@ -2176,7 +2249,7 @@ class TestResolvedPhaseSpeedBoundsAreRunSettings:
     / ``c_high`` / ``rmax`` the deck was written with — usually
     auto-derived, not supplied — in its run settings
     (``run_settings.engine.launches``), once: they are not copied into the
-    metadata (decision 4)."""
+    metadata."""
 
     KEYS = ('c_low', 'c_high', 'rmax')
 
@@ -2402,6 +2475,76 @@ def _pekeris(depth=200.0, c=1500.0, ssp=None):
         sound_speed=1800.0, attenuation=0.3)
 
 
+@pytest.mark.parametrize('pinned, letter', [('spline', 'S'), (None, 'C')])
+def test_a_pinned_ssp_scheme_reaches_an_isovelocity_deck_as_given(
+        tmp_path, pinned, letter):
+    """A pinned ``interp_ssp`` is written as given on an isovelocity
+    profile (a scalar SSP)."""
+    env = Environment(bathymetry=100.0, ssp=1500.0)
+    assert env.ssp.kind == 'isovelocity'
+    Kraken(verbose=False, interp_ssp=pinned, work_dir=tmp_path,
+           cleanup=False).run(env, Source(depths=25.0, frequencies=100.0),
+                              Receiver(depths=[50.0], ranges=[1000.0]))
+    decks = sorted(tmp_path.rglob('*.env'))
+    assert decks
+    for deck in decks:
+        assert deck.read_text().splitlines()[3].strip("'")[0] == letter
+
+
+class TestTheShdBridgeIsTheRunsConversion:
+    """``uacpy.models.kraken.shd_to_pressure`` puts the ``.shd`` a run left
+    in its work dir (``read_shd_file``, field.exe's own normalisation) on
+    the package convention with the run's own factors: the result equals
+    the run's field. The factors are not neutral here: ``1/ρ(z_s)`` is
+    0.23 dB at the water's 1.027 g/cm³, and a line source carries
+    ``e^{-iπ/4}·√k0``."""
+
+    RCV = Receiver(depths=np.array([20.0, 60.0, 150.0]),
+                   ranges=np.array([500.0, 1500.0, 3000.0]))
+
+    def _run_and_read(self, tmp_path, source, **run):
+        from uacpy.io import read_shd_file
+        result = Kraken(verbose=False, work_dir=tmp_path,
+                        cleanup=False).run(_pekeris(), source, self.RCV,
+                                           **run)
+        return result, read_shd_file(result.metadata['shd_file'])
+
+    @pytest.mark.parametrize('source_type', ['point', 'line'])
+    def test_a_narrowband_file_gives_the_runs_pressure(self, tmp_path,
+                                                       source_type):
+        from uacpy.models.kraken import shd_to_pressure
+        source = Source(depths=50.0, frequencies=100.0,
+                        source_type=source_type)
+        result, read = self._run_and_read(tmp_path, source)
+        bridged = shd_to_pressure(read, source, _pekeris())
+        assert bridged.phase_reference == 'travelling_wave'
+        np.testing.assert_allclose(bridged.data, result.data, rtol=1e-6)
+        assert not np.allclose(read.data, result.data, rtol=1e-3)
+        # Only the file as read says its values are the engine's own: not
+        # the run, not the bridged field.
+        note = "values in the engine's own normalisation"
+        assert read.backend == 'shd file' and note in repr(read)
+        assert result.backend != 'shd file' and note not in repr(result)
+        assert note not in repr(bridged)
+
+    def test_a_band_file_gives_the_runs_transfer_function(self, tmp_path):
+        from uacpy.models.kraken import shd_to_pressure
+        source = Source(depths=50.0, frequencies=100.0)
+        freqs = np.array([90.0, 100.0, 110.0])
+        result, read = self._run_and_read(tmp_path, source,
+                                          run_mode=RunMode.BROADBAND,
+                                          frequencies=freqs)
+        bridged = shd_to_pressure(read, source, _pekeris())
+        np.testing.assert_allclose(bridged.data, result.data, rtol=1e-6)
+
+    def test_a_result_is_refused(self, tmp_path):
+        from uacpy.models.kraken import shd_to_pressure
+        source = Source(depths=50.0, frequencies=100.0)
+        result, _read = self._run_and_read(tmp_path, source)
+        with pytest.raises(ConfigurationError, match='already carries'):
+            shd_to_pressure(result, source, _pekeris())
+
+
 class TestRMaxPrecision:
     """``RMax`` is the only term that makes KRAKEN's Richardson mesh-refinement
     loop run more than one pass: ``Kraken/kraken.f90:80`` exits as soon as
@@ -2568,29 +2711,29 @@ class TestReflectionTableBackendDispatch:
             Kraken(verbose=False).select_backend(env)
 
 
-class TestTopReflectionFileKnob:
-    """``Kraken(top_reflection_file=...)`` is shorthand for a surface carrying
-    the table; both must stage the same ``<root>.trc`` (``misc/RefCoef.f90:64-76``
-    opens exactly that name) and return the same field."""
+class TestATabulatedSurfaceIsTheCarriers:
+    """A tabulated sea surface is ``env.surface`` carrying the table, as on
+    Bellhop, Scooter and Bounce: Kraken stages it as ``<root>.trc``
+    (``misc/RefCoef.f90:64-76`` opens exactly that name) and runs krakenc.
+    There is no constructor spelling of it."""
 
-    def test_the_knob_matches_the_carrier_expression(self, tmp_path):
+    def test_the_carrier_table_is_staged_and_run(self, tmp_path):
         from uacpy.core.surface import Surface
         table = tmp_path / 'top.trc'
         table.write_text("3\n0.0 0.9 180.0\n45.0 0.9 180.0\n90.0 0.9 180.0\n")
-        src = Source(depths=[50.0], frequencies=[100.0])
-        rcv = Receiver(depths=[20.0, 60.0], ranges=[1000.0, 2000.0])
-
-        knob = np.asarray(Kraken(
-            top_reflection_file=table, work_dir=tmp_path / 'k',
-            cleanup=False).compute_field(_pekeris(), src, rcv).dB)
         env = _pekeris()
         env.surface = Surface(nodes=[BoundaryProperties(
             acoustic_type='file', reflection_file=str(table))])
-        carrier = np.asarray(Kraken(
-            work_dir=tmp_path / 'c', cleanup=False).compute_field(
-                env, src, rcv).dB)
-        assert np.allclose(knob, carrier)
-        assert (tmp_path / 'k' / 'kfield.trc').exists()
+        field = Kraken(work_dir=tmp_path / 'c', cleanup=False).compute_field(
+            env, Source(depths=[50.0], frequencies=[100.0]),
+            Receiver(depths=[20.0, 60.0], ranges=[1000.0, 2000.0]))
+        assert np.all(np.isfinite(np.asarray(field.dB)))
+        assert field.run_settings.engine.backend == 'krakenc'
+        assert (tmp_path / 'c' / 'kfield.trc').exists()
+
+    def test_the_constructor_has_no_second_spelling(self, tmp_path):
+        with pytest.raises(TypeError, match='top_reflection_file'):
+            Kraken(top_reflection_file=tmp_path / 'top.trc')
 
 
 def _rough_surface(sigma, acoustic_type='vacuum', reflection_file=None):
@@ -2728,20 +2871,9 @@ class TestSurfaceRoughnessOnATabulatedTop:
         table.write_text("3\n0.0 0.6 180.0\n45.0 0.6 180.0\n90.0 0.6 180.0\n")
         return table
 
-    def test_the_top_reflection_file_knob_drops_the_roughness_and_says_so(
-            self, tmp_path):
-        env = _pekeris()
-        env.surface = _rough_surface(0.5)
-        model = Kraken(top_reflection_file=self._trc(tmp_path), verbose=False)
-        with pytest.warns(UserWarning, match='Scattering.f90'):
-            projected = model._project_environment(env)
-        assert projected.surface.roughness == 0.0
-
-    def test_a_user_built_file_surface_drops_the_roughness_and_says_so(
-            self, tmp_path):
-        """The second reachable path: no ``top_reflection_file=``, so the
-        projection's own rewrite never runs and the drop has to key on the
-        resolved surface."""
+    def test_a_file_surface_drops_the_roughness_and_says_so(self, tmp_path):
+        """The drop keys on the resolved surface, the one way a tabulated
+        top reaches the deck."""
         env = _pekeris()
         env.surface = _rough_surface(
             0.5, acoustic_type='file', reflection_file=self._trc(tmp_path))
@@ -2965,72 +3097,81 @@ class TestModeFileSizeWarning:
         assert (notice is not None and 'mode file' in notice[1]) is warns
 
 
-class TestBroadbandFrequencyLimit:
+class TestABandPastFieldExeRunsInBlocks:
     """``KrakenField/field.f90:24`` declares ``MaxNfreq = 1000``, allocates
     ``freqVec( MaxNfreq )`` (:164) and runs ``FreqLoop`` to that bound (:168);
     ``KrakenField/ReadModes.f90:187`` fills the same fixed buffer with the
-    ``Nfreq`` from the mode-file header. The solver has no such cap, so a
-    longer grid is written and only overruns when field.exe reads it back."""
+    ``Nfreq`` from the mode-file header. A longer band runs as the fewest
+    decks of at most that many contiguous frequencies, each carrying the
+    band's settings, and the fields are joined in frequency order; the
+    modes binary solves each frequency of a deck on its own
+    (``Kraken/kraken.f90:56-118``), so the values are one deck's."""
 
-    def test_more_than_maxnfreq_is_refused_before_the_binary_runs(
-            self, tmp_path, monkeypatch):
-        from uacpy.core.exceptions import ConfigurationError
-        model = Kraken(work_dir=tmp_path, cleanup=False)
+    _ENV = _pekeris(depth=50.0)
+    _SRC = Source(depths=[25.0], frequencies=[150.0])
+    _RCV = Receiver(depths=[10.0, 40.0], ranges=[500.0, 1000.0])
 
-        def _no_launch(*args, **kwargs):
-            raise AssertionError("a binary was launched past the guard")
+    @pytest.mark.parametrize('n, sizes', [(1000, [1000]), (1001, [501, 500]),
+                                          (2500, [834, 833, 833])])
+    def test_a_band_runs_on_the_fewest_decks_field_exe_reads_whole(
+            self, n, sizes):
+        band = np.linspace(100.0, 210.0, n)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            engine = Kraken(verbose=False).run_settings(
+                self._ENV, self._SRC, self._RCV, run_mode=RunMode.BROADBAND,
+                frequencies=band).engine
+        blocks = [launch.marched_frequencies for launch in engine.launches]
+        assert [block.size for block in blocks] == sizes
+        np.testing.assert_array_equal(np.concatenate(blocks), band)
+        # Every deck carries the band's settings but its frequencies.
+        first = engine.launches[0]
+        assert all(launch.deck_frequency == first.deck_frequency
+                   and launch.n_mesh == first.n_mesh
+                   and launch.c_high == first.c_high
+                   for launch in engine.launches)
+        said = [notice.message for notice in engine.notices
+                if 'field.exe passes' in (notice.note or '')]
+        assert len(said) == (len(sizes) > 1), said
 
-        monkeypatch.setattr(model, '_run_subprocess', _no_launch)
-        with pytest.raises(ConfigurationError, match='MaxNfreq'):
-            model.run(_pekeris(depth=50.0), Source(depths=[25.0],
-                                                   frequencies=[150.0]),
-                      Receiver(depths=[10.0], ranges=[1000.0]),
-                      run_mode=RunMode.BROADBAND,
-                      frequencies=np.linspace(100.0, 210.0, 1001))
+    @pytest.mark.parametrize('backend', ['kraken', 'krakenc'])
+    def test_a_split_band_is_the_one_deck_band(self, monkeypatch, backend):
+        """field.exe's limit lowered to 20 under a 41-bin band: three decks
+        give the one-deck field bit for bit."""
+        from uacpy.models.kraken import _grid
+        band = np.linspace(100.0, 210.0, 41)
+        kw = dict(run_mode=RunMode.BROADBAND, frequencies=band)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            whole = Kraken(verbose=False, backend=backend).run(
+                self._ENV, self._SRC, self._RCV, **kw)
+            monkeypatch.setattr(_grid, '_FIELD_MAX_NFREQ', 20)
+            split = Kraken(verbose=False, backend=backend).run(
+                self._ENV, self._SRC, self._RCV, **kw)
+        assert [launch.marched_frequencies.size
+                for launch in split.run_settings.engine.launches] == [14, 14,
+                                                                     13]
+        np.testing.assert_array_equal(np.asarray(split.data),
+                                      np.asarray(whole.data))
+        np.testing.assert_array_equal(np.asarray(split.coords['frequency']),
+                                      band)
 
-    def test_exactly_maxnfreq_is_allowed_through(self, tmp_path, monkeypatch):
-        """``freqVec( MaxNfreq )`` holds 1000 entries and ``FreqLoop`` runs
-        ``DO ifreq = 1, MaxNfreq``, so 1000 is the last legal count — the guard
-        must be ``>``, not ``>=``. Reaching the launcher is the pass condition;
-        the binary itself is never run."""
-        model = Kraken(work_dir=tmp_path, cleanup=False)
-
-        def _no_launch(*args, **kwargs):
-            raise RuntimeError("reached the launcher")
-
-        monkeypatch.setattr(model, '_run_subprocess', _no_launch)
-        with pytest.raises(RuntimeError, match='reached the launcher'):
-            model.run(_pekeris(depth=50.0), Source(depths=[25.0],
-                                                   frequencies=[150.0]),
-                      Receiver(depths=[10.0], ranges=[1000.0]),
-                      run_mode=RunMode.BROADBAND,
-                      frequencies=np.linspace(100.0, 210.0, 1000))
-
-    def test_a_time_series_grid_hits_the_same_guard(self, tmp_path,
-                                                    monkeypatch):
-        """TIME_SERIES derives its own frequency grid from the waveform, so the
-        cap has to sit on the funnel every broadband path crosses
-        (``_compute_field_via_exe``) rather than on the caller's argument."""
-        from uacpy.core.exceptions import ConfigurationError
-        model = Kraken(work_dir=tmp_path, cleanup=False)
-
-        def _no_launch(*args, **kwargs):
-            raise AssertionError("a binary was launched past the guard")
-
-        monkeypatch.setattr(model, '_run_subprocess', _no_launch)
-        # Delta_f = 1/duration, band edges from the -40 dB spectral support:
-        # a 100->1100 Hz chirp over 2 s derives 2830 bins.
+    def test_a_time_series_grid_past_the_limit_runs_in_blocks(self):
+        """TIME_SERIES derives its own grid from the waveform: a 100->1100 Hz
+        chirp over 2 s derives more bins than field.exe reads whole."""
         sample_rate = 4000.0
         duration = 2.0
         t = np.arange(0, duration, 1.0 / sample_rate)
         waveform = np.sin(2 * np.pi * (100.0 * t
                                        + 0.5 * (1000.0 / duration) * t ** 2))
-        with pytest.raises(ConfigurationError, match='MaxNfreq'):
-            model.run(_pekeris(depth=50.0), Source(depths=[25.0],
-                                                   frequencies=[150.0]),
-                      Receiver(depths=[10.0], ranges=[1000.0]),
-                      run_mode=RunMode.TIME_SERIES,
-                      source_waveform=waveform, sample_rate=sample_rate)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            engine = Kraken(verbose=False).run_settings(
+                self._ENV, self._SRC, self._RCV,
+                run_mode=RunMode.TIME_SERIES, source_waveform=waveform,
+                sample_rate=sample_rate).engine
+        sizes = [launch.marched_frequencies.size for launch in engine.launches]
+        assert len(sizes) > 1 and max(sizes) <= 1000, sizes
 
 
 class TestFieldExeErroutIsSurfaced:
@@ -3663,13 +3804,16 @@ class TestModesPathKeepsTheFullEnvContext:
         assert len(reduced) == 1 and len(dropped) == 1, said
         assert reduced[0] < dropped[0], said
 
-    def test_the_modes_settings_read_the_r0_ssp(self):
+    @pytest.mark.parametrize('collapse, c_max', [
+        (None, 1540.0), ({'ssp': 'r0'}, 1520.0)], ids=['mean', 'r0'])
+    def test_the_modes_settings_read_the_reduced_ssp(self, collapse, c_max):
         """Stage 1 of a MODES call reduces the environment to one profile,
-        the SSP at r = 0 (the package default), before anything else reads
-        it, so the waveguide speeds the
-        settings record are the r = 0 column's (1500-1520 m/s; a rigid floor
-        adds none), not the fastest speed along the track (1560 m/s at
-        5 km), which a field mode on the same environment records."""
+        the SSP's track mean (the package default; 'r0' the column at the
+        source), before anything else reads it, so the waveguide speeds the
+        settings record are that column's (1500-1540 m/s on the mean,
+        1500-1520 m/s at r = 0; a rigid floor adds none), not the fastest
+        speed along the track (1560 m/s at 5 km), which a field mode on the
+        same environment records."""
         from uacpy.core.ssp import SoundSpeedProfile
         env = Environment(
             name='rd_ssp', bathymetry=200.0,
@@ -3680,7 +3824,7 @@ class TestModesPathKeepsTheFullEnvContext:
             bottom=BoundaryProperties(acoustic_type='rigid'))
         source = Source(depths=50.0, frequencies=100.0)
         receiver = Receiver(depths=[50.0], ranges=[1000.0])
-        model = Kraken(verbose=False)
+        model = Kraken(verbose=False, collapse=collapse)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             modes = model.run_settings(env, source, receiver,
@@ -3688,7 +3832,7 @@ class TestModesPathKeepsTheFullEnvContext:
             field = model.run_settings(env, source, receiver,
                                        run_mode=RunMode.COHERENT_TL)
         assert (modes.waveguide.c_min, modes.waveguide.c_max) == (1500.0,
-                                                                 1520.0)
+                                                                 c_max)
         assert field.waveguide.c_max == 1560.0
 
     def test_modes_run_discloses_the_dropped_altimetry(self):
@@ -3718,9 +3862,9 @@ class TestModesPathKeepsTheFullEnvContext:
 class TestModesPathHonoursTheCollapseTheCallerSet:
     """``_checks.modes_single_profile`` reduces each range-dependent quantity
     by the model's ``collapse`` method: the caller's, else the package
-    defaults every engine reduces by (seabed: track median; bathymetry:
-    deepest point; SSP and surface: r = 0); the warning names what each was
-    reduced by."""
+    defaults every engine reduces by (SSP: track mean; seabed: track
+    median; bathymetry: deepest point; surface: r = 0); the warning names
+    what each was reduced by."""
 
     @staticmethod
     def _rd_ssp():
@@ -3748,15 +3892,16 @@ class TestModesPathHonoursTheCollapseTheCallerSet:
                 model_name=model.model_name)
         return reduced, ' '.join(str(w.message) for w in caught)
 
-    def test_the_spec_advertises_no_ssp_collapse(self):
-        """``collapse['ssp']`` is read only where the model does NOT support
-        range-dependent SSP, so Kraken advertising a method there promised a
-        collapse it can never perform."""
+    def test_the_spec_declares_no_ssp_collapse(self):
+        """The field path segments the SSP (``range_dependent_ssp``) and the
+        MODES path takes the package default, the track mean, as every
+        engine that solves one profile does: the spec declares no SSP
+        method of its own."""
         assert 'ssp' not in Kraken.spec.collapse
         assert 'range_dependent_ssp' in Kraken.spec.supports
         model = Kraken(verbose=False)
-        assert model._supports_range_dependent_ssp is True
-        assert model._collapse['ssp'] == 'r0'
+        assert model.supports_feature('range_dependent_ssp') is True
+        assert model._collapse['ssp'] == 'mean'
 
     def test_the_field_path_keeps_every_ssp_range(self):
         """The field path segments the range-dependent SSP natively and
@@ -3771,17 +3916,21 @@ class TestModesPathHonoursTheCollapseTheCallerSet:
     def test_a_set_ssp_collapse_is_applied_and_named(self):
         env = self._env()
         reduced, message = self._reduce(
-            Kraken(verbose=False, collapse={'ssp': 'mean'}), env)
-        np.testing.assert_allclose(reduced.ssp.sound_speed,
-                                   env.ssp.collapse_range('mean').sound_speed)
-        assert "ssp by 'mean'" in message, message
-
-    def test_unset_the_ssp_is_the_r0_column(self):
-        env = self._env()
-        reduced, message = self._reduce(Kraken(verbose=False), env)
+            Kraken(verbose=False, collapse={'ssp': 'r0'}), env)
         np.testing.assert_allclose(reduced.ssp.sound_speed,
                                    env.ssp.collapse_range('r0').sound_speed)
         assert "ssp by 'r0'" in message, message
+
+    def test_unset_the_ssp_is_the_track_mean(self):
+        env = self._env()
+        reduced, message = self._reduce(Kraken(verbose=False), env)
+        np.testing.assert_allclose(reduced.ssp.sound_speed,
+                                   env.ssp.collapse_range('mean').sound_speed)
+        assert not np.allclose(reduced.ssp.sound_speed,
+                               env.ssp.collapse_range('r0').sound_speed)
+        assert "ssp by 'mean'" in message, message
+        assert "'ssp': 'r0'}} takes" not in message
+        assert "'ssp': 'r0'} takes the source's column" in message
 
     @staticmethod
     def _rd_seabed():
@@ -3800,7 +3949,7 @@ class TestModesPathHonoursTheCollapseTheCallerSet:
         (None, 1600.0, 'median'), ({'bottom_range': 'r0'}, 1500.0, 'r0')])
     def test_the_bottom_is_the_callers_method_else_the_track_median(
             self, collapse, speed, method):
-        """Ruling 30: the seabed by its track median on every engine, the
+        """The seabed by its track median on every engine, the
         source's column on request."""
         reduced, message = self._reduce(Kraken(verbose=False,
                                                collapse=collapse),
@@ -4008,7 +4157,7 @@ class TestFrequencyVectorDefaultsToBroadband:
         settings = Kraken(verbose=False).run_settings(
             self._ENV(), self._SRC(), self._RCV(),
             frequencies=np.array([95.0, 105.0]))
-        assert settings.mode == RunMode.BROADBAND
+        assert settings.run_mode == RunMode.BROADBAND
         assert settings.engine.route == 'band'
         np.testing.assert_array_equal(settings.engine.launches[0].marched_frequencies,
                                       [95.0, 105.0])
@@ -4584,7 +4733,9 @@ class TestKrakenRejectsAcousticBelowElastic:
             _checks.reject_acoustic_below_elastic(
                 env, RunMode.COHERENT_TL, model_name='Kraken')
         # Scooter refuses this stack as well (scooter.f90:206-207).
-        assert exc.value.alternatives == ['OAST', "RAM(backend='rams')"]
+        assert exc.value.alternatives == [
+            'OAST', "RAM(backend='rams')",
+            f"a fluid seabed ({FLUID_SEABED_ROUTES})"]
 
     def test_elastic_over_elastic_is_allowed(self):
         env = _layered(_layer(shear=400.0), _layer(shear=500.0),
@@ -4604,7 +4755,8 @@ class TestKrakenRejectsAcousticBelowElastic:
                            match='fluid halfspace') as exc:
             _checks.reject_acoustic_below_elastic(
                 env, RunMode.COHERENT_TL, model_name='Kraken')
-        assert exc.value.alternatives == ['Scooter', 'OAST']
+        assert exc.value.alternatives == [
+            'Scooter', 'OAST', f"a fluid seabed ({FLUID_SEABED_ROUTES})"]
 
 
 class TestKrakenRoughElasticInterface:
@@ -5339,12 +5491,17 @@ def test_an_inverse_iteration_warning_names_its_mode(tmp_path):
         f" mode =           11\n"
         f" Warning in KRAKENC - InverseIteration : {msg}\n")
     with recorded_warnings() as rec:
-        warn_on_prt_warnings('Kraken', tmp_path, 'model')
+        warn_on_prt_warnings('Kraken', tmp_path, 'model',
+                             notes=Kraken.spec.traits.prt_line_notes)
+        warn_on_prt_warnings('Other', tmp_path, 'model')
     said = [str(w.message) for w in rec if msg in str(w.message)]
-    assert len(said) == 1
+    assert len(said) == 2
     assert f"{msg} (mode = 3)" in said[0]
     assert f"{msg} (mode = 11)" in said[0]
+    # The note is Kraken's (spec.traits.prt_line_notes); an engine that
+    # declares none relays the line bare.
     assert said[0].count("zeroes this mode's shape") == 2
+    assert "zeroes this mode's shape" not in said[1]
 
 
 @pytest.mark.parametrize('collapse, deepest', [
@@ -5668,6 +5825,20 @@ def test_a_relative_field_executable_is_bound_absolute_at_construction(
     assert os.path.samefile(launched, exe)
 
 
+@pytest.mark.requires_binary
+def test_the_field_executable_path_is_neither_recorded_nor_shown():
+    """``field_executable`` is a binary path, the machine's: a settings
+    record leaves it out and ``repr`` does not show it, as ``executable``
+    (``Kraken._BINARY_PATH_KNOBS``)."""
+    exe = Kraken(verbose=False)._resolve_field_executable()
+    model = Kraken(field_executable=exe, verbose=False)
+    engine = model.run_settings(
+        _pekeris(), Source(depths=50.0, frequencies=100.0),
+        Receiver(depths=[30.0], ranges=[1000.0])).engine
+    assert 'field_executable' not in engine.knobs
+    assert 'field_executable' not in repr(model)
+
+
 class TestRangeDependentBottomIsSegmented:
     """Every profile block of the multi-profile ``.env`` is a full
     environment read by its own ``ReadEnvironment`` call
@@ -5853,7 +6024,7 @@ def _ice():
 
 
 def _hard_elastic():
-    """100 m of water over cp 3000 / cs 1400 / rho 2.2 (RA-WAVE-17)."""
+    """100 m of water over cp 3000 / cs 1400 / rho 2.2."""
     return Environment(name='hard', bathymetry=100.0, ssp=1500.0,
                        bottom=BoundaryProperties(
                            acoustic_type='half-space', sound_speed=3000.0,
@@ -5981,7 +6152,7 @@ class TestTheThreeEntryPointsRefuseAlike:
         assert np.all(np.isfinite(np.asarray(field.data)))
 
 class TestTheWindowIsDecidedPerBoundaryType:
-    """ARCH-8: one resolver (``_window.phase_speed_window``) sets every
+    """One resolver (``_window.phase_speed_window``) sets every
     deck's window, per boundary type, and ``run_settings`` records it with
     the rule that set it."""
 
@@ -6211,7 +6382,7 @@ class TestTheSettingsRecordTheDeck:
 def test_the_check_solves_prt_warnings_stay_out_of_the_run(monkeypatch):
     """The coarser check solve's own ``.prt`` warnings describe the check,
     not the run: only the run's modes solve and field.exe report theirs."""
-    def _announce(model_name, work_dir, base_name):
+    def _announce(model_name, work_dir, base_name, **_notes):
         warnings.warn(f"prt of {base_name}", UserWarning)
     monkeypatch.setattr(launch_module, 'warn_on_prt_warnings', _announce)
     monkeypatch.setattr(kraken_model_module, 'warn_on_prt_warnings',
@@ -6294,7 +6465,7 @@ def test_a_thinned_automatic_decomposition_names_the_knob():
 
 
 class TestModesTakeEverySourceDepth:
-    """JRN-37: ``run(run_mode=MODES)`` takes a multi-depth Source as
+    """``run(run_mode=MODES)`` takes a multi-depth Source as
     ``compute_modes`` does — the modes do not depend on the source depth —
     and both tabulate the modes at every source depth."""
 
@@ -6315,7 +6486,7 @@ class TestModesTakeEverySourceDepth:
 
 
 class TestTheModalSumDividesByTheSourcesDensity:
-    """ARCH-10 / RA-IO-5: ``modal_pressure_field`` takes ``rho(z_s)`` from
+    """``modal_pressure_field`` takes ``rho(z_s)`` from
     the mode set's own medium table, as Kraken's run divides by it, and
     ``read_modes`` records the water density the ``.mod`` carries."""
 
@@ -6427,7 +6598,7 @@ def test_an_elastic_layer_over_a_rigid_or_vacuum_floor_runs(floor):
 
 
 def test_the_run_and_the_modes_divide_by_one_density_rule():
-    """ARCH-10: base ``_source_density`` (the run path) is the rule
+    """Base ``_source_density`` (the run path) is the rule
     ``Modes.modal_pressure_field`` applies to a mode set's table
     (``medium_density_at``): water down to the seafloor, each layer below
     its top, the half-space below the stack, an interface depth in the upper
@@ -6564,7 +6735,7 @@ class TestABiologicalLayerBetweenSspNodesAttenuates:
 
 
 class TestEveryRouteRunsItsOwnSteps:
-    """M-23: a Kraken run's stage-4/5 hooks dispatch on its route through one
+    """A Kraken run's stage-4/5 hooks dispatch on its route through one
     table, each route's launch, read and result steps side by side."""
 
     def test_the_step_table_covers_every_route(self):
@@ -6785,7 +6956,7 @@ def test_a_uniform_francois_garrison_profile_gives_the_one_row_field():
     node's depth into the water rows, so Kraken runs the same deck and
     returns the same field, to the bit."""
     from uacpy.core.absorption import FrancoisGarrison
-    row = FrancoisGarrison(12.0, 34.5, 8.0)
+    row = FrancoisGarrison(temperature=12.0, salinity=34.5, pH=8.0)
     column = FrancoisGarrison.from_temperature_salinity(
         [0.0, 100.0], [12.0, 12.0], [34.5, 34.5])
     fields = [np.asarray(Kraken(verbose=False).run(
@@ -6821,8 +6992,9 @@ class TestTheReprCountsTheModesAboveTheSeabed:
     def test_a_pekeris_duct_counts_its_leaky_mode_apart(self):
         modes = self._modes(100.0)
         assert modes.media.halfspace_sound_speed == 1800.0
-        assert (' 8 modes (7 trapped, 1 above the 1800 m/s seabed), '
-                in repr(modes))
+        assert modes.backend == 'kraken'
+        assert (' 8 modes (7 trapped, 1 above the 1800 m/s seabed, solved '
+                'there as rigid by kraken.exe), ' in repr(modes))
         assert ' 7 modes, ' in repr(modes.first_n(7))
 
     def test_a_pekeris_duct_with_every_mode_trapped_gives_the_plain_count(
@@ -7090,6 +7262,40 @@ class TestKrakenExeAboveAFluidSeabedSaysSo:
         assert len(self._notes(first)) == n_said
         assert self._notes(again) == self._notes(first)
 
+    @pytest.mark.parametrize('override, n_said', [({'n_modes': 3}, 0),
+                                                  ({'backend': 'kraken'}, 1)])
+    def test_a_copy_of_a_rebuilt_model_keeps_the_records_values(
+            self, override, n_said):
+        """``copy()`` of a rebuilt model keeps the backend and c_high it
+        took from the record as the record's; an override is the
+        caller's."""
+        env = _halfspace_env(100.0, 1650.0, 0.5)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            first = Kraken(verbose=False).run_settings(
+                env, self._SRC, self._RCV)
+            copied = Kraken.from_run_settings(first).copy(
+                **override).run_settings(env, self._SRC, self._RCV)
+        assert len(self._notes(copied)) == n_said, self._notes(copied)
+
+    def test_a_copy_refused_over_a_records_value_names_where_it_came_from(
+            self):
+        """``leaky_modes=True`` sets c_high itself, so a copy of a rebuilt
+        model refuses the record's c_high beside it — and says the value
+        came from the record and how to derive it again."""
+        env = _halfspace_env(100.0, 1650.0, 0.5)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            first = Kraken(verbose=False).run_settings(
+                env, self._SRC, self._RCV)
+        rebuilt = Kraken.from_run_settings(first)
+        with pytest.raises(ConfigurationError,
+                           match='leaky_modes=True') as excinfo:
+            rebuilt.copy(leaky_modes=True)
+        assert excinfo.value.remediation == (
+            f"c_high={rebuilt.c_high!r} was taken from the replayed "
+            f"run's record; pass c_high=None to derive it again.")
+
     def test_a_rebuilt_model_keeps_the_steep_path_notice(self):
         """A receiver 100 m out sees a 45° path, steeper than the derived
         window keeps; the rebuilt model pins that window from the record and
@@ -7128,7 +7334,7 @@ class TestKrakenExeAboveAFluidSeabedSaysSo:
 
 
 class TestKrakenKnobsUnsetAreDerivedSetAreUsed:
-    """Ruling 26: a knob whose default was a legal value defaults to None,
+    """A knob whose default was a legal value defaults to None,
     the derived value; a set value is used as given, and one the run does not
     use is named."""
 
@@ -7244,7 +7450,7 @@ class TestKrakenKnobsUnsetAreDerivedSetAreUsed:
          RunMode.COHERENT_TL, dict(range_offsets=[5.0]), 'range_offsets')])
     def test_a_set_knob_the_run_does_not_use_is_named(self, label, env,
                                                       run_mode, knobs, named):
-        """Ruling 23a: a knob the caller set and the run does not read is
+        """A knob the caller set and the run does not read is
         said, never dropped silently."""
         env = self._track() if env == 'track' else _pekeris()
         said = [n.message for n in self._settings(
@@ -7372,3 +7578,79 @@ class TestRangeOffsetsTiltTheArray:
                     launch, interp_ssp='linear', log=lambda *_: None)
         flp = read_flp(next(tmp_path.glob('*.flp')))
         np.testing.assert_array_equal(flp.receiver_range_offsets, [0.0, 2.5])
+
+
+# ── leaky-mode window, and one mode set for a multi-depth source ──────────────
+
+def _guard_rcv():
+    return uacpy.Receiver(depths=[50.0], ranges=[1000.0])
+
+
+def _guard_env():
+    """Scalar Pekeris env with geoacoustic half-space (RAM's own
+    validate_inputs refuses vacuum/rigid/tabulated bottoms)."""
+    return make_pekeris(name='guards', density=1.7)
+
+
+@pytest.mark.requires_binary  # constructs Kraken (resolves its binary)
+def test_kraken_leaky_modes_keeps_c_high_verbatim():
+    """leaky_modes keeps self.c_high as given (the copy()/repr() verbatim-
+    storage invariant): the leaky window, 10 x the fastest speed in the
+    profile, is resolved into the run's settings, and a pinned c_high beside
+    it raises."""
+    from uacpy.models.kraken import Kraken
+    with pytest.raises(ConfigurationError, match="leaky_modes"):
+        Kraken(c_high=1700.0, leaky_modes=True)
+    env = uacpy.Environment(name='lk', bathymetry=100.0, ssp=1500.0,
+                            bottom=uacpy.BoundaryProperties(
+                                acoustic_type='half-space',
+                                sound_speed=1600.0, density=1.5,
+                                attenuation=0.5))
+    src = uacpy.Source(depths=50.0, frequencies=100.0)
+    rcv = uacpy.Receiver(depths=[50.0], ranges=[1000.0])
+    m = Kraken(leaky_modes=True)
+    assert m.c_high is None
+    assert m.run_settings(env, src, rcv).engine.launches[0].c_high == (
+        pytest.approx(16000.0),)
+    clone = m.copy(leaky_modes=False)
+    assert clone.c_high is None
+    assert clone.run_settings(env, src, rcv).engine.launches[0].c_high == (
+        pytest.approx(1680.0),)
+
+
+@pytest.mark.requires_binary  # runs Kraken
+def test_kraken_modes_returns_one_mode_set_for_a_multi_depth_source():
+    """The mode set does not depend on the source depth: one ``Modes``,
+    not a stack, whose ``source_depths`` lists every depth."""
+    from uacpy.core.results import Modes
+    from uacpy.models import Kraken
+    src = uacpy.Source(depths=[20.0, 60.0], frequencies=200.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        modes = Kraken().run(_guard_env(), src, _guard_rcv(),
+                             run_mode=uacpy.RunMode.MODES)
+    assert type(modes) is Modes
+    np.testing.assert_array_equal(modes.source_depths, [20.0, 60.0])
+
+
+@pytest.mark.requires_binary
+def test_compute_modes_checks_every_source_depth():
+    """The modes are solved on the first source depth only
+    (they do not depend on it), but every depth is checked as ``run``
+    checks it, so a depth below the domain is refused instead of being
+    dropped silently. Refused before anything is launched."""
+    from uacpy.core.exceptions import InvalidDepthError
+    from uacpy.models.kraken import Kraken
+    env = uacpy.Environment(
+        bathymetry=100.0, ssp=1500.0,
+        bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
+                                        sound_speed=1700.0, density=1.8,
+                                        attenuation=0.5))
+    model = Kraken()
+
+    def _no_launch(*a, **k):
+        raise AssertionError('launched')
+    model._run_subprocess = _no_launch
+    with pytest.raises(InvalidDepthError, match='exceeds resolvable depth'):
+        model.compute_modes(env, uacpy.Source(depths=[50.0, 5000.0],
+                                              frequencies=100.0))

@@ -16,7 +16,6 @@ SoundSpeedProfile.from_2d · compare_models(ncols=, contours=)
 """
 
 import os
-import warnings
 from pathlib import Path
 
 import numpy as np
@@ -45,8 +44,7 @@ env = uacpy.Environment(
                                 offshore])),
     bathymetry=np.column_stack([np.linspace(0.0, 20000.0, 11),
                                 np.linspace(80.0, 200.0, 11)]),
-    bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                    sound_speed=1700.0, density=1.7,
+    bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.7,
                                     attenuation=0.5),
 )
 source = uacpy.Source(depths=20.0, frequencies=200.0)
@@ -57,21 +55,15 @@ fig, _ = env.plot()
 fig.savefig(OUT / 'example_23_environment.png', dpi=150, bbox_inches='tight')
 plt.close(fig)
 
-# Each run's FallbackWarnings are the point of the example, so they are
-# captured and printed. A collapse to a shallower seabed ('median' 140 m,
-# 'min' 80 m) also leaves the deepest receivers under it, which Scooter says
-# too; those cells are the collapsed seabed, as the panels show.
-with warnings.catch_warnings(record=True) as caught:
-    warnings.simplefilter('always')
-    fields = {
-        f"bathy={bathymetry!r}, ssp={ssp!r}":
-            uacpy.Scooter(collapse={'bathymetry': bathymetry, 'ssp': ssp}).run(
-                env, source, receiver)
-        for bathymetry, ssp in [('max', 'r0'), ('max', 'rmax'),
-                                ('median', 'mean'), ('min', 'rmax')]
-    }
-for warning in caught:
-    print(f"  noted: {' '.join(str(warning.message).split())}")
+# Four collapses; each run's FallbackWarning says what it collapsed (a
+# shallower seabed also leaves the deepest receivers under it)
+fields = {
+    f"bathy={bathymetry!r}, ssp={ssp!r}":
+        uacpy.Scooter(collapse={'bathymetry': bathymetry, 'ssp': ssp}).run(
+            env, source, receiver)
+    for bathymetry, ssp in [('max', 'r0'), ('max', 'rmax'),
+                            ('median', 'mean'), ('min', 'rmax')]
+}
 for label, field in fields.items():
     print(f"  {label:34s} TL {np.nanmin(field.dB):.1f}-"
           f"{np.nanmax(field.dB):.1f} dB")

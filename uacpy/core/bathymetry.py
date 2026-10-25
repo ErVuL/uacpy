@@ -32,7 +32,10 @@ class Bathymetry(_RangeProfile):
     depth with :meth:`at` (nearest), :meth:`isel` (positional) or :meth:`eval`
     (interpolated). Because bathymetry has a single axis (range), those
     selectors collapse it and return the **depth value(s)** directly (a scalar
-    for a scalar range, an array for an array of ranges).
+    for a scalar range, an array for an array of ranges), and so does
+    :meth:`collapse_range`: the one depth that stands for the seafloor, a
+    float, where the other carriers' ``collapse_range`` returns a carrier
+    (``env.bathymetry = depth`` makes it a flat one again).
 
     Attributes
     ----------
@@ -48,6 +51,7 @@ class Bathymetry(_RangeProfile):
     data_sources: tuple = ()
 
     _VALUE_FIELD = 'depths'
+    _PAYLOAD_NAME = 'depth'
     _XARRAY_FIELDS = DEPTH_RANGE_XARRAY_FIELDS
     _VALUE_LABEL = 'depth'
     _AXIS_DOWN = True
@@ -57,7 +61,12 @@ class Bathymetry(_RangeProfile):
         self._init_range_profile()
 
     def _validate_values(self) -> None:
-        require_positive(self.depths, "Bathymetry depths", hint="metres, down")
+        # A zero depth is a column with no water in it; a wedge or a beach
+        # is modelled up to a small positive depth short of its apex.
+        require_positive(
+            self.depths, "Bathymetry depths",
+            hint="metres, down; end a shoaling track at a small positive "
+                 "depth, short of the apex or shoreline")
 
     def collapse_range(self, method: str = 'max') -> float:
         """The one depth (m) that stands for this seafloor: the reduction a

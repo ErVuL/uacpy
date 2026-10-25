@@ -90,15 +90,15 @@ dependencies = [
 # `copernicusmarine login`), it is imported at the point of use so nothing else
 # in uacpy needs it present, and it drags xarray/dask/zarr/boto3/pydantic into
 # every install that will never call a Copernicus fetcher. The fetchers raise a
-# typed DataFetchError naming this extra when it is missing.
+# typed ConfigurationError naming this extra when it is missing.
 copernicus = [
     "copernicusmarine>=2.0",
 ]
 
-# Labelled-array export of a Field (Field.to_xarray / Field.from_xarray),
-# which gives NetCDF through xarray's own writers. An extra: nothing else in
-# uacpy imports xarray, and the two methods raise naming this extra when it
-# is missing.
+# Labelled-array export of the carriers and results (`to_xarray` /
+# `from_xarray`, and the NetCDF written through xarray's own writers). An
+# extra: xarray is imported only at the point of use (`core._export.
+# require_extra`), and a call without it raises naming this extra.
 xarray = [
     "xarray>=2024.1",
 ]
@@ -248,9 +248,8 @@ filterwarnings = [
     # would escalate a deprecation that lives entirely inside netCDF4 and that
     # uacpy cannot fix in its own code. Scoped to this exact message *and* to
     # `uacpy.tests`, the only place the netCDF4 write path runs: shipped uacpy
-    # code never assigns `ndarray.shape` (the sole `.shape =` in the package,
-    # `uacpy/core/ssp.py`, sets a string field on a dataclass), so a bare
-    # message scope would silence the pattern if it ever reached shipped code.
+    # code never assigns `ndarray.shape`, so a bare message scope would
+    # silence the pattern if it ever reached shipped code.
     # A pytest ini module scope is an unanchored prefix regex — unlike a
     # command-line `-W`, which pytest anchors with `\Z` — so `uacpy.tests`
     # matches every `uacpy.tests.*` test module. Remove once netCDF4 ships a

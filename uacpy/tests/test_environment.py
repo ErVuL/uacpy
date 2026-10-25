@@ -39,6 +39,9 @@ from uacpy.core.source import Source
 from uacpy.core.surface import Surface
 from uacpy.models.kraken._segments import segment_environment_by_range
 from uacpy.models.kraken import _checks
+from decimal import Decimal
+from fractions import Fraction
+from uacpy.core.environment import SedimentLayer
 
 
 class TestEnvironment:
@@ -146,6 +149,15 @@ class TestEnvironment:
         with pytest.raises(ConfigurationError,
                            match='Bathymetry depths must be positive'):
             uacpy.Environment(name="Test", bathymetry=-10, ssp=1500)
+
+    def test_a_track_ending_at_zero_depth_is_told_where_to_end(self):
+        """A wedge run to its apex (depth 0) is refused with the remedy:
+        stop at a small positive depth short of the apex."""
+        with pytest.raises(ConfigurationError,
+                           match=r"end a shoaling track at a small positive "
+                                 r"depth, short of the apex or shoreline\); "
+                                 r"got 0\.0 at flat index 1"):
+            uacpy.Environment(bathymetry=[(0.0, 200.0), (4000.0, 0.0)])
 
     def test_bathymetry_rejects_negative_range(self):
         """Bathymetry ranges are measured from the source; they cannot
@@ -340,6 +352,53 @@ class TestCopyAndGeolocation:
                 uacpy.Environment(bathymetry=100., ssp=1500., date=bad)
             else:
                 uacpy.Environment(bathymetry=100., ssp=1500., location=bad)
+
+
+class TestWithoutShearIsTheFluidCopy:
+    """``env.without_shear()``: every shear speed and shear attenuation 0 —
+    seabed layers, half-spaces of every column, an elastic surface — the
+    compressional numbers kept, the original untouched."""
+
+    @staticmethod
+    def _elastic_env():
+        ice = BoundaryProperties(acoustic_type='half-space', sound_speed=3500.0,
+                                 density=0.9, attenuation=0.4,
+                                 shear_speed=1800.0, shear_attenuation=1.0)
+        columns = [SeabedColumn.from_presets([('sand', 5.0)],
+                                             halfspace='limestone')
+                   for _ in range(2)]
+        return Environment(
+            bathymetry=100.0, ssp=1500.0, surface=ice,
+            bottom=Bottom.from_columns(columns, ranges=[0, 5000]))
+
+    def test_no_medium_keeps_a_shear(self):
+        env = self._elastic_env()
+        fluid = env.without_shear()
+        media = [*(layer for c in fluid.bottom.columns for layer in c.layers),
+                 *(c.halfspace for c in fluid.bottom.columns),
+                 *fluid.surface.nodes]
+        assert len(media) == 5
+        assert all((m.shear_speed, m.shear_attenuation) == (0.0, 0.0)
+                   for m in media)
+        assert not fluid.bottom.is_elastic and not fluid.surface.is_elastic
+
+    def test_the_compressional_numbers_and_the_original_are_kept(self):
+        env = self._elastic_env()
+        fluid = env.without_shear()
+        for kept, given in ((fluid.bottom.columns[1].halfspace,
+                             env.bottom.columns[1].halfspace),
+                            (fluid.bottom.columns[0].layers[0],
+                             env.bottom.columns[0].layers[0]),
+                            (fluid.surface.nodes[0], env.surface.nodes[0])):
+            assert (kept.sound_speed, kept.density, kept.attenuation) == (
+                given.sound_speed, given.density, given.attenuation)
+        assert env.bottom.columns[0].halfspace.shear_speed == 1500.0
+        assert env.surface.nodes[0].shear_speed == 1800.0
+
+    def test_a_rigid_seabed_passes_through(self):
+        env = Environment(bathymetry=100.0,
+                          bottom=BoundaryProperties(acoustic_type='rigid'))
+        assert env.without_shear().bottom.acoustic_type == 'rigid'
 
 
 class TestCarrierPredicatesAreProperties:
@@ -753,18 +812,19 @@ class TestEnvironmentCoerceDispatchesRejectBool:
 def test_surface_and_bottom_delegate_the_same_boundary_field_set():
     """``Surface`` and ``Bottom`` hold their nodes in the same
     ``BoundaryProperties``, so the names each follows through on a delegated
-    write cannot legitimately differ. They were two separately written
-    frozensets of the same nine names; ``Surface`` now imports ``Bottom``'s,
-    which it already imported four other names from. Identity, not equality:
-    equality would still pass on two copies that had been edited in step and
-    then let drift."""
+    write cannot differ: ``core.surface`` reads the one set
+    ``core.boundary`` defines (identity, not equality — two copies edited in
+    step would still pass an equality test, then drift)."""
+    from uacpy.core import surface
     from uacpy.core.boundary import _HALFSPACE_DELEGATED
-    from uacpy.core.surface import _SURFACE_DELEGATED
-    assert _SURFACE_DELEGATED is _HALFSPACE_DELEGATED
+    assert surface._HALFSPACE_DELEGATED is _HALFSPACE_DELEGATED
+    assert not any(isinstance(v, frozenset) and v == _HALFSPACE_DELEGATED
+                   and v is not _HALFSPACE_DELEGATED
+                   for v in vars(surface).values())
     # Every delegated name is a real BoundaryProperties field, which is what
     # makes one shared set correct rather than a coincidence.
     fields = {f.name for f in dataclasses.fields(BoundaryProperties)}
-    assert _SURFACE_DELEGATED <= fields
+    assert _HALFSPACE_DELEGATED <= fields
 
 
 def _two_vacuum_boundaries():
@@ -1205,8 +1265,9 @@ class TestOneElementSspArrayIsToldTheAcceptedForms:
 
 
 class TestAReassignedCarrierIsCoercedLikeAConstructedOne:
-    """EXPERT-12: ``env.bottom = BoundaryProperties(...)`` stored the bare
-    boundary and every wrapper then failed on ``bottom.columns``."""
+    """``env.bottom = BoundaryProperties(...)`` is coerced to a ``Bottom`` as
+    the constructor coerces it, so every wrapper reading ``bottom.columns``
+    meets one."""
 
     def test_bottom_surface_and_ssp_are_coerced_on_assignment(self):
         from uacpy import Environment, BoundaryProperties
@@ -1226,8 +1287,8 @@ class TestAReassignedCarrierIsCoercedLikeAConstructedOne:
 
 
 class TestTheEnvironmentKeepsItsOwnCarriers:
-    """D22: the environment holds its own copy of every carrier it is
-    given, so an edit of the caller's object leaves it as built. D6: an
+    """The environment holds its own copy of every carrier it is
+    given, so an edit of the caller's object leaves it as built. An
     assignment is completed as the constructor completes the same
     argument, and ``data_sources`` is read from the carriers each time."""
 
@@ -1313,7 +1374,7 @@ class TestTheEnvironmentKeepsItsOwnCarriers:
             bathymetry=Bathymetry(ranges=np.array([0.0]),
                                   depths=np.array([100.0]),
                                   data_sources=self._prov('gebco')),
-            absorption=FrancoisGarrison(10.0, 35.0, 8.0,
+            absorption=FrancoisGarrison(temperature=10.0, salinity=35.0, pH=8.0,
                                         data_sources=self._prov('woa23')),
             altimetry=Altimetry(ranges=np.array([0.0, 1000.0]),
                                 heights=np.array([0.0, 1.0]),
@@ -1350,9 +1411,8 @@ class TestTheEnvironmentKeepsItsOwnCarriers:
 
 
 class TestRoutedDocstringsStateTheCurrentContract:
-    """Docstring contracts routed from the io and journey audits: the
-    reflection table's producers, the SPARC snapshot-bin description and the
-    default seabed."""
+    """Docstring contracts: the reflection table's producers, the SPARC
+    snapshot-bin description and the default seabed."""
 
     def test_the_reflection_file_names_bounce_and_the_writer_not_oasr(self):
         from uacpy.core.boundary import BoundaryProperties
@@ -1559,7 +1619,7 @@ class TestAnAbsorptionLawSurvivesExport:
             Biological, ConstantAbsorption, FrancoisGarrison, Thorp)
         from uacpy.tests.conftest import (
             measured_absorption_table, two_layer_absorption)
-        laws = {'thorp': Thorp(), 'fg': FrancoisGarrison(4.0, 34.5, 7.9),
+        laws = {'thorp': Thorp(), 'fg': FrancoisGarrison(temperature=4.0, salinity=34.5, pH=7.9),
                 'bio': Biological(layers=[(30, 45, 1000, 5, 1)]),
                 'const': ConstantAbsorption(0.02),
                 'p': two_layer_absorption(), 't': measured_absorption_table(),
@@ -1599,3 +1659,589 @@ class TestAnAbsorptionLawSurvivesExport:
             back = Environment.from_netcdf(path, engine='h5netcdf')
             assert type(back.absorption) is type(env.absorption)
             assert self._same_law(back.absorption, env.absorption)
+
+
+# ── carriers: assignment is checked as construction is; shared validators ────
+
+# Each row: a valid carrier, a field and a value its constructor refuses. The
+# constructor must refuse the value, and so must an assignment to a built
+# carrier, leaving it as it was. A row whose constructor accepted the value
+# would test nothing, so that half is asserted first.
+def _ssp():
+    return uacpy.SoundSpeedProfile(depths=[0.0, 100.0],
+                                   sound_speed=[1500.0, 1490.0])
+
+
+def _layer():
+    return SedimentLayer(thickness=10.0, sound_speed=1650.0, density=1.9)
+
+
+def _halfspace():
+    return BoundaryProperties(sound_speed=1700.0, density=1.8)
+
+
+def _fg():
+    return uacpy.FrancoisGarrison(temperature=10.0, salinity=35.0, pH=8.0)
+
+
+_REFUSED_ASSIGNMENTS = [
+    (_ssp, 'depths', [5.0, 1.0]),
+    (_ssp, 'sound_speed', [-1.0, -1.0]),
+    (lambda: uacpy.Bathymetry(ranges=[0.0, 1000.0], depths=[100.0, 120.0]),
+     'depths', [-1.0, -1.0]),
+    (lambda: uacpy.Altimetry(ranges=[0.0, 1000.0], heights=[0.0, 1.0]),
+     'heights', [np.nan, 1.0]),
+    (_layer, 'thickness', -1.0),
+    (_layer, 'attenuation', -0.5),
+    (_halfspace, 'density', -1.0),
+    (_halfspace, 'acoustic_type', 'halfspace'),
+    (lambda: BoundaryProperties(), 'density', 2.0),
+    (_fg, 'temperature', float('nan')),
+    (_fg, 'pH', 14.1),
+    (_fg, 'pH', -0.1),
+    (lambda: uacpy.BiologicalLayer(10.0, 50.0, 1000.0, 5.0, 0.01),
+     'z_bottom', 5.0),
+    (lambda: uacpy.ConstantAbsorption(0.1), 'value', -1.0),
+    (lambda: uacpy.Source(depths=50.0, frequencies=100.0), 'depths', -5.0),
+    (lambda: uacpy.Receiver(depths=[10.0], ranges=[100.0, 200.0]),
+     'ranges', [3.0, 1.0]),
+    (_layer, 'roughness', -1.0),
+    (_halfspace, 'roughness', -1.0),
+    (lambda: BoundaryProperties(acoustic_type='vacuum'), 'roughness', -1.0),
+    (lambda: Environment(bathymetry=100.0), 'location', (999.0, 0.0)),
+    (lambda: Environment(bathymetry=100.0), 'transect', ((43.0, 5.0),)),
+    (lambda: Environment(bathymetry=100.0), 'bathymetry', -10.0),
+    (lambda: Environment(bathymetry=100.0), 'water_density', 1027.0),
+    (lambda: Environment(bathymetry=100.0), 'absorption', 'thorp'),
+    (lambda: Environment(bathymetry=100.0), 'extra_data_sources',
+     ('GEBCO',)),
+]
+
+
+@pytest.mark.parametrize('build, field, bad', _REFUSED_ASSIGNMENTS,
+                         ids=[f'{i}-{row[1]}' for i, row
+                              in enumerate(_REFUSED_ASSIGNMENTS)])
+def test_every_carrier_refuses_an_assignment_its_constructor_refuses(
+        build, field, bad):
+    import dataclasses
+    import re
+    carrier = build()
+    kwargs = {f.name: carrier.__dict__[f.name]
+              for f in dataclasses.fields(carrier)}
+    if isinstance(carrier, BoundaryProperties):
+        kwargs = carrier._fields_for_assignment(field, bad)
+    kwargs[field] = bad
+    try:
+        type(carrier)(**kwargs)
+    except ConfigurationError as exc:
+        refusal = str(exc)
+    else:
+        pytest.fail(f"{type(carrier).__name__}({field}={bad!r}) was accepted "
+                    f"by the constructor; the row tests nothing")
+    before = repr(carrier)
+    # The assignment is refused with the constructor's own message.
+    with pytest.raises(ConfigurationError, match=re.escape(refusal)):
+        setattr(carrier, field, bad)
+    assert repr(carrier) == before
+
+
+def test_a_carrier_is_under_construction_only_while_its_init_runs():
+    """``RevalidateOnAssignMixin`` treats a store as construction while the
+    carrier's id is in ``_carrier``'s thread-local set. The id is added on
+    entry to ``__init__`` and removed in a ``finally``, so the set is empty
+    between constructions — also after a refused one — and a carrier born at
+    an address a freed one used is checked on assignment like any other.
+    Thousands of short-lived carriers make the address reuse happen."""
+    from uacpy.core._carrier import _under_construction
+    assert _under_construction() == set()
+    with pytest.raises(ConfigurationError, match='thickness'):
+        SedimentLayer(thickness=-1.0, sound_speed=1650.0, density=1.9)
+    assert _under_construction() == set()
+    seen = set()
+    for i in range(5000):
+        layer = SedimentLayer(thickness=10.0 + i % 7, sound_speed=1650.0,
+                              density=1.9)
+        seen.add(id(layer))
+        assert _under_construction() == set()
+        if i % 250 == 0:
+            with pytest.raises(ConfigurationError, match='thickness'):
+                layer.thickness = -1.0
+            assert layer.thickness == 10.0 + i % 7
+        del layer
+    # The loop reused addresses: fewer distinct ids than carriers built.
+    assert len(seen) < 5000
+
+
+_MISTYPED_ASSIGNMENTS = [
+    (lambda: Environment(bathymetry=100.0), 'water_densty', 'water_density'),
+    (lambda: uacpy.Source(depths=10.0, frequencies=100.0), 'frequncies',
+     'frequencies'),
+    (lambda: uacpy.Receiver(depths=[10.0, 20.0], ranges=[1000.0]), 'depth',
+     'depths'),
+    (_ssp, 'soundspeed', 'sound_speed'),
+    (lambda: uacpy.Bathymetry(ranges=[0.0, 1000.0], depths=[100.0, 120.0]),
+     'depht', 'depths'),
+    (_halfspace, 'sound_sped', 'sound_speed'),
+    (_layer, 'thicknes', 'thickness'),
+    (_fg, 'temprature', 'temperature'),
+]
+
+
+@pytest.mark.parametrize('build, typo, meant', _MISTYPED_ASSIGNMENTS,
+                         ids=[row[1] for row in _MISTYPED_ASSIGNMENTS])
+def test_a_mistyped_setting_is_refused_naming_the_field_meant(build, typo,
+                                                              meant):
+    """A name that is neither a field nor declared by the class would be
+    stored as an attribute nothing reads, the run keeping the old value:
+    the assignment is refused, naming the nearest field, and the carrier is
+    left as it was."""
+    carrier = build()
+    before = repr(carrier)
+    with pytest.raises(ConfigurationError,
+                       match=f"no setting named '{typo}'.*Did you mean "
+                             f"'{meant}'"):
+        setattr(carrier, typo, 1.0)
+    assert typo not in vars(carrier)
+    assert repr(carrier) == before
+
+
+@pytest.mark.parametrize('build, meant', [
+    (lambda: uacpy.FrancoisGarrison(temperature=10.0, salinity=35.0, ph=8.0), 'pH'),
+    (lambda: Environment(bathymetry=100.0, waterdensity=1.0),
+     'water_density'),
+    (lambda: uacpy.Source(depth=10.0, frequencies=100.0), 'depths'),
+    (lambda: SedimentLayer(thicknes=10.0, sound_speed=1650.0, density=1.9),
+     'thickness'),
+], ids=['pH', 'water_density', 'depths', 'thickness'])
+def test_a_mistyped_constructor_keyword_names_the_field_meant(build, meant):
+    """The engines' constructors name the knob a misspelt keyword meant;
+    so do the carriers', matching without case (``ph`` is ``pH``)."""
+    with pytest.raises(TypeError, match=f"unexpected keyword argument .*"
+                                        f"Did you mean '{meant}'"):
+        build()
+
+
+def test_a_declared_delegated_or_private_name_assigns():
+    """The refusal leaves alone what a carrier declares: the half-space
+    names a seabed forwards to its nodes, the CRUST1.0 fetcher's
+    ``sediment_thickness_source`` stamp, and leading-underscore
+    bookkeeping."""
+    env = Environment(bathymetry=100.0, bottom='sand')
+    env.bottom.sound_speed = 1600.0
+    assert env.bottom.columns[0].halfspace.sound_speed == 1600.0
+    column = env.bottom.columns[0]
+    assert column.sediment_thickness_source is None
+    column.sediment_thickness_source = 'globsed'
+    env.bottom.sediment_thickness_source = 'globsed'
+    assert (column.sediment_thickness_source,
+            env.bottom.sediment_thickness_source) == ('globsed', 'globsed')
+    env._note = 1
+    assert env._note == 1
+
+
+def test_an_assignment_is_normalised_as_the_constructor_normalises():
+    """An accepted assignment is stored as the constructor would store it:
+    a list of speeds becomes the ``(n_depth, 1)`` float array."""
+    ssp = _ssp()
+    ssp.sound_speed = [1510.0, 1500.0]
+    assert isinstance(ssp.sound_speed, np.ndarray)
+    assert ssp.sound_speed.shape == (2, 1)
+
+
+@pytest.mark.parametrize('kind', ['vacuum', 'rigid'])
+def test_a_parameter_free_boundary_takes_a_roughness_and_refuses_geoacoustics(
+        kind):
+    """A vacuum or rigid node holds the resolved defaults of the half-space
+    parameters it ignores; rebuilding it with them passed explicitly would
+    read as the conflict its constructor refuses, so an interface write and a
+    provenance write go through, and a geoacoustic one is refused as
+    ``BoundaryProperties(kind, density=2)`` is."""
+    node = BoundaryProperties(acoustic_type=kind)
+    node.roughness = 1.0
+    node.data_sources = ()
+    assert (node.acoustic_type, node.roughness) == (kind, 1.0)
+    for field in ('density', 'sound_speed', 'attenuation', 'shear_speed',
+                  'shear_attenuation'):
+        with pytest.raises(ConfigurationError, match='ignores half-space'):
+            setattr(node, field, 2.0)
+    assert (node.acoustic_type, node.roughness) == (kind, 1.0)
+    halfspace = _halfspace()
+    halfspace.acoustic_type = kind
+    assert repr(halfspace) == f'BoundaryProperties({kind})'
+
+
+def test_independent_bathy_ssp_bottom_ranges_compose_ok():
+    """Bathymetry, RD-SSP, and RD-bottom each have their own range axis
+    of different lengths; the env constructs without complaint and
+    everything is reachable via the lookup helpers."""
+    bathy = [(0.0, 100.0), (2_000.0, 120.0), (8_000.0, 180.0)]
+    ssp = SoundSpeedProfile.from_2d(
+        depths=np.array([0.0, 200.0]),
+        ranges=np.array([0.0, 5_000.0, 12_000.0]),
+        matrix=np.array([[1500.0, 1495.0, 1490.0],
+                         [1480.0, 1475.0, 1470.0]])
+    )
+    rd_bot = Bottom.from_halfspaces(
+        np.array([0.0, 3_000.0, 6_000.0, 9_000.0]),
+        sound_speed=np.array([1600.0, 1650.0, 1700.0, 1750.0]),
+        density=np.array([1.5, 1.6, 1.7, 1.8]),
+        attenuation=np.array([0.3, 0.35, 0.4, 0.45]),
+        acoustic_type='half-space',
+    )
+    env = Environment(bathymetry=bathy, ssp=ssp, bottom=rd_bot)
+    assert env.is_range_dependent
+    assert env.bathymetry.eval(range=4_000.0) == pytest.approx(140.0)
+    assert env.ssp.eval(range=4_000.0).sound_speed[0, 0] == pytest.approx(1496.0)
+    # The seabed steps midway between its 3 and 6 km columns.
+    assert env.bottom.halfspace_at(range=4_500.0 - 1e-6).sound_speed == 1650.0
+    assert env.bottom.halfspace_at(range=4_500.0 + 1e-6).sound_speed == 1700.0
+
+
+def test_kraken_segmentation_unions_distinct_axes():
+    """Kraken builds its segment list from the union of bathy / SSP
+    / bottom change-points, so a bathy with 3 ranges and an SSP with 5
+    ranges should yield at least 5 segments."""
+    from uacpy.models.kraken._segments import segment_environment_by_range
+
+    ssp = SoundSpeedProfile.from_2d(
+        depths=np.array([0.0, 200.0]),
+        ranges=np.array([0.0, 2_000.0, 4_000.0, 6_000.0, 10_000.0]),
+        matrix=np.tile(np.array([[1500.0], [1480.0]]), (1, 5))
+    )
+    env = Environment(
+        bathymetry=[(0.0, 100.0), (5_000.0, 150.0), (10_000.0, 200.0)],
+        ssp=ssp,
+    )
+    segments = segment_environment_by_range(env)
+    seg_ranges = [r for r, _ in segments]
+    for rk in (0.0, 2_000.0, 4_000.0, 5_000.0, 6_000.0, 10_000.0):
+        assert any(abs(r - rk) < 1.0 for r in seg_ranges), (
+            f"missing union point {rk} in {seg_ranges}"
+        )
+
+
+class TestAxesMustSurviveTheDeckPrintResolution:
+    """Every carrier axis was validated at full float precision while every deck
+    prints depths in metres and ranges in kilometres at ``%.6f``. Two samples
+    closer than that become one token: on a range axis the readers reject it
+    (``misc/sspMod.f90:342``, ``Bellhop/bdryMod.f90:132``/``:231``,
+    ``misc/SourceReceiverPositions.f90:163``, with ``monotonicMod`` strict), and
+    on a source/receiver depth axis the equivalent ERROUTs are commented out
+    (``SourceReceiverPositions.f90:142``/``:146``) so the deck silently carries
+    the same depth twice. Two of the seven axes produced silent all-NaN from
+    Kraken before this."""
+
+    def test_ssp_depths(self):
+        with pytest.raises(uacpy.core.exceptions.ConfigurationError,
+                           match='must increase by more than'):
+            uacpy.core.SoundSpeedProfile.from_pairs(
+                np.array([[0.0, 1500.0], [1e-7, 1500.0], [100.0, 1500.0]]))
+
+    def test_ssp_ranges(self):
+        with pytest.raises(uacpy.core.exceptions.ConfigurationError,
+                           match='must increase by more than'):
+            uacpy.core.SoundSpeedProfile(
+                depths=[0.0, 100.0], sound_speed=np.full((2, 3), 1500.0),
+                ranges=[0.0, 1e-7, 5000.0])
+
+    def test_bathymetry_ranges(self):
+        with pytest.raises(uacpy.core.exceptions.ConfigurationError,
+                           match='must increase by more than'):
+            uacpy.core.bathymetry.Bathymetry(
+                depths=[100.0, 100.0, 120.0], ranges=[0.0, 1e-7, 5000.0])
+
+    def test_altimetry_ranges(self):
+        from uacpy.core.altimetry import Altimetry
+        with pytest.raises(uacpy.core.exceptions.ConfigurationError,
+                           match='must increase by more than'):
+            Altimetry(heights=[0.0, 0.0, 0.0], ranges=[0.0, 1e-7, 5000.0])
+
+    def test_source_depths(self):
+        with pytest.raises(uacpy.core.exceptions.ConfigurationError,
+                           match='must increase by more than'):
+            uacpy.core.Source(depths=[25.0, 25.0 + 1e-7], frequencies=200.0)
+
+    def test_receiver_ranges(self):
+        with pytest.raises(uacpy.core.exceptions.ConfigurationError,
+                           match='must increase by more than'):
+            uacpy.core.Receiver(depths=50.0, ranges=[1000.0, 1000.0 + 1e-7])
+
+    def test_receiver_depths(self):
+        with pytest.raises(uacpy.core.exceptions.ConfigurationError,
+                           match='must increase by more than'):
+            uacpy.core.Receiver(depths=[50.0, 50.0 + 1e-7], ranges=1000.0)
+
+    def test_bottom_ranges(self):
+        from uacpy.core.bottom import Bottom, SeabedColumn
+        hs = uacpy.core.BoundaryProperties(sound_speed=1600.0, density=1.7)
+        col = SeabedColumn(layers=[], halfspace=hs)
+        with pytest.raises(uacpy.core.exceptions.ConfigurationError,
+                           match='must increase by more than'):
+            Bottom(columns=[col, col, col], ranges=[0.0, 1e-7, 5000.0])
+
+    def test_the_resolutions_are_the_ones_the_decks_print(self):
+        """1 µm on a depth axis (metres at %.6f) and 1 mm on a range axis
+        (kilometres at %.6f)."""
+        from uacpy.core.deck_limits import (
+            DECK_DEPTH_RESOLUTION, DECK_RANGE_RESOLUTION,
+        )
+        assert DECK_DEPTH_RESOLUTION == 1e-6
+        assert DECK_RANGE_RESOLUTION == 1e-3
+
+    def test_the_writer_prints_at_the_resolution_the_carriers_admit(self):
+        """The link the two numbers rest on, driven rather than restated.
+
+        The carriers admit a step of ``DECK_DEPTH_RESOLUTION`` because the
+        deck can print it; the writer's column format is what decides whether
+        it can. Both sides of that threshold: one resolution apart must give
+        two tokens, and anything below it must give one."""
+        from uacpy.core.deck_limits import (
+            DECK_AXIS_DECIMALS, DECK_DEPTH_RESOLUTION,
+            DECK_RANGE_RESOLUTION,
+        )
+        from uacpy.core.deck_limits import DECK_DEPTH_FMT
+        from uacpy.core.units import m_to_km
+
+        def token(value, fmt):
+            return format(value, fmt)
+
+        depth = 100.0
+        assert (token(depth, DECK_DEPTH_FMT)
+                != token(depth + DECK_DEPTH_RESOLUTION, DECK_DEPTH_FMT))
+        assert (token(depth, DECK_DEPTH_FMT)
+                == token(depth + DECK_DEPTH_RESOLUTION / 10.0,
+                         DECK_DEPTH_FMT))
+
+        range_fmt = f'.{DECK_AXIS_DECIMALS}f'
+        r = 4000.0
+        assert (token(float(m_to_km(r)), range_fmt)
+                != token(float(m_to_km(r + DECK_RANGE_RESOLUTION)),
+                         range_fmt))
+        assert (token(float(m_to_km(r)), range_fmt)
+                == token(float(m_to_km(r + DECK_RANGE_RESOLUTION / 10.0)),
+                         range_fmt))
+
+
+    @pytest.mark.parametrize('axis', ['depths', 'ranges'])
+    def test_ordinary_axes_pass(self, axis):
+        kw = {'depths': 50.0, 'ranges': np.linspace(500.0, 5000.0, 10)}
+        if axis == 'depths':
+            kw['depths'] = np.linspace(10.0, 90.0, 9)
+        assert uacpy.core.Receiver(**kw) is not None
+
+
+class TestValidatorMessagesStayBounded:
+    """The shared validators report the first offending element (value, flat
+    index) and the axis length, never the whole array — so the exception for
+    a large axis stays a single readable line."""
+
+    def test_finite_reports_first_offender_not_the_array(self):
+        from uacpy.core._validate import require_finite
+        big = np.arange(50000.0)
+        big[123] = np.nan
+        with pytest.raises(ConfigurationError, match="must be finite") as exc:
+            require_finite(big, "X")
+        msg = str(exc.value)
+        assert len(msg) < 500
+        assert "index 123" in msg
+        assert "50000" in msg
+
+    def test_positive_reports_first_offender(self):
+        from uacpy.core._validate import require_positive
+        vals = np.ones(10000)
+        vals[7] = -2.0
+        with pytest.raises(ConfigurationError, match="must be positive") as exc:
+            require_positive(vals, "X")
+        msg = str(exc.value)
+        assert len(msg) < 500
+        assert "-2" in msg and "index 7" in msg
+
+    @pytest.mark.parametrize('guard', ['require_positive',
+                                       'require_non_negative'])
+    @pytest.mark.parametrize('values, said', [
+        ('1.0', r'X must be a number, not text \(got \'1\.0\'\)\.'),
+        (b'1', r'X must be a number, not text'),
+        (True, r'X must be a number, not a bool \(got True\)\.'),
+        (np.array(True), r'X must be a number, not a bool'),
+        (np.complex128(1.0), r'X must be a real number, not complex'),
+        (None, r'X must be a scalar number \(got None\)\.'),
+        (Decimal('1.5'), r'X must be a scalar number'),
+        (np.array(['1.0', '2.0']), r'X must be real numbers; got text in'),
+        (np.array([True, True]), r'X must be real numbers; got a bool in'),
+        ([True, 2.0], r'X must be real numbers; got a bool in'),
+        ([2.0, np.True_], r'X must be real numbers; got a bool in'),
+        ([1.0, None], r'X must be real numbers; got a value that is not a '
+                      r'number in'),
+        (np.array([1.0 + 0j]), r'X must be real numbers')])
+    def test_a_carrier_guard_reads_only_real_numbers(self, guard, values,
+                                                     said):
+        """The carrier guards read values by the package's one rule, element
+        by element: cast to float, text would pass as what it spells, a
+        bool as 1 or 0 — also among numbers, which NumPy reads as numbers —
+        and a complex value as its real part."""
+        from uacpy.core import _validate
+        with pytest.raises(ConfigurationError, match=f'^{said}'):
+            getattr(_validate, guard)(values, "X")
+
+    @pytest.mark.parametrize('values', [2, np.int64(2), np.float32(2.0),
+                                        np.array(2.0), [1.0, 2], (1, 2),
+                                        Fraction(3, 2), [Fraction(1, 2), 2.0],
+                                        np.array([1.0, 2.0], dtype=object)])
+    def test_a_carrier_guard_takes_real_numbers(self, values):
+        from uacpy.core._validate import require_non_negative, require_positive
+        require_positive(values, "X")
+        require_non_negative(values, "X")
+
+    def test_non_negative_reports_first_offender(self):
+        from uacpy.core._validate import require_non_negative
+        vals = np.zeros(10000)
+        vals[42] = -1.5
+        with pytest.raises(ConfigurationError,
+                           match="must be non-negative") as exc:
+            require_non_negative(vals, "X")
+        msg = str(exc.value)
+        assert len(msg) < 500
+        assert "-1.5" in msg and "index 42" in msg
+
+    def test_strictly_increasing_reports_pair_and_length(self):
+        from uacpy.core._validate import require_strictly_increasing
+        axis = np.arange(10000.0)
+        axis[500] = 0.0
+        with pytest.raises(ConfigurationError,
+                           match="strictly increasing") as exc:
+            require_strictly_increasing(axis, "X")
+        msg = str(exc.value)
+        assert len(msg) < 500
+        assert "axis length 10000" in msg
+
+
+class TestAnEmptyAxisIsRefused:
+    """``_require_strictly_increasing`` guards every range / depth axis that
+    a deck writer indexes and an interpolator samples, and both read the axis
+    positionally: a zero-length one reaches them as a bare ``IndexError`` or
+    zero-size reduction. One sample is a legitimate axis and stays accepted.
+    """
+
+    def test_zero_samples_are_refused_and_one_sample_is_accepted(self):
+        from uacpy.core._validate import require_strictly_increasing
+        with pytest.raises(ConfigurationError,
+                           match="at least one value") as exc:
+            require_strictly_increasing(np.array([]), "X.ranges")
+        assert "X.ranges" in exc.value.remediation
+        require_strictly_increasing(np.array([7.0]), "X.ranges")
+
+    def test_an_ssp_range_axis_of_zero_columns_is_refused(self):
+        """Measured entry point: this profile carries no sound speeds at all.
+        It reaches ``write_bellhop_env_file``'s ``ssp_matrix[:, 0]`` as an
+        ``IndexError`` naming no input the caller passed."""
+        with pytest.raises(ConfigurationError, match="at least one value"):
+            SoundSpeedProfile(depths=np.array([0.0, 200.0]),
+                              sound_speed=np.zeros((2, 0)), ranges=np.array([]))
+
+    @pytest.mark.parametrize('build', [
+        lambda: uacpy.Receiver(depths=[], ranges=[1000.0]),
+        lambda: uacpy.Receiver(depths=[10.0], ranges=[]),
+        lambda: uacpy.Source(depths=[], frequencies=[100.0]),
+        lambda: SoundSpeedProfile(depths=np.array([]), sound_speed=np.array([])),
+        lambda: SoundSpeedProfile(depths=np.array([0.0, 200.0]),
+                                  sound_speed=np.zeros((2, 0)), ranges=np.array([])),
+        lambda: Bottom(columns=[SeabedColumn(
+            layers=[], halfspace=BoundaryProperties(
+                acoustic_type='half-space', sound_speed=1600.0,
+                density=1.8, attenuation=0.5))], ranges=np.array([])),
+        lambda: uacpy.Bathymetry(ranges=np.array([]), depths=np.array([])),
+        lambda: uacpy.Altimetry(ranges=np.array([]), heights=np.array([])),
+    ])
+    def test_every_axis_carrier_refuses_an_empty_axis(self, build):
+        with pytest.raises(ConfigurationError, match='at least one'):
+            build()
+
+    def test_the_value_predicates_accept_an_empty_array(self):
+        """The asymmetry is deliberate: ``_require_finite`` also guards
+        ``Field.coords``, where an axis sliced to nothing is a supported
+        state that ``Field.max`` reports in those terms."""
+        from uacpy.core._validate import (
+            require_finite, require_positive, require_non_negative,
+        )
+        empty = np.array([])
+        require_finite(empty, "X")
+        require_positive(empty, "X")
+        require_non_negative(empty, "X")
+        field = uacpy.Field(data=np.zeros((0,), dtype=complex),
+                            coords={'range': empty})
+        assert field.coords['range'].size == 0
+        with pytest.raises(ConfigurationError, match="sliced to nothing"):
+            field.max()
+
+
+class TestAssignmentIsValidatedLikeConstruction:
+    """``Environment``, ``Source`` and ``Receiver`` refuse on assignment what
+    they refuse at construction, and normalise what they normalise there; a
+    refused assignment leaves the carrier as it was."""
+
+    def test_environment_refuses_a_kg_per_m3_water_density(self):
+        env = Environment(bathymetry=100.0)
+        with pytest.raises(ConfigurationError, match="kg/m³"):
+            env.water_density = 1027.0
+        assert env.water_density == pytest.approx(1.027)
+
+    def test_environment_stores_an_assigned_density_as_a_float(self):
+        env = Environment(bathymetry=100.0)
+        env.water_density = np.float32(1.03)
+        assert type(env.water_density) is float
+
+    def test_environment_refuses_an_absorption_that_is_not_a_model(self):
+        env = Environment(bathymetry=100.0)
+        with pytest.raises(ConfigurationError, match="must be an Absorption law"):
+            env.absorption = 'thorp'
+        assert env.absorption is None
+
+    def test_source_normalises_assigned_depths_and_frequencies(self):
+        src = uacpy.Source(depths=50.0, frequencies=100.0)
+        src.depths = [40.0, 60.0]
+        src.frequencies = 200.0
+        assert src.depths.dtype == np.float64
+        np.testing.assert_array_equal(src.frequencies, [200.0])
+        np.testing.assert_array_equal(src.weights, [1.0, 1.0])
+
+    def test_source_refuses_decreasing_depths_and_keeps_its_own(self):
+        src = uacpy.Source(depths=[40.0, 60.0], frequencies=100.0)
+        with pytest.raises(ConfigurationError, match="strictly increasing"):
+            src.depths = [60.0, 40.0]
+        np.testing.assert_array_equal(src.depths, [40.0, 60.0])
+
+    def test_a_uniform_source_weight_follows_new_depths(self):
+        src = uacpy.Source(depths=[40.0, 60.0], frequencies=100.0,
+                           weights=2.0)
+        src.depths = [10.0, 20.0, 30.0]
+        np.testing.assert_array_equal(src.weights, [2.0, 2.0, 2.0])
+
+    def test_distinct_source_weights_refuse_a_new_depth_count(self):
+        src = uacpy.Source(depths=[40.0, 60.0], frequencies=100.0,
+                           weights=[1.0, -1.0])
+        with pytest.raises(ConfigurationError, match="different weights"):
+            src.depths = [10.0, 20.0, 30.0]
+        src.depths = [10.0, 20.0]
+        np.testing.assert_array_equal(src.weights, [1.0, -1.0])
+
+    def test_source_refuses_an_assigned_weight_count_mismatch(self):
+        src = uacpy.Source(depths=[40.0, 60.0], frequencies=100.0)
+        with pytest.raises(ConfigurationError, match="one weight per depth"):
+            src.weights = [1.0, 2.0, 3.0]
+
+    def test_receiver_refuses_a_negative_non_increasing_axis(self):
+        rcv = uacpy.Receiver(depths=[10.0, 20.0], ranges=[100.0, 200.0])
+        with pytest.raises(ConfigurationError, match="non-negative"):
+            rcv.depths = np.array([20.0, 10.0, -5.0])
+        np.testing.assert_array_equal(rcv.depths, [10.0, 20.0])
+        rcv.ranges = 500.0
+        np.testing.assert_array_equal(rcv.ranges, [500.0])
+
+    def test_a_copy_and_a_pickle_keep_validating(self):
+        import pickle
+        src = uacpy.Source(depths=[40.0, 60.0], frequencies=100.0)
+        for other in (src.copy(), pickle.loads(pickle.dumps(src))):
+            with pytest.raises(ConfigurationError,
+                               match='depths must be strictly increasing'):
+                other.depths = [60.0, 40.0]
+            assert sorted(vars(other)) == sorted(vars(src))

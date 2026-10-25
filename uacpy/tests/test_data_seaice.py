@@ -149,17 +149,17 @@ def test_transect_classifies_each_waypoint_from_its_own_cell(monkeypatch):
     assert len(auto.provenance) == 2
     # The same per-waypoint zones drive the surface classification: 0.9 ≥ the
     # 15 % ice-edge → elastic canopy, 0.05 < it → open-water vacuum.
-    surf = seaice_local.sea_ice_surface_transect(
+    surf = seaice_local.fetch_sea_ice_surface_transect(
         (86.0, 0.0), (85.0, 0.0), month=3, n_points=4)
     assert [bp.acoustic_type for bp in surf.nodes] == \
         ['half-space', 'half-space', 'half-space', 'vacuum']
 
 
-def test_sea_ice_surface_transect(synthetic_model):
+def test_fetch_sea_ice_surface_transect(synthetic_model):
     # March pixel reads 0.7 ≥ threshold along the whole transect → an elastic
     # Surface carrier with one node per waypoint.
     from uacpy.core.surface import Surface
-    surf = seaice_local.sea_ice_surface_transect(
+    surf = seaice_local.fetch_sea_ice_surface_transect(
         (85.0, 0.0), (85.5, 0.0), month=3, n_points=4)
     assert isinstance(surf, Surface)
     assert surf.n_ranges == 4 and surf.is_elastic
@@ -186,7 +186,7 @@ def test_auto_transect_places_ice_edge_at_observed_boundary(monkeypatch):
 
     monkeypatch.setattr(seaice_local, 'fetch_sea_ice_concentration_transect',
                         fake_transect)
-    surf = seaice_local.sea_ice_surface_transect(
+    surf = seaice_local.fetch_sea_ice_surface_transect(
         (85.0, 0.0), (60.0, 0.0), month=3, max_points=probe_n)
     rr = np.asarray(surf.ranges, dtype=float)
     kinds = [bp.acoustic_type for bp in surf.nodes]
@@ -214,14 +214,14 @@ def test_an_explicit_count_is_used_as_given_and_refused_above_max_points(
 
     monkeypatch.setattr(seaice_local, 'fetch_sea_ice_concentration_transect',
                         fake_transect)
-    seaice_local.sea_ice_surface_transect(
+    seaice_local.fetch_sea_ice_surface_transect(
         (85.0, 0.0), (60.0, 0.0), month=3, n_points=1500)
-    seaice_local.sea_ice_surface_transect(
+    seaice_local.fetch_sea_ice_surface_transect(
         (85.0, 0.0), (60.0, 0.0), month=3, n_points=3, max_points=3)
     assert seen == [1500, 3]
     with pytest.raises(ConfigurationError,
                        match=r'n_points=4 exceeds max_points=3'):
-        seaice_local.sea_ice_surface_transect(
+        seaice_local.fetch_sea_ice_surface_transect(
             (85.0, 0.0), (60.0, 0.0), month=3, n_points=4, max_points=3)
     assert seen == [1500, 3]
 
@@ -235,7 +235,7 @@ def test_auto_transect_collapses_a_uniform_zone_to_one_node(monkeypatch):
 
     monkeypatch.setattr(seaice_local, 'fetch_sea_ice_concentration_transect',
                         fake_transect)
-    surf = seaice_local.sea_ice_surface_transect(
+    surf = seaice_local.fetch_sea_ice_surface_transect(
         (85.0, 0.0), (60.0, 0.0), month=3, max_points=50)
     assert surf.n_ranges == 1
     assert surf.at(range=0).acoustic_type == 'half-space'
@@ -373,7 +373,7 @@ def test_a_never_observed_cell_averages_to_nan_with_no_warnings_window(
     assert not [w for w in recwarn if issubclass(w.category, RuntimeWarning)]
 
 
-def test_sea_ice_surface_transect_warns_once_for_no_data_waypoints(monkeypatch):
+def test_fetch_sea_ice_surface_transect_warns_once_for_no_data_waypoints(monkeypatch):
     def fake_transect(start, end, *, date=None, month=None, n_points=6,
                       max_distance_km=None):
         conc = np.full(n_points, 0.9)
@@ -383,17 +383,20 @@ def test_sea_ice_surface_transect_warns_once_for_no_data_waypoints(monkeypatch):
     monkeypatch.setattr(seaice_local, 'fetch_sea_ice_concentration_transect',
                         fake_transect)
     with recorded_warnings() as rec:
-        surf = seaice_local.sea_ice_surface_transect(
+        surf = seaice_local.fetch_sea_ice_surface_transect(
             (85.0, 0.0), (60.0, 0.0), month=3, n_points=8)
     hits = [w for w in rec if 'no NSIDC concentration' in str(w.message)]
     assert len(hits) == 1
+    # Folded into the call's one provenance notice, not a warning of its own.
+    from uacpy.core.exceptions import ProvenanceWarning
+    assert hits[0].category is ProvenanceWarning
     assert '2 of 8' in str(hits[0].message)
     assert 'not measured' in str(hits[0].message)
     # The no-data waypoints classify as open water (vacuum), not as ice.
     assert surf.at(range=0).acoustic_type == 'vacuum'
 
 
-def test_sea_ice_surface_transect_with_full_coverage_does_not_warn(monkeypatch):
+def test_fetch_sea_ice_surface_transect_with_full_coverage_does_not_warn(monkeypatch):
     def fake_transect(start, end, *, date=None, month=None, n_points=6,
                       max_distance_km=None):
         conc = np.where(np.arange(n_points) < n_points // 2, 0.9, 0.0)
@@ -402,7 +405,7 @@ def test_sea_ice_surface_transect_with_full_coverage_does_not_warn(monkeypatch):
     monkeypatch.setattr(seaice_local, 'fetch_sea_ice_concentration_transect',
                         fake_transect)
     with recorded_warnings() as rec:
-        seaice_local.sea_ice_surface_transect(
+        seaice_local.fetch_sea_ice_surface_transect(
             (85.0, 0.0), (60.0, 0.0), month=3, n_points=8)
     assert not [w for w in rec if 'no NSIDC concentration' in str(w.message)]
 
@@ -428,7 +431,7 @@ def test_sea_ice_names_the_cell_it_substituted(monkeypatch):
     assert hop > seaice_local._cell_half_diagonal_km(model, 'N', 2, 2)
     with pytest.warns(ProvenanceWarning,
                       match=rf'the cell centred .* {hop:.1f} km'):
-        conc, prov = seaice_local.sea_ice_at(here, month=3)
+        conc, prov = seaice_local._sea_ice_at(here, month=3)
     assert conc == pytest.approx(0.8)
     assert prov.data_point == pytest.approx(there)
     assert prov.offset_km == pytest.approx(hop)
@@ -455,7 +458,7 @@ def test_sea_ice_direct_hit_is_silent(monkeypatch):
         warnings.simplefilter('error')
         assert seaice_local.fetch_sea_ice_concentration(
             here, month=3) == pytest.approx(0.8)
-        _conc, prov = seaice_local.sea_ice_at(here, month=3)
+        _conc, prov = seaice_local._sea_ice_at(here, month=3)
     assert prov.offset_km == pytest.approx(0.0, abs=1e-6)
 
 
@@ -582,24 +585,24 @@ def test_editing_a_sea_ice_grid_leaves_the_climatology_untouched(
     read-only and ``np.array(grid)`` a copy, so the process-wide climatology
     the fetchers read does not change with it."""
     _full_north(synthetic_model)
-    grid = seaice_local.sea_ice_grid(3, hemi='N')
+    grid = seaice_local.fetch_sea_ice_grid(3, hemi='N')
     with pytest.raises(ValueError, match='read-only'):
         grid.concentration[2, 3] = 0.1
     edited = np.array(grid)
     edited[2, 3] = 0.1
     assert seaice_local.fetch_sea_ice_concentration((85.0, 0.0), month=3) == \
         pytest.approx(0.7)
-    assert seaice_local.sea_ice_grid(3, hemi='N').concentration[2, 3] == \
+    assert seaice_local.fetch_sea_ice_grid(3, hemi='N').concentration[2, 3] == \
         pytest.approx(0.7)
 
 
-def test_sea_ice_grid_is_a_record_with_its_hemisphere_and_provenance(
+def test_fetch_sea_ice_grid_is_a_record_with_its_hemisphere_and_provenance(
         synthetic_model):
     """The map carries what its plot and an export need: the hemisphere,
     the month, the climatology's provenance; numpy reads its
     concentration."""
     north = _full_north(synthetic_model)
-    grid = seaice_local.sea_ice_grid(3, hemi='N')
+    grid = seaice_local.fetch_sea_ice_grid(3, hemi='N')
     assert isinstance(grid, seaice_local.SeaIceGrid)
     assert (grid.hemi, grid.month, grid.crs) == ('N', 3, 'EPSG:3411')
     assert grid.provenance.source.id == 'seaice'
@@ -663,12 +666,12 @@ def test_a_sea_ice_grid_round_trips_through_its_exports():
     assert np.array_equal(again.concentration, grid.concentration)
 
 
-def test_sea_ice_grid_names_the_bad_month_before_the_bad_hemisphere(monkeypatch):
+def test_fetch_sea_ice_grid_names_the_bad_month_before_the_bad_hemisphere(monkeypatch):
     monkeypatch.setattr(seaice_local, '_model', lambda: pytest.fail('no grid load'))
     with pytest.raises(ConfigurationError, match='month=13'):
-        seaice_local.sea_ice_grid(13, hemi='X')
+        seaice_local.fetch_sea_ice_grid(13, hemi='X')
     with pytest.raises(ConfigurationError, match="hemi must be 'N'/'S'"):
-        seaice_local.sea_ice_grid(3, hemi='X')
+        seaice_local.fetch_sea_ice_grid(3, hemi='X')
 
 
 def _track(ranges, concentration):

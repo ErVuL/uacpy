@@ -33,7 +33,7 @@ from uacpy.core.exceptions import (ConfigurationError, FileFormatError,
                                    UnsupportedFeatureError)
 from uacpy.core.results import Field
 from uacpy.core._warn_frames import USER_FRAME_SKIP
-from uacpy.io._fortran_helpers import (
+from uacpy.io._fortran_records import (
     _bound_counts,
     fortran_float,
     read_fortran_record as _read_fortran_record,
@@ -1013,10 +1013,17 @@ def read_oasn_replicas(filepath: Union[str, Path]):
     Returns
     -------
     Replicas
-        ``replicas`` ``(n_freq, n_z, n_x, n_y, n_rcv)``; ``candidates``
-        ``{'depth', 'x', 'y'}``, the grid axes in metres (OASN interpolates
-        each linearly between its endpoints, ``unoasn22.f:197-222``);
-        ``receiver_positions`` from
+        ``replicas`` ``(n_freq, n_z, n_x, n_y, n_rcv)``, the file's values:
+        each element's field parameter as OASN writes it, chosen by its
+        receiver type (``oasnun22.f:97-120``) — for a hydrophone (type 1)
+        the normal stress ``σ_zz``, which in a fluid is ``-p``; for a
+        geophone a particle velocity. ``phase_reference`` is unset.
+        :class:`~uacpy.models.OASN` returns its hydrophone replicas negated
+        to pressure, with the travelling-wave phase reference, so a
+        re-read ``.rpo`` is the opposite sign of the model's result.
+        ``candidates`` ``{'depth', 'x', 'y'}``, the grid axes in metres
+        (OASN interpolates each linearly between its endpoints,
+        ``unoasn22.f:197-222``); ``receiver_positions`` from
         the file. ``metadata`` holds the header fields — ``title``,
         ``n_receivers``, the frequency sweep, the grid endpoints and counts
         (metres), ``receiver_types`` and ``receiver_gains_dB`` (dB).
@@ -1054,24 +1061,22 @@ def _stack_oasr_blocks(data: Dict):
 
     Raises
     ------
-    ConfigurationError
-        No angle/slowness rows (OASR writes the table only under option
-        ``'T'``).
     FileFormatError
-        Blocks that do not share one angle grid, or a block whose magnitude
-        or phase column is not as long as its angles.
+        No angle/slowness rows (OASR writes the table only under option
+        ``'T'``), blocks that do not share one angle grid, or a block whose
+        magnitude or phase column is not as long as its angles.
     """
-    from uacpy.core.exceptions import ConfigurationError
     freqs = np.asarray(data.get('frequencies', []), dtype=float)
     angle_lists = data.get('angles_or_slowness', [])
     R_lists = data.get('magnitude', [])
     phi_lists = data.get('phase', [])
     if not angle_lists:
-        raise ConfigurationError(
-            f"OASR reader returned no frequency samples: the file carries "
-            f"{freqs.size} frequency value(s) and no angle/slowness rows. "
-            f"Re-run OASR with 'T' in the option string — the reflection "
-            f"coefficient table is written only under that letter.")
+        raise FileFormatError(
+            f"OASR table holds no angle/slowness rows: the file carries "
+            f"{freqs.size} frequency value(s) and no coefficient rows.",
+            remediation="Re-run OASR with 'T' in the option string — the "
+                        "reflection-coefficient table is written only under "
+                        "that letter.")
     theta = np.asarray(angle_lists[0], dtype=float)
     n_angles = len(theta)
     for i, (a, m, p) in enumerate(zip(angle_lists, R_lists, phi_lists)):
@@ -1132,7 +1137,7 @@ def read_oasr_reflection_coefficients(
         grazing angle, and turning slowness into angle needs the incident
         medium's sound speed, which the file does not carry. OASR writes
         the angle table (``.trc``) beside it under option ``'T'``.
-    ConfigurationError
+    FileFormatError
         No angle rows (OASR writes the table only under ``'T'``), or
         blocks that do not share one angle grid.
     """

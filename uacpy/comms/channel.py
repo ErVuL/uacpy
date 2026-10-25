@@ -17,7 +17,7 @@ from uacpy.acoustic_signal.channel import (
 from uacpy.comms.phy import rc_pulse, rrc_pulse
 from uacpy.core._validate import (
     real_array_or_none, real_scalar_or_none, require_generator,
-    require_positive_finite_scalar)
+    require_positive_finite_scalar, whole_number_or_none)
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core._plotting import plotter
 from uacpy.core.exceptions import (
@@ -36,10 +36,19 @@ class ChannelTaps(ResultTuple, namedtuple(
     to the first arrival's centre (negative for the leading skirt of a
     pulse), ``symbol_rate`` and ``fc`` are the rate and carrier frequency
     the taps were built for (``fc`` is ``None`` for taps built from
-    amplitudes already at baseband, which no carrier rotated), ``sps`` the samples per symbol they are spaced at,
-    and ``first_arrival`` the absolute travel time the delays were
-    re-referenced from. ``comms.apply_channel`` and ``comms.simulate_link``
-    take the whole tuple or its ``.taps``.
+    amplitudes already at baseband, which no carrier rotated), ``sps``
+    the samples per symbol they are spaced at, and ``first_arrival`` the
+    absolute travel time the delays were re-referenced from.
+    ``comms.apply_channel`` and ``comms.simulate_link`` take the whole tuple
+    or its ``.taps``.
+
+    The taps come before their ``delays`` here, where the package's
+    ``(axis, values)`` pairs put the axis first (``(t, y)`` from
+    :func:`~uacpy.acoustic_signal.simulate_arrival_reception`,
+    ``(frequencies, response)`` from
+    :func:`~uacpy.acoustic_signal.channel_response`): read this
+    record's fields by name (``ch.taps``, ``ch.delays``) rather than by
+    position.
 
     On the export protocol: ``to_dict`` / ``from_dict``, and
     ``to_xarray`` / ``to_netcdf`` with the taps on the ``delays`` axis.
@@ -81,15 +90,18 @@ class ChannelTaps(ResultTuple, namedtuple(
 
 
 # Retained DFT bins below which a band-limited tap process has too few degrees
-# of freedom for its envelope to be Rayleigh.
+# of freedom for its envelope to be Rayleigh (uacpy guidance; no source states
+# a count).
 _MIN_DOPPLER_BINS = 8
 
 
-def awgn(signal, snr_dB, *, rng=None):
+def awgn(signal, snr_dB, *, reference_power=None, rng=None):
     """Add complex (or real) AWGN for a target SNR (dB) over the sampled band.
 
-    A zero-power signal is returned unchanged with a ValidityWarning: the SNR
-    target scales the noise power off the signal power, so zero signal
+    The SNR is referred to the mean power of ``signal`` unless
+    ``reference_power`` names another. A zero-power signal with no
+    ``reference_power`` is returned unchanged with a ValidityWarning: the
+    SNR target scales the noise power off the signal power, so zero signal
     power means zero noise power at any ``snr_dB``.
 
     Parameters
@@ -111,6 +123,14 @@ def awgn(signal, snr_dB, *, rng=None):
         symbol-rate band and the two coincide. ``+inf`` adds no noise; NaN
         and ``-inf`` are refused (every output sample would be NaN or
         infinite).
+    reference_power : float, optional
+        The signal power the SNR is referred to, in the unit of
+        ``signal``² (Pa² for a pressure record): the noise power is
+        ``reference_power / 10**(snr_dB/10)``. Unset, the mean power of
+        ``signal``. Set it when the array holds more than the signal the
+        SNR describes — a beacon inside a longer record, or with its echoes
+        added — to the power of that signal alone, e.g.
+        ``np.mean(np.abs(clean)**2)``.
     rng : numpy.random.Generator, optional
         Random generator for the noise realisation. Pass a seeded generator
         for a reproducible result.
@@ -126,13 +146,17 @@ def awgn(signal, snr_dB, *, rng=None):
         raise ConfigurationError(
             f"awgn: snr_dB={snr_dB!r} would make every output sample NaN or "
             f"infinite; pass a number of dB (+inf for no noise).")
-    p = np.mean(np.abs(x) ** 2)
-    if p == 0:
-        warnings.warn(
-            "awgn: the signal has zero power, so the noise power that "
-            "realises the requested SNR is zero and the signal is returned "
-            "unchanged.",
-            ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP)
+    if reference_power is None:
+        p = np.mean(np.abs(x) ** 2)
+        if p == 0:
+            warnings.warn(
+                "awgn: the signal has zero power, so the noise power that "
+                "realises the requested SNR is zero and the signal is "
+                "returned unchanged.",
+                ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP)
+    else:
+        p = require_positive_finite_scalar(reference_power, "awgn",
+                                           "reference_power", "")
     n0 = p / (10.0 ** (float(snr_dB) / 10.0))
     if np.iscomplexobj(x):
         # n0 is the *total* noise power, split n0/2 into each quadrature so
@@ -237,7 +261,8 @@ def snr_to_ebn0_dB(snr_dB, *, bits_per_symbol, symbol_rate, sample_rate,
 
 def pulse_shaped_taps(amplitudes, delays, symbol_rate, *, pulse='rc',
                       rolloff=0.25, sps=1, span=8):
-    """Symbol-rate tap vector from sparse arrivals, through a pulse shape.
+    """Symbol-rate tap vector from sparse arrivals ``(amplitudes, delays)``,
+    through a pulse shape.
 
     Where :func:`multipath_channel` lays each arrival on the nearest
     sample of a tap-delay line, this lays each one down as the pulse the
@@ -298,6 +323,18 @@ def pulse_shaped_taps(amplitudes, delays, symbol_rate, *, pulse='rc',
         span=span)
 
 
+def _whole_count(value, who: str, name: str, unit: str) -> int:
+    """``value`` as an ``int`` when it is a whole number >= 1 (an integer,
+    or a float with no fraction), else a ``ConfigurationError`` naming
+    ``who`` and ``name`` — ``int()`` would truncate 2.5 to 2 in silence."""
+    number = whole_number_or_none(value)
+    if number is None or number < 1:
+        raise ConfigurationError(
+            f"{who}: {name} must be a whole number of {unit}, at least 1; "
+            f"got {value!r}.")
+    return number
+
+
 def _pulse_shaped_taps(amplitudes, delays, symbol_rate, *, pulse='rc',
                       rolloff=0.25, sps=1, span=8,
                       who: str = "pulse_shaped_taps"):
@@ -313,14 +350,8 @@ def _pulse_shaped_taps(amplitudes, delays, symbol_rate, *, pulse='rc',
             f"{who}: pulse must be 'rc' or 'rrc'; got {pulse!r}.")
     symbol_rate = require_positive_finite_scalar(
         symbol_rate, who, "symbol_rate", " Bd")
-    sps = int(sps)
-    span = int(span)
-    if span < 1:
-        raise ConfigurationError(
-            f"{who}: span must be >= 1 symbol; got {span!r}.")
-    if sps < 1:
-        raise ConfigurationError(
-            f"{who}: sps must be >= 1 sample per symbol; got {sps!r}.")
+    span = _whole_count(span, who, 'span', 'symbol(s)')
+    sps = _whole_count(sps, who, 'sps', 'sample(s) per symbol')
     if rel.size == 0:
         raise ConfigurationError(
             f"{who}: no arrivals; a channel no path reaches has no taps.")
@@ -361,7 +392,7 @@ def _pulse_shaped_taps(amplitudes, delays, symbol_rate, *, pulse='rc',
 
 
 def multipath_channel(amplitudes, delays, *, sample_rate, fractional=False):
-    """Static FIR tap vector from sparse arrivals ``(gain, delay)``.
+    """Static FIR tap vector from sparse arrivals ``(amplitudes, delays)``.
 
     Adapter over :func:`uacpy.acoustic_signal.impulse_response` — same
     arguments, returning only the complex tap vector that :func:`apply_channel`
@@ -373,9 +404,11 @@ def multipath_channel(amplitudes, delays, *, sample_rate, fractional=False):
     hand-typed numbers, :meth:`uacpy.core.results.Arrivals.channel_taps`
     does the carrier rotation and the pulse for you: it returns the
     baseband taps of a Bellhop ``ARRIVALS`` result at a symbol rate, and
-    with ``pulse=None, sps=1`` it reduces tap for tap to this function
-    called on ``received_amplitudes`` and the delays re-referenced to the
-    earliest one.
+    with ``pulse='nearest'`` it is this function, tap for tap, called on
+    the rotated gains ``a_i exp(i phi_i) exp(-2 pi i f_c tau_i)`` and the
+    delays re-referenced to the earliest one. ``a_i exp(i phi_i)`` is the
+    received complex amplitude at the carrier ``fc`` (absorption scaled to
+    it) — ``received_amplitudes`` when ``fc`` is the traced frequency.
 
     Parameters
     ----------
@@ -448,9 +481,9 @@ def fading_taps(n_taps, n_samples, doppler_shift_max, *, sample_rate, rician_k=0
 
     The Doppler band is resolved to ``sample_rate/n_samples``, so it spans
     ``2·doppler_shift_max·n_samples/sample_rate`` DFT bins. That bin count is the
-    process's degrees of freedom: below a handful the block is too short to
-    realise the requested spread and the envelope is not Rayleigh, which
-    warns.
+    process's degrees of freedom: below 8 (uacpy guidance) the block is too
+    short to realise the requested spread and the envelope is not Rayleigh,
+    which warns.
 
     Parameters
     ----------
@@ -478,7 +511,9 @@ def fading_taps(n_taps, n_samples, doppler_shift_max, *, sample_rate, rician_k=0
         Complex tap gains of shape ``(n_taps, n_samples)``.
     """
     rng = require_generator(rng, "fading_taps")
-    fs = float(sample_rate)
+    fs = require_positive_finite_scalar(sample_rate, "fading_taps",
+                                        "sample_rate", " Hz")
+    n_taps = _whole_count(n_taps, "fading_taps", 'n_taps', 'tap(s)')
     n = real_scalar_or_none(n_samples)
     if n is None or not np.isfinite(n) or n != int(n) or n < 1:
         raise ConfigurationError(

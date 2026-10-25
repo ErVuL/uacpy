@@ -46,7 +46,7 @@ from uacpy.core._validate import (
 from uacpy.io.input_checks import _collapsed_pair_index
 from uacpy.core.units import m_to_km
 from uacpy.io.oalib_writer import writable_layers
-from uacpy.io._fortran_helpers import deck_title
+from uacpy.io._fortran_records import deck_title
 from uacpy.core.engine_defaults import (
     default_c_low,
     OASES_PRESSURE_LETTER,
@@ -75,6 +75,10 @@ MIN_SPECTRAL_EXPONENT = 1.5
 #: deck (``0 90 181 0``, oasr.tex:373). A tuple, so no caller can edit
 #: the default through an array it was handed.
 OASR_DEFAULT_ANGLES_DEG = (0.0, 90.0, 181)
+#: OASS Block VII ``NW`` of the manual's worked deck (``2048 1 2048 #
+#: dummy``, oass.tex:425); under REVERB the binary recomputes it from the
+#: ``.rhs`` (unoass21.f:197-215).
+OASS_N_WAVENUMBERS = 2048
 #: dB — OASN reads a noise source level smaller than this in magnitude
 #: as switched off (oasnun22.f:183, :276, :324).
 OASN_LEVEL_DEAD_BAND_DB = 0.01
@@ -143,16 +147,18 @@ _OASP_MAX_RANGES = (_OASES_MAX_WAVENUMBERS // 2) // 2
 _OASP_MAX_RANGE_DEPTH_OUTPUTS = 7 * _OASES_MAX_WAVENUMBERS
 
 
-def _oases_option_chars(options: str) -> set:
-    """Significant option characters of an OASES option string.
+def oases_option_letters(options) -> set:
+    """Significant option characters of an OASES option string (``None``,
+    no line, has none).
 
     OASES's GETOPT reads the option line character by character
     (``CHARACTER*1 OPT(40)``) — whitespace is insignificant and
-    ``'NJd'`` enables ``d`` exactly like ``'N J d'``. Every gate in
-    this writer must therefore test character membership, never
+    ``'NJd'`` enables ``d`` exactly like ``'N J d'``. Every gate on an
+    option line, in the deck writers and in the OASES models, therefore
+    tests character membership through this one function, never
     whitespace-split tokens or raw substrings.
     """
-    return set(str(options)) - set(' \t\n')
+    return set(str(options or '')) - set(' \t\n')
 
 
 #: GETOPT reads the option record as FORMAT(40A1) in all four programs, so a
@@ -161,7 +167,7 @@ _OASES_OPTION_LINE_CHARS = 40
 
 
 #: Title characters each binary can take. The manuals all say 80
-#: (``oast.tex:22``, ``oasn.tex:23``, ``oasp.tex:76``, ``oasr.tex:27``,
+#: (``oast.tex:25``, ``oasn.tex:23``, ``oasp.tex:76``, ``oasr.tex:27``,
 #: ``oass.tex:48``) and every program reads the record as ``20A4``, so 80 is
 #: right for all but one. OAST is the exception: ``unoast31.f:119`` re-emits
 #: the title as ``write(ctitle,'(a,a)') atitle(1:ltit),' - '`` into a
@@ -185,21 +191,10 @@ def _write_oases_header(
     ``200 FORMAT(40A1)`` (unoast31.f:978-979, unoasn22.f:635-636,
     unoasp22.f:871-872, unoasr21.f:347-348). The option record is 40 single
     characters, so whitespace in it is insignificant — see
-    :func:`_oases_option_chars`.
+    :func:`oases_option_letters`; a longer line is refused before any deck is
+    written (:func:`_check_options`).
     """
     title = env.name if env.name else fallback_title
-    if len(str(options)) > _OASES_OPTION_LINE_CHARS:
-        raise ConfigurationError(
-            f"OASES option line is {len(str(options))} characters, over the "
-            f"{_OASES_OPTION_LINE_CHARS} GETOPT reads: its "
-            f"'READ(1,200) OPT / 200 FORMAT(40A1)' takes exactly 40 single "
-            f"characters and discards the rest of the record, so "
-            f"{str(options)[_OASES_OPTION_LINE_CHARS:]!r} would never reach "
-            f"the option scan — and unlike an unknown letter it produces no "
-            f"'UNKNOWN OPTION' diagnostic.",
-            remediation="Drop options, or remove the spaces between letters "
-                        "(the record is 40 single characters, so whitespace "
-                        "in it is insignificant).")
     # ASCII, so the character limits below are the byte limits the
     # programs' 20A4 read and OAST's character*80 buffer impose.
     title = deck_title(str(title).replace("\n", " ").replace("\r", " "))
@@ -278,7 +273,7 @@ def _water_ac(env: 'Environment', frequency: float, z_top: float,
     loss scales as ``alpha(frequency) * f / frequency`` — linear in ``f``.
     Every multi-frequency deck passes :func:`water_ac_anchor_frequency`,
     and the models warn when even that line departs from the law
-    (``models/oases/_common.py`` ``_warn_if_water_ac_extrapolates``).
+    (``models/oases/_programs.py`` ``_warn_if_water_ac_extrapolates``).
     ``None`` writes :data:`_LOSSLESS_WATER_AC`, and a zero ``alpha`` (a
     ``Biological`` layer's outside) is floored to it, because a written zero
     hands the layer to Skretting-Leroy.
@@ -771,6 +766,23 @@ def bottom_interface_roughness(env: Environment) -> List[float]:
 _MIN_REPRESENTABLE_RG = 5e-5
 
 
+def roughness_entry_parts(spec) -> Tuple[float, Optional[float],
+                                          Optional[float]]:
+    """``(RG, CL, M)`` of one ``interface_roughness`` entry, ``None`` for a
+    part it does not give: a scalar is the RMS roughness alone, a tuple or
+    list reads ``(RG, CL, M)`` positionally, a dict ``RG``/``CL``/``M`` (or
+    ``roughness``/``correlation_length``/``spectral_exponent``)."""
+    if isinstance(spec, (int, float, np.integer, np.floating)):
+        return float(spec), None, None
+    if isinstance(spec, Mapping):
+        return (spec.get('RG', spec.get('roughness', 0.0)),
+                spec.get('CL', spec.get('correlation_length', None)),
+                spec.get('M', spec.get('spectral_exponent', None)))
+    return (spec[0] if len(spec) > 0 else 0.0,
+            spec[1] if len(spec) > 1 else None,
+            spec[2] if len(spec) > 2 else None)
+
+
 def _make_roughness_tail(
     env: Environment,
     interface_roughness=None,
@@ -793,9 +805,16 @@ def _make_roughness_tail(
     describes the same interfaces the other writers would emit. Only the
     override can reach the CL / M form.
 
-    Each entry may be a scalar (RMS only), a ``(RG, CL, M)`` tuple, or a dict
-    keyed ``RG``/``CL``/``M`` (or the spelled-out
-    ``roughness``/``correlation_length``/``spectral_exponent``).
+    Each entry may be a scalar (RMS only), an ``(RG, CL)`` or ``(RG, CL, M)``
+    tuple, or a dict keyed ``RG``/``CL``/``M`` (or the spelled-out
+    ``roughness``/``correlation_length``/``spectral_exponent``)
+    (:func:`roughness_entry_parts`). An entry with a CL but no M writes
+    :data:`~uacpy.core.engine_defaults.OASSP_SPECTRAL_EXPONENT`, 2.5, OASES'
+    own Goff-Jordan exponent (the M INENVI gives an RMS-only record under
+    ``goff``, ``oaseun31.f:103-104``): the record must carry a value even
+    where the spectrum does not read it
+    ("Insignificant for Gaussian spectrum (option g not specified) but a
+    value must be given", ``oasr.tex:213-215``).
     """
     if interface_roughness is None:
         interface_roughness = []
@@ -819,18 +838,12 @@ def _make_roughness_tail(
         spec = interface_roughness[i]
         if spec is None:
             return _from_env()
-        if isinstance(spec, (int, float)):
-            return f" {float(spec):.4f}"
-        if isinstance(spec, dict):
-            rg = spec.get('RG', spec.get('roughness', 0.0))
-            cl = spec.get('CL', spec.get('correlation_length', None))
-            m = spec.get('M', spec.get('spectral_exponent', None))
-        else:  # tuple / list
-            rg = spec[0] if len(spec) > 0 else 0.0
-            cl = spec[1] if len(spec) > 1 else None
-            m = spec[2] if len(spec) > 2 else None
-        if cl is None or m is None:
+        rg, cl, m = roughness_entry_parts(spec)
+        if cl is None:
             return f" {float(rg):.4f}"
+        if m is None:
+            # The nine-token record carries M whatever the spectrum reads.
+            m = OASSP_SPECTRAL_EXPONENT
         # Negative RG is the flag that CL and M follow on the same record —
         # but only if it SURVIVES formatting. INENVI gates the extended
         # re-read on ``rough(m).lt.-1e-10`` (oaseun31.f:72), and "%.4f"
@@ -1011,10 +1024,17 @@ def _emit_oases_freq_line(
         )
 
 
+#: m/s, the "no upper limit" CMAX an OASES deck carries when ``c_high`` is
+#: unset: the manual's worked OAST decks (oast.tex:487, :568) and the value
+#: OASES substitutes itself when CMIN/CMAX signs conflict (unoast31.f:226,
+#: unoasp22.f:169).
+_OASES_NO_UPPER_SPEED = 1.0e8
+
+
 def oases_wavenumber_bounds(
     env: Environment,
     *,
-    cmax: float = 1e8,
+    cmax: float = _OASES_NO_UPPER_SPEED,
 ) -> Tuple[float, float]:
     """Return the (cmin, cmax) wavenumber-integration bounds an OASES deck
     carries when ``c_low`` / ``c_high`` are unpinned.
@@ -1033,10 +1053,7 @@ def oases_wavenumber_bounds(
     ("some 10% below"; Jensen et al. call ``k_max ≈ 1.1·ω/c_min`` "in
     general, conservative").
 
-    ``cmax`` is the "no upper limit" value; 1e8 is the value of the manual's
-    worked OAST decks (oast.tex:487, :568) and the one OASES substitutes
-    itself when the deck's CMIN/CMAX signs conflict (unoast31.f:226,
-    unoasp22.f:169).
+    ``cmax`` is the "no upper limit" value, :data:`_OASES_NO_UPPER_SPEED`.
     """
     return float(default_c_low(env)[0]), float(cmax)
 
@@ -1164,15 +1181,15 @@ def _noise_cmin(c_low, env) -> float:
     evanescent components", oasn.tex:286-287); the manual's worked deck just
     pins CMINS = 1400 m/s under a 1431 m/s water column (oasn.tex:441,
     :479)."""
-    if c_low:
+    if c_low is not None:
         return float(c_low)
     return oases_wavenumber_bounds(env)[0]
 
 
 def _noise_cmax(c_high) -> float:
     """Fast phase-speed edge: the model's ``c_high`` when pinned, else the
-    manual's 1E8 ("no upper limit")."""
-    return float(c_high) if c_high else 1.0e8
+    manual's 1E8 ("no upper limit", :data:`_OASES_NO_UPPER_SPEED`)."""
+    return _OASES_NO_UPPER_SPEED if c_high is None else float(c_high)
 
 
 #: A pinned discrete-band count below this is written as given with a
@@ -1196,7 +1213,8 @@ def _noise_nw(nw, unpinned) -> str:
     The three-band total is bounded by OASES' wavenumber array: NOIPAR
     STOPs with '*** TOO MANY SAMPLING POINTS ***' when it exceeds NP
     (oasnun22.f:319, :366) — no clamp, no output — so the 2.25x total this
-    writer derives from a pinned ``n_wavenumbers`` is checked here first.
+    writer derives from a pinned ``n_wavenumbers`` is refused first
+    (:func:`_check_noise_wavenumber_total`).
 
     OASES sets no minimum on the DISCRETE band count. The manual reads
     ``NWSD`` as a format selector — ``NWSD < 10`` the SAFARI
@@ -1231,23 +1249,41 @@ def _noise_nw(nw, unpinned) -> str:
                 f"band itself, which JKPS §4.5.5 warns against.{collapse}",
                 NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP,
             )
-        counts = (n, n, max(1, n // 4))
-        total = sum(counts)
-        if total > _OASES_MAX_WAVENUMBERS:
-            raise ConfigurationError(
-                f"write_oasn_input: n_wavenumbers={n} makes the noise block's "
-                f"three-band total {counts[0]}+{counts[1]}+{counts[2]} = "
-                f"{total} wavenumber samples, above OASES' array bound "
-                f"NP = {_OASES_MAX_WAVENUMBERS} (oases/src/compar.f:37-38); "
-                f"NOIPAR stops with '*** TOO MANY SAMPLING POINTS ***' "
-                f"(oasnun22.f:319) and writes no output.",
-                remediation=(f"Pass n_wavenumbers <= "
-                             f"{int(_OASES_MAX_WAVENUMBERS / 2.25)} so the "
-                             f"2.25x band total stays within NP, or leave it "
-                             f"unset for each noise block's default counts."),
-            )
-        return " ".join(str(v) for v in counts)
+        _check_noise_wavenumber_total(n)
+        return " ".join(str(v) for v in _pinned_noise_counts(n))
     return " ".join(str(v) for v in unpinned)
+
+
+def _pinned_noise_counts(n: int) -> tuple:
+    """The continuous / discrete / evanescent counts a pinned
+    ``n_wavenumbers`` writes to a noise block (:func:`_noise_nw`)."""
+    return (n, n, max(1, n // 4))
+
+
+def _check_noise_wavenumber_total(nw) -> None:
+    """Refuse a pinned ``n_wavenumbers`` whose three-band noise-block total
+    (:func:`_pinned_noise_counts`) exceeds OASES' wavenumber array bound NP:
+    NOIPAR STOPs with '*** TOO MANY SAMPLING POINTS ***' (oasnun22.f:319,
+    :366), no clamp, no output. ``None`` or ``<= 0`` (the block's own
+    counts) passes."""
+    if not (nw and int(nw) > 0):
+        return
+    n = int(nw)
+    counts = _pinned_noise_counts(n)
+    total = sum(counts)
+    if total > _OASES_MAX_WAVENUMBERS:
+        raise ConfigurationError(
+            f"write_oasn_input: n_wavenumbers={n} makes the noise block's "
+            f"three-band total {counts[0]}+{counts[1]}+{counts[2]} = "
+            f"{total} wavenumber samples, above OASES' array bound "
+            f"NP = {_OASES_MAX_WAVENUMBERS} (oases/src/compar.f:37-38); "
+            f"NOIPAR stops with '*** TOO MANY SAMPLING POINTS ***' "
+            f"(oasnun22.f:319) and writes no output.",
+            remediation=(f"Pass n_wavenumbers <= "
+                         f"{int(_OASES_MAX_WAVENUMBERS / 2.25)} so the "
+                         f"2.25x band total stays within NP, or leave it "
+                         f"unset for each noise block's default counts."),
+        )
 
 
 def _emit_receiver_array(
@@ -1275,8 +1311,24 @@ def _emit_receiver_array(
     types instead. Mixing them then trips ``unoass21.f:165-169``
     ``STOP '*** INTEGRATION ONLY ALLOWED FOR ONE FIELD PARAMETER ***'`` — a
     hard stop with no output and no diagnostic uacpy could attribute — so a
-    mixed array is refused here, before the deck is written.
+    mixed array is refused before the deck is written
+    (:func:`_receiver_array_records`).
     """
+    depth_tokens, types, gains = _receiver_array_records(
+        receiver, receiver_types=receiver_types,
+        receiver_gains_dB=receiver_gains_dB, writer=writer)
+    f.write(f"{len(depth_tokens)}\n")
+    for z_tok, t, g in zip(depth_tokens, types, gains):
+        f.write(f"{z_tok} 0 0 {t} {g:g}\n")
+
+
+def _receiver_array_records(receiver: Receiver, *, receiver_types=None,
+                            receiver_gains_dB=None,
+                            writer: str = 'write_oases_input'):
+    """The depth tokens, ``ITYP`` and ``GAIN`` columns of
+    :func:`_emit_receiver_array`'s records, one entry per element, refused
+    when the array overruns NRD, two depths write one token, or the types or
+    gains do not fit the array (see :func:`_emit_receiver_array`)."""
     depths = np.atleast_1d(np.asarray(receiver.depths, dtype=float))
     n = len(depths)
     _check_receiver_depth_count(n)
@@ -1324,10 +1376,7 @@ def _emit_receiver_array(
                 f"array has {n} elements; pass one per element or a single "
                 f"value for all."
             )
-
-    f.write(f"{n}\n")
-    for z_tok, t, g in zip(depth_tokens, types, gains):
-        f.write(f"{z_tok} 0 0 {t} {g:g}\n")
+    return depth_tokens, types, gains
 
 
 def _oases_nw_line(n_wavenumbers, icut2_auto: int, window=None) -> str:
@@ -1606,12 +1655,25 @@ def _refuse_range_dependent(writer: str, env: Environment) -> None:
 
 def _check_options(writer: str, options: str) -> None:
     """Refuse an option string ``writer``'s program cannot run as asked:
-    a letter demanding input the writer does not produce
+    a line longer than the 40 characters ``GETOPT`` reads, a letter
+    demanding input the writer does not produce
     (:func:`_reject_unwritten_option_blocks`), then a letter its ``GETOPT``
     does not test (:data:`_OASES_PROGRAMS`)."""
+    if len(str(options)) > _OASES_OPTION_LINE_CHARS:
+        raise ConfigurationError(
+            f"{writer}: the OASES option line is {len(str(options))} "
+            f"characters, over the {_OASES_OPTION_LINE_CHARS} GETOPT reads: "
+            f"its 'READ(1,200) OPT / 200 FORMAT(40A1)' takes exactly 40 "
+            f"single characters and discards the rest of the record, so "
+            f"{str(options)[_OASES_OPTION_LINE_CHARS:]!r} would never reach "
+            f"the option scan — and unlike an unknown letter it produces no "
+            f"'UNKNOWN OPTION' diagnostic.",
+            remediation="Drop options, or remove the spaces between letters "
+                        "(the record is 40 single characters, so whitespace "
+                        "in it is insignificant).")
     _reject_unwritten_option_blocks(writer, options)
     grammar = _OASES_PROGRAMS[writer]
-    unknown = sorted(_oases_option_chars(options) - grammar.letters)
+    unknown = sorted(oases_option_letters(options) - grammar.letters)
     if unknown:
         raise ConfigurationError(
             f"{writer}: {unknown} are not option letters this binary tests "
@@ -1692,7 +1754,7 @@ _UNWRITTEN_OPTION_BLOCKS = {
 def _reject_unwritten_option_blocks(writer: str, options: str) -> None:
     """Raise on an option letter demanding input this writer never produces."""
     demanded = _UNWRITTEN_OPTION_BLOCKS[writer]
-    used = sorted(_oases_option_chars(options) & set(demanded))
+    used = sorted(oases_option_letters(options) & set(demanded))
     if not used:
         return
     detail = '; '.join(f"{c!r} makes it read {demanded[c][0]} "
@@ -1721,7 +1783,7 @@ def _check_frequency_contours(writer: str, options: str, letter: str,
     ``STOP '*** CONTOURS REQUIRE NRFR>1 … ***'`` when ``NFREQ <= 1`` — a
     character stop, so the binary exits 0 with no ``.prt`` to consult.
     """
-    if letter not in _oases_option_chars(options) or int(nfreq) > 1:
+    if letter not in oases_option_letters(options) or int(nfreq) > 1:
         return
     raise ConfigurationError(
         f"{writer}: option {letter!r} plots contours against frequency, which "
@@ -1746,7 +1808,7 @@ def _reject_log_marched_frequencies(options: str, nfreq: int) -> None:
     round. (OASR's ``'C'`` twin is fine: the OASR model relabels its own
     log sweep.)
     """
-    if 'o' not in _oases_option_chars(options) or int(nfreq) <= 1:
+    if 'o' not in oases_option_letters(options) or int(nfreq) <= 1:
         return
     raise ConfigurationError(
         f"write_oast_input: option 'o' makes the binary run its "
@@ -2055,7 +2117,7 @@ def _resolve_source_record(
     writer: str, options: str, dip_angle_deg: Optional[float],
 ) -> dict:
     """Keyword arguments for :func:`_source_block_line` given the options."""
-    opt_chars = _oases_option_chars(options)
+    opt_chars = oases_option_letters(options)
     if _OASES_LINEAR_ARRAY_CHAR in opt_chars:
         raise UnsupportedFeatureError(
             writer,
@@ -2280,15 +2342,16 @@ def oases_source_layer_speed(env: Environment, source_depth: float) -> float:
     return records[layer][1]
 
 
-def _check_n_time_samples(writer: str, n_time, *, warn: bool = True) -> None:
-    """Validate a pinned FFT length against OASP/OASSP's NX handling.
+def _check_n_time_samples(writer: str, n_time) -> None:
+    """Refuse a pinned FFT length OASP/OASSP would not take as given.
 
     ``NT`` is not taken as given: both binaries round it up to the next power
     of two and then clamp it with ``NX = MIN0( NX, 2*NP )`` — 131072
     (unoasp22.f:222-234, unoassp30.f:190-202, oases/src/compar.f:37-38). The
     round-up is announced on stdout only, and the clamp not at all, while
-    ``DLFREQ = 1/(DT*NX)`` (unoasp22.f:237) moves with it — so a rejected
-    ``n_time_samples`` silently relabels every bin of the ``.trf``.
+    ``DLFREQ = 1/(DT*NX)`` (unoasp22.f:237) moves with it — so either would
+    silently relabel every bin of the ``.trf``; both are refused, as
+    ``OASP`` / ``OASSP`` refuse them.
     """
     if n_time is None:
         return
@@ -2296,9 +2359,12 @@ def _check_n_time_samples(writer: str, n_time, *, warn: bool = True) -> None:
     if nt < 1:
         raise ConfigurationError(
             f"{writer}: n_time_samples={nt} is not a positive FFT length; "
-            f"OASP walks 2**IPOW up from 2 until it reaches NT "
-            f"(unoasp22.f:222-227), so a non-positive count leaves NX = 2.",
-            remediation="Pass a positive power of two.",
+            f"OASP reads NT = 0 through its power-of-two walk as NX = 2 "
+            f"(unoasp22.f:222-227) and a negative NT as its automatic time "
+            f"sampling (unoasp22.f:204-219), which this writer does not "
+            f"take.",
+            remediation="Pass a positive power of two (NT = 2^M, oasp.tex "
+                        "Block VIII).",
         )
     if nt > _OASES_MAX_TIME_SAMPLES:
         raise ConfigurationError(
@@ -2313,14 +2379,35 @@ def _check_n_time_samples(writer: str, n_time, *, warn: bool = True) -> None:
         )
     if nt & (nt - 1):
         rounded = 1 << (nt - 1).bit_length()
-        if warn:
-            warnings.warn(
-                f"{writer}: n_time_samples={nt} is not a power of two; OASES "
-                f"rounds it up to {rounded} (unoasp22.f:222-231) and the .trf "
-                f"bin spacing becomes DLFREQ = 1/(DT*{rounded}), so the "
-                f"transform length is not the one implied by {nt}.",
-                FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP,
-            )
+        raise ConfigurationError(
+            f"{writer}: n_time_samples={nt} is not a power of two: oasp.tex:129 "
+            f"states NT = 2^M, and OASES rounds any other count up to "
+            f"{rounded} (unoasp22.f:222-232), so the .trf bin spacing "
+            f"DLFREQ = 1/(DT*{rounded}) would not be the one {nt} implies.",
+            remediation=f"Pass n_time_samples={rounded} or {rounded // 2}.",
+        )
+
+
+def check_oast_deck_inputs(options: str, receiver: Receiver, *,
+                           n_frequencies: int,
+                           dip_angle_deg: Optional[float] = None) -> None:
+    """Raise what :func:`write_oast_input` raises on its option line, its
+    frequency count, its source record and its receiver depths, without
+    writing: the option letters (:func:`_check_options`), the source-record
+    letters (:func:`_resolve_source_record`), the frequency-contour letter
+    ``'o'`` (:func:`_check_frequency_contours`,
+    :func:`_reject_log_marched_frequencies`) and the receiver block
+    (:func:`_receiver_block_lines`). The writer calls it before writing, and
+    the OAST model in stage 3 on the inputs it hands the writer, so
+    ``run_settings()`` and ``validate_inputs()`` refuse what ``run()``
+    refuses. The environment block's refusals come from
+    :func:`oases_layer_records`, which the model's stage 3 calls too."""
+    _check_options('write_oast_input', options)
+    _resolve_source_record('write_oast_input', options, dip_angle_deg)
+    _check_frequency_contours('write_oast_input', options, 'o',
+                              n_frequencies)
+    _reject_log_marched_frequencies(options, n_frequencies)
+    _receiver_block_lines(receiver, trailing=' 1')
 
 
 def write_oast_input(
@@ -2391,7 +2478,8 @@ def write_oast_input(
     vrec : float
         Block III ``V``, the source/receiver velocity
         (``doc/oast.tex:37``); written only with the lowercase ``'d'``
-        Doppler option (``unoast31.f:126``). Default 0.
+        moving source/receiver option (``unoast31.f:126``; no Doppler shift,
+        ``oast.tex:215-222``). Default 0.
     c_low, c_high : float
         Block VII phase-speed window ``CMIN CMAX`` (m/s), written as given.
         Unset, ``c_low`` is 0.90 × the slowest wave of the problem, shear
@@ -2467,7 +2555,10 @@ def write_oast_input(
     if options is None:
         # Bulk pressure, complex contour, TL vs range.
         options = f"{OASES_PRESSURE_LETTER} J T"
-    _check_options('write_oast_input', options)
+    freq_min, freq_max, nfreq = oases_frequency_sweep(
+        source.frequencies, 'write_oast_input')
+    check_oast_deck_inputs(options, receiver, n_frequencies=nfreq,
+                           dip_angle_deg=dip_angle_deg)
     _refuse_oast_pade(n_wavenumbers)
     n_wavenumbers = _check_n_wavenumbers(
         'write_oast_input', n_wavenumbers, power_of_two=True)
@@ -2475,10 +2566,6 @@ def write_oast_input(
         'write_oast_input', integration_window, n_wavenumbers)
     source_record = _resolve_source_record(
         'write_oast_input', options, dip_angle_deg)
-    freq_min, freq_max, nfreq = oases_frequency_sweep(
-        source.frequencies, 'write_oast_input')
-    _check_frequency_contours('write_oast_input', options, 'o', nfreq)
-    _reject_log_marched_frequencies(options, nfreq)
     anchor = water_ac_anchor_frequency(env, freq_min, freq_max)
 
     with open(filepath, 'w') as f:
@@ -2486,10 +2573,10 @@ def write_oast_input(
                             title_chars=_OAST_TITLE_CHARS)
 
         # Block III: Frequencies — FREQ1 FREQ2 NFREQ COFF [VREC].
-        # unoast31.f:125-133: lowercase 'd' enables Doppler and demands the
-        # 5th VREC token. Uppercase 'D' is TL-vs-depth (TLDEP,
+        # unoast31.f:125-133: lowercase 'd' (moving source/receiver, no
+        # Doppler shift: oast.tex:215-222) demands the 5th VREC token. Uppercase 'D' is TL-vs-depth (TLDEP,
         # unoast31.f:1086-1090) and stays in the 4-token form.
-        doppler_on = 'd' in _oases_option_chars(options)
+        doppler_on = 'd' in oases_option_letters(options)
         _emit_oases_freq_line(
             f, freq_min, freq_max, nfreq,
             integration_offset=integration_offset,
@@ -2527,7 +2614,9 @@ def write_oast_input(
         # NW IC1 IC2 (unoast31.f:230) — automatic sampling (NW=-1) ignores
         # IC1/IC2 per oast.tex:541-550 and forces the complex contour even
         # without 'J' (unoast31.f:426). When NW>0 the constraint IC2 ≤ NW
-        # (oast.tex:73-75) must hold, so clamp.
+        # (oast.tex:73-75) must hold: the line carries ICUT2 = NW, or the
+        # given window, which refuse_unusable_integration_window has refused
+        # past NW.
         f.write(f"{_oases_nw_line(n_wavenumbers, 1, integration_window)}\n")
 
         # Block VIII (unoast31.f:234): XLEFT XRIGHT XAXIS XINC, all km except
@@ -2562,7 +2651,7 @@ def write_oast_input(
         # Blocks IX and XI are read once per selected output parameter
         # (`DO 980` :240-244 / `DO 990` :260-263, both skipping IOUT(i)==0);
         # blocks X and XII are read once.
-        opt_chars = _oases_option_chars(options)
+        opt_chars = oases_option_letters(options)
 
         def has(*codes):
             return any(code in opt_chars for code in codes)
@@ -2801,8 +2890,8 @@ def refuse_unintegrable_spectral_exponent(who: str,
         f"spectrum is not integrable (oassp.tex:356-362; the exponent "
         f"reaches amod(m)=fac(3+…) at oaseun31.f:99).",
         remediation=f"Pass spectral_exponent > {MIN_SPECTRAL_EXPONENT:g}; "
-                    f"OASES' own value is {OASSP_SPECTRAL_EXPONENT:g} "
-                    f"(oaseun31.f:103-104).")
+                    f"OASES' own Goff-Jordan exponent is "
+                    f"{OASSP_SPECTRAL_EXPONENT:g} (oaseun31.f:103-104).")
 
 
 def _oasn_discrete_sources_farthest_first(discrete_sources) -> list:
@@ -2892,7 +2981,7 @@ def _write_oasn_noise_blocks(f: TextIO, noise: OasnNoise, *, env, depth,
             # %.3f token and give byte-identical .xsm files, while the 1 m
             # step that %.3f can represent moves covariance element 22 by 85%
             # (7.99e11 -> 1.48e12, about 2.7 dB). The replica grid below
-            # already carries %.9f for this reason. INSRC reads the record
+            # already carries %.9f for this reason. NOIPAR reads the record
             # list-directed (oasnun22.f:380), so the width is free.
             #
             # This write MUST stay inside the loop: oasnun22.f:371,:380
@@ -2908,8 +2997,7 @@ def _write_oasn_noise_blocks(f: TextIO, noise: OasnNoise, *, env, depth,
         # spectrum, as in Block VII; the caller can pin it for
         # fast-bottom critical-angle work.
         cmins = _noise_cmin(noise.c_low_discrete, env)
-        cmaxs = (1.0e8 if noise.c_high_discrete is None
-                 else noise.c_high_discrete)
+        cmaxs = _noise_cmax(noise.c_high_discrete)
         f.write(f"{_exact_real(cmins)} {_exact_real(cmaxs)}\n")
         # NWDIN ICUT1D ICUT2D (oasnun22.f:421).
         f.write(f"{_oases_nw_line(n_wavenumbers, 2000, integration_window)}\n")
@@ -2954,10 +3042,94 @@ def _write_oasn_replica_block(f: TextIO, replica: OasnReplicaGrid, *,
     # CMINSIN CMAXSIN (unoasn22.f:226). Same 1E8 upper bound as the
     # discrete-source block — overridable by the caller.
     cmins = _noise_cmin(replica.c_low, env)
-    cmaxs = 1.0e8 if replica.c_high is None else replica.c_high
+    cmaxs = _noise_cmax(replica.c_high)
     f.write(f"{_exact_real(cmins)} {_exact_real(cmaxs)}\n")
     # NWSIN ICUT1S ICUT2S (unoasn22.f:227).
     f.write(f"{_oases_nw_line(n_wavenumbers, 2000, integration_window)}\n")
+
+
+def _oasn_reads_noise_block(options: str) -> bool:
+    """Whether OASN reads the noise-source blocks (VI-IX): only under
+    ``IF (CALNSE.or.trfout)`` (unoasn22.f:173-174), CALNSE from ``'N'`` /
+    ``'n'`` and TRFOUT from uppercase ``'T'``."""
+    return bool(oases_option_letters(options) & {'N', 'n', 'T'})
+
+
+def check_oasn_deck_inputs(options: str, env: Environment,
+                           receiver: Receiver, *, noise: OasnNoise,
+                           n_wavenumbers=None,
+                           receiver_gains_dB=None) -> None:
+    """Raise what :func:`write_oasn_input` raises on its option line, its
+    noise sources, its environment block and its receiver array, without
+    writing: the option letters (:func:`_check_options`), the noise levels
+    and discrete sources (:func:`_check_oasn_noise_level`,
+    :func:`_check_oasn_discrete_sources`), surface noise over an upper
+    half-space that is neither vacuum nor air, noise sources on a line that
+    does not read the noise block, a pinned ``n_wavenumbers`` whose
+    three-band noise total overruns NP (:func:`_check_noise_wavenumber_total`),
+    the layer records (:func:`_write_environment_block`, written to a
+    discarded buffer) and the receiver array (:func:`_receiver_array_records`).
+    The writer calls it before writing, and the OASN model in stage 3 on the
+    inputs it hands the writer, so ``run_settings()`` and
+    ``validate_inputs()`` refuse what ``run()`` refuses."""
+    _check_options('write_oasn_input', options)
+    surface_noise_level_dB, _white, deep_noise_level_dB = noise.deck_levels()
+    _check_oasn_noise_level('surface_noise_level_dB', surface_noise_level_dB,
+                            dead_band=OASN_LEVEL_DEAD_BAND_DB)
+    _check_oasn_discrete_sources(noise.discrete_sources)
+
+    # OASN aborts inside NOIPAR when surface noise is switched on over a
+    # non-air upper halfspace: oasnun22.f:187 `IF (V(1,2).GT.500) STOP
+    # '*** UPPER HALFSPACE MUST BE VACUUM OR AIR ***'`, reached whenever
+    # SNLEVDB >= 0.01. Name the surface here rather than let the binary die.
+    surface_c_p = _upper_halfspace_sound_speed(env)
+    if surface_noise_level_dB >= _OASN_DEAD_BAND_AS_READ and surface_c_p > 500.0:
+        surface_kind = env.surface.acoustic_type
+        raise ConfigurationError(
+            f"OASN surface noise requires a vacuum or air upper halfspace, "
+            f"but env.surface (acoustic_type={surface_kind!r}) writes "
+            f"c_p = {surface_c_p:g} m/s; OASES stops with "
+            f"'*** UPPER HALFSPACE MUST BE VACUUM OR AIR ***' "
+            f"(oasnun22.f:187).",
+            remediation=("Use a vacuum or air surface (c_p <= 500 m/s) for "
+                         "surface-generated noise, or drop the surface "
+                         "level and drive the array with discrete sources "
+                         "or deep noise instead (surface_noise_level_dB, "
+                         "discrete_sources, deep_noise_level_dB, on OASN "
+                         "and OasnNoise alike)."),
+        )
+
+    # Written without the noise block's letter, Block VI would be consumed by
+    # whatever READ comes next — the replica grid under 'R' — and every
+    # record below it shifts by one.
+    if not _oasn_reads_noise_block(options):
+        # Truthiness deliberately lets white_noise_level_dB=0.0 pass unflagged: a
+        # deck without the noise block writes no Block VI at all, so a 0 dB
+        # request loses nothing there.
+        supplied = sorted(
+            name for name in ('surface_noise_level_dB', 'white_noise_level_dB', 'deep_noise_level_dB',
+                              'discrete_sources')
+            if getattr(noise, name))
+        if supplied:
+            raise ConfigurationError(
+                f"write_oasn_input: {supplied} describe the noise field, but "
+                f"OASN reads that block only when the option string carries "
+                f"'N', 'n' or 'T' (unoasn22.f:173-174); options={options!r} "
+                f"carries none of them.",
+                remediation="Add 'N' to options=, or drop noise=.",
+            )
+    elif (abs(surface_noise_level_dB) >= _OASN_DEAD_BAND_AS_READ
+          or deep_noise_level_dB >= _OASN_DEAD_BAND_AS_READ):
+        # The gates of Blocks VII and VIII (_write_oasn_noise_blocks).
+        _check_noise_wavenumber_total(n_wavenumbers)
+
+    _write_environment_block(
+        StringIO(), env,
+        _check_ssp_layer_count(env.ssp.extend_to(env.depth).to_pairs(),
+                               2 + _count_bottom_layers(env), warn=False),
+        water_ac=lambda zt, zb, c: 0.0, extra_columns=1, warn=False)
+    _receiver_array_records(receiver, receiver_gains_dB=receiver_gains_dB,
+                            writer='write_oasn_input')
 
 
 def write_oasn_input(
@@ -3081,61 +3253,16 @@ def write_oasn_input(
 
     noise = OasnNoise() if noise is None else noise
     replica = OasnReplicaGrid() if replica is None else replica
-    surface_noise_level_dB, _white_noise_level_dB, _deep_noise_level_dB = noise.deck_levels()
-    _check_oasn_noise_level('surface_noise_level_dB', surface_noise_level_dB,
-                            dead_band=OASN_LEVEL_DEAD_BAND_DB)
-    _check_oasn_discrete_sources(noise.discrete_sources)
-
-    # OASN aborts inside NOIPAR when surface noise is switched on over a
-    # non-air upper halfspace: oasnun22.f:187 `IF (V(1,2).GT.500) STOP
-    # '*** UPPER HALFSPACE MUST BE VACUUM OR AIR ***'`, reached whenever
-    # SNLEVDB >= 0.01. Name the surface here rather than let the binary die.
-    surface_c_p = _upper_halfspace_sound_speed(env)
-    if surface_noise_level_dB >= _OASN_DEAD_BAND_AS_READ and surface_c_p > 500.0:
-        surface_kind = env.surface.acoustic_type
-        raise ConfigurationError(
-            f"OASN surface noise requires a vacuum or air upper halfspace, "
-            f"but env.surface (acoustic_type={surface_kind!r}) writes "
-            f"c_p = {surface_c_p:g} m/s; OASES stops with "
-            f"'*** UPPER HALFSPACE MUST BE VACUUM OR AIR ***' "
-            f"(oasnun22.f:187).",
-            remediation=("Use a vacuum or air surface (c_p <= 500 m/s) for "
-                         "surface-generated noise, or drop the surface "
-                         "level and drive the array with discrete sources "
-                         "or deep noise instead (surface_noise_level_dB, "
-                         "discrete_sources, deep_noise_level_dB, on OASN "
-                         "and OasnNoise alike)."),
-        )
 
     # Options string
     if options is None:
         options = 'N J'  # Covariance output, complex contour
-    _check_options('write_oasn_input', options)
+    check_oasn_deck_inputs(options, env, receiver, noise=noise,
+                           n_wavenumbers=n_wavenumbers,
+                           receiver_gains_dB=receiver_gains_dB)
     integration_window = refuse_unusable_integration_window(
         'write_oasn_input', integration_window, n_wavenumbers)
-
-    # OASN reads the noise-source block only under `IF (CALNSE.or.trfout)`
-    # (unoasn22.f:173-174); CALNSE comes from 'N'/'n' and TRFOUT from
-    # uppercase 'T'. Written unconditionally, the block would be consumed by
-    # whatever READ comes next — the replica grid under 'R' — and every
-    # record below it shifts by one.
-    noise_block = bool(_oases_option_chars(options) & {'N', 'n', 'T'})
-    if not noise_block:
-        # Truthiness deliberately lets white_noise_level_dB=0.0 pass unflagged: a
-        # deck without the noise block writes no Block VI at all, so a 0 dB
-        # request loses nothing there.
-        supplied = sorted(
-            name for name in ('surface_noise_level_dB', 'white_noise_level_dB', 'deep_noise_level_dB',
-                              'discrete_sources')
-            if getattr(noise, name))
-        if supplied:
-            raise ConfigurationError(
-                f"write_oasn_input: {supplied} describe the noise field, but "
-                f"OASN reads that block only when the option string carries "
-                f"'N', 'n' or 'T' (unoasn22.f:173-174); options={options!r} "
-                f"carries none of them.",
-                remediation="Add 'N' to options=, or drop noise=.",
-            )
+    noise_block = _oasn_reads_noise_block(options)
 
     freq_min_b, freq_max_b, nfreq = oases_frequency_sweep(
         source.frequencies, 'write_oasn_input')
@@ -3179,7 +3306,7 @@ def write_oasn_input(
 
         # Block X: Replica parameters, gated on IPARES (unoasn22.f:180),
         # which GETOPT sets from 'R' or 'r' alike (unoasn22.f:679-681).
-        if _oases_option_chars(options) & {'R', 'r'}:
+        if oases_option_letters(options) & {'R', 'r'}:
             _write_oasn_replica_block(f, replica, env=env,
                                       depth=depth, n_wavenumbers=n_wavenumbers,
                                       integration_window=integration_window)
@@ -3265,7 +3392,8 @@ def write_oasp_input(
         1/c_max)/N_k dB/wavelength (unoasp22.f:354-361; 40 in place of 60 for
         Bessel integration). A value above 1e-10 is used as given.
     n_time_samples : int
-        Number of time samples, must be power of 2 (default: 4096)
+        Number of time samples, a power of two (oasp.tex:129, NT = 2^M; any
+        other count is refused) (default: 4096)
     freq_min : float
         Lower frequency limit in Hz (default: 0)
     freq_max : float
@@ -3292,9 +3420,11 @@ def write_oasp_input(
         :data:`~uacpy.core.engine_defaults.OASP_INTEGRAND_PLOT_STEP`): no
         integrand plots and no plot files.
     c_low, c_high : float, optional
-        ``CMIN``/``CMAX`` (m/s), Block VII's phase-speed window. ``None``
-        derives each from the water column
-        (:func:`oases_wavenumber_bounds`).
+        ``CMIN``/``CMAX`` (m/s), Block VII's phase-speed window, written as
+        given. Unset, ``c_low`` is 0.90 × the slowest wave of the problem,
+        shear speeds and Scholte waves included
+        (:func:`~uacpy.core.engine_defaults.default_c_low`), and ``c_high``
+        is 1E8 (:func:`oases_wavenumber_bounds`).
     integration_window : (int, int), optional
         ``(IC1, IC2)``, the first and last wavenumber samples integrated
         (oasp.tex:652-660): samples outside are zeroed and the edge smoothed. Applies
@@ -3352,7 +3482,8 @@ def write_oasp_input(
     # and adds a component to every .trf record, so the default asks for one.
     if options is None:
         options = f"{OASES_PRESSURE_LETTER} J"
-    _check_options('write_oasp_input', options)
+    check_oasp_deck_inputs('write_oasp_input', options, receiver,
+                           dip_angle_deg=dip_angle_deg, range_step=range_step)
     _check_n_wavenumbers('write_oasp_input', n_wavenumbers, power_of_two=False)
     integration_window = refuse_unusable_integration_window(
         'write_oasp_input', integration_window, n_wavenumbers)
@@ -3397,7 +3528,7 @@ def _check_oasp_range_arrays(writer: str, options: str, n_ranges: int,
     inside the first frequency with ``STOP '>>> INTGR3: NP TOO SMALL <<<'``
     (measured with 20000 ranges).
     """
-    n_out = max(1, len(_oases_option_chars(options) & _OASP_OUTPUT_LETTERS))
+    n_out = max(1, len(oases_option_letters(options) & _OASP_OUTPUT_LETTERS))
     if n_ranges > _OASP_MAX_RANGES:
         raise ConfigurationError(
             f"{writer}: {n_ranges} receiver ranges, but OASP's range "
@@ -3473,6 +3604,30 @@ def _oasp_range_axis(writer: str, receiver: Receiver,
     return r1_km, float(m_to_km((r_max_m - r_min_m) / (n_ranges - 1))), n_ranges
 
 
+def check_oasp_deck_inputs(writer: str, options: str, receiver: Receiver, *,
+                           dip_angle_deg: Optional[float] = None,
+                           range_step=None) -> None:
+    """Raise what an OASP-family deck (:func:`write_oasp_input`,
+    :func:`write_oassp_input`, named by ``writer``) raises on its option
+    line, its range axis, its source record and its receiver depths,
+    without writing: the option letters (:func:`_check_options`), the
+    uniform range axis (:func:`_oasp_range_axis`) and the arrays it fills
+    (:func:`_check_oasp_range_arrays`), the source-record letters
+    (:func:`_resolve_source_record`) and the receiver block
+    (:func:`_receiver_block_lines`). Both writers call it before writing,
+    and the OASP model in stage 3 on the inputs it hands the writer, so
+    ``run_settings()`` and ``validate_inputs()`` refuse what ``run()``
+    refuses. The environment block's refusals come from
+    :func:`oases_layer_records`, which the model's stage 3 calls too."""
+    _check_options(writer, options)
+    _, _, n_ranges = _oasp_range_axis(writer, receiver, range_step)
+    _check_oasp_range_arrays(
+        writer, options, n_ranges,
+        int(np.atleast_1d(np.asarray(receiver.depths)).size))
+    _resolve_source_record(writer, options, dip_angle_deg)
+    _receiver_block_lines(receiver)
+
+
 def _write_oasp_family_deck(
     filepath: Union[str, Path, TextIO],
     env: Environment,
@@ -3521,10 +3676,9 @@ def _write_oasp_family_deck(
     # ``_receiver_block_lines`` which emits equidistant/explicit as needed).
     src_depth = _single_source_depth(writer, source)
 
+    # The writers have refused what this deck cannot carry
+    # (check_oasp_deck_inputs); the range axis is read here for its values.
     r1_km, dr_km, nr = _oasp_range_axis(writer, receiver, range_step)
-    _check_oasp_range_arrays(
-        writer, options, nr,
-        int(np.atleast_1d(np.asarray(receiver.depths)).size))
 
     # An unpinned CMAX is OASP's own "no upper limit", 1E8 (unoasp22.f:169
     # CMAXIN=1E8; every worked OASP deck, oasp.tex:581, :695, :771), which
@@ -3765,9 +3919,10 @@ range_step
     integration_offset = OASSP_INTEGRATION_OFFSET if integration_offset is None else integration_offset
     if options is None:
         options = f"{OASES_PRESSURE_LETTER} J s"
-    chars = _oases_option_chars(options)
+    chars = oases_option_letters(options)
 
-    _check_options('write_oassp_input', options)
+    check_oasp_deck_inputs('write_oassp_input', options, receiver,
+                           range_step=range_step)
 
     refuse_unusable_correlation_length('write_oassp_input',
                                        correlation_length)
@@ -3782,7 +3937,7 @@ range_step
     _check_n_wavenumbers('write_oassp_input', n_wavenumbers, power_of_two=False)
     integration_window = refuse_unusable_integration_window(
         'write_oassp_input', integration_window, n_wavenumbers)
-    _check_n_time_samples('write_oassp_input', n_time_samples, warn=warn)
+    _check_n_time_samples('write_oassp_input', n_time_samples)
 
     if c_high is not None and 'P' not in chars:
         # unoassp30.f:205-217: without 'P' the run is cylindrical, and CMAXIN
@@ -3885,11 +4040,113 @@ REFL_TYPE_TO_OPTION = {
 _OASR_FIELD_PARAMETER_OPTIONS = frozenset('NSB')
 
 
+def check_oasr_reflection_type(reflection_type, *, refused=()) -> None:
+    """Refuse a ``reflection_type`` that names no entry of
+    :data:`REFL_TYPE_TO_OPTION`, listing the entries the caller takes: every
+    one but those in ``refused``, which the caller refuses with its own
+    reason."""
+    if reflection_type not in REFL_TYPE_TO_OPTION:
+        taken = [name for name in REFL_TYPE_TO_OPTION if name not in refused]
+        raise ConfigurationError(
+            f"OASR: reflection_type must be one of {taken}, "
+            f"got {reflection_type!r}."
+        )
+
+
+def _oasr_angle_axis(angles_deg, angle_type, angle_min_deg, angle_max_deg,
+                     n_angles) -> Tuple[float, float, int]:
+    """Block V's ``ANGLE1 ANGLE2 NANG`` in grazing degrees: from
+    ``angles_deg`` when given, else from the bounds and count; an
+    ``'incidence'`` axis is converted by ``grazing = 90 - incidence``.
+
+    OASR evaluates ``ANGLE1 + (i-1)*DLANGLE`` (unoasr21.f:173-177) and the
+    deck carries only ``(ANGLE1, ANGLE2, NANG)``, so a non-uniform
+    ``angles_deg`` cannot be honoured — it would return a different angle
+    grid than asked for — and is refused, the same rule as OASP's uniform
+    range axis; so is an ``angle_type`` other than ``'grazing'`` /
+    ``'incidence'``."""
+    if angle_type not in ('grazing', 'incidence'):
+        raise ConfigurationError(
+            f"OASR: angle_type must be 'grazing' or 'incidence', got {angle_type!r}."
+        )
+    if angles_deg is not None:
+        angles_arr = np.atleast_1d(np.asarray(angles_deg, dtype=float))
+        if angles_arr.size > 1:
+            steps = np.diff(angles_arr)
+            if not steps_are_uniform(steps, steps[0]):
+                raise ConfigurationError(
+                    f"OASR evaluates a uniform angle axis "
+                    f"(angle_min_deg + i*d_angle) but ``angles_deg`` is not "
+                    f"uniformly spaced (steps {steps.min():.4g}-{steps.max():.4g} deg).",
+                    remediation=(
+                        "Pass uniformly spaced angles (np.linspace), or run "
+                        "on a uniform grid and interpolate the "
+                        "ReflectionCoefficient afterwards."),
+                )
+        if angle_type == 'incidence':
+            angles_arr = 90.0 - angles_arr
+        return (float(angles_arr.min()), float(angles_arr.max()),
+                int(len(angles_arr)))
+    if angle_type == 'incidence':
+        # Convert scalar bounds as well so the user-facing axis is honored.
+        angle_min_deg, angle_max_deg = 90.0 - angle_max_deg, 90.0 - angle_min_deg
+    return angle_min_deg, angle_max_deg, n_angles
+
+
+def check_oasr_deck_inputs(options: str, env: Environment, *,
+                           n_frequencies: int, angles_deg=None,
+                           angle_type: str = OASR_ANGLE_TYPE,
+                           interface_roughness=None) -> None:
+    """Raise what :func:`write_oasr_input` raises on its option line, its
+    angle axis and its layer records, without writing: the option letters
+    (:func:`_check_options`), a line without ``'T'`` (OASR writes its
+    reflection-coefficient tables, units 22/23, only under that letter,
+    unoasr21.f:201-205, :415-418) or with more than one field parameter
+    (OASR STOPs with '*** ONLY ONE FIELD PARAMETER ALLOWED***',
+    unoasr21.f:429), the frequency-contour letter ``'C'``
+    (:func:`_check_frequency_contours`), the angle axis
+    (:func:`_oasr_angle_axis`) and the per-interface roughness records
+    (:func:`_make_roughness_tail`, the layer records written to a
+    discarded buffer). The writer calls it before writing, and the OASR
+    model in stage 3 on the inputs it hands the writer, so
+    ``run_settings()`` and ``validate_inputs()`` refuse what ``run()``
+    refuses."""
+    _check_options('write_oasr_input', options)
+    if 'T' not in oases_option_letters(options):
+        raise ConfigurationError(
+            f"write_oasr_input: options={options!r} has no 'T', and OASR "
+            f"writes its reflection-coefficient tables (units 22/23, .rco "
+            f"and .trc) only under that letter (unoasr21.f:201-205, "
+            f":415-418); the run would leave nothing to read back.",
+            remediation="Add 'T' to options=.",
+        )
+    field_params = sorted(
+        oases_option_letters(options) & _OASR_FIELD_PARAMETER_OPTIONS)
+    if len(field_params) > 1:
+        raise ConfigurationError(
+            f"write_oasr_input: options={options!r} names {field_params} — "
+            f"{len(field_params)} field parameters. OASR computes one "
+            f"coefficient per run and STOPs with '*** ONLY ONE FIELD "
+            f"PARAMETER ALLOWED***' (unoasr21.f:429), a character STOP that "
+            f"exits 0 with no .rco written.",
+            remediation="Keep one of 'N' (P-P), 'S' (P-SV) or 'B' (P-Slow) "
+                        "and run a second deck for the other, or pass "
+                        "reflection_type= and let the writer choose the "
+                        "letter.",
+        )
+    _check_frequency_contours('write_oasr_input', options, 'C', n_frequencies)
+    _oasr_angle_axis(angles_deg, angle_type, *OASR_DEFAULT_ANGLES_DEG)
+    roughness_tail = _make_roughness_tail(env, interface_roughness)
+    roughness_tail(0)
+    _emit_bottom_layers(StringIO(), env, env.depth, suffix_fn=roughness_tail,
+                        iface_start=1, warn=False)
+
+
 def write_oasr_input(
     filepath: Union[str, Path],
     env: Environment,
     source: Source,
-    receiver: Receiver,
+    receiver: Optional[Receiver],
     options: Optional[str] = None,
     *,
     interface_roughness: Optional[list] = None,
@@ -3898,11 +4155,11 @@ def write_oasr_input(
     reflection_type: Optional[str] = None,
     freq_min: Optional[float] = None,
     freq_max: Optional[float] = None,
-    n_frequencies: int = 1,
+    n_frequencies: Optional[int] = None,
     plot_frequency_step: Optional[int] = None,
-    angle_min_deg: float = OASR_DEFAULT_ANGLES_DEG[0],
-    angle_max_deg: float = OASR_DEFAULT_ANGLES_DEG[1],
-    n_angles: int = OASR_DEFAULT_ANGLES_DEG[2],
+    angle_min_deg: Optional[float] = None,
+    angle_max_deg: Optional[float] = None,
+    n_angles: Optional[int] = None,
     plot_angle_step: Optional[int] = None,
 ) -> None:
     """
@@ -3922,8 +4179,10 @@ def write_oasr_input(
         refused, :func:`_refuse_range_dependent`)
     source : Source
         Source specification (frequency used for computation)
-    receiver : Receiver
-        Receiver specification (not used directly in OASR)
+    receiver : Receiver or None
+        Not read: the OASR deck has no receiver block (a plane-wave
+        reflection coefficient has no receiver geometry), so ``None`` is
+        taken.
     options : str, optional
         OASR option string. If None, uses default 'N T'
         Common options:
@@ -3940,10 +4199,18 @@ def write_oasr_input(
         Per-interface RMS roughness in metres, one entry per layer record,
         ordered top → bottom. Entry 0 is the layer-1 (water half-space)
         record, whose RG INENVI discards (``oaseun31.f:377``); entry 1 is the
-        reflecting water/seabed interface. A float is an RMS roughness; a
-        ``(RG, CL, M)`` tuple or ``{'RG', 'CL', 'M'}`` dict selects the
-        Goff-Jordan spectrum and is the only route to OASES' negative-RG form.
-        Unset entries fall back to the environment's own roughness.
+        reflecting water/seabed interface. A float is an RMS roughness; an
+        ``(RG, CL)`` or ``(RG, CL, M)`` tuple or ``{'RG', 'CL', 'M'}`` dict
+        gives the interface a finite correlation length CL and is the only
+        route to OASES' negative-RG form; a ``{index: entry}`` mapping
+        overrides only the interfaces it names. OASR's roughness spectrum is
+        OASES' Gaussian, which reads CL alone (``oaseun31.f:3689-3692``):
+        OASR never sets the Goff-Jordan switch (``goff = .false.``,
+        ``unoasr21.f:69``; its GETOPT has no ``'g'``), so M is written — the
+        record must carry one, ``oasr.tex:213-215`` — and not read; an entry
+        without M writes 2.5, OASES' own Goff-Jordan exponent
+        (:func:`_make_roughness_tail`). Unset entries
+        fall back to the environment's own roughness.
     angles_deg : ndarray, optional
         Angles (degrees), which must be uniformly spaced — OASR's deck holds
         only ``(ANGLE1, ANGLE2, NANG)`` and generates the grid itself
@@ -3958,20 +4225,23 @@ def write_oasr_input(
         The coefficient to compute, written as its option letter(s)
         (:data:`REFL_TYPE_TO_OPTION`) when ``options`` is ``None``; a given
         ``options`` string decides instead.
-    angle_min_deg : float
-        Minimum grazing angle in degrees (default: 0)
-    angle_max_deg : float
-        Maximum grazing angle in degrees (default: 90)
-    n_angles : int
-        Number of angles (default: 181). The three defaults are
+    angle_min_deg : float, optional
+        Minimum grazing angle in degrees (``None``: 0)
+    angle_max_deg : float, optional
+        Maximum grazing angle in degrees (``None``: 90)
+    n_angles : int, optional
+        Number of angles (``None``: 181). The three defaults are
         :data:`OASR_DEFAULT_ANGLES_DEG`, the manual's worked deck
         (oasr.tex:373).
     freq_min : float
         Minimum frequency in Hz (default: source.frequencies)
     freq_max : float
         Maximum frequency in Hz (default: source.frequencies)
-    n_frequencies : int
-        Number of frequencies (default: 1)
+    n_frequencies : int, optional
+        Number of frequencies of the ``freq_min`` .. ``freq_max`` sweep
+        (``None``: 1); read only with ``freq_min`` — without it the sweep
+        is ``source.frequencies``', and a given ``n_frequencies`` or
+        ``freq_max`` is said to be unused (``FallbackWarning``)
     plot_frequency_step : int
         Block IV ``IOUTF`` (the manual's NFOU), the output/plot
         increment along frequency; 0 skips the vs-frequency plot
@@ -4034,92 +4304,48 @@ def write_oasr_input(
     c_water = float(env.ssp.extend_to(depth).to_pairs()[-1, 1])
 
     # Multi-frequency support — OASR sweep parameters. An explicit
-    # freq_min/freq_max/n_frequencies (passed by ``OASR.run`` when the caller
-    # supplied ``frequencies=``) takes precedence over ``source.frequencies``;
-    # otherwise the source's own frequency vector drives the sweep.
+    # freq_min/freq_max/n_frequencies (``OASR.run`` passes its resolved
+    # ``engine.frequency_sweep`` on every run) takes precedence over
+    # ``source.frequencies``; otherwise the source's own frequency vector
+    # drives the sweep.
     if freq_min is not None:
         freq_min = float(freq_min)
         freq_max = float(freq_min if freq_max is None else freq_max)
-        n_frequencies = int(n_frequencies)
+        n_frequencies = 1 if n_frequencies is None else int(n_frequencies)
     else:
+        unused = [f"{name}={value!r}" for name, value in
+                  (('freq_max', freq_max), ('n_frequencies', n_frequencies))
+                  if value is not None]
+        if unused:
+            warnings.warn(
+                f"write_oasr_input({', '.join(unused)}) is not used: without "
+                f"freq_min the sweep is source.frequencies'.",
+                FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
         freq_min, freq_max, n_frequencies = oases_frequency_sweep(
             source.frequencies, 'write_oasr_input',
-            log_spaced='C' in _oases_option_chars(options or ''))
+            log_spaced='C' in oases_option_letters(options or ''))
     freq_out_inc = (max(1, n_frequencies // 10)
                     if plot_frequency_step is None
                     else plot_frequency_step)
 
-    # Angle parameters. OASES natively uses grazing angles; if the caller
-    # requested 'incidence', convert to grazing via 90 - incidence.
-    if angle_type not in ('grazing', 'incidence'):
-        raise ConfigurationError(
-            f"OASR: angle_type must be 'grazing' or 'incidence', got {angle_type!r}."
-        )
-    if angles_deg is not None:
-        angles_arr = np.atleast_1d(np.asarray(angles_deg, dtype=float))
-        # OASR evaluates ANGLE1 + (i-1)*DLANGLE (unoasr21.f:173-177) and the
-        # deck carries only (ANGLE1, ANGLE2, NANG), so a non-uniform request
-        # cannot be honoured — it would return a different angle grid than
-        # asked for. Same rule as OASP's uniform range axis.
-        if angles_arr.size > 1:
-            steps = np.diff(angles_arr)
-            if not steps_are_uniform(steps, steps[0]):
-                raise ConfigurationError(
-                    f"OASR evaluates a uniform angle axis "
-                    f"(angle_min_deg + i*d_angle) but ``angles_deg`` is not "
-                    f"uniformly spaced (steps {steps.min():.4g}-{steps.max():.4g} deg).",
-                    remediation=(
-                        "Pass uniformly spaced angles (np.linspace), or run "
-                        "on a uniform grid and interpolate the "
-                        "ReflectionCoefficient afterwards."),
-                )
-        if angle_type == 'incidence':
-            angles_arr = 90.0 - angles_arr
-        angle_min_deg = float(angles_arr.min())
-        angle_max_deg = float(angles_arr.max())
-        n_angles = int(len(angles_arr))
-    else:
-        if angle_type == 'incidence':
-            # Convert scalar bounds as well so the user-facing axis is honored.
-            angle_min_deg, angle_max_deg = 90.0 - angle_max_deg, 90.0 - angle_min_deg
-    angle_out_inc = (max(1, n_angles // 10) if plot_angle_step is None
-                     else plot_angle_step)
-
     # Options string. The wrapper translates ``reflection_type`` to the
     # corresponding OASR letter; the ASCII ``T`` table is always added so
     # the Python reader has something to parse.
-    if reflection_type not in REFL_TYPE_TO_OPTION:
-        raise ConfigurationError(
-            f"OASR: reflection_type must be one of {list(REFL_TYPE_TO_OPTION)}, "
-            f"got {reflection_type!r}."
-        )
+    check_oasr_reflection_type(reflection_type)
     if options is None:
         opt_letter = REFL_TYPE_TO_OPTION[reflection_type]
         options = f"{opt_letter} T"
-    _check_options('write_oasr_input', options)
-    if 'T' not in _oases_option_chars(options):
-        raise ConfigurationError(
-            f"write_oasr_input: options={options!r} has no 'T', and OASR "
-            f"writes its reflection-coefficient tables (units 22/23, .rco "
-            f"and .trc) only under that letter (unoasr21.f:201-205, "
-            f":415-418); the run would leave nothing to read back.",
-            remediation="Add 'T' to options=.",
-        )
-    field_params = sorted(
-        _oases_option_chars(options) & _OASR_FIELD_PARAMETER_OPTIONS)
-    if len(field_params) > 1:
-        raise ConfigurationError(
-            f"write_oasr_input: options={options!r} names {field_params} — "
-            f"{len(field_params)} field parameters. OASR computes one "
-            f"coefficient per run and STOPs with '*** ONLY ONE FIELD "
-            f"PARAMETER ALLOWED***' (unoasr21.f:429), a character STOP that "
-            f"exits 0 with no .rco written.",
-            remediation="Keep one of 'N' (P-P), 'S' (P-SV) or 'B' (P-Slow) "
-                        "and run a second deck for the other, or pass "
-                        "reflection_type= and let the writer choose the "
-                        "letter.",
-        )
-    _check_frequency_contours('write_oasr_input', options, 'C', n_frequencies)
+    check_oasr_deck_inputs(options, env, n_frequencies=n_frequencies,
+                           angles_deg=angles_deg, angle_type=angle_type,
+                           interface_roughness=interface_roughness)
+    first, last, count = OASR_DEFAULT_ANGLES_DEG
+    angle_min_deg, angle_max_deg, n_angles = _oasr_angle_axis(
+        angles_deg, angle_type,
+        first if angle_min_deg is None else angle_min_deg,
+        last if angle_max_deg is None else angle_max_deg,
+        count if n_angles is None else n_angles)
+    angle_out_inc = (max(1, n_angles // 10) if plot_angle_step is None
+                     else plot_angle_step)
 
     _warn_oasr_ignores_volume_attenuation(env)
 
@@ -4209,7 +4435,7 @@ def write_oasr_input(
         # CONTUR from uppercase 'C' only — it defines no lowercase 'c', so
         # matching one would emit a block OASR never reads and shift the 'Z'
         # block below onto it.
-        if 'C' in _oases_option_chars(options):
+        if 'C' in oases_option_letters(options):
             # ALEF ARIG ALEN AINC / FRLO FRUP OCLN NTKM / ZMIN ZMAX ZINC.
             # The contour plot's frequency axis is logarithmic — OASR steps
             # it in LOG(FREQ) (unoasr21.f:123-125) — so OCLN is the length of
@@ -4224,7 +4450,7 @@ def write_oasr_input(
         # Block IX: velocity-profile plot axes — two rows read under IPROF
         # (unoasr21.f:214-216), which GETOPT sets from uppercase 'Z' only
         # (:392-394).
-        if 'Z' in _oases_option_chars(options):
+        if 'Z' in oases_option_letters(options):
             # VLEF VRIG VLEN VINC / DVUP DVLO DVLN DVIN: a speed axis spanning
             # the water and sediment speeds with 5% headroom, then the water
             # column over a 12 cm axis.
@@ -4326,103 +4552,31 @@ def refuse_non_equispaced_oass_ranges(who: str, ranges) -> None:
         )
 
 
-def write_oass_input(
-    filepath: Union[str, Path],
-    env: Environment,
-    source: Source,
-    receiver: Receiver,
-    options: str,
-    *,
-    interface: int,
-    correlation_length: float,
-    spectral_exponent: float,
-    rms_roughness: Optional[float] = None,
-    phase_speed: float = 0.0,
-    c_low: Optional[float] = None,
-    c_high: Optional[float] = None,
-    range_min: Optional[float] = None,
-    range_max: Optional[float] = None,
-    n_ranges: Optional[int] = None,
-    receiver_gains_dB=None,
-    receiver_types=None,
-    n_wavenumbers: int = 2048,
-) -> None:
-    """Write an OASS (OASES reverberation / scattered-field) input deck.
+class _OassDeckLayout(NamedTuple):
+    """What :func:`_oass_deck_layout` resolves for an OASS deck."""
+    chars: set
+    needs_range_block: bool
+    r_min: Optional[float]
+    r_max: Optional[float]
+    nr: Optional[int]
+    ssp_subset: np.ndarray
+    roughness_tail: Callable[[int], str]
+    surface_suffix: Optional[str]
 
-    OASS is the *consumer* half of a two-binary chain: it reads the mean
-    field a producer run left in the ``.rhs`` file and integrates the
-    scattered field over it. The deck below is only the consumer's; the
-    producer deck is the caller's business (see :class:`~uacpy.OASS`).
 
-    Record order follows the reads in ``unoass21.f``; block numbers are the
-    manual's (``oass.tex:40-106``).
-
-    Parameters
-    ----------
-    filepath, env, source, receiver
-        As for the sibling writers.
-    options : str
-        OASS option letters. **Required and validated** — there is no safe
-        default, because the letter chooses the product (see Notes).
-    interface : int
-        ``INTFC``, the 1-based interface index the scattering is computed at
-        (``unoass21.f:151``); must be >= 2.
-    correlation_length, spectral_exponent
-        ``CL`` and ``M`` of the roughness power spectrum. OASS *requires*
-        them — ``oass.tex:182-183``: "the interface rms roughness,
-        correlation and spectral exponent **must** be specified. These are
-        not adopted from OASR or OAST." ``CL`` must be a positive finite
-        length (:func:`refuse_unusable_correlation_length`).
-    rms_roughness : float, optional
-        ``|RG|`` at ``interface``. Defaults to the environment's own value
-        for that interface.
-    phase_speed : float
-        ``CPH`` (m/s), a dummy unless one of ``I``/``S``/``c`` is requested.
-    c_low, c_high : float, optional
-        ``CMIN``/``CMAX``. ``c_low`` is physically significant, not a tuning
-        knob — see Notes.
-    range_min, range_max : float, optional
-        Block VIII range bounds in **metres** (converted to km on the way
-        out). Default to the receiver's own range span; with all three of
-        ``range_min``, ``range_max``, ``n_ranges`` unset the axis is
-        ``receiver.ranges``, which must then be equispaced
-        (:func:`refuse_non_equispaced_oass_ranges`).
-    n_ranges : int, optional
-        ``NR``; must be >= 2.
-    receiver_gains_dB, receiver_types
-        Passed to :func:`_emit_receiver_array`. ``receiver_types`` selects
-        the field parameter and may not be mixed.
-    n_wavenumbers : int
-        The Block VII ``NW`` record (default 2048, the manual's worked
-        OASS deck ``2048 1 2048 # dummy``, oass.tex:425). Under REVERB the
-        binary
-        recomputes it from the ``.rhs`` file (``unoass21.f:197-215``), so it
-        matters only on a plots-only deck.
-
-    Notes
-    -----
-    **There is no field-parameter option letter in OASS.** ``GETOPT`` never
-    assigns ``IOUT``/``NOUT``; it ends ``IF (NOUT.NE.0) RETURN / IOUT(1)=1 /
-    NOUT=1`` (``unoass21.f:694-696``), and the parameter comes from the
-    receiver ``ITYP`` column instead (``oasnun22.f:97-118``). So the ``'N'``
-    prefix the OAST/OASP writers use is *not* an OASS option — the manual's
-    own worked example ``oass.tex:305`` (``P N I S``) makes the binary print
-    ``>>>> UNKNOWN OPTION: N <<<<``.
-
-    **``R`` means "reverberant field", not "radial stress".** In
-    OAST/OASP/OASSP it selects σ_rr; here it is the master reverberation
-    switch (``unoass21.f:616``). A shared option-translation table across the
-    OASES family silently turns one into the other.
-
-    **``c_low`` moves the answer.** Measured on one ``.rhs``, option ``r``,
-    only ``CMIN`` changed: lowering it below the mean field's is inert
-    (1e-4 dB), raising it truncates the scattering integral by **30 dB**.
-    ``REVINT``/``REVCOV`` bound their own buffer reads
-    (``oassun26.f:744-748``, ``:958-962``), so it should default to the mean
-    field's ``c_low`` rather than to a constant.
-    """
-    _refuse_range_dependent('write_oass_input', env)
-    chars = _oases_option_chars(options)
+def _oass_deck_layout(env: Environment, receiver: Receiver, options: str, *,
+                      interface: int, correlation_length: float,
+                      spectral_exponent: float,
+                      rms_roughness: Optional[float], phase_speed: float,
+                      range_min: Optional[float], range_max: Optional[float],
+                      n_ranges: Optional[int],
+                      warn: bool = True) -> _OassDeckLayout:
+    """The option letters, Block VIII's range axis, the water rows and the
+    roughness records of an OASS deck (:func:`write_oass_input`), with every
+    refusal the writer makes before writing a line. ``warn=False`` thins an
+    over-long SSP without the decimation warning
+    (:func:`_check_ssp_layer_count`)."""
+    chars = oases_option_letters(options)
     # 'k' is a real GETOPT letter (:664), so it is in _OASS_OPTIONS and would
     # pass the unknown-letter test; it is refused for its own reason.
     if 'k' in chars:
@@ -4472,17 +4626,7 @@ def write_oass_input(
     refuse_unusable_correlation_length('write_oass_input',
                                        correlation_length)
 
-    depth = float(env.depth)
-    ssp_data = env.ssp.extend_to(depth).to_pairs()
-
-    frequency = float(np.atleast_1d(source.frequencies)[0])
-
-    cmin, cmax = oases_wavenumber_bounds(env)
-    n_wavenumbers = int(n_wavenumbers)
-    if c_low is not None:
-        cmin = float(c_low)
-    if c_high is not None:
-        cmax = float(c_high)
+    ssp_data = env.ssp.extend_to(float(env.depth)).to_pairs()
 
     # Block VIII is read whenever any REVERB letter is present — including
     # 'a', whose GETOPT branch sets REVERB on the way in (unoass21.f:646-653)
@@ -4490,6 +4634,7 @@ def write_oass_input(
     # option a". Omitting it for a covariance run makes the binary consume
     # the *next* record as RMIN RMAX NR and shifts the whole deck.
     needs_range_block = bool(chars & _OASS_REVERB_OPTIONS)
+    r_min = r_max = nr = None
     if not needs_range_block and float(phase_speed) <= 0.0:
         raise ConfigurationError(
             f"write_oass_input: phase_speed must be positive on a deck with "
@@ -4513,7 +4658,8 @@ def write_oass_input(
     # The environment block, resolved here because the roughness override has
     # to be keyed against it.
     n_sed_layers = _count_bottom_layers(env)
-    ssp_subset = _check_ssp_layer_count(ssp_data, 2 + n_sed_layers)
+    ssp_subset = _check_ssp_layer_count(ssp_data, 2 + n_sed_layers,
+                                        warn=warn)
     c_values = ssp_subset[:, 1]
     isovelocity = bool(np.allclose(c_values, c_values[0],
                                    rtol=ISOVELOCITY_RTOL))
@@ -4575,6 +4721,168 @@ def write_oass_input(
             env, {0: (surface_rg, float(correlation_length),
                       float(spectral_exponent))})(0)
 
+    return _OassDeckLayout(chars, needs_range_block, r_min, r_max, nr,
+                           ssp_subset, _roughness_tail, surface_suffix)
+
+
+def check_oass_deck_inputs(options: str, env: Environment, receiver: Receiver,
+                           *, interface: int, correlation_length: float,
+                           spectral_exponent: float,
+                           rms_roughness: Optional[float] = None,
+                           phase_speed: float = 0.0,
+                           range_min: Optional[float] = None,
+                           range_max: Optional[float] = None,
+                           n_ranges: Optional[int] = None,
+                           receiver_types=None,
+                           receiver_gains_dB=None) -> None:
+    """Raise what :func:`write_oass_input` raises, without writing: the
+    option letters, the interface, the roughness spectrum and Block VIII's
+    range axis (:func:`_oass_deck_layout`), the layer records
+    (:func:`_write_environment_block`, written to a discarded buffer) and
+    the receiver array (:func:`_receiver_array_records`). The OASS model
+    calls it in stage 3 on the inputs it hands the writer, so
+    ``run_settings()`` and ``validate_inputs()`` refuse what ``run()``
+    refuses, before the mean field runs."""
+    layout = _oass_deck_layout(
+        env, receiver, options, interface=interface,
+        correlation_length=correlation_length,
+        spectral_exponent=spectral_exponent, rms_roughness=rms_roughness,
+        phase_speed=phase_speed, range_min=range_min, range_max=range_max,
+        n_ranges=n_ranges, warn=False)
+    _write_environment_block(
+        StringIO(), env, layout.ssp_subset, water_ac=lambda zt, zb, c: 0.0,
+        fold_isovelocity=True, surface_suffix=layout.surface_suffix,
+        bottom_suffix_fn=layout.roughness_tail, warn=False)
+    _receiver_array_records(receiver, receiver_types=receiver_types,
+                            receiver_gains_dB=receiver_gains_dB,
+                            writer='write_oass_input')
+
+
+def write_oass_input(
+    filepath: Union[str, Path],
+    env: Environment,
+    source: Source,
+    receiver: Receiver,
+    options: str,
+    *,
+    interface: int,
+    correlation_length: float,
+    spectral_exponent: float,
+    rms_roughness: Optional[float] = None,
+    phase_speed: float = 0.0,
+    c_low: Optional[float] = None,
+    c_high: Optional[float] = None,
+    range_min: Optional[float] = None,
+    range_max: Optional[float] = None,
+    n_ranges: Optional[int] = None,
+    receiver_gains_dB=None,
+    receiver_types=None,
+    n_wavenumbers: Optional[int] = None,
+) -> None:
+    """Write an OASS (OASES reverberation / scattered-field) input deck.
+
+    OASS is the *consumer* half of a two-binary chain: it reads the mean
+    field a producer run left in the ``.rhs`` file and integrates the
+    scattered field over it. The deck below is only the consumer's; the
+    producer deck is the caller's business (see :class:`~uacpy.OASS`).
+
+    Record order follows the reads in ``unoass21.f``; block numbers are the
+    manual's (``oass.tex:40-106``).
+
+    Parameters
+    ----------
+    filepath, env, source, receiver
+        As for the sibling writers.
+    options : str
+        OASS option letters. **Required and validated** — there is no safe
+        default, because the letter chooses the product (see Notes). ``'C'``
+        is refused: its Block IX ``DR NDR`` has no knob here and its contour
+        goes to units 28/29, which no uacpy reader takes.
+    interface : int
+        ``INTFC``, the 1-based interface index the scattering is computed at
+        (``unoass21.f:151``); must be >= 2.
+    correlation_length, spectral_exponent
+        ``CL`` and ``M`` of the roughness power spectrum. OASS *requires*
+        them — ``oass.tex:182-183``: "the interface rms roughness,
+        correlation and spectral exponent **must** be specified. These are
+        not adopted from OASR or OAST." ``CL`` must be a positive finite
+        length (:func:`refuse_unusable_correlation_length`).
+    rms_roughness : float, optional
+        ``|RG|`` at ``interface``. Defaults to the environment's own value
+        for that interface.
+    phase_speed : float
+        ``CPH`` (m/s), a dummy unless one of ``I``/``S``/``c`` is requested.
+    c_low, c_high : float, optional
+        ``CMIN``/``CMAX``. ``c_low`` is physically significant, not a tuning
+        knob — see Notes.
+    range_min, range_max : float, optional
+        Block VIII range bounds in **metres** (converted to km on the way
+        out). Default to the receiver's own range span; with all three of
+        ``range_min``, ``range_max``, ``n_ranges`` unset the axis is
+        ``receiver.ranges``, which must then be equispaced
+        (:func:`refuse_non_equispaced_oass_ranges`).
+    n_ranges : int, optional
+        ``NR``; must be >= 2.
+    receiver_gains_dB, receiver_types
+        Passed to :func:`_emit_receiver_array`. ``receiver_types`` selects
+        the field parameter and may not be mixed.
+    n_wavenumbers : int, optional
+        The Block VII ``NW`` record (``None``: :data:`OASS_N_WAVENUMBERS`,
+        2048, the manual's worked OASS deck ``2048 1 2048 # dummy``,
+        oass.tex:425). Under REVERB the binary recomputes it from the
+        ``.rhs`` file (``unoass21.f:197-215``), so it matters only on a
+        plots-only deck.
+
+    Notes
+    -----
+    **There is no field-parameter option letter in OASS.** ``GETOPT`` never
+    assigns ``IOUT``/``NOUT``; it ends ``IF (NOUT.NE.0) RETURN / IOUT(1)=1 /
+    NOUT=1`` (``unoass21.f:694-696``), and the parameter comes from the
+    receiver ``ITYP`` column instead (``oasnun22.f:97-118``). So the ``'N'``
+    prefix the OAST/OASP writers use is *not* an OASS option — the manual's
+    own worked example ``oass.tex:305`` (``P N I S``) makes the binary print
+    ``>>>> UNKNOWN OPTION: N <<<<``.
+
+    **``R`` means "reverberant field", not "radial stress".** In
+    OAST/OASP/OASSP it selects σ_rr; here it is the master reverberation
+    switch (``unoass21.f:616``). A shared option-translation table across the
+    OASES family silently turns one into the other.
+
+    **``c_low`` moves the answer.** Measured on one ``.rhs``, option ``r``,
+    only ``CMIN`` changed: lowering it below the mean field's is inert
+    (1e-4 dB), raising it truncates the scattering integral by **30 dB**.
+    ``REVINT``/``REVCOV`` bound their own buffer reads
+    (``oassun26.f:744-748``, ``:958-962``), so it should default to the mean
+    field's ``c_low`` rather than to a constant.
+    """
+    _refuse_range_dependent('write_oass_input', env)
+    (chars, needs_range_block, r_min, r_max, nr, ssp_subset, _roughness_tail,
+     surface_suffix) = _oass_deck_layout(
+        env, receiver, options, interface=interface,
+        correlation_length=correlation_length,
+        spectral_exponent=spectral_exponent, rms_roughness=rms_roughness,
+        phase_speed=phase_speed, range_min=range_min, range_max=range_max,
+        n_ranges=n_ranges)
+    if 'C' in chars:
+        raise UnsupportedFeatureError(
+            'write_oass_input',
+            "option 'C' (horizontal-correlation contours): its Block IX "
+            "record DR NDR (unoass21.f:264-265) has no knob here, and the "
+            "contour goes to the CONDRW/CONDRB pair on units 28/29 "
+            "(unoass21.f:277-278), which uacpy has no reader for",
+            alternatives=["an OASS option line without 'C'"],
+            alternatives_label='decks')
+
+    frequency = float(np.atleast_1d(source.frequencies)[0])
+
+    cmin, cmax = oases_wavenumber_bounds(env)
+    n_wavenumbers = (OASS_N_WAVENUMBERS if n_wavenumbers is None
+                     else int(n_wavenumbers))
+    if c_low is not None:
+        cmin = float(c_low)
+    if c_high is not None:
+        cmax = float(c_high)
+
     with open(filepath, 'w') as f:
         _write_oases_header(f, env, options, "OASS Simulation via UACPY")
 
@@ -4629,6 +4937,5 @@ def write_oass_input(
         if needs_range_block:
             f.write(f"{m_to_km(r_min):.6f} {m_to_km(r_max):.6f} {nr}\n")
 
-        # Block IX: DR NDR (unoass21.f:265), read only under 'C'.
-        if 'C' in chars:
-            f.write("1.0 1\n")
+        # Block IX, DR NDR (unoass21.f:265), is read only under 'C', which
+        # is refused above.

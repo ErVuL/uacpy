@@ -254,7 +254,7 @@ class TestTheArrivalSumHasOneImplementation:
         with pytest.raises(ConfigurationError,
                            match='^received_amplitudes: 1 of 2 amplitudes '
                                  'are negative'):
-            received_amplitudes([1.0, -0.6], [0.0, 0.0], [0.0, 0.0], 100.0)
+            received_amplitudes(100.0, [1.0, -0.6])
         with pytest.raises(ConfigurationError,
                            match='^simulate_arrival_reception: 1 of 2 '
                                  'amplitudes are negative'):
@@ -514,6 +514,29 @@ class TestTheModalComputationsAreReachableWithoutAModes:
         assert np.array_equal(np.asarray(F.data),
                               modal_field(k, psi_zs, psi_zr, r))
 
+    def test_the_method_passes_the_exact_hankel_form_on(self):
+        """``form='hankel'`` reaches modal_field: the exact sum, which near
+        the source (k r ~ 1) differs from the asymptotic one."""
+        k = np.array([0.42 - 0.001j, 0.40 + 0.002j, 0.36 - 5e-4j, 0.30 + 0j])
+        m = self._modes(k)
+        z_r = np.array([10.0, 40.0, 75.0])
+        r = np.array([2.0, 500.0, 5000.0])
+        F = m.modal_pressure_field(source_depth=25.0, receiver_depths=z_r,
+                                   ranges=r, form='hankel')
+        psi = self._psi()
+        psi_zs = np.array([np.interp(25.0, self.Z, psi[:, i])
+                           for i in range(psi.shape[1])])
+        psi_zr = np.column_stack([np.interp(z_r, self.Z, psi[:, i])
+                                  for i in range(psi.shape[1])])
+        exact = modal_field(k, psi_zs, psi_zr, r, form='hankel')
+        assert np.array_equal(np.asarray(F.data), exact)
+        assert not np.allclose(exact[:, 0],
+                               modal_field(k, psi_zs, psi_zr, r)[:, 0],
+                               rtol=1e-3)
+        with pytest.raises(ConfigurationError, match="form must be"):
+            m.modal_pressure_field(source_depth=25.0, receiver_depths=z_r,
+                                   ranges=r, form='exact')
+
     def test_the_range_origin_is_no_data_not_a_large_number(self):
         k = np.array([0.42 + 0j])
         out = modal_field(k, np.array([1.0]), np.array([[1.0]]),
@@ -727,7 +750,7 @@ class TestTheTwoPublicTonesRoutesAgree:
         return np.asarray(got).ravel()[0], ref
 
     @pytest.mark.parametrize('frac', [0.0, 0.1, 0.3, 0.5])
-    def test_the_two_routes_now_agree_across_the_whole_bin(self, frac):
+    def test_the_two_routes_agree_across_the_whole_bin(self, frac):
         got, ref = self._both(frac)
         assert abs(20 * np.log10(abs(got / ref))) < 1e-12
         assert abs(np.degrees(np.angle(got / ref))) < 1e-9
@@ -743,7 +766,7 @@ class TestTheTwoPublicTonesRoutesAgree:
         assert np.degrees(np.angle(got)) == pytest.approx(
             np.degrees(0.4), abs=1e-7)
 
-    def test_the_nearest_bin_answer_is_the_one_that_was_wrong(self):
+    def test_the_nearest_bin_answer_differs_off_a_bin(self):
         """The discriminator, not just an agreement check: this pins that
         the two estimators genuinely differ off a bin, so the test above
         cannot pass by both being wrong the same way."""
@@ -1039,7 +1062,7 @@ class TestTheWavenumberTransformIsReachable:
         k = np.linspace(0.02, 0.55, 128)
         G = np.ones((1, k.size), dtype=complex)
         out = hankel_transform(G, k, np.linspace(100.0, 2000.0, 5),
-                               attenuation=1e-4)
+                               contour_attenuation=1e-4)
         assert out.shape == (1, 5) and np.isfinite(out).all()
 
     def test_a_range_axis_past_the_alias_period_is_refused(self):
@@ -1050,7 +1073,7 @@ class TestTheWavenumberTransformIsReachable:
         dk = float(k[1] - k[0])
         with pytest.raises(ConfigurationError, match='alias period'):
             hankel_transform(np.ones((1, k.size), dtype=complex), k,
-                             np.array([20.0 / dk]), attenuation=1e-4)
+                             np.array([20.0 / dk]), contour_attenuation=1e-4)
 
     def test_the_taper_keeps_the_phase_speed_band_it_is_given(self):
         from uacpy.core.acoustics import wavenumber_taper
@@ -1145,10 +1168,20 @@ class TestTheCapabilitiesThatWereReachableOnlyThroughAModel:
         assert np.abs(chunked - dtft).max() < 1e-12
 
     def test_out_of_band_frequencies_return_zero_not_an_alias(self):
+        """Past ±fs/2 the DTFT would alias: 0. Inside, a real waveform's
+        negative frequency is the conjugate of its positive one, as the
+        same samples cast to complex give it."""
         from uacpy.acoustic_signal import waveform_spectrum_at
-        got = waveform_spectrum_at(np.ones(64), 1000.0,
-                                   np.array([-10.0, 500.0, 900.0]))
-        assert got[0] == 0.0 and got[2] == 0.0
+        w = np.hanning(64) * np.cos(2 * np.pi * 120.0 * np.arange(64) / 1000.0)
+        got = waveform_spectrum_at(w, 1000.0,
+                                   np.array([-10.0, 500.0, 900.0, -900.0]))
+        assert got[2] == 0.0 and got[3] == 0.0
+        positive = waveform_spectrum_at(w, 1000.0, np.array([10.0]))[0]
+        assert abs(positive.imag) > 1e-6 * abs(positive)
+        assert got[0] == pytest.approx(np.conj(positive), rel=1e-12)
+        as_complex = waveform_spectrum_at(w.astype(complex), 1000.0,
+                                          np.array([-10.0]))[0]
+        assert got[0] == pytest.approx(as_complex, rel=1e-12)
 
     def test_a_wavenumber_step_reports_where_it_wraps(self):
         from uacpy.core.acoustics import (alias_period,
@@ -1438,6 +1471,28 @@ class TestTheP47ComputationsAreReachableWithoutACarrier:
         with pytest.raises(ConfigurationError, match='frequencies'):
             remove_delay(H, f[:2], 0.01)
 
+    def test_remove_delay_takes_one_delay_per_range_as_its_docstring_says(
+            self):
+        """``delays[:, None]`` is one delay per range of a (depth, range,
+        frequency) H, matching the Field method's per-range advance; a
+        delay that does not broadcast is a typed refusal naming the
+        shapes, not numpy's ValueError."""
+        from uacpy.acoustic_signal import remove_delay
+        f = np.array([100.0, 200.0, 300.0, 400.0])
+        r = np.array([1000.0, 2000.0, 3000.0])
+        H = np.exp(-2j * np.pi * f[None, None, :] * (r / 1500.0)[None, :, None]
+                   ) * np.ones((2, 1, 1))
+        field = Field(data=H, coords={'depth': np.array([10.0, 20.0]),
+                                      'range': r, 'frequency': f})
+        got = remove_delay(H, f, (r / 1500.0)[:, None])
+        assert np.allclose(got, field.remove_delay(sound_speed=1500.0).data,
+                           rtol=0, atol=1e-12)
+        assert np.abs(np.angle(got)).max() < 1e-9
+        with pytest.raises(ConfigurationError,
+                           match=r"(?s)shape \(3,\) does not broadcast against H "
+                                 r"of shape \(2, 3, 4\).*delays\[:, None\]"):
+            remove_delay(H, f, r / 1500.0)
+
     def test_the_spectral_centroid_is_the_weighted_mean(self):
         from uacpy.acoustic_signal import spectral_centroid
         assert spectral_centroid([100.0, 300.0], [3.0, 1.0]) == 150.0
@@ -1469,8 +1524,9 @@ class TestTheP47ComputationsAreReachableWithoutACarrier:
         from uacpy.acoustic_signal import received_amplitudes
         a = _arrivals([0.010, 0.030], [1.0, 0.6], imag=[-1e-6, -3e-6],
                       phases=[0.0, np.pi])
-        got = received_amplitudes([1.0, 0.6], [-1e-6, -3e-6], [0.0, np.pi],
-                                  100.0)
+        got = received_amplitudes(100.0, [1.0, 0.6],
+                                  delays_imag=[-1e-6, -3e-6],
+                                  phases=[0.0, np.pi])
         assert np.array_equal(a.received_amplitudes, got)
         assert np.allclose(got, [np.exp(2 * np.pi * 100.0 * -1e-6),
                                  -0.6 * np.exp(2 * np.pi * 100.0 * -3e-6)])
@@ -1486,6 +1542,39 @@ class TestTheP47ComputationsAreReachableWithoutACarrier:
         with pytest.warns(UserWarning, match='fold back'):
             synthesis_band(a.delays, a._arrival_power(), bandwidth=200.0,
                            fc=1000.0, output_duration=0.025)
+
+    def test_the_running_window_band_is_the_array_functions(self):
+        """``synthesis_band(t_start='reduced', reduction_speed=c,
+        ranges=r)`` budgets the reduced delays tau - |r|/c plus the
+        running window's lead, and the Arrivals method wraps it: one
+        computation. Ten ranges 1-10 km, paths 0/10/30 ms after r/1500:
+        1449 frequencies shared, 13 reduced (T = max(36/0.9, 36 + 20) ms)."""
+        from uacpy.acoustic_signal import synthesis_band
+        from uacpy.tests.test_pulse_transfer_function import (
+            _range_grid_arrivals)
+        arr = _range_grid_arrivals()
+        ranges = np.asarray(arr.receiver_ranges)[arr._cell_index('range_idx')]
+        args = (arr.delays, arr._arrival_power())
+        assert synthesis_band(*args, bandwidth=200.0, fc=1000.0).size == 1449
+        reduced = synthesis_band(*args, bandwidth=200.0, fc=1000.0,
+                                 t_start='reduced', reduction_speed=1500.0,
+                                 ranges=ranges)
+        assert reduced.size == 13
+        np.testing.assert_array_equal(
+            reduced, arr.synthesis_band(bandwidth=200.0, fc=1000.0,
+                                        t_start='reduced',
+                                        reduction_speed=1500.0))
+        with pytest.raises(ConfigurationError, match='needs one range per '
+                                                     'delay'):
+            synthesis_band(*args, bandwidth=200.0, fc=1000.0,
+                           t_start='reduced', reduction_speed=1500.0)
+        with pytest.raises(ConfigurationError, match='needs that c'):
+            synthesis_band(*args, bandwidth=200.0, fc=1000.0,
+                           t_start='reduced', ranges=ranges)
+        with pytest.warns(UserWarning, match="ranges= is for "
+                                             "t_start='reduced'"):
+            assert synthesis_band(*args, bandwidth=200.0, fc=1000.0,
+                                  ranges=ranges).size == 1449
 
     def test_a_margin_the_stated_window_does_not_use_gets_a_notice(self):
         """``margin`` is headroom on a DERIVED window: with
@@ -1526,7 +1615,7 @@ class TestTheP47ComputationsAreReachableWithoutACarrier:
 
     def test_the_modal_quantities_match_the_modes_methods(self):
         from uacpy.core.acoustics import (modal_excitation,
-                                          modal_grazing_angles,
+                                          modal_grazing_angles_deg,
                                           modal_phase_speeds)
         k = np.array([0.42, 0.40, 0.30], dtype=complex)
         z = np.linspace(0.0, 100.0, 11)
@@ -1536,8 +1625,8 @@ class TestTheP47ComputationsAreReachableWithoutACarrier:
                       frequencies=100.0)
         assert np.array_equal(modes.phase_speeds,
                               modal_phase_speeds(k, 100.0))
-        assert np.array_equal(modes.grazing_angles(1500.0),
-                              modal_grazing_angles(k, 100.0, 1500.0),
+        assert np.array_equal(modes.grazing_angles_deg(1500.0),
+                              modal_grazing_angles_deg(k, 100.0, 1500.0),
                               equal_nan=True)
         src = Source(depths=[30.0, 70.0], frequencies=100.0,
                      weights=[1.0, -1.0])
@@ -1546,7 +1635,7 @@ class TestTheP47ComputationsAreReachableWithoutACarrier:
             modal_excitation(modes.shapes_at([30.0, 70.0]), [1.0, -1.0]))
         # A mode slower than c is evanescent there: no real angle, NaN,
         # never clipped onto broadside.
-        angles = modal_grazing_angles(k, 100.0, 1500.0)
+        angles = modal_grazing_angles_deg(k, 100.0, 1500.0)
         assert np.isnan(angles[0]) and np.all(np.isfinite(angles[1:]))
         with pytest.raises(ConfigurationError, match='frequency'):
             modal_phase_speeds(k, 0.0)

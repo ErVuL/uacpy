@@ -18,9 +18,11 @@
    "executable": null,
    "fc": 100.0,
    "ib_win": null,
+   "interp_altimetry": null,
+   "interp_bathymetry": null,
    "interp_ssp": "linear",
    "knobs": {
-    "auto_bounce": true,
+    "auto_bounce": null,
     "backend": null,
     "beam_curvature": null,
     "beam_shift": false,
@@ -28,12 +30,12 @@
     "beam_width_type": null,
     "collapse": null,
     "component": "P",
-    "dimensionality": "2D",
+    "dimension": "2D",
     "eps_multiplier": null,
     "grid_type": "R",
     "ib_win": null,
-    "interp_altimetry": "linear",
-    "interp_bathymetry": "linear",
+    "interp_altimetry": null,
+    "interp_bathymetry": null,
     "interp_ssp": null,
     "launch_angles_deg": [
      -80,
@@ -68,7 +70,6 @@
   "frequencies": [
    100.0
   ],
-  "mode": "coherent_tl",
   "model": "Bellhop",
   "notes": [],
   "output": {
@@ -78,6 +79,7 @@
    "result_type": "Field",
    "unit": "Pa"
   },
+  "run_mode": "coherent_tl",
   "source_depths": [
    50.0
   ],
@@ -99,6 +101,7 @@
    "c_high_origin": "DEFAULT_C_MAX_UNBOUNDED: the full 0\u201390\u00b0 grazing span",
    "c_low": 1400.0,
    "c_low_origin": "min(1400, min(env.ssp))",
+   "interp_ssp": "linear",
    "knobs": {
     "c_high": null,
     "c_low": null,
@@ -118,7 +121,6 @@
   "frequencies": [
    100.0
   ],
-  "mode": "reflection",
   "model": "Bounce",
   "notes": [],
   "output": {
@@ -128,6 +130,7 @@
    "result_type": "ReflectionCoefficient",
    "unit": null
   },
+  "run_mode": "reflection",
   "source_depths": [
    50.0
   ],
@@ -150,6 +153,7 @@
    "c_high_origin": "1.05 \u00d7 max(env.ssp, half-space sound speed)",
    "c_low_origin": "0.0: KRAKEN computes cLow (a fluid problem)",
    "evaluated_depths": null,
+   "interp_ssp": "linear",
    "knobs": {
     "backend": null,
     "c_high": null,
@@ -164,8 +168,7 @@
     "n_modes": null,
     "n_segments": null,
     "range_offsets": null,
-    "rmax": null,
-    "top_reflection_file": null
+    "rmax": null
    },
    "launches": [
     {
@@ -346,7 +349,6 @@
   "frequencies": [
    100.0
   ],
-  "mode": "coherent_tl",
   "model": "Kraken",
   "notes": [],
   "output": {
@@ -356,6 +358,7 @@
    "result_type": "Field",
    "unit": "Pa"
   },
+  "run_mode": "coherent_tl",
   "source_depths": [
    50.0
   ],
@@ -378,7 +381,7 @@
    "c_low": 1350.0,
    "c_low_origin": "0.9 \u00d7 1500 m/s, the water \u2014 the slowest speed of every medium (scooter.f90:193-259)",
    "deep_noise_level_dB": 0.0,
-   "deep_source_depth": 50.0,
+   "deep_source_depth": null,
    "discrete_sources": [],
    "frequency_sweep": [
     100.0,
@@ -441,7 +444,6 @@
   "frequencies": [
    100.0
   ],
-  "mode": "covariance",
   "model": "OASN",
   "notes": [],
   "output": {
@@ -451,6 +453,7 @@
    "result_type": "Covariance",
    "unit": null
   },
+  "run_mode": "covariance",
   "source_depths": [
    50.0
   ],
@@ -512,7 +515,6 @@
   "frequencies": [
    100.00000223517424
   ],
-  "mode": "coherent_tl",
   "model": "OASP",
   "notes": [],
   "output": {
@@ -522,6 +524,7 @@
    "result_type": "Field",
    "unit": "Pa"
   },
+  "run_mode": "coherent_tl",
   "source_depths": [
    50.0
   ],
@@ -749,7 +752,6 @@
   "frequencies": [
    100.0
   ],
-  "mode": "reflection",
   "model": "OASR",
   "notes": [],
   "output": {
@@ -759,6 +761,7 @@
    "result_type": "ReflectionCoefficient",
    "unit": null
   },
+  "run_mode": "reflection",
   "source_depths": [
    50.0
   ],
@@ -839,7 +842,6 @@
     "frequencies": [
      100.0
     ],
-    "mode": "coherent_tl",
     "model": "OAST",
     "notes": [],
     "output": {
@@ -849,6 +851,7 @@
      "result_type": "Field",
      "unit": "dB"
     },
+    "run_mode": "coherent_tl",
     "source_depths": [
      50.0
     ],
@@ -871,7 +874,6 @@
   "frequencies": [
    100.0
   ],
-  "mode": "reverberation",
   "model": "OASS",
   "notes": [],
   "output": {
@@ -881,6 +883,7 @@
    "result_type": "Field",
    "unit": "dB"
   },
+  "run_mode": "reverberation",
   "source_depths": [
    50.0
   ],
@@ -1225,7 +1228,6 @@
      246.09373831117466,
      248.0468632184062
     ],
-    "mode": "broadband",
     "model": "OASP",
     "notes": [],
     "output": {
@@ -1235,6 +1237,7 @@
      "result_type": "Field",
      "unit": "Pa"
     },
+    "run_mode": "broadband",
     "source_depths": [
      50.0
     ],
@@ -1399,7 +1402,6 @@
    246.09373831117466,
    248.0468632184062
   ],
-  "mode": "broadband",
   "model": "OASSP",
   "notes": [],
   "output": {
@@ -1409,6 +1411,7 @@
    "result_type": "Field",
    "unit": "Pa"
   },
+  "run_mode": "broadband",
   "source_depths": [
    50.0
   ],
@@ -1464,7 +1467,6 @@
   "frequencies": [
    100.0
   ],
-  "mode": "coherent_tl",
   "model": "OAST",
   "notes": [],
   "output": {
@@ -1474,6 +1476,7 @@
    "result_type": "Field",
    "unit": "dB"
   },
+  "run_mode": "coherent_tl",
   "source_depths": [
    50.0
   ],
@@ -1500,13 +1503,21 @@
    "fc": 100.0,
    "grids": [
     {
+     "absorber_attenuation": [
+      10.0
+     ],
      "dr": 114.68064419572752,
      "dz": 1.0075566750629723,
      "frequency": 100.0,
      "n_depth_points": 494,
+     "n_sediment_points": 1000,
+     "n_stability": 1,
      "ndr": null,
+     "rams_rotation": null,
      "rams_rotation_angle_deg": null,
      "rmax_march": null,
+     "search_accuracy": 0.001,
+     "search_angle_max_deg": 30.0,
      "zmax": 496.72544080604536,
      "zmplt": null,
      "zr_line": null
@@ -1548,7 +1559,6 @@
   "frequencies": [
    100.0
   ],
-  "mode": "coherent_tl",
   "model": "RAM",
   "notes": [],
   "output": {
@@ -1558,6 +1568,7 @@
    "result_type": "Field",
    "unit": "Pa"
   },
+  "run_mode": "coherent_tl",
   "source_depths": [
    50.0
   ],
@@ -1580,6 +1591,7 @@
    "c_low": 1350.0,
    "c_low_origin": "0.9 \u00d7 1500 m/s, the water \u2014 the slowest speed of every medium (scooter.f90:193-259)",
    "deck_max_frequency": 100.0,
+   "interp_ssp": "linear",
    "knobs": {
     "c_high": null,
     "c_low": null,
@@ -1604,7 +1616,6 @@
   "frequencies": [
    100.0
   ],
-  "mode": "coherent_tl",
   "model": "Scooter",
   "notes": [],
   "output": {
@@ -1614,6 +1625,7 @@
    "result_type": "Field",
    "unit": "Pa"
   },
+  "run_mode": "coherent_tl",
   "source_depths": [
    50.0
   ],
@@ -1635,19 +1647,26 @@
    "c_high_origin": "unbounded (1e+07 m/s): k_min = 0, every phase speed (Jensen et al., Computational Ocean Acoustics, ch. 4 App. 1)",
    "c_low": 1350.0,
    "c_low_origin": "0.9 \u00d7 1500 m/s, the water \u2014 the slowest speed of every medium (scooter.f90:193-259)",
+   "consistent_mass": 0.0,
+   "convection_velocity": 0.0,
    "courant_factor": 0.999,
    "deck_frequency": 100.0,
    "freq_max": 300.0,
    "freq_max_origin": "[0, 3 \u00d7 source.frequencies[0]], the canned 'P' pulse's spectral support (tslib/cans.f90)",
    "freq_min": 0.0,
    "freq_min_origin": "[0, 3 \u00d7 source.frequencies[0]], the canned 'P' pulse's spectral support (tslib/cans.f90)",
+   "implicitness": 0.0,
+   "interp_ssp": "linear",
    "knobs": {
     "c_high": null,
     "c_low": null,
     "collapse": null,
+    "consistent_mass": null,
+    "convection_velocity": null,
     "courant_factor": 0.999,
     "freq_max": null,
     "freq_min": null,
+    "implicitness": null,
     "interp_ssp": null,
     "march_start": -0.1,
     "max_launches": null,
@@ -1678,12 +1697,12 @@
    "sts_rows": 0,
    "sts_samples": 0,
    "time_max": 0.6666666666666666,
-   "time_max_origin": "2.5 \u00d7 the direct travel time to the farthest receiver at the slowest SSP speed"
+   "time_max_origin": "2.5 \u00d7 the direct travel time to the farthest receiver at the slowest SSP speed",
+   "window_sound_speed": 1500.0
   },
   "frequencies": [
    100.0
   ],
-  "mode": "time_series",
   "model": "SPARC",
   "notes": [],
   "output": {
@@ -1693,6 +1712,7 @@
    "result_type": "Field",
    "unit": "Pa"
   },
+  "run_mode": "time_series",
   "source_depths": [
    50.0
   ],
@@ -1701,6 +1721,7 @@
   "source_weights": null,
   "time": {
    "output_duration": null,
+   "output_duration_origin": null,
    "sample_rate": null,
    "source_waveform": null,
    "t_start": null

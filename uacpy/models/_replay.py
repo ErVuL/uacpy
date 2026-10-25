@@ -59,7 +59,7 @@ def model_from_run_settings(cls, run_settings):
             f"{cls.__name__}.",
             remediation=f"Call {target.__name__}.from_run_settings(...).")
     params = [name for name, _ in _collect_init_params(target)
-              if name not in target._HOST_KNOBS]
+              if name not in target._unrecorded_knobs()]
     unknown = sorted(set(engine.knobs) - set(params))
     if unknown:
         hints = [f"{name!r} (did you mean {close[0]!r}?)"
@@ -124,6 +124,5 @@ def check_recorded_per_launch(model, engine) -> None:
         if new != old:
             warnings.warn(
                 f"{model.model_name}: the recorded {name} {old} is "
-                f"re-derived as {new} — the rule that derives it changed "
-                f"since the record was written. The run uses {new}.",
+                f"re-derived as {new} on this call. The run uses {new}.",
                 ProvenanceWarning, skip_file_prefixes=USER_FRAME_SKIP)

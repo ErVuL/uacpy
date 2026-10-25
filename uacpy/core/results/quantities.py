@@ -31,15 +31,6 @@ give the -10*log10 on that intensity. The leading minus makes it a LOSS: a
 larger value is a weaker scattered field, and RL = SL - this; uacpy's reader
 applies no sign change. Not transmission loss, though, so it does not compare
 against a TL field.
-
-REVRAN's block at oassun26.f:633-638 is byte-identical arithmetic and is NOT
-this: it accumulates a cross-range covariance and writes CFF(1,1), while
-REVINT writes CFFs, the array unoass21.f:38 equivalences to the XS that
-PLTLOS plots into the .plt uacpy reads. Option 'r' reaches REVINT; REVRAN
-belongs to the capital-'C' CCONTU contour branch (unoass21.f:626-628). OASES
-option letters are case-sensitive: lowercase 'c' sets ICONTU, the
-depth-integrand contours (unoass21.f:602-604), which reach neither routine.
-Cite REVINT.
 """
 
 from __future__ import annotations
@@ -76,12 +67,12 @@ QUANTITIES: Mapping[str, Quantity] = {
         # (complex narrowband, H(f), or a real time trace) and dB, which
         # *is* transmission loss. They are one quantity, which is why a RAM
         # TL field and a Kraken complex field share a colour scale. Pa·s is
-        # the spectrum of a received pressure trace
-        # (Field.to_transfer_function of p(t)): the source spectrum S(f)
-        # times H(f), a density in Pa per hertz, captioned for what it is so
-        # it is not read as a model's H(f).
+        # the received spectrum, the transform of a received pressure trace
+        # (Field.to_transfer_function of p(t)): source spectrum × channel
+        # transfer function, a density in Pa per hertz, captioned for what
+        # it is so it is not read as a model's H(f).
         Quantity('pressure', {'Pa': 'Pressure (Pa)', 'dB': 'TL (dB)',
-                              'Pa·s': 'S·H (Pa·s)'}),
+                              'Pa·s': 'Received spectrum (Pa·s)'}),
         # A loss, not a level: OASES writes -10·log10 E[|p_scat|²], so the
         # axis rises as the scattered field weakens. Labelled for what the
         # numbers are, since the plot is where the direction is read off.
@@ -92,7 +83,7 @@ QUANTITIES: Mapping[str, Quantity] = {
         # would measure. Its own quantity and NOT a loss, so it reads upward
         # on a 1-D cut and is never captioned "TL (dB)" — the reference is
         # the source's, not the unit source at 1 m a TL is quoted against.
-        Quantity('level', {'dB': 'Level (dB re 1 µPa)'}),
+        Quantity('level', {'dB': 'Level (dB re 1 µPa²)'}),
         # A signed RESIDUAL between two dB fields, not a level and not a loss:
         # zero means the two agree, and the sign says which way they differ.
         # It exists so a difference stops inheriting 'pressure', which would
@@ -115,16 +106,17 @@ QUANTITIES: Mapping[str, Quantity] = {
         # energy flux density numerator (sect. 3.2.1.5), ISO 18405's sound
         # exposure. Its own quantity because a pulse's currency is energy,
         # not pressure: a level in dB re 1 µPa²·s answers a different
-        # question from a level in dB re 1 µPa, and the two references must
+        # question from a level in dB re 1 µPa², and the two references must
         # never share a colorbar. A LEVEL, so more of it is more.
         Quantity('sound_exposure', {'dB': 'SEL (dB re 1 µPa²·s)'}),
         # The other half of the impulsive dual metric: "frequency-weighted
         # SEL and unweighted peak sound pressure level", either exceeding
-        # its criterion being sufficient (Southall et al. 2019). Its own
+        # its criterion being sufficient (Southall et al. 2019, abstract
+        # and "Introduction and Overview"). Its own
         # quantity and not 'level', because a peak map and a mean-square
-        # received-level map are both dB re 1 µPa and are not the same
+        # received-level map are both dB re 1 µPa² and are not the same
         # reading of the same field. A LEVEL, so more of it is more.
-        Quantity('peak_pressure', {'dB': 'Peak SPL (dB re 1 µPa)'}),
+        Quantity('peak_pressure', {'dB': 'Peak SPL (dB re 1 µPa²)'}),
         # The band-limited impulse response Field.impulse_response returns
         # (and Field.to_time_trace with no waveform): sum H(f) e^{2πift} Δf, a
         # pressure ratio re a unit source at 1 m times hertz, so per second.
@@ -143,6 +135,16 @@ QUANTITIES: Mapping[str, Quantity] = {
 #: declaration: ``uacpy.visualization`` asks :func:`is_loss` for the axis
 #: direction rather than keeping a copy, so a new kind is added here once and
 #: every consumer follows.
+#
+# The reverberation entry rests on REVINT (module docstring). REVRAN's block
+# at oassun26.f:633-638 is byte-identical arithmetic and is NOT the routine
+# behind the data: it accumulates a cross-range covariance and writes
+# CFF(1,1), while REVINT writes CFFs, the array unoass21.f:38 equivalences to
+# the XS that PLTLOS plots into the .plt uacpy reads. Option 'r' reaches
+# REVINT; REVRAN belongs to the capital-'C' CCONTU contour branch
+# (unoass21.f:626-628). OASES option letters are case-sensitive: lowercase
+# 'c' sets ICONTU, the depth-integrand contours (unoass21.f:602-604), which
+# reach neither routine.
 LOSS_KINDS = ('pressure', 'reverberation')
 
 
@@ -173,7 +175,7 @@ def quantity(kind: str) -> Quantity:
 #: The Field records the squared reference (``Field.reference``).
 _PRESSURE_REFERENCED_LABELS: Mapping[str, str] = MappingProxyType({
     'sound_exposure': 'SEL (dB re ({})²·s)',
-    'peak_pressure': 'Peak SPL (dB re {})',
+    'peak_pressure': 'Peak SPL (dB re ({})²)',
 })
 
 
@@ -203,15 +205,15 @@ def label(kind: str, unit: str, *, reference=None) -> str:
 
 
 #: The unit of each coordinate name a result uses, what the CF ``units``
-#: attribute of that exported axis says: SI, unsuffixed, angles in degrees
-#: as every angle axis in the package is stored. A name outside the table
+#: attribute of that exported axis says: SI axes unsuffixed, degree angles
+#: named with ``_deg`` as every non-SI unit is. A name outside the table
 #: (an element index, a mode number) is unitless and written without one.
 COORDINATE_UNITS: Mapping[str, str] = MappingProxyType({
     'depth': 'm', 'range': 'm', 'source_depth': 'm',
     'receiver_depth': 'm', 'receiver_range': 'm',
     'x': 'm', 'y': 'm', 'z': 'm', 'along': 'm', 'position': 'm',
     'frequency': 'Hz', 'time': 's',
-    'angle': 'deg', 'bearing': 'deg',
+    'angle_deg': 'deg', 'bearing_deg': 'deg',
     'phase_speed': 'm/s', 'wavenumber': 'rad/m',
 })
 

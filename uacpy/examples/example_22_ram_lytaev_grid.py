@@ -25,8 +25,7 @@ env = uacpy.Environment(
     name='pekeris-100hz',
     bathymetry=100.0,
     ssp=1500.0,
-    bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                    sound_speed=1700.0, density=1.7,
+    bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.7,
                                     attenuation=0.5),
 )
 source = uacpy.Source(depths=25.0, frequencies=100.0)

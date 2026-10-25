@@ -24,6 +24,7 @@ branch on it, and a fixture tagged ``TIME_DOMAIN_NATIVE`` would exercise
 a different code path.
 """
 
+import re
 import warnings
 
 import numpy as np
@@ -152,13 +153,8 @@ class TestResolveTimeSeriesFrequencies:
         assert band.frequencies.size > 1
         assert 'auto-derived' in band.notice
 
-    @pytest.mark.requires_binary  # constructs Kraken (resolves its binary)
-    @pytest.mark.parametrize('source_freqs, expected', [
-        (100.0, (10.0, 280.0, 28)),
-        (np.arange(60.0, 140.5, 0.5), (60.0, 140.0, 161)),
-    ])
-    def test_a_model_time_series_run_marches_the_source_band(
-            self, source_freqs, expected):
+    @staticmethod
+    def _kraken_time_series_settings(source_freqs):
         from uacpy.acoustic_signal import lfm_chirp
         from uacpy.models import Kraken
         _, pulse = lfm_chirp(80.0, 120.0, 0.1, sample_rate=1000.0)
@@ -167,11 +163,40 @@ class TestResolveTimeSeriesFrequencies:
         receiver = uacpy.Receiver(depths=50.0, ranges=3000.0)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            settings = Kraken().run_settings(
+            return Kraken().run_settings(
                 env, source, receiver, run_mode=RunMode.TIME_SERIES,
                 source_waveform=pulse, sample_rate=1000.0)
+
+    @pytest.mark.requires_binary  # constructs Kraken (resolves its binary)
+    def test_a_model_time_series_run_marches_the_source_band(self):
+        settings = self._kraken_time_series_settings(
+            np.arange(60.0, 140.5, 0.5))
         freqs = settings.frequencies
-        assert (freqs[0], freqs[-1], freqs.size) == expected
+        assert (freqs[0], freqs[-1], freqs.size) == (60.0, 140.0, 161)
+
+    @pytest.mark.requires_binary  # constructs Kraken (resolves its binary)
+    def test_a_one_frequency_run_marches_thrice_its_arrivals_record(self):
+        """Unset ``output_duration``: the 0.1 s chirp is padded to three
+        times (``ARRIVALS_RECORD_FACTOR``, uacpy guidance) the record that
+        holds 3 km at the slowest speed (1500 m/s) plus the pulse, from a
+        tenth of that record before 3 km at the fastest (the sand's
+        1650 m/s), so ``0.9·bound`` is that window (JKPS sect. 8.2.1.3); the
+        grid holds the record to one sample. The pulse alone would give
+        Δf = 10 Hz, a 0.1 s record."""
+        from uacpy.models._band import ESTIMATED_RECORD_ORIGIN
+        settings = self._kraken_time_series_settings(100.0)
+        freqs = settings.frequencies
+        record = 1.0 / float(freqs[1] - freqs[0])
+        window = 3000.0 / 1500.0 + 0.1 - 3000.0 / 1650.0
+        bound = window / 0.9
+        # The bound's lead is the tenth of it, not four inverse bandwidths
+        # (record_lead).
+        assert 4.0 / float(np.ptp(freqs)) < 0.1 * bound
+        assert settings.time.output_duration == pytest.approx(
+            3.0 * bound, rel=1e-9)
+        assert settings.time.output_duration_origin == ESTIMATED_RECORD_ORIGIN
+        assert record >= 3.0 * bound
+        assert record - 1e-3 < 3.0 * bound
 
     def test_derives_from_waveform_spectrum_with_a_notice(self):
         from uacpy.models._band import time_series_band
@@ -243,6 +268,20 @@ class TestARecordingPassedAsThePulseIsNoticed:
         assert 'shorter output_duration=' in notice
         assert 'convolving' not in notice
 
+    def test_an_estimated_record_is_named_as_the_estimate(self):
+        """Padded to the record estimated from the inputs (no
+        ``output_duration=`` passed), the note names the estimate and leaves
+        the head to the estimate's own notice it is appended to."""
+        from uacpy.models._band import time_series_band
+        wf, fs = self._noise(1.0)
+        wf = np.concatenate([wf, np.zeros(int(9.0 * fs))])
+        notice = time_series_band(wf, fs, model_name='Scooter',
+                                  record_chosen=True,
+                                  record_estimated=True).notice
+        assert ('record (the source waveform zero-padded to the record '
+                'estimated from the inputs)') in notice
+        assert not notice.startswith('Scooter.run')
+
     @pytest.mark.parametrize('signal_s, shorter', [(9.0, True), (10.0, False)])
     def test_output_duration_is_advised_only_while_it_can_help(
             self, signal_s, shorter):
@@ -264,7 +303,9 @@ class TestARecordingPassedAsThePulseIsNoticed:
         trace with the derived grid, so no solve count is named for it;
         Scooter, which solves each bin, runs the same grid and names it."""
         wf, fs = self._noise(12.0)
-        env = uacpy.Environment(bathymetry=100.0, ssp=1500.0, bottom='sand')
+        env = uacpy.Environment(
+            bathymetry=100.0, ssp=1500.0,
+            bottom=BoundaryProperties.from_preset('sand', elastic=False))
         src = uacpy.Source(depths=30.0, frequencies=1500.0)
         rcv = uacpy.Receiver(depths=[60.0], ranges=[1000.0])
         call = dict(run_mode=RunMode.TIME_SERIES, source_waveform=wf,
@@ -330,8 +371,292 @@ class TestTheRecordOpensJustBeforeTheFirstArrival:
         assert len(messages) == (1 if warns else 0)
 
 
+class TestAnUnsetRecordHoldsTheArrivals:
+    """``arrivals_record``: the shortest record, placed as the synthesis
+    places it (``record_lead`` before ``r_min / c_max``, never before
+    emission), that reaches ``r_max / c_min`` plus the pulse (Jensen et al.,
+    sect. 8.2.1.3, eq. 8.15). The lead has three regimes — a tenth of the
+    record, four inverse bandwidths, half the record — each pinned on a
+    closed form, with the record one part in 10⁶ shorter falling short."""
+
+    @staticmethod
+    def _record(ranges, pulse, bandwidth, **kw):
+        from uacpy.models._band import arrivals_record
+        return arrivals_record(ranges, pulse, bandwidth, c_max=1650.0,
+                               c_min=1500.0, **kw)
+
+    def test_a_wide_band_leads_by_a_tenth_of_the_record(self):
+        first, last = 3000.0 / 1650.0, 5000.0 / 1500.0 + 0.004
+        rec = self._record([5000.0, 3000.0], 0.004, 2700.0)
+        assert rec.duration == pytest.approx((last - first) / 0.9, rel=1e-9)
+        assert rec.start == pytest.approx(first - 0.1 * rec.duration,
+                                          rel=1e-9)
+        assert rec.end == pytest.approx(last, rel=1e-9)
+        shorter = rec.duration * (1.0 - 1e-6)
+        assert (first - 0.1 * shorter) + shorter < last
+        assert (rec.r_min, rec.r_max, rec.start_pinned) == (3000.0, 5000.0,
+                                                            False)
+
+    def test_the_estimated_record_is_three_times_the_bound(self):
+        first, last = 3000.0 / 1650.0, 5000.0 / 1500.0 + 0.004
+        rec = self._record([5000.0, 3000.0], 0.004, 2700.0)
+        assert rec.estimated_record == pytest.approx(
+            3.0 * (last - first) / 0.9, rel=1e-9)
+
+    @pytest.mark.parametrize('r, expected', [
+        # D = 2.05 - 3000/1650 = 0.2318 s > 4/B = 0.1 s: lead 4/B.
+        (3000.0, lambda d: d + 0.1),
+        # D = 0.7167 - 1000/1650 = 0.1106 s: lead 4/B while T ≥ 0.2 s.
+        (1000.0, lambda d: d + 0.1),
+        # D = 0.0533 s ≤ 4/B: lead half the record.
+        (100.0, lambda d: 2.0 * d)])
+    def test_a_narrow_band_leads_by_its_onset(self, r, expected):
+        first, last = r / 1650.0, r / 1500.0 + 0.05
+        rec = self._record([r], 0.05, 40.0)
+        assert rec.start > 0.0
+        assert rec.duration == pytest.approx(expected(last - first),
+                                             rel=1e-9)
+        assert rec.end == pytest.approx(last, rel=1e-9)
+
+    def test_a_record_that_would_open_before_emission_starts_at_zero(self):
+        last = 10.0 / 1500.0 + 0.1
+        rec = self._record([10.0], 0.1, 2700.0)
+        assert rec.start == 0.0
+        assert rec.duration == pytest.approx(last, rel=1e-9)
+
+    def test_a_pinned_start_opens_it_there(self):
+        last = 3000.0 / 1500.0 + 0.004
+        rec = self._record([3000.0], 0.004, 2700.0, t_start=1.0)
+        assert (rec.start, rec.start_pinned) == (1.0, True)
+        assert rec.duration == pytest.approx(last - 1.0, rel=1e-12)
+
+    @pytest.mark.parametrize('ranges, t_start', [
+        ([], None), ([3000.0], 2.5)])
+    def test_no_record_without_a_range_or_after_the_last_arrival(
+            self, ranges, t_start):
+        assert self._record(ranges, 0.004, 2700.0, t_start=t_start) is None
+
+    @pytest.mark.requires_binary  # constructs RAM (resolves its binary)
+    @pytest.mark.parametrize('pinned', [None, 0.5])
+    def test_a_pinned_ram_record_duration_is_the_record(self, pinned):
+        """``RAM(record_duration=)`` is the T of the sweep a band run marches,
+        so the run sizes no record of its own; unpinned, it does."""
+        from uacpy.models import RAM
+        t = np.arange(64) / 2000.0
+        pulse = np.hanning(64) * np.sin(2 * np.pi * 200.0 * t)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            settings = RAM(record_duration=pinned).run_settings(
+                uacpy.Environment(bathymetry=100.0, ssp=1500.0,
+                                  bottom=BoundaryProperties.from_preset(
+                                      'sand', elastic=False)),
+                uacpy.Source(depths=30.0, frequencies=200.0),
+                uacpy.Receiver(depths=[50.0], ranges=[2000.0]),
+                run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
+                sample_rate=2000.0)
+        assert (settings.time.output_duration is None) is (pinned is not None)
+
+
+@pytest.mark.requires_binary
+class TestAnUnsetRecordIsEstimatedAndRunOnce:
+    """``output_duration`` unset on an IFFT engine: the record is
+    ``ARRIVALS_RECORD_FACTOR`` = 3 times the one that holds the arrivals the
+    inputs bound (uacpy guidance: one run on it held the response in 58 of
+    63 measured cases) and the engine runs once on it. Where it is short —
+    Jensen et al., sect. 8.2.1.3, find the window at short range "by trial
+    and error" — the fold warning measured on the trace names a longer
+    ``output_duration``; a caller's record is passed as given."""
+
+    @staticmethod
+    def _ricker(fs=1000.0):
+        t = np.arange(100) / fs - 0.05
+        a = (np.pi * 50.0 * t) ** 2
+        return (1.0 - 2.0 * a) * np.exp(-a)
+
+    def _run(self, **run):
+        """Kraken at 1 km over a 1700 m/s seabed, the 50 Hz Ricker: the
+        estimate is 0.628 s (87 bins)."""
+        from uacpy.models import Kraken
+        env = uacpy.Environment(
+            bathymetry=100.0, ssp=C_WATER,
+            bottom=BoundaryProperties(acoustic_type='half-space',
+                                      sound_speed=1700.0, density=1.5,
+                                      attenuation=1.0))
+        call = (env, uacpy.Source(depths=50.0, frequencies=50.0),
+                uacpy.Receiver(depths=[30.0], ranges=[1000.0]))
+        kw = dict(run_mode=RunMode.TIME_SERIES, source_waveform=self._ricker(),
+                  sample_rate=1000.0, **run)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            estimate = Kraken(verbose=False).run_settings(
+                *call, run_mode=RunMode.TIME_SERIES,
+                source_waveform=self._ricker(),
+                sample_rate=1000.0).time.output_duration
+        with recorded_warnings() as caught:
+            result = Kraken(verbose=False).run(*call, **kw)
+        return estimate, result, [str(w.message) for w in caught]
+
+    def test_a_short_estimate_is_run_once_and_names_a_longer_record(
+            self, monkeypatch):
+        """1 km in 1000 m of water over sand (Scooter, 50 Hz Ricker), a
+        case the estimate does not hold (measured: p(t) at 68 % of its peak
+        over the end of the 0.45 s record): the engine runs once, and the
+        fold warning names twice the record."""
+        from uacpy.acoustic_signal import ricker_wavelet
+        from uacpy.models import Scooter
+        from uacpy.models._band import ESTIMATED_RECORD_ORIGIN
+        launched = []
+        run_engine = Scooter._run_engine
+
+        def counted(model, *args, **kwargs):
+            launched.append(1)
+            return run_engine(model, *args, **kwargs)
+
+        monkeypatch.setattr(Scooter, '_run_engine', counted)
+        env = uacpy.Environment(
+            bathymetry=1000.0, ssp=[(0.0, 1520.0), (50.0, 1518.0),
+                                    (300.0, 1495.0), (1000.0, 1485.0)],
+            bottom=BoundaryProperties.from_preset('sand', elastic=False))
+        fs = 400.0
+        with recorded_warnings() as caught:
+            result = Scooter(verbose=False).run(
+                env, uacpy.Source(depths=500.0, frequencies=50.0),
+                uacpy.Receiver(depths=[200.0, 500.0, 900.0],
+                               ranges=[1000.0]),
+                run_mode=RunMode.TIME_SERIES,
+                source_waveform=ricker_wavelet(np.arange(20) / fs, 50.0),
+                sample_rate=fs)
+        assert len(launched) == 1
+        assert (result.run_settings.time.output_duration_origin
+                == ESTIMATED_RECORD_ORIGIN)
+        f = result.run_settings.frequencies
+        record = 1.0 / float(f[1] - f[0])
+        folds = [str(w.message) for w in caught
+                 if 'folded back onto' in str(w.message)]
+        assert len(folds) == 1, folds
+        assert f"output_duration={2.0 * record:.4g}, twice the" in folds[0]
+
+    def test_an_estimate_that_holds_the_response_is_run_once(
+            self, monkeypatch):
+        from uacpy.models import Kraken
+        launched = []
+        run_engine = Kraken._run_engine
+
+        def counted(model, *args, **kwargs):
+            launched.append(1)
+            return run_engine(model, *args, **kwargs)
+
+        monkeypatch.setattr(Kraken, '_run_engine', counted)
+        estimate, result, said = self._run()
+        assert len(launched) == 1
+        assert result.run_settings.time.output_duration == estimate
+        assert result.run_settings.notes == ()
+        assert not [m for m in said if 'folded back onto' in m], said
+
+    def test_a_record_the_caller_set_is_the_record(self):
+        """``output_duration=0.2``, shorter than the 0.628 s estimate: the
+        run keeps it, records no estimate, and its fold warning names the
+        estimate (from the caller's grid's band: within 1 %)."""
+        estimate, kept, said = self._run(output_duration=0.2)
+        assert kept.run_settings.time.output_duration == 0.2
+        assert kept.run_settings.time.output_duration_origin is None
+        (fold,) = [m for m in said if 'folded back onto' in m]
+        named = re.search(r'output_duration=([0-9.]+), the record estimated '
+                          r'from the inputs when output_duration is unset',
+                          fold)
+        assert named and float(named.group(1)) == pytest.approx(
+            estimate, rel=0.01), fold
+
+    def test_the_remedy_names_the_estimate_only_beside_another_record(self):
+        """``record_lengths``: a run on its own estimate has no estimate to
+        name (its remedy is twice the record); beside a caller's 0.2 s
+        record the estimate is named."""
+        from uacpy.models import Kraken
+        from uacpy.models._extract import record_lengths
+        env = uacpy.Environment(
+            bathymetry=100.0, ssp=C_WATER,
+            bottom=BoundaryProperties(acoustic_type='half-space',
+                                      sound_speed=1700.0, density=1.5,
+                                      attenuation=1.0))
+        lengths = []
+        for run in ({}, dict(output_duration=0.2)):
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                settings = Kraken(verbose=False).run_settings(
+                    env, uacpy.Source(depths=50.0, frequencies=50.0),
+                    uacpy.Receiver(depths=[30.0], ranges=[1000.0]),
+                    run_mode=RunMode.TIME_SERIES,
+                    source_waveform=self._ricker(), sample_rate=1000.0,
+                    **run)
+            lengths.append((settings, record_lengths(settings, [1000.0])))
+        (estimated, own), (_chosen, beside) = lengths
+        f = estimated.frequencies
+        assert own == dict(record=1.0 / float(f[1] - f[0]),
+                           estimated_record=None)
+        assert beside['record'] == pytest.approx(0.2, rel=1e-9)
+        assert beside['estimated_record'] == pytest.approx(
+            estimated.time.output_duration, rel=0.01)
+
+    def test_an_estimated_grid_past_field_exe_runs_in_blocks(
+            self, monkeypatch):
+        """field.exe's MaxNfreq lowered under the estimate's 87 bins: the
+        band runs as two field.exe decks in the one run, to the trace of
+        one deck."""
+        from uacpy.models.kraken import _grid
+        estimate, whole, _said = self._run()
+        monkeypatch.setattr(_grid, '_FIELD_MAX_NFREQ', 50)
+        _estimate, split, said = self._run()
+        assert split.run_settings.time.output_duration == estimate
+        assert len(split.run_settings.engine.launches) == 2
+        assert any('2 field.exe passes' in m for m in said), said
+        np.testing.assert_array_equal(np.asarray(split.data),
+                                      np.asarray(whole.data))
+
+    def test_a_large_estimated_grid_names_the_estimate_as_its_padding(self):
+        """Kraken at 20 km, a 1 kHz Ricker at 8 kHz, ``output_duration``
+        unset: the estimated record derives 14207 bins, past the cost
+        threshold, and the run's notice says the waveform is zero-padded to
+        the record estimated from the inputs, under one head."""
+        from uacpy.acoustic_signal import ricker_wavelet
+        from uacpy.models import Kraken
+        fs = 8000.0
+        env = uacpy.Environment(
+            bathymetry=100.0, ssp=C_WATER,
+            bottom=BoundaryProperties(acoustic_type='half-space',
+                                      sound_speed=1700.0, density=1.5,
+                                      attenuation=1.0))
+        with recorded_warnings() as caught:
+            settings = Kraken(verbose=False).run_settings(
+                env, uacpy.Source(depths=50.0, frequencies=1000.0),
+                uacpy.Receiver(depths=[30.0], ranges=[20000.0]),
+                run_mode=RunMode.TIME_SERIES,
+                source_waveform=ricker_wavelet(
+                    np.arange(64) / fs - 0.004, 1000.0),
+                sample_rate=fs)
+        assert settings.frequencies.size > 10_000
+        padded = [str(w.message) for w in caught
+                  if 'zero-padded' in str(w.message)]
+        assert len(padded) == 1, padded
+        assert ('zero-padded to the record estimated from the inputs'
+                in padded[0])
+        assert padded[0].count('Kraken.run(run_mode=TIME_SERIES):') == 1
+
+    def test_the_preview_states_the_estimate(self):
+        from uacpy.models import Kraken
+        with recorded_warnings() as caught:
+            Kraken(verbose=False).run_settings(
+                uacpy.Environment(bathymetry=100.0, ssp=C_WATER),
+                uacpy.Source(depths=50.0, frequencies=50.0),
+                uacpy.Receiver(depths=[30.0], ranges=[1000.0]),
+                run_mode=RunMode.TIME_SERIES, source_waveform=self._ricker(),
+                sample_rate=1000.0)
+        assert any('3 times the record that holds the arrivals they bound'
+                   in str(w.message) and '58 of 63 measured cases'
+                   in str(w.message) for w in caught)
+
+
 class TestTheBandIsMeasuredOffTheRecordLattice:
-    """RA-WAVE-4: the band of a pulse is measured on the pulse zero-padded
+    """The band of a pulse is measured on the pulse zero-padded
     well past its length, then placed on the record's bins, and a pulse
     with a hard edge is limited to one -20 dB band-width beyond its -20 dB
     band (``log/fix-r2-models_scratch/b1_band_rules.out``)."""
@@ -831,11 +1156,13 @@ class TestToTimeTraceNamesItsReceiver:
 
 class TestSynthesisPhaseReferenceContract:
     """results.md §6: both synthesis methods refuse a
-    ``'time_domain_native'`` input (that payload is already p(t)) and tag
-    their own output ``'time_domain_native'``."""
+    ``'time_domain_native'`` spectrum that still carries a source spectrum
+    (a received spectrum, unit 'Pa·s') or a band window, take the bare
+    transform of an impulse response, and tag their own output
+    ``'time_domain_native'``."""
 
     @staticmethod
-    def _tf(phase_reference):
+    def _tf(phase_reference, **kwargs):
         from uacpy.core.results import Field
         freqs = np.linspace(100.0, 300.0, 21)
         return Field(
@@ -844,18 +1171,24 @@ class TestSynthesisPhaseReferenceContract:
                     'frequency': freqs},
             model='Synthetic', source_depths=np.array([25.0]),
             frequencies=freqs,
-            phase_reference=phase_reference,
+            phase_reference=phase_reference, **kwargs,
         )
 
-    def test_native_input_is_refused_by_both_entry_points(self):
+    def test_a_native_spectrum_carrying_a_source_or_window_is_refused(self):
         from uacpy.core.results import PhaseReference
-        tf = self._tf(PhaseReference.TIME_DOMAIN_NATIVE)
         wf = np.zeros(int(0.05 * FS))
         wf[: int(0.005 * FS)] = 1.0
-        with pytest.raises(ConfigurationError, match='time_domain_native'):
-            tf.to_time_trace(depth=25.0, range=100.0, sample_rate=FS)
-        with pytest.raises(ConfigurationError, match='time_domain_native'):
-            tf.synthesize_time_series(source_waveform=wf, sample_rate=FS)
+        for carried, match in (({'unit': 'Pa·s'}, 'received spectrum'),
+                               ({'synthesis_window': 'hann'},
+                                "'hann' band window")):
+            tf = self._tf(PhaseReference.TIME_DOMAIN_NATIVE, **carried)
+            with pytest.raises(ConfigurationError, match=match):
+                tf.to_time_trace(depth=25.0, range=100.0, sample_rate=FS)
+            with pytest.raises(ConfigurationError, match=match):
+                tf.synthesize_time_series(source_waveform=wf, sample_rate=FS)
+        bare = self._tf(PhaseReference.TIME_DOMAIN_NATIVE)
+        assert bare.to_time_trace(depth=25.0, range=100.0,
+                                  sample_rate=FS).kind == 'impulse_response'
 
     def test_output_is_tagged_time_domain_native(self):
         from uacpy.core.results import PhaseReference
@@ -1000,7 +1333,7 @@ class TestSynthesisErrorsNameTheEntryPoint:
         )
 
     @pytest.mark.parametrize('call, who', [
-        (lambda H: H.impulse_response(1000.0), 'Field.impulse_response'),
+        (lambda H: H.impulse_response(sample_rate=1000.0), 'Field.impulse_response'),
         (lambda H: H.to_time_trace(depth=20.0, range=1000.0,
                                    sample_rate=1000.0),
          'Field.to_time_trace')])
@@ -1164,6 +1497,94 @@ class TestACircularRecordRingingAtItsEndWarns:
                      coords={'depth': np.array([50.0]),
                              'range': np.array([1000.0]), 'time': time})
 
+    @pytest.mark.parametrize('n, stated, said', [
+        (254, 0.42386554621851263, True),   # OASP's ladder: 0.635 s
+        (170, 0.42386554621851263, False),  # Kraken: the stated record
+        (201, 0.5004, False),               # rounded up to whole samples
+    ])
+    def test_a_trace_off_the_stated_record_is_said(self, n, stated, said):
+        """An engine that returns its own frequency ladder (OASP, OASSP)
+        synthesises a record 1/Δf long; the notice names it when it is more
+        than a sample off ``run_settings.time.output_duration``."""
+        from types import SimpleNamespace
+        from uacpy.models._extract import warn_if_ladder_changed_the_record
+        trace = SimpleNamespace(coords={'time': np.arange(n) / 400.0})
+        time = SimpleNamespace(output_duration=stated, sample_rate=400.0,
+                               output_duration_origin=None)
+        with recorded_warnings() as caught:
+            warn_if_ladder_changed_the_record('OASP', trace, time)
+        texts = [str(w.message) for w in caught]
+        assert bool(texts) is said
+        if said:
+            assert 'the trace is 254 samples, 0.635 s' in texts[0]
+            assert '(asked for)' in texts[0]
+
+    @pytest.mark.parametrize('record, estimated_record, named', [
+        (0.34, 0.5, 'output_duration=0.5, the record estimated from the '
+                    'inputs when output_duration is unset, 3 times'),
+        (0.34, 0.3, 'output_duration=0.68, twice the 0.34 s record'),
+        (0.34, None, 'output_duration=0.68, twice the 0.34 s record'),
+        (None, None, '(a longer output_duration=; or')])
+    def test_the_remedy_names_the_record_to_pass(self, record, estimated_record,
+                                                 named):
+        """The record an unset ``output_duration`` gets when it is longer
+        than the record; else twice the record (JKPS sect. 8.2.1.3: the
+        window is increased until the trace stops changing)."""
+        from uacpy.models._extract import warn_if_circular_record_rings
+        with recorded_warnings() as caught:
+            warn_if_circular_record_rings(
+                'Scooter', self._trace(0.5), record=record,
+                estimated_record=estimated_record)
+        (message,) = [str(w.message) for w in caught]
+        assert named in message, message
+
+    @pytest.mark.parametrize('record_knob', ['n_time_samples', None])
+    def test_a_record_an_engine_knob_pins_names_that_knob(self, record_knob):
+        """A record an engine knob fixes (OASP's ``n_time_samples``) is not
+        changed by ``output_duration=``, so the remedy names the knob;
+        unpinned, it names the ``output_duration=`` to pass."""
+        from uacpy.models._extract import warn_if_circular_record_rings
+        with recorded_warnings() as caught:
+            warn_if_circular_record_rings(
+                'OASP', self._trace(0.5), record=0.34, estimated_record=0.5,
+                record_knob=record_knob)
+        (message,) = [str(w.message) for w in caught]
+        if record_knob:
+            assert ('a larger n_time_samples, which fixes it whatever '
+                    'output_duration asks; twice it doubles the 0.34 s '
+                    'record') in message
+            assert 'output_duration=' not in message
+        else:
+            assert 'output_duration=0.5' in message
+            assert 'n_time_samples' not in message
+
+    @pytest.mark.requires_binary
+    def test_a_pinned_oasp_record_that_folds_names_n_time_samples(self):
+        """OASP's pinned ``n_time_samples`` fixes the record (NX·DT), so a
+        folding run's remedy names it, not ``output_duration=``: 64
+        samples at 400 Hz hold 0.16 s against arrivals out to 1.8 km."""
+        from uacpy.models import OASP
+        env = uacpy.Environment(
+            bathymetry=100.0, ssp=1500.0,
+            bottom=BoundaryProperties(acoustic_type='half-space',
+                                      sound_speed=1700.0, density=1.8,
+                                      attenuation=0.5))
+        t = np.arange(40) / 400.0
+        with recorded_warnings() as caught:
+            OASP(verbose=False, n_time_samples=64).run(
+                env, uacpy.Source(depths=50.0, frequencies=100.0),
+                uacpy.Receiver(depths=[50.0],
+                               ranges=[200.0, 1000.0, 1800.0]),
+                run_mode=RunMode.TIME_SERIES,
+                source_waveform=np.hanning(40) * np.sin(
+                    2 * np.pi * 100.0 * t),
+                sample_rate=400.0)
+        folds = [str(w.message) for w in caught
+                 if 'Lengthen the record' in str(w.message)]
+        assert len(folds) == 1, folds
+        assert 'a larger n_time_samples' in folds[0]
+        assert 'output_duration=' not in folds[0]
+
     @pytest.mark.parametrize('tail_level, warns', [
         (0.5, True), (0.1, True), (0.099, False), (0.01, False)])
     def test_the_tail_level_decides(self, tail_level, warns):
@@ -1249,12 +1670,17 @@ class TestACircularRecordRingingAtItsEndWarns:
     @pytest.mark.requires_binary
     @pytest.mark.parametrize('ranges', [[1000.0], [1000.0, 4000.0]])
     @pytest.mark.parametrize('engine', ['Scooter', 'Kraken', 'OASP'])
-    def test_a_derived_record_too_short_gives_one_fold_warning(
+    def test_an_unset_record_holds_the_arrivals_the_inputs_bound(
             self, engine, ranges):
-        # The pulse-derived 0.1 s record at 1 km: the band notice states the
-        # derived grid, and the fold — the record still ringing, ending
-        # before the slowest arrival and, over two ranges, shorter than
-        # their span — is said once, measured.
+        """``output_duration`` unset: the record, three times the bound,
+        opens before the nearest range at the fastest speed (1700 m/s) and
+        reaches past the farthest at the slowest (1500 m/s) plus the 0.1 s
+        pulse (JKPS sect. 8.2.1.3), so no fold finding of the record's
+        placement or of the range span is said; the band notice states the
+        record and its solves, and a fold
+        the trace still shows names the ``output_duration=`` to pass. The
+        pulse alone gives a 0.1 s record, which ends before r/c = 0.6667 s
+        at 1 km."""
         from uacpy.models import Kraken, OASP, Scooter
         env = uacpy.Environment(
             bathymetry=100.0, ssp=C_WATER,
@@ -1264,19 +1690,23 @@ class TestACircularRecordRingingAtItsEndWarns:
         model = {'Scooter': Scooter, 'Kraken': Kraken,
                  'OASP': OASP}[engine](verbose=False)
         with recorded_warnings() as caught:
-            model.run(env, uacpy.Source(depths=50.0, frequencies=50.0),
-                      uacpy.Receiver(depths=[30.0], ranges=ranges),
-                      run_mode=RunMode.TIME_SERIES,
-                      source_waveform=self._ricker(), sample_rate=1000.0)
-        folds = [str(w.message) for w in caught
-                 if 'fold' in str(w.message) or 'wrap' in str(w.message)]
-        assert len(folds) == 1, folds
-        assert ('the receiver range span (3000 m' in folds[0]) is (
-            len(ranges) == 2)
-        assert folds[0].startswith(f'{engine}.run(run_mode=TIME_SERIES): '
-                                   f'p(t) is still at')
-        assert 'ends before r/c = 0.6667 s' in folds[0]
-        assert any('auto-derived' in str(w.message) for w in caught)
+            trace = model.run(env, uacpy.Source(depths=50.0, frequencies=50.0),
+                              uacpy.Receiver(depths=[30.0], ranges=ranges),
+                              run_mode=RunMode.TIME_SERIES,
+                              source_waveform=self._ricker(),
+                              sample_rate=1000.0)
+        messages = [str(w.message) for w in caught]
+        assert any('no `output_duration=` passed, so the record is '
+                   'estimated from the inputs' in m and 'one solve each' in m
+                   for m in messages), messages
+        time = np.asarray(trace.coords['time'])
+        assert time[0] <= min(ranges) / 1700.0
+        assert time[-1] + 1e-3 >= max(ranges) / C_WATER + 0.1 - 1e-9
+        folds = [m for m in messages if 'folded back onto' in m
+                 or 'fold onto the record' in m or 'wrap' in m]
+        assert not [m for m in folds if 'ends before r/c' in m
+                    or 'receiver range span' in m], folds
+        assert all(re.search(r'output_duration=\d', m) for m in folds), folds
 
     @staticmethod
     def _ricker(fs=1000.0):
@@ -1586,8 +2016,13 @@ class TestSourceSpectrumAtArbitraryFrequencies:
             waveform_spectrum_at as _source_spectrum_at,
         )
         wf, fs = self._wf()
-        out = _source_spectrum_at(wf, fs, np.array([-10.0, fs, 2 * fs]))
+        out = _source_spectrum_at(wf, fs, np.array([-fs, fs, 2 * fs]))
         assert np.all(out == 0)
+        # Inside ±fs/2 a real waveform's negative frequency is not out of
+        # band: it is the conjugate of the positive one.
+        pair = _source_spectrum_at(wf, fs, np.array([-10.0, 10.0]))
+        assert pair[0] == pytest.approx(np.conj(pair[1]), rel=1e-12)
+        assert pair[0] != 0
 
     def test_chunking_does_not_change_the_result(self, monkeypatch):
         from uacpy.acoustic_signal import spectrum_at
@@ -1645,7 +2080,7 @@ def _outer_product_dtft(wf, fs, freqs):
     wf = np.asarray(wf, dtype=np.float64).ravel()
     freqs = np.atleast_1d(np.asarray(freqs, dtype=np.float64))
     out = np.zeros(freqs.size, dtype=np.complex128)
-    sel = np.flatnonzero((freqs >= 0.0) & (freqs <= 0.5 * fs))
+    sel = np.flatnonzero(np.abs(freqs) <= 0.5 * fs)
     if sel.size:
         phase = np.exp(-2j * np.pi * np.outer(
             freqs[sel], np.arange(wf.size, dtype=np.float64)) / fs)
@@ -1848,7 +2283,9 @@ class TestNarrowBandWindowDoesNotAnnihilate:
     """np.hanning(2) == [0, 0] and np.hanning(3) == [0, 1, 0], so tapering the
     *frequency* axis of a 2- or 3-bin band returns silence or a pure tone. The
     taper exists to soften the band edges; with no interior left there is
-    nothing to soften."""
+    nothing to soften — and a window the user set is theirs, so it is
+    refused naming the minimum rather than silently dropped; the default
+    (no taper) synthesises."""
 
     @staticmethod
     def _tf(n_freq):
@@ -1862,10 +2299,18 @@ class TestNarrowBandWindowDoesNotAnnihilate:
             sample_rate=2000.0, window='hann', t_start=0.0).data)
 
     @pytest.mark.parametrize('n_freq', [2, 3])
-    def test_degenerate_band_is_not_zeroed(self, n_freq):
-        with pytest.warns(UserWarning, match="too narrow to taper"):
-            y = self._trace(n_freq)
+    def test_a_set_window_on_a_degenerate_band_is_refused(self, n_freq):
+        with pytest.raises(ConfigurationError,
+                           match=r"window='hann' needs at least 4 samples"):
+            self._trace(n_freq)
+        y = np.asarray(self._tf(n_freq).to_time_trace(
+            sample_rate=2000.0, t_start=0.0).data)
         assert np.abs(y).max() > 0.0, "the whole band was multiplied by zero"
+
+    def test_a_set_window_on_four_bins_is_honoured(self):
+        """Four bins are the smallest span with an interior: the window is
+        applied, not refused."""
+        assert np.abs(self._trace(4)).max() > 0.0
 
     def test_wide_band_is_unaffected(self):
         import warnings as _w
@@ -1898,11 +2343,11 @@ def test_the_auto_derived_grid_says_how_long_a_record_it_bought():
 
 @pytest.mark.requires_binary  # runs a model
 def test_auto_derived_timeseries_grid_resolves_the_band():
-    """A 20 ms burst gives Delta f = 50 Hz, so its 400-600 Hz band derives
-    only 5 bins — too few for the frequency-axis taper to leave an interior,
-    which collapses the trace to a CW tone. The derived grid must carry
-    enough bins to represent an arrival: the envelope over the record is not
-    flat."""
+    """A 20 ms burst on a record of its own length (``output_duration=``)
+    gives Delta f = 50 Hz, so its 400-600 Hz band derives only 5 bins — too
+    few for the frequency-axis taper to leave an interior, which collapses
+    the trace to a CW tone. The derived grid must carry enough bins to
+    represent an arrival: the envelope over the record is not flat."""
     import warnings as _w
     from scipy.signal import hilbert
     from uacpy import (Environment, SoundSpeedProfile, BoundaryProperties,
@@ -1923,7 +2368,8 @@ def test_auto_derived_timeseries_grid_resolves_the_band():
         r = Kraken(timeout=300).run(
             env, Source(depths=50.0, frequencies=500.0),
             Receiver(depths=[100.0], ranges=[3000.0]),
-            run_mode=RunMode.TIME_SERIES, source_waveform=wf, sample_rate=fs)
+            run_mode=RunMode.TIME_SERIES, source_waveform=wf, sample_rate=fs,
+            output_duration=dur)
     y = np.real(np.asarray(r.data)).ravel()
     envelope = np.abs(hilbert(y))
     assert r.run_settings.frequencies.size >= 9
@@ -2413,7 +2859,7 @@ class TestWaveformSynthesisIsUnwindowedByDefault:
         calls = {
             'trace': lambda **kw: tf.to_time_trace(sample_rate=_WFS,
                                                    t_start=0.0, **kw),
-            'impulse': lambda **kw: tf.impulse_response(_WFS, t_start=0.0,
+            'impulse': lambda **kw: tf.impulse_response(sample_rate=_WFS, t_start=0.0,
                                                         **kw),
             'series': lambda **kw: tf.synthesize_time_series(
                 source_waveform=wf, sample_rate=_WFS, t_start=0.0, **kw)}
@@ -2568,7 +3014,7 @@ class TestBandEdgeRingingWarning:
 
 
 class TestEveryWaveformEntryPointAppliesTheOneRule:
-    """Decision 38: the same waveform is accepted or refused alike by every
+    """The same waveform is accepted or refused alike by every
     entry point that takes one — the five Field methods and the plain-array
     ``synthesize_time_series``."""
 
@@ -2713,7 +3159,7 @@ class TestNoModeBinsAreNamedAsSuch:
                                                sample_rate=2000.0),
             'series': lambda f: f.synthesize_time_series(
                 source_waveform=wf, sample_rate=2000.0),
-            'impulse': lambda f: f.impulse_response(2000.0),
+            'impulse': lambda f: f.impulse_response(sample_rate=2000.0),
             'sel': lambda f: f.sound_exposure_level(
                 source_waveform=wf, sample_rate=2000.0),
             'peak': lambda f: f.peak_sound_pressure_level(
@@ -2862,6 +3308,60 @@ class TestTransferFunctionRoundTripGrid:
     def test_an_offset_band_comes_back_on_its_own_grid_to_rounding(self):
         fb, err = self._round_trip(25.3)
         assert fb[0] == 25.3 and err < 1e-12
+
+    @staticmethod
+    def _two_path(f):
+        return (0.01 * np.exp(-2j * np.pi * f * 0.5)
+                + 0.005 * np.exp(-2j * np.pi * f * 0.52))
+
+    @pytest.mark.parametrize('route', ['to_time_trace', 'impulse_response'])
+    def test_a_field_built_without_an_identity_list_round_trips_on_its_axis(
+            self, route):
+        """A Field built from data and coords alone holds no identity
+        ``frequencies``; the trace carries the band synthesised (an offset
+        grid, so the record's rfft bins would be leaked values)."""
+        f = np.linspace(750.0, 1250.0, 128)
+        field = Field(data=self._two_path(f)[None, None, :],
+                      coords={'depth': np.array([10.0]),
+                              'range': np.array([750.0]), 'frequency': f},
+                      speeds=SoundSpeeds(water_max=1500.0))
+        assert field.frequencies is None
+        if route == 'to_time_trace':
+            trace = field.to_time_trace(depth=10.0, range=750.0,
+                                        sample_rate=8000.0, t_start=0.0)
+        else:
+            trace = field.impulse_response(sample_rate=8000.0, t_start=0.0)
+        np.testing.assert_array_equal(trace.frequencies, f)
+        back = trace.to_transfer_function()
+        fb = back.coords['frequency']
+        np.testing.assert_allclose(fb, f, rtol=0, atol=1e-9)
+        err = np.max(np.abs(back.data.reshape(-1, f.size)[0]
+                            - self._two_path(fb))) / 0.015
+        assert err < 1e-10
+
+    @pytest.mark.parametrize('sample_rate, warns', [
+        (8000.0, True), (8002.0, True), (9000.0, False)])
+    def test_a_rate_off_the_grids_multiples_warns_its_bins_are_leaked(
+            self, sample_rate, warns):
+        """At ``sample_rate/Δf`` not whole the record holds
+        ``ceil(sample_rate/Δf)`` samples, its rfft bins are not the grid's
+        lines, and the inverse says so; a whole multiple inverts exactly."""
+        f = np.arange(600.0, 1400.0 + 1e-9, 3.0)
+        field = Field(data=self._two_path(f)[None, None, :],
+                      coords={'depth': np.array([10.0]),
+                              'range': np.array([750.0]), 'frequency': f},
+                      speeds=SoundSpeeds(water_max=1500.0), frequencies=f)
+        trace = field.to_time_trace(depth=10.0, range=750.0,
+                                    sample_rate=sample_rate, t_start=0.0)
+        with recorded_warnings() as rec:
+            back = trace.to_transfer_function()
+        said = [str(w.message) for w in rec
+                if 'is not a whole number' in str(w.message)]
+        assert len(said) == int(warns)
+        on_grid = np.array_equal(back.coords['frequency'], f)
+        assert on_grid is not warns
+        if warns:
+            assert f"{sample_rate / 3.0:.6g}" in said[0]
 
 
 @pytest.mark.requires_binary
@@ -3018,7 +3518,7 @@ class TestTheReceivedSignalIsAtTheCallersRate:
 
 
 class TestTheImpulseResponseOfEveryCell:
-    """``Field.impulse_response(fs)`` is every cell's ``h(t)`` at exactly
+    """``Field.impulse_response(sample_rate=fs)`` is every cell's ``h(t)`` at exactly
     ``fs``; ``Field.apply`` convolves a waveform with it linearly. On a
     range grid each range has its own record on the reduced time
     ``t − r/c`` (JKPS eq. 8.15)."""
@@ -3040,7 +3540,7 @@ class TestTheImpulseResponseOfEveryCell:
 
     def test_each_range_is_on_the_one_reduced_axis(self):
         field, f, r = self._grid()
-        ir = field.impulse_response(4000.0)
+        ir = field.impulse_response(sample_rate=4000.0)
         assert ir.kind == 'impulse_response' and ir.unit == '1/s'
         assert ir.reduction_speed == self.C
         assert ir.data.shape == (1, 3, 2000) and ir.sample_rate == \
@@ -3051,7 +3551,7 @@ class TestTheImpulseResponseOfEveryCell:
 
     def test_it_is_the_taps_of_the_plain_function_times_fs(self):
         field, f, r = self._grid()
-        ir = field.impulse_response(4000.0, t_start=0.5)
+        ir = field.impulse_response(sample_rate=4000.0, t_start=0.5)
         _, taps = uacpy.acoustic_signal.impulse_response_from_transfer_function(
             field.data, frequencies=f, sample_rate=4000.0, t_start=0.5)
         assert ir.reduction_speed is None and ir.times[0] == 0.5
@@ -3067,7 +3567,7 @@ class TestTheImpulseResponseOfEveryCell:
         assert not level.is_complex and level.unit == 'dB'
         wf = np.hanning(40)
         calls = {
-            'impulse_response': lambda: level.impulse_response(4000.0),
+            'impulse_response': lambda: level.impulse_response(sample_rate=4000.0),
             'to_time_trace': lambda: level.to_time_trace(
                 range=1000.0, sample_rate=4000.0),
             'synthesize_time_series': lambda: level.synthesize_time_series(
@@ -3078,19 +3578,19 @@ class TestTheImpulseResponseOfEveryCell:
                                match=rf"^Field\.{name}: needs complex H\(f\)"):
                 call()
         # the complex field it came from still synthesises
-        assert field.impulse_response(4000.0).data.shape == (1, 3, 2000)
+        assert field.impulse_response(sample_rate=4000.0).data.shape == (1, 3, 2000)
 
     def test_a_band_window_tapers_H_before_the_taps(self):
         # window='hann' is the plain function on H times a Hann window over
         # the band, and not the untapered response.
         field, f, r = self._grid()
-        ir = field.impulse_response(4000.0, t_start=0.5, window='hann')
+        ir = field.impulse_response(sample_rate=4000.0, t_start=0.5, window='hann')
         _, taps = uacpy.acoustic_signal.impulse_response_from_transfer_function(
             field.data * np.hanning(f.size), frequencies=f,
             sample_rate=4000.0, t_start=0.5)
         np.testing.assert_allclose(ir.data, taps * 4000.0, rtol=0, atol=1e-12
                                    * np.max(np.abs(taps * 4000.0)))
-        plain = field.impulse_response(4000.0, t_start=0.5)
+        plain = field.impulse_response(sample_rate=4000.0, t_start=0.5)
         assert (np.max(np.abs(ir.data - plain.data))
                 > 0.1 * np.max(np.abs(plain.data)))
 
@@ -3100,7 +3600,7 @@ class TestTheImpulseResponseOfEveryCell:
         _, x = uacpy.acoustic_signal.lfm_chirp(
             freq_start=300.0, freq_end=1000.0, duration=0.1, sample_rate=fs)
         x = x * np.hanning(x.size)
-        cell = field.impulse_response(fs).at(range=6000.0)
+        cell = field.impulse_response(sample_rate=fs).at(range=6000.0)
         received = cell.apply(source_waveform=x, sample_rate=fs)
         want = np.convolve(x, np.asarray(cell.data).ravel() / fs)
         assert received.kind == 'pressure' and received.reduction_speed is None
@@ -3115,7 +3615,7 @@ class TestTheImpulseResponseOfEveryCell:
         # The reduced axis is put back on the absolute clock, r/c per range:
         # both placements return the H they were built from.
         field, f, r = self._grid()
-        back = field.impulse_response(4000.0, t_start=t_start
+        back = field.impulse_response(sample_rate=4000.0, t_start=t_start
                                       ).to_transfer_function()
         fb = np.asarray(back.coords['frequency'])
         on_grid = np.searchsorted(fb, f)
@@ -3126,7 +3626,7 @@ class TestTheImpulseResponseOfEveryCell:
 
     def test_a_pinned_reduced_range_transforms_back_on_its_own_clock(self):
         field, f, r = self._grid()
-        cell = field.impulse_response(4000.0).at(range=3000.0)
+        cell = field.impulse_response(sample_rate=4000.0).at(range=3000.0)
         back = cell.to_transfer_function()
         fb = np.asarray(back.coords['frequency'])
         np.testing.assert_allclose(
@@ -3170,7 +3670,7 @@ class TestTheImpulseResponseOfEveryCell:
 
     def test_a_grid_applied_keeps_its_reduced_axis(self):
         field, f, r = self._grid()
-        out = field.impulse_response(4000.0).apply(
+        out = field.impulse_response(sample_rate=4000.0).apply(
             source_waveform=np.hanning(100), sample_rate=4000.0)
         assert out.reduction_speed == self.C and out.data.shape == (1, 3, 2099)
 
@@ -3199,7 +3699,7 @@ class TestTheImpulseResponseOfEveryCell:
         # synthesize_time_series, and the one warning says so.
         field, f, r = self._grid()
         with recorded_warnings() as said:
-            field.impulse_response(4000.0, t_start=t_start)
+            field.impulse_response(sample_rate=4000.0, t_start=t_start)
         span = [str(w.message) for w in said if 'range span' in str(w.message)]
         assert len(span) == 1, span
         assert span[0].startswith('Field.impulse_response: the receiver range '
@@ -3212,8 +3712,8 @@ class TestTheImpulseResponseOfEveryCell:
             phase_reference=PhaseReference.TRAVELLING_WAVE,
             speeds=field.speeds)
         with recorded_warnings() as quiet:
-            near.impulse_response(4000.0, t_start=t_start)
-            field.impulse_response(4000.0)
+            near.impulse_response(sample_rate=4000.0, t_start=t_start)
+            field.impulse_response(sample_rate=4000.0)
         assert not any('range span' in str(w.message) for w in quiet)
 
     def test_the_span_warning_names_remedies_a_run_can_take_too(self):
@@ -3240,7 +3740,7 @@ class TestTheImpulseResponseOfEveryCell:
         slow = field.replace(speeds=SoundSpeeds(water_max=self.C,
                                                 water_min=1000.0))
         with pytest.warns(UserWarning, match="slowest water speed"):
-            slow.impulse_response(4000.0)
+            slow.impulse_response(sample_rate=4000.0)
 
     @pytest.mark.parametrize('rate, ok', [
         (4000.0, True), (4000.0 * (1 + 0.9e-6), True),
@@ -3248,7 +3748,7 @@ class TestTheImpulseResponseOfEveryCell:
     def test_apply_takes_only_the_responses_own_rate(self, rate, ok):
         # Equal rates are equal steps, to UNIFORM_STEP_RTOL (1e-6).
         field, f, r = self._grid()
-        cell = field.impulse_response(4000.0).at(range=1000.0)
+        cell = field.impulse_response(sample_rate=4000.0).at(range=1000.0)
         if ok:
             cell.apply(source_waveform=np.hanning(10), sample_rate=rate)
         else:
@@ -3290,7 +3790,7 @@ class TestTheImpulseResponseOfEveryCell:
         rather than re-derived by hand."""
         field, f, r = self._grid()
         fs = 4000.0
-        cell = field.impulse_response(fs).at(range=6000.0)
+        cell = field.impulse_response(sample_rate=fs).at(range=6000.0)
         x = np.random.default_rng(7).standard_normal(9000)
         whole = cell.apply(source_waveform=x, sample_rate=fs)
         blocks = (x[i:i + 700] for i in range(0, x.size, 700))
@@ -3304,7 +3804,7 @@ class TestTheImpulseResponseOfEveryCell:
 
     def test_a_stream_needs_one_cell_at_its_own_rate(self):
         field, f, r = self._grid()
-        grid = field.impulse_response(4000.0)
+        grid = field.impulse_response(sample_rate=4000.0)
         assert grid.stream_start is None and field.stream_start is None
         with pytest.raises(ConfigurationError, match="one cell"):
             grid.apply_blocks([np.ones(10)], sample_rate=4000.0)
@@ -3317,7 +3817,7 @@ class TestTheImpulseResponseOfEveryCell:
     def test_an_unknown_placement_is_refused(self):
         field, f, r = self._grid()
         with pytest.raises(ConfigurationError, match="'reduced'"):
-            field.impulse_response(4000.0, t_start='running')
+            field.impulse_response(sample_rate=4000.0, t_start='running')
 
     def test_a_leading_source_depth_axis_is_carried_through(self):
         # A multi-depth run's H leads with source_depth: every depth's
@@ -3336,14 +3836,14 @@ class TestTheImpulseResponseOfEveryCell:
                                                   sample_rate=4000.0)
             alone = field.synthesize_time_series(source_waveform=x,
                                                  sample_rate=4000.0)
-            ir = stacked.impulse_response(4000.0)
+            ir = stacked.impulse_response(sample_rate=4000.0)
         assert both.axes == ['source_depth', 'depth', 'range', 'time']
         np.testing.assert_array_equal(both.data[0], alone.data)
         np.testing.assert_allclose(both.data[1], 0.5 * alone.data,
                                    atol=1e-15 * np.max(np.abs(alone.data)))
         assert ir.axes == ['source_depth', 'depth', 'range', 'time']
         np.testing.assert_array_equal(
-            ir.data[0], field.impulse_response(4000.0).data)
+            ir.data[0], field.impulse_response(sample_rate=4000.0).data)
 
 
 class TestAReducedTimeAxisTravelsAndSaysSo:
@@ -3360,7 +3860,7 @@ class TestAReducedTimeAxisTravelsAndSaysSo:
                                             'frequency': f},
                       phase_reference=PhaseReference.TRAVELLING_WAVE,
                       speeds=SoundSpeeds(water_max=1500.0))
-        return field.impulse_response(4000.0)
+        return field.impulse_response(sample_rate=4000.0)
 
     def test_the_dict_and_savez_round_trips_keep_it(self, tmp_path):
         ir = self._reduced()

@@ -21,7 +21,6 @@ import uacpy
 from uacpy.io import read_grn_file
 from uacpy.models import Bellhop, Kraken, RunMode, Scooter
 from uacpy.plot import plot_greens_function, shared_colorbar
-from uacpy.visualization.plots._common import _cell_edge_extent, _flip_y
 
 
 
@@ -61,8 +60,6 @@ def greens_function():
     env, source, receiver = shallow_water()
     _, grn = run_with_greens_function(env, source, receiver)
     k = grn.wavenumbers()                            # k = 2πf / c
-    G = np.abs(grn.data[0, 0])                     # (n_rd, n_k)
-    G_dB = 20.0 * np.log10(G / G.max() + 1e-12)
     modes = Kraken().compute_modes(env, source)
 
     freq = grn.f0
@@ -71,13 +68,14 @@ def greens_function():
 
     fig, axes = plt.subplots(2, 1, figsize=(9.5, 6.8), sharex=True,
                              gridspec_kw={'height_ratios': [1.5, 1.0]})
-    im = axes[0].imshow(
-        G_dB, aspect='auto', origin='upper', cmap='inferno', vmin=-55, vmax=0,
-        extent=_flip_y(_cell_edge_extent(k, grn.receiver_depths)))
-    axes[0].set_ylabel('Depth (m)')
-    axes[0].set_title(f"$|G(k, z)|$ — {len(grn.phase_speeds)} wavenumbers × "
-                      f"{len(grn.receiver_depths)} depths", fontweight='bold',
-                      fontsize=11)
+    plot_greens_function(grn, ax=axes[0], dynamic_range_dB=55.0,
+                         cmap='inferno', show_colorbar=False,
+                         title=f"$|G(k, z)|$ — {len(grn.phase_speeds)} "
+                               f"wavenumbers × {len(grn.receiver_depths)} "
+                               f"depths")
+    axes[0].title.set(fontweight='bold', fontsize=11)
+    axes[0].set_xlabel('')
+    im = axes[0].collections[0]
     fig.colorbar(im, ax=axes[0], pad=0.02, label='dB re max')
     # The bar belongs to the map, so it stays on the top panel -- but it was
     # taken out of that panel's width ALONE, and these two share an x axis.
@@ -141,28 +139,24 @@ def phase_speed_window():
         tl, grn = run_with_greens_function(env, source, line, **knobs)
         k = grn.wavenumbers()
         if not knobs:
-            G = np.abs(grn.data[0, 0, 0])
-            axes[0].plot(k, 20.0 * np.log10(G / G.max() + 1e-12), color=colour,
-                         linewidth=0.9, zorder=3)
+            plot_greens_function(grn, ax=axes[0],
+                                 depth=float(grn.receiver_depths[0]),
+                                 title='What each window leaves out')
+            axes[0].lines[-1].set(color=colour, linewidth=0.9, zorder=3)
             k_full = k
         else:
             span = ((k_full[0], k[0]) if 'c_high' in knobs
                     else (k[-1], k_full[-1]))
             axes[0].axvspan(*span, color=colour, alpha=0.22, zorder=1,
                             label=f'excluded by {label}')
-        axes[1].plot(np.asarray(line.ranges) / 1000.0,
-                     np.asarray(tl.dB, dtype=float).ravel(),
-                     color=colour, linewidth=1.0,
-                     label=f"{label} — {len(grn.phase_speeds)} k-samples")
+        tl.plot(ax=axes[1], color=colour, linewidth=1.0,
+                label=f"{label} — {len(grn.phase_speeds)} k-samples",
+                title='Resulting TL at 50 m depth')
 
     axes[0].set_xlim(k_full[0], k_full[-1])
-    axes[0].set_xlabel('Horizontal wavenumber $k$ (rad/m)')
-    axes[0].set_ylabel('$|G(k)|$ at 50 m (dB re max)')
-    axes[0].set_title('What each window leaves out', fontweight='bold',
-                      fontsize=11)
+    axes[0].title.set(fontweight='bold', fontsize=11)
     axes[0].set_ylim(-60, 3)
     axes[0].legend(fontsize=8, loc='lower center')
-    axes[0].grid(True, alpha=0.3)
     top = axes[0].secondary_xaxis(
         'top', functions=(lambda x: 2.0 * np.pi * freq / np.maximum(x, 1e-9),
                           lambda c: 2.0 * np.pi * freq / np.maximum(c, 1e-9)))
@@ -172,13 +166,8 @@ def phase_speed_window():
     top.set_xticks(PHASE_SPEED_TICKS)
     top.set_xlabel('Phase speed $c = \\omega/k$ (m/s)')
 
-    axes[1].set_xlabel('Range (km)')
-    axes[1].set_ylabel('TL (dB)')
-    axes[1].set_title('Resulting TL at 50 m depth', fontweight='bold',
-                      fontsize=11)
-    axes[1].invert_yaxis()
+    axes[1].title.set(fontweight='bold', fontsize=11)
     axes[1].legend(fontsize=8)
-    axes[1].grid(True, alpha=0.3)
 
     fig.suptitle('Scooter — the phase-speed window bounds the wavenumber '
                  'integral', fontweight='bold', fontsize=13)
@@ -213,17 +202,11 @@ def elastic_seabed():
     for label, e, colour in (('fluid seabed (no shear)', env, 'C0'),
                              ('elastic=True — $c_s$ = 3000 m/s in the '
                               'granite', elastic, 'C3')):
-        line_tl = np.asarray(Scooter().run(e, source, line).dB,
-                             dtype=float).ravel()
-        axes[1].plot(np.asarray(line.ranges) / 1000.0, line_tl,
-                     color=colour, linewidth=1.0, label=label)
-    axes[1].set_xlabel('Range (km)')
-    axes[1].set_ylabel('TL (dB)')
-    axes[1].set_title('TL at 50 m depth, with and without shear',
-                      fontweight='bold', fontsize=11)
-    axes[1].invert_yaxis()
+        Scooter().run(e, source, line).plot(
+            ax=axes[1], color=colour, linewidth=1.0, label=label,
+            title='TL at 50 m depth, with and without shear')
+    axes[1].title.set(fontweight='bold', fontsize=11)
     axes[1].legend(fontsize=8)
-    axes[1].grid(True, alpha=0.3)
     # The cut IS the map's own row at 50 m, so the two range axes have to line
     # up; the map's colourbar was taken out of its width alone. An invisible
     # bar takes the identical slice out of the cut.
@@ -244,36 +227,26 @@ def benchmark():
     """
     env, source, _ = shallow_water()
     line = uacpy.Receiver(depths=50.0, ranges=np.linspace(50.0, 5000.0, 400))
-    reference = np.asarray(Scooter().run(env, source, line).dB,
-                           dtype=float).ravel()
+    reference = Scooter().run(env, source, line)
     others = [('Kraken (normal modes)', Kraken(), 'C1'),
               ('Bellhop (hat beams)', Bellhop(n_beams=3000), 'C2')]
 
-    r_km = np.asarray(line.ranges) / 1000.0
-    fig, axes = plt.subplots(2, 1, figsize=(9.5, 6.4), sharex=True,
-                             gridspec_kw={'height_ratios': [2.0, 1.0]})
-    axes[0].plot(r_km, reference, color='C0', linewidth=1.4,
-                 label='Scooter (wavenumber integration)')
+    # The lower panel is as tall as its axis caption needs.
+    fig, axes = plt.subplots(2, 1, figsize=(9.5, 7.6), sharex=True,
+                             gridspec_kw={'height_ratios': [1.5, 1.0]})
+    reference.plot(ax=axes[0], color='C0', linewidth=1.4,
+                   label='Scooter (wavenumber integration)')
     for label, model, colour in others:
-        tl = np.asarray(model.run(env, source, line).dB, dtype=float).ravel()
-        axes[0].plot(r_km, tl, color=colour, linewidth=0.9, alpha=0.85,
-                     label=label)
-        axes[1].plot(r_km, np.abs(tl - reference), color=colour,
-                     linewidth=0.9, label=label)
-
-    axes[0].set_ylabel('TL (dB)')
-    axes[0].invert_yaxis()
-    axes[0].legend(fontsize=8)
-    axes[0].grid(True, alpha=0.3)
-    axes[0].set_title('Transmission loss at 50 m depth', fontweight='bold',
-                      fontsize=11)
-
-    axes[1].set_xlabel('Range (km)')
-    axes[1].set_ylabel('|Δ TL| (dB)')
-    axes[1].set_title('Departure from the reference', fontweight='bold',
-                      fontsize=11)
-    axes[1].legend(fontsize=8)
-    axes[1].grid(True, alpha=0.3)
+        tl = model.run(env, source, line)
+        tl.plot(ax=axes[0], color=colour, linewidth=0.9, alpha=0.85,
+                label=label, title='Transmission loss at 50 m depth')
+        uacpy.metrics.tl_difference(tl, reference).plot(
+            ax=axes[1], color=colour, linewidth=0.9, label=label,
+            title='Departure from the reference')
+    axes[0].set_xlabel('')
+    for ax in axes:
+        ax.title.set(fontweight='bold', fontsize=11)
+        ax.legend(fontsize=8)
 
     fig.suptitle('Scooter — the answer the other models are checked against, '
                  '200 Hz', fontweight='bold', fontsize=13)
@@ -293,15 +266,13 @@ def range_collapse():
         warnings.simplefilter('ignore')
         flat = Scooter().run(env, source, receiver)
         sloped = Bellhop(n_beams=3000).run(env, source, receiver)
-    bathy = env.bathymetry.to_pairs()
 
     fig, axes = plt.subplots(2, 1, figsize=(9.0, 6.6), sharex=True,
                              sharey=True)
-    flat.plot(ax=axes[0], source=source, show_colorbar=False)
-    axes[0].plot(bathy[:, 0] / 1000.0, bathy[:, 1], color='k',
-                 linestyle='--', linewidth=1.6)
+    flat.plot(ax=axes[0], env=env, seabed='line', source=source,
+              show_colorbar=False)
     axes[0].set_title(f"Scooter — flat {env.depth:.0f} m "
-                      "(collapse method='max'); dashed = the real seafloor",
+                      "(collapse method='max'); line = the real seafloor",
                       fontweight='bold', fontsize=11)
     axes[0].set_xlabel('')
 
@@ -340,16 +311,11 @@ def broadband():
     for H, label, colour, width in (
             (H_exact, 'Scooter — 128 wavenumber solves', 'C0', 1.4),
             (H_rays, 'Bellhop — one arrivals run, phased', 'C2', 1.0)):
-        d = H.to_dict()
-        ax.plot(d['coords']['frequency'],
-                20.0 * np.log10(np.abs(d['data']).ravel() + 1e-30),
-                color=colour, linewidth=width, label=label)
-    ax.set_xlabel('Frequency (Hz)')
-    ax.set_ylabel('$20\\log_{10}|H|$ (dB)')
-    ax.set_title('Scooter — broadband transfer function at (3 km, 60 m)',
-                 fontweight='bold', fontsize=12)
+        H.plot(ax=ax, value='level', color=colour, linewidth=width,
+               label=label,
+               title='Scooter — broadband transfer function at (3 km, 60 m)')
+    ax.title.set(fontweight='bold', fontsize=12)
     ax.legend(fontsize=8)
-    ax.grid(True, alpha=0.3)
     fig.tight_layout()
     return fig
 

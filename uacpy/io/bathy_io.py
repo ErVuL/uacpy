@@ -14,11 +14,11 @@ Reflection coefficients (`.brc`, `.irc`, `.trc`) and source beam patterns
 **The two 3-D entry points are deliberately retained and are not dead
 code.** :func:`read_boundary_3d` and :func:`write_bty_3d` read and write the
 BELLHOP3D boundary grid (``bdry3DMod.f90:216-330``). No uacpy model runs
-``bellhop3d`` yet — Bellhop's RunType position 6 is hardwired to the 2-D
-blank and ``Bellhop(dimensionality='3D')`` raises — so nothing in the 2-D public API
+``bellhop3d`` — Bellhop's RunType position 6 is hardwired to the 2-D
+blank and ``Bellhop(dimension='3D')`` raises — so nothing in the 2-D public API
 calls them. They are the foundation a future 3-D implementer builds on, and
 ``uacpy/tests/test_io_public_names_without_callers.py`` pins them against a
-dead-code sweep proposing their removal a second time.
+dead-code sweep proposing their removal.
 """
 
 import warnings
@@ -38,7 +38,7 @@ from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.units import km_to_m, m_to_km
 from uacpy.io.at_codes import GEOMETRY_INTERP_CODES
 from uacpy.io.input_checks import _collapsed_pair_index
-from uacpy.io._fortran_helpers import (
+from uacpy.io._fortran_records import (
     list_directed_int, read_list_directed_values, read_vector,
     strip_fortran_quotes,
     typed_format_error,
@@ -432,6 +432,15 @@ class Boundary3dFile(ExportRecord):
         return {'x': (self.x, 'm'), 'y': (self.y, 'm')}
 
 
+#: Why :func:`read_boundary_3d` refuses a non-positive axis count:
+#: BELLHOP3D reads it unchecked (``ReadBTY3D``, ``bdry3DMod.f90:261``,
+#: ``:276``; ``ReadATI3D``, ``:95``, ``:110``) and sizes the grid from it.
+_BOUNDARY_3D_COUNT_REASON = (
+    "BELLHOP3D reads the count unchecked (ReadBTY3D, bdry3DMod.f90:261, "
+    ":276; ReadATI3D, :95, :110) and sizes the grid from it, and a grid "
+    "with no point on an axis describes no boundary")
+
+
 @typed_format_error
 def read_boundary_3d(
     filepath: Union[str, Path],
@@ -441,8 +450,9 @@ def read_boundary_3d(
     altimetry).
 
     **Retained for planned 3-D support — this is not dead code.** No uacpy
-    model runs ``bellhop3d`` yet, so nothing in the 2-D public API reaches
-    this reader; it is the parser a 3-D implementer builds on, alongside
+    model runs ``bellhop3d`` (``Bellhop(dimension='3D')`` raises), so
+    nothing in the 2-D public API reaches this reader; it is the parser a
+    3-D implementer builds on, alongside
     :func:`write_bty_3d`, :func:`~uacpy.io.oalib_reader.read_ssp_3d`,
     :func:`~uacpy.io.oalib_reader.read_flp3d` and
     :func:`~uacpy.io.oalib_writer.write_field3dflp`. The 2-D readers refuse
@@ -489,7 +499,7 @@ def read_boundary_3d(
     2. ``n_x``, then the x axis in km. The axis is one list-directed READ
        followed by ``SubTab`` (``:270-271``), so the AT shorthand
        ``first last /`` expands to ``n_x`` evenly spaced values — which is
-       why this goes through :func:`~uacpy.io._fortran_helpers.read_vector`
+       why this goes through :func:`~uacpy.io._fortran_records.read_vector`
        rather than a plain value read.
     3. ``n_y``, then the y axis in km, the same way (``:285-286``).
     4. ``n_y`` rows of ``n_x`` depths in metres, each row one whole-vector
@@ -557,29 +567,17 @@ def read_boundary_3d(
                 f"not parse; only the short format ('S' or absent) is read.",
                 remediation="Re-export the grid in the short format, or "
                             "extend read_boundary_3d with the province "
-                            "block when 3-D support lands.",
+                            "block.",
             )
 
         # ReadVector semantics: count record, then a list-directed value
         # record expanded by SubTab (bdry3DMod.f90:270-271, :285-286).
-        x_bot, n_x = read_vector(fid)
-        if n_x <= 0:
-            raise FileFormatError(
-                f"{filepath}: the deck declares {n_x} boundary points in x; "
-                f"at least one is required (bdry3DMod.f90:261-265 allocates "
-                f"MAX(n_x, 3) and reads n_x of them).",
-                remediation="Check the count line above the x axis — a "
-                            "misaligned deck reads the wrong record as it.",
-            )
-
-        y_bot, n_y = read_vector(fid)
-        if n_y <= 0:
-            raise FileFormatError(
-                f"{filepath}: the deck declares {n_y} boundary points in y; "
-                f"at least one is required (bdry3DMod.f90:276-280).",
-                remediation="Check the count line above the y axis — a "
-                            "misaligned deck reads the wrong record as it.",
-            )
+        # BELLHOP3D reads each count unchecked and sizes the grid from it,
+        # so read_vector refuses a non-positive one with that reason.
+        x_bot, n_x = read_vector(fid, 'x boundary point',
+                                 count_reason=_BOUNDARY_3D_COUNT_REASON)
+        y_bot, n_y = read_vector(fid, 'y boundary point',
+                                 count_reason=_BOUNDARY_3D_COUNT_REASON)
 
         # One whole-vector READ per y row (bdry3DMod.f90:300-301). Reading row
         # by row rather than flattening the rest of the file is what makes a
@@ -756,12 +754,12 @@ def _write_boundary_2d(
     # ``IF ( atiType == 'C' )`` at ``bellhop.f90:535`` and ``btyType == 'C'``
     # at ``:552`` — so Fortran blank-pads the literal to ``'C '`` and ``'CS'``
     # never matches. The node normals ARE built curvilinearly, because
-    # ``bdryMod.f90:299`` slices ``(1:1)``, so a ``'CS'`` deck ran a hybrid
+    # ``bdryMod.f90:299`` slices ``(1:1)``, so a ``'CS'`` deck runs a hybrid
     # that is neither curvilinear nor flat: measured 26.59 dB max / 1.28 dB
     # mean against a bare ``'C'``, with both runs exiting 0 and both .prt
     # files printing "Curvilinear Interpolation". The two shipped backends
-    # disagreed on it too — bellhopcuda tests ``type[0]`` only
-    # (``src/trace.hpp:321``), so it honoured a deck bellhop.exe did not.
+    # read it differently too — bellhopcuda tests ``type[0]`` only
+    # (``src/trace.hpp:321``), so it honours a deck bellhop.exe does not.
     # A bare character still selects the short format: ``bdryMod.f90:179-181``
     # switches on ``btyType(2:2)`` with ``CASE ( 'S', '' )``, and AT's own
     # decks write one character (``tests/ParaBot/ParaBot.bty`` is ``'C'``).
@@ -980,7 +978,13 @@ def write_ati_file(filepath: Union[str, Path],
         - Column 0: Range in meters
         - Column 1: Surface position in meters, **positive-down** in
           Bellhop's z-axis convention (i.e. +2 means the surface is 2 m
-          *below* MSL — a wave trough).
+          *below* MSL — a wave trough), written as given. The package's
+          own ``(range, height)`` arrays are positive up —
+          :func:`~uacpy.generate_sea_surface`'s output and an
+          ``Environment(altimetry=...)`` array — so pass those as the
+          carrier below (``Altimetry.from_sea_state(...)``, or
+          ``env.altimetry``), not as this array, or every crest is written
+          as a trough.
         or an :class:`~uacpy.core.altimetry.Altimetry` (``env.altimetry``),
         whose heights are positive up and are negated on the way out, so
         a crest is written as a crest.

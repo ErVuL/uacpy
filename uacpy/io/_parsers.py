@@ -22,7 +22,7 @@ from uacpy.core.exceptions import (
 )
 from uacpy.core.results import Field
 from uacpy.core.units import km_to_m
-from uacpy.io._fortran_helpers import (
+from uacpy.io._fortran_records import (
     _bound_counts, detect_endian, read_fortran_record as _read_fortran_record,
     require_model_output, typed_format_error,
 )

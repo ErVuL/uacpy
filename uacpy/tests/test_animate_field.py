@@ -76,15 +76,20 @@ def test_animate_field_frame_count_respects_stride():
     assert len(list(ani.new_frame_seq())) == 20
 
 
-def test_animate_field_default_frame_stride_caps_at_300():
-    """``frame_stride=None`` should cap the animation at ~300 frames."""
+@pytest.mark.parametrize('n_t, frames', [
+    (300, 300),       # at the cap: every sample
+    (301, 151),       # just past it: stride 2
+    (599, 300),       # stride 2, not 1 (599 frames under n_t // 300)
+    (2000, 286),      # stride 7
+])
+def test_animate_field_default_frame_stride_caps_at_300(n_t, frames):
+    """``frame_stride=None`` takes the stride ``ceil(n_t / 300)``, so a
+    default animation never exceeds 300 frames."""
     from uacpy.visualization.plots import animate_field
 
-    field = _make_synthetic_field(n_t=2000)
+    field = _make_synthetic_field(n_d=4, n_r=6, n_t=n_t)
     ani = animate_field(field, frame_stride=None)
-    n_frames = len(list(ani.new_frame_seq()))
-    # stride = max(1, 2000 // 300) = 6 → 2000 // 6 = 333 frames (within ~10%)
-    assert 250 <= n_frames <= 400, n_frames
+    assert len(list(ani.new_frame_seq())) == frames
 
 
 def test_animate_field_frame_updates_track_pulse_position():
@@ -358,6 +363,24 @@ def test_the_animated_source_star_is_whole_under_the_seafloor_overlay(
     animate_field(field, env=env, frame_stride=5, ax=ax)
     assert marker_fraction_inside(ax) == pytest.approx(1.0)
     plt.close(fig)
+
+
+def test_env_extends_the_snapshot_depth_axis_without_clipping_the_rows():
+    """Rows computed below the seabed (into the sediment) stay on the depth
+    axis: ``env=`` extends it, it does not clip the data."""
+    import uacpy
+    import matplotlib.pyplot as plt
+    from uacpy.plot import plot_time_snapshots
+
+    field = _make_synthetic_field(n_t=20, t_max=0.5)        # rows to 100 m
+    env = uacpy.Environment(bathymetry=60.0, ssp=1500.0, bottom=1650.0)
+    fig, axes = plot_time_snapshots({'A': field}, times=(0.1,), env=env)
+    try:
+        bottom, top = axes[0, 0].get_ylim()
+        assert top == 0.0
+        assert bottom >= 100.0
+    finally:
+        plt.close(fig)
 
 
 def test_the_snapshot_source_star_is_whole_on_the_left_limit(

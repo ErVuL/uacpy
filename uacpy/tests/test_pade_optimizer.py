@@ -31,7 +31,7 @@ from uacpy.models.pe_grid import (
     DZ_MAX,
     DZ_MIN,
 )
-from uacpy.models.ram import grid as ram_grid
+from uacpy.models.ram import _grid as ram_grid
 
 
 class TestOptimalC0:
@@ -229,7 +229,7 @@ class TestOptimizeGrid:
 class TestOneHeldStepIsSearchedAgainst:
     """``grid=(dr, None)`` / ``(None, dz)`` holds the given step and searches
     the other on its ladder under ``eps`` — the grid a pinned ``accuracy``
-    marches beside a pinned step (``ram.grid.grid_for_pinned_accuracy``)."""
+    marches beside a pinned step (``ram._grid.grid_for_pinned_accuracy``)."""
 
     KW = dict(frequency=200.0, c_min=1500.0, c_max=1591.0, rmax=5000.0,
               c0=1591.0, angle_max_deg=30.0, n_pade=6, alpha=0.0, c_max_all=1600.0)
@@ -284,7 +284,7 @@ class TestGridError:
 
 @pytest.mark.requires_binary
 class TestInfeasibleGridRelaxationLadder:
-    """RAM's ``ram.grid.optimize_grid_relaxing`` wraps the optimiser in two
+    """RAM's ``ram._grid.optimize_grid_relaxing`` wraps the optimiser in two
     nested fallbacks (ram.md §5): ε is tripled while it stays below
     ``EPS_LADDER_CEILING`` (1), then
     θ_max steps 30° → 20° → 15° restarting the ε ladder, and only then a
@@ -376,7 +376,7 @@ class TestRamsDzShearCap:
         assert rams_dz_shear_cap(cs, freq) < 0.55 * lam_s / 4.0
 
 
-class TestPadeBuildIsHoistedOutOfTheDepthLadder:
+class TestPadeIsBuiltOnceOutsideTheDepthLadder:
 
     _K0 = 2.0 * np.pi * 100.0 / 1600.0
     _XI = dict(xi_min=-0.35, xi_max=0.25)
@@ -446,11 +446,11 @@ def _bands_of(c0, c_max_all=None, c_min=1500.0, c_max=1500.0, angle_max_deg=30.0
 
 
 class TestOptimizerReturnsItsRecordedGrids:
-    """The independent pin for the Padé hoist: grids recorded from the
-    optimiser as it stood when the approximant was rebuilt for every
-    ``(Δx, Δz)`` pair. The hoist is a pure code motion, so every digit has
-    to survive it. The band keys added later are checked against their own
-    functions and dropped before the comparison."""
+    """The independent pin: grids recorded as reference values from an
+    optimiser that rebuilds the approximant for every ``(Δx, Δz)`` pair.
+    Building it once outside the depth ladder is a pure code motion, so every
+    digit matches. The band keys are checked against their own functions and
+    dropped before the comparison."""
 
     _CASES = [
         (dict(frequency=100.0, c_min=1480.0, c_max=1750.0, rmax=5000.0,

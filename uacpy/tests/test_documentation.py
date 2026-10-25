@@ -41,7 +41,7 @@ import pytest
 import uacpy
 
 # The Markdown-citation machinery these gates exercise, shared with
-# test_packaging.py which runs it against the real tree.
+# test_citations.py which runs it against the real tree.
 from uacpy.tests._doc_gate import (
     _DOC_ANCHOR,
     _MIN_DOC_ANCHORS_RESOLVED,
@@ -401,10 +401,10 @@ def test_capability_matrix_broadband_column_matches_specs() -> None:
 
 @pytest.mark.requires_binary
 def test_capability_matrix_feature_flags_match_models() -> None:
-    """Range-dep./Elastic/Altimetry columns match the ``_supports_*`` flags of
+    """Range-dep./Elastic/Altimetry columns match ``supports_feature`` of
     a default-constructed instance (instances, not the class spec, because
-    Bellhop resolves ``_supports_range_dependent_ssp`` per-instance from
-    ``interp_ssp`` in ``Bellhop.__init__``). Needs binaries: constructors
+    Bellhop reads ``range_dependent_ssp`` per instance off ``interp_ssp``).
+    Needs binaries: constructors
     resolve their executable."""
     from uacpy.core.exceptions import ExecutableNotFoundError
 
@@ -436,7 +436,7 @@ def test_capability_matrix_feature_flags_match_models() -> None:
                             ("ssp", "range_dependent_ssp"),
                             ("bottom", "range_dependent_bottom")):
             documented = token in rd_cell
-            actual = getattr(model, f"_supports_{flag}")
+            actual = model.supports_feature(flag)
             if documented != actual:
                 problems.append(
                     f"{name}: Range-dep. cell {row[ci_rd]!r} implies "
@@ -446,7 +446,7 @@ def test_capability_matrix_feature_flags_match_models() -> None:
             documented = _yes_no(row[ci])
             if documented is None:
                 continue
-            actual = getattr(model, f"_supports_{flag}")
+            actual = model.supports_feature(flag)
             if documented != actual:
                 problems.append(
                     f"{name}: {flag}: documented {documented}, "
@@ -820,10 +820,11 @@ def _readme_matrix_features() -> dict:
 def _bellhop_keeps_a_layered_bottom_through_bounce() -> bool:
     """Whether a default Bellhop takes the BOUNCE route the README's
     footnote 1 states, which keeps a layered bottom as given while the
-    ``layered_bottom`` flag reads False: ``auto_bounce`` defaults to True
-    (``Bellhop._project_environment``; the route's tests are Bellhop's)."""
+    ``layered_bottom`` flag reads False: a default instance reads
+    ``auto_bounce`` as True (unset resolves to True;
+    ``Bellhop._project_environment``; the route's tests are Bellhop's)."""
     from uacpy.models.bellhop import Bellhop
-    return inspect.signature(Bellhop).parameters["auto_bounce"].default is True
+    return Bellhop()._auto_bounce is True
 
 
 #: The cells marked ✅ whose flag reads False because the model carries the
@@ -2414,7 +2415,7 @@ class TestOwnDocLinePinPattern:
 def test_the_gate_reads_a_useful_number_of_anchors_from_the_real_tree():
     """An anti-vacuity check on the gate's own floors.
 
-    The floors in ``test_packaging.py`` say "at least this much"; this says
+    The floors in ``test_citations.py`` say "at least this much"; this says
     the real tree is comfortably above them, so a floor raised by a later
     round has a measured number to be raised against rather than a guess.
     """
@@ -2617,7 +2618,7 @@ def test_every_io_writer_docstring_example_runs(module_name, qualname,
 
     The empty ``tmp_path`` is the second half of the check: an example that
     writes into the caller's working directory leaves a file behind here, and
-    the convention these follow (``_fortran_helpers.read_vector``) is a
+    the convention these follow (``_fortran_records.read_vector``) is a
     ``tempfile.TemporaryDirectory``."""
     import numpy as np
 

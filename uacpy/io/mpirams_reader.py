@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Union
 from uacpy.core._export import ExportRecord
 from uacpy.core.exceptions import FileFormatError
-from uacpy.io._fortran_helpers import require_model_output
+from uacpy.io._fortran_records import require_model_output
 
 
 @dataclass(frozen=True, eq=False)
@@ -131,7 +131,7 @@ def read_psif(filepath: Union[str, Path]) -> PsifFile:
     # its byte order is the host's; ``FortranFile`` reads native endianness,
     # which is therefore correct here. (Unlike the vendored/cross-host binaries
     # read elsewhere, this is never a foreign-endian file — so it does not go
-    # through ``_fortran_helpers.detect_endian``.)
+    # through ``_fortran_records.detect_endian``.)
     # Imported here rather than at module level so ``import uacpy.io`` does
     # not pull scipy in; only this reader needs it.
     from scipy.io import FortranEOFError, FortranFormattingError

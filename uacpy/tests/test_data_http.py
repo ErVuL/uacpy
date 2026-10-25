@@ -44,6 +44,21 @@ def test_retries_on_429_then_succeeds(monkeypatch):
     assert calls['n'] == 2                                     # retried once
 
 
+def test_every_request_carries_the_one_user_agent(monkeypatch):
+    """USER_AGENT is the one User-Agent of every module: the default of
+    http_get, so a caller that names none sends it too."""
+    sent = []
+
+    def fake_urlopen(req, timeout=None):
+        sent.append(req.get_header('User-agent'))
+        return _FakeResp()
+
+    monkeypatch.setattr(_http.urllib.request, 'urlopen', fake_urlopen)
+    _http.http_get('http://x')
+    _http.http_get('http://x', user_agent='other')
+    assert sent == [_http.USER_AGENT, 'other']
+
+
 @pytest.mark.parametrize('failure', [
     lambda: ssl.SSLEOFError(8, 'EOF occurred in violation of protocol'),
     lambda: http.client.LineTooLong('header line'),
@@ -152,6 +167,63 @@ def test_raise_substantive_rejects_an_empty_error_list():
         raise_substantive([])
 
 
+_INSTALL = "Run `./install.sh --data gebco` from the uacpy repository root."
+_NETWORK = "Check network connectivity."
+
+
+def _missing_then(*live):
+    from uacpy.data._cache import MissingCacheError
+    return [MissingCacheError('Offline gebco data not found.',
+                              remediation=_INSTALL), *live]
+
+
+@pytest.mark.parametrize('errors, remediation', [
+    # Nothing was reached: installing the data is a fix too.
+    (lambda: _missing_then(_http.ServiceUnreachableError(
+        'Could not reach x.', remediation=_NETWORK)),
+     f"{_NETWORK}\nOr install the data offline: {_INSTALL}"),
+    # A live service answered about the data: its own remedy only.
+    (lambda: _missing_then(DataFetchError('On land.',
+                                          remediation='Move offshore.')),
+     'Move offshore.'),
+    (lambda: _missing_then(
+        _http.ServiceUnreachableError('Could not reach x.',
+                                      remediation=_NETWORK),
+        DataFetchError('On land.', remediation='Move offshore.')),
+     _NETWORK),
+    # A refusal of the call, not a missing install, adds nothing.
+    (lambda: [ConfigurationError('Needs date=.', remediation='Pass date=.'),
+              _http.ServiceUnreachableError('Could not reach x.',
+                                            remediation=_NETWORK)],
+     _NETWORK),
+], ids=['unreachable', 'answered', 'mixed', 'not-a-cache-miss'])
+def test_an_unreachable_chain_names_the_missing_install(errors, remediation):
+    with pytest.raises(DataFetchError, match='On land|Could not reach') \
+            as raised:
+        raise_substantive(errors())
+    assert raised.value.remediation == remediation
+
+
+def test_fetch_bathy_offline_with_no_grid_names_the_install(tmp_path,
+                                                           monkeypatch):
+    """No GEBCO grid and OpenTopoData unreachable: the error says both how
+    to reach the network and how to install the grid."""
+    from uacpy import data
+    from uacpy.data import _cache, bathymetry
+    monkeypatch.setenv('UACPY_DATA_CACHE', str(tmp_path / 'empty'))
+    _cache.invalidate_grids()
+
+    def unreachable(url, **kwargs):
+        raise _http.ServiceUnreachableError(f'Could not reach {url}.',
+                                            remediation=_NETWORK)
+    monkeypatch.setattr(bathymetry, 'http_get', unreachable)
+    with pytest.raises(_http.ServiceUnreachableError,
+                       match='Could not reach') as raised:
+        data.fetch_bathy((45.6, -6.2))
+    assert raised.value.remediation.startswith(_NETWORK)
+    assert './install.sh --data gebco' in raised.value.remediation
+
+
 def test_a_refused_connection_gets_one_quick_retry_not_the_ladder():
     """ECONNREFUSED is the remote answering instantly with a rejection, so
     the fetch makes one quick second attempt and raises — the exponential
@@ -185,7 +257,7 @@ def test_a_temporary_resolver_failure_gets_one_quick_retry(
 
     monkeypatch.setattr(_http.urllib.request, 'urlopen', urlopen)
     monkeypatch.setattr(_http.time, 'sleep', waits.append)
-    with pytest.raises(DataFetchError, match='Could not reach'):
+    with pytest.raises(_http.ServiceUnreachableError, match='Could not reach'):
         _http.http_get('http://example.invalid/x', timeout=5.0)
     assert waits == sleeps
 

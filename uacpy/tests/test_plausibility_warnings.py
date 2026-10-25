@@ -84,17 +84,26 @@ class TestShearSpeedAboveCompressional:
         _only(_recorded(
             lambda: build(sound_speed=1600.0, shear_speed=1600.001)))
 
-    def test_equal_speeds_and_everything_under_stay_silent(self, build):
+    def test_the_stability_bound_warns_from_sqrt3_over_2_up(self, build):
+        """Garrett §4.2.3: an isotropic solid keeps c_s < (√3/2)·c_p
+        (1385.64 m/s for c_p = 1600), where scholte_wave_speed has no root;
+        from that bound up to c_p the warning names the bound, not a swap."""
+        for shear in (1385.65, 1500.0, 1600.0):
+            message = str(_only(_recorded(
+                lambda: build(sound_speed=1600.0,
+                              shear_speed=shear))).message)
+            assert '(sqrt(3)/2)·sound_speed = 1385.64 m/s' in message
+            assert 'swapped' not in message
         _silent(_recorded(
-            lambda: build(sound_speed=1600.0, shear_speed=1600.0)))
-        _silent(_recorded(
-            lambda: build(sound_speed=1600.0, shear_speed=1599.0)))
+            lambda: build(sound_speed=1600.0, shear_speed=1385.6)))
 
     def test_the_remedy_typed_back_is_silent(self, build):
         # The message asks whether the two were swapped; swapped back, the
-        # same pair is an ordinary elastic rock.
+        # same pair is an ordinary elastic rock (c_s/c_p = 2/3).
+        assert 'swapped' in str(_only(_recorded(
+            lambda: build(sound_speed=1600.0, shear_speed=2400.0))).message)
         _silent(_recorded(
-            lambda: build(sound_speed=1700.0, shear_speed=1600.0)))
+            lambda: build(sound_speed=2400.0, shear_speed=1600.0)))
 
     def test_a_fluid_layer_never_trips_it(self, build):
         _silent(_recorded(lambda: build(sound_speed=1600.0, shear_speed=0.0)))
@@ -391,8 +400,8 @@ class TestFrancoisGarrisonWarningsNameTheCallersLine:
     def test_two_call_sites_each_warn_under_the_default_filter(self):
         with warnings.catch_warnings(record=True) as record:
             warnings.simplefilter('default')
-            FrancoisGarrison(10.0, 7.0, 8.0)
-            FrancoisGarrison(10.0, 7.0, 8.0)
+            FrancoisGarrison(temperature=10.0, salinity=7.0, pH=8.0)
+            FrancoisGarrison(temperature=10.0, salinity=7.0, pH=8.0)
         assert len(record) == 2
 
 
@@ -406,4 +415,4 @@ def test_the_francois_garrison_init_takes_exactly_the_dataclass_fields():
     # Positional construction, the form the docstrings use, works.
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        assert FrancoisGarrison(10, 35, 8, 'nbs') == _fg(ph_scale='nbs')
+        assert FrancoisGarrison(temperature=10, salinity=35, pH=8, ph_scale='nbs') == _fg(ph_scale='nbs')

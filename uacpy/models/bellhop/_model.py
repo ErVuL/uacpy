@@ -21,9 +21,12 @@ from uacpy.core.exceptions import (
 )
 from uacpy.core.receiver import Receiver
 from uacpy.core.results import PhaseReference, Result
-from uacpy.core.run_settings import OutputSpec, RunMode
+from uacpy.core.run_settings import Notice, OutputSpec, RunMode
 from uacpy.core.source import Source
-from uacpy.io.bellhop_writer import CERVENY_DEFAULTS, write_bellhop_env_file
+from uacpy.io.bellhop_writer import (
+    CERVENY_DEFAULTS, altimetry_file_needed, bathymetry_file_needed,
+    write_bellhop_env_file,
+)
 from uacpy.io.oalib_writer import (
     reject_biological_edges_under_neighbour_interp,
 )
@@ -32,8 +35,9 @@ from uacpy.models._stacking import _slabs_of
 from uacpy.models.base import (
     DEFAULT_RUN_TIMEOUT, PropagationModel, StageInputs, _host_options,
 )
+from uacpy.models._projection import layered_bottom_notice
 from uacpy.models.provenance import model_provenance
-from uacpy.models._launch import run_prt_binary
+from uacpy.models._launch import AT_RECEIVER_MOVED_NOTE, run_prt_binary
 from uacpy.models.bellhop._backend import (
     BELLHOP_BINARIES, _BELLHOP_OUTPUT_SUFFIXES, _bellhop_variant,
     arrivals_memory_bytes,
@@ -49,13 +53,15 @@ from uacpy.models.bellhop._checks import (
     check_beam_pattern_spans_the_fan, check_beam_type_supports_receiver_grid,
     check_beam_type_supports_run_mode, check_component, check_knobs,
     reject_precalc_boundary, ray_box_notice,
-    reject_source_outside_the_medium, reject_unequal_paired_grid,
+    reject_source_on_the_top_boundary, reject_source_outside_the_medium,
+    reject_unequal_paired_grid,
     warn_on_ignored_cerveny_knobs,
 )
 from uacpy.models._extract import add_run_note
 from uacpy.models.bellhop._output import (
     assemble, chosen_beam_count, read_bellhop_output,
 )
+from uacpy.models._band import BAND_MODES
 from uacpy.models._budget import work_dir_is_memory_backed
 from uacpy.models.bellhop._plan import (
     band_origin, beam_type_run_mode_notice, carrier_frequency,
@@ -72,9 +78,15 @@ from uacpy.models.bellhop._tables import (
 )
 from uacpy.models._notices import message_notice
 from uacpy.core.engine_defaults import BELLHOP_BEAM_SHIFT, BELLHOP_BEAM_TYPE, BELLHOP_GRID_TYPE, BELLHOP_INTERP_ALTIMETRY, BELLHOP_INTERP_BATHYMETRY, BELLHOP_LAUNCH_ANGLES_DEG, BELLHOP_N_BEAMS
+from uacpy.models._knobs import boolean_knob
 
 #: File root of every Bellhop deck and output.
 _BASE_NAME = 'model'
+
+
+def _resolved(value, default):
+    """A knob as a run reads it: ``value``, or ``default`` when unset."""
+    return default if value is None else value
 
 
 class Bellhop(PropagationModel):
@@ -135,8 +147,8 @@ class Bellhop(PropagationModel):
     **Auto-route through BOUNCE.** ``Bellhop.run(...)`` detects a layered
     ``Bottom`` (sediment layers over the halfspace, anywhere along range),
     runs BOUNCE upstream to derive a ``.brc``
-    reflection-coefficient table, and re-runs Bellhop against
-    ``acoustic_type='file'`` (one ``FallbackWarning``). The user's
+    reflection-coefficient table, and runs Bellhop on that table
+    (``acoustic_type='file'``; one ``FallbackWarning``). The user's
     ``collapse={…}`` dict is forwarded to the spawned Bounce. Use
     :meth:`run_with_bounce` for explicit control over BOUNCE parameters.
     A non-layered elastic bottom runs natively: the halfspace's cp/cs pair
@@ -231,6 +243,8 @@ class Bellhop(PropagationModel):
             consumes_run_t_start=True,
             # TopOpt position 4 carries env.absorption to the engine.
             consumes_volume_absorption=True,
+            # The note on ReadSzRz's moved-receiver .prt line.
+            prt_line_notes=(AT_RECEIVER_MOVED_NOTE,),
             # One deck carries every source depth in these modes and the
             # readers split the output by source depth (the .shd onto a
             # Field's source_depth axis, the .ray / .arr into a
@@ -292,7 +306,7 @@ class Bellhop(PropagationModel):
     }
 
     @property
-    def provenance(self):
+    def model_source(self):
         """The catalogue entry for the binary this instance resolved.
 
         ``__init__`` auto-selects CUDA > C++ > Fortran among whatever
@@ -319,15 +333,15 @@ class Bellhop(PropagationModel):
         """The Bellhop build that runs: ``'fortran'``, ``'cxx'``,
         ``'cuda'`` or ``'custom'`` (a pinned ``executable=`` uacpy cannot
         name), resolved at construction from ``backend=`` and the installed
-        binaries (CUDA > C++ > Fortran). Round-trips with ``backend=`` and
-        mirrors ``Kraken.select_backend`` / ``RAM.select_backend``; ``env``
-        and ``run_mode`` are accepted for signature parity and do not
-        change the choice.
+        binaries (CUDA > C++ > Fortran). Round-trips with ``backend=``.
+        ``env`` and ``run_mode`` are taken as ``Kraken.select_backend`` /
+        ``RAM.select_backend`` take them, where they decide the binary; the
+        Bellhop build does not depend on them.
 
         Parameters
         ----------
         env, run_mode : optional
-            Accepted for signature parity; they do not change the choice.
+            Taken as on Kraken and RAM; they do not change the build.
         """
         return self._resolved_backend
 
@@ -354,7 +368,7 @@ class Bellhop(PropagationModel):
         # Binary selection
         executable: Optional[Path] = None,
         backend: Optional[str] = None,
-        dimensionality: str = '2D',
+        dimension: str = '2D',
         # Ray fan and trace bounding box
         beam_type: str = BELLHOP_BEAM_TYPE,
         n_beams: int = BELLHOP_N_BEAMS,
@@ -366,8 +380,8 @@ class Bellhop(PropagationModel):
         # Receiver grid and environment interpolation
         grid_type: str = BELLHOP_GRID_TYPE,
         interp_ssp: Optional[str] = None,
-        interp_bathymetry: str = BELLHOP_INTERP_BATHYMETRY,
-        interp_altimetry: str = BELLHOP_INTERP_ALTIMETRY,
+        interp_bathymetry: Optional[str] = None,
+        interp_altimetry: Optional[str] = None,
         # Cerveny beam shape (written only for beam_type 'C' / 'R')
         beam_width_type: Optional[str] = None,
         beam_curvature: Optional[str] = None,
@@ -377,7 +391,7 @@ class Bellhop(PropagationModel):
         ib_win: Optional[int] = None,
         component: str = CERVENY_DEFAULTS['component'],
         beam_shift: bool = BELLHOP_BEAM_SHIFT,
-        auto_bounce: bool = True,
+        auto_bounce: Optional[bool] = None,
         # Standard plumbing
         use_tmpfs: bool = False,
         verbose: Union[bool, str] = False,
@@ -400,15 +414,16 @@ class Bellhop(PropagationModel):
             isn't installed raises :class:`ExecutableNotFoundError` naming
             the ``install.sh`` flag that builds it. Mirrors
             ``RAM(backend=...)``.
-        dimensionality : str, optional
-            Only ``'2D'`` (default) is supported — it is passed to the
-            bellhopcxx / bellhopcuda CLIs as ``--2D`` (accepted, not required:
-            without a flag they assume 2D, ``cmdline.cpp:186-191``; the Fortran
-            binary takes no flag).
-            ``'3D'`` is rejected because 3-D running is not yet available: the
-            env writer cannot emit a 3D-format input file, so a 3D flag would
-            mis-drive the binary. The BELLHOP3D / FIELD3D *file* readers and
-            writers are already in :mod:`uacpy.io`, retained for it —
+        dimension : {'2D', '3D'}, optional
+            The propagation geometry, the binaries' own ``--2D`` / ``--3D``
+            command-line flag (``bellhopcuda`` ``cmdline.cpp:186-191``).
+            ``'2D'`` (default) is passed to the bellhopcxx / bellhopcuda CLIs
+            as ``--2D`` (accepted, not required: without a flag they assume
+            2D; the Fortran binary takes no flag). ``'3D'`` is the entry point
+            of 3-D propagation and is refused: the env writer emits the
+            2-D input format, which a ``--3D`` run would misread (a silent 2-D
+            run on Fortran, an abort on cxx/cuda). The BELLHOP3D / FIELD3D
+            *file* readers and writers it needs are in :mod:`uacpy.io` —
             ``write_bty_3d`` / ``read_boundary_3d``, ``read_ssp_3d``,
             ``write_field3dflp`` / ``read_flp3d``.
         beam_type : str, optional
@@ -460,9 +475,11 @@ class Bellhop(PropagationModel):
             applies the point-source launch weight ``sqrt(cos(alpha))``
             unconditionally (``influence.f90:665``, where every other routine
             tests ``RunType(4:4) == 'R'``), while bellhopcxx / bellhopcuda weight
-            a line source by 1. Measured on a 100 m Pekeris guide at 300 Hz, the
-            mean TL against Scooter is 0.45 dB on ``backend='fortran'`` and
-            0.28 dB on the ports (0.27 dB on both for a point source); a
+            a line source by 1. Measured on a 100 m Pekeris guide (1700 m/s,
+            1.8 g/cm³, 0.5 dB/λ; 300 Hz; line source at 50 m, receivers at
+            20 / 50 / 80 m over 1-5 km), the mean TL sits 0.57 dB above
+            Scooter's on ``backend='fortran'`` and 0.46 dB above it on
+            ``'cxx'``, where ``'G'`` sits 0.07 dB below it on both; a
             COHERENT_TL run on the Fortran backend says so.
             ``'b'`` (geometric Gaussian, ray-centered) is rejected — the
             Fortran solver aborts on it and the C++/CUDA ports silently
@@ -537,15 +554,22 @@ class Bellhop(PropagationModel):
             SSP connection scheme. ``None`` (default) auto-picks
             ``'quad'`` for a range-dependent ``env.ssp`` and ``'linear'``
             otherwise. Explicit values: ``'linear'``, ``'pchip'``,
-            ``'spline'``, ``'quad'``, ``'n2linear'``.
-            ``env.ssp.kind='isovelocity'`` always forces ``'C'`` regardless.
+            ``'spline'``, ``'quad'``, ``'n2linear'``, written as given
+            whatever ``env.ssp.kind`` says (over an isovelocity profile
+            every scheme gives the same constant).
             ``'analytic'`` is **not** accepted: AT's ``'A'`` profile is a
             hard-coded Munk curve on a fixed 5000 m grid (``misc/munk.f90``)
             that ignores ``env.ssp``, so it is refused with that explanation
             (:func:`~uacpy.io.oalib_writer.resolve_ssp_topopt`).
         interp_bathymetry, interp_altimetry : str, optional
-            ``.bty`` / ``.ati`` interpolation, ``'linear'`` (default) or
-            ``'curvilinear'``.
+            ``.bty`` / ``.ati`` interpolation, ``'linear'`` or
+            ``'curvilinear'``. ``None`` (default) is ``'linear'``, the
+            manual's advice for both boundary files ("Generally the
+            piecewise linear option should be selected",
+            ``doc/ATI_BTY_File.htm``). A ``.bty`` is written only for a
+            bathymetry or a bottom that varies with range, an ``.ati`` only
+            for an ``env.altimetry``; a value set beside neither gives a
+            notice that the run does not use it.
         beam_width_type : {'F', 'M', 'W'}, optional
             Cerveny beam width type (``ReadEnvironmentBell.f90:178-181``):
             'F' = space-filling, 'M' = minimum width, 'W' = WKB beams.
@@ -592,11 +616,11 @@ class Bellhop(PropagationModel):
             on boundary reflections. Default: False, BELLHOP's own
             (``ReadEnvironmentBell.f90:159-165``).
         auto_bounce : bool, optional
-            Default ``True``. When ``env`` carries a *layered* ``Bottom``
+            ``None`` (default) is ``True``. When ``env`` carries a *layered* ``Bottom``
             (sediment layers Bellhop's ray tracer cannot mesh), ``run(...)``
             auto-routes through BOUNCE to derive a ``.brc`` reflection-
-            coefficient table and re-runs Bellhop against
-            ``acoustic_type='file'``, attaching the in-memory
+            coefficient table and runs Bellhop on that table
+            (``acoustic_type='file'``), attaching the in-memory
             :class:`ReflectionCoefficient` as
             ``result.components['bounce']``. Elastic half-spaces
             (shear, range-dependent included) never route: Bellhop applies
@@ -604,7 +628,10 @@ class Bellhop(PropagationModel):
             (``Bellhop/bellhop.f90:694-712``). Set ``False`` to skip the
             auto-route — Bellhop then collapses the layered bottom via its
             own ``collapse={…}`` policy, with one ``FallbackWarning``.
-            ``run_with_bounce(...)`` always uses BOUNCE regardless. The
+            ``run_with_bounce(...)`` always uses BOUNCE regardless; a value
+            set beside a bottom that is not layered, or on a
+            ``run_with_bounce`` call, gives a notice that the run does not
+            use it. The
             route is the manual's: "elastic boundaries can be treated using
             BOUNCE to generate an equivalent reflection coefficient"
             (``doc/bellhop.htm``).
@@ -614,21 +641,9 @@ class Bellhop(PropagationModel):
         super().__init__(**_host_options(locals()))
 
         # Run modes, capability flags and collapse defaults come from the
-        # class-level ``spec`` (applied by PropagationModel.__init__).
-        #
-        # Instance-dependent override: RD-SSP is honoured natively only via the
-        # external 2-D .ssp file, which Bellhop reaches on the 'quad' interp.
-        # ``interp_ssp=None`` auto-picks 'quad' for a range-dependent SSP
-        # (oalib_writer.resolve_ssp_interp), so the default path honours it. A
-        # user who *pins* a non-quad interp ('linear', 'spline', …) gets a 1-D
-        # collapse — so the flag must be False for that instance, and
-        # ``_project_environment`` does the collapse with the standard
-        # one-warning-per-feature. Keeping the flag honest means the advertised
-        # capability matches the run-time behaviour.
-        self._supports_range_dependent_ssp = (
-            interp_ssp is None or str(interp_ssp).lower() == 'quad'
-        )
-
+        # class-level ``spec`` (applied by PropagationModel.__init__); the
+        # range-dependent-SSP capability is read off ``interp_ssp``
+        # (:attr:`_features`).
         self.beam_type = beam_type
         self.n_beams = n_beams
         self.single_beam = single_beam
@@ -647,7 +662,11 @@ class Bellhop(PropagationModel):
         self.n_image = n_image
         self.ib_win = ib_win
         self.component = component
-        self.beam_shift = bool(beam_shift)
+        self.beam_shift = beam_shift
+        self.auto_bounce = auto_bounce
+        self.backend = backend
+        self.dimension = dimension
+        self._resolved_backend = "unknown"
         self._check_knobs()
         check_component(component=self.component, beam_type=self.beam_type)
         warn_on_ignored_cerveny_knobs(
@@ -655,30 +674,6 @@ class Bellhop(PropagationModel):
             beam_curvature=self.beam_curvature,
             eps_multiplier=self.eps_multiplier, r_loop=self.r_loop,
             n_image=self.n_image, ib_win=self.ib_win)
-        self.auto_bounce = bool(auto_bounce)
-        if backend is not None and backend not in ('fortran', 'cxx', 'cuda'):
-            raise ConfigurationError(
-                f"Bellhop(backend={backend!r}) is not a known backend. "
-                f"Choose 'fortran', 'cxx', 'cuda', or None for automatic "
-                f"selection (CUDA > C++ > Fortran)."
-            )
-        self.backend = backend
-        if dimensionality != '2D':
-            raise UnsupportedFeatureError(
-                'Bellhop',
-                f"dimensionality={dimensionality!r} — 3-D running is not yet "
-                f"available: the env writer produces 2D-format input files, "
-                f"so a '3D' (or any other) flag would mis-drive the binary "
-                f"(silent 2D run on Fortran, abort on cxx/cuda). The file "
-                f"layer for it is already in the package and kept for when "
-                f"3-D is wired up — uacpy.io.write_bty_3d / read_boundary_3d "
-                f"(BELLHOP3D boundary grids), read_ssp_3d (hexahedral SSP) "
-                f"and write_field3dflp / read_flp3d (FIELD3D decks)",
-                alternatives=["'2D'"],
-                alternatives_label='dimensionality values',
-            )
-        self.dimensionality = dimensionality
-        self._resolved_backend = "unknown"
 
         # A copy re-resolves the binary honoring ``backend=`` instead of
         # re-pinning the already-resolved path. A pinned path is read the
@@ -696,7 +691,11 @@ class Bellhop(PropagationModel):
     def _validate_geometry(self, env, source, receiver, run_mode):
         """The shared geometry checks, then the refusal only Bellhop needs:
         :func:`~uacpy.models.bellhop._checks.reject_source_outside_the_medium`
-        of a source on or outside a boundary at its own range."""
+        of a source on or outside a boundary at its own range. A source on
+        or above the top boundary is refused first
+        (:func:`~uacpy.models.bellhop._checks.reject_source_on_the_top_boundary`),
+        so it gets no warning about the run it will not make."""
+        reject_source_on_the_top_boundary(env, source)
         super()._validate_geometry(env, source, receiver, run_mode)
         reject_source_outside_the_medium(env, source)
 
@@ -722,27 +721,35 @@ class Bellhop(PropagationModel):
 
         Without the BOUNCE route, the shared projection
         (:meth:`PropagationModel._project_environment`); a layered bottom
-        with ``auto_bounce=False`` is flattened to a halfspace there, which
-        this says first. With the route, the water column and the surface
+        with ``auto_bounce=False`` is flattened to a halfspace there, its one
+        notice naming the knob that chose it. With the route, the water column and the surface
         are projected as Bellhop reads them and the seabed is kept as given:
         BOUNCE tabulates it (see
         :func:`~uacpy.models.bellhop._bounce_route.resolve_bounce_settings`)
         and the deck carries the table in its place."""
-        if bounce_route(env, request, auto_bounce=self.auto_bounce) is None:
+        if bounce_route(env, request, auto_bounce=self._auto_bounce) is None:
+            projected, notices = self._environment_projection(env)
             if env.bottom.is_layered:
+                # One notice for the one cause: the shared projection's
+                # flattening notice is said with the knob that chose it.
+                method = self._collapse['bottom_layers']
                 kind = ('layered bottom (elastic)' if env.bottom.is_elastic
                         else 'layered bottom')
-                warnings.warn(
+                notices = [
                     f"{self.model_name}: env.bottom is a {kind}; "
-                    f"auto_bounce=False → collapsing the layer stack to a "
-                    f"halfspace via the model's collapse policy. The stack's "
-                    f"interference structure is lost from the bottom "
-                    f"reflection. Set auto_bounce=True (default) or call "
+                    f"auto_bounce=False → flattened each column to a "
+                    f"half-space (collapse['bottom_layers']={method!r}). The "
+                    f"stack's interference structure is lost from the bottom "
+                    f"reflection. Leave auto_bounce unset (True) or call "
                     f"run_with_bounce() to keep the layers via a BOUNCE "
-                    f"table.",
-                    FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP,
-                )
-            return super()._project_environment(env, request=request)
+                    f"table."
+                    if message == layered_bottom_notice(self.model_name,
+                                                        method)
+                    else message for message in notices]
+            for message in notices:
+                warnings.warn(message, FallbackWarning,
+                              skip_file_prefixes=USER_FRAME_SKIP)
+            return projected
         stand_in = env.copy()
         stand_in.bottom = Bottom.from_halfspace(
             BoundaryProperties(acoustic_type='vacuum'))
@@ -752,9 +759,69 @@ class Bellhop(PropagationModel):
 
     # ── stage 2: the carriers this engine cannot run ───────────────────
 
+    @property
+    def _features(self) -> frozenset:
+        """The spec's capabilities, ``range_dependent_ssp`` read off
+        ``interp_ssp``. A range-dependent SSP is honoured natively only
+        through the external 2-D ``.ssp`` file, which Bellhop reads on the
+        ``'quad'`` interpolation; ``interp_ssp=None`` picks it for a
+        range-dependent profile
+        (:func:`~uacpy.io.oalib_writer.resolve_ssp_interp`). A pinned other
+        scheme collapses the SSP to 1-D in ``_project_environment`` with the
+        one warning per feature. Read off the knob at every use, so a
+        reassigned ``interp_ssp`` is what the run honours."""
+        declared = self._declared_features - {'range_dependent_ssp'}
+        if self.interp_ssp is None or str(self.interp_ssp).lower() == 'quad':
+            return declared | {'range_dependent_ssp'}
+        return declared
+
+    @_features.setter
+    def _features(self, declared) -> None:
+        """The set ``PropagationModel`` installs from the traits and the
+        spec; the knob decides ``range_dependent_ssp`` (the getter)."""
+        self._declared_features = frozenset(declared)
+
+    @property
+    def _auto_bounce(self) -> bool:
+        """``auto_bounce`` as a run reads it: unset, a layered bottom is
+        routed through BOUNCE, the manual's route ("elastic boundaries can
+        be treated using BOUNCE to generate an equivalent reflection
+        coefficient", ``doc/bellhop.htm``)."""
+        return True if self.auto_bounce is None else bool(self.auto_bounce)
+
     def _check_knobs(self) -> None:
         """Refuse a knob no run could use
-        (:func:`~uacpy.models.bellhop._checks.check_knobs`)."""
+        (:func:`~uacpy.models.bellhop._checks.check_knobs`): also an unknown
+        ``backend``, a ``dimension`` other than ``'2D'``, and a
+        ``beam_shift`` / ``auto_bounce`` that is not a bool. Run at
+        construction and again by every run, since the attributes can be
+        reassigned in between: a ``backend`` reassigned on a model whose
+        binary was found by the search resolves its binary again."""
+        if self.backend is not None and self.backend not in BELLHOP_BINARIES:
+            raise ConfigurationError(
+                f"Bellhop(backend={self.backend!r}) is not a known backend. "
+                f"Choose 'fortran', 'cxx', 'cuda', or None for automatic "
+                f"selection (CUDA > C++ > Fortran)."
+            )
+        if self.dimension != '2D':
+            raise UnsupportedFeatureError(
+                'Bellhop',
+                f"dimension={self.dimension!r} — the env writer produces "
+                f"2D-format input files, so a '3D' (or any other) flag "
+                f"would mis-drive the binary (silent 2D run on Fortran, "
+                f"abort on cxx/cuda). The file layer a 3-D run needs is in "
+                f"the package — uacpy.io.write_bty_3d / read_boundary_3d "
+                f"(BELLHOP3D boundary grids), read_ssp_3d (hexahedral SSP) "
+                f"and write_field3dflp / read_flp3d (FIELD3D decks)",
+                alternatives=["'2D'"],
+                alternatives_label='dimension values',
+            )
+        boolean_knob('Bellhop: beam_shift', self.beam_shift)
+        boolean_knob('Bellhop: auto_bounce', self.auto_bounce, optional=True)
+        if (getattr(self, '_exe', None) is not None
+                and self.executable is None and self.backend is not None
+                and self.backend != self._resolved_backend):
+            self._exe = self._find_bellhop_executable()
         check_knobs(
             beam_type=self.beam_type, beam_width_type=self.beam_width_type,
             beam_curvature=self.beam_curvature, component=self.component,
@@ -779,7 +846,7 @@ class Bellhop(PropagationModel):
         reject_biological_edges_under_neighbour_interp(
             'Bellhop', env, self.interp_ssp)
         reject_precalc_boundary(env, include_bottom=bounce_route(
-            env, request, auto_bounce=self.auto_bounce) is None)
+            env, request, auto_bounce=self._auto_bounce) is None)
         check_beam_type_supports_run_mode(run_mode, beam_type=self.beam_type)
         if run_mode != RunMode.RAYS:      # bellhop.f90:288 skips influence
             check_beam_type_supports_receiver_grid(
@@ -798,7 +865,7 @@ class Bellhop(PropagationModel):
         will go; on BROADBAND where the band came from, on TIME_SERIES the
         pulse length the delay-and-sum convolves (both read off the call,
         ``request``)."""
-        mode = settings.mode
+        mode = settings.run_mode
         kw = request.kwargs if request is not None else {}
         band = band_origin(mode, source, kw)
         n_pulse = pulse_samples(mode, kw)
@@ -833,7 +900,7 @@ class Bellhop(PropagationModel):
                 notices.append(notice)
         bounce = bounce_origin = None
         knobs = _BounceKnobs()
-        route = bounce_route(env, request, auto_bounce=self.auto_bounce)
+        route = bounce_route(env, request, auto_bounce=self._auto_bounce)
         if route is not None:
             bounce_origin, knobs = route
             notices.extend(bounce_route_notices(
@@ -845,6 +912,10 @@ class Bellhop(PropagationModel):
             notices.extend(bounce_notices)
         interp_ssp = resolve_interp_ssp(
             env, interp_ssp=self.interp_ssp, log=self._log)
+        interp_bathymetry, interp_altimetry, unused = (
+            self._boundary_interpolation(env, request, route,
+                                         given_env=given_env))
+        notices.extend(unused)
         cerveny = resolve_cerveny_knobs(
             beam_type=self.beam_type, beam_width_type=self.beam_width_type,
             beam_curvature=self.beam_curvature,
@@ -874,6 +945,8 @@ class Bellhop(PropagationModel):
             r_box=float(r_box),
             r_box_origin=r_box_origin,
             interp_ssp=interp_ssp,
+            interp_bathymetry=interp_bathymetry,
+            interp_altimetry=interp_altimetry,
             **cerveny,
             deck_ranges=deck_ranges,
             range_trim=range_trim,
@@ -886,6 +959,55 @@ class Bellhop(PropagationModel):
             bounce_rmax=knobs.rmax,
             notices=tuple(notices),
         )
+
+    def _boundary_interpolation(self, env, request, route, *, given_env):
+        """``(interp_bathymetry, interp_altimetry, notices)`` of a run on
+        ``env``: the interpolation the deck's ``.bty`` and ``.ati`` carry —
+        the constructor's, or for ``None`` 'linear'
+        (:data:`~uacpy.core.engine_defaults.BELLHOP_INTERP_BATHYMETRY`,
+        ``doc/ATI_BTY_File.htm``) — or ``None`` for a file the deck does not
+        write (:func:`~uacpy.io.bellhop_writer.bathymetry_file_needed`,
+        :func:`~uacpy.io.bellhop_writer.altimetry_file_needed`, on the
+        seabed the deck carries: BOUNCE's table for a ``route``d one); and
+        one notice per knob the caller set that the run does not use — an
+        interpolation without its file, ``auto_bounce`` beside a bottom that
+        is not layered — the caller's (``given_env``), since a layered one
+        that ``auto_bounce=False`` flattened is a setting used — or on a
+        ``run_with_bounce`` call, which routes the seabed whatever it
+        says."""
+        deck_env = (env if route is None
+                    else tabulated_seabed(env, f'{_BASE_NAME}.brc'))
+        bty = (_resolved(self.interp_bathymetry, BELLHOP_INTERP_BATHYMETRY)
+               if bathymetry_file_needed(deck_env) else None)
+        ati = (_resolved(self.interp_altimetry, BELLHOP_INTERP_ALTIMETRY)
+               if altimetry_file_needed(deck_env) else None)
+        unused = []
+        if self.interp_bathymetry is not None and bty is None:
+            unused.append((
+                'interp_bathymetry',
+                "the deck writes no .bty: neither the bathymetry nor the "
+                "bottom varies with range"))
+        if self.interp_altimetry is not None and ati is None:
+            unused.append((
+                'interp_altimetry',
+                "the deck writes no .ati: the environment has no "
+                "altimetry"))
+        if self.auto_bounce is not None:
+            if request is not None and request.engine_request is not None:
+                unused.append((
+                    'auto_bounce',
+                    "run_with_bounce routes the seabed through BOUNCE "
+                    "whatever it says"))
+            elif not given_env.bottom.is_layered:
+                unused.append((
+                    'auto_bounce',
+                    "the bottom is not layered, and Bellhop computes a "
+                    "half-space's reflection natively "
+                    "(Bellhop/bellhop.f90:694-712)"))
+        return bty, ati, [Notice(
+            f"{name} not used",
+            f"{self.model_name}: {name}={getattr(self, name)!r} is not "
+            f"used: {why}.", FallbackWarning) for name, why in unused]
 
     def _bounce_producer(self, knobs: _BounceKnobs):
         """:func:`~uacpy.models.bellhop._bounce_route.bounce_producer` with
@@ -952,11 +1074,17 @@ class Bellhop(PropagationModel):
             r_loop=engine.r_loop,
             n_image=engine.n_image,
             ib_win=engine.ib_win,
-            component=self.component,
+            # The deck carries the component only on the Cerveny beams
+            # (ReadEnvironmentBell.f90:195-216); the constructor states it
+            # is ignored elsewhere (check_component).
+            component=(self.component
+                       if self.beam_type.upper() in ('C', 'R') else None),
             beam_shift=self.beam_shift,
             interp_ssp=engine.interp_ssp,
-            interp_bathymetry=self.interp_bathymetry,
-            interp_altimetry=self.interp_altimetry,
+            interp_bathymetry=_resolved(engine.interp_bathymetry,
+                                        BELLHOP_INTERP_BATHYMETRY),
+            interp_altimetry=_resolved(engine.interp_altimetry,
+                                       BELLHOP_INTERP_ALTIMETRY),
             # The ports refuse a reflection table that repeats an angle
             # (bellhopcuda src/module/reflcoef.hpp:135-141); the writer
             # stages a copied table for the binary named here.
@@ -998,7 +1126,7 @@ class Bellhop(PropagationModel):
         def command():
             # Read at each launch: a move off bellhopcuda changes both.
             return build_command(self._exe, base_name, backend=self._resolved_backend,
-                                 dimensionality=self.dimensionality,
+                                 dimension=self.dimension,
                                  memory_bytes=memory_bytes)
 
         try:
@@ -1064,6 +1192,20 @@ class Bellhop(PropagationModel):
 
     # ── stage 5 ─────────────────────────────────────────────────────────
 
+    def _resynthesize_at(self, env, source, receiver, trace, settings):
+        """The TIME_SERIES ``trace`` of one source depth summed again from
+        the arrivals its trace holds (``components['arrivals']``) under
+        ``settings`` (the common ``t_start`` of a multi-depth run), with no
+        launch: the delay-and-sum reads the arrivals and the pulse alone
+        (:func:`~uacpy.models.bellhop._synthesis.synthesise`)."""
+        inputs = StageInputs(work_dir=None, env=env, source=source,
+                             receiver=receiver, settings=settings)
+        return synthesise(
+            inputs, trace.components['arrivals'],
+            model_name=self.model_name, provenance=self.model_source,
+            backend=self._resolved_backend, grid_type=self.grid_type,
+            beam_type=self.beam_type, log=self._log)
+
     def _to_result(self, inputs: StageInputs, deck, raw):
         """Stage 5: the Bellhop output assembled in the package's
         conventions (:func:`~uacpy.models.bellhop._output.assemble`), the
@@ -1079,7 +1221,7 @@ class Bellhop(PropagationModel):
             inputs.env, launch_source(inputs),
             inputs.receiver, raws[-1], inputs.work_dir, decks[-1].stem,
             engine.run_type, trim=engine.range_trim,
-            model_name=self.model_name, provenance=self.provenance,
+            model_name=self.model_name, provenance=self.model_source,
             backend=self._resolved_backend, cleanup=self.cleanup,
             grid_type=self.grid_type, beam_type=self.beam_type,
             log=self._log)
@@ -1090,13 +1232,13 @@ class Bellhop(PropagationModel):
             for slab in _slabs_of(result):
                 slab._components = {**slab.components,
                                     'bounce': raws[0].result}
-        if inputs.settings.mode in (RunMode.BROADBAND, RunMode.TIME_SERIES):
+        if inputs.settings.run_mode in BAND_MODES:
             self._stamp_run_settings(result, arrivals_run_settings(
                 inputs.settings, inputs.source,
                 output=self.outputs[RunMode.ARRIVALS]))
             result = synthesise(
                 inputs, result, model_name=self.model_name,
-                provenance=self.provenance, backend=self._resolved_backend,
+                provenance=self.model_source, backend=self._resolved_backend,
                 grid_type=self.grid_type, beam_type=self.beam_type,
                 log=self._log)
         # n_beams 0 leaves the count to the binary (angleMod.f90:38-51), so
@@ -1138,6 +1280,15 @@ class Bellhop(PropagationModel):
         ``result.run_settings``, whose ``engine.bounce`` holds the settings
         BOUNCE ran with. Both launches share the run's work directory.
 
+        This route has no preview: :meth:`run_settings` and
+        :meth:`validate_inputs` take no ``c_low`` / ``c_high`` / ``rmax`` and
+        route a seabed through BOUNCE only when it is layered, so the
+        settings a call with pinned BOUNCE knobs, or on a bottom that is not
+        layered, resolves are read from ``result.run_settings.engine.bounce``
+        after it runs. On a layered bottom with the three knobs unset,
+        ``run_settings(env, source, receiver).engine.bounce`` is the record
+        this call writes.
+
         Parameters
         ----------
         env : Environment
@@ -1155,7 +1306,9 @@ class Bellhop(PropagationModel):
             (default) is resolved by :class:`~uacpy.Bounce` itself, as
             ``min(DEFAULT_C_MIN, min(env.ssp))`` — bounce.htm's "lowest speed
             in the problem" — which keeps the table's grazing wedge intact in
-            cold or fresh water too; a larger value is refused.
+            cold or fresh water too; a value above the water sound speed at
+            the seafloor starts the table above 0° grazing, as Bounce's
+            ``ValidityWarning`` says.
         c_high : float, optional
             Maximum phase velocity for the reflection table (m/s). ``None``
             (default) is Bounce's ``DEFAULT_C_MAX_UNBOUNDED``, which zeroes

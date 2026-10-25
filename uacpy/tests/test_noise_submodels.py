@@ -227,14 +227,14 @@ def test_total_finite_when_wind_zero_midband():
 
 
 def test_negative_wind_speed_rejected():
-    # N8: uniform guard so the Coates √(wind) model can't silently produce NaN.
+    # A uniform guard, so the Coates √(wind) model cannot silently produce NaN.
     with pytest.raises(ConfigurationError,
                        match='wind_speed_kn must be non-negative'):
         N.WenzNoise(F, wind_speed_kn=-1.0)
 
 
 def test_custom_submodel_errors_are_typed():
-    # N9: a custom callable that raises, or returns a wrong-shaped array, is
+    # A custom callable that raises, or returns a wrong-shaped array, is
     # surfaced as a typed ConfigurationError, not a raw TypeError/broadcast error.
     with pytest.raises(ConfigurationError,
                        match='wind model failed: ZeroDivisionError'):
@@ -547,21 +547,21 @@ class TestTheWindScaleConversions:
     def test_the_seam_these_close_costs_a_measured_5_7_db(self):
         """Why the conversion is a function: passing a 10 m/s value as
         knots understates the total by this much."""
-        from uacpy.core.units import ms_to_knots
+        from uacpy.core.units import mps_to_knots
         f = np.array([1000.0])
         kw = dict(water_depth='deep', shipping_level='medium')
         wrong = N.WenzNoise(f, wind_speed_kn=10.0, **kw).total[0]
-        right = N.WenzNoise(f, wind_speed_kn=ms_to_knots(10.0), **kw).total[0]
+        right = N.WenzNoise(f, wind_speed_kn=mps_to_knots(10.0), **kw).total[0]
         assert 5.5 < right - wrong < 6.0, right - wrong
 
     def test_knots_and_ms_round_trip(self):
-        from uacpy.core.units import ms_to_knots, knots_to_ms
+        from uacpy.core.units import mps_to_knots, knots_to_mps
         for v in (0.0, 1.0, 7.3, 40.0):
-            assert np.isclose(knots_to_ms(ms_to_knots(v)), v)
+            assert np.isclose(knots_to_mps(mps_to_knots(v)), v)
 
     def test_one_knot_is_the_standard_metres_per_second(self):
-        from uacpy.core.units import knots_to_ms
-        assert abs(float(knots_to_ms(1.0)) - 0.514444) < 1e-5
+        from uacpy.core.units import knots_to_mps
+        assert abs(float(knots_to_mps(1.0)) - 0.514444) < 1e-5
 
     @pytest.mark.parametrize('force, low, high', [
         (0, 0.0, 1.0), (3, 7.0, 10.0), (5, 17.0, 21.0), (8, 34.0, 40.0)])
@@ -596,10 +596,10 @@ class TestTheWindScaleConversions:
                 beaufort_to_wind_speed(force)) == force
 
     def test_units_are_selectable_and_consistent(self):
-        from uacpy.core.units import beaufort_to_wind_speed, knots_to_ms
+        from uacpy.core.units import beaufort_to_wind_speed, knots_to_mps
         kn = beaufort_to_wind_speed(5, units='kn')
         ms = beaufort_to_wind_speed(5, units='m/s')
-        assert np.isclose(knots_to_ms(kn), ms)
+        assert np.isclose(knots_to_mps(kn), ms)
 
     @pytest.mark.parametrize('bad', [-1, 9, 'gale'])
     def test_a_force_off_the_table_is_refused(self, bad):
@@ -722,18 +722,18 @@ class TestTheKnotHasOneValueAndOneHome:
     """
 
     def test_it_is_the_si_definition(self):
-        from uacpy.core.units import KNOTS_PER_M_PER_S, knots_to_ms
+        from uacpy.core.units import KNOTS_PER_M_PER_S, knots_to_mps
         # 1852 m in a nautical mile, 3600 s in an hour — not a rounded
         # literal, so the one value in the package is the exact one.
         assert KNOTS_PER_M_PER_S == 3600.0 / 1852.0
-        assert float(knots_to_ms(1.0)) == pytest.approx(0.5144444444, abs=1e-10)
+        assert float(knots_to_mps(1.0)) == pytest.approx(0.5144444444, abs=1e-10)
 
     def test_the_sonar_module_converts_with_it(self):
         """`sonar.scattering` holds no copy of the factor: Chapman-Harris's
         knots come from the one home's own function."""
         from uacpy.core import units
         from uacpy.sonar import scattering
-        assert scattering.ms_to_knots is units.ms_to_knots
+        assert scattering.mps_to_knots is units.mps_to_knots
         assert not hasattr(scattering, '_KNOT_TO_MS')
 
     def test_no_module_computes_with_a_copy_of_the_factor(self):

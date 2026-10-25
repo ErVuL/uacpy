@@ -185,6 +185,38 @@ def test_a_run_says_which_user_keys_its_deck_reads_natively():
     assert len(said(Kraken(collapse={'bathymetry': 'min'}))) == 1
 
 
+@pytest.mark.requires_binary  # constructs RAM
+@pytest.mark.parametrize('elastic_bottom', [False, True])
+def test_ram_judges_the_elastic_key_on_the_media_its_deck_carries(
+        elastic_bottom):
+    """RAM models the sea surface as vacuum before the projection reads the
+    media: over an ice surface and a fluid seabed, collapse['elastic']
+    reduces nothing and says so (never "reads the elastic media
+    natively"); over an elastic seabed, which rams0.5 reads, the native
+    read is said."""
+    from uacpy.models import RAM
+    ice = BoundaryProperties(acoustic_type='half-space', sound_speed=3500.0,
+                             shear_speed=1800.0, density=0.9, attenuation=0.4,
+                             shear_attenuation=0.4)
+    bottom = BoundaryProperties(acoustic_type='half-space', sound_speed=1700.0,
+                                density=1.7, attenuation=0.5,
+                                shear_speed=400.0 if elastic_bottom else 0.0,
+                                shear_attenuation=0.5 if elastic_bottom else 0.0)
+    env = Environment(bathymetry=100.0, ssp=1450.0, surface=ice, bottom=bottom)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        RAM(collapse={'elastic': 'fluid'}).run_settings(
+            env, Source(depths=30.0, frequencies=100.0),
+            Receiver(depths=[30.0], ranges=[1000.0]))
+    said = [str(w.message) for w in caught]
+    native = [m for m in said if 'reads the elastic media natively' in m]
+    surface_only = [m for m in said
+                    if 'the only elastic medium is the sea surface' in m]
+    assert [m for m in said if 'modelled as vacuum' in m]
+    assert (len(native), len(surface_only)) == (
+        (1, 0) if elastic_bottom else (0, 1)), said
+
+
 # ---------------------------------------------------------------------
 # bottom_range / bottom_layers — orthogonal axes
 # ---------------------------------------------------------------------
@@ -224,8 +256,8 @@ def _bare_model_factory(supports_layered: bool):
         # the stage hooks; this double spawns no binary, so the source id
         # only has to be a real one — 'acoustics_toolbox' is unrestricted,
         # so nothing here emits a licence warning.
-        # ``_supports_layered_bottom`` is set per-instance below, after the
-        # spec has been applied.
+        # ``layered_bottom`` is set per-instance below, after the spec has
+        # been applied.
         spec = ModelSpec(modes=(RunMode.COHERENT_TL,))
         provenance_id = 'acoustics_toolbox'
 
@@ -236,7 +268,8 @@ def _bare_model_factory(supports_layered: bool):
                      timeout: Optional[float] = DEFAULT_RUN_TIMEOUT,
                      collapse: Optional[Dict[str, str]] = None):
             super().__init__(**_host_options(locals()))
-            self._supports_layered_bottom = supports_layered
+            if supports_layered:
+                self._features = self._features | {'layered_bottom'}
 
         _write_input = _launch = _read_output = _to_result = _never_launched
 
@@ -328,6 +361,41 @@ def test_collapse_invalid_value_raises(bad_key, bad_val):
 
 
 # ---------------------------------------------------------------------
+# One default SSP collapse for every engine that solves one profile
+# ---------------------------------------------------------------------
+
+@pytest.mark.parametrize('collapse, method', [(None, 'mean'),
+                                              ({'ssp': 'r0'}, 'r0')])
+def test_a_single_profile_engine_takes_the_track_mean_ssp_unless_set(
+        collapse, method):
+    """Bounce reads no range axis: a range-dependent SSP reduces to its
+    track mean (the package default, uacpy guidance), or to the method the
+    caller sets, and the notice names the method and the collapse= that
+    chooses it."""
+    from uacpy.models import Bounce
+    ssp_2d = SoundSpeedProfile.from_2d(
+        depths=np.array([0.0, 100.0]),
+        ranges=np.array([0.0, 1000.0, 2000.0]),
+        matrix=np.array([[1500.0, 1510.0, 1530.0],
+                         [1500.0, 1510.0, 1530.0]]))
+    env = Environment(
+        name='rd-ssp', bathymetry=100.0, ssp=ssp_2d,
+        bottom=BoundaryProperties(acoustic_type='half-space',
+                                  sound_speed=1700.0, density=1.7,
+                                  attenuation=0.3))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        projected = Bounce(verbose=False,
+                           collapse=collapse)._project_environment(env)
+    np.testing.assert_allclose(projected.ssp.sound_speed,
+                               ssp_2d.collapse_range(method).sound_speed)
+    said = [str(w.message) for w in caught
+            if 'collapsed to 1-D' in str(w.message)]
+    assert len(said) == 1 and f"collapse['ssp']={method!r}" in said[0]
+    assert "collapse={'ssp': 'r0'|'rmax'|'mean'|'median'} chooses" in said[0]
+
+
+# ---------------------------------------------------------------------
 # Bellhop non-quad RD-SSP path honours ``collapse['ssp']``
 # ---------------------------------------------------------------------
 
@@ -397,7 +465,7 @@ def test_a_bottom_is_elastic_when_any_range_has_shear():
 
     # Don't actually run BOUNCE — just confirm the predicate fires.
     bh = Bellhop(verbose=False)
-    assert bh._supports_range_dependent_bottom is True  # fluid-RD is native
+    assert bh.supports_feature('range_dependent_bottom')  # fluid-RD is native
 
 
 # ---------------------------------------------------------------------

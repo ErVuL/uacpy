@@ -3,7 +3,7 @@
 The offline, *public-domain*, **global** sediment backend (commercial-clean).
 It reads up to two normalized CSVs from the cache:
 
-* ``grainsize.csv`` — NGDC Seafloor Sediment Grain-Size DB (quantitative mean ϕ).
+* ``grainsize.csv`` — NGDC Seafloor Sediment Grain-Size DB (graphic mean ϕ).
   ``install.sh --data sediment`` downloads and normalizes this one
   (:func:`download_sediment_db`).
 * ``deck41.csv``    — DECK41 surficial descriptions (dominant lithology text).
@@ -37,7 +37,6 @@ from uacpy._log import log_message
 from uacpy.core.exceptions import (ConfigurationError, DataFetchError,
                                    ValidityWarning)
 from uacpy.core._warn_frames import USER_FRAME_SKIP
-from uacpy.core.materials import MATERIALS
 from uacpy.data import _cache
 from uacpy.core.geo import as_coordinate, normalize_lon, EARTH_RADIUS_KM
 from uacpy.data._geo import checked_max_distance, checked_offset
@@ -64,14 +63,22 @@ __all__ = ['download_sediment_db', 'fetch_sediment_sample', 'fetch_bottom_grains
 SAMPLE_SEARCH_RADIUS_KM = 250.0
 
 # NCEI Seafloor Sediment Grain-Size Database (G00127, public domain): a ~3 MB
-# tarball of TSV tables. We join the per-sample lat/lon with a weighted-mean ϕ
-# from the grain-size distribution to build the normalized grainsize.csv.
+# tarball of TSV tables. We join the per-sample lat/lon with the graphic mean ϕ
+# of the grain-size distribution to build the normalized grainsize.csv.
 GRAINSIZE_TARBALL_URL = (
     'https://www.ngdc.noaa.gov/mgg/geology/data/g00127/g00127.tar.gz')
-# Clamp the open-ended catch-all ϕ bins (the raw data uses sentinels like
-# -50 / 51) to these limits before taking bin centres. uacpy guidance: the
-# limits are a choice, not a published range.
+# Class limits are clipped to this range, which gives the open-ended catch-all
+# classes (the archive codes their open end as -99 / 99 ϕ) a finite extent to
+# interpolate a percentile over. uacpy guidance: the limits are a choice, not
+# a published range.
 _PHI_CLAMP = (-5.0, 13.0)
+# The mean grain size the grain-size relations were fitted on: Folk & Ward's
+# graphic mean (ϕ16 + ϕ50 + ϕ84)/3 off the cumulative weight-percent curve,
+# and (ϕ25 + ϕ50 + ϕ75)/3 "when the 84th percentile would have involved undue
+# extrapolation" (Hamilton & Bachman 1982, §I.A; Hamilton 1970 uses the same
+# graphic mean).
+_GRAPHIC_MEAN_PERCENTILES = (16.0, 50.0, 84.0)
+_GRAPHIC_MEAN_FALLBACK_PERCENTILES = (25.0, 50.0, 75.0)
 
 # DECK41 dominant-lithology terms → representative grain size (ϕ). 'sand',
 # 'silt' and 'clay' take APL-UW TR 9407 Table 2's medium sand (1.5), medium
@@ -123,14 +130,81 @@ def _tar_rows(tf, suffix):
     return list(csv.DictReader(stream, delimiter='\t'))
 
 
+def _sample_key(row):
+    """The G00127 sample identity: ``(mggid, cruise, sample, device_code)``.
+
+    The key of the archive's sample table: one ``mggid`` and sample label
+    recur across cruises and sampling devices, each a different sample at its
+    own position.
+    """
+    return (row['mggid'], row['cruise'], row['sample'], row['device_code'])
+
+
+def _graphic_mean_phi(classes):
+    """Graphic mean ϕ of one grain-size distribution (``nan`` when empty).
+
+    ``classes`` holds ``(lower_phi, upper_phi, weight_percent)`` rows. Each
+    class's weight is spread evenly over its ϕ extent (limits clipped to
+    :data:`_PHI_CLAMP`), so the cumulative weight-percent curve is linear
+    between class limits and overlapping classes add up. The mean is
+    (ϕ16 + ϕ50 + ϕ84)/3, or (ϕ25 + ϕ50 + ϕ75)/3 when ϕ84 lies in an
+    open-ended fine class — past the finest measured class limit, where
+    reaching it would mean extrapolating (Hamilton & Bachman 1982, §I.A). A
+    percentile that still lies in an open-ended class is read over its
+    clipped extent (uacpy guidance, as :data:`_PHI_CLAMP`).
+    """
+    lo_c, hi_c = _PHI_CLAMP
+    lower, upper, weight = (np.array(column, dtype=float)
+                            for column in zip(*classes))
+    open_fine = upper > hi_c
+    lower, upper = np.clip(lower, lo_c, hi_c), np.clip(upper, lo_c, hi_c)
+    keep = (weight > 0.0) & (upper >= lower)
+    if not keep.any():
+        return np.nan
+    lower, upper, weight = lower[keep], upper[keep], weight[keep]
+    open_fine = open_fine[keep]
+    edges = np.unique(np.concatenate([lower, upper]))
+    width = upper - lower
+    # Share of each class coarser than each edge; a zero-width class (both
+    # limits clipped to one end) is all coarser from its limit on.
+    share = np.where(
+        width[:, None] > 0.0,
+        (edges - lower[:, None]) / np.where(width > 0.0, width, 1.0)[:, None],
+        edges >= lower[:, None])
+    cumulative = 100.0 * (weight @ np.clip(share, 0.0, 1.0)) / weight.sum()
+
+    def percentile(p):
+        # The smallest ϕ whose cumulative weight reaches p.
+        k = min(int(np.searchsorted(cumulative, p, side='left')),
+                len(edges) - 1)
+        if k == 0:
+            return float(edges[0])
+        c0, c1 = cumulative[k - 1], cumulative[k]
+        return float(edges[k - 1]
+                     + (edges[k] - edges[k - 1]) * (p - c0) / (c1 - c0))
+
+    percentiles = _GRAPHIC_MEAN_PERCENTILES
+    if open_fine.any() and percentile(84.0) > lower[open_fine].min():
+        percentiles = _GRAPHIC_MEAN_FALLBACK_PERCENTILES
+    return sum(percentile(p) for p in percentiles) / 3.0
+
+
 def download_sediment_db(cache_dir=None, *, url: Optional[str] = None,
                          timeout=180.0, verbose=False):
     """Download + normalize the NCEI grain-size database into ``grainsize.csv``.
 
-    Fetches the public-domain G00127 tarball, joins each sample's lat/lon with a
-    weighted-mean ϕ from its (shallowest-interval) grain-size distribution, and
-    writes ``<cache>/sediment/grainsize.csv`` (``latitude, longitude, mean_phi``)
-    — the file the local sediment backend reads. Returns the written path.
+    Fetches the public-domain G00127 tarball, joins each sample's lat/lon with
+    the graphic mean ϕ of its surficial grain-size distribution, and writes
+    ``<cache>/sediment/grainsize.csv`` (``latitude, longitude, mean_phi``) —
+    the file the local sediment backend reads. Returns the written path.
+
+    A sample is the archive's ``(mggid, cruise, sample, device_code)``; its
+    surficial distribution is the shallowest interval's, one subcore and one
+    replicate (split) of it, the lowest numbered. The mean is Folk & Ward's
+    graphic mean (ϕ16 + ϕ50 + ϕ84)/3, the statistic the grain-size relations
+    were fitted on, with Hamilton & Bachman's (ϕ25 + ϕ50 + ϕ75)/3 when ϕ84
+    lies in an open-ended fine class (Hamilton & Bachman 1982, §I.A); see
+    :func:`_graphic_mean_phi`.
 
     ``cache_dir`` defaults to the offline cache's ``sediment`` directory.
 
@@ -160,30 +234,28 @@ def download_sediment_db(cache_dir=None, *, url: Optional[str] = None,
     loc = {}
     for r in _tar_rows(tf, 'sample.txt'):
         try:
-            loc[(r['mggid'], r['sample'])] = (float(r['lat']), float(r['lon']))
+            loc[_sample_key(r)] = (float(r['lat']), float(r['lon']))
         except (KeyError, ValueError):
             continue
 
-    lo_c, hi_c = _PHI_CLAMP
-    best = {}     # (mggid, sample) -> [min_interval, sum_w, sum_w_phi]
+    surficial = {}     # sample key -> [(interval, subcore, replicate), classes]
     for r in _tar_rows(tf, 'phi.txt'):
-        key = (r.get('mggid'), r.get('sample'))
         try:
-            interval = int(r['interval'] or 0)
-            lo = max(float(r['lower_phi_limit']), lo_c)
-            hi = min(float(r['upper_phi_limit']), hi_c)
-            weight = float(r['weight_percent'])
+            key = _sample_key(r)
+            # Blank interval / subcore / replicate numbers mean "not split".
+            split = tuple(int(r.get(name) or 0)
+                          for name in ('interval', 'subcore', 'replicate'))
+            row = (float(r['lower_phi_limit']), float(r['upper_phi_limit']),
+                   float(r['weight_percent']))
         except (KeyError, ValueError):
             continue
-        if hi < lo or weight <= 0.0:
-            continue
-        centre = 0.5 * (lo + hi)
-        if key not in best or interval < best[key][0]:
-            # Surficial sediment only: a shallower interval restarts the sum.
-            best[key] = [interval, 0.0, 0.0]
-        if interval == best[key][0]:
-            best[key][1] += weight
-            best[key][2] += centre * weight
+        held = surficial.get(key)
+        if held is None or split < held[0]:
+            # Surficial sediment only: a shallower interval (then a lower
+            # subcore or replicate number) restarts the distribution.
+            surficial[key] = held = [split, []]
+        if split == held[0]:
+            held[1].append(row)
 
     out = dest / 'grainsize.csv'
     n = 0
@@ -191,10 +263,11 @@ def download_sediment_db(cache_dir=None, *, url: Optional[str] = None,
         with open(part, 'w', newline='') as fh:
             writer = csv.writer(fh)
             writer.writerow(['latitude', 'longitude', 'mean_phi'])
-            for key, (_interval, sum_w, sum_w_phi) in best.items():
-                if key in loc and sum_w > 0.0:
+            for key, (_split, classes) in surficial.items():
+                phi = _graphic_mean_phi(classes) if key in loc else np.nan
+                if np.isfinite(phi):
                     lat, lon = loc[key]
-                    writer.writerow([lat, lon, round(sum_w_phi / sum_w, 3)])
+                    writer.writerow([lat, lon, round(phi, 3)])
                     n += 1
         # Inside the staging block, so a header-only file is discarded rather
         # than left in the cache for the reader to accept.
@@ -512,12 +585,13 @@ def fetch_bottom_grainsize(point, *, roughness=0.0, water_sound_speed=None,
     a different dataset.
 
     ``water_sound_speed`` (m/s) scales the grain-size velocity ratio to the
-    in-situ near-seabed water; ``None`` uses the Hamilton reference.
-    ``water_density`` (g/cm³) is the near-seabed water the density ratio is carried against; ``None`` uses the package's one water (1.027).
+    in-situ near-seabed water; ``None`` uses the package's one water (1500 m/s).
+    ``water_density`` (g/cm³) is the near-seabed water the density ratio is
+    carried against; ``None`` uses the package's one water (1.027).
     ``model`` picks the grain-size relations (``'hamilton'`` or
     ``'apl-uw'``); a DECK41 sample whose lithology those relations cannot
     evaluate — rock, and gravel and coarser — routes through its material
-    preset and ignores it. ``max_distance_km`` is as in
+    preset, its shear kept as every preset's is, and ignores it. ``max_distance_km`` is as in
     :func:`fetch_sediment_sample`.
     """
     from uacpy.core.sediment import _canonical_grain_size_selection
@@ -528,14 +602,12 @@ def fetch_bottom_grainsize(point, *, roughness=0.0, water_sound_speed=None,
         # Hard substrata route through the material preset (~3000 m/s
         # limestone), exactly as the EMODnet substrate path does — a
         # grain-size relation cannot describe rock — and so does gravel,
-        # which is coarser than either relation is fitted over. The rock
-        # keeps its shear pair, shear support being what makes it rock; an
-        # unconsolidated class goes in fluid, Table 1.3 giving its c_s as a
-        # depth relation rather than a half-space property. ``porosity`` is
-        # the catalogue's own rock/sediment split (None for rocks).
-        elastic = MATERIALS[sample.material]['porosity'] is None
-        bottom = BoundaryProperties.from_preset(
-            sample.material, elastic=elastic, roughness=roughness)
+        # which is coarser than either relation is fitted over. The preset
+        # keeps its shear, as every preset does (``env.without_shear()``
+        # gives the fluid run); the grain-size branch below is fluid, the
+        # grain-size relations giving no shear speed.
+        bottom = BoundaryProperties.from_preset(sample.material,
+                                                roughness=roughness)
     else:
         bottom = BoundaryProperties.from_grain_size(
             sample.grain_size_phi, roughness=roughness, model=model,
@@ -650,7 +722,7 @@ def bottom_from_samples(lats, lons, phis, start, end, *, n_points='auto',
     water_sound_speed : float or callable, optional
         The near-seabed water speed (m/s) the velocity ratios scale by, or a
         ``(lat, lon) -> m/s`` callable evaluated at each waypoint. ``None``
-        uses the relations' reference water.
+        uses the package's one water (1500 m/s).
     water_density : float or callable, optional
         The near-seabed water density (g/cm³) the density ratios are carried
         against, or a ``(lat, lon) -> g/cm³`` callable evaluated at each

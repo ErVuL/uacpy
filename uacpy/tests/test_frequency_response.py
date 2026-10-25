@@ -255,6 +255,28 @@ class TestFrfWelchSegmentIsWelchs:
         x = np.random.default_rng(5).standard_normal(n)
         return x, np.convolve(x, [1.0, 0.5])[:n]
 
+    @pytest.mark.parametrize('n, bins', [(4000, 2001), (8191, 4096),
+                                         (8192, 4097), (8193, 4097),
+                                         (20000, 4097)])
+    def test_lsfir_unset_takes_frf_welchs_grid(self, n, bins):
+        """Unset, ``lsfir``'s grid is the segment ``frf_welch`` derives for
+        the same record — 8192 samples, or the whole record when shorter —
+        so the two line up bin for bin on either side of 8192."""
+        x, y = self._pair(n)
+        fit = lsfir(x, y, 8000.0, order=8)
+        welch = frf_welch(x, y, 8000.0)
+        assert fit.frequencies.size == bins
+        np.testing.assert_array_equal(fit.frequencies, welch.frequencies)
+        assert FRF(method='lsfir', order=8).compute(
+            x, y, 8000.0).frequencies.size == bins
+
+    def test_lsfir_takes_a_given_grid_as_given(self):
+        """A given ``nperseg`` longer than the record is not refused, as it
+        is on ``frf_welch``: any grid samples an FIR's response."""
+        x, y = self._pair(1000)
+        assert lsfir(x, y, 8000.0, order=8, nperseg=4096
+                     ).frequencies.size == 2049
+
     def test_the_default_takes_the_short_record_without_a_warning(self):
         import inspect
         assert inspect.signature(frf_welch).parameters['nperseg'].default \
@@ -771,6 +793,72 @@ class TestTheFunctionsAreTheEstimatorsFRFRuns:
         np.testing.assert_allclose(block.transfer_function,
                                    frf.compute(x, y, self.FS).transfer_function,
                                    rtol=1e-12)
+
+    @pytest.mark.parametrize('call', [
+        lambda x, y, **k: frf_welch(x, y, 1000.0, nperseg=1024, **k),
+        lambda x, y, **k: etfe(x, y, 1000.0, **k),
+        lambda x, y, **k: periodic_etfe(x, y, 1000.0, period=1024, **k),
+        lambda x, y, **k: lsfir(x, y, 1000.0, order=6, nperseg=1024, **k),
+    ], ids=['frf_welch', 'etfe', 'periodic_etfe', 'lsfir'])
+    def test_each_function_averages_a_block_on_its_measurements_axis(
+            self, call):
+        """The block estimate is the functions' own: ``measurements_axis=0``
+        gives what ``FRF.compute`` gives a block (whose averaging the tests
+        above build from scipy and numpy), and the same block transposed
+        with ``measurements_axis=1`` gives the same."""
+        rows = [self._pair(seed=s) for s in (4, 5, 6)]
+        x = np.stack([r[0] for r in rows])
+        y = np.stack([r[1] for r in rows])
+        method = call(x[0], y[0]).method
+        settings = {'welch': {'nperseg': 1024}, 'etfe': {},
+                    'periodic_etfe': {'period': 1024},
+                    'lsfir': {'order': 6, 'nperseg': 1024}}[method]
+        want = FRF(method=method, **settings).compute(x, y, self.FS)
+        for got in (call(x, y, measurements_axis=0),
+                    call(x.T, y.T, measurements_axis=1),
+                    call(x.T, y.T, measurements_axis=-1)):
+            np.testing.assert_array_equal(got.transfer_function,
+                                          want.transfer_function)
+            np.testing.assert_array_equal(got.frequencies, want.frequencies)
+        single = call(x[0], y[0])
+        assert np.max(np.abs(want.transfer_function
+                             - single.transfer_function)) > 0
+
+    def test_an_lsfir_block_is_the_mean_of_its_rows_fits(self):
+        rows = [self._pair(seed=s) for s in (7, 8)]
+        x = np.stack([r[0] for r in rows])
+        y = np.stack([r[1] for r in rows])
+        block = lsfir(x, y, self.FS, order=4, nperseg=512, measurements_axis=0)
+        fits = [lsfir(a, b, self.FS, order=4, nperseg=512) for a, b in rows]
+        np.testing.assert_allclose(
+            block.transfer_function,
+            np.mean([f.transfer_function for f in fits], axis=0), rtol=1e-12)
+        assert block.order == (4, 4) and len(block.impulse_response) == 2
+
+    @pytest.mark.parametrize('function', [
+        lambda x, y, **k: frf_welch(x, y, 1000.0, **k),
+        lambda x, y, **k: etfe(x, y, 1000.0, **k),
+        lambda x, y, **k: periodic_etfe(x, y, 1000.0, period=16, **k),
+        lambda x, y, **k: lsfir(x, y, 1000.0, order=4, **k)],
+        ids=['frf_welch', 'etfe', 'periodic_etfe', 'lsfir'])
+    def test_measurements_axis_names_an_axis_of_a_2d_block(self, function):
+        x = np.random.default_rng(0).standard_normal(256)
+        block = np.stack([x, x])
+        with pytest.raises(ConfigurationError,
+                           match='must be 1-D records') as caught:
+            function(block, block)
+        assert 'measurements_axis=' in caught.value.remediation
+        with pytest.raises(ConfigurationError, match='of a 2-D block'):
+            function(x, x, measurements_axis=0)
+        for bad in (2, -3, True, 0.0):
+            with pytest.raises(ConfigurationError,
+                               match='is not an axis of a 2-D block'):
+                function(block, block, measurements_axis=bad)
+        with pytest.raises(ConfigurationError,
+                           match='same number of measurements'):
+            function(block, block[:1], measurements_axis=0)
+        with pytest.raises(ConfigurationError, match='hold no measurements'):
+            function(block[:0], block[:0], measurements_axis=0)
 
     def test_the_result_unpacks_and_keeps_its_attributes_through_a_copy(self):
         import copy

@@ -10,7 +10,7 @@ import warnings
 
 import numpy as np
 
-from uacpy.core.absorption import Thorp
+from uacpy.core.acoustics.attenuation import absorption_thorp
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.exceptions import ValidityWarning
 from uacpy.core.run_settings import Notice
@@ -78,7 +78,8 @@ def _warn_if_volume_absorption_is_missing(env, source, receiver) -> None:
     if not (np.isfinite(freq_max) and np.isfinite(r_max)) or freq_max <= 0.0 \
             or r_max <= 0.0:
         return
-    alpha = float(np.atleast_1d(Thorp()._alpha_dB_per_m_at_frequency(freq_max, 0.0))[0])
+    # absorption_thorp is in dB/km.
+    alpha = float(np.atleast_1d(absorption_thorp(freq_max))[0]) / 1000.0
     omitted = alpha * r_max
     if not np.isfinite(omitted) or omitted < _ABSORPTION_NOTICE_DB:
         return
@@ -95,7 +96,6 @@ def _warn_if_volume_absorption_is_missing(env, source, receiver) -> None:
         f"absorption=FrancoisGarrison(temperature=..., salinity=..., "
         f"pH=...) for the general case.",
         ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP)
-
 
 
 def message_notice(message, category):

@@ -17,19 +17,44 @@ from uacpy.core.exceptions import (
 from uacpy.core.acoustics.wavenumber import WavenumberSampling
 from uacpy.core.results import Arrivals, Rays, Modes, Covariance, Replicas, ReflectionCoefficient, GreensFunction
 from uacpy.core.units import m_to_km
-from uacpy.visualization.style import (MAGNITUDE_COLORMAP,
+from uacpy.visualization.style import (BOTTOM_LINE_STYLE_FLAT,
+                                      MAGNITUDE_COLORMAP,
                                       MODE_SHAPE_COLORMAP,
                                       RAY_CLASS_COLOURS,
                                       REPLICA_COLORMAP, SURFACE_LINE_COLOR)
-from uacpy.visualization.plots._common import _MAGNITUDE_VIEWS, ZORDER_LEGEND, ZORDER_RAYS, ZORDER_SURFACE, _overlay_seafloor, _draw_geometry, _draw_receiver_grid, _draw_result_credit, _plot_warn, fig_ax, typed_plot_error, invert_yaxis_once, _title_or, _fit_rotated_axis_label, _checked_dynamic_range_dB, _floored_dB, _refuse_axes_after_carrier
+from uacpy.visualization.plots._credits import _draw_result_credit
+from uacpy.visualization.plots._figure import (fig_ax, invert_yaxis_once,
+                                               _plot_warn, _stem, _title_or,
+                                               typed_plot_error)
+from uacpy.visualization.plots._inputs import (_checked_dynamic_range_dB,
+                                               _refuse_axes_after_carrier)
+from uacpy.visualization.plots._overlays import (DEPTH_AXIS_HEADROOM,
+                                                 _draw_geometry,
+                                                 _draw_receiver_grid,
+                                                 _overlay_seafloor,
+                                                 _sink_line_into_sediment,
+                                                 ZORDER_LEGEND, ZORDER_RAYS,
+                                                 ZORDER_SEDIMENT,
+                                                 ZORDER_SURFACE)
+from uacpy.visualization.plots._values import _floored_dB, _MAGNITUDE_VIEWS
 
 
 #: The views of :func:`plot_beam_power`: the power in dB, or linear.
 _BEAM_POWER_VIEWS = ('dB', 'power')
 
-#: Colour of an arrival whose ``kind`` the table above does not hold (a
-#: hand-built Arrivals): grey, so it reads as none of the four classes.
-_UNCLASSED_ARRIVAL_COLOUR = '0.5'
+#: Colour of a ray or arrival that carries no multipath class (no bounce
+#: counts: another tracer's table, a measurement, a hand-built set): grey,
+#: keyed 'unclassified', so it reads as none of the four classes.
+_UNCLASSIFIED_COLOUR = '0.5'
+
+#: The legend key of a ray or arrival with no class.
+_UNCLASSIFIED_LABEL = 'unclassified'
+
+#: Depth (dB) under the panel maximum the Green's-function and the
+#: mode-excitation panels reach when ``dynamic_range_dB`` is unset (uacpy
+#: guidance).
+_GREENS_FUNCTION_DYNAMIC_RANGE_DB = 60.0
+_MODE_EXCITATION_DYNAMIC_RANGE_DB = 40.0
 
 #: Right-hand margin on the receiver extent, so a receiver at the maximum
 #: range is not clipped to the spine. The seafloor overlay and the x-limit
@@ -68,7 +93,10 @@ def plot_rays(
     ray in the same colour, the bottom-class blue unless ``color=`` names
     another. ``color=`` alone paints the whole fan that colour, which is
     ``color_by=None``: one colour has no classes to tell apart. The legend
-    reports per-class ray counts when the fan is coloured by class.
+    reports per-class ray counts when the fan is coloured by class. A fan
+    whose rays do not all carry bounce counts has no class to colour by:
+    ``color_by='bounces'`` draws it grey, keyed 'unclassified'; the class is
+    not read at all with ``color_by=None`` or ``color=``.
 
     Parameters
     ----------
@@ -131,26 +159,45 @@ def _plot_rays(
             f"{who}: color_by={color_by!r} is not a colouring mode; pass "
             "'bounces' (colour by multipath class) or None (one colour)."
         )
+    geometry = [k for k in ('source', 'receiver') if k in mpl_kw]
+    if geometry:
+        # The field plots overlay a geometry given to them; the ray plot
+        # draws the run's own, which a second one could contradict.
+        raise ConfigurationError(
+            f"{who}: {', '.join(f'{k}=' for k in geometry)} is not a "
+            f"keyword of the ray plot, which draws the run's own source and "
+            f"receivers.",
+            remediation="Drop it; show_source=False / show_receivers=False "
+                        "turn the run's markers off.")
     fig, ax = fig_ax(ax, figsize)
 
     color_map = RAY_CLASS_COLOURS
-    bounce_counts = {'direct': 0, 'surface': 0, 'bottom': 0, 'both': 0}
+    # The class is read only when the fan is coloured by it, and only from
+    # rays that all carry bounce counts; a fan without them is drawn grey and
+    # keyed 'unclassified', as plot_arrivals does, never as a class no count
+    # produced.
+    by_class = color_by == 'bounces' and color is None
+    counted = all(key in ray for ray in rays.rays
+                  for key in ('n_top_bounces', 'n_bot_bounces'))
+    kinds = (rays.kinds if by_class and counted
+             else [None] * len(rays.rays))
+    bounce_counts: dict[Optional[str], int] = {}
     max_r_km = 0.0
     max_z = 0.0
-    for ray, kind in zip(rays.rays, rays.kinds):
+    for ray, kind in zip(rays.rays, kinds):
         r = np.asarray(ray.get('r', []))
         z = np.asarray(ray.get('z', []))
         if r.size == 0:
             continue
         max_r_km = max(max_r_km, m_to_km(float(np.max(r))))
         max_z = max(max_z, float(np.max(z)))
-        bounce_counts[kind] += 1
+        bounce_counts[kind] = bounce_counts.get(kind, 0) + 1
         # One colour for the fan: the caller's, else the bottom-class blue,
         # which doubles as the neutral colour.
         if color is not None:
             ray_color = color
         elif color_by == 'bounces':
-            ray_color = color_map[kind]
+            ray_color = color_map.get(kind, _UNCLASSIFIED_COLOUR)
         else:
             ray_color = color_map['bottom']
         ax.plot(m_to_km(r), z, color=ray_color, alpha=alpha,
@@ -206,14 +253,18 @@ def _plot_rays(
         # a dense ray fan.
         _draw_geometry(ax, rays.source_depths, source_markersize_bonus=2)
 
-    if show_legend and color_by == 'bounces' and color is None:
+    if show_legend and by_class:
         import matplotlib.lines as mlines
         handles = [
             mlines.Line2D([], [], color=col, linewidth=2,
                           label=f"{kind} ({bounce_counts[kind]})")
             for kind, col in color_map.items()
-            if bounce_counts[kind] > 0
+            if bounce_counts.get(kind, 0) > 0
         ]
+        if bounce_counts.get(None, 0) > 0:
+            handles.append(mlines.Line2D(
+                [], [], color=_UNCLASSIFIED_COLOUR, linewidth=2,
+                label=f"{_UNCLASSIFIED_LABEL} ({bounce_counts[None]})"))
         if handles:
             # 'best', not a fixed corner: the receiver sits at the maximum
             # range, and on a bottom-mounted geometry at the seabed too, so
@@ -243,12 +294,14 @@ def plot_arrivals(
     title: Optional[str] = None,
     value: str = 'magnitude',
     dynamic_range_dB: Optional[float] = None,
+    **mpl_kw,
 ):
     """Stem plot of arrivals: received level vs delay, by multipath class.
 
     Colour palette matches :func:`plot_rays`: direct = red,
-    surface = green, bottom = blue, both = black. Each arrival is drawn
-    as a vertical stem plus a head marker.
+    surface = green, bottom = blue, both = black; arrivals that carry no
+    bounce counts have no class and are drawn grey, keyed 'unclassified'.
+    Each arrival is drawn as a vertical stem plus a head marker.
 
     Stem height is the level that reaches the receiver, absorption
     included: Bellhop keeps the volume loss in the imaginary travel time,
@@ -305,10 +358,12 @@ def plot_arrivals(
     dynamic_range_dB : float, optional
         With ``value='dB'``, how far under the loudest arrival the axis
         reaches.
+    **mpl_kw
+        Matplotlib keywords for the stems (``Axes.vlines``).
     """
     return _plot_arrivals(arrivals, ax, who='plot_arrivals', receiver=receiver,
                           figsize=figsize, title=title, value=value,
-                          dynamic_range_dB=dynamic_range_dB)
+                          dynamic_range_dB=dynamic_range_dB, **mpl_kw)
 
 
 @typed_plot_error(who=lambda *args, who, **kwargs: who)
@@ -322,6 +377,7 @@ def _plot_arrivals(
     title: Optional[str] = None,
     value: str = 'magnitude',
     dynamic_range_dB: Optional[float] = None,
+    **mpl_kw,
 ):
     """:func:`plot_arrivals`, its refusals naming ``who``, the call the user
     made (``Arrivals.plot``, ``plot_result``)."""
@@ -347,7 +403,10 @@ def _plot_arrivals(
     if arrivals.arrivals:
         arrivals = arrivals._one_cell(receiver, who)
     fig, ax = fig_ax(ax, figsize)
-    color_map = RAY_CLASS_COLOURS
+    # Keys admit None: an arrival with no bounce counts is counted under
+    # None and drawn in the unclassified grey.
+    color_map: dict[Optional[str], str] = {
+        kind: col for kind, col in RAY_CLASS_COLOURS.items()}
     counts = {k: 0 for k in color_map}
     delays_ms = []
     beyond = []
@@ -376,8 +435,10 @@ def _plot_arrivals(
     # below reads none.
     arrival_levels = np.empty(0) if levels is None else levels
     for index, a in enumerate(arrivals.arrivals):
-        kind = a.get('kind', 'direct')
-        col = color_map.get(kind, _UNCLASSED_ARRIVAL_COLOUR)
+        # No 'kind' when the table carries no bounce counts: drawn grey and
+        # keyed 'unclassified', not as a class no count produced.
+        kind = a.get('kind')
+        col = color_map.get(kind, _UNCLASSIFIED_COLOUR)
         d_ms = a['delay'] * 1000.0
         # Recorded before the floor test, so the delay axis spans the same
         # arrivals in both views: which stems the level floor hides says
@@ -391,7 +452,8 @@ def _plot_arrivals(
             under += 1
             continue
         drawn_ms.append(d_ms)
-        ax.vlines(d_ms, floor, level, colors=col, lw=1.5, alpha=0.85)
+        ax.vlines(d_ms, floor, level,
+                  **{'colors': col, 'lw': 1.5, 'alpha': 0.85, **mpl_kw})
         ax.plot(d_ms, level, 'o', color=col, markersize=4,
                 markeredgecolor='black', markeredgewidth=0.4)
     if delays_ms:
@@ -442,8 +504,9 @@ def _plot_arrivals(
     import matplotlib.lines as mlines
     handles = [
         mlines.Line2D([], [], color=col, marker='o', linestyle='-',
-                      label=f"{kind} ({counts[kind]})")
-        for kind, col in ((kind, color_map.get(kind, _UNCLASSED_ARRIVAL_COLOUR))
+                      label=f"{_UNCLASSIFIED_LABEL if kind is None else kind} "
+                            f"({counts[kind]})")
+        for kind, col in ((kind, color_map.get(kind, _UNCLASSIFIED_COLOUR))
                           for kind in counts) if counts[kind] > 0
     ]
     counted = sum(counts.values())
@@ -564,6 +627,17 @@ def plot_mode_shapes(
     them each mode takes its own colour and an ``m=…`` entry. ``**mpl_kw``
     styles every curve.
 
+    A mode that is not trapped (:attr:`Modes.trapped` False: its phase speed
+    at or above the fluid seabed's speed, a mode of the continuous spectrum
+    that radiates into the seabed, Jensen et al., *Computational Ocean
+    Acoustics*, sect. 2.4.5.1) is drawn dotted, its legend entry reads
+    ``m=8 (not trapped)`` and the default caption counts it; a
+    ``linestyle=`` in ``**mpl_kw`` takes over the dotted line. The seabed —
+    the top of the first medium below the water column in the mode set's
+    :attr:`Modes.media` table, the depths the engine solved in — is drawn
+    as the dashed seafloor line, the depth axis reaching past it; a set
+    whose table records no such depth (a hand-built set) draws none.
+
     Parameters
     ----------
     modes : Modes
@@ -623,14 +697,22 @@ def _plot_mode_shapes(
         )
     columns = _selected_modes(who, modes.n_modes, n_modes,
                               mode_numbers)
+    trapped = modes.trapped
+    untrapped = (np.zeros(modes.n_modes, dtype=bool) if trapped is None
+                 else ~np.asarray(trapped))
+    user_style = 'linestyle' in mpl_kw or 'ls' in mpl_kw
     fig, ax = fig_ax(ax, figsize)
     for k, m in enumerate(columns):
         psi = np.asarray(modes.phi[:, m])
-        curve_label = (f"m={m + 1}" if label is None
+        curve_label = (f"m={m + 1}" + (" (not trapped)" if untrapped[m]
+                                       else "")
+                       if label is None
                        else (label if k == 0 else '_nolegend_'))
         line, = ax.plot(psi.real if np.iscomplexobj(psi) else psi,
                         modes.depths, label=curve_label, linewidth=1.0,
                         **({} if color is None else {'color': color}),
+                        **({'linestyle': ':'} if untrapped[m]
+                           and not user_style else {}),
                         **mpl_kw)
         if show_imaginary:
             ax.plot(psi.imag, modes.depths, linestyle='--', linewidth=0.9,
@@ -638,12 +720,35 @@ def _plot_mode_shapes(
     ax.set_xlabel(r'$\psi_m(z)$')
     ax.set_ylabel('Depth (m)')
     invert_yaxis_once(ax)
+    seabed = _mode_set_seabed_depth(modes)
+    if seabed is not None:
+        depth_max = max(max(ax.get_ylim()), seabed * DEPTH_AXIS_HEADROOM)
+        ax.set_ylim(depth_max, min(ax.get_ylim()))
+        _sink_line_into_sediment(ax.axhline(
+            seabed, zorder=ZORDER_SEDIMENT + 6, **BOTTOM_LINE_STYLE_FLAT))
     ax.grid(True, alpha=0.3)
     if label is not None or columns.size <= 12:
         ax.legend(fontsize='small', loc='best')
-    ax.set_title(_title_or(title, f"Mode functions (n={columns.size})"))
+    n_untrapped = int(np.sum(untrapped[columns]))
+    ax.set_title(_title_or(title, f"Mode functions (n={columns.size}"
+                           + (f", {n_untrapped} not trapped"
+                              if n_untrapped else "") + ")"))
     _draw_result_credit(fig, modes)
     return fig, ax
+
+
+def _mode_set_seabed_depth(modes: Modes) -> Optional[float]:
+    """Depth (m) of the seabed a mode set was solved over: the top of the
+    first medium below the water column in its :attr:`Modes.media` table,
+    or the base of the last tabulated medium when the water column is the
+    only one (the bottom half-space starts there); ``None`` when the table
+    records neither."""
+    media = modes.media
+    if media is None:
+        return None
+    if media.tops is not None and len(media.tops) > 1:
+        return float(media.tops[1])
+    return media.bottom_depth
 
 
 @typed_plot_error
@@ -653,6 +758,7 @@ def plot_mode_wavenumbers(
     *,
     figsize: Tuple[float, float] = (8, 5),
     title: Optional[str] = None,
+    **mpl_kw,
 ):
     """Scatter ``Re(k_m)`` vs mode index; overlay imaginary part if non-zero.
 
@@ -667,6 +773,8 @@ def plot_mode_wavenumbers(
         ``ax`` is given.
     title : str, optional
         Axes title. ``None`` draws the default caption; ``''`` draws none.
+    **mpl_kw
+        Matplotlib keywords for the Re(k_m) curve.
     """
     if not isinstance(modes, Modes):
         raise ConfigurationError(
@@ -675,7 +783,7 @@ def plot_mode_wavenumbers(
     fig, ax = fig_ax(ax, figsize)
     idx = np.arange(1, modes.n_modes + 1)
     k = np.asarray(modes.k)
-    ax.plot(idx, k.real, 'o-')
+    ax.plot(idx, k.real, 'o-', **mpl_kw)
     if np.any(np.abs(k.imag) > 0):
         ax2 = ax.twinx()
         ax2.plot(idx, k.imag, 's--', color='C1')
@@ -683,11 +791,54 @@ def plot_mode_wavenumbers(
     ax.set_xlabel('Mode index')
     # An integer axis, as plot_modes_heatmap's: mode 4.5 does not exist.
     ax.xaxis.set_major_locator(MaxNLocator(integer=True))
-    ax.set_ylabel(r'$\mathrm{Re}(k_m)$ (1/m)')
+    ax.set_ylabel(r'$\mathrm{Re}(k_m)$ (rad/m)')
     ax.grid(True, alpha=0.3)
     ax.set_title(_title_or(title, 'Modal wavenumbers'))
     _draw_result_credit(fig, modes)
     return fig, ax
+
+
+def _fit_rotated_axis_label(ax, x, candidates, colour, *, y=0.04,
+                            fontsize='small', headroom=0.98):
+    """Draw the longest of ``candidates`` whose rotated height fits the axes.
+
+    A label anchored inside the axes and rotated 90 degrees has its height set
+    in POINTS, while the axes has its height set in inches. Raise the font and
+    the two move opposite ways -- on :func:`plot_wavenumber_sampling` the
+    label grows 108 -> 240 px between font 9 and font 20 while its axes
+    shrinks 236 -> 162 px, because the title and x-label take more of a
+    fixed-height figure. They cross, and the label then runs off the top of
+    the canvas. ``tight_layout`` cannot help: the
+    figure height is fixed and the text is anchored inside the axes.
+
+    So the text is chosen to fit rather than assumed to: longest candidate
+    first, falling back to shorter spellings, and only shrinking the type if
+    even the shortest will not go. Call it after the layout is settled --
+    the axes box is measured as it stands.
+    """
+    fig = ax.figure
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    # The text is anchored at ``y`` and grows upward, so the room it has is
+    # what lies ABOVE that anchor -- not the whole axes; measured against the
+    # full height, a label can end just past the top and print through the
+    # title.
+    available = ax.get_window_extent(renderer).height * (headroom - y)
+    text = ax.text(x, y, candidates[0], color=colour, fontsize=fontsize,
+                   rotation=90, va='bottom',
+                   transform=ax.get_xaxis_transform())
+    for candidate in candidates:
+        text.set_text(candidate)
+        if text.get_window_extent(renderer).height <= available:
+            return text
+    # Nothing fits at this size: keep the shortest and take the type down,
+    # which is still better than printing off the edge of the figure.
+    text.set_text(candidates[-1])
+    height = text.get_window_extent(renderer).height
+    if height > available:
+        shrunk = max(4.0, text.get_fontsize() * available / height)
+        text.set_fontsize(shrunk)
+    return text
 
 
 @typed_plot_error
@@ -697,6 +848,7 @@ def plot_wavenumber_sampling(
     *,
     figsize: Tuple[float, float] = (9, 3.2),
     title: Optional[str] = None,
+    **mpl_kw,
 ):
     """Draw the wavenumber axis a Hankel transform is being sampled on: the
     :class:`~uacpy.acoustics.WavenumberSampling` record
@@ -721,6 +873,8 @@ def plot_wavenumber_sampling(
         ``ax`` is given.
     title : str, optional
         Axes title. ``None`` draws the default caption; ``''`` draws none.
+    **mpl_kw
+        Matplotlib keywords for the sampled-window band (Axes.axvspan).
     """
     if not isinstance(sampling, WavenumberSampling):
         raise ConfigurationError(
@@ -731,14 +885,16 @@ def plot_wavenumber_sampling(
                         "c_high=..., delta_k=..., rmax=...); then ws.plot().")
     _owns_fig = ax is None
     fig, ax = fig_ax(ax, figsize)
-    ax.axvspan(sampling.k_min, sampling.k_max, color='C0', alpha=0.15,
-               label=f'sampled window, $\\Delta k$ = '
-                     f'{sampling.delta_k:.3g} rad/m')
+    ax.axvspan(sampling.k_min, sampling.k_max,
+               **{'color': 'C0', 'alpha': 0.15,
+                  'label': f'sampled window, $\\Delta k$ = '
+                           f'{sampling.delta_k:.3g} rad/m', **mpl_kw})
     # Grown UPWARD from the floor, not down from the top: the legend sits in
-    # an upper corner and a speed marked in that half of the window had its
-    # label printed underneath the legend box. The text itself is chosen
-    # AFTER the layout below, because how much of it fits depends on the axes
-    # height, which depends on the font -- see _fit_rotated_axis_label.
+    # an upper corner, and a label grown down from the top would print under
+    # the legend box for a speed marked in that half of the window. The text
+    # itself is chosen AFTER the layout below, because how much of it fits
+    # depends on the axes height, which depends on the font -- see
+    # _fit_rotated_axis_label.
     _markers = []
     for kc, label, colour in ((sampling.seabed_wavenumber, 'seabed', 'C3'),
                               (sampling.water_wavenumber, 'water', 'C0')):
@@ -761,10 +917,12 @@ def plot_wavenumber_sampling(
 
     ax.set_yticks([])
     ax.set_xlabel('Horizontal wavenumber $k_r$ (rad/m)')
-    note = f'alias period $2\\pi/\\Delta k$ = {sampling.alias_period:.0f} m'
+    # In km, the unit of every range axis in the package.
+    note = (f'alias period $2\\pi/\\Delta k$ = '
+            f'{m_to_km(sampling.alias_period):.3g} km')
     if sampling.rmax is not None:
         safe = sampling.fits
-        note += (f'; farthest receiver {sampling.rmax:.0f} m '
+        note += (f'; farthest receiver {m_to_km(sampling.rmax):.3g} km '
                  + ('is inside it — necessary, not sufficient: refine until '
                     'the field stops moving' if safe
                     else 'is BEYOND it — the field folds'))
@@ -796,11 +954,12 @@ def plot_greens_function(
     source_index: int = 0,
     depth: Optional[float] = None,
     modes: Optional[Modes] = None,
-    dynamic_range_dB: float = 60.0,
+    dynamic_range_dB: Optional[float] = None,
     cmap: Optional[str] = None,
     figsize: Tuple[float, float] = (9, 6),
     title: Optional[str] = None,
     show_colorbar: Optional[bool] = None,
+    **mpl_kw,
 ):
     """Image the depth-separated Green's function ``|G(k_r, z)|`` of a ``.grn``.
 
@@ -841,7 +1000,8 @@ def plot_greens_function(
         model joins the figure's credit footnote, with the Green's
         function's own when it carries one (``model_source``).
     dynamic_range_dB : float, optional
-        How far below the panel maximum the dB scale reaches (default 60).
+        How far below the panel maximum the dB scale reaches; ``None``
+        (default) is 60 dB (uacpy guidance).
     ax : matplotlib.axes.Axes, optional
         Existing axes; a new figure is made when omitted.
     cmap : str, optional
@@ -854,6 +1014,8 @@ def plot_greens_function(
         Axes title. ``None`` draws the default caption; ``''`` draws none.
     show_colorbar : bool, optional
         Draw the colorbar of the 2-D panel. ``None`` draws it.
+    **mpl_kw
+        Matplotlib keywords for the mesh, or the line of a depth cut.
     """
     unused = [name for name, value in (('cmap', cmap),
                                        ('show_colorbar', show_colorbar))
@@ -865,8 +1027,10 @@ def plot_greens_function(
             f"it styles the 2-D |G(k_r, z)| panel.",
             remediation="Drop depth= for the 2-D panel, or drop the "
                         "colour keywords for the cut.")
-    floor_dB = -_checked_dynamic_range_dB('plot_greens_function',
-                                          dynamic_range_dB)
+    floor_dB = -_checked_dynamic_range_dB(
+        'plot_greens_function',
+        _GREENS_FUNCTION_DYNAMIC_RANGE_DB if dynamic_range_dB is None
+        else dynamic_range_dB)
     if not isinstance(greens_function, GreensFunction):
         raise ConfigurationError(
             f"plot_greens_function: expected a GreensFunction, got "
@@ -905,9 +1069,11 @@ def plot_greens_function(
     if depth is None:
         with np.errstate(divide='ignore'):
             level_dB = 20.0 * np.log10(np.maximum(panel, PRESSURE_FLOOR) / ref)
-        im = ax.pcolormesh(k_r, z, level_dB, shading='auto',
-                           cmap=MAGNITUDE_COLORMAP if cmap is None else cmap,
-                           vmin=floor_dB, vmax=0.0)
+        im = ax.pcolormesh(k_r, z, level_dB,
+                           **{'shading': 'auto',
+                              'cmap': (MAGNITUDE_COLORMAP if cmap is None
+                                       else cmap),
+                              'vmin': floor_dB, 'vmax': 0.0, **mpl_kw})
         if show_colorbar is None or show_colorbar:
             fig.colorbar(im, ax=ax, label='$|G|$ (dB re panel max)')
         ax.set_ylabel('Depth (m)')
@@ -917,7 +1083,7 @@ def plot_greens_function(
         with np.errstate(divide='ignore'):
             cut = 20.0 * np.log10(
                 np.maximum(panel[j], PRESSURE_FLOOR) / ref)
-        ax.plot(k_r, cut, lw=1.0, color='C0')
+        ax.plot(k_r, cut, **{'lw': 1.0, 'color': 'C0', **mpl_kw})
         ax.set_ylabel('$|G|$ (dB re panel max)')
         ax.set_ylim(floor_dB, 5.0)
         ax.set_title(_title_or(
@@ -1038,6 +1204,7 @@ def plot_mode_speeds(
     seabed_sound_speed: Optional[float] = None,
     figsize: Tuple[float, float] = (8, 5),
     title: Optional[str] = None,
+    **mpl_kw,
 ):
     """Phase speed of every mode against mode index, with group speed if known.
 
@@ -1072,6 +1239,8 @@ def plot_mode_speeds(
         ``ax`` is given.
     title : str, optional
         Axes title. ``None`` draws the default caption; ``''`` draws none.
+    **mpl_kw
+        Matplotlib keywords for both curves.
     """
     if not isinstance(modes, Modes):
         raise ConfigurationError(
@@ -1082,12 +1251,15 @@ def plot_mode_speeds(
     fig, ax = fig_ax(ax, figsize)
     idx = np.arange(1, modes.n_modes + 1)
     cp = modes.phase_speeds
-    ax.plot(idx, cp, 'o-', ms=4, color='C0', label='phase speed $\\omega/\\mathrm{Re}\\,k_m$')
+    ax.plot(idx, cp, 'o-', **{'ms': 4, 'color': 'C0',
+                              'label': 'phase speed $\\omega/\\mathrm{Re}\\,k_m$',
+                              **mpl_kw})
 
     vg = getattr(modes, 'group_speeds', None)
     if vg is not None and np.any(np.isfinite(vg)):
-        ax.plot(idx, vg, 's--', ms=4, color='C1',
-                label='group speed $d\\omega/dk_m$')
+        ax.plot(idx, vg, 's--', **{'ms': 4, 'color': 'C1',
+                                   'label': 'group speed $d\\omega/dk_m$',
+                                   **mpl_kw})
 
     if seabed_sound_speed is not None:
         cb = float(seabed_sound_speed)
@@ -1142,6 +1314,7 @@ def plot_dispersion(
     mode_numbers: Optional[Sequence[int]] = None,
     figsize: Tuple[float, float] = (8, 5),
     title: Optional[str] = None,
+    **mpl_kw,
 ):
     """Phase and group speed against frequency — the dispersion diagram of
     the :class:`~uacpy.core.results.ModeDispersion`
@@ -1169,6 +1342,8 @@ def plot_dispersion(
         ``ax`` is given.
     title : str, optional
         Axes title. ``None`` draws the default caption; ``''`` draws none.
+    **mpl_kw
+        Matplotlib keywords for every curve.
     """
     if type(dispersion).__name__ != 'ModeDispersion':
         raise ConfigurationError(
@@ -1188,12 +1363,14 @@ def plot_dispersion(
         if not np.any(held):
             continue
         ax.plot(dispersion.frequencies[held], phase[held], '-',
-                color=colour, lw=1.4, label=f'mode {i + 1}')
+                **{'color': colour, 'lw': 1.4, 'label': f'mode {i + 1}',
+                   **mpl_kw})
         group = np.asarray(dispersion.group_speeds[:, i])
         known = np.isfinite(group)
         if np.any(known):
             ax.plot(dispersion.group_frequencies[known], group[known], '--',
-                    color=colour, lw=1.2)
+                    **{'color': colour, 'lw': 1.2, **mpl_kw,
+                       'label': '_nolegend_'})
     ax.set_xlabel('Frequency (Hz)')
     ax.set_ylabel('Speed (m/s)')
     ax.grid(True, alpha=0.3)
@@ -1214,10 +1391,11 @@ def plot_modes_heatmap(
     figsize: Tuple[float, float] = (8, 6),
     title: Optional[str] = None,
     normalize: bool = True,
-    cmap: str = MODE_SHAPE_COLORMAP,
+    cmap: Optional[str] = None,
     vmin: Optional[float] = None,
     vmax: Optional[float] = None,
     show_colorbar: bool = True,
+    **mpl_kw,
 ):
     """Heatmap of ``ψ_m(z)`` over (depth, mode index).
 
@@ -1248,12 +1426,15 @@ def plot_modes_heatmap(
     normalize : bool, optional
         Scale each mode to peak ±1. Default True.
     cmap : str, optional
-        Colormap. Default ``'RdBu_r'``.
+        Colormap. ``None`` (default) is the house style's mode-shape map,
+        ``'RdBu_r'``.
     vmin, vmax : float, optional
         Colour limits; ``None`` is ``∓1`` when ``normalize`` and the largest
         ``|ψ|`` drawn, symmetric, otherwise.
     show_colorbar : bool, optional
         Draw the colorbar. Default True.
+    **mpl_kw
+        Matplotlib keywords for the mesh.
     """
     if not isinstance(modes, Modes):
         raise ConfigurationError(
@@ -1284,8 +1465,11 @@ def plot_modes_heatmap(
     # labelled: on their own numbers, 'nearest' would widen a column across
     # every mode left out, drawing modes the selection does not contain.
     idx = numbers if consecutive else np.arange(n_plot)
-    im = ax.pcolormesh(idx, modes.depths, phi, cmap=cmap,
-                       shading='nearest', vmin=vmin, vmax=vmax)
+    im = ax.pcolormesh(idx, modes.depths, phi,
+                       **{'cmap': (MODE_SHAPE_COLORMAP if cmap is None
+                                   else cmap),
+                          'shading': 'nearest', 'vmin': vmin, 'vmax': vmax,
+                          **mpl_kw})
     if show_colorbar:
         fig.colorbar(
             im, ax=ax,
@@ -1397,9 +1581,9 @@ def plot_reflection_coefficient(
     line's colour (a seabed slower than the water has none and gets no rule;
     a table that does not know its critical angle is refused); ``label=``,
     ``color=`` and ``**mpl_kw`` style the line, so several tables overlay on
-    one ``ax=`` — labelled lines take the colour cycle unless ``color=`` is
-    given and add a legend, and a single unlabelled line colours the y
-    axis::
+    one ``ax=`` — every line takes the colour cycle unless ``color=`` is
+    given, so an overlay takes the next colour, labelled or not; labelled
+    lines add a legend, and a single unlabelled line colours the y axis::
 
         fig, ax = bottom_loss_curve('clay').plot(value='loss', label='clay')
         bottom_loss_curve('sand').plot(value='loss', label='sand', ax=ax)
@@ -1434,7 +1618,9 @@ def plot_reflection_coefficient(
     mark_critical : bool, optional
         Line only: rule the table's critical angle.
     label : str, optional
-        Line only: legend label of the line.
+        Line only: legend label of the line, which adds a legend; unset, the
+        line is named by the model that computed the table (``rc.model``,
+        ``'Bounce'``), else by the quantity, and no legend is drawn.
     color : optional
         Line only: colour of the line.
     angle_on_x : bool, optional
@@ -1585,17 +1771,21 @@ def _plot_reflection_coefficient(
     if mark_critical and rc.critical_angle_deg is None:
         raise ConfigurationError(
             f"{who}: mark_critical=True, but this table "
-            "does not carry its critical angle (critical_angle is None).",
-            remediation="A fluid seabed's table from uacpy.acoustics."
-                        "bottom_loss_curve carries it; for another table, "
-                        "rule uacpy.acoustics.critical_angle(sound_speed, "
-                        "water_sound_speed) with ax.axvline.")
-    # One unlabelled line takes C0; labelled lines overlay and take the
-    # colour cycle unless color= is given.
-    if color is None and label is None:
-        color = 'C0'
+            "does not carry its critical angle (critical_angle_deg is None).",
+            remediation="A Bounce run over a half-space seabed and a fluid "
+                        "seabed's uacpy.acoustics.bottom_loss_curve carry "
+                        "it; a layered seabed has no single one (its "
+                        "apparent critical angle moves with frequency). For "
+                        "another table, rule uacpy.acoustics.critical_angle_deg("
+                        "sound_speed, water_sound_speed) with ax.axvline.")
+    # Every line takes the colour cycle unless color= is given, so a table
+    # drawn over another (labelled or not) takes the next colour. An
+    # unlabelled line is named by the model that computed the table, when one
+    # did, for a legend the caller adds over overlays.
+    overlay = bool(ax.lines)
     line, = ax.plot(rc.angles_deg, values,
-                    label=ylabel if label is None else label,
+                    label=(label if label is not None
+                           else rc.model or ylabel),
                     **({} if color is None else {'color': color}), **mpl_kw)
     colour = line.get_color()
     if value == 'loss' and np.nanmax(values) > _LOSS_VIEW_MAX_DB:
@@ -1607,17 +1797,18 @@ def _plot_reflection_coefficient(
     if mark_critical and critical is not None and np.isfinite(critical):
         ax.axvline(critical, color=colour, ls=':', lw=1.0)
     ax.set_xlabel('Grazing angle (°)')
-    if label is None:
+    if label is None and not overlay:
         # One line: the axis takes its colour, which tells it from the phase
         # axis show_phase adds.
         ax.set_ylabel(ylabel, color=colour)
         ax.tick_params(axis='y', labelcolor=colour)
     else:
-        # Labelled lines overlay, and the legend tells them apart; an axis in
-        # one line's colour would claim it for that line.
+        # Overlaid lines: an axis in one line's colour would claim it for that
+        # line; a labelled one is told apart by the legend.
         ax.set_ylabel(ylabel, color=mpl.rcParams['axes.labelcolor'])
         ax.tick_params(axis='y', labelcolor=mpl.rcParams['ytick.color'])
-        ax.legend(fontsize='small')
+        if label is not None:
+            ax.legend(fontsize='small')
     ax.grid(True, alpha=0.3)
     if show_phase:
         ax_phi = ax.twinx()
@@ -1670,6 +1861,7 @@ def plot_covariance(
     vmin: Optional[float] = None,
     vmax: Optional[float] = None,
     show_colorbar: bool = True,
+    **mpl_kw,
 ):
     """Heatmap of one covariance slice ``|C[frequency_index, :, :]|``.
 
@@ -1700,11 +1892,13 @@ def plot_covariance(
         Colour limits (see above).
     show_colorbar : bool, optional
         Draw the colorbar. Default True.
+    **mpl_kw
+        Matplotlib keywords for the image.
     """
     return _plot_covariance(covariance, ax, who='plot_covariance',
                             frequency_index=frequency_index, figsize=figsize,
                             title=title, cmap=cmap, vmin=vmin, vmax=vmax,
-                            show_colorbar=show_colorbar)
+                            show_colorbar=show_colorbar, **mpl_kw)
 
 
 @typed_plot_error(who=lambda *args, who, **kwargs: who)
@@ -1720,6 +1914,7 @@ def _plot_covariance(
     vmin: Optional[float] = None,
     vmax: Optional[float] = None,
     show_colorbar: bool = True,
+    **mpl_kw,
 ):
     """:func:`plot_covariance`, its refusals naming ``who``, the call the user
     made (``Covariance.plot``, ``plot_result``)."""
@@ -1734,14 +1929,16 @@ def _plot_covariance(
     if along is None:
         im = ax.imshow(C, cmap=MAGNITUDE_COLORMAP if cmap is None else cmap,
                        aspect='auto', origin='upper',
-                       vmin=vmin, vmax=vmax)
+                       vmin=vmin, vmax=vmax, **mpl_kw)
         ax.set_xlabel('Receiver j')
         ax.set_ylabel('Receiver i')
     else:
         coordinate, label, is_depth = along
         im = ax.pcolormesh(coordinate, coordinate, C,
-                           cmap=MAGNITUDE_COLORMAP if cmap is None else cmap,
-                           shading='nearest', vmin=vmin, vmax=vmax)
+                           **{'cmap': (MAGNITUDE_COLORMAP if cmap is None
+                                       else cmap),
+                              'shading': 'nearest', 'vmin': vmin,
+                              'vmax': vmax, **mpl_kw})
         ax.set_xlabel(f'{label}, j')
         ax.set_ylabel(f'{label}, i')
         if is_depth:
@@ -1751,8 +1948,8 @@ def _plot_covariance(
         fig.colorbar(im, ax=ax, label=f'|C| ({unit})' if unit else '|C|')
     f_hz = (float(covariance.frequencies[frequency_index])
             if covariance.frequencies is not None else None)
-    if title is None and f_hz is not None:
-        title = f"Covariance at {f_hz:.1f} Hz"
+    title = _title_or(title, f"Covariance at {f_hz:.1f} Hz"
+                      if f_hz is not None else "Covariance")
     if title:
         ax.set_title(title)
     _draw_result_credit(fig, covariance)
@@ -1773,6 +1970,7 @@ def plot_replicas(
     vmin: Optional[float] = None,
     vmax: Optional[float] = None,
     show_colorbar: bool = True,
+    **mpl_kw,
 ):
     """Magnitude of one element's replica response over the candidate
     (depth, range) grid, at one frequency and one ``y`` node.
@@ -1809,12 +2007,14 @@ def plot_replicas(
         Colour limits (see above).
     show_colorbar : bool, optional
         Draw the colorbar. Default True.
+    **mpl_kw
+        Matplotlib keywords for the mesh.
     """
     return _plot_replicas(replicas, ax, who='plot_replicas',
                           frequency_index=frequency_index,
                           sensor_index=sensor_index, y_index=y_index,
                           figsize=figsize, title=title, cmap=cmap, vmin=vmin,
-                          vmax=vmax, show_colorbar=show_colorbar)
+                          vmax=vmax, show_colorbar=show_colorbar, **mpl_kw)
 
 
 @typed_plot_error(who=lambda *args, who, **kwargs: who)
@@ -1832,6 +2032,7 @@ def _plot_replicas(
     vmin: Optional[float] = None,
     vmax: Optional[float] = None,
     show_colorbar: bool = True,
+    **mpl_kw,
 ):
     """:func:`plot_replicas`, its refusals naming ``who``, the call the user
     made (``Replicas.plot``, ``plot_result``)."""
@@ -1863,8 +2064,9 @@ def _plot_replicas(
     im = ax.pcolormesh(
         m_to_km(replicas.candidates[horizontal[0]]),
         replicas.candidates['depth'], R,
-        shading='nearest', cmap=REPLICA_COLORMAP if cmap is None else cmap,
-        vmin=vmin, vmax=vmax,
+        **{'shading': 'nearest',
+           'cmap': REPLICA_COLORMAP if cmap is None else cmap,
+           'vmin': vmin, 'vmax': vmax, **mpl_kw},
     )
     if show_colorbar:
         fig.colorbar(im, ax=ax, label='|R|')
@@ -2024,9 +2226,10 @@ def plot_mode_excitation(
     ax=None,
     *,
     show_array_factor: bool = True,
-    dynamic_range_dB: float = 40.0,
+    dynamic_range_dB: Optional[float] = None,
     figsize: Tuple[float, float] = (8.0, 4.5),
     title: Optional[str] = None,
+    **mpl_kw,
 ):
     """What a source array drives, both ways, on one angle axis: the
     :class:`~uacpy.core.results.ExcitationPattern`
@@ -2052,9 +2255,9 @@ def plot_mode_excitation(
         What to draw.
     show_array_factor : bool
         Draw the free-field curve. ``False`` leaves the mode filter alone.
-    dynamic_range_dB : float
+    dynamic_range_dB : float, optional
         How far below 0 dB the axis reaches, both curves being dB re their
-        own max (default 40).
+        own max; ``None`` (default) is 40 dB (uacpy guidance).
     ax : matplotlib.axes.Axes, optional
         Existing axes; a new figure is made when omitted.
     figsize : tuple, optional
@@ -2062,6 +2265,8 @@ def plot_mode_excitation(
         ``ax`` is given.
     title : str, optional
         Axes title. ``None`` draws the default caption; ``''`` draws none.
+    **mpl_kw
+        Matplotlib keywords for the excitation stems.
     """
     if type(pattern).__name__ != 'ExcitationPattern':
         raise ConfigurationError(
@@ -2069,8 +2274,10 @@ def plot_mode_excitation(
             f"{type(pattern).__name__}.",
             remediation="Compute it first: p = modes.excitation_pattern("
                         "source, sound_speed=...); then p.plot().")
-    floor_dB = -_checked_dynamic_range_dB('plot_mode_excitation',
-                                          dynamic_range_dB)
+    floor_dB = -_checked_dynamic_range_dB(
+        'plot_mode_excitation',
+        _MODE_EXCITATION_DYNAMIC_RANGE_DB if dynamic_range_dB is None
+        else dynamic_range_dB)
     angles = np.asarray(pattern.grazing_angles_deg, dtype=float)
     amp = np.asarray(pattern.excitation, dtype=float)
     good = np.isfinite(angles) & np.isfinite(amp) & (amp > 0.0)
@@ -2083,9 +2290,9 @@ def plot_mode_excitation(
     level = 20.0 * np.log10(amp / amp.max())
 
     fig, ax = fig_ax(ax, figsize)
-    ax.stem(angles, np.maximum(level, floor_dB), bottom=floor_dB,
-            basefmt=' ', linefmt='C0-', markerfmt='C0o',
-            label='mode excitation (waveguide)')
+    _stem(ax, angles, np.maximum(level, floor_dB), mpl_kw,
+          who='plot_mode_excitation', bottom=floor_dB, basefmt=' ',
+          linefmt='C0-', markerfmt='C0o', label='mode excitation (waveguide)')
     af = np.asarray(pattern.pattern, dtype=float)
     if show_array_factor and af.max() > 0.0:
         ax.plot(pattern.pattern_angles_deg,
@@ -2108,7 +2315,7 @@ def plot_mode_excitation(
 
 @typed_plot_error
 def plot_beam_power(angles_deg, power=None, ax=None, *, at=None,
-                    normalize: bool = True, value: str = 'dB',
+                    reference: Optional[str] = 'peak', value: str = 'dB',
                     label: Optional[str] = None,
                     dynamic_range_dB: Optional[float] = None,
                     title: Optional[str] = None,
@@ -2133,7 +2340,7 @@ def plot_beam_power(angles_deg, power=None, ax=None, *, at=None,
     power : array_like, optional
         The beam power at each look angle, with array input. A MVDR or
         MUSIC output carries no absolute reference, which is what
-        ``normalize`` is for.
+        ``reference='peak'`` is for.
     at : int, tuple or dict, optional
         Which point of the grid to draw, when the beamformer ran over one.
         A ``(n_elements, n_ranges)`` field gives ``power`` of shape
@@ -2145,9 +2352,11 @@ def plot_beam_power(angles_deg, power=None, ax=None, *, at=None,
         frequency axis of a band). The title names the point drawn. Not
         needed when the beamformer ran on a single point; refused with
         array input.
-    normalize : bool, default True
-        Draw relative to the peak of the curve, which is how a beam is
-        read. False keeps the absolute power.
+    reference : {'peak', None}, default 'peak'
+        ``'peak'`` draws the curve relative to its peak, which is how a beam
+        is read (the re-peak spelling of :func:`plot_spectrogram`,
+        :func:`plot_cwt` and :func:`plot_ambiguity`); ``None`` keeps the
+        absolute power.
     value : {'dB', 'power'}, default 'dB'
         Draw ``10*log10`` of the power, or the power itself (linear).
     label : str, optional
@@ -2170,6 +2379,10 @@ def plot_beam_power(angles_deg, power=None, ax=None, *, at=None,
     (fig, ax)
     """
     where = ''
+    if reference not in (None, 'peak'):
+        raise ConfigurationError(
+            f"plot_beam_power: reference must be 'peak' (the curve relative "
+            f"to its peak) or None (the absolute power); got {reference!r}.")
     if value not in _BEAM_POWER_VIEWS:
         raise ConfigurationError(
             f"plot_beam_power: value={value!r} is not a view of beam power; "
@@ -2223,13 +2436,15 @@ def plot_beam_power(angles_deg, power=None, ax=None, *, at=None,
         level = _floored_dB(power, power=True,
                             dynamic_range_dB=dynamic_range_dB,
                             who='plot_beam_power')
-        if normalize and defined.any():
+        if reference == 'peak' and defined.any():
             level = level - np.max(level[defined])
-        ylabel = 'Beam power (dB re max)' if normalize else 'Beam power (dB)'
+        ylabel = ('Beam power (dB re peak)' if reference == 'peak'
+                  else 'Beam power (dB)')
     else:
         level = (power / np.max(power[defined])
-                 if normalize and defined.any() else power)
-        ylabel = 'Beam power (re max)' if normalize else 'Beam power'
+                 if reference == 'peak' and defined.any() else power)
+        ylabel = ('Beam power (re peak)' if reference == 'peak'
+                  else 'Beam power')
     fig, ax = fig_ax(ax, figsize)
     ax.plot(angles, level, label=label, **mpl_kw)
     ax.set_xlabel('Look angle (°)')
@@ -2352,8 +2567,8 @@ def plot_beam_pattern(
     -----
     The angle axis is Bellhop's launch declination ``alpha``, in degrees —
     the same convention and the same units the fan is spelled in, which is
-    why Bellhop's ``check_beam_pattern_spans_the_fan`` can compare the two
-    directly. ``ray2D(1)%t = [COS(alpha), SIN(alpha)]/c``
+    why a Bellhop run can refuse, angle for angle, a pattern that does not
+    span its ``launch_angles_deg`` fan. ``ray2D(1)%t = [COS(alpha), SIN(alpha)]/c``
     (``Bellhop/bellhop.f90:453``) over a depth axis that is positive downward
     sends ``alpha > 0`` deeper, so the polar axes run clockwise from due east
     and a lobe drawn below the horizontal is a lobe that ensonifies the

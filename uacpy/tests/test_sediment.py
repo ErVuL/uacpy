@@ -233,6 +233,43 @@ def test_range_dependent_bottom_preserves_provenance():
         ('grainsize', float(r)) for r in bottom.ranges]
 
 
+@pytest.mark.parametrize('n_points', [4, 'auto'])
+def test_a_filled_gap_records_its_own_waypoint_and_distance(n_points):
+    """A gap column takes the covered sample's record re-pointed at its own
+    waypoint: ``offset_km`` is then how far the data stand from where they
+    are applied (here the sample sits at the covered waypoint), a cell is
+    marked as another cell's, and covered columns keep their record."""
+    from uacpy.core.geo import great_circle_km
+    from uacpy.data.sources import SOURCES, DataProvenance
+
+    def point_bottom(la, lo):
+        if la > 0.5:
+            raise DataFetchError('no coverage here')
+        prov = DataProvenance(source=SOURCES['diesing'], data_point=(la, lo),
+                              requested_point=(la, lo), point_kind='cell',
+                              from_neighbour_cell=False)
+        return BoundaryProperties(
+            acoustic_type='half-space', sound_speed=1600.0 + 1000.0 * la,
+            density=1.9, attenuation=0.5, data_sources=(prov,))
+
+    with recorded_warnings():
+        bottom = sediment.range_dependent_bottom_along(
+            point_bottom, (0.0, 0.0), (0.9, 0.0), n_points,
+            source_label='test', max_points=4)
+    # Waypoints 0, 0.3, 0.6, 0.9 °N: the last two are gaps filled from 0.3
+    # ('auto' keeps 0, 0.3 and the end, the run of the 0.3 seabed).
+    records = [col.data_sources[0] for col in bottom.columns]
+    lats = [round(r.requested_point[0], 6) for r in records]
+    assert lats == ([0.0, 0.3, 0.6, 0.9] if n_points == 4
+                    else [0.0, 0.3, 0.9])
+    for rec in records:
+        assert rec.offset_km == pytest.approx(great_circle_km(
+            *rec.requested_point, *rec.data_point))
+        assert rec.from_neighbour_cell is bool(rec.requested_point[0] > 0.5)
+    assert records[-1].data_point == pytest.approx((0.3, 0.0))
+    assert records[-1].offset_km == pytest.approx(66.7, abs=0.1)
+
+
 def _phi_bottom(phi, water_sound_speed):
     def point_bottom(lat, lon):
         return BoundaryProperties.from_grain_size(
@@ -366,10 +403,9 @@ def test_deck41_gravel_classes_take_the_gravel_preset(tmp_path, monkeypatch):
     evaluated at the fit's coarse end: the default 'hamilton' answers every ϕ
     below 0 with its 0.92 ϕ coarse-sand row, which is neither lithology and is
     also what 'sand' returns. Both terms carry a class sentinel instead and
-    come back as the gravel material preset, JKPS Table 1.3's own gravel. It
-    stays fluid: Table 1.3 gives that c_s as a depth relation rather than a
-    half-space property, and attaching it would make every fluid engine
-    collapse the shear with a warning on a path that reports none."""
+    come back as the gravel material preset, JKPS Table 1.3's own gravel,
+    its shear kept as every preset's is (``env.without_shear()`` gives the
+    fluid run)."""
     from uacpy.data import _cache, sediment_db
     for term in ('gravel', 'gravel and coarser'):
         sentinel = sediment_db._phi_from_lithology(term)
@@ -393,7 +429,7 @@ def test_deck41_gravel_classes_take_the_gravel_preset(tmp_path, monkeypatch):
         assert bottom.density == MATERIALS['gravel']['density']
         assert bottom.attenuation == MATERIALS['gravel']['attenuation']
         assert bottom.sound_speed != pytest.approx(coarse_sand)
-        assert bottom.shear_speed == 0.0
+        assert bottom.shear_speed == MATERIALS['gravel']['shear_speed'] > 0.0
 
 
 def test_sediment_csv_row_with_an_unreadable_longitude_raises(tmp_path):

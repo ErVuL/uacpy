@@ -56,6 +56,7 @@ from .coding import (
 )
 from .equalize import (
     DFE,
+    dfe_equalizer,
     lms_equalizer,
     rls_equalizer,
     mmse_equalizer,
@@ -120,6 +121,7 @@ from .metrics import (
 from uacpy.acoustic_signal.generate import m_sequence
 from .janus import (
     JanusPacket,
+    JanusDetection,
     JanusReception,
     janus_encode,
     janus_decode,
@@ -150,7 +152,8 @@ __all__ = [
     "apply_channel", "fading_taps",
     "apply_fading_channel",
     # equalization
-    "DFE", "lms_equalizer", "rls_equalizer", "mmse_equalizer", "slicer",
+    "DFE", "dfe_equalizer", "lms_equalizer", "rls_equalizer",
+    "mmse_equalizer", "slicer",
     "complex_gain",
     # doppler
     "doppler_from_speed", "compensate_doppler", "estimate_doppler_scale",
@@ -169,7 +172,7 @@ __all__ = [
     "Transmitter", "CommsReceiver", "OFDMTransmitter", "OFDMReceiver",
     "ReceiverDiagnostics",
     # JANUS (STANAG 4748)
-    "JanusPacket", "JanusReception", "janus_encode", "janus_decode",
+    "JanusPacket", "JanusDetection", "JanusReception", "janus_encode", "janus_decode",
     "janus_modulate",
     "janus_demodulate", "janus_detect", "janus_transmit", "janus_receive",
     # channel estimation

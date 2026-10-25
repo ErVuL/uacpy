@@ -9,7 +9,7 @@ from typing import Optional, List
 from uacpy.models.base import StageInputs
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.models._notices import give_notice
-from uacpy.models.pe_grid import optimal_c0
+from uacpy.models.pe_grid import DEFAULT_ANGLE_MAX_DEG, optimal_c0
 from uacpy.core.environment import (
     Environment,
 )
@@ -87,8 +87,8 @@ RAMS_CN_DRIFT_BUDGET_DB = 0.5
 
 #: Output samples per modal-beat period (``2π/Δk``) the Collins output stride
 #: ``dr·ndr`` keeps — one rule bounding both the automatic ``dr``
-#: (``grid.compute_grid_lytaev``) and ``ndr``
-#: (``collins.collins_output_stride``). Six holds the receiver interpolation
+#: (``_grid.compute_grid_lytaev``) and ``ndr``
+#: (``_collins.collins_output_stride``). Six holds the receiver interpolation
 #: between writes under ~1 % on the flat sand channel (an order under the λ/16
 #: floor's own error) and costs 0.15–0.28 dB rms on a 200→100 m sand wedge,
 #: where the stride's alignment with the bathymetry staircase moves the field
@@ -177,26 +177,35 @@ def absorber_floor_attenuation(seabed_attenuation, *, knobs):
     return np.full(seabed.shape, float(knobs.absorber_attenuation))
 
 
-def warn_if_pinned_absorber_is_below_the_seabed(env: Environment, *,
+def warn_if_pinned_absorber_is_below_the_seabed(env: Environment,
+                                                backend: str, *,
                                                 notices=None,
                                                 knobs) -> None:
     """One notice when a pinned ``absorber_attenuation`` is below the
     attenuation of a seabed half-space — the medium at the top of the
     absorbing layer on every backend, which starts at or below the base of
     the modelled sediment (:func:`absorber_span`,
-    ``collins.absorber_start``) — so the layer's attenuation decreases
-    with depth. The value is written as given."""
+    ``_collins.absorber_start``) — so the layer's attenuation decreases
+    with depth. On rams, which ramps the shear attenuation of a shear
+    half-space into the same layer (``_collins.ramp_range_segments``), that
+    attenuation is compared too. The value is written as given."""
     pinned = knobs.absorber_attenuation
     if pinned is None:
         return
-    seabed = [float(c.halfspace.attenuation) for c in env.bottom.columns
-              if BoundaryType.from_string(
-                  c.halfspace.acoustic_type).is_geoacoustic]
-    if not seabed or not float(pinned) < max(seabed):
+    seabed = []
+    for c in env.bottom.columns:
+        hs = c.halfspace
+        if not BoundaryType.from_string(hs.acoustic_type).is_geoacoustic:
+            continue
+        seabed.append((float(hs.attenuation), ''))
+        if backend == 'rams' and float(hs.shear_speed) > 0.0:
+            seabed.append((float(hs.shear_attenuation), 'shear attenuation '))
+    if not seabed or not float(pinned) < max(v for v, _ in seabed):
         return
+    highest, which = max(seabed, key=lambda pair: pair[0])
     give_notice(notices,
         f"RAM: absorber_attenuation={float(pinned):g} dB/wavelength is below "
-        f"the seabed half-space's own {max(seabed):g} dB/wavelength, so the "
+        f"the seabed half-space's own {which}{highest:g} dB/wavelength, so the "
         f"absorbing layer's attenuation decreases with depth; it is written "
         f"as given. The RAM guide has the attenuation \"increased over the "
         f"lower few wavelengths of the grid\" (ram.pdf p.7); leave "
@@ -260,15 +269,6 @@ def water_speed_bounds(env: Environment):
     c = np.asarray(env.ssp.sound_speed, dtype=float).ravel()
     c = c[np.isfinite(c)]
     return float(c.min()), float(c.max())
-
-
-#: Source aperture (degrees) the default ``angle_max_deg`` takes before the
-#: seabed term: the aperture of the worked example in Lytaev (2023) §5.1
-#: ("We will proceed from the maximum propagation angle θmax = 30°"). Jensen
-#: et al. (*Computational Ocean Acoustics*, Sect. 6.2.4) treat the aperture
-#: as application-dependent ("a 20° equation for one application and a 30°
-#: equation for another").
-DEFAULT_ANGLE_MAX_DEG = 30.0
 
 
 def source_aperture(knobs) -> float:
@@ -336,18 +336,18 @@ def compute_zmax(env: Environment, freq: float,
         PE reference speed; only the pad's fallback speed reads it.
 
     One rule for all four backends: mpiramS snaps the result onto its
-    depth grid (:func:`mpirams.mpirams_zmax`), the Collins family reads it as
-    is (:func:`collins.resolve_collins_grid`).
+    depth grid (:func:`_mpirams.mpirams_zmax`), the Collins family reads it as
+    is (:func:`_collins.resolve_collins_grid`).
     """
     if knobs.zmax is not None:
         # mpiramS reaches a pinned zmax only through here; the Collins path
-        # resolves it in collins.resolve_collins_grid and guards it there. Both
+        # resolves it in _collins.resolve_collins_grid and guards it there. Both
         # backends clamp the seafloor index the same way
         # (mpiramS/src/ram.f90:101 iz=min(nz,iz), ramgeo1.5.f:135), so the
         # seabed-outside-the-grid pathology is not Collins-specific: measured
         # 29 dB silent error on mpiramS with zmax below depth. No ``kind`` for
         # the guard on purpose: its rams branch RAISES, and
-        # ``collins.resolve_collins_grid`` already calls it with its own kind
+        # ``_collins.resolve_collins_grid`` already calls it with its own kind
         # and dz — passing one here would either raise early or warn twice.
         warn_if_seafloor_outside_grid(knobs.zmax, env, freq=freq,
                                       notices=notices, knobs=knobs)
@@ -503,7 +503,7 @@ def adequate_zmax(env: Environment, freq: float,
     # modelling one: with 100 m of water over a 60 m layer at 800 Hz that
     # grid ends at 143.33 m against a layer base at 160 m, so the layer
     # runs past the grid floor, the absorbing ramp never starts inside
-    # the domain (``collins.ramp_absorbing_attenuation`` returns the block
+    # the domain (``_collins.ramp_absorbing_attenuation`` returns the block
     # unchanged once ``z_abs >= z_bottom``) and the half-space never
     # enters the run at all. Against a converged ``zmax`` of 400 m, over
     # 200 m-2 km and 9 receiver depths: 2.75 dB rms / 15.77 dB max on
@@ -511,7 +511,7 @@ def adequate_zmax(env: Environment, freq: float,
     # 0.0001 dB rms); 3.37 / 16.15 on ramgeo, 3.65 / 11.89 on mpiramS
     # and 3.65 / 9.13 on rams at 200 Hz over a 200 m layer — silent on
     # all three. The control-point smearing a tight span avoids is
-    # handled where it belongs, by :func:`mpirams.prepare_bottom_properties`
+    # handled where it belongs, by :func:`_mpirams.prepare_bottom_properties`
     # sizing ``nzs`` from ``sedlayer/dz`` so the interval never exceeds
     # one depth cell.
     stack = 0.0
@@ -527,7 +527,7 @@ def adequate_zmax(env: Environment, freq: float,
     # A bare half-space adds no stack: the pad alone separates the
     # seafloor from the absorber, on every backend. mpiramS starts its
     # ramp at control point ``nzs-1`` (``seafloor + sedlayer``,
-    # ``ram.f90:334-342``) and :func:`mpirams.prepare_bottom_properties` sets
+    # ``ram.f90:334-342``) and :func:`_mpirams.prepare_bottom_properties` sets
     # ``sedlayer`` from this same domain (:func:`absorber_span`), so the
     # two decks ramp from one depth.
     below = max(stack, float(source_depth) - float(env.depth))
@@ -579,7 +579,7 @@ def absorber_span(env: Environment, freq: float,
     returned.
 
     Below the deepest seafloor this is the depth
-    ``collins.ramp_absorbing_attenuation`` starts the Collins ramp at,
+    ``_collins.ramp_absorbing_attenuation`` starts the Collins ramp at,
     ``max(z_sediment_base, z_bottom - absorbing_width)``; elsewhere the
     two absorbers differ, since mpiramS starts its ramp at the LOCAL
     ``seafloor + sedlayer`` (``ram.f90:334-342``), which rises with the
@@ -598,7 +598,7 @@ def absorbing_layer_thickness(env: Environment, freq: float, *,
     ``absorber_width_wavelengths`` wavelengths of the PE reference speed
     ``c₀``. One formula for the domain depth (:func:`adequate_zmax`),
     the mpiramS sediment span (:func:`absorber_span`) and the Collins
-    attenuation ramp (:func:`collins.ramp_range_segments`).
+    attenuation ramp (:func:`_collins.ramp_range_segments`).
 
     Collins sizes the layer as "the lower few wavelengths of the grid"
     (RAM guide) and names no medium; RAM reads attenuation in dB per
@@ -692,10 +692,12 @@ def warn_if_seafloor_outside_grid(zmax: float, env, *,
     so it names the consequence and leaves the choice to the caller.
 
     Two callers reach here: a pinned ``zmax``, and the single ``zmax`` the
-    Collins broadband loop fixes for the whole band. The latter is
-    :func:`compute_zmax` at ``freq_min`` whenever the caller pinned nothing,
-    which clears the seafloor by construction, so the guard is a no-op on
-    that path rather than a second opinion about it.
+    Collins broadband loop fixes for the whole band, checked once at the
+    band's lowest bin (``freq``), whose wavelength asks the most room of
+    the absorbing layer. The latter is :func:`compute_zmax` at ``freq_min``
+    whenever the caller pinned nothing, which clears the seafloor by
+    construction, so the guard is a no-op on that path rather than a second
+    opinion about it.
     """
     depth = float(env.depth)
 
@@ -728,7 +730,7 @@ def warn_if_seafloor_outside_grid(zmax: float, env, *,
         # regardless — so ``zread`` simply interpolates the oversized block
         # onto the shorter grid, and on rams0.5 its fill loop replaces the
         # layer with a linear gradient to the half-space value. The absorbing
-        # ramp is gone too, because ``collins.ramp_absorbing_attenuation``
+        # ramp is gone too, because ``_collins.ramp_absorbing_attenuation``
         # returns the block unchanged once ``z_abs >= z_bottom``. Measured 2.75
         # dB rms / 15.77 dB max on ramgeo for a grid ending 17 m above a 60 m
         # layer's base, with no other sign. The automatic grid clears the stack
@@ -770,8 +772,9 @@ def warn_if_seafloor_outside_grid(zmax: float, env, *,
                     f"RAM: zmax={float(zmax):.4g} m clears the seafloor "
                     f"({depth:.4g} m) but leaves no room for the "
                     f"absorbing layer — ram.pdf p.7 places the grid "
-                    f"bottom 'well below' the seabed, which here means "
-                    f"about {adequate:.4g} m. The domain floor reflects "
+                    f"bottom 'well below' the seabed, which at "
+                    f"{float(freq):.4g} Hz means about {adequate:.4g} m. "
+                    f"The domain floor reflects "
                     f"instead of absorbing: measured 15.97 dB at 2 m of "
                     f"sub-bottom, silently.",
                     NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP,
@@ -866,22 +869,31 @@ def water_attenuation_depths(env: Environment, zmax: float,
     """Depths at which the water block samples ``alpha(z)``: the SSP's
     breakpoints, 32 uniform intervals over the water column, the depths
     where the law itself bends (every biological layer edge, every row of
-    a Francois-Garrison profile or a table), and the domain floor.
+    a Francois-Garrison profile or a table), and the deepest seafloor —
+    all within the water, above ``zmax``.
+
+    No row below the seabed reads the water value: both binaries take the
+    water wavenumber on rows ``1..iz`` only and the seabed's below
+    (``ramgeo1.5.f:256-268``, ``mpiramS/src/matrc.f90:42-54``), so the law
+    is not evaluated at a sub-bottom depth (where it would be read outside
+    the water it is stated for).
 
     ``zread`` pins a pair to the node ``1.5 + z/dz`` and pushes a second
     pair on the same node one node down (``ramgeo1.5.f:222-223``), so
     with ``dz`` given the list is thinned to one point per depth cell;
-    the last kept value is held to the floor by ``zread`` itself.
+    the last kept value is held to the floor by ``zread`` itself, and by
+    mpiramS's ``wksqw`` past its table's last depth
+    (``mpiramS/src/ram.f90:515-516``).
     """
-    zmax = float(zmax)
-    pts = {0.0, zmax}
+    floor = min(float(env.depth), float(zmax))
+    pts = {0.0, floor}
     pts.update(float(d) for d in np.atleast_1d(env.ssp.depths)
-               if 0.0 <= float(d) <= zmax)
-    pts.update(np.linspace(0.0, min(float(env.depth), zmax), 33).tolist())
+               if 0.0 <= float(d) <= floor)
+    pts.update(np.linspace(0.0, floor, 33).tolist())
     absorption = _absorption_law(env.absorption)
     if absorption is not None:
         pts.update(float(v) for v in absorption._breakpoint_depths()
-                   if 0.0 <= float(v) <= zmax)
+                   if 0.0 <= float(v) <= floor)
     depths = np.array(sorted(pts), dtype=float)
     if dz is not None and float(dz) > 0.0:
         kept = [depths[0]]
@@ -1047,8 +1059,8 @@ def ssp_range_axis(env: Environment) -> np.ndarray:
 def ssp_column(env: Environment, rng: float, depths) -> np.ndarray:
     """The water sound speed uacpy writes at ``depths`` for range ``rng``.
 
-    One evaluator for both sides of the deck: ``mpirams.prepare_ssp`` writes
-    ``ssp.dat`` from it and :func:`mpirams.sediment_profiles` subtracts it.
+    One evaluator for both sides of the deck: ``_mpirams.prepare_ssp`` writes
+    ``ssp.dat`` from it and :func:`_mpirams.sediment_profiles` subtracts it.
     That shared definition is what makes ``csg = cwg + cs``
     (``ram.f90:345-346``) reproduce the requested absolute bottom
     speed — the offset is only correct against the very column
@@ -1110,7 +1122,7 @@ def check_source_row_is_solved(zs: float, dz: float) -> None:
     uacpy's own default grid, with no warning on any backend.
 
     This is the flat-surface case of the same row-1 kill
-    :func:`collins.check_source_below_depressed_surface` catches for a ramsurf
+    :func:`_collins.check_source_below_depressed_surface` catches for a ramsurf
     keel; it needs no altimetry and applies to all four backends.
     """
     if float(dz) <= 0.0 or float(zs) >= float(dz):

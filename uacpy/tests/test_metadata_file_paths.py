@@ -373,7 +373,8 @@ def test_pinned_work_dir_cleanup_false_dir_persists(tmp_path):
 def _registered_keys_for(model_name: str) -> set:
     """Return the set of metadata keys ``_DOCUMENTED_METADATA`` declares
     for ``model_name``, unioned with the universal keys."""
-    from uacpy.core.results import _DOCUMENTED_METADATA, _UNIVERSAL_METADATA
+    from uacpy.core.results._base import (_DOCUMENTED_METADATA,
+                                          _UNIVERSAL_METADATA)
     documented = {k for (m, k) in _DOCUMENTED_METADATA if m == model_name}
     return documented | set(_UNIVERSAL_METADATA)
 
@@ -546,7 +547,8 @@ def test_documented_metadata_has_no_dead_rows():
     keyword arguments to ``result_kwargs``) and a quoted ``'key'`` (dict
     literals, ``metadata['key'] = …``, ``primary_files``).
     """
-    from uacpy.core.results import _DOCUMENTED_METADATA, _UNIVERSAL_METADATA
+    from uacpy.core.results._base import (_DOCUMENTED_METADATA,
+                                          _UNIVERSAL_METADATA)
 
     import ast
 
@@ -588,6 +590,22 @@ def test_documented_metadata_has_no_dead_rows():
     )
 
 
+def test_a_trf_read_by_hand_describes_its_metadata(monkeypatch):
+    """``uacpy.io.read_oasp_trf`` builds its Field with no model, so the
+    registry rows of a file read by hand describe its keys."""
+    import uacpy.io.oases_reader as oases_reader
+    from uacpy.io import read_oasp_trf
+    raw = {'title': 't', 'option': 'K', 'freq': np.array([100.0, 110.0]),
+           'ranges': np.array([500.0]), 'depths': np.array([10.0]),
+           'transfer_function': np.ones((2, 1, 1), np.complex64),
+           'source_depth': 25.0, 'fc': 105.0, 'omegim': 0.0}
+    monkeypatch.setattr(oases_reader, 'parse_oasp_trf',
+                        lambda path, depths: raw)
+    described = read_oasp_trf('x.trf', [10.0]).list_metadata()
+    assert sorted(described) == ['fc', 'title']
+    assert all(entry['description'] for entry in described.values())
+
+
 @pytest.mark.parametrize('model', ['Scooter', 'SPARC'])
 @pytest.mark.parametrize('key,words', [
     ('source_type', ('point', 'line', 'scaled')),
@@ -601,15 +619,15 @@ def test_the_hankel_rows_describe_the_words_hankel_transform_accepts(
     ``list_metadata()`` returns quotes each word."""
     from uacpy.core.acoustics import hankel_transform
     from uacpy.core.exceptions import ConfigurationError
-    from uacpy.core.results import _DOCUMENTED_METADATA
+    from uacpy.core.results._base import _DOCUMENTED_METADATA
 
     G = np.ones((1, 4), dtype=complex)
     k = np.linspace(0.1, 0.4, 4)
     r = np.array([50.0])
     for word in words:
-        hankel_transform(G, k, r, attenuation=0.0, **{key: word})
+        hankel_transform(G, k, r, contour_attenuation=0.0, **{key: word})
     with pytest.raises(ConfigurationError, match=f'{key} must be'):
-        hankel_transform(G, k, r, attenuation=0.0, **{key: words[0][0].upper()})
+        hankel_transform(G, k, r, contour_attenuation=0.0, **{key: words[0][0].upper()})
     description = _DOCUMENTED_METADATA[(model, key)][1]
     for word in words:
         assert f"'{word}'" in description, (model, key, description)

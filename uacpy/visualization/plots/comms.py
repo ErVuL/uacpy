@@ -11,10 +11,15 @@ returns ``(fig, ax)``, as :func:`plot_field` does.
 """
 import numpy as np
 
+from uacpy.core._validate import whole_number_or_none
 from uacpy.core.exceptions import ConfigurationError, FallbackWarning
-from uacpy.visualization.plots._common import (
-    _VALUE_LABELS, fig_ax, typed_plot_error, _carrier_or_arrays, _floored_dB,
-    _plot_warn, _refuse_spread_carrier, _require_nonempty, _title_or)
+from uacpy.visualization.style import ENERGY_SPAN_ALPHA, ENERGY_SPAN_COLOR
+from uacpy.visualization.plots._figure import (fig_ax, _plot_warn, _stem,
+                                               _title_or, typed_plot_error)
+from uacpy.visualization.plots._inputs import (_carrier_or_arrays,
+                                               _refuse_spread_carrier,
+                                               _require_nonempty)
+from uacpy.visualization.plots._values import _floored_dB, _VALUE_LABELS
 
 
 #: Decades the BER axis reaches below the lowest rate a run on the axes
@@ -40,7 +45,7 @@ def _ber_curve_label(curve) -> str:
 
 @typed_plot_error
 def plot_channel(h, sample_rate=None, ax=None, *, delays=None, title=None,
-                 figsize=(7, 4)):
+                 figsize=(7, 4), **mpl_kw):
     """The channel taps ``|h|`` against delay, one stem per tap.
 
     Takes a :class:`~uacpy.comms.channel.ChannelTaps` — ``plot_channel(taps)``,
@@ -75,6 +80,10 @@ def plot_channel(h, sample_rate=None, ax=None, *, delays=None, title=None,
     figsize : tuple, optional
         Size (inches) of the new figure, ``(7, 4)`` by default; unused when
         ``ax`` is given.
+    **mpl_kw
+        Matplotlib keywords: those of :meth:`~matplotlib.axes.Axes.stem`
+        (``markerfmt=``, ``linefmt=`` …) go to it, any other (``color=``,
+        ``alpha=`` …) is set on the stems and their markers.
     """
     _unpacked = _carrier_or_arrays(
         h, (sample_rate,), count=1, who="plot_channel",
@@ -106,11 +115,89 @@ def plot_channel(h, sample_rate=None, ax=None, *, delays=None, title=None,
             raise ConfigurationError(
                 f"plot_channel: delays has {t.size} entries for "
                 f"{h.size} taps; one delay per tap.")
-    ax.stem(t, np.abs(h))
+    # No baseline, as every stem plotter here (plot_mode_excitation).
+    _stem(ax, t, np.abs(h), mpl_kw, who='plot_channel', basefmt=' ')
     ax.set_xlabel("Delay (ms)")
     ax.set_ylabel("|h|")
     ax.set_title(_title_or(title, "Channel impulse response"))
     ax.grid(alpha=0.3)
+    return fig, ax
+
+
+@typed_plot_error
+def plot_delay_profile(delays, powers, ax=None, *, energy_span=None,
+                       title=None, figsize=(7, 4), **mpl_kw):
+    """A power delay profile ``(delays, powers)``: the power arriving at
+    each delay, one stem per arrival — the input of :func:`~uacpy.acoustic_signal.rms_delay_spread`,
+    :func:`~uacpy.acoustic_signal.energy_support`,
+    :func:`~uacpy.acoustic_signal.coherence_bandwidth` and
+    :func:`~uacpy.acoustic_signal.channel_regime`::
+
+        span = uacpy.acoustic_signal.energy_support(delays, powers, 0.99)
+        fig, ax = uacpy.plot.plot_delay_profile(delays, powers,
+                                                energy_span=span)
+
+    ``energy_span=`` (s), a span you computed, is shaded from the first
+    arrival, the point :func:`~uacpy.acoustic_signal.energy_support`
+    measures it from. Stems carry no baseline, as :func:`plot_channel`'s.
+
+    Parameters
+    ----------
+    delays : array_like
+        Arrival delays (s), drawn in ms. Order does not matter.
+    powers : array_like
+        Power at each delay (linear, non-negative: ``|a|**2``), same length.
+    ax : matplotlib.axes.Axes, optional
+        Existing axes; a new figure is made when omitted.
+    energy_span : float, optional
+        Delay span (s) to shade from the first arrival.
+    title : str, optional
+        Axes title. ``None`` draws the default caption; ``''`` draws none.
+    figsize : tuple, optional
+        Size (inches) of the new figure, ``(7, 4)`` by default; unused when
+        ``ax`` is given.
+    **mpl_kw
+        Matplotlib keywords: those of :meth:`~matplotlib.axes.Axes.stem`
+        (``markerfmt=``, ``linefmt=`` …) go to it, any other (``color=``,
+        ``alpha=`` …) is set on the stems and their markers.
+    """
+    _require_nonempty('plot_delay_profile', delays=delays, powers=powers)
+    t = np.asarray(delays, dtype=float)
+    p = np.asarray(powers, dtype=float)
+    if t.ndim != 1 or p.shape != t.shape:
+        raise ConfigurationError(
+            f"plot_delay_profile: delays has shape {t.shape} and powers "
+            f"{p.shape}; pass one power per delay, two 1-D arrays of one "
+            f"length.")
+    if np.any(p < 0.0):
+        raise ConfigurationError(
+            "plot_delay_profile: powers must be non-negative — this is a "
+            "POWER delay profile, so pass |a|**2, not the complex "
+            "amplitudes.")
+    if energy_span is not None and not (np.isfinite(energy_span)
+                                        and energy_span >= 0.0):
+        raise ConfigurationError(
+            f"plot_delay_profile: energy_span={energy_span!r} is not a "
+            f"delay span; pass a finite span >= 0 s "
+            f"(energy_support(delays, powers, fraction)).")
+    own_fig = ax is None
+    fig, ax = fig_ax(ax, figsize)
+    t_ms = t * 1e3
+    _stem(ax, t_ms, p, mpl_kw, who='plot_delay_profile', basefmt=' ')
+    if energy_span is not None:
+        first = float(np.nanmin(t_ms))
+        ax.axvspan(first, first + float(energy_span) * 1e3,
+                   color=ENERGY_SPAN_COLOR, alpha=ENERGY_SPAN_ALPHA,
+                   label=f"energy span {float(energy_span) * 1e3:.3g} ms")
+        ax.legend(fontsize='small')
+    ax.set_xlabel("Delay (ms)")
+    ax.set_ylabel("Power")
+    ax.set_title(_title_or(title, "Power delay profile"))
+    ax.grid(alpha=0.3)
+    if own_fig:
+        # Lay the plotter's own figure out around its labels, as
+        # plot_constellation does.
+        fig.tight_layout()
     return fig, ax
 
 
@@ -206,8 +293,8 @@ def plot_doppler_ambiguity(estimate, ax=None, *, title=None, figsize=(7, 4),
     best = float(estimate.best_scale) * 1e3
     fig, ax = fig_ax(ax, figsize)
     # Normalised to its own peak; an all-zero metric has none and is drawn
-    # as it is.
-    peak = float(np.max(p)) if p.size else 0.0
+    # as it is. A candidate not evaluated (NaN) is a gap in the curve.
+    peak = float(np.nanmax(p)) if np.any(np.isfinite(p)) else 0.0
     ax.plot(s * 1e3, p / peak if peak > 0.0 else p, **mpl_kw)
     ax.axvline(best, color="r", ls="--", lw=1, label=f"a = {best:.2f} e-3")
     ax.set_xlabel("Doppler scale a (×10⁻³)")
@@ -259,12 +346,15 @@ def plot_convergence(mse, ax=None, *, label=None, title=None, figsize=(7, 4),
 @typed_plot_error
 def plot_sync_metric(metric, ax=None, *, threshold=None, title=None,
                      figsize=(8, 3.5), **mpl_kw):
-    """Synchronization metric vs sample index.
+    """Synchronization metric vs sample index, or a JANUS detection
+    statistic vs its own time axis.
 
     Parameters
     ----------
-    metric : array_like
-        The synchronization metric per sample.
+    metric : array_like or JanusDetection
+        The synchronization metric per sample, or what
+        :func:`~uacpy.comms.janus_detect` returns, whose GO-CFAR statistic is
+        drawn against its ``times`` (s).
     ax : matplotlib.axes.Axes, optional
         Existing axes; a new figure is made when omitted.
     threshold : float, optional
@@ -277,18 +367,27 @@ def plot_sync_metric(metric, ax=None, *, threshold=None, title=None,
     **mpl_kw
         Matplotlib keywords for the metric line.
     """
+    # Deferred: the plotting layer loads comms only when handed its record.
+    from uacpy.comms.janus import JanusDetection
+    detection = isinstance(metric, JanusDetection)
+    if detection:
+        x, metric = metric.times, metric.statistic
     _require_nonempty('plot_sync_metric', metric=metric)
     m = np.asarray(metric, dtype=float)
     own_fig = ax is None
     fig, ax = fig_ax(ax, figsize)
-    ax.plot(m, **mpl_kw)
+    if detection:
+        ax.plot(np.asarray(x, dtype=float), m, **mpl_kw)
+    else:
+        ax.plot(m, **mpl_kw)
     if threshold is not None:
         ax.axhline(threshold, color="r", ls="--", lw=1,
                    label=f"threshold {threshold:g}")
         ax.legend()
-    ax.set_xlabel("Sample index")
-    ax.set_ylabel("Norm. correlation")
-    ax.set_title(_title_or(title, "Sync metric"))
+    ax.set_xlabel("Time (s)" if detection else "Sample index")
+    ax.set_ylabel("GO-CFAR statistic" if detection else "Norm. correlation")
+    ax.set_title(_title_or(title, "Preamble detection statistic" if detection
+                           else "Sync metric"))
     ax.grid(alpha=0.3)
     if own_fig:
         # Lay the plotter's own figure out around its labels, as
@@ -382,6 +481,7 @@ def plot_received_symbols(symbols, ax=None, *, ideal=None, title=None,
     **mpl_kw
         Matplotlib keywords for the scatter (``s`` 6 and ``alpha`` 0.4 by default).
     """
+    _require_nonempty('plot_received_symbols', symbols=symbols)
     s = np.asarray(symbols, dtype=complex).ravel()
     fig, ax = fig_ax(ax, figsize)
     mpl_kw.setdefault("s", 6)
@@ -440,7 +540,7 @@ def plot_constellation(constellation, ax=None, *, scheme="", annotate=True,
 
 
 @typed_plot_error
-def plot_eye_diagram(signal, samples_per_symbol, ax=None, *, n_symbols=2,
+def plot_eye_diagram(signal, sps, ax=None, *, n_symbols=2,
                      title=None, figsize=(7, 4), **mpl_kw):
     """Eye diagram: overlay ``n_symbols``-wide windows of the real signal.
 
@@ -448,8 +548,9 @@ def plot_eye_diagram(signal, samples_per_symbol, ax=None, *, n_symbols=2,
     ----------
     signal : array_like
         The sampled signal; its real part is drawn.
-    samples_per_symbol : int
-        Samples per symbol.
+    sps : int
+        Samples per symbol, as ``pulse_shape`` and ``symbol_sync`` spell
+        it.
     ax : matplotlib.axes.Axes, optional
         Existing axes; a new figure is made when omitted.
     n_symbols : int, optional
@@ -464,8 +565,18 @@ def plot_eye_diagram(signal, samples_per_symbol, ax=None, *, n_symbols=2,
     """
     _require_nonempty('plot_eye_diagram', signal=signal)
     x = np.real(np.asarray(signal)).ravel()
-    sps = int(samples_per_symbol)
-    span = sps * int(n_symbols)
+    # int() would draw sps=2.5 at 2 in silence, and 0 divides by zero below.
+    counts = []
+    for name, value, unit in (('sps', sps, 'samples per symbol'),
+                              ('n_symbols', n_symbols, 'symbols')):
+        count = whole_number_or_none(value)
+        if count is None or count < 1:
+            raise ConfigurationError(
+                f"plot_eye_diagram: {name} must be a whole number of {unit}, "
+                f"at least 1; got {value!r}.")
+        counts.append(count)
+    sps, n_symbols = counts
+    span = sps * n_symbols
     fig, ax = fig_ax(ax, figsize)
     mpl_kw.setdefault("color", "#1f77b4")
     mpl_kw.setdefault("alpha", 0.15)

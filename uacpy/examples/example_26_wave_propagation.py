@@ -26,7 +26,6 @@ solvers) · plot_time_snapshots · save_animation
 """
 
 import os
-import warnings
 from pathlib import Path
 
 import numpy as np
@@ -51,8 +50,7 @@ receiver = uacpy.Receiver(depths=np.linspace(1, 49, 32),
 
 env = uacpy.Environment(
     name='Pekeris (animation)', bathymetry=50.0, ssp=1500.0,
-    bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                    sound_speed=1700.0, density=1.5,
+    bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
                                     attenuation=0.5))
 source = uacpy.Source(depths=25.0, frequencies=F_CENTER)   # mid-depth
 # SPARC refuses a half-space seabed; its run gets the same water over a rigid
@@ -63,7 +61,7 @@ rigid_floor_env = uacpy.Environment(
 
 # A Gaussian-windowed cosine whose peak sits at duration/2, so the early
 # samples are identically zero (causality) and the spectrum stays narrow around
-# F_CENTER. gaussian_pulse's width argument is σ·√2.
+# F_CENTER. gaussian_pulse's half_width is σ·√2.
 sigma_t = 0.003
 duration = max(8 / F_CENTER, 6 * sigma_t)
 t = np.arange(0, duration, 1.0 / FS)
@@ -82,41 +80,27 @@ def run(name, model, waveform=None, run_env=env):
     solver's wavefront then emerges from the source at t ≈ 0, matching SPARC's
     native convention.
     """
-    # The notices belong to what this sheet shows and are printed: the
-    # receivers start 2 m from the source, so RAM and Kraken drop the paths
-    # steeper than their angular windows keep (Scooter integrates from
-    # k = 0 and keeps them), and Bellhop's delay-and-sum drops the echoes
-    # that land after the 0.2 s window.
-    with warnings.catch_warnings(record=True) as caught:
-        if waveform is None:
-            field = model.run(run_env, source, receiver,
-                              run_mode=uacpy.RunMode.TIME_SERIES,
-                              output_duration=T_MAX)
-        else:
-            field = model.run(run_env, source, receiver,
-                              run_mode=uacpy.RunMode.TIME_SERIES,
-                              source_waveform=waveform, sample_rate=FS,
-                              output_duration=T_MAX + peak_time)
-            field = field.shift(time=-peak_time)
-    for warning in caught:
-        print(f"  noted: {str(warning.message).splitlines()[0]}")
-    # Clip to 0 ≤ t ≤ T_MAX. SPARC integrates from t = -0.1 s (pre-roll) while
-    # the IFFT models start at 0, so the lower bound drops that pre-roll.
+    # The notices print: receivers 2 m from the source see paths steeper than
+    # RAM's and Kraken's windows keep, and echoes after Bellhop's 0.2 s window
+    if waveform is None:
+        field = model.run(run_env, source, receiver,
+                          run_mode=uacpy.RunMode.TIME_SERIES,
+                          output_duration=T_MAX)
+    else:
+        field = model.run(run_env, source, receiver,
+                          run_mode=uacpy.RunMode.TIME_SERIES,
+                          source_waveform=waveform, sample_rate=FS,
+                          output_duration=T_MAX + peak_time)
+        field = field.shift(time=-peak_time)
+    # 0 ≤ t ≤ T_MAX (drops SPARC's pre-roll from t = -0.1 s)
     field = field.window(time=(0.0, T_MAX))
     print(f"  {name:8s} {field.data.shape}")
     return field
 
 
-# What each constructor declares is the physics or numerics that has to stay
-# pinned per solver; the wrappers handle the TIME_SERIES aliases and band
-# derivation at run time. SPARC's pulse band and n_time_samples are its own
-# pulse-shaping knobs (not equivalent to source_waveform); RAM's dr/dz are
-# pinned for upper-band resolution (dz puts the 50 m seafloor a quarter cell
-# below a node, where the fluid codes place the interface best), c0=1500
-# matches the physical sound speed so its carrier wavelength lines up with the
-# others, and n_pade=6 because mpiramS's Padé root finder does not converge
-# with 8 terms at dr=1 m. Bellhop's fan reaches ±89.9° so the receivers 2 m
-# from the source keep their direct path.
+# Per-solver pins: SPARC's own pulse band; RAM's dr/dz for the upper band and
+# n_pade=6 (mpiramS's Padé root finder does not converge with 8 at dr = 1 m);
+# Bellhop's fan to ±89.9° keeps the direct path to receivers 2 m away
 fields = {
     'SPARC': run('SPARC', uacpy.SPARC(n_time_samples=400, freq_min=F_MIN,
                                       freq_max=F_MAX),

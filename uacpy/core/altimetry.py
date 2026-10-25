@@ -16,7 +16,7 @@ import numpy as np
 from uacpy.core._carrier import carrier
 
 from uacpy.core.exceptions import ConfigurationError, NumericsWarning
-from uacpy.core.units import KNOTS_PER_M_PER_S, knots_to_ms
+from uacpy.core.units import KNOTS_PER_M_PER_S, knots_to_mps
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core._grid import _RangeProfile
 from uacpy.core._validate import (
@@ -60,6 +60,7 @@ class Altimetry(_RangeProfile):
     data_sources: tuple = ()
 
     _VALUE_FIELD = 'heights'
+    _PAYLOAD_NAME = 'height'
     _XARRAY_FIELDS = {'height': 'heights', 'range': 'ranges'}
     _VALUE_LABEL = 'sea-surface height'
 
@@ -137,6 +138,20 @@ class Altimetry(_RangeProfile):
             rmax, wind_speed_19_5m_kn, n_points, rng=rng))
 
 
+#: The Pierson-Moskowitz spectrum's constants, M&C eq. (13.1.11):
+#: ``S(omega) = (alpha g^2 / omega^5) exp(-beta (omega_p / omega)^4)``.
+_PM_ALPHA = 8.1e-3
+_PM_BETA = 0.74
+
+
+def _pm_significant_wave_height(wind_ms):
+    """Fully developed significant wave height (m) of the Pierson-Moskowitz
+    sea at wind ``wind_ms`` (m/s, 19.5 m up): ``4 sqrt(alpha/beta) U^2/(2g)``,
+    four times the RMS height of the spectrum above (0.0213 U^2)."""
+    return (4.0 * np.sqrt(_PM_ALPHA / _PM_BETA) * wind_ms ** 2
+            / (2.0 * STANDARD_GRAVITY))
+
+
 #: Range samples per Pierson-Moskowitz nominal peak wavelength
 #: ``lambda_p = 2*pi*U**2/g`` that a realization needs. Eight holds the
 #: realized Hs within a few percent; a fixed 500 samples at U = 10 m/s
@@ -173,7 +188,7 @@ def sea_surface_n_points(rmax: float, wind_speed_19_5m_kn: float) -> Tuple[int, 
     one sizing rule behind :func:`generate_sea_surface` and
     :func:`uacpy.data.fetch_sea_surface`.
     """
-    wind_ms = float(knots_to_ms(wind_speed_19_5m_kn))    # the PM spectrum's U, in m/s
+    wind_ms = float(knots_to_mps(wind_speed_19_5m_kn))    # the PM spectrum's U, in m/s
     lambda_p = 2.0 * np.pi * wind_ms ** 2 / STANDARD_GRAVITY
     needed = int(np.ceil(SEA_SURFACE_SAMPLES_PER_PEAK * float(rmax)
                          / lambda_p)) + 1
@@ -201,11 +216,11 @@ def generate_sea_surface(
         Wind speed at 19.5 m height in knots, converted at entry to the
         m/s ``U`` of the Pierson-Moskowitz convention. The fully developed
         significant wave height is Hs = 4*sqrt(alpha/beta)*U^2/(2g) =
-        0.021*U^2, U in m/s:
+        0.0213*U^2, U in m/s:
         - 10 kn (5.1 m/s): Hs ~ 0.6 m
-        - 20 kn (10.3 m/s): Hs ~ 2.2 m
-        - 30 kn (15.4 m/s): Hs ~ 5.0 m
-        - 40 kn (20.6 m/s): Hs ~ 8.9 m
+        - 20 kn (10.3 m/s): Hs ~ 2.3 m
+        - 30 kn (15.4 m/s): Hs ~ 5.1 m
+        - 40 kn (20.6 m/s): Hs ~ 9.0 m
         ``None`` (default) is :data:`DEFAULT_SEA_SURFACE_WIND_KN` (10 m/s,
         Hs ~ 2.1 m).
     n_points : int, optional
@@ -230,7 +245,12 @@ def generate_sea_surface(
     -------
     altimetry : ndarray, shape (n_points, 2)
         Column 0: range (m), Column 1: surface height (m, positive up).
-        Suitable for passing directly to ``Environment(altimetry=...)``.
+        Suitable for passing directly to ``Environment(altimetry=...)``. An
+        ``.ati`` file is positive down (Bellhop's z axis), so to write one
+        pass the carrier — :meth:`Altimetry.from_sea_state` or
+        ``env.altimetry`` — to :func:`~uacpy.io.write_ati_file`, which
+        negates it; this array handed to the writer as is would be written
+        mirrored, every crest a trough.
 
     References
     ----------
@@ -251,7 +271,7 @@ def generate_sea_surface(
             f"generate_sea_surface: wind_speed_19_5m_kn must be a positive speed in "
             f"knots; got {wind_speed_19_5m_kn}."
         )
-    wind_ms = float(knots_to_ms(wind_speed_19_5m_kn))    # the PM spectrum's U, in m/s
+    wind_ms = float(knots_to_mps(wind_speed_19_5m_kn))    # the PM spectrum's U, in m/s
     auto_n_points, needed = sea_surface_n_points(rmax, wind_speed_19_5m_kn)
     if n_points is not None:
         # A count is used as given: 600.9 is refused, not truncated to 600.
@@ -283,10 +303,9 @@ def generate_sea_surface(
     # S(omega) = (alpha * g^2 / omega^5) * exp(-beta * (omega_p / omega)^4)
     # with alpha = 8.1e-3, beta = 0.74 and the nominal spectral peak at
     # omega_p = g/W, W the wind speed 19.5 m above the surface.
-    alpha_pm = 8.1e-3
-    beta_pm = 0.74
     omega_p = g / wind_ms  # peak angular frequency
-    S_omega = (alpha_pm * g**2 / omega**5) * np.exp(-beta_pm * (omega_p / omega)**4)
+    S_omega = ((_PM_ALPHA * g**2 / omega**5)
+               * np.exp(-_PM_BETA * (omega_p / omega)**4))
 
     # Convert to spatial spectrum S(k) via S(k) = S(omega) * domega/dk
     # with k in cycles/m: omega = sqrt(2*pi*g*k) so domega/dk = pi*g/omega
@@ -313,8 +332,9 @@ def generate_sea_surface(
             f"the {lambda_p:.1f} m wavelength of the *nominal* "
             f"Pierson-Moskowitz peak (omega_p = g/W, M&C 13.1.11) at "
             f"U = {wind_ms:g} m/s ({float(wind_speed_19_5m_kn):g} kn). "
-            f"The realization aliases the wave spectrum away and its significant wave height falls short of "
-            f"the fully developed {0.021 * wind_ms ** 2:.2f} m. "
+            f"The realization aliases the wave spectrum away and its "
+            f"significant wave height falls short of the fully developed "
+            f"{_pm_significant_wave_height(wind_ms):.2f} m. "
             f"{remedy}.",
             NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )

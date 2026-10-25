@@ -9,7 +9,7 @@ on a 10 km grid. This module reads the predicted-class raster and turns the
 lithology at a point into a model-ready bottom (via the grain-size relations).
 
 It is the **measured/modelled global surficial** seabed — the licence-clean
-upgrade to the first-principles :mod:`uacpy.data.pelagic` rule. Coverage is the
+upgrade to the empirical :mod:`uacpy.data.pelagic` rule. Coverage is the
 **deep sea only (water depth > 500 m)**: on the shelf it returns no data, so a
 caller's 'auto' bottom falls through (to grain-size / pelagic).
 
@@ -43,11 +43,12 @@ RASTER_FILE = 'lithology_classes.tif'
 WAGNER4_PROJ = ('+proj=wag4 +lon_0=0 +x_0=0 +y_0=0 +datum=WGS84 +units=m '
                 '+no_defs')
 # Class code → (lithology name, representative mean grain size ϕ). The four
-# biogenic classes carry the ϕ the local sediment DB's lithology map gives the
-# same term (``sediment_db._DECK41_LITHOLOGY_TO_PHI``). 'Lithogenous' has no
-# term there — it is terrigenous gravel/sand/silt rather than one Wentworth
-# class — so it takes the Wentworth sand/silt boundary, coarser than that map's
-# silt (5.5).
+# deep-sea classes (three biogenic oozes and pelagic clay) carry the ϕ the local sediment DB's lithology map gives the
+# same term (``sediment_db._DECK41_LITHOLOGY_TO_PHI``): clay is APL-UW TR 9407
+# Table 2's clay row there, while the three oozes are uacpy guidance there and
+# so here. 'Lithogenous' has no term there — it is terrigenous gravel/sand/silt
+# rather than one Wentworth class — so it takes the Wentworth sand/silt
+# boundary (4 ϕ), coarser than that map's silt (5.5): uacpy guidance too.
 _CLASS = {
     1: ('calcareous sediment', 7.5),
     2: ('clay', 9.0),
@@ -191,6 +192,8 @@ def fetch_seafloor_lithology(point: Coordinate, *,
     ``material``, its ``grain_size_phi``, and the ``'diesing'`` provenance
     with the requested point and the centre of the raster cell read (the
     offset rule: ``max_distance_km`` refuses a cell farther than that, km).
+    The cell read is always the one holding the point, so the record says
+    ``from_neighbour_cell=False`` and no offset notice is given.
     Raises
     ``DataFetchError`` outside deep-sea coverage (water shallower than 500 m, or
     land).
@@ -201,7 +204,7 @@ def fetch_seafloor_lithology(point: Coordinate, *,
         Site coordinates in decimal degrees.
     max_distance_km : float, optional
         Refuse a cell whose centre stands farther than this (km) from
-        ``point``; ``None`` (default) sets no limit beyond the warning.
+        ``point``; ``None`` (default) sets no limit.
     """
     lat, lon = as_coordinate(point)
     limit = checked_max_distance(max_distance_km, 'fetch_seafloor_lithology')
@@ -219,10 +222,19 @@ def fetch_seafloor_lithology(point: Coordinate, *,
                         folk_class_scheme=None, sample_point=None,
                         distance_km=None,
                         provenance=checked_offset(
+                            # The cell holding the point (or the same
+                            # meridian's other spelling at the map edge),
+                            # never a neighbour. Said outright: a Wagner IV
+                            # cell's ground extent is not its projected
+                            # half-diagonal (measured: 7.2 km centre to
+                            # corner at the equator, 15 km at 80°N 170°E),
+                            # so the distance rule would call own-cell reads
+                            # neighbours'.
                             DataProvenance(source=SOURCES['diesing'],
                                            data_point=cell,
                                            requested_point=(lat, lon),
-                                           point_kind='cell'),
+                                           point_kind='cell',
+                                           from_neighbour_cell=False),
                             who='fetch_seafloor_lithology',
                             warn_km=_cell_half_diagonal_km(_model()),
                             max_distance_km=limit))
@@ -244,7 +256,7 @@ def fetch_bottom_diesing(point: Coordinate, *, roughness: float = 0.0,
 
     ``water_sound_speed`` (m/s) scales
     the grain-size velocity ratio to the in-situ near-seabed water; ``None``
-    uses the Hamilton reference.
+    uses the package's one water (1500 m/s).
     ``water_density`` (g/cm³) is the near-seabed water the density
     ratio is carried against; ``None`` uses the package's one water (1.027).
     ``model`` picks the grain-size relations

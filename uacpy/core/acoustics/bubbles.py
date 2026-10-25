@@ -32,7 +32,7 @@ import numpy as np
 from typing import Union, Optional
 
 from uacpy.core.exceptions import ConfigurationError
-from uacpy.core.units import knots_to_ms
+from uacpy.core.units import knots_to_mps
 from uacpy.core._validate import DENSITY_UNITS_SUSPECT
 from uacpy.core.constants import (
     DEFAULT_SOUND_SPEED, DEFAULT_WATER_DENSITY, STANDARD_ATMOSPHERE,
@@ -211,7 +211,7 @@ def bubble_surface_loss(
 
     sin_theta = np.sin(np.deg2rad(grazing))
     f = f_hz / 1000.0  # Convert to kHz
-    wind_ms = float(knots_to_ms(wind_speed_kn))    # the handbook's U, in m/s
+    wind_ms = float(knots_to_mps(wind_speed_kn))    # the handbook's U, in m/s
 
     # Grazing incidence is sin(theta) = 0, where SBL diverges and the
     # multiplier goes to its 0.0 limit; the division states that rather than
@@ -227,7 +227,7 @@ def bubble_surface_loss(
 
 def bubble_sound_speed(
     void_fraction: Union[float, np.ndarray],
-    sound_speed: Optional[float] = None,
+    water_sound_speed: Optional[float] = None,
     gas_sound_speed: float = 340,
     gas_density_ratio: float = 1000,
 ) -> Union[float, np.ndarray]:
@@ -240,7 +240,7 @@ def bubble_sound_speed(
     ----------
     void_fraction : float or array_like
         Void fraction (ratio of gas volume to total volume)
-    sound_speed : float, optional
+    water_sound_speed : float, optional
         Speed of sound in water in m/s (default: ``DEFAULT_SOUND_SPEED``,
         the nominal 1500 m/s)
     gas_sound_speed : float, optional
@@ -294,8 +294,8 @@ def bubble_sound_speed(
     Medwin, H. & Clay, C. S. (1998). Fundamentals of Acoustical
     Oceanography, sect. 8.3.3, eq. (8.3.39).
     """
-    if sound_speed is None:
-        sound_speed = DEFAULT_SOUND_SPEED
+    if water_sound_speed is None:
+        water_sound_speed = DEFAULT_SOUND_SPEED
 
     # Splitting ``gas_density_ratio`` as m = sqrt(rho_w/rho_gas) puts the two
     # averages on a common footing: ``numerator`` is (rho_w c_w²)/(rho_A c_A²)/m
@@ -303,7 +303,7 @@ def bubble_sound_speed(
     # (c_w/c_A)² — the density ratio and the factor m both cancel, leaving one
     # square root instead of two.
     m = np.sqrt(gas_density_ratio)
-    numerator = (void_fraction * (sound_speed / gas_sound_speed) ** 2 * m
+    numerator = (void_fraction * (water_sound_speed / gas_sound_speed) ** 2 * m
                  + (1 - void_fraction) / m)
     denominator = void_fraction / m + (1 - void_fraction) * m
-    return 1 / (1 / sound_speed * np.sqrt(numerator * denominator))
+    return 1 / (1 / water_sound_speed * np.sqrt(numerator * denominator))

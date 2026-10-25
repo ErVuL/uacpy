@@ -19,7 +19,16 @@
 # 
 # Solution: COUPLE07 (R. B. Evans, December 2007 version, distributed by OALIB as
 # Modes/couple/couple07.zip), its own Test Case 4 input run unchanged: 300 modes, 23 regions,
-# single-scatter matching (IOUT = -1). The sediment is closed by an absorbing layer from
+# single-scatter matching (IOUT = -1). That input departs from the problem stated above at two
+# points: its 159.502 km sediment top is 1496.89 m/s where the rule gives 0.975 x 1514.76 =
+# 1476.89 m/s (the base, 1927.34 m/s, follows the rule), and its 168.847 km sediment base and
+# half-space are 1915.53 m/s where the rule gives 1914.53 m/s; this table solves the input as
+# distributed. Measured with RAM's automatic grid at 150 m over 5 km intensity averages:
+# building the 159.502 km column with the input's speeds moves them 0.46 dB RMS over the slope
+# and 0.79 dB RMS over the shelf (mean -0.78 dB), and against this table the slope / shelf RMS
+# read 0.640 / 0.332 dB instead of 0.457 / 0.547 dB; the 168.847 km base moves them under
+# 0.01 dB.
+# The sediment is closed by an absorbing layer from
 # 454 m below the seafloor to a pressure-release boundary at 5000 m. Built with gfortran
 # -std=legacy and stubs for the Lahey TIMER/DATE intrinsics; runtime 53 min. COUPLE printed
 # every 50 m; every second row is kept. Only this generated table is shipped: the COUPLE

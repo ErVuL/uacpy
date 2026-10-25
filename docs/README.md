@@ -23,13 +23,11 @@ python -m uacpy        # one row per engine binary; exit status 1 if an engine h
 ```python
 import numpy as np
 import uacpy
-from uacpy.models import Bellhop
 
 env = uacpy.Environment(
     bathymetry=100.0,
     ssp=1500.0,                                  # isovelocity water, m/s
     bottom=uacpy.BoundaryProperties(
-        acoustic_type='half-space',
         sound_speed=1650.0, density=1.8, attenuation=0.6,
     ),
 )
@@ -37,14 +35,17 @@ source = uacpy.Source(depths=25.0, frequencies=200.0)
 receiver = uacpy.Receiver(depths=np.linspace(1, 99, 100),
                           ranges=np.linspace(50, 5000, 250))
 
-field = Bellhop().run(env, source, receiver)          # complex pressure, Pa
+field = uacpy.Bellhop().run(env, source, receiver)    # complex pressure, Pa
 field.plot(env=env, source=source)
 ```
 
 Three carriers in — [environment](guide/environment.md),
 [source and receiver](guide/source-receiver.md) — one
 [result](guide/results.md) out, which [plots itself](guide/plotting.md).
-Every model in the package follows that shape. The water is isovelocity: a
+Every model in the package follows that shape — `uacpy.Kraken()` or
+`uacpy.Scooter()` run on the same line; at 200 Hz this 100 m waveguide is
+about 13 wavelengths deep, where the [model index](models/README.md#validity-which-approximation-breaks-when) has a ray
+answer cross-checked against a modal one. The water is isovelocity: a
 profile of `(depth, speed)` pairs bends the rays into caustics, which
 Bellhop's default beams draw as thin bright streaks
 ([Bellhop §1](models/bellhop.md#1-what-it-solves)).
@@ -159,7 +160,7 @@ python docs/check_structure.py
 
 ## Conventions
 
-- **Units**: metres, m/s, g/cm³, Hz, dB/λ (attenuation), dB re 1 µPa.
+- **Units**: metres, m/s, g/cm³, Hz, dB/λ (attenuation), dB re 1 µPa².
   A name carries a unit suffix only when its unit is not SI (`_km`, `_kn`,
   `_deg`, `_dbar`, `_dB`); density, attenuation, latitude/longitude, temperature and
   salinity keep plain names. Range and depth are metres — kilometres appear

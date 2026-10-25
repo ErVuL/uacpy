@@ -63,6 +63,8 @@ from uacpy.models.base import _HOST_OPTIONS, _STAGE_HOOKS, PropagationModel
 from uacpy.tests.conftest import LaunchReached
 from uacpy.models._checks import speed_bounds
 from uacpy.models._launch import find_executable_in_paths
+from uacpy.tests.conftest import build_engine
+from uacpy.tests.conftest import engine_params
 
 _KEYS = sorted(ENGINES)
 
@@ -287,6 +289,23 @@ def _package_bin_dir() -> Path:
     return Path(os.path.realpath(importlib.resources.files('uacpy'))) / 'bin'
 
 
+def test_the_shared_docstrings_name_every_engine_they_enumerate():
+    """``run`` / ``compute_time_series`` list the TIME_SERIES engines and
+    ``from_run_settings`` the fields a replay does not pin: an engine
+    registered with either trait is named there, so ``help()`` reads every
+    engine the call reaches."""
+    classes = [ENGINES[key].load() for key in _KEYS]
+    for cls in classes:
+        if RunMode.TIME_SERIES in cls.spec.modes:
+            for method in (PropagationModel.run,
+                           PropagationModel.compute_time_series):
+                assert re.search(rf'\b{cls.__name__}\b', method.__doc__), (
+                    cls.__name__, method.__name__)
+        for field in cls._UNPINNED_FIELDS:
+            assert f'``{field}``' in PropagationModel.from_run_settings.__doc__, (
+                cls.__name__, field)
+
+
 def test_the_executable_search_starts_in_the_package_bin_dir():
     """The first place an engine looks for its binary is ``uacpy/bin/<sub>``.
     The search roots itself on a path computed from a module's own
@@ -319,7 +338,7 @@ def test_an_installed_engine_runs_the_binary_in_the_package_bin_dir(key):
 
 @pytest.mark.parametrize('key', _KEYS)
 def test_every_constructor_knob_is_keyword_only(key):
-    """B5 / RA-CONTRACT-9: a positional constructor call cannot bind a
+    """A positional constructor call cannot bind a
     value to the wrong knob (``Kraken('/opt/kraken.exe')`` used to set
     ``mode_points_per_meter``); it raises ``TypeError``."""
     cls = ENGINES[key].load()
@@ -358,16 +377,29 @@ def test_a_known_knob_is_in_the_class_signature(cls_name, knob):
 
 
 @pytest.mark.parametrize('key', _KEYS)
+def test_a_frequency_vector_runs_broadband_on_every_engine_that_has_it(key):
+    """``run(frequencies=[...])`` with ``run_mode`` unset: one rule for
+    every engine, BROADBAND where the engine has it, else its default."""
+    declared = _Declared(key)
+    expected = (RunMode.BROADBAND
+                if RunMode.BROADBAND in declared.supported_modes
+                else declared._default_run_mode())
+    assert declared._default_run_mode_for([90.0, 110.0]) is expected
+    assert (declared._default_run_mode_for([100.0])
+            is declared._default_run_mode())
+
+
+@pytest.mark.parametrize('key', _KEYS)
 def test_run_settings_resolves_every_declared_mode_to_itself(key):
     model = _engine(key)
     env, src, rcv = _carriers(key)
     default = model.run_settings(env, src, rcv)
-    assert default.mode is model._default_run_mode_for(None)
+    assert default.run_mode is model._default_run_mode_for(None)
     for mode in model.supported_modes:
         kw = {}
         if mode == RunMode.TIME_SERIES:
             kw = dict(source_waveform=np.hanning(40), sample_rate=400.0)
-        assert model.run_settings(env, src, rcv, mode, **kw).mode is mode
+        assert model.run_settings(env, src, rcv, mode, **kw).run_mode is mode
 
 
 @pytest.mark.parametrize('key', _KEYS)
@@ -466,7 +498,7 @@ _ILLEGAL_CASES = [pytest.param(key, label, id=f'{key}-{label}')
 
 @pytest.mark.parametrize('key,label', _ILLEGAL_CASES)
 def test_the_three_entry_points_answer_a_call_alike(key, label, launch_spy):
-    """ARCH-9 / RA-CONTRACT-18: ``validate_inputs`` is the checking stage of
+    """``validate_inputs`` is the checking stage of
     ``run``, and ``run_settings`` runs it too, so for each of these calls
     the three raise the same exception with the same message — or all
     three accept it — and a refused ``run`` launches no binary."""
@@ -561,7 +593,7 @@ def _settings(key):
 def test_every_engine_re_checks_its_knobs_in_stage_2(key, monkeypatch):
     """Every run calls the engine's own ``_check_knobs`` again from the base
     (the attributes can be reassigned after construction), right before the
-    engine's ``_validate_engine`` refusals (M-16)."""
+    engine's ``_validate_engine`` refusals."""
     model = _engine(key)
     cls = type(model)
     assert cls._check_knobs is not PropagationModel._check_knobs
@@ -615,7 +647,7 @@ def test_a_saved_class_path_is_the_package_that_re_exports_the_class(
         defined = importlib.import_module('saved_path_engine._settings')
 
         def saved(engine):
-            settings = RunSettings(model='X', mode=RunMode.COHERENT_TL,
+            settings = RunSettings(model='X', run_mode=RunMode.COHERENT_TL,
                                    frequencies=np.array([100.0]),
                                    source_depths=np.array([10.0]),
                                    engine=engine)
@@ -659,7 +691,7 @@ def test_a_time_series_and_every_snapshot_of_it_answer_coherence_alike(
     """A TIME_SERIES trace takes the ``coherent`` its engine declares
     (``None``: the question does not arise for p(t)), and a selection keeps
     it; re-decided from the axes left, an instant read as coherent
-    frequency-domain pressure (ARCH-4)."""
+    frequency-domain pressure."""
     model = _engine(key)
     env, src, rcv = _carriers(key)
     n = np.arange(64)
@@ -1205,19 +1237,34 @@ class TestAKnobAssignedAfterConstructionIsChecked:
             clone.c_hig = 5
 
 
+@pytest.mark.parametrize('pinned', [None, 'spline'])
+@pytest.mark.parametrize('key', [key for key in _KEYS if 'interp_ssp' in
+                                 inspect.signature(ENGINES[key].load()
+                                                   ).parameters])
+def test_the_record_names_the_ssp_scheme_the_deck_carries(key, pinned):
+    """Every engine that takes ``interp_ssp`` records the scheme its deck
+    carries under the same name (DEV.md §2.3): ``'linear'`` for ``None`` on
+    the example guide's range-independent profile, a pinned scheme as
+    given."""
+    model = _engine(key, interp_ssp=pinned)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        engine = model.run_settings(*_carriers(key)).engine
+    assert engine.interp_ssp == (pinned or 'linear')
+
+
 @pytest.mark.parametrize('key', _KEYS)
 def test_the_record_states_every_knob_as_given(key):
     """A run's settings record states every knob of the model by name,
     as given (in plain types), in ``engine.knobs`` — the resolved values
-    are its fields — and never a host knob that cannot change a result
-    (P4.6)."""
+    are its fields — and never a host knob that cannot change a result."""
     from uacpy.core._records import _plain
     from uacpy.models._introspect import _collect_init_params
     model = _engine(key)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         engine = model.run_settings(*_carriers(key)).engine
-    host = PropagationModel._HOST_KNOBS
+    host = type(model)._unrecorded_knobs()
     for name, _default in _collect_init_params(type(model)):
         if name in host:
             assert name not in engine.knobs, name
@@ -1289,6 +1336,16 @@ def test_every_constructor_repeats_the_host_options_as_declared(key):
             cls.__name__, name, own[name].default)
         assert own[name].annotation == declared[name].annotation, (
             cls.__name__, name, own[name].annotation)
+
+
+def test_the_record_leaves_out_every_host_option_but_collapse():
+    """``_unrecorded_knobs`` reads the one declaration of the host options
+    (the signature of ``PropagationModel.__init__``): every one but
+    ``collapse``, which decides the environment a run solves, stays out of
+    the settings record, beside the binary path."""
+    assert PropagationModel._unrecorded_knobs() == frozenset(
+        {'use_tmpfs', 'verbose', 'work_dir', 'cleanup', 'timeout',
+         'executable'})
 
 
 @pytest.mark.parametrize('key', _KEYS)
@@ -1369,12 +1426,15 @@ def test_a_notice_that_is_not_the_written_record_is_refused():
 
 def _resolved(engine):
     """An engine record's resolved values, nested producer records
-    included: everything but the knobs as given and the origins (a pinned
-    knob reports its own origin)."""
+    included: everything but the knobs as given, the origins (a pinned
+    knob reports its own origin) and the ε / θ of the search that chose a
+    RAM grid's steps (``RamGrid.search_*``: a re-run takes those steps
+    pinned, so no search runs)."""
     def strip(value):
         if isinstance(value, dict):
             return {k: strip(v) for k, v in value.items()
-                    if k != 'knobs' and not k.endswith('_origin')}
+                    if k != 'knobs' and not k.endswith('_origin')
+                    and not k.startswith('search_')}
         if isinstance(value, list):
             return [strip(v) for v in value]
         return value
@@ -1385,7 +1445,7 @@ def _resolved(engine):
 def test_a_record_rebuilds_a_model_that_resolves_the_same_settings(key):
     """``from_run_settings`` gives back a model whose run resolves the
     recorded settings, from the record itself and from the record saved and
-    read back (P4.6)."""
+    read back."""
     model = _engine(key)
     carriers = _carriers(key)
     with warnings.catch_warnings():
@@ -1447,8 +1507,7 @@ class TestFromRunSettingsRefusesWhatItCannotRerun:
 class TestAPerLaunchValueIsCheckedAgainstTheRecord:
     """Kraken's c_high is one value per profile of a range-dependent band, so
     no single knob holds it: the rebuilt model keeps the recorded values and
-    its first run warns, naming each one the rule now derives differently
-    (the lead's ruling on P4.6)."""
+    its first run warns, naming each one the rule derives differently."""
 
     @staticmethod
     def _carriers():
@@ -1535,3 +1594,21 @@ class TestAPerLaunchValueIsCheckedAgainstTheRecord:
         with pytest.warns(ProvenanceWarning,
                           match=r'recorded c_high .* re-derived as'):
             model.run_settings(*self._carriers(), **call)
+
+
+# ── every engine's run() declares its keywords ────────────────────────────────
+
+@pytest.mark.parametrize("model_cls", engine_params())
+def test_run_rejects_unknown_kwarg(model_cls):
+    """Every concrete ``run()`` declares its full keyword set; unknown
+    names raise :class:`TypeError` at the call site. Constructing the model
+    resolves its binary, so this carries ``requires_binary`` (and
+    ``requires_oases`` for the OASES models).
+    """
+    env = uacpy.Environment(name='unknown-kwarg', bathymetry=100.0, ssp=1500.0)
+    src = uacpy.Source(depths=50.0, frequencies=100.0)
+    rcv = uacpy.Receiver(depths=[25.0, 50.0], ranges=[1000.0, 2000.0])
+
+    model = build_engine(model_cls.__name__)
+    with pytest.raises(TypeError, match=r"unexpected keyword argument"):
+        model.run(env, src, rcv, totally_bogus_kwarg=1)

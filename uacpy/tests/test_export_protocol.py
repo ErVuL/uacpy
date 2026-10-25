@@ -6,6 +6,7 @@ arrays once and gets ``values``, ``to_dict``/``from_dict``,
 import numpy as np
 import pytest
 
+import uacpy
 from uacpy.core.exceptions import ConfigurationError
 from uacpy.core.results import (Arrivals, Covariance, Field, GreensFunction,
                                 Modes, Rays, ReflectionCoefficient, Replicas)
@@ -34,10 +35,10 @@ def _arrivals():
 
 def _rays():
     return Rays(rays=[{'r': np.array([0.0, 3.0, 6.0]),
-                       'z': np.array([5.0, 9.0, 5.0]), 'launch_angle': -10.0,
+                       'z': np.array([5.0, 9.0, 5.0]), 'launch_angle_deg': -10.0,
                        'n_top_bounces': 0, 'n_bot_bounces': 1},
                       {'r': np.array([0.0, 4.0]), 'z': np.array([5.0, 2.0]),
-                       'launch_angle': 12.0, 'n_top_bounces': 1, 'n_bot_bounces': 0}],
+                       'launch_angle_deg': 12.0, 'n_top_bounces': 1, 'n_bot_bounces': 0}],
                 receiver_depths=[5.0], receiver_ranges=[6.0],
                 frequencies=1000.0, run_mode='rays', **_SOURCE)
 
@@ -164,7 +165,9 @@ class TestUnitsAreWrittenAsCfAttributes:
     def test_a_unitless_column_carries_no_units_attribute(self):
         pytest.importorskip('xarray')
         ds = MAKERS['Arrivals']().to_xarray()
-        assert 'units' not in ds['amplitudes'].attrs
+        assert 'units' not in ds['n_top_bounces'].attrs
+        # An amplitude is the pressure a path delivers from the unit source.
+        assert ds['amplitudes'].attrs['units'] == 'Pa'
 
     def test_modes_state_the_wavenumber_and_group_speed_units(self):
         pytest.importorskip('xarray')
@@ -182,22 +185,52 @@ class TestTablesAreDataFrames:
         pytest.importorskip('pandas')
         assert len(MAKERS[name]().to_dataframe()) == rows
 
+    @pytest.mark.parametrize('kind, column', [('Bathymetry', 'depth'),
+                                              ('Altimetry', 'height')])
+    def test_a_range_profile_is_a_range_value_table(self, kind, column):
+        """A Bathymetry / Altimetry is one (range, value) row per node, as
+        ``to_pairs`` gives it, with the units ``to_xarray`` writes."""
+        pytest.importorskip('pandas')
+        profile = getattr(uacpy, kind)(ranges=[0.0, 500.0, 1000.0],
+                                       **{column + 's': [100.0, 90.0, 80.0]})
+        frame = profile.to_dataframe()
+        np.testing.assert_array_equal(frame[['range', column]].to_numpy(),
+                                      profile.to_pairs())
+        assert frame.attrs['units'] == {'range': 'm', column: 'm'}
+
+    def test_a_range_independent_profile_writes_no_range_dimension(self):
+        """A 1-D SoundSpeedProfile has no range coordinate, so its xarray
+        form is on depth alone, and it reads back as the same profile."""
+        pytest.importorskip('xarray')
+        ssp = uacpy.SoundSpeedProfile.from_pairs([(0.0, 1500.0),
+                                                  (100.0, 1490.0)])
+        ds = ssp.to_xarray()
+        assert ds['sound_speed'].dims == ('depth',)
+        assert 'range' not in ds.dims
+        back = uacpy.SoundSpeedProfile.from_xarray(ds)
+        np.testing.assert_array_equal(back.sound_speed, ssp.sound_speed)
+        assert back.ranges is None
+
     @pytest.mark.parametrize('name', ['Field', 'Covariance', 'Replicas',
                                       'GreensFunction'])
     def test_a_gridded_type_names_its_labelled_form(self, name):
         with pytest.raises(ConfigurationError, match='gridded'):
             MAKERS[name]().to_dataframe()
 
-    @pytest.mark.parametrize('name', ['Environment', 'Source'])
+    @pytest.mark.parametrize('name', ['Environment', 'Source', 'Receiver'])
     def test_a_type_with_no_array_says_so_rather_than_gridded(self, name):
-        """An Environment or a Source holds no array: the refusal points to
-        ``to_dict`` and a held carrier's table, not to a flattened
-        ``to_xarray`` that holds no data variable."""
+        """An Environment, a Source or a Receiver holds no data values: the
+        refusal points to ``to_dict`` (and a Receiver's ``grid()``) and a
+        held carrier's table, not to a flattened ``to_xarray`` that holds no
+        data variable."""
+        from uacpy.core.receiver import Receiver
         from uacpy.core.source import Source
-        carrier = (_environment() if name == 'Environment'
-                   else Source(depths=10.0, frequencies=100.0))
+        carrier = {'Environment': _environment,
+                   'Source': lambda: Source(depths=10.0, frequencies=100.0),
+                   'Receiver': lambda: Receiver(depths=[10.0],
+                                                ranges=[100.0])}[name]()
         with pytest.raises(ConfigurationError,
-                           match=rf"an? {name} holds no array") as err:
+                           match=rf"an? {name} holds no data values") as err:
             carrier.to_dataframe()
         assert 'gridded' not in str(err.value)
         assert 'to_dict()' in str(err.value)
@@ -227,15 +260,15 @@ class TestTablesAreDataFrames:
 
     @pytest.mark.parametrize('name, units', [
         ('Arrivals', {'delay': 's', 'delay_imag': 's', 'phase': 'rad',
-                      'source_angle': 'deg', 'receiver_angle': 'deg',
+                      'source_angle_deg': 'deg', 'receiver_angle_deg': 'deg',
                       'receiver_depth': 'm', 'receiver_range': 'm',
-                      'amplitude': '', 'kind': ''}),
-        ('Rays', {'launch_angle': 'deg', 'length': 'm',
+                      'amplitude': 'Pa', 'kind': ''}),
+        ('Rays', {'launch_angle_deg': 'deg', 'length': 'm',
                   'miss_distance': 'm', 'n_vertices': ''}),
         ('Modes', {'k_real': 'rad/m', 'k_imag': 'rad/m',
                    'phase_speed': 'm/s', 'group_speed': 'm/s',
                    'attenuation_dB_per_km': 'dB/km', 'mode': ''}),
-        ('ReflectionCoefficient', {'angle': 'deg', 'magnitude': '',
+        ('ReflectionCoefficient', {'angle_deg': 'deg', 'magnitude': '',
                                    'phase': 'rad'}),
     ])
     def test_every_column_carries_its_unit(self, name, units):
@@ -533,7 +566,7 @@ class TestGriddedCarriersHaveLabelledForms:
         import uacpy
         from uacpy.data.sources import SOURCES, DataProvenance
         woa = (DataProvenance(source=SOURCES['woa23']),)
-        law = uacpy.FrancoisGarrison(10.0, 35.0, 8.0, data_sources=woa)
+        law = uacpy.FrancoisGarrison(temperature=10.0, salinity=35.0, pH=8.0, data_sources=woa)
         table = law.table([1000.0, 2000.0])
         assert table.data_sources == woa
         for carrier in (law, table):
@@ -586,8 +619,8 @@ class TestGriddedCarriersHaveLabelledForms:
         from uacpy.core._water import WaterProfile
         t = WaterProfile([0.0, 60.0, 200.0], [22.0, 12.0, 10.0])
         a = uacpy.FrancoisGarrison(
-            [(0.0, 22.0), (60.0, 12.0), (200.0, 10.0)], 35.0,
-            8.0).table([1000.0, 2000.0])
+            temperature=[(0.0, 22.0), (60.0, 12.0), (200.0, 10.0)], salinity=35.0,
+            pH=8.0).table([1000.0, 2000.0])
         saved = a.to_dict()['parameters']['temperature']
         assert saved['__class__'].endswith('WaterProfile')
         for back in (type(a).from_dict(a.to_dict()),
@@ -744,10 +777,20 @@ class TestComponentsTravelWithTheirResult:
     def test_a_result_without_components_writes_no_key(self):
         assert 'components' not in _field().to_dict()
 
-    def test_xarray_says_it_leaves_the_components_out(self):
+    def test_xarray_says_it_leaves_the_components_out_once(self, monkeypatch):
+        """A routine export note: once per process for a class and set of
+        components, naming result.components as the route to them."""
         pytest.importorskip('xarray')
+        import warnings
         from uacpy.core.exceptions import FallbackWarning
-        with pytest.warns(FallbackWarning, match=r"\['arrivals', 'bounce'\]"):
+        from uacpy.core.results import _base
+        monkeypatch.setattr(_base, '_SAID_COMPONENTS_LEFT_OUT', set())
+        with pytest.warns(FallbackWarning,
+                          match=r"\['arrivals', 'bounce'\].*result\."
+                                r"components\['arrivals'\]"):
+            self._with_components().to_xarray()
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
             self._with_components().to_xarray()
 
 
@@ -812,10 +855,10 @@ class TestTheShadeFileRecordExports:
         pytest.importorskip('xarray')
         from uacpy.io import ShdFile
         ds = self._record().to_xarray()
-        assert ds['pressure'].dims == ('bearing', 'source_depth', 'row',
+        assert ds['pressure'].dims == ('bearing_deg', 'source_depth', 'row',
                                        'range')
         assert ds['range'].attrs['units'] == 'm'
-        assert ds['bearing'].attrs['units'] == 'deg'
+        assert ds['bearing_deg'].attrs['units'] == 'deg'
         self._assert_same(ShdFile.from_xarray(ds), self._record())
 
     def test_the_receiver_depths_label_the_rows_or_pair_with_the_ranges(
@@ -888,8 +931,10 @@ class TestTheTimeSeriesFileRecordExports:
 
 
 def _record_classes():
+    import uacpy.comms  # noqa: F401  (registers the comms records)
     import uacpy.data  # noqa: F401  (registers the data records)
     import uacpy.io  # noqa: F401  (registers the io records)
+    import uacpy.sonar  # noqa: F401  (registers the sonar records)
     from uacpy.core._export import ExportRecord
     found, todo = [], list(ExportRecord.__subclasses__())
     while todo:

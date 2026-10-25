@@ -212,7 +212,7 @@ class TestRepeatCountsReadAsRepeatedValues:
         ceiling while their sum runs far past it. The running total is what
         bounds the memory a reader that materialises the stream spends on a
         tiny file."""
-        from uacpy.io._fortran_helpers import (
+        from uacpy.io._fortran_records import (
             expand_repeat_counts, _MAX_GENERATED_VECTOR)
         under = _MAX_GENERATED_VECTOR // 2
         stream = expand_repeat_counts([f'{under}*1.0'] * 4)
@@ -221,7 +221,7 @@ class TestRepeatCountsReadAsRepeatedValues:
                 pass
 
     def test_expansion_under_the_ceiling_is_yielded_in_full(self):
-        from uacpy.io._fortran_helpers import expand_repeat_counts
+        from uacpy.io._fortran_records import expand_repeat_counts
         assert list(expand_repeat_counts(['3*1.5', '2.0'])) == [
             '1.5', '1.5', '1.5', '2.0']
 
@@ -1273,7 +1273,7 @@ class TestDeckTitlesAreAscii:
         ('plain', 'plain'),
     ])
     def test_deck_title_folds_to_ascii(self, name, expected):
-        from uacpy.io._fortran_helpers import deck_title
+        from uacpy.io._fortran_records import deck_title
         assert deck_title(name) == expected
 
     def test_at_and_oases_decks_carry_the_folded_title(self, tmp_path):

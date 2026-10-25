@@ -1,7 +1,8 @@
-"""WAV output for signals uacpy computes or measures.
+"""WAV input and output for signals uacpy computes or measures.
 
 One writer, :func:`write_wav`, covering the encodings underwater work
-actually uses:
+actually uses, and the readers of what it writes (:func:`read_wav`,
+:func:`read_wav_info`, :func:`read_wav_metadata`, below):
 
 * ``pcm16`` / ``pcm24`` — what passive-acoustic recorders write and what
   every player and analysis tool reads. Integer encodings are bounded to
@@ -9,7 +10,7 @@ actually uses:
   symmetric scale ``2**(b-1) - 1`` (−1.0000305 for 16 bits).
 * ``pcm32`` — the same, at the widest integer depth.
 * ``float32`` / ``float64`` — unbounded, so a **calibrated** signal keeps its
-  absolute values (µPa, or whatever units the caller is in) whatever its
+  absolute values (Pa, or whatever units the caller is in) whatever its
   size. This is the encoding to export a modelled received level in.
 
 The samples are written as given (``normalize=False``): a signal inside full
@@ -21,7 +22,7 @@ calibrated level away.
 ``metadata`` writes a standard ``LIST``/``INFO`` chunk, the metadata block
 players and audio editors display. The broadcast-WAV ``bext`` chunk that
 passive-acoustic-monitoring tooling reads is *not* written; nothing in uacpy
-needs it yet.
+reads it.
 
 :func:`read_wav` reads back what :func:`write_wav` writes, or any span of
 frames of it, :func:`read_wav_info` reports the encoding and length from the
@@ -207,7 +208,7 @@ def write_wav(
     >>> with tempfile.TemporaryDirectory() as d:
     ...     path = os.path.join(d, 'level.wav')
     ...     write_wav(path, 12.5 * tone, 48000, encoding='float32',
-    ...               metadata={'comment': 'modelled receive level, µPa'})
+    ...               metadata={'comment': 'modelled receive level, Pa'})
     ...     print(os.path.getsize(path) > 4 * tone.size)
     True
     """
@@ -563,8 +564,8 @@ def read_wav(filepath: Union[str, Path], *, start=0, frames=None):
     Only the headers and the frames asked for are read: the chunk walk seeks
     past every payload it does not need, and the samples are decoded block by
     block into the output, so the memory a read takes is its float64 output
-    (8 bytes per sample) plus a fixed few MiB, whatever the file's length and
-    encoding. An excerpt of an hour-long recording is
+    (8 bytes per sample) plus under 0.5 MiB (:data:`_BLOCK_SAMPLES` samples
+    of at most 7 bytes each), whatever the file's length and encoding. An excerpt of an hour-long recording is
     ``read_wav(path, start=int(600 * fs), frames=int(10 * fs))``.
 
     Parameters

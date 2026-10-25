@@ -2,6 +2,7 @@
 its binaries."""
 
 import dataclasses
+import warnings
 import numpy as np
 from pathlib import Path
 from types import MappingProxyType
@@ -13,10 +14,11 @@ from uacpy.models._launch import (
     BinarySearch, Launch, openmp_thread_env, require_output, run_launch,
 )
 from uacpy.core._warn_frames import USER_FRAME_SKIP
-from uacpy.models._band import BandResolution, broadband_band
+from uacpy.models._band import BAND_MODES, BandResolution, broadband_band
 from uacpy.models._notices import give_notice
 from uacpy.models._knobs import (
-    is_real_number, is_whole_number, positive_finite, whole_count,
+    boolean_knob, is_real_number, is_whole_number, positive_finite,
+    whole_count,
 )
 from uacpy.models._spec import EngineTraits, ModelSpec
 from uacpy.core.run_settings import OutputSpec, RunMode
@@ -34,7 +36,7 @@ from uacpy.models.ram._band import (
     sweep_on_the_pins, warn_if_band_pins_unused_on_tl,
 )
 from uacpy.models.ram._stability import DEFAULT_RAMS_ROTATION
-from uacpy.models.pe_grid import DEFAULT_N_PADE
+from uacpy.models.pe_grid import DEFAULT_N_PADE, DEFAULT_RAM_ACCURACY
 from uacpy.models.ram._domain import (
     collapse_surface_to_pressure_release,
     launch_grid,
@@ -42,7 +44,7 @@ from uacpy.models.ram._domain import (
     warn_if_pinned_absorber_is_below_the_seabed,
     water_alpha_band,
 )
-from uacpy.models.ram.grid import (
+from uacpy.models.ram._grid import (
     warn_if_pinned_accuracy_is_unused,
     warn_if_pinned_angle_max_is_below_the_slope,
     warn_if_pinned_rams_dr_factor_is_unused,
@@ -55,7 +57,7 @@ from uacpy.models.ram._dispatch import (
     prefer_ramgeo,
     validate_forced_backend,
 )
-from uacpy.models.ram.mpirams import (
+from uacpy.models.ram._mpirams import (
     assemble_broadband_field,
     assemble_tl_field,
     check_mpirams_output_range_spacing,
@@ -63,7 +65,7 @@ from uacpy.models.ram.mpirams import (
     resolve_mpirams_tl,
     write_mpirams_deck,
 )
-from uacpy.models.ram.collins import (
+from uacpy.models.ram._collins import (
     assemble_collins_band_field,
     assemble_collins_tl_field,
     collins_deck_base,
@@ -76,10 +78,6 @@ from uacpy.models.ram.collins import (
 from uacpy.models._extract import finish_broadband
 
 
-# Lytaev grid-accuracy target used when the caller does not pin one: the
-# target of every example in Lytaev (2023) §5.1, "In all the examples,
-# target accuracy ε is set to 10⁻³".
-DEFAULT_RAM_ACCURACY = 1e-3
 
 
 # Output files each family writes into the work dir. Cleared before launch so
@@ -91,9 +89,6 @@ _COLLINS_OUTPUTS = ('tl.grid', 'pcomplex.bin')
 _MPIRAMS_OUTPUTS = ('psif.dat',)
 
 
-#: The run modes that march a frequency band (one mpiramS sweep, or one
-#: Collins launch per bin) and return H(f) or its synthesis.
-_BAND_MODES = frozenset({RunMode.BROADBAND, RunMode.TIME_SERIES})
 
 
 class RAM(PropagationModel):
@@ -265,9 +260,12 @@ class RAM(PropagationModel):
 
     @classmethod
     def _per_launch_knob_values(cls, engine):
-        """``dr``, ``dz`` and ``zmax`` over the frequencies marched, and on
-        rams0.5 ``rams_rotation_angle_deg`` (the Padé angle each grid marched;
-        the other backends' decks do not read it)."""
+        """``dr``, ``dz`` and ``zmax`` over the frequencies marched, and the
+        deck values a backend reads: on rams0.5 ``rams_rotation_angle_deg``
+        (the Padé angle each grid marched) and ``rams_rotation``, on the
+        fluid codes ``n_stability``, on mpiramS ``n_sediment_points``. The
+        absorber floors (one per sediment profile) and the search's ε / θ
+        are no single knob value, so a re-run derives them again."""
         grids = engine.grids
         values = {'dr': [grid.dr for grid in grids],
                   'dz': [grid.dz for grid in grids],
@@ -275,6 +273,12 @@ class RAM(PropagationModel):
         if engine.backend == 'rams':
             values['rams_rotation_angle_deg'] = [
                 grid.rams_rotation_angle_deg for grid in grids]
+            values['rams_rotation'] = [grid.rams_rotation for grid in grids]
+        else:
+            values['n_stability'] = [grid.n_stability for grid in grids]
+        if engine.backend == 'mpirams':
+            values['n_sediment_points'] = [
+                grid.n_sediment_points for grid in grids]
         return values
 
     def __init__(
@@ -309,7 +313,7 @@ class RAM(PropagationModel):
         rams_rotation_angle_deg: Optional[Union[float, Callable[[float], float]]] = None,
         rams_rotation: Optional[bool] = None,
         # Divisor of the Lytaev-optimised ``dr`` for the ``rams`` backend,
-        # beside the ``c_min/(5·f)`` λ cap ``grid.tighten_rams_dr`` applies;
+        # beside the ``c_min/(5·f)`` λ cap ``_grid.tighten_rams_dr`` applies;
         # the tighter of the two wins.
         rams_dr_factor: Optional[float] = None,
         backend: Optional[str] = None,
@@ -340,7 +344,7 @@ class RAM(PropagationModel):
             and altimetry node per step (``ramgeo1.5.f:348, :359``) and
             the manual bounds ``dr`` by the smallest region (``ram.pdf``
             p.8), so a pinned ``dr`` wider than a region of the environment
-            is refused (:func:`collins.regions_the_march_cannot_take`), and
+            is refused (:func:`_collins.regions_the_march_cannot_take`), and
             uacpy's own intermediate SSP sections are thinned to fit it.
             **[all backends]**
         dz : float, optional
@@ -395,7 +399,9 @@ class RAM(PropagationModel):
             Either way the constraints act at every range, the RAM guide's
             default: "When rs is set to 0, the stability constraints are used
             for all ranges" (``ram.pdf`` p.7); on mpiramS ``rs = rmax`` makes
-            ``rsc = rmax − rs = 0`` (``mpiramS/src/ram.f90:68-69``).
+            ``rsc = rmax − rs = 0`` (``mpiramS/src/ram.f90:68-69``). Beside
+            ``n_stability=0`` there are no terms to switch off, and a set
+            value gives a notice.
             **[mpiramS, ramgeo1.5, ramsurf1.5]**
 
             The Collins codes test it against the absolute range
@@ -489,7 +495,10 @@ class RAM(PropagationModel):
             the top of the absorbing layer — below the sediment stack and a
             pad of real seabed — and only the deepest
             ``absorber_width_wavelengths`` wavelengths are ramped
-            linearly from it to this value at the domain floor. Default
+            linearly from it to this value at the domain floor. On rams
+            the shear attenuation is ramped the same way, as Collins
+            (1991) §III increases "the attenuations" (compressional and
+            shear) in the lower portion of the sediment. Default
             ``None``: 10 dB/wavelength, the floor of Collins' sample ramp
             ``900.0 0.5`` / ``1000.0 10.0`` (``ram.pdf`` p.12, Fig. 2;
             upstream mpiramS used 5, ``mpiramS/src/peramx_mpi.f90:391-395``),
@@ -497,13 +506,13 @@ class RAM(PropagationModel):
             where that is higher, so the ramp never decreases ("the
             attenuation is increased over the lower few wavelengths",
             ``ram.pdf`` p.7). A set value is written as given; one below
-            the seabed half-space's attenuation, which makes the ramp
-            decrease, gives one notice.
+            the seabed half-space's attenuation (on rams, also its shear
+            attenuation), which makes the ramp decrease, gives one notice.
         n_sediment_points : int, optional
             Number of sediment-profile control points (at least 4), written
             to the deck as given. Default ``None``: enough points to hold
             the interval below to one depth cell, ``ceil(sedlayer/dz) + 3``,
-            and at least :data:`mpirams.DEFAULT_N_SEDIMENT_POINTS` (1000,
+            and at least :data:`_mpirams.DEFAULT_N_SEDIMENT_POINTS` (1000,
             uacpy guidance). **[mpiramS]** — ``profl`` lays them out as [sea surface, seafloor,
             ``n_sediment_points-3`` interior points spanning the seabed down to the top
             of the absorbing layer, domain floor] and interpolates linearly between
@@ -546,7 +555,7 @@ class RAM(PropagationModel):
             trapped modes require (:data:`TRAPPED_MODE_SCORE_LIMIT`), and
             stops at :data:`MAX_DEPTH_POINTS` — each reported as a log line.
             A pinned ``accuracy`` is met as given
-            (:func:`grid.grid_for_pinned_accuracy`): the coarsest grid on
+            (:func:`_grid.grid_for_pinned_accuracy`): the coarsest grid on
             the Lytaev ladders whose score stays under it, a pinned ``dr``
             or ``dz`` held while the other is searched, with no relaxation,
             floor or cap (a grid past :data:`MAX_DEPTH_POINTS` is marched
@@ -559,7 +568,7 @@ class RAM(PropagationModel):
             PE spectrum for the Lytaev optimiser and for Eq. (15)'s ``c₀``,
             used as given. Default ``None``: Lytaev (2023) §5.5's
             ``θ_max = max(θ_max^src, θ_max^bottom)`` with the source term
-            30° (:data:`_domain.DEFAULT_ANGLE_MAX_DEG`, the aperture of
+            30° (:data:`~uacpy.models.pe_grid.DEFAULT_ANGLE_MAX_DEG`, the aperture of
             Lytaev's §5.1 example)
             and the seabed term the steepest slope of ``env.bathymetry``
             (:func:`_domain.resolve_angle_max`); when no grid meets the
@@ -587,7 +596,10 @@ class RAM(PropagationModel):
             ``theta_fn(frequency) -> float`` varies it across a broadband
             run. The run record holds a callable as its repr, so
             :meth:`from_run_settings` refuses that record: rebuild the model
-            with the callable. **[rams0.5]**
+            with the callable. Beside ``rams_rotation=False`` it is written
+            but not used (rams0.5 reads theta only for its rotated
+            coefficients, ``rams0.5.f:911-914``) and gives a notice.
+            **[rams0.5]**
         rams_rotation : bool, optional
             Rotate the Padé branch cut (rams0.5's ``irot``). Default
             ``None``: on (``DEFAULT_RAMS_ROTATION``), uacpy guidance: no
@@ -601,8 +613,8 @@ class RAM(PropagationModel):
             Divisor (≥ 1) of the Lytaev-optimised ``dr`` for the rams
             backend (rotated Padé, Milinazzo-Zala-Brooke 1997), applied
             with an independent ``dr ≤ c_min/(5·f)`` λ cap and the
-            stability rule; the tightest wins (:func:`grid.tighten_rams_dr`).
-            Default ``None``: 5.0 (:data:`grid.DEFAULT_RAMS_DR_FACTOR`, uacpy
+            stability rule; the tightest wins (:func:`_grid.tighten_rams_dr`).
+            Default ``None``: 5.0 (:data:`_grid.DEFAULT_RAMS_DR_FACTOR`, uacpy
             guidance). A set value is used as given; ``1.0`` leaves the cap
             and the rule alone. It divides the automatic ``dr`` only, so
             beside a pinned ``dr`` — or on another backend — it gives a
@@ -688,8 +700,8 @@ class RAM(PropagationModel):
         non-finite grid step, window, timeout, absorbing layer or
         ``accuracy``, an ``angle_max_deg`` outside (0, 90) degrees, a sediment
         grid too small to lay out, a ``rams_rotation_angle_deg`` outside [0, 90] degrees,
-        a ``rams_rotation`` that is not a bool and a ``rams_dr_factor``
-        below 1. A count may be a Python or a NumPy integer.
+        a ``rams_rotation`` or an ``earth_curvature`` that is not a bool
+        and a ``rams_dr_factor`` below 1. A count may be a Python or a NumPy integer.
 
         Run at construction and again by every run (stage 2,
         :meth:`_check_carriers`), since the attributes can be reassigned in
@@ -756,11 +768,8 @@ class RAM(PropagationModel):
             if not (0.0 <= theta_val <= 90.0):
                 raise ConfigurationError(f"rams_rotation_angle_deg must be in [0, 90] degrees; "
                                          f"got {theta_val!r}.")
-        if self.rams_rotation is not None and not isinstance(
-                self.rams_rotation, (bool, np.bool_)):
-            raise ConfigurationError(
-                f"rams_rotation must be True, False or None; got "
-                f"{self.rams_rotation!r}.")
+        boolean_knob('rams_rotation', self.rams_rotation, optional=True)
+        boolean_knob('earth_curvature', self.earth_curvature)
         factor = self.rams_dr_factor
         if factor is not None and (not is_real_number(factor)
                                    or not np.isfinite(factor)
@@ -782,7 +791,7 @@ class RAM(PropagationModel):
         """True when the caller pinned ``accuracy``.
 
         A pinned accuracy is met as given
-        (:func:`grid.grid_for_pinned_accuracy`); left unset, the default
+        (:func:`_grid.grid_for_pinned_accuracy`); left unset, the default
         chooser may relax uacpy's own target and reports it.
         """
         return self.accuracy is not None
@@ -820,6 +829,12 @@ class RAM(PropagationModel):
 
     # ── stages 1-2: the environment ─────────────────────────────────────
 
+    def _record_is_pinned_by_a_knob(self) -> bool:
+        """A pinned ``record_duration``, the T of the (fc, Q, T) sweep, is
+        the record of a band run (``Δf = 1/T``), so the run does not size
+        the record to the arrivals."""
+        return self.record_duration is not None
+
     def _requested_frequencies(self, mode, source, frequencies, time):
         """The frequencies a RAM band run is asked for (Hz): the shared rule
         (``frequencies=``, the grid a TIME_SERIES pulse implies, a lone
@@ -839,7 +854,7 @@ class RAM(PropagationModel):
         describes a grid the pins replaced."""
         band = super()._requested_frequencies(mode, source, frequencies,
                                               time)
-        if mode not in _BAND_MODES or frequencies is not None:
+        if mode not in BAND_MODES or frequencies is not None:
             return band
         src = np.atleast_1d(np.asarray(source.frequencies, dtype=float))
         pinned = (self.q_factor is not None
@@ -874,7 +889,7 @@ class RAM(PropagationModel):
         ``q_factor`` / ``record_duration``. A single-frequency run carries
         the requested grid."""
         engine = settings.engine
-        if engine is None or settings.mode not in _BAND_MODES:
+        if engine is None or settings.run_mode not in BAND_MODES:
             return settings.frequencies
         if engine.requested_frequencies is not None:
             return np.asarray(engine.requested_frequencies, dtype=float)
@@ -882,12 +897,23 @@ class RAM(PropagationModel):
 
     def _project_environment(self, env: Environment, *,
                              request=None) -> Environment:
-        """The shared projection, then the sea surface made pressure-release
-        (:func:`_domain.collapse_surface_to_pressure_release`): no RAM deck
-        carries a surface record, so the environment every backend runs on
-        has a vacuum surface."""
-        return collapse_surface_to_pressure_release(
-            super()._project_environment(env, request=request))
+        """The sea surface made pressure-release
+        (:func:`_domain.collapse_surface_to_pressure_release`), then the
+        shared projection: no RAM deck carries a surface record, so the
+        environment every backend runs on has a vacuum surface, and the
+        projection judges the caller's ``collapse=`` keys against the media
+        the deck carries. A ``collapse['elastic']`` whose only elastic
+        medium was the surface reduces nothing, and is said to."""
+        surfaced = collapse_surface_to_pressure_release(env)
+        method = (self._user_collapse or {}).get('elastic')
+        if (method is not None and surfaced is not env
+                and env.surface.is_elastic and not env.bottom.is_elastic):
+            warnings.warn(
+                f"{self.model_name}: collapse['elastic']={method!r} reduces "
+                f"nothing: the only elastic medium is the sea surface, which "
+                f"every RAM backend models as vacuum.",
+                FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
+        return super()._project_environment(surfaced, request=request)
 
     def _validate_engine(self, env, source, receiver, run_mode, *,
                          request=None) -> None:
@@ -933,18 +959,11 @@ class RAM(PropagationModel):
         A band run is resolved for the frequencies ``settings`` holds
         (:meth:`_requested_frequencies`). Every source depth shares the
         grid: ``dz`` is capped by the shallowest, and each depth is checked
-        against it.
+        against it. The notices go to the record's ``notices``
+        (:func:`~uacpy.models._notices.give_notice`).
         """
-        collected = []
-        engine = self._resolve_ram_settings(env, source, receiver, settings,
-                                            notices=collected)
-        return dataclasses.replace(engine, notices=tuple(collected))
-
-    def _resolve_ram_settings(self, env, source, receiver,
-                              settings, *, notices=None) -> RamSettings:
-        """The body of :meth:`_resolve_engine_settings`, its notices going
-        to ``notices`` (:func:`~uacpy.models._notices.give_notice`)."""
-        mode = settings.mode
+        notices = []
+        mode = settings.run_mode
         knobs = self._knob_record()
         backend = self.select_backend(env, mode)
         self._log(
@@ -964,20 +983,31 @@ class RAM(PropagationModel):
                 f"lie below the {seafloor:g} m seafloor at r = 0: RAM's "
                 f"self-starter plants the source in the sediment and the "
                 f"march computes its field there.")
-        self._warn_on_mpirams_only_overrides(backend, notices=notices)
+        self._note_settings_the_backend_ignores(backend, notices=notices)
         if backend != 'mpirams':
             # A pinned executable of another backend is refused before any
             # grid is resolved.
             self._collins_binary(backend)
         warn_if_pinned_accuracy_is_unused(notices=notices,
                                           knobs=knobs)
+        if all(self._caller_set(name)
+               for name in ('angle_max_deg', 'c0', 'dr', 'dz', 'zmax')):
+            # angle_max_deg sizes c0 (resolve_c0), the (dr, dz) search and
+            # the zmax pad (source_aperture); with all four pinned it reaches
+            # only the band the grid notices score against.
+            give_notice(notices,
+                f"{self.model_name}: angle_max_deg={self.angle_max_deg:g} is "
+                f"not used in the march: it sets c0, the (dr, dz) grid and "
+                f"the zmax pad, and c0, dr, dz and zmax are all pinned; it "
+                f"only sets the band the run's grid notices score against.",
+                FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
         warn_if_pinned_rams_dr_factor_is_unused(backend, notices=notices,
                                                 knobs=knobs)
         warn_if_pinned_angle_max_is_below_the_slope(
             env, notices=notices, knobs=knobs)
         warn_if_pinned_absorber_is_below_the_seabed(
-            env, notices=notices, knobs=knobs)
-        band = mode in _BAND_MODES
+            env, backend, notices=notices, knobs=knobs)
+        band = mode in BAND_MODES
         if band:
             source = dataclasses.replace(
                 source, frequencies=np.array(settings.frequencies, dtype=float))
@@ -1001,6 +1031,7 @@ class RAM(PropagationModel):
             c0=resolve_c0(env, knobs=knobs),
             c0_origin=('RAM(c0=…)' if self.c0 is not None
                        else 'Lytaev (2023) Eq. (15)'),
+            notices=tuple(notices),
             **parts,
         )
 
@@ -1073,7 +1104,8 @@ class RAM(PropagationModel):
                 alternatives=[
                     "OASES (range-independent elastic + rough)",
                     "drop env.altimetry to use rams0.5 (Collins elastic PE)",
-                    "fluidise the bottom (set shear_speed=0) to use ramsurf1.5",
+                    "a fluid seabed (env.without_shear(), or "
+                    "from_preset(name, elastic=False)) to use ramsurf1.5",
                 ]
             )
         if elastic:
@@ -1127,7 +1159,7 @@ class RAM(PropagationModel):
 
     def _prepare_launches(self, env, settings) -> Optional[dict]:
         """The frequency-invariant Collins deck of a band run
-        (:func:`collins.collins_deck_base`), cut once for every bin, with
+        (:func:`_collins.collins_deck_base`), cut once for every bin, with
         the water attenuation of the whole band
         (:func:`_domain.water_alpha_band`, one ``absorption.alpha`` call and
         so one out-of-range notice for the band) — each launch's
@@ -1141,8 +1173,8 @@ class RAM(PropagationModel):
     def _write_input(self, inputs: StageInputs) -> Path:
         """Stage 4: the deck of launch ``inputs.launch``, written by the io
         writers from ``inputs.settings.engine`` — mpiramS's ``in.pe`` and
-        the files it names (:func:`mpirams.write_mpirams_deck`), or a
-        Collins ``ram.in`` (:func:`collins.write_collins_deck`) — returning
+        the files it names (:func:`_mpirams.write_mpirams_deck`), or a
+        Collins ``ram.in`` (:func:`_collins.write_collins_deck`) — returning
         the path of the deck the binary reads."""
         if inputs.settings.engine.backend == 'mpirams':
             return write_mpirams_deck(inputs, knobs=self._knob_record(),
@@ -1164,7 +1196,7 @@ class RAM(PropagationModel):
         """Stage 4: what the launch wrote — mpiramS's ``psif.dat`` as
         :func:`~uacpy.io.mpirams_reader.read_psif` returns it, or one Collins
         launch's envelope on the receiver grid
-        (:func:`collins.read_collins_output`)."""
+        (:func:`_collins.read_collins_output`)."""
         if inputs.settings.engine.backend == 'mpirams':
             return read_psif(inputs.work_dir)
         return read_collins_output(inputs, knobs=self._knob_record())
@@ -1184,7 +1216,7 @@ class RAM(PropagationModel):
                     if settings.engine.backend == 'mpirams'
                     else self._assemble_collins)
         field = assemble(inputs, raw)
-        if settings.mode == RunMode.TIME_SERIES:
+        if settings.run_mode == RunMode.TIME_SERIES:
             field = finish_broadband(self.model_name, field, settings)
         return field
 
@@ -1193,9 +1225,9 @@ class RAM(PropagationModel):
     def _resolve_mpirams_grids(self, env, source, receiver, mode, backend, *,
                                notices):
         """mpiramS step: its one grid, marching the whole band in its own
-        frequency loop (:func:`mpirams.resolve_mpirams_band`) or one
-        frequency (:func:`mpirams.resolve_mpirams_tl`)."""
-        if mode in _BAND_MODES:
+        frequency loop (:func:`_mpirams.resolve_mpirams_band`) or one
+        frequency (:func:`_mpirams.resolve_mpirams_tl`)."""
+        if mode in BAND_MODES:
             return resolve_mpirams_band(
                 env, source, receiver, notices=notices,
                 knobs=self._knob_record(), log=self._log)
@@ -1205,10 +1237,10 @@ class RAM(PropagationModel):
     def _resolve_collins_grids(self, env, source, receiver, mode, backend, *,
                                notices):
         """Collins step: one grid per bin of a band, each launched on its
-        own (:func:`collins.resolve_collins_band`; a ``TIME_SERIES`` band
+        own (:func:`_collins.resolve_collins_band`; a ``TIME_SERIES`` band
         must be uniform), or the one grid of a TL run
-        (:func:`collins.resolve_collins_tl`)."""
-        if mode in _BAND_MODES:
+        (:func:`_collins.resolve_collins_tl`)."""
+        if mode in BAND_MODES:
             return resolve_collins_band(
                 env, source, receiver, backend,
                 require_uniform=mode == RunMode.TIME_SERIES, notices=notices,
@@ -1221,7 +1253,7 @@ class RAM(PropagationModel):
         """Collins step: the deck every bin of a band shares, with the
         band's water attenuation; ``None`` for a TL run."""
         engine = settings.engine
-        if settings.mode not in _BAND_MODES:
+        if settings.run_mode not in BAND_MODES:
             return None
         zmax = engine.grids[0].zmax
         base = collins_deck_base(env, engine.backend, zmax,
@@ -1232,35 +1264,35 @@ class RAM(PropagationModel):
 
     def _assemble_mpirams(self, inputs: StageInputs, raw):
         """mpiramS step: the band's Field from its one sweep
-        (:func:`mpirams.assemble_broadband_field`) or the TL Field
-        (:func:`mpirams.assemble_tl_field`)."""
+        (:func:`_mpirams.assemble_broadband_field`) or the TL Field
+        (:func:`_mpirams.assemble_tl_field`)."""
         settings = inputs.settings
         engine = settings.engine
         grid = engine.grids[0]
-        if settings.mode in _BAND_MODES:
+        if settings.run_mode in BAND_MODES:
             return assemble_broadband_field(
                 raw[0], inputs.env, inputs.source, inputs.receiver,
                 inputs.work_dir, engine, grid, log=self._log,
-                model_name=self.model_name, provenance=self.provenance,
+                model_name=self.model_name, provenance=self.model_source,
                 cleanup=self.cleanup, knobs=self._knob_record())
         return assemble_tl_field(
             raw[0], inputs.env, inputs.source, inputs.receiver,
             inputs.work_dir, engine, grid,
             knobs=self._knob_record(), model_name=self.model_name,
-            provenance=self.provenance, cleanup=self.cleanup)
+            provenance=self.model_source, cleanup=self.cleanup)
 
     def _assemble_collins(self, inputs: StageInputs, raw):
         """Collins step: the band's Field stacked from its launches
-        (:func:`collins.assemble_collins_band_field`) or the TL Field
-        (:func:`collins.assemble_collins_tl_field`)."""
-        if inputs.settings.mode in _BAND_MODES:
+        (:func:`_collins.assemble_collins_band_field`) or the TL Field
+        (:func:`_collins.assemble_collins_tl_field`)."""
+        if inputs.settings.run_mode in BAND_MODES:
             return assemble_collins_band_field(
                 inputs, raw, model_name=self.model_name,
-                provenance=self.provenance, cleanup=self.cleanup,
+                provenance=self.model_source, cleanup=self.cleanup,
                 knobs=self._knob_record())
         return assemble_collins_tl_field(
             inputs, raw[0], model_name=self.model_name,
-            provenance=self.provenance, cleanup=self.cleanup,
+            provenance=self.model_source, cleanup=self.cleanup,
             knobs=self._knob_record())
 
     def _run_collins_binary(self, inputs: StageInputs) -> None:
@@ -1314,13 +1346,13 @@ class RAM(PropagationModel):
     # Settings that only the mpiramS backend consumes. When the dispatcher
     # picks a Collins backend (ramgeo1.5 / ramsurf1.5 / rams0.5) and one of
     # these has been overridden from its default,
-    # ``_warn_on_mpirams_only_overrides`` warns rather than silently dropping
-    # the override. Each entry is (attribute, default). Q and T are honoured
+    # ``_note_settings_the_backend_ignores`` gives a notice rather than
+    # silently dropping the override. Each entry is (attribute, default). Q and T are honoured
     # by every backend's broadband mode: the Collins path uses them as the
     # Python-side frequency-loop grid, mpiramS uses them inside the Fortran
     # loop. absorber_width_wavelengths / absorber_attenuation are honoured
     # too — the first sizes zmax in ``_domain.compute_zmax``, both drive the
-    # attenuation ramp in ``collins.ramp_absorbing_attenuation``.
+    # attenuation ramp in ``_collins.ramp_absorbing_attenuation``.
     _MPIRAMS_ONLY_SETTINGS = (
         ('n_sediment_points', None),
     )
@@ -1341,13 +1373,16 @@ class RAM(PropagationModel):
         ('stability_range', None),
     )
 
-    def _warn_on_mpirams_only_overrides(self, backend: str, *,
-                                        notices=None) -> None:
-        """Warn about knobs the selected backend cannot read.
+    def _note_settings_the_backend_ignores(self, backend: str, *,
+                                           notices=None) -> None:
+        """One notice per group of set knobs the selected backend cannot
+        read.
 
         Three disjoint groups: mpiramS-only options the Collins writers
         have no field for, and the two mutually exclusive row-5 stability
         pairs (``ns/rs`` on the fluid codes, ``irot/theta`` on rams0.5).
+        A ``stability_range`` beside ``n_stability=0`` gets its own notice:
+        the range only switches the stability terms off.
         """
         groups = []
         if backend != 'mpirams':
@@ -1365,11 +1400,33 @@ class RAM(PropagationModel):
             if nondefault:
                 give_notice(notices,
                     f"RAM:{backend} ignores these {label} settings "
-                    f"(left at their effective default in the binary): "
+                    f"(not used by this backend): "
                     f"{', '.join(nondefault)}. See the RAM constructor "
                     f"docstring for the per-backend applicability.",
                     FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP
                 )
+        if (backend == 'rams' and self.rams_rotation is False
+                and self.rams_rotation_angle_deg is not None):
+            # epade calls rpade, the only reader of theta, only when
+            # irot = 1 (rams0.5.f:911-914); the deck still carries it.
+            give_notice(notices,
+                "RAM:rams: rams_rotation_angle_deg is not used by this run: "
+                "with rams_rotation=False rams0.5 builds its Padé "
+                "coefficients without the rotation, and theta is read only "
+                "by the rotated ones (rams0.5.f:911-914), so every angle "
+                "marches the same field.",
+                FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
+        if (backend != 'rams' and self.n_stability == 0
+                and self.stability_range is not None):
+            # Past rs the codes set ns = 0 and march on (ramgeo1.5.f:368-371,
+            # ramsurf1.5.f:373-376, mpiramS/src/ram.f90:250-253): with no
+            # stability terms there is nothing for the range to switch off.
+            give_notice(notices,
+                f"RAM:{backend}: stability_range={self.stability_range:g} m "
+                f"is the range past which the n_stability terms are switched "
+                f"off, and n_stability=0 writes none, so the range changes "
+                f"nothing in this run.",
+                FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
     def _run_binary(self, work_dir: Path, *, dr: float):
         """Execute s_mpiram in ``work_dir``, requiring the ``psif.dat`` it
@@ -1391,8 +1448,9 @@ class RAM(PropagationModel):
         TIME_SERIES run.
 
         A stop the binary diagnoses itself (its Padé root finder, at the
-        ``dr`` it marched with) is raised naming it (:func:`collins.
-        raise_on_ram_stop`) before the missing-output check.
+        ``dr`` it marched with) is raised naming it
+        (:func:`~uacpy.models.ram._collins.raise_on_ram_stop`) before the
+        missing-output check.
         """
         env, threads = openmp_thread_env()
         self._log(f"Executing mpiramS: {self._exe} (cwd={work_dir}, "

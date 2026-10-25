@@ -1,11 +1,9 @@
 """The Markdown-citation gate's machinery, shared by more than one test module.
 
-``test_packaging.py`` runs these against the real tree and ``test_documentation.py``
-exercises them on synthetic documents where the answer is known in advance. It
-lived in ``test_packaging.py`` and the second caller reached it by loading that
-file by path with ``importlib`` — which re-executed a test module, including its
-module-level ``importorskip``, to borrow four helpers. A plain module both can
-import removes the need.
+``test_citations.py`` runs these against the real tree and ``test_documentation.py``
+exercises them on synthetic documents where the answer is known in advance. A
+plain module both import, so neither test module loads the other (which would
+re-execute its module-level code to borrow a helper).
 
 Not named ``test_*``, so pytest does not collect it; the tests that exercise
 these live in ``test_documentation.py``.

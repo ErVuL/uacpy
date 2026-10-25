@@ -21,6 +21,7 @@ from uacpy.tests.conftest import make_pekeris
 from uacpy.tests.conftest import make_halfspace
 from uacpy.tests.conftest import recorded_warnings
 from uacpy.models._checks import reject_malformed_irc_bottom
+from uacpy.core.environment import SoundSpeedProfile
 
 pytestmark = pytest.mark.requires_binary
 
@@ -175,6 +176,25 @@ def test_grn_transform_is_recorded_as_the_direct_dft():
                         frequencies=100.0, title='SCOOTER - test')
     field = gf.to_field(np.array([100.0]))
     assert field.metadata['transform_method'] == 'direct_dft'
+    # A hand transform has no run record: its Field carries what it took.
+    assert (field.metadata['source_type'], field.metadata['spectrum']) == (
+        'point', 'positive')
+
+
+@pytest.mark.requires_binary
+def test_a_run_records_its_transform_knobs_once():
+    """A Scooter run's source type and wavenumber branch are its settings
+    (``run_settings``); the Field's metadata does not repeat them."""
+    env = Environment(name="scooter_meta", bathymetry=100.0, ssp=1500.0)
+    result = Scooter(verbose=False).run(
+        env, Source(depths=50.0, frequencies=100.0),
+        Receiver(depths=np.array([50.0]), ranges=np.array([1000.0])))
+    assert result.metadata['transform_method'] == 'direct_dft'
+    assert 'source_type' not in result.metadata
+    assert 'spectrum' not in result.metadata
+    assert result.run_settings.engine.knobs['wavenumber_spectrum'] == (
+        'positive')
+    assert result.run_settings.source_type == 'point'
 
 
 class TestZeroReceiverRange:
@@ -622,7 +642,7 @@ class TestScooterSpectrumOption:
                        verbose=False).wavenumber_spectrum == name
         p = hankel_transform(np.ones((1, 8), dtype=complex),
                              np.linspace(0.1, 0.8, 8), np.array([10.0]),
-                             attenuation=0.0, spectrum=name)
+                             contour_attenuation=0.0, spectrum=name)
         assert p.shape == (1, 1)
 
     def test_unknown_spectrum_raises(self):
@@ -907,10 +927,21 @@ class TestScooterKernelTaper:
         return np.linspace(c_low, c_high, nk)
 
     def test_zero_and_none_both_mean_no_taper(self):
+        """``None``, the default, is fieldsco.m's 0 (off). The model keeps
+        the value given, so its repr and copy state the call; the settings
+        record holds the 0 the run uses."""
+        call = (Environment(bathymetry=100.0, ssp=1500.0),
+                Source(depths=50.0, frequencies=100.0),
+                Receiver(depths=[50.0], ranges=[1000.0]))
+        assert Scooter(taper=None).taper is None
+        assert repr(Scooter(taper=None)) == 'Scooter()'
         assert Scooter(taper=0.0).taper == 0.0
-        assert Scooter(taper=None).taper == 0.0
-        assert taper_bounds(self._grn(),
-                            taper=Scooter(taper=0.0).taper) == (None, None)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            for model in (Scooter(), Scooter(taper=0.0)):
+                assert model.run_settings(*call).engine.taper == 0.0
+            assert Scooter(taper=0.02).run_settings(*call).engine.taper == 0.02
+        assert taper_bounds(self._grn(), taper=0.0) == (None, None)
 
     @pytest.mark.parametrize('range_m, nk, refused', [(600.0, 3, True),
                                                       (700.0, 4, False)])
@@ -936,9 +967,10 @@ class TestScooterKernelTaper:
         """``Matlab/Scooter/fieldsco.m:23-32`` sets cmin=1e-10, cmax=1e30 and
         calls tapering "user play (at your own risk)". A default that quietly
         differed would make uacpy disagree with the reference transform."""
-        assert Scooter().taper == 0.0
+        from uacpy.models.scooter._plan import SCOOTER_TAPER
+        assert Scooter()._resolved_taper() == SCOOTER_TAPER == 0.0
         assert taper_bounds(self._grn(),
-                            taper=Scooter().taper) == (None, None)
+                            taper=Scooter()._resolved_taper()) == (None, None)
 
     @pytest.mark.parametrize('taper', [0.002, 0.01, 0.05, 0.2, 0.49])
     def test_both_edges_are_rolled_off_by_exactly_the_fraction(self, taper):
@@ -1123,6 +1155,31 @@ class TestScooterRefusesAGreenCubeOverTheReaderBudget:
                 frequencies=np.linspace(500.0, 2000.0, 64))
         assert not (tmp_path / 'model.env').exists()
 
+    @pytest.mark.parametrize('elastic, routes', [(True, True),
+                                                 (False, False)])
+    def test_a_c_low_the_shear_sets_names_the_fluid_routes(
+            self, monkeypatch, elastic, routes):
+        """Over the default (elastic) 'sand' preset the derived c_low is
+        0.9 × its Scholte wave, 88.7 m/s, and the refusal says so and names
+        env.without_shear() / from_preset(name, elastic=False); over the
+        fluid preset the c_low is the water's and nothing is added."""
+        from uacpy.core import BoundaryProperties
+        self._with_free(monkeypatch, 1024 ** 3)
+        env = Environment(bathymetry=100.0, ssp=1500.0,
+                          bottom=BoundaryProperties.from_preset(
+                              'sand', elastic=elastic))
+        with pytest.raises(ConfigurationError, match='Nk') as excinfo:
+            with recorded_warnings():
+                Scooter(verbose=False).run_settings(
+                    env, Source(depths=50.0, frequencies=2000.0),
+                    Receiver(depths=np.linspace(5.0, 95.0, 40),
+                             ranges=np.linspace(100.0, 10000.0, 100)),
+                    RunMode.BROADBAND,
+                    frequencies=np.linspace(1000.0, 2000.0, 128))
+        text = str(excinfo.value)
+        assert ('env.without_shear()' in text) is routes
+        assert ('The elastic seabed sets c_low = 88.7 m/s' in text) is routes
+
     def test_a_small_narrowband_deck_is_resolved(self, monkeypatch):
         self._with_free(monkeypatch, 4 * 1024 ** 3)
         settings = Scooter(verbose=False).run_settings(
@@ -1130,6 +1187,33 @@ class TestScooterRefusesAGreenCubeOverTheReaderBudget:
             Source(depths=25.0, frequencies=200.0),
             Receiver(depths=np.array([50.0]), ranges=np.array([1000.0])))
         assert settings.engine.n_wavenumbers >= 2
+
+
+class TestALaunchStatesItsCost:
+    """A broadband run solves one wavenumber integral per frequency and
+    writes them all into its ``.grn``; at ``verbose='info'`` the launch says
+    so before it starts — the frequency count and ``Nk`` its settings
+    record, and a ``.grn`` size that is the file it then writes."""
+
+    @pytest.mark.requires_binary
+    def test_the_line_names_the_solves_and_the_grn_it_writes(
+            self, tmp_path, capsys):
+        import re
+        freqs = np.linspace(150.0, 250.0, 32)
+        model = Scooter(verbose='info', work_dir=tmp_path, cleanup=False)
+        with recorded_warnings():
+            result = model.run(_pekeris(), _near_source(), _grid(),
+                               RunMode.BROADBAND, frequencies=freqs)
+        engine = result.run_settings.engine
+        line = [ln for ln in capsys.readouterr().out.splitlines()
+                if 'wavenumbers each' in ln]
+        assert len(line) == 1, line
+        assert (f"32 frequencies × Nk = {engine.n_wavenumbers} "
+                f"wavenumbers each") in line[0]
+        assert str(tmp_path) in line[0]
+        stated = float(re.search(r'a (\S+) MiB \.grn', line[0]).group(1))
+        written = next(tmp_path.rglob('model.grn')).stat().st_size / 1024 ** 2
+        assert abs(stated - written) <= 0.05       # stated to 0.1 MiB
 
 
 class TestAScholteWaveTheWindowLeavesOutIsAnnounced:
@@ -1336,7 +1420,7 @@ class TestAFluidLayerBelowAnElasticOneIsRefused:
 
 
 class TestTheThreeEntryPointsRefuseAlike:
-    """RA-CONTRACT-18 / ARCH-9 for Scooter's own refusals: they live in its
+    """Scooter's own refusals live in its
     ``_validate_engine`` (carriers and knobs) and ``_resolve_engine_settings``
     (the deck), which ``validate_inputs``, ``run_settings`` and ``run`` all
     run, so the three raise the same exception with the same message and
@@ -1391,7 +1475,7 @@ class TestTheThreeEntryPointsRefuseAlike:
 class TestTheSettingsRecordTheDeck:
     """``Scooter().run_settings(...).engine`` is the :class:`ScooterSettings`
     the deck is written from: the phase-speed window and where each bound
-    came from (the rule RA-WAVE-8 states), RMax, the mesh, Nk."""
+    came from, RMax, the mesh, Nk."""
 
     def test_the_record_round_trips_and_pickles(self):
         import pickle
@@ -1402,6 +1486,15 @@ class TestTheSettingsRecordTheDeck:
         for copy in (ScooterSettings.from_dict(engine.to_dict()),
                      pickle.loads(pickle.dumps(engine))):
             assert copy.to_dict() == engine.to_dict()
+
+    @pytest.mark.parametrize('interp_ssp, carried', [
+        (None, 'linear'), ('pchip', 'pchip'), ('n2linear', 'n2linear')])
+    def test_the_record_holds_the_ssp_scheme_the_deck_carries(
+            self, interp_ssp, carried):
+        engine = Scooter(verbose=False, interp_ssp=interp_ssp).run_settings(
+            _pekeris(), _near_source(), _grid()).engine
+        assert engine.interp_ssp == carried
+        assert engine.knobs['interp_ssp'] == interp_ssp
 
     @pytest.mark.parametrize('seabed', ['vacuum', 'rigid', 'precalc'])
     def test_a_seabed_without_a_half_space_speed_leaves_c_high_unbounded(
@@ -1447,7 +1540,7 @@ class TestTheSettingsRecordTheDeck:
         assert narrow_two > narrow_one
 
     def test_a_half_space_leaves_c_high_unbounded(self):
-        """Ruling 28: k_min = 0 over a fluid half-space too (JKPS ch. 4
+        """k_min = 0 over a fluid half-space too (JKPS ch. 4
         App. 1); the seabed speed no longer caps the window."""
         from uacpy.models._window import DEFAULT_C_MAX_UNBOUNDED
         engine = Scooter(verbose=False).run_settings(
@@ -1640,3 +1733,61 @@ class TestScooterRefusesAPrecalcSurface:
     def test_a_vacuum_surface_validates(self, tmp_path):
         Scooter(verbose=False).validate_inputs(
             self._env('vacuum', tmp_path), _near_source(), _grid())
+
+
+# ── a range-dependent environment collapsed for Scooter ────────────────────────
+
+@pytest.mark.requires_binary  # constructs Scooter (resolves its binary)
+def test_scooter_collapses_rd_env_with_warning():
+    """A model without RD support collapses the env and emits one warning per
+    dropped axis; the env returned by ``_project_environment`` is
+    range-independent regardless of input shape.
+
+    Scooter is the vehicle because it is a range-independent FFP. Kraken
+    segments RD natively via field.exe, so it would not collapse here."""
+    scooter = Scooter()
+    ssp = SoundSpeedProfile.from_2d(
+        depths=np.array([0.0, 100.0]),
+        ranges=np.array([0.0, 5_000.0]),
+        matrix=np.array([[1500.0, 1480.0], [1490.0, 1470.0]])
+    )
+    env = Environment(
+        bathymetry=[(0.0, 100.0), (5_000.0, 200.0)],
+        ssp=ssp,
+    )
+    with recorded_warnings() as caught:
+        projected = scooter._project_environment(env)
+    assert not projected.is_range_dependent
+    text = " ".join(str(w.message) for w in caught)
+    assert "range-dependent bathymetry" in text
+    assert "range-dependent SSP" in text
+
+
+@pytest.mark.parametrize('ranges, said', [([5000.0], True), ([1000.0], False)])
+def test_a_run_of_many_wavenumber_samples_states_its_cost(ranges, said):
+    """A 1 kHz Ricker at 16 kHz with a 0.5 s record over 100 m of fluid sand
+    to 5 km solves 1353 frequencies with Nk = 81 896 each (1.1e8 samples):
+    the settings state it (LARGE_SOLVE_WORK, uacpy guidance) before a
+    launch; the same pulse to 1 km stays under it and says nothing."""
+    from uacpy.acoustic_signal.generate import ricker_wavelet
+    from uacpy.core.boundary import BoundaryProperties
+    from uacpy.models.scooter._plan import LARGE_SOLVE_WORK
+    fs = 16000.0
+    pulse = ricker_wavelet(np.arange(-0.004, 0.004, 1.0 / fs), 1000.0)
+    env = Environment(bathymetry=100.0, ssp=1500.0,
+                      bottom=BoundaryProperties.from_preset('sand',
+                                                            elastic=False))
+    with recorded_warnings() as caught:
+        settings = Scooter(verbose=False).run_settings(
+            env, Source(depths=50.0, frequencies=1000.0),
+            Receiver(depths=[50.0], ranges=ranges),
+            run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
+            sample_rate=fs, output_duration=0.5)
+    work = settings.frequencies.size * settings.engine.n_wavenumbers
+    assert (work >= LARGE_SOLVE_WORK) is said
+    stated = [str(w.message) for w in caught
+              if 'wavenumber samples' in str(w.message)]
+    assert bool(stated) is said, stated
+    if said:
+        assert (f"{settings.frequencies.size} frequencies with Nk = "
+                f"{settings.engine.n_wavenumbers}") in stated[0]

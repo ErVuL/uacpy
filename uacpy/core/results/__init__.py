@@ -4,10 +4,7 @@ A package split by result kind. All public names are re-exported here, so
 ``from uacpy.core.results import Field`` resolves regardless of submodule.
 """
 
-from uacpy.core.results._base import (  # noqa: F401
-    Result, PhaseReference,
-    _UNIVERSAL_METADATA, _DOCUMENTED_METADATA,
-)
+from uacpy.core.results._base import Result, PhaseReference
 from uacpy.core.results.field import Field
 from uacpy.core.results.stack import ResultStack
 from uacpy.core.results.rays import Arrivals, Rays

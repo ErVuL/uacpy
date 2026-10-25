@@ -71,11 +71,11 @@ from uacpy.core.acoustics.seawater import (
     pressure_dbar_to_depth,
     insitu_from_potential,
     density,
-    doppler,
+    doppler_shifted_frequency,
 )
 from uacpy.core.acoustics.boundaries import (
     reflection_coeff,
-    critical_angle,
+    critical_angle_deg,
     scholte_wave_speed,
     pekeris_root,
 )
@@ -111,7 +111,7 @@ from uacpy.core.acoustics.modal import (
     modal_attenuation,
     modal_excitation,
     modal_field,
-    modal_grazing_angles,
+    modal_grazing_angles_deg,
     modal_phase_speeds,
     mode_shapes_at,
 )
@@ -146,9 +146,9 @@ __all__ = [
     'pressure_dbar_to_depth',
     'insitu_from_potential',
     'density',
-    'doppler',
+    'doppler_shifted_frequency',
     'reflection_coeff',
-    'critical_angle',
+    'critical_angle_deg',
     'scholte_wave_speed',
     'bubble_resonance',
     'bubble_surface_loss',
@@ -177,7 +177,7 @@ __all__ = [
     'modal_attenuation',
     'modal_excitation',
     'modal_field',
-    'modal_grazing_angles',
+    'modal_grazing_angles_deg',
     'modal_phase_speeds',
     'mode_shapes_at',
     'sound_exposure_level',

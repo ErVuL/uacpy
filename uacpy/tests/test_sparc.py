@@ -13,6 +13,7 @@ from uacpy.core.exceptions import (
     UnsupportedFeatureError,
 )
 from uacpy.models import SPARC
+from uacpy.models._band import ARRIVALS_RECORD_FACTOR
 from uacpy.io.oalib_writer import write_sparc_source_time_series
 from uacpy.models.sparc import _pulse as sparc_pulse
 from uacpy.models.sparc._extract import (
@@ -35,6 +36,7 @@ from uacpy.core.environment import (
 )
 from uacpy.tests.conftest import recorded_warnings
 from uacpy.tests.conftest import make_pekeris
+import uacpy
 
 pytestmark = pytest.mark.requires_binary
 
@@ -359,7 +361,7 @@ class TestOnlyFirstSourceFrequencyIsUsed:
     @pytest.mark.requires_binary
     @pytest.mark.slow
     def test_result_records_the_pulse_band_and_the_first_frequency(self):
-        """RA-WAVE-12: a time-domain Field's ``frequencies`` are the bins
+        """A time-domain Field's ``frequencies`` are the bins
         that produced it; SPARC marches in time and has none, so it carries
         ``[deck_frequency]`` — the one frequency the deck reads — and the
         band it marched is ``band``, the attribute the band
@@ -460,7 +462,7 @@ class TestPulseBandDefaultsToTheCannedSupport:
 
 
 class TestThePulseBandComesFromTheBaseBandResolver:
-    """RA-WAVE-4 / ARCH-6: a waveform SPARC marches is marched over the band
+    """A waveform SPARC marches is marched over the band
     every synthesising engine resolves from it for the same pulse and record
     (:func:`~uacpy.models._band._time_series_grid`, the pulse padded to
     SPARC's own ``time_max``), not over one octave around
@@ -1007,9 +1009,12 @@ class TestSPARCHankelNormalisation:
         for mode in ('R', 'D'):
             with warnings.catch_warnings():
                 warnings.simplefilter('ignore')
+                # The 2.5-travel-time window the 1e-3 agreement was measured
+                # on (3.4e-3 on the automatic 3 × one).
                 result = SPARC(output_mode=mode, verbose=False,
                                cleanup=False, work_dir=tmp_path / mode).run(
-                    env, source, receiver)
+                    env, source, receiver,
+                    output_duration=2.5 * 500.0 / 1500.0)
             rts = read_rts_file(sorted((tmp_path / mode).rglob('*.rts'))[0])
             got, _ = rts_to_pressure(rts, 50.0, output_mode=mode,
                                      source_density=env.water_density, **kwargs)
@@ -1027,7 +1032,9 @@ class TestSPARCHankelNormalisation:
                                                          rel=1e-3)
 
 class TestDefaultOutputWindowTracksTravelTime:
-    """``time_max`` defaults to ``2.5 × r_max / c``. ``rmax_factor`` is a
+    """``time_max`` defaults to the shared estimate from the inputs,
+    ``ARRIVALS_RECORD_FACTOR × (r_max / c + the pulse)`` (no waveform with
+    the canned pulse used here, so ``3 × r_max / c``). ``rmax_factor`` is a
     wavenumber-sampling knob (``Δk ≈ 2π/RMax``); folding it into the output
     window stretched ``[0, time_max]`` by the margin while ``n_time_samples`` stayed
     fixed, so the default grid always aliased (measured 4.3 dB peak error at
@@ -1057,12 +1064,29 @@ class TestDefaultOutputWindowTracksTravelTime:
 
     def test_default_window_is_travel_time_based_and_alias_free(self, tmp_path):
         time_max, alias = self._deck_time_max(tmp_path)
-        assert time_max == pytest.approx(2.5 * 1000.0 / 1500.0, rel=1e-4)
+        assert time_max == pytest.approx(ARRIVALS_RECORD_FACTOR * 1000.0 / 1500.0, rel=1e-4)
         assert not alias, [str(w.message) for w in alias]
+
+    def test_the_default_window_holds_the_pulse(self):
+        """A 0.5 s waveform to 300 m: the shared rule's record runs from
+        emission to the direct arrival plus the pulse, times the factor, so
+        the window outlasts the emitted waveform (0.2 s + 0.5 s)."""
+        env, source, _ = self._rig()
+        fs = 4000.0
+        wave = np.hanning(2000)
+        with recorded_warnings():
+            engine = SPARC(verbose=False).run_settings(
+                env, source, Receiver(depths=[50.0], ranges=[300.0]),
+                run_mode=RunMode.TIME_SERIES, source_waveform=wave,
+                sample_rate=fs).engine
+        pulse = (np.flatnonzero(wave)[-1] + 1) / fs
+        assert engine.time_max == pytest.approx(
+            ARRIVALS_RECORD_FACTOR * (300.0 / 1500.0 + pulse), rel=1e-12)
+        assert engine.time_max > 0.7
 
     def test_margin_moves_rmax_but_not_the_window(self, tmp_path):
         time_max, _ = self._deck_time_max(tmp_path, rmax_factor=10.0)
-        assert time_max == pytest.approx(2.5 * 1000.0 / 1500.0, rel=1e-4)
+        assert time_max == pytest.approx(ARRIVALS_RECORD_FACTOR * 1000.0 / 1500.0, rel=1e-4)
 
     def test_output_duration_sets_the_window(self, tmp_path):
         time_max, _ = self._deck_time_max(tmp_path, output_duration=7.0)
@@ -1085,8 +1109,8 @@ class TestDefaultOutputWindowTracksTravelTime:
         fast = SoundSpeedProfile.from_pairs([(0.0, 1540.0), (100.0, 1540.0)])
         t_slow, _ = self._deck_time_max(tmp_path, ssp=slow)
         t_fast, _ = self._deck_time_max(tmp_path, ssp=fast)
-        assert t_slow == pytest.approx(2.5 * 1000.0 / 1450.0, rel=1e-4)
-        assert t_fast == pytest.approx(2.5 * 1000.0 / 1540.0, rel=1e-4)
+        assert t_slow == pytest.approx(ARRIVALS_RECORD_FACTOR * 1000.0 / 1450.0, rel=1e-4)
+        assert t_fast == pytest.approx(ARRIVALS_RECORD_FACTOR * 1000.0 / 1540.0, rel=1e-4)
         assert t_slow > t_fast
 
     def test_a_profiled_column_uses_its_slowest_sample(self, tmp_path):
@@ -1094,13 +1118,38 @@ class TestDefaultOutputWindowTracksTravelTime:
         profile = SoundSpeedProfile.from_pairs(
             [(0.0, 1520.0), (50.0, 1480.0), (100.0, 1510.0)])
         time_max, _ = self._deck_time_max(tmp_path, ssp=profile)
-        assert time_max == pytest.approx(2.5 * 1000.0 / 1480.0, rel=1e-4)
+        assert time_max == pytest.approx(ARRIVALS_RECORD_FACTOR * 1000.0 / 1480.0, rel=1e-4)
 
     def test_pinned_sound_speed_wins(self, tmp_path):
         from uacpy.core import SoundSpeedProfile
         slow = SoundSpeedProfile.from_pairs([(0.0, 1450.0), (100.0, 1450.0)])
         time_max, _ = self._deck_time_max(tmp_path, ssp=slow, window_sound_speed=1500.0)
-        assert time_max == pytest.approx(2.5 * 1000.0 / 1500.0, rel=1e-4)
+        assert time_max == pytest.approx(ARRIVALS_RECORD_FACTOR * 1000.0 / 1500.0, rel=1e-4)
+
+    @pytest.mark.parametrize('knobs, call, speed, origin_end', [
+        ({}, {}, 1480.0, 'at the slowest SSP speed'),
+        (dict(window_sound_speed=1500.0), {}, 1500.0,
+         'at SPARC(window_sound_speed=…)'),
+        ({}, dict(output_duration=2.0), None, None),
+    ])
+    def test_the_record_keeps_the_speed_the_window_was_sized_at(
+            self, knobs, call, speed, origin_end):
+        """``engine.window_sound_speed`` is the speed ``time_max`` was
+        derived from, and ``time_max_origin`` says where that speed came
+        from; ``None`` when ``run(output_duration=)`` sets the record."""
+        from uacpy.core import SoundSpeedProfile
+        env, source, receiver = self._rig(SoundSpeedProfile.from_pairs(
+            [(0.0, 1520.0), (50.0, 1480.0), (100.0, 1510.0)]))
+        with recorded_warnings():
+            engine = SPARC(verbose=False, **knobs).run_settings(
+                env, source, receiver, **call).engine
+        assert engine.window_sound_speed == speed
+        if speed is None:
+            assert engine.time_max_origin == 'run(output_duration=…)'
+        else:
+            assert engine.time_max == pytest.approx(ARRIVALS_RECORD_FACTOR * 1000.0 / speed,
+                                                    rel=1e-12)
+            assert origin_end in engine.time_max_origin
 
 
 def _rigid_env(depth=100.0, speed=1500.0):
@@ -1178,11 +1227,18 @@ def _rigid_floor_env(depth=100.0, water_speed=1500.0):
     return SPARC(verbose=False)._project_environment(env)
 
 
+#: s, the window the range-alias thresholds below were measured on: 2.5
+#: travel times to 1000 m at 1500 m/s, pinned so they do not move with the
+#: automatic record.
+_ALIAS_WINDOW = 2.5 * 1000.0 / 1500.0
+
+
 def _alias_warnings(env, tmp_path, name, **sparc_kwargs):
     source, receiver = _point()
     with recorded_warnings() as caught:
         _write_deck(SPARC(verbose=False, **sparc_kwargs),
-                    tmp_path / f'{name}.env', env, source, receiver)
+                    tmp_path / f'{name}.env', env, source, receiver,
+                    output_duration=_ALIAS_WINDOW)
     return [w for w in caught if 'range alias' in str(w.message)]
 
 
@@ -1191,15 +1247,15 @@ class TestSparcRangeAlias:
     sums over that grid directly, so the output is periodic in range with
     period ``RMax``: the receiver at ``r`` carries a copy of the response from
     ``|RMax - r|``, arriving at ``(RMax - r)/c``. At margin ``m`` that is
-    ``(m-1)*r/c`` against an auto window of ``2.5*r/c``, so every margin at or
-    below 3.5 puts the replica inside the window. Measured at margin 3,
+    ``(m-1)*r/c`` against a window of ``2.5*r/c`` (:data:`_ALIAS_WINDOW`), so
+    every margin at or below 3.5 puts the replica inside that window. Measured at margin 3,
     r = 1000 m: the trace peaks at 0.0014 near t = 1.333 s where a converged
     margin-12 run has 0.0008."""
 
     def test_default_rmax_puts_the_replica_past_the_record(self):
         """Unpinned, RMax = r + 1.2·c_fast·time_max: the mirrored replica
         reaches the farthest receiver at (RMax − r)/c_fast = 1.2·time_max,
-        past the record whatever the window; on the auto window (2.5 r/c) it
+        past the record whatever the window; on a window of 2.5 r/c it
         is 4 r."""
         r, c = 1000.0, 1500.0
         for time_max in (2.5 * r / c, 5.0 * r / c, 0.3):
@@ -1220,7 +1276,8 @@ class TestSparcRangeAlias:
         engine = SPARC(verbose=False).run_settings(
             env, Source(depths=50.0, frequencies=20.0),
             Receiver(depths=[50.0], ranges=[2000.0])).engine
-        assert engine.time_max == pytest.approx(2.5 * 2000.0 / 1480.0)
+        assert engine.time_max == pytest.approx(
+            ARRIVALS_RECORD_FACTOR * 2000.0 / 1480.0)
         assert engine.rmax == pytest.approx(
             2000.0 + 1.2 * 1520.0 * engine.time_max)
 
@@ -1281,8 +1338,8 @@ class TestSparcRangeAliasReadsEveryMedium:
     ``write_layer_sections`` writes each sediment layer as one more medium.
 
     At a pinned margin 4 and r = 1000 m in a 1500 m/s column the replica
-    lands at ``3000 / c_fast`` against a ``2.5 * 1000 / 1500 = 1.667 s``
-    window, so the alias enters the window at exactly ``c_fast = 1800`` m/s —
+    lands at ``3000 / c_fast`` against the ``2.5 * 1000 / 1500 = 1.667 s``
+    window pinned here (:data:`_ALIAS_WINDOW`), so the alias enters the window at exactly ``c_fast = 1800`` m/s —
     a 1.2 speed ratio, which an ordinary 1650 m/s sand seabed does not reach
     but a coarse 1900 m/s sediment does. The unpinned RMax reads the same
     fastest speed (``r + 1.2·c_fast·time_max``) and stays silent over it.
@@ -1349,7 +1406,7 @@ class TestSparcRangeAliasReadsEveryMedium:
 
 
 class TestSparcWindowTruncation:
-    """``time_max`` is 2.5 direct travel times, which does not bound a
+    """``time_max`` is estimated from the inputs, which does not bound a
     waveguide's last arrival: the tail is set by the slowest modal *group*
     velocity, and SPARC's vacuum / rigid boundaries leave it undamped.
     Measured on a 100 m rigid guide at 30 Hz, r = 1000 m: the trace is still
@@ -1370,7 +1427,7 @@ class TestSparcWindowTruncation:
             warn_on_truncated_window(self._field(0.5))
 
     @pytest.mark.parametrize('pinned_by, says, never', [
-        (None, 'The auto window is 2.5 direct travel times', 'set —'),
+        (None, 'The auto window is estimated from the inputs', 'set —'),
         ('run(output_duration=…)', 'the one run(output_duration=…) set',
          'auto window'),
     ])
@@ -1912,7 +1969,7 @@ class TestSourceTimeSeriesFromFile:
 
 
 class TestSparcMarchesTheWaveformItIsHanded:
-    """MODELS_B-20 / Theo's decision: the waveform and record length a
+    """The waveform and record length a
     TIME_SERIES run is handed mean on SPARC what they mean on every other
     engine. An unpinned pulse_type marches the waveform (STSFIL, 'FN+B') and
     output_duration is the record end."""
@@ -2096,6 +2153,31 @@ class TestTheDeckIsWrittenFromTheResolvedSettings:
             _rigid_env(), *_point())
         assert pinned.engine.n_mesh == (300,)       # one medium, the pinned count
         assert RunSettings.from_dict(pinned.to_dict()) == pinned
+
+    @pytest.mark.parametrize('interp_ssp, carried', [
+        (None, 'linear'), ('spline', 'spline')])
+    def test_the_record_holds_the_ssp_scheme_the_deck_carries(
+            self, interp_ssp, carried):
+        engine = SPARC(verbose=False, interp_ssp=interp_ssp).run_settings(
+            _rigid_env(), *_point()).engine
+        assert engine.interp_ssp == carried
+        assert engine.knobs['interp_ssp'] == interp_ssp
+
+
+def test_an_elastic_preset_layer_is_collapsed_naming_the_fluid_routes():
+    """SPARC's march reads cp alone, so a preset layer's shear (every preset
+    carries it) is collapsed to fluid with one notice, which names
+    env.without_shear() and from_preset(name, elastic=False)."""
+    env = Environment(bathymetry=100.0, ssp=1500.0, bottom=SeabedColumn(
+        layers=[SedimentLayer.from_preset('sand', thickness=20.0)],
+        halfspace=BoundaryProperties(acoustic_type='rigid')))
+    with recorded_warnings() as caught:
+        SPARC(verbose=False).run_settings(env, *_point(r=500.0))
+    collapsed = [str(w.message) for w in caught
+                 if 'does not support elastic media' in str(w.message)]
+    assert len(collapsed) == 1, collapsed
+    assert 'env.without_shear()' in collapsed[0]
+    assert 'from_preset(name, elastic=False)' in collapsed[0]
 
 
 class TestSparcSaysItsMarchIsLossless:
@@ -2316,6 +2398,79 @@ class TestSparcRefusesAKnobNoMarchCanUse:
         SPARC(**kw)
 
 
+class TestTheTimeMarchSchemeIsTheCallers:
+    """SPARC's ``ALPHA BETA V`` (``sparc.f90:161-168``) are the knobs
+    ``consistent_mass`` / ``implicitness`` / ``convection_velocity``: unset
+    they write the sample decks' ``0.0 0.0 0.0``, set they reach the binary
+    as given, and a ``courant_factor`` past 1 is refused only under an
+    implicitness below 0.25, from which the march is unconditionally stable
+    (Jensen et al., Sect. 7.4.8)."""
+
+    def test_unset_the_deck_carries_the_lumped_explicit_march(
+            self, tmp_path):
+        deck = tmp_path / 'model.env'
+        with recorded_warnings():
+            engine = _write_deck(SPARC(verbose=False), deck, _rigid_env(),
+                                 *_point(r=500.0)).engine
+        assert (engine.consistent_mass, engine.implicitness,
+                engine.convection_velocity) == (0.0, 0.0, 0.0)
+        assert deck.read_text().splitlines()[-1] == (
+            '-0.100000 0.999000 0.0 0.0 0.0')
+
+    @pytest.mark.requires_binary
+    def test_a_set_scheme_reaches_the_binary_as_given(self, tmp_path):
+        """The implicit march with a consistent mass and a step 1.5 × the
+        explicit limit: the deck and the binary's own ``.prt`` echo
+        (``sparc.f90:169-173``) carry the three values, and the march comes
+        back finite."""
+        import re
+        model = SPARC(consistent_mass=1.0, implicitness=0.25,
+                      convection_velocity=10.0, courant_factor=1.5,
+                      verbose=False, work_dir=tmp_path, cleanup=False)
+        with recorded_warnings():
+            result = model.run(_rigid_env(), *_point(r=500.0))
+        engine = result.run_settings.engine
+        assert (engine.consistent_mass, engine.implicitness,
+                engine.convection_velocity) == (1.0, 0.25, 10.0)
+        deck = next(tmp_path.rglob('model.env')).read_text().splitlines()
+        assert deck[-1] == '-0.100000 1.500000 1.0 0.25 10.0'
+        prt = next(tmp_path.rglob('model.prt')).read_text()
+        echo = dict(re.findall(r'^\s*(alpha|beta|V)\s+=\s+(\S+)', prt,
+                               flags=re.M))
+        assert {k: float(v) for k, v in echo.items()} == {
+            'alpha': 1.0, 'beta': 0.25, 'V': 10.0}
+        assert np.isfinite(np.asarray(result.data)).all()
+
+    @pytest.mark.parametrize('implicitness', [0.25, 0.5])
+    def test_a_step_past_the_explicit_limit_runs_under_the_implicit_march(
+            self, implicitness):
+        model = SPARC(courant_factor=1.5, implicitness=implicitness)
+        assert model.courant_factor == 1.5
+
+    @pytest.mark.parametrize('implicitness, shown', [
+        (None, '0'), (0.0, '0'), (0.2499, '0.2499')])
+    def test_a_step_past_the_explicit_limit_is_refused_naming_both(
+            self, implicitness, shown):
+        with pytest.raises(ConfigurationError,
+                           match=(rf"courant_factor=1\.5 .* implicitness="
+                                  rf"{re.escape(shown)} is below 0\.25")):
+            SPARC(courant_factor=1.5, implicitness=implicitness)
+
+    def test_a_reassigned_implicitness_is_checked_at_the_run(self):
+        model = SPARC(courant_factor=1.5, implicitness=0.25, verbose=False)
+        model.implicitness = None
+        with pytest.raises(ConfigurationError, match='implicitness=0 is'):
+            model.run_settings(_rigid_env(), *_point(r=500.0))
+
+    @pytest.mark.parametrize('name', [
+        'consistent_mass', 'implicitness', 'convection_velocity'])
+    @pytest.mark.parametrize('value', [np.nan, np.inf])
+    def test_a_non_finite_scheme_parameter_is_refused(self, name, value):
+        with pytest.raises(ConfigurationError,
+                           match=f'{name} must be a finite number'):
+            SPARC(**{name: value})
+
+
 class TestSparcUnboundedCHighIsTheToolboxDecksValue:
     """Unpinned, SPARC's c_high is 1e7 m/s — k_min = 0 (JKPS ch. 4 App. 1),
     written as every toolbox SPARC deck writes it (tests/iso.env:9) — and a
@@ -2466,3 +2621,40 @@ class TestSparcRefusesAnInvertedWindowBeforeTheDeck:
         del record[name]
         with pytest.raises(TypeError, match=name):
             SparcSettings.from_dict(record)
+
+
+# ── SPARC refuses a wavenumber loop that would march nothing ──────────────────
+
+@pytest.mark.requires_binary  # constructs SPARC (resolves its binary)
+def test_sparc_refuses_empty_wavenumber_loop():
+    """A near-CW band at tank-scale range gives sparc.f90:116 Nk <= 0: the
+    march loop runs empty and every output would come back all-zero at
+    exit 0 — the wrapper must refuse the deck instead."""
+    from uacpy.models.sparc import SPARC
+    env = uacpy.Environment(
+        bathymetry=100.0, ssp=1500.0,
+        bottom=uacpy.BoundaryProperties(acoustic_type='rigid'))
+    src = uacpy.Source(depths=25.0, frequencies=50.0)
+    rcv = uacpy.Receiver(depths=[50.0], ranges=[2.0, 4.0])
+    model = SPARC(freq_min=49.0, freq_max=50.0, c_low=1400.0, c_high=1600.0,
+                  rmax_factor=1.0)
+    with pytest.raises(ConfigurationError, match="wavenumber"):
+        model.run(env, src, rcv)
+
+
+@pytest.mark.requires_binary  # constructs SPARC (resolves its binary)
+def test_sparc_refuses_inverted_pulse_band():
+    """freq_min >= freq_max makes Nk negative through the sparc.f90:116 formula
+    ``Nk = INT(1000·RMax·(kMax − kMin)/2π)``; the constructor names the cause
+    instead. A negative freq_min is refused for the same reason.
+
+    ``freq_min = 0`` is *not* refused: ``sparc.f90:114`` clamps the resulting
+    ``kMin`` to 1e-20 ("avoid a zero that would produce a divide check when
+    the phase speed is written"), so the binary runs that deck.
+    """
+    from uacpy.models.sparc import SPARC
+    with pytest.raises(ConfigurationError, match="freq_min < freq_max"):
+        SPARC(freq_min=200.0, freq_max=50.0)
+    with pytest.raises(ConfigurationError, match="freq_min >= 0"):
+        SPARC(freq_min=-1.0)
+    assert SPARC(freq_min=0.0).freq_min == 0.0

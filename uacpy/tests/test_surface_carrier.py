@@ -11,6 +11,8 @@ from uacpy.core.altimetry import Altimetry
 from uacpy.core.exceptions import ConfigurationError, ValidityWarning
 from uacpy.models.kraken import _checks, _window
 from uacpy.tests.conftest import recorded_warnings
+from uacpy.core.environment import Environment
+import uacpy
 
 
 def _ice():
@@ -501,3 +503,43 @@ class TestSurfaceValidatesGrainSizePhi:
         with pytest.raises(ConfigurationError,
                            match='must be (non-negative|positive)'):
             setattr(self._surface(), field, bad)
+
+
+# ── Bathymetry / Altimetry axes and queries ──────────────────────────────────
+
+def test_bathymetry_must_be_strictly_increasing():
+    with pytest.raises(ConfigurationError, match="strictly increasing"):
+        Environment(bathymetry=[(0.0, 100.0), (5000.0, 200.0), (3000.0, 150.0)])
+
+
+def test_altimetry_must_be_strictly_increasing():
+    with pytest.raises(ConfigurationError, match="strictly increasing"):
+        Environment(
+            bathymetry=100.0,
+            altimetry=[(0.0, 0.0), (2000.0, 1.0), (1000.0, 0.5)],
+        )
+
+
+def test_bathymetry_eval_interpolates_off_grid():
+    env = Environment(bathymetry=[(0.0, 100.0), (10_000.0, 200.0)])
+    assert env.bathymetry.eval(range=5_000.0) == pytest.approx(150.0)
+    # Constant extrapolation past the last range.
+    assert env.bathymetry.eval(range=20_000.0) == pytest.approx(200.0)
+
+
+def test_a_profile_query_refusal_names_the_call():
+    env = uacpy.Environment(bathymetry=[(0.0, 100.0), (1000.0, 200.0)])
+    with pytest.raises(ConfigurationError,
+                       match=r'^Bathymetry\.eval: method must be one of'):
+        env.bathymetry.eval(range=500.0, method='spline')
+
+
+@pytest.mark.parametrize("bad", ['deep', object(), {'a': 1}])
+def test_bathymetry_nonnumeric_is_typed(bad):
+    with pytest.raises(ConfigurationError, match='Bathymetry: .*non-numeric'):
+        uacpy.Environment(bathymetry=bad, ssp=1500.0)
+
+
+def test_altimetry_nonnumeric_is_typed():
+    with pytest.raises(ConfigurationError, match='Altimetry: .*non-numeric'):
+        uacpy.Environment(bathymetry=100.0, ssp=1500.0, altimetry='wavy')

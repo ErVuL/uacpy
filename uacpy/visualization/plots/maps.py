@@ -14,8 +14,19 @@ from typing import Optional, Sequence, Tuple
 from uacpy.core.exceptions import ConfigurationError
 from uacpy.core.geo import EARTH_RADIUS
 from uacpy.core.units import km_to_m
-from uacpy.visualization.style import SOURCE_MARKER_STYLE
-from uacpy.visualization.plots._common import _cell_edge_extent, _colorbar_extend, _credit_attributions, _credit_held, _default_value, _draw_credit, _draw_sea_ice, _model_attribution, _refuse_axes_after_carrier, _value_label, typed_plot_error, _title_or
+from uacpy.visualization.style import (SEA_ICE_MAP_COLORMAP,
+                                      SEA_ICE_MAP_LAND_COLOR,
+                                      SOURCE_MARKER_STYLE)
+from uacpy.visualization.plots._credits import (_credit_attributions,
+                                                _credit_held, _draw_credit,
+                                                _model_attribution)
+from uacpy.visualization.plots._figure import (_colorbar_extend,
+                                               _ConstrainedFigure, _title_or,
+                                               typed_plot_error)
+from uacpy.visualization.plots._grids import _cell_edge_extent
+from uacpy.visualization.plots._inputs import _refuse_axes_after_carrier
+from uacpy.visualization.plots._overlays import _draw_sea_ice
+from uacpy.visualization.plots._values import _default_value, _value_label
 # plot_overview composes a map panel with the TL field and the environment
 # cross-section, so it reaches across to those plotters.
 from uacpy.visualization.plots.fields import (plot_field, _draw_contours,
@@ -29,7 +40,7 @@ _ZOOM_SPAN_PAD = 0.7
 _ZOOM_MARGIN_PX = 16.0
 _ZOOM_WIDTH_RATIO = 1.6
 
-#: The isobaths ``plot_bathymetry_map(contours=True)`` draws: 0-6000 m every
+#: The isobaths ``plot_bathymetry_map(contours=True)`` draws: 0-5800 m every
 #: 200 m (uacpy guidance).
 _DEFAULT_ISOBATHS_M = list(range(0, 6000, 200))
 
@@ -154,7 +165,7 @@ def plot_bathymetry_map(
     coastline_resolution: str = '50m',
     graticule: Optional[float] = 1.0,
     graticule_minor: Optional[float] = 0.5,
-    cmap=BATHYMETRY_CMAP,
+    cmap=None,
     relief: bool = True,
     relief_exag: float = 15.0,
     contours=None,
@@ -164,6 +175,7 @@ def plot_bathymetry_map(
     source_point=None,
     show_data_credit=True,
     show_colorbar: bool = True,
+    **mpl_kw,
 ):
     """Plot a fetched bathymetry grid as a geographic map.
 
@@ -183,7 +195,7 @@ def plot_bathymetry_map(
     ``relief=True`` (default) renders **shaded relief** (hillshade, exaggeration
     ``relief_exag``) so real seafloor texture shows instead of a smooth dome;
     ``relief=False`` is a flat colormap. ``contours`` overlays labelled depth
-    contour lines: ``True`` for the default set (30 isobaths, 0–6000 m every
+    contour lines: ``True`` for the default set (30 isobaths, 0–5800 m every
     200 m), or the depths (m) to draw — a number is one isobath, a sequence
     several, as on every map plotter; ``None`` (default) draws none.
     Explicit depths follow the rule of every map plotter: one outside the
@@ -222,7 +234,8 @@ def plot_bathymetry_map(
         Labelled and fine graticule spacing (deg); ``None`` drops that layer.
         Default 1 and 0.5.
     cmap : Colormap or str, optional
-        Depth colormap. Default the package bathymetry map.
+        Depth colormap; ``None`` (default) is the package bathymetry map,
+        :data:`BATHYMETRY_CMAP`.
     relief : bool, optional
         Shade the relief. Default True.
     relief_exag : float, optional
@@ -241,6 +254,8 @@ def plot_bathymetry_map(
         The data-source credit of the figure's footnote (see above).
     show_colorbar : bool, optional
         Draw the water-depth colorbar. Default True.
+    **mpl_kw
+        Matplotlib keywords for the depth image (the shaded-relief imshow, or the flat pcolormesh).
     """
     from uacpy.visualization.basemap import land_polygons
 
@@ -265,7 +280,7 @@ def plot_bathymetry_map(
         fig, ax = plt.subplots(figsize=figsize)
     else:
         fig = ax.figure
-    cm = plt.get_cmap(cmap)
+    cm = plt.get_cmap(BATHYMETRY_CMAP if cmap is None else cmap)
     # Plate carrée: degrees are plotted raw as (x, y) = (lon, lat), no
     # coordinate transform. The latitude foreshortening is applied to the axes
     # instead, via set_aspect below, so tick values stay in real degrees.
@@ -284,7 +299,8 @@ def plot_bathymetry_map(
         rings = land_polygons(resolution=coastline_resolution)
         cm = cm.with_extremes(bad='none')                  # transparent: sea shows through
         ax.set_facecolor('#d7ebf7')                        # sea
-        pc = _draw_depth(ax, lons, lats, depth, cm, relief, relief_exag, 1)
+        pc = _draw_depth(ax, lons, lats, depth, cm, relief, relief_exag, 1,
+                         **mpl_kw)
         # Natural Earth cuts its rings at ±180, so an unwrapped window reaching
         # past the antimeridian is covered by a second copy of the land a turn
         # away — without it the half of the window over the dateline draws as
@@ -301,14 +317,15 @@ def plot_bathymetry_map(
         # transparent over the axes face.
         cm = cm.with_extremes(bad=_PLAIN_MAP_LAND_COLOR)
         ax.set_facecolor(_PLAIN_MAP_LAND_COLOR)
-        pc = _draw_depth(ax, lons, lats, depth, cm, relief, relief_exag, 1)
+        pc = _draw_depth(ax, lons, lats, depth, cm, relief, relief_exag, 1,
+                         **mpl_kw)
         if lon_wrapped:
             # This branch draws no graticule, so its ticks are matplotlib's own
             # numbers. An unwrapped window runs past 180, where a plain number
             # reads 182 for a map that is at 178°W — so name the hemisphere on
             # the tick, as the graticule branch does, and drop it from the axis
-            # label. A window that does not cross keeps the plain degrees-east
-            # numbering it has always had.
+            # label. A window that does not cross keeps plain degrees-east
+            # numbers.
             ax.xaxis.set_major_formatter(
                 _mticker.FuncFormatter(lambda v, _pos: _lon_tick_label(v)))
             ax.set_xlabel("Longitude")
@@ -415,7 +432,7 @@ def plot_overview(
         the :class:`~uacpy.data.BathyGrid` :func:`uacpy.data.fetch_bathy_grid`
         returns; for arrays of your own, build ``BathyGrid(lats=..., lons=...,
         depths=...)`` first. ``map_fn=plot_sea_ice_map`` takes the
-        :class:`~uacpy.data.SeaIceGrid` :func:`uacpy.data.sea_ice_grid`
+        :class:`~uacpy.data.SeaIceGrid` :func:`uacpy.data.fetch_sea_ice_grid`
         returns. A tuple or list is refused.
     map_fn : callable, optional
         Left-panel plotter; defaults to :func:`plot_bathymetry_map`. Map-specific
@@ -463,12 +480,21 @@ def plot_overview(
     """
     owns_fig = fig is None
     if owns_fig:
-        fig = plt.figure(figsize=(15.5, 5.2) if figsize is None else figsize)
+        # Laid out by the constrained engine, as every multi-panel plotter's
+        # own figure is (_grid_figure): the panels' titles, labels and inset
+        # colorbars take their room.
+        fig = plt.figure(figsize=(15.5, 5.2) if figsize is None else figsize,
+                         layout='constrained', FigureClass=_ConstrainedFigure)
+        spacing = {}
     elif figsize is not None:
         raise ConfigurationError(
             "plot_overview: figsize= sizes a new figure, and fig= hands in one "
             "that already has its size — give one of them.")
-    gs = fig.add_gridspec(2, 2, width_ratios=[1.45, 1.0], hspace=0.55, wspace=0.1)
+    else:
+        # The caller's figure is laid out as the caller set it up; these
+        # gaps leave the right-hand titles and labels room without an engine.
+        spacing = dict(hspace=0.55, wspace=0.1)
+    gs = fig.add_gridspec(2, 2, width_ratios=[1.45, 1.0], **spacing)
     ax_map = fig.add_subplot(gs[:, 0])
     ax_tl = fig.add_subplot(gs[0, 1])
     ax_env = fig.add_subplot(gs[1, 1])
@@ -561,7 +587,7 @@ def _map_positional_args(map_data, map_fn) -> tuple:
             f"takes a record, not loose arrays.",
             remediation="Pass the BathyGrid fetch_bathy_grid returns, or "
                         "build BathyGrid(lats=, lons=, depths=) from your "
-                        "arrays; pass the SeaIceGrid sea_ice_grid "
+                        "arrays; pass the SeaIceGrid fetch_sea_ice_grid "
                         "returns with map_fn=plot_sea_ice_map.")
     if map_fn is not None:
         return (map_data,)
@@ -577,17 +603,18 @@ def _map_positional_args(map_data, map_fn) -> tuple:
 
 @typed_plot_error
 def plot_sea_ice_map(grid, ax=None, *, transect=None,
-                     source_point=None, cmap='Blues_r', graticule: float = 5.0,
+                     source_point=None, cmap=None, graticule: float = 5.0,
                      zoom: bool = True,
                      concentration_label='Sea-ice concentration (fraction)',
                      contours: Optional[Sequence[float]] = None,
                      title=None,
                      figsize: Tuple[float, float] = (6.5, 6.5),
-                     show_data_credit=True, show_colorbar: bool = True):
+                     show_data_credit=True, show_colorbar: bool = True,
+                     **mpl_kw):
     """Plot a sea-ice concentration grid (0–1, ``NaN`` = land) as a polar map.
 
     The sibling of :func:`plot_bathymetry_map` for sea ice: ``grid`` is the
-    :class:`~uacpy.data.SeaIceGrid` ``uacpy.data.sea_ice_grid(month, hemi=...)``
+    :class:`~uacpy.data.SeaIceGrid` ``uacpy.data.fetch_sea_ice_grid(month, hemi=...)``
     returns, whose hemisphere places the graticule, the overlays and the zoom
     on its NSIDC polar-stereographic cells; ice maps to white, open water
     to blue, land (``NaN``) to a neutral fill. ``transect`` (``((latA, lonA),
@@ -602,7 +629,7 @@ def plot_sea_ice_map(grid, ax=None, *, transect=None,
     footnote of the figure the map is drawn in, as :func:`plot_bathymetry_map`
     does:
     ``True`` (default) credits the grid's ``provenance`` (the NSIDC sea-ice
-    climatology for :func:`~uacpy.data.sea_ice_grid`; a grid built with
+    climatology for :func:`~uacpy.data.fetch_sea_ice_grid`; a grid built with
     ``provenance=None`` carries none), ``None`` / ``False`` hides it, or pass
     an ``Environment`` / list of ``DataSource`` / strings. Returns
     ``(fig, ax)``.
@@ -618,7 +645,8 @@ def plot_sea_ice_map(grid, ax=None, *, transect=None,
     source_point : (lat, lon), optional
         Mark the source.
     cmap : str, optional
-        Colormap. Default ``'Blues_r'``.
+        Colormap; ``None`` (default) is the house style's sea-ice map,
+        ``'Blues_r'``.
     graticule : float, optional
         Graticule spacing (deg). Default 5.
     zoom : bool, optional
@@ -640,6 +668,8 @@ def plot_sea_ice_map(grid, ax=None, *, transect=None,
         The data-source credit of the figure's footnote (see above).
     show_colorbar : bool, optional
         Draw the concentration colorbar. Default True.
+    **mpl_kw
+        Matplotlib keywords for the concentration image.
     """
     from uacpy.data.seaice_local import SeaIceGrid, sea_ice_pixel
     if not isinstance(grid, SeaIceGrid):
@@ -647,7 +677,7 @@ def plot_sea_ice_map(grid, ax=None, *, transect=None,
             f"plot_sea_ice_map: the sea-ice map draws a SeaIceGrid, whose "
             f"hemisphere places the graticule, transect and zoom; got a "
             f"{type(grid).__name__}.",
-            remediation="Pass the SeaIceGrid sea_ice_grid(month, hemi=...) "
+            remediation="Pass the SeaIceGrid fetch_sea_ice_grid(month, hemi=...) "
                         "returns, or build SeaIceGrid(concentration=..., "
                         "hemi=..., month=...) from your array.")
     hemi = grid.hemi
@@ -657,9 +687,11 @@ def plot_sea_ice_map(grid, ax=None, *, transect=None,
         fig, ax = plt.subplots(figsize=figsize)
     else:
         fig = ax.figure
-    cm = plt.get_cmap(cmap).with_extremes(bad='#b8a98f')   # land / no-data
-    im = ax.imshow(np.ma.masked_invalid(concentration), cmap=cm, vmin=0.0,
-                   vmax=1.0, origin='upper')
+    cm = plt.get_cmap(SEA_ICE_MAP_COLORMAP if cmap is None else cmap
+                      ).with_extremes(bad=SEA_ICE_MAP_LAND_COLOR)   # land / no-data
+    im = ax.imshow(np.ma.masked_invalid(concentration),
+                   **{'cmap': cm, 'vmin': 0.0, 'vmax': 1.0, 'origin': 'upper',
+                      **mpl_kw})
     # On the image's own pixel coordinates (column, row), which the
     # graticule, the transect and the zoom also use.
     _draw_contours(ax, np.arange(concentration.shape[1]),
@@ -790,8 +822,10 @@ def _map_colorbar(fig, ax, mappable, label):
                         pad=pad, shrink=drawn_h / slot.height)
 
 
-def _draw_depth(ax, lons, lats, depth, cmap, relief, exag, zorder):
-    """Draw the depth field as shaded relief (``relief``) or flat ``pcolormesh``.
+def _draw_depth(ax, lons, lats, depth, cmap, relief, exag, zorder,
+                **mpl_kw):
+    """Draw the depth field as shaded relief (``relief``) or flat ``pcolormesh``,
+    ``mpl_kw`` passed to the artist drawn.
 
     Shaded relief reveals real seafloor texture (slopes, canyons, seamounts) and
     avoids the smooth-"dome" look of a flat sequential colormap on bowl-shaped
@@ -805,8 +839,9 @@ def _draw_depth(ax, lons, lats, depth, cmap, relief, exag, zorder):
     # grid too small or too flat to shade, rather than shading a degenerate one.
     if (not relief or finite.size < 4 or min(np.shape(depth)) < 3
             or np.ptp(finite) < 1e-9):
-        return ax.pcolormesh(lons, lats, dm, cmap=cmap, shading='auto',
-                             zorder=zorder)
+        return ax.pcolormesh(lons, lats, dm, **{'cmap': cmap,
+                                                'shading': 'auto',
+                                                'zorder': zorder, **mpl_kw})
 
     base = plt.get_cmap(cmap)
     norm = _mcolors.Normalize(float(finite.min()), float(finite.max()))
@@ -851,9 +886,10 @@ def _draw_depth(ax, lons, lats, depth, cmap, relief, exag, zorder):
     # (N-1)/N about the grid centre and it stops registering with the
     # graticule, the contours, the coastline and the markers — all of which use
     # the true coordinates, as does the flat pcolormesh branch above.
-    ax.imshow(rgb, extent=_cell_edge_extent(lons, lats),
-              origin='lower', zorder=zorder, interpolation='nearest',
-              aspect='auto')
+    ax.imshow(rgb, **{'extent': _cell_edge_extent(lons, lats),
+                      'origin': 'lower', 'zorder': zorder,
+                      'interpolation': 'nearest', 'aspect': 'auto',
+                      **mpl_kw})
     return plt.cm.ScalarMappable(norm=norm, cmap=base)
 
 

@@ -30,8 +30,7 @@ env = uacpy.Environment(
     name="OASES demonstration",
     bathymetry=100,
     ssp=uacpy.SoundSpeedProfile.from_pairs([(0, 1500), (100, 1520)]),
-    bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                    sound_speed=1700, shear_speed=400,
+    bottom=uacpy.BoundaryProperties(sound_speed=1700, shear_speed=400,
                                     density=1.8, attenuation=0.5),
 )
 source = uacpy.Source(depths=50, frequencies=100)
@@ -46,7 +45,7 @@ fig.savefig(OUT / 'example_13_oast_tl.png', dpi=150, bbox_inches='tight')
 plt.close(fig)
 
 # OASN — spatial covariance. Without surface_noise_level_dB the covariance
-# collapses to the 0 dB white-noise floor (the identity); 70 dB is about the
+# collapses to the -200 dB white-noise floor (a diagonal); 70 dB is about the
 # Wenz amplitude at 100 Hz.
 # OASN models a vertical array at x = y = 0, so it takes the depths alone.
 covariance = uacpy.OASN(surface_noise_level_dB=70.0).compute_covariance(
@@ -96,7 +95,7 @@ fig.savefig(OUT / 'example_13_oasp_tl.png', dpi=150, bbox_inches='tight')
 plt.close(fig)
 
 # One synthesized trace: a Gaussian-windowed sinusoid at the centre frequency.
-# gaussian_pulse's width parameter is σ·√2, so the envelope is
+# gaussian_pulse's half_width is σ·√2, so the envelope is
 # exp(-(t - t0)² / 2σ²).
 fs = 4.0 * float(frequencies[-1])
 t = np.arange(64) / fs

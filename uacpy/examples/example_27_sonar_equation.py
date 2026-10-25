@@ -17,7 +17,8 @@ Uses: Field · sonar.detection_threshold_energy ·
 passive/active_signal_excess_field · lambert_bottom · boundary_reverberation ·
 noise_background · detection_ranges_field · ts_cylinder ·
 transition_probability_field · Field.plot (signal excess against range) ·
-plot_signal_excess · plot_detection_probability · roc_curve · Thorp.table
+plot_signal_excess · plot_sonar_budget · plot_detection_probability ·
+roc_curve · Thorp.table
 """
 
 import os
@@ -33,17 +34,12 @@ OUT = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
 OUT.mkdir(parents=True, exist_ok=True)
 
 frequency = 2000.0
-# The range vector has to extend past the SE = 0 crossing or
-# detection_ranges_field has nothing to bracket and returns inf. With SL=140,
-# NL-DI=45 and DT=-3.8 the passive curve crosses near 44 km, so 30 km would
-# stop short of the very quantity this example is about.
+# Ranges past the passive SE = 0 crossing (~44 km), which detection_ranges_field
+# needs to bracket
 ranges = np.linspace(100.0, 60000.0, 600)
-# units='dB/m' rather than dB/km divided by 1000: the conversion is a value
-# the library applies, not arithmetic to get right here.
 alpha_dB_per_m = float(np.ravel(
     uacpy.Thorp().table(frequency, units='dB/m').data)[0])
-# The TL curve as a 1-D Field over range: a pressure field in dB, the form a
-# model returns, so the sonar-equation Fields and their plots take it.
+# The TL curve as a 1-D Field over range, the form a model returns
 tl = uacpy.Field(data=20.0 * np.log10(ranges) + alpha_dB_per_m * ranges,
                  coords={'range': ranges}, kind='pressure', unit='dB')
 
@@ -73,12 +69,10 @@ print(f"  DT = {threshold:.1f} dB → passive detection range "
 fig, axes = plt.subplots(2, 2, figsize=(14, 9))
 tl.plot(ax=axes[0, 0], title='Transmission loss (spherical + Thorp)')
 passive_se.plot(ax=axes[0, 1], title='Passive signal excess')
-uacpy.Field(data=reverberation, coords={'range': ranges}, kind='level',
-            unit='dB').plot(ax=axes[1, 0], label='Reverberation level',
-                            title='Active background: reverberation vs noise')
-axes[1, 0].axhline(sonar.noise_background(60.0, 15.0), color='c', ls='--',
-                   label='Noise background (NL−DI)')
-axes[1, 0].legend()
+uacpy.plot.plot_sonar_budget(
+    ranges, reverberation_level_dB=reverberation,
+    noise_background_dB=sonar.noise_background(60.0, 15.0), ax=axes[1, 0],
+    title='Active background: reverberation vs noise')
 active_se.plot(ax=axes[1, 1], title='Active signal excess')
 fig.tight_layout()
 fig.savefig(OUT / 'example_27_sonar_equation.png', dpi=150,
@@ -91,8 +85,7 @@ plt.close(fig)
 env = uacpy.Environment(
     name="SE grid demo", bathymetry=200.0,
     ssp=[(0.0, 1500.0), (30.0, 1512.0), (120.0, 1496.0), (200.0, 1500.0)],
-    bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                    sound_speed=1600.0, density=1.5,
+    bottom=uacpy.BoundaryProperties(sound_speed=1600.0, density=1.5,
                                     attenuation=0.5),
     absorption=uacpy.Thorp())       # the volume loss Part 1's curve carries
 source = uacpy.Source(depths=18.0, frequencies=frequency)   # inside the duct

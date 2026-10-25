@@ -106,7 +106,7 @@ def test_from_temperature_salinity_drops_missing_samples_and_repeated_depths():
 def test_from_temperature_salinity_of_single_values_is_one_water_row():
     fg = FrancoisGarrison.from_temperature_salinity([0.0, 100.0], 12.0, 35.0)
     assert not fg.is_profile
-    assert fg == FrancoisGarrison(12.0, 35.0, 8.0)
+    assert fg == FrancoisGarrison(temperature=12.0, salinity=35.0, pH=8.0)
 
 
 def test_a_uniform_profile_is_the_one_row_law_exactly():
@@ -153,7 +153,7 @@ class TestEachWaterPropertyHasItsOwnDepths:
         z = np.array([0.0, 15.0, 45.0, 100.0, 175.0, 400.0])
         t = np.interp(z, *np.array(_T_PAIRS).T)
         s = np.interp(z, *np.array(_S_PAIRS).T)
-        want = absorption_francois_garrison(1e4, t, s, 8.0, z) / 1000.0
+        want = absorption_francois_garrison(1e4, t, s, 8.0, depth=z) / 1000.0
         np.testing.assert_allclose(law._alpha_dB_per_m_at_frequency(1e4, z), want,
                                    rtol=1e-13)
         np.testing.assert_array_equal(law.profile_depths,
@@ -166,12 +166,12 @@ class TestEachWaterPropertyHasItsOwnDepths:
         law = FrancoisGarrison(temperature=_T_PAIRS, salinity=_S_PAIRS,
                                pH=8.0)
         assert law.temperature == WaterProfile(*np.array(_T_PAIRS).T)
-        assert FrancoisGarrison(law.temperature, law.salinity, 8.0) == law
+        assert FrancoisGarrison(temperature=law.temperature, salinity=law.salinity, pH=8.0) == law
         z = np.array([0.0, 45.0, 400.0])
         np.testing.assert_array_equal(
             absorption_francois_garrison(1e4, law.temperature, _S_PAIRS,
-                                         8.0, z),
-            absorption_francois_garrison(1e4, _T_PAIRS, _S_PAIRS, 8.0, z))
+                                         8.0, depth=z),
+            absorption_francois_garrison(1e4, _T_PAIRS, _S_PAIRS, 8.0, depth=z))
 
     def test_the_table_parameters_rebuild_the_law(self):
         law = FrancoisGarrison(temperature=_T_PAIRS, salinity=_S_PAIRS,
@@ -294,7 +294,7 @@ class TestTheColumnIsKeptWhole:
         fg = self._fg()
         alpha = fg._alpha_dB_per_m_at_frequency(1e4, self.Z)
         for z, t, a in zip(self.Z, self.T, alpha):
-            expected = absorption_francois_garrison(1e4, t, 35.0, 8.0, z)
+            expected = absorption_francois_garrison(1e4, t, 35.0, 8.0, depth=z)
             assert a == pytest.approx(float(expected) / 1000.0, rel=1e-14)
 
     def test_a_collapse_depth_takes_one_row(self):
@@ -657,10 +657,22 @@ class TestPhToNbs:
         with pytest.raises(TypeError, match='temperature_c'):
             ph_to_nbs(8.0, 'total', temperature_c=4.0, salinity=35.0)
 
-    def test_broadcasts_over_arrays(self):
+    def test_takes_arrays_of_one_shape_and_single_values(self):
         out = ph_to_nbs(np.array([7.8, 8.0]), 'total',
                         temperature=np.array([4.0, 25.0]), salinity=35.0)
         assert out == pytest.approx([7.9001, 8.1467], abs=1e-3)
+
+    @pytest.mark.parametrize('scale', ['total', 'nbs'])
+    def test_arrays_of_different_shapes_are_not_broadcast(self, scale):
+        """(depth, pH) pairs against a (2,) temperature: ph_to_nbs has no
+        depth, so the pairs are a (2, 2) array of values and are refused
+        beside a (2,) array instead of shifting the depths by the offset."""
+        with pytest.raises(ConfigurationError,
+                           match=r"ph_to_nbs: the water arrays have "
+                                 r"different shapes \(pH \(2, 2\), "
+                                 r"temperature \(2,\)\)"):
+            ph_to_nbs([[0.0, 8.0], [100.0, 7.9]], scale,
+                      temperature=np.array([10.0, 4.0]), salinity=35.0)
 
 
 class TestFrancoisGarrisonPhScale:
@@ -765,10 +777,10 @@ class TestAlphaIsEvaluatedOnBothAxesFromOneEvaluator:
         assert a.n_depths == 4 and a.n_frequencies == 3
         assert a.is_depth_dependent
 
-    def test_the_grid_agrees_with_both_old_doors_elementwise(self):
-        """The row-and-column check that would have caught the transpose:
-        every cell must equal what the frequency-vectorised formula and the
-        depth-vectorised method each return for that cell."""
+    def test_the_grid_agrees_with_the_formula_and_the_method_elementwise(self):
+        """A row-and-column check, which a transposed grid fails: every cell
+        equals what the frequency-vectorised formula and the depth-vectorised
+        method each return for that cell."""
         from uacpy.core.acoustics.attenuation import (
             absorption_francois_garrison,
         )
@@ -1469,7 +1481,7 @@ class TestFrancoisGarrisonReferenceValues:
         from uacpy.core.acoustics.attenuation import (
             absorption_francois_garrison,
         )
-        got = float(absorption_francois_garrison(f_hz, T, S, pH, z))
+        got = float(absorption_francois_garrison(f_hz, T, S, pH, depth=z))
         assert got == pytest.approx(a_dB_km, rel=1e-12)
 
     @pytest.mark.parametrize("f_hz, T, S, pH, z", [
@@ -1503,7 +1515,7 @@ class TestFrancoisGarrisonReferenceValues:
         from uacpy.core.acoustics.attenuation import (
             absorption_francois_garrison,
         )
-        got = float(absorption_francois_garrison(f_hz, T, S, pH, z))
+        got = float(absorption_francois_garrison(f_hz, T, S, pH, depth=z))
         assert got == pytest.approx(
             _francois_garrison_dB_per_km_published(f_hz, T, S, pH, z),
             rel=1e-12)
@@ -1536,7 +1548,7 @@ class TestFrancoisGarrisonReferenceValues:
         cold = warm + (A3_cold - A3_warm) * P3 * f_khz ** 2
         assert abs(cold - warm) / warm > 1e-5
 
-        assert float(absorption_francois_garrison(f_khz * 1e3, T, 35.0, 8.0, z)) \
+        assert float(absorption_francois_garrison(f_khz * 1e3, T, 35.0, 8.0, depth=z)) \
             == pytest.approx(warm, rel=1e-12)
 
     def test_depth_correction_attenuates_mgso4_term(self):
@@ -1545,8 +1557,8 @@ class TestFrancoisGarrisonReferenceValues:
         from uacpy.core.acoustics.attenuation import (
             absorption_francois_garrison,
         )
-        a_surf = float(absorption_francois_garrison(6.3e4, 10., 35., 8., 0.))
-        a_deep = float(absorption_francois_garrison(6.3e4, 10., 35., 8., 4000.))
+        a_surf = float(absorption_francois_garrison(6.3e4, 10., 35., 8., depth=0.))
+        a_deep = float(absorption_francois_garrison(6.3e4, 10., 35., 8., depth=4000.))
         assert a_deep / a_surf == pytest.approx(0.54917617566523, rel=1e-10)
 
     def test_the_class_evaluates_the_formula_at_each_depth_asked(self):
@@ -1760,6 +1772,14 @@ class TestBiologicalLayerValidatorBoundaries:
 class TestSubHertzFrequenciesAreLegal:
     """Only f <= 0 has no wavelength; infrasonic f in (0, 1] converts."""
 
+    @pytest.mark.parametrize('value', [True, "1"])
+    def test_constant_absorption_refuses_a_value_that_is_not_a_number(
+            self, value):
+        from uacpy.core.absorption import ConstantAbsorption
+        with pytest.raises(ConfigurationError,
+                           match='ConstantAbsorption.value'):
+            ConstantAbsorption(value=value)
+
     def test_constant_absorption_at_half_a_hertz(self):
         from uacpy.core.absorption import ConstantAbsorption
         c = ConstantAbsorption(value=0.5)
@@ -1819,8 +1839,8 @@ class TestArrivalAbsorptionExponent:
         fg = FrancoisGarrison(temperature=10.0, salinity=35.0, pH=8.0)
         got = arrival_absorption_exponent(
             self.IMAG, self.FREQS, trace_frequency=40000.0, absorption=fg)
-        ratio = (absorption_francois_garrison(self.FREQS, 10.0, 35.0, 8.0, 0.0)
-                 / absorption_francois_garrison(40000.0, 10.0, 35.0, 8.0, 0.0))
+        ratio = (absorption_francois_garrison(self.FREQS, 10.0, 35.0, 8.0, depth=0.0)
+                 / absorption_francois_garrison(40000.0, 10.0, 35.0, 8.0, depth=0.0))
         np.testing.assert_allclose(
             got, np.outer(self.IMAG, 2.0 * np.pi * 40000.0 * ratio),
             rtol=1e-12, atol=0.0)
@@ -1899,7 +1919,7 @@ class TestBandAbsorptionError:
         line = absorption_thorp(40000.0) * f / 40000.0
         assert got == pytest.approx(np.max(np.abs(absorption_thorp(f) - line)),
                                     rel=1e-12)
-        assert got == pytest.approx(2.349, abs=1e-3)   # P1: -2.349 dB at 1 km
+        assert got == pytest.approx(2.349, abs=1e-3)   # -2.349 dB at 1 km
 
     def test_the_square_law_is_measured_from_the_same_anchor(self):
         from uacpy.core.absorption import (
@@ -2039,7 +2059,7 @@ class TestTheModelsAreWrittenOnTheArrayFormulas:
             pytest.approx([2.0e-3, 5.0e-3, 3.0e-3])
 
 
-# ── absorption from real water: profiles and tables (FEATURE_IDEAS §10) ──
+# ── absorption from real water: profiles and tables ──
 
 
 _TABLE_FREQS = np.array([500.0, 1000.0, 4000.0, 10000.0])
@@ -2107,7 +2127,7 @@ class TestTheLawIsTheOneObject:
                                       np.asarray(values))
 
     @pytest.mark.parametrize('law', [
-        Thorp(), FrancoisGarrison(4.0, 34.5, 7.9),
+        Thorp(), FrancoisGarrison(temperature=4.0, salinity=34.5, pH=7.9),
         Biological(layers=[(30, 45, 1000, 5, 1)]), ConstantAbsorption(0.02)],
         ids=['thorp', 'fg-row', 'biological', 'constant'])
     def test_a_laws_table_is_refused_naming_the_law(self, law):
@@ -2228,9 +2248,9 @@ class TestReferenceWaterReplacingTheEnvironmentsOwn:
     @staticmethod
     def _replace(t, s):
         env = Environment(bathymetry=100.0, absorption=FrancoisGarrison(
-            [(0.0, t), (100.0, t)], [(0.0, s), (100.0, s)], 8.0))
+            temperature=[(0.0, t), (100.0, t)], salinity=[(0.0, s), (100.0, s)], pH=8.0))
         with recorded_warnings() as rec:
-            env.absorption = FrancoisGarrison(10.0, 35.0, 8.0)
+            env.absorption = FrancoisGarrison(temperature=10.0, salinity=35.0, pH=8.0)
         return [str(w.message) for w in rec
                 if issubclass(w.category, ValidityWarning)]
 
@@ -2247,7 +2267,7 @@ class TestReferenceWaterReplacingTheEnvironmentsOwn:
     def test_no_water_to_compare_means_no_warning(self):
         env = Environment(bathymetry=100.0)
         with recorded_warnings() as rec:
-            env.absorption = FrancoisGarrison(10.0, 35.0, 8.0)
+            env.absorption = FrancoisGarrison(temperature=10.0, salinity=35.0, pH=8.0)
         assert not [w for w in rec
                     if issubclass(w.category, ValidityWarning)]
 
@@ -2259,7 +2279,7 @@ def test_francois_garrison_announces_depths_past_its_stated_5000_m(depths,
                                                                    warns):
     # Part II §IV states the equation "to depths of 5000 m"; deeper is
     # evaluated as given and said once, on both evaluation doors.
-    law = FrancoisGarrison(4.0, 35.0, 8.0)
+    law = FrancoisGarrison(temperature=4.0, salinity=35.0, pH=8.0)
     for call in (lambda: law.table([1000.0], depths=depths),
                  lambda: law._alpha_dB_per_m_at_frequency(1000.0, depths)):
         with recorded_warnings() as rec:
@@ -2360,3 +2380,14 @@ class TestAbsorptionCoefficientFromPairs:
         from uacpy.core.absorption import AbsorptionCoefficient
         with pytest.raises(ConfigurationError, match=match):
             AbsorptionCoefficient.from_pairs(pairs)
+
+
+# ── FrancoisGarrison takes a list pH ──────────────────────────────────────────
+
+def test_francois_garrison_accepts_list_pH():
+    """pH as a Python list must not raise a bare TypeError (it is coerced)."""
+    from uacpy.core.acoustics.attenuation import absorption_francois_garrison
+    out = absorption_francois_garrison(10000, 10, 35, [8.0, 8.1],
+                                       depth=[100.0, 100.0])
+    out = np.atleast_1d(np.asarray(out, dtype=float))
+    assert out.shape == (2,) and np.all(out > 0)

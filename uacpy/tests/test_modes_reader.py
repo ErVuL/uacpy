@@ -35,7 +35,7 @@ def test_a_mode_file_record_length_that_reads_both_ways_is_read_by_its_counts(
         tmp_path):
     """LRecordLength = 65536 little-endian reads 256 big-endian; the four
     counts after the title in record 1 (kraken.f90:593) settle the order."""
-    import uacpy.io._fortran_helpers as fh
+    import uacpy.io._fortran_records as fh
     from uacpy.io.modes_reader import _mod_header_counts
     record = bytearray(4 * 65536)
     record[0:84] = struct.pack('<i', 65536) + b'mode file'.ljust(80)
@@ -58,7 +58,7 @@ def test_a_large_mode_file_is_read_in_its_own_order(tmp_path):
     record-1 counts byte-swapped (1 → 16 777 216) still lie inside the file,
     so only the mesh count opening record 2 (kraken.f90:594) settles the
     order. A sparse file keeps the disk cost to a few pages."""
-    import uacpy.io._fortran_helpers as fh
+    import uacpy.io._fortran_records as fh
     from uacpy.io.modes_reader import _mod_header_counts
     lrecl = 65536
     path = tmp_path / 'large.mod'
@@ -476,6 +476,23 @@ class TestAMultiFrequencyModeFileNeedsAFrequency:
         assert read_modes(str(mod), frequency=100.0).frequencies.tolist() == [
             pytest.approx(100.0)]
 
+    def test_a_frequency_the_file_does_not_hold_reads_the_closest_aloud(
+            self, tmp_path):
+        """The closest record is read, and a notice names the value asked
+        and the one read; a frequency the file holds reads silently."""
+        import warnings
+        from uacpy.core.exceptions import FallbackWarning
+        mod = self._broadband(tmp_path)
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', FallbackWarning)
+            read_modes(str(mod), frequency=150.0)
+        with pytest.warns(FallbackWarning,
+                          match=r"no record at 120 Hz; the closest, 100 Hz, "
+                                r"is read \(the file's frequencies: 50, 100, "
+                                r"150 Hz\)"):
+            got = read_modes(str(mod), frequency=120.0)
+        assert got.frequencies.tolist() == [pytest.approx(100.0)]
+
     def test_none_on_a_single_frequency_file_reads_it(self, tmp_path):
         _run_kraken(tmp_path, 'nb', _isovelocity_deck('NB'))
         data = read_modes(str(tmp_path / 'nb.mod'))
@@ -607,7 +624,7 @@ class TestTheModFileGivesTheSeabedAttenuation:
     def _env(absorption, attenuation=0.5):
         from uacpy.core.absorption import Thorp, FrancoisGarrison, Biological
         law = {'none': None, 'thorp': Thorp(),
-               'francois_garrison': FrancoisGarrison(10.0, 35.0, 8.0),
+               'francois_garrison': FrancoisGarrison(temperature=10.0, salinity=35.0, pH=8.0),
                'biological': Biological(
                    layers=[(10.0, 50.0, 3000.0, 5.0, 2.0)])}[absorption]
         return Environment(

@@ -17,9 +17,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
+from uacpy.core.exceptions import ConfigurationError
 from uacpy.plot import (
-    plot_channel, plot_convergence, plot_doppler_ambiguity, plot_eye_diagram,
-    plot_subcarriers, plot_sync_metric,
+    plot_channel, plot_convergence, plot_delay_profile,
+    plot_doppler_ambiguity, plot_eye_diagram, plot_subcarriers,
+    plot_sync_metric,
 )
 
 # Asymmetric complex taps: |H(f)| has no conjugate symmetry, so any
@@ -71,6 +73,38 @@ def test_plot_channel_delay_axis_is_milliseconds():
     plt.close(fig)
 
 
+def test_a_delay_profile_shades_its_energy_span_from_the_first_arrival():
+    """Stems of power against delay in ms, no baseline; ``energy_span=`` is
+    shaded from the earliest delay, wherever it sits in the arrays."""
+    from uacpy.acoustic_signal import energy_support
+    delays = np.array([0.012, 0.010, 0.015, 0.030])
+    powers = np.array([0.5, 1.0, 0.2, 0.01])
+    span = energy_support(delays, powers, 0.99)
+    fig, ax = plot_delay_profile(delays, powers, energy_span=span)
+    stems = ax.containers[0]
+    np.testing.assert_allclose(stems.markerline.get_xdata(), delays * 1e3)
+    np.testing.assert_allclose(stems.markerline.get_ydata(), powers)
+    assert not stems.baseline.get_visible() or \
+        stems.baseline.get_linestyle() in ('None', 'none', ' ', '')
+    (shade,) = ax.patches
+    x0, x1 = shade.get_extents().x0, shade.get_extents().x1
+    lo, hi = ax.transData.inverted().transform([(x0, 0.0), (x1, 0.0)])[:, 0]
+    assert lo == pytest.approx(10.0) and hi == pytest.approx(10.0 + span * 1e3)
+    assert ax.get_xlabel() == 'Delay (ms)'
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('powers, kwargs, match', [
+    (np.array([1.0, -0.1]), {}, 'non-negative'),
+    (np.array([1.0]), {}, 'one power per delay'),
+    (np.array([1.0, 0.1]), {'energy_span': -1.0}, 'not a delay span'),
+])
+def test_a_delay_profile_refuses_what_is_not_one(powers, kwargs, match):
+    with pytest.raises(ConfigurationError, match=match):
+        plot_delay_profile(np.array([0.0, 0.01]), powers, **kwargs)
+    assert not plt.get_fignums()
+
+
 def test_the_channel_response_is_drawn_centred_on_zero_hz():
     from uacpy.acoustic_signal import channel_response
     fs = 500.0
@@ -90,7 +124,7 @@ def test_plot_eye_diagram_overlays_sps_strided_windows_in_symbol_units():
     sps, n_symbols = 4, 2
     span = sps * n_symbols
     x = np.arange(20.0)
-    fig, ax = plot_eye_diagram(x, sps, n_symbols=n_symbols)
+    fig, ax = plot_eye_diagram(x, sps=sps, n_symbols=n_symbols)
     # Windows [0:8], [4:12], [8:16], [12:20] all fit in 20 samples.
     assert len(ax.lines) == 4
     for k, line in enumerate(ax.lines):
@@ -111,6 +145,22 @@ def test_plot_eye_diagram_draws_a_trace_for_a_signal_exactly_one_window_long():
     plt.close(fig)
 
 
+@pytest.mark.parametrize('kw', [dict(sps=0), dict(sps=2.5), dict(sps='4'),
+                                dict(sps=4, n_symbols=0),
+                                dict(sps=4, n_symbols=1.5)])
+def test_plot_eye_diagram_refuses_a_count_that_is_not_a_whole_number(kw):
+    name = 'n_symbols' if 'n_symbols' in kw else 'sps'
+    with pytest.raises(ConfigurationError,
+                       match=rf"^plot_eye_diagram: {name} must be a whole "
+                             r"number of .*, at least 1"):
+        plot_eye_diagram(np.arange(64.0), **kw)
+    assert not plt.get_fignums()
+    # A whole float is the count it spells.
+    fig, ax = plot_eye_diagram(np.arange(64.0), 4.0)
+    assert len(ax.lines) == 15
+    plt.close(fig)
+
+
 def test_plot_sync_metric_draws_threshold_line_only_when_given():
     metric = np.array([0.1, 0.2, 0.9, 0.2])
     fig, ax = plot_sync_metric(metric)
@@ -119,6 +169,26 @@ def test_plot_sync_metric_draws_threshold_line_only_when_given():
     fig, ax = plot_sync_metric(metric, threshold=0.4)
     assert len(ax.lines) == 2 and ax.get_legend() is not None
     np.testing.assert_allclose(ax.lines[1].get_ydata(), [0.4, 0.4])
+    plt.close(fig)
+
+
+def test_a_janus_detection_draws_against_its_own_time_axis():
+    """``janus_detect``'s record carries its quarter-chip time axis, so the
+    plot is in seconds with the statistic's name — the same picture
+    ``.plot()`` draws — where a bare array is drawn against its index."""
+    from uacpy.comms import JanusDetection
+    times = np.arange(5) * 1.5625e-3
+    detection = JanusDetection(2, np.array([0.1, 0.3, 2.0, 0.4, 0.1]),
+                               times=times, detected=True)
+    fig, ax = plot_sync_metric(detection)
+    np.testing.assert_array_equal(ax.lines[0].get_xdata(), times)
+    np.testing.assert_array_equal(ax.lines[0].get_ydata(),
+                                  detection.statistic)
+    assert ax.get_xlabel() == 'Time (s)'
+    assert ax.get_ylabel() == 'GO-CFAR statistic'
+    plt.close(fig)
+    fig, ax = detection.plot()
+    np.testing.assert_array_equal(ax.lines[0].get_xdata(), times)
     plt.close(fig)
 
 
@@ -372,3 +442,121 @@ class TestOneNullPolicyForMagnitudesInDecibels:
         drawn = ax.lines[-1].get_ydata()
         assert np.min(drawn) == pytest.approx(np.max(drawn) - span)
         plt.close(fig)
+
+
+class TestChannelTapsDrawsOnTheAxesItCarries:
+    """Both of ``plot_channel``'s axes come from the carrier, not the index.
+
+    ``ChannelTaps`` holds ``symbol_rate`` and ``sps`` but no sample rate, so
+    the rate is derived as ``symbol_rate * sps``; mutating that to
+    ``symbol_rate`` alone mislabels the frequency axis by a factor of ``sps``
+    — 4 to 8 in practice — and left every suite green.
+
+    The delay axis is ``delays``, and the same class of mistake lives there:
+    ``arange(n) / fs`` starts at zero, while the tap grid starts ``span/2``
+    symbols EARLIER than the first arrival, on the leading skirt of the
+    transmit pulse. On a span-8 channel at 50 Bd that draws the first arrival
+    at +80 ms with nothing on the figure to say so — and a reader who crops
+    to the first few symbols sees an empty axis with the taps climbing off
+    the right-hand edge.
+    """
+
+    SPS, SYMBOL_RATE = 4, 500.0
+
+    def _taps(self):
+        import numpy as np
+        from uacpy.comms.channel import ChannelTaps
+        # The peak is NOT the first sample and the grid starts negative, so
+        # an index axis and the carried one disagree about where the peak is.
+        return ChannelTaps(taps=np.array([0.4j, 1.0, -0.2]),
+                           delays=np.array([-1.0, 0.0, 1.0]) / (
+                               self.SYMBOL_RATE * self.SPS),
+                           symbol_rate=self.SYMBOL_RATE, fc=12000.0,
+                           sps=self.SPS, first_arrival=0.25)
+
+    @staticmethod
+    def _delay_axis(ax):
+        """The drawn delay x, in ms. ``stem`` puts the markers on a Line2D
+        and the stems on a collection, so reading the first line is enough
+        and is what a reader of the figure sees."""
+        import numpy as np
+        return np.asarray(ax.lines[0].get_xdata(), dtype=float)
+
+    def test_the_peak_tap_is_drawn_at_the_delay_it_carries(self):
+        """``delays`` places the taps. With an index axis the peak here
+        lands at +0.5 ms instead of 0, and every tap with it."""
+        import matplotlib
+        matplotlib.use('Agg')
+        import matplotlib.pyplot as plt
+        import numpy as np
+        import pytest as _pytest
+        taps = self._taps()
+        try:
+            _fig, axes = taps.plot()
+            drawn = self._delay_axis(axes)
+        finally:
+            plt.close('all')
+        peak = int(np.argmax(np.abs(taps.taps)))
+        assert drawn[peak] == _pytest.approx(0.0, abs=1e-9), (
+            f'the loudest tap is drawn at {drawn[peak]:g} ms; delays puts '
+            f'it at {taps.delays[peak] * 1e3:g} ms')
+        assert drawn[0] == _pytest.approx(taps.delays[0] * 1e3), (
+            f'the grid starts at {drawn[0]:g} ms; delays starts at '
+            f'{taps.delays[0] * 1e3:g} ms')
+
+    def test_the_free_plotter_and_the_method_draw_the_same_axis(self):
+        """``plot_channel(taps)`` is the call ``taps.plot()`` makes, so the
+        two have to place the taps identically. Passing bare arrays keeps the
+        index axis, which is the form for taps with no delay reference."""
+        import matplotlib
+        matplotlib.use('Agg')
+        import matplotlib.pyplot as plt
+        import numpy as np
+        from uacpy import plot as visualization
+        taps = self._taps()
+        try:
+            free = self._delay_axis(visualization.plot_channel(taps)[1])
+            method = self._delay_axis(taps.plot()[1])
+            bare = self._delay_axis(
+                visualization.plot_channel(taps.taps,
+                                           self.SYMBOL_RATE * self.SPS)[1])
+        finally:
+            plt.close('all')
+        assert np.allclose(free, method), (free, method)
+        assert np.allclose(bare, np.arange(taps.taps.size) * 1e3 / (
+            self.SYMBOL_RATE * self.SPS)), bare
+
+    def test_the_frequency_axis_spans_the_derived_sample_rate(self):
+        """``channel_response(taps)`` is two-sided, so its axis runs to
+        ±fs/2 with fs = symbol_rate * sps. Reading the axis is what catches
+        a rate that is wrong by a factor of sps; reading the taps would
+        not."""
+        import matplotlib
+        matplotlib.use('Agg')
+        import matplotlib.pyplot as plt
+        import pytest as _pytest
+        from uacpy.acoustic_signal import channel_response
+        taps = self._taps()
+        try:
+            _fig, ax = channel_response(taps).plot()
+            drawn = ax.lines[0].get_xdata()
+        finally:
+            plt.close('all')
+        expected_fs = self.SYMBOL_RATE * self.SPS
+        assert max(abs(drawn)) == _pytest.approx(expected_fs / 2.0,
+                                                 rel=1e-3), (
+            f'frequency axis reaches {max(abs(drawn)):g} Hz; a two-sided '
+            f'spectrum at symbol_rate*sps = {expected_fs:g} Hz should reach '
+            f'{expected_fs / 2.0:g}')
+
+    def test_it_returns_one_axes_like_the_rest_of_the_family(self):
+        """``plot_channel`` draws the taps against delay only; the frequency
+        response is ``channel_response(taps).plot()``."""
+        import matplotlib
+        matplotlib.use('Agg')
+        import matplotlib.pyplot as plt
+        try:
+            fig, ax = self._taps().plot()
+            assert ax.figure is fig and ax.containers
+        finally:
+            plt.close('all')

@@ -264,6 +264,19 @@ def test_geodesic_waypoints_rejects_antipodal_endpoints():
             geodesic_waypoints(start, end, 5)
 
 
+@pytest.mark.parametrize('bad', [0, 1, -3, 2.5, 2.0, True, '5'])
+def test_geodesic_waypoints_refuses_a_count_that_is_no_whole_two_or_more(bad):
+    """Two waypoints are the fewest that define a path; an empty, a
+    one-point, a fractional or a non-integer count is refused, not returned
+    as empty arrays or numpy's TypeError."""
+    from uacpy.core.geo import geodesic_waypoints
+    with pytest.raises(ConfigurationError,
+                       match=r'n_points must be an integer of at least 2'):
+        geodesic_waypoints((43.0, 5.0), (43.5, 5.5), bad)
+    assert geodesic_waypoints((43.0, 5.0), (43.5, 5.5),
+                              np.int64(2))[2].size == 2
+
+
 def test_geodesic_waypoints_hold_their_ranges_just_short_of_antipodal():
     # Outside the guard the waypoints must still sit on the ranges reported
     # for them, well inside the spherical model's own accuracy.

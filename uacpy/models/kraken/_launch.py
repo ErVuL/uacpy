@@ -31,7 +31,8 @@ _FIELD_PRT_ROOT = 'field'
 
 #: field.exe's marker table, read off ``field.prt`` (lower-cased):
 #: ``field.f90:240`` writes the completion line after ``FreqLoop`` closes
-#: and before the teardown whose deallocation is the known benign failure;
+#: and after the ``.shd`` is closed and deallocated (``:237-238``), the last
+#: statement before ``END PROGRAM``, so only a failure at exit follows it;
 #: the fatal line is ERROUT's banner (``misc/FatalError.f90:16-24``) or
 #: ``EvaluateCM``'s bare ``'Fatal Error: …'`` (``EvaluateCMMod.f90:313-317``).
 _FIELD_COMPLETION_MARKER = 'field completed successfully'
@@ -48,8 +49,10 @@ def tolerate_field_teardown(exc, work_dir, *, model_name) -> bool:
     """Whether a failed field.exe launch is read anyway, saying so: only
     a non-zero teardown status after the field was written. A timeout
     means the run never finished, so there is no output to salvage.
-    ``field.f90:240`` writes 'Field completed successfully' before the
-    teardown block whose deallocation can fail, so that line
+    ``field.f90:240`` writes 'Field completed successfully' after the
+    ``.shd`` is closed and its arrays deallocated (``:237-238``), the
+    program's last statement before ``END PROGRAM``, so only a failure
+    at program exit can follow it; that line
     (:func:`field_reached_completion`) is what separates a benign
     non-zero exit from a run that died mid-field; without it an abort
     would be downgraded to a warning and the truncated ``.shd`` would
@@ -58,8 +61,9 @@ def tolerate_field_teardown(exc, work_dir, *, model_name) -> bool:
         return False
     warnings.warn(
         f"{model_name}: field.exe exited with non-zero "
-        f"status ({exc}); attempting to read the .shd output "
-        "anyway (known Fortran cleanup issue).",
+        f"status ({exc}) after its 'Field completed successfully' line "
+        "(field.f90:240, written once the .shd is closed); reading the "
+        ".shd output anyway.",
         IOWarning,
         skip_file_prefixes=USER_FRAME_SKIP,
     )
@@ -89,9 +93,10 @@ def field_reached_completion(work_dir) -> bool:
     """Whether field.exe got past its last field write.
 
     ``field.f90:240`` writes ``'Field completed successfully'`` after
-    ``FreqLoop`` closes and before the clean-up block whose deallocation is
-    the known benign failure, so the line is present for a teardown-only
-    error and absent for a run that died while computing. Like
+    ``FreqLoop`` closes and after the clean-up block (``:237-238``,
+    ``CLOSE(SHDFile)`` and the ``DEALLOCATE``), as the last statement
+    before ``END PROGRAM``, so the line is present for a failure at
+    program exit and absent for a run that died while computing. Like
     :func:`raise_on_field_fatal` this reads ``field.prt``, whose name
     ``field.f90:44`` hard-codes.
     """

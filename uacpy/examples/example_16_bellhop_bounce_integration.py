@@ -32,8 +32,7 @@ elastic_env = uacpy.Environment(
     name='Elastic sandy bottom',
     bathymetry=100,
     ssp=1500.0,
-    bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                    sound_speed=1700.0, shear_speed=400.0,
+    bottom=uacpy.BoundaryProperties(sound_speed=1700.0, shear_speed=400.0,
                                     density=1.9, attenuation=0.5,
                                     shear_attenuation=1.0),
 )
@@ -85,8 +84,7 @@ layered = uacpy.SeabedColumn(
                             attenuation=0.8, shear_speed=200.0,
                             shear_attenuation=0.5),
     ],
-    halfspace=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                       sound_speed=2000.0, density=2.2,
+    halfspace=uacpy.BoundaryProperties(sound_speed=2000.0, density=2.2,
                                        attenuation=0.1),
 )
 layered_env = uacpy.Environment(name='Continental shelf — layered sediment',
@@ -121,7 +119,6 @@ rd_bottom = uacpy.Bottom.from_halfspaces(
     sound_speed=np.array([1500, 1550, 1600, 1650, 1700, 1750]),
     density=np.array([1.2, 1.4, 1.5, 1.7, 1.8, 2.0]),
     attenuation=np.array([1.0, 0.8, 0.6, 0.5, 0.4, 0.3]),
-    acoustic_type='half-space',
 )
 
 # A 2-D water column too: warm inshore, cooler offshore, 35 PSU, through
@@ -175,24 +172,21 @@ inshore = uacpy.SeabedColumn(          # soft mud over clay
                                 density=1.2, attenuation=1.0),
             uacpy.SedimentLayer(thickness=15.0, sound_speed=1550.0,
                                 density=1.4, attenuation=0.8)],
-    halfspace=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                       sound_speed=1700.0, density=1.8,
+    halfspace=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.8,
                                        attenuation=0.2))
 midshelf = uacpy.SeabedColumn(         # mixed sediment
     layers=[uacpy.SedimentLayer(thickness=3.0, sound_speed=1580.0,
                                 density=1.5, attenuation=0.6),
             uacpy.SedimentLayer(thickness=12.0, sound_speed=1650.0,
                                 density=1.7, attenuation=0.4)],
-    halfspace=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                       sound_speed=1900.0, density=2.0,
+    halfspace=uacpy.BoundaryProperties(sound_speed=1900.0, density=2.0,
                                        attenuation=0.1))
 offshore = uacpy.SeabedColumn(         # hard sand over rock
     layers=[uacpy.SedimentLayer(thickness=2.0, sound_speed=1700.0,
                                 density=1.9, attenuation=0.3),
             uacpy.SedimentLayer(thickness=8.0, sound_speed=1850.0,
                                 density=2.1, attenuation=0.2)],
-    halfspace=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                       sound_speed=2200.0, density=2.5,
+    halfspace=uacpy.BoundaryProperties(sound_speed=2200.0, density=2.5,
                                        attenuation=0.05))
 
 rd_layered = uacpy.Bottom.from_columns([inshore, midshelf, offshore],

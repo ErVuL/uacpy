@@ -39,7 +39,7 @@ from uacpy.core.exceptions import (
 )
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.acoustics import band_level, sum_levels_dB
-from uacpy.core.units import knots_to_ms
+from uacpy.core.units import knots_to_mps
 from uacpy.acoustic_signal._results import ResultTuple
 
 
@@ -258,7 +258,7 @@ _RAIN_R3 = [0, 0.0335,  0.0277,  0.0251,  0.0277]
 
 # ── Component submodels (registry of swappable formulas) ────────────────────
 # Built-ins are the Canadian/DRDC composite (Tollefsen & Pecknold 2022;
-# DRDC-RDDC-2022-D051 "WenzCurves"). Each submodel takes the full parameter
+# DRDC-RDDC-2022-D051). Each submodel takes the full parameter
 # bundle and ignores what it does not need via **_. Returns dB re 1 µPa²/Hz —
 # the real (possibly sub-0-dB) spectral level at every band; -inf is reserved
 # for a source that is switched *off* (shipping/rain 'no', wind speed 0), which
@@ -309,7 +309,7 @@ def _wind_coates(frequencies, *, wind_speed_kn, **_):
     fk = _as_frequency_array(frequencies, "_wind_coates") / 1000.0
     if float(wind_speed_kn) == 0:
         return np.full(fk.shape, -np.inf, dtype=float)
-    w_ms = float(knots_to_ms(wind_speed_kn))
+    w_ms = float(knots_to_mps(wind_speed_kn))
     return (50.0 + 7.5 * np.sqrt(w_ms) + 20.0 * np.log10(fk)
             - 40.0 * np.log10(fk + 0.4))
 
@@ -317,9 +317,9 @@ def _wind_coates(frequencies, *, wind_speed_kn, **_):
 def _shipping_wenz(frequencies, *, shipping_level, water_depth, **_):
     """Shipping (Wenz 1962; DRDC §2.2 eq. 5-7)."""
     f = _as_frequency_array(frequencies, "_shipping_wenz")
-    # Explicitly two-way, not ``30 if deep else 65``: with a bare ``else`` an
-    # unrecognised string took the *shallow* branch here while the same string
-    # took the *deep* branch in ``wind_noise_level`` — opposite silent
+    # Explicitly two-way, not ``30 if deep else 65``: a bare ``else`` would
+    # send an unrecognised string to the *shallow* branch here while
+    # ``wind_noise_level`` sends it to the *deep* one — opposite silent
     # defaults for one typo in one module. Checked ahead of the 'no' short
     # circuit so the parameter is refused on every path.
     if water_depth == 'deep':
@@ -366,7 +366,7 @@ def _shipping_coates(frequencies, *, shipping_level, **_):
 
 def _turbulence_wenz(frequencies, **_):
     """Turbulence (DRDC §2.1): ``NL_turb = NL_t + m_t·log10(f_Hz)`` with
-    ``NL_t = 107 dB re µPa`` and ``m_t = −10 dB/octave``, i.e.
+    ``NL_t = 107 dB re 1 µPa²/Hz`` and ``m_t = −10 dB/octave``, i.e.
     ``−10/log10(2) = −33.2 dB/decade``. The slope is the primitive quantity —
     Wenz, Urick and Nichols & Bradley all cite −8 to −10 dB/octave — so it is
     written per octave and converted here.
@@ -553,13 +553,12 @@ def _is_builtin_submodel(fn) -> bool:
     ``lambda f, **k: ...`` indexing ``k['rain_rate']`` is a working submodel
     that reads the knob, and its signature says nothing about that.
     """
-    # Asked of the function, not of the registries. Membership was the
-    # obvious test and is wrong twice over: ``register_noise_model('wind',
-    # 'mine', my_fn)`` is the documented way to register your own submodel,
-    # which would put it
-    # back under a signature test it cannot pass; and ``fn in dict_values``
-    # runs the caller's ``__eq__``, so a callable whose ``__eq__`` returns
-    # an array crashed ``WenzNoise.__init__`` with a bare ValueError about
+    # Asked of the function, not of the registries, for two reasons:
+    # ``register_noise_model('wind', 'mine', my_fn)`` is the documented way
+    # to register your own submodel, which registry membership would put
+    # under a signature test it cannot pass; and ``fn in dict_values`` runs
+    # the caller's ``__eq__``, so a callable whose ``__eq__`` returns an
+    # array would crash ``WenzNoise.__init__`` with a bare ValueError about
     # an ambiguous truth value.
     return getattr(fn, '__module__', None) == __name__
 
@@ -576,8 +575,8 @@ def _consumes(fn, name: str) -> bool:
     everything, whatever its signature says. ``lambda f, **k:
     k['rain_rate']`` is a working submodel whose signature names nothing —
     and it is the spelling this package's own tests use — so judging it by
-    its signature produced a warning claiming a 26.8 dB difference did not
-    exist. Unprovable is not the same as false.
+    its signature would warn that a knob it reads (26.8 dB of difference,
+    measured) does nothing. Unprovable is not the same as false.
     """
     if not _is_builtin_submodel(fn):
         return True
@@ -594,10 +593,10 @@ def _warn_unused_environment(selected, chosen, names, label='WenzNoise'):
     """Warn for each environmental knob no selected submodel reads.
 
     ``water_depth='shallow'`` with ``wind_model='coates',
-    shipping_model='coates'`` was accepted, validated, and then had no
-    effect on any component: neither Coates formula carries a depth term,
-    and both swallowed the argument through ``**_``. The setting looked
-    applied and was not. Both are needed for the example — the default
+    shipping_model='coates'`` is accepted and validated and has no effect
+    on any component: neither Coates formula carries a depth term, and both
+    take the argument through ``**_``. Without the warning the setting
+    would look applied. Both are needed for the example — the default
     ``shipping_model='wenz'`` does read ``water_depth``, so switching the
     wind model alone still moves the total (measured 5.4 dB). Nothing here
     invents a depth dependence for a model that has none: it reports that
@@ -659,7 +658,7 @@ class WenzNoise(Exportable):
     thermal, and turbulence — into the total incoherent ambient spectrum.
     Each component is chosen via a ``*_model`` argument; ``None`` selects the
     default. The **defaults** are the Canadian/DRDC composite (Tollefsen &
-    Pecknold 2022; DRDC "WenzCurves"): ``shipping='wenz'``,
+    Pecknold 2022; DRDC-RDDC-2022-D051): ``shipping='wenz'``,
     ``wind='merklinger'``, ``rain='torres_costa'``, ``thermal='mellen'``,
     ``turbulence='wenz'`` (DRDC §2.1 eq. 4, ``107 − 33.2·log10(f_Hz)``).
     Built-in alternatives include the Coates/Stojanović (2007) ``'coates'``
@@ -688,7 +687,7 @@ class WenzNoise(Exportable):
         fetchers return and :func:`uacpy.sonar.chapman_harris_surface` takes.
         The submodels stated in m/s (Coates) convert inside. Keyword-only, so
         the unit is stated at every call site; a m/s reading converts with
-        ``uacpy.core.units.ms_to_knots``.
+        ``uacpy.core.units.mps_to_knots``.
     rain_rate : {'no', 'light', 'moderate', 'heavy', 'veryheavy'}
         Default ``'no'``.
     water_depth : {'deep', 'shallow'}

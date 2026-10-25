@@ -311,7 +311,13 @@ def report_band_grid_cost(env: Environment, kind: str,
     wavelengths) at its lowest, so a wide band — a pulse's -40 dB extent
     is ~40:1 — meshes metres of sponge at the finest ``dz``. Logged; a
     warning past :data:`ABSORBER_COST_NOTICE_POINTS` points when the
-    absorber holds most of them, naming what narrows it."""
+    absorber holds most of them, naming what narrows it. A pinned
+    ``zmax`` sizes the domain itself, so its cost is only logged."""
+    if knobs.zmax is not None:
+        log(f"RAM:{kind}: the band {freq_min:.4g}-{freq_max:.4g} Hz marches "
+            f"{grid.n_depth_points} depth points (dz={grid.dz:.4g} m, the "
+            f"pinned zmax={grid.zmax:.5g} m).")
+        return
     absorber = absorbing_layer_thickness(env, freq_min, knobs=knobs)
     share = min(1.0, absorber / float(grid.zmax))
     text = (

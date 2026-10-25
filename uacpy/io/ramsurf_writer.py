@@ -156,8 +156,8 @@ def write_ram_in(
           gets a fifth number ``1`` and the block is written last in each
           segment; the uacpy-patched binaries read both
           (``third_party/MODIFICATIONS.md``, *water-column attenuation*).
-          A deck without it is byte-identical to one written before the
-          block existed, so a stock binary still reads it.
+          A deck without it carries the stock four-number row 5 and no
+          block, so a stock binary reads it.
     surface : list of (range, depth), optional
         Surface profile (only used / required when ``kind='ramsurf'``;
         given with another kind it is not written, and a ``FallbackWarning``

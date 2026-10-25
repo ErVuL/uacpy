@@ -34,6 +34,28 @@ def test_class_to_lithology(monkeypatch, code, litho, phi):
         ('diesing', (0.0, -150.0))]
 
 
+def test_a_read_of_the_points_own_cell_gives_no_offset_notice(monkeypatch):
+    """The cell read is the one holding the point, however far its centre
+    (11.1 km here, past the 7.1 km projected half-diagonal of a 10 km cell):
+    no notice; max_distance_km still refuses by the distance."""
+    from uacpy.core.exceptions import ProvenanceWarning
+    from uacpy.tests.conftest import recorded_warnings
+    monkeypatch.setattr(diesing_local, '_class_code',
+                        lambda lat, lon: (2, (lat + 0.1, lon)))
+    monkeypatch.setattr(diesing_local, '_model',
+                        lambda: {'sx': 10000.0, 'sy': 10000.0})
+    with recorded_warnings() as caught:
+        sample = diesing_local.fetch_seafloor_lithology((60.0, 170.0))
+    assert not [w for w in caught if issubclass(w.category, ProvenanceWarning)]
+    assert sample.provenance.from_neighbour_cell is False
+    assert sample.provenance.offset_km == pytest.approx(11.1, abs=0.05)
+    with pytest.raises(DataFetchError, match='past max_distance_km=11'):
+        diesing_local.fetch_seafloor_lithology((60.0, 170.0),
+                                               max_distance_km=11.0)
+    diesing_local.fetch_seafloor_lithology((60.0, 170.0),
+                                           max_distance_km=11.2)
+
+
 def test_no_coverage_raises(monkeypatch):
     monkeypatch.setattr(diesing_local, '_class_code', lambda lat, lon: None)
     with pytest.raises(DataFetchError, match='deeper than 500 m'):

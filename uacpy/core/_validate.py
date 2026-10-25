@@ -47,6 +47,14 @@ UNIFORM_STEP_RTOL = 1e-6
 #: column, reflection_coeff and bubble_resonance share.
 DENSITY_UNITS_SUSPECT = 20.0
 
+#: The largest shear-to-compressional speed ratio of an isotropic solid,
+#: ``c_s/c_p < √3/2``: ``c_p² = (B + 4G/3)/ρ`` and ``c_s² = G/ρ`` (Garrett,
+#: *Understanding Acoustics*, §4.2.3 and Table 4.1), and a positive bulk
+#: modulus ``B`` (Poisson's ratio above −1, §4.2.3) keeps ``G/(B + 4G/3)``
+#: under 3/4. The bound the seabed carriers warn at and past which
+#: ``scholte_wave_speed`` has no root.
+MAX_SHEAR_TO_SOUND_SPEED = np.sqrt(3.0) / 2.0
+
 
 def _hint(hint: str) -> str:
     """Render an optional unit/context note appended after the rule clause.
@@ -143,6 +151,17 @@ def real_scalar_or_none(value) -> Optional[float]:
     if number.ndim != 0 or number.dtype.kind not in 'iuf':
         return None
     return float(number)
+
+
+def whole_number_or_none(value) -> Optional[int]:
+    """``value`` as an ``int`` when it is one finite whole real number (an
+    integer, or a float with no fraction), ``None`` otherwise — a bool, a
+    string, a sequence, NaN, 2.5 (:func:`real_scalar_or_none`); ``int()``
+    would truncate 2.5 to 2 in silence."""
+    number = real_scalar_or_none(value)
+    if number is None or not np.isfinite(number) or number != int(number):
+        return None
+    return int(number)
 
 
 def _holds_a_bool(values) -> bool:
@@ -301,6 +320,26 @@ def require_positive(values, label: str, *, hint: str = "") -> None:
         raise ConfigurationError(
             f"{label} must be positive, > 0{_hint(hint)}; "
             f"got {flat[bad]} at flat index {bad} of {flat.size} value(s)")
+
+
+def require_frequency_bins(values, label: str, *, who: str) -> None:
+    """Refuse a frequency list a result cannot index by: a value that is not
+    positive (:func:`require_positive`, in Hz, named ``label``) or one
+    frequency listed twice (named ``who``) — a duplicated bin is two
+    identical slices under one label, and every consumer that looks a
+    frequency up by value gets the first. Any order is accepted: the axis
+    indexes a result in the order given. The rule of a
+    :class:`~uacpy.core.source.Source`'s frequencies and of a model's
+    ``run(frequencies=...)``."""
+    require_positive(values, label, hint="Hz")
+    unique, counts = np.unique(np.asarray(values, dtype=float),
+                               return_counts=True)
+    if np.any(counts > 1):
+        raise ConfigurationError(
+            f"{who} lists {unique[counts > 1].tolist()} Hz more than once; "
+            f"each frequency is one result bin.",
+            remediation="Pass each frequency once "
+                        "(np.unique(frequencies) keeps them sorted).")
 
 
 #: m/s below which a sound speed reads as km/s: the slowest medium a model
@@ -992,3 +1031,34 @@ def water_property(value, at, *, name: str, who: str,
     if not isinstance(profile, WaterProfile):
         profile = water_pairs(profile, name=name, who=who)
     return profile(at)
+
+
+def water_point_values(*, who: str, **values) -> dict:
+    """The water properties of a formula with no evaluation depth
+    (``density``, ``ph_to_nbs``), each as a float64 array: a single value,
+    or an array of values — one per water point — the arrays all of one
+    shape and never broadcast against each other. With no depth to put a
+    profile on, ``(depth, value)`` pairs are not read: a two-column array is
+    values like any other, and a profile record is refused."""
+    # Deferred: core._water imports core._export, which imports this module.
+    from uacpy.core._water import WaterProfile
+    shapes = {}
+    for name, value in values.items():
+        if isinstance(value, WaterProfile):
+            raise ConfigurationError(
+                f"{who}: {name} is a profile on depths, and {who} has no "
+                f"depth to evaluate it at.",
+                remediation=f"Pass the {name} values at the water points, "
+                            f"or a single value.")
+        shapes[name] = water_shape(value, name=name, who=who)
+    arrays = {name: shape for name, shape in shapes.items() if shape != ()}
+    if len(set(arrays.values())) > 1:
+        listed = ', '.join(f"{name} {shape}" for name, shape in arrays.items())
+        raise ConfigurationError(
+            f"{who}: the water arrays have different shapes ({listed}); each "
+            f"array holds one value per water point, and arrays are never "
+            f"broadcast against each other.",
+            remediation="Pass the arrays at one shape, or a single value for "
+                        "a property that is the same at every point.")
+    return {name: np.asarray(value, dtype=float)
+            for name, value in values.items()}

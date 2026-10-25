@@ -77,7 +77,7 @@ def test_a_surface_carries_the_covariance_runs_identity(processor):
     # source level, phase reference or covariance metadata.
     from uacpy.core.run_settings import RunMode, RunSettings
     cov, rep, _ = _synthetic_mfp()
-    record = RunSettings(model='OASN', mode=RunMode.COVARIANCE,
+    record = RunSettings(model='OASN', run_mode=RunMode.COVARIANCE,
                          frequencies=np.array([200.0]),
                          source_depths=np.array([50.0]))
     cov = Covariance(covariance=cov.covariance, model='OASN',

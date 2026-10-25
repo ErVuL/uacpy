@@ -29,8 +29,7 @@ env = uacpy.Environment(
     bathymetry=200.0,
     ssp=uacpy.SoundSpeedProfile.from_pairs(
         [(0, 1525), (25, 1525), (60, 1490), (200, 1490)]),
-    bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                    sound_speed=1650.0, shear_speed=250.0,
+    bottom=uacpy.BoundaryProperties(sound_speed=1650.0, shear_speed=250.0,
                                     density=1.7, attenuation=0.4),
 )
 source = uacpy.Source(depths=15.0,        # in the mixed layer, above the thermocline

@@ -1,7 +1,6 @@
 """The engines' default factors hold their values, and the code that
 applies each one reads the name (measured through the public resolvers)."""
 import numpy as np
-import pytest
 
 import uacpy
 from uacpy.models.bellhop._plan import resolve_ray_box
@@ -17,11 +16,7 @@ from uacpy.models.sparc import _plan as sparc_plan
 def test_the_factors_hold_their_values():
     assert scooter_plan.SCOOTER_RMAX_FACTOR == 2.0
     assert sparc_plan.SPARC_RMAX_TIME_MARGIN == 1.2
-    assert sparc_plan.SPARC_WINDOW_TRAVEL_TIMES == 2.5
     assert sparc_plan.SPARC_C_HIGH_UNBOUNDED == 1.0e7
-    # on the auto window the default RMax is 4 x the farthest range
-    assert 1.0 + sparc_plan.SPARC_RMAX_TIME_MARGIN * \
-        sparc_plan.SPARC_WINDOW_TRAVEL_TIMES == pytest.approx(4.0)
     assert kraken_grid.KRAKEN_RMAX_NO_RANGE == 100_000.0
     assert BELLHOP_RAY_BOX_FACTOR == 1.2
     assert NO_RECEIVER_RANGE_FALLBACK == 10_000.0

@@ -38,6 +38,10 @@ class ScooterSettings(EngineSettings):
         The mesh points the deck asks for: one count for every medium, or
         one per medium, water first (``0``: the binary sizes that medium
         itself).
+    interp_ssp : str
+        The SSP interpolation the deck carries: the constructor's, or for
+        ``None`` ``'linear'``, the single-profile decks' rule
+        (:func:`~uacpy.io.oalib_writer.single_profile_ssp_interp`).
     mesh_reference_frequency : float
         The deck's header frequency ``freq0`` (Hz): AT checks the mesh
         floor at it, and ``scooter.f90:106-111`` scales the mesh of every
@@ -69,6 +73,7 @@ class ScooterSettings(EngineSettings):
     rmax_factor: float
     rmax_factor_origin: str
     n_mesh: Union[int, Tuple[int, ...]]
+    interp_ssp: str
     mesh_reference_frequency: float
     deck_max_frequency: float
     n_wavenumbers: int

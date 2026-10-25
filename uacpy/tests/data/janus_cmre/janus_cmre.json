@@ -31,15 +31,15 @@
    "bits": "0011001000010000000000101010010110100101101001011010010110000011",
    "janus_rx_bits": "0011001000010000000000101010010110100101101001011010010110000011",
    "janus_rx_crc_valid": true,
-   "pcm16_sha256": "85098302cc04cb8434c31634e798e4455d56715938470e7886644d2bd27591ec",
-   "how": "janus_modulate(bits, 48000) * 0.95 * 32767, rounded to int16, written as a mono 16-bit WAV (python wave), decoded by janus-rx --stream-fs 48000"
+   "pcm16_sha256": "d25c5b21567f72002a6f5d7b78c7cdc4a27b9767987ec7ec77153a16eac601c7",
+   "how": "janus_modulate(bits, sample_rate=48000, window='tukey') (chips tapered by the standard Tukey window, ratio 0.05) * 0.95 * 32767, rounded to int16, written as a mono 16-bit WAV (python wave), decoded by janus-rx --pset-file parameter_sets.csv --pset-id 1 --stream-driver wav --stream-fs 48000"
   },
   "B": {
    "bits": "0011101100010000000101010010001101000101011001111000100100100101",
    "janus_rx_bits": "0011101100010000000101010010001101000101011001111000100100100101",
    "janus_rx_crc_valid": true,
-   "pcm16_sha256": "725177ad95c365303da7b35ddf389be418fba56b2f4f96497f96af33c3d7df55",
-   "how": "janus_modulate(bits, 48000) * 0.95 * 32767, rounded to int16, written as a mono 16-bit WAV (python wave), decoded by janus-rx --stream-fs 48000"
+   "pcm16_sha256": "2c4f67139479fed1c612b667b614d3d7bafa21248fff5a845a6eda01948484be",
+   "how": "janus_modulate(bits, sample_rate=48000, window='tukey') (chips tapered by the standard Tukey window, ratio 0.05) * 0.95 * 32767, rounded to int16, written as a mono 16-bit WAV (python wave), decoded by janus-rx --pset-file parameter_sets.csv --pset-id 1 --stream-driver wav --stream-fs 48000"
   }
  }
 }

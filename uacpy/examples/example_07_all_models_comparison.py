@@ -18,7 +18,6 @@ compare_models(ncols=, contours=)
 """
 
 import os
-import warnings
 from pathlib import Path
 
 import numpy as np
@@ -50,8 +49,7 @@ env = uacpy.Environment(
         bathymetry[:, 0],
         sound_speed=np.array([1550, 1600, 1640, 1680, 1720]),
         density=np.array([1.4, 1.55, 1.7, 1.85, 2.0]),
-        attenuation=np.array([1.0, 0.8, 0.6, 0.5, 0.4]),
-        acoustic_type='half-space'),
+        attenuation=np.array([1.0, 0.8, 0.6, 0.5, 0.4])),
     absorption=uacpy.Thorp(),
 )
 print(f"  SSP {ssp_matrix.min():.1f}-{ssp_matrix.max():.1f} m/s, "
@@ -64,36 +62,21 @@ source = uacpy.Source(depths=50.0, frequencies=100.0)
 receiver = uacpy.Receiver(depths=np.linspace(5, 165, 30),
                           ranges=np.linspace(700, 8000, 37))
 
-# Kraken runs adiabatic here: each mode propagates independently, so the
-# range-dependent guide costs one mode solve per segment and no more.
-# OAST is the optional fifth: it needs the OASES binaries, and without them
-# the comparison runs on the other four.
+# TL computing: four models, OAST the optional fifth (needs the OASES binaries);
+# the notices of what each model reduces print as part of the output
 models = {'Bellhop': uacpy.Bellhop(backend='fortran'),
           'RAM': uacpy.RAM(),
           'Kraken': uacpy.Kraken(mode_coupling='adiabatic', n_segments=4),
           'Scooter': uacpy.Scooter()}
-# What each model reduces is the point of the comparison, so those notices
-# are printed as part of the output; any other warning is shown as usual.
-with warnings.catch_warnings(record=True) as caught:
-    fields = {name: model.run(env, source, receiver)
-              for name, model in models.items()}
-    try:
-        fields['OAST'] = uacpy.OAST().run(env, source, receiver)
-    except uacpy.ExecutableNotFoundError:
-        print("  OAST skipped: OASES executable not found "
-              "(./install.sh --oases yes)")
-for warning in caught:
-    if issubclass(warning.category, uacpy.FallbackWarning):
-        print(f"  reduced: {str(warning.message).splitlines()[0]}")
-    else:
-        warnings.showwarning(warning.message, warning.category,
-                             warning.filename, warning.lineno)
-# The receivers reach below the sloping seafloor. Bellhop returns NaN there;
-# RAM returns its PE field down to its absorbing layer, Kraken's deck carries
-# the sediment down to the deepest receiver, and
-# Scooter and OAST run on the guide flattened to 170 m, so each returns values
-# below it. Every field is cut at env's seafloor, so the numbers below compare
-# water with water.
+fields = {name: model.run(env, source, receiver)
+          for name, model in models.items()}
+try:
+    fields['OAST'] = uacpy.OAST().run(env, source, receiver)
+except uacpy.ExecutableNotFoundError:
+    print("  OAST skipped: OASES executable not found "
+          "(./install.sh --oases yes)")
+# Every field cut at env's seafloor (each model fills below it differently),
+# so the numbers below compare water with water
 fields = {name: field.mask_below_seafloor(env)
           for name, field in fields.items()}
 for name, field in fields.items():

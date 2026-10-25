@@ -2,7 +2,8 @@
 
 Whether a grid is uniform is :func:`uacpy.core._validate.equally_spaced`;
 ``reject_unknown_kwargs`` refuses a keyword the writer does not take
-rather than dropping it silently; ``_collapsed_pair_index`` locates the
+rather than dropping it silently; ``launch_angle_limits`` reads the
+two-value Bellhop launch-angle line; ``_collapsed_pair_index`` locates the
 collapsed entry in a boundary or reflection table.
 """
 
@@ -25,6 +26,30 @@ def reject_unknown_kwargs(writer: str, kwargs: dict, known) -> None:
             remediation=f"Drop them, or check they belong to this writer's "
                         f"program; it reads {sorted(known)}.",
         )
+
+
+
+def launch_angle_limits(who: str, launch_angles_deg) -> tuple:
+    """``(min_deg, max_deg)`` as floats from a Bellhop launch-angle pair.
+
+    The deck line holds two values ended by '/' (angleMod.f90:58), so a
+    sequence of another length, or entries that are not numbers, is
+    refused. ``who`` names the caller in the message — the deck writer and
+    the Bellhop model share this check.
+    """
+    if (not isinstance(launch_angles_deg, (tuple, list, np.ndarray))
+            or len(launch_angles_deg) != 2):
+        raise ConfigurationError(
+            f"{who}(launch_angles_deg={launch_angles_deg!r}) must be a "
+            f"2-element sequence (min_deg, max_deg) of launch-angle limits."
+        )
+    try:
+        return float(launch_angles_deg[0]), float(launch_angles_deg[1])
+    except (TypeError, ValueError):
+        raise ConfigurationError(
+            f"{who}(launch_angles_deg={launch_angles_deg!r}) entries must be "
+            f"numbers (min_deg, max_deg) of launch-angle limits."
+        ) from None
 
 
 def _collapsed_pair_index(written, *, raw=None, min_step=None):

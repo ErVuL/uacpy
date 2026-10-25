@@ -10,7 +10,7 @@ from uacpy.core.results import Modes
 from uacpy.core.run_settings import RunMode
 from uacpy.core import Environment, Source, Receiver
 from uacpy.core.absorption import Thorp
-from uacpy.models.ram import collins as ram_collins
+from uacpy.models.ram import _collins as ram_collins
 
 pytestmark = pytest.mark.requires_binary
 
@@ -135,9 +135,11 @@ class TestVolumeAttenuation:
             self, shallow_env, shallow_env_thorp):
         """Every RAM backend applies ``env.absorption`` through a water
         block in dB per wavelength (ram.md §3). At 10 kHz Thorp is
-        ``absorption_thorp(f)/1000 · c/f`` per wavelength, the block sits at
-        absolute depths inside the domain, and a lossless env or a zero
-        constant writes no block. Deck-level — no binary runs."""
+        ``absorption_thorp(f)/1000 · c/f`` per wavelength, the block runs at
+        absolute depths from the surface to the seafloor (no row below it
+        reads the water value, ``ramgeo1.5.f:256-268``; ``zread`` holds the
+        last one to the floor), and a lossless env or a zero constant writes
+        no block. Deck-level — no binary runs."""
         from uacpy.models import RAM
         from uacpy.core.absorption import ConstantAbsorption
         from uacpy.core.acoustics.attenuation import absorption_thorp
@@ -148,7 +150,7 @@ class TestVolumeAttenuation:
                                         knobs=m._knob_record())[0]
         block = seg['water_attn']
         expected = float(absorption_thorp(10000.0)) / 1000.0 * 1500.0 / 10000.0
-        assert block[0][0] == 0.0 and block[-1][0] == 200.0
+        assert block[0][0] == 0.0 and block[-1][0] == 100.0
         assert all(abs(v - expected) < 1e-12 * expected for _, v in block)
         assert 'water_attn' not in ram_collins.collins_range_segments(
             shallow_env, 'ramgeo', 200.0, 10000.0, knobs=m._knob_record())[0]

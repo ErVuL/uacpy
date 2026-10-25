@@ -53,8 +53,9 @@ def norm_dB(power) -> np.ndarray:
         return 10.0 * np.log10(np.maximum(p, peak * 1e-12) / peak)
 
 
-def beampattern(positions, angles, *, steer_deg=0.0, weights=None):
-    """Response in dB of a beamformer steered to ``steer_deg``.
+def beam_power(positions, angles, *, steer_deg=0.0, weights=None):
+    """Power of a beamformer steered to ``steer_deg``, scanned over
+    ``angles`` (linear; ``norm_dB`` gives the beampattern in dB).
 
     A single plane wave from ``steer_deg`` is a rank-one covariance
     ``R = a a^H``, so the conventional beamformer scanned across ``angles``
@@ -65,7 +66,7 @@ def beampattern(positions, angles, *, steer_deg=0.0, weights=None):
     e = steering_vectors(positions, angles, FREQ, C)
     if weights is not None:
         e = e * weights
-    return norm_dB(bartlett(R, e))
+    return bartlett(R, e)
 
 
 def width_3db(angles, pattern_dB, *, steer_deg=0.0) -> float:
@@ -187,10 +188,10 @@ def grating_lobes():
     spacings = [(0.5, 16), (1.0, 8), (2.0, 4)]
     for d_over_lambda, n in spacings:
         positions = line_array(n, d_over_lambda * LAMBDA)
-        pattern = beampattern(positions, angles)
-        axes[0].plot(angles, pattern, lw=1.4,
-                     label=f'd = {d_over_lambda:g}λ, N = {n}  '
-                           f'(−3 dB: {width_3db(angles, pattern):.1f}°)')
+        power = beam_power(positions, angles)
+        plot_beam_power(angles, power, ax=axes[0], lw=1.4,
+                        label=f'd = {d_over_lambda:g}λ, N = {n}  (−3 dB: '
+                              f'{width_3db(angles, norm_dB(power)):.1f}°)')
     axes[0].set_title('Same aperture (Nd = 8λ), three element spacings — '
                       'broadside', fontweight='bold', fontsize=10)
     axes[0].set_xlabel('Angle from broadside (deg)')
@@ -218,12 +219,12 @@ def grating_lobes():
     steer = 45.0
     for d_over_lambda in (0.5, 0.75, 1.0):
         positions = line_array(16, d_over_lambda * LAMBDA)
-        pattern = beampattern(positions, angles, steer_deg=steer)
         alias = np.sin(np.deg2rad(steer)) - 1.0 / d_over_lambda
         tag = ('no alias in view' if abs(alias) > 1.0
                else f'alias at {np.rad2deg(np.arcsin(alias)):.0f}°')
-        axes[2].plot(angles, pattern, lw=1.4,
-                     label=f'd = {d_over_lambda:g}λ  ({tag})')
+        plot_beam_power(angles, beam_power(positions, angles, steer_deg=steer),
+                        ax=axes[2], lw=1.4,
+                        label=f'd = {d_over_lambda:g}λ  ({tag})')
     axes[2].axvline(steer, color='k', ls='--', lw=0.9, alpha=0.6)
     axes[2].set_title('N = 16 steered to +45° — the aliases move with the beam',
                       fontweight='bold', fontsize=10)
@@ -254,12 +255,13 @@ def beampattern_anatomy():
     fig, (ax_l, ax_r) = plt.subplots(1, 2, figsize=(9.0, 4.2))
 
     positions = line_array(16, LAMBDA / 2)
-    pattern = beampattern(positions, angles)
+    power = beam_power(positions, angles)
+    pattern = norm_dB(power)
     width = width_3db(angles, pattern)
     psl = peak_sidelobe_dB(angles, pattern)
     null = np.rad2deg(np.arcsin(LAMBDA / (16 * LAMBDA / 2)))
 
-    ax_l.plot(angles, pattern, lw=1.5, color='C0')
+    plot_beam_power(angles, power, ax=ax_l, lw=1.5, color='C0')
     ax_l.axhline(-3.0, color='0.5', ls=':', lw=0.9)
     ax_l.annotate(f'−3 dB width {width:.2f}°',
                   xy=(width / 2, -3.0), xytext=(28.0, -8.0), fontsize=8,
@@ -275,10 +277,10 @@ def beampattern_anatomy():
 
     for n in (8, 16, 32):
         positions = line_array(n, LAMBDA / 2)
-        pattern = beampattern(positions, angles)
-        ax_r.plot(angles, pattern, lw=1.4,
-                  label=f'N = {n:2d}, Nd = {n / 2:.0f}λ  '
-                        f'(−3 dB: {width_3db(angles, pattern):5.2f}°)')
+        power = beam_power(positions, angles)
+        plot_beam_power(angles, power, ax=ax_r, lw=1.4,
+                        label=f'N = {n:2d}, Nd = {n / 2:.0f}λ  (−3 dB: '
+                              f'{width_3db(angles, norm_dB(power)):5.2f}°)')
     ax_r.set_title('Doubling the aperture halves the mainlobe',
                    fontweight='bold', fontsize=10)
     ax_r.legend(fontsize=8, loc='lower right')
@@ -316,7 +318,8 @@ def shading():
     rows = []
     for (label, window), colour in zip(tapers, ('C0', 'C1', 'C2')):
         weights = None if window is None else shading_taper(n, window)
-        pattern = beampattern(positions, angles, weights=weights)
+        power = beam_power(positions, angles, weights=weights)
+        pattern = norm_dB(power)
         width = width_3db(angles, pattern)
         psl = peak_sidelobe_dB(angles, pattern)
         w = np.ones(n) if weights is None else weights
@@ -325,9 +328,9 @@ def shading():
 
         ax_w.plot(np.arange(n), w, 'o-', ms=3, lw=1.2, color=colour,
                   label=label)
-        for ax in (ax_zoom, ax_full):
-            ax.plot(angles, pattern, lw=1.4, color=colour,
-                    label=f'{label}  ({width:.2f}°, {psl:.1f} dB)')
+        plot_beam_power(angles, power, ax=ax_zoom, lw=1.4, color=colour)
+        plot_beam_power(angles, power, ax=ax_full, lw=1.4, color=colour,
+                        label=f'{label}  ({width:.2f}°, {psl:.1f} dB)')
 
     ax_w.set_xlabel('Element index')
     ax_w.set_ylabel('Weight')

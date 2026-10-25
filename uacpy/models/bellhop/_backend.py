@@ -166,7 +166,7 @@ def record_cuda_without_a_device() -> bool:
     return first
 
 
-def build_command(exe, base_name: str, *, backend, dimensionality,
+def build_command(exe, base_name: str, *, backend, dimension,
                   memory_bytes: Optional[int] = None) -> list:
     """Build the argv used to launch the binary.
 
@@ -179,7 +179,7 @@ def build_command(exe, base_name: str, *, backend, dimensionality,
     the pool supplies the parallelism.
     """
     if backend in ('cuda', 'cxx'):
-        cmd = [str(exe), f'--{dimensionality}']
+        cmd = [str(exe), f'--{dimension}']
         if backend == 'cxx' and _launch_single_threaded():
             cmd.append('-1')
         if memory_bytes is not None:
@@ -251,11 +251,12 @@ def warn_on_engine_stdout_warnings(stdout: str, *, model_name,
              if _BHC_DIAGNOSTIC_LINE.match(line.strip())]
     if not lines:
         return
-    joined = "\n  ".join(dict.fromkeys(lines))
+    distinct = list(dict.fromkeys(lines))
+    joined = "\n  ".join(distinct)
     remedy = (f"\n{ray_storage_remedy}" if ray_storage_remedy and any(
         line.startswith('BHC_WARN_ONERAY_OUTOFMEMORY') for line in lines)
         else '')
     warnings.warn(
-        f"{model_name} ({backend}) reported {len(lines)} "
-        f"non-fatal warning(s):\n  {joined}{remedy}",
+        f"{model_name} ({backend}) reported {len(distinct)} "
+        f"non-fatal diagnostic(s):\n  {joined}{remedy}",
         IOWarning, skip_file_prefixes=USER_FRAME_SKIP)

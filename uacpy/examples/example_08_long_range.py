@@ -29,8 +29,7 @@ env = uacpy.Environment(
     name="Deep ocean — long-range SOFAR",
     bathymetry=5500.0,
     ssp=uacpy.SoundSpeedProfile.from_munk(5500.0),
-    bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                    sound_speed=3000.0,   # hard abyssal plain
+    bottom=uacpy.BoundaryProperties(sound_speed=3000.0,   # hard abyssal plain
                                     density=2.2,
                                     attenuation=0.05),    # and low-loss
 )

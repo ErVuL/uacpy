@@ -531,7 +531,7 @@ SOURCES: Dict[str, DataSource] = {
         id='pelagic',
         name='Pelagic sediment model (depth/latitude classifier)',
         used_for='sediment (global open-ocean fallback, modelled)',
-        license='Public domain (first-principles model)',
+        license='Public domain (empirical model)',
         attribution='Open-ocean sediment: pelagic depth/latitude model '
                     '(after Diesing 2020 / Berger 1974)',
         citation='Diesing, M. (2020). Deep-sea sediments of the global ocean. '

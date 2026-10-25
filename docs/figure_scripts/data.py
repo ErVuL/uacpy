@@ -197,7 +197,7 @@ def sea_ice():
     fig, axes = plt.subplots(1, 2, figsize=(10.0, 4.0))
     for ax, month, label in ((axes[0], 3, 'March — winter maximum'),
                              (axes[1], 9, 'September — summer minimum')):
-        uacpy.data.sea_ice_grid(month, hemi='N').plot(
+        uacpy.data.fetch_sea_ice_grid(month, hemi='N').plot(
             transect=fram, ax=ax, title=label)
     fig.suptitle('NSIDC sea-ice concentration climatology — Fram Strait',
                  fontweight='bold', fontsize=13)

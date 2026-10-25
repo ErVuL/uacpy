@@ -55,12 +55,21 @@ from uacpy.core.results._superposition import _stack_fields
 __all__ = ["free_field", "lloyd_mirror", "ideal_waveguide", "pekeris",
            "pekeris_modes"]
 
+
+def __dir__():
+    # The public names plus the module's dunders: the helpers imported at
+    # module level stay out, as on the package facades.
+    return sorted(set(__all__) | {n for n in globals() if n.startswith('__')})
+
+
 # Evanescent modes kept by the ideal-waveguide sum: every mode whose
 # exp(-|k_rm| r) at the nearest nonzero receiver range is above this.
 _EVANESCENT_FLOOR = 1e-12
-# Hard cap on the ideal-waveguide mode count, reached only for receivers
-# much closer to the source than a water depth.
-_MAX_MODES = 20000
+# Mode x range (or mode x depth) elements the ideal-waveguide sum evaluates
+# at once: the sum keeps every mode it needs and adds them block by block,
+# so each temporary stays near 64 MB of complex128 whatever the mode count
+# (uacpy guidance).
+_MODE_BLOCK_ELEMENTS = 2 ** 22
 
 
 def _check_source(source, who):
@@ -106,6 +115,15 @@ def _isovelocity_water(env, who):
             f"{who}: the closed form has a flat surface at z = 0; this "
             f"Environment carries altimetry up to "
             f"{float(np.max(np.abs(env.altimetry.heights))):.3g} m.")
+    # The closed forms' boundaries are smooth, so an interface roughness is
+    # refused rather than left out of the answer.
+    for where, roughness in (('surface', surface.roughness),
+                             ('seabed', np.max(env.bottom.halfspace_roughness))):
+        if roughness:
+            raise ConfigurationError(
+                f"{who}: the closed form has smooth boundaries; this "
+                f"Environment carries a {where} roughness of "
+                f"{float(roughness):.6g} m. Set it to 0.")
     return float(c.flat[0]), float(env.water_density)
 
 
@@ -214,7 +232,9 @@ def ideal_waveguide(env, source, receiver):
     ``m pi / D`` (pressure-release). The sum keeps every propagating mode
     and the evanescent ones still above ``1e-12`` at the nearest nonzero
     receiver range, so it is the full field there, not only its far-field
-    part.
+    part. It adds the modes block by block, so its memory stays bounded
+    however many modes that is (``k D / pi`` propagating ones: 40 000 for
+    2 km of water at 15 kHz).
 
     At a mode's cutoff frequency, ``f = (m - 1/2) c / 2D`` (rigid) or
     ``m c / 2D`` (pressure-release), that mode has ``k_r = 0``: the lossless
@@ -229,7 +249,8 @@ def ideal_waveguide(env, source, receiver):
     Parameters
     ----------
     env : Environment
-        Flat, isovelocity, lossless, rigid or vacuum bottom.
+        Flat, isovelocity, lossless, rigid or vacuum bottom; both boundaries
+        smooth (a non-zero ``roughness`` is refused).
     source : Source
         Point source(s) in the water; several depths give one
         Field over a leading ``source_depth`` axis.
@@ -257,27 +278,40 @@ def ideal_waveguide(env, source, receiver):
     offset = 0.5 if kind == 'rigid' else 0.0
     r_near = r[r > 0].min() if (r > 0).any() else np.inf
 
-    def wavenumbers(f):
-        """``(k_z, k_r)`` of the modes the sum keeps at ``f``."""
+    def mode_counts(f):
+        """``(n_prop, n)``: the propagating modes at ``f`` and the modes
+        the sum keeps, propagating and evanescent."""
         k = 2 * np.pi * f / c
         n_prop = int(np.floor(k * depth / np.pi + offset))
         # Evanescent |k_r| ~ k_z beyond cutoff: keep k_z r_near <= -ln(floor).
         n_evan = (int(np.ceil(-np.log(_EVANESCENT_FLOOR) * depth
                               / (np.pi * r_near))) + 1
                   if np.isfinite(r_near) else 0)
-        n = min(n_prop + n_evan, _MAX_MODES)
-        kz = (np.arange(1, n + 1) - offset) * np.pi / depth
+        return n_prop, n_prop + n_evan
+
+    def wavenumbers(f, modes):
+        """``(k_z, k_r)`` of the mode numbers ``modes`` (1-based) at ``f``."""
+        k = 2 * np.pi * f / c
+        kz = (modes - offset) * np.pi / depth
         kr = np.sqrt((k ** 2 - kz ** 2).astype(complex))
         kr = np.where(kr.imag < 0, -kr, kr)             # decaying branch
         return kz, kr
 
+    block = max(1, _MODE_BLOCK_ELEMENTS // max(r.size, z.size, 1))
+
     def pressure(zs, f):
-        kz, kr = wavenumbers(f)
+        n = mode_counts(f)[1]
         amp = np.sqrt(2 * rho / depth)
-        psi_z = amp * np.sin(np.outer(z, kz))
-        psi_s = amp * np.sin(kz * zs)
-        p = modal_field(kr, psi_s, psi_z, r, source_density=rho,
-                        form='hankel')
+        p = np.zeros((z.size, r.size), dtype=complex)
+        for first in range(1, n + 1, block):
+            kz, kr = wavenumbers(f, np.arange(first, min(first + block,
+                                                         n + 1)))
+            psi_z = amp * np.sin(np.outer(z, kz))
+            psi_s = amp * np.sin(kz * zs)
+            p += modal_field(kr, psi_s, psi_z, r, source_density=rho,
+                             form='hankel')
+        # modal_field's no-data marker at r <= 0, also when no mode is kept.
+        p[:, r <= 0.0] = np.nan
         p[z > depth, :] = np.nan
         return p
 
@@ -289,7 +323,11 @@ def ideal_waveguide(env, source, receiver):
     r_max = float(r.max()) if r.size else 0.0
     resonant = []
     for f in np.atleast_1d(np.asarray(source.frequencies, dtype=float)):
-        kr = wavenumbers(float(f))[1]
+        n_prop, n = mode_counts(float(f))
+        # The smallest |k_r| of the kept modes is the last propagating
+        # mode's or the first evanescent one's.
+        kr = wavenumbers(float(f), np.arange(max(n_prop, 1),
+                                             min(n_prop + 1, n) + 1))[1]
         if r_max > 0.0 and kr.size and np.min(np.abs(kr)) * r_max < 1.0:
             resonant.append(float(f))
     if resonant:
@@ -378,21 +416,26 @@ def pekeris(env, source, receiver):
     Water ``sin(k_z z)``, bottom ``sin(k_z D) exp(-gamma (z - D))``, the
     eigenvalues from continuity of pressure and of ``(1/rho) dp/dz`` at the
     seabed. Only the trapped modes — the residues of the wavenumber
-    integral — are summed; the branch-line integral around ``k_r = k_1``
-    (the continuous spectrum, JKPS Fig. 2.26) is omitted, so the field is
+    integral — are summed; the branch-line integral around the bottom
+    wavenumber ``k_r = ω/c_b`` (``k1`` here, JKPS's ``k₂``: the continuous
+    spectrum, JKPS §2.4.5, Fig. 2.26) is omitted, so the field is
     exact only where that part has decayed — tens of water depths out when
     the bottom is lossless, because the near-cutoff leaky modes decay
-    slowly. Against Scooter with ``c_high=1e9`` on 100 m of water over a
-    lossless 1700 m/s, 1.5 g/cm³ bottom at 100 Hz, the median level
-    difference over depth is 2.4 dB at 0.5 km, 0.95 dB at 1 km, 0.57 dB at
-    2 km and at most 0.05 dB from 5 km out. The modes themselves are
+    slowly. Against Scooter with ``c_high=1e9`` on 100 m of water
+    (1500 m/s, the package's 1.027 g/cm³) over a lossless 1700 m/s,
+    1.5 g/cm³ bottom at 100 Hz, a source at 25 m and receivers every 2 m
+    from 2 to 98 m, the median level difference over depth is 2.1 dB at
+    0.5 km, 0.55 dB at 1 km, 0.62 dB at 2 km and at most 0.06 dB at 5, 7.5
+    and 10 km (measured); the near-range figures move with the geometry — a
+    source at 50 m gives 1.2, 0.71 and 0.40 dB. The modes themselves are
     :func:`pekeris_modes`.
 
     Parameters
     ----------
     env : Environment
         Flat, isovelocity, lossless water over a half-space bottom with
-        ``sound_speed`` above the water's and ``attenuation`` 0.
+        ``sound_speed`` above the water's and ``attenuation`` 0; both
+        boundaries smooth (a non-zero ``roughness`` is refused).
     source : Source
         Point source(s) in the water; several depths give one
         Field over a leading ``source_depth`` axis.
@@ -443,7 +486,7 @@ def pekeris_modes(env, frequency, *, depths=None):
     ----------
     env : Environment
         As :func:`pekeris`: flat, isovelocity, lossless water over a faster,
-        lossless fluid half-space.
+        lossless fluid half-space, both boundaries smooth.
     frequency : float
         Frequency (Hz).
     depths : array_like, optional

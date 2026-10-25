@@ -5,6 +5,7 @@ import dataclasses
 from dataclasses import dataclass
 from types import MappingProxyType
 from pathlib import Path
+from collections.abc import Mapping
 from typing import Dict, Optional, Tuple, Union
 
 import numpy as np
@@ -16,21 +17,25 @@ from uacpy.models._spec import ModelSpec
 from uacpy.core.run_settings import EngineSettings, OutputSpec, RunMode
 from uacpy.core.results import PhaseReference, ReflectionCoefficient
 from uacpy.core.exceptions import (
-    ConfigurationError, UnsupportedFeatureError, ValidityWarning,
+    ConfigurationError, FallbackWarning, UnsupportedFeatureError,
+    ValidityWarning,
 )
 from uacpy.io.oases_writer import (
     OASR_DEFAULT_ANGLES_DEG, REFL_TYPE_TO_OPTION, oases_frequency_sweep,
     refuse_boundaries_without_deck_spelling, write_oasr_input,
+    check_oasr_deck_inputs, roughness_entry_parts,
+    check_oasr_reflection_type,
 )
 from uacpy.io.oases_reader import read_oasr_reflection_coefficients
 from uacpy.models.base import DEFAULT_RUN_TIMEOUT, _host_options
-from uacpy.models.oases._common import (
+from uacpy.models.oases._programs import (
     _OASES_TRAITS, _SCTOUT_BARE_FORT46, _oases_binary,
 )
 from uacpy.models.oases._base import OASES
 from uacpy.core.engine_defaults import OASR_ANGLE_TYPE, OASR_REFLECTION_TYPE
 from uacpy.models._extract import attach_output_paths
 from uacpy.models._launch import require_output
+from uacpy.models._notices import message_notice
 
 
 def default_grazing_angles() -> np.ndarray:
@@ -115,8 +120,9 @@ def _zero_reflection_reason(reflection_type: str) -> Optional[str]:
         return ("the incident medium at the seabed is the water column, "
                 "a fluid, which carries no SV wave (oasr.tex:143-145)")
     if reflection_type == 'P-Slow':
-        return ("it is the Biot slow wave and needs a poro-elastic "
-                "medium, which no uacpy carrier expresses")
+        return ("it is the Biot slow-wave coefficient, \"Only allowed for "
+                "Biot layers\" (oasr.tex:132-134), and no uacpy carrier "
+                "expresses a poro-elastic medium")
     return None
 
 
@@ -134,10 +140,13 @@ def _resolve_reflection_type(options, reflection_type) -> str:
     independent ``transmit`` flag, and ``oasjun21.f:80-84`` then picks
     ``trcoef(iparm)`` over ``rfcoef(iparm)``. So ``'N T t'`` is a P-wave
     *transmission* run, not a contradiction: ``'t'`` decides which of the
-    two tables is read, and among the parameter letters the last one in
-    the line wins, because each occurrence overwrites ``IPARM``. With
-    ``'t'``, the P-SV parameter ``'S'`` is ``'P-SV transmission'``, any
-    other ``'transmission'``.
+    two tables is read. GETOPT skips a parameter letter it has already
+    met (``IF (IOUT(n).GT.0) GO TO 50``, ``unoasr21.f:351``, ``:359``,
+    ``:367``) and STOPs on two different ones (``ONLY ONE FIELD PARAMETER
+    ALLOWED``, ``:429``), a line the writer refuses
+    (:func:`~uacpy.io.oases_writer.check_oasr_deck_inputs`); a line with
+    none takes P-P (``:430-432``). With ``'t'``, the P-SV parameter ``'S'``
+    is ``'P-SV transmission'``, any other ``'transmission'``.
     """
     if options is None:
         return reflection_type or OASR_REFLECTION_TYPE
@@ -152,58 +161,49 @@ def _resolve_reflection_type(options, reflection_type) -> str:
     return seen[-1] if seen else OASR_REFLECTION_TYPE
 
 
-def _reject_shear_reflection_types(options, reflection_type) -> None:
-    """Refuse the two reflection types that are identically zero here.
-
-    OASR reflects off the seabed, so the incident medium is the water
-    column — a fluid, which carries no shear. `oasr.tex:143-145` defines
-    option ``'S'`` as "the P-SV wave reflection coefficient"; with no SV
-    wave possible in the incident medium that coefficient is zero for
-    **every** environment uacpy can express, and OASES duly writes a
-    column of zeros to the ``.rco``. Measured: `max|R| = 0.000000` for
-    ``'P-SV'`` against `0.999947` for the default, with an elastic ice
-    canopy on the surface making no difference — the canopy is not the
-    incident medium at the seabed.
-
-    ``'P-Slow'`` (option ``'B'``) is the Biot slow wave and needs a
-    poro-elastic medium; no uacpy carrier expresses one.
-
-    Raised rather than warned: there is no configuration in which either
-    returns a usable number, so a warning would leave the caller holding
-    an all-zero array that looks like a computed result. A raw
-    ``options`` line selecting one is warned about instead
-    (:func:`_warn_zero_reflection_options`).
-    """
-    if reflection_type is None:
-        return
-    rt = _resolve_reflection_type(options, reflection_type)
-    why = _zero_reflection_reason(rt)
-    if why is not None:
+def _reject_biot_reflection_type(reflection_type) -> None:
+    """Refuse ``reflection_type='P-Slow'``: option ``'B'`` "replaces the
+    default P-P wave reflection or transmission coefficient by the P-Slow
+    wave coefficient. Only allowed for Biot layers" (``oasr.tex:132-134``),
+    and no uacpy carrier expresses a Biot (poro-elastic) layer —
+    ``SedimentLayer`` and ``BoundaryProperties`` carry no porosity,
+    permeability, tortuosity, frame moduli or pore-fluid modulus. A raw
+    ``options`` line carrying ``'B'`` is written verbatim, with the warning
+    of :func:`_warn_zero_reflection`."""
+    if reflection_type == 'P-Slow':
         raise UnsupportedFeatureError(
             'OASR',
-            f"reflection_type={rt!r} — {why}, so OASES returns a column "
-            f"of zeros rather than a coefficient. Use "
-            f"reflection_type='P-P' (the default) or 'transmission'",
+            f"reflection_type='P-Slow' — {_zero_reflection_reason('P-Slow')}. "
+            f"Use reflection_type='P-P' (the default), 'transmission', "
+            f"'P-SV transmission' or 'P-SV'",
         )
 
 
-def _warn_zero_reflection_options(options, reflection_type) -> None:
-    """Warn once, at construction, when a raw ``options`` line selects a
-    reflection type that returns a column of zeros
-    (:func:`_reject_shear_reflection_types` says why).
+def _warn_zero_reflection(options, reflection_type) -> None:
+    """Warn, at construction, when the deck computes a coefficient that is a
+    column of zeros (:func:`_zero_reflection_reason`), whichever spelling
+    asks for it: ``reflection_type='P-SV'``, or a raw ``options`` line
+    selecting P-SV or P-Slow (the line is written verbatim).
 
-    Reached via the raw ``options=`` escape hatch, which is documented
-    as written verbatim. Warn rather than raise so the override stays an
-    override — but the zeros are just as useless here."""
-    if reflection_type is not None:
-        return
+    OASR reflects off the seabed, so the incident medium is the water
+    column — a fluid, which carries no shear. ``oasr.tex:143-145`` defines
+    option ``'S'`` as "the P-SV wave reflection coefficient"; with no SV
+    wave possible in the incident medium that coefficient is zero for every
+    environment uacpy can express, and OASES writes a column of zeros to
+    the ``.rco``. Measured: ``max|R| = 0.000000`` for ``'P-SV'`` against
+    ``0.999947`` for the default, with an elastic ice canopy on the surface
+    making no difference — the canopy is not the incident medium at the
+    seabed. The engine computes the coefficient, so the run goes ahead and
+    the warning says what the zeros are."""
     rt = _resolve_reflection_type(options, reflection_type)
     why = _zero_reflection_reason(rt)
     if why is None:
         return
+    asked = (f"options={options!r}" if options is not None
+             else f"reflection_type={reflection_type!r}")
     warnings.warn(
-        f"OASR(options={options!r}) selects {rt}, which returns a "
-        f"column of zeros: {why}. The deck is written as given.",
+        f"OASR({asked}) selects {rt}, which returns a column of zeros: "
+        f"{why}. The deck is written as asked.",
         ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP,
     )
 
@@ -230,16 +230,75 @@ def _reject_slowness_sampling(options) -> None:
     )
 
 
+def _interface_roughness_entries(interface_roughness) -> Optional[list]:
+    """``OASR(interface_roughness=)`` as the list of per-interface entries
+    the deck writer reads (:func:`~uacpy.io.oases_writer._make_roughness_tail`),
+    index 0 first: ``None`` or an empty one stays ``None`` (every interface
+    takes the environment's roughness); a ``{index: entry}`` mapping
+    becomes a list with ``None`` at each index it does not name; any other
+    sequence, a numpy array included, becomes a list of its entries. A
+    mapping key that is not a whole number >= 0 is refused."""
+    if interface_roughness is None:
+        return None
+    if isinstance(interface_roughness, Mapping):
+        keys = list(interface_roughness)
+        bad = [k for k in keys
+               if isinstance(k, bool) or not isinstance(k, (int, np.integer))
+               or int(k) < 0]
+        if bad:
+            raise ConfigurationError(
+                f"OASR(interface_roughness=...) maps {bad!r}, but a mapping's "
+                f"keys are interface indices: whole numbers >= 0, 0 the "
+                f"water half-space record and 1 the water/seabed interface.",
+                remediation="Key each entry by its interface index, or pass "
+                            "a list ordered top → bottom.")
+        if not keys:
+            return None
+        return [interface_roughness.get(i) for i in range(max(keys) + 1)]
+    entries = list(interface_roughness)
+    return entries or None
+
+
+def _unread_spectral_exponent_notice(interface_roughness):
+    """The notice that the spectral exponents M given in
+    ``interface_roughness`` are not used, or ``None`` when no entry gives
+    one. OASR's roughness spectrum is OASES' Gaussian, ``P(η) = √(2π) CL
+    exp(-CL²η²/2)``, which reads only CL (``oaseun31.f:3689-3692``): the
+    Goff-Jordan spectrum that reads M needs ``goff`` (``oaseun31.f:3648``),
+    which OASR sets ``.false.`` (``unoasr21.f:69``) and its GETOPT never
+    sets (no ``'g'``, ``unoasr21.f:349-426``)."""
+    given = [(i, parts[2]) for i, spec in enumerate(interface_roughness or ())
+             if spec is not None
+             for parts in [roughness_entry_parts(spec)]
+             if parts[2] is not None]
+    if not given:
+        return None
+    listed = ', '.join(f"M={float(m):g} at interface {i}" for i, m in given)
+    return message_notice(
+        f"OASR(interface_roughness=...): {listed} is not used — OASR's "
+        f"roughness spectrum is OASES' Gaussian, which reads only the "
+        f"correlation length (oaseun31.f:3689-3692), and OASR never selects "
+        f"the Goff-Jordan spectrum that reads M (goff = .false., "
+        f"unoasr21.f:69). The record carries M as given, since it must "
+        f"carry a value (oasr.tex:213-215).", FallbackWarning)
+
+
 def _oasr_settings(*, options, reflection_type, angles_deg, angle_type,
                    plot_angle_step, plot_frequency_step,
-                   interface_roughness, source) -> OASRSettings:
+                   interface_roughness, source, env) -> OASRSettings:
     """The option line, the angle axis and the frequency sweep the OASR
-    deck is written from, for these knobs and ``source``.
+    deck is written from, for these knobs, ``source`` and the projected
+    ``env``, with the notice that a spectral exponent given in
+    ``interface_roughness`` is not used
+    (:func:`_unread_spectral_exponent_notice`).
 
     The deck carries the sweep as ``(freq_min, freq_max, N)`` only, so a
     ``source.frequencies`` vector that is not equispaced — or, under
     option ``'C'``, not log-spaced — is refused
-    (:func:`~uacpy.io.oases_writer.oases_frequency_sweep`).
+    (:func:`~uacpy.io.oases_writer.oases_frequency_sweep`); so is what the
+    writer refuses on the option line, the angle axis and the roughness
+    records (:func:`~uacpy.io.oases_writer.check_oasr_deck_inputs`), so
+    ``run_settings()`` and ``validate_inputs()`` refuse it too.
     """
     reflection_type = _resolve_reflection_type(options, reflection_type)
     log_swept = _oasr_is_log_swept(options)
@@ -254,6 +313,10 @@ def _oasr_settings(*, options, reflection_type, angles_deg, angle_type,
         n_freq = 1
     options = (options if options is not None
                else f"{REFL_TYPE_TO_OPTION[reflection_type]} T")
+    check_oasr_deck_inputs(options, env, n_frequencies=n_freq,
+                           angles_deg=angles_deg, angle_type=angle_type,
+                           interface_roughness=interface_roughness)
+    notice = _unread_spectral_exponent_notice(interface_roughness)
     return OASRSettings(
         options=options,
         reflection_type=reflection_type,
@@ -266,6 +329,7 @@ def _oasr_settings(*, options, reflection_type, angles_deg, angle_type,
         plot_frequency_step=plot_frequency_step,
         interface_roughness=(None if interface_roughness is None
                              else tuple(interface_roughness)),
+        notices=() if notice is None else (notice,),
     )
 
 
@@ -302,9 +366,12 @@ class OASR(OASES):
     every result carries its own as ``result.run_settings.engine``.
 
     **Collapse defaults.** The global :data:`DEFAULT_COLLAPSE` (the median
-    seabed column; the layer stack is kept). SSP collapse left at the
-    global ``'r0'`` because the SSP boundary speed is essentially
-    irrelevant to the reflection coefficient.
+    seabed column; the layer stack is kept; the SSP by its track mean).
+    The collapsed SSP's speed at the seafloor is the deck's upper
+    half-space, the medium the plane wave arrives through, so the SSP
+    collapse method moves the reflection coefficient through the speed
+    ratio — the critical angle ``θc = arccos(c1/c2)`` (Jensen et al.,
+    *Computational Ocean Acoustics*, §1.6.1).
 
     Examples
     --------
@@ -315,8 +382,8 @@ class OASR(OASES):
 
     # Declarative metadata (see PropagationModel / ModelSpec). OASR:
     # range-independent reflection vs angle/freq; layered bottom honoured.
-    # Only the bottom stack matters — SSP collapse left at the global default
-    # ('r0'), as the SSP is essentially irrelevant to the reflection coeff.
+    # The SSP collapse is the global default (track mean); its seafloor speed
+    # is the deck's upper half-space (io.oases_writer.write_oasr_input).
     # No 'rough_surface': the OASR deck has no sea surface — its layer 1 is
     # the water half-space the plane wave arrives through, and INENVI
     # discards that record's RG (oaseun31.f:377) — so surface roughness
@@ -344,9 +411,11 @@ class OASR(OASES):
         source_types=VALID_SOURCE_TYPES,
         # The water is a lossless half-space and a plane-wave interface
         # reflection coefficient has no path for volume absorption to act
-        # on.
-        traits=dataclasses.replace(_OASES_TRAITS,
-                                   consumes_volume_absorption=False),
+        # on. The deck has no receiver block, so compute_reflection takes
+        # a None receiver, as Bounce's does.
+        traits=dataclasses.replace(
+            _OASES_TRAITS, consumes_volume_absorption=False,
+            none_receiver_modes=frozenset({RunMode.REFLECTION})),
     )
     provenance_id = 'oases'
     _BINARIES = MappingProxyType({'oasr': _oases_binary('oasr')})
@@ -393,12 +462,15 @@ class OASR(OASES):
             file). Default: 'grazing'.
         reflection_type : str, optional
             ``'P-P'`` (effective default) | ``'transmission'`` |
-            ``'P-SV transmission'``, translated to OASR option letters
-            ``'N'`` / ``'t'`` / ``'S t'``. ``'P-SV'`` and ``'P-Slow'``
-            raise :class:`UnsupportedFeatureError`: the incident medium at the
-            seabed is the water column, which carries no SV wave, and no uacpy
-            carrier expresses the poro-elastic medium the Biot slow wave needs.
-            Mutually exclusive with a raw ``options`` string.
+            ``'P-SV transmission'`` | ``'P-SV'``, translated to OASR option
+            letters ``'N'`` / ``'t'`` / ``'S t'`` / ``'S'``. ``'P-SV'`` runs
+            with a ``ValidityWarning``: the incident medium at the seabed is
+            the water column, which carries no SV wave, so OASES returns a
+            column of zeros. ``'P-Slow'`` raises
+            :class:`UnsupportedFeatureError`: option ``'B'`` is "Only allowed
+            for Biot layers" (``oasr.tex:132-134``), and no uacpy carrier
+            expresses a poro-elastic medium. Mutually exclusive with a raw
+            ``options`` string.
         options : str, optional
             Raw OASES option string, written verbatim. ``None`` lets the
             wrapper derive it from ``reflection_type``. Passing both
@@ -422,15 +494,25 @@ class OASR(OASES):
             ``max(1, n_frequencies // 10)`` (uacpy guidance, as for
             ``plot_angle_step``). A whole number >= 0; ``0`` leaves the plot
             out.
-        interface_roughness : list, optional
-            Per-interface RMS roughness in metres, one entry per layer
-            record, ordered top → bottom. Entry 0 is OASR's layer-1
-            (water half-space) record, whose RG INENVI discards
-            (``oaseun31.f:377``); entry 1 is the reflecting water/seabed
-            interface. An entry may be a float, or a ``(RG, CL, M)``
-            tuple / ``{'RG', 'CL', 'M'}`` dict to select the Goff-Jordan
-            roughness spectrum. Unset entries fall back to the
-            environment's own interface roughness.
+        interface_roughness : sequence or mapping, optional
+            Per-interface roughness, one entry per layer record, ordered
+            top → bottom: a list, tuple or array, or a ``{index: entry}``
+            mapping naming only the interfaces it overrides. Entry 0 is
+            OASR's layer-1 (water half-space) record, whose RG INENVI
+            discards (``oaseun31.f:377``); entry 1 is the reflecting
+            water/seabed interface. An entry is an RMS roughness in metres,
+            or an ``(RG, CL)`` / ``(RG, CL, M)`` tuple or ``{'RG', 'CL',
+            'M'}`` dict for a finite correlation length CL (m). OASR's
+            roughness spectrum is OASES' Gaussian, which reads only CL
+            (``oaseun31.f:3689-3692``): OASR never sets the Goff-Jordan
+            switch (``goff = .false.``, ``unoasr21.f:69``; its GETOPT has no
+            ``'g'``), so a given M is written — the record must carry one
+            (``oasr.tex:213-215``) — and not used, with a
+            ``FallbackWarning``; an entry without M writes 2.5, OASES' own
+            Goff-Jordan exponent
+            (:func:`~uacpy.io.oases_writer._make_roughness_tail`). Unset
+            entries (``None``, or an index the mapping does not name) fall
+            back to the environment's own interface roughness.
         use_tmpfs, verbose, work_dir, cleanup, timeout, collapse : optional
             Standard plumbing (see :class:`PropagationModel`).
         """
@@ -445,7 +527,7 @@ class OASR(OASES):
         self.reflection_type = reflection_type
         self.options = options
         self._check_knobs()
-        _warn_zero_reflection_options(self.options, self.reflection_type)
+        _warn_zero_reflection(self.options, self.reflection_type)
         # OASR reads IOUTF / IOUTA as INTEGER plot decimations
         # (unoasr21.f:116, :128); 0 leaves that plot out (:160, :167).
         for name, step in (('plot_angle_step', plot_angle_step),
@@ -460,12 +542,9 @@ class OASR(OASES):
             int(plot_frequency_step)
             if plot_frequency_step is not None else None
         )
-        self.interface_roughness = (
-            list(interface_roughness) if interface_roughness else None
-        )
+        self.interface_roughness = _interface_roughness_entries(
+            interface_roughness)
 
-        # OASR is strictly a boundary-reflection solver; it does not produce
-        # transmission loss. Declare that explicitly.
         # Run modes, capability flags and collapse defaults come from the
         # class-level ``spec`` (applied by PropagationModel.__init__).
         self._exe = self._resolve_executable(
@@ -474,12 +553,13 @@ class OASR(OASES):
 
     def _check_knobs(self) -> None:
         """Refuse a constructor knob no run could use: a raw ``options``
-        string beside the ``reflection_type`` it would discard, a typed
-        reflection type that is identically zero
-        (:func:`_reject_shear_reflection_types`) and slowness sampling
-        (:func:`_reject_slowness_sampling`). Run at construction and again
-        by every run (:meth:`_validate_engine`), since the attributes can be
-        reassigned in between."""
+        string beside the ``reflection_type`` it would discard, a
+        ``reflection_type`` that names no coefficient
+        (:func:`~uacpy.io.oases_writer.check_oasr_reflection_type`), the
+        Biot slow-wave type (:func:`_reject_biot_reflection_type`) and
+        slowness sampling (:func:`_reject_slowness_sampling`). Run at
+        construction and again by every run (:meth:`_validate_engine`),
+        since the attributes can be reassigned in between."""
         if self.options is not None and self.reflection_type is not None:
             raise ConfigurationError(
                 f"OASR: options={self.options!r} replaces the whole option "
@@ -488,7 +568,10 @@ class OASR(OASES):
                 f"deck. Pass either the raw string or reflection_type, not "
                 f"both."
             )
-        _reject_shear_reflection_types(self.options, self.reflection_type)
+        if self.reflection_type is not None:
+            check_oasr_reflection_type(self.reflection_type,
+                                       refused=('P-Slow',))
+        _reject_biot_reflection_type(self.reflection_type)
         _reject_slowness_sampling(self.options)
 
     def _validate_engine(self, env, source, receiver, run_mode, *,
@@ -508,7 +591,8 @@ class OASR(OASES):
             angles_deg=self.angles_deg, angle_type=self.angle_type,
             plot_angle_step=self.plot_angle_step,
             plot_frequency_step=self.plot_frequency_step,
-            interface_roughness=self.interface_roughness, source=source)
+            interface_roughness=self.interface_roughness, source=source,
+            env=env)
 
     def _write_input(self, inputs) -> Path:
         """Stage 4: the OASR deck, written by

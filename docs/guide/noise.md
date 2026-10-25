@@ -149,7 +149,7 @@ Wind speed is in **knots**, the unit `uacpy.data.fetch_wind` returns and
 in this family is fitted in knots (DRDC-RDDC-2022-D051 §2.3 eq. 8); the one
 stated in m/s (Coates) converts inside, and the unit rule for every wind
 argument is in [§5](#wind-speed-from-a-beaufort-force-or-a-sea-state). A
-reading in m/s converts with `uacpy.units.ms_to_knots`. That is why the
+reading in m/s converts with `uacpy.units.mps_to_knots`. That is why the
 argument carries the `_kn` suffix, the same one
 `sonar.chapman_harris_surface(wind_speed_kn=…)` uses, and why it is
 **keyword-only**: a positional `WenzNoise(f, 10)` states no unit at all, and a
@@ -214,15 +214,26 @@ levels = np.array([WenzNoise(probes, wind_speed_kn=u).wind for u in u_grid])
 
 Left: the wind component alone, one curve per speed. The shape barely changes —
 the whole family translates upward. The peak drifts slowly downward with
-increasing wind (528 Hz at 5 kn, 453 Hz at 20 kn) because the knee frequency in
+increasing wind (527 Hz at 5 kn, 452 Hz at 20 kn) because the knee frequency in
 the fit is `770 − 100·log₁₀(u)`.
 
 Right: the same data cut the other way, level against wind speed at three
 frequencies, with Beaufort force marked. Two things read off it directly. The
-**compression** — B1 to B4 buys 17.6 dB at 1 kHz, B5 to B8 only 5.8 dB — means
+**compression** — B1 to B4 buys 16.5 dB at 1 kHz, B5 to B8 only 5.8 dB, each
+force at `uacpy.units.beaufort_to_wind_speed(force)` — means
 that in anything above a moderate sea, getting the wind speed exactly right
 matters much less than it does in a calm. And 100 Hz and 1 kHz sit almost on
 top of each other, which is the plateau at the top of the left panel.
+
+An independent check at 1 kHz: Hildebrand et al. (2021) tabulate their
+empirical wind-noise model by Beaufort force at 100 m and 1000 m sensor depth
+(Table IV). At the speeds `beaufort_to_wind_speed` returns for forces 1-8
+(2-37 kn), `wind_noise_level` with `water_depth='shallow'` sits 2.1 dB rms from
+their 100 m row and `'deep'` 2.0 dB rms from their 1000 m row, the largest
+gaps at force 1 (−3.8 and −4.7 dB; measured). The same paper finds that "at
+the highest wind speeds (> 15 m/s), noise levels begin to decrease at high
+frequencies (> 10 kHz)"; this law keeps rising with wind speed there (+2.8 dB
+at 10 kHz from 29 to 40 kn).
 
 `wind_noise_level` is the same wind term as a free function, without building
 a whole composite:
@@ -257,7 +268,10 @@ for rate in ['light', 'moderate', 'heavy', 'veryheavy']:
 is `5·(c₂ − 4)` with `c₂ ∈ {1, 4, 7}`. Choosing one of three words is therefore
 a ±15 dB decision about the loudest part of the low-frequency band, and it is
 the single largest discretionary lever on this page. If you know the actual
-traffic, use AIS data rather than a word.
+traffic, use AIS data rather than a word: a spectrum derived from it goes in
+as your own `shipping_model=` callable ([§5](#5-swapping-a-component-model)),
+or each ship as a source level ([§7](#7-ship-radiated-noise-iso-17208))
+propagated with a model.
 
 **`water_depth` is not about your bathymetry.** It selects a coefficient
 family, and it moves two things: the shipping hump's centre from 30 Hz to
@@ -405,7 +419,7 @@ height their argument's name states,
 which is about 6 % stronger: a 10 m reading divides by 0.94 first (the
 neutral-stability ratio of Ainslie Eq. 8.12, the one `data.fetch_sea_surface`
 applies), and passed unchanged it builds a wave height about 12 % low.
-`uacpy.units` carries the knot bridge: `ms_to_knots` / `knots_to_ms` (the factor
+`uacpy.units` carries the knot bridge: `mps_to_knots` / `knots_to_mps` (the factor
 is `KNOTS_PER_M_PER_S`, 3600/1852), plus
 `beaufort_to_wind_speed`, `sea_state_to_wind_speed` and
 `wind_speed_to_beaufort` over `BEAUFORT_SCALE` (Wenz's Beaufort ranges and sea
@@ -419,7 +433,7 @@ from uacpy.units import beaufort_to_wind_speed, sea_state_to_wind_speed
 from uacpy.data import fetch_wind
 
 point, date = (45.6, -6.2), '2026-07-15'
-u10 = fetch_wind(point, date=date)          # knots, like every fetcher
+u10 = fetch_wind(point, date=date, source='auto')   # knots; live, else the cached climatology
 WenzNoise(f, wind_speed_kn=u10)
 
 WenzNoise(f, wind_speed_kn=beaufort_to_wind_speed(5))      # 19.0 kn (9.77 m/s)
@@ -449,7 +463,7 @@ This is the one unit error that will silently cost you 20 dB.
 
 Every level in `WenzNoise` is a **spectral** level: dB re 1 µPa²/**Hz**, a
 density. `radiated_noise_level` and `monopole_source_level` in
-[§7](#7-ship-radiated-noise-iso-17208) return **band** levels: dB re 1 µPa²·m²
+[§7](#7-ship-radiated-noise-iso-17208) return **band** levels: dB re 1 µPa² m²
 integrated over a decidecade band. Differencing one against the other is a
 `10·log₁₀(w)` error, where `w` is the bandwidth — 20 dB over a 100 Hz band.
 
@@ -640,8 +654,9 @@ rounds to the Table 6 value in every group.
 Southall Table 6 (non-impulsive noise, weighted SEL) and Table 7 (impulsive
 noise, weighted SEL and unweighted peak SPL), TTS and PTS onset, as
 `EXPOSURE_THRESHOLDS[group][kind][onset][metric]` in dB. SEL is re 1 µPa²·s
-and peak re 1 µPa under water; the in-air groups `PCA` and `OCA` are re
-(20 µPa)²·s and re 20 µPa.
+and peak re 1 µPa² under water (Southall et al. 2019 write the peak re 1 µPa:
+the same number); the in-air groups `PCA` and `OCA` are re (20 µPa)²·s and re
+(20 µPa)².
 
 ```python
 from uacpy.noise import EXPOSURE_THRESHOLDS
@@ -707,7 +722,7 @@ underwater spectrum.
 | Function | Takes | Returns |
 |---|---|---|
 | `auditory_weighting(frequency, group)` | frequency in **Hz** | `W(f)` in dB, peak 0 |
-| `apply_weighting(level_dB, *, frequency, weighting, axis=-1)` | a level **spectrum** | `L(f) + W(f)`, still a spectrum |
+| `apply_weighting(level_dB, *, frequency, weighting, axis=-1)` | a level **spectrum** | `L(f) + W(f)`, still a spectrum; a no-energy (-600 dB) bin stays the marker |
 | `weighted_level(psd_dB, *, frequency, weighting, axis=-1)` | a level **density** (one spectrum, or one per cell along `axis`) | one broadband number per spectrum |
 
 `weighting=` takes what it takes on every SEL: a hearing group name, your own
@@ -921,7 +936,7 @@ boundary* of a propagation run. Nothing there feeds `uacpy.noise`.)
 **Wind speed is in knots here, as everywhere.** The Wenz family,
 `sonar.chapman_harris_surface`, `sonar.apl_uw_surface_backscatter` and every
 `uacpy.data` fetcher use knots; the `_kn` suffix says so at every call, and
-`ms_to_knots` converts a reading in m/s.
+`mps_to_knots` converts a reading in m/s.
 
 **`WenzNoise.total` is a density, ship levels are band levels.** They cannot be
 differenced directly. See [§6](#6-spectral-level-vs-band-level).
@@ -957,8 +972,9 @@ underwater 1 µPa²·s. An SEL weighted with either at the underwater reference
 ## 10. References
 
 - Tollefsen, C. D. S. & Pecknold, S., *A simple yet practical ambient noise
-  model*, DRDC-RDDC-2022-D051, DRDC-Atlantic, May 2022 — vendored at
-  [`docs/other/WenzCurves.pdf`](../other/WenzCurves.pdf). This is the packaging
+  model*, Reference Document DRDC-RDDC-2022-D051, Defence Research and
+  Development Canada, Atlantic Research Centre, May 2022 (approved for public
+  release). This is the packaging
   `WenzNoise` implements, and the source of the default submodels.
 The component references below are the ones the DRDC report lists for each
 submodel:
@@ -979,6 +995,9 @@ submodel:
 - ISO 17208-1:2016 and ISO 17208-2:2019, *Underwater acoustics — Quantities and
   procedures for description and measurement of underwater sound from ships*;
   ANSI/ASA S12.64-2009 (harmonised RNL).
+- Hildebrand, J. A., Frasier, K. E., Baumann-Pickering, S. & Wiggins, S. M.,
+  "An empirical model for wind-generated ocean noise", *JASA* 149(6),
+  4516-4533, 2021 — Table IV, the 1 kHz check of §3.
 - Southall, B. L., Finneran, J. J., Reichmuth, C., et al., "Marine Mammal Noise
   Exposure Criteria: Updated Scientific Recommendations for Residual Hearing
   Effects", *Aquatic Mammals* 45(2), 2019, Table 5. Its parameters agree with

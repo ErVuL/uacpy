@@ -67,17 +67,19 @@ from uacpy.models.ram._stability import (
     resolve_collins_thetas,
     resolve_rams_rotation_angle,
     stability_terms,
+    warn_if_rams_band_step_unstable,
     warn_if_rams_step_unstable,
 )
-from uacpy.models.ram.grid import (
+from uacpy.models.ram._grid import (
     align_dz_with_seafloor,
     anchored_at_the_origin,
     collins_output_spacing,
     compute_grid_lytaev,
+    loosest_search,
     ramsurf_surface_nodes,
     warn_if_trapped_modes_unresolved,
 )
-from uacpy.models._checks import speed_bounds
+from uacpy.models._checks import FLUID_SEABED_ROUTES, speed_bounds
 from uacpy.models._extract import (
     attach_output_paths, mask_source_axis, result_kwargs,
 )
@@ -85,10 +87,10 @@ from uacpy.models._extract import (
 
 # Collins-family PE numerics constants.
 #
-# The depth-search start (``grid.LAMBDA_PER_DZ_FLOOR``, λ/15, refined below
+# The depth-search start (``_grid.LAMBDA_PER_DZ_FLOOR``, λ/15, refined below
 # it for the trapped modes) and the rams0.5 range-step cap
-# (``grid.RAMS_DR_LAMBDA_CAP``, ≈ 0.2 λ) are documented beside their
-# definitions in grid.py.
+# (``_grid.RAMS_DR_LAMBDA_CAP``, ≈ 0.2 λ) are documented beside their
+# definitions in _grid.py.
 # Fortran array dimensions of the Collins binaries (``parameter (mr=…,mz=…)``
 # at the top of each source): rams0.5 and ramgeo carry uacpy's enlargement,
 # ramsurf1.5 keeps upstream's stock mz=20002, the size ramgeo is matched to — see
@@ -211,53 +213,46 @@ def resolve_collins_band(env, source, receiver, kind: str, *,
     # Pick numerics ONCE for the whole broadband loop, both at freq_max —
     # the smallest wavelength in the band, which is the end that binds. A
     # step sized lower in the band is under-resolved for every bin above
-    # it, which `mpirams.resolve_mpirams_grid` states and the mpiramS path already
-    # honours for both steps.
+    # it, which `_mpirams.resolve_mpirams_grid` states and the mpiramS path
+    # honours for both steps. Measured on the fluid Collins backends, a
+    # 100 m Pekeris guide (1700/1.7/0.5) against Scooter at 500 Hz: ramgeo
+    # with dr sized at freq_min = 100 Hz (54.05 m) is 8.85 dB rms /
+    # 16.86 dB max out, against 1.64 / 5.24 with dr sized at freq_max
+    # (12.81 m).
     #
-    # EXCEPT on rams0.5, where dr stays at freq_min, so every bin above it
-    # marches a step past the dr <= c_min/(5 f) cap the single-frequency
-    # rams grid applies (grid.tighten_rams_dr): 0.6 λ at the top of a 3:1
-    # band. That is a cost choice, and the measured price of it is small:
-    # 100 m water over cp 1800 / cs 400 / 1.8, a 100-300 Hz band at 2 Hz,
-    # zs 50 m, zr 30 / 70 m, r 1 km — the default dr 3.0 m (λ/5 at 100 Hz)
-    # against a pinned 1.0 m (λ/5 at 300 Hz): Hann-tapered traces correlate
-    # 1.000 at +0.02 dB, the energy before the head wave is -54.4 dB vs
-    # -55.9 dB of the total (no precursor from either step), per-bin |H|
-    # differs by 0.26 dB rms (0.73 dB over the top ten bins), and the run
-    # takes 58 s against 165 s. The log line below states the λ fraction
-    # the top bin marches; pin dr to march a finer step.
-    #
-    # The fluid Collins backends size at freq_max: sizing them at freq_min
-    # under-resolved them badly, measured on a 100 m
-    # Pekeris guide (1700/1.7/0.5) against Scooter at 500 Hz, ramgeo with
-    # dr sized at freq_min = 100 Hz (54.05 m) is 8.85 dB rms / 16.86 dB max
-    # out, against 1.64 / 5.24 with dr sized at freq_max (12.81 m).
+    # On rams0.5 the freq_max dr also meets, at every bin, the dr <=
+    # c_min/(5 f) cap and the stability rule of the single-frequency rams
+    # grid (_grid.tighten_rams_dr); a dr sized at freq_min marches a step
+    # that rule predicts to diverge over the top of a wide band (a 5.7-277
+    # Hz pulse band over the sand preset blew up there). The cost, measured
+    # on 100 m water over cp 1800 / cs 400 / 1.8, a 100-300 Hz band at 2 Hz,
+    # zs 50 m, zr 30 / 70 m, r 1 km: 165 s at dr 1.0 m (λ/5 at 300 Hz)
+    # against 58 s at 3.0 m (λ/5 at 100 Hz), per-bin |H| 0.26 dB rms apart
+    # (0.73 dB over the top ten bins). One run either way.
     freq_min = float(np.min(frequencies))
     freq_max = float(np.max(frequencies))
-    # A pinned accuracy holds for every bin, so it sizes dr at freq_max on
-    # rams too: the freq_min dr above is the default chooser's cost choice.
-    dr_sizing_freq = (freq_min if kind == 'rams' and not knobs.accuracy_pinned
-                      else freq_max)
     rmax_band = float(np.max(np.atleast_1d(receiver.ranges)))
 
     dr_band = float(knobs.dr) if knobs.dr is not None else None
     dz_band = float(knobs.dz) if knobs.dz is not None else None
     zs_band = float(np.min(source.depths))
-    if dr_band is None and dz_band is None and dr_sizing_freq == freq_max:
+    band_searches = []
+    if dr_band is None and dz_band is None:
         # Both steps sized at freq_max: one Lytaev search answers both.
         dr_band, dz_band = compute_grid_lytaev(
             env, freq_max, max_range=rmax_band, kind=kind, zs=zs_band,
-            notices=notices, knobs=knobs, log=log
+            notices=notices, searches=band_searches, knobs=knobs, log=log
         )
     if dr_band is None:
         dr_band, _ = compute_grid_lytaev(
-            env, dr_sizing_freq, max_range=rmax_band, kind=kind,
-            warn_dz=False, zs=zs_band, notices=notices, knobs=knobs, log=log
+            env, freq_max, max_range=rmax_band, kind=kind,
+            warn_dz=False, zs=zs_band, notices=notices,
+            searches=band_searches, knobs=knobs, log=log
         )
     if dz_band is None:
         _, dz_band = compute_grid_lytaev(
             env, freq_max, max_range=rmax_band, kind=kind, zs=zs_band,
-            notices=notices, knobs=knobs, log=log
+            notices=notices, searches=band_searches, knobs=knobs, log=log
         )
     zmax_band = (float(knobs.zmax) if knobs.zmax is not None
                  else compute_zmax(env, freq_min, max_range=rmax_band,
@@ -266,8 +261,15 @@ def resolve_collins_band(env, source, receiver, kind: str, *,
     if knobs.dz is None:
         # Coarsen once for the whole band so every frequency marches the
         # same grid and the warning is emitted once, not per frequency.
-        dz_band = fit_dz_to_mz(env, kind, dz_band, zmax_band,
-                               freq=freq_max, notices=notices, knobs=knobs)
+        dz_band = fit_dz_to_mz(
+            env, kind, dz_band, zmax_band, freq=freq_max,
+            zmax_band_frequency=(freq_min if knobs.zmax is None else None),
+            notices=notices, knobs=knobs)
+    # The pinned-zmax notices, and rams0.5's iz > nz refusal, are given once
+    # for the band, at its lowest bin (the longest wavelength the absorbing
+    # layer needs room for); its launches skip them (launch_notices=False).
+    warn_if_seafloor_outside_grid(zmax_band, env, dz=dz_band, kind=kind,
+                                  freq=freq_min, notices=notices, knobs=knobs)
     warn_if_trapped_modes_unresolved(env, freq_max, kind, dr_band,
                                      dz_band, rmax_band,
                                      notices=notices, knobs=knobs, log=log)
@@ -298,9 +300,15 @@ def resolve_collins_band(env, source, receiver, kind: str, *,
             # dr_band is the band's one-grid-for-all override; it is
             # caller-set only when knobs.dr is.
             dr_override_pinned=(knobs.dr is not None),
+            launch_notices=False,
+            search=loosest_search(band_searches),
             deck_base=deck_base, notices=notices, knobs=knobs, log=log
         )
         for freq, theta in zip(frequencies, thetas))
+    if kind == 'rams':
+        warn_if_rams_band_step_unstable(env, grids,
+                                        sizing_frequency=freq_max,
+                                        notices=notices, knobs=knobs)
     report_band_grid_cost(env, kind, grids[0], freq_min, freq_max,
                           notices=notices, knobs=knobs, log=log)
     return dict(fc=fc, q_factor=Q_used, record_duration=T_used, bandwidth=2.0 * bw,
@@ -311,18 +319,19 @@ def resolve_collins_band(env, source, receiver, kind: str, *,
 
 
 def resolve_collins_launch(
-    
     env: Environment,
     source: Source,
     receiver: Receiver,
     *,
     kind: str,
     freq: float,
-    theta: float,
+    theta: Optional[float],
     dr_override: Optional[float] = None,
     dz_override: Optional[float] = None,
     zmax_override: Optional[float] = None,
     dr_override_pinned: Optional[bool] = None,
+    launch_notices: bool = True,
+    search=None,
     deck_base: Optional[dict] = None, notices=None, knobs, log
 ) -> RamGrid:
     """Stage 3 of one Collins launch at ``freq``: its grid, stride and
@@ -335,9 +344,16 @@ def resolve_collins_launch(
     grid for the whole band), so the override's mere presence cannot
     distinguish a user's dr from an auto-derived one. ``None`` — the
     narrowband path — falls back to "any override is caller-set".
+    ``launch_notices=False`` leaves the rams step-stability notice and the
+    pinned-zmax checks to the band, which gives them once for all its bins
+    (:func:`_stability.warn_if_rams_band_step_unstable`,
+    :func:`_domain.warn_if_seafloor_outside_grid`).
 
     ``deck_base`` lets the band share one :func:`collins_deck_base`
-    cut for every bin; ``None`` cuts it for this launch alone.
+    cut for every bin; ``None`` cuts it for this launch alone. ``search``
+    is the Lytaev search a band ran for its overrides
+    (:class:`_grid.GridSearch`); the grid records it, or the launch's own,
+    with the deck's stability terms and absorber floors (:class:`RamGrid`).
     """
     # The Collins binaries handle one (zs, fc) per call; mpiramS does
     # the same. Range-dependent SSP and (layered) bottom ARE threaded
@@ -349,12 +365,15 @@ def resolve_collins_launch(
     zs = min(zs_all)
 
     max_range = float(np.max(np.atleast_1d(receiver.ranges)))
+    searches = [] if search is None else [search]
     dr, dz, zmax = resolve_collins_grid(
         env, fc, kind, max_range,
         dr_override, dz_override, zmax_override, zs=zs,
-        source_depth=float(np.max(source.depths)), notices=notices,
-        knobs=knobs, log=log
+        source_depth=float(np.max(source.depths)),
+        launch_notices=launch_notices, notices=notices,
+        searches=searches, knobs=knobs, log=log
     )
+    search = loosest_search(searches)
     if kind == 'ramsurf':
         warn_if_ramsurf_crests(env, notices=notices)
     # Built before the stride because the section spacing bounds ``dr``:
@@ -400,7 +419,6 @@ def resolve_collins_launch(
     # ``resample_depth_range`` (fill_value=nan); warn so the empty
     # rows are attributable. Reachable only when ``zmax`` clamps ``zmplt``.
     if target_depth > z_deepest:
-        # expected; not in filterwarnings — emerges to user
         give_notice(notices,
             f"RAM:{kind}: receiver depths up to {target_depth:.1f} m "
             f"exceed the PE domain (zmax={zmax:.1f} m, deepest stored "
@@ -414,7 +432,6 @@ def resolve_collins_launch(
     near = np.atleast_1d(np.asarray(receiver.ranges, dtype=float))
     near = near[near > 0.0]
     if near.size and float(near.min()) < r_first:
-        # expected; not in filterwarnings — emerges to user
         give_notice(notices,
             f"RAM:{kind}: the binary writes its first output range at "
             f"{r_first:.3f} m (dr={dr:.3f} m × ndr={ndr}); receiver ranges "
@@ -456,28 +473,52 @@ def resolve_collins_launch(
     # binary's own nz = zmax/dz - 0.5 depth arrays.
     nz_march = int(zmax_deck / dz - 0.5)
     zr_line = min(target_depth, max(0.0, (nz_march - 1) * dz))
+    # The value each written section carries at the domain floor: the last
+    # point of its attenuation block(s), as ``zread`` reads them.
+    floors = tuple(
+        (float(seg['bottom_attn'][-1][1]), float(seg['bottom_attns'][-1][1]))
+        if kind == 'rams' else float(seg['bottom_attn'][-1][1])
+        for seg in range_segments)
     return RamGrid(frequency=fc, dr=float(dr), dz=float(dz),
                    zmax=float(zmax), n_depth_points=nz_march,
-                   rams_rotation_angle_deg=float(theta), ndr=int(ndr),
+                   rams_rotation_angle_deg=(None if theta is None
+                                            else float(theta)),
+                   ndr=int(ndr),
                    rmax_march=float(rmax_march), zmplt=float(zmplt),
-                   zr_line=float(zr_line))
+                   zr_line=float(zr_line),
+                   n_stability=(None if kind == 'rams'
+                                else stability_terms(knobs)),
+                   rams_rotation=(bool(knobs.rams_rotation)
+                                  if kind == 'rams' else None),
+                   absorber_attenuation=floors,
+                   search_accuracy=(None if search is None
+                                    else search.accuracy),
+                   search_angle_max_deg=(None if search is None
+                                         else search.angle_max_deg))
 
 
 def resolve_collins_grid(env, fc, kind, max_range,
                           dr_override, dz_override, zmax_override,
                           zs=None, *, source_depth: float = 0.0,
-                          notices=None, knobs, log):
+                          launch_notices: bool = True,
+                          notices=None, searches=None, knobs, log):
     """Resolve the PE numerics grid ``(dr, dz, zmax)`` for one Collins run.
 
     Explicit overrides (from the broadband loop, which picks one set for the
     whole band — matching mpiramS) take priority, then user-set ``knobs.*``,
     then the Lytaev Padé-error optimizer for whatever is still ``None``. The
     rams shear-stability dz floor and the 5× rams ``dr`` safety factor are
-    applied to the optimizer's output (see ``grid.compute_grid_lytaev``).
+    applied to the optimizer's output (see ``_grid.compute_grid_lytaev``).
 
     ``knobs.dz`` alone decides whether ``dz`` counts as caller-pinned: the
     broadband override is the band's Lytaev grid whenever the caller left
     ``dz`` unset, and equals ``self.dz`` when they did set it.
+    ``searches``, when a list, receives the Lytaev search's ε and θ
+    (:class:`_grid.GridSearch`). A ``dr`` given here (override or
+    ``knobs.dr``) is marched as given; on rams, one the stability rule
+    predicts to diverge is warned. ``launch_notices=False`` (a band's
+    launch) skips that notice and the pinned-zmax checks, which the band
+    gives once.
     """
     dr = float(dr_override) if dr_override is not None else (
         float(knobs.dr) if knobs.dr is not None else None
@@ -491,13 +532,13 @@ def resolve_collins_grid(env, fc, kind, max_range,
     if dr is None or dz is None:
         dr_auto, dz_auto = compute_grid_lytaev(
             env, fc, max_range=max_range, kind=kind, zs=zs, notices=notices,
-            knobs=knobs, log=log
+            searches=searches, knobs=knobs, log=log
         )
         if dr is None:
             dr = dr_auto
         if dz is None:
             dz = dz_auto
-    if kind == 'rams' and dr_pinned:
+    if kind == 'rams' and dr_pinned and launch_notices:
         warn_if_rams_step_unstable(env, fc, dr, notices=notices, knobs=knobs)
     if zmax_override is not None:
         zmax = float(zmax_override)
@@ -507,7 +548,8 @@ def resolve_collins_grid(env, fc, kind, max_range,
         zmax = compute_zmax(env, fc, max_range=max_range,
                             source_depth=source_depth, notices=notices,
                             knobs=knobs)
-    if (zmax_override is not None or knobs.zmax is not None):
+    if launch_notices and (zmax_override is not None
+                           or knobs.zmax is not None):
         warn_if_seafloor_outside_grid(zmax, env, dz=dz,
                                       kind=kind, freq=fc,
                                       notices=notices, knobs=knobs)
@@ -612,7 +654,10 @@ def write_collins_deck(inputs: StageInputs, *, knobs) -> Path:
         n_stability=stability_terms(knobs),
         stability_range=float(engine.stability_range or 0.0),
         rams_rotation=int(knobs.rams_rotation),
-        rams_rotation_angle_deg=float(grid.rams_rotation_angle_deg),
+        # rams0.5 alone reads the angle (row 5); the fluid codes' grid
+        # holds None and their row 5 the stability terms.
+        **({} if grid.rams_rotation_angle_deg is None else
+           {'rams_rotation_angle_deg': float(grid.rams_rotation_angle_deg)}),
         bathymetry=bathymetry,
         surface=surface,
         range_segments=range_segments,
@@ -712,7 +757,6 @@ def read_collins_grid(inputs: StageInputs, *, knobs) -> dict:
     # ulps.
     r_last = float(ranges[-1]) if ranges.size else 0.0
     if max_range - r_last > 1e-9 * max_range:
-        # expected; not in filterwarnings — emerges to user
         warnings.warn(
             f"RAM:{kind}: the binary's output grid stops at "
             f"{r_last:.1f} m but receiver ranges extend to "
@@ -1018,7 +1062,7 @@ def raise_on_ram_stop(kind: str, binary, proc_result, *,
     else:
         remediation = (
             "The deck exceeds a compiled array bound that "
-            "uacpy.models.ram.collins.check_collins_array_limits "
+            "uacpy.models.ram._collins.check_collins_array_limits "
             "sizes from the grid; coarsen "
             "it with RAM(dz=..., zmax=...) or lower RAM(n_pade=...) "
             "until the named parameter fits."
@@ -1322,23 +1366,24 @@ def block_dz_cap(env: 'Environment', zmax: float, kind: str,
 
 def fit_dz_to_mz(env: 'Environment', kind: str, dz: float,
                   zmax: float, freq: Optional[float] = None, *,
+                  zmax_band_frequency: Optional[float] = None,
                   notices=None, knobs) -> float:
     """Coarsen an auto-picked ``dz`` so the depth grid fits ``mz``.
 
-    Mirrors the ``MAX_DEPTH_POINTS`` clamp in ``grid.compute_grid_lytaev``: an
+    Mirrors the ``MAX_DEPTH_POINTS`` clamp in ``_grid.compute_grid_lytaev``: an
     auto grid is uacpy's own choice, so a hard array bound it cannot meet
     is coarsened here rather than raised at the caller. A ``dz`` the caller
     pinned is left alone and rejected by ``check_collins_array_limits``, and
     so is one derived from a pinned ``accuracy``, which a coarser grid would
     not meet: it is refused here.
 
-    The replacement comes back through :func:`grid.align_dz_with_seafloor` so
+    The replacement comes back through :func:`_grid.align_dz_with_seafloor` so
     it keeps the seafloor where the backend wants it in its cell; the
     aligned value is only taken when it still fits ``mz``, since that
     bound is a hard array dimension.
 
     **The rams shear cap outranks this coarsening.**
-    ``grid.compute_grid_lytaev`` tightens an elastic ``dz`` to ``λ_s/14``
+    ``_grid.compute_grid_lytaev`` tightens an elastic ``dz`` to ``λ_s/14``
     because a coarser grid does not merely lose accuracy — the elastic march
     diverges (measured 134 dB against OASES at ``0.55 λ_s`` on Collins 1991's
     own example D, against 0.83 dB at ``λ_s/14``). Coarsening past that cap
@@ -1348,7 +1393,10 @@ def fit_dz_to_mz(env: 'Environment', kind: str, dz: float,
     Same policy, and the same shape, as the sediment-block refusal in
     :func:`resolve_collins_grid`. ``freq`` is what sizes the cap; without
     it (a caller with no frequency in scope) the cap cannot be evaluated
-    and the auto ``dz`` is coarsened to fit.
+    and the auto ``dz`` is coarsened to fit. ``zmax_band_frequency`` is the
+    lowest bin of a band whose automatic ``zmax`` was sized there; the
+    refusal names it as what made the domain deep, and ``frequencies=`` as
+    the setting that moves it.
     """
     budget = collins_mz_budget(kind, zmax)
     if budget is None or dz <= 0 or zmax <= 0:
@@ -1377,18 +1425,30 @@ def fit_dz_to_mz(env: 'Environment', kind: str, dz: float,
         shear_cap = rams_dz_shear_cap(min_shear_speed(env),
                                       float(freq))
     if shear_cap > 0.0 and dz_min > shear_cap:
+        domain = f"a zmax={zmax:.1f} m domain"
+        band_remedy = ""
+        if zmax_band_frequency is not None:
+            domain += (f", sized for the band's lowest bin "
+                       f"({float(zmax_band_frequency):.4g} Hz), where the "
+                       f"absorbing layer and its pad are thickest")
+            band_remedy = ("Start the band higher with frequencies= (the "
+                           "domain is sized at its lowest bin), ")
         raise ConfigurationError(
             f"RAM:rams: fitting the binary's depth arrays needs dz >= "
-            f"{dz_min:.4f} m ({needed(dz)} slots needed, mz={mz}) over a "
-            f"zmax={zmax:.1f} m domain, but the elastic march needs dz <= "
+            f"{dz_min:.4f} m ({needed(dz)} slots needed, mz={mz}) over "
+            f"{domain}, but the elastic march needs dz <= "
             f"{shear_cap:.4f} m to resolve the shear wavelength "
             f"(λ_s/14 at c_s={min_shear_speed(env):.0f} m/s, "
             f"f={float(freq):.0f} Hz). A grid coarser than that cap does "
             f"not lose accuracy, it diverges, so this cannot be met by "
             f"coarsening.",
-            remediation=("Lower zmax, pin a dz at or below "
-                         f"{shear_cap:.4f} m and shrink the domain to fit "
-                         "mz, or model a shallower depth range."),
+            remediation=(f"{band_remedy}"
+                         f"{'pin' if band_remedy else 'Pin'} a smaller "
+                         f"zmax=, or pin a dz at or below {shear_cap:.4f} m "
+                         "and shrink the domain to fit mz, or model a "
+                         "shallower depth range. A fluid seabed runs on "
+                         "mpiramS, which has no fixed depth-array bound. "
+                         f"{FLUID_SEABED_ROUTES}"),
         )
     give_notice(notices,
         f"RAM:{kind}: raised dz from {dz:.4f} m to {dz_min:.3f} m to fit "
@@ -1733,7 +1793,9 @@ def collins_deck_base(env: Environment, kind: str,
     bin — the whole cost of the deck minus the ramp.
 
     Returns ``{'kind', 'zmax', 'segments', 'ramps'}``. ``segments``
-    holds each section's finished frequency-invariant blocks; ``ramps``
+    holds each section's finished frequency-invariant blocks (on rams,
+    also the *unramped* shear-attenuation block as ``shear_attn_geo``, in
+    the geometric frame); ``ramps``
     holds, per section, the *unramped* attenuation block, the two
     depths that bound its ramp and the section's seafloor (all in the
     geometric frame) — kept rather than the ramped result
@@ -1840,7 +1902,9 @@ def collins_deck_base(env: Environment, kind: str,
         )
         if kind == 'rams':
             seg['bottom_cs'] = block(bp['shear_speed'])
-            seg['bottom_attns'] = block(bp['shear_attenuation'])
+            # Kept geometric and unramped: ramped per frequency into the
+            # absorbing layer like the compressional block.
+            seg['shear_attn_geo'] = bp['shear_attenuation']
         segments.append(seg)
         ramps.append((bp['attenuation'], z_top + col.total_thickness(),
                       z_bottom, seafloor))
@@ -1904,7 +1968,16 @@ def ramp_range_segments(env: Environment, base: dict,
         )
         if 'bottom_cs' in seg:
             done['bottom_cs'] = list(seg['bottom_cs'])
-            done['bottom_attns'] = list(seg['bottom_attns'])
+            # rams0.5 reads the shear attenuation as its own block
+            # (``rams0.5.f:195-196``) and adds no absorber of its own;
+            # Collins (1991) §III increases "the attenuations" (compressional
+            # and shear) "in the lower portion of the sediment to suppress
+            # reflections from the truncated lower boundary".
+            done['bottom_attns'] = deck_block(
+                ramp_absorbing_attenuation(
+                    seg['shear_attn_geo'], z_sediment_base, z_bottom,
+                    absorbing_width, knobs=knobs),
+                seafloor, seafloor_relative, knobs=knobs)
         if water_attn:
             # Absolute depth on every backend (``wattn`` fills the
             # water rows 1..iz from it), so the mapping is the

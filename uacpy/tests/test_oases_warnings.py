@@ -38,13 +38,15 @@ class TestOASTWarnings:
 
         assert result is not None, "OAST failed with range-dependent environment"
 
-    def test_the_default_grid_interpolates_off_grid_ranges_silently(
+    def test_the_default_grid_interpolates_off_grid_ranges_with_a_note(
             self, recwarn):
-        """OASES-9: OAST's native FFT range step is ~half a wavelength on the
+        """OAST's native FFT range step is ~half a wavelength on the
         default phase-speed window, where dB interpolation onto arbitrary
         receiver ranges moves TL by a median 0.01-0.02 dB, so an off-grid
-        request is not warned about; the TL OAST computed, on its own grid,
-        rides back on the result as ``components['native']``."""
+        request is not warned about; ``run_settings.notes`` says the TL is
+        interpolated, and the TL OAST computed, on its own grid, rides back
+        on the result as ``components['native']``. Receivers on the native
+        grid get OAST's samples and no note."""
         env = uacpy.Environment(
             name='oast_offgrid', bathymetry=100.0, ssp=1500.0,
             bottom=uacpy.BoundaryProperties(
@@ -67,6 +69,16 @@ class TestOASTWarnings:
         # The off-grid requests fall inside the native hull, or they would
         # have come back NaN rather than interpolated.
         assert native.min() <= 1234.0 and native.max() >= 4321.0
+        said = [n for n in result.run_settings.notes
+                if "off OAST's native FFT range grid" in n]
+        assert len(said) == 1 and "components['native']" in said[0]
+        from uacpy.models._extract import run_notes_of
+        from uacpy.models.oases.oast import _oast_on_receiver_grid
+        on_grid = _oast_on_receiver_grid(
+            native_field, native, uacpy.Receiver(depths=[50.0], ranges=native),
+            src, env, edge=0.0)
+        assert on_grid is native_field
+        assert run_notes_of([on_grid]) == ()
 
     def test_a_narrow_phase_speed_window_warns_the_native_step_is_coarse(
             self):
@@ -127,6 +139,22 @@ class TestOASPOptionGuard:
         with pytest.raises(ConfigurationError, match="option 'O'"):
             self._run(options)
 
+    @pytest.mark.parametrize("model, options, manual", [
+        ('OASP', 'K J O', r'oasp\.tex:41-46'),
+        ('OASP', 'K', r'oasp\.tex:41-46'),
+        ('OASSP', 'K J s O', r'oassp\.tex:25-31'),
+        ('OASSP', 'K s', r'oassp\.tex:25-31')])
+    def test_the_complex_contour_refusal_gives_the_manuals_reason(
+            self, model, options, manual):
+        """On every run mode the transfer functions themselves carry the
+        damping, which "cannot be directly compensated for in the transfer
+        functions" (the program's manual), so the refusal cites it rather
+        than the time-series synthesis alone."""
+        from uacpy.models.oases._programs import _reject_unreadable_trf_options
+        with pytest.raises(ConfigurationError,
+                           match=f'time-domain damping.*{manual}'):
+            _reject_unreadable_trf_options(model, options, None)
+
     @pytest.mark.parametrize("options", ['V', 'N J V', 'NJV', 'K J V'])
     def test_multi_axis_option_rejected_regardless_of_spacing(self, options):
         with pytest.raises(ConfigurationError,
@@ -154,7 +182,7 @@ class TestOASPOptionGuard:
     def test_without_J_but_pinned_sampling_passes_the_guard(self):
         """n_wavenumbers >= 1 disables AUSAMP, so the contour never engages and
         the same option line is legal."""
-        from uacpy.models.oases._common import _reject_unreadable_trf_options
+        from uacpy.models.oases._programs import _reject_unreadable_trf_options
         model = OASP(options='N', n_wavenumbers=2048)
         assert _reject_unreadable_trf_options('OASP', model.options,
                                               model.n_wavenumbers) is None
@@ -201,16 +229,17 @@ class TestRawOptionsVoidTypedKnobs:
         """``options='S T'`` runs P-SV; recording 'P-P' would make the
         metadata state something the deck never computed."""
         # 'S' returns an all-zero coefficient (the incident medium is the
-        # fluid water column), so the raw path warns while still writing the
-        # deck verbatim; the named path refuses outright.
+        # fluid water column), so both spellings warn while the deck is
+        # written as asked.
         with pytest.warns(UserWarning, match='column of zeros'):
             assert self._resolved(
                 OASR(options='S T')).reflection_type == 'P-SV'
         assert self._resolved(
             OASR(options='t T')).reflection_type == 'transmission'
         assert self._resolved(OASR()).reflection_type == 'P-P'
-        with pytest.raises(UnsupportedFeatureError, match='zeros'):
-            OASR(reflection_type='P-SV')
+        with pytest.warns(UserWarning, match='column of zeros'):
+            assert self._resolved(
+                OASR(reflection_type='P-SV')).reflection_type == 'P-SV'
         with pytest.warns(UserWarning, match='column of zeros'):
             assert self._resolved(
                 OASR(options='S T').copy()).reflection_type == 'P-SV'
@@ -218,7 +247,7 @@ class TestRawOptionsVoidTypedKnobs:
 
 @pytest.mark.requires_binary
 class TestOASPNearestBinSubstitution:
-    """OASP's COHERENT_TL Field carries a bin of its FFT ladder. OASES-1: the
+    """OASP's COHERENT_TL Field carries a bin of its FFT ladder: the
     sweep is narrowed onto the source frequency (``FR1 = f``), so the bin
     lands on it; a ladder bin off the request (measured on the default
     sweep: 100 Hz asked, 99.97558 Hz returned, a phase error growing to ~36
@@ -418,15 +447,16 @@ def _entry_points(model, *carriers, run_mode=None):
 
 
 class TestTheCoarseRangeStepBoundary:
-    """OASES-9: OAST warns about its dB interpolation only once the native
-    range step passes one wavelength of the slowest water speed (15 m at
-    1500 m/s and 100 Hz) — both sides of the boundary."""
+    """OAST warns about its dB interpolation over a fluid seabed only once
+    the native range step passes one wavelength of the slowest water speed
+    (15 m at 1500 m/s and 100 Hz) — both sides of the boundary."""
 
     @staticmethod
     def _inputs():
         from types import SimpleNamespace
         return SimpleNamespace(
             source=uacpy.Source(depths=50.0, frequencies=100.0),
+            receiver=uacpy.Receiver(depths=[50.0], ranges=[1000.0]),
             env=uacpy.Environment(bathymetry=100.0, ssp=1500.0))
 
     @pytest.mark.parametrize('wavelengths,warns', [(0.99, False),
@@ -434,18 +464,69 @@ class TestTheCoarseRangeStepBoundary:
     def test_the_warning_starts_one_wavelength_out(self, wavelengths, warns,
                                                    recwarn):
         native = 15.0 * wavelengths * np.arange(1, 6)
-        from uacpy.models.oases.oast import (
-            _warn_if_native_range_step_is_coarse)
+        from uacpy.models.oases.oast import _warn_on_dB_interpolation
         inputs = self._inputs()
-        _warn_if_native_range_step_is_coarse(native, inputs.source,
-                                              inputs.env)
+        _warn_on_dB_interpolation(native, inputs.source, inputs.receiver,
+                                  inputs.env, edge=1350.0)
         hits = [w for w in recwarn.list
                 if 'native FFT range grid' in str(w.message)]
         assert bool(hits) is warns
 
 
+class TestTheDBInterpolationNearAnInterfaceWave:
+    """Near an elastic seabed the field carries the Scholte wave, whose
+    "amplitude decreases exponentially in both media with distance from the
+    interface" (Brekhovskikh & Lysanov §3.4.2) and whose wavelength is a
+    fraction of the water's: with a receiver 1 m above cp 1800 / cs 600 m/s
+    at 20 Hz, OAST's default native step (9.375 m, 0.125 water wavelengths,
+    0.36 Scholte wavelengths) interpolated in dB was 0.47 dB median off
+    OASP's TL. So within one Scholte wavelength of the interface (the reach
+    of the Scholte-wave notice) the interpolation is warned at any step,
+    while the wave is in the window; outside that reach, or with the wave
+    left out of the window, the fluid-seabed rule holds."""
+
+    _ENV = uacpy.Environment(
+        bathymetry=100.0, ssp=1500.0, bottom=uacpy.BoundaryProperties(
+            acoustic_type='half-space', sound_speed=1800.0, shear_speed=600.0,
+            density=1.8, attenuation=0.1, shear_attenuation=0.1))
+    # The default native step of the measured case, under a water wavelength.
+    _NATIVE = 9.375 * np.arange(320, 430)
+
+    def _hits(self, receiver_depth, edge, recwarn):
+        from uacpy.models.oases.oast import _warn_on_dB_interpolation
+        _warn_on_dB_interpolation(
+            self._NATIVE, uacpy.Source(depths=95.0, frequencies=20.0),
+            uacpy.Receiver(depths=[receiver_depth],
+                           ranges=np.arange(3000.0, 4000.0, 10.0)),
+            self._ENV, edge=edge)
+        return [w for w in recwarn.list if 'Scholte wave' in str(w.message)]
+
+    def test_a_receiver_within_the_waves_reach_is_warned(self, recwarn):
+        # Scholte wave 523 m/s, 26.2 m at 20 Hz; the source at 95 m is 5 m
+        # above the bed, so the geometry is within reach.
+        hits = self._hits(99.0, 470.9, recwarn)
+        assert len(hits) == 1
+        assert issubclass(hits[0].category, uacpy.NumericsWarning)
+
+    def test_geometry_beyond_the_waves_reach_is_not(self, recwarn):
+        # The source and receiver 30 m and 40 m above the bed: past one
+        # Scholte wavelength, the water-wavelength rule (0.125 here) holds.
+        from uacpy.models.oases.oast import _warn_on_dB_interpolation
+        _warn_on_dB_interpolation(
+            self._NATIVE, uacpy.Source(depths=70.0, frequencies=20.0),
+            uacpy.Receiver(depths=[60.0],
+                           ranges=np.arange(3000.0, 4000.0, 10.0)),
+            self._ENV, edge=470.9)
+        assert not recwarn.list
+
+    def test_a_wave_left_out_of_the_window_is_not(self, recwarn):
+        # An edge above the wave's 523 m/s: the field holds no Scholte wave
+        # to miss (the Scholte-wave notice says it is left out).
+        assert not self._hits(99.0, 600.0, recwarn)
+
+
 class TestOASRWriterRefusesAnOptionLineItCannotRead:
-    """OASES-12: OASR prints '>>> UNKNOWN OPTION' and carries on, and writes
+    """OASR prints '>>> UNKNOWN OPTION' and carries on, and writes
     its tables only under 'T', so ``write_oasr_input`` refuses both before
     the binary runs, as every sibling writer refuses an unknown letter."""
 
@@ -472,7 +553,7 @@ class TestOASRWriterRefusesAnOptionLineItCannotRead:
 
 
 def test_an_oassp2_array_bound_stop_is_raised_with_its_own_words():
-    """OASES-13: oassp2 prints '>>> NKMEAN too large in CALSRP<<<' and
+    """oassp2 prints '>>> NKMEAN too large in CALSRP<<<' and
     stops with exit 0 (oasvun31.f:62); the stdout scan raises it rather than
     leaving the reader to report a truncated .trf."""
     from types import SimpleNamespace
@@ -490,7 +571,7 @@ def test_an_oassp2_array_bound_stop_is_raised_with_its_own_words():
 
 @pytest.mark.requires_binary
 class TestOASNRefusesTheDopplerLetters:
-    """OASES-10: in OASN, 'd'/'D' apply a 15 m/s source/receiver Doppler no
+    """In OASN, 'd'/'D' apply a 15 m/s source/receiver Doppler no
     deck field can set (unoasn22.f:702-704, :762), so a raw option line
     carrying either is refused — at construction, and by every entry point
     when ``options`` is reassigned afterwards."""
@@ -514,7 +595,8 @@ class TestOASNRefusesTheDopplerLetters:
 
 @pytest.mark.requires_binary
 class TestOASNSweepAndLevels:
-    """OASES-8 / OASES-2 / OASES-5 on OASN."""
+    """OASN's frequency sweep (a non-uniform one refused) and the noise
+    levels its covariance is referenced to."""
 
     _RCV = dict(depths=np.array([30.0, 70.0]), ranges=np.array([0.0]))
 
@@ -546,7 +628,7 @@ class TestOASNSweepAndLevels:
 
 @pytest.mark.requires_binary
 class TestOASTSourceGeometry:
-    """OASES-11 / decision A4: OAST computes a line source natively (option
+    """OAST computes a line source natively (option
     'P', plane geometry), so the Source decides the geometry."""
 
     _CARRIERS = dict(depths=[50.0], ranges=[1000.0, 2000.0])
@@ -666,7 +748,7 @@ class TestTheDeckIsWrittenFromTheResolvedSettings:
 
 
 class TestOASPSourceGeometry:
-    """Decision A4: OASP computes a line source natively (option 'P',
+    """OASP computes a line source natively (option 'P',
     plane geometry, unoasp22.f:946-948), so the Source decides the
     geometry."""
 

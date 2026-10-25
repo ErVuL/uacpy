@@ -34,7 +34,7 @@ from uacpy.core._export import ExportRecord, read_only
 from uacpy.core._plotting import plotter
 from uacpy.core.environment import BoundaryProperties
 from uacpy.core.exceptions import (
-    ConfigurationError, DataFetchError, FallbackWarning, IOWarning,
+    ConfigurationError, DataFetchError, IOWarning,
 )
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.data import _cache
@@ -49,12 +49,13 @@ from uacpy.data._geo import (
 from uacpy.data._http import http_get
 from uacpy.core.geo import parse_date
 from uacpy.data.sources import SOURCES, DataProvenance
-from uacpy.data._provenance_notice import one_provenance_notice
+from uacpy.data._provenance_notice import (one_provenance_notice,
+                                           provenance_fallback)
 
 __all__ = ['download_seaice_db', 'fetch_sea_ice_concentration',
-           'fetch_sea_ice_concentration_transect', 'SeaIceGrid', 'sea_ice_grid',
+           'fetch_sea_ice_concentration_transect', 'SeaIceGrid', 'fetch_sea_ice_grid',
            'sea_ice_pixel', 'sea_ice_surface', 'fetch_sea_ice_surface',
-           'sea_ice_surface_transect', 'SEA_ICE_TYPICAL_ROUGHNESS',
+           'fetch_sea_ice_surface_transect', 'SEA_ICE_TYPICAL_ROUGHNESS',
            'climatology_period']
 
 # Sea-ice canopy as a homogeneous elastic surface. Canonical Arctic pack-ice
@@ -63,8 +64,8 @@ __all__ = ['download_seaice_db', 'fetch_sea_ice_concentration',
 # m/s, cs 1800 m/s, αp 0.4 dB/λ, αs 1.0 dB/λ ("realistic attenuations of
 # 0.4 dB/λ for compressional waves and 1.0 dB/λ for shear waves"). Typical
 # ranges (Etter, *Underwater Acoustic Modeling*): cp 1300-3900, cs 1400-1900
-# m/s. COA §4.10.4 (Figs. 4.22, 4.24) gives the speeds and attenuations to a
-# 4 m thick plate and states no density; the 0.9 g/cm³ is the 900 kg/m³ COA
+# m/s. COA §4.10.4 gives the speeds (Figs. 4.22, 4.24 captions) and the
+# attenuations (with Fig. 4.23) to a 4 m thick plate and states no density; the 0.9 g/cm³ is the 900 kg/m³ COA
 # §8.5.7 gives for the same 4 m, 3500 / 1800 m/s ice plate. sea_ice_surface
 # builds them into an elastic half-space, the plate's thick-ice limit (its
 # docstring states where that holds).
@@ -88,7 +89,7 @@ _MONTHS = ['01_Jan', '02_Feb', '03_Mar', '04_Apr', '05_May', '06_Jun',
 # the outer corner of cell (0, 0) in projected metres — x0 the western edge and
 # y0 the *northern* (maximum-y) edge, so rows count southward as y decreases.
 # ``shape`` is the (rows, columns) of the cached grids, 448 x 304 (N) and
-# 332 x 316 (S) (external: NSIDC Polar Stereographic grid definitions, 304 x 448
+# 332 x 316 (S) (the NSIDC Polar Stereographic grid definitions: 304 x 448
 # cells north and 316 x 332 south); under these origins the
 # pole projects to (0, 0) and lands mid-grid, at cell (234, 154) and (174, 158).
 # Both origins are whole multiples of the 25 km pixel, so the pole sits exactly
@@ -443,7 +444,7 @@ def _sea_ice_reading(point, date, month, who):
             0.0 if own_km is None else own_km)
 
 
-def sea_ice_at(point: Coordinate, *, date=None, month: Optional[int] = None,
+def _sea_ice_at(point: Coordinate, *, date=None, month: Optional[int] = None,
                max_distance_km: Optional[float] = None,
                who: str = 'fetch_sea_ice_concentration'):
     """``(concentration, the 'seaice' DataProvenance of the cell read)``,
@@ -483,7 +484,7 @@ def fetch_sea_ice_concentration(point: Coordinate, *, date=None,
         Refuse a cell standing farther than this (km) from ``point``;
         ``None`` (default) sets no limit beyond the warning.
     """
-    return sea_ice_at(point, date=date, month=month,
+    return _sea_ice_at(point, date=date, month=month,
                       max_distance_km=checked_max_distance(
                           max_distance_km, 'fetch_sea_ice_concentration'))[0]
 
@@ -519,15 +520,17 @@ def sea_ice_surface(
     reduced to the present/absent ice-edge decision rather than a mixed surface.
 
     The canopy is an elastic **half-space**: infinitely thick ice with no
-    air above it. Computational Ocean Acoustics §4.10.4 (Figs. 4.22, 4.24)
-    gives these parameters to a 4 m thick plate. The half-space is that
+    air above it. Computational Ocean Acoustics §4.10.4 gives these
+    parameters to a 4 m thick plate: the speeds in the Figs. 4.22 and 4.24
+    captions, the attenuations with Fig. 4.23. The half-space is that
     plate's thick-ice limit, so it stands for the plate only where the ice is
     many shear wavelengths thick: well above f = c_s/h, about 450 Hz for 4 m
     of ice and 600 Hz for 3 m. Below that the ice is a fraction of a
     wavelength thick (Medwin & Clay, *Fundamentals of Acoustical
-    Oceanography* §2.6.5), and the half-space's reflection is not the
-    plate's. The model writers emit the top boundary as one half-space line
-    with no thickness field, so a plate cannot be given here.
+    Oceanography* §2.6.3, Fig. 2.6.5), and the half-space's reflection is
+    not the plate's. The model writers emit the top boundary as one
+    half-space line with no thickness field, so a plate cannot be given
+    here.
 
     ``roughness`` is the RMS interface roughness (m), 0 by default — the
     smooth homogeneous ice the source above tabulates these parameters for.
@@ -615,7 +618,7 @@ def fetch_sea_ice_surface(
     max_distance_km : float, optional
         As in :func:`fetch_sea_ice_concentration`.
     """
-    conc, prov = sea_ice_at(point, date=date, month=month,
+    conc, prov = _sea_ice_at(point, date=date, month=month,
                             max_distance_km=checked_max_distance(
                                 max_distance_km, 'fetch_sea_ice_surface'),
                             who='fetch_sea_ice_surface')
@@ -639,7 +642,7 @@ def _provenance(requested_point=None):
 @dataclasses.dataclass(frozen=True, eq=False)
 class SeaIceGrid(ExportRecord):
     """Sea-ice concentration on an NSIDC polar-stereographic grid, as
-    :func:`sea_ice_grid` returns it.
+    :func:`fetch_sea_ice_grid` returns it.
 
     The grid's coordinates follow from ``hemi`` (the fixed 25 km NSIDC grid
     of that hemisphere): :attr:`x` and :attr:`y`, the projected position of
@@ -660,7 +663,7 @@ class SeaIceGrid(ExportRecord):
         The calendar month (1-12) of the climatology.
     provenance : DataProvenance or None
         The catalogue record of the climatology (its reference period in
-        ``data_date``), which :func:`sea_ice_grid` always sets. ``None`` is
+        ``data_date``), which :func:`fetch_sea_ice_grid` always sets. ``None`` is
         user-supplied data: no catalogue source, so no credit is drawn.
 
     Raises
@@ -700,7 +703,7 @@ class SeaIceGrid(ExportRecord):
                 + (f", the hemi={other[0]!r} grid." if other else "."),
                 remediation=(f"Pass hemi={other[0]!r}." if other else
                              "Pass the concentration on that hemisphere's "
-                             "grid, as sea_ice_grid(month, hemi=...) "
+                             "grid, as fetch_sea_ice_grid(month, hemi=...) "
                              "returns it."))
         object.__setattr__(self, 'concentration', concentration)
         super().__post_init__()
@@ -769,7 +772,7 @@ class SeaIceGrid(ExportRecord):
                 'lon': (self.lons, 'degrees_east', ('y', 'x'))}
 
 
-def sea_ice_grid(month: int, *, hemi: str = 'N') -> SeaIceGrid:
+def fetch_sea_ice_grid(month: int, *, hemi: str = 'N') -> SeaIceGrid:
     """Monthly climatology concentration (0-1, ``NaN`` = land) of a whole
     hemisphere, for mapping: a :class:`SeaIceGrid` on the NSIDC
     polar-stereographic grid (North EPSG:3411, South EPSG:3412, 25 km), with
@@ -786,10 +789,10 @@ def sea_ice_grid(month: int, *, hemi: str = 'N') -> SeaIceGrid:
     hemi : {'N', 'S'}, optional
         Hemisphere. Default ``'N'``.
     """
-    month = require_month(month, 'sea_ice_grid')
+    month = require_month(month, 'fetch_sea_ice_grid')
     if hemi not in _GRID:
         raise ConfigurationError(
-            f"sea_ice_grid: hemi must be 'N'/'S'; got {hemi!r}.")
+            f"fetch_sea_ice_grid: hemi must be 'N'/'S'; got {hemi!r}.")
     return SeaIceGrid(concentration=_model()[hemi][month - 1].copy(),
                       hemi=hemi, month=month, provenance=_provenance())
 
@@ -797,7 +800,7 @@ def sea_ice_grid(month: int, *, hemi: str = 'N') -> SeaIceGrid:
 def sea_ice_pixel(point: Coordinate, *, hemi: str = 'N'):
     """``(row, col)`` of a point in the NSIDC polar grid, or ``None`` if outside.
 
-    Companion to :func:`sea_ice_grid` for overlaying markers on the grid: it
+    Companion to :func:`fetch_sea_ice_grid` for overlaying markers on the grid: it
     shares its cell arithmetic with the value lookup, so a marker lands on
     exactly the cell whose concentration
     :func:`fetch_sea_ice_concentration` reads.
@@ -875,12 +878,12 @@ def fetch_sea_ice_concentration_transect(start: Coordinate, end: Coordinate, *,
 
 @one_provenance_notice(subject="the ice canopy's data",
                        record='uacpy.data.citations(surface)')
-def sea_ice_surface_transect(start: Coordinate, end: Coordinate, *,
-                             date=None, month: Optional[int] = None,
-                             n_points='auto', max_points=None,
-                             threshold: float = SEA_ICE_EDGE_CONCENTRATION,
-                             roughness: float = 0.0,
-                             max_distance_km: Optional[float] = None):
+def fetch_sea_ice_surface_transect(start: Coordinate, end: Coordinate, *,
+                                   date=None, month: Optional[int] = None,
+                                   n_points='auto', max_points=None,
+                                   threshold: float = SEA_ICE_EDGE_CONCENTRATION,
+                                   roughness: float = 0.0,
+                                   max_distance_km: Optional[float] = None):
     """Range-dependent ice surface along ``start`` → ``end`` as a ``Surface``.
 
     Each waypoint becomes the elastic ice canopy where the concentration is
@@ -902,9 +905,9 @@ def sea_ice_surface_transect(start: Coordinate, end: Coordinate, *,
     carries the record of the cell its concentration was read from.
 
     A waypoint where the climatology has no value (land / unobserved along
-    the track) becomes an open-water node, and one ``FallbackWarning`` per call
-    reports how many waypoints were classified that way without a
-    measurement.
+    the track) becomes an open-water node, and one item of the call's
+    provenance notice reports how many waypoints were classified that way
+    without a measurement.
 
     Parameters
     ----------
@@ -931,24 +934,23 @@ def sea_ice_surface_transect(start: Coordinate, end: Coordinate, *,
         As in :func:`fetch_sea_ice_concentration_transect`.
     """
     from uacpy.core.surface import Surface
-    max_points = checked_max_points(max_points, 'sea_ice_surface_transect')
-    n_points = checked_n_points(n_points, 'sea_ice_surface_transect',
+    max_points = checked_max_points(max_points, 'fetch_sea_ice_surface_transect')
+    n_points = checked_n_points(n_points, 'fetch_sea_ice_surface_transect',
                                 allow_auto=True)
     probe_n = (auto_budget(max_points) if n_points == 'auto'
                else checked_explicit_n_points(n_points, max_points,
-                                              'sea_ice_surface_transect'))
+                                              'fetch_sea_ice_surface_transect'))
     track = fetch_sea_ice_concentration_transect(
         start, end, date=date, month=month, n_points=probe_n,
         max_distance_km=max_distance_km)
     ranges, conc = track.ranges, track.data
     n_no_data = int(np.count_nonzero(~np.isfinite(np.asarray(conc, float))))
     if n_no_data:
-        warnings.warn(
-            f"sea_ice_surface_transect: {n_no_data} of {len(conc)} waypoints "
+        provenance_fallback(
+            f"fetch_sea_ice_surface_transect: {n_no_data} of {len(conc)} waypoints "
             f"have no NSIDC concentration (land / unobserved cells) and are "
             f"classified as open water — no-data nodes, not measured "
-            f"open water.",
-            FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
+            f"open water.")
     nodes = []
     for r, c, record in zip(ranges, conc, track.provenance):
         c = 0.0 if not np.isfinite(c) else float(c)

@@ -14,7 +14,7 @@ from uacpy.core.deck_limits import (
     DECK_DEPTH_RESOLUTION, SBP_ANGLE_RESOLUTION_DEG,
 )
 from uacpy.core._validate import (
-    require_positive, require_non_negative, require_real_array,
+    require_frequency_bins, require_non_negative, require_real_array,
     require_real_scalar, require_strictly_increasing,
 )
 from uacpy.core._carrier import (
@@ -97,7 +97,7 @@ class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         the one weight. ``[1, -1]`` drives two sources in antiphase;
         ``[1, 1j]`` puts them in quadrature. Every weight must be finite.
     source_level_dB : float, optional
-        How hard a unit-weight element is driven, in dB re 1 µPa at 1 m.
+        How hard a unit-weight element is driven, in dB re 1 µPa² m².
         ``None`` (default) leaves it unstated, which is what transmission
         loss assumes -- TL is referenced to a *unit* source, so a run
         without this says how much quieter each cell is than the source
@@ -227,18 +227,8 @@ class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         # depth, so a defined order keeps result rows unambiguous across models.
         require_strictly_increasing(self.depths, "source depths",
                                     min_step=DECK_DEPTH_RESOLUTION)
-        require_positive(self.frequencies, "source frequencies", hint="Hz")
-        # Any order is accepted — the axis indexes a result in the order the
-        # caller gave it — but never the same frequency twice: a duplicated
-        # bin is two identical slices under one label, and every consumer
-        # that looks a frequency up by value gets the first.
-        unique, counts = np.unique(self.frequencies, return_counts=True)
-        if np.any(counts > 1):
-            raise ConfigurationError(
-                f"Source: frequencies lists {unique[counts > 1].tolist()} Hz "
-                f"more than once; each frequency is one result bin.",
-                remediation="Pass each frequency once "
-                            "(np.unique(frequencies) keeps them sorted).")
+        require_frequency_bins(self.frequencies, "source frequencies",
+                               who="Source: frequencies")
 
         if self.source_type not in VALID_SOURCE_TYPES:
             raise ConfigurationError(
@@ -289,11 +279,11 @@ class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         if self.source_level_dB is not None:
             level = require_real_scalar(self.source_level_dB,
                                         "Source source_level_dB",
-                                        hint="dB re 1 µPa at 1 m")
+                                        hint="dB re 1 µPa² m²")
             if not np.isfinite(level):
                 raise ConfigurationError(
-                    f"Source source_level_dB must be finite (dB re 1 µPa at "
-                    f"1 m); got {self.source_level_dB!r}."
+                    f"Source source_level_dB must be finite (dB re 1 µPa² "
+                    f"m²); got {self.source_level_dB!r}."
                 )
             object.__setattr__(self, 'source_level_dB', level)
 

@@ -6,9 +6,8 @@ seen through a constant-Q transform — log-frequency, resolution scaling with
 frequency, the way hearing does (Brown 1991).
 
 Uses: acoustic_signal.lfm_chirp / hfm_chirp / ricker_wavelet / gaussian_pulse ·
-m_sequence · welch · plot_waveform · plot_psd · constant_q_transform · constant_q_spectrogram ·
-constant_q · plot_constant_q_transform ·
-plot_constant_q_spectrogram
+m_sequence · make_mseq_probe · welch · plot_waveform · plot_psd · constant_q_transform · constant_q_spectrogram ·
+constant_q · their records' .plot()
 """
 
 import os
@@ -20,7 +19,7 @@ import uacpy
 from uacpy.acoustic_signal import (constant_q, constant_q_spectrogram,
                                    constant_q_transform, gaussian_pulse,
                                    hfm_chirp, lfm_chirp, m_sequence,
-                                   ricker_wavelet, welch)
+                                   make_mseq_probe, ricker_wavelet, welch)
 
 OUT = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
            or Path(__file__).parent / 'output')
@@ -31,8 +30,10 @@ t_lfm, lfm = lfm_chirp(freq_start=100, freq_end=1000, duration=duration, sample_
 _, hfm = hfm_chirp(freq_start=100, freq_end=1000, duration=duration, sample_rate=fs)
 t = np.arange(int(round(fs * duration))) / fs      # the (t, x) builders' step
 ricker = ricker_wavelet(t, frequency=500)
-gaussian = gaussian_pulse(t, delay=duration / 2, duration=0.1)
+gaussian = gaussian_pulse(t, delay=duration / 2, half_width=0.1)
 sequence = m_sequence(7)                               # 127 bits
+# A 100-1100 Hz m-sequence probe: 500 chips/s after a 0.2 s leader
+probe = make_mseq_probe(100, 1100, 2.5, sample_rate=fs)
 print(f"  {t_lfm.size} samples per chirp @ {fs} Hz, "
       f"m-sequence length {sequence.size}")
 
@@ -46,11 +47,8 @@ uacpy.plot.plot_waveform(ricker[:100], fs, axes[0, 2], color='g',
 uacpy.plot.plot_waveform(gaussian, fs, axes[1, 0], color='m',
                          title='Gaussian pulse')
 
-axes[1, 1].stem(sequence[:50], basefmt=' ', linefmt='b-', markerfmt='bo')
-axes[1, 1].set_title('M-sequence (first 50 bits)', fontweight='bold')
-axes[1, 1].set_xlabel('Bit index')
-axes[1, 1].set_ylabel('Value')
-axes[1, 1].grid(True, alpha=0.3)
+uacpy.plot.plot_waveform(probe[2000:3000], fs, axes[1, 1], t_start=0.2, color='b',
+                         title='M-sequence probe (first 50 chips)')
 
 # The chirp's spectrum: one Welch segment over the whole record
 spectrum = welch(lfm, fs, nperseg=lfm.size, scaling='spectrum')
@@ -60,33 +58,23 @@ uacpy.plot.plot_psd(spectrum, ax=axes[1, 2], freq_scale='linear', color='c',
 axes[1, 2].set_xlim([0, 2000])
 
 # Constant-Q: the sweep traces a curve whose resolution scales with frequency.
-cqt = constant_q_spectrogram(lfm, fs, freq_min=80, freq_max=2000, bins_per_octave=24,
+cqt = constant_q_spectrogram(lfm, fs, freq_min=80, freq_max=2000,
                              scaling='spectrum')
-# dB re 1 µPa: the chirp peaks near 114 dB, so a 60 dB window shows the sweep
-# hot while pushing the weak low-frequency constant-Q leakage (long windows at
-# low freq_min) to the floor instead of saturating everything above 60 dB.
-uacpy.plot.plot_constant_q_spectrogram(cqt.frequencies, cqt.times, cqt.power,
-                                       ax=axes[2, 0], scaling='spectrum',
-                                       show_colorbar=False,
-                                       vmin=60, vmax=120)
+# a 60 dB window under the chirp's ~114 dB peak
+cqt.plot(ax=axes[2, 0], show_colorbar=False, vmin=60, vmax=120)
 axes[2, 0].set_title('LFM constant-Q spectrogram', fontweight='bold')
 
-cq_psd = constant_q(lfm, fs, scaling='spectrum', freq_min=80, freq_max=2000,
-                             bins_per_octave=24)
-# The same 60 dB window as the spectrogram: the in-band bins peak near 104 dB.
-# Passed whole, so the axis reads the estimate's own scaling (band power).
+cq_psd = constant_q(lfm, fs, scaling='spectrum', freq_min=80, freq_max=2000)
+# the same 60 dB window; the axis reads the estimate's own scaling (band power)
 uacpy.plot.plot_psd(cq_psd, ax=axes[2, 1], ymin=60, ymax=120,
                     title='LFM constant-Q band power')
 
-# The raw transform the two panels above are built from: one frame, centred on
-# the record, complex coefficients on the same geometric bin grid. The frame
-# centre is mid-sweep, where a linear chirp is at the mean of its limits, and
-# that is the bin the magnitude peaks in.
+# The raw transform: one frame at mid-record, where the linear chirp sits at
+# the mean of its limits
 f_mid = 0.5 * (100 + 1000)
-cqt = constant_q_transform(lfm, fs, freq_min=80, freq_max=2000, bins_per_octave=24)
+cqt = constant_q_transform(lfm, fs, freq_min=80, freq_max=2000)
 magnitude = np.abs(cqt.coefficients)
-uacpy.plot.plot_constant_q_transform(cqt.frequencies, cqt.coefficients,
-                                     ax=axes[2, 2], lw=1.3)
+cqt.plot(ax=axes[2, 2], lw=1.3)
 axes[2, 2].axvline(f_mid, color='crimson', ls='--', lw=1.1,
                    label=f'{f_mid:.0f} Hz at the frame centre')
 axes[2, 2].set_title('LFM constant-Q frame (raw |X|)', fontweight='bold')

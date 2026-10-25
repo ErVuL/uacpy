@@ -15,7 +15,8 @@ an assessment turns on.
 Uses: sound_speed_unesco · decidecade_bands · nominal_source_depth ·
 radiated_noise_level · monopole_source_level · apply_weighting ·
 sum_levels_dB ·
-Thorp.table · plot_source_level · plot_weighting
+Thorp.table · plot_source_level · plot_weighting · Field over frequency ·
+plot.compare
 """
 
 import os
@@ -49,18 +50,16 @@ radiated = radiated_noise_level(received_spl, 150.0)     # 150 m slant range
 monopole = monopole_source_level(radiated, band_centers, source_depth,
                                  sound_speed=sound_speed)
 print(f"  draught {draught} m → source depth {source_depth} m; peak MSL "
-      f"{monopole.max():.1f} dB re 1 µPa²·m² at "
+      f"{monopole.max():.1f} dB re 1 µPa² m² at "
       f"{band_centers[np.argmax(monopole)]:.0f} Hz")
 
 # Out to 2 km: spherical spreading plus Thorp volume absorption.
 range_m = 2000.0
-# units='dB/m' rather than dB/km divided by 1000: the conversion is a
-# value the library applies, not arithmetic to get right here.
 alpha = uacpy.Thorp().table(band_centers, units='dB/m').data
 tl = 20 * np.log10(range_m) + np.ravel(alpha) * range_m
 received = monopole - tl
 print(f"  received level at {range_m / 1000:.0f} km: "
-      f"{received.max():.1f} dB re 1 µPa (band peak)")
+      f"{received.max():.1f} dB re 1 µPa² (band peak)")
 
 groups = {"LF": "baleen whale", "VHF": "harbour porpoise"}
 weighted = {group: apply_weighting(received, frequency=band_centers, weighting=group)
@@ -71,7 +70,7 @@ exposure_s = 3600.0
 for group, animal in groups.items():
     level = sum_levels_dB(weighted[group], axis=-1)
     print(f"  {group} ({animal}) weighted received level: {level:.1f} dB re "
-          f"1 µPa; held {exposure_s / 3600:.0f} h, weighted SEL "
+          f"1 µPa²; held {exposure_s / 3600:.0f} h, weighted SEL "
           f"{level + 10 * np.log10(exposure_s):.1f} dB re 1 µPa²·s")
 
 fig, axes = plt.subplots(2, 2, figsize=(12, 9), constrained_layout=True)
@@ -87,21 +86,17 @@ for group in groups:
                               auditory_weighting(f_weighting, group),
                               ax=axes[0, 1], label=group)
 
-axes[1, 0].semilogx(band_centers, received, "k-", label="unweighted RL @ 2 km")
-for group, animal in groups.items():
-    axes[1, 0].semilogx(band_centers, weighted[group],
-                        label=f"{group}-weighted ({animal})")
-axes[1, 0].set_xlabel("Frequency [Hz]")
-axes[1, 0].set_ylabel("Level [dB re 1 µPa]")
-axes[1, 0].set_title("received vs auditory-weighted")
-axes[1, 0].grid(which="both", alpha=0.3)
-axes[1, 0].legend()
-
-axes[1, 1].semilogx(band_centers, tl, color="C3")
-axes[1, 1].set_xlabel("Frequency [Hz]")
-axes[1, 1].set_ylabel("Transmission loss [dB]")
-axes[1, 1].set_title("spreading + Thorp @ 2 km")
-axes[1, 1].grid(which="both", alpha=0.3)
+# The band levels as Fields over frequency, so compare overlays them
+levels = [uacpy.Field(data=x, coords={'frequency': band_centers}, kind='level',
+                      unit='dB') for x in (received, *weighted.values())]
+uacpy.plot.compare(levels, ["unweighted RL @ 2 km"]
+                   + [f"{group}-weighted ({animal})"
+                      for group, animal in groups.items()],
+                   ax=axes[1, 0], title="received vs auditory-weighted")
+uacpy.Field(data=tl, coords={'frequency': band_centers}, kind='pressure',
+            unit='dB').plot(ax=axes[1, 1], title="spreading + Thorp @ 2 km")
+for ax in axes[1]:
+    ax.set_xscale('log')
 
 fig.savefig(OUT / "example_35_noise_impact.png", dpi=120)
 plt.close(fig)

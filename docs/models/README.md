@@ -83,10 +83,14 @@ every frequency (`oaseun31.f:1522`), so across the band the loss grows
 linearly in frequency; a run whose band and water column put that more than
 0.05 dB/km off the law warns. With `env.absorption=None` the water is lossless.
 OASR's water is a lossless half-space.
-⁷ TL modes only. One Scooter wavenumber sweep writes every depth into the
-`.grn`, and one Kraken mode solve serves every depth of the `.flp`, so each
-launches its binary once (measured 4.4× for Kraken at eight depths);
-`BROADBAND` / `TIME_SERIES` loop per depth on both.
+⁷ The TL modes on both (Scooter `COHERENT_TL`; Kraken `COHERENT_TL` /
+`INCOHERENT_TL`) and Kraken's `MODES`. One Scooter wavenumber sweep writes
+every depth into the `.grn`, and one Kraken mode solve serves every depth of
+the `.flp`, so each launches its binary once (measured 4.4× for Kraken at
+eight depths); a Kraken `MODES` run returns one `Modes` whose
+`source_depths` lists every depth, the mode set not depending on the source
+depth ([source-receiver guide](../guide/source-receiver.md)); `BROADBAND` /
+`TIME_SERIES` loop per depth on both.
 ⁸ SPARC's march is lossless: `sparc.f90:221` keeps the real part of the
 sound speed only, so water absorption and seabed attenuation are ignored, and
 a run with either warns (see [SPARC](sparc.md#the-march-is-lossless)).

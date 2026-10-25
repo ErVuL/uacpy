@@ -10,7 +10,7 @@ import warnings
 
 import numpy as np
 import pytest
-from uacpy.core.exceptions import ConfigurationError
+from uacpy.core.exceptions import ConfigurationError, FallbackWarning
 
 import uacpy
 from uacpy.core.results.metrics import tl_bias, tl_max_error, tl_rmse
@@ -55,6 +55,28 @@ class TestTLRmseBasic:
         b = _tl_field(b_data, d, r)
         assert tl_rmse(a, b, range_window=(r[0], r[4])) == pytest.approx(10.0)
         assert tl_rmse(a, b, range_window=(r[5], r[-1])) == pytest.approx(0.0)
+
+    def test_a_window_end_left_open_is_the_axis_end(self):
+        """Either end None leaves it open, as Field.window reads a pair;
+        an inverted pair is refused as inverted, not as an empty
+        comparison."""
+        d = np.linspace(5, 95, 10)
+        r = np.linspace(100, 5000, 20)
+        a = _tl_field(np.zeros((10, 20)), d, r)
+        b_data = np.zeros((10, 20))
+        b_data[:, :5] = 10.0
+        b_data[:2, :] += 1.0
+        b = _tl_field(b_data, d, r)
+        for window, closed in (((None, r[4]), (r[0], r[4])),
+                               ((r[5], None), (r[5], r[-1]))):
+            assert tl_rmse(a, b, range_window=window) == pytest.approx(
+                tl_rmse(a, b, range_window=closed))
+        assert tl_max_error(a, b, depth_window=(d[2], None)) == \
+            pytest.approx(10.0)
+        with pytest.raises(ConfigurationError, match=r'range_window=\(4000'
+                                                     r'\.0, 200\.0\) is '
+                                                     r'inverted'):
+            tl_rmse(a, b, range_window=(4000.0, 200.0))
 
     def test_window_selecting_no_finite_cells_raises(self):
         """A window past the grid's edge (or one that lands only on NaN
@@ -325,6 +347,49 @@ class TestNoEnergyCellsAreLeftOutOfEveryMetric:
         with pytest.warns(UserWarning, match="no energy"):
             got = tl_rmse_on_shared_ranges(a2, b2, depth=10.0)
         assert got == pytest.approx(clean, abs=0.05)
+
+    def test_shared_ranges_counts_only_the_marker_cells_it_reads(self):
+        """A marker outside the shared span is never read, so the notice
+        does not count it; one inside is."""
+        import warnings
+        from uacpy.core.results.metrics import tl_rmse_on_shared_ranges
+        r_a, r_b = np.linspace(0.0, 1e4, 11), np.linspace(5e3, 1e4, 6)
+        tl_a, tl_b = np.full(11, 60.0), np.full(6, 61.0)
+        tl_a[0] = 600.0
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            assert tl_rmse_on_shared_ranges(
+                (r_a, tl_a), (r_b, tl_b)) == pytest.approx(1.0)
+        tl_a[7] = 600.0
+        with pytest.warns(UserWarning, match=r": 1 cell\(s\) where a field "
+                                             r"reports no energy"):
+            tl_rmse_on_shared_ranges((r_a, tl_a), (r_b, tl_b))
+
+    def test_a_refined_curve_counts_only_the_samples_on_the_shared_axis(self):
+        """On a 1 km axis against a 500 m one, np.interp reads the fine
+        curve on the shared points only: a marker between two of them is
+        never read, one on a shared point is; past the shared span's end the
+        coarse curve's next sample is never read either."""
+        import warnings
+        from uacpy.core.results.metrics import tl_rmse_on_shared_ranges
+        coarse, fine = np.linspace(0.0, 1e4, 11), np.linspace(0.0, 1e4, 21)
+        tl_coarse, tl_fine = np.full(11, 60.0), np.full(21, 61.0)
+        tl_fine[3] = 600.0                    # 1.5 km, between shared points
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            assert tl_rmse_on_shared_ranges(
+                (coarse, tl_coarse), (fine, tl_fine)) == pytest.approx(1.0)
+        tl_fine[4] = 600.0                    # 2 km, a shared point
+        with pytest.warns(UserWarning, match=r": 1 cell\(s\) where a field "
+                                             r"reports no energy"):
+            tl_rmse_on_shared_ranges((coarse, tl_coarse), (fine, tl_fine))
+        short = np.linspace(0.0, 5e3, 11)     # 500 m to 5 km: span ends there
+        tl_coarse[6] = 600.0                  # 6 km, past the shared span
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            assert tl_rmse_on_shared_ranges(
+                (coarse, tl_coarse), (short, np.full(11, 61.0))
+            ) == pytest.approx(1.0)
 
 
 class TestSharedRangesStatesWhatItCompares:
@@ -629,6 +694,22 @@ class TestTheDifferenceMapIsAField:
         np.testing.assert_array_equal(diff.coords['range'], r)
         assert diff.pinned == {'frequency': 250.0}
 
+    def test_it_keeps_the_frequencies_and_source_depths_both_share(self):
+        d = np.linspace(5, 95, 4)
+        r = np.linspace(100, 1000, 5)
+
+        def run(frequency, source_depth):
+            return Field(data=np.full((4, 5), 70.0), coords={'depth': d,
+                                                             'range': r},
+                         unit='dB', frequencies=[frequency],
+                         source_depths=[source_depth])
+
+        same = uacpy.metrics.tl_difference(run(250.0, 30.0), run(250.0, 30.0))
+        np.testing.assert_array_equal(same.frequencies, [250.0])
+        np.testing.assert_array_equal(same.source_depths, [30.0])
+        other = uacpy.metrics.tl_difference(run(250.0, 30.0), run(500.0, 60.0))
+        assert other.frequencies is None and other.source_depths.size == 0
+
     def test_a_no_energy_cell_has_no_difference(self):
         """The 600 dB marker is no level: the cell is NaN, as the other
         metrics leave it out, and the map shows it blank with no warning."""
@@ -655,6 +736,67 @@ class TestTheDifferenceMapIsAField:
             uacpy.metrics.tl_difference(a, np.zeros((4, 5)))
 
 
+class TestAResultOfSeveralModelsCarriesEachEngine:
+    """A difference map and field statistics are derived from several
+    runs: their ``model_source`` is the tuple of the runs' engine records
+    (one record when the runs share it, None when none carries one), so the
+    figure credits each; the dict export keeps the tuple, the xarray one
+    writes the ids."""
+
+    @staticmethod
+    def _run(model, source_id, level_dB=60.0):
+        from uacpy.models.provenance import model_provenance
+        r = np.linspace(100.0, 1000.0, 10)
+        return Field(data=np.full((1, r.size), level_dB),
+                     coords={'depth': np.array([50.0]), 'range': r},
+                     model=model, frequencies=100.0, unit='dB',
+                     model_source=(None if source_id is None
+                                   else model_provenance(source_id)))
+
+    def test_a_difference_of_two_engines_carries_both_records(self):
+        kraken = self._run('Kraken', 'acoustics_toolbox')
+        ram = self._run('RAM', 'collins_ram', 63.0)
+        d = uacpy.metrics.tl_difference(kraken, ram)
+        assert d.model_source == (kraken.model_source, ram.model_source)
+        bellhop = self._run('Bellhop', 'acoustics_toolbox')
+        same = uacpy.metrics.tl_difference(kraken, bellhop)
+        assert same.model_source is kraken.model_source
+        mine = self._run('mine', None)
+        assert uacpy.metrics.tl_difference(mine, mine).model_source is None
+        assert (uacpy.metrics.tl_difference(mine, ram).model_source
+                is ram.model_source)
+        # A difference of a difference flattens the tuple.
+        again = uacpy.metrics.tl_difference(d, d.replace(data=d.data * 0))
+        assert again.model_source == d.model_source
+
+    def test_the_dict_export_keeps_the_tuple(self, tmp_path):
+        d = uacpy.metrics.tl_difference(self._run('Kraken', 'acoustics_toolbox'),
+                                        self._run('RAM', 'collins_ram'))
+        np.savez(tmp_path / 'd.npz', **d.to_dict())
+        with np.load(tmp_path / 'd.npz', allow_pickle=True) as saved:
+            back = Field.from_dict(dict(saved))
+        assert back.model_source == d.model_source
+
+    def test_field_statistics_carry_the_fields_engines(self, tmp_path):
+        runs = {'Kraken': self._run('Kraken', 'acoustics_toolbox'),
+                'RAM': self._run('RAM', 'collins_ram', 63.0)}
+        stats = uacpy.metrics.field_statistics(runs, depth=50.0)
+        assert stats.model_source == (runs['Kraken'].model_source,
+                                      runs['RAM'].model_source)
+        assert 'Porter' not in repr(stats)
+        np.savez(tmp_path / 's.npz', **stats.to_dict())
+        with np.load(tmp_path / 's.npz', allow_pickle=True) as saved:
+            back = type(stats).from_dict(dict(saved))
+        assert back.model_source == stats.model_source
+        pytest.importorskip('xarray')
+        dataset = stats.to_xarray()
+        assert dataset.attrs['model_source_id'] == ('acoustics_toolbox, '
+                                                    'collins_ram')
+        rebuilt = type(stats).from_xarray(dataset)
+        np.testing.assert_array_equal(rebuilt.rms_dB, stats.rms_dB)
+        assert rebuilt.model_source is None
+
+
 class TestFieldStatisticsIsARecord:
     """``field_statistics`` returns the numbers ``plot_field_statistics``
     draws: means, standard deviations and the pairwise RMS table."""
@@ -675,6 +817,24 @@ class TestFieldStatisticsIsARecord:
         np.testing.assert_allclose(stats.std_dB, [0.0, 0.0])
         np.testing.assert_allclose(stats.rms_dB, [[0.0, 6.0], [6.0, 0.0]])
         assert stats.kinds == ('pressure', 'pressure')
+
+    def test_a_range_cut_is_taken_as_it_is(self):
+        """A field already cut at a depth has no depth axis: its cells are
+        the statistics, as in the pair metric, and a notice says when it
+        was read at another depth than ``depth``."""
+        import warnings
+        cut = self._field(66.0).at(depth=50.0)
+        assert 'depth' not in cut.coords
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            stats = uacpy.metrics.field_statistics(
+                {'a': self._field(60.0), 'b': cut}, depth=50.0)
+        np.testing.assert_allclose(stats.mean_dB, [60.0, 66.0])
+        np.testing.assert_allclose(stats.rms_dB, [[0.0, 6.0], [6.0, 0.0]])
+        with pytest.warns(FallbackWarning,
+                          match=r"'b' has no depth axis \(a range cut read "
+                                r"at 50 m\), so depth=30 m selects none"):
+            uacpy.metrics.field_statistics({'b': cut}, depth=30.0)
 
     def test_two_quantities_score_nan_with_one_warning(self):
         """A reverberation loss against a TL is not an agreement metric:

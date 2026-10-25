@@ -18,18 +18,20 @@ from uacpy.comms.constellations import SCHEMES, Modulator
 from uacpy.comms.coding import _encoded
 from uacpy.comms.equalize import complex_gain
 from uacpy.comms.metrics import bit_error_rate, evm
-from uacpy.core._export import CarrierExport
-from uacpy.core._repr import FieldsRepr
+from uacpy.core._export import ExportRecord
 from uacpy.core._validate import require_generator
 from uacpy.core.exceptions import ConfigurationError
 
 
-@dataclass(eq=False)
-class LinkResult(FieldsRepr, CarrierExport):
+@dataclass(frozen=True, eq=False)
+class LinkResult(ExportRecord):
     """Outcome of one :func:`simulate_link` run.
 
-    On the export protocol: ``to_dict`` / ``from_dict`` through the
-    constructor, ``to_xarray`` / ``to_netcdf`` with the fields as JSON.
+    A computed record on the export protocol: ``to_dict`` / ``from_dict``
+    through the constructor, ``to_xarray`` / ``to_netcdf`` with the fields as
+    JSON. Like every record it is a frozen value: its fields cannot be
+    reassigned and its symbol arrays are read-only views of the ones it was
+    built from (copy one to edit it).
     """
 
     ber: float
@@ -39,6 +41,8 @@ class LinkResult(FieldsRepr, CarrierExport):
     tx_symbols: np.ndarray
     rx_symbols: np.ndarray
     mse: np.ndarray | None = None
+
+    _ARRAY_FIELDS = ('tx_symbols', 'rx_symbols', 'mse')
 
     def __eq__(self, other):
         """Field-wise equality, with the symbol arrays compared element-wise.

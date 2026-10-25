@@ -23,6 +23,7 @@ from uacpy.io.bellhop_writer import (
 from uacpy.core._validate import equally_spaced
 from uacpy.models._knobs import is_real_number, whole_count
 from uacpy.io.refl_io import read_source_beam_pattern
+from uacpy.io.input_checks import launch_angle_limits
 from uacpy.models.bellhop._plan import _STEP_PER_DEPTH
 from uacpy.models.bellhop._tables import (
     _BEAM_TYPE_REFUSED_RUN_TYPES, _BEAM_TYPE_RUN_TYPES, _INFLUENCE_ROUTINE,
@@ -96,18 +97,7 @@ def check_knobs(*, beam_type, beam_width_type, beam_curvature, component,
             f"Bellhop(grid_type={grid_type!r}) is not valid. Use "
             f"'R' (rectilinear) or 'I' (irregular paired depth/range)."
         )
-    if not isinstance(launch_angles_deg, (tuple, list, np.ndarray)) or len(launch_angles_deg) != 2:
-        raise ConfigurationError(
-            f"Bellhop(launch_angles_deg={launch_angles_deg!r}) must be a 2-element sequence "
-            f"(min_deg, max_deg) of launch-angle limits."
-        )
-    try:
-        alpha_lo, alpha_hi = float(launch_angles_deg[0]), float(launch_angles_deg[1])
-    except (TypeError, ValueError):
-        raise ConfigurationError(
-            f"Bellhop(launch_angles_deg={launch_angles_deg!r}) entries must be numbers "
-            f"(min_deg, max_deg) of launch-angle limits."
-        ) from None
+    alpha_lo, alpha_hi = launch_angle_limits('Bellhop', launch_angles_deg)
     if not (alpha_lo < alpha_hi):
         raise ConfigurationError(
             f"Bellhop(launch_angles_deg={launch_angles_deg!r}) limits must satisfy "
@@ -149,8 +139,9 @@ def check_component(*, component, beam_type) -> None:
     ``influence.f90:120-130``, inside ``InfluenceCervenyRayCen`` —
     ``beam_type='R'``. ``InfluenceCervenyCart`` (``'C'``,
     ``influence.f90:157-289``) never reads it, and no geometric routine
-    does either, while the writer still emits the letter and the ``.prt``
-    echoes it back: the run looks configured and returns pressure.
+    does either: on ``'C'`` the deck carries the letter and the ``.prt``
+    echoes it back, so the run looks configured and returns pressure; on
+    the other beam types the deck does not carry it.
 
     Where the letter *is* honoured the ``.shd`` holds particle velocity
     (m/s), which the :class:`~uacpy.core.results.Field` contract has no
@@ -168,8 +159,10 @@ def check_component(*, component, beam_type) -> None:
             f"Bellhop(component={component!r}) is ignored for "
             f"beam_type={beam_type!r}: Beam%Component is read only by "
             f"InfluenceCervenyRayCen (influence.f90:120-130), the "
-            f"beam_type='R' routine. The letter still reaches the deck and "
-            f"the .prt echoes it, but the field returned is pressure.",
+            f"beam_type='R' routine, so the field returned is pressure"
+            + (" (the letter reaches the deck and the .prt echoes it)."
+               if beam_type.upper() == 'C' else
+               " (the deck does not carry the letter for this beam type)."),
             FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
         return
@@ -255,14 +248,18 @@ def reject_source_outside_the_medium(env, source) -> None:
                         "Kraken / Scooter, which resolve a source at or "
                         "below the seabed.")
 
-    # Top half of the same Fortran test: bellhop.f90:488-492 rejects
-    # DistBegTop <= 0 symmetrically with the bottom. The top boundary at
-    # the launch range r = 0 sits at z = 0 for a flat surface and at
-    # z = -height(0) with altimetry (``bellhop_writer`` writes the
-    # .ati depth column as -heights: env.altimetry is positive-up,
-    # the .ati positive-down), so a source at or above it has
-    # every ray terminated at step 1 and the run returns a field of
-    # exact zeros (the 600 dB no-energy marker) at exit 0.
+
+def reject_source_on_the_top_boundary(env, source) -> None:
+    """Reject a source on or above the top boundary at its own range: the
+    top half of the same Fortran test, ``bellhop.f90:488-492`` rejecting
+    ``DistBegTop <= 0`` symmetrically with the bottom. The top boundary at
+    the launch range r = 0 sits at z = 0 for a flat surface and at
+    z = -height(0) with altimetry (``bellhop_writer`` writes the .ati depth
+    column as -heights: env.altimetry is positive-up, the .ati
+    positive-down), so a source at or above it has every ray terminated at
+    step 1 and the run returns a field of exact zeros (the 600 dB
+    no-energy marker) at exit 0."""
+    zs = np.atleast_1d(np.asarray(source.depths, dtype=float))
     top = 0.0
     if env.altimetry is not None:
         top = -float(np.asarray(env.altimetry.eval(range=0.0)).flat[0])

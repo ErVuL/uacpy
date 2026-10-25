@@ -50,9 +50,11 @@ from uacpy.data._geo import (
     cell_half_diagonal_km, checked_offset,
 )
 from uacpy.data import _cache
-from uacpy.data._chain import (SourceChain, SourceProvider, first_answer,
-                               lower_source_spec)
+from uacpy.data._chain import (CACHE_BACKEND, SourceChain, SourceProvider,
+                               first_answer, lower_source_spec,
+                               unused_setting_notices)
 from uacpy.data._http import http_get
+from uacpy.data._provenance_notice import provenance_fallback
 from uacpy._log import log_message
 from uacpy.core._export import ExportRecord
 from uacpy.core._plotting import plotter
@@ -133,7 +135,8 @@ def _opentopodata_root(base_url):
     return DEFAULT_BASE_URL if base_url is None else base_url
 
 
-def _cache_first(source, call, *, who, chained=True, base_url=None):
+def _cache_first(source, call, *, who, chained=True, base_url=None,
+                 dataset=DEFAULT_DATASET):
     """``(answer, (source id, backend))`` of the first backend ``source``
     names that answers ``call(backend)``, cached first, raising the most
     substantive error — the rule ``fetch_environment`` resolves by. Ids and
@@ -142,7 +145,9 @@ def _cache_first(source, call, *, who, chained=True, base_url=None):
     refused. A ``base_url`` is the address of one live service, so it is
     refused when the chain reads none (``'local'``, a cache-only chain) or
     more than one (``'auto'``, a sequence of live ids), rather than ignored
-    or sent to the wrong host.
+    or sent to the wrong host. A ``base_url`` the answer did not use (the
+    installed grid answered) and a non-default ``dataset`` it did not read
+    (only OpenTopoData reads it) each give the unused-setting notice.
 
     The installed grid falls through to the live service only when it is
     absent or unreadable (:func:`uacpy.data._cache.is_cache_miss`); a grid that
@@ -168,10 +173,26 @@ def _cache_first(source, call, *, who, chained=True, base_url=None):
                             "'emodnet_dtm' (the EMODnet ERDDAP griddap "
                             "root).",
             )
-    return first_answer(
+    answer, (src_id, backend) = first_answer(
         _BATHY_CHAIN.attempts(sources, cache_only=cache_only, who=who,
                               keyword='source='),
         lambda _source, backend: call(backend))
+    answered = _ANSWERING_BACKEND_NAMES[backend]
+    unused_setting_notices(who, [
+        ('base_url', base_url if backend == CACHE_BACKEND else None,
+         f"{answered} answered, so no live service was contacted"),
+        ('dataset', None if backend == 'api' or dataset == DEFAULT_DATASET
+         else dataset,
+         f"only the OpenTopoData fallback reads it, and {answered} "
+         f"answered"),
+    ])
+    return answer, (src_id, backend)
+
+
+#: How the unused-setting notices name the backend that answered.
+_ANSWERING_BACKEND_NAMES = {CACHE_BACKEND: "the installed GEBCO grid",
+                            'api': "OpenTopoData", 'gmrt': "GMRT",
+                            'emodnet': "the EMODnet DTM"}
 
 
 def _bathymetry_vintage(src_id, backend, dataset=DEFAULT_DATASET):
@@ -264,7 +285,8 @@ def fetch_bathy(
         rule ``fetch_environment(bathymetry_sources=)`` resolves by.
     dataset : str, optional
         OpenTopoData dataset name, read by ``'gebco'``'s online fallback
-        only. Default ``'gebco2020'``.
+        only. Default ``'gebco2020'``; another value gives a
+        ``FallbackWarning`` naming it when another backend answers.
     base_url : str, optional
         The address of the live service the source reads (a mirror or a
         self-hosted instance): the OpenTopoData service root for
@@ -277,7 +299,9 @@ def fetch_bathy(
         that reads no live service (``'local'``), and with one that reads
         more than one (``'auto'``, a sequence of live ids): the three
         services take different requests, so one address cannot serve them
-        all, and which of them it is meant for would be a guess.
+        all, and which of them it is meant for would be a guess. When the
+        installed grid answers no live service is contacted, and a set
+        ``base_url`` gives a ``FallbackWarning`` saying so.
     timeout : float, optional
         Per-request network timeout in seconds.
     verbose : bool or str, optional
@@ -301,7 +325,7 @@ def fetch_bathy(
     return _cache_first(source, lambda backend: _fetch_bathy_backend(
         point, backend=backend, dataset=dataset, base_url=base_url,
         timeout=timeout, verbose=verbose), who='fetch_bathy',
-        base_url=base_url)[0]
+        base_url=base_url, dataset=dataset)[0]
 
 
 def _fetch_bathy_transect_backend(
@@ -318,8 +342,9 @@ def _fetch_bathy_transect_backend(
     who: str = 'fetch_bathy_transect',
     nodes: Optional[list] = None,
 ) -> np.ndarray:
-    """Backend of :func:`fetch_bathy_transect`: ``backend`` is a backend token (``'api'``, ``'gmrt'``,
-    ``'emodnet'``, ``'local'``); ``fetch_environment`` resolves to these.
+    """Backend of :func:`fetch_bathy_transect`: ``backend`` is a backend
+    token (``'api'``, ``'gmrt'``, ``'emodnet'``, ``'local'``);
+    ``fetch_environment`` resolves to these.
     ``who`` is the public function its notices name. ``nodes``, when given,
     receives the node the first waypoint read where the service names one
     (the EMODnet DTM), else ``None``."""
@@ -430,7 +455,8 @@ def fetch_bathy_transect(
     return _cache_first(source, lambda backend: _fetch_bathy_transect_backend(
         start, end, backend=backend, n_points=n_points, max_points=max_points,
         dataset=dataset, base_url=base_url, timeout=timeout,
-        verbose=verbose), who='fetch_bathy_transect', base_url=base_url)[0]
+        verbose=verbose), who='fetch_bathy_transect', base_url=base_url,
+        dataset=dataset)[0]
 
 
 #: The catalogue id of the source each backend token serves.
@@ -470,18 +496,18 @@ def _depths_along(backend, start, end, *, n_points, max_points, timeout,
     return seafloor
 
 
-def _bathymetry_record(backend, point, *, node=None, max_distance_km=None):
+def _bathymetry_record(backend, point, *, node=None, max_distance_km=None,
+                       who='fetch_environment'):
     """The ``DataProvenance`` of the depth ``backend`` read at ``point``,
     through the offset rule. It names the source, backend and vintage that
     answered (the GEBCO DOI is per release, and a local GEBCO_2025.nc is not
     the OpenTopoData service). The local GEBCO grid records the centre of
     the cell read, and the EMODnet DTM the node its reply names (``node``);
     GMRT's point query and OpenTopoData name no node, so they record the
-    point itself."""
+    point itself. ``who`` is the public call the offset notices name."""
     source = _SOURCE_OF_BACKEND[backend]
     lat, lon = (float(v) for v in as_coordinate(point))
     vintage = _bathymetry_vintage(source, backend)
-    who = 'fetch_environment'
     if backend == 'local':
         from uacpy.data import gebco_local
         try:
@@ -754,7 +780,7 @@ def fetch_bathy_grid(
             lat_range, lon_range, backend=backend, n_lat=n_lat, n_lon=n_lon,
             dataset=dataset, base_url=base_url, timeout=timeout,
             verbose=verbose), who='fetch_bathy_grid', chained=False,
-        base_url=base_url)
+        base_url=base_url, dataset=dataset)
     return BathyGrid(lats=lats, lons=lons, depths=depths,
                      provenance=DataProvenance(
                          source=SOURCES[src_id],
@@ -983,8 +1009,8 @@ def _refuse_a_dry_point(point, *, who, cache_only=False, timeout=30.0,
                 verbose=verbose)[0])
         except (ConfigurationError, DataFetchError) as live:
             _dry_point_check_skipped(
-                who, lat, lon, f"no GEBCO grid is installed and "
-                f"OpenTopoData did not answer ({live})")
+                who, lat, lon, "no GEBCO grid is installed and OpenTopoData "
+                "did not answer", detail=f"OpenTopoData: {live}")
             return
     if elevation >= 0.0:
         raise DataFetchError(
@@ -996,10 +1022,11 @@ def _refuse_a_dry_point(point, *, who, cache_only=False, timeout=30.0,
                         "seabed directly.")
 
 
-def _dry_point_check_skipped(who, lat, lon, why):
-    """The one warning that a dry-point check could not run."""
-    warnings.warn(
-        f"{who}: whether ({lat:.4f}, {lon:.4f}) is dry was not checked: "
-        f"{why}; the fetch goes on, so a land point would get the nearest "
-        f"wet cell's or sample's data.",
-        FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
+def _dry_point_check_skipped(who, lat, lon, why, *, detail=''):
+    """The notice that a dry-point check could not run: one item of the
+    fetch's provenance summary (:func:`provenance_fallback`), its first
+    sentence the whole notice and ``detail`` after it."""
+    provenance_fallback(
+        f"{who}: whether ({lat:.4f}, {lon:.4f}) is dry was not checked "
+        f"({why}), so a land point would get the nearest wet cell's or "
+        f"sample's data. {detail}".rstrip())

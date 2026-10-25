@@ -13,7 +13,8 @@ from uacpy.core._validate import (
 from uacpy.core._weighting_inputs import (
     warn_in_air_group_in_water, warn_table_leaves_energy_out,
 )
-from uacpy.acoustic_signal._synthesis import (require_source_waveform,
+from uacpy.acoustic_signal._synthesis import (record_samples,
+                                              require_source_waveform,
                                               waveform_spectrum_on,
                                               zero_no_mode_bins)
 from uacpy.core.constants import (DEFAULT_SOUND_SPEED,
@@ -71,6 +72,30 @@ def _weighting_label(weighting) -> str:
     """The name an exposure map records for ``weighting``: a hearing-group
     name as given, ``'custom'`` for a function or a table."""
     return weighting if isinstance(weighting, str) else 'custom'
+
+
+#: The ``backend`` :func:`uacpy.io.read_shd_file` stamps on the Field it
+#: reads: its values are the engine's own normalisation, which the model
+#: layer converts after reading (``uacpy.models.kraken.shd_to_pressure`` for
+#: a Kraken file), so the Field's printout says so while it carries no
+#: phase reference.
+SHD_FILE_BACKEND = 'shd file'
+
+#: The unit of a received spectrum: :meth:`Field.to_transfer_function` of a
+#: received pressure trace, source spectrum × channel transfer function, a
+#: density in Pa per hertz.
+_RECEIVED_SPECTRUM_UNIT = 'Pa·s'
+
+
+def _received_spectrum_refusal(who: str, why: str) -> str:
+    """The message refusing a received spectrum (unit ``'Pa·s'``) where a
+    propagation loss is assumed; ``why`` says what the call would make of
+    it."""
+    return (f"{who}: this field is a received spectrum (unit 'Pa·s', the "
+            f"transform of a received pressure trace: source spectrum × "
+            f"channel transfer function), not a transmission loss, so "
+            f"{why}. Its level in dB is field.plot(value='dB'), or "
+            f"20*np.log10(abs(field.data)) as an array.")
 
 
 class Field(Result):
@@ -600,9 +625,10 @@ class Field(Result):
     @property
     def unit(self) -> str:
         """What :attr:`data` is measured in — ``'Pa'`` or ``'dB'`` for
-        pressure (``'Pa·s'`` for the spectrum ``S·H`` of a received trace,
-        :meth:`to_transfer_function`), the registered unit for every other
-        kind.
+        pressure (``'Pa·s'`` for a received spectrum, the transform of a
+        received pressure trace by :meth:`to_transfer_function`: source
+        spectrum × channel transfer function), the registered unit for
+        every other kind.
 
         Decided once, when the Field is built: the ``unit=`` given, else
         read off the storage —
@@ -741,13 +767,17 @@ class Field(Result):
     @property
     def sonar_budget(self) -> Optional[Dict[str, Any]]:
         """The sonar budget a signal-excess map was built with, as
-        ``SonarBudget.to_dict()`` writes it (``mode`` and every term),
-        carried onto the maps derived from it; ``None`` on any other
-        field. ``SonarBudget.from_dict(field.sonar_budget)`` rebuilds
-        the budget. A copy: the field's own record cannot be edited
+        ``SonarBudget.to_dict()`` writes it (``'__class__'``, ``mode`` and
+        every term, an array term as an array), carried onto the maps
+        derived from it; ``None`` on any other field.
+        ``SonarBudget.from_dict(field.sonar_budget)`` rebuilds the budget.
+        A copy, its arrays too: the field's own record cannot be edited
         through it."""
-        return None if self._sonar_budget is None else dict(
-            self._sonar_budget)
+        if self._sonar_budget is None:
+            return None
+        return {name: (value.copy() if isinstance(value, np.ndarray)
+                       else value)
+                for name, value in self._sonar_budget.items()}
 
     @property
     def sigma_dB(self) -> Optional[float]:
@@ -825,7 +855,7 @@ class Field(Result):
             value = stated.get(tag)
             out[tag] = kept if value is None else value
         if isinstance(out['sonar_budget'], str):
-            out['sonar_budget'] = json.loads(out['sonar_budget'])
+            out['sonar_budget'] = _from_json(json.loads(out['sonar_budget']))
         if isinstance(out['removed_delay'], str):
             out['removed_delay'] = json.loads(out['removed_delay'])
         if isinstance(out['superposed_sources'], str):
@@ -934,7 +964,8 @@ class Field(Result):
         ``reference_unit`` where they are set), the identity (``model``,
         ``backend``,
         ``phase_reference``, ``run_mode``, ``frequencies``, ``source_depths``, and the
-        producing engine's id as ``model_source_id``; the settings the run
+        producing engine's id as ``model_source_id`` (the ids, joined by
+        ``', '``, of a result derived from several models); the settings the run
         used as the JSON record ``run_settings``, which reads back as
         :attr:`run_settings`, beside the one-line ``run_settings_summary``,
         which reads back as metadata), the synthesis inputs (each stated member of
@@ -992,7 +1023,7 @@ class Field(Result):
         derivation = self._derivation()
         if derivation['sonar_budget'] is not None:
             derivation['sonar_budget'] = json.dumps(
-                derivation['sonar_budget'])
+                _to_json(derivation['sonar_budget']))
         if derivation['removed_delay'] is not None:
             derivation['removed_delay'] = json.dumps(
                 derivation['removed_delay'])
@@ -1016,9 +1047,10 @@ class Field(Result):
         :attr:`aux_coords`. ``kind`` / ``unit`` and the
         identity attrs are restored; the remaining attrs become
         :attr:`metadata`, the complex and tuple entries :meth:`to_xarray`
-        encoded put back together. The producing engine is recorded only by
-        id (``metadata['model_source_id']``), since the engine object itself
-        does not travel through a file.
+        encoded put back together. The producing engine comes back by its
+        id(s) as :attr:`model_source_id`, since the engine record itself
+        does not travel through a file; a figure of the reloaded Field
+        credits it by that id.
 
         A pinned ``frequency`` or ``source_depth`` narrows that identity
         (``frequencies`` / ``source_depths``) to the pinned value, as
@@ -1103,6 +1135,13 @@ class Field(Result):
     def __repr__(self) -> str:
         bits = [self.model or None,
                 ' '.join(str(v) for v in (self.kind, self.unit) if v)]
+        # A .shd read back, not yet brought onto the package convention
+        # (which sets a phase reference).
+        if (self.backend == SHD_FILE_BACKEND
+                and self.phase_reference is None):
+            bits.append("values in the engine's own normalisation "
+                        "(uacpy.models.kraken.shd_to_pressure for a Kraken "
+                        ".shd)")
         # A field carrying a whole band in its identity but no frequency
         # axis (a synthesised time series, say) states the band, not its
         # first sample; a map that collapsed a band (an exposure, a band
@@ -1113,11 +1152,21 @@ class Field(Result):
                 lo, hi = self._band
                 bits.append(f"band {qty(lo)}–{qty(hi, 'Hz')}")
             elif band is not None and len(band) > 1:
-                bits.append(coordinate_axis('frequency', band))
+                bits.append(f"band {qty(np.min(band))}–"
+                            f"{qty(np.max(band), 'Hz')} ({len(band)} "
+                            f"frequencies)")
             elif self.f0 is not None:
                 bits.append(coordinate_axis('frequency', self.f0))
         if self.weighting:
             bits.append(f"{self.weighting}-weighted")
+        # A track product's range axis is the closest-approach distance
+        # (track_exposure), not the range from one source.
+        if self.track_events is not None:
+            bits.append(f"track sum of {self.track_events} events, range = "
+                        f"closest-approach distance")
+        elif 'position' in self.coords and self.kind == 'sound_exposure':
+            bits.append("track exposure per event, range = closest-approach "
+                        "distance")
         bits.append(' × '.join(coordinate_axis(name, values)
                                for name, values in self.coords.items())
                     or 'scalar')
@@ -1148,7 +1197,12 @@ class Field(Result):
         """This field's dB view, at ``data.shape``.
 
         ``-20·log10(|data|)`` if data is complex — for pressure that is
-        transmission loss (a fresh array) — otherwise ``data`` **itself**
+        transmission loss (a fresh array) — except a received spectrum
+        (unit ``'Pa·s'``, :meth:`to_transfer_function` of a received
+        pressure trace), which carries the source spectrum and so is no
+        loss: its dB view is its level ``+20·log10(|data|)`` re 1 Pa·s, the
+        same numbers as ``20*np.log10(abs(field.data))``. Otherwise
+        ``data`` **itself**
         (real data outside the time domain is already a level), as a
         **read-only view**: the dB values are the field, so mutating them in
         place would corrupt the result.
@@ -1181,6 +1235,8 @@ class Field(Result):
             )
         self._warn_if_weights_unapplied('dB')
         if self.is_complex:
+            if self.unit == _RECEIVED_SPECTRUM_UNIT:
+                return -transmission_loss_dB(self.data)
             return transmission_loss_dB(self.data)
         # Real data is handed back as-is, which is only a level if the field
         # says it is one: a Field carrying a dimensionless quantity — e.g.
@@ -1222,13 +1278,18 @@ class Field(Result):
         and returning it here would label that quantity a transmission
         loss. Reverberation is a loss too, and runs the same direction, but
         it is a different loss — scattering, not one-way propagation — so
-        the two do not share a scale."""
+        the two do not share a scale. A received spectrum (unit ``'Pa·s'``,
+        :meth:`to_transfer_function` of a received pressure trace) is
+        refused too: it carries the source spectrum, so it is no loss."""
         if self.kind != 'pressure':
             raise AttributeError(
                 f"Field.tl: this field's kind is {self.kind!r}, not "
                 f"'pressure', so its values are not a transmission loss; "
                 f"its level view is .dB."
             )
+        if self.unit == _RECEIVED_SPECTRUM_UNIT:
+            raise AttributeError(_received_spectrum_refusal(
+                'Field.tl', 'it has no transmission loss to return'))
         return self.dB
 
     @property
@@ -1321,6 +1382,13 @@ class Field(Result):
                        for name, (dim, values) in self.aux_coords.items()})
         return coords
 
+    #: What a Field adds to ``to_dataframe``'s refusal (a Field is gridded):
+    #: the route to a table of levels.
+    _TABLE_HINT = (" For a table of levels (TL in dB), take the dB view "
+                   "first and name its column, which xarray otherwise names "
+                   "after the field's kind: "
+                   "field.to_dB().to_xarray().to_dataframe(name='TL_dB').")
+
     #: The views :meth:`view` computes, by name.
     VIEWS = ('dB', 'level', 'magnitude', 'phase', 'real', 'imag')
 
@@ -1328,9 +1396,11 @@ class Field(Result):
         """One derived view of :attr:`data`, by name: what a plotter draws
         for its ``value=`` argument, without plotting.
 
-        ``'dB'`` is :attr:`dB` (TL for complex pressure, the stored level
-        for a real dB field); ``'level'`` is ``20*log10|data|``, the
-        modulus as a level (``-dB``, complex data only); ``'magnitude'`` and
+        ``'dB'`` is :attr:`dB` (TL for complex pressure, the level of a
+        received spectrum, the stored level for a real dB field);
+        ``'level'`` is ``20*log10|data|``, the modulus as a level
+        (``-dB``, or ``dB`` itself on a received spectrum; complex data
+        only); ``'magnitude'`` and
         ``'phase'`` are :attr:`magnitude` and :attr:`phase`; ``'real'`` and
         ``'imag'`` the parts of the data (``'real'`` of real data is the data
         itself). Every view is read-only.
@@ -1375,7 +1445,9 @@ class Field(Result):
                 f"{who}: value={value!r} requires complex data; this field "
                 f"is real{' and already a level, whose view is dB' if value == 'level' else ''}.")
         if value == 'level':
-            return read_only(-self.dB)
+            level = self.dB
+            return read_only(level if self.unit == _RECEIVED_SPECTRUM_UNIT
+                             else -level)
         return read_only({'magnitude': self.magnitude, 'phase': self.phase,
                           'imag': self.data.imag}[value])
 
@@ -1981,6 +2053,11 @@ class Field(Result):
         **kwargs
             ``axis=value`` per axis to interpolate, and ``method=``:
             ``'linear'`` (default), ``'nearest'`` or ``'cubic'``.
+
+        On plain arrays this is
+        :func:`~uacpy.acoustics.resample_along_axis` at one coordinate per
+        axis (``dB=True`` on a real dB field); what the method adds is the
+        axis bookkeeping, the pinned coordinate and the warnings.
         """
         method = kwargs.pop('method', 'linear')
         self._check_axes(kwargs)
@@ -2214,7 +2291,8 @@ class Field(Result):
         Raises :class:`ConfigurationError` for a time-domain trace, or real
         data in any unit but dB (a trace snapshot, linear magnitudes), which
         are linear pressure rather than a loss — there is nothing to
-        subtract.
+        subtract — and for a received spectrum (unit ``'Pa·s'``), which
+        already carries the source.
 
         On plain arrays this is
         :func:`~uacpy.core.acoustics.received_level_dB`.
@@ -2222,7 +2300,7 @@ class Field(Result):
         Parameters
         ----------
         source_level_dB : float, optional
-            Source level (dB re 1 µPa at 1 m); ``None`` is the field's own
+            Source level (dB re 1 µPa² m²); ``None`` is the field's own
             :attr:`source_level_dB`.
         """
         if not _quantities.is_loss(self.kind):
@@ -2247,6 +2325,10 @@ class Field(Result):
                 f"narrowband field first, or scale .data by the source "
                 f"amplitude directly."
             )
+        if self.unit == _RECEIVED_SPECTRUM_UNIT:
+            raise ConfigurationError(_received_spectrum_refusal(
+                'Field.at_source_level', 'it already carries the source, '
+                'which a source level would count a second time'))
         if source_level_dB is None:
             source_level_dB = self.source_level_dB
         if source_level_dB is None:
@@ -2329,9 +2411,9 @@ class Field(Result):
             and snapshots of one, which do not add in intensity sample by
             sample, and every kind that is not the power behind a loss or a
             level (a ``difference``, a probability, a signal excess, a
-            peak, an ambiguity surface, an impulse response). Real data
-            in ``'Pa'`` adds as
-            linear magnitudes.
+            peak, an ambiguity surface, an impulse response), and a
+            received spectrum (unit ``'Pa·s'``), whose real-dB sum would
+            read as TL. Real data in ``'Pa'`` adds as linear magnitudes.
         """
         from uacpy.core.results._superposition import superpose_field
         return superpose_field(self, weights, coherent=coherent,
@@ -2354,9 +2436,18 @@ class Field(Result):
 
         The dB values have no phase, so :attr:`phase_reference` is ``None``;
         :attr:`coherent` is inherited, since a coherent field's TL keeps its
-        interference fringes."""
+        interference fringes.
+
+        Raises :class:`ConfigurationError` for a received spectrum (unit
+        ``'Pa·s'``, :meth:`to_transfer_function` of a received pressure
+        trace): it carries the source spectrum, so its dB form is no
+        transmission loss. Its level in dB is ``field.plot(value='dB')``,
+        or ``20*np.log10(abs(field.data))`` as an array."""
         if not self.is_complex:
             return self
+        if self.unit == _RECEIVED_SPECTRUM_UNIT:
+            raise ConfigurationError(_received_spectrum_refusal(
+                'Field.to_dB', 'a real-dB Field of it would read as one'))
         return self.replace(data=transmission_loss_dB(self.data), unit='dB',
                             phase_reference=None)
 
@@ -2716,9 +2807,9 @@ class Field(Result):
             Spectral window across the whole band of ``H(f)``, as on
             :meth:`impulse_response` and :meth:`synthesize_time_series`.
             ``'boxcar'`` (default; ``None`` takes it too) is ``H`` itself:
-            the received signal is ``S(f)·H(f)`` with no extra filter, as
-            Jensen et al. synthesise it (*Computational Ocean Acoustics*,
-            sect. 8.2.1.1). The hard
+            the received spectrum is the source spectrum times the channel
+            transfer function, with no extra filter, as Jensen et al.
+            synthesise it (*Computational Ocean Acoustics*, sect. 8.2.1.1). The hard
             band edges of a bare ``h(t)`` then ring (highest sidelobe 13 dB
             below the peak untapered, 32 dB with a Hann: Abraham,
             *Underwater Acoustic Signal Processing*, sect. 4.10 and 4.10.6),
@@ -2766,8 +2857,9 @@ class Field(Result):
                 f"implied; pass "
                 + " and ".join(f"{name}=" for name in missing)
                 + " (the nearest stored sample is taken, as by Field.at). "
-                  "For every cell at once, call impulse_response(sample_"
-                  "rate) or synthesize_time_series(...) on the grid.")
+                  "For every cell at once, call impulse_response("
+                  "sample_rate=fs) or synthesize_time_series(...) on the "
+                  "grid.")
         cell = self._at(labels, who) if labels else self
         return cell._cell_time_trace(sample_rate,
                                      source_waveform=source_waveform,
@@ -2931,7 +3023,7 @@ class Field(Result):
             default: the separability criterion stated plainly —
             inside interferes, outside does not — and puts the rectangle's
             own sinc skirt on ``H``. ``'hann'`` tapers the cut instead,
-            trading a wider effective window for a skirt 31 dB down.
+            trading a wider effective window for a skirt 32 dB down.
 
         Returns
         -------
@@ -2988,7 +3080,8 @@ class Field(Result):
             duration=duration, origin=origin, window=window, axis=axis,
             who=who)
         # The gated H is a field again: a no-mode bin that held no data
-        # (NaN) in the H it came from holds none in it either (ruling 20b).
+        # (NaN) in the H it came from holds none in it either — a bin no
+        # mode reached is no data, NaN.
         if self._no_mode_bins:
             index = [slice(None)] * out.ndim
             index[axis] = list(self._no_mode_bins)
@@ -3024,8 +3117,9 @@ class Field(Result):
         quantity has a name — Ainslie defines **broadband propagation loss**
         for a white source as the frequency average of the coherent
         propagation factor over the sonar bandwidth ``B`` about its centre
-        ``f_m`` (*Sonar Performance Modeling*, sect. 11.3.3, Eq. 11.46), and
-        gives the coloured-spectrum generalisation in its footnote 13.
+        ``f_m`` (*Principles of Sonar Performance Modelling*, sect. 11.3.3,
+        Eq. 11.46), and gives the coloured-spectrum generalisation in its
+        footnote 13.
         Abraham writes the same ratio as the propagation loss of a pulse,
         ``L_p = int |U_o|^2 df / int |H|^2 |U_o|^2 df`` (sect. 3.2.4.2), and
         Ainslie again as the energy propagation factor behind total path
@@ -3040,7 +3134,7 @@ class Field(Result):
 
         **Where the field comes from.** This needs a complex ``H(f)`` over a
         ``frequency`` axis, which is what ``RunMode.BROADBAND`` returns —
-        Bellhop, Kraken, Scooter and RAM all offer it, and ``COHERENT_TL``
+        every engine that declares that run mode offers it, and ``COHERENT_TL``
         takes a single source frequency by construction::
 
             f = np.arange(800.0, 1201.0, 20.0)
@@ -3111,9 +3205,10 @@ class Field(Result):
         Raises
         ------
         ConfigurationError
-            No ``frequency`` axis, real data, the spectrum ``S·H`` of a
-            received trace (unit ``'Pa·s'``, :meth:`to_transfer_function`
-            of a pressure trace), a ``source_spectrum`` whose length is
+            No ``frequency`` axis, real data, a received spectrum (unit
+            ``'Pa·s'``, :meth:`to_transfer_function` of a pressure trace:
+            source spectrum × channel transfer function), a
+            ``source_spectrum`` whose length is
             not the frequency axis's, a non-finite or zero-energy
             ``source_spectrum``, both ``source_spectrum`` and ``source_waveform``, a
             ``source_waveform`` without a ``sample_rate``, or a ``weighting``
@@ -3131,19 +3226,20 @@ class Field(Result):
                 f"single-frequency field is already the continuous-wave "
                 f"answer. Axes: {list(self.coords)}. Run the model with "
                 f"run_mode=RunMode.BROADBAND and a frequencies= grid "
-                f"(Bellhop, Kraken, Scooter and RAM all offer it); "
+                f"(every engine declaring RunMode.BROADBAND offers it); "
                 f"COHERENT_TL takes one frequency by construction.")
         if not self.is_complex:
             raise ConfigurationError(
                 f"{who}: needs complex H(f). A dB or TL field has lost the "
                 f"phase, so averaging it is an incoherent sum and not "
                 f"Eq. 11.46 — see the note on RunMode.INCOHERENT_TL.")
-        if self.unit == 'Pa·s':
+        if self.unit == _RECEIVED_SPECTRUM_UNIT:
             raise ConfigurationError(
-                f"{who}: this field is the spectrum S·H of a received "
-                f"pressure trace (unit 'Pa·s'), not a transfer function H; "
-                f"its band mean carries the source spectrum and is no "
-                f"propagation loss.",
+                f"{who}: this field is a received spectrum (unit 'Pa·s', "
+                f"the transform of a received pressure trace: source "
+                f"spectrum × channel transfer function), not a transfer "
+                f"function H; its band mean carries the source spectrum and "
+                f"is no propagation loss.",
                 remediation="Transform an impulse response instead "
                             "(impulse_response(...).to_transfer_function() "
                             "is H), or give the source to the model's H with "
@@ -3203,11 +3299,9 @@ class Field(Result):
                 f"holds no energy to average.",
                 remediation="Check the weighting's frequencies are in Hz, "
                             "or widen the band to where it counts.")
-        power = np.moveaxis(np.abs(np.asarray(self.data)) ** 2,
-                            self.axes.index('frequency'), -1)
-        power = power.reshape(-1, freqs.size)
-        live = np.all(np.isfinite(power), axis=-1)
-        received = base * (power[live].mean(axis=0) if np.any(live)
+        power = _live_cell_power(self)
+        # With no live cell the band's own shape stands in for the spectrum.
+        received = base * (power if power is not None
                            else np.ones(freqs.size))
         warn_table_leaves_energy_out(weighting, freqs, received, who)
         return weighted
@@ -3265,12 +3359,13 @@ class Field(Result):
             Spectral window across the whole band of ``H(f)`` (``'hann'``,
             ``'hamming'``, ``'blackman'``, ``'tukey'``): it spans the band,
             so it is a filter, not an edge taper. Default ``'boxcar'`` (no
-            window; ``None`` takes it too): the received signal is
-            ``S(f)·H(f)``, as Jensen et al. synthesise it (*Computational
-            Ocean Acoustics*, sect. 8.2.1.1), and a window here would filter
-            the pulse and bias its level low. A warning names the case where
-            no window rings — a band that cuts through the waveform's
-            spectrum.
+            window; ``None`` takes it too): the received spectrum is the
+            source spectrum times the channel transfer function, as Jensen
+            et al. synthesise it (*Computational Ocean Acoustics*,
+            sect. 8.2.1.1), and a window here would filter
+            the pulse and bias its level low. With no window, a band that
+            cuts through the waveform's spectrum rings, and a warning says
+            so.
 
         On plain arrays this is
         :func:`~uacpy.acoustic_signal.synthesize_time_series`; what the method
@@ -3315,7 +3410,7 @@ class Field(Result):
                 traces.pinned.pop(name, None)
         return traces
 
-    def impulse_response(self, sample_rate: float, *,
+    def impulse_response(self, *, sample_rate: float,
                          t_start: Union[float, str, None] = 'reduced',
                          window: Optional[str] = 'boxcar') -> "Field":
         """The impulse response ``h(t)`` of every cell, at exactly
@@ -3488,7 +3583,7 @@ class Field(Result):
 
         ::
 
-            ir = H.impulse_response(fs).at(depth=60.0, range=2000.0)
+            ir = H.impulse_response(sample_rate=fs).at(depth=60.0, range=2000.0)
             for out in ir.apply_blocks(read_blocks(), sample_rate=fs):
                 ...                       # Pa, first sample at ir.stream_start
 
@@ -3574,9 +3669,9 @@ class Field(Result):
                 f"{who}: needs an impulse response on a time axis "
                 f"(kind='impulse_response'); got kind={self.kind!r} on axes "
                 f"{self.axes}.",
-                remediation="Build one with Field.impulse_response(sample_"
-                            "rate) from a BROADBAND H(f), or Arrivals."
-                            "impulse_response(sample_rate).")
+                remediation="Build one with Field.impulse_response("
+                            "sample_rate=fs) from a BROADBAND H(f), or "
+                            "Arrivals.impulse_response(sample_rate=fs).")
         own = self.sample_rate
         if own is None:
             raise ConfigurationError(
@@ -3640,7 +3735,7 @@ class Field(Result):
         source's pressure at the range this field's ``H`` is referenced to —
         1 m for a transmission-loss field. Scale it and the map scales with
         it. The field's own :attr:`source_level_dB` is not applied, so the
-        map carries none. For a source level ``SL`` in dB re 1 µPa at 1 m, the waveform's
+        map carries none. For a source level ``SL`` in dB re 1 µPa² m², the waveform's
         rms pressure is ``1e-6 * 10**(SL/20)`` Pa::
 
             unit = waveform / np.sqrt(np.mean(waveform ** 2))
@@ -3660,9 +3755,9 @@ class Field(Result):
         ``unit`` above does not serve here: its result already holds the
         pulse's own ``10 log10(T)`` and the 120 dB between Pa and µPa, so
         adding ESL to it counts both twice — ``120 + 10 log10(T)`` dB high,
-        100 dB for a 10 ms pulse. Worked through: ``SL`` = 190 dB re 1 µPa
-        at 1 m, a 10 ms burst, 100 m of spherical spreading. Received level
-        is 190 - 40 = 150 dB re 1 µPa, so the exposure is 150 + 10 log10(0.01)
+        100 dB for a 10 ms pulse. Worked through: ``SL`` = 190 dB re 1 µPa²
+        m², a 10 ms burst, 100 m of spherical spreading. Received level
+        is 190 - 40 = 150 dB re 1 µPa², so the exposure is 150 + 10 log10(0.01)
         = **130 dB re 1 µPa²·s**, which is what both routes return.
 
         Parameters
@@ -3689,7 +3784,7 @@ class Field(Result):
             signal sits rather than on anything physical: a 5-cycle 500 Hz
             burst synthesised over a 25 Hz-4 kHz band reads 52.675 dB flat
             — exact against ``10 log10(int u^2 dt / r^2 / ref^2)`` — and
-            35.676 dB under ``'hann'``, 17.0 dB light, because 500 Hz sits
+            35.572 dB under ``'hann'``, 17.1 dB light, because 500 Hz sits
             an eighth of the way up the band where the taper stands at
             0.135. A taper shapes a waveform; it must not set an energy.
         t_start
@@ -3864,8 +3959,10 @@ class Field(Result):
         ------
         ConfigurationError
             This map is neither a single-event SEL map nor a received-level
-            map, ``event_duration`` is missing on a level map or given on an
-            SEL map, or an event lies beyond the map's range span.
+            map, or is already this method's output (a track sum, or the
+            per-event map with its ``position`` axis), ``event_duration`` is
+            missing on a level map or given on an SEL map, or an event lies
+            beyond the map's range span.
         """
         who = "Field.track_exposure"
         if (self.kind not in ('sound_exposure', 'level')
@@ -3879,11 +3976,16 @@ class Field(Result):
                             "sound_exposure_level, or the level map with "
                             "broadband_loss(...).at_source_level(SL) and "
                             "pass event_duration=.")
-        if self.track_events is not None:
+        # Both outputs of this method are track products: the sum records
+        # its event count, the per-event map carries the events on a
+        # 'position' axis (and the plan view an 'along' axis).
+        if (self.track_events is not None or 'position' in self.coords
+                or 'along' in self.coords):
             raise ConfigurationError(
-                f"{who}: this map is already a track sum (its range axis is "
-                f"the closest-approach distance); accumulate the "
-                f"single-event map instead.")
+                f"{who}: this map is already a track "
+                f"{'sum' if self.track_events is not None else 'product'} "
+                f"(its range axis is the closest-approach distance); "
+                f"accumulate the single-event map instead.")
         if self.kind == 'level' and event_duration is None:
             raise ConfigurationError(
                 f"{who}: a received-level map gives each event's SEL only "
@@ -3937,8 +4039,8 @@ class Field(Result):
 
         ``20 log10( max|p(t)| / ref )`` on each cell's synthesised
         trace. Exposure criteria for impulsive sound are stated as a PAIR —
-        "frequency-weighted sound exposure level (SEL) and unweighted peak
-        sound pressure level", with "exceeding either threshold by the
+        "frequency-weighted SEL and unweighted peak sound pressure level"
+        (the abstract), with "exceeding either threshold by the
         specified level ... sufficient to result in the predicted TTS or
         PTS" (Southall et al., *Marine Mammal Noise Exposure Criteria*,
         2019). :meth:`sound_exposure_level` is the first half; this is the
@@ -3972,9 +4074,9 @@ class Field(Result):
             time-domain Field, as ``t_start`` and a ``window`` other than
             ``'boxcar'`` (no taper) are.
         ref : float, default 1e-6
-            Reference pressure (Pa); the default gives dB re 1 µPa. The map
+            Reference pressure (Pa); the default gives dB re 1 µPa². The map
             records ``ref**2`` as :attr:`reference`, and its label names a
-            ``ref`` other than 1 µPa (``'Peak SPL (dB re 20 µPa)'``).
+            ``ref`` other than 1 µPa (``'Peak SPL (dB re (20 µPa)²)'``).
         window, t_start
             Passed to :meth:`synthesize_time_series`.
 
@@ -3984,7 +4086,7 @@ class Field(Result):
             ``(depth, range)`` in dB, ``kind='peak_pressure'`` — a level,
             so it reads upward and never shares a colorbar with a TL map,
             and distinct from ``'level'`` because a peak map and a
-            mean-square received-level map are both dB re 1 µPa and are not
+            mean-square received-level map are both dB re 1 µPa² and are not
             the same reading. The band it collapsed is kept in
             :attr:`band`. A cell no path reached is the no-energy marker
             at ``-NO_ENERGY_DB``, as on :meth:`sound_exposure_level`.
@@ -4059,12 +4161,19 @@ class Field(Result):
                                         self.axes.index('time'))
         coords = {name: v for name, v in self.coords.items()
                   if name != 'time'}
+        # The map has no time axis, so no reduced time; it collapses the
+        # band the trace was synthesised on, stated as the H(f) route
+        # states it (_collapse_band) when the trace records none itself.
+        identity = self.frequencies
+        band = ({} if self._band is not None or identity is None
+                or len(identity) < 2 else
+                {'band': (float(np.min(identity)), float(np.max(identity)))})
         return self.replace(
             data=values, coords=coords, kind=kind, unit='dB',
-            phase_reference=None,
+            phase_reference=None, reduction_speed=None,
             weighting=(None if weighting is None
                        else _weighting_label(weighting)),
-            **_received_level_quantity(kind, reference))
+            **band, **_received_level_quantity(kind, reference))
 
     def _transient_level(self, level, kind: str, who: str, reference: float,
                          source_waveform, sample_rate, *, window,
@@ -4127,7 +4236,7 @@ class Field(Result):
         :attr:`phase_reference`; and a loss averaged over the band is not
         coherent (:attr:`coherent` ``False``): the band average is the
         quantity that removes the continuous-wave interference fringes
-        (Ainslie, *Principles of Sonar Performance Modeling*, sect. 11.3.3,
+        (Ainslie, *Principles of Sonar Performance Modelling*, sect. 11.3.3,
         Eq. 11.46)."""
         band = np.asarray(self.coords['frequency'], dtype=float)
         pinned = dict(self.pinned)
@@ -4161,17 +4270,24 @@ class Field(Result):
 
         The transform is::
 
-            H(f) = rfft(h) * dt * exp(-2 pi i f t0)
+            H(f) = rfft(h) * dt * exp(-2 pi i f t_start)
 
-        evaluated at the trace's identity frequencies when they are spaced
-        the record's resolution ``1/(N dt)`` — every trace
-        :meth:`impulse_response` and :meth:`synthesize_time_series` return —
-        so the round trip is exact on any grid, including one whose first
-        frequency is not a multiple of its spacing (every default
+        evaluated at the trace's identity frequencies — the band it was
+        synthesised on — when they are spaced the record's resolution
+        ``1/(N dt)``: every trace :meth:`impulse_response`,
+        :meth:`to_time_trace` and :meth:`synthesize_time_series` return at a
+        ``sample_rate`` that is a whole multiple of the grid's spacing
+        ``Δf``. The round trip is then exact, including on a grid whose
+        first frequency is not a multiple of its spacing (every default
         BROADBAND grid), whose lines fall between the ``rfft`` bins
         (:func:`~uacpy.acoustic_signal.transfer_function_from_impulse_response`
         with ``frequencies=``). Any other trace returns the ``rfft`` bins
-        inside its identity's band.
+        inside its identity's band. A trace synthesised at a
+        ``sample_rate`` that is not a whole multiple of ``Δf`` holds the
+        next whole number of samples above ``sample_rate/Δf``, so its
+        resolution is not ``Δf``: its ``rfft`` bins are neither the grid's
+        frequencies nor ``H`` there (the grid's lines leak into them), and
+        it warns.
 
         On a reduced time axis (:attr:`reduction_speed` set) each range's
         record is put back on the absolute clock, ``time + |r|/c``, so the
@@ -4198,16 +4314,19 @@ class Field(Result):
             (``kind='impulse_response'``, 1/s) it is ``H(f)``,
             ``kind='pressure'`` in ``'Pa'`` per unit source as a model's,
             which :meth:`broadband_loss` averages; from a received pressure
-            trace (``'Pa'``) it is the spectrum ``S(f)·H(f)``, a density in
-            ``'Pa·s'`` (captioned ``S·H``), not ``H``, which
+            trace (``'Pa'``) it is the received spectrum, source spectrum
+            × channel transfer function, a density in ``'Pa·s'``
+            (captioned "Received spectrum"), not ``H``, which
             :meth:`broadband_loss` refuses (its band mean carries the
-            source spectrum). It keeps the trace's :attr:`phase_reference`: a trace this
-            package synthesised is ``TIME_DOMAIN_NATIVE``, and so is its
-            transform, because the spectrum still carries the source
-            spectrum (or band window) the trace was made with.
-            :meth:`impulse_response` and :meth:`synthesize_time_series`
-            refuse it for that reason — synthesising it again would apply that
-            spectrum a second time.
+            source spectrum). It keeps the trace's :attr:`phase_reference`
+            (a trace this package synthesised is ``TIME_DOMAIN_NATIVE``) and
+            its :attr:`synthesis_window`. :meth:`impulse_response`,
+            :meth:`to_time_trace` and :meth:`synthesize_time_series` take
+            the transform of a bare impulse response, which is ``H``, and
+            refuse a received spectrum (the source spectrum still on it) or
+            the transform of a trace synthesised through a band window (the
+            window still on it): synthesising either again would apply that
+            a second time.
 
         Raises
         ------
@@ -4271,9 +4390,31 @@ class Field(Result):
                             f"{float(band[1]):g}) Hz keeps no frequency of "
                             f"the trace's {identity[0]:g}-{identity[-1]:g} "
                             f"Hz band.")
-            elif band is None:
-                band = (float(identity[0]), float(identity[-1]))
-        # The transform, the t0 rotation and the band cut are
+            else:
+                spacing = float(np.ptp(identity)) / (identity.size - 1)
+                # A record of exactly record_samples(fs, Δf) samples is one
+                # this package synthesised on that grid; its lines fall
+                # between the rfft bins taken below.
+                if (steps_are_uniform(np.diff(identity), spacing)
+                        and not steps_are_uniform(np.diff(identity),
+                                                  1.0 / (times.size * dt))
+                        and record_samples(1.0 / dt, spacing) == times.size):
+                    warnings.warn(
+                        f"{who}: this trace was synthesised on "
+                        f"{identity[0]:g}-{identity[-1]:g} Hz at "
+                        f"{spacing:g} Hz spacing, but sample_rate/Δf = "
+                        f"{1.0 / (dt * spacing):.6g} is not a whole number, "
+                        f"so its {times.size} samples resolve "
+                        f"{1.0 / (times.size * dt):.6g} Hz: the spectrum "
+                        f"returned is the record's rfft bins inside that "
+                        f"band, where the grid's lines leak, not H at the "
+                        f"grid's frequencies. Synthesise at a sample_rate "
+                        f"that is a whole multiple of {spacing:g} Hz for a "
+                        f"trace this inverts exactly.",
+                        NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
+                if band is None:
+                    band = (float(identity[0]), float(identity[-1]))
+        # The transform, the t_start rotation and the band cut are
         # transfer_function_from_impulse_response's; what a Field adds is
         # the axis bookkeeping, the identity-derived grid above and the
         # metadata below. A pressure history is real, and that function
@@ -4283,7 +4424,7 @@ class Field(Result):
             _transfer_function_from_impulse_response,
         )
         freqs, spectrum = _transfer_function_from_impulse_response(
-            self.data, 1.0 / dt, t0=float(times[0]),
+            self.data, 1.0 / dt, t_start=float(times[0]),
             band=None if grid is not None else band, frequencies=grid,
             axis=axis, who=who)
         # That function is unscaled, matching the plain irfft of its own
@@ -4304,8 +4445,9 @@ class Field(Result):
         # Its frequency axis states the band, so no band record carries
         # over (a SPARC trace's marched band, say). An impulse response's
         # transform is H, per unit source as a model's; a pressure trace's
-        # is S·H, Pa per hertz.
-        unit = 'Pa' if self.kind == 'impulse_response' else 'Pa·s'
+        # is the received spectrum, source spectrum × H, Pa per hertz.
+        unit = ('Pa' if self.kind == 'impulse_response'
+                else _RECEIVED_SPECTRUM_UNIT)
         return self.replace(
             data=np.moveaxis(spectrum, -1, list(coords).index('frequency')),
             coords=coords, kind='pressure', unit=unit, coherent=None,
@@ -4750,13 +4892,23 @@ def _received_energy_per_bin(field, band, source_waveform,
     from uacpy.acoustic_signal.spectrum_at import waveform_spectrum_at
     source = np.abs(waveform_spectrum_at(source_waveform, sample_rate,
                                          band)) ** 2
+    power = _live_cell_power(field)
+    if power is None:
+        return np.zeros(band.size)
+    return source * power
+
+
+def _live_cell_power(field):
+    """``|H(f)|²`` averaged over the cells of ``field`` finite at every
+    frequency, one value per bin of its frequency axis; ``None`` when no
+    cell is."""
     power = np.moveaxis(np.abs(np.asarray(field.data)) ** 2,
                         field.axes.index('frequency'), -1)
-    power = power.reshape(-1, band.size)
+    power = power.reshape(-1, power.shape[-1])
     live = np.all(np.isfinite(power), axis=-1)
     if not np.any(live):
-        return np.zeros(band.size)
-    return source * np.mean(power[live], axis=0)
+        return None
+    return np.mean(power[live], axis=0)
 
 
 def _level_of_finite_cells(level, pressure, axis: int = -1):

@@ -26,8 +26,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 
 env = uacpy.Environment(
     name="Pekeris waveguide", bathymetry=100.0, ssp=1500.0,
-    bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                    sound_speed=1600.0, density=1.5,
+    bottom=uacpy.BoundaryProperties(sound_speed=1600.0, density=1.5,
                                     attenuation=0.5))
 source = uacpy.Source(depths=50.0, frequencies=100.0)
 receiver = uacpy.Receiver(depths=np.linspace(5, 95, 37),   # 2.5 m: 30 m is one

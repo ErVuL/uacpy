@@ -3,8 +3,11 @@ Low-level Fortran helpers shared by the AT/Bellhop readers.
 
 Two families, both private to ``uacpy.io`` and outside the public surface:
 
-* binary record framing for the ``.shd``/``.mod`` formats — endianness
-  detection and record-length-prefixed payload reads;
+* binary records — endianness detection; the direct-access records of
+  ``.shd``/``.mod``/``.grn`` (a fixed record length, no markers,
+  :class:`DirectAccessFile`); and the record-length-prefixed sequential
+  records of ``.trf``, a binary ``.arr`` and the RAM grids
+  (:func:`read_fortran_record`);
 * list-directed text parsing for the ``.env``/``.flp``/``.bty`` decks —
   :func:`read_vector` and :func:`strip_fortran_comment`.
 
@@ -23,7 +26,7 @@ from typing import Callable, List, Optional, Sequence, Tuple
 import numpy as np
 
 from uacpy.core.exceptions import (
-    FileFormatError, IOWarning, MissingFileError,
+    FallbackWarning, FileFormatError, IOWarning, MissingFileError,
 )
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 
@@ -305,21 +308,26 @@ def strip_fortran_quotes(line: str) -> str:
     """Return the contents of a Fortran quoted string, or the bare line.
 
     AT writes titles and option words as ``'…'`` character literals, but its
-    list-directed ``READ`` also accepts an unquoted token — so readers must
-    handle both. Inside a literal, Fortran escapes an apostrophe by doubling
-    it: ``'It''s'`` reads as ``It's``, and the doubled pair does not end the
-    literal. Falls back to :func:`strip_fortran_comment` when the line
-    carries no quotes or the literal never closes.
+    list-directed ``READ`` also accepts a ``"…"`` literal and an unquoted
+    token — so readers must handle all three; the first quote on the line,
+    either kind, opens the literal and only the same kind closes it (as
+    :func:`split_fortran_tokens` reads it). Inside a literal, Fortran escapes
+    the delimiter by doubling it: ``'It''s'`` reads as ``It's``, and the
+    doubled pair does not end the literal. Falls back to
+    :func:`strip_fortran_comment` when the line carries no quotes or the
+    literal never closes.
     """
     line = line.strip()
-    start = line.find("'")
-    if start >= 0:
+    starts = [i for i in (line.find("'"), line.find('"')) if i >= 0]
+    if starts:
+        start = min(starts)
+        quote = line[start]
         chars = []
         i = start + 1
         while i < len(line):
-            if line[i] == "'":
-                if i + 1 < len(line) and line[i + 1] == "'":
-                    chars.append("'")
+            if line[i] == quote:
+                if i + 1 < len(line) and line[i + 1] == quote:
+                    chars.append(quote)
                     i += 2
                     continue
                 return ''.join(chars)
@@ -412,8 +420,8 @@ def read_list_directed_values(fid, n: int, what: str, source,
     are whitespace and commas; ``D`` exponents are accepted; a trailing
     ``! …`` comment ends a record's values.
 
-    Two deliberate departures from the Fortran runtime, both recorded here
-    because each has been re-filed as a defect once:
+    Two deliberate departures from the Fortran runtime, each stated here
+    because it reads like a defect:
 
     * **A trailing ``/`` is accepted, an early one is not.** Fortran's ``/``
       terminates the whole READ, leaving every item not yet assigned
@@ -465,15 +473,35 @@ def read_list_directed_values(fid, n: int, what: str, source,
 _ENDIAN_WARN_EMITTED = False
 
 
+def nearest_frequency_index(freq_vec, frequency, who: str) -> int:
+    """Index of the ``freq_vec`` entry closest to ``frequency`` (Hz), the
+    record a reader takes for it; a ``FallbackWarning`` names both values
+    when the file holds no entry at ``frequency`` (within 1e-6 of it,
+    relative)."""
+    freq_vec = np.atleast_1d(np.asarray(freq_vec, dtype=float))
+    asked = float(frequency)
+    index = int(np.argmin(np.abs(freq_vec - asked)))
+    taken = float(freq_vec[index])
+    if abs(taken - asked) > 1e-6 * max(abs(asked), 1.0):
+        warnings.warn(
+            f"{who}: the file holds no record at {asked:g} Hz; the closest, "
+            f"{taken:g} Hz, is read (the file's frequencies: "
+            f"{', '.join(f'{f:g}' for f in freq_vec)} Hz).",
+            FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
+    return index
+
+
 def _warn_non_little_endian(detected: str, source: str) -> None:
     """Log a one-shot notice the first time we decode a non-little-endian
-    Fortran file. uacpy CI runs little-endian; big-endian decode works but
-    is unvalidated."""
+    Fortran file. The test suite checks big-endian detection and the
+    direct-access header's word order on synthetic bytes; no test decodes a
+    whole big-endian ``.shd``/``.mod``/``.arr`` payload."""
     global _ENDIAN_WARN_EMITTED
     if detected == 'big' and not _ENDIAN_WARN_EMITTED:
         warnings.warn(
             f"{source}: detected big-endian Fortran record framing; uacpy "
-            "decodes it correctly but this byte order is not validated by CI.",
+            "decodes it, but that decoding has not been checked against a "
+            "whole real big-endian file.",
             IOWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
         _ENDIAN_WARN_EMITTED = True
@@ -503,7 +531,7 @@ def _plausible_byte_orders(first4: bytes) -> List[str]:
     )
 
 
-def detect_endian(first4: bytes, source: str = '_fortran_helpers') -> str:
+def detect_endian(first4: bytes, source: str = '_fortran_records') -> str:
     """Detect Fortran-record byte order from the first 4 bytes of a file.
 
     The Fortran framing puts a 4-byte record-length prefix at the head of
@@ -767,7 +795,8 @@ def _generate(build, Nx: int) -> np.ndarray:
         ) from exc
 
 
-def read_vector(fid) -> Tuple[np.ndarray, int]:
+def read_vector(fid, what: str = 'vector', *,
+                count_reason: Optional[str] = None) -> Tuple[np.ndarray, int]:
     """
     Read a vector from an Acoustics Toolbox / Bellhop input file.
 
@@ -784,12 +813,21 @@ def read_vector(fid) -> Tuple[np.ndarray, int]:
     (``SourceReceiverPositions.f90:219-220``) and ``SubTab`` generates only
     where those sentinels survive the read — never for ``Nx < 3``, and never
     once three values have been given (``subtabulate.f90:3-5,24-28``), which
-    is what separates the branches below.
+    is what separates the branches below. A count of zero or less is refused
+    (``FileFormatError``), as ``ReadVector`` stops on it
+    (``SourceReceiverPositions.f90:212``); a reader of a file the program
+    reads with its own count record states its own reason
+    (``count_reason``).
 
     Parameters
     ----------
     fid : file object
         Open file handle positioned at vector specification
+    what : str, optional
+        What the vector holds, named in the refusal of a bad count.
+    count_reason : str, optional
+        Why the program reading the file cannot take a non-positive count,
+        stated in the refusal; ``None`` is ``ReadVector``'s stop.
 
     Returns
     -------
@@ -844,7 +882,13 @@ def read_vector(fid) -> Tuple[np.ndarray, int]:
     """
     Nx = list_directed_int(fid.readline())
     if Nx <= 0:
-        return np.array([]), Nx
+        raise FileFormatError(
+            f"{getattr(fid, 'name', 'the deck')}: the {what} count is {Nx}; "
+            + (count_reason if count_reason is not None else
+               "ReadVector stops on a non-positive count ('Number of … must "
+               "be positive', misc/SourceReceiverPositions.f90:212)") + ".",
+            remediation="Check the count line above that vector — a "
+                        "misaligned deck reads the wrong record as it.")
 
     values, slash_terminated = _read_vector_values(fid, Nx)
 

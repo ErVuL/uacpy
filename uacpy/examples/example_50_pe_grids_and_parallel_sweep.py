@@ -31,8 +31,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 
 env = uacpy.Environment(
     name='Pekeris waveguide', bathymetry=100.0, ssp=1500.0,
-    bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                    sound_speed=1700.0, density=1.7,
+    bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.7,
                                     attenuation=0.5))
 # From 250 m on, no direct or surface-reflected path is steeper than the
 # 30° the PE propagates.
@@ -47,7 +46,7 @@ if __name__ == '__main__':
     c0 = optimal_c0(1500.0, 1500.0, 30.0, c_max_all=1700.0)
     medium = dict(c_min=1500.0, c_max=max(1500.0, c0), c_max_all=1700.0,
                   rmax=5000.0, angle_max_deg=30.0)
-    plans = {f: optimize_grid(frequency=f, c0=c0, eps=1e-3, **medium)
+    plans = {f: optimize_grid(frequency=f, c0=c0, **medium)
              for f in frequencies}
 
     jobs = [uacpy.Job(uacpy.RAM(), env,
@@ -63,34 +62,17 @@ if __name__ == '__main__':
     print(f"  c0 = {c0:.1f} m/s, error budget 1e-3 over 5 km at 30°")
     print("   f (Hz)   search dr / dz (m)    marched dr / dz (m)   "
           "error of the marched grid")
-    marched = {}
     for f, field in zip(frequencies, batch):
         grid = field.run_settings.engine.grids[0]
-        marched[f] = grid
         error = grid_error(dr=grid.dr, dz=grid.dz, frequency=f, c0=c0,
                            **medium)
         print(f"  {f:6.0f}   {plans[f].dr:7.2f} / {plans[f].dz:6.4f}"
               f"      {grid.dr:7.2f} / {grid.dz:6.4f}       {error:.3f}")
 
-    fig, axes = plt.subplots(1, 2, figsize=(15, 5))
-    uacpy.plot.compare([field.at(depth=50.0) for field in batch],
-                       labels=[f'{f:g} Hz' for f in frequencies], ax=axes[0],
-                       title='RAM, one Job per frequency — TL at 50 m')
-    for key, style in (('dr', '-'), ('dz', ':')):
-        axes[1].plot(frequencies, [getattr(plans[f], key) for f in frequencies],
-                     'o' + style, color='C0',
-                     label=f'{key}, Padé-error search')
-        axes[1].plot(frequencies,
-                     [getattr(marched[f], key) for f in frequencies],
-                     's' + style, color='C1', label=f'{key}, marched')
-    axes[1].set_xscale('log', base=2)
-    axes[1].set_yscale('log')
-    axes[1].set_xticks(frequencies, [f'{f:g}' for f in frequencies])
-    axes[1].set_xlabel('Frequency (Hz)')
-    axes[1].set_ylabel('Step (m)')
-    axes[1].set_title('The grid each frequency needs')
-    axes[1].grid(True, which='both', alpha=0.3)
-    axes[1].legend()
+    fig, ax = uacpy.plot.compare([field.at(depth=50.0) for field in batch],
+                                 labels=[f'{f:g} Hz' for f in frequencies],
+                                 figsize=(8, 5),
+                                 title='RAM, one Job per frequency — TL at 50 m')
     fig.tight_layout()
     fig.savefig(OUT / 'example_50_pe_grids_and_parallel_sweep.png', dpi=150,
                 bbox_inches='tight')

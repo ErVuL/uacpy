@@ -13,6 +13,12 @@ from uacpy.core.boundary import BoundaryProperties
 from uacpy.core.deck_limits import SBP_ANGLE_RESOLUTION_DEG
 from uacpy.core.exceptions import ConfigurationError
 from uacpy.core.source import Source
+from uacpy.models.bellhop import Bellhop
+from uacpy.core.environment import Environment
+from uacpy.core.environment import SeabedColumn
+from uacpy.core.environment import SedimentLayer
+from uacpy.core.environment import SoundSpeedProfile
+from uacpy.tests.conftest import recorded_warnings
 
 
 class TestSource:
@@ -390,7 +396,7 @@ def test_the_constructor_declares_the_input_union_the_docstring_documents(
 
 
 class TestSourceFrequenciesAreDistinct:
-    """Any order, never twice (CORE-4): a result axis follows the caller's
+    """Any order, never twice: a result axis follows the caller's
     order, and a duplicated bin is two identical slices under one label."""
 
     def test_unsorted_is_kept_in_order(self):
@@ -464,3 +470,125 @@ class TestAxesAreOneDimensional:
         assert r.depths.shape == (1,) and r.ranges.shape == (2,)
         s = Source(depths=[10.0, 20.0], frequencies=100.0)
         assert s.depths.shape == (2,) and s.frequencies.shape == (1,)
+
+
+# ── receiver grids and sources against the environment ──────────────────────
+
+def test_receiver_grid_ranges_must_be_increasing():
+    with pytest.raises(ConfigurationError, match="strictly increasing"):
+        uacpy.Receiver(depths=np.array([10.0, 20.0]),
+                       ranges=np.array([1000.0, 500.0]))
+
+
+@pytest.mark.requires_binary  # constructs Scooter/Kraken/Bellhop (resolves their binaries)
+def test_receiver_depth_accepted_across_models_harmonized():
+    """A below-seafloor receiver never raises — it is accepted on every
+    model, returning that model's below-domain value. Within its resolvable
+    depth a model is silent; below it, one harmonized warning fires. Only
+    the source (an input that must sit in the medium) is a hard error."""
+    from uacpy.models.scooter import Scooter
+    from uacpy.core.exceptions import InvalidDepthError
+
+    ssp = SoundSpeedProfile.from_isovelocity(100.0, 1500.0)
+    bottom = SeabedColumn(
+        layers=[SedimentLayer(thickness=50.0, sound_speed=1600.0,
+                              density=1.5, attenuation=0.5)],
+        halfspace=BoundaryProperties(acoustic_type='half-space',
+                                     sound_speed=1800.0, density=2.0,
+                                     attenuation=0.8),
+    )
+    env = Environment(bathymetry=100.0, ssp=ssp, bottom=bottom)
+    src = uacpy.Source(depths=20.0, frequencies=50.0)
+
+    # Solvers that mesh through the sediment (Scooter, the Kraken family)
+    # resolve a 130 m receiver in the sediment (env.depth=100, media=150)
+    # → accepted, no warning.
+    from uacpy.models.kraken import Kraken
+    for model in (Scooter(), Kraken()):
+        with recorded_warnings() as caught:
+            model.validate_inputs(
+                env, src,
+                uacpy.Receiver(depths=np.array([50.0, 130.0]),
+                               ranges=np.array([500.0, 1000.0])),
+                run_mode=uacpy.RunMode.COHERENT_TL,
+            )
+        assert not any("resolvable depth" in str(w.message) for w in caught)
+
+    # A ray model stops at the seafloor: the same 130 m receiver is still
+    # accepted, but warns that the result reflects below-domain behaviour.
+    with recorded_warnings() as caught:
+        Bellhop().validate_inputs(
+            env, src,
+            uacpy.Receiver(depths=np.array([130.0]), ranges=np.array([500.0])),
+        )
+    assert any("below the model's resolvable depth" in str(w.message)
+               for w in caught)
+
+    # The source, by contrast, must lie within the resolvable medium.
+    with pytest.raises(InvalidDepthError, match='exceeds resolvable depth'):
+        Bellhop().validate_inputs(
+            env, uacpy.Source(depths=130.0, frequencies=50.0),
+            uacpy.Receiver(depths=np.array([50.0]), ranges=np.array([500.0])),
+        )
+
+
+def test_a_source_below_the_domain_names_the_seafloor_in_metres():
+    """A bathymetry typed in kilometres (0.1 for 100 m) makes a 25 m
+    source fall below the domain: the remedy names the seafloor's depth and
+    its unit, so the slip shows."""
+    from uacpy.core.exceptions import InvalidDepthError
+    from uacpy.models.kraken import Kraken
+    env = Environment(bathymetry=0.1, ssp=1500.0)
+    with pytest.raises(InvalidDepthError,
+                       match='Source depth .25 m. exceeds') as info:
+        Kraken().validate_inputs(
+            env, uacpy.Source(depths=25.0, frequencies=50.0),
+            uacpy.Receiver(depths=np.array([0.05]), ranges=np.array([500.0])))
+    assert ('the seafloor of this environment is 0.1 m deep '
+            '(env.bathymetry, in metres)') in info.value.remediation
+
+
+@pytest.mark.requires_binary  # constructs a model (resolves its binary)
+def test_surface_source_warns_for_field_runs():
+    """A source at z=0 sits ON Bellhop's top boundary: bellhop.f90:488-492
+    terminates every ray (DistBegTop <= 0), so the run is refused rather
+    than returning an all-NaN field; a positive depth runs clean."""
+    env = uacpy.Environment(
+        bathymetry=100.0, ssp=1500.0,
+        bottom=uacpy.BoundaryProperties(sound_speed=1600.0, density=1.5,
+                                        attenuation=0.5))
+    rcv = uacpy.Receiver(depths=[50.0], ranges=[2000.0])
+    with recorded_warnings() as caught:
+        with pytest.raises(uacpy.ConfigurationError, match="top boundary"):
+            Bellhop().compute_field(
+                env, uacpy.Source(depths=0.0, frequencies=200.0), rcv)
+    # The refusal pre-empts the shared surface-source warning.
+    assert not [w for w in caught
+                if 'pressure-release sea surface' in str(w.message)]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        Bellhop().compute_field(env, uacpy.Source(depths=10.0, frequencies=200.0), rcv)
+
+
+@pytest.mark.requires_binary  # constructs the named model (resolves its binary)
+@pytest.mark.parametrize('model_name', ['Bellhop', 'Kraken', 'Scooter', 'RAM'])
+def test_paired_samples_come_from_a_grid_run(model_name):
+    """The Receiver docstring's recipe for paired (depth, range) samples
+    runs on every model: a grid run, indexed by the pairs.
+    """
+    import uacpy
+
+    env = uacpy.Environment(
+        name='p', bathymetry=200.0, ssp=1500.0,
+        bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
+                                        sound_speed=1800.0, density=1.8,
+                                        attenuation=0.5))
+    src = uacpy.Source(depths=50.0, frequencies=100.0)
+    d = np.array([60.0, 90.0, 120.0])
+    r = np.array([1000.0, 2000.0, 3000.0])
+
+    model = getattr(uacpy, model_name)(verbose=False)
+    tl = np.asarray(model.run(env, src,
+                              uacpy.Receiver(depths=d, ranges=r)).dB)
+    i = np.arange(len(d))
+    assert tl[i, i].shape == (3,)

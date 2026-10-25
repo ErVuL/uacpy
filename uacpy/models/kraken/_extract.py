@@ -5,9 +5,12 @@ from field.exe's pressure."""
 import dataclasses
 import numpy as np
 from pathlib import Path
-from uacpy.models._conventions import _line_source_unit_at_1m
+from uacpy.core.exceptions import ConfigurationError
+from uacpy.models._conventions import (
+    _line_source_unit_at_1m, _source_density, _source_sound_speed,
+)
 from uacpy.models._extract import (
-    _restore_requested_axis, result_kwargs, stamp_result,
+    DECK_FREQUENCY_RTOL, _restore_requested_axis, result_kwargs, stamp_result,
 )
 from uacpy.core.results._superposition import (restack_source_depths,
                                                split_source_depths)
@@ -18,14 +21,6 @@ from uacpy.core.results import Field, PhaseReference
 from uacpy.io.oalib_reader import read_shd_file, read_shd_bin
 from uacpy.models.kraken._settings import KrakenLaunch, _BAND_ROUTES
 
-
-#: Relative precision of a band read back from field.exe's ``.shd``: the deck
-#: carries it as ``%.12g`` text (the frequency vector of
-#: :mod:`uacpy.io.oalib_writer`), half a unit in the twelfth significant
-#: digit, which AT reads into
-#: REAL(KIND=8) (``misc/SourceReceiverPositions.f90:14, 65``) and writes back
-#: unrounded (``misc/RWSHDFile.f90:106``).
-_SHD_FREQUENCY_RTOL = 5e-12
 
 #: Relative precision of the receiver-depth axis a ``.shd`` gives back:
 #: field.exe holds ``Pos%Rz`` as REAL(KIND=4)
@@ -50,7 +45,7 @@ def read_shd(shd_file: Path, launch: KrakenLaunch, *,
         # deck was written from when the two agree to the deck's text.
         return {'frequencies': _restore_requested_axis(
                     freqs_read, np.asarray(launch.marched_frequencies, dtype=float),
-                    _SHD_FREQUENCY_RTOL),
+                    DECK_FREQUENCY_RTOL),
                 'pressure': [read_shd_bin(str(shd_file), frequency=float(
                     fr)).pressure[0, 0, :, :] for fr in freqs_read]}
     if one_bin:
@@ -87,6 +82,139 @@ def evaluated_receiver(inputs) -> Receiver:
                     ranges=inputs.receiver.ranges)
 
 
+def field_exe_phase(source_type: str, *, coupled: bool) -> complex:
+    """The constant that puts field.exe's modal sum on the package's
+    travelling-wave convention: ``-1`` for a point or scaled source; for a
+    line source ``-e^{-iπ/4}``, times ``i`` more when the coupled
+    evaluator summed it (``coupled``).
+
+    ``EvaluateMod.f90:34`` applies one prefactor ``i·√(2π)·e^{iπ/4}`` to
+    every source geometry; its π/4 is the stationary-phase term of the
+    POINT-source Hankel asymptote. The 2-D line-source field has no such
+    term — its exact kernel already integrates to the modal sum — so
+    field.exe's 'X' branch comes out ``e^{+iπ/4}`` ahead of Scooter's
+    line-source transform and needs the ``e^{-iπ/4}`` Bellhop applies via
+    ``_LINE_SOURCE_PHASE``. field.exe runs the coupled evaluator for more
+    than one profile under option 'C' (``field.f90:214-219``), and its
+    line-source branch writes the prefactor ``√(2π)·e^{iπ/4}`` without the
+    leading ``i`` its point branch (``EvaluateCMMod.f90:60-63``), the
+    single-profile (``EvaluateMod.f90:34-37``) and the adiabatic
+    (``EvaluateADMod.f90:54``) evaluators carry: that field is the others'
+    times ``1/i``."""
+    if source_type != 'line':
+        return np.complex128(-1.0)
+    phase = -np.exp(-1j * np.pi / 4.0)
+    return phase * 1j if coupled else phase
+
+
+def _field_exe_level(freqs, c_source=None, rho_source=1.0) -> np.ndarray:
+    """The real factor, per frequency, that takes field.exe's sum to a unit
+    source at 1 m beside :func:`field_exe_phase`: for a line source
+    (``c_source`` = ``c(z_s)`` given) ``√k0``, ``k0 = 2πf/c(z_s)``, which
+    brings ``Σ ψψ e^{ikx}/k_x`` (``EvaluateMod.f90:36``) to unit amplitude
+    at 1 m (:func:`~uacpy.models._conventions._line_source_unit_at_1m`), 1
+    otherwise; over ``ρ(z_s)``, which field.exe leaves out of the modal sum
+    (``EvaluateMod.f90:34`` has none; Jensen et al., *Computational Ocean
+    Acoustics*, eq. 5.14, carries it)."""
+    freqs = np.atleast_1d(np.asarray(freqs, dtype=float))
+    level = (np.ones(freqs.size) if c_source is None
+             else _line_source_unit_at_1m(float(c_source), freqs))
+    return level / float(rho_source)
+
+
+def shd_to_pressure(field: Field, source: Source, env, *,
+                    coupled: bool = False) -> Field:
+    """A Kraken ``.shd`` as :func:`uacpy.io.read_shd_file` returns it —
+    field.exe's own normalisation — as the complex pressure a Kraken run
+    returns: a unit point (or line) source at 1 m, the travelling-wave
+    phase reference, complex128.
+
+    The factors are the ones a run applies
+    (:func:`assemble_field_from_shd`): :func:`field_exe_phase` (``-1``;
+    for a line source ``-e^{-iπ/4}``, times ``i`` more for the coupled
+    evaluator); for a line source ``√k0``, ``k0 = 2πf/c(z_s)`` per
+    frequency, which brings field.exe's ``Σ ψψ e^{ikx}/k_x``
+    (``EvaluateMod.f90:36``) to unit amplitude at 1 m; and ``1/ρ(z_s)`` per
+    source depth, which field.exe leaves out of the modal sum
+    (``EvaluateMod.f90:34`` has none; Jensen et al., *Computational Ocean
+    Acoustics*, eq. 5.14, carries it). ``ρ(z_s)`` and ``c(z_s)`` are read off
+    ``env``'s range-0 profile.
+
+    The file holds what field.exe wrote, so this applies to a coherent run
+    (the complex pressure). An incoherent run's ``.shd`` holds the
+    magnitude sum ``√Σ|z|²`` in a complex slot (``EvaluateMod.f90:43,66``),
+    whose phase is an artefact.
+
+    Parameters
+    ----------
+    field : Field
+        ``read_shd_file`` of a Kraken field.exe ``.shd``: depth and range
+        axes, with a leading ``source_depth`` axis for several source
+        depths and a trailing ``frequency`` axis for a band.
+    source : Source
+        The source the deck was written for: its ``source_type`` and its
+        ``depths``, as many as the file's.
+    env : Environment
+        The environment the deck was written from.
+    coupled : bool, optional
+        Whether field.exe summed the field with its coupled evaluator
+        (option 'C' over more than one profile, ``field.f90:214-219``),
+        which changes the line-source phase. Default ``False``.
+
+    Returns
+    -------
+    Field
+        The pressure field, on the file's axes.
+
+    Raises
+    ------
+    ConfigurationError
+        For a field already on a phase convention (a model result, not a
+        file), one with no depth axis (not a rectilinear Kraken ``.shd``),
+        or a source whose depth count is not the file's.
+    """
+    if field.phase_reference is not None:
+        raise ConfigurationError(
+            f"shd_to_pressure: the field already carries "
+            f"phase_reference={field.phase_reference!r}, so it is a result "
+            f"on the package convention, not the .shd read_shd_file "
+            f"returns.",
+            remediation="Pass read_shd_file(path) of the .shd itself.")
+    if 'depth' not in field.coords:
+        raise ConfigurationError(
+            "shd_to_pressure: the field has no depth axis; a Kraken "
+            "field.exe .shd is rectilinear (depth x range).",
+            remediation="Pass read_shd_file of a Kraken .shd.")
+    depths = np.atleast_1d(np.asarray(source.depths, dtype=float))
+    n_files = (np.asarray(field.coords['source_depth']).size
+               if 'source_depth' in field.coords else 1)
+    if depths.size != n_files:
+        raise ConfigurationError(
+            f"shd_to_pressure: the .shd carries {n_files} source depth(s) "
+            f"and the Source {depths.size}.",
+            remediation="Pass the Source the deck was written for.")
+    banded = 'frequency' in field.coords
+    freqs = (np.asarray(field.coords['frequency'], dtype=float) if banded
+             else np.atleast_1d(np.asarray(field.frequencies,
+                                           dtype=float))[:1])
+    line = source.source_type == 'line'
+    level = np.array([
+        _field_exe_level(
+            freqs,
+            _source_sound_speed(env, source.at_depth(i)) if line else None,
+            _source_density(env, z))
+        for i, z in enumerate(depths)])
+    factor = field_exe_phase(source.source_type, coupled=coupled) * level
+    if not banded:
+        factor = factor[:, 0]
+    factor = factor.reshape(
+        ((depths.size,) if n_files > 1 else ()) + (1, 1)
+        + ((freqs.size,) if banded else ()))
+    return field.replace(
+        data=np.asarray(field.data, dtype=np.complex128) * factor,
+        phase_reference=PhaseReference.TRAVELLING_WAVE.value)
+
+
 def assemble_field_from_shd(raw, source, receiver,
                              n_profiles, run_mode,
                              line_c_source=None, source_rho=None, *,
@@ -117,25 +245,9 @@ def assemble_field_from_shd(raw, source, receiver,
     (``'kraken'`` / ``'krakenc'``), the result's ``backend``;
     ``model_name`` and ``provenance`` identify the result
     (:func:`~uacpy.models._extract.result_kwargs`)."""
-    # EvaluateMod.f90:34 applies one prefactor i*SQRT(2*pi)*EXP(i*pi/4)
-    # to every source geometry; its pi/4 is the stationary-phase term of
-    # the POINT-source Hankel asymptote. The 2-D line-source field has no
-    # such term — its exact kernel already integrates to the modal sum —
-    # so field.exe's 'X' branch comes out exp(+i*pi/4) ahead of Scooter's
-    # line-source transform and needs the same exp(-i*pi/4) Bellhop
-    # applies via _LINE_SOURCE_PHASE. 'point' / 'scaled' need only the
-    # overall -1 shared by every branch.
-    phase_corr = np.complex128(-1.0)
-    if source.source_type == 'line':
-        phase_corr = -np.exp(-1j * np.pi / 4.0)
-        # field.exe runs the coupled evaluator for more than one profile
-        # under option 'C' (field.f90:214-219), and its line-source branch
-        # writes the prefactor SQRT(2*pi)*EXP(i*pi/4) without the leading i
-        # its point branch (EvaluateCMMod.f90:60-63), the single-profile
-        # (EvaluateMod.f90:34-37) and the adiabatic (EvaluateADMod.f90:54)
-        # evaluators carry: that field is the others' times 1/i.
-        if int(n_profiles) > 1 and mode_coupling == 'coupled':
-            phase_corr = phase_corr * 1j
+    phase_corr = field_exe_phase(
+        source.source_type,
+        coupled=int(n_profiles) > 1 and mode_coupling == 'coupled')
 
     rho = np.atleast_1d(np.asarray(
         1.0 if source_rho is None else source_rho, dtype=float))
@@ -145,14 +257,13 @@ def assemble_field_from_shd(raw, source, receiver,
     line_c = (None if line_c_source is None
               else np.atleast_1d(np.asarray(line_c_source, dtype=float)))
 
-    def line_level(freqs, i_source=0):
-        # field.exe's line field is Σ ψψ e^{ikx}/k_x (EvaluateMod.f90:36):
-        # ×√k0 puts it at unit amplitude at 1 m, the package's convention
-        # (_conventions._line_source_unit_at_1m); 1 for a point/scaled source.
-        if line_c is None:
-            return np.ones(np.atleast_1d(np.asarray(freqs, dtype=float)).size)
-        return _line_source_unit_at_1m(
-            float(line_c[i_source if line_c.size > 1 else 0]), freqs)
+    def level(freq, i_source=0):
+        # √k0 for a line source over ρ(z_s), one source depth's
+        # (:func:`_field_exe_level`).
+        c_s = (None if line_c is None
+               else line_c[i_source if line_c.size > 1 else 0])
+        return _field_exe_level(
+            freq, c_s, rho[i_source if rho.size > 1 else 0])[0]
     if 'frequencies' in raw:
         freqs_read = raw['frequencies']
         # (n_d, n_r, n_f): frequency is the trailing axis.
@@ -173,8 +284,7 @@ def assemble_field_from_shd(raw, source, receiver,
             # -1 (times e^{iπ/4} for a line source), so ``phase_corr``
             # aligns the two; conjugating instead would flip the
             # already-correct carrier sign.
-            p_stack[:, :, i_freq] = (phase_corr * line_level(fr)[0]
-                                     / rho[0]
+            p_stack[:, :, i_freq] = (phase_corr * level(fr)
                                      * raw['pressure'][i_freq])
         field = Field(
             data=p_stack,
@@ -193,8 +303,7 @@ def assemble_field_from_shd(raw, source, receiver,
     elif 'pressure' in raw:
         # (nrz, nrr) at the deck's single bearing and source depth;
         # complex128 like every other engine.
-        p = (phase_corr * line_level(np.atleast_1d(source.frequencies)[0])[0]
-             / rho[0]
+        p = (phase_corr * level(np.atleast_1d(source.frequencies)[0])
              * np.asarray(raw['pressure'], dtype=np.complex128))
         field = Field(
             data=p,
@@ -216,19 +325,16 @@ def assemble_field_from_shd(raw, source, receiver,
         slabs = split_source_depths(read)
         sources = ([source.at_depth(i) for i in range(len(slabs))]
                    if len(slabs) > 1 else [source])
-        slab_rho = (rho if rho.size == len(slabs)
-                    else np.full(len(slabs), rho[0]))
         requested_depths = np.atleast_1d(
             np.asarray(receiver.depths, dtype=float))
-        for i_slab, (field, slab_source, rho_s) in enumerate(
-                zip(slabs, sources, slab_rho)):
+        for i_slab, (field, slab_source) in enumerate(zip(slabs, sources)):
             # The depths the deck was written from, when the .shd's
             # single-precision copy agrees with them (_SHD_DEPTH_RTOL), as
             # every other engine and this one's band branches return.
             field.coords['depth'] = _restore_requested_axis(
                 np.asarray(field.coords['depth'], dtype=float),
                 requested_depths, _SHD_DEPTH_RTOL)
-            # The line-source level (×√k0, see ``line_level``) is applied
+            # The line-source level (×√k0) over ρ(z_s) (``level``) is applied
             # ONCE here, before the INCOHERENT/COHERENT split, because both
             # branches below need it: COHERENT_TL keeps this payload as the
             # complex pressure and INCOHERENT_TL takes ``.dB`` of it. It is a
@@ -240,9 +346,8 @@ def assemble_field_from_shd(raw, source, receiver,
             # that changes with frequency (and changes sign at
             # k0 = 1, f = c(z_s)/2π), so it could not be read as a constant
             # convention difference.
-            field.data = (line_level(np.atleast_1d(source.frequencies)[0],
-                                     i_slab)[0]
-                          / rho_s * np.asarray(field.data))
+            field.data = (level(np.atleast_1d(source.frequencies)[0], i_slab)
+                          * np.asarray(field.data))
             if run_mode == RunMode.INCOHERENT_TL:
                 # Opt(4:4)='I' returns SQRT(SUM(z**2)) over the per-mode
                 # contributions with the range phase dropped

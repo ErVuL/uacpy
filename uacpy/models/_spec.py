@@ -19,8 +19,8 @@ from uacpy.models._projection import (
 )
 
 
-# Capability-flag names a model may advertise. Each maps to a
-# ``_supports_<name>`` instance attribute; the question each answers is "does
+# Capability-flag names a model may advertise, the names its ``_features``
+# set holds (``supports_feature(name)``); the question each answers is "does
 # this env *shape* — or this source feature — work with this model?".
 # Declaring one is a promise: ``_project_environment`` then leaves that
 # feature in the env and emits no warning, so the model's deck writer has to
@@ -52,9 +52,9 @@ _CAPABILITY_FLAGS: frozenset = frozenset({
     # (:func:`~uacpy.models._stacking.run_per_source_depth`); in any other
     # mode the models that read source geometry raise from
     # ``_validate_geometry``. Bounce accepts a multi-depth ``Source`` without
-    # raising because it reads no source geometry at all and overrides
-    # ``_validate_geometry`` to a no-op (``bounce/_model.py``); the extra
-    # depths reach no deck.
+    # raising because it reads no source geometry at all: the shared
+    # ``_checks.validate_geometry`` checks none on a REFLECTION run; the
+    # extra depths reach no deck.
     'multi_source_depth',
     'source_beam_pattern',
     # Surface sigma(1). SPARC's GetPar (Scooter/sparc.f90:177) and Bounce's
@@ -149,8 +149,9 @@ class EngineTraits:
         propagates, so stage 3 announces the notice that band carries (the
         TIME_SERIES grid derived from the pulse). An engine that derives or
         runs its band otherwise (a time-marching record, a delay-and-sum
-        labelled by the grid, an FFT ladder of its own) leaves the mode out; the refusal of a pulse with no usable band
-        applies whatever this says.
+        labelled by the grid, an FFT ladder of its own) leaves the mode
+        out; the refusal of a pulse with no usable band applies whatever
+        this says.
     single_frequency_modes : frozenset of RunMode
         Modes that consume exactly one source frequency
         (:data:`_SINGLE_FREQUENCY_MODES` unless the engine declares more).
@@ -158,6 +159,13 @@ class EngineTraits:
         ERROUT messages that describe a physical outcome the wrapper models
         explicitly, rather than a run failure. Which messages are benign is
         solver-specific, so each engine declares its own.
+    prt_line_notes : tuple of (str, str)
+        ``(line, note)`` pairs: the note uacpy adds to a ``.prt`` warning
+        line holding ``line`` when it relays the binary's warnings
+        (:func:`~uacpy.models._launch.warn_on_prt_warnings`) — a line its
+        handling overrides, or one whose consequence the source states.
+        Which lines a binary prints is solver-specific, so each engine
+        declares its own.
     """
 
     consumes_volume_absorption: bool = False
@@ -173,11 +181,13 @@ class EngineTraits:
                                                  RunMode.BROADBAND})
     single_frequency_modes: frozenset = _SINGLE_FREQUENCY_MODES
     benign_fortran_fatals: tuple = ()
+    prt_line_notes: tuple = ()
 
     def validate(self, model_name: str) -> None:
         """Fail loudly at class-definition time on malformed traits: a mode
         set holding anything but :class:`RunMode` members, or a message
-        list that is not a tuple of strings."""
+        list that is not a tuple of strings (``prt_line_notes``: of
+        ``(str, str)`` pairs)."""
         for f in fields(self):
             value = getattr(self, f.name)
             if f.name.endswith('_modes'):
@@ -191,6 +201,13 @@ class EngineTraits:
             raise TypeError(
                 f"{model_name}.spec.traits.benign_fortran_fatals must be a "
                 f"tuple of strings; got {self.benign_fortran_fatals!r}.")
+        if not (isinstance(self.prt_line_notes, tuple) and all(
+                isinstance(p, tuple) and len(p) == 2
+                and all(isinstance(t, str) for t in p)
+                for p in self.prt_line_notes)):
+            raise TypeError(
+                f"{model_name}.spec.traits.prt_line_notes must be a tuple "
+                f"of (str, str) pairs; got {self.prt_line_notes!r}.")
 
 
 @dataclass(frozen=True)
@@ -217,9 +234,10 @@ class ModelSpec(FieldsRepr):
     ------
     modes : sequence of RunMode
         Run modes the model emits. Becomes ``self._supported_modes``; the
-        first entry is the default when ``run_mode=None`` unless the model
-        overrides ``_default_run_mode`` (Kraken, whose list opens with
-        ``MODES`` while its ``run`` defaults to ``COHERENT_TL``).
+        first entry is the default when ``run_mode=None`` (``COHERENT_TL``
+        on Kraken, whose list opens with it), except that a
+        multi-element ``frequencies=`` runs ``BROADBAND`` on every model
+        that lists it (``PropagationModel._default_run_mode_for``).
     supports : iterable of str
         Capability-flag names (subset of :data:`_CAPABILITY_FLAGS`) the
         model honours natively. Every flag not listed defaults ``False``

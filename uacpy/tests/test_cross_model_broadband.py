@@ -395,7 +395,7 @@ def test_sparc_pn_n_pulse_deconvolves_onto_kraken_broadband_at_0_dB():
     """With ``pulse_type='PN+N'`` — no per-wavenumber band-pass, which is
     what the scalar deconvolution cannot undo — SPARC's deconvolved p(t)
     reads Kraken's broadband TL cell by cell, with no common gain: both are
-    on the package's unit-source level (RA-WAVE-3). SPARC appears in no
+    on the package's unit-source level. SPARC appears in no
     other cross-model comparison, so this is the one place its absolute
     level is tied to another engine.
 

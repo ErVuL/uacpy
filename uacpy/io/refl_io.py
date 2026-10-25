@@ -35,9 +35,9 @@ from uacpy.core.exceptions import (
     ConfigurationError, FileFormatError, IOWarning, MissingFileError,
 )
 from uacpy.core._warn_frames import USER_FRAME_SKIP
-from uacpy.io._fortran_helpers import _bound_counts
+from uacpy.io._fortran_records import _bound_counts
 from uacpy.io.input_checks import _collapsed_pair_index
-from uacpy.io._fortran_helpers import (
+from uacpy.io._fortran_records import (
     expand_repeat_counts,
     fortran_float, list_directed_int, read_list_directed_values,
     typed_format_error,
@@ -154,11 +154,11 @@ def read_reflection_coefficient(
 
     except FileNotFoundError as e:
         raise MissingFileError(
-            f"Reflection coefficient file not found: {filepath}. "
-            "Run Bounce first to generate the .brc file, or write a "
-            "table with write_reflection_coefficient, and pass its path "
-            "as reflection_file=. OASR's .trc is a different layout and "
-            "is not read here."
+            f"read_reflection_coefficient: file not found: {filepath}. "
+            f"OASR's .trc is a different layout and is not read here.",
+            remediation="Run Bounce first to generate the .brc file, or "
+                        "write a table with write_reflection_coefficient, "
+                        "and pass its path as reflection_file=.",
         ) from e
 
 
@@ -185,13 +185,13 @@ class BeamPatternTable(ExportRecord):
 
     _ARRAY_FIELDS = ('angles_deg', 'levels_dB')
     _TABLE_FIELDS = ('angles_deg', 'levels_dB')
-    _XARRAY_FIELDS = {'levels_dB': 'levels_dB', 'angle': 'angles_deg'}
+    _XARRAY_FIELDS = {'levels_dB': 'levels_dB', 'angle_deg': 'angles_deg'}
 
     def _payload(self):
-        return {'levels_dB': (self.levels_dB, ('angle',), 'dB')}
+        return {'levels_dB': (self.levels_dB, ('angle_deg',), 'dB')}
 
     def _coords(self):
-        return {'angle': (self.angles_deg, 'deg')}
+        return {'angle_deg': (self.angles_deg, 'deg')}
 
     def __array__(self, dtype=None, copy=None):
         """The ``(N, 2)`` ``[angle_deg, level_dB]`` table this record holds:
@@ -227,8 +227,8 @@ def read_source_beam_pattern(filepath: Union[str, Path]) -> BeamPatternTable:
 
     Raises
     ------
-    ConfigurationError
-        No ``.sbp`` file at the given path.
+    MissingFileError
+        No ``.sbp`` file at the given path (a ``ConfigurationError``).
     FileFormatError
         Malformed ``.sbp`` file.
 
@@ -308,7 +308,8 @@ def write_reflection_coefficient(
     coefficient : ndarray
         The table's other two columns, in any of three forms:
 
-        - complex ``(N,)`` — ``|R|`` and ``np.angle`` (radians) are taken;
+        - complex ``(N,)`` — ``|R|`` and ``np.angle`` (radians) are taken,
+          the phase unwrapped along the angle axis (see Notes);
         - real ``(N, 2)`` — ``[amplitude, phase_radians]``, the amplitude
           ``>= 0`` (a sign belongs in the phase);
         - real ``(N,)`` — the real coefficient itself: phase zero, and a
@@ -333,6 +334,17 @@ def write_reflection_coefficient(
     :func:`read_reflection_coefficient`, whose ``phase`` is in radians,
     and the :class:`~uacpy.core.results.ReflectionCoefficient` convention —
     so a table read, modified and written back keeps its units.
+
+    **The phase taken from a complex R is unwrapped.** The engines
+    interpolate the phase column linearly between the two nearest angles,
+    and ``misc/RefCoef.f90:118-119`` "Assumes phi has been unwrapped so that
+    it varies smoothly" (the interpolation, ``:163-167``): a principal phase
+    stepping by nearly 2π between two rows would be swept through the whole
+    circle inside that interval. So ``np.angle(R)`` is unwrapped along the
+    angle axis (``np.unwrap``) before it is written, which changes no
+    coefficient — the same transformation :func:`stage_reflection_file`
+    applies to the copy a run opens. A phase column passed in the
+    ``(N, 2)`` form is the caller's, written as given.
 
     Guards this writer applies that the format does not:
 
@@ -384,7 +396,7 @@ def write_reflection_coefficient(
 
     if np.iscomplexobj(coefficient):
         amplitude = np.abs(coefficient)
-        phase_rad = np.angle(coefficient)
+        phase_rad = np.unwrap(np.angle(coefficient))
     elif coefficient.ndim == 2 and coefficient.shape[1] == 2:
         amplitude = np.asarray(coefficient[:, 0], dtype=float)
         phase_rad = np.asarray(coefficient[:, 1], dtype=float)
@@ -472,7 +484,7 @@ def write_reflection_coefficient(
 
 
 def write_source_beam_pattern(
-    filepath: Union[str, Path], angles_deg: np.ndarray, beam_pattern: np.ndarray
+    filepath: Union[str, Path], angles_deg: np.ndarray, levels_dB: np.ndarray
 ) -> None:
     """
     Write a source beam pattern file (``.sbp``), read by Bellhop and by
@@ -486,8 +498,8 @@ def write_source_beam_pattern(
         Beam angles in degrees from the horizontal, positive downward
         (Bellhop's launch declination), shape (N,); typically from -90 to
         +90 degrees
-    beam_pattern : ndarray
-        Beam pattern level in dB relative to peak, shape (N,)
+    levels_dB : ndarray
+        Beam-pattern level in dB re peak at each angle, shape (N,)
         (typically 0 dB at peak, negative elsewhere).  Bellhop
         converts dB -> linear via 10**(SrcBmPat(:,2)/20) at load time
         (beampattern.f90:59, bellhop.f90:131).
@@ -509,7 +521,7 @@ def write_source_beam_pattern(
     :data:`~uacpy.core.deck_limits.SBP_ANGLE_RESOLUTION_DEG` bound
     :class:`~uacpy.core.source.Source` validates a carrier's angles with.
 
-    ``angles_deg`` and ``beam_pattern`` are paired row for row and must have the same
+    ``angles_deg`` and ``levels_dB`` are paired row for row and must have the same
     shape; a mismatch raises :class:`~uacpy.core.exceptions.ConfigurationError`
     before the file is opened.
     """
@@ -520,10 +532,10 @@ def write_source_beam_pattern(
     # ConfigurationError below rather than escaping the row loop as a bare
     # ``ValueError`` from the format spec, after the file is already open.
     try:
-        beam_pattern = np.asarray(beam_pattern, dtype=float)
+        levels_dB = np.asarray(levels_dB, dtype=float)
     except (TypeError, ValueError) as exc:
         raise ConfigurationError(
-            f"write_source_beam_pattern: beam_pattern is not a numeric "
+            f"write_source_beam_pattern: levels_dB is not a numeric "
             f"array ({exc}); the level column is written at %12.6f.",
             remediation="Pass beam-pattern levels in dB re peak as a real "
                         "array of the same length as angles_deg.",
@@ -556,17 +568,17 @@ def write_source_beam_pattern(
             remediation=f"Pass strictly increasing angles with steps of at "
                         f"least {SBP_ANGLE_RESOLUTION_DEG:g} degrees.",
         )
-    # The row loop is driven by ``len(angles)``, so a longer ``beam_pattern`` is
+    # The row loop is driven by ``len(angles)``, so a longer ``levels_dB`` is
     # truncated to a valid-looking table that carries a different directivity
     # than the caller passed, and a shorter one raises ``IndexError`` partway
     # through the write and leaves the truncated file behind. Both columns
     # declare shape (N,), so requiring the shapes to agree — before ``open`` —
     # is what makes the written table the one the caller described.
-    if beam_pattern.shape != angles_deg.shape:
+    if levels_dB.shape != angles_deg.shape:
         raise ConfigurationError(
             f"write_source_beam_pattern: angles_deg has shape "
-            f"{angles_deg.shape} and beam_pattern has shape "
-            f"{beam_pattern.shape}; each angle needs exactly one level, so "
+            f"{angles_deg.shape} and levels_dB has shape "
+            f"{levels_dB.shape}; each angle needs exactly one level, so "
             f"the two columns must have the same shape (N,).",
             remediation="Pass one beam-pattern level per angle.",
         )
@@ -579,7 +591,7 @@ def write_source_beam_pattern(
 
         # Write angle, amplitude pairs
         for i in range(n_angles):
-            f.write(f"{angles_deg[i]:12.6f} {beam_pattern[i]:12.6f}\n")
+            f.write(f"{angles_deg[i]:12.6f} {levels_dB[i]:12.6f}\n")
 
 
 _REFLECTION_SUFFIX = {'bottom': '.brc', 'top': '.trc', 'internal': '.irc'}
@@ -704,7 +716,7 @@ def stage_reflection_file(
                 skip_file_prefixes=USER_FRAME_SKIP,
             )
         # The engine interpolates phi linearly between bracketing rows and
-        # assumes the column is unwrapped (misc/RefCoef.f90:119,157-160); a
+        # assumes the column is unwrapped (misc/RefCoef.f90:119,163-167); a
         # step past a half turn is swept the long way round through the
         # whole interval. The copy path unwraps; here the table is not
         # edited, so the step is reported instead.

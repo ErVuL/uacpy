@@ -32,7 +32,7 @@ import pytest
 
 from uacpy.core.exceptions import FileFormatError
 from uacpy.io import oalib_reader
-from uacpy.io._fortran_helpers import read_fortran_record
+from uacpy.io._fortran_records import read_fortran_record
 from uacpy.io.oalib_reader import read_shd_bin
 from uacpy.io._parsers import (
     _match_label_depths,
@@ -186,7 +186,7 @@ def _unique_in_order_reference(values):
 
 
 # ==========================================================================
-# S6 — OASP .trf
+# OASP .trf
 # ==========================================================================
 
 def test_oasp_trf_single_precision_block_equals_record_at_a_time_read(tmp_path):
@@ -301,7 +301,7 @@ def test_oasp_trf_malformed_data_records_raise_file_format_error(
 
 
 # ==========================================================================
-# S8 — OAST .plp curve -> slot attribution
+# OAST .plp curve -> slot attribution
 # ==========================================================================
 
 def test_unique_in_order_keeps_first_appearance_order(tmp_path):
@@ -359,7 +359,7 @@ def test_oast_depth_axis_order_decides_which_depth_each_curve_reports():
 
 
 # ==========================================================================
-# S9 — .shd pressure block
+# .shd pressure block
 # ==========================================================================
 
 _SHD_SHAPES = {

@@ -54,7 +54,8 @@ def test_fetch_bottom_with_explicit_depth():
 
 
 def test_fetch_bottom_fetches_depth(monkeypatch):
-    monkeypatch.setattr(pelagic, '_water_depth', lambda *a, **k: 3000.0)
+    monkeypatch.setattr(pelagic, '_water_depth',
+                        lambda *a, **k: (3000.0, 'api'))
     bp = pelagic.fetch_bottom_pelagic((10.0, 20.0))
     assert bp.grain_size_phi == 7.5                            # calcareous (above CCD)
 
@@ -110,7 +111,7 @@ def test_the_depth_fetch_carries_a_finite_default_timeout(monkeypatch):
 
     def _depth(point, timeout, verbose, cache_only):
         seen.append(timeout)
-        return 3000.0
+        return 3000.0, 'api'
 
     monkeypatch.setattr(pelagic, '_water_depth', _depth)
     pelagic.fetch_bottom_pelagic((10.0, 20.0))

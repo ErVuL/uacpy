@@ -1,8 +1,10 @@
 """The gather transforms: a whole gather of traces into another domain.
 
-:func:`fk_transform`, :func:`taup_transform` and :func:`radon_transform`,
-each with an inverse. Every one takes the receiver spacing ``dx``, which is
-what separates them from the single-channel estimators.
+:func:`fk_transform` with its exact inverse :func:`inverse_fk`, and
+:func:`taup_transform` and :func:`radon_transform` with their adjoints
+:func:`adjoint_taup` and :func:`adjoint_radon`. Every one takes the receiver
+spacing ``dx``, which is what separates them from the single-channel
+estimators.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ from uacpy.core._validate import (
     _MAX_CHANNELS_GUESSED, require_finite_signal,
     require_positive_finite_scalar, require_real_signal,
 )
-from uacpy.acoustic_signal.windows import (_default_noverlap, _fk_tapers,
+from uacpy.acoustic_signal._windows import (_default_noverlap, _fk_tapers,
                                            _spectral_window)
 
 
@@ -32,7 +34,7 @@ from uacpy.acoustic_signal.windows import (_default_noverlap, _fk_tapers,
 # ──────────────────────────────────────────────────────────────────────
 
 #: The Radon moveout families. The linear one, ``t = tau + p*x``, is the
-#: slant stack :func:`taup_transform` computes (with :func:`inverse_taup`).
+#: slant stack :func:`taup_transform` computes (with :func:`adjoint_taup`).
 _RADON_KINDS = ("parabolic", "hyperbolic")
 
 
@@ -50,7 +52,7 @@ class RadonResult(PlottedResult, _RadonFields):
     m/s): it says what ``moveout`` measures, so it is an attribute rather
     than a fourth tuple element, as ``FKResult.scaling`` is. ``sample_rate``
     (Hz), ``dx`` (m), ``nx`` (traces) and ``x0`` (m) are the gather's, which
-    :func:`inverse_radon` reads back, so the result goes back whole; a
+    :func:`adjoint_radon` reads back, so the result goes back whole; a
     filtered panel keeps them through ``result._replace(panel=filtered)``.
     """
 
@@ -81,7 +83,7 @@ class TauPResult(PlottedResult,
     The tuple is the measurement, so ``slownesses, taus, panel = ...``
     keeps working; :meth:`plot` is the one obvious way to draw it.
     ``sample_rate`` (Hz), ``dx`` (m), ``nx`` (traces) and ``x0`` (m) are the
-    gather's, which :func:`inverse_taup` reads back, so the result goes back
+    gather's, which :func:`adjoint_taup` reads back, so the result goes back
     whole; a filtered panel keeps them through
     ``result._replace(panel=filtered)``.
     """
@@ -125,18 +127,23 @@ class FKResult(PlottedResult, _FKFields):
     of :data:`FK_SCALINGS` and tells :func:`~uacpy.plot.plot_fk`
     which unit the panel is in, so it is not a fifth tuple element: a fifth
     element would change every unpack site for one flag the plotter reads.
+    The private ``_complex_input`` records whether the forward gather was
+    complex, so that :func:`inverse_fk` gives a complex gather back complex
+    and a real one real.
     """
 
-    _attrs = ("scaling",)
+    _attrs = ("scaling", "_complex_input")
     _plotter = "plot_fk"
 
-    def __new__(cls, frequencies, wavenumbers, power, spectrum, *, scaling):
+    def __new__(cls, frequencies, wavenumbers, power, spectrum, *, scaling,
+                _complex_input=False):
         if scaling not in FK_SCALINGS:
             raise ConfigurationError(
                 f"FKResult: scaling must be one of {FK_SCALINGS}; got "
                 f"{scaling!r}.")
         self = super().__new__(cls, frequencies, wavenumbers, power, spectrum)
         self.scaling = scaling
+        self._complex_input = bool(_complex_input)
         return self
 
     def _field_units(self):
@@ -155,7 +162,12 @@ def _warn_spatial_aliasing(D, freqs, dx, slownesses, who):
     the stack can no longer tell ``p`` from ``p -/+ 1/(f*dx)``: measured on a
     900 Hz plane wave at ``p = +4e-4`` s/m with ``dx = 2`` m, the panel peaks
     at ``-1.550e-4`` against ``-1.556e-4`` predicted — the right event, the
-    wrong slowness, and the wrong direction of travel.
+    wrong slowness, and the wrong direction of travel. The bound
+    ``|p| <= 1/(2*f*dx)`` is the trace-spacing criterion
+    ``dx <= V_min/(2*f_max)`` Milkereit, Mooney & Kohler (1985), *Geophys.
+    J. R. astr. Soc.* 82, 81-103, p. 82, give for the tau-p decomposition
+    (after Stoffa et al. 1981); judging it on the 99 %-energy frequency
+    rather than on ``f_max`` is uacpy guidance.
 
     Nothing recovers it. The wavenumber was undersampled by the array before
     the transform ran, which is why there is no spatial zero-padding knob
@@ -179,6 +191,7 @@ def _warn_spatial_aliasing(D, freqs, dx, slownesses, who):
     total = power.sum()
     if not np.isfinite(total) or total <= 0.0:
         return              # a silent gather aliases nothing
+    # The 99 % energy quantile (uacpy guidance, see the docstring).
     f_edge = float(freqs[np.searchsorted(np.cumsum(power) / total, 0.99)])
     if f_edge <= 0.0:
         return              # all energy at DC: every slowness is unaliased
@@ -286,9 +299,9 @@ def _require_radon_kind(kind, who):
     if kind == "linear":
         raise ConfigurationError(
             f"{who}: the linear moveout t = tau + p*x is the slant stack, "
-            f"which taup_transform / inverse_taup compute.",
+            f"which taup_transform / adjoint_taup compute.",
             remediation="Call taup_transform(data, sample_rate, dx, "
-                        "slownesses) (inverse_taup to go back), or pass "
+                        "slownesses) (adjoint_taup to go back), or pass "
                         "kind='parabolic' or 'hyperbolic'.")
     if kind not in _RADON_KINDS:
         raise ConfigurationError(
@@ -326,7 +339,7 @@ def _warn_if_gather_reads_transposed(nt, nx, who):
             NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
 
-def radon_transform(data, sample_rate, dx, moveout, kind, x0=0.0, *,
+def radon_transform(data, sample_rate, dx, *, moveout, kind, x0=0.0,
                     axis=None):
     """Forward Radon transform of a ``(nt, nx)`` gather along a curved
     moveout family.
@@ -335,6 +348,16 @@ def radon_transform(data, sample_rate, dx, moveout, kind, x0=0.0, *,
 
     * ``parabolic``   ``t = tau + q*x**2``     (``moveout`` = curvature q, s/m^2)
     * ``hyperbolic``  ``t = sqrt(tau^2+(x/v)^2)`` (``moveout`` = velocity v, m/s)
+
+    Hyperbolic: the velocity stack of Thorson & Claerbout (1985),
+    *Geophysics* 50, 2727-2741 (their operator L^T; Thorson 1984, SEP-39,
+    eq. 1.1, with ``x`` the offset). Parabolic: the moveout ``t = tau + q*x^2``
+    of Hampson (1986), *J. Can. Soc. Expl. Geophys.* 22, 44-55, eq. 10
+    (``x`` the offset; usually applied after an NMO correction, which is the
+    caller's step here). Discrete forms: Yilmaz (2001), *Seismic Data
+    Analysis*, SEG, §6.4 eq. 6-10a and 6-18a, whose parabolic ``q`` over
+    half-offset is 4x this one. Each trace is read along the curve by linear
+    interpolation in time, with no ``dx`` weight on the sum.
 
     The linear family ``t = tau + p*x`` is the slant stack
     :func:`taup_transform` computes.
@@ -395,12 +418,18 @@ def radon_transform(data, sample_rate, dx, moveout, kind, x0=0.0, *,
                        dx=dx, nx=nx, x0=x0)
 
 
-def inverse_radon(R):
+def adjoint_radon(R):
     """Adjoint (back-projection) Radon transform: ``(n_moveout, nt) -> (nt, nx)``.
 
     Spreads each Radon sample back along its moveout curve. This is the matched
-    adjoint, not a least-squares inverse, so a forward-then-adjoint round trip is
-    band-limited, not exact. It is the exact transpose of
+    adjoint L of Thorson & Claerbout (1985), *Geophysics* 50, 2727-2741, not a
+    least-squares inverse, so a forward-then-adjoint round trip comes back
+    filtered, not exact: Yilmaz (2001) §6.4 eq. (6-10b)/(6-18b) "are not exact
+    inverses" of the forward sums; the inverse needs a rho-type filter
+    (Yilmaz eq. 6-11b; Claerbout 1985, *Imaging the Earth's Interior*, §3.5),
+    so no scalar restores the amplitudes. The least-squares inverse
+    ``(L^T L + beta I)^-1 L^T`` (Hampson 1986 eq. 9/16; Yilmaz eq. 6-16) is not
+    computed. It is the exact transpose of
     :func:`radon_transform` for every ``kind`` — ``<L x, y> == <x, A y>`` to
     machine precision — which is what an iterative least-squares (sparse Radon)
     solver needs.
@@ -413,16 +442,16 @@ def inverse_radon(R):
         and ``x0``. A filtered panel goes back as
         ``R._replace(panel=filtered)``.
     """
-    _require_forward_result("inverse_radon", R, RadonResult,
+    _require_forward_result("adjoint_radon", R, RadonResult,
                             "radon_transform", "panel")
     kind, nx, x0 = R.kind, R.nx, R.x0
     sample_rate, dx = R.sample_rate, R.dx
-    R, moveout = _require_panel_rows("inverse_radon", R.panel, R.moveout,
+    R, moveout = _require_panel_rows("adjoint_radon", R.panel, R.moveout,
                                      "moveout")
     nt = R.shape[1]
     if kind == "hyperbolic" and np.any(moveout <= 0):
         raise ConfigurationError(
-            "inverse_radon: hyperbolic moveout is a velocity (m/s) and the "
+            "adjoint_radon: hyperbolic moveout is a velocity (m/s) and the "
             "moveout curve sqrt(tau^2 + (x/v)^2) divides by it, so every "
             f"value must be > 0; got min {moveout.min()}.")
     fs = float(sample_rate)
@@ -461,9 +490,9 @@ _TAUP_N_SLOWNESS = 201
 _TAUP_P_MAX = 1.0 / 1000.0
 
 
-def taup_transform(data, sample_rate, dx, slownesses=None, n_slownesses=None,
-                   p_max=None, *, x0=0.0, window="boxcar", nfft=None,
-                   axis=None):
+def taup_transform(data, sample_rate, dx, *, slownesses=None,
+                   n_slownesses=None, p_max=None, x0=0.0, window="boxcar",
+                   nfft=None, axis=None):
     """Forward linear tau-p (slant stack), frequency-domain.
 
     Returns a :class:`TauPResult` namedtuple ``(slownesses, taus, panel)``:
@@ -474,6 +503,16 @@ def taup_transform(data, sample_rate, dx, slownesses=None, n_slownesses=None,
     as in :func:`radon_transform`: the moveout curve is
     ``t = tau + p*(x - x0)``. This is the linear Radon transform (slant
     stack); :func:`radon_transform` scans the curved families.
+
+    The slant stack ``u(p, tau) = sum_x d(x, tau + p*(x - x0))`` (Claerbout
+    1985, *Imaging the Earth's Interior*, §5.2 eq. 6; Yilmaz 2001, *Seismic
+    Data Analysis*, §6.3 eq. 6-4b; the vespagram of Thomas, ch. 92 §3.2 in
+    Havelock et al. (eds.), *Handbook of Signal Processing in Acoustics*,
+    2008, without its 1/M), the tau-p plane-wave decomposition of Stoffa et
+    al. (1981), *Geophysics* 46, 255-267. The sum carries no ``dx`` weight,
+    and it is computed per frequency as Beylkin's fast discrete Radon
+    transform on a periodic record (*IEEE Trans. ASSP* 35, 162-172, 1987,
+    §II and §IV), which is where the circularity below comes from.
 
     Built from FFT products, the transform is **circular in tau**: each trace
     is read at ``(tau + p*(x - x0)) mod (NT/fs)``, ``NT`` being the time-FFT
@@ -591,8 +630,19 @@ def taup_transform(data, sample_rate, dx, slownesses=None, n_slownesses=None,
                       dx=dx, nx=nx, x0=x0)
 
 
-def inverse_taup(taup):
+def adjoint_taup(taup):
     """Adjoint slant stack ``(n_slownesses, nt) -> (nt, nx)``.
+
+    The back-projection ``d(t, x) = sum_p u(t - p*x, p)`` (Yilmaz 2001,
+    *Seismic Data Analysis*, §6.3 eq. 6-5b; Beylkin 1987, *IEEE Trans. ASSP*
+    35, eq. 1.6), the adjoint of :func:`taup_transform`, not its inverse: a
+    forward-then-adjoint round trip returns the gather filtered by a gain of
+    about ``1/(|f|*dx*dp)`` on a uniform slowness axis of step ``dp``
+    (Beylkin eq. 1.2-1.3, ``R* K R = I``, with the ``dx`` and ``dp`` weights
+    these sums do not carry), so no scalar restores its amplitudes. The rho
+    filter ``|f|``, times ``dx*dp``, applied to each panel trace's spectrum
+    before the back-projection restores them (Claerbout 1985, *Imaging the
+    Earth's Interior*, §5.2 eq. 15); it is not applied here.
 
     Parameters
     ----------
@@ -602,10 +652,10 @@ def inverse_taup(taup):
         ``sample_rate``, ``dx`` and ``x0``. A filtered panel goes back as
         ``taup._replace(panel=filtered)``.
     """
-    _require_forward_result("inverse_taup", taup, TauPResult,
+    _require_forward_result("adjoint_taup", taup, TauPResult,
                             "taup_transform", "panel")
     sample_rate, dx, nx, x0 = taup.sample_rate, taup.dx, taup.nx, taup.x0
-    u, slownesses = _require_panel_rows("inverse_taup", taup.panel,
+    u, slownesses = _require_panel_rows("adjoint_taup", taup.panel,
                                         taup.slownesses, "slowness")
     nt = u.shape[1]
     x = np.arange(int(nx)) * float(dx) - float(x0)
@@ -621,7 +671,8 @@ def inverse_taup(taup):
 
 def inverse_fk(FK):
     """Inverse f-k transform: the complex (fftshifted) spectrum of an
-    :class:`FKResult` -> real gather.
+    :class:`FKResult` -> the gather, real for a real forward gather and
+    complex for a complex one.
 
     Pass what :func:`fk_transform` returned (single-segment), whole; a
     filtered or muted spectrum goes back as ``FK._replace(spectrum=masked)``,
@@ -653,8 +704,11 @@ def inverse_fk(FK):
         raise ConfigurationError(
             "inverse_fk: FK must be 2-D (nt, nx)"
             f"; got shape {fk.shape}.")
-    return np.real(np.fft.ifft2(
-        _flip_wavenumber_axis(np.fft.ifftshift(fk, axes=(0, 1)))))
+    gather = np.fft.ifft2(
+        _flip_wavenumber_axis(np.fft.ifftshift(fk, axes=(0, 1))))
+    # A real gather keeps the real part: a mask that breaks the panel's
+    # conjugate symmetry leaves an imaginary residue a real record has not.
+    return gather if FK._complex_input else np.real(gather)
 
 
 def fk_transform(data, sample_rate, dx, *, nperseg=None, noverlap=None,
@@ -669,11 +723,18 @@ def fk_transform(data, sample_rate, dx, *, nperseg=None, noverlap=None,
     that :func:`taup_transform` reports for it.
     The spatial axis is therefore the negative of raw ``np.fft.fft2``
     indexing, whose ``exp(-i2πνx)`` kernel would place that wave on
-    ``ω = -c·k``; directional f-k muting must use this sign.
+    ``ω = -c·k``; directional f-k muting must use this sign. The kernel
+    ``exp(-iωt + ikx)`` is the 2-D Fourier transform of Yilmaz (2001),
+    *Seismic Data Analysis*, SEG, App. A eq. A-40 and §1.2, and the FK
+    analysis of Thomas, ch. 92 §3.3 in Havelock et al. (eds.), *Handbook of
+    Signal Processing in Acoustics* (2008); :func:`inverse_fk` is its
+    inverse, eq. A-41.
     ``power`` is the real ``|FK|^2`` panel (fftshifted); under the default
     ``scaling='density'`` it is a PSD density per ``Hz·rad/m`` with
     ``ΣP·Δf·Δk = ⟨x²⟩``, and the result's ``scaling`` attribute reads
-    ``'density'``; with ``scaling='raw'`` it is the raw squared magnitude of
+    ``'density'`` — the wavenumber-frequency spectral density of Blake,
+    *Mechanics of Flow-Induced Sound and Vibration*, vol. 1, §2.7.2 eq. 2.132,
+    per Hz rather than per rad/s; with ``scaling='raw'`` it is the raw squared magnitude of
     the windowed, zero-padded FFT, which grows with the record size and
     carries no physical unit, and ``scaling`` reads ``'raw'``.
     :func:`~uacpy.plot.plot_fk` labels the panel from that attribute. Whenever the
@@ -701,7 +762,9 @@ def fk_transform(data, sample_rate, dx, *, nperseg=None, noverlap=None,
         Overlap between segments (samples). Defaults, when ``nperseg`` is
         set, to the window's own overlap, as on :func:`welch` (half a
         segment for a rectangular or Hann window, 78 % for flat-top); ``0``
-        otherwise. Must satisfy ``0 <= noverlap < nperseg``.
+        otherwise. Must satisfy ``0 <= noverlap < nperseg``. A given one on
+        a record that holds a single segment (``nperseg=None`` always does)
+        is not used, and a ``FallbackWarning`` says so.
     window : str, tuple or list, optional
         A :func:`scipy.signal.get_window` spec applied to both axes, or a
         ``[time_spec, space_spec]`` list. Default ``'boxcar'``, no taper,
@@ -734,12 +797,14 @@ def fk_transform(data, sample_rate, dx, *, nperseg=None, noverlap=None,
     if seg > nt or seg < 1:
         raise ConfigurationError(
             f"fk_transform: nperseg ({seg}) must be in [1, nt={nt}].")
-    ov = (_default_noverlap(window, seg)
+    wt, wx = _fk_tapers(window, seg, nx)
+    # The segments split the time axis, so the time taper sets the overlap.
+    time_window = window[0] if isinstance(window, list) else window
+    ov = (_default_noverlap(time_window, seg)
           if (noverlap is None and nperseg is not None) else int(noverlap or 0))
     if not (0 <= ov < seg):
         raise ConfigurationError(
             f"fk_transform: noverlap ({ov}) must be in [0, nperseg={seg})")
-    wt, wx = _fk_tapers(window, seg, nx)
     NF, NX = _fk_nfft(nfft, seg, nx)
 
     # Whole-segment starts only (trailing samples that don't fill a segment are
@@ -763,6 +828,14 @@ def fk_transform(data, sample_rate, dx, *, nperseg=None, noverlap=None,
         power += FKp
         n_seg += 1
     power /= n_seg
+    if noverlap is not None and n_seg == 1:
+        warnings.warn(
+            f"fk_transform: noverlap={noverlap!r} is not used: the record "
+            f"holds one {seg}-sample segment"
+            + (" (nperseg=None takes the whole record)" if nperseg is None
+               else f" of nperseg={nperseg}")
+            + ", so there is no overlap between segments to set.",
+            FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
     freqs = np.fft.fftshift(np.fft.fftfreq(NF, d=1.0 / fs))
     # Angular wavenumber k = 2π·ν in rad/m (ν = fftfreq is cycles/m), matching
@@ -772,4 +845,5 @@ def fk_transform(data, sample_rate, dx, *, nperseg=None, noverlap=None,
     # re-indexed the panel columns onto it.
     wavenumbers = 2.0 * np.pi * np.fft.fftshift(np.fft.fftfreq(NX, d=dx))
     spectrum = last_spectrum if n_seg == 1 else None
-    return FKResult(freqs, wavenumbers, power, spectrum, scaling=scaling)
+    return FKResult(freqs, wavenumbers, power, spectrum, scaling=scaling,
+                    _complex_input=np.iscomplexobj(d))

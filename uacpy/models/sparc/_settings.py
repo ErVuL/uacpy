@@ -2,7 +2,7 @@
 resolves before it launches."""
 
 from dataclasses import dataclass
-from typing import Tuple
+from typing import Optional, Tuple
 
 from uacpy.core.run_settings import EngineSettings
 
@@ -38,8 +38,15 @@ class SparcSettings(EngineSettings):
     time_max : float
         The end (s) of the ``[0, time_max]`` output window.
     time_max_origin : str
-        Where ``time_max`` came from: ``run(output_duration=)``, or 2.5
-        direct travel times to the farthest receiver.
+        Where ``time_max`` came from: ``run(output_duration=)``, or
+        ``ARRIVALS_RECORD_FACTOR`` × the record from emission to the
+        farthest receiver's arrival at the pinned ``window_sound_speed`` or
+        at the slowest SSP speed, plus the pulse.
+    window_sound_speed : float or None
+        The speed (m/s) the automatic ``time_max`` was sized at: the
+        constructor's, else the slowest speed in ``env.ssp``
+        (:func:`~uacpy.models.sparc._plan.profile_speed_bounds`); ``None``
+        when ``run(output_duration=)`` set ``time_max``.
     n_time_samples : int
         The output time samples over ``[0, time_max]``: the constructor's,
         or the least count with more than eight per period at ``freq_max``
@@ -64,6 +71,10 @@ class SparcSettings(EngineSettings):
         The mesh the deck asks for, one count per medium: the pinned
         count(s), or each sized at 20 points per wavelength at
         ``freq_max``.
+    interp_ssp : str
+        The SSP interpolation the deck carries: the constructor's, or for
+        ``None`` ``'linear'``, the single-profile decks' rule
+        (:func:`~uacpy.io.oalib_writer.single_profile_ssp_interp`).
     output_mode : str
         ``'R'``, ``'D'`` or ``'S'``.
     run_bases : tuple of str
@@ -72,6 +83,9 @@ class SparcSettings(EngineSettings):
         (``'S'``).
     march_start, courant_factor : float
         The deck's ``TSTART`` and Courant factor.
+    consistent_mass, implicitness, convection_velocity : float
+        The deck's ``ALPHA``, ``BETA`` and ``V`` (m/s), ``sparc.f90:161-168``:
+        the constructor's, or ``0.0`` each when unset.
     sts_samples : int
         The waveform samples ``STSFIL`` carries (``0``: a canned pulse).
     sts_rows : int
@@ -92,6 +106,7 @@ class SparcSettings(EngineSettings):
     freq_max_origin: str
     time_max: float
     time_max_origin: str
+    window_sound_speed: Optional[float]
     n_time_samples: int
     rmax: float
     rmax_factor: float
@@ -102,10 +117,14 @@ class SparcSettings(EngineSettings):
     c_high_origin: str
     n_wavenumbers: int
     n_mesh: Tuple[int, ...]
+    interp_ssp: str
     output_mode: str
     run_bases: Tuple[str, ...]
     march_start: float
     courant_factor: float
+    consistent_mass: float
+    implicitness: float
+    convection_velocity: float
     sts_samples: int
     sts_rows: int
 

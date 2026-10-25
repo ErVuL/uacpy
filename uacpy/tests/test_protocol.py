@@ -66,6 +66,12 @@ from uacpy.tests.conftest import recorded_warnings
 from uacpy.models._extract import (
     finish_broadband, mask_source_axis, result_kwargs,
 )
+from uacpy.core.environment import SoundSpeedProfile
+from uacpy.tests.conftest import engine_entry
+import functools
+from uacpy.tests.conftest import make_pekeris
+import re
+import uacpy
 
 
 ALL_WRAPPERS = [Bellhop, Bounce, Kraken, RAM, Scooter, SPARC,
@@ -159,7 +165,7 @@ class TestTheBroadbandTailIsShared:
 
     @staticmethod
     def _settings(mode, time=None):
-        return RunSettings(model='Kraken', mode=mode,
+        return RunSettings(model='Kraken', run_mode=mode,
                            frequencies=np.array([100.0]),
                            source_depths=np.array([30.0]), time=time)
 
@@ -200,13 +206,32 @@ class TestTheBroadbandTailIsShared:
 class TestBasePlumbing:
     """Shared ``PropagationModel`` behaviour that no single wrapper owns."""
 
-    def test_use_tmpfs_with_pinned_work_dir_warns(self, tmp_path):
-        """An ignored user knob is user-facing: it warns, it does not vanish
-        into a debug log line the default verbosity never prints."""
-        model = Bellhop(verbose=False, work_dir=tmp_path / 'pinned',
-                        use_tmpfs=True)
-        with pytest.warns(UserWarning, match='use_tmpfs=True'):
-            model._setup_file_manager()
+    def test_use_tmpfs_beside_a_pinned_work_dir_is_refused_naming_both(
+            self, tmp_path, simple_env, source, receiver_small):
+        """Both say where the scratch files go and a named directory cannot
+        be relocated to /dev/shm: two contradictory settings, refused at
+        construction, through ``.copy(work_dir=)`` and, for attributes
+        reassigned after construction, by every entry point."""
+        pinned = tmp_path / 'pinned'
+        both = r"use_tmpfs=True, work_dir='.*pinned'\): the two settings"
+        with pytest.raises(ConfigurationError, match=both):
+            Bellhop(verbose=False, work_dir=pinned, use_tmpfs=True)
+        with pytest.raises(ConfigurationError, match=both):
+            Bellhop(verbose=False, use_tmpfs=True).copy(work_dir=pinned)
+        model = Bellhop(verbose=False, use_tmpfs=True)
+        model.work_dir = pinned
+        with pytest.raises(ConfigurationError, match=both):
+            model.validate_inputs(simple_env, source, receiver_small)
+        assert not pinned.exists()
+
+    @pytest.mark.parametrize('name, bad', [
+        ('use_tmpfs', 'yes'), ('use_tmpfs', 1), ('cleanup', 'no'),
+        ('cleanup', 0)])
+    def test_a_host_switch_that_is_not_a_bool_is_refused(self, name, bad):
+        """Read by truthiness, ``cleanup='no'`` would remove the files and
+        ``use_tmpfs='no'`` would ask for /dev/shm."""
+        with pytest.raises(ConfigurationError, match=f"{name} must be True"):
+            Bellhop(verbose=False, **{name: bad})
 
     def test_use_tmpfs_without_work_dir_is_silent(self):
         """Dual: the knob is honoured when uacpy owns the directory."""
@@ -1187,7 +1212,7 @@ class TestMissingVolumeAbsorptionIsAnnounced:
         assert '40000 Hz' in said[0], said
 
     def test_every_user_run_is_told_even_on_the_same_environment(self):
-        """Once per RUN, not once per Environment (RA-CONTRACT-19): a second
+        """Once per RUN, not once per Environment: a second
         run on the same object, or on a copy of it, is a new run the user
         asked for and is told again; nothing is written on the carrier."""
         env, src, rcv = self._triple(40e3, 1000.0)
@@ -1429,7 +1454,7 @@ class _AbsorbingStub(PropagationModel):
         return Field(data=np.ones((1, 1), complex),
                      coords={'depth': [float(receiver.depths[0])],
                              'range': [float(receiver.ranges[0])]},
-                     **result_kwargs(self.model_name, self.provenance, source,
+                     **result_kwargs(self.model_name, self.model_source, source,
                                      frequencies=source.frequencies,
                                      phase_reference='travelling_wave'))
 
@@ -1448,7 +1473,7 @@ def _stub_triple(n_depths=1, weights=None, frequencies=100.0):
 class _FieldStub(PropagationModel):
     """A field model that launches nothing: COHERENT_TL / BROADBAND /
     TIME_SERIES, ``run_mode=None`` resolving to BROADBAND when a
-    multi-element ``frequencies=`` is passed (Kraken's rule), no native
+    multi-element ``frequencies=`` is passed (the base rule), no native
     multi-depth mode. Each call of the engine records the mode, source and
     frequencies it was handed and returns a field whose value is the source
     depth."""
@@ -1466,11 +1491,6 @@ class _FieldStub(PropagationModel):
         super().__init__(**_host_options(locals()))
         self.calls = []
 
-    def _default_run_mode_for(self, frequencies):
-        if frequencies is not None and np.size(frequencies) > 1:
-            return RunMode.BROADBAND
-        return self._default_run_mode()
-
     def _write_input(self, inputs):
         return inputs.work_dir
 
@@ -1483,14 +1503,14 @@ class _FieldStub(PropagationModel):
     def _to_result(self, inputs, deck, raw):
         source, receiver = inputs.source, inputs.receiver
         f = inputs.settings.frequencies
-        self.calls.append((inputs.settings.mode, source.depths.tolist(),
+        self.calls.append((inputs.settings.run_mode, source.depths.tolist(),
                            f.tolist()))
         data = np.full((receiver.depths.size, receiver.ranges.size),
                        float(source.depths[0]), dtype=complex)
         return Field(data=data,
                      coords={'depth': receiver.depths,
                              'range': receiver.ranges},
-                     **result_kwargs(self.model_name, self.provenance, source,
+                     **result_kwargs(self.model_name, self.model_source, source,
                                      frequencies=f,
                                      phase_reference='travelling_wave'))
 
@@ -1508,7 +1528,8 @@ class TestRunSettings:
         text = repr(s)
         assert text.startswith('RunSettings(\n') and text.endswith('\n)')
         lines = text.splitlines()[1:-1]
-        assert [ln.split()[0] for ln in lines[:2]] == ['model', 'mode']
+        assert lines[0].split()[0] == 'model'
+        assert lines[1].split()[:2] == ['run', 'mode']
         assert 'BROADBAND' in lines[1] and '90, 100, 110 Hz' in text
         assert 'per_depth' in text and 'applied' in text
         assert '\n' not in s.summary()
@@ -1518,7 +1539,7 @@ class TestRunSettings:
         import dataclasses
         s = self._settings()
         with pytest.raises(dataclasses.FrozenInstanceError):
-            s.mode = RunMode.COHERENT_TL
+            s.run_mode = RunMode.COHERENT_TL
         for arr in (s.frequencies, s.source_depths, s.source_weights):
             with pytest.raises(ValueError,
                                match='assignment destination is read-only'):
@@ -1532,7 +1553,7 @@ class TestRunSettings:
         json.dumps(d)                       # plain types only
         back = RunSettings.from_dict(d)
         assert back == s
-        assert back.mode is RunMode.BROADBAND
+        assert back.run_mode is RunMode.BROADBAND
         assert back.source_weights.tolist() == [1.0, 0.5j]
 
     def test_it_pickles_and_stays_read_only(self):
@@ -1581,6 +1602,21 @@ class TestTheStampCarriesTheGridTheResultWasComputedOn:
             "2e-06 Hz)")
 
 
+    @pytest.mark.parametrize('offset, noted', [(0.9, False), (1.1, True)])
+    def test_a_grid_within_the_decks_text_precision_gets_no_note(
+            self, offset, noted):
+        """A grid read back from a deck's ``%.12g`` text differs from the
+        resolved one by rounding alone (a multi-depth Scooter run: 4.84e-10
+        Hz): within ``DECK_FREQUENCY_RTOL`` of the largest frequency the
+        settings are stamped unchanged; past it, the note names both."""
+        from uacpy.models._extract import DECK_FREQUENCY_RTOL
+        settings, stamped = self._stamp(
+            [90.0, 100.0, 110.0 + offset * DECK_FREQUENCY_RTOL * 110.0])
+        assert (stamped is not settings) is noted
+        assert any('in place of the resolved' in n
+                   for n in stamped.notes) is noted
+
+
 class TestARequestedAxisIsRestoredWithinItsPrecision:
     """``_restore_requested_axis`` gives back the requested axis when the
     one read from an engine's file agrees with it to within ``rtol`` of the
@@ -1609,15 +1645,15 @@ class TestARequestedAxisIsRestoredWithinItsPrecision:
     def test_a_band_read_back_from_twelve_digit_deck_text_is_restored(self):
         """Kraken writes the band ``%.12g`` (``oalib_writer``) and reads it
         back from the ``.shd``."""
-        from uacpy.models.kraken._extract import _SHD_FREQUENCY_RTOL
+        from uacpy.models._extract import DECK_FREQUENCY_RTOL
         band = np.linspace(10.0, 1280.0, 127)
         read = np.array([float(f"{f:.12g}") for f in band])
         assert not np.array_equal(read, band)
         np.testing.assert_array_equal(
-            self._restore(read, band, _SHD_FREQUENCY_RTOL), band)
+            self._restore(read, band, DECK_FREQUENCY_RTOL), band)
         shifted = read + 1e-6
         np.testing.assert_array_equal(
-            self._restore(shifted, band, _SHD_FREQUENCY_RTOL), shifted)
+            self._restore(shifted, band, DECK_FREQUENCY_RTOL), shifted)
 
     def test_a_depth_axis_read_back_in_real4_is_restored(self):
         """Kraken reads the receiver depths back from the ``.shd`` as
@@ -1654,7 +1690,7 @@ class TestOneRunProtocol:
     mode; ``run_settings`` and ``validate_inputs`` run the same stages."""
 
     def test_run_mode_none_with_frequencies_splits_a_multi_depth_source(self):
-        """ARCH-1 / RA-CONTRACT-1: the mode that decides the depth loop is
+        """The mode that decides the depth loop is
         the mode that runs. ``run_mode=None`` + a frequency vector is
         BROADBAND, which this model does not batch, so a 2-depth Source is
         one run per depth and comes back as one Field whose leading
@@ -1672,14 +1708,14 @@ class TestOneRunProtocol:
         assert out.run_mode is RunMode.BROADBAND
 
     def test_run_mode_none_with_frequencies_applies_the_weight(self):
-        """The other half of RA-CONTRACT-1: a weighted one-depth Source on
+        """The other half of the depth-loop rule: a weighted one-depth Source on
         the implicit BROADBAND route is scaled by its weight."""
         env, src, rcv = _stub_triple(1, weights=[2.0])
         out = _FieldStub().run(env, src, rcv, frequencies=[90.0, 110.0])
         assert float(out.data.real.flat[0]) == 60.0
 
     def test_the_t_start_warning_names_the_mode_that_runs(self):
-        """RA-CONTRACT-21: ``run(frequencies=[...], t_start=...)`` on a
+        """``run(frequencies=[...], t_start=...)`` on a
         model whose default then is BROADBAND warns naming BROADBAND."""
         env, src, rcv = _stub_triple(1)
         with pytest.warns(UserWarning,
@@ -1737,6 +1773,7 @@ class TestOneRunProtocol:
         (dict(run_mode=RunMode.COHERENT_TL, frequencies=[90.0, 110.0]),
          'ConfigurationError', 'frequencies='),
         (dict(t_start=float('nan')), 'ConfigurationError', 't_start'),
+        (dict(t_start=True), 'ConfigurationError', 't_start'),
         (dict(output_duration=-1.0), 'ConfigurationError', 'output_duration'),
         (dict(run_mode=RunMode.BROADBAND, frequencies=[-50.0, 50.0]),
          'ConfigurationError', 'frequencies= must be positive'),
@@ -1755,7 +1792,7 @@ class TestOneRunProtocol:
     ])
     def test_the_three_entry_points_refuse_the_same_calls(self, call, kw,
                                                           exc, match):
-        """RA-CONTRACT-18 / ARCH-9: ``validate_inputs`` IS the checking
+        """``validate_inputs`` IS the checking
         stage of ``run``, keywords included, and ``run_settings`` runs it
         too, so all three raise the same exception."""
         import uacpy
@@ -1780,7 +1817,7 @@ class TestOneRunProtocol:
             np.asarray(frequencies, dtype=float)).tolist()
 
     def test_validate_inputs_refuses_what_run_refuses_for_a_missing_env(self):
-        """RA-CONTRACT-18: the carrier types are part of the one checking
+        """The carrier types are part of the one checking
         stage, so ``validate_inputs(None, ...)`` refuses as ``run`` does
         instead of passing a model that reads no geometry."""
         _, src, rcv = _stub_triple(1)
@@ -1849,7 +1886,7 @@ class _StagedFieldStub(PropagationModel):
                          dtype=complex),
             coords={'depth': rcv.depths, 'range': rcv.ranges},
             **result_kwargs(
-                self.model_name, self.provenance, inputs.source,
+                self.model_name, self.model_source, inputs.source,
                 frequencies=inputs.settings.frequencies,
                 phase_reference=inputs.settings.output.phase_reference))
 
@@ -2002,7 +2039,7 @@ class TestTheStagedPath:
     @pytest.mark.parametrize('coherent', [True, False, None])
     def test_stage_6_stamps_the_declared_coherence_on_a_field(self,
                                                               coherent):
-        """ARCH-4: an engine's Field carries the coherence its mode
+        """An engine's Field carries the coherence its mode
         declares (``outputs[mode].coherent``), assigned once by stage 6 —
         on the Field over ``source_depth``, whose depth planes inherit a
         declared True or False — not derived from the payload."""
@@ -2063,18 +2100,15 @@ class TestTheStagedPath:
                  {'__init__': namespace['__init__']})
         assert '_Planted.__init__()' in str(err.value)
 
-    def test_the_base_declares_one_attribute_per_capability_flag(self):
-        """``PropagationModel`` annotates ``_supports_<flag>`` for exactly
-        the flags of ``_spec._CAPABILITY_FLAGS``, and ``__init__`` sets every
-        one of them."""
+    def test_an_instance_carries_its_capabilities_as_one_set(self):
+        """``__init__`` sets ``_features``, a frozenset of names of
+        ``_spec._CAPABILITY_FLAGS``: the stand-in's spec declares none, so
+        it carries only what its traits state."""
         from uacpy.models._spec import _CAPABILITY_FLAGS
-        declared = {name[len('_supports_'):]
-                    for name in PropagationModel.__annotations__
-                    if name.startswith('_supports_')}
-        assert declared == set(_CAPABILITY_FLAGS)
         model = _StagedFieldStub()
-        assert all(isinstance(getattr(model, f'_supports_{flag}'), bool)
-                   for flag in _CAPABILITY_FLAGS)
+        assert isinstance(model._features, frozenset)
+        assert model._features <= _CAPABILITY_FLAGS
+        assert model.supported_features == sorted(model._features)
 
     def test_a_constructor_repeating_the_host_options_is_accepted(self):
         """The stand-ins of this file repeat the host options as every
@@ -2204,7 +2238,7 @@ class TestTheStagedTimeSeriesStage:
 
 
 class TestOneKeywordRule:
-    """RA-CONTRACT-3: a keyword no mode of the model reads raises
+    """A keyword no mode of the model reads raises
     ``UnsupportedFeatureError`` (``t_start`` included); one the model reads
     on another mode is warned about and dropped."""
 
@@ -2238,6 +2272,25 @@ class TestOneKeywordRule:
                                match=r'run parameter\(s\): frequencies$'):
                 getattr(model, call)(env, src, rcv, frequencies=[90.0, 110.0])
 
+    @pytest.mark.parametrize('value, refused', [
+        ('2.0', True), (True, True), (float('nan'), True), (0.0, True),
+        (0.5, False)])
+    def test_output_duration_is_one_positive_finite_number(self, value,
+                                                           refused):
+        """``output_duration`` is read by the knobs' one predicate
+        (``_knobs.is_positive_finite``): text and a bool are refused as a
+        NaN or a non-positive duration is, not cast."""
+        env, src, rcv = _stub_triple(1)
+        kw = dict(run_mode=RunMode.TIME_SERIES,
+                  source_waveform=np.hanning(16), sample_rate=1000.0,
+                  output_duration=value)
+        if refused:
+            with pytest.raises(ConfigurationError,
+                               match='output_duration must be a positive'):
+                _FieldStub().validate_inputs(env, src, rcv, **kw)
+        else:
+            _FieldStub().validate_inputs(env, src, rcv, **kw)
+
     def test_t_start_on_a_model_without_time_series_raises(self):
         from uacpy.core.exceptions import UnsupportedFeatureError
         env, src, rcv = _stub_triple(1)
@@ -2257,7 +2310,7 @@ class TestOneKeywordRule:
             'output_duration, sample_rate, source_waveform, t_start')
 
     def test_a_refused_call_emits_no_warning_first(self):
-        """ARCH-9: every refusal of a call comes before any warning about
+        """Every refusal of a call comes before any warning about
         how it would have run, so a refused weighted call does not also
         warn that its weights would have been dropped."""
         from uacpy.core.exceptions import UnsupportedFeatureError
@@ -2301,7 +2354,7 @@ class TestModeRefusalHook:
     (Bounce, 'BOUNCE'),
 ])
 def test_each_acoustics_toolbox_engine_cites_its_own_reference(cls, cites):
-    """RA-CONTRACT-10: the five engines share one licence entry, which used
+    """The five engines share one licence entry, which used
     to hand every one of them the KRAKEN manual. ``citation`` is the
     engine's own reference; the licence facts stay shared."""
     from uacpy.models.provenance import MODEL_PROVENANCE
@@ -2364,26 +2417,70 @@ class TestTheBandIsResolvedOnceWithItsNotice:
         return out, [str(w.message) for w in caught]
 
     def test_an_announced_band_gives_its_notice_once(self):
+        """``output_duration`` unset: the grid is the pulse's, padded to
+        the record that holds the 1 km arrivals, and the notice states that
+        record (``models._band.arrivals_record_notice``)."""
         from uacpy.models import Scooter
-        from uacpy.models._band import time_series_band
+        from uacpy.models._band import (
+            arrivals_record, arrivals_record_notice, pad_waveform_to_duration,
+            time_series_band)
         pulse, fs = self._pulse()
         model = Scooter(verbose=False)
         env, src, rcv = Environment(bathymetry=100.0, ssp=1500.0), \
             Source(depths=50.0, frequencies=100.0), \
             Receiver(depths=[50.0], ranges=[1000.0])
-        expected = time_series_band(pulse, fs, model_name='Scooter')
         settings, said = self._said(
             model.run_settings, env, src, rcv,
             run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
             sample_rate=fs)
-        assert said.count(expected.notice) == 1, said
+        expected_grid = time_series_band(
+            pad_waveform_to_duration(pulse, fs, settings.time.output_duration),
+            fs, model_name='Scooter', record_chosen=True)
         np.testing.assert_array_equal(settings.frequencies,
-                                      expected.frequencies)
+                                      expected_grid.frequencies)
+        expected = arrivals_record_notice('Scooter', arrivals_record(
+            # np.hanning ends on a zero: the pulse lasts 399 samples.
+            [1000.0], 399 / fs, 0.0,
+            c_max=settings.waveguide.c_max, c_min=settings.waveguide.c_min),
+            settings.frequencies)
+        assert said.count(expected) == 1, said
         _, quiet = self._said(
             model.validate_inputs, env, src, rcv,
             run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
             sample_rate=fs)
-        assert expected.notice not in quiet, quiet
+        assert expected not in quiet, quiet
+
+    @pytest.mark.parametrize('grows', [False, True])
+    def test_a_record_growing_past_its_passes_is_said(
+            self, monkeypatch, grows):
+        """The record is sized again on the band it derives at most
+        ``_RECORD_SIZING_PASSES`` times; one whose estimate still exceeds
+        the last record then says so in the record notice, and a settled
+        one does not (here an estimate that doubles with every pass)."""
+        import uacpy.models.base as base_module
+        from uacpy.models import Scooter
+        real = base_module.arrivals_record
+        calls = []
+
+        def growing(*args, **kwargs):
+            record = real(*args, **kwargs)
+            calls.append(record)
+            return (record._replace(duration=record.duration
+                                    * 2.0 ** len(calls))
+                    if grows else record)
+
+        monkeypatch.setattr(base_module, 'arrivals_record', growing)
+        pulse, fs = self._pulse()
+        _, said = self._said(
+            Scooter(verbose=False).run_settings,
+            Environment(bathymetry=100.0, ssp=1500.0),
+            Source(depths=50.0, frequencies=100.0),
+            Receiver(depths=[50.0], ranges=[1000.0]),
+            run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
+            sample_rate=fs)
+        unsettled = [m for m in said if 'grew with its band on each of the '
+                     f'{base_module._RECORD_SIZING_PASSES} passes' in m]
+        assert bool(unsettled) is grows, said
 
     def test_a_mode_the_engine_does_not_announce_says_nothing(self):
         pulse, fs = self._pulse()
@@ -2395,3 +2492,594 @@ class TestTheBandIsResolvedOnceWithItsNotice:
             run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
             sample_rate=fs)
         assert not [m for m in said if 'auto-derived' in m], said
+
+
+# ── the validate_inputs funnel: geometry, frequency, depth and surface guards ──
+
+def _guard_rcv():
+    return uacpy.Receiver(depths=[50.0], ranges=[1000.0])
+
+
+def _field_model_params():
+    """Field-computing wrappers, one param each with the markers of the
+    installs its registry entry declares (their constructors resolve the
+    executable)."""
+    from uacpy.models.kraken import Kraken
+    from uacpy.models.oases import OAST
+    params = []
+    for cls in (Bellhop, Kraken, Scooter, RAM, OAST):
+        marks = [getattr(pytest.mark, f'requires_{install}')
+                 for install in engine_entry(cls.__name__).requires]
+        params.append(pytest.param(cls, id=cls.__name__, marks=marks))
+    return params
+
+
+def _model_mode_params(entries):
+    """(model class, run mode) pytest params carrying the binary marks.
+
+    Constructing any model resolves (and existence-checks) its binary, so
+    every param carries ``requires_binary``; the OASES family adds
+    ``requires_oases``.
+    """
+    from uacpy.models.bellhop import Bellhop
+    from uacpy.models.bounce import Bounce
+    from uacpy.models.kraken import Kraken
+    from uacpy.models.oases import OAST, OASN, OASP, OASR, OASS, OASSP
+    from uacpy.models.ram import RAM
+    from uacpy.models.scooter import Scooter
+    from uacpy.models.sparc import SPARC
+    classes = {cls.__name__: cls for cls in (
+        Bellhop, Bounce, Kraken, OAST, OASN, OASP, OASR, OASS, OASSP,
+        RAM, Scooter, SPARC)}
+    params = []
+    for name, mode in entries:
+        marks = [pytest.mark.requires_binary]
+        if name.startswith('OAS'):
+            marks.append(pytest.mark.requires_oases)
+        ctor = classes[name]
+        if name in ('OASS', 'OASSP'):
+            # Both require the roughness correlation length at construction;
+            # without it the ctor guard fires before the guards under test.
+            ctor = functools.partial(ctor, correlation_length=10.0)
+        mode_tag = '' if mode is None else f'-{mode.name}'
+        params.append(pytest.param(ctor, mode,
+                                   id=f'{name}{mode_tag}', marks=marks))
+    return params
+
+
+def _guard_env():
+    """Scalar Pekeris env with geoacoustic half-space (RAM's own
+    validate_inputs refuses vacuum/rigid/tabulated bottoms)."""
+    return make_pekeris(name='guards', density=1.7)
+
+
+def _guard_env_for(model_cls):
+    """:func:`_guard_env`, with a rough seabed for OASS and OASSP: both
+    refuse a smooth one in their checking stage, since the mean field would
+    write an empty ``.rhs``; and a rigid floor for SPARC, whose checking
+    stage refuses a half-space (its deck carries only vacuum and rigid
+    bottoms)."""
+    # OASS/OASSP arrive as partials carrying their correlation_length.
+    name = getattr(model_cls, 'func', model_cls).__name__
+    if name == 'SPARC':
+        return uacpy.Environment(
+            name='guards-rigid', bathymetry=100.0, ssp=1500.0,
+            bottom=uacpy.BoundaryProperties(acoustic_type='rigid'))
+    if name not in ('OASS', 'OASSP'):
+        return _guard_env()
+    return uacpy.Environment(
+        name='guards-rough', bathymetry=100.0, ssp=1500.0,
+        bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
+                                        sound_speed=1700.0, density=1.7,
+                                        attenuation=0.5, roughness=0.5))
+
+
+@pytest.mark.requires_binary  # constructs a model (resolves its binary)
+def test_per_range_receiver_below_shoaling_seafloor():
+    bellhop = Bellhop()
+    env = Environment(
+        bathymetry=[(0.0, 200.0), (10_000.0, 50.0)],
+        ssp=1500.0,
+    )
+    src = uacpy.Source(depths=10.0, frequencies=100.0)
+    rcv = uacpy.Receiver(
+        depths=np.array([100.0]),
+        ranges=np.array([1000.0, 5000.0, 9000.0]),
+    )
+    with recorded_warnings() as caught:
+        bellhop.validate_inputs(env, src, rcv, run_mode=uacpy.RunMode.COHERENT_TL)
+    msgs = [str(w.message) for w in caught]
+    assert any("below the local seafloor" in m for m in msgs)
+
+
+@pytest.mark.requires_binary  # constructs a model (resolves its binary)
+def test_per_range_receiver_check_passes_when_under_seafloor():
+    bellhop = Bellhop()
+    env = Environment(
+        bathymetry=[(0.0, 200.0), (10_000.0, 50.0)],
+        ssp=1500.0,
+    )
+    src = uacpy.Source(depths=10.0, frequencies=100.0)
+    rcv = uacpy.Receiver(
+        depths=np.array([30.0]),
+        ranges=np.array([1000.0, 5000.0, 9000.0]),
+    )
+    bellhop.validate_inputs(env, src, rcv, run_mode=uacpy.RunMode.COHERENT_TL)
+
+
+@pytest.mark.requires_binary  # constructs a model (resolves its binary)
+@pytest.mark.parametrize('run_mode', [None, 'coherent_tl'])
+def test_validate_inputs_resolves_the_default_and_string_run_mode(run_mode):
+    """``validate_inputs`` resolves ``run_mode`` as ``run()`` does: the
+    default ``None`` and the value string both check as ``COHERENT_TL`` and
+    refuse a two-frequency Source; one frequency passes."""
+    bellhop = Bellhop()
+    env = Environment(bathymetry=100.0, ssp=1500.0)
+    rcv = uacpy.Receiver(depths=[30.0], ranges=[1000.0])
+    with pytest.raises(ConfigurationError, match='single source frequency'):
+        bellhop.validate_inputs(
+            env, uacpy.Source(depths=10.0, frequencies=[100.0, 200.0]), rcv,
+            run_mode=run_mode)
+    bellhop.validate_inputs(
+        env, uacpy.Source(depths=10.0, frequencies=100.0), rcv,
+        run_mode=run_mode)
+
+
+@pytest.mark.requires_binary  # constructs a model (resolves its binary)
+def test_warn_when_receiver_overruns_bathymetry():
+    bellhop = Bellhop()
+    env = Environment(
+        bathymetry=[(0.0, 100.0), (5_000.0, 200.0)],
+        ssp=1500.0,
+    )
+    src = uacpy.Source(depths=10.0, frequencies=100.0)
+    rcv = uacpy.Receiver(depths=np.array([50.0]),
+                         ranges=np.array([8_000.0]))
+    with recorded_warnings() as caught:
+        bellhop.validate_inputs(env, src, rcv, run_mode=uacpy.RunMode.COHERENT_TL)
+    msgs = [str(w.message) for w in caught]
+    assert any("env.bathymetry" in m and "constant-extrapolated" in m for m in msgs)
+
+
+@pytest.mark.requires_binary  # constructs a model (resolves its binary)
+def test_warn_when_receiver_overruns_ssp_ranges():
+    bellhop = Bellhop()
+    ssp = SoundSpeedProfile.from_2d(
+        depths=np.array([0.0, 100.0]),
+        ranges=np.array([0.0, 2_000.0]),
+        matrix=np.array([[1500.0, 1495.0], [1480.0, 1475.0]])
+    )
+    env = Environment(bathymetry=100.0, ssp=ssp)
+    src = uacpy.Source(depths=10.0, frequencies=100.0)
+    rcv = uacpy.Receiver(depths=np.array([50.0]),
+                         ranges=np.array([5_000.0]))
+    with recorded_warnings() as caught:
+        bellhop.validate_inputs(env, src, rcv, run_mode=uacpy.RunMode.COHERENT_TL)
+    msgs = [str(w.message) for w in caught]
+    assert any("env.ssp.ranges" in m for m in msgs)
+
+
+@pytest.mark.parametrize('model_cls,mode', _model_mode_params([
+    ('Bellhop', uacpy.RunMode.COHERENT_TL),
+    ('Kraken', uacpy.RunMode.COHERENT_TL),
+    ('Kraken', uacpy.RunMode.MODES),
+    ('Scooter', uacpy.RunMode.COHERENT_TL),
+    ('RAM', uacpy.RunMode.COHERENT_TL),
+    ('OASP', uacpy.RunMode.COHERENT_TL),
+]))
+def test_single_frequency_mode_refuses_multi_frequency_source(model_cls,
+                                                              mode):
+    """A multi-frequency Source passed to a mode in
+    ``spec.traits.single_frequency_modes`` raises, pointing at BROADBAND/TIME_SERIES.
+
+    Not covered here because the base guard genuinely does not apply:
+    SPARC (TIME_SERIES only), Bounce (REFLECTION stays out of the set;
+    its own run()-level guard is pinned below) and OASR/OASN/OASS/OASSP,
+    whose modes (REFLECTION/COVARIANCE/REPLICA/REVERBERATION/BROADBAND)
+    sweep multiple frequencies by design. OAST is refused by the same rule
+    but phrases it itself (``_multi_frequency_refusal`` names OASP, since
+    it has no BROADBAND mode): ``test_oases.py::TestOastRefusesAFrequencySweep``.
+    """
+    src = uacpy.Source(depths=10.0, frequencies=[100.0, 200.0])
+    with pytest.raises(ConfigurationError, match='single source frequency'):
+        model_cls().validate_inputs(_guard_env(), src, _guard_rcv(),
+                                    run_mode=mode)
+
+
+@pytest.mark.requires_binary  # constructs Bounce (resolves its binary)
+def test_bounce_run_refuses_multi_frequency_source():
+    """``RunMode.REFLECTION`` stays out of the single-frequency modes (OASR
+    does sweep), so Bounce guards multi-frequency itself in ``run()`` — with
+    its own message, before any deck is written."""
+    from uacpy.models.bounce import Bounce
+    src = uacpy.Source(depths=10.0, frequencies=[100.0, 200.0])
+    with pytest.raises(ConfigurationError,
+                       match='reflection coefficient at one'):
+        Bounce().run(_guard_env(), src, _guard_rcv())
+
+
+@pytest.mark.parametrize('model_cls,mode', _model_mode_params([
+    ('OASN', uacpy.RunMode.COVARIANCE),
+    ('OASN', uacpy.RunMode.REPLICA),
+    ('OASS', uacpy.RunMode.REVERBERATION), ('OASS', uacpy.RunMode.COVARIANCE),
+]))
+def test_multi_depth_source_refused_in_a_non_field_mode(model_cls, mode):
+    """Reflection tables and array products have no per-source linear sum
+    (Kraken's mode set needs none), so a multi-depth Source in one of these
+    modes raises
+    'single source depth' from ``_validate_geometry`` and names the field
+    modes that do stack. Bellhop declares ``multi_source_depth`` and is
+    excluded; a REFLECTION run reads no source geometry
+    (:func:`test_a_reflection_run_checks_no_geometry`)."""
+    src = uacpy.Source(depths=[10.0, 20.0], frequencies=100.0)
+    with pytest.raises(ConfigurationError,
+                       match=f'single source depth per {mode.name} run'):
+        model_cls().validate_inputs(_guard_env(), src, _guard_rcv(),
+                                    run_mode=mode)
+
+
+@pytest.mark.requires_binary  # constructs the reflection engines
+@pytest.mark.parametrize('name', ['Bounce', 'OASR'])
+def test_a_reflection_run_checks_no_geometry(name):
+    """A plane-wave reflection coefficient reads no source or receiver
+    geometry (BOUNCE never calls ReadSzRz; OASR reads only the
+    frequencies), so both reflection engines take the same Source a field
+    engine takes — two depths, a depth below the seafloor, a beam pattern
+    — and the run makes one table."""
+    import uacpy.models as models
+    cls = getattr(models, name)
+    pattern = np.array([[-90.0, -30.0], [0.0, 0.0], [90.0, -30.0]])
+    for src in (uacpy.Source(depths=[20.0, 50.0], frequencies=100.0),
+                uacpy.Source(depths=[200.0], frequencies=100.0),
+                uacpy.Source(depths=[20.0], frequencies=100.0,
+                             beam_pattern=pattern)):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            settings = cls().run_settings(_guard_env(), src, _guard_rcv(),
+                                          run_mode=uacpy.RunMode.REFLECTION)
+        assert settings.depth_loop in ('engine', 'single')
+
+
+def test_a_rectangular_grid_over_a_slope_logs_its_buried_cells(capsys):
+    """Seafloor 50 / 100 / 150 m: 80 and 120 m sit below it at 0 m, 120 m
+    at 1 km — three points, but every range keeps a receiver in the water,
+    so the grid is drawn as asked and the count is an info line."""
+    from uacpy.models._checks import check_per_range_receiver_depth
+    env = uacpy.Environment(bathymetry=[(0.0, 50.0), (2000.0, 150.0)],
+                            bottom='sand')
+    receiver = uacpy.Receiver(depths=[40.0, 80.0, 120.0],
+                              ranges=[0.0, 1000.0, 2000.0])
+    with recorded_warnings() as record:
+        check_per_range_receiver_depth('Kraken', env, receiver,
+                                       paired=False, verbose='info')
+    assert record == []
+    assert ('3 receiver point(s) sit below the local seafloor'
+            in capsys.readouterr().out)
+
+
+@pytest.mark.parametrize('shallowest, warns', [(50.0, False), (50.1, True)])
+def test_a_range_with_every_receiver_under_the_seafloor_warns(shallowest,
+                                                              warns):
+    """The 0 m column is buried once its shallowest receiver passes the 50 m
+    seafloor there; the deeper columns keep receivers in the water."""
+    from uacpy.models._checks import check_per_range_receiver_depth
+    env = uacpy.Environment(bathymetry=[(0.0, 50.0), (2000.0, 150.0)],
+                            bottom='sand')
+    receiver = uacpy.Receiver(depths=[shallowest, 120.0],
+                              ranges=[0.0, 1000.0, 2000.0])
+    with recorded_warnings() as record:
+        check_per_range_receiver_depth('Kraken', env, receiver,
+                                       paired=False)
+    messages = [str(w.message) for w in record]
+    if warns:
+        (message,) = messages
+        assert ('1 receiver range(s) lie entirely below the local seafloor, '
+                'the first at range=0.0 m') in message
+    else:
+        assert messages == []
+
+
+@pytest.mark.parametrize('first_depth, warns', [(0.0, False), (0.5, True)])
+def test_a_profile_starting_under_the_surface_is_announced(first_depth,
+                                                           warns):
+    from uacpy.models._checks import warn_on_ssp_start
+    env = uacpy.Environment(bathymetry=100.0, bottom='sand',
+                            ssp=[(first_depth, 1500.0), (100.0, 1490.0)])
+    with recorded_warnings() as record:
+        warn_on_ssp_start('Kraken', env)
+    messages = [str(w.message) for w in record]
+    if warns:
+        (message,) = messages
+        assert 'starts at 0.5 m, not at the sea surface' in message
+        assert '(1500 m/s) is held up to z = 0' in message
+    else:
+        assert messages == []
+
+
+@pytest.mark.parametrize('first_range, warns', [(0.0, False), (0.5, True)])
+def test_a_range_axis_starting_past_the_source_is_announced(first_range,
+                                                            warns):
+    from uacpy.models._checks import warn_on_range_coverage
+    env = uacpy.Environment(
+        bathymetry=[(first_range, 100.0), (5000.0, 200.0)], bottom='sand')
+    receiver = uacpy.Receiver(depths=50.0, ranges=[1000.0, 5000.0])
+    with recorded_warnings() as record:
+        warn_on_range_coverage('Kraken', env, receiver)
+    messages = [str(w.message) for w in record if 'past the source' in
+                str(w.message)]
+    if warns:
+        (message,) = messages
+        assert 'env.bathymetry starts at 0.5 m' in message
+    else:
+        assert messages == []
+
+
+@pytest.mark.requires_binary  # constructs Kraken (resolves its binary)
+@pytest.mark.parametrize('run_mode, refusal', [
+    ('coherent_tl', None),
+    (uacpy.RunMode.COHERENT_TL, None),
+    ('COHERENT_TL', "'COHERENT_TL' is the name of RunMode.COHERENT_TL"),
+    ('cohernt_tl', "run_mode='cohernt_tl' must be a RunMode member or its "
+                   "string value"),
+])
+def test_a_run_mode_string_is_a_value_or_a_configuration_error(run_mode,
+                                                               refusal):
+    from uacpy.models import Kraken
+    args = (_guard_env(), uacpy.Source(depths=25.0, frequencies=100.0),
+            _guard_rcv())
+    if refusal is None:
+        Kraken().validate_inputs(*args, run_mode=run_mode)
+    else:
+        with pytest.raises(ConfigurationError, match=re.escape(refusal)):
+            Kraken().validate_inputs(*args, run_mode=run_mode)
+
+
+@pytest.mark.parametrize('model_cls,mode', _model_mode_params([
+    ('Kraken', None), ('Scooter', None), ('SPARC', None), ('RAM', None),
+    ('OAST', None), ('OASP', None), ('OASSP', None),
+    ('Kraken', uacpy.RunMode.BROADBAND), ('RAM', uacpy.RunMode.TIME_SERIES),
+]))
+def test_multi_depth_source_accepted_in_a_field_mode(model_cls, mode):
+    """In a field mode ``run()`` splits the depths into one run each
+    (``_stacking.run_per_source_depth``), so validation of the
+    whole Source passes; the refusal above is the other side of the same
+    ``_FIELD_MODES`` test."""
+    src = uacpy.Source(depths=[10.0, 20.0], frequencies=100.0)
+    kw = {}
+    if mode == uacpy.RunMode.TIME_SERIES:
+        # validate_inputs refuses a TIME_SERIES call without its pulse, as
+        # run() does.
+        kw = dict(source_waveform=np.hanning(40), sample_rate=400.0)
+    model_cls().validate_inputs(_guard_env_for(model_cls), src, _guard_rcv(),
+                                run_mode=mode, **kw)
+
+
+@pytest.mark.parametrize('model_cls,mode', _model_mode_params([
+    ('Scooter', None), ('SPARC', None),
+]))
+def test_quad_interp_refused_before_launch(model_cls, mode):
+    """``reject_unsupported_ssp_interp`` fires on the run() path right after
+    ``validate_inputs`` — before any deck is written — because the shared AT
+    reader (``misc/sspMod.f90:61-89``) has no 'Q' code; it is Bellhop-only.
+    Kraken's equivalent guard is pinned in test_kraken.py."""
+    src = uacpy.Source(depths=10.0, frequencies=100.0)
+    # SPARC refuses a half-space bottom first, so it gets a rigid one.
+    env = (_guard_env() if model_cls.__name__ != 'SPARC'
+           else uacpy.Environment(
+               name='guards-rigid', bathymetry=100.0, ssp=1500.0,
+               bottom=uacpy.BoundaryProperties(acoustic_type='rigid')))
+    with pytest.raises(UnsupportedFeatureError, match='Bellhop-only'):
+        model_cls(interp_ssp='quad').run(env, src, _guard_rcv())
+
+
+@pytest.mark.parametrize('model_cls,mode', _model_mode_params([
+    ('Kraken', uacpy.RunMode.COHERENT_TL),
+    ('Scooter', uacpy.RunMode.COHERENT_TL),
+    ('SPARC', uacpy.RunMode.TIME_SERIES),
+    ('RAM', uacpy.RunMode.COHERENT_TL),
+    ('OAST', uacpy.RunMode.COHERENT_TL),
+    ('OASP', uacpy.RunMode.COHERENT_TL),
+    ('OASN', uacpy.RunMode.COVARIANCE),
+    ('OASS', uacpy.RunMode.REVERBERATION),
+    ('OASSP', uacpy.RunMode.BROADBAND),
+]))
+def test_surface_source_warns_on_non_bellhop_field_models(model_cls, mode):
+    """A source at exactly z=0 sits on the pressure-release surface, where
+    the field is ~0: field-producing modes warn (base.py
+    ``_validate_geometry``) rather than silently returning a degenerate
+    result. Bellhop instead *raises* (its rays terminate on the boundary) —
+    pinned in test_surface_source_warns_for_field_runs above."""
+    src = uacpy.Source(depths=0.0, frequencies=100.0)
+    with pytest.warns(UserWarning, match='pressure-release sea surface'):
+        if model_cls is RAM:
+            # RAM's validate_inputs resolves its grid too, and a source
+            # above the first depth cell is refused there, as run() does.
+            with pytest.raises(ConfigurationError,
+                               match='shallower than one depth cell'):
+                model_cls().validate_inputs(_guard_env(), src, _guard_rcv(),
+                                            run_mode=mode)
+            return
+        # OASS's Block VIII range step divides by NR - 1, so its receiver
+        # needs two ranges (refused in stage 2 otherwise).
+        model = model_cls()
+        rcv = (uacpy.Receiver(depths=[50.0], ranges=[1000.0, 2000.0])
+               if type(model).__name__ == 'OASS' else _guard_rcv())
+        model.validate_inputs(_guard_env_for(model_cls), src, rcv,
+                              run_mode=mode)
+
+
+@pytest.mark.parametrize('model_cls,mode', _model_mode_params([
+    ('Kraken', uacpy.RunMode.MODES),
+    ('OASR', uacpy.RunMode.REFLECTION),
+    ('Bounce', uacpy.RunMode.REFLECTION),
+]))
+def test_surface_source_is_silent_for_modes_and_reflection(model_cls, mode):
+    """Mode shapes and reflection coefficients propagate no source field, so
+    the z=0 surface-source warning is suppressed for
+    ``RunMode.MODES``/``RunMode.REFLECTION`` (and Bounce validates no
+    geometry at all).
+
+    Scoped to the surface-source phrase rather than erroring on every
+    ``UserWarning``. The blanket form also caught the OASES licence notice,
+    which ``PropagationModel`` deduplicates per PROCESS
+    (``_WARNED_MODEL_PROVENANCE``, ``models/_notices.py``), so the OASR case passed
+    only when some earlier test in the same worker had already consumed it —
+    green under the full suite, red whenever the selection changed.
+    """
+    src = uacpy.Source(depths=0.0, frequencies=100.0)
+    with recorded_warnings() as rec:
+        model_cls().validate_inputs(_guard_env(), src, _guard_rcv(),
+                                    run_mode=mode)
+    assert [w for w in rec
+            if 'pressure-release sea surface' in str(w.message)] == []
+
+
+@pytest.mark.requires_binary  # constructs Kraken
+@pytest.mark.parametrize('surface, warns', [
+    ('vacuum', True), ('rigid', False)])
+def test_surface_source_warns_only_under_a_pressure_release_surface(
+        surface, warns):
+    """p = 0 is forced at a pressure-release (vacuum) boundary, so a source
+    at z = 0 under one warns; a rigid surface forces no such zero and the
+    run says nothing."""
+    env = uacpy.Environment(
+        name='z0', bathymetry=100.0, ssp=1500.0,
+        surface=uacpy.BoundaryProperties(acoustic_type=surface),
+        bottom=uacpy.BoundaryProperties(sound_speed=1600.0, density=1.5,
+                                        attenuation=0.5))
+    with recorded_warnings() as rec:
+        Kraken().validate_inputs(env, uacpy.Source(depths=0.0,
+                                                   frequencies=100.0),
+                                 _guard_rcv(),
+                                 run_mode=uacpy.RunMode.COHERENT_TL)
+    said = [w for w in rec if 'pressure-release sea surface' in str(w.message)]
+    assert bool(said) is warns
+
+
+class TestAReceiverWhoseLargestRangeIsZeroIsRefusedBeforeTheDeck:
+    """``PropagationModel._validate_geometry`` refuses a receiver whose
+    ``range_max`` is 0 m on every field-computing wrapper with the same
+    ``ConfigurationError``: a point source's field is singular on its own
+    axis, so no engine can fill such a grid (RAM's grid chooser divided by
+    the zero range step). The check sits in ``validate_inputs``, which every
+    ``run`` calls before its work directory exists, so no deck is written.
+    A mixed grid keeps one positive range and passes; the modes that read
+    no receiver range (``MODES``, ``RAYS``, ``REFLECTION``, the OASN array
+    products) accept an all-zero grid."""
+
+    @staticmethod
+    def _triple():
+        env = uacpy.Environment(name='r0', bathymetry=100.0, ssp=1500.0)
+        src = uacpy.Source(depths=50.0, frequencies=100.0)
+        return env, src
+
+    @pytest.mark.parametrize('model_cls', _field_model_params())
+    def test_a_single_zero_range_raises_before_any_work_directory(
+            self, model_cls, monkeypatch):
+        env, src = self._triple()
+        model = model_cls(verbose=False)
+
+        def _no_deck(*a, **k):
+            raise AssertionError("a work directory was created before the "
+                                 "receiver-range check")
+        monkeypatch.setattr(model, '_setup_file_manager', _no_deck)
+        with recorded_warnings() as record:
+            with pytest.raises(ConfigurationError,
+                               match=r"largest range is 0 m"):
+                model.run(env, src,
+                          uacpy.Receiver(depths=[50.0], ranges=[0.0]))
+        # The refusal is the whole answer: no NaN-column warning ahead of it.
+        assert [str(w.message) for w in record] == []
+
+    @pytest.mark.parametrize('model_cls', _field_model_params())
+    def test_a_mixed_grid_with_one_positive_range_passes_validation(
+            self, model_cls):
+        env, src = self._triple()
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            model_cls(verbose=False).validate_inputs(
+                env, src, uacpy.Receiver(depths=[50.0], ranges=[0.0, 1000.0]))
+
+    @pytest.mark.requires_binary  # constructs Kraken (resolves its binary)
+    def test_modes_accepts_an_all_zero_range_grid(self):
+        from uacpy.models.kraken import Kraken
+        from uacpy.core.run_settings import RunMode
+        env, src = self._triple()
+        Kraken(verbose=False).validate_inputs(
+            env, src, uacpy.Receiver(depths=[50.0], ranges=[0.0]),
+            run_mode=RunMode.MODES)
+
+
+class TestAGridInsideOneWavelengthIsNamed:
+    """Every field model warns when every receiver range lies within one
+    wavelength of the source (the highest frequency of the run's band, the
+    slowest water), where no far-field sum holds, and names metres as the
+    unit: ranges typed in km land there at low frequency. A grid reaching
+    past one wavelength is a real short-range run and is not flagged: 100 Hz
+    in 1500 m/s water is 15 m, so 14.9 m warns and 15.1 m does not."""
+
+    @staticmethod
+    def _messages(model_cls, ranges, frequency=100.0, ssp=1500.0, **run):
+        env = uacpy.Environment(name='near', bathymetry=100.0, ssp=ssp)
+        src = uacpy.Source(depths=50.0, frequencies=frequency)
+        with recorded_warnings() as record:
+            try:
+                model_cls(verbose=False).validate_inputs(
+                    env, src, uacpy.Receiver(depths=[50.0], ranges=ranges),
+                    **run)
+            except ConfigurationError:
+                # Scooter refuses a grid this short on its own (one
+                # wavenumber sample); the warning has been given by then.
+                pass
+        return [str(w.message) for w in record
+                if 'within one wavelength' in str(w.message)]
+
+    @pytest.mark.parametrize('model_cls', _field_model_params())
+    @pytest.mark.parametrize('farthest, warns', [(14.9, True), (15.1, False)])
+    def test_the_boundary_is_one_wavelength(self, model_cls, farthest,
+                                            warns):
+        said = self._messages(model_cls, np.linspace(1.0, farthest, 5))
+        assert bool(said) is warns, said
+        if warns:
+            assert 'Ranges are in metres' in said[0]
+
+    def test_ranges_typed_in_km_at_low_frequency_are_named(self):
+        said = self._messages(Bellhop, np.linspace(0.5, 5.0, 10))
+        assert len(said) == 1 and 'the farthest at 5 m' in said[0]
+
+    def test_a_frequency_typed_in_khz_is_named(self):
+        # 0.2 Hz meant as 200 Hz: a 7.5 km wavelength past a 5 km grid.
+        said = self._messages(Bellhop, np.linspace(100.0, 5000.0, 10),
+                              frequency=0.2)
+        assert len(said) == 1 and 'frequencies are in Hz' in said[0]
+
+    def test_the_highest_frequency_sets_the_wavelength(self):
+        # A band to 400 Hz has a 3.75 m wavelength: 5 m is past it.
+        from uacpy.core.run_settings import RunMode
+        assert self._messages(Bellhop, np.linspace(1.0, 5.0, 5),
+                              frequency=[100.0, 400.0],
+                              run_mode=RunMode.BROADBAND) == []
+        assert self._messages(Bellhop, np.linspace(1.0, 5.0, 5),
+                              frequency=[100.0, 200.0],
+                              run_mode=RunMode.BROADBAND)
+
+    def test_the_band_the_run_carries_sets_the_wavelength(self):
+        # A 100 Hz Source run over 500-2000 Hz: 0.75 m at the top, so 10 m is
+        # thirteen wavelengths out, while the Source alone would say 15 m.
+        from uacpy.core.run_settings import RunMode
+        ranges = np.linspace(1.0, 10.0, 5)
+        assert self._messages(Bellhop, ranges, frequency=100.0,
+                              run_mode=RunMode.BROADBAND,
+                              frequencies=np.linspace(500.0, 2000.0, 4)) == []
+        assert self._messages(Bellhop, ranges, frequency=100.0)
+
+    @pytest.mark.parametrize('farthest, warns', [(14.4, True), (14.6, False)])
+    def test_the_slowest_water_sets_the_wavelength(self, farthest, warns):
+        # 1450-1550 m/s at 100 Hz: 14.5 m in the slowest water, 15.0 m in the
+        # mean and 15.5 m in the fastest.
+        said = self._messages(Bellhop, np.linspace(1.0, farthest, 5),
+                              ssp=[(0.0, 1450.0), (100.0, 1550.0)])
+        assert bool(said) is warns, said
+        if warns:
+            assert 'every receiver range lies within' in said[0]
+            assert 'at 100 Hz in 1450 m/s water' in said[0]

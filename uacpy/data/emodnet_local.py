@@ -1,4 +1,4 @@
-"""Offline EMODnet seabed substrate (European seas) → ``BoundaryProperties``.
+"""Offline EMODnet seabed substrate (European seas + Caribbean) → ``BoundaryProperties``.
 
 The offline, attribution-clean (**CC-BY**) European seabed backend — the local
 counterpart of the live :mod:`uacpy.data.seabed` WFS fetch, parallel to the
@@ -9,12 +9,11 @@ index in the cache; this module then does **offline point-in-polygon** lookups
 (shapely STRtree) and maps the Folk class to a bottom with the very same
 relations used by the live backend.
 
-Coverage is European seas only (like the live source): a point outside the
+Coverage is European seas + Caribbean only (like the live source): a point outside the
 mapped polygons raises ``DataFetchError`` so a caller's 'auto' bottom can fall
 through to the global grain-size DB.
 """
 
-import dataclasses
 import json
 from typing import Optional, Union
 
@@ -30,7 +29,7 @@ from uacpy.data._http import http_get
 from uacpy.data.sediment import SeabedSample
 from uacpy.data.sources import SOURCES, DataProvenance
 from uacpy.data.seabed import (
-    EMODNET_WFS_URL, EMODNET_LAYER, _bottom_from_folk5,
+    EMODNET_WFS_URL, EMODNET_LAYER, _bottom_from_substrate,
 )
 from uacpy.core.sediment import DEFAULT_GRAIN_SIZE_MODEL
 
@@ -207,7 +206,7 @@ def fetch_emodnet_substrate_local(point: Coordinate, *,
     Returns a :class:`~uacpy.data.SeabedSample`: the ``folk_5cl`` code as
     ``folk_class`` (scheme ``'folk5'``) and the ``'emodnet'`` provenance
     with the requested point as its data point (the polygon contains it).
-    Raises ``DataFetchError`` outside the mapped European-seas polygons.
+    Raises ``DataFetchError`` outside the mapped polygons (European seas + Caribbean).
 
     Parameters
     ----------
@@ -225,8 +224,8 @@ def fetch_emodnet_substrate_local(point: Coordinate, *,
     if len(hits) == 0:
         raise DataFetchError(
             f"EMODnet has no seabed substrate at {lat:.3f}, {lon:.3f} "
-            "(coverage is European seas only).",
-            remediation="Outside European seas, use bottom_sources='grainsize' "
+            "(coverage is European seas + Caribbean only).",
+            remediation="Outside that coverage, use bottom_sources='grainsize' "
                         "(global) or pass an explicit grain size (ϕ) / class via bottom=.",
         )
     # STRtree.query returns matches in no guaranteed order (it varies across
@@ -261,8 +260,10 @@ def fetch_bottom_emodnet_local(point: Coordinate, *, roughness: float = 0.0,
 
     ``water_sound_speed`` (m/s)
     scales the grain-size velocity ratio to the in-situ near-seabed water;
-    ``None`` uses the Hamilton reference. ``water_density`` (g/cm³) is the near-seabed water the density ratio is carried against; ``None`` uses the package's one water (1.027). ``model`` picks
-    the grain-size relations (``'hamilton'`` or ``'apl-uw'``).
+    ``None`` uses the package's one water (1500 m/s). ``water_density``
+    (g/cm³) is the near-seabed water the density ratio is carried against;
+    ``None`` uses the package's one water (1.027). ``model`` picks the grain-size relations
+    (``'hamilton'`` or ``'apl-uw'``).
     ``max_distance_km`` is as in :func:`fetch_emodnet_substrate_local`.
     """
     from uacpy.core.sediment import _canonical_grain_size_selection
@@ -270,13 +271,8 @@ def fetch_bottom_emodnet_local(point: Coordinate, *, roughness: float = 0.0,
         model, hamilton_fit, who='fetch_bottom_emodnet_local')
     lat, lon = as_coordinate(point)
     sub = fetch_emodnet_substrate_local(point, max_distance_km=max_distance_km)
-    bottom = _bottom_from_folk5(sub.folk_class, lat, lon, roughness=roughness,
-                                water_sound_speed=water_sound_speed,
-                                water_density=water_density,
-                                model=model, hamilton_fit=hamilton_fit)
-    log_message(
-        'seabed', f"EMODnet (offline) folk_5cl={sub.folk_class} at "
-        f"{lat:.3f}, {lon:.3f} → {bottom.acoustic_type} "
-        f"c_p={bottom.sound_speed:.0f} m/s", verbose=verbose,
-    )
-    return dataclasses.replace(bottom, data_sources=(sub.provenance,))
+    return _bottom_from_substrate(
+        sub, lat, lon, f"EMODnet (offline) folk_5cl={sub.folk_class}",
+        verbose=verbose, roughness=roughness,
+        water_sound_speed=water_sound_speed, water_density=water_density,
+        model=model, hamilton_fit=hamilton_fit)

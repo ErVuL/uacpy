@@ -71,14 +71,11 @@ def _two_path_arrivals(gap=GAP, amps=AMPS):
 class TestTheFoldWarningIsPinnedOnBothSides:
     """The far-half fold warning, held at both bounds and across windows.
 
-    Everything here was green before it existed. An audit mutation dropped
-    the 0.02 threshold by 200x to 0.0001 — which reintroduces the exact
-    false positive the measure was changed to remove — and the suite did
-    not notice, because the only negative control had no far-half energy at
-    all and so passed for any positive threshold. Likewise nothing exercised
-    ``window='hann'`` inside a warning assertion, so re-deriving the window
-    centre from the taper (which returns a boxcar's LEFT EDGE) would also
-    have been green.
+    The negative control carries far-half energy (~0.001 of the total), so a
+    threshold set far below 0.02 fires on it; a control with none would pass
+    for any positive threshold. The ``window='hann'`` case pins the window
+    centre, which re-deriving from the taper (a boxcar's LEFT EDGE) would
+    misplace.
     """
 
     @staticmethod
@@ -689,11 +686,99 @@ class TestChannelStatisticsAreOneReceivers:
             pytest.approx(1.0 / 0.4e-3, rel=1e-6)
 
     def test_the_synthesis_band_holds_every_cell(self):
-        """``synthesis_band`` sizes ONE record shared by the whole grid, so
-        it has to span the cells: pooled on purpose."""
+        """``synthesis_band`` (``t_start=None``) sizes ONE record shared by
+        the whole grid, so it has to span the cells: pooled on purpose."""
         arr = _two_cell_arrivals()
         f = arr.synthesis_band(bandwidth=200.0, fc=1000.0)
         assert 1.0 / (f[1] - f[0]) > 3.0
+
+
+def _range_grid_arrivals():
+    """Ten ranges 1-10 km, three equal paths per cell at r/1500 + 0, 10 and
+    30 ms: a 6 s travel-time spread across the section, 30 ms of
+    dispersion at each range."""
+    ranges = np.arange(1, 11) * 1000.0
+    zeros = np.zeros(3)
+
+    def cell(r):
+        return dict(n_arrivals=3, amplitudes=np.full(3, 1e3 / r),
+                    delays=r / 1500.0 + np.array([0.0, 0.010, 0.030]),
+                    delays_imag=zeros, phases=zeros,
+                    n_top_bounces=zeros.astype(int),
+                    n_bot_bounces=zeros.astype(int),
+                    source_angles_deg=zeros, receiver_angles_deg=zeros)
+
+    return Arrivals(by_receiver=[[[cell(r) for r in ranges]]],
+                    receiver_depths=[50.0], receiver_ranges=ranges,
+                    frequencies=[1000.0])
+
+
+class TestTheReducedSynthesisBandHoldsTheDispersion:
+    """``synthesis_band(t_start='reduced', reduction_speed=c)`` budgets the
+    running window of Jensen et al. sect. 8.2.1.3 (each range its own record
+    on t − |r|/c, eq. 8.15): the reduced delays and the lead the record
+    opens before |r|/c, not the travel time across the section."""
+
+    def test_the_reduced_band_is_the_dispersions_not_the_sections(self):
+        arr = _range_grid_arrivals()
+        pooled = arr.synthesis_band(bandwidth=200.0, fc=1000.0)
+        reduced = arr.synthesis_band(bandwidth=200.0, fc=1000.0,
+                                     t_start='reduced', reduction_speed=1500.0)
+        assert pooled.size == 1449
+        # Span 30 ms x 1.2 = 36 ms; the lead max(0.1 T, 4/200 Hz) makes
+        # T = max(36/0.9, 36 + 20) = 56 ms: ceil(200 * 0.056) + 1 = 13.
+        assert reduced.size == 13
+        assert reduced[0] == 900.0 and reduced[-1] == 1100.0
+
+    def test_its_record_holds_every_paths_reduced_delay(self):
+        """On the 13-frequency grid the reduced impulse response of the
+        10 km cell has its 30 ms path at reduced 30 ms, and nothing folded
+        to its head (a budget without the lead folds it to -10 ms)."""
+        from scipy.signal import hilbert
+        arr = _range_grid_arrivals()
+        f = arr.synthesis_band(bandwidth=200.0, fc=1000.0,
+                               t_start='reduced', reduction_speed=1500.0)
+        ir = arr.transfer_function(f).impulse_response(sample_rate=8000.0)
+        assert ir.reduction_speed == 1500.0
+        t = ir.times
+        assert t[-1] > 0.032
+        envelope = np.abs(hilbert(np.asarray(ir.data)[0, 9]))
+        peak = envelope.max()
+        late = envelope[(t > 0.029) & (t < 0.031)].max()
+        folded = envelope[(t > -0.011) & (t < -0.009)].max()
+        # Three equal paths: each peak at the envelope's maximum; at -10 ms
+        # only a band-limited skirt (0.22 measured; 1.0 folded).
+        assert late > 0.95 * peak
+        assert folded < 0.4 * peak
+
+    def test_the_window_opens_at_the_reduced_origin(self):
+        """Reduced by a speed faster than every path, the 10 km paths sit
+        44-74 ms after |r|/c: the record opens at |r|/c, so it holds that
+        offset too, not only the 30 ms between the paths."""
+        arr = _range_grid_arrivals().filter(lambda a: a['range_idx'] == 9)
+        f = arr.synthesis_band(bandwidth=200.0, fc=1000.0,
+                               t_start='reduced', reduction_speed=1510.0)
+        # 1.2 x (10 km (1/1500 - 1/1510) + 30 ms) = 89.0 ms; plus the 20 ms
+        # lead: 109.0 ms, ceil(200 * 0.109) + 1 = 23.
+        assert f.size == 23
+        assert arr.synthesis_band(bandwidth=200.0, fc=1000.0,
+                                  t_start='reduced',
+                                  reduction_speed=1500.0).size == 13
+
+    def test_the_reduced_band_needs_its_speed_and_an_unused_one_is_said(self):
+        arr = _range_grid_arrivals()
+        with pytest.raises(ConfigurationError, match='reduction_speed='):
+            arr.synthesis_band(bandwidth=200.0, fc=1000.0, t_start='reduced')
+        with pytest.raises(ConfigurationError, match='reduction_speed'):
+            arr.synthesis_band(bandwidth=200.0, fc=1000.0, t_start='reduced',
+                               reduction_speed=0.0)
+        with pytest.raises(ConfigurationError, match="None .*'reduced'"):
+            arr.synthesis_band(bandwidth=200.0, fc=1000.0, t_start=0.5)
+        with pytest.warns(UserWarning, match="reduction_speed=1500.0 is for "
+                                             "t_start='reduced'"):
+            unused = arr.synthesis_band(bandwidth=200.0, fc=1000.0,
+                                        reduction_speed=1500.0)
+        assert unused.size == 1449
 
 
 @pytest.mark.parametrize('gap, none, hann', [

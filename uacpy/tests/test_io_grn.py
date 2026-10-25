@@ -234,26 +234,62 @@ class TestGreensFunctionCarriesItsAxes:
     def test_snapshot_transforms_refuse_a_frequency_domain_file(self):
         gf = _scooter_gf([100.0], np.ones((1, 1, 2, 8), dtype=np.complex64))
         with pytest.raises(ConfigurationError, match="expects a SPARC"):
-            gf.snapshot_to_field(np.array([100.0]), 100.0, normalize=None)
+            gf.snapshot_to_field(np.array([100.0]), frequency=100.0, normalize=None)
         with pytest.raises(ConfigurationError, match="expects a SPARC"):
             gf.snapshot_to_time_field(np.array([100.0]))
 
     def test_source_normalisation_needs_the_source_waveform(self):
         with pytest.raises(ConfigurationError, match="needs source_waveform"):
-            _snapshot_gf().snapshot_to_field(np.array([100.0]), 50.0)
+            _snapshot_gf().snapshot_to_field(np.array([100.0]), frequency=50.0)
 
     def test_a_source_waveform_of_another_length_is_refused(self):
         gf = _snapshot_gf(nt=8)
         with pytest.raises(ConfigurationError, match="8 output times"):
-            gf.snapshot_to_field(np.array([100.0]), 50.0,
+            gf.snapshot_to_field(np.array([100.0]), frequency=50.0,
                                  source_waveform=np.ones(7))
-        gf.snapshot_to_field(np.array([100.0]), 50.0,
+        gf.snapshot_to_field(np.array([100.0]), frequency=50.0,
                              source_waveform=np.ones(8))
+
+    def test_the_snapshot_transforms_share_to_fields_call_shape(self):
+        """``frequency=`` keyword-only, as on to_field, and one
+        ``source_depth_idx`` default: None, every source on a leading
+        source_depth axis (a one-source file its one field)."""
+        import warnings
+        from uacpy.core.results import GreensFunction
+        rng = np.random.default_rng(6)
+        nt, nk = 8, 16
+        G = (rng.standard_normal((nt, 2, 2, nk))
+             + 1j * rng.standard_normal((nt, 2, 2, nk))).astype(np.complex64)
+        gf = GreensFunction(
+            data=G, phase_speeds=_uniform_k_phase_speeds(2500.0, 1400.0, nk,
+                                                         50.0),
+            receiver_depths=np.array([25.0, 75.0]), source_depths=[30.0, 60.0],
+            frequencies=50.0, times=np.arange(nt) * 1e-3,
+            title="SPARC-  snapshot", model='SPARC')
+        r = np.array([100.0, 200.0])
+        with pytest.raises(TypeError, match='positional argument'):
+            gf.snapshot_to_field(r, 50.0, normalize=None)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            every = gf.snapshot_to_field(r, frequency=50.0, normalize=None)
+            second = gf.snapshot_to_field(r, frequency=50.0, normalize=None,
+                                          source_depth_idx=1)
+        assert every.axes[0] == 'source_depth'
+        assert every.metadata['normalize'] is None
+        assert 'absolute_tl_calibrated' not in every.metadata
+        np.testing.assert_array_equal(every.coords['source_depth'],
+                                      [30.0, 60.0])
+        np.testing.assert_array_equal(np.asarray(every.data)[1], second.data)
+        times = gf.snapshot_to_time_field(r)
+        assert times.axes == ['source_depth', 'depth', 'range', 'time']
+        np.testing.assert_array_equal(
+            np.asarray(times.data)[0],
+            gf.snapshot_to_time_field(r, source_depth_idx=0).data)
 
     @pytest.mark.parametrize("snapshot,transform", [
         (False, lambda gf: gf.to_field(np.array([100.0]), frequency=100.0)),
         (False, lambda gf: gf.to_transfer_function(np.array([100.0]))),
-        (True, lambda gf: gf.snapshot_to_field(np.array([100.0]), 50.0,
+        (True, lambda gf: gf.snapshot_to_field(np.array([100.0]), frequency=50.0,
                                                normalize=None)),
         (True, lambda gf: gf.snapshot_to_time_field(np.array([100.0]))),
     ], ids=['to_field', 'to_transfer_function', 'snapshot_to_field',
@@ -264,7 +300,7 @@ class TestGreensFunctionCarriesItsAxes:
         # every other derived result does; it holds the one source depth
         # transformed, and the transform's keys join the file's metadata.
         from uacpy.core.run_settings import RunMode, RunSettings
-        record = RunSettings(model='Test', mode=RunMode.COHERENT_TL,
+        record = RunSettings(model='Test', run_mode=RunMode.COHERENT_TL,
                              frequencies=np.array([100.0]),
                              source_depths=np.array([50.0]))
         identity = dict(model='Test', backend='fortran',
@@ -322,7 +358,7 @@ class TestHankelScaledCylindrical:
         # Ranges inside the transform's alias bound r*dk <= 10
         # (fieldsco.m:109-111): dk ~ 0.0143 here, so r_max 400 m is safe.
         ranges = np.array([100.0, 200.0, 400.0])
-        kw = dict(attenuation=0.0, spectrum='positive')
+        kw = dict(contour_attenuation=0.0, spectrum='positive')
         p_point = hankel_transform(G, k, ranges, source_type='point', **kw)
         p_scaled = hankel_transform(G, k, ranges, source_type='scaled', **kw)
         np.testing.assert_allclose(
@@ -337,7 +373,7 @@ class TestHankelScaledCylindrical:
         G = rng.normal(size=(2, 64)) + 1j * rng.normal(size=(2, 64))
         ranges = np.array([100.0, 200.0, 400.0])
         p_line = hankel_transform(G, k, ranges, source_type='line',
-                                  attenuation=0.0)
+                                  contour_attenuation=0.0)
         dk = k[1] - k[0]
         want = -(G @ np.exp(-1j * np.outer(k, ranges))) * dk / np.sqrt(2 * np.pi)
         np.testing.assert_allclose(p_line, want, rtol=1e-12)
@@ -348,7 +384,7 @@ class TestHankelScaledCylindrical:
                            match="source_type must be 'point', 'line', or 'scaled'"):
             hankel_transform(
                 np.zeros((1, 4), dtype=complex), np.linspace(0.1, 1.0, 4),
-                np.array([100.0]), attenuation=0.0, source_type='Q', spectrum='positive')
+                np.array([100.0]), contour_attenuation=0.0, source_type='Q', spectrum='positive')
 
 
 class TestGreensFunctionWavenumberAxis:

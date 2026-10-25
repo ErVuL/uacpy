@@ -29,9 +29,9 @@ from uacpy.core.acoustics import (
 )
 from uacpy.io.env_reader import _volume_absorption_of
 from uacpy.core._validate import real_scalar_or_none
-from uacpy.io._fortran_helpers import (
-    DirectAccessFile, list_directed_int, read_list_directed_values,
-    require_model_output, typed_format_error,
+from uacpy.io._fortran_records import (
+    DirectAccessFile, list_directed_int, nearest_frequency_index,
+    read_list_directed_values, require_model_output, typed_format_error,
 )
 
 
@@ -56,7 +56,8 @@ def _mode_numbers(modes) -> Optional[np.ndarray]:
 
 
 def _frequency_index(freq_vec, frequency, filename) -> int:
-    """Index of the ``freqVec`` entry ``frequency`` names (the closest one).
+    """Index of the ``freqVec`` entry ``frequency`` names (the closest one,
+    with a ``FallbackWarning`` when the file holds none at it).
 
     ``None`` names the only frequency of a single-frequency file; on a
     multi-frequency file it raises rather than silently take the first.
@@ -70,7 +71,7 @@ def _frequency_index(freq_vec, frequency, filename) -> int:
                 f"say which one to read.",
                 remediation="Pass frequency= (the closest entry is taken).")
         return 0
-    return int(np.argmin(np.abs(freq_vec - float(frequency))))
+    return nearest_frequency_index(freq_vec, frequency, filename)
 
 
 def _fortran_div(numerator: int, denominator: int) -> int:
@@ -252,8 +253,8 @@ def _read_modes_asc_payload(
     Returns
     -------
     Modes : dict
-        - ``'pltitl'`` / ``'title'`` : str — the title line (both keys, so
-          the dict reads like the binary reader's).
+        - ``'title'`` : str — the title line, the key the binary reader's
+          payload carries it under.
         - ``'freq'`` : float — frequency in Hz; ``'freqVec'`` is the same
           value as a one-element array and ``'Nfreq'`` is 1.
         - ``'Nmedia'``, ``'ntot'``, ``'nmat'`` : int — medium count, total
@@ -287,7 +288,7 @@ def _read_modes_asc_payload(
     **Complex values are stored as interleaved ``(Re, Im)`` pairs**, not as
     a real block followed by an imaginary block: the reference reader takes
     them with ``fscanf( fid, '%f', [ 2, N ] )``
-    (``read_modes_asc.m:33,50``), which fills a 2-by-N array in column
+    (``read_modes_asc.m:35,52``), which fills a 2-by-N array in column
     order. Both the wavenumber record and every mode-shape record follow
     that, and reading them as two blocks silently returns the first half of
     the file's values as real parts of everything.
@@ -382,7 +383,6 @@ def _read_modes_asc_payload(
                 phi[:, wanted.index(mode_num)] = shape
 
     return {
-        "pltitl": pltitl,
         "title": pltitl,
         "freq": freq,
         "freqVec": np.asarray([freq], dtype=float),
@@ -639,7 +639,8 @@ def _read_modes_payload(
         ``Kraken/kraken.f90`` — ``OPEN(FILE=TRIM(FileRoot)//'.mod', ...)``).
     frequency : float, optional
         Frequency in Hz for which to read modes; the closest entry of the
-        file's ``freqVec`` is selected. ``None`` (default) reads the only
+        file's ``freqVec`` is selected (a ``FallbackWarning`` when none is at
+        it). ``None`` (default) reads the only
         frequency of a single-frequency file and raises
         :class:`~uacpy.core.exceptions.ConfigurationError` naming the
         frequencies of a multi-frequency one, rather than pick one.
@@ -715,14 +716,17 @@ def _read_modes_payload(
 
     Examples
     --------
-    >>> # Read all modes at 100 Hz
-    >>> modes = _read_modes_payload('pekeris', frequency=100.0)
-    >>> print(f"Number of modes: {modes['M']}")
-    >>> print(f"Wavenumber of mode 1: {modes['k'][0]}")
+    The files are a run's own output, so these lines show the calls and
+    do not run here::
 
-    >>> # Read specific modes
-    >>> modes = _read_modes_payload('pekeris', frequency=100.0, modes=[1, 2, 3])
-    >>> print(f"Mode shapes: {modes['phi'].shape}")
+        # Read all modes at 100 Hz
+        modes = _read_modes_payload('pekeris', frequency=100.0)
+        print(f"Number of modes: {modes['M']}")
+        print(f"Wavenumber of mode 1: {modes['k'][0]}")
+
+        # Read specific modes
+        modes = _read_modes_payload('pekeris', frequency=100.0, modes=[1, 2, 3])
+        print(f"Mode shapes: {modes['phi'].shape}")
     """
     if profile < 1:
         raise ConfigurationError(
@@ -916,17 +920,21 @@ def _read_modes_with_halfspace(
     tail (about 0.925 by mode 5 for a Pekeris case) — so re-normalising
     ``phi`` over ``z`` breaks the eigenfunction scaling.
 
-    **Halfspace extension and sign convention.** Below the deepest
-    tabulated depth ``D`` an 'A'-halfspace mode continues analytically as
+    **Halfspace extension and sign convention.** Below the half-space
+    interface ``D`` the file records (``metadata['bottom_halfspace']
+    ['depth']``) an 'A'-halfspace mode continues analytically as
     ``phi(z) = tails['bottom']['phi'] * exp(-tails['bottom']['gamma'] *
-    (z - D))``, with ``gamma**2 = k**2 - tails['bottom']['k2']`` and the
+    (z - D))`` (``KrakenField/ReadModes.f90:278``), ``phi`` the last
+    tabulated row, which is the mode at the interface when the tabulation
+    reaches it; ``gamma**2 = k**2 - tails['bottom']['k2']``, the
     root chosen with
     ``Re(gamma) >= 0`` (decay into the halfspace; ``pekeris_root``, the
     branch ``KrakenField/ReadModes.f90:254-272`` uses). The overall sign
     of each mode follows KRAKEN's convention that ``phi`` is positive at
     the mode's turning point (``Kraken/kraken.f90:808-809`` flips the
     scale factor to enforce it). The mirrored ``'top'`` entry extends
-    above the shallowest tabulated depth the same way.
+    above the top interface (``metadata['top_halfspace']['depth']``) the
+    same way, from the first tabulated row (``ReadModes.f90:276``).
 
     The frequency index is found by searching for the closest match to
     the requested frequency in freqVec.
@@ -935,8 +943,11 @@ def _read_modes_with_halfspace(
 
     Examples
     --------
-    >>> payload = _read_modes_with_halfspace('test.mod', frequency=100.0)
-    >>> print(payload['tails']['bottom']['gamma'])
+    The file is a run's own output, so these lines show the call and do
+    not run here::
+
+        payload = _read_modes_with_halfspace('test.mod', frequency=100.0)
+        print(payload['tails']['bottom']['gamma'])
     """
     fileroot, ext = os.path.splitext(filename)
 
@@ -956,8 +967,7 @@ def _read_modes_with_halfspace(
                         "carries no halfspace record).",
         )
     Modes = _read_modes_payload(filename, frequency, modes, profile=profile)
-    freq_index = _frequency_index(Modes["freqVec"], frequency, filename)
-    f_selected = float(Modes["freqVec"][freq_index])
+    f_selected = float(Modes["freq"])
     # KRAKENC keeps the full complex eigenvalue in the half-space vertical
     # wavenumber; KRAKEN discards the imaginary part, which is a first-order
     # perturbation there. KrakenField/ReadModes.f90:79 takes the model from
@@ -1032,7 +1042,8 @@ def read_modes(
         ASCII ``.moa``. Any other extension raises
         :class:`~uacpy.core.exceptions.FileFormatError`.
     frequency : float, optional
-        Hz; the closest entry of a multi-frequency ``.mod`` is read. ``None``
+        Hz; the closest entry of a multi-frequency ``.mod`` is read, with a
+        ``FallbackWarning`` when the file holds none at it. ``None``
         (default) reads a single-frequency file and raises
         :class:`~uacpy.core.exceptions.ConfigurationError` naming the
         frequencies of a multi-frequency one. A ``.mod`` or ``.moa`` holding
@@ -1066,7 +1077,9 @@ def read_modes(
         ``k`` (rad/m, complex), ``phi`` ``(n_depths, n_modes)``, ``depths``
         (m), ``frequencies`` = the entry read. ``media`` is the
         :class:`~uacpy.core.results.MediaTable` of a ``.mod``: the top
-        depth (m) and density (g/cm³) of every medium, the base of the last
+        depth (m) and density (g/cm³) of every acoustic medium (the ones
+        the ``.mod`` lists, ``Medium = FirstAcoustic, LastAcoustic``,
+        ``kraken.f90:594-596``), the base of the last
         medium, the density below it (``None`` for a vacuum or rigid floor,
         which has no half-space medium), the water density and, for a fluid
         bottom half-space (boundary ``'A'`` with no shear speed), its
@@ -1111,9 +1124,9 @@ def read_modes(
         bottom = payload['Bot']
         fluid_halfspace = bottom['BC'] == 'A' and bottom['cs'] == 0.0
         volume_law = _volume_absorption_of(root + '.env')
-        # The medium table the modes were normalised in (kraken.f90:595-596:
-        # the density at the top of every medium the file tabulates, the
-        # water column first), from which Modes.modal_pressure_field takes
+        # The medium table the modes were normalised in (kraken.f90:594-596:
+        # the density at the top of every acoustic medium, FirstAcoustic to
+        # LastAcoustic, the water column first), from which Modes.modal_pressure_field takes
         # rho(z_s). The .mod carries the water density its modes were
         # normalised against; a .moa carries none, and keeps the package
         # default unless one is given.
@@ -1134,7 +1147,7 @@ def read_modes(
                 _seabed_attenuation(bottom['cp'], float(payload['freq']),
                                     volume_law)
                 if fluid_halfspace else None))
-    metadata['title'] = str(payload.get('title', payload.get('pltitl', '')))
+    metadata['title'] = str(payload.get('title', ''))
     if media is None and water_density is not None:
         media = MediaTable(water_density=float(water_density))
     elastic = any(str(m).strip().upper() == 'ELASTIC'

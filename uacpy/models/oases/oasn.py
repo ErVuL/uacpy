@@ -13,9 +13,9 @@ from uacpy.core.constants import REFERENCE_PRESSURE_WATER
 from uacpy.models._knobs import whole_count
 from uacpy.models._spec import ModelSpec
 from uacpy.models._window import (
-    check_pinned_window, oasn_discrete_integration_edge,
-    refuse_inverted_window, scholte_wave_notice,
+    check_pinned_window, scholte_wave_notice,
 )
+from uacpy.models.oases._sampling import oasn_discrete_integration_edge
 from uacpy.core.run_settings import EngineSettings, OutputSpec, RunMode
 from uacpy.core.results import PhaseReference
 from uacpy.core.exceptions import (
@@ -23,29 +23,28 @@ from uacpy.core.exceptions import (
 )
 from uacpy.io.oases_writer import (
     OASN_LEVEL_DEAD_BAND_DB, OasnNoise, OasnReplicaGrid,
-    oases_wavenumber_bounds, oasn_deep_source_depth, oasn_replica_ends,
+    oasn_deep_source_depth, oasn_replica_ends,
     refuse_unusable_integration_window, write_oasn_input,
     _check_oasn_discrete_sources,
     _check_oasn_noise_level, _check_oasn_replica_counts, oases_frequency_sweep,
-    water_ac_anchor_frequency,
+    water_ac_anchor_frequency, check_oasn_deck_inputs, oases_option_letters,
 )
 from uacpy.io.oases_reader import read_oasn_covariance, read_oasn_replicas
 from uacpy.models.base import DEFAULT_RUN_TIMEOUT, _host_options
-from uacpy.models.oases._common import (
-    _OASES_TRAITS, _oases_binary, _option_letters,
+from uacpy.models.oases._programs import (
+    _OASES_TRAITS, _oases_binary,
     _check_n_wavenumbers_knob, _warn_if_water_ac_extrapolates, _offset_ignored_notice,
-    resolve_integration_window,
+    resolve_integration_window, resolve_phase_speed_window,
 )
 from uacpy.models.oases._base import OASES
 from uacpy.models._notices import message_notice
-from uacpy.core.engine_defaults import OASN_INTEGRATION_OFFSET, default_c_low
+from uacpy.core.engine_defaults import OASN_INTEGRATION_OFFSET
 from uacpy.models._extract import attach_output_paths
 from uacpy.models._launch import require_output
 
 
 #: File root of every deck and output one OASN run writes.
 _OASN_BASE_NAME = 'oasn_run'
-
 
 
 @dataclass(frozen=True, eq=False)
@@ -78,10 +77,12 @@ class OASNSettings(EngineSettings):
     white_noise_level_dB : float or None
         Block VI white-noise level (dB re 1 µPa²/Hz); ``None`` writes the
         writer's -200 dB.
-    deep_source_depth : float
+    deep_source_depth : float or None
         Depth (m) of the deep noise sheet, which the deck carries when the
         deep level is on: the constructor's, else half the water depth
-        (:func:`~uacpy.io.oases_writer.oasn_deep_source_depth`).
+        (:func:`~uacpy.io.oases_writer.oasn_deep_source_depth`); ``None``
+        when the deck carries no deep sheet, so a replay pins nothing the
+        run did not use.
     discrete_sources : tuple
         One ``((key, value), ...)`` tuple per discrete noise source.
     receiver_gains_dB : ndarray or None
@@ -116,7 +117,7 @@ replica_zmax : float or None
     surface_noise_level_dB: float
     white_noise_level_dB: Optional[float]
     deep_noise_level_dB: float
-    deep_source_depth: float
+    deep_source_depth: Optional[float]
     discrete_sources: Tuple[Tuple[Tuple[str, object], ...], ...]
     receiver_gains_dB: Optional[np.ndarray]
     c_low: float
@@ -174,7 +175,7 @@ def _reject_doppler_letter(options) -> None:
     is a moving-array problem at a speed nobody chose — measured, the
     replicas differ from the static ones by more than their own norm.
     """
-    used = sorted(_option_letters(options) & {'d', 'D'})
+    used = sorted(oases_option_letters(options) & {'d', 'D'})
     if not used:
         return
     raise ConfigurationError(
@@ -215,9 +216,11 @@ def _oasn_settings(mode, *, options, integration_offset, n_wavenumbers,
                    integration_window,
                    surface_noise_level_dB, white_noise_level_dB,
                    deep_noise_level_dB, deep_source_depth,
-                   discrete_sources, receiver_gains_dB, c_low_pinned, c_high_pinned, replica_xmin, replica_xmax, replica_nx,
-                   replica_ymin, replica_ymax, replica_ny, replica_zmin, replica_zmax, replica_nz, source,
-                   receiver, env) -> OASNSettings:
+                   discrete_sources, receiver_gains_dB, c_low_pinned,
+                   c_high_pinned, replica_xmin, replica_xmax, replica_nx,
+                   replica_ymin, replica_ymax, replica_ny, replica_zmin,
+                   replica_zmax, replica_nz, source, receiver,
+                   env) -> OASNSettings:
     """The option line for the run ``mode``, Block III's frequency
     sweep, and every value the deck is written from, resolved once on the
     projected ``env``: the phase-speed window
@@ -229,19 +232,13 @@ def _oasn_settings(mode, *, options, integration_offset, n_wavenumbers,
     how the run will go: the receiver ranges OASN does not read, a replica
     depth axis scaled to a thin column and a covariance with no noise
     field. A non-uniform ``source.frequencies`` is refused here: the deck
-    carries only ``FREQ1 FREQ2 NFREQ``."""
-    c_low, c_high = oases_wavenumber_bounds(env)
-    if c_low_pinned is not None:
-        c_low = c_low_pinned
-    if c_high_pinned is not None:
-        c_high = c_high_pinned
-    refuse_inverted_window('OASN', float(c_low), float(c_high),
-                           c_low=c_low_pinned, c_high=c_high_pinned)
-    c_low_origin = ('OASN(c_low=…)' if c_low_pinned is not None
-                    else default_c_low(env)[1])
-    c_high_origin = ('OASN(c_high=…)' if c_high_pinned is not None
-                     else "1e8, OASES' no upper limit (oasn.tex:284-285, "
-                          ":479)")
+    carries only ``FREQ1 FREQ2 NFREQ``; so is what the writer refuses on
+    the deck's option line, noise sources, layers and receiver array
+    (:func:`~uacpy.io.oases_writer.check_oasn_deck_inputs`), so
+    ``run_settings()`` and ``validate_inputs()`` refuse it too."""
+    c_low, c_low_origin, c_high, c_high_origin = resolve_phase_speed_window(
+        'OASN', env, c_low_pinned=c_low_pinned, c_high_pinned=c_high_pinned,
+        c_high_origin="1e8, OASES' no upper limit (oasn.tex:284-285, :479)")
     noise_field = _has_noise_field(
         surface_noise_level_dB=surface_noise_level_dB,
         white_noise_level_dB=white_noise_level_dB,
@@ -274,6 +271,20 @@ def _oasn_settings(mode, *, options, integration_offset, n_wavenumbers,
             f"run.", FallbackWarning))
     option_line = _oasn_options(options, mode)
     noise_letters = bool(set(option_line) & {'N', 'n', 'T'})
+    # NOIPAR reads the deep sheet's depth DPSD only under DPLEVDB >= 0.01
+    # (oasnun22.f:324-325), inside the noise block the noise letters gate.
+    deep_level = OasnNoise(
+        deep_noise_level_dB=deep_noise_level_dB).deck_levels()[2]
+    deep_sheet_read = (noise_letters and deep_level
+                       >= float(np.float32(OASN_LEVEL_DEAD_BAND_DB)))
+    if deep_source_depth is not None and not deep_sheet_read:
+        notices.append(message_notice(
+            f"OASN(deep_source_depth={float(deep_source_depth):g}) is not "
+            f"used: OASN reads the deep noise sheet's depth only when the "
+            f"deep source is on, deep_noise_level_dB of at least 0.01 dB "
+            f"(DPLEVDB >= 0.01, oasnun22.f:324-325), in a deck that reads "
+            f"the noise block (option 'N', 'n' or 'T', unoasn22.f:173-174).",
+            FallbackWarning))
     if mode == RunMode.REPLICA and noise_field and not noise_letters:
         notices.append(message_notice(
             "OASN: the noise field given is not used: a REPLICA run returns "
@@ -343,8 +354,9 @@ def _oasn_settings(mode, *, options, integration_offset, n_wavenumbers,
         surface_noise_level_dB=surface_noise_level_dB,
         white_noise_level_dB=white_noise_level_dB,
         deep_noise_level_dB=deep_noise_level_dB,
-        deep_source_depth=oasn_deep_source_depth(env.depth,
-                                                 deep_source_depth),
+        deep_source_depth=(oasn_deep_source_depth(env.depth,
+                                                  deep_source_depth)
+                           if deep_sheet_read else None),
         discrete_sources=tuple(tuple(ds.items())
                                for ds in (discrete_sources or ())),
         receiver_gains_dB=receiver_gains_dB,
@@ -363,6 +375,12 @@ def _oasn_settings(mode, *, options, integration_offset, n_wavenumbers,
         replica_nz=replica_nz,
         notices=tuple(n for n in notices if n is not None),
     )
+    writer_kwargs = _oasn_writer_kwargs(settings)
+    check_oasn_deck_inputs(
+        settings.options, env, receiver,
+        noise=writer_kwargs['noise'] or OasnNoise(),
+        n_wavenumbers=writer_kwargs['n_wavenumbers'],
+        receiver_gains_dB=writer_kwargs['receiver_gains_dB'])
     scholte = _oasn_scholte_notice(settings, env, receiver)
     if scholte is None:
         return settings
@@ -381,7 +399,7 @@ def _oasn_scholte_notice(engine, env, receiver):
       ``:355``): their edge is ``c_low`` at every frequency. Their sources
       are the receivers' reach and, for the deep block, its sheet.
     * The discrete-source block's edge is AUTSMN's or a pinned ``c_low``
-      (:func:`~uacpy.models._window.oasn_discrete_integration_edge`), on
+      (:func:`~uacpy.models.oases._sampling.oasn_discrete_integration_edge`), on
       the first record, the farthest source
       (``_oasn_discrete_sources_farthest_first``).
     * The replica block's edge is ``c_low`` under a pinned count
@@ -583,7 +601,9 @@ class OASN(OASES):
         Depth (m) of the deep broad-area noise source sheet; ``None``
         → half the water depth, uacpy guidance (the manual names DPSD only
         as "the depth of the deep noise source sheet", oasn.tex:334-335).
-        Only written when ``deep_noise_level_dB`` is non-zero.
+        Only written when ``deep_noise_level_dB`` is at least 0.01 dB (OASN
+        reads it under ``DPLEVDB >= 0.01``, ``oasnun22.f:324-325``); a value
+        given otherwise is not used, and the run says so.
     discrete_sources : list of dict, optional
         Point sources; each dict may carry ``'depth'`` (m), ``'x'``
         (m), ``'y'`` (m) and ``'level_dB'`` (dB, non-negative) — the four
@@ -729,8 +749,8 @@ class OASN(OASES):
     launching anything; every result carries its own as
     ``result.run_settings.engine``.
 
-    **Collapse defaults (overrides of :data:`DEFAULT_COLLAPSE`).**
-    Per-model: ``'ssp': 'mean'`` (the layer stack is kept).
+    **Collapse defaults.** The package's (:data:`DEFAULT_COLLAPSE`: the
+    SSP by its track mean); the layer stack is kept.
 
     Examples
     --------
@@ -754,7 +774,6 @@ class OASN(OASES):
         # Point sources only: OASN has no line-source geometry, its 'P'
         # option selects noise-intensity plots (unoasn22.f:655).
         source_types=frozenset({'point'}),
-        collapse={'ssp': 'mean'},
         traits=_OASES_TRAITS,
     )
     provenance_id = 'oases'
@@ -805,7 +824,7 @@ class OASN(OASES):
         # derives default_c_low(env) (c_low) and 1e8 (c_high).
         c_low: Optional[float] = None,
         c_high: Optional[float] = None,
-        # Wavenumber-axis sampling & TL plot axes.
+        # Wavenumber-axis sampling.
         integration_offset: float = OASN_INTEGRATION_OFFSET,
         n_wavenumbers: Optional[int] = None,
         integration_window: Optional[Tuple[int, int]] = None,
@@ -850,8 +869,8 @@ class OASN(OASES):
         self.replica_zmin = replica_zmin
         self.replica_zmax = replica_zmax
         self.replica_nz = None if replica_nz is None else int(replica_nz)
-        self.c_low = c_low
-        self.c_high = c_high
+        self.c_low = float(c_low) if c_low is not None else None
+        self.c_high = float(c_high) if c_high is not None else None
         self.integration_offset = float(integration_offset)
         self.n_wavenumbers = n_wavenumbers
         # The discrete-source and replica lines' IC1/IC2, stored as given
@@ -871,7 +890,7 @@ class OASN(OASES):
             # the way to a correct answer "without the usual convergence
             # testing" (doc/oast.tex:543-546), so a pinned count needs that
             # test. Said at info level, as OAST, OASP and OASSP say it
-            # (``_common._pinned_count_note``): a routine note about the
+            # (``_programs._pinned_count_note``): a routine note about the
             # user's choice, which the value reaches the deck as given.
             self._log(
                 f"OASN(n_wavenumbers={self.n_wavenumbers}): a pinned wavenumber "
@@ -936,7 +955,7 @@ class OASN(OASES):
                                  given_env, request=None) -> 'OASNSettings':
         """Stage 3: :func:`_oasn_settings` for this model's knobs."""
         return _oasn_settings(
-            settings.mode, options=self.options,
+            settings.run_mode, options=self.options,
             integration_offset=self.integration_offset,
             n_wavenumbers=self.n_wavenumbers,
             integration_window=self.integration_window,
@@ -947,9 +966,12 @@ class OASN(OASES):
             discrete_sources=self.discrete_sources,
             receiver_gains_dB=self.receiver_gains_dB,
             c_low_pinned=self.c_low, c_high_pinned=self.c_high,
-            replica_xmin=self.replica_xmin, replica_xmax=self.replica_xmax, replica_nx=self.replica_nx,
-            replica_ymin=self.replica_ymin, replica_ymax=self.replica_ymax, replica_ny=self.replica_ny,
-            replica_zmin=self.replica_zmin, replica_zmax=self.replica_zmax, replica_nz=self.replica_nz,
+            replica_xmin=self.replica_xmin, replica_xmax=self.replica_xmax,
+            replica_nx=self.replica_nx,
+            replica_ymin=self.replica_ymin, replica_ymax=self.replica_ymax,
+            replica_ny=self.replica_ny,
+            replica_zmin=self.replica_zmin, replica_zmax=self.replica_zmax,
+            replica_nz=self.replica_nz,
             source=source, receiver=receiver, env=env)
 
     def _write_input(self, inputs) -> Path:
@@ -967,7 +989,7 @@ class OASN(OASES):
         set (:func:`_oases_subprocess_env`), so each output can only appear
         under its own name."""
         proc = self._execute(deck.stem, inputs.work_dir)
-        if inputs.settings.mode == RunMode.COVARIANCE:
+        if inputs.settings.run_mode == RunMode.COVARIANCE:
             require_output(
                 self.model_name, [inputs.work_dir / f'{deck.stem}.xsm'],
                 what='a covariance file', process=proc,
@@ -987,7 +1009,7 @@ class OASN(OASES):
         elements placed at the receiver depths) or the ``.rpo`` replicas
         (:func:`~uacpy.io.oases_reader.read_oasn_replicas`, every grid axis
         in metres)."""
-        if inputs.settings.mode == RunMode.COVARIANCE:
+        if inputs.settings.run_mode == RunMode.COVARIANCE:
             cov_path = inputs.work_dir / f'{deck.stem}.xsm'
             self._log(f"Reading OASN covariance file: {cov_path}")
             return read_oasn_covariance(
@@ -1016,7 +1038,7 @@ class OASN(OASES):
         geometry, the raw replicas sit at arg -180° ± 2° from its pressure.
         """
         settings = inputs.settings
-        if settings.mode == RunMode.COVARIANCE:
+        if settings.run_mode == RunMode.COVARIANCE:
             header = raw.metadata or {}
             levels = {key: header[key]
                       for key in ('surface_noise_level_dB', 'white_noise_level_dB')

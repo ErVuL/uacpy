@@ -25,7 +25,7 @@ class TestRaysMissDistanceUnits:
         rays = Rays(
             rays=[{
                 'r': r_m, 'z': z_m,
-                'launch_angle': 0.0,
+                'launch_angle_deg': 0.0,
                 'n_top_bounces': 0, 'n_bot_bounces': 0,
             }],
             is_eigen=False,
@@ -72,6 +72,26 @@ class TestArrivalsFlatListKeys:
         assert table[1]['kind'] == 'both'
         assert table[0]['n_bot_bounces'] == 1
         assert table[1]['n_top_bounces'] == 1
+
+    @pytest.mark.parametrize('missing', ['amplitudes', 'delays'])
+    def test_a_cell_missing_amplitudes_or_delays_is_refused(self, missing):
+        """An arrival without an amplitude is not an arrival of amplitude
+        0; the cell is refused as the arrival-grid functions refuse it,
+        while a missing 'phases' reads zero."""
+        from uacpy.core.results import Arrivals
+        cell = {'delays': np.array([0.70, 0.71]),
+                'amplitudes': np.array([1.0, 0.5])}
+        del cell[missing]
+        with pytest.raises(ConfigurationError,
+                           match=rf"by_receiver\[0\]\[0\]\[0\] holds "
+                                 rf"arrivals but no '{missing}'"):
+            Arrivals(by_receiver=[[[cell]]], receiver_depths=[50.0],
+                     receiver_ranges=[1000.0])
+        full = Arrivals(by_receiver=[[[{'delays': np.array([0.70]),
+                                        'amplitudes': np.array([2.0])}]]],
+                        receiver_depths=[50.0], receiver_ranges=[1000.0])
+        assert list(full.amplitudes) == [2.0]
+        assert list(full.phases) == [0.0]
 
 
 class TestArrivalsFilterChain:
@@ -218,7 +238,7 @@ class TestArrivalsFilterChain:
         df = a.to_dataframe()
         assert set(df.columns) == {
             'delay', 'delay_imag', 'amplitude', 'phase', 'n_top_bounces',
-            'n_bot_bounces', 'source_angle', 'receiver_angle', 'src_idx',
+            'n_bot_bounces', 'source_angle_deg', 'receiver_angle_deg', 'src_idx',
             'depth_idx', 'range_idx', 'kind', 'received_amplitude',
             'receiver_depth', 'receiver_range'}
         assert list(df.sort_values('delay')['delay']) == [0.1, 0.2, 0.3, 0.4]
@@ -714,7 +734,7 @@ class TestRaysFilterAndSortHelpers:
         def ray(alpha, z_end):
             return {'r': np.array([0.0, 500.0, 1000.0]),
                     'z': np.array([10.0, 30.0, z_end]),
-                    'launch_angle': alpha, 'n_top_bounces': 0, 'n_bot_bounces': 0}
+                    'launch_angle_deg': alpha, 'n_top_bounces': 0, 'n_bot_bounces': 0}
         return Rays(rays=[ray(1.0, 47.0), ray(2.0, 60.0), ray(3.0, 80.0)],
                     model='Bellhop', frequencies=100.0, **kwargs)
 
@@ -730,7 +750,7 @@ class TestRaysFilterAndSortHelpers:
         def ray(alpha, z_end, top, bot):
             return {'r': np.array([0.0, 500.0, 1000.0]),
                     'z': np.array([10.0, 30.0, z_end]),
-                    'launch_angle': alpha, 'n_top_bounces': top, 'n_bot_bounces': bot}
+                    'launch_angle_deg': alpha, 'n_top_bounces': top, 'n_bot_bounces': bot}
         return Rays(rays=[ray(-71.53, 51.0, 1, 0),    # far  member of the pair
                           ray(-71.52, 50.2, 1, 0),    # near member
                           ray(-71.54, 50.5, 1, 1),    # a different path, down
@@ -746,13 +766,13 @@ class TestRaysFilterAndSortHelpers:
         pair = [r for r in kept.rays
                 if (r['n_top_bounces'], r['n_bot_bounces']) == (1, 0)]
         assert len(pair) == 1
-        assert pair[0]['launch_angle'] == pytest.approx(-71.52)   # the nearer one
+        assert pair[0]['launch_angle_deg'] == pytest.approx(-71.52)   # the nearer one
 
     def test_distinct_paths_keeps_both_directions_of_one_bounce_pattern(self):
         """A path launched up and its mirror launched down are two paths, not
         one: they have different lengths and different phase."""
         kept = self._bracketed().distinct_paths()
-        alphas = sorted(r['launch_angle'] for r in kept.rays
+        alphas = sorted(r['launch_angle_deg'] for r in kept.rays
                         if (r['n_top_bounces'], r['n_bot_bounces']) == (1, 1))
         assert alphas == pytest.approx([-71.54, 71.54])
 
@@ -766,10 +786,26 @@ class TestRaysFilterAndSortHelpers:
         with pytest.raises(ConfigurationError, match="eigenray"):
             fan.distinct_paths()
 
+    def test_distinct_paths_of_rays_without_bounce_counts_is_refused(self):
+        """A path is told apart by its bounce counts: rays built without
+        them get the typed refusal the other bounce questions give, not a
+        KeyError."""
+        from uacpy.core.results import Rays
+        ray = {'r': np.array([0.0, 1000.0]), 'z': np.array([10.0, 50.0]),
+               'launch_angle_deg': 5.0}
+        rays = Rays(rays=[ray, dict(ray, launch_angle_deg=-5.0)], is_eigen=True,
+                    model='Test', frequencies=100.0,
+                    receiver_ranges=np.array([1000.0]),
+                    receiver_depths=np.array([50.0]))
+        with pytest.raises(ConfigurationError,
+                           match=r"^Rays\.distinct_paths: 2 of 2 rays carry "
+                                 r"no bounce counts"):
+            rays.distinct_paths()
+
     def test_filter_by_miss_distance_keeps_and_annotates(self):
         kept = self._fan().filter_by_miss_distance(
             5.0, target_range=1000.0, target_depth=50.0)
-        assert [r['launch_angle'] for r in kept.rays] == [1.0]
+        assert [r['launch_angle_deg'] for r in kept.rays] == [1.0]
         assert kept.rays[0]['miss_distance'] == pytest.approx(3.0,
                                                                 abs=1e-12)
         # The parent's ray dicts are not annotated in place.
@@ -787,7 +823,7 @@ class TestRaysFilterAndSortHelpers:
         from uacpy.core.results import Rays
         through = {'r': np.array([0.0, 500.0, 1500.0]),
                    'z': np.array([50.0, 50.0, 50.0]),
-                   'launch_angle': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}
+                   'launch_angle_deg': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}
         fan = Rays(rays=[through], model='Bellhop', frequencies=100.0)
         kept = fan.filter_by_miss_distance(1e-9, target_range=1000.0,
                                            target_depth=50.0)
@@ -804,7 +840,7 @@ class TestRaysFilterAndSortHelpers:
         from uacpy.core.results import Rays
         stops_short = {'r': np.array([0.0, 100.0]),
                        'z': np.array([50.0, 50.0]),
-                       'launch_angle': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}
+                       'launch_angle_deg': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}
         fan = Rays(rays=[stops_short], model='Bellhop', frequencies=100.0)
         miss, index = fan._miss_distance_to(fan.rays[0], 1000.0, 50.0)
         assert miss == pytest.approx(900.0)      # to the end point, not 0
@@ -815,7 +851,7 @@ class TestRaysFilterAndSortHelpers:
         from uacpy.core.results import Rays
         doubled = {'r': np.array([0.0, 500.0, 500.0, 1000.0]),
                    'z': np.array([50.0, 50.0, 50.0, 50.0]),
-                   'launch_angle': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}
+                   'launch_angle_deg': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}
         fan = Rays(rays=[doubled], model='Bellhop', frequencies=100.0)
         miss, _ = fan._miss_distance_to(fan.rays[0], 700.0, 50.0)
         assert miss == pytest.approx(0.0, abs=1e-12)
@@ -826,7 +862,7 @@ class TestRaysFilterAndSortHelpers:
         fan.rays.reverse()
         ordered = fan.sorted_by_miss(target_range=1000.0,
                                      target_depth=50.0)
-        assert [r['launch_angle'] for r in ordered.rays] == [1.0, 2.0, 3.0]
+        assert [r['launch_angle_deg'] for r in ordered.rays] == [1.0, 2.0, 3.0]
         # alpha 1: the perpendicular foot lands past the segment end, so the
         # clip puts the closest approach ON the end point and the answer is
         # the 3 m vertex offset exactly. alpha 2 and 3 slant past the target,
@@ -855,7 +891,7 @@ class TestRaysFilterAndSortHelpers:
         fan = self._fan(receiver_depths=np.array([50.0]),
                         receiver_ranges=np.array([1000.0]))
         ordered = fan.sorted_by_miss()
-        assert [r['launch_angle'] for r in ordered.rays] == [1.0, 2.0, 3.0]
+        assert [r['launch_angle_deg'] for r in ordered.rays] == [1.0, 2.0, 3.0]
 
     def test_miss_helpers_without_target_or_context_raise(self):
         with pytest.raises(ConfigurationError, match='target_range'):
@@ -863,12 +899,12 @@ class TestRaysFilterAndSortHelpers:
 
     def test_filter_nfirst_keeps_the_first_n_in_order(self):
         first_two = self._fan().first_n(2)
-        assert [r['launch_angle'] for r in first_two.rays] == [1.0, 2.0]
+        assert [r['launch_angle_deg'] for r in first_two.rays] == [1.0, 2.0]
         assert isinstance(first_two, type(self._fan()))
         # Composes with the sorters: the 2 closest rays.
         closest_two = self._fan().sorted_by_miss(
             target_range=1000.0, target_depth=50.0).first_n(2)
-        assert [r['launch_angle'] for r in closest_two.rays] == [1.0, 2.0]
+        assert [r['launch_angle_deg'] for r in closest_two.rays] == [1.0, 2.0]
 
     def test_arrivals_sorted_by_amplitude_both_directions(self):
         from uacpy.core.results import Arrivals
@@ -960,6 +996,8 @@ class TestRaysKinds:
                          receiver_depths=[10.0], receiver_ranges=[100.0])
         for name, ask in (
                 ('Rays.kinds', lambda: rays.kinds),
+                ('Rays.n_top_bounces', lambda: rays.n_top_bounces),
+                ('Rays.n_bot_bounces', lambda: rays.n_bot_bounces),
                 ('Rays.filter_by_bounces',
                  lambda: rays.filter_by_bounces('direct')),
                 ('Arrivals.kinds', lambda: records.kinds),
@@ -972,6 +1010,9 @@ class TestRaysKinds:
                 ask()
         assert 'n_top_bounces' not in cells.by_receiver[0][0][0]
         assert list(self._fan(['direct']).kinds) == ['direct']
+        # The table leaves unknown counts out rather than reading them 0.
+        assert 'n_top_bounces' not in rays._table()
+        assert list(self._fan(['bottom'])._table()['n_bot_bounces']) == [1]
 
     def test_the_class_of_a_ray_is_the_class_its_filter_keeps(self):
         rays = self._fan(['both', 'direct', 'bottom', 'surface', 'bottom'])
@@ -1163,6 +1204,25 @@ class TestArrivalsChannelView:
         assert arr.coherence_bandwidth() == np.inf
         assert not arr.channel_regime(1e6).frequency_selective
 
+    def test_channel_regime_reads_the_delay_spread_once(self, monkeypatch):
+        """The coherence bandwidth is ``1/(k·spread)`` of the same spread
+        the regime reports, so the profile is reduced once, and the two
+        agree exactly."""
+        from uacpy.acoustic_signal import channel_regime, delay_profile
+        calls = []
+        real = delay_profile._rms_delay_spread
+
+        def counted(*args, **kwargs):
+            calls.append(1)
+            return real(*args, **kwargs)
+        monkeypatch.setattr(delay_profile, '_rms_delay_spread', counted)
+        regime = channel_regime([0.0, 1e-3, 3e-3], [1.0, 0.5, 0.25],
+                                symbol_rate=2000.0)
+        assert len(calls) == 1
+        k = delay_profile.COHERENCE_BANDWIDTH_FACTORS[
+            delay_profile._DEFAULT_COHERENCE_CONVENTION]
+        assert regime.coherence_bandwidth == 1.0 / (k * regime.rms_delay_spread)
+
     def test_channel_regime_flips_at_the_coherence_bandwidth(self):
         from uacpy.core.results import Arrivals
         arr = Arrivals(
@@ -1246,19 +1306,19 @@ class TestArrivalsChannelView:
         assert H.data.shape == (1, 1, 11) and np.all(H.data == 0.0)
         assert np.all(shadow.transfer_function(f).at(
             depth=50.0, range=2000.0).data == 0.0)
-        ir = shadow.impulse_response(1000.0, receiver=cell)
+        ir = shadow.impulse_response(sample_rate=1000.0, receiver=cell)
         assert ir.data.shape == (1, 1, 1) and np.all(ir.data == 0.0)
         assert ir.times[0] == 0.0 and ir.reduction_speed is None
         assert shadow.impulse_response(
-            1000.0, receiver=cell, t_start=0.25).times[0] == 0.25
+            sample_rate=1000.0, receiver=cell, t_start=0.25).times[0] == 0.25
         assert shadow.at_receiver(cell).n_arrivals == 0
         # A grid no cell of which is reached: the same empty sum per cell.
         silent = shadow.filter_by_bounces(kind='direct')
         assert silent.n_arrivals == 0
-        grid = silent.impulse_response(1000.0)
+        grid = silent.impulse_response(sample_rate=1000.0)
         assert grid.data.shape == (1, 2, 1) and np.all(grid.data == 0.0)
         assert silent.impulse_response(
-            1000.0, output_duration=0.01).data.shape == (1, 2, 10)
+            sample_rate=1000.0, output_duration=0.01).data.shape == (1, 2, 10)
         for statistic in (shadow.rms_delay_spread, shadow.energy_support,
                           shadow.coherence_bandwidth):
             with pytest.raises(ConfigurationError,
@@ -1423,7 +1483,7 @@ class TestArrivalsRoundTripThroughDictAndNpSavez:
 class TestArrivalsSynthesiseEveryCell:
     """``Arrivals.transfer_function()`` with no receiver and
     ``Arrivals.synthesize_time_series`` take every cell of the per-receiver grid
-    (M-20), through the user-level grid functions, NaN where no arrival
+    through the user-level grid functions, NaN where no arrival
     reached; Bellhop's BROADBAND and TIME_SERIES are these methods."""
 
     FS = 8000.0
@@ -1563,7 +1623,69 @@ class TestArrivalsSynthesiseEveryCell:
         assert all(p.kind is inspect.Parameter.KEYWORD_ONLY
                    for name, p in params.items() if name != 'self')
         assert set(params) == {'self', 'source_waveform', 'sample_rate',
-                               'output_duration', 't_start'}
+                               'output_duration', 't_start', 'receiver'}
+
+    def test_one_cell_of_the_time_series_is_picked_by_receiver(self):
+        from uacpy.acoustic_signal import simulate_arrival_grid
+        arr = self._grid()
+        pulse = np.hanning(32)
+        one = arr.synthesize_time_series(source_waveform=pulse,
+                                         sample_rate=self.FS,
+                                         receiver=(20.0, 1500.0))
+        t_ref, ref = simulate_arrival_grid([[arr.by_receiver[0][0][1]]],
+                                           source_waveform=pulse,
+                                           sample_rate=self.FS,
+                                           trace_frequency=1000.0)
+        assert one.data.shape == (1, 1, t_ref.size)
+        np.testing.assert_array_equal(one.coords['depth'], [20.0])
+        np.testing.assert_array_equal(one.coords['range'], [1500.0])
+        np.testing.assert_array_equal(one.times, t_ref)
+        np.testing.assert_allclose(one.data, ref, rtol=0, atol=1e-15)
+        silent = arr.synthesize_time_series(source_waveform=pulse,
+                                            sample_rate=self.FS,
+                                            receiver=(40.0, 700.0))
+        assert silent.data.shape[:2] == (1, 1)
+        assert (silent.data == 0).all()
+
+    def test_a_list_with_no_grid_synthesises_its_one_cell(self):
+        """A hand-built list (no by_receiver) is one cell, as
+        transfer_function and impulse_response take it."""
+        arr = Arrivals(arrivals=[{'delay': 0.4, 'amplitude': 1.0,
+                                  'phase': 0.0},
+                                 {'delay': 0.41, 'amplitude': 0.5,
+                                  'phase': 1.0}],
+                       receiver_depths=[50.0], receiver_ranges=[600.0],
+                       frequencies=1000.0)
+        assert arr.by_receiver is None
+        trace = arr.synthesize_time_series(source_waveform=np.hanning(32),
+                                           sample_rate=self.FS)
+        assert trace.axes == ['depth', 'range', 'time']
+        assert trace.data.shape[:2] == (1, 1)
+        assert np.abs(trace.data).max() > 0.0
+
+    def test_a_set_filtered_to_one_source_is_that_sources_grid(self):
+        """Filtering on src_idx keeps the parent's grid; the grid methods
+        then count the sources holding rows, as the one-cell methods do,
+        so the refusal's own remedy goes through."""
+        first = [[self._cell([0.5], [1e-3]), self._cell([0.9], [2e-4])]]
+        second = [[self._cell([0.6], [5e-4]), self._cell([1.1], [1e-4])]]
+        both = self._arrivals([first, second], [20.0], [700.0, 1500.0])
+        with pytest.raises(ConfigurationError, match='2 source depths'):
+            both.transfer_function(self.FREQS)
+        for src, block in ((0, first), (1, second)):
+            kept = both.filter(lambda a, s=src: a['src_idx'] == s)
+            alone = self._arrivals([block], [20.0], [700.0, 1500.0])
+            np.testing.assert_array_equal(
+                kept.transfer_function(self.FREQS).data,
+                alone.transfer_function(self.FREQS).data)
+            np.testing.assert_array_equal(
+                kept.impulse_response(sample_rate=self.FS).data,
+                alone.impulse_response(sample_rate=self.FS).data)
+            np.testing.assert_array_equal(
+                kept.synthesize_time_series(source_waveform=np.hanning(32),
+                                            sample_rate=self.FS).data,
+                alone.synthesize_time_series(source_waveform=np.hanning(32),
+                                             sample_rate=self.FS).data)
 
     def test_a_paired_grid_time_series_is_on_its_receivers(self):
         arr = Arrivals(by_receiver=[[[self._cell([0.5], [1e-3]),
@@ -1579,7 +1701,7 @@ class TestArrivalsSynthesiseEveryCell:
 
 
 class TestArrivalsImpulseResponse:
-    """``Arrivals.impulse_response(fs)``: real passband taps of the arrival
+    """``Arrivals.impulse_response(sample_rate=fs)``: real passband taps of the arrival
     transfer function — the received amplitudes, phase and absorption
     across the band, never the lossless geometric column — on each range's
     reduced-time record, as the density Field ``Field.apply`` plays a signal
@@ -1609,7 +1731,7 @@ class TestArrivalsImpulseResponse:
         # same record, times the rate (the density convention).
         from uacpy.acoustic_signal import arrival_impulse_response
         arr = self._lossy()
-        ir = arr.impulse_response(self.FS)
+        ir = arr.impulse_response(sample_rate=self.FS)
         n = ir.times.size
         for j, r in enumerate((1500.0, 3000.0)):
             cell = arr.by_receiver[0][0][j]
@@ -1628,7 +1750,7 @@ class TestArrivalsImpulseResponse:
         # response is not the one of the lossless geometric amplitudes.
         from uacpy.acoustic_signal import arrival_impulse_response
         arr = self._lossy()
-        ir = arr.impulse_response(self.FS, receiver=(50.0, 3000.0))
+        ir = arr.impulse_response(sample_rate=self.FS, receiver=(50.0, 3000.0))
         cell = arr.by_receiver[0][0][1]
         _, lossless = arrival_impulse_response(
             cell['amplitudes'], cell['delays'], sample_rate=self.FS,
@@ -1640,7 +1762,7 @@ class TestArrivalsImpulseResponse:
 
     def test_each_range_opens_at_its_first_arrival_speed(self):
         arr = self._lossy()
-        ir = arr.impulse_response(self.FS)
+        ir = arr.impulse_response(sample_rate=self.FS)
         assert ir.kind == 'impulse_response' and ir.unit == '1/s'
         # c = max r / tau_first = 1500 m/s for both cells here
         assert ir.reduction_speed == pytest.approx(1500.0)
@@ -1657,7 +1779,7 @@ class TestArrivalsImpulseResponse:
         arr = self._lossy()
         n = 960
         x = np.sin(2 * np.pi * self.FC * np.arange(n) / self.FS) * np.hanning(n)
-        cell_ir = arr.impulse_response(self.FS).at(range=1500.0)
+        cell_ir = arr.impulse_response(sample_rate=self.FS).at(range=1500.0)
         rx = cell_ir.apply(source_waveform=x, sample_rate=self.FS)
         y = np.asarray(rx.data).ravel()
         cell = arr.by_receiver[0][0][0]
@@ -1679,7 +1801,7 @@ class TestArrivalsImpulseResponse:
         cells = [[self._cell([1.0], [1e-3], [np.pi / 2], [0.0])]]
         arr = Arrivals(by_receiver=[cells], receiver_depths=[50.0],
                        receiver_ranges=[1500.0], frequencies=[self.FC])
-        ir = arr.impulse_response(self.FS)
+        ir = arr.impulse_response(sample_rate=self.FS)
         h = np.abs(ir.data[0, 0])
         assert ir.times[0] == pytest.approx(-256.0 / self.FS)
         assert h.size == 513
@@ -1691,7 +1813,7 @@ class TestArrivalsImpulseResponse:
         # spreads it by about 1/margin = 50 Hz here: measured 2e-3 of the
         # peak 100 Hz outside the band, 7e-5 at 500 Hz.
         arr = self._lossy()
-        ir = arr.impulse_response(self.FS, band=(5000.0, 15000.0))
+        ir = arr.impulse_response(sample_rate=self.FS, band=(5000.0, 15000.0))
         h = ir.data[0, 0]
         spectrum = np.abs(np.fft.rfft(h))
         f = np.fft.rfftfreq(h.size, 1.0 / self.FS)
@@ -1711,7 +1833,7 @@ class TestArrivalsImpulseResponse:
     def test_what_it_cannot_build_is_refused(self, kw, match):
         with pytest.raises(ConfigurationError,
                            match=f"(?s)Arrivals.impulse_response: .*{match}"):
-            self._lossy().impulse_response(self.FS, **kw)
+            self._lossy().impulse_response(sample_rate=self.FS, **kw)
 
     @pytest.mark.parametrize('fs, duration, n', [
         (48000.0, 1.1, 52800), (44100.0, 1.1, 48510), (22050.0, 1.1, 24255),
@@ -1720,14 +1842,14 @@ class TestArrivalsImpulseResponse:
         # 1.1 s at 48 kHz is 52800.00000000001 samples in floating point:
         # the record is 52800 samples, not one more; half a sample more is
         # a sample more.
-        ir = self._lossy().impulse_response(fs, output_duration=duration)
+        ir = self._lossy().impulse_response(sample_rate=fs, output_duration=duration)
         assert ir.times.size == n
 
     def test_a_record_of_one_sample_holds_the_direct_path(self):
         # As on the plain functions: one sample's duration is one sample.
         with pytest.warns(uacpy.core.exceptions.NumericsWarning):
             ir = self._lossy().impulse_response(
-                self.FS, t_start=1.0, output_duration=1.0 / self.FS,
+                sample_rate=self.FS, t_start=1.0, output_duration=1.0 / self.FS,
                 receiver=(50.0, 1500.0))
         assert ir.times.size == 1
         assert ir.data.ravel()[0] == pytest.approx(1e-3 * self.FS)
@@ -1748,7 +1870,7 @@ class TestArrivalsImpulseResponse:
                                                  np.zeros(3))]]],
                        receiver_depths=[50.0], receiver_ranges=[1500.0],
                        frequencies=[self.FC])
-        ir = arr.impulse_response(self.FS,
+        ir = arr.impulse_response(sample_rate=self.FS,
                                   t_start=delays[0] - 1.3 / self.FS,
                                   receiver=(50.0, 1500.0))
         h = ir.data.ravel() / self.FS
@@ -1768,7 +1890,7 @@ class TestArrivalsImpulseResponse:
         # reaches both cells' last arrivals (0.033 and 0.04 s in).
         with warnings.catch_warnings():
             warnings.simplefilter('error')
-            self._lossy().impulse_response(self.FS, output_duration=0.06)
+            self._lossy().impulse_response(sample_rate=self.FS, output_duration=0.06)
 
     def test_a_record_too_short_leaves_the_late_arrivals_out_and_says_so(self):
         # 0.03 s holds each cell's first arrival only: the second is left
@@ -1776,7 +1898,7 @@ class TestArrivalsImpulseResponse:
         from uacpy.acoustic_signal import arrival_impulse_response
         arr = self._lossy()
         with pytest.warns(uacpy.core.exceptions.NumericsWarning) as record:
-            ir = arr.impulse_response(self.FS, output_duration=0.03)
+            ir = arr.impulse_response(sample_rate=self.FS, output_duration=0.03)
         messages = [str(w.message) for w in record]
         assert len(messages) == 1, messages
         assert messages[0].startswith(
@@ -1801,9 +1923,9 @@ class TestArrivalsImpulseResponse:
         # the direct path, 80 % of the energy, is not tapered away at the
         # record's first sample.
         arr = self._lossy()
-        on = arr.impulse_response(self.FS, t_start=1.0,
+        on = arr.impulse_response(sample_rate=self.FS, t_start=1.0,
                                   receiver=(50.0, 1500.0))
-        early = arr.impulse_response(self.FS, t_start=np.nextafter(1.0, 0.0),
+        early = arr.impulse_response(sample_rate=self.FS, t_start=np.nextafter(1.0, 0.0),
                                      receiver=(50.0, 1500.0))
         energy = [float(np.sum(np.asarray(ir.data) ** 2)) for ir in (on,
                                                                       early)]
@@ -1814,7 +1936,7 @@ class TestArrivalsImpulseResponse:
                            match=r"(?s)^Arrivals\.impulse_response: t_start "
                                  r"is after the last arrival.*\(output_"
                                  r"duration=\)\.$") as caught:
-            self._lossy().impulse_response(self.FS, t_start=10.0)
+            self._lossy().impulse_response(sample_rate=self.FS, t_start=10.0)
         assert 'n_samples' not in str(caught.value)
 
     @pytest.mark.parametrize('t_start', [[0.0], np.array([0.5]),
@@ -1825,13 +1947,13 @@ class TestArrivalsImpulseResponse:
         with pytest.raises(ConfigurationError,
                            match="^Arrivals.impulse_response: t_start must "
                                  "be 'reduced', one finite time"):
-            self._lossy().impulse_response(self.FS, t_start=t_start)
+            self._lossy().impulse_response(sample_rate=self.FS, t_start=t_start)
 
     def test_a_word_other_than_reduced_is_refused_saying_what_to_pass(self):
         with pytest.raises(ConfigurationError,
                            match=r"(?s)^Arrivals\.impulse_response: t_start "
                                  r"must be 'reduced'.*How to fix.*None"):
-            self._lossy().impulse_response(self.FS, t_start='x')
+            self._lossy().impulse_response(sample_rate=self.FS, t_start='x')
 
     @pytest.mark.parametrize('duration', ['x', [0.1], -1.0, 0.0, True,
                                           np.array(True),
@@ -1842,7 +1964,7 @@ class TestArrivalsImpulseResponse:
                            match=r"(?s)^Arrivals\.impulse_response: "
                                  r"output_duration must be.*Pass each "
                                  r"record's length"):
-            self._lossy().impulse_response(self.FS, output_duration=duration)
+            self._lossy().impulse_response(sample_rate=self.FS, output_duration=duration)
 
     def test_the_reduction_speed_is_the_fastest_first_arrival_of_any_cell(self):
         # r/tau_first is 1500 m/s at 1500 m and 3000/1.95 = 1538.5 m/s at
@@ -1853,7 +1975,7 @@ class TestArrivalsImpulseResponse:
         arr = Arrivals(by_receiver=[cells], receiver_depths=[50.0],
                        receiver_ranges=[1500.0, 3000.0],
                        frequencies=[self.FC])
-        ir = arr.impulse_response(self.FS)
+        ir = arr.impulse_response(sample_rate=self.FS)
         c = 3000.0 / 1.95
         assert ir.reduction_speed == pytest.approx(c)
         first = ir.times[np.argmax(np.abs(ir.data[0]), axis=-1)]
@@ -1862,7 +1984,7 @@ class TestArrivalsImpulseResponse:
 
     def test_one_shared_record_on_absolute_time(self):
         arr = self._lossy()
-        ir = arr.impulse_response(self.FS, t_start=None)
+        ir = arr.impulse_response(sample_rate=self.FS, t_start=None)
         assert ir.reduction_speed is None
         assert ir.times[0] == pytest.approx(1.0 - 0.02)
         assert ir.times[-1] >= 2.02
@@ -1871,7 +1993,7 @@ class TestArrivalsImpulseResponse:
 def _arrivals(**kw):
     cell = [{'delay': 0.1, 'delay_imag': -1e-5, 'amplitude': 1.0,
              'phase': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0,
-             'source_angle': 1.0, 'receiver_angle': 1.0}]
+             'source_angle_deg': 1.0, 'receiver_angle_deg': 1.0}]
     return Arrivals(by_receiver=[[[cell]]], receiver_depths=[20.0],
                     receiver_ranges=[1000.0], frequencies=[1000.0], **kw)
 

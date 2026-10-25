@@ -10,7 +10,7 @@ volume attenuation of ``TOPOPT(4:4)`` with the records it reads after the
 option line (:data:`VOLUME_ATTENUATION_CODES`,
 :func:`francois_garrison_record`, :func:`biological_records`), and the
 geometry interpolation letter of a ``.bty`` / ``.ati``
-(:data:`GEOMETRY_INTERP_CODES`). The carriers hold physics only; the letters
+(:data:`GEOMETRY_INTERP_CODES`, both directions). The carriers hold physics only; the letters
 of one engine family's decks live here.
 """
 
@@ -76,6 +76,11 @@ SSP_INTERP_BY_CODE = {code: name for name, code in SSP_INTERP_CODES.items()}
 #: interpolation letter of each name — 'L' piecewise linear, 'C' curvilinear
 #: (``Bellhop/bdryMod.f90``, ``doc/bellhop.htm``).
 GEOMETRY_INTERP_CODES = {'linear': 'L', 'curvilinear': 'C'}
+
+#: The interpolation name of each ``.bty`` / ``.ati`` TYPE letter: the inverse
+#: of :data:`GEOMETRY_INTERP_CODES`.
+GEOMETRY_INTERP_BY_CODE = {code: name
+                           for name, code in GEOMETRY_INTERP_CODES.items()}
 
 #: Bellhop ``RunType(1:1)``: the letters ReadRunType accepts; anything else is
 #: ``CALL ERROUT( 'READIN', 'Unknown RunType selected' )``
@@ -257,10 +262,6 @@ class AttenuationUnits(Enum):
             raise ConfigurationError(
                 f"invalid attenuation unit: {value!r}.",
                 remediation="Use one of 'W', 'N', 'F', 'M', 'Q', 'L'.")
-
-    def to_char(self) -> str:
-        """Return the single-character Acoustics Toolbox code."""
-        return self.value
 
     @property
     def converts_to_db_per_wavelength(self) -> bool:

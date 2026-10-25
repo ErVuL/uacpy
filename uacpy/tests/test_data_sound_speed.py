@@ -259,10 +259,11 @@ def test_a_point_gebco_puts_on_land_is_refused_before_any_source(
     monkeypatch.setattr(env_mod, '_refuse_a_dry_point', _REAL_DRY_POINT_CHECK)
     reached = []
     monkeypatch.setattr(ss, '_woa_cache_first',
-                        lambda source, call: reached.append(source) or 'ssp')
+                        lambda source, call: reached.append(source)
+                        or ('ssp', 'local'))
     monkeypatch.setattr(ss, '_ssp_chain_fetch',
                         lambda *a, **kw: reached.append('chain')
-                        or ('ssp', 'argo'))
+                        or ('ssp', ('argo', 'opendap')))
     from uacpy.data import environment as env_mod
     sand = uacpy.BoundaryProperties.from_preset('sand')
     monkeypatch.setattr(env_mod, '_fetch_bottom',
@@ -288,9 +289,11 @@ def test_fetch_ssp_matches_source_ids_and_presets_in_any_case(
         monkeypatch, spelling, reaches):
     reached = []
     monkeypatch.setattr(ss, '_woa_cache_first',
-                        lambda source, call: reached.append(('woa', source)))
+                        lambda source, call: reached.append(('woa', source))
+                        or ('ssp', 'local'))
     monkeypatch.setattr(ss, '_ssp_chain_fetch', lambda source, *a, **kw:
-                        reached.append(('chain', source)) or ('ssp', 'argo'))
+                        reached.append(('chain', source))
+                        or ('ssp', ('argo', 'opendap')))
     uacpy.data.fetch_ssp((45.6, -6.2), month=7, source=spelling)
     assert reached == [reaches]
 
@@ -319,7 +322,7 @@ def test_a_whole_valued_max_days_reaches_every_ssp_source_as_whole_days(
     seen = []
     monkeypatch.setattr(ss, '_ssp_chain_fetch', lambda source, where, call,
                         request, **kw: seen.append(request['max_days'])
-                        or ('ssp', 'argo'))
+                        or ('ssp', ('argo', 'opendap')))
     getattr(uacpy.data, fetch)(*where, date='2024-07-01', source='argo',
                                max_days=15.0)
     assert seen == [15] and type(seen[0]) is int
@@ -339,6 +342,16 @@ def test_a_max_days_woa23_does_not_read_is_announced(annual_http, max_days,
                                     'WOA23 answered')
 
 
+@pytest.mark.parametrize('fetch', ['fetch_ssp', 'fetch_ts_profile'])
+def test_a_thredds_base_url_the_server_reads_is_not_announced(annual_http,
+                                                              fetch):
+    """With no installed grids THREDDS answers from base_url, so nothing is
+    announced (the installed-grid side is test_data_offline's)."""
+    with recorded_warnings() as caught:
+        getattr(ss, fetch)((30.5, -40.5), base_url='https://mirror.invalid/w')
+    assert not [w for w in caught if 'was not used' in str(w.message)]
+
+
 @pytest.mark.parametrize('fetch, where', [
     ('fetch_ssp', ((45.6, -6.2),)),
     ('fetch_ssp_transect', ((45.6, -6.2), (45.8, -6.0)))])
@@ -347,7 +360,7 @@ def test_the_woa23_settings_another_source_does_not_read_are_announced(
     """month, resolution, decade and base_url reach WOA23 only: each one
     given when Copernicus answers gives its own notice; one left unset none."""
     monkeypatch.setattr(ss, '_ssp_chain_fetch',
-                        lambda *a, **kw: ('ssp', 'copernicus'))
+                        lambda *a, **kw: ('ssp', ('copernicus', 'opendap')))
     with recorded_warnings() as caught:
         getattr(uacpy.data, fetch)(*where, month=7, resolution='0.25',
                                    decade='A5B4', source='copernicus')
@@ -364,7 +377,8 @@ def test_an_unknown_resolution_is_refused_whichever_source_answers(
         monkeypatch, fetch):
     reached = []
     monkeypatch.setattr(ss, '_ssp_chain_fetch',
-                        lambda *a, **kw: reached.append(1) or ('ssp', 'argo'))
+                        lambda *a, **kw: reached.append(1)
+                        or ('ssp', ('argo', 'opendap')))
     where = ((45.6, -6.2),) if fetch == 'fetch_ssp' else ((45.6, -6.2),
                                                           (45.8, -6.0))
     with pytest.raises(ConfigurationError,
@@ -918,6 +932,31 @@ def test_a_dry_point_check_that_cannot_run_says_so(monkeypatch, grid, live,
             str(skipped[0].message)
 
 
+def test_a_dry_point_check_that_cannot_run_is_an_item_of_the_fetchs_notice(
+        monkeypatch):
+    """Inside a fetch the notice is one item of the call's one
+    ProvenanceWarning (provenance_fallback), not a warning beside it."""
+    from uacpy.core.exceptions import FallbackWarning, ProvenanceWarning
+    from uacpy.data import gebco_local
+    from uacpy.data._provenance_notice import one_provenance_notice
+    from uacpy.tests.conftest import recorded_warnings
+
+    def absent():
+        raise ConfigurationError("GEBCO cache not installed")
+    monkeypatch.setattr(gebco_local, '_grid', absent)
+
+    @one_provenance_notice(subject='the probe data', record='probe.record')
+    def probe():
+        _REAL_DRY_POINT_CHECK((45.6, -6.2), who='probe', cache_only=True)
+
+    with recorded_warnings() as rec:
+        probe()
+    assert not [w for w in rec if w.category is FallbackWarning]
+    notes = [str(w.message) for w in rec if w.category is ProvenanceWarning]
+    assert len(notes) == 1
+    assert 'is dry was not checked (no GEBCO grid is installed' in notes[0]
+
+
 # ── deepen_with_climatology: a cast continued by the WOA23 column ─────────
 
 
@@ -1040,11 +1079,31 @@ class TestDeepenWithClimatology:
         monkeypatch.setattr(ss, 'fetch_ssp', record)
         uacpy.data.deepen_with_climatology(
             _cast([0.0, 100.0]), (45.6, -6.2), date='2026-07-15',
-            resolution='0.25', source='woa23', timeout=5.0)
+            resolution='0.25', source='woa23', timeout=5.0,
+            max_distance_km=12.5)
         (point, kw), = calls
         assert point == (45.6, -6.2)
         assert (kw['date'], kw['month'], kw['resolution'], kw['source'],
-                kw['timeout']) == ('2026-07-15', None, '0.25', 'woa23', 5.0)
+                kw['timeout'], kw['max_distance_km']) == (
+            '2026-07-15', None, '0.25', 'woa23', 5.0, 12.5)
+
+    def test_a_column_past_max_distance_km_is_refused(self, woa_cache):
+        """The installed column stands at its cell centre, about 59 km
+        from (30.9, -40.1): refused under that, read over it."""
+        cast = _cast([0.0, 100.0])
+        with pytest.raises(DataFetchError, match='past max_distance_km=50'):
+            uacpy.data.deepen_with_climatology(cast, (30.9, -40.1),
+                                               source='local',
+                                               max_distance_km=50.0)
+        deep = uacpy.data.deepen_with_climatology(cast, (30.9, -40.1),
+                                                  source='local',
+                                                  max_distance_km=70.0)
+        assert deep.depths[-1] == 1000.0
+        with pytest.raises(ConfigurationError,
+                           match='^deepen_with_climatology: max_distance_km'):
+            uacpy.data.deepen_with_climatology(cast, _WOA_POINT,
+                                               source='local',
+                                               max_distance_km=-1.0)
 
     @pytest.mark.parametrize('spelling', ['WOA23', 'Local'])
     def test_a_climatology_source_matches_in_any_case(self, monkeypatch,

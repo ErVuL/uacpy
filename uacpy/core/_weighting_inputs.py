@@ -27,6 +27,9 @@ _IN_AIR_GROUPS = {"PCA": "PCW", "OCA": "OCW"}
 
 #: Share of the energy a weighting TABLE may leave outside its span, where it
 #: carries no weight, before :func:`warn_table_leaves_energy_out` reports it.
+#: A threshold choice, uacpy guidance with no published source: more than
+#: half the energy outside the table, i.e. the weighted level more than 3 dB
+#: below the unweighted one from the span alone.
 _TABLE_DROPPED_SHARE = 0.5
 
 

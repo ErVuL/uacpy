@@ -2,7 +2,7 @@
 
 An engine supplies only its byte estimate and the words that describe it;
 :func:`memory_budget` weighs the estimate against what the host reports free
-(:func:`~uacpy.core._host.available_memory_bytes`) and decides:
+(:func:`~uacpy.core._host_memory.available_memory_bytes`) and decides:
 
 - over all of it: :class:`~uacpy.core.exceptions.ConfigurationError` before
   any file is written, since waiting cannot make it fit (an estimate that is
@@ -23,16 +23,17 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
-from uacpy.core._host import available_memory_bytes
+from uacpy.core._host_memory import available_memory_bytes
 from uacpy.core.exceptions import ConfigurationError, NumericsWarning
 from uacpy.core.run_settings import Notice
 from uacpy.models._workspace import FileManager, ScratchPolicy
 
-#: Fraction of the free memory above which an estimate is announced.
+#: Fraction of the free memory above which an estimate is announced (uacpy
+#: guidance: an announcement threshold, not a refusal).
 HEADROOM_FRACTION = 0.5
 
 #: Estimate above which a run on a host whose free memory cannot be read is
-#: announced (2 GiB).
+#: announced (2 GiB; uacpy guidance, an announcement threshold).
 UNREADABLE_HOST_BYTES = 2 * 1024 ** 3
 
 #: Filesystem types whose files live in memory.

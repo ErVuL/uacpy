@@ -31,7 +31,10 @@ from uacpy._log import log_message
 __all__ = ['http_get', 'curl_download', 'fetch_file', 'download_grid_file',
            'download_member', 'extract_member', 'erddap_griddap_url',
            'ErddapPoint', 'erddap_point', 'checked_member_size',
-           'MAX_MEMBER_BYTES']
+           'MAX_MEMBER_BYTES', 'ServiceUnreachableError', 'USER_AGENT']
+
+#: The User-Agent the live services are asked with (one for every module).
+USER_AGENT = 'uacpy (+https://github.com/ErVuL/uacpy)'
 
 
 # HTTP status codes worth retrying (transient rate-limit / availability /
@@ -62,6 +65,18 @@ _QUICK_WAIT_S = 1.0
 #: the ladder. A timeout after the connection opened (a slow read) keeps the
 #: ladder.
 _CONNECT_TIMEOUT_RETRIES = 0
+
+
+class ServiceUnreachableError(DataFetchError):
+    """The live service could not be reached at all: the connection was
+    refused or timed out through every retry, or the host name does not
+    resolve.
+
+    A :class:`DataFetchError` to every caller. It is a transport failure, not
+    an answer about the data, so a source chain that also found the installed
+    copy missing adds that install remedy to it
+    (:func:`uacpy.data._chain.raise_substantive`).
+    """
 
 
 def download_grid_file(name: str, url: str, filename: str, banner: str,
@@ -218,6 +233,10 @@ def _is_connect_timeout(exc) -> bool:
     return isinstance(exc, urllib.error.URLError) and _chain_any(
         exc.reason, lambda e: (isinstance(e, TimeoutError)
                                or getattr(e, 'errno', None) == errno.ETIMEDOUT))
+
+
+#: Longest wait (s) between retries of a transient transport failure, the cap
+#: of the exponential backoff (uacpy guidance).
 _MAX_BACKOFF_S = 8.0
 # Only network schemes — never ``file://`` / ``ftp://`` (which urlopen and curl
 # both honour), so a user-supplied ``url=`` / ``base_url=`` cannot turn into
@@ -245,6 +264,8 @@ def _require_http_scheme(url: str) -> None:
                         "and other schemes are blocked to avoid local-file "
                         "disclosure.",
         )
+
+
 # Ceiling on a single response body, so a malicious / misdirected host cannot
 # drive an unbounded allocation before the bytes ever reach a parser.
 _DEFAULT_MAX_BYTES = 512 * 1024 * 1024   # 512 MiB
@@ -261,7 +282,7 @@ def http_get(
     timeout: float = 30.0,
     verbose: Union[bool, str] = False,
     source: str = 'data',
-    user_agent: str = 'uacpy',
+    user_agent: str = USER_AGENT,
     max_bytes: int = _DEFAULT_MAX_BYTES,
 ) -> bytes:
     """GET ``url`` and return the raw response body.
@@ -346,7 +367,7 @@ def http_get(
             # stream cancel). Retry with exponential backoff before giving up.
             reason = getattr(exc, 'reason', None) or exc
             if _is_permanent_dns_failure(exc):
-                raise DataFetchError(
+                raise ServiceUnreachableError(
                     f"Could not resolve the host of {url}: {reason}. The name "
                     f"does not exist to this machine's resolver, so retrying "
                     f"cannot help.",
@@ -366,12 +387,10 @@ def http_get(
                             verbose=verbose, level='warning')
                 time.sleep(wait)
                 continue
-            raise DataFetchError(
+            raise ServiceUnreachableError(
                 f"Could not reach {url}: {reason} (after {retries} retries).",
                 remediation="Check network connectivity, or point the fetcher "
-                            "at a reachable service instance (base_url=, or "
-                            "the host's module constant for GMRT, the EMODnet "
-                            "DTM, NBS wind and WaveWatch III).",
+                            "at a reachable service instance (base_url=).",
             ) from exc
         except (OSError, http.client.HTTPException) as exc:
             # Raised by getresponse()/read() after the request went out, which
@@ -397,8 +416,8 @@ def _read_capped(response, url: str, max_bytes: int) -> bytes:
             raise DataFetchError(
                 f"Response from {url} is {int(clen)} bytes, over the "
                 f"{max_bytes}-byte cap.",
-                remediation="Raise max_bytes= if this is expected, narrow the "
-                            "request, or point base_url= at a mirror.",
+                remediation="Narrow the request, or point base_url= at a "
+                            "mirror.",
             )
     except ValueError:
         pass                                    # unparseable Content-Length
@@ -408,8 +427,7 @@ def _read_capped(response, url: str, max_bytes: int) -> bytes:
     if len(data) > max_bytes:
         raise DataFetchError(
             f"Response from {url} exceeds the {max_bytes}-byte cap.",
-            remediation="Raise max_bytes= if this is expected, narrow the "
-                        "request, or point base_url= at a mirror.",
+            remediation="Narrow the request, or point base_url= at a mirror.",
         )
     # http.client returns a short body on a mid-transfer disconnect without
     # raising ("might break compatibility"); surface it as the stdlib's own

@@ -96,7 +96,10 @@ def ambiguity_field(surface, candidates, *, reference_unit: str,
     A candidate with zero power is ``-inf`` dB and one :func:`mvdr` could not
     evaluate stays NaN; neither is floored, since a floor is a display choice
     (``plot_matched_field``'s ``dynamic_range_dB``, or ``vmin=`` on
-    :func:`~uacpy.plot.plot_field`).
+    :func:`~uacpy.plot.plot_field`). A dB interpolation reads ``-inf`` as
+    the package's no-energy marker (:func:`~uacpy.core.acoustics.no_energy_mask`),
+    so :meth:`~uacpy.core.results.Field.eval` at such a candidate returns
+    the −600 dB marker, and between candidates it interpolates the energy.
 
     Parameters
     ----------

@@ -73,7 +73,9 @@ def model_copy(model, overrides: dict):
     ``overrides`` (:meth:`PropagationModel.copy`): every constructor
     parameter along the MRO (:func:`_collect_init_params`) read off
     ``model.<name>``, ``overrides`` merged over them; an override that is
-    not a constructor parameter is refused."""
+    not a constructor parameter is refused. The knobs a model rebuilt from
+    a run's record took from that record (``_pinned_from_record``) stay
+    the record's in the copy, except those ``overrides`` sets."""
     kwargs: Dict[str, object] = {}
     valid_names = set()
     for name, _default in _collect_init_params(type(model)):
@@ -99,7 +101,30 @@ def model_copy(model, overrides: dict):
     if (not model._cleanup_explicit and 'cleanup' not in overrides):
         kwargs['cleanup'] = None
 
-    return type(model)(**kwargs)
+    # A knob the model took from a run's record stays the record's in the
+    # copy (``_caller_set``); an override is the caller's.
+    pinned = getattr(model, '_pinned_from_record', frozenset()) - set(overrides)
+    try:
+        copy = type(model)(**kwargs)
+    except ConfigurationError as exc:
+        taken = sorted(name for name in pinned if name in kwargs)
+        if not taken:
+            raise
+        # The record's values the refusal names are the ones in conflict;
+        # a refusal naming none of them is told every one.
+        taken = [name for name in taken if name in exc.message] or taken
+        values = ", ".join(f"{name}={kwargs[name]!r}" for name in taken)
+        reset = ", ".join(f"{name}=None" for name in taken)
+        origin = (f"{values} {'was' if len(taken) == 1 else 'were'} taken "
+                  f"from the replayed run's record; pass {reset} to derive "
+                  f"{'it' if len(taken) == 1 else 'them'} again.")
+        raise ConfigurationError(
+            exc.message,
+            remediation=(origin if not exc.remediation
+                         else f"{origin} {exc.remediation}")) from exc
+    if pinned:
+        copy._pinned_from_record = frozenset(pinned)
+    return copy
 
 
 def model_repr(model) -> str:
@@ -115,7 +140,7 @@ def model_repr(model) -> str:
             continue
         # Resolved binary paths are machine-specific and not copy-paste-
         # portable — hide them regardless of value.
-        if name in ('executable', 'field_executable'):
+        if name in type(model)._BINARY_PATH_KNOBS:
             continue
         value = getattr(model, name)
         if name == 'backend' and value is None:

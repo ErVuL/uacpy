@@ -14,7 +14,9 @@ from uacpy.core.run_settings import EngineSettings
 #: How a Kraken run turns its launches into a result
 #: (:attr:`KrakenSettings.route`): ``'modes'`` a mode set; ``'field'`` one
 #: narrowband field (a stack over a multi-depth source); ``'band'`` one
-#: ``TopOpt(6)='B'`` deck carrying the whole band; ``'band_bin'`` a band of
+#: ``TopOpt(6)='B'`` deck carrying the whole band, or one per block of a band
+#: longer than field.exe reads whole (``_grid.field_exe_blocks``), every
+#: block's deck the band's settings; ``'band_bin'`` a band of
 #: one bin, solved narrowband; ``'band_by_frequency'`` one narrowband launch
 #: per bin (a range-dependent band: the multi-profile deck carries one
 #: frequency).
@@ -123,6 +125,11 @@ class KrakenSettings(EngineSettings):
     backend_origin : str
         ``'Kraken(backend=…)'`` when pinned, else the condition of the
         environment that chose it (:meth:`Kraken.select_backend`).
+    interp_ssp : str
+        The SSP interpolation the deck carries: the constructor's, or for
+        ``None`` ``'linear'``, the rule of every deck that holds one
+        sound-speed profile
+        (:func:`~uacpy.io.oalib_writer.single_profile_ssp_interp`).
     route : str
         How the launches become the result (``'modes'``, ``'field'``,
         ``'band'``, ``'band_bin'``, ``'band_by_frequency'``). Every route
@@ -158,6 +165,7 @@ class KrakenSettings(EngineSettings):
 
     backend: str
     backend_origin: str
+    interp_ssp: str
     route: str
     c_low_origin: str
     c_high_origin: str

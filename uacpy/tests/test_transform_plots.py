@@ -46,14 +46,19 @@ class TestTheTimeFrequencyPanelsDrawDBReTheirPeak:
 
     @classmethod
     def _results(cls):
-        from uacpy.acoustic_signal import cwt, lfm_chirp, spectrogram
+        from uacpy.acoustic_signal import (ambiguity_function,
+                                           constant_q_spectrogram, cwt,
+                                           lfm_chirp, spectrogram)
         _, x = lfm_chirp(200.0, 1200.0, 0.1, sample_rate=cls.FS)
         gather = np.array([np.roll(x, 3 * k) for k in range(16)]).T
         spec = spectrogram(x, cls.FS, nperseg=128, noverlap=96)
         return {
             'spectrogram': (spec, 10.0 * np.log10(spec.power)),
-            'cwt': (cwt(x, cls.FS, np.linspace(100.0, 1500.0, 30)), None),
+            'cwt': (cwt(x, cls.FS, frequencies=np.linspace(100.0, 1500.0, 30)), None),
             'fk': (fk_transform(gather, cls.FS, 2.0), None),
+            'ambiguity': (ambiguity_function(x, cls.FS), None),
+            'constant_q_spectrogram': (
+                constant_q_spectrogram(x, cls.FS, freq_min=100.0), None),
         }
 
     @staticmethod
@@ -61,7 +66,8 @@ class TestTheTimeFrequencyPanelsDrawDBReTheirPeak:
         mappable = (ax.images or ax.collections)[0]
         return mappable, np.asarray(mappable.get_array(), dtype=float)
 
-    @pytest.mark.parametrize('name', ['spectrogram', 'cwt', 'fk'])
+    @pytest.mark.parametrize('name', ['spectrogram', 'cwt', 'fk', 'ambiguity',
+                                      'constant_q_spectrogram'])
     def test_the_peak_reads_zero_on_the_requested_window(self, name):
         result, _ = self._results()[name]
         fig, ax = result.plot(reference='peak', dynamic_range_dB=40.0)
@@ -70,6 +76,31 @@ class TestTheTimeFrequencyPanelsDrawDBReTheirPeak:
             assert np.nanmax(drawn) == pytest.approx(0.0, abs=1e-9)
             assert mappable.get_clim() == (-40.0, 0.0)
             assert fig.axes[-1].get_ylabel().endswith('(dB re peak)')
+        finally:
+            plt.close(fig)
+
+    def test_the_absolute_fk_window_hangs_60_dB_from_its_peak(self):
+        """The absolute f-k level takes the spectrogram's window, not the
+        data's min..max: a no-energy cell (the -600 dB marker) and the
+        rounding floor stay off the colour scale."""
+        f, k, p, _ = fk_transform(
+            np.random.default_rng(1).standard_normal((128, 32)), 1000.0, 5.0)
+        p = np.array(p)
+        p[0, 0] = 0.0
+        peak_dB = 10.0 * np.log10(p.max())
+        fig, ax = plot_fk(f, k, p, scaling="density", ref=1.0)
+        try:
+            low, high = ax.images[0].get_clim()
+            assert high == pytest.approx(peak_dB, abs=1e-9)
+            assert high - low == pytest.approx(60.0, abs=1e-9)
+            assert np.min(ax.images[0].get_array()) < low - 400.0
+        finally:
+            plt.close(fig)
+        fig, ax = plot_fk(f, k, p, scaling="density", ref=1.0,
+                          vmin=peak_dB - 25.0)
+        try:
+            assert ax.images[0].get_clim() == pytest.approx(
+                (peak_dB - 25.0, peak_dB))
         finally:
             plt.close(fig)
 
@@ -118,7 +149,7 @@ def test_plot_radon():
     d = np.zeros((256, 24))
     d[60, :] = 1.0
     mo = np.linspace(-1e-5, 1e-5, 41)
-    m, taus, R = radon_transform(d, 1000.0, 10.0, mo, kind="parabolic")
+    m, taus, R = radon_transform(d, 1000.0, 10.0, moveout=mo, kind="parabolic")
     fig, ax = plot_radon(m, taus, R, kind="parabolic")
     assert ax.images
     plt.close(fig)
@@ -128,7 +159,7 @@ def test_plot_radon_needs_the_family_of_bare_arrays():
     from uacpy.core.exceptions import ConfigurationError
     d = np.zeros((256, 24))
     d[60, :] = 1.0
-    m, taus, R = radon_transform(d, 1000.0, 10.0, np.linspace(0, 1e-5, 5),
+    m, taus, R = radon_transform(d, 1000.0, 10.0, moveout=np.linspace(0, 1e-5, 5),
                                  kind="parabolic")
     with pytest.raises(ConfigurationError, match='pass kind='):
         plot_radon(m, taus, R)
@@ -148,7 +179,7 @@ class TestRadonResultCarriesItsKind:
         d = np.zeros((256, 24))
         d[60, :] = 1.0
         return radon_transform(d, 1000.0, 10.0,
-                               np.linspace(0.0, 1e-5, 21), kind=kind)
+                               moveout=np.linspace(0.0, 1e-5, 21), kind=kind)
 
     def test_the_result_reports_the_kind_it_was_scanned_in(self):
         res = self._panel()
@@ -290,7 +321,7 @@ def test_one_beam_power_plotter_takes_a_result_or_arrays():
     fig, ax = plot_beam_power(angles, np.linspace(1.0, 2.0, 7),
                               label='Bartlett')
     plot_beam_power(angles, np.linspace(2.0, 1.0, 7), ax=ax, label='MVDR')
-    assert ax.get_ylabel() == 'Beam power (dB re max)'
+    assert ax.get_ylabel() == 'Beam power (dB re peak)'
     assert ax.get_xlabel() == 'Look angle (°)'
     assert np.max(ax.lines[0].get_ydata()) == 0.0
     assert [t.get_text() for t in ax.get_legend().get_texts()] == [
@@ -300,7 +331,7 @@ def test_one_beam_power_plotter_takes_a_result_or_arrays():
                               value='power')
     np.testing.assert_allclose(ax.lines[0].get_ydata(),
                                np.linspace(1.0, 2.0, 7) / 2.0)
-    assert ax.get_ylabel() == 'Beam power (re max)'
+    assert ax.get_ylabel() == 'Beam power (re peak)'
     plt.close(fig)
     with pytest.raises(ConfigurationError, match='at= picks a point'):
         plot_beam_power(angles, np.ones(7), at=0)
@@ -392,6 +423,49 @@ def test_plot_lsfir_diagnostics_is_figure_level():
                                        np.linspace(0.0, 1.0, 4), fig=parent)
     assert fig is parent and len(axes) == 3
     plt.close(parent)
+
+
+def test_the_signal_panels_caption_their_quantities_in_house_style():
+    """Sentence case and whole-index ticks on the LS-FIR panels; the PPSD
+    colour axis in its unit (1/dB, the bin width beside it); the scalogram's
+    geometric frequencies on a log axis; Re(k_m) in rad/m."""
+    import uacpy
+    from uacpy.acoustic_signal import cwt, lfm_chirp, probabilistic_welch
+    # Three taps: matplotlib's default locator ticks these axes in halves.
+    fig, axes = plot_lsfir_diagnostics(np.eye(3), np.arange(3.0),
+                                       np.linspace(0.0, 1.0, 4))
+    try:
+        fig.canvas.draw()
+        assert [a.get_title() for a in axes] == [
+            "Information matrix", "Information vector", "Impulse response"]
+        assert axes[2].get_xlabel() == "Time index"
+        for a in axes[1:]:
+            ticks = a.get_xticks()
+            assert np.allclose(ticks, np.round(ticks))
+    finally:
+        plt.close(fig)
+    x = np.random.default_rng(0).standard_normal(16000)
+    fig, ax = probabilistic_welch(x, 8000.0, segment_duration=0.5,
+                                  nperseg=256).plot()
+    try:
+        assert fig.axes[-1].get_ylabel() == \
+            "Probability density (1/dB), 1.0 dB bins"
+    finally:
+        plt.close(fig)
+    _, chirp = lfm_chirp(200.0, 1200.0, 0.1, sample_rate=4000.0)
+    fig, ax = cwt(chirp, 4000.0).plot()
+    try:
+        assert ax.get_yscale() == 'log'
+    finally:
+        plt.close(fig)
+    modes = uacpy.Modes(k=np.array([0.40 + 1e-5j, 0.39 + 2e-5j]),
+                        phi=np.ones((3, 2)), depths=np.array([0.0, 5.0, 10.0]),
+                        model='Test', frequencies=100.0)
+    fig, ax = uacpy.plot.plot_mode_wavenumbers(modes)
+    try:
+        assert ax.get_ylabel() == r'$\mathrm{Re}(k_m)$ (rad/m)'
+    finally:
+        plt.close(fig)
 
 
 class TestTheFRFPlottersTakeTheResultWhole:

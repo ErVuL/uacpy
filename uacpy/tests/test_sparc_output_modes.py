@@ -79,7 +79,7 @@ class TestSPARCRunModeSurface:
         m = SPARC(verbose=False)
         assert m._default_run_mode_for(None) == RunMode.TIME_SERIES
         assert m.run_settings(sparc_simple_env, source_50hz,
-                              receiver_grid).mode == RunMode.TIME_SERIES
+                              receiver_grid).run_mode == RunMode.TIME_SERIES
 
     @pytest.mark.requires_binary
     def test_coherent_tl_is_refused_with_a_usable_alternative(
@@ -494,7 +494,8 @@ class TestSparcSnapshotFieldIsUnchangedByTheRowContraction:
                if normalize is None else contextlib.nullcontext())
         with ctx:
             return grn.snapshot_to_field(
-                ranges, 25.0, normalize=normalize, source_waveform=waveform)
+                ranges, frequency=25.0, normalize=normalize,
+                source_waveform=waveform)
 
     @pytest.mark.parametrize('normalize,pulse_type', [('source', 'R'),
                                                       (None, None)])
@@ -552,9 +553,9 @@ class TestSparcSnapshotIsEvaluatedAtTheSourceFrequency:
         h_f0 = a + b * np.exp(-2j * np.pi * self.F0 * self.DELAY * self.DT)
         one_path = (h_f0 * s)[:, None, None] * c
         ranges = np.array([100.0, 200.0, 300.0])
-        got = self._grn(two_path).snapshot_to_field(ranges, self.F0,
+        got = self._grn(two_path).snapshot_to_field(ranges, frequency=self.F0,
                                                     source_waveform=s)
-        ref = self._grn(one_path).snapshot_to_field(ranges, self.F0,
+        ref = self._grn(one_path).snapshot_to_field(ranges, frequency=self.F0,
                                                     source_waveform=s)
         assert _rel(ref.data, got.data) < 1e-9
 
@@ -692,6 +693,7 @@ class TestBroadbandTransformRefusesASparcSnapshot:
         assert np.array_equal(field.coords['frequency'], [1.0, 2.0, 3.0])
         assert np.array_equal(grn.frequencies, [1.0, 2.0, 3.0])
         assert grn.times is None
+        assert (grn.model, grn.backend) == ('', 'scooter')
 
     def test_a_sparc_grn_carries_its_times_and_its_source_frequency(
             self, tmp_path):
@@ -702,4 +704,6 @@ class TestBroadbandTransformRefusesASparcSnapshot:
         grn = read_grn_file(str(path))
         assert np.array_equal(grn.times, [1.0, 2.0, 3.0])
         assert np.array_equal(grn.frequencies, [100.0])
-        assert grn.model == 'SPARC'
+        # A file, not a model run: model is empty, as on every uacpy.io
+        # reader; backend is the solver its title records.
+        assert (grn.model, grn.backend) == ('', 'sparc')

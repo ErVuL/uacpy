@@ -17,7 +17,8 @@ fetch it from one or more **sources**
 and the literal is the **fallback** when the fetch yields nothing (no coverage,
 service down, no installed cache), announced by a ``FallbackWarning`` naming
 why. A source asked for without an argument it needs (``date=``,
-``transect_to=``) is refused whether or not a literal is given. ``*_sources`` are ordered fallback lists (a bare string is a
+``transect_to=``) is refused whether or not a literal is given.
+``*_sources`` are ordered fallback lists (a bare string is a
 1-element list, ``'auto'`` the best-available preset, ``'local'`` the
 best-available *cached* source — local data only, no network); bathymetry and
 SSP default to fetching ``'gebco'`` / ``'woa23'`` when neither form is given,
@@ -189,8 +190,10 @@ def fetch_environment(
         seafloor is held at its deepest speed by ``Environment``, which warns
         (``FallbackWarning``) once the hold is long enough to matter, whereas
         a fetched profile is continued below its data. Extend a cast yourself
-        before passing it (:func:`extend_ssp_below_data`, valid from the deep
-        isothermal layer down).
+        before passing it: :func:`deepen_with_climatology` for a cast cut in
+        the thermocline (the climatology's column below it),
+        :func:`extend_ssp_below_data` for one reaching the deep isothermal
+        layer (valid from there down).
     ssp_sources : str or sequence of str, optional
         Sound-speed source(s) to **fetch**, tried in order with the next as
         fallback (a bare string is a 1-element list), or a preset: ``'auto'``
@@ -227,9 +230,10 @@ def fetch_environment(
         is a material name here, never a source — source keywords go in
         ``bottom_sources`` — which is why the two are separate args.)
 
-        A class name is the material's **fluid** preset, as ``Environment``
-        reads it (pass ``BoundaryProperties.from_preset(name, elastic=True)``
-        for the elastic one). A
+        A class name is the material's preset, its shear kept, as
+        ``Environment`` reads it (pass
+        ``BoundaryProperties.from_preset(name, elastic=False)`` for the fluid
+        one). A
         number is a grain size, not the half-space sound speed
         ``Environment(bottom=1800)`` reads: a number with ``|ϕ| > 20`` (a
         grain coarser than 1 km or finer than 1 nm) is refused as a likely
@@ -258,13 +262,14 @@ def fetch_environment(
         which then covers the Australian shelf Diesing's deep-sea map misses) or
         ``'local'`` (network-free: EMODnet-local → grain-size → Diesing →
         pelagic, cached backends only). Per-source choices: ``'emodnet'``
-        (European seas, high-res, CC-BY), ``'mars'`` (AusSeabed MARS samples,
+        (European seas + Caribbean, high-res, CC-BY), ``'mars'`` (AusSeabed MARS samples,
         Australian margin, CC-BY — live), ``'grainsize'`` (NCEI grain-size
         samples, worldwide, public-domain — cached), ``'diesing'`` (global
         deep-sea lithology map, water deeper than 500 m, CC-BY — cached),
         ``'crust1'`` (CRUST1.0 + GlobSed → a layered *elastic* bottom for
         low-frequency work — cached), ``'graw'`` (measured seabed-density grid
-        — cached), ``'pelagic'`` (first-principles, never fails). Default
+        — cached), ``'pelagic'`` (an empirical depth/latitude rule, never
+        fails given a water depth). Default
         ``None`` — bottom is optional, so it is only fetched when you ask.
         Most sources permit commercial use;
         CRUST1.0 does not without verification — a non-commercial source is
@@ -448,10 +453,10 @@ def fetch_environment(
         pH is the cached GLODAP column, as ``(depth, pH)`` pairs on its own
         levels, when installed (``install.sh --data glodap``) — at a coastal
         point whose own GLODAP cell holds none, the column of the cell the
-        T/S came from; one value at
-        the column's mid-depth from Copernicus BGC on that branch; else the
+        T/S came from; the Copernicus BGC column, the same way, on that
+        branch; else the
         reference-water default (8.0). The water density is the mid-depth
-        row's, and every grain-size seabed (fetched or a ϕ literal) is
+        row's (uacpy guidance), and every grain-size seabed (fetched or a ϕ literal) is
         converted against it. The column is read at ``point``; on a
         transect whose deepest seafloor sample lies below that column's
         deepest level, the column read at that sample (same dataset, one
@@ -459,6 +464,9 @@ def fetch_environment(
         levels when the start's pH is a GLODAP column — so deep water is
         not given the start's deepest row. The added column is in
         ``env.data_sources``; the water density stays the start column's.
+        When Argo answers the SSP axis the column is the cast's own T/S:
+        the SSP is continued below the cast by WOA23, the absorption is not,
+        so below the cast the law holds its deepest row.
         Default ``False``: ``env.absorption`` is ``None``, lossless water.
     max_distance_km : float, optional
         Largest offset (km) between ``point`` (each waypoint, on a transect)
@@ -490,9 +498,10 @@ def fetch_environment(
         default (Argo 15, Copernicus 31).
     formula, resolution, timeout, verbose
         Forwarded to the sound-speed / bathymetry fetchers. ``formula`` is the
-        sound-speed equation, ``{'teos10', 'unesco', 'delgrosso', 'mackenzie'}``; ``resolution`` is the
-        WOA23 grid spacing in degrees, ``{'1.00', '0.25'}`` (``None``, the
-        default, is ``'1.00'``), and also selects the
+        sound-speed equation, ``{'teos10', 'unesco', 'delgrosso',
+        'mackenzie'}``; ``resolution`` is the WOA23 grid spacing in degrees,
+        ``{'1.00', '0.25'}`` (``None``, the default, is ``'1.00'``), and also
+        selects the
         grid the ``with_absorption`` T/S column is drawn from, so the SSP and the
         absorption come from one cell; ``timeout`` is the network timeout in
         seconds of each attempt of each request (a failed attempt may be
@@ -995,11 +1004,12 @@ def _seaice_surface_transect(_backend, start, end, *, date, n_points,
                              **_request):
     """A :data:`_SURFACE_CHAIN` transect fetch: the range-dependent NSIDC
     sea-ice surface along ``start`` → ``end``."""
-    from uacpy.data.seaice_local import sea_ice_surface_transect
-    return sea_ice_surface_transect(start, end, date=date, n_points=n_points,
-                                    max_points=max_points,
-                                    threshold=threshold,
-                                    max_distance_km=max_distance_km)
+    from uacpy.data.seaice_local import fetch_sea_ice_surface_transect
+    return fetch_sea_ice_surface_transect(start, end, date=date,
+                                          n_points=n_points,
+                                          max_points=max_points,
+                                          threshold=threshold,
+                                          max_distance_km=max_distance_km)
 
 
 #: The top-boundary sources: the cached NSIDC sea-ice climatology alone.
@@ -1113,8 +1123,8 @@ def _fetch_altimetry_axis(altimetry, altimetry_sources, site, transect_to,
 
 def _site_water_density(absorption):
     """The one water density (g/cm³) the decks carry for a fetched
-    absorption: IES-80 of the T/S row nearest the column's mid-depth;
-    ``None`` without a fetched Francois-Garrison law."""
+    absorption: IES-80 of the T/S row nearest the column's mid-depth
+    (uacpy guidance); ``None`` without a fetched Francois-Garrison law."""
     if not isinstance(absorption, FrancoisGarrison):
         return None
     column = absorption.profile_depths
@@ -1265,13 +1275,12 @@ def _fetch_absorption(point, *, date, ssp_source, ssp_backend, cache_only,
                 max_distance_km=max_distance_km, max_days=max_days,
                 timeout=timeout, verbose=verbose)
     depths, temp, sal, ts_src, ts_record = _ts_column(point, **read)
-    # GLODAP gives its pH column, (depth, pH) pairs on its own levels;
-    # Copernicus BGC one value, read at the T/S column's mid-depth.
     z_arr = np.asarray(depths, dtype=float)
-    ref_depth = mid_depth(z_arr) if z_arr.size else None
+    # GLODAP and Copernicus BGC both give their pH column, (depth, pH)
+    # pairs on their own levels.
     pH, ph_src = _fetch_ph(point, date=date, ssp_source=ssp_source,
                            cache_only=cache_only, timeout=timeout,
-                           verbose=verbose, reference_depth=ref_depth,
+                           verbose=verbose,
                            max_distance_km=max_distance_km, max_days=max_days,
                            ts_cell=getattr(ts_record, 'data_point', None))
     # GLODAP (pHtsinsitutp) and the Copernicus BGC ``ph`` field are on the
@@ -1429,11 +1438,11 @@ def _glodap_ph_column(point, *, max_distance_km, read_at=None):
 
 
 def _fetch_ph(point, *, date=None, ssp_source=None, cache_only=False,
-              timeout=120.0, verbose=False, reference_depth=None,
+              timeout=120.0, verbose=False,
               max_distance_km=None, max_days=None, ts_cell=None):
     """Representative seawater pH at ``point``, pH-source-aware and cache-first.
 
-    Returns ``(pH, source)``: one value, or GLODAP's column as ``(depth,
+    Returns ``(pH, source)``: one value, or the source's column as ``(depth,
     pH)`` pairs (an ``(N, 2)`` array on its finite levels; one value when it
     has a single level). On the Copernicus SSP branch (``ssp_source ==
     'copernicus'`` and not ``cache_only``) the time-varying BGC ``ph`` field is
@@ -1465,16 +1474,20 @@ def _fetch_ph(point, *, date=None, ssp_source=None, cache_only=False,
         return REFERENCE_PH, None
 
     if ssp_source == 'copernicus' and not cache_only and date is not None:
-        from uacpy.data.copernicus import fetch_ph_operational
+        from uacpy.data.copernicus import _ph_column_operational
         extra = {} if max_days is None else {'max_days': max_days}
         try:
-            pH = fetch_ph_operational(point, date=date, verbose=verbose,
-                                      reference_depth=reference_depth,
-                                      max_distance_km=max_distance_km,
-                                      **extra)
-            log_message('copernicus', f"pH {pH:.3f} from Copernicus BGC at "
-                        f"{lat:.3f}, {lon:.3f}", verbose=verbose)
-            return pH, 'copernicus_bgc'
+            z, ph = _ph_column_operational(point, date=date, verbose=verbose,
+                                           max_distance_km=max_distance_km,
+                                           **extra)
+            z_u, first = np.unique(z, return_index=True)
+            pairs = np.column_stack([z_u, ph[first]])
+            log_message('copernicus', f"pH {pairs[:, 1].min():.3f}-"
+                        f"{pairs[:, 1].max():.3f} over {len(pairs)} levels "
+                        f"from Copernicus BGC at {lat:.3f}, {lon:.3f}",
+                        verbose=verbose)
+            return ((float(pairs[0, 1]) if len(pairs) == 1 else pairs),
+                    'copernicus_bgc')
         except (DataFetchError, ConfigurationError) as exc:
             failures.append(f"Copernicus BGC: {exc.message}")  # then GLODAP
     try:
@@ -1633,7 +1646,7 @@ _BOTTOM_PROVIDERS = (
     # A measured sample beats a modelled or interpolated map, so the
     # grain-size database sits directly behind EMODnet's polygons in 'auto'
     # too, not only in 'local': at 36 N 75 W it answers with a sand sample
-    # 124 km away (rho*c 3608) where the pelagic rule gives ooze (2245).
+    # 124 km away (rho*c 3760) where the pelagic rule gives ooze (2285).
     _BottomProvider('grainsize', _grainsize_pair, in_auto=True,
                     accepts_grain_size_model=True),
     _BottomProvider('crust1', _crust1_pair),
@@ -1730,12 +1743,14 @@ def _check_source_options(order, source_options, *, transect, who):
     source that answers."""
     import inspect
     for key in source_options:
+        # A keyword that is a parameter of the public fetcher binds to it, so
+        # one arriving here is one the fetcher sets itself (cache_only, a
+        # point fetch's n_points).
         if key in _SUPPLIED_BOTTOM_KEYWORDS:
             raise ConfigurationError(
                 f"{who}: {key!r} is set by {who} itself, not passed "
                 f"through as a source option.",
-                remediation=f"Pass {key}= through {who}'s own parameter, "
-                            f"where it has one.")
+                remediation=f"Drop {key}=: {who} sets it itself.")
     for name in order:
         provider = _BOTTOM_BY_ID[name]
         variants = (((True,), (False,)) if provider.has_cached_variant
@@ -1772,8 +1787,9 @@ def _fetch_bottom(order, *args, transect, cache_only=False,
     Cache-first within each source (EMODnet tries its local polygons before the
     live WFS); ``cache_only`` keeps only cached backends. ``args``/``kwargs``
     are forwarded; ``max_distance_km`` reaches every source, each refusing a
-    data point farther than it from the point (the offset rule). ``depth`` is the water depth already fetched for this site, handed
-    to the depth-driven sources (``accepts_depth``) so they classify off the
+    data point farther than it from the point (the offset rule). ``depth``
+    is the water depth already fetched for this site, handed to the
+    depth-driven sources (``accepts_depth``) so they classify off the
     same bathymetry the hamilton_fit uses rather than re-fetching their own.
     ``model`` names the grain-size relations and reaches the sources that
     convert a grain size (``accepts_grain_size_model``) — CRUST1.0 carries
@@ -1818,7 +1834,9 @@ def _taken_by(fn, kwargs):
     """``kwargs`` restricted to the keywords ``fn`` takes (all of them when
     it takes ``**kwargs``); a transect sampled from a point fetcher
     (:func:`~uacpy.data.sediment.transect_fetcher`) takes its own named
-    ones and whatever its point fetcher takes."""
+    ones and whatever its point fetcher takes. test_data_environment pins
+    the keywords each provider's fetchers receive, so a fetcher that renames
+    one fails there rather than dropping out of the call unseen."""
     import inspect
     names = set(inspect.signature(fn).parameters)
     reader = getattr(fn, 'point_fetcher', fn)
@@ -1831,9 +1849,10 @@ def _taken_by(fn, kwargs):
 
 def _fetch_bottom_per_waypoint(order, start, end, *, cache_only,
                                max_distance_km, depth, model, hamilton_fit,
-                               water_sound_speed=None, n_points=None,
-                               max_points=None, source_options=None,
-                               who='fetch_environment', **kwargs):
+                               water_sound_speed=None, water_density=None,
+                               n_points=None, max_points=None,
+                               source_options=None, who='fetch_environment',
+                               **kwargs):
     """Range-dependent bottom from a source chain, resolved at each waypoint.
 
     Every waypoint asks the chain in order and takes the first source that
@@ -1861,6 +1880,8 @@ def _fetch_bottom_per_waypoint(order, start, end, *, cache_only,
             model=model, hamilton_fit=hamilton_fit,
             water_sound_speed=water_sound_speed_at(water_sound_speed,
                                                    lat, lon),
+            water_density=(water_density(lat, lon) if callable(water_density)
+                           else water_density),
             source_options=source_options, who=who, **kwargs)
         if name not in used:
             used.append(name)
@@ -1892,6 +1913,7 @@ def fetch_bottom(
     model: Optional[str] = None,
     hamilton_fit: Optional[str] = None,
     water_sound_speed: Optional[float] = None,
+    water_density: Optional[float] = None,
     depth: Optional[float] = None,
     roughness: float = 0.0,
     max_distance_km: Optional[float] = None,
@@ -1913,12 +1935,15 @@ def fetch_bottom(
         ``'mars'``, ``'graw'``, ``'crust1'``, ``'pelagic'`` — or a sequence of
         them tried in order. The same values ``fetch_environment``'s
         ``bottom_sources=`` takes, resolved the same way.
-    model, hamilton_fit, water_sound_speed
+    model, hamilton_fit, water_sound_speed, water_density
         The grain-size relations (``None``: :data:`~uacpy.core.sediment.DEFAULT_GRAIN_SIZE_MODEL`,
-        ``'hamilton'``), Hamilton & Bachman fit and in-situ water
-        sound speed (m/s) at the seabed, for every source that converts a
-        grain size (see :func:`uacpy.core.sediment.grain_size_to_geoacoustics`);
-        ``'crust1'`` carries measured layer properties, so any of the three
+        ``'hamilton'``), Hamilton & Bachman fit, and the in-situ water
+        sound speed (m/s) and density (g/cm³) at the seabed the ratios are
+        carried against (``None``: the package's one water, 1500 m/s and
+        1.027 g/cm³; a deck's site water is ``env.water_density``), for
+        every source that converts
+        a grain size (see :func:`uacpy.core.sediment.grain_size_to_geoacoustics`);
+        ``'crust1'`` carries measured layer properties, so any of the four
         set when it answers gives a ``FallbackWarning`` that it was not used.
     depth : float, optional
         Water depth (m) for the depth-driven ``'pelagic'`` source; fetched
@@ -1951,7 +1976,12 @@ def fetch_bottom(
     Raises
     ------
     DataFetchError
-        No source in the chain covers the point.
+        No source in the chain covers the point, or GEBCO puts it on land.
+        Without ``depth=`` that is judged by the GEBCO elevation at
+        ``point``: the installed GEBCO grid, else one request to the public
+        OpenTopoData host (throttled to 1 request/s, 1000 requests/day;
+        offline, a quick retry and a ``FallbackWarning`` that the check was
+        skipped); a cache-only ``source`` never asks the live host.
     ConfigurationError
         An unknown source, or no source whose cache is installed.
     """
@@ -1968,11 +1998,12 @@ def fetch_bottom(
         order, as_coordinate(point), transect=False, cache_only=cache_only,
         max_distance_km=max_distance_km, depth=depth, model=model,
         hamilton_fit=hamilton_fit, water_sound_speed=water_sound_speed,
-        roughness=roughness, timeout=timeout, verbose=verbose,
-        source_options=source_options, who='fetch_bottom')
+        water_density=water_density, roughness=roughness, timeout=timeout,
+        verbose=verbose, source_options=source_options, who='fetch_bottom')
     _unused_bottom_settings_notices(
         bottom, 'fetch_bottom', water_sound_speed=water_sound_speed,
-        model=given_model, hamilton_fit=hamilton_fit, depth=depth)
+        water_density=water_density, model=given_model,
+        hamilton_fit=hamilton_fit, depth=depth)
     return bottom
 
 
@@ -1988,6 +2019,7 @@ def fetch_bottom_transect(
     model: Optional[str] = None,
     hamilton_fit: Optional[str] = None,
     water_sound_speed=None,
+    water_density=None,
     depth=None,
     roughness: float = 0.0,
     max_distance_km: Optional[float] = None,
@@ -2003,8 +2035,9 @@ def fetch_bottom_transect(
     cover from the nearest covered one, with a warning. ``n_points`` is the
     waypoint count, used as given, or ``'auto'`` to probe ``max_points``
     waypoints and keep those bracketing each change of seabed.
-    ``water_sound_speed`` and ``depth`` also take ``(lat, lon) -> value``
-    callables, so each column scales to the water over its own seafloor. The
+    ``water_sound_speed``, ``water_density`` and ``depth`` also take
+    ``(lat, lon) -> value`` callables, so each column scales to the water
+    over its own seafloor. The
     remaining parameters are :func:`fetch_bottom`'s, ``**source_options``
     included.
 
@@ -2025,7 +2058,7 @@ def fetch_bottom_transect(
     model, hamilton_fit : optional
         The grain-size relations and their Hamilton & Bachman fit, as on
         :func:`fetch_bottom`.
-    water_sound_speed, depth : float or callable, optional
+    water_sound_speed, water_density, depth : float or callable, optional
         As on :func:`fetch_bottom`, or ``(lat, lon) -> value`` callables
         evaluated per column.
     roughness : float, optional
@@ -2055,13 +2088,14 @@ def fetch_bottom_transect(
         order, as_coordinate(start), as_coordinate(end), transect=True,
         cache_only=cache_only, max_distance_km=max_distance_km, depth=depth,
         model=model, hamilton_fit=hamilton_fit,
-        water_sound_speed=water_sound_speed, roughness=roughness,
-        n_points=n_points, max_points=max_points, timeout=timeout,
-        verbose=verbose, source_options=source_options,
+        water_sound_speed=water_sound_speed, water_density=water_density,
+        roughness=roughness, n_points=n_points, max_points=max_points,
+        timeout=timeout, verbose=verbose, source_options=source_options,
         who='fetch_bottom_transect')
     _unused_bottom_settings_notices(
         bottom, 'fetch_bottom_transect', water_sound_speed=water_sound_speed,
-        model=given_model, hamilton_fit=hamilton_fit, depth=depth)
+        water_density=water_density, model=given_model,
+        hamilton_fit=hamilton_fit, depth=depth)
     return bottom
 
 
@@ -2086,10 +2120,12 @@ def _converts_a_grain_size(bottom):
 
 
 def _unused_bottom_settings_notices(bottom, who, *, water_sound_speed,
-                                    model, hamilton_fit, depth):
+                                    water_density, model, hamilton_fit,
+                                    depth):
     """A ``FallbackWarning`` for each setting the caller gave that the
     answering sources do not read: the grain-size conversion's
-    ``water_sound_speed``, ``model`` and ``hamilton_fit`` when none of them
+    ``water_sound_speed``, ``water_density``, ``model`` and
+    ``hamilton_fit`` when none of them
     converts a grain size, ``depth`` when none is depth-driven (a given depth
     still stands in for the dry-point lookup)."""
     ids = _answering_ids(bottom)
@@ -2100,6 +2136,7 @@ def _unused_bottom_settings_notices(bottom, who, *, water_sound_speed,
                f"properties rather than converting a grain size. Drop the "
                f"argument, or choose a source that converts a grain size")
         unused += [('water_sound_speed', water_sound_speed, why),
+                   ('water_density', water_density, why),
                    ('model', model, why), ('hamilton_fit', hamilton_fit, why)]
     if not any(_BOTTOM_BY_ID[i].accepts_depth for i in ids):
         unused.append(('depth', depth,
@@ -2200,7 +2237,7 @@ def _resolve_bottom(bottom, *, water_sound_speed=None, water_density=None,
                     model=DEFAULT_GRAIN_SIZE_MODEL, hamilton_fit=None):
     """The ``bottom=`` literal as a seabed: a ready ``BoundaryProperties``,
     ``SeabedColumn`` or ``Bottom`` passes unchanged with its own provenance
-    (``Environment`` coerces it), a class name takes its fluid preset (as
+    (``Environment`` coerces it), a class name takes its preset (as
     ``Environment`` reads a name) and a ϕ float goes through the grain-size
     relations."""
     _check_bottom_literal(bottom)

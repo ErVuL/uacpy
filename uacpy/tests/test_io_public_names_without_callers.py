@@ -12,7 +12,7 @@ and FIELD3D file layer. **They are deliberately retained for planned 3-D
 support and are not dead code.** They are unreachable from the 2-D public
 API *by design*: no uacpy model runs ``bellhop3d`` or ``field3d`` yet
 (Bellhop's RunType position 6 is hardwired to the 2-D blank and
-``Bellhop(dimensionality='3D')`` raises), so a call-graph sweep finds no
+``Bellhop(dimension='3D')`` raises), so a call-graph sweep finds no
 caller and never will until 3-D is wired up. Zero callers is the expected
 state, not evidence of rot: they are the foundation the 3-D work starts
 from, and the 2-D entry points that refuse 3-D input name them in their own
@@ -61,8 +61,7 @@ from uacpy.io.modes_reader import (
     read_modes,
 )
 from uacpy.io.oalib_reader import (
-    _parse_flp3d, read_arr_file, read_flp3d, read_ray_file, read_shd_asc,
-    read_ssp_3d,
+    read_arr_file, read_flp3d, read_ray_file, read_shd_asc, read_ssp_3d,
 )
 from uacpy.io.oalib_writer import write_field3dflp
 from uacpy.io.ramsurf_reader import read_tl_line
@@ -128,9 +127,8 @@ class TestEveryRestoredNameIsPublic:
     def test_the_three_d_docstring_says_it_is_retained_on_purpose(self, name):
         """The reason lives beside the code, not only in this test.
 
-        An auditor reads the function before the test suite, so the
-        "retained for planned 3-D support" statement has to survive in the
-        docstring for the next sweep to meet it there.
+        A reader meets the function before the test suite, so the
+        "retained for planned 3-D support" statement is in the docstring.
         """
         doc = inspect.getdoc(getattr(io_package, name))
         assert 'not dead code' in doc, (
@@ -328,14 +326,14 @@ class TestTheFieldParameterDecksAreRecords:
     def test_the_3d_deck(self, tmp_path):
         from uacpy.io import Flp3dFile
         deck = read_flp3d(_AT_3D_DECK)
-        parsed = _parse_flp3d(_AT_3D_DECK)
         assert type(deck) is Flp3dFile
-        assert deck.method == parsed['method'] == 'STD'
-        assert deck.n_modes == parsed['M_limit'] == 60
-        assert deck.node_mode_files == tuple(parsed['nodes']['mode_file'])
-        assert np.array_equal(deck.elements, parsed['elements'])
-        assert np.array_equal(deck.bearings_deg, parsed['pos']['r']['theta'])
-        assert np.array_equal(deck.source_x, parsed['pos']['s']['x'])
+        assert deck.method == 'STD'
+        assert deck.n_modes == 60
+        assert isinstance(deck.node_mode_files, tuple)
+        assert len(deck.node_mode_files) == 397
+        assert deck.elements.shape == (727, 3)
+        assert deck.bearings_deg.size == 181
+        assert deck.source_x[0] == pytest.approx(333000.0)
 
 
 class TestThreeDFieldParameterDeck:
@@ -360,24 +358,24 @@ class TestThreeDFieldParameterDeck:
         path = tmp_path / 'lant.flp'
         write_field3dflp(path, 'STDFM', **self.FLAT, bathy=self.BATHY,
                          **kwargs)
-        return _parse_flp3d(path)
+        return read_flp3d(path)
 
     def test_a_written_deck_reads_back_with_every_axis_intact(self, tmp_path):
         deck = self._deck(tmp_path, title='RT', n_modes=60)
-        assert deck['title'] == 'RT'
-        assert deck['M_limit'] == 60
-        assert np.allclose(deck['pos']['s']['x'], self.POS['s']['x'])
-        assert np.allclose(deck['pos']['s']['y'], self.POS['s']['y'])
-        assert np.allclose(deck['pos']['s']['z'], self.POS['s']['z'])
-        assert np.allclose(deck['pos']['r']['z'], self.POS['r']['z'])
-        assert np.allclose(deck['pos']['r']['r'], self.POS['r']['r'])
-        assert np.allclose(deck['pos']['r']['theta'], self.POS['r']['theta'])
+        assert deck.title == 'RT'
+        assert deck.n_modes == 60
+        assert np.allclose(deck.source_x, self.POS['s']['x'])
+        assert np.allclose(deck.source_y, self.POS['s']['y'])
+        assert np.allclose(deck.source_depths, self.POS['s']['z'])
+        assert np.allclose(deck.receiver_depths, self.POS['r']['z'])
+        assert np.allclose(deck.receiver_ranges, self.POS['r']['r'])
+        assert np.allclose(deck.bearings_deg, self.POS['r']['theta'])
 
     def test_the_node_table_carries_every_grid_point_in_metres(self, tmp_path):
         deck = self._deck(tmp_path)
-        assert np.allclose(deck['nodes']['x'], np.tile(self.BATHY['X'], 3))
-        assert np.allclose(deck['nodes']['y'], np.repeat(self.BATHY['Y'], 4))
-        assert len(deck['nodes']['mode_file']) == 12
+        assert np.allclose(deck.node_x, np.tile(self.BATHY['X'], 3))
+        assert np.allclose(deck.node_y, np.repeat(self.BATHY['Y'], 4))
+        assert len(deck.node_mode_files) == 12
 
     def test_element_node_indices_start_at_one(self, tmp_path):
         """``field3d.f90:207`` reads them into a Fortran array indexed from 1
@@ -387,16 +385,16 @@ class TestThreeDFieldParameterDeck:
         shipped deck ``tests/3DAtlantic/lant.flp`` numbers its 397 nodes
         1..397."""
         deck = self._deck(tmp_path)
-        assert deck['elements'].shape == (12, 3)
-        assert deck['elements'].min() == 1
-        assert deck['elements'].max() == len(deck['nodes']['mode_file'])
+        assert deck.elements.shape == (12, 3)
+        assert deck.elements.min() == 1
+        assert deck.elements.max() == len(deck.node_mode_files)
 
     def test_a_dry_node_gets_the_dummy_mode_file(self, tmp_path):
         bathy = dict(self.BATHY, depth=self.BATHY['depth'].copy())
         bathy['depth'][0, 0] = 0.0
         path = tmp_path / 'dry.flp'
         write_field3dflp(path, 'STDFM', **self.FLAT, bathy=bathy)
-        assert _parse_flp3d(path)['nodes']['mode_file'][0] == 'DUMMY'
+        assert read_flp3d(path).node_mode_files[0] == 'DUMMY'
 
     def test_an_explicit_suffix_is_kept(self, tmp_path):
         """``.flp`` is appended only when the path has none — the convention
@@ -417,10 +415,10 @@ class TestThreeDFieldParameterDeck:
         the third letter of ``'STD'`` — named nothing."""
         path = tmp_path / 'opt.flp'
         write_field3dflp(path, 'STDT  *', **self.FLAT, bathy=self.BATHY)
-        deck = _parse_flp3d(path)
-        assert deck['method'] == 'STD'
-        assert deck['tesselation_check'] is True
-        assert deck['sbp_flag'] == '*'
+        deck = read_flp3d(path)
+        assert deck.method == 'STD'
+        assert deck.tesselation_check is True
+        assert deck.sbp_flag == '*'
 
     def test_an_apostrophe_in_the_title_is_sanitized_not_truncated(self,
                                                                    tmp_path):
@@ -436,14 +434,14 @@ class TestThreeDFieldParameterDeck:
         Fortran ``''`` escape.
         """
         deck = self._deck(tmp_path, title="O'Brien ridge")
-        assert deck['title'] == 'OBrien ridge'
+        assert deck.title == 'OBrien ridge'
 
     def test_an_empty_title_becomes_the_shared_default(self, tmp_path):
         """``sanitize_title`` maps a blank name to ``unnamed``, which is
         what every other uacpy deck writes; the raw interpolation wrote an
         empty literal instead."""
         deck = self._deck(tmp_path)
-        assert deck['title'] == 'unnamed'
+        assert deck.title == 'unnamed'
 
     def test_a_mode_file_name_containing_a_space_survives(self, tmp_path):
         """``field3d.f90:192`` READs the node record list-directed.
@@ -455,14 +453,14 @@ class TestThreeDFieldParameterDeck:
         called ``my``.
         """
         deck = self._deck(tmp_path, mod_file_pattern="'my modes'")
-        assert deck['nodes']['mode_file'][0] == 'my modes'
-        assert set(deck['nodes']['mode_file']) == {'my modes'}
+        assert deck.node_mode_files[0] == 'my modes'
+        assert set(deck.node_mode_files) == {'my modes'}
 
     def test_a_quoted_mode_file_name_comes_back_undelimited(self, tmp_path):
         """The quote-aware split keeps the literal whole; the value handed
         back is still the undelimited name, as ``DUMMY`` already was."""
         deck = self._deck(tmp_path, mod_file_pattern="'lant'")
-        assert deck['nodes']['mode_file'][0] == 'lant'
+        assert deck.node_mode_files[0] == 'lant'
 
     def test_an_apostrophe_in_the_option_word_cannot_close_it(self, tmp_path):
         """``field3d.f90:166`` READs Option the same way, into
@@ -471,9 +469,9 @@ class TestThreeDFieldParameterDeck:
         flags live in."""
         path = tmp_path / 'opt2.flp'
         write_field3dflp(path, "ST'D", **self.FLAT, bathy=self.BATHY)
-        deck = _parse_flp3d(path)
-        assert deck['opt'] == 'STD'
-        assert deck['method'] == 'STD'
+        deck = read_flp3d(path)
+        assert deck.option == 'STD'
+        assert deck.method == 'STD'
 
     def test_a_grid_too_small_to_triangulate_is_refused(self, tmp_path):
         with pytest.raises(ConfigurationError, match='2 x 2'):
@@ -489,20 +487,20 @@ class TestThreeDFieldParameterDeck:
         loads it. The pre-deletion reader read the records in a different
         order entirely — source x as profile ranges, source y as bearings —
         and could not parse this file at all."""
-        deck = _parse_flp3d(_AT_3D_DECK)
-        assert deck['method'] == 'STD'
-        assert deck['M_limit'] == 60
-        assert len(deck['nodes']['mode_file']) == 397
-        assert deck['elements'].shape == (727, 3)
-        assert deck['elements'].min() == 1
-        assert deck['elements'].max() == 397
+        deck = read_flp3d(_AT_3D_DECK)
+        assert deck.method == 'STD'
+        assert deck.n_modes == 60
+        assert len(deck.node_mode_files) == 397
+        assert deck.elements.shape == (727, 3)
+        assert deck.elements.min() == 1
+        assert deck.elements.max() == 397
         # 333 km / 315 km source, read through ReadVector's km -> m scaling.
-        assert deck['pos']['s']['x'][0] == pytest.approx(333000.0)
-        assert deck['pos']['s']['y'][0] == pytest.approx(315000.0)
+        assert deck.source_x[0] == pytest.approx(333000.0)
+        assert deck.source_y[0] == pytest.approx(315000.0)
         # '0.0 275.0 /' under a count of 1001, SubTab-expanded.
-        assert deck['pos']['r']['r'].size == 1001
-        assert deck['pos']['r']['r'][-1] == pytest.approx(275000.0)
-        assert deck['pos']['r']['theta'].size == 181
+        assert deck.receiver_ranges.size == 1001
+        assert deck.receiver_ranges[-1] == pytest.approx(275000.0)
+        assert deck.bearings_deg.size == 181
 
 
 class TestTheTwoDGuardsNameTheThreeDFunctions:
@@ -518,7 +516,7 @@ class TestTheTwoDGuardsNameTheThreeDFunctions:
                            match='3-D arrivals format') as excinfo:
             read_arr_file(path)
         message = str(excinfo.value)
-        assert 'not yet available' in message
+        assert "Bellhop(dimension='3D') is refused" in message
         assert 'read_boundary_3d' in message and 'read_flp3d' in message
 
     def test_the_ray_guard_names_them(self, tmp_path):
@@ -529,17 +527,16 @@ class TestTheTwoDGuardsNameTheThreeDFunctions:
                 match="declares coordinate system 'xyz'") as excinfo:
             read_ray_file(path)
         message = str(excinfo.value)
-        assert 'not yet available' in message
+        assert "Bellhop(dimension='3D') is refused" in message
         assert 'read_boundary_3d' in message and 'read_ssp_3d' in message
 
-    def test_the_bellhop_dimensionality_guard_names_them(self):
+    def test_the_bellhop_dimension_guard_names_them(self):
         from uacpy.models.bellhop import Bellhop
         with pytest.raises(
                 UnsupportedFeatureError,
-                match="does not support: dimensionality='3D'") as excinfo:
-            Bellhop(dimensionality='3D')
+                match="does not support: dimension='3D'") as excinfo:
+            Bellhop(dimension='3D')
         message = str(excinfo.value)
-        assert 'not yet available' in message
         assert 'write_bty_3d' in message and 'write_field3dflp' in message
 
 
@@ -651,7 +648,8 @@ class TestAsciiModeFile:
 
     def test_the_header_and_axes_are_read(self, tmp_path):
         modes = _read_modes_asc_payload(_write_lines(tmp_path / 'h.moa', self.DECK))
-        assert modes['pltitl'] == 'KRAKEN PEKERIS'
+        assert modes['title'] == 'KRAKEN PEKERIS'
+        assert 'pltitl' not in modes
         assert modes['freq'] == 100.0
         assert (modes['Nmedia'], modes['ntot'], modes['nmat']) == (1, 3, 3)
         assert np.array_equal(modes['z'], [0.0, 50.0, 100.0])
@@ -720,8 +718,7 @@ class TestElasticComponentExtraction:
 
     def test_an_acoustic_mode_set_comes_back_unchanged(self):
         """Without KRAKEL, ``Mater`` never holds ``'ELASTIC'`` and this is a
-        copy of ``phi`` — which is exactly why a call-graph audit saw nothing
-        worth keeping. The elastic case below is the capability."""
+        copy of ``phi``; the elastic case below is the capability."""
         phi = np.arange(12.0).reshape(6, 2)
         modes = {'phi': phi, 'z': np.zeros(6), 'Nmedia': 1,
                  'Mater': ['ACOUSTIC']}

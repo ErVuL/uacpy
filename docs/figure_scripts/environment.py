@@ -117,22 +117,17 @@ def ssp_shapes():
     munk = uacpy.SoundSpeedProfile.from_munk(5000.0)
 
     fig, (ax_s, ax_d) = plt.subplots(1, 2, figsize=(9.0, 5.0))
-    for label, ssp in shallow.items():
-        ax_s.plot(ssp.sound_speed[:, 0], ssp.depths, linewidth=1.6, label=label)
-    ax_s.set_title('Shallow water (0–200 m)', fontweight='bold', fontsize=11)
+    for i, (label, ssp) in enumerate(shallow.items()):
+        ssp.plot(ax=ax_s, label=label, color=f'C{i}', linewidth=1.6,
+                 title='Shallow water (0–200 m)')
     ax_s.legend(fontsize=8, loc='lower right')
 
-    ax_d.plot(munk.sound_speed[:, 0], munk.depths, color='C4', linewidth=1.6,
-              label='Munk (axis 1300 m)')
+    munk.plot(ax=ax_d, color='C4', linewidth=1.6, label='Munk (axis 1300 m)',
+              title='Deep water (0–5000 m)')
     ax_d.axhline(1300.0, color='gray', linestyle='--', linewidth=0.9)
-    ax_d.set_title('Deep water (0–5000 m)', fontweight='bold', fontsize=11)
     ax_d.legend(fontsize=8, loc='lower left')
-
     for ax in (ax_s, ax_d):
-        ax.set_xlabel('Sound speed (m/s)')
-        ax.set_ylabel('Depth (m)')
-        ax.grid(True, alpha=0.3)
-        ax.invert_yaxis()
+        ax.title.set(fontweight='bold', fontsize=11)
     fig.suptitle('SoundSpeedProfile — canonical shapes',
                  fontweight='bold', fontsize=13)
     fig.tight_layout()
@@ -272,8 +267,7 @@ def collapse():
     # Scooter is a stratified solver: the bathymetry, the bottom's range axis
     # and the sea surface all go, but the layer stack survives intact.
     scooter_view = env.copy()
-    scooter_view.bathymetry = uacpy.Bathymetry.coerce(
-        env.bathymetry.collapse_range('max'))
+    scooter_view.bathymetry = env.bathymetry.collapse_range('max')
     scooter_view.bottom = env.bottom.collapse_range('median')
     scooter_view.altimetry = None
 

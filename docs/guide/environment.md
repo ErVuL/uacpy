@@ -27,7 +27,7 @@ aspect of the ocean:
 |---|---|---|---|
 | `bathymetry` | `Bathymetry` | seafloor depth vs range | **required** |
 | `ssp` | `SoundSpeedProfile` | water sound speed `c(z)` or `c(z, r)` | isovelocity 1500 m/s |
-| `bottom` | `Bottom` | seabed acoustic properties | 1600 m/s / 1.5 g/cm³ / 0.5 dB/λ half-space (uacpy guidance) |
+| `bottom` | `Bottom` | seabed acoustic properties | 1600 m/s / 1.5 g/cm³ / 0.5 dB/λ half-space (Jensen's 1984 downslope wedge, Etter §5.3.3.2; its density ratio 1.5 stored as 1.5 g/cm³) |
 | `surface` | `Surface` | top-boundary acoustic properties | vacuum (pressure release) |
 | `altimetry` | `Altimetry` or `None` | sea-surface **shape** vs range | `None` (flat, z = 0) |
 | `absorption` | `Absorption`, `AbsorptionCoefficient` or `None` | water-column volume attenuation | `None` |
@@ -147,6 +147,7 @@ uacpy.Environment(bathymetry=100.0, ssp=[(0, 1500), (200, 1480)]).depth
 | `env.bathymetry.varies_with_range` | do the depths change with range? |
 | `env.bottom.is_layered` | are there sediment layers? |
 | `env.bottom.is_elastic` / `env.surface.is_elastic` | is there shear? |
+| `env.without_shear()` | a copy with every shear speed and shear attenuation 0 (seabed and surface) |
 | `env.copy()` | deep copy — every carrier duplicated |
 
 `ssp.sound_speed_at` interpolates linearly unless you pass `method=`, whatever
@@ -175,10 +176,12 @@ the provenance is written by source id (`'gebco'`, `'woa23'`, …) with the fetc
 actual date and point, and restored from the catalogue. The NetCDF file has one
 group per carrier — `bathymetry`, `ssp`, `altimetry`, `bottom`, `surface`,
 `absorption` — each the carrier's `to_xarray()`: the gridded values (the sound
-speed on `(depth, range)`, the seafloor depth and the surface height on
-`range`, α on `(depth, frequency)`) as variables with CF `units`, every other
-field as JSON in the group's `uacpy_fields` attribute. It needs a NetCDF engine
-that writes groups (netCDF4 or h5netcdf, through the `uacpy[xarray]` extra).
+speed on `(depth, range)`, on `depth` alone for a range-independent profile;
+the seafloor depth and the surface height on `range`; α on `(depth,
+frequency)`) as variables with CF `units`, every other field as JSON in the
+group's `uacpy_fields` attribute. It needs xarray (the
+`uacpy[xarray]` extra) and a NetCDF engine that writes groups: netCDF4, which
+is installed with uacpy, or h5netcdf when it is installed.
 
 Every carrier has the same calls on its own: `to_dict()` / `from_dict()`,
 `to_xarray()` / `from_xarray()` and `to_netcdf(path)` / `from_netcdf(path)`
@@ -209,8 +212,8 @@ thing: **sign convention**.
 ```python
 bathy = uacpy.Bathymetry.coerce([(0.0, 100.0), (5000.0, 200.0)])
 
-bathy.at(range=2500.0)     # 100.0  — nearest stored node, never fabricates
-bathy.eval(range=2500.0)   # 150.0  — linear interpolation
+bathy.at(range=2000.0)     # 100.0  — nearest stored node, never fabricates
+bathy.eval(range=2000.0)   # 140.0  — linear interpolation
 bathy.isel(range=-1)       # 200.0  — positional
 bathy.depth                # 200.0  — the deepest point
 bathy.range_max            # 5000.0
@@ -341,10 +344,9 @@ This split matters and is easy to trip over:
   Acoustics Toolbox's `'A'` profile is a fixed Munk curve that ignores
   `env.ssp` (`misc/munk.f90`).
 
-`kind` is informational metadata with exactly one exception:
-`kind='isovelocity'` forces constant interpolation, because any connection
-scheme over constant data is constant anyway. Every other value leaves the
-choice to the model.
+`kind` is informational metadata: the model's `interp_ssp` decides how the
+samples connect, and over an isovelocity profile every scheme gives the same
+constant speed.
 
 `interp_ssp=None` (the default on Bellhop, Kraken, Scooter, SPARC and Bounce,
 the models that have it) resolves to `'quad'` on Bellhop when the environment
@@ -389,7 +391,7 @@ profiles:
 ssp.at(depth=50.0, range=10_000.0)   # nearest sample on both axes
 ssp.eval(depth=50.0, range=10_000.0) # interpolated, method='linear'|'nearest'|'cubic'
 ssp.isel(depth=0, range=-1)          # positional
-ssp.collapse_range('mean')           # 2-D → 1-D: 'r0' | 'rmax' | 'mean' | 'median'
+ssp.collapse_range()                 # 2-D → 1-D: 'mean' (default, as the engines) | 'r0' | 'rmax' | 'median'
 
 ssp.at(depth=50.0)                   # ConfigurationError on a 2-D profile
 ```
@@ -498,7 +500,9 @@ returns the names, `get_material(name)` a copy of the dict. `ϕ` is the mean
 Wentworth grain size, undefined for consolidated rocks. Rows `clay` … `basalt`
 are Jensen, Kuperman, Porter & Schmidt Table 1.3; `granite` has no row there and
 is Ainslie, *Principles of Sonar Performance Modelling* (2010), Table 4.20
-instead — two sources, each row the one named for it, never a blend. The `c_s`
+instead; the `ϕ` column is Hamilton & Bachman (1982) Table I for clay, silt and
+sand and APL-UW TR 9407 Table 2 ("Sandy Gravel") for gravel — four sources,
+each value the one named for it, never a blend. The `c_s`
 of silt, sand and gravel is Table 1.3's depth-dependent law (its footnotes:
 `c_s = 80 z̄^0.3`, `110 z̄^0.3`, `180 z̄^0.3`) evaluated at `z̄ = 1`; ten
 depth units down the same law gives about twice that, so pass an explicit
@@ -514,10 +518,18 @@ uacpy.SeabedColumn.from_presets(layers=[('sand', 10.0), ('silt', 25.0)],
                                 halfspace='limestone')          # a stack
 ```
 
-All three are **fluid by default** — the preset's shear properties are dropped
-so the result works in every model. Pass `elastic=True` to keep them. Any extra
-keyword overrides a preset field for site-specific tuning, and layer entries may
-be `(name, thickness, overrides)` triples.
+All three **keep the preset's shear properties** by default, and so does
+`Environment(bottom='sand')`. Jensen et al., *Computational Ocean Acoustics*
+§1.6: sediments "are often modeled as fluids … This is often a good
+approximation since the rigidity (and hence the shear speed) of the sediment is
+usually considerably less than that of a solid, such as rock. In the latter
+case, which applies to the ocean basement …, the medium must be modeled as
+elastic". Pass `elastic=False` for the fluid seabed (the shear dropped), or
+take the fluid copy of a whole environment at run time with
+`env.without_shear()` — every shear speed and shear attenuation set to 0, in
+the seabed and in an elastic surface alike — to see what the shear changes on
+one engine. Any extra keyword overrides a preset field for site-specific
+tuning, and layer entries may be `(name, thickness, overrides)` triples.
 
 Two other routes to a half-space: `BoundaryProperties.from_grain_size(phi)`
 converts a Wentworth ϕ to explicit `c_p` / `ρ` / `α` via Hamilton (default) or
@@ -656,14 +668,14 @@ feeds an `Environment`: they are calculators, not carriers. Note also that
 `bubble_surface_loss` returns a per-bounce amplitude multiplier in `(0, 1]`,
 at a grazing angle in degrees (`grazing_deg`) like `bottom_loss_curve`.
 
-`uacpy.acoustics.critical_angle(sound_speed, water_sound_speed=1500.0)` is the
+`uacpy.acoustics.critical_angle_deg(sound_speed, water_sound_speed=1500.0)` is the
 companion scalar — **seabed speed first**, named `sound_speed` as on
 `reflection_coeff` — returning the grazing angle
 `arccos(water_sound_speed/sound_speed)` in degrees below which a faster seabed totally
 reflects, and `nan` when the seabed is the slower of the two so there is no
-critical angle to report (`critical_angle(1800, 1500)` is 33.6°;
-`critical_angle(1500, 1800)` is `nan`). It is the same ratio-of-speeds angle as
-`Modes.grazing_angles`, seen from the boundary instead of from a mode — that
+critical angle to report (`critical_angle_deg(1800, 1500)` is 33.6°;
+`critical_angle_deg(1500, 1800)` is `nan`). It is the same ratio-of-speeds angle as
+`Modes.grazing_angles_deg`, seen from the boundary instead of from a mode — that
 one is vectorised over modes and returns `nan` per mode, which is why the two
 are separate.
 
@@ -753,7 +765,7 @@ the law again). The formulas under them take and return plain arrays in
 dB/km, named `absorption_<model>` like `sound_speed_mackenzie` —
 `uacpy.acoustics.absorption_thorp(frequency, depth=None)`,
 `uacpy.acoustics.absorption_francois_garrison(frequency, temperature=10.0,
-salinity=35.0, pH=8.0, depth=None)` and
+salinity=35.0, pH=8.0, *, depth=None)` and
 `uacpy.acoustics.absorption_biological(frequency, f0, Q, a0)`, one
 biological layer's resonance.
 
@@ -765,8 +777,9 @@ Reading the curves:
   which does not overtake the magnesium-sulphate term until ~380 kHz.
   Frequency only, no parameters to get wrong, which is why it is the usual
   default. Two things the curve does not tell you. That constant is **not** an
-  absorption mechanism — Jensen attributes the regime to leakage out of the deep
-  sound channel, not to anything the water does — so below ~50 Hz Thorp and
+  absorption mechanism — Jensen et al. (§1.5.2) call the regime "still not
+  completely understood" and conjecture leakage out of the deep sound channel,
+  not anything the water does — so below ~50 Hz Thorp and
   Francois–Garrison diverge hard: at 10 Hz Thorp gives 3.3×10⁻³ dB/km against
   FG's 1.2×10⁻⁵, and only FG is modelling absorption. And Eq. (1.47) is fitted at
   4 °C, 35 ppt, pH 8.0 and ~1000 m — the conditions of the 4 °C / 3000 m curve,
@@ -780,7 +793,7 @@ Reading the curves:
   fraction of a dB even over 100 km. For high-frequency work in cold or deep
   water the choice matters a lot. Of the four parameters `pH` is the one to get
   right at low frequency: it scales the boric-acid term, and moving 8.0 (North
-  Atlantic) to 7.7 (North Pacific) takes about a third off the absorption below
+  Atlantic) to 7.7 (North Pacific) takes about two fifths off the absorption below
   1 kHz. Get its **scale** right too: the equation was fitted on NBS-scale pH
   (Brewer & Hester 2009), while GLODAP and the Copernicus BGC field report the
   total scale, about 0.1 lower for the same water. Pass `ph_scale='total'` for
@@ -789,7 +802,14 @@ Reading the curves:
   absorption below 1 kHz by about 20 %; `fetch_environment(...,
   with_absorption=True)` does this for the pH it fetches. A hand-typed
   `pH=8.0` stays on NBS. `uacpy.acoustics.ph_to_nbs` is the conversion on its
-  own.
+  own. With T, S and pH held, depth enters only through pressure-correction
+  factors on the magnesium-sulphate and pure-water terms,
+  `P2 = 1 − 1.37×10⁻⁴ z + 6.2×10⁻⁹ z²` and `P3 = 1 − 3.83×10⁻⁵ z + 4.9×10⁻¹⁰ z²`
+  (boric acid has `P1 = 1`), and through the `1/c` that scales the boric and
+  magnesium-sulphate strengths, with F–G's own
+  `c = 1412 + 3.21 T + 1.19 S + 0.0167 z` (Francois & Garrison 1982, Part II,
+  Eq. (1); `AttenMod.f90:148-161`): that `c` rises 67 m/s over 4 km, about 4 %
+  off the boric term. Example 12 maps the resulting `α(z)/α(0)`.
 - **ConstantAbsorption** is flat in dB/**wavelength**, which is a slope-1 line
   in dB/km on log-log: `α[dB/m] = α[dB/λ]·f/c`. It is a calibration knob, not a
   physical model.
@@ -934,8 +954,16 @@ How each engine carries Francois–Garrison (one row or a profile) or a table
 - **Kraken's modal loss** (`Modes.with_attenuation`) evaluates the law at the
   mode depths.
 
+`Thorp` and `Biological` are written to an Acoustics-Toolbox deck as AT's own
+`TopOpt(4)` letter (`'T'`, `'B'`), which `CRCI` adds to every speed it
+converts: a Thorp law reaches the sediment layers and half-spaces too
+(`misc/sspMod.f90:390-393`, `:432-438`; `Bellhop/ReadEnvironmentBell.f90:484-485`;
+`misc/AttenMod.f90:97`), a Biological law every depth inside its layers
+(`misc/AttenMod.f90:104-107`). A law the water rows carry in `alphaI` stays in
+the water.
+
 A Francois–Garrison on the reference water (10 °C, 35 psu) assigned over an
-environment's own water — `env.absorption = FrancoisGarrison(10, 35, 8)`
+environment's own water — `env.absorption = FrancoisGarrison(temperature=10, salinity=35, pH=8)`
 replacing a fetched profile — gives a `ValidityWarning` naming both waters
 and the fix when they differ by more than 2 °C or 1 psu.
 
@@ -984,7 +1012,7 @@ Your `env` is never mutated — the model works on a copy.
 | Key | Applies when | Methods | Default |
 |---|---|---|---|
 | `bathymetry` | seafloor varies with range | `max`, `median`, `mean`, `min`, `r0`, `rmax` | `max` |
-| `ssp` | 2-D sound-speed profile | `r0`, `rmax`, `mean`, `median` | `r0` |
+| `ssp` | 2-D sound-speed profile | `r0`, `rmax`, `mean`, `median` | `mean` |
 | `bottom_range` | seabed varies with range | `r0`, `rmax`, `mean`, `median` | `median` |
 | `bottom_layers` | seabed has layers | `halfspace`, `top_layer`, `volume_average` | `halfspace` |
 | `altimetry` | rough/sloped sea surface, on an engine that cannot read it (Kraken, Scooter, SPARC, Bounce, OASES); Bellhop and RAM (`ramsurf`) read altimetry natively | `drop` | `drop` |
@@ -996,8 +1024,16 @@ of `c`, `ρ` and dB/λ (and the shear pair) over the finite layers *and* the
 half-space, which is weighted by the deepest layer's thickness because it has
 none of its own: 1 m of 1500 m/s, 1.4 g/cm³ mud over a 5250 m/s, 2.7 g/cm³
 basalt half-space collapses to 3375 m/s and 2.05 g/cm³. `'top_layer'` keeps the
-top layer's values; a model that keeps the whole stack is listed by
-`supports_feature('layered_bottom')`.
+top layer's values. Both carry the seafloor's roughness, the first layer's
+(each material's `roughness` is the interface at its top); `'halfspace'` keeps
+the half-space as given. A model that keeps the whole stack is listed by
+`supports_feature('layered_bottom')`. A reduced seabed names only the material
+its numbers come from: `'top_layer'` carries the top layer's `name` and no
+`grain_size_phi` (as `column.at(depth=0)` does), `'volume_average'` neither, and
+`'mean'` / `'median'` over the range axis keep a `name` or `grain_size_phi`
+only when every column carries the same one — the seabed-scattering parameters
+(`sonar.BottomParameters.from_bottom`) read a grain size first, so a borrowed
+one would model another sediment.
 
 Set them on the constructor:
 
@@ -1032,21 +1068,19 @@ through BOUNCE, which keeps the layer stack and collapses the range axis to
 one column (`bottom_range='median'`) — the opposite trade
 ([Bellhop](../models/bellhop.md) §3).
 
-### Some defaults are per model
+### One default for every engine
 
-The **Default** column above is the project-wide baseline; a model may override it
-where its physics prefers something else, and your `collapse={…}` always wins
-over both.
-
-| Model | Overrides |
-|---|---|
-| [Scooter](../models/scooter.md), [SPARC](../models/sparc.md), [OASES](../models/oases.md) except OASR | `ssp='mean'` |
-| [Bounce](../models/bounce.md), OASR | none — the reflection-only engines leave the SSP on the global default |
-| [Bellhop](../models/bellhop.md), [RAM](../models/ram.md), [Kraken](../models/kraken.md) | none — they take range dependence natively (Kraken segments bathymetry, SSP and bottom on its field path; `compute_modes` samples r = 0) |
-
-The pattern: a modal or spectral solver reduces a 2-D profile by averaging
-rather than by picking the source-end cast, because its answer depends on the
-whole path.
+The **Default** column above is the project-wide baseline (uacpy guidance: no
+manual names a reduction of a range-dependent environment to one column); a
+model may override it in its spec, and your `collapse={…}` always wins over
+both. No engine overrides it: every engine that solves one profile —
+[Scooter](../models/scooter.md), [SPARC](../models/sparc.md),
+[OASES](../models/oases.md), [Bounce](../models/bounce.md) and
+[Kraken](../models/kraken.md)'s `compute_modes` — takes the SSP's track mean,
+so one environment gives the same water column whichever engine runs it.
+[Bellhop](../models/bellhop.md), [RAM](../models/ram.md) and Kraken's field
+path take range dependence natively (Kraken segments bathymetry, SSP and
+bottom).
 
 ### What it looks like
 
@@ -1063,8 +1097,9 @@ bellhop_view.bottom = env.bottom.collapse(layers='halfspace')
 # Scooter is a stratified solver: the bathymetry, the bottom's range axis and
 # the sea surface all go, but the layer stack survives intact.
 scooter_view = env.copy()
-scooter_view.bathymetry = uacpy.Bathymetry.coerce(
-    env.bathymetry.collapse_range('max'))
+# collapse_range gives the one depth (a float); the setter makes it a flat
+# Bathymetry, as Environment(bathymetry=100.0) does.
+scooter_view.bathymetry = env.bathymetry.collapse_range('max')
 scooter_view.bottom = env.bottom.collapse_range('median')
 scooter_view.altimetry = None
 ```
@@ -1130,9 +1165,10 @@ shows what each model takes natively.
 
 ## 8. Conventions and gotchas
 
-**Units are SI, without exception.** Metres for depth, range and thickness;
-m/s for every sound speed; g/cm³ for density; dB/wavelength for material
-attenuation; Hz for frequency. Kilometres exist only on plot axes and inside
+**Units are SI, except density and attenuation.** Metres for depth, range and
+thickness; m/s for every sound speed; Hz for frequency; and the two the
+engines' decks take, g/cm³ for density and dB/wavelength for material
+attenuation. Kilometres exist only on plot axes and inside
 native file formats. A seabed density over 20 (typed in kg/m³) is refused at
 construction, naming the g/cm³ value meant: no seabed is that dense. Two
 slips that could in principle be a real value warn instead, with a
@@ -1162,8 +1198,8 @@ engine would agree. `env.water_density`
 rows of every deck that has one — Acoustics Toolbox and Bellhop SSP rows,
 OASES water layers — and the engines that fix the water at 1 and read seabed densities
 as ratios (the four RAM codes, and BOUNCE, whose `R` is referenced to a unit
-density) receive each seabed density divided by it. `uacpy.acoustics.density(T, S)` (g/cm³) gives the value for a measured
-column, and `fetch_environment` sets it from the same T/S row that builds its
+density) receive each seabed density divided by it. `uacpy.acoustics.density(T, S)` (g/cm³) gives the value of one T/S
+point, and `fetch_environment` sets it from the same T/S row that builds its
 Francois-Garrison absorption. Textbook benchmarks take ρw = 1 by convention:
 pass `water_density=1.0` to reproduce one.
 

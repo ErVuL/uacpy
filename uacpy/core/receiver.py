@@ -75,7 +75,9 @@ class Receiver(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     -----
     Paired samples — depths and ranges paired point-by-point, e.g. a
     glider track or tilted array — come from a grid run: every model
-    returns the full depth×range cross-product. Run a grid over the
+    returns the full depth×range cross-product, except Bellhop's
+    ``grid_type='I'``, which pairs the i-th depth with the i-th range after
+    sorting both (shallow-near to deep-far only). Run a grid over the
     track's distinct depths and ranges and index the pairs, which works
     for any track (a glider's yo-yo included)::
 

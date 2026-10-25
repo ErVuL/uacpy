@@ -50,6 +50,12 @@ from uacpy.models._workspace import FileManager, ScratchPolicy
 __all__ = ['run_parallel', 'Job', 'ParallelResult']
 
 
+def __dir__():
+    # The public names plus the module's dunders: the helpers imported at
+    # module level stay out, as on the package facades.
+    return sorted(set(__all__) | {n for n in globals() if n.startswith('__')})
+
+
 @dataclass
 class Job:
     """One self-contained model run.
@@ -163,9 +169,9 @@ def _reap_scratch_root(scratch_root: str, jobs, results=()) -> bool:
 
     ``use_tmpfs=True`` dirs live in /dev/shm, outside this root, so they are
     neither reaped nor even visible here — which is why the decision below
-    reads the *jobs* for them rather than the root's contents. Left to the
-    listing alone, a batch of kept tmpfs work dirs looked like an empty root
-    and the caller was never told RAM was still held. ``results`` is read only
+    reads the *jobs* for them rather than the root's contents: the listing
+    alone shows a batch of kept tmpfs work dirs as an empty root, and the
+    caller would not be told RAM is still held. ``results`` is read only
     to name those dirs in the warning: /dev/shm is a shared system directory,
     so unlike the scratch root it cannot simply be handed over for removal."""
     try:
@@ -411,7 +417,8 @@ class ParallelResult:
         keep = [i for i, _ in kept]
         if not keep:
             raise ConfigurationError(
-                f"stack: no successful results to stack ({len(self.errors)} failed)."
+                f"ParallelResult.stack: no successful results to stack "
+                f"({len(self.errors)} failed)."
             )
         nested = [i for i, r in kept if isinstance(r, ResultStack)]
         if nested:
@@ -633,7 +640,10 @@ def run_parallel(
     jobs : sequence of Job
         The runs to execute.
     n_workers : int, optional
-        Pool size. Defaults to ``min(len(jobs), os.cpu_count())``.
+        Pool size. Defaults to ``min(len(jobs), os.cpu_count())``. ``1`` runs
+        the jobs one after another in one worker process; for an in-process
+        loop call ``job.model.run(job.env, job.source, job.receiver,
+        run_mode=job.run_mode, **job.run_kwargs)`` for each job.
     raise_on_error : bool, default True
         If True, the first failing job re-raises; jobs not yet started are
         cancelled, but jobs already running finish before the pool shuts down.

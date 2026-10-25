@@ -34,7 +34,8 @@ class BellhopSettings(EngineSettings):
         The file name of a pinned binary whose name matches no build
         (``backend`` ``'custom'``); ``None`` for a named build, which
         ``backend`` names. The path is not recorded: it is the machine's,
-        as every other engine's binary path is (``_HOST_KNOBS``).
+        as every other engine's binary path is
+        (``PropagationModel._BINARY_PATH_KNOBS``).
     run_type : str
         The deck's ``RunType(1:1)``: ``'C'``, ``'I'``, ``'S'`` (TL),
         ``'R'`` (rays), ``'E'`` (eigenrays) or ``'A'`` (arrivals, which the
@@ -67,6 +68,11 @@ class BellhopSettings(EngineSettings):
         The SSP interpolation the deck carries: the constructor's, or for
         ``None`` the automatic choice, ``'quad'`` for a range-dependent
         profile and ``'linear'`` otherwise.
+    interp_bathymetry, interp_altimetry : str or None
+        The interpolation the deck's ``.bty`` / ``.ati`` carries: the
+        constructor's, or for ``None`` ``'linear'``; ``None`` when the deck
+        writes no such file (no range-dependent bathymetry or bottom, no
+        altimetry).
     beam_width_type, beam_curvature, eps_multiplier, r_loop, n_image, ib_win
         The Cerveny beam values the deck's two extra beam lines carry for
         ``beam_type`` 'C' or 'R' (two letters, a float, ``r_loop`` in
@@ -113,6 +119,8 @@ class BellhopSettings(EngineSettings):
     r_box: float
     r_box_origin: str
     interp_ssp: str
+    interp_bathymetry: Optional[str]
+    interp_altimetry: Optional[str]
     beam_width_type: Optional[str]
     beam_curvature: Optional[str]
     eps_multiplier: Optional[float]
@@ -146,3 +154,11 @@ class BellhopSettings(EngineSettings):
         if d.get('bounce') is not None:
             d['bounce'] = RunSettings.from_dict(d['bounce'])
         return super().from_dict(d)
+
+    def summary_lines(self):
+        """The base's lines, ``n_beams`` 0 named as the count the binary
+        picks at run time."""
+        return [(name, "0 (BELLHOP picks the count at run time, "
+                       "angleMod.f90:38-51)"
+                 if name == 'n_beams' and self.n_beams == 0 else text)
+                for name, text in super().summary_lines()]

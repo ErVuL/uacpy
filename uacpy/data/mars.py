@@ -31,8 +31,7 @@ from typing import Dict, Optional, Union
 from uacpy.core.environment import BoundaryProperties
 from uacpy.core.exceptions import DataFetchError, IOWarning, ValidityWarning
 from uacpy.core.sediment import (DEFAULT_GRAIN_SIZE_MODEL,
-                                 GRAIN_SIZE_MODEL_RANGES,
-                                 GRAIN_SIZE_SOURCE_RANGES)
+                                 GRAIN_SIZE_MODEL_RANGES)
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.geo import (
     Coordinate, as_coordinate, great_circle_km, normalize_lon,
@@ -287,9 +286,6 @@ def _warn_outside_the_fit(sample: SeabedSample, model: str) -> None:
     phi = float(sample.grain_size_phi)
     if lo <= phi <= hi:
         return
-    per_quantity = ', '.join(
-        f"{quantity.replace('_', ' ')} [{a:g}, {b:g}]"
-        for quantity, (a, b) in GRAIN_SIZE_SOURCE_RANGES[model].items())
     coarsest = min(a for a, _ in GRAIN_SIZE_MODEL_RANGES.values())
     coarse_note = (
         f" No grain-size relation in uacpy is fitted coarser than "
@@ -301,9 +297,8 @@ def _warn_outside_the_fit(sample: SeabedSample, model: str) -> None:
         f"{sample.sample_point[1]:.3f} has ϕ={phi:.2f} (via "
         f"{sample.details['via']}), "
         f"outside the [{lo:g}, {hi:g}] ϕ the {model!r} grain-size relations "
-        f"are fitted over ({per_quantity} ϕ): the geoacoustics returned are "
-        f"that fit at ϕ={min(max(phi, lo), hi):g}, not at the sampled grain "
-        f"size.{coarse_note}",
+        f"are fitted over; the conversion's own warning names what each "
+        f"returned quantity was evaluated at.{coarse_note}",
         ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
 
@@ -484,7 +479,7 @@ def fetch_bottom_mars(
     :meth:`~uacpy.core.environment.BoundaryProperties.from_grain_size`.
     ``water_sound_speed`` (m/s)
     scales the grain-size velocity ratio to the in-situ near-seabed water;
-    ``None`` uses the Hamilton reference.
+    ``None`` uses the package's one water (1500 m/s).
     ``water_density`` (g/cm³) is the near-seabed water the density
     ratio is carried against; ``None`` uses the package's one water (1.027).
     ``model`` picks the grain-size

@@ -402,17 +402,11 @@ class BottomParameters(FieldsRepr, CarrierExport):
         # earlier raise.
         if mz is not None and method in ('grain-size', 'auto'):
             return cls.from_grain_size(mz)
-        cp, rho, alpha = top.sound_speed, top.density, top.attenuation
-        if cp is None or rho is None or alpha is None:
-            missing = [name for name, value
-                       in (('sound_speed', cp), ('density', rho),
-                           ('attenuation', alpha)) if value is None]
-            raise ConfigurationError(
-                f"BottomParameters.from_bottom: the half-space has no "
-                f"{', '.join(missing)}, which the geoacoustics route needs.")
+        # A resolved half-space or sediment layer always carries the three
+        # (BoundaryProperties fills unset ones with its defaults).
         return cls.from_geoacoustics(
-            sound_speed=cp, density=rho,
-            attenuation=alpha,
+            sound_speed=top.sound_speed, density=top.density,
+            attenuation=top.attenuation,
             water_sound_speed=water_sound_speed, water_density=water_density,
             grain_size_phi=mz)
 
@@ -499,7 +493,15 @@ def _grazing(who: str, grazing_deg) -> np.ndarray:
 
 
 def _rayleigh(theta_rad, p: BottomParameters):
-    """Eqs. 30-33: ``R``, ``P`` for the lossy Rayleigh coefficient."""
+    """Eqs. 30-33: ``R``, ``P`` for the lossy Rayleigh coefficient.
+
+    Written in the report's ratio notation, because the volume term needs
+    its ``P`` and ``kappa`` as well; ``R`` is the package's fluid
+    coefficient in the report's phase convention,
+    ``conj(uacpy.acoustics.reflection_coeff(theta, sound_speed=nu*c_w,
+    density=rho*rho_w, attenuation=40*pi*log10(e)*delta,
+    water_sound_speed=c_w, water_density=rho_w))`` for any water (pinned in
+    test_sonar.py)."""
     kappa = (1.0 + 1j * p.loss_parameter) / p.speed_ratio
     # The report defines the root as the one whose phase is half the
     # argument's (IV.B.3) — numpy's principal square root.

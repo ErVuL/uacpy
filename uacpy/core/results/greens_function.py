@@ -164,7 +164,7 @@ class GreensFunction(Result):
         """The stabilising attenuation (1/m) the transforms undo at
         ``frequency``: the contour offset ``Atten`` the solver evaluated the
         kernel on there (``k + i*Atten``, ``scooter.f90:581``), the
-        ``attenuation=`` a hand :func:`~uacpy.core.acoustics.hankel_transform`
+        ``contour_attenuation=`` a hand :func:`~uacpy.core.acoustics.hankel_transform`
         of that frequency's slab takes.
 
         On a SCOOTER file it is that frequency's ``Δk = k[1] - k[0]`` of
@@ -227,8 +227,8 @@ class GreensFunction(Result):
     def _every_source(self, one_source, source_depth_idx, *, who) -> Field:
         """``one_source(source_depth_idx)``; or, for ``None``, the field of
         every source of the file on one leading ``source_depth`` axis
-        (:func:`~uacpy.core.results.stack_fields`, ruling 4's multi-source
-        form), a one-source file giving its one field."""
+        (:func:`~uacpy.core.results.stack_fields`), a one-source file giving
+        its one field."""
         if source_depth_idx is not None:
             return one_source(source_depth_idx)
         fields = [one_source(i) for i in range(len(self.source_depths))]
@@ -310,7 +310,7 @@ class GreensFunction(Result):
             G_src = G_src * win[np.newaxis, :]
         return hankel_transform(
             G_src, k, ranges,
-            attenuation=atten,
+            contour_attenuation=atten,
             source_type=source_type,
             spectrum=spectrum,
         )
@@ -481,11 +481,11 @@ class GreensFunction(Result):
     def snapshot_to_field(
         self,
         ranges: np.ndarray,
-        frequency: float,
         *,
+        frequency: float,
         source_type: str = 'point',
         spectrum: str = 'positive',
-        source_depth_idx: int = 0,
+        source_depth_idx: Optional[int] = None,
         c_low: Optional[float] = None,
         c_high: Optional[float] = None,
         source_waveform: Optional[np.ndarray] = None,
@@ -509,7 +509,7 @@ class GreensFunction(Result):
 
             from uacpy.acoustic_signal.generate import sparc_pulse
             waveform, _ = sparc_pulse(gf.times, f, 'P')
-            gf.snapshot_to_field(ranges, f, source_waveform=waveform)
+            gf.snapshot_to_field(ranges, frequency=f, source_waveform=waveform)
 
         with the pulse letter of the run (``SPARC(pulse_type=...)[0]``). A
         residual remains only from the source high cut ``fHiCut``
@@ -528,13 +528,15 @@ class GreensFunction(Result):
         ----------
         ranges : ndarray
             Receiver ranges (m).
-        frequency : float
-            Frequency (Hz) to evaluate at.
+        frequency : float, keyword-only
+            Frequency (Hz) to evaluate at, as :meth:`to_field` takes it.
         source_type, spectrum : str, optional
             See :func:`~uacpy.core.acoustics.hankel_transform`. Default
             ``'point'`` and ``'positive'``.
         source_depth_idx : int, optional
-            Index into the source-depth axis. Default 0.
+            Index into the source-depth axis; ``None`` (default) is every
+            source on a leading ``source_depth`` axis, as :meth:`to_field`
+            gives it (a one-source file its one field).
         c_low, c_high : float, optional
             Phase-speed taper bounds (m/s).
         source_waveform : ndarray, optional
@@ -571,9 +573,21 @@ class GreensFunction(Result):
                 "calibrated absolute TL re 1 m, or treat only the field SHAPE "
                 "as indicative.",
                 ProvenanceWarning, skip_file_prefixes=USER_FRAME_SKIP)
-        self._check_source_depth_idx(source_depth_idx)
+        if source_depth_idx is not None:
+            self._check_source_depth_idx(source_depth_idx)
         _warn_zero_ranges(ranges, source_type, context=self.title)
+        return self._every_source(
+            lambda i: self._snapshot_field(
+                ranges, frequency, i, source_type=source_type,
+                spectrum=spectrum, c_low=c_low, c_high=c_high,
+                source_waveform=source_waveform, normalize=normalize),
+            source_depth_idx, who='GreensFunction.snapshot_to_field')
 
+    def _snapshot_field(self, ranges, frequency, source_depth_idx, *,
+                        source_type, spectrum, c_low, c_high,
+                        source_waveform, normalize) -> Field:
+        """One source's field of :meth:`snapshot_to_field`, its arguments
+        checked there."""
         G = self.data[:, source_depth_idx, :, :]          # (nt, nrd, nk)
         G_at_f0 = snapshot_frequency_component(
             G, self.times, frequency,
@@ -592,7 +606,7 @@ class GreensFunction(Result):
 
         p_out = hankel_transform(
             G_at_f0, k, ranges,
-            attenuation=self._contour_attenuation(k),
+            contour_attenuation=self._contour_attenuation(k),
             source_type=source_type, spectrum=spectrum,
         )
         if normalize is None:
@@ -615,7 +629,6 @@ class GreensFunction(Result):
                 metadata={
                     "transform_method": "time_fft+hankel",
                     "normalize": normalize,
-                    "absolute_tl_calibrated": normalize == 'source',
                     "snapshot_freq_bin": nearest_bin,
                     "snapshot_dt": dt,
                     "snapshot_nt": nt,
@@ -630,7 +643,7 @@ class GreensFunction(Result):
         *,
         source_type: str = 'point',
         spectrum: str = 'positive',
-        source_depth_idx: int = 0,
+        source_depth_idx: Optional[int] = None,
     ) -> Field:
         """Range-domain time evolution ``p(z, r, t)`` of a SPARC snapshot.
 
@@ -661,11 +674,24 @@ class GreensFunction(Result):
             See :func:`~uacpy.core.acoustics.hankel_transform`. Default
             ``'point'`` and ``'positive'``.
         source_depth_idx : int, optional
-            Index into the source-depth axis. Default 0.
+            Index into the source-depth axis; ``None`` (default) is every
+            source on a leading ``source_depth`` axis, as :meth:`to_field`
+            gives it (a one-source file its one field).
         """
         self._refuse_frequency_domain('snapshot_to_time_field')
-        self._check_source_depth_idx(source_depth_idx)
+        if source_depth_idx is not None:
+            self._check_source_depth_idx(source_depth_idx)
         _warn_zero_ranges(ranges, source_type, context=self.title)
+        return self._every_source(
+            lambda i: self._snapshot_time_field(ranges, i,
+                                                source_type=source_type,
+                                                spectrum=spectrum),
+            source_depth_idx, who='GreensFunction.snapshot_to_time_field')
+
+    def _snapshot_time_field(self, ranges, source_depth_idx, *, source_type,
+                             spectrum) -> Field:
+        """One source's field of :meth:`snapshot_to_time_field`, its
+        arguments checked there."""
         G = self.data[:, source_depth_idx, :, :]          # (nt, nrd, nk)
         tout = self.times
         k = self.wavenumbers()
@@ -674,7 +700,7 @@ class GreensFunction(Result):
 
         # (nrd, n_ranges) per output time -> (nrd, n_ranges, nt).
         p_t = np.stack(
-            [hankel_transform(G[it], k, ranges, attenuation=atten,
+            [hankel_transform(G[it], k, ranges, contour_attenuation=atten,
                               source_type=source_type, spectrum=spectrum)
              for it in range(G.shape[0])],
             axis=-1,

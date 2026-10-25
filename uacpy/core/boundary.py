@@ -23,7 +23,8 @@ from uacpy.core.exceptions import (
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.sediment import DEFAULT_GRAIN_SIZE_MODEL
 from uacpy.core._validate import (
-    DENSITY_UNITS_SUSPECT, warn_attenuation_past_at_ceiling,
+    DENSITY_UNITS_SUSPECT, MAX_SHEAR_TO_SOUND_SPEED,
+    warn_attenuation_past_at_ceiling,
     require_positive, require_non_negative, require_finite,
     require_real_scalar, warn_attenuation_beyond_seabeds,
     warn_speed_typed_in_km_per_s,
@@ -125,15 +126,15 @@ def _validate_acoustic_type(value, label: str) -> None:
         ) from exc
 
 
-# Half-space fields a ``SeabedColumn`` / ``Bottom`` write follows through to
-# the stored boundaries. ``Surface`` delegates the same nine names and imports
-# this set as ``_SURFACE_DELEGATED`` rather than restating it — both carriers
-# hold their nodes in ``BoundaryProperties``, so the field lists cannot
-# legitimately differ, and two copies drifted apart in silence.
+# Half-space fields a ``SeabedColumn`` / ``Bottom`` / ``Surface`` write
+# follows through to the stored boundaries: one set for the three carriers,
+# which all hold their nodes in ``BoundaryProperties``, so their field lists
+# cannot differ.
 _HALFSPACE_DELEGATED = frozenset({
     'acoustic_type', 'density', 'sound_speed', 'attenuation', 'roughness',
     'shear_speed', 'shear_attenuation', 'grain_size_phi', 'reflection_file',
 })
+
 
 def _delegate_write(owner: str, nodes, name, value, *, layered=False,
                     noun='columns', hint='.columns[i].halfspace'):
@@ -180,8 +181,6 @@ def _delegate_write(owner: str, nodes, name, value, *, layered=False,
             object.__setattr__(node, field, new.__dict__[field])
 
 
-
-
 def _check_geoacoustic_plausibility(owner: str, density: float,
                                    sound_speed: float, shear_speed: float):
     """Refuse a density typed in kg/m³; warn on a value the constructor
@@ -193,11 +192,13 @@ def _check_geoacoustic_plausibility(owner: str, density: float,
     :class:`~uacpy.core.environment.Environment` refuse it. Two plausibility
     bounds warn and never raise: a compressional speed typed in km/s
     (:func:`~uacpy.core._validate.warn_speed_typed_in_km_per_s`), and a shear
-    speed above the compressional speed (no real solid has one: elastic
+    speed at or above the stability bound ``(√3/2)·c_p`` (elastic
     stability, ``-1 < ν < ½``, keeps ``c_s < (√3/2)·c_p``, and a
     non-negative Poisson's ratio ``c_s < c_p/√2``, from
     ``c_s/c_p = √((1-2ν)/(2(1-ν)))``; Garrett, *Understanding Acoustics*,
-    §4.2.3 and Eq. 15.64).
+    §4.2.3 and Eq. 15.64), where
+    :func:`~uacpy.core.acoustics.scholte_wave_speed` has no root; one above
+    ``c_p`` itself asks whether the two speeds were swapped.
 
     Reached from both carriers' ``__post_init__`` below the user's constructor
     call or assignment. Both are built by ``@carrier``'s ``__init__``, so every
@@ -220,6 +221,15 @@ def _check_geoacoustic_plausibility(owner: str, density: float,
             f"Poisson's ratio c_s < c_p/sqrt(2) = "
             f"{sound_speed / np.sqrt(2.0):g} m/s); check whether the two "
             f"were swapped.",
+            ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP)
+    elif shear_speed >= MAX_SHEAR_TO_SOUND_SPEED * sound_speed > 0.0:
+        warnings.warn(
+            f"{owner}: shear_speed={shear_speed:g} m/s is at or above "
+            f"(sqrt(3)/2)·sound_speed = "
+            f"{MAX_SHEAR_TO_SOUND_SPEED * sound_speed:g} m/s, the largest "
+            f"shear speed an isotropic solid has (elastic stability, "
+            f"-1 < Poisson's ratio < 1/2; Garrett, Understanding Acoustics, "
+            f"§4.2.3); scholte_wave_speed has no root for it.",
             ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
 
@@ -284,9 +294,9 @@ class SedimentLayer(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     density : float
         Density (g/cm³).
     attenuation : float
-        Compressional attenuation (dB/wavelength). Default 0.5, uacpy
-        guidance with no published source, the value of the default
-        half-space.
+        Compressional attenuation (dB/wavelength). Default 0.5, the value
+        of the default half-space (Jensen's 1984 downslope wedge, Etter
+        §5.3.3.2).
     shear_speed : float
         Shear wave speed (m/s). Default 0.0 (fluid layer).
     shear_attenuation : float
@@ -302,8 +312,9 @@ class SedimentLayer(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     -----
     Every argument after ``thickness`` is keyword-only, so a speed and a
     density cannot swap places. A density above 20 g/cm³ (a kg/m³ value
-    typed into a g/cm³ field) is refused; a shear speed above the
-    compressional speed raises a ``ValidityWarning`` and is accepted. Both
+    typed into a g/cm³ field) is refused; a shear speed at or above
+    ``(√3/2)·`` the compressional speed, the stability bound of an
+    isotropic solid, raises a ``ValidityWarning`` and is accepted. Both
     checks run at construction and on assignment: an assignment rebuilds the
     layer through the constructor, so ``layer.thickness = -1`` is refused as
     ``SedimentLayer(thickness=-1, …)`` is.
@@ -356,14 +367,15 @@ class SedimentLayer(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
             *_material_bits(self)])
 
     @classmethod
-    def from_preset(cls, name: str, *, thickness: float, elastic: bool = False,
+    def from_preset(cls, name: str, *, thickness: float, elastic: bool = True,
                     **overrides) -> "SedimentLayer":
         """Build a :class:`SedimentLayer` from a :mod:`uacpy.core.materials`
         preset (``'sand'``, ``'silt'``, ``'clay'``, …).
 
         ``thickness`` is required (presets only encode acoustic
-        properties, not layer geometry). The layer is **fluid by default**;
-        pass ``elastic=True`` to keep the preset's shear properties. Any
+        properties, not layer geometry). The layer keeps the preset's shear
+        properties by default, as :meth:`BoundaryProperties.from_preset`
+        does (the reason is given there); ``elastic=False`` drops them. Any
         additional kwargs override the preset's ``sound_speed`` /
         ``density`` / ``attenuation`` / ``shear_*`` / ``roughness`` for
         site-specific tuning.
@@ -375,7 +387,8 @@ class SedimentLayer(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         thickness : float
             Layer thickness (m).
         elastic : bool, optional
-            Keep the preset's shear speed and attenuation. Default False.
+            Keep the preset's shear speed and attenuation. Default True;
+            ``False`` gives the fluid layer.
         **overrides
             Properties replacing the preset's.
         """
@@ -444,9 +457,12 @@ class BoundaryProperties(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     shear_attenuation : float
         Shear attenuation (dB/wavelength)
     grain_size_phi : float
-        Mean grain size in Wentworth phi units. Informational metadata only
-        (e.g. set by :meth:`from_grain_size`); it does not by itself define a
-        bottom — see :meth:`from_grain_size`.
+        Mean grain size in Wentworth phi units (e.g. set by
+        :meth:`from_grain_size`). No propagation model reads it — they read
+        the geoacoustic numbers — and it does not by itself define a bottom
+        (see :meth:`from_grain_size`); the seabed-scattering parameters
+        :meth:`uacpy.sonar.BottomParameters.from_bottom` build from it first
+        when it is set.
     reflection_file : str, optional
         Path to a precomputed reflection-coefficient table, staged beside the
         ``.env`` under the name the solver expects: ``.brc`` for a bottom and
@@ -464,8 +480,9 @@ class BoundaryProperties(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     Notes
     -----
     On a half-space, a density above 20 g/cm³ (a kg/m³ value typed into a
-    g/cm³ field) is refused; a shear speed above the compressional speed
-    raises a ``ValidityWarning`` and is accepted. Both checks run at
+    g/cm³ field) is refused; a shear speed at or above ``(√3/2)·`` the
+    compressional speed, the stability bound of an isotropic solid, raises a
+    ``ValidityWarning`` and is accepted. Both checks run at
     construction and on assignment: an assignment rebuilds the boundary
     through the constructor, so it is refused wherever the constructor
     refuses the same value.
@@ -536,11 +553,12 @@ class BoundaryProperties(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     # BoundaryProperties(sound_speed=1600) means a 1600 m/s half-space even
     # though 1600 is also the resolved default — value-vs-default comparison
     # cannot tell the two apart. After ``__post_init__`` every attribute
-    # carries a concrete float. The values are uacpy guidance, a generic
-    # fluid half-space matching no preset: no cited source gives this
-    # triple (Etter, *Underwater Acoustic Modeling and Simulation*
-    # §5.3.3.1, Jensen's 1984 upslope wedge, uses 1600 m/s and 1.5 g/cm³
-    # with 0.2 dB/λ).
+    # carries a concrete float. The values are a generic fluid half-space
+    # matching no preset: the seabed of Jensen's 1984 downslope wedge
+    # (Etter, *Underwater Acoustic Modeling and Simulation* §5.3.3.2:
+    # "1600 m s-1 ... 0.5 dB per wavelength. The density ratio between the
+    # bottom and the water is 1.5"), with that ratio stored as an absolute
+    # 1.5 g/cm³ (ratio 1.46 against the 1.027 g/cm³ default water).
     _ACOUSTIC_DEFAULTS = {
         'density': 1.5,
         'sound_speed': 1600.0,
@@ -733,9 +751,10 @@ class BoundaryProperties(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
         Converts ϕ to explicit ``sound_speed`` / ``density`` / ``attenuation``
         via :func:`uacpy.core.sediment.grain_size_to_geoacoustics` so the bottom
-        works in *every* model. ``grain_size_phi`` is retained as informational
-        metadata. This is the only supported way to use a grain size — there is
-        no ``'grain-size'`` boundary type.
+        works in *every* model. ``grain_size_phi`` is kept on the boundary
+        (no propagation model reads it; the seabed-scattering parameters do).
+        This is the only supported way to use a grain size — there is no
+        ``'grain-size'`` boundary type.
 
         Parameters
         ----------
@@ -776,7 +795,7 @@ class BoundaryProperties(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         )
 
     @classmethod
-    def from_preset(cls, name: str, *, elastic: bool = False, **overrides) -> "BoundaryProperties":
+    def from_preset(cls, name: str, *, elastic: bool = True, **overrides) -> "BoundaryProperties":
         """Build a :class:`BoundaryProperties` from a
         :mod:`uacpy.core.materials` preset.
 
@@ -785,19 +804,28 @@ class BoundaryProperties(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         speeds, density, attenuations, ``grain_size_phi`` if defined,
         ``roughness``), and applies any ``**overrides`` last.
 
-        The boundary is **fluid by default** (shear dropped) so it works
-        with every model. Pass ``elastic=True`` to keep the preset's shear
-        speed / attenuation — read only by the solvers that model a shear
-        wave in the seabed (OASES, Scooter, Kraken's ``krakenc``, Bounce,
-        Bellhop through Bounce, RAM's ``rams``; the environment guide's
-        "What ``shear_speed`` changes" table). ``shear_*`` in ``**overrides`` wins regardless.
+        The boundary keeps the preset's shear speed and attenuation by
+        default. Jensen, Kuperman, Porter & Schmidt, *Computational Ocean
+        Acoustics* §1.6: sediments "are often modeled as fluids … This is
+        often a good approximation since the rigidity (and hence the shear
+        speed) of the sediment is usually considerably less than that of a
+        solid, such as rock. In the latter case, which applies to the ocean
+        basement …, the medium must be modeled as elastic". The shear is read
+        by the solvers that model a shear wave in the seabed (OASES, Scooter,
+        Kraken's ``krakenc``, Bounce, Bellhop through Bounce, RAM's
+        ``rams``; the environment guide's "What ``shear_speed`` changes"
+        table); an engine that models none collapses it to a fluid and says
+        so. ``elastic=False`` drops it (the fluid seabed), and
+        :meth:`uacpy.Environment.without_shear` gives the fluid copy of a
+        whole environment. ``shear_*`` in ``**overrides`` wins regardless.
 
         Parameters
         ----------
         name : str
             A preset of :mod:`uacpy.core.materials`.
         elastic : bool, optional
-            Keep the preset's shear speed and attenuation. Default False.
+            Keep the preset's shear speed and attenuation. Default True;
+            ``False`` gives the fluid half-space.
         **overrides
             Properties replacing the preset's.
         """
@@ -825,16 +853,20 @@ _LAYER_ACOUSTIC_FIELDS = ('density', 'sound_speed', 'attenuation',
                           'shear_speed', 'shear_attenuation')
 
 
-def _boundary_from_values(template: BoundaryProperties, values: dict
+def _boundary_from_values(template: BoundaryProperties, values: dict, *,
+                          name: Optional[str] = None,
+                          grain_size_phi: Optional[float] = None
                           ) -> BoundaryProperties:
     """Build a :class:`BoundaryProperties` from reduced numeric ``values``.
 
     ``values`` supplies the numeric acoustic fields (the keys of
-    ``BoundaryProperties._ACOUSTIC_DEFAULTS``); the non-blendable fields
-    (``acoustic_type``, ``grain_size_phi``, ``reflection_file``, ``name``,
-    ``data_sources``) come from ``template``. ``'vacuum'`` / ``'rigid'`` carry
-    no acoustic parameters — passing them alongside is a construction-time
-    error — so only the interfacial ``roughness`` survives for those types.
+    ``BoundaryProperties._ACOUSTIC_DEFAULTS``); ``acoustic_type``,
+    ``reflection_file`` and ``data_sources`` come from ``template``. The
+    identity — ``name`` and ``grain_size_phi`` — is the caller's: a reduction
+    names only the material its numbers come from, so it is never the
+    template's by default. ``'vacuum'`` / ``'rigid'`` carry no acoustic
+    parameters — passing them alongside is a construction-time error — so
+    only the interfacial ``roughness`` survives for those types.
 
     The single home for "reduced numbers → one boundary", shared by
     :func:`_reduce_boundaries` and :meth:`SeabedColumn.collapse_layers`.
@@ -843,13 +875,24 @@ def _boundary_from_values(template: BoundaryProperties, values: dict
         return BoundaryProperties(
             acoustic_type=template.acoustic_type,
             roughness=values['roughness'],
-            name=template.name, data_sources=template.data_sources)
+            name=name, data_sources=template.data_sources)
     return BoundaryProperties(
         acoustic_type=template.acoustic_type,
-        grain_size_phi=template.grain_size_phi,
+        grain_size_phi=grain_size_phi,
         reflection_file=template.reflection_file,
-        name=template.name, data_sources=template.data_sources,
+        name=name, data_sources=template.data_sources,
         **values)
+
+
+def _shared_identity(props: List[BoundaryProperties]) -> dict:
+    """``name`` and ``grain_size_phi`` of a reduction over ``props``: each
+    the nodes' common value when every node carries the same one, else
+    ``None`` — a blend of different materials is none of them."""
+    identity = {}
+    for field in ('name', 'grain_size_phi'):
+        values = {getattr(p, field) for p in props}
+        identity[field] = values.pop() if len(values) == 1 else None
+    return identity
 
 
 def _reduce_boundaries(props: List[BoundaryProperties], reducer
@@ -859,8 +902,10 @@ def _reduce_boundaries(props: List[BoundaryProperties], reducer
     ``reducer(values) -> float`` folds the per-node values of each numeric
     acoustic field (the keys of ``BoundaryProperties._ACOUSTIC_DEFAULTS``):
     ``np.mean`` / ``np.median`` for a collapse, ``np.interp`` for a
-    range-interpolated blend. The non-blendable fields come from the first
-    node (see :func:`_boundary_from_values`).
+    range-interpolated blend. ``acoustic_type``, ``reflection_file`` and
+    ``data_sources`` come from the first node (see
+    :func:`_boundary_from_values`); ``name`` and ``grain_size_phi`` are kept
+    only when every node carries the same one (:func:`_shared_identity`).
 
     The single home for "many boundaries → one", shared by
     :meth:`Bottom.halfspace_at`, :meth:`Bottom.collapse_range` and
@@ -868,7 +913,7 @@ def _reduce_boundaries(props: List[BoundaryProperties], reducer
     """
     values = {name: float(reducer([getattr(p, name) for p in props]))
               for name in BoundaryProperties._ACOUSTIC_DEFAULTS}
-    return _boundary_from_values(props[0], values)
+    return _boundary_from_values(props[0], values, **_shared_identity(props))
 
 
 def _reduce_uniform_nodes(nodes: List[BoundaryProperties], method: str,
@@ -884,7 +929,8 @@ def _reduce_uniform_nodes(nodes: List[BoundaryProperties], method: str,
     ``'file'``/``'precalc'`` axis carries no real numbers to reduce — each
     node is its reflection-coefficient table. Nodes sharing one table
     collapse to that shared spec (roughness, the one genuine number they
-    carry, is still reduced); distinct tables cannot be averaged into
+    carry, is still reduced, and the name is kept only when every node
+    carries the same one); distinct tables cannot be averaged into
     anything.
     """
     types = {n.acoustic_type for n in nodes}
@@ -907,5 +953,7 @@ def _reduce_uniform_nodes(nodes: List[BoundaryProperties], method: str,
                 f"'r0' or 'rmax'.")
         shared = _copy.deepcopy(nodes[0])
         shared.roughness = float(reduce([n.roughness for n in nodes]))
+        for field, value in _shared_identity(nodes).items():
+            setattr(shared, field, value)
         return shared
     return _reduce_boundaries(nodes, reduce)

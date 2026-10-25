@@ -639,7 +639,7 @@ class TestOASESWaterAttenuation:
         from uacpy.core import Environment
         from uacpy.core.absorption import Thorp
         from uacpy.io.oases_writer import water_ac_anchor_frequency
-        from uacpy.models.oases._common import _warn_if_water_ac_extrapolates
+        from uacpy.models.oases._programs import _warn_if_water_ac_extrapolates
         env = Environment(name='thorp', bathymetry=100.0, ssp=1500.0,
                           absorption=Thorp())
         freqs = np.linspace(band[0], band[1], 5)
@@ -1036,7 +1036,7 @@ class TestOastPlotBlockGates:
     def test_binary_consumes_the_deck(self, options, tmp_path):
         """The real binary must read every block without hitting EOF."""
         from uacpy.io.oases_writer import write_oast_input
-        from uacpy.models.oases._common import _oases_subprocess_env
+        from uacpy.models.oases._programs import _oases_subprocess_env
         import subprocess
 
         base = 'gate_run'
@@ -1632,7 +1632,7 @@ class TestOasesUnwrittenOptionBlocks:
     def test_oasr_refuses_a_lowercase_c(self, tmp_path):
         """OASR's GETOPT defines no lowercase 'c' (unoasr21.f:349-423): it
         prints '>>> UNKNOWN OPTION' and carries on, so the writer refuses
-        it with the other unknown letters (OASES-12)."""
+        it with the other unknown letters."""
         from uacpy.io.oases_writer import write_oasr_input
         env, _source, receiver = self._rig()
         source = Source(depths=50.0, frequencies=np.array([100.0, 200.0]))
@@ -1646,7 +1646,7 @@ class TestOasesUnwrittenOptionBlocks:
         """The guard's reason, measured: injecting 'E' into an otherwise valid
         deck makes OAST stop at unoast31.f:299 with an empty .plt."""
         from uacpy.io.oases_writer import write_oast_input
-        from uacpy.models.oases._common import _oases_subprocess_env
+        from uacpy.models.oases._programs import _oases_subprocess_env
         import subprocess
 
         env, source, receiver = self._rig()
@@ -1707,7 +1707,7 @@ class TestOaspTiltedArray:
         """The guard's reason, measured: injecting 'T' into an otherwise valid
         deck makes OASP swallow the CMIN/CMAX record and die reading NW."""
         from uacpy.io.oases_writer import write_oasp_input
-        from uacpy.models.oases._common import _oases_subprocess_env
+        from uacpy.models.oases._programs import _oases_subprocess_env
         import subprocess
 
         base = 'oasp_run'
@@ -1758,7 +1758,7 @@ class TestOaspReceiverDepthAxis:
         the four depths explicitly and the header still says IR = +4."""
         import struct
         from uacpy.io.oases_writer import write_oasp_input
-        from uacpy.models.oases._common import _oases_subprocess_env
+        from uacpy.models.oases._programs import _oases_subprocess_env
         import subprocess
 
         base = 'oasp_run'
@@ -1849,7 +1849,7 @@ class TestOaspWavenumberBudget:
         over = SimpleNamespace(stdout='    MAX NO. OF WAVENUMBERS:       83608\n'
                                       '    NO. OF WAVENUMBERS:       83608\n')
         under = SimpleNamespace(stdout='    NO. OF WAVENUMBERS:       32768\n')
-        from uacpy.models.oases._common import _reject_wavenumber_overrun
+        from uacpy.models.oases._programs import _reject_wavenumber_overrun
         with pytest.raises(ConfigurationError, match='83608'):
             _reject_wavenumber_overrun(oasp.model_name, over, 1)
         _reject_wavenumber_overrun(oasp.model_name, under, 1)
@@ -1889,7 +1889,7 @@ class TestOasesDipSlipSource:
     @pytest.mark.requires_binary
     @pytest.mark.parametrize('options', ['N J T 4'])
     def test_binary_echoes_the_requested_angle(self, tmp_path, options):
-        from uacpy.models.oases._common import _oases_subprocess_env
+        from uacpy.models.oases._programs import _oases_subprocess_env
         import subprocess
         base = 'oast_run'
         self._deck(tmp_path, f'{base}.dat', options=options, dip_angle_deg=35.0)
@@ -2060,7 +2060,7 @@ class TestOASRAgreesWithBounceOnAFluidSeabed:
         env = Environment(
             name='shared_sand', bathymetry=100.0,
             ssp=[(0.0, 1500.0), (100.0, 1500.0)],
-            bottom=BoundaryProperties.from_preset('sand'))
+            bottom=BoundaryProperties.from_preset('sand', elastic=False))
         src = Source(depths=25.0, frequencies=200.0)
         rcv = Receiver(depths=[50.0], ranges=[1000.0])
         with _w.catch_warnings():
@@ -2111,7 +2111,7 @@ class TestOasnNoiseBlockGating:
     @pytest.mark.requires_binary
     def test_binary_runs_a_replica_only_deck(self, tmp_path):
         from uacpy.io.oases_reader import read_oasn_replicas
-        from uacpy.models.oases._common import _oases_subprocess_env
+        from uacpy.models.oases._programs import _oases_subprocess_env
         import subprocess
         self._deck(tmp_path, options='R J', n_wavenumbers=512,
                    replica=OasnReplicaGrid(z=(20.0, 80.0, 3),
@@ -2173,7 +2173,7 @@ class TestOasnNoiseBlockGating:
     def test_the_binary_reads_a_level_on_the_dead_band_edge(self, tmp_path):
         """0.01 - 1e-11 dB reads as 0.01 in single precision: the deck
         carries the block OASN then reads, and the run ends cleanly."""
-        from uacpy.models.oases._common import _oases_subprocess_env
+        from uacpy.models.oases._programs import _oases_subprocess_env
         import subprocess
         self._deck(tmp_path, options='N J', n_wavenumbers=512,
                    noise=OasnNoise(surface_noise_level_dB=0.01 - 1e-11))
@@ -2355,7 +2355,7 @@ class TestOasnOutputUnits:
     def test_replica_gains_come_back_in_decibels(self, tmp_path):
         from uacpy.io.oases_reader import read_oasn_replicas
         from uacpy.io.oases_writer import write_oasn_input
-        from uacpy.models.oases._common import _oases_subprocess_env
+        from uacpy.models.oases._programs import _oases_subprocess_env
         import subprocess
         base = 'oasn_run'
         dat = tmp_path / f'{base}.dat'
@@ -2411,7 +2411,7 @@ class TestOaspTrfOptionLetters:
     def test_a_vertical_velocity_trf_reads_back_as_v(self, tmp_path):
         from uacpy.io._parsers import parse_oasp_trf
         from uacpy.io.oases_writer import write_oasp_input
-        from uacpy.models.oases._common import _oases_subprocess_env
+        from uacpy.models.oases._programs import _oases_subprocess_env
         import subprocess
         base = 'oasp_run'
         depths = np.linspace(10, 90, 3)
@@ -2504,7 +2504,7 @@ class TestOasrPhaseIsUnwrappedAtIngest:
         # 15 deg falls inside the interval containing the wrap; 25 deg does
         # not, so it was already right and must stay right.
         for angle in (15.0, 25.0):
-            got = float(np.degrees(np.asarray(rc.eval(angle=angle).phase).ravel()[0]))
+            got = float(np.degrees(np.asarray(rc.eval(angle_deg=angle).phase).ravel()[0]))
             want = float(np.interp(angle, self.THETA, self.TRUE_DEG))
             assert abs(((got - want + 180.0) % 360.0) - 180.0) < 1e-6
 
@@ -2518,6 +2518,20 @@ class TestOasrPhaseIsUnwrappedAtIngest:
             'magnitude': [[1.0] * 5], 'phase': [list(np.deg2rad(smooth))]})
         np.testing.assert_allclose(np.degrees(np.asarray(phi).ravel()), smooth,
                                    atol=1e-9)
+
+    def test_a_table_with_no_rows_is_a_file_format_error(self):
+        """A file carrying frequencies and no coefficient rows is a defect of
+        the file (OASR writes the rows only under option 'T'), so the reader
+        raises the file error and names the letter in its remedy."""
+        from uacpy.core.exceptions import ConfigurationError, FileFormatError
+        from uacpy.io.oases_reader import _stack_oasr_blocks
+        with pytest.raises(FileFormatError, match='no angle/slowness rows') \
+                as caught:
+            _stack_oasr_blocks({'frequencies': [100.0],
+                                'angles_or_slowness': [], 'magnitude': [],
+                                'phase': []})
+        assert not isinstance(caught.value, ConfigurationError)
+        assert "'T'" in caught.value.remediation
 
 
 class TestOasesFrequencyReachesTheDeck:

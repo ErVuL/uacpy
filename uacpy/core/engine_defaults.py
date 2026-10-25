@@ -25,10 +25,15 @@ __all__ = [
     'BELLHOP_INTERP_BATHYMETRY',
     'BELLHOP_INTERP_ALTIMETRY',
     'BELLHOP_BEAM_SHIFT',
+    'BELLHOP_RUN_TYPE',
     'KRAKEN_N_MESH',
     'SCOOTER_N_MESH',
     'SPARC_N_MESH',
+    'BOUNCE_N_MESH',
     'SPARC_OUTPUT_MODE',
+    'SPARC_CONSISTENT_MASS',
+    'SPARC_IMPLICITNESS',
+    'SPARC_CONVECTION_VELOCITY',
     'OASES_PRESSURE_LETTER',
     'OAST_INTEGRATION_OFFSET',
     'OAST_RANGE_MIN',
@@ -223,6 +228,11 @@ BELLHOP_INTERP_ALTIMETRY = 'linear'
 #: (ReadEnvironmentBell.f90:159-165 shifts only for RunType(7:7) = 'S').
 BELLHOP_BEAM_SHIFT = False
 
+#: The run type a Bellhop deck carries when none is given: coherent TL.
+#: uacpy guidance (no value in the manual: ReadEnvironmentBell.f90:361-377
+#: lists the letters C, I, S, A, a, E, R and names no default).
+BELLHOP_RUN_TYPE = 'C'
+
 #: Kraken's mesh points per medium: 0 lets it size each (doc/
 #: EnvironmentalFile.htm: "If you type 0 for the number of mesh points, the
 #: code will calculate NMESH automatically"; ReadEnvironmentMod.f90:103-105,
@@ -238,9 +248,23 @@ SCOOTER_N_MESH = 0
 #: take 20 points per wavelength, at least 10).
 SPARC_N_MESH = 0
 
+#: BOUNCE's mesh points per medium: 0 lets it size each (Kraken/bounce.f90:26
+#: reads the deck through ReadEnvironment, whose automatic f.d. mesh,
+#: ReadEnvironmentMod.f90:107-109, takes 20 points per wavelength, at least
+#: 10, :103-105).
+BOUNCE_N_MESH = 0
+
 #: SPARC's output: a horizontal array of receivers. uacpy guidance (no value
 #: in the manual: doc/sparc.htm lists 'S', 'R' and 'D' and names no default).
 SPARC_OUTPUT_MODE = 'R'
+
+#: SPARC's integration scheme, ``ALPHA BETA V`` (sparc.f90:161-168): a lumped
+#: mass matrix, the standard explicit march and no convection velocity — the
+#: ``0.0 0.0 0.0`` of doc/sparc.htm's sample deck and of every toolbox SPARC
+#: test deck (tests/iso.env, tests/head/iso.env, tests/head/head.env).
+SPARC_CONSISTENT_MASS = 0.0
+SPARC_IMPLICITNESS = 0.0
+SPARC_CONVECTION_VELOCITY = 0.0
 
 #: The output-parameter letter OAST, OASP and OASSP decks carry when no raw
 #: option line is given: OASES' bulk pressure 'K' (GETOPT IOUT(6),

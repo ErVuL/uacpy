@@ -254,20 +254,27 @@ def materials_table():
     (the index ``material``, sorted by name) and one column per field of
     :data:`MATERIALS`, in its units. A copy, free to edit.
 
+    ``df.attrs['units']`` maps every column to its unit, as every
+    ``to_dataframe`` does (``''`` for the dimensionless ϕ).
+
     Raises :class:`ConfigurationError` when pandas is not installed; the
     ``xarray`` extra brings it (``pip install 'uacpy[xarray]'``).
     """
-    try:
-        import pandas as pd
-    except ImportError as exc:
-        raise ConfigurationError(
-            "materials_table: pandas is not installed.",
-            remediation="pip install 'uacpy[xarray]' (the extra that brings "
-                        "pandas), or read the presets through "
-                        "get_material(name) / MATERIALS.") from exc
+    # Deferred: the export layer is needed only for this table.
+    from uacpy.core._export import require_extra
+    pd = require_extra('pandas', 'materials_table')
     names = list_materials()
-    return pd.DataFrame([dict(MATERIALS[name]) for name in names],
-                        index=pd.Index(names, name='material'))
+    frame = pd.DataFrame([dict(MATERIALS[name]) for name in names],
+                         index=pd.Index(names, name='material'))
+    frame.attrs['units'] = {column: _UNITS[column]
+                            for column in frame.columns}
+    return frame
+
+
+#: The unit of each preset field, as the module docstring states them.
+_UNITS = {'sound_speed': 'm/s', 'density': 'g/cm³', 'attenuation': 'dB/λ',
+          'shear_speed': 'm/s', 'shear_attenuation': 'dB/λ',
+          'porosity': '%', 'grain_size_phi': '', 'roughness': 'm'}
 
 
 __all__ = ["MATERIALS", "list_materials", "get_material",

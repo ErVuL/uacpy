@@ -1,4 +1,4 @@
-"""First-principles pelagic surficial sediment for the open ocean.
+"""Empirical pelagic surficial sediment for the open ocean.
 
 Where *measured* surficial data is unavailable — the grain-size DB is sparse
 (hundreds–thousands of km between samples offshore) and EMODnet is European-seas
@@ -14,8 +14,12 @@ the ocean instead of failing offshore.
 The thresholds reproduce the first-order findings of the reference global map of
 **Diesing (2020)** — *Deep-sea sediments of the global ocean*, Earth Syst. Sci.
 Data 12, 3367–3381, doi:10.5194/essd-12-3367-2020 (CC-BY 4.0) — namely that clay
-dominates below the CCD (~4500 m), calcareous sediment above it, and siliceous
-(diatom) ooze in the high-latitude productivity belts; after Berger (1974). The
+dominates below the CCD, calcareous sediment above it, and siliceous
+(diatom) ooze in the high-latitude productivity belts; after Berger, W. H.
+(1974), *Deep-sea sedimentation*, in *The Geology of Continental Margins*
+(Burk & Drake, eds.), Springer. The four numbers the rule uses
+(``CCD_DEPTH``, ``SILICEOUS_LATITUDE``, ``SILICEOUS_PACIFIC_LON``,
+``SHELF_BREAK_DEPTH``) are uacpy guidance after them. The
 full 10 km Diesing map (CC-BY, PANGAEA doi:10.1594/PANGAEA.911692) is
 :mod:`uacpy.data.diesing_local`, which precedes this rule in the ``'auto'``
 bottom chain; this rule covers what that map leaves (water shallower than
@@ -48,16 +52,19 @@ __all__ = ['pelagic_lithology', 'pelagic_grain_size', 'fetch_bottom_pelagic']
 
 # Carbonate compensation depth (m): below it calcareous tests dissolve, so
 # carbonate ooze gives way to pelagic clay. Global-average value (the CCD is
-# ~4–5 km, deeper in the Atlantic, shallower in the Pacific).
+# ~4–5 km, deeper in the Atlantic, shallower in the Pacific); uacpy guidance
+# after Diesing (2020) and Berger (1974).
 CCD_DEPTH = 4500.0
 # Latitude (deg) poleward of which siliceous (diatom) ooze dominates the
-# high-productivity belts (Southern Ocean, sub-arctic Pacific).
+# high-productivity belts (Southern Ocean, sub-arctic Pacific); uacpy guidance
+# after Berger (1974).
 SILICEOUS_LATITUDE = 50.0
 # Longitude bounds (deg E, crossing the antimeridian) of the subarctic Pacific
 # sector — Sea of Okhotsk, Bering Sea, Gulf of Alaska. Berger (1974; see the
 # module docstring) places the *northern* siliceous belt in the Pacific only,
 # the subpolar North Atlantic being carbonate-dominated, so latitudes at or
-# above SILICEOUS_LATITUDE are diatom ooze only inside this sector.
+# above SILICEOUS_LATITUDE are diatom ooze only inside this sector. The
+# bounds themselves are uacpy guidance.
 SILICEOUS_PACIFIC_LON = (140.0, -120.0)
 
 # Representative mean grain size ϕ per lithology (matching the lithology→ϕ values
@@ -69,7 +76,8 @@ _LITHOLOGY_PHI = {
 }
 
 
-#: Conventional shelf break; below it the deep-sea facies model applies.
+#: Conventional shelf break (uacpy guidance); below it the deep-sea facies
+#: model applies.
 SHELF_BREAK_DEPTH = 200.0
 
 
@@ -127,8 +135,8 @@ def pelagic_lithology(depth: float, lat: float,
             f"pelagic_lithology: {depth:g} m is above the {SHELF_BREAK_DEPTH:g} m "
             f"shelf break, and this model describes deep-sea facies only "
             f"(siliceous belt / carbonate compensation depth). Shelf sediment "
-            f"is terrigenous. The value returned is a first-principles "
-            f"fallback, not a shelf estimate.",
+            f"is terrigenous. The value returned is the deep-sea rule's, "
+            f"not a shelf estimate.",
             ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP)
     if _in_siliceous_belt(lat, lon):
         return 'diatom ooze'               # high-latitude siliceous belt
@@ -157,11 +165,16 @@ def pelagic_grain_size(depth: float, lat: float,
 
 
 def _water_depth(point, timeout, verbose, cache_only):
-    """Water depth (m) from GEBCO — local cache if installed, else the live API
-    (skipped when ``cache_only``, so the cache-miss error propagates instead)."""
-    from uacpy.data.bathymetry import fetch_bathy
-    return fetch_bathy(point, source='local' if cache_only else 'gebco',
-                       timeout=timeout, verbose=verbose)
+    """``(depth, backend)``: the water depth (m) from GEBCO — local cache if
+    installed, else the live API (skipped when ``cache_only``, so the
+    cache-miss error propagates instead) — and the backend that read it."""
+    from uacpy.data.bathymetry import _cache_first, _fetch_bathy_backend
+    depth, (_source, backend) = _cache_first(
+        'local' if cache_only else 'gebco',
+        lambda backend: _fetch_bathy_backend(
+            point, backend=backend, timeout=timeout, verbose=verbose),
+        who='fetch_bottom_pelagic')
+    return depth, backend
 
 
 def fetch_bottom_pelagic(point: Coordinate, *, roughness: float = 0.0,
@@ -177,11 +190,12 @@ def fetch_bottom_pelagic(point: Coordinate, *, roughness: float = 0.0,
     """Model-ready bottom from the pelagic depth/latitude model at ``(lat, lon)``.
 
     The returned bottom carries a ``pelagic`` ``DataProvenance``, plus a
-    ``gebco`` one when the depth was fetched rather than given. Both record
-    the requested point as their data point: the lithology is computed at the
-    point from its depth and latitude, and the GEBCO depth is read in the
-    point's own 15-arc-second cell, so ``offset_km`` is 0 and every
-    ``max_distance_km`` passes.
+    ``gebco`` one when the depth was fetched rather than given. The
+    ``pelagic`` record names the requested point as its data point (the
+    lithology is computed there from its depth and latitude); the ``gebco``
+    record is the one a fetched bathymetry carries: the vintage read
+    (``'GEBCO_2025'``, or ``'gebco2020 via OpenTopoData'``) and the centre of
+    the installed grid's cell read, or the point itself for OpenTopoData.
 
     The water depth is taken from ``depth`` if given, else fetched from GEBCO
     (local cache, falling back to the live API unless ``cache_only``). The
@@ -189,7 +203,7 @@ def fetch_bottom_pelagic(point: Coordinate, *, roughness: float = 0.0,
     :meth:`~uacpy.core.environment.BoundaryProperties.from_grain_size`.
     ``water_sound_speed`` (m/s)
     scales the grain-size velocity ratio to the in-situ near-seabed water;
-    ``None`` uses the Hamilton reference.
+    ``None`` uses the package's one water (1500 m/s).
     ``water_density`` (g/cm³) is the near-seabed water the density
     ratio is carried against; ``None`` uses the package's one water (1.027).
     ``model`` picks the grain-size
@@ -202,8 +216,10 @@ def fetch_bottom_pelagic(point: Coordinate, *, roughness: float = 0.0,
         model, hamilton_fit, who='fetch_bottom_pelagic')
     lat, lon = as_coordinate(point)
     limit = checked_max_distance(max_distance_km, 'fetch_bottom_pelagic')
-    d = depth if depth is not None else _water_depth(point, timeout, verbose,
-                                                     cache_only)
+    if depth is None:
+        d, backend = _water_depth(point, timeout, verbose, cache_only)
+    else:
+        d, backend = depth, None
     litho = pelagic_lithology(d, lat, lon)
     bottom = BoundaryProperties.from_grain_size(
         _LITHOLOGY_PHI[litho], roughness=roughness, model=model,
@@ -212,10 +228,13 @@ def fetch_bottom_pelagic(point: Coordinate, *, roughness: float = 0.0,
     log_message(
         'pelagic', f"pelagic {litho} at {lat:.2f}, {lon:.2f} "
         f"(depth {d:.0f} m) → ϕ={_LITHOLOGY_PHI[litho]}", verbose=verbose)
-    ids = ('pelagic',) if depth is not None else ('pelagic', 'gebco')
-    return dataclasses.replace(bottom, data_sources=tuple(
-        checked_offset(DataProvenance(source=SOURCES[i], data_point=(lat, lon),
-                                      requested_point=(lat, lon)),
-                       who='fetch_bottom_pelagic', warn_km=0.0,
-                       max_distance_km=limit)
-        for i in ids))
+    records = [checked_offset(
+        DataProvenance(source=SOURCES['pelagic'], data_point=(lat, lon),
+                       requested_point=(lat, lon)),
+        who='fetch_bottom_pelagic', warn_km=0.0, max_distance_km=limit)]
+    if backend is not None:
+        from uacpy.data.bathymetry import _bathymetry_record
+        records.append(_bathymetry_record(backend, (lat, lon),
+                                          max_distance_km=limit,
+                                          who='fetch_bottom_pelagic'))
+    return dataclasses.replace(bottom, data_sources=tuple(records))

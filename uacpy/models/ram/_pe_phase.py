@@ -63,6 +63,9 @@ from typing import Optional, Union
 import numpy as np
 
 from uacpy.core.exceptions import ConfigurationError
+from uacpy.core.results import Field, PhaseReference
+from uacpy.io.mpirams_reader import PsifFile
+from uacpy.io.ramsurf_reader import PeGrid
 
 
 # Canonical convention names — keep these in sync with the table in the
@@ -187,6 +190,11 @@ def psi_to_travelling_wave(
                 raise ConfigurationError(
                     "convention='ramsurf' requires k0= for the carrier."
                 )
+            if np.size(k0) != 1:
+                raise ConfigurationError(
+                    f"convention='ramsurf' with {np.size(k0)} k0 values "
+                    f"needs freq_axis= naming the frequency axis they run "
+                    f"along.")
             carrier = np.exp(-1j * float(k0) * ranges).reshape(rng_shape_only)
         else:
             k0_arr = np.atleast_1d(np.asarray(k0, dtype=np.float64))
@@ -206,3 +214,104 @@ def psi_to_travelling_wave(
         out = out * radial
 
     return out
+
+
+def envelope_to_pressure(grid: Union[PeGrid, PsifFile], *,
+                         backend: Optional[str] = None,
+                         frequency: Optional[float] = None,
+                         c0: Optional[float] = None) -> Field:
+    """A RAM binary's complex output file, as :mod:`uacpy.io` reads it, as
+    the travelling-wave pressure a RAM run takes onto its receivers, on the
+    file's own grid: :func:`psi_to_travelling_wave`, the conversion the run
+    applies (the module table).
+
+    - an mpiramS ``psif.dat`` (:func:`uacpy.io.read_psif`):
+      ``conj(ψ)·4π/√r``, the carrier and the point-source phase being in
+      the file (``peramx.f90:429``); a depth x range x frequency Field.
+    - a ramgeo or ramsurf ``pcomplex.bin``
+      (:func:`uacpy.io.read_pcomplex_grid`, a ``PeGrid`` of quantity
+      ``'pe_envelope'``), ``backend=`` naming which:
+      ``conj(ψ)·e^{-ik0 r}·e^{-iπ/4}``, ``k0 = 2π·frequency/c0`` with the
+      deck's ``freq`` and reference speed ``c0`` (``ramsurf1.5.f:110``,
+      ``k0=omega/c0``; a RAM run's ``run_settings.engine.c0``), the
+      ``1/√r`` being in the file; a depth x range Field.
+
+    rams0.5's ``pcomplex.bin`` is refused: it holds the dilatation, the
+    pressure over ``λ(z)`` (``rams0.5.f:251,263,270``), which a RAM run
+    rescales by ``λ(z, r)/λ(z_s, 0)`` from the profile sections of its
+    deck (``_collins.rams_pressure_from_dilatation``); a grid alone carries
+    no sections. A sample at range 0 has no ``1/√r`` (mpiramS) and comes
+    back NaN.
+
+    Parameters
+    ----------
+    grid : PeGrid or PsifFile
+        The file as read.
+    backend : {'ramgeo', 'ramsurf'}, optional
+        The Collins binary that wrote a ``pcomplex.bin``; not used for a
+        ``psif.dat``.
+    frequency, c0 : float, optional
+        The deck's frequency (Hz) and reference speed (m/s), for a
+        ``pcomplex.bin``.
+
+    Returns
+    -------
+    Field
+        The pressure (``phase_reference='travelling_wave'``), complex128.
+
+    Raises
+    ------
+    ConfigurationError
+        For a transmission-loss grid, a rams0.5 or unnamed backend, or a
+        ``pcomplex.bin`` without ``frequency`` and ``c0``.
+    """
+    if isinstance(grid, PsifFile):
+        ranges = np.asarray(grid.ranges, dtype=np.float64)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            pressure = psi_to_travelling_wave(
+                np.asarray(grid.pe_field), convention=MPIRAMS,
+                ranges=np.where(ranges > 0.0, ranges, np.nan), range_axis=2)
+        return Field(
+            data=np.moveaxis(pressure, 1, 2).astype(np.complex128),
+            coords={'depth': np.asarray(grid.depths, dtype=float),
+                    'range': ranges,
+                    'frequency': np.asarray(grid.frequencies, dtype=float)},
+            model='RAM', backend='mpirams',
+            frequencies=np.asarray(grid.frequencies, dtype=float),
+            phase_reference=PhaseReference.TRAVELLING_WAVE.value)
+    if not (isinstance(grid, PeGrid) and grid.quantity == 'pe_envelope'):
+        raise ConfigurationError(
+            f"envelope_to_pressure: needs a pcomplex.bin envelope "
+            f"(read_pcomplex_grid) or a psif.dat (read_psif); got "
+            f"{getattr(grid, 'quantity', type(grid).__name__)!r}.",
+            remediation="A tl.line / tl.grid already holds transmission "
+                        "loss; read the complex file instead.")
+    if backend == RAMS:
+        raise ConfigurationError(
+            "envelope_to_pressure: rams0.5's pcomplex.bin holds the "
+            "dilatation, the pressure over lambda(z) (rams0.5.f:251,263,270), "
+            "which a RAM run rescales by lambda(z, r)/lambda(z_s, 0) from the "
+            "profile sections of its deck; the grid carries no sections.",
+            remediation="Use the RAM run's own Field (RAM(backend='rams')"
+                        ".run(...)), which applies the rescaling.")
+    if backend not in ('ramgeo', 'ramsurf'):
+        raise ConfigurationError(
+            f"envelope_to_pressure: backend={backend!r}; name the Collins "
+            f"binary that wrote the pcomplex.bin, 'ramgeo' or 'ramsurf'.",
+            remediation="A RAM run's run_settings.engine.backend names it.")
+    if frequency is None or c0 is None:
+        raise ConfigurationError(
+            "envelope_to_pressure: a pcomplex.bin envelope carries no "
+            "carrier, so frequency= and c0= (the deck's freq and reference "
+            "speed) are needed for k0 = 2*pi*frequency/c0.",
+            remediation="A RAM run's run_settings.engine.c0 is its c0.")
+    pressure = psi_to_travelling_wave(
+        np.asarray(grid.data), convention=RAMSURF,
+        ranges=np.asarray(grid.ranges, dtype=np.float64), range_axis=1,
+        k0=2.0 * np.pi * float(frequency) / float(c0), apply_radial=False)
+    return Field(
+        data=pressure.astype(np.complex128),
+        coords={'depth': np.asarray(grid.depths, dtype=float),
+                'range': np.asarray(grid.ranges, dtype=float)},
+        model='RAM', backend=backend, frequencies=float(frequency),
+        phase_reference=PhaseReference.TRAVELLING_WAVE.value)

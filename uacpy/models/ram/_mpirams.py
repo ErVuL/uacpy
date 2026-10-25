@@ -52,10 +52,11 @@ from uacpy.models.ram._stability import (
     stability_terms,
     warn_stability_range_inert_on_a_multi_range_grid,
 )
-from uacpy.models.ram.grid import (
+from uacpy.models.ram._grid import (
     SEAFLOOR_CELL_OFFSET,
     SEAFLOOR_QUARTER_TOLERANCE,
     compute_grid_lytaev,
+    loosest_search,
     seafloor_snap_depth,
     warn_if_trapped_modes_unresolved,
 )
@@ -178,7 +179,7 @@ def dz_dividing_the_domain(env: Environment, zmax: float, dz: float, *,
     deck's frame) a whole number of times, as mpiramS needs
     (:func:`mpirams_zmax`): among the cell counts from the fewest that
     reach ``dz`` up to a quarter more, the first that puts the shallowest
-    seafloor within :data:`grid.SEAFLOOR_QUARTER_TOLERANCE` of the
+    seafloor within :data:`_grid.SEAFLOOR_QUARTER_TOLERANCE` of the
     quarter-cell placement the automatic grid uses, else the nearest."""
     zmax_deck = float(flat_earth_depth(zmax) if knobs.earth_curvature
                       else zmax)
@@ -422,14 +423,27 @@ def prepare_bottom_properties(env: Environment, work_dir: Path,
     # at zmax=400 m. Left unset, ``nzs`` holds it to one depth cell,
     # ``nzs-3 >= sedlayer/dz``, with :data:`DEFAULT_N_SEDIMENT_POINTS` as the
     # floor; a pinned ``n_sediment_points`` is written as given.
+    sedlayer, nzs = mpirams_sediment_points(env, absorber_span, dz,
+                                            knobs=knobs)
+    return sediment_profiles(env, work_dir, nzs, sedlayer, zmax, knobs=knobs,
+                             log=log)
+
+
+def mpirams_sediment_points(env: Environment, absorber_span: float,
+                            dz: float, *, knobs) -> 'tuple[float, int]':
+    """``(sedlayer, nzs)`` of the mpiramS deck at depth step ``dz``: the
+    sediment depth :func:`mpirams_sedlayer` gives and the control-point
+    count — the pinned ``n_sediment_points``, else one depth cell per
+    interval (``nzs-3 >= sedlayer/dz``) with
+    :data:`DEFAULT_N_SEDIMENT_POINTS` as the floor
+    (:func:`prepare_bottom_properties` states why)."""
     dz_grid = float(dz)
     sedlayer = mpirams_sedlayer(env, absorber_span, dz_grid)
     nzs = (int(knobs.n_sediment_points)
            if knobs.n_sediment_points is not None else
            max(DEFAULT_N_SEDIMENT_POINTS,
                int(np.ceil(sedlayer / dz_grid)) + 3))
-    return sediment_profiles(env, work_dir, nzs, sedlayer, zmax, knobs=knobs,
-                             log=log)
+    return sedlayer, nzs
 
 
 def mpirams_sedlayer(env: Environment, absorber_span: float,
@@ -572,6 +586,23 @@ def sediment_profiles(env, work_dir, nzs, sedlayer, zmax, *, knobs, log):
     half-space samples to the same value at every point. One range → the
     inline profile (``isedrd = 0``); more → the ``.sed`` deck.
     """
+    ranges, cs, rho, attn = sampled_sediment_profiles(
+        env, nzs, sedlayer, zmax, knobs=knobs, log=log)
+    log(f"Sediment: {len(ranges)} profile(s), nzs={nzs}, "
+              f"sedlayer={sedlayer:.1f} m")
+    if len(ranges) == 1:
+        return sedlayer, nzs, cs[:, 0], rho[:, 0], attn[:, 0], 0, ''
+    sed_filename = write_sediment_profiles(work_dir, ranges, cs,
+                                           rho, attn)
+    return (sedlayer, nzs, cs[:, 0].copy(), rho[:, 0].copy(),
+            attn[:, 0].copy(), 1, sed_filename)
+
+
+def sampled_sediment_profiles(env, nzs, sedlayer, zmax, *, knobs, log):
+    """``(ranges, cs, rho, attn)``: the sediment profiles the mpiramS deck
+    carries (:func:`sediment_profiles`), one column per range of
+    :func:`sediment_profile_ranges`, written nowhere; ``attn``'s last
+    point is the absorbing layer's floor."""
     bottom = env.bottom
     ranges = sediment_profile_ranges(env, log=log)
     cs = np.zeros((nzs, len(ranges)))
@@ -590,16 +621,9 @@ def sediment_profiles(env, work_dir, nzs, sedlayer, zmax, *, knobs, log):
     attn[-1, :] = absorber_floor_attenuation(attn[-2, :], knobs=knobs)
     # mpiramS fixes the water density at 1 (``profl``: rhob is the
     # seabed's alone), so the absolute g/cm³ become ratios here, as
-    # ``collins.collins_deck_base`` does for the Collins decks.
+    # ``_collins.collins_deck_base`` does for the Collins decks.
     rho = rho / float(env.water_density)
-    log(f"Sediment: {len(ranges)} profile(s), nzs={nzs}, "
-              f"sedlayer={sedlayer:.1f} m")
-    if len(ranges) == 1:
-        return sedlayer, nzs, cs[:, 0], rho[:, 0], attn[:, 0], 0, ''
-    sed_filename = write_sediment_profiles(work_dir, ranges, cs,
-                                           rho, attn)
-    return (sedlayer, nzs, cs[:, 0].copy(), rho[:, 0].copy(),
-            attn[:, 0].copy(), 1, sed_filename)
+    return ranges, cs, rho, attn
 
 
 def varying_seafloor_speeds(env: Environment, *, log):
@@ -646,8 +670,10 @@ def resolve_mpirams_tl(env, source, receiver, *,
     ranges = receiver.ranges
     rmax = float(np.max(ranges))
 
+    searches = []
     dr, dz = resolve_mpirams_grid(env, freq, rmax, zs=zsrc,
-                                  notices=notices, knobs=knobs, log=log)
+                                  notices=notices, searches=searches,
+                                  knobs=knobs, log=log)
 
     # COHERENT_TL collapses the mpiramS broadband window to one bin
     # (Q→∞, T=1): a band narrower than one bin marches fc alone
@@ -666,7 +692,8 @@ def resolve_mpirams_tl(env, source, receiver, *,
     log(f"Output grid: {len(ranges)} ranges x {len(receiver.depths)} depths")
     grid, rs = resolve_mpirams_deck(
         env, source, receiver, freq, Q_tl, T_tl, dr, dz, zmax_freq=freq,
-        notices=notices, knobs=knobs, log=log)
+        search=loosest_search(searches), notices=notices, knobs=knobs,
+        log=log)
     return dict(fc=freq, q_factor=Q_tl, record_duration=T_tl, bandwidth=None, df=None,
                 marched_frequencies=marched, requested_frequencies=None,
                 zmax_frequency=freq, stability_range=rs, grids=(grid,))
@@ -686,7 +713,7 @@ def resolve_mpirams_band(env, source, receiver, *,
     layer at freq_min, where it is longest.
 
     This is the same one-grid-for-the-band split as
-    :func:`collins.resolve_collins_band` except for dr, which that path
+    :func:`_collins.resolve_collins_band` except for dr, which that path
     deliberately sizes at freq_min to hold rams0.5's rotated-Padé elastic
     march to few range steps. mpiramS has no elastic march to
     destabilise, so dr follows accuracy here: over a 50-350 Hz band an
@@ -704,9 +731,10 @@ def resolve_mpirams_band(env, source, receiver, *,
     freq_min = float(np.min(band))
     freq_max = float(np.max(band))
 
+    searches = []
     dr, dz = resolve_mpirams_grid(
         env, freq_max, rmax, zs=float(np.min(source.depths)), notices=notices,
-        knobs=knobs, log=log)
+        searches=searches, knobs=knobs, log=log)
     log(
         f"mpiramS (broadband): fc={freq:.1f} Hz, Q={Q_bb}, T={T_bb}s, "
         f"band={freq_min:.2f}-{freq_max:.2f} Hz, "
@@ -717,7 +745,8 @@ def resolve_mpirams_band(env, source, receiver, *,
               f"(fc ± {freq / Q_bb:.2f} Hz)")
     grid, rs = resolve_mpirams_deck(
         env, source, receiver, freq, Q_bb, T_bb, dr, dz, zmax_freq=freq_min,
-        notices=notices, knobs=knobs, log=log)
+        search=loosest_search(searches), notices=notices, knobs=knobs,
+        log=log)
     report_band_grid_cost(env, 'mpirams', grid, freq_min, freq_max,
                           notices=notices, knobs=knobs, log=log)
     return dict(fc=freq, q_factor=Q_bb, record_duration=T_bb,
@@ -728,19 +757,23 @@ def resolve_mpirams_band(env, source, receiver, *,
 
 def resolve_mpirams_deck(env, source, receiver, freq: float,
                           q_factor: float, record_duration: float, dr: float, dz: float, *,
-                          zmax_freq: float, notices=None, knobs, log):
+                          zmax_freq: float, search=None, notices=None, knobs,
+                          log):
     """``(grid, rs)``: the domain depth and the stability range one
     mpiramS deck carries, with the checks the deck needs before any file
     is written.
 
     mpiramS plants the source identically to the Collins backends
     (ram.f90:110-114) and its solver also starts at row 2
-    (solvetri.f90:47), so the row-1 check applies to every source depth
+    (solvetri.f90:46), so the row-1 check applies to every source depth
     here too. ``zmax_freq`` sizes the domain depth and the absorbing
     layer, both of which scale with wavelength; a broadband caller
     passes ``freq_min`` so the layer is ``absorber_width_wavelengths``
     wavelengths deep at the longest wavelength in the band rather than at
-    fc.
+    fc. ``search`` is the Lytaev search that chose ``dr`` / ``dz``
+    (:class:`_grid.GridSearch`, ``None`` for pinned steps); the grid records
+    it with the deck's stability terms, sediment points and absorber
+    floors (:class:`RamGrid`).
     """
     depths = np.atleast_1d(np.asarray(source.depths, dtype=float))
     for zs in depths:
@@ -762,15 +795,25 @@ def resolve_mpirams_deck(env, source, receiver, freq: float,
                                                      knobs=knobs)
     transformed = (flat_earth_depth(zmax_pe) if knobs.earth_curvature
                    else float(zmax_pe))
+    sedlayer, nzs = mpirams_sediment_points(
+        env, absorber_span(env, zmax_freq, zmax_pe, knobs=knobs), dz,
+        knobs=knobs)
+    _ranges, _cs, _rho, attn = sampled_sediment_profiles(
+        env, nzs, sedlayer, zmax_pe, knobs=knobs, log=log)
     return RamGrid(
         frequency=float(freq), dr=float(dr), dz=float(dz), zmax=zmax_pe,
         n_depth_points=int(np.floor(transformed / float(dz) - 0.5)) + 2,
+        n_stability=stability_terms(knobs), n_sediment_points=nzs,
+        absorber_attenuation=tuple(float(a) for a in attn[-1, :]),
+        search_accuracy=None if search is None else search.accuracy,
+        search_angle_max_deg=(None if search is None
+                              else search.angle_max_deg),
     ), rs
 
 
 def resolve_mpirams_grid(env, freq: float, rmax: float,
-                          zs: Optional[float] = None, *, notices=None, knobs,
-                          log):
+                          zs: Optional[float] = None, *, notices=None,
+                          searches=None, knobs, log):
     """``(dr, dz)`` for an mpiramS march: user values where pinned, the
     Lytaev Padé-error optimizer for whatever is still ``None``.
 
@@ -795,13 +838,15 @@ def resolve_mpirams_grid(env, freq: float, rmax: float,
     With ``zmax`` pinned the automatic ``dz`` is moved, to the finer side,
     onto a value dividing it (:func:`dz_dividing_the_domain`): mpiramS's
     depth grid is right only on that lattice (:func:`mpirams_zmax`).
+    ``searches``, when a list, receives the Lytaev search's ε and θ
+    (:class:`_grid.GridSearch`).
     """
     dr = float(knobs.dr) if knobs.dr is not None else None
     dz = float(knobs.dz) if knobs.dz is not None else None
     if dr is None or dz is None:
         dr_auto, dz_auto = compute_grid_lytaev(
             env, freq, max_range=rmax, kind='mpirams', zs=zs,
-            notices=notices, knobs=knobs, log=log
+            notices=notices, searches=searches, knobs=knobs, log=log
         )
         dr = dr_auto if dr is None else dr
         if dz is None:
@@ -926,7 +971,7 @@ def check_mpirams_memory(zmax_pe, dz, freq, q_factor, record_duration,
     high ``q_factor`` would die of a MemoryError or an OOM kill after the
     march. The march arrays grow with the depth rows alone, which a pinned
     ``accuracy`` marches with no depth-point cap
-    (:func:`grid.grid_for_pinned_accuracy`).
+    (:func:`_grid.grid_for_pinned_accuracy`).
     """
     nzo, nf, nr = mpirams_field_shape(zmax_pe, dz, freq, q_factor,
                                       record_duration, n_ranges, knobs=knobs)
@@ -1111,7 +1156,6 @@ def assemble_tl_field(result, env, source, receiver, work_dir,
     # read it.
     n_nan_p = int(np.count_nonzero(~np.isfinite(pressure)))
     if n_nan_p > 0:
-        # expected; not in filterwarnings — emerges to user
         warnings.warn(
             f"RAM:mpirams: {n_nan_p}/{pressure.size} complex samples are "
             f"NaN/inf — the march did not solve there. They are returned "
@@ -1219,8 +1263,8 @@ def _psif_on_receiver_grid(pressure, zg, rout, receiver, *, model_name):
     if not reached.all():
         warnings.warn(
             f"{model_name}: receiver ranges {rcv_ranges[~reached]} "
-            f"exceed the PE marched range {rout[-1]}; those columns are "
-            f"returned as NaN.",
+            f"were not reached by the march (its last output range is "
+            f"{rout[-1]} m); those columns are returned as NaN.",
             NumericsWarning,
             skip_file_prefixes=USER_FRAME_SKIP
         )
@@ -1251,9 +1295,10 @@ def assemble_broadband_field(result, env, source, receiver,
     grid marched.
     """
     dr, dz, zmax = grid.dr, grid.dz, grid.zmax
-    # mpiramS stores psif = ψ·exp(+i(k0 r + π/4)) / (4π) under the
-    # exp(+iωt) (engineering) carrier sign opposite to the
-    # outgoing-wave convention every other uacpy model uses.
+    # mpiramS stores psif = ψ·exp(+i(k0 r + π/4)) / (4π): its exp(+i k0 r)
+    # carrier is the outgoing wave of the physics exp(-iωt) convention,
+    # the sign opposite to the exp(+iωt) (engineering) convention every
+    # other uacpy model uses (``_pe_phase``).
     # ``psi_to_travelling_wave`` conjugates — which flips the carrier
     # sign and turns the baked-in exp(+iπ/4) into exp(-iπ/4) — and
     # then applies exactly two factors, 4π and 1/√r. It applies no

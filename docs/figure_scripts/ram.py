@@ -113,17 +113,12 @@ def pade_order():
             warnings.simplefilter('ignore')
             tl = RAM(n_pade=order).run(env, source, line)
         dr.append(tl.run_settings.engine.grids[0].dr)
-        axes[0].plot(np.asarray(line.ranges) / 1000.0,
-                     np.asarray(tl.dB, dtype=float).ravel(),
-                     color=colour, linewidth=1.0,
-                     label=f'n_pade={order} — dr={dr[-1]:.1f} m')
+        tl.plot(ax=axes[0], color=colour, linewidth=1.0,
+                label=f'n_pade={order} — dr={dr[-1]:.1f} m',
+                title='TL at 50 m depth')
 
-    axes[0].set_xlabel('Range (km)')
-    axes[0].set_ylabel('TL (dB)')
-    axes[0].set_title('TL at 50 m depth', fontweight='bold', fontsize=11)
-    axes[0].invert_yaxis()
+    axes[0].title.set(fontweight='bold', fontsize=11)
     axes[0].legend(fontsize=8)
-    axes[0].grid(True, alpha=0.3)
 
     axes[1].bar([str(o) for o in orders], dr, color='C0', width=0.6)
     for x, value in enumerate(dr):

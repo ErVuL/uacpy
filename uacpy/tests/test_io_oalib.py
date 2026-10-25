@@ -33,7 +33,7 @@ from uacpy.io.oalib_writer import write_ssp_section
 from uacpy.io.oases_writer import _emit_water_layers
 from uacpy.tests.conftest import _AT_REF_DIR
 from uacpy.tests.conftest import water_density_env
-from uacpy.models.ram import mpirams as ram_mpirams, collins as ram_collins
+from uacpy.models.ram import _mpirams as ram_mpirams, _collins as ram_collins
 from uacpy.tests.conftest import make_pekeris
 from uacpy.tests.conftest import (
     at_deck_water_rows, measured_absorption_table, two_layer_absorption,
@@ -409,6 +409,29 @@ class TestShdPressureIsTheFileAsWritten:
         assert shd.receiver_ranges.tolist() == [100.0, 200.0]
         assert shd.pressure.shape == (1, 1, 2, 2)
         assert shd.pressure_frequency == 100.0
+
+    def test_a_frequency_the_file_does_not_hold_reads_the_closest_aloud(
+            self, tmp_path):
+        import warnings
+        from uacpy.core.exceptions import FallbackWarning
+        from uacpy.io.oalib_reader import read_shd_bin
+        path = str(self._write_bin(tmp_path / 'f.shd', [[1.0] * 4] * 2))
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', FallbackWarning)
+            read_shd_bin(path, frequency=100.0)
+        with pytest.warns(FallbackWarning,
+                          match=r"^read_shd_bin: the file holds no record at "
+                                r"120 Hz; the closest, 100 Hz, is read"):
+            shd = read_shd_bin(path, frequency=120.0)
+        assert shd.pressure_frequency == 100.0
+        # The source position snaps the same way, and says so.
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', FallbackWarning)
+            read_shd_bin(path, xs=0.0, ys=0.0)
+        with pytest.warns(FallbackWarning,
+                          match=r"no source at \(xs, ys\) = \(5, 0\) m; the "
+                                r"closest, \(0, 0\) m, is read"):
+            read_shd_bin(path, xs=5.0, ys=0.0)
 
     def test_read_shd_bin_returns_an_exact_zero_as_zero(self, tmp_path):
         from uacpy.io.oalib_reader import read_shd_bin
@@ -1035,7 +1058,7 @@ class TestBinaryArrivalsReadAsTheAsciiOnes:
 
     @pytest.mark.parametrize('endian', ['<', '>'])
     def test_a_binary_file_reads_as_its_ascii_twin(self, tmp_path, endian):
-        import uacpy.io._fortran_helpers as fh
+        import uacpy.io._fortran_records as fh
         from uacpy.io.oalib_reader import read_arr_file
         self._ascii(tmp_path / 'text.arr')
         self._binary(tmp_path / 'bin.arr', endian)
@@ -1740,6 +1763,153 @@ class TestBroadbandFlagHandlesScalarFrequencies:
         assert buf.getvalue().splitlines()[3][6] == expected
 
 
+class TestAMultiFrequencySourceOnAOneFrequencyDeck:
+    """A deck's frequency record holds one value. KRAKEN and SCOOTER decks
+    carry a band only through ``frequencies=`` (TopOpt(6) 'B'), so a
+    multi-frequency Source without it is written for its first frequency
+    with a notice, as is a SPARC deck, whose band is the pulse's; BOUNCE
+    reads one frequency (``bounce.f90:26``) and the multi-profile deck has
+    no broadband vector, so those writers refuse it."""
+
+    _ENV = make_pekeris()
+    _SOURCE = Source(depths=30.0, frequencies=[100.0, 200.0, 300.0])
+    _RECEIVER = uacpy.Receiver(depths=[20.0, 50.0], ranges=[1000.0])
+
+    @pytest.mark.parametrize('writer', ['write_kraken_env_file',
+                                        'write_scooter_env_file'])
+    def test_the_first_frequency_is_written_with_a_notice(self, writer,
+                                                          tmp_path):
+        from uacpy.io import oalib_writer
+        with pytest.warns(uacpy.FallbackWarning,
+                          match=r'source\.frequencies\[0\] = 100 Hz and the '
+                                r'other 2 are not used'):
+            getattr(oalib_writer, writer)(
+                tmp_path / 'd.env', self._ENV, self._SOURCE, self._RECEIVER,
+                c_low=1400.0, c_high=1e9)
+        assert (tmp_path / 'd.env').read_text().splitlines()[1].split()[
+            0] == '100.000000'
+
+    def test_the_sparc_deck_carries_the_first_frequency_with_a_notice(
+            self, tmp_path):
+        from uacpy.io.oalib_writer import write_sparc_env_file
+        env = Environment(bathymetry=100.0, ssp=1500.0,
+                          bottom=BoundaryProperties(acoustic_type='rigid'))
+        knobs = dict(c_low=1400.0, c_high=2000.0, pulse_type='P',
+                     freq_min=50.0, freq_max=400.0, n_time_samples=20,
+                     time_max=1.0, march_start=0.0, courant_factor=1.0)
+        with pytest.warns(uacpy.FallbackWarning,
+                          match=r'source\.frequencies\[0\] = 100 Hz and the '
+                                r'other 2 are not used.*sparc\.f90:96-97'):
+            write_sparc_env_file(tmp_path / 'sp.env', env, self._SOURCE,
+                                 self._RECEIVER, **knobs)
+        assert (tmp_path / 'sp.env').read_text().splitlines()[1].split()[
+            0] == '100.000000'
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', uacpy.FallbackWarning)
+            write_sparc_env_file(tmp_path / 'one.env', env,
+                                 Source(depths=30.0, frequencies=100.0),
+                                 self._RECEIVER, **knobs)
+
+    @pytest.mark.parametrize('writer', ['write_kraken_env_file',
+                                        'write_scooter_env_file'])
+    def test_the_band_passed_as_frequencies_draws_no_notice(self, writer,
+                                                            tmp_path):
+        from uacpy.io import oalib_writer
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', uacpy.FallbackWarning)
+            getattr(oalib_writer, writer)(
+                tmp_path / 'd.env', self._ENV, self._SOURCE, self._RECEIVER,
+                c_low=1400.0, c_high=1e9,
+                frequencies=self._SOURCE.frequencies)
+            getattr(oalib_writer, writer)(
+                tmp_path / 'one.env', self._ENV,
+                Source(depths=30.0, frequencies=100.0), self._RECEIVER,
+                c_low=1400.0, c_high=1e9)
+
+    def test_bounce_refuses_a_band(self, tmp_path):
+        with pytest.raises(ConfigurationError,
+                           match='BOUNCE reads one frequency'):
+            write_bounce_input_file(tmp_path / 'b.env', self._ENV,
+                                    self._SOURCE, n_mesh=0, c_low=1400.0,
+                                    c_high=1e9, rmax=10000.0)
+        write_bounce_input_file(tmp_path / 'one.env', self._ENV,
+                                Source(depths=30.0, frequencies=100.0),
+                                n_mesh=0, c_low=1400.0, c_high=1e9,
+                                rmax=10000.0)
+
+    def test_an_unset_bounce_mesh_lets_bounce_size_each_medium(self,
+                                                              tmp_path):
+        """``n_mesh=None`` resolves to ``BOUNCE_N_MESH``, 0: the deck is the
+        one ``n_mesh=0`` writes."""
+        env = Environment(bathymetry=100.0, ssp=1500.0, bottom=uacpy.SeabedColumn(
+            layers=[SedimentLayer(5.0, sound_speed=1600.0, density=1.6)],
+            halfspace=BoundaryProperties(acoustic_type='half-space',
+                                         sound_speed=1700.0, density=1.8,
+                                         attenuation=0.5)))
+        one = Source(depths=30.0, frequencies=100.0)
+        for name, n_mesh in (('unset.env', {}), ('zero.env', {'n_mesh': 0})):
+            write_bounce_input_file(tmp_path / name, env, one, c_low=1400.0,
+                                    c_high=1e9, rmax=10000.0, **n_mesh)
+        assert ((tmp_path / 'unset.env').read_text()
+                == (tmp_path / 'zero.env').read_text())
+
+    def test_the_multi_profile_deck_refuses_a_band(self, tmp_path):
+        from uacpy.io.oalib_writer import write_multi_profile_env
+        segments = [(0.0, self._ENV), (5000.0, self._ENV)]
+        with pytest.raises(ConfigurationError,
+                           match='one frequency record'):
+            write_multi_profile_env(tmp_path / 'm.env', segments,
+                                    self._SOURCE, self._RECEIVER,
+                                    c_low=1400.0, c_high=1e9, rmax=10000.0)
+        write_multi_profile_env(tmp_path / 'one.env', segments,
+                                Source(depths=30.0, frequencies=100.0),
+                                self._RECEIVER, c_low=1400.0, c_high=1e9,
+                                rmax=10000.0)
+
+
+class TestAPinnedSspSchemeReachesAnIsovelocityDeck:
+    """A pinned ``interp_ssp`` is written as given on an isovelocity
+    profile too: the readers take every letter on a two-point medium
+    (misc/sspMod.f90:61-89), and the scheme also connects the rows'
+    attenuation and density, so the deck and the run record say the same;
+    unset, the deck carries 'C'."""
+
+    @pytest.mark.parametrize('interp, letter', [
+        ('spline', 'S'), ('pchip', 'P'), ('n2linear', 'N'), ('linear', 'C'),
+        (None, 'C')])
+    def test_the_deck_carries_the_scheme(self, interp, letter, tmp_path):
+        from uacpy.io.bellhop_writer import write_bellhop_env_file
+        from uacpy.io.oalib_writer import write_kraken_env_file
+        env = Environment(bathymetry=100.0, ssp=1500.0)
+        assert env.ssp.kind == 'isovelocity'
+        src, rcv = _src_rcv()
+        write_kraken_env_file(tmp_path / 'k.env', env, src, rcv,
+                              interp_ssp=interp, c_low=1400.0, c_high=1e9)
+        write_bellhop_env_file(tmp_path / 'b.env', env, src, rcv,
+                               interp_ssp=interp)
+        for deck in ('k.env', 'b.env'):
+            topopt = (tmp_path / deck).read_text().splitlines()[3]
+            assert topopt.split("'")[1][0] == letter, (deck, topopt)
+
+    @pytest.mark.parametrize('interp', [
+        None, 'linear', 'Spline', 'PCHIP', 'n2linear'])
+    def test_the_named_scheme_is_the_one_a_single_profile_deck_carries(
+            self, interp, tmp_path):
+        """The name a record states (single_profile_ssp_interp) reads back
+        as the letter the KRAKEN deck carries."""
+        from uacpy.io.at_codes import SSP_INTERP_BY_CODE
+        from uacpy.io.oalib_writer import single_profile_ssp_interp
+        from uacpy.io.oalib_writer import write_kraken_env_file
+        env = Environment(bathymetry=100.0, ssp=SoundSpeedProfile.from_pairs(
+            [(0.0, 1500.0), (100.0, 1480.0)]))
+        src, rcv = _src_rcv()
+        write_kraken_env_file(tmp_path / 'k.env', env, src, rcv,
+                              interp_ssp=interp, c_low=1400.0, c_high=1e9)
+        topopt = (tmp_path / 'k.env').read_text().splitlines()[3]
+        assert (SSP_INTERP_BY_CODE[topopt.split("'")[1][0]]
+                == single_profile_ssp_interp(interp))
+
+
 class TestBottomOptionLineIsSingleCharacter:
     """``misc/ReadEnvironmentMod.f90:121-129`` reads BotOpt(1:8) but uses
     only BotOpt(1:1), as ``HSBot%BC``; the '~' bathymetry flag is Bellhop's
@@ -2194,6 +2364,35 @@ class TestRayFileIsAsciiOnly:
         assert '5X8' in str(exc.value)
         assert 'byte order' not in str(exc.value)
 
+    @staticmethod
+    def _ray_file(path, n_sz, n_rays):
+        rays = ''.join(f" {-20.0 + i:.1f}\n 2 0 0\n 0.0 50.0\n 100.0 60.0\n"
+                       for i in range(n_rays))
+        path.write_text(f" 'probe'\n 50.0\n 1 1 {n_sz}\n 2 1\n 0.0\n"
+                        f" 200.0\n 'rz'\n{rays}")
+        return path
+
+    def test_rays_of_several_sources_left_mixed_are_warned(self, tmp_path):
+        """An eigenray file writes only the rays that reach a receiver, so
+        three rays from NSz = 2 sources of Nalpha = 2 launches do not split
+        into per-source blocks, and no ray record names its source: the
+        flat Rays that comes back is said to mix them."""
+        from uacpy.io.oalib_reader import read_ray_file
+        path = self._ray_file(tmp_path / 'e.ray', n_sz=2, n_rays=3)
+        with pytest.warns(uacpy.IOWarning,
+                          match='rays from 2 source depths, but its 3 rays'):
+            rays = read_ray_file(path)
+        assert len(rays.rays) == 3
+
+    @pytest.mark.parametrize('n_sz, n_rays', [(1, 3), (2, 4)])
+    def test_one_source_or_whole_blocks_say_nothing(self, n_sz, n_rays,
+                                                    tmp_path):
+        from uacpy.io.oalib_reader import read_ray_file
+        path = self._ray_file(tmp_path / 'r.ray', n_sz=n_sz, n_rays=n_rays)
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', uacpy.IOWarning)
+            read_ray_file(path)
+
 
 class TestInterfaceRoughnessGoesToItsOwnInterface:
     """``SSP%sigma(M)`` is the roughness of the interface at the TOP of medium
@@ -2642,7 +2841,7 @@ def _write_arr(path, records, freq=_FREQ):
     """One source (50 m), one receiver depth (75 m), one range (500 m).
 
     ``records``: 8-tuples ``(amp, phase_deg, delay_s, delay_imag_s,
-    source_angle, receiver_angle, n_top, n_bot)`` in the column order of
+    source_angle_deg, receiver_angle_deg, n_top, n_bot)`` in the column order of
     ``Bellhop/ArrMod.f90:119-126``. Floats are written with ``repr`` so the
     file round-trips them bit-exactly.
     """
@@ -2674,7 +2873,7 @@ class TestAddArrPostMerge:
         AddArr's 0.05 tolerance: the pair becomes one arrival whose
         amplitude is the sum, whose delay/delays_imag and both angles are
         amplitude-weighted, and whose phase and bounce counts come from the
-        record that is first in (source_angle, delay) order — here the record
+        record that is first in (source_angle_deg, delay) order — here the record
         listed SECOND in the file."""
         first_by_angle = (0.3, 0.0, 0.001, 0.0, -5.0, 5.0, 0, 1)
         second_by_angle = (0.1, 2.0, 0.00105, -4e-6, -4.9, 5.1, 2, 3)
@@ -3064,6 +3263,15 @@ class TestAnIrregularShdIsStridedByItsOwnLayout:
         assert 'depth' not in field.coords
         assert 'source_depth' not in field.coords
         assert field.aux_coords['receiver_depth'][1].size == 3
+        # The file's values are the engine's own normalisation, and the
+        # printout says so; a Field built by hand from the same numbers
+        # does not.
+        from uacpy.core.results import Field
+        note = ("values in the engine's own normalisation "
+                "(uacpy.models.kraken.shd_to_pressure for a Kraken .shd)")
+        assert field.backend == 'shd file'
+        assert note in repr(field) and note in repr(field.to_dB())
+        assert note not in repr(Field(data=field.data, coords=field.coords))
 
     def test_read_shd_file_puts_several_source_depths_on_one_axis(
             self, tmp_path):
@@ -3702,7 +3910,7 @@ class TestARowLawIsWrittenIntoEachWaterRow:
         the water rows carry no alphaI, and no frozen-row warning."""
         from uacpy.core.absorption import FrancoisGarrison
         text, hits = self._band_warnings(
-            tmp_path, FrancoisGarrison(20.0, 35.0, 8.0),
+            tmp_path, FrancoisGarrison(temperature=20.0, salinity=35.0, pH=8.0),
             np.linspace(5000.0, 15000.0, 11), bathymetry=400.0)
         assert hits == []
         topopt = re.search(r"^'(\w\wW.)", text, flags=re.M).group(1)
@@ -3715,7 +3923,7 @@ class TestARowLawIsWrittenIntoEachWaterRow:
         """'F' carries one T S pH row: a law with only its pH on depths of
         its own is a profile, written in the rows (c), not as 'F'."""
         from uacpy.core.absorption import FrancoisGarrison
-        law = FrancoisGarrison(20.0, 35.0, [(0.0, 8.1), (400.0, 7.9)])
+        law = FrancoisGarrison(temperature=20.0, salinity=35.0, pH=[(0.0, 8.1), (400.0, 7.9)])
         text, _hits = self._band_warnings(
             tmp_path, law, np.linspace(5000.0, 15000.0, 11),
             bathymetry=400.0)
@@ -3730,7 +3938,7 @@ class TestARowLawIsWrittenIntoEachWaterRow:
         # 0.046 dB/km (silent), 600 m by 0.055 (warns).
         from uacpy.core.absorption import FrancoisGarrison
         from uacpy.core.exceptions import FallbackWarning
-        law, band = FrancoisGarrison(20.0, 35.0, 8.0), np.linspace(
+        law, band = FrancoisGarrison(temperature=20.0, salinity=35.0, pH=8.0), np.linspace(
             5000.0, 15000.0, 11)
         kw = dict(category=FallbackWarning, needle="as AT's 'F' row")
         assert self._band_warnings(tmp_path, law, band, bathymetry=500.0,
@@ -3774,3 +3982,39 @@ class TestAMeshCountSequenceIsOnePerMedium:
                                match=rf'write_kraken_env_file: n_mesh has '
                                      rf'{len(counts)} count\(s\) for 2 media'):
                 call()
+
+
+# ── every sediment layer reaches the deck ─────────────────────────────────────
+
+def test_oalib_writer_keeps_thin_layers():
+    """Every layer of positive thickness reaches the deck.
+
+    ``deck_depth`` rounds each interface *up*, so a sub-quantum layer is modelled
+    at one quantum rather than collapsing to a degenerate (top == bottom)
+    medium — measured on a 0.08 m layer at 5 kHz against an exact plane-wave
+    impedance recursion, writing it costs 5e-4 in |R| while omitting it costs
+    0.212, i.e. 4.7 dB per bottom bounce. Both AT and OASES read the depth
+    column list-directed (``misc/ReadEnvironmentMod.f90:88``,
+    ``misc/sspMod.f90:334``, ``oases/src/oaseun31.f:54``), so no format forbids a
+    thin layer, and the depth column is written at a resolution fine enough to
+    carry the layer at its own thickness. ``SedimentLayer`` already refuses a
+    non-positive thickness at construction, so the writer has no degenerate case
+    left to guard.
+    """
+    from uacpy.io.oalib_writer import writable_layers
+    hs = BoundaryProperties(acoustic_type='half-space', sound_speed=1800,
+                            density=2.0, attenuation=0.1)
+    thin = SeabedColumn(
+        layers=[SedimentLayer(thickness=0.08, sound_speed=1600, density=1.6,
+                              attenuation=0.5),
+                SedimentLayer(thickness=20.0, sound_speed=1700, density=1.8,
+                              attenuation=0.4)],
+        halfspace=hs)
+    kept = writable_layers(thin)
+    assert [round(lyr.thickness, 2) for lyr in kept] == [0.08, 20.0]
+
+    # The carrier is where a degenerate layer is stopped, so the writer needs no
+    # guard of its own.
+    with pytest.raises(ConfigurationError, match='thickness must be positive'):
+        SedimentLayer(thickness=0.0, sound_speed=1600, density=1.6,
+                      attenuation=0.5)

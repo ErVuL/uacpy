@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 # fetch_wind answers in knots; the fake servers below speak NBS's m/s
-from uacpy.core.units import ms_to_knots
+from uacpy.core.units import mps_to_knots
 
 import uacpy.data as data
 from uacpy.data import _http
@@ -93,25 +93,101 @@ def test_fetch_wind_real_nbs_schema(monkeypatch):
     # The real dataset exposes only u_wind / v_wind → √(3² + 4²) = 5 m/s.
     monkeypatch.setattr(wind_live, 'http_get',
                         _nbs_server({'u_wind': 3.0, 'v_wind': 4.0}))
-    assert wind_live.fetch_wind((50.0, 0.0), date='2020-01-01') == pytest.approx(ms_to_knots(5.0))
+    assert wind_live.fetch_wind((50.0, 0.0), date='2020-01-01') == pytest.approx(mps_to_knots(5.0))
 
 
 def test_fetch_wind_western_longitude(monkeypatch):
     # lon=-30 must be sent as 330 on the [0, 360) axis.
     monkeypatch.setattr(wind_live, 'http_get',
                         _nbs_server({'u_wind': 3.0, 'v_wind': 4.0}))
-    assert wind_live.fetch_wind((45.0, -30.0), date='2020-01-15') == pytest.approx(ms_to_knots(5.0))
+    assert wind_live.fetch_wind((45.0, -30.0), date='2020-01-15') == pytest.approx(mps_to_knots(5.0))
 
 
 def test_fetch_wind_scalar_speed_tolerance(monkeypatch):
     # A host exposing a scalar speed variable is still honoured first.
     monkeypatch.setattr(wind_live, 'http_get', _nbs_server({'windspeed': 7.3}))
-    assert wind_live.fetch_wind((50.0, 0.0), date='2020-01-01') == pytest.approx(ms_to_knots(7.3))
+    assert wind_live.fetch_wind((50.0, 0.0), date='2020-01-01') == pytest.approx(mps_to_knots(7.3))
 
 
 def test_fetch_wind_generic_uv_fallback(monkeypatch):
     monkeypatch.setattr(wind_live, 'http_get', _nbs_server({'u': 3.0, 'v': 4.0}))
-    assert wind_live.fetch_wind((50.0, 0.0), date='2020-01-01') == pytest.approx(ms_to_knots(5.0))
+    assert wind_live.fetch_wind((50.0, 0.0), date='2020-01-01') == pytest.approx(mps_to_knots(5.0))
+
+
+def _cached_wind(monkeypatch, speed=6.0):
+    """Stub the cached NBS climatology: ``speed`` m/s in a 0.25° cell over
+    1991-2020."""
+    from uacpy.data import wind_local
+    monkeypatch.setattr(wind_local, 'wind_speed', lambda point, date: speed)
+    monkeypatch.setattr(wind_local, 'wind_cell', lambda point: (50.125, 0.125))
+    monkeypatch.setattr(wind_local, 'climatology_period',
+                        lambda: '1991-2020 (climatology)')
+
+
+@pytest.mark.parametrize('live_answers', [True, False])
+def test_fetch_wind_auto_reads_live_else_the_climatology_with_its_offset(
+        monkeypatch, live_answers):
+    """source='auto': the live NBS wind for the date; when it gives none,
+    the cached monthly climatology, with one ProvenanceWarning stating the
+    time offset (the month's mean, not the day's)."""
+    from uacpy.core.exceptions import ProvenanceWarning
+    _cached_wind(monkeypatch)
+    monkeypatch.setattr(wind_live, 'http_get', _nbs_server(
+        {'u_wind': 3.0, 'v_wind': 4.0} if live_answers
+        else {'u_wind': 'NaN', 'v_wind': 'NaN'}))
+    with recorded_warnings() as caught:
+        speed = wind_live.fetch_wind((50.0, 0.0), date='2020-07-15',
+                                     source='auto')
+    said = [str(w.message) for w in caught
+            if issubclass(w.category, ProvenanceWarning)
+            and 'NBS live gave no wind' in str(w.message)]
+    if live_answers:
+        assert speed == pytest.approx(mps_to_knots(5.0)) and not said
+    else:
+        assert speed == pytest.approx(mps_to_knots(6.0))
+        assert len(said) == 1, said
+        assert ('NBS live gave no wind for 2020-07-15' in said[0]
+                and 'the month 07, 1991-2020 (climatology) mean' in said[0])
+
+
+@pytest.mark.parametrize('live_answers', [True, False])
+def test_the_wind_transect_takes_auto_as_fetch_wind_does(monkeypatch,
+                                                         live_answers):
+    """source='auto' on the transect: live NBS at each waypoint, else the
+    cached climatology, the time offset stated in the call's one
+    ProvenanceWarning."""
+    from uacpy.core.exceptions import ProvenanceWarning
+    _cached_wind(monkeypatch)
+    monkeypatch.setattr(wind_live, 'http_get', _nbs_server(
+        {'u_wind': 3.0, 'v_wind': 4.0} if live_answers
+        else {'u_wind': 'NaN', 'v_wind': 'NaN'}))
+    with recorded_warnings() as caught:
+        track = wind_live.fetch_wind_transect(
+            (50.0, 0.0), (50.0, 0.1), date='2020-07-15', n_points=2,
+            source='auto')
+    said = [str(w.message) for w in caught
+            if issubclass(w.category, ProvenanceWarning)
+            and 'NBS live gave no wind' in str(w.message)]
+    want = mps_to_knots(5.0 if live_answers else 6.0)
+    assert track.data.tolist() == pytest.approx([want, want])
+    if live_answers:
+        assert not said
+    else:
+        assert len(said) == 1, said
+        assert ('fetch_wind_transect: NBS live gave no wind for 2020-07-15'
+                in said[0])
+
+
+def test_fetch_wind_auto_with_neither_source_raises(monkeypatch):
+    from uacpy.data import wind_local
+
+    def no_cache(point, date):
+        raise ConfigurationError('NBS wind climatology not installed')
+    monkeypatch.setattr(wind_local, 'wind_speed', no_cache)
+    monkeypatch.setattr(wind_live, 'http_get',
+                        _nbs_server({'u_wind': 'NaN', 'v_wind': 'NaN'}))
+    with pytest.raises(DataFetchError, match='no wind'):
+        wind_live.fetch_wind((50.0, 0.0), date='2020-07-15', source='auto')
 
 
 def test_fetch_wind_land_raises(monkeypatch):
@@ -122,8 +198,19 @@ def test_fetch_wind_land_raises(monkeypatch):
 
 
 def test_fetch_wind_bad_source_raises():
-    with pytest.raises(ConfigurationError, match='wind source'):
+    """Both public fetchers list the three sources they take; the per-point
+    reader under them takes the two concrete ones."""
+    three = r"wind source must be one of \('nbs', 'local', 'auto'\); got 'nope'"
+    with pytest.raises(ConfigurationError, match=three) as caught:
         wind_live.fetch_wind((50.0, 0.0), date='2020-01-01', source='nope')
+    assert "'auto' (live, then the climatology)" in caught.value.remediation
+    with pytest.raises(ConfigurationError, match=three):
+        wind_live.fetch_wind_transect((50.0, 0.0), (50.0, 0.1),
+                                      date='2020-01-01', source='nope')
+    with pytest.raises(ConfigurationError,
+                       match=r"wind source must be one of \('nbs', 'local'\); "
+                             r"got 'auto'"):
+        wind_live._wind_at((50.0, 0.0), date='2020-01-01', source='auto')
 
 
 def test_fetch_wind_names_the_live_source_by_its_catalogue_id(monkeypatch):
@@ -134,7 +221,7 @@ def test_fetch_wind_names_the_live_source_by_its_catalogue_id(monkeypatch):
                         _nbs_server({'u_wind': 3.0, 'v_wind': 4.0}))
     assert 'nbs' in SOURCES
     assert wind_live.fetch_wind((50.0, 0.0), date='2020-01-01',
-                                source='nbs') == pytest.approx(ms_to_knots(5.0))
+                                source='nbs') == pytest.approx(mps_to_knots(5.0))
     with pytest.raises(ConfigurationError, match='wind source'):
         wind_live.fetch_wind((50.0, 0.0), date='2020-01-01', source='erddap')
 
@@ -144,7 +231,7 @@ def test_fetch_wind_transect(monkeypatch):
                         _nbs_server({'u_wind': 0.0, 'v_wind': 6.0}))
     track = wind_live.fetch_wind_transect(
         (50.0, 0.0), (50.5, 0.5), date='2020-01-01', n_points=3)
-    assert track.data == pytest.approx([ms_to_knots(6.0)] * 3)
+    assert track.data == pytest.approx([mps_to_knots(6.0)] * 3)
     assert track.ranges.shape == (3,)
     assert (track.lats[0], track.lons[0]) == (50.0, 0.0)
     # One record per waypoint, each with the step read.
@@ -157,7 +244,7 @@ def test_fetch_wind_transect(monkeypatch):
     assert ds['data'].attrs['units'] == 'kn'
     assert ds['lat'].dims == ('range',)
     back = type(track).from_xarray(ds)
-    assert back.data == pytest.approx([ms_to_knots(6.0)] * 3)
+    assert back.data == pytest.approx([mps_to_knots(6.0)] * 3)
     assert back.quantity == 'wind_speed'
 
 
@@ -198,7 +285,7 @@ def test_wind_local_missing_cache_names_flag(tmp_path, monkeypatch):
 
 def test_fetch_wind_local_dispatch(wind_cache):
     assert data.fetch_wind((0.6, 0.6), date='2021-03-15',
-                           source='local') == pytest.approx(ms_to_knots(8.5))
+                           source='local') == pytest.approx(mps_to_knots(8.5))
 
 
 def test_a_climatology_wind_transect_is_dated_by_its_month_and_period(
@@ -211,7 +298,7 @@ def test_a_climatology_wind_transect_is_dated_by_its_month_and_period(
     assert [p.data_date for p in track.provenance] == \
         ['month 03, 1991-2020 (climatology)'] * 2
     assert [p.requested_date for p in track.provenance] == ['2021-03-15'] * 2
-    _speed, point = wind_live.wind_at((0.6, 0.6), date='2021-03-15',
+    _speed, point = wind_live._wind_at((0.6, 0.6), date='2021-03-15',
                                       source='local')
     assert point == track.provenance[0]
 
@@ -248,10 +335,10 @@ def test_an_auto_wind_transect_on_the_live_service_is_refused(monkeypatch):
 
 def test_the_wind_source_matches_in_any_case(wind_cache):
     assert data.fetch_wind((0.6, 0.6), date='2021-03-15',
-                           source='LOCAL') == pytest.approx(ms_to_knots(8.5))
+                           source='LOCAL') == pytest.approx(mps_to_knots(8.5))
     track = data.fetch_wind_transect((0.6, 0.6), (0.7, 0.7), n_points=2,
                                      date='2021-03-15', source='Local')
-    assert track.data == pytest.approx(ms_to_knots(8.5))
+    assert track.data == pytest.approx(mps_to_knots(8.5))
 
 
 @pytest.mark.parametrize('spelling, order', [
@@ -405,7 +492,7 @@ def test_the_nbs_requests_go_to_base_url(monkeypatch, base_url, root):
         _nbs_server({'u_wind': 3.0, 'v_wind': 4.0}), urls))
     assert wind_live.fetch_wind((50.0, 0.0), date='2020-01-01',
                                 base_url=base_url) == pytest.approx(
-                                    ms_to_knots(5.0))
+                                    mps_to_knots(5.0))
     wind_live.fetch_wind_transect((50.0, 0.0), (50.5, 0.5),
                                   date='2020-01-01', n_points=2,
                                   base_url=base_url)
@@ -547,10 +634,10 @@ def _waves_record(hs, source='waverys'):
 def test_hs_to_pm_wind_answers_in_knots():
     # Inverts the Pierson-Moskowitz Hs = coeff·U² (U in m/s), so it must
     # round-trip against whatever coefficient the module carries, in knots.
-    from uacpy.core.units import ms_to_knots
+    from uacpy.core.units import mps_to_knots
     for u in (5.0, 10.0, 18.0):
         hs = sea_surface._PM_HS_COEFF * u ** 2
-        assert sea_surface.hs_to_pm_wind(hs) == pytest.approx(ms_to_knots(u))
+        assert sea_surface.hs_to_pm_wind(hs) == pytest.approx(mps_to_knots(u))
     assert sea_surface.hs_to_pm_wind(-1.0) == 0.0        # clamped, not NaN
 
 
@@ -588,7 +675,7 @@ def test_fetch_sea_surface_wind_fallback(monkeypatch):
                             cell_size_deg=0.25)
     monkeypatch.setattr(waves_mod, 'fetch_waves',
                         lambda point, **kw: (_ for _ in ()).throw(DataFetchError("no waves")))
-    monkeypatch.setattr(wind_live, 'wind_at',
+    monkeypatch.setattr(wind_live, '_wind_at',
                         lambda point, **kw: (10.0, record))
     alt = sea_surface.fetch_sea_surface(
         (50.0, 0.0), date='2020-01-01', rmax=5000.0, n_points=32,
@@ -605,7 +692,7 @@ def test_a_max_days_the_wind_does_not_read_is_announced(monkeypatch,
     monkeypatch.setattr(waves_mod, 'fetch_waves',
                         lambda point, **kw: (_ for _ in ()).throw(
                             DataFetchError("no waves")))
-    monkeypatch.setattr(wind_live, 'wind_at', lambda point, **kw: (
+    monkeypatch.setattr(wind_live, '_wind_at', lambda point, **kw: (
         10.0, DataProvenance(source=SOURCES['nbs'],
                              requested_point=tuple(point))))
     with recorded_warnings() as caught:
@@ -727,7 +814,7 @@ def test_a_live_wind_records_the_time_step_the_service_returned(monkeypatch):
     # record names the step read, not the date requested.
     monkeypatch.setattr(wind_live, 'http_get',
                         _nbs_server({'u_wind': 3.0, 'v_wind': 4.0}))
-    _speed, prov = wind_live.wind_at((50.0, 0.0), date='2020-01-02T18:00')
+    _speed, prov = wind_live._wind_at((50.0, 0.0), date='2020-01-02T18:00')
     assert prov.data_date == '2020-01-01T00:00:00Z'
     assert prov.requested_date == '2020-01-02'
     assert prov.offset_days == 1
@@ -736,7 +823,7 @@ def test_a_live_wind_records_the_time_step_the_service_returned(monkeypatch):
 def test_a_live_wave_height_records_the_time_step_the_service_returned(
         monkeypatch):
     monkeypatch.setattr(ww3_live, 'http_get', _ww3_server(2.4))
-    _hs, prov = ww3_live.hs_at((50.0, 0.0), date='2020-01-02')
+    _hs, prov = ww3_live._hs_at((50.0, 0.0), date='2020-01-02')
     assert prov.data_date == '2020-01-01T00:00:00Z'
     assert prov.requested_date == '2020-01-02'
 

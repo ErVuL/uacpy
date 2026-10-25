@@ -2,6 +2,7 @@
 protocol hooks that refuse, validate, resolve, write, launch, read and
 assemble one SPARC run."""
 
+import dataclasses
 from pathlib import Path
 from types import MappingProxyType
 from typing import Dict, Optional, Sequence, Union
@@ -19,12 +20,14 @@ from uacpy.io.oalib_writer import (
     write_sparc_env_file, write_sparc_source_time_series,
     reject_unsupported_ssp_interp,
     reject_biological_edges_under_neighbour_interp, reject_coarse_at_mesh,
-    SOURCE_TYPE_CODE as _SOURCE_TYPE_CODE,
+    single_profile_ssp_interp, SOURCE_TYPE_CODE as _SOURCE_TYPE_CODE,
 )
 from uacpy.models._band import BandResolution
 from uacpy.models._spec import EngineTraits, ModelSpec
 from uacpy.models._window import resolve_window
-from uacpy.models._launch import BinarySearch, require_output, run_prt_binary
+from uacpy.models._launch import (
+    AT_RECEIVER_MOVED_NOTE, BinarySearch, require_output, run_prt_binary,
+)
 from uacpy.models.base import (
     DEFAULT_RUN_TIMEOUT, PropagationModel, _host_options,
 )
@@ -32,8 +35,11 @@ from uacpy.models.sparc._extract import (
     _output_times, launch_receiver, require_deck_time_grid,
     scale_to_unit_source_level, stack_traces, warn_on_truncated_window,
 )
+from uacpy.models._band import (
+    ARRIVALS_RECORD_FACTOR, arrivals_record, pulse_length,
+)
 from uacpy.models.sparc._plan import (
-    SPARC_WINDOW_TRAVEL_TIMES, _LOOPED_TIME_SERIES_MODES, check_knobs,
+    _LOOPED_TIME_SERIES_MODES, check_knobs,
     checked_n_mesh,
     lossless_march_notice, profile_speed_bounds, range_alias_notice,
     refuse_too_few_wavenumbers, reject_halfspace_bottom,
@@ -47,7 +53,10 @@ from uacpy.models.sparc._pulse import (
     short_series_notice, source_series_rows,
 )
 from uacpy.models.sparc._settings import SparcSettings
-from uacpy.core.engine_defaults import SPARC_OUTPUT_MODE
+from uacpy.core.engine_defaults import (
+    SPARC_CONSISTENT_MASS, SPARC_CONVECTION_VELOCITY, SPARC_IMPLICITNESS,
+    SPARC_OUTPUT_MODE,
+)
 from uacpy.models._extract import (
     attach_output_paths, mask_unresolvable_depths, stamp_result,
 )
@@ -81,12 +90,13 @@ class SPARC(PropagationModel):
     :class:`ConfigurationError` (set ``acoustic_type='rigid'`` explicitly,
     or use Scooter for a half-space). ``RunMode.TIME_SERIES`` returns a
     :class:`Field` directly. SPARC drives its source pulse via the
-    constructor ``pulse_type``: with a canned wavelet (``'P'``, ``'R'``,
-    ...) passing ``source_waveform`` / ``sample_rate`` to ``run()`` emits a
-    ``FallbackWarning`` (they have no effect on the simulation); with a
-    ``pulse_type`` opening ``'F'`` (or ``'B'``, played backwards) the pair
-    is required and is staged as the ``STSFIL`` series the binary marches
-    (see :func:`~uacpy.io.oalib_writer.write_sparc_source_time_series`).
+    constructor ``pulse_type``: a pinned canned wavelet (``'P'``, ``'R'``,
+    ...) beside ``run(source_waveform=)`` is refused (the deck carries one
+    pulse), and a lone ``sample_rate=`` is ignored with a
+    ``FallbackWarning``; with a ``pulse_type`` opening ``'F'`` (or ``'B'``,
+    played backwards) the pair is required and is staged as the ``STSFIL``
+    series the binary marches (see
+    :func:`~uacpy.io.oalib_writer.write_sparc_source_time_series`).
 
     The level is the package's: ``p(t)`` of a point source of unit
     amplitude at 1 m, the same level Scooter, Kraken, Bellhop and RAM
@@ -104,9 +114,9 @@ class SPARC(PropagationModel):
     marches in time and has no frequency bins); the pulse band
     ``[freq_min, freq_max]`` the run marched is ``result.band``.
 
-    **Collapse defaults (overrides of :data:`DEFAULT_COLLAPSE`).**
-    Per-model: ``'ssp': 'mean'`` (the layer stack is kept since SPARC
-    consumes layered seabed columns natively).
+    **Collapse defaults.** The package's (:data:`DEFAULT_COLLAPSE`: the
+    SSP by its track mean); the layer stack is kept since SPARC consumes
+    layered seabed columns natively.
 
     Defaults auto-derived at ``run()`` time (``run_settings`` shows them):
 
@@ -117,9 +127,11 @@ class SPARC(PropagationModel):
       :func:`~uacpy.core.engine_defaults.default_c_low`); ``c_high`` → the unbounded
       ``SPARC_C_HIGH_UNBOUNDED`` (1e7 m/s).
     - the record end ``time_max`` → ``run(output_duration=)`` when given,
-      else ``2.5 ×`` the direct travel time to the farthest receiver at the
-      slowest speed in the profile. That is a heuristic, not a bound on the
-      last arrival — a waveguide's tail is set by the slowest modal *group*
+      else the shared TIME_SERIES rule:
+      :data:`~uacpy.models._band.ARRIVALS_RECORD_FACTOR` (3, uacpy guidance)
+      times the record from emission to the farthest receiver's arrival at
+      the slowest speed in the profile plus the pulse. That is an estimate,
+      not a bound on the last arrival — a waveguide's tail is set by the slowest modal *group*
       velocity, which falls to zero at cutoff — so a run whose trace is
       still ringing at the end of the window emits a ``NumericsWarning``
       saying the trace is truncated. uacpy guidance: the manual gives no
@@ -137,12 +149,13 @@ class SPARC(PropagationModel):
     absorption and every sediment attenuation are ignored. Measured: 0.000 dB
     of water absorption where Scooter applies 0.9-3.4 dB, and a sediment at
     0 or 5 dB/wavelength giving the same trace energy to 1e-5. The
-    truncation keeps the explicit scheme uacpy writes (ALPHA = BETA = 0)
-    consistent: that step divides by the diagonal of ``A2`` alone, and the
-    damping matrix ``c2I`` would build is not lumped — restoring ``Im c``
-    turned a 1-3 dB loss into a 4-13 dB gain and made a lossy sediment
-    diverge. A run with any attenuation warns; Scooter is the attenuating
-    spectral alternative for the same waveguide.
+    truncation keeps the default explicit scheme (``consistent_mass`` and
+    ``implicitness`` unset: ALPHA = BETA = 0) consistent: that step divides
+    by the diagonal of ``A2`` alone, and the damping matrix ``c2I`` would
+    build is not lumped — restoring ``Im c`` turned a 1-3 dB loss into a
+    4-13 dB gain and made a lossy sediment diverge. A run with any
+    attenuation warns; Scooter is the attenuating spectral alternative for
+    the same waveguide.
 
     Examples
     --------
@@ -161,12 +174,13 @@ class SPARC(PropagationModel):
         # march is not quantitative, so no TL mode is offered.
         modes=(RunMode.TIME_SERIES,),
         supports={'layered_bottom'},
-        collapse={'ssp': 'mean'},
         traits=EngineTraits(
             # TopOpt position 4 writes env.absorption into the deck, but the
             # march drops every imaginary sound speed (sparc.f90:221, see the
             # class docstring), so the engine does not honour it.
             consumes_volume_absorption=False,
+            # The note on ReadSzRz's moved-receiver .prt line.
+            prt_line_notes=(AT_RECEIVER_MOVED_NOTE,),
             # Meshes through the sediment stack.
             receivers_reach_sediment=True,
             # None: the base notices state how a grid derived from the pulse
@@ -213,6 +227,9 @@ class SPARC(PropagationModel):
         n_time_samples: Optional[int] = None,
         march_start: float = -0.1,
         courant_factor: float = 0.999,
+        consistent_mass: Optional[float] = None,
+        implicitness: Optional[float] = None,
+        convection_velocity: Optional[float] = None,
         max_launches: Optional[int] = None,
         rmax_factor: Optional[float] = None,
         freq_min: Optional[float] = None,
@@ -269,8 +286,8 @@ class SPARC(PropagationModel):
             ``env.ssp`` to 1-D before the deck is written and the
             range-dependent auto-pick never applies. Explicit values:
             ``'linear'``, ``'n2linear'``, ``'pchip'``,
-            ``'spline'``. ``env.ssp.kind='isovelocity'`` always forces
-            ``'C'`` regardless.
+            ``'spline'``, written as given, over an isovelocity profile
+            too.
         output_mode : str, optional
             'R' (horizontal array), 'D' (vertical array), 'S' (snapshot). Default: 'R'
             (uacpy guidance: ``doc/sparc.htm`` lists the three and names no
@@ -329,11 +346,54 @@ class SPARC(PropagationModel):
         courant_factor : float, optional
             Courant safety factor on the marching time step: ``sparc.f90:265``
             sets ``Δt = courant_factor / sqrt(1/crossT² + (0.5·cMax·k)²)``, so ``1.0`` is
-            exactly the stability limit and the default sits just inside it;
-            a value outside (0, 1] is refused. Default ``0.999``, the TMULT of
-            the toolbox's ``tests/iso.env`` (``doc/sparc.htm``: "Specifying
-            TMULT = 1.0 means that the maximum stable time step is used"; its
-            sample deck writes 0.9).
+            exactly the stability limit and the default sits just inside it.
+            A non-positive value is refused, and so is one past ``1`` under an
+            ``implicitness`` below ``0.25``, where the march blows up to NaN;
+            from ``implicitness=0.25`` the march is unconditionally stable
+            (Jensen et al., *Computational Ocean Acoustics*, Sect. 7.4.8:
+            "unconditionally stable implicit schemes ... allow for much longer
+            time steps"), and a longer step is passed as given. Default
+            ``0.999``, the TMULT of the toolbox's ``tests/iso.env``
+            (``doc/sparc.htm``: "Specifying TMULT = 1.0 means that the maximum
+            stable time step is used"; its sample deck writes 0.9).
+        consistent_mass : float, optional
+            The deck's ``ALPHA``, the "Lumping parameter" (``doc/sparc.htm``):
+            ``0`` a lumped and ``1`` the consistent mass matrix
+            (``sparc.f90:161-165``); each element matrix weighs its diagonal
+            by ``3 − ALPHA`` and its off-diagonal by ``ALPHA``
+            (``sparc.f90:440-456``). ``None`` (default) writes ``0.0``
+            (:data:`~uacpy.core.engine_defaults.SPARC_CONSISTENT_MASS`), the
+            value of ``doc/sparc.htm``'s sample deck and of every toolbox
+            SPARC test deck. A set finite value is written as given. Under an
+            ``implicitness`` below ``0.25`` stability depends on the step
+            length (Jensen et al., Sect. 7.4.8); measured on a 100 m
+            rigid guide at ``implicitness=0``, ``consistent_mass=1`` came
+            back non-finite at ``courant_factor=0.6`` and finite at ``0.57``,
+            and ``consistent_mass=0.5`` non-finite at the default ``0.999``.
+        implicitness : float, optional
+            The deck's ``BETA``, the "Explicitness parameter"
+            (``doc/sparc.htm``): ``0`` the standard explicit and ``0.25`` the
+            standard implicit march (``sparc.f90:161-165``), the ``β`` of
+            Newmark's recurrence the march builds with ``γ = 0.5``
+            (``sparc.f90:458-474``; Jensen et al., eq. 7.130). With
+            ``consistent_mass`` and ``implicitness`` both ``0`` each step
+            divides by the diagonal of ``A2``; otherwise it solves the
+            tridiagonal system (``sparc.f90:541-545``). Jensen et al.,
+            Sect. 7.4.8: ``γ = 0.5`` "will only provide unconditionally stable
+            solutions provided β ≥ 0.25"; the explicit scheme is the
+            efficient one. ``None`` (default) writes ``0.0``
+            (:data:`~uacpy.core.engine_defaults.SPARC_IMPLICITNESS`), the
+            value of the sample deck and of every toolbox SPARC test deck. A
+            set finite value is written as given.
+        convection_velocity : float, optional
+            The deck's ``V``, the "Convection velocity" (m/s,
+            ``doc/sparc.htm``); ``sparc.f90`` enters it in the element
+            stiffness and damping matrices (``:437-451``) and as the source
+            phase ``exp(−i·k·V·t)`` (``:529``). ``None`` (default) writes
+            ``0.0``
+            (:data:`~uacpy.core.engine_defaults.SPARC_CONVECTION_VELOCITY`),
+            the value of the sample deck and of every toolbox SPARC test
+            deck. A set finite value is written as given.
         max_launches : int, optional
             The caller's cap on the axis the wrapper loops the binary over —
             receiver depths for ``output_mode='R'``, receiver ranges for
@@ -393,9 +453,11 @@ class SPARC(PropagationModel):
             when ``run(output_duration=)`` is not given. ``None`` (default) → the slowest
             speed in ``env.ssp`` (uacpy guidance), which puts the *direct*
             arrival well inside the window; :data:`DEFAULT_SOUND_SPEED` only when the
-            profile carries none.
-        timeout : float, optional
-            Subprocess timeout per run (s). Default
+            profile carries none. ``run_settings().engine.window_sound_speed``
+            records the speed the window was sized at.
+        timeout : float or None, optional
+            Subprocess timeout per run (s), a positive finite number, or
+            ``None`` for no limit. Default
             :data:`~uacpy.models.base.DEFAULT_RUN_TIMEOUT` (600 s): an
             ~85 s march slowed past 3x on a fully loaded CPU still finishes,
             while a hung binary still dies.
@@ -414,6 +476,9 @@ class SPARC(PropagationModel):
         self.n_time_samples = n_time_samples
         self.march_start = march_start
         self.courant_factor = courant_factor
+        self.consistent_mass = consistent_mass
+        self.implicitness = implicitness
+        self.convection_velocity = convection_velocity
         self.max_launches = max_launches
         self.rmax_factor = rmax_factor
         # Pulse band (``freq_min``/``freq_max``) and ``window_sound_speed`` (used for
@@ -539,7 +604,10 @@ class SPARC(PropagationModel):
                     courant_factor=self.courant_factor,
                     max_launches=self.max_launches, n_mesh=self.n_mesh,
                     rmax_factor=self.rmax_factor,
-                    window_sound_speed=self.window_sound_speed)
+                    window_sound_speed=self.window_sound_speed,
+                    consistent_mass=self.consistent_mass,
+                    implicitness=self.implicitness,
+                    convection_velocity=self.convection_velocity)
 
     def _validate_engine(self, env, source, receiver, run_mode, *,
                          request=None) -> None:
@@ -649,31 +717,48 @@ class SPARC(PropagationModel):
 
         r_ref = float(receiver.ranges.max())
 
-        # Time output window (s), anchored on the travel time to the farthest
-        # receiver (r_ref) — not on rmax, a wavenumber-sampling knob
-        # (Δk ≈ 2π/RMax) derived from this window below.
+        # Time output window (s), anchored on the farthest receiver (r_ref)
+        # — not on rmax, a wavenumber-sampling knob (Δk ≈ 2π/RMax) derived
+        # from this window below.
         #
-        # The auto window is 2.5 direct travel times at the slowest speed the
-        # profile carries. That is a heuristic, not a bound on the last
-        # arrival: in a guide the
-        # tail is set by the slowest modal GROUP velocity, which goes to zero
-        # at cutoff, and SPARC's vacuum/rigid boundaries (sparc.f90:101-104)
-        # leave that tail undamped. An arrival past time_max is simply absent
-        # from p(t) with nothing in the output to say so, hence the post-run
+        # The auto window is the shared TIME_SERIES rule (as on every
+        # engine with output_duration unset, decision 2026-10-24 #41):
+        # ARRIVALS_RECORD_FACTOR times the record that holds the arrivals
+        # the inputs bound and the pulse (_band.arrivals_record), opened at
+        # emission, where SPARC's march starts: to r_ref at the slowest
+        # speed the profile carries, plus the run's source_waveform (a
+        # canned wavelet's length is not counted). That is an estimate, not
+        # a bound on the last arrival: in a guide the tail is set by the
+        # slowest modal GROUP velocity, which goes to zero at cutoff, and
+        # SPARC's vacuum/rigid boundaries (sparc.f90:101-104) leave that
+        # tail undamped. An arrival past time_max is simply absent from p(t)
+        # with nothing in the output to say so, hence the post-run
         # ``warn_on_truncated_window`` check on the trace that comes back.
-        # ``sound_speed`` pins the speed; DEFAULT_SOUND_SPEED is only the
-        # fallback for an environment that declares no usable speed at all.
+        # ``window_sound_speed`` pins the speed; DEFAULT_SOUND_SPEED is only
+        # the fallback for an environment that declares no usable speed at
+        # all. The record keeps the speed the window was sized at (None when
+        # run(output_duration=) sets it).
         c_slow, c_fast = profile_speed_bounds(env,
                                               window_sound_speed=self.window_sound_speed)
         if time.output_duration is not None:
             time_max, time_max_origin = (time.output_duration,
                                    'run(output_duration=…)')
+            window_sound_speed = None
         else:
-            travel_time = r_ref / c_slow
-            time_max = travel_time * SPARC_WINDOW_TRAVEL_TIMES
-            time_max_origin = (f"{SPARC_WINDOW_TRAVEL_TIMES:g} × the direct "
-                               f"travel time to the farthest receiver at "
-                               f"the slowest SSP speed")
+            pulse_duration = (0.0 if time.source_waveform is None
+                       else pulse_length(time.source_waveform,
+                                         time.sample_rate))
+            bound = arrivals_record(receiver.ranges, pulse_duration, 0.0,
+                                    c_max=c_fast, c_min=c_slow, t_start=0.0)
+            time_max = 0.0 if bound is None else bound.estimated_record
+            window_sound_speed = c_slow
+            time_max_origin = (
+                f"{ARRIVALS_RECORD_FACTOR:g} × the record from emission to "
+                f"the farthest receiver's arrival at "
+                + ("SPARC(window_sound_speed=…)"
+                   if self.window_sound_speed is not None
+                   else "the slowest SSP speed")
+                + " plus the pulse")
 
         # RMax is the range period of SPARC's direct Δk sum (Δk ≈ 2π/RMax);
         # unpinned, it keeps the range replica out of [0, time_max]
@@ -763,6 +848,7 @@ class SPARC(PropagationModel):
             freq_min=freq_min, freq_max=freq_max,
             freq_min_origin=band.freq_min_origin, freq_max_origin=band.freq_max_origin,
             time_max=time_max, time_max_origin=time_max_origin,
+            window_sound_speed=window_sound_speed,
             n_time_samples=int(n_time_samples),
             rmax=rmax,
             rmax_factor=margin,
@@ -772,10 +858,20 @@ class SPARC(PropagationModel):
             c_high_origin=window.c_high_origin,
             n_wavenumbers=nk,
             n_mesh=n_mesh,
+            interp_ssp=single_profile_ssp_interp(self.interp_ssp),
             output_mode=self.output_mode,
             run_bases=run_bases,
             march_start=float(self.march_start),
             courant_factor=float(self.courant_factor),
+            consistent_mass=float(
+                SPARC_CONSISTENT_MASS if self.consistent_mass is None
+                else self.consistent_mass),
+            implicitness=float(
+                SPARC_IMPLICITNESS if self.implicitness is None
+                else self.implicitness),
+            convection_velocity=float(
+                SPARC_CONVECTION_VELOCITY if self.convection_velocity is None
+                else self.convection_velocity),
             sts_samples=sts_samples,
             sts_rows=sts_rows,
             notices=tuple(n for n in notices if n is not None),
@@ -817,8 +913,13 @@ class SPARC(PropagationModel):
                 engine.sts_rows)
         deck = work_dir / f'{engine.run_bases[inputs.launch]}.env'
         receiver, _value = launch_receiver(inputs)
+        # The deck's frequency record holds one value; the run's own
+        # multi_frequency_notice already says which.
         write_sparc_env_file(
-            deck, inputs.env, inputs.source, receiver,
+            deck, inputs.env, dataclasses.replace(
+                inputs.source,
+                frequencies=np.atleast_1d(inputs.source.frequencies)[:1]),
+            receiver,
             interp_ssp=self.interp_ssp,
             output_mode=engine.output_mode,
             n_mesh=engine.n_mesh,
@@ -829,6 +930,9 @@ class SPARC(PropagationModel):
             n_time_samples=engine.n_time_samples,
             time_max=engine.time_max,
             march_start=engine.march_start, courant_factor=engine.courant_factor,
+            consistent_mass=engine.consistent_mass,
+            implicitness=engine.implicitness,
+            convection_velocity=engine.convection_velocity,
         )
         return deck
 
@@ -862,8 +966,7 @@ class SPARC(PropagationModel):
         """
         run_prt_binary(
             self._launch_context(), [str(self._exe), base_name], work_dir,
-            base_name,
-            timeout=self.timeout, stale_outputs=('.grn', '.rts'))
+            base_name, stale_outputs=('.grn', '.rts'))
 
     def _read_output(self, inputs, deck: Path):
         """Stage 4, per launch: the snapshot ``.grn`` as
@@ -919,7 +1022,7 @@ class SPARC(PropagationModel):
                 source_type=source.source_type,
             )
             stamp_result(
-                self.model_name, self.provenance, result, source,
+                self.model_name, self.model_source, result, source,
                 backend='sparc',
                 frequencies=settings.frequencies,
                 phase_reference=settings.output.phase_reference)
@@ -929,7 +1032,7 @@ class SPARC(PropagationModel):
             runs = raw if isinstance(raw, list) else [raw]
             result = stack_traces(inputs, runs, band=band,
                                   model_name=self.model_name,
-                                  provenance=self.provenance)
+                                  provenance=self.model_source)
         attach_output_paths(
             result, inputs.work_dir, engine.run_bases[0],
             primary_files=(

@@ -3,7 +3,7 @@
 Two visualization helpers driven by real model output:
 
 * plot_field(stacked=True) — one offset trace per range, the seismic-waterfall
-  view of impulse responses. The propagation delay shows up as a linear slope
+  view of received pulses. The propagation delay shows up as a linear slope
   across the traces. (The Acoustics Toolbox's plotts.m.)
 * plot_modes_heatmap — Kraken mode shapes as one 2-D panel, whole set or a
   slice of it. (plotmode.m.)
@@ -28,8 +28,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 # ── Stacked time series: Bellhop BROADBAND → Ricker source → p(t) ───────────
 env = uacpy.Environment(
     name='Pekeris waveguide', bathymetry=100, ssp=1500,
-    bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                    sound_speed=1700, density=1.8,
+    bottom=uacpy.BoundaryProperties(sound_speed=1700, density=1.8,
                                     attenuation=0.5))
 source = uacpy.Source(depths=50, frequencies=100)
 receiver = uacpy.Receiver(depths=np.array([50.0]),
@@ -54,7 +53,7 @@ print(f"  {transfer.data.shape[-1]} frequencies at "
 # depth so plot_field sees a 2-D (range, time) field.
 traces = waveform.at(depth=50.0)
 fig, _ = uacpy.plot.plot_field(traces, stacked=True,
-                          title='Stacked impulse responses per range')
+                          title='Stacked received pulses per range')
 fig.savefig(OUT / 'example_14_time_series_stacked.png', dpi=150,
             bbox_inches='tight')
 plt.close(fig)

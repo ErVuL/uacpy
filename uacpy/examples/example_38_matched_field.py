@@ -9,14 +9,14 @@ The replicas come straight out of a KRAKEN mode set. The eigenpairs (k_m, φ_m)
 depend only on the environment, so the modes are computed ONCE and every
 candidate is a cheap analytic re-sum of the far-field modal series
 
-    p(r, z) = r^-1/2 · Σ_m φ_m(z_s) φ_m(z) k_m^-1/2 exp(-i k_m r)
+    p(r, z) ∝ r^-1/2 · Σ_m φ_m(z_s) φ_m(z) k_m^-1/2 exp(-i k_m r)
 
 Scenario: isovelocity 100 m Pekeris waveguide at 150 Hz, a 16-element vertical
 array, a source hidden at (62 m, 3.2 km) seen through 50 snapshots at 10 dB
 SNR, localized by the Bartlett (linear) and MVDR (Capon) processors.
 
 Uses: Kraken.compute_modes · sonar.synthesize_replica / replica_bank · csdm ·
-bartlett · mvdr · Field.max · plot.plot_matched_field ·
+bartlett · mvdr · comms.awgn · Field.max · plot.plot_matched_field ·
 plot.shared_colorbar
 """
 
@@ -26,6 +26,7 @@ from pathlib import Path
 import numpy as np
 import matplotlib.pyplot as plt
 import uacpy
+from uacpy import comms
 from uacpy.sonar import bartlett, csdm, mvdr, replica_bank, synthesize_replica
 
 OUT = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
@@ -35,14 +36,11 @@ OUT.mkdir(parents=True, exist_ok=True)
 env = uacpy.Environment(
     name="Pekeris 100 m",
     bathymetry=100.0,
-    ssp=uacpy.SoundSpeedProfile.from_pairs(np.array([[0, 1500.0],
-                                                     [100, 1500.0]])),
-    bottom=uacpy.Bottom.from_halfspaces(
-        np.array([0.0]), sound_speed=np.array([1800.0]),
-        density=np.array([1.8]), attenuation=np.array([0.2]),
-        acoustic_type='half-space'),
+    ssp=1500.0,
+    bottom=uacpy.BoundaryProperties(sound_speed=1800.0, density=1.8,
+                                    attenuation=0.2),
 )
-# The Source depth here only sets the frequency for the mode solve; MFP scans
+# This Source only carries the frequency of the mode solve; MFP scans the
 # source depth itself.
 source = uacpy.Source(depths=25.0, frequencies=150.0)
 array_depths = np.linspace(5, 95, 16)               # 16-element vertical array
@@ -60,11 +58,7 @@ truth = synthesize_replica(modes,
 rng = np.random.default_rng(1)
 n_snapshots, snr_dB = 50, 10.0
 signal = truth[:, None] * np.exp(1j * rng.uniform(0, 2 * np.pi, n_snapshots))
-noise_power = np.mean(np.abs(truth) ** 2) / 10 ** (snr_dB / 10)
-noise = np.sqrt(noise_power / 2) * (
-    rng.standard_normal((array_depths.size, n_snapshots))
-    + 1j * rng.standard_normal((array_depths.size, n_snapshots)))
-covariance = csdm(signal + noise)
+covariance = csdm(comms.awgn(signal, snr_dB, rng=rng))
 
 candidate_depths = np.linspace(5, 95, 91)
 candidate_ranges = np.linspace(500, 5000, 121)

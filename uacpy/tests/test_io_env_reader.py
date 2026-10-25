@@ -174,11 +174,17 @@ class TestReadEnvInvertsTheDeckWriters:
                                **self._settings(opt))
         assert second.read_text() == first.read_text()
 
+    @pytest.mark.parametrize('scheme, read_back', [
+        ({}, (0.0, 0.0, 0.0)),
+        (dict(consistent_mass=1.0, implicitness=0.25,
+              convection_velocity=12.5), (1.0, 0.25, 12.5)),
+    ])
     def test_a_sparc_deck_reads_its_ranges_and_writes_back_unchanged(
-            self, tmp_path):
+            self, tmp_path, scheme, read_back):
         """SPARC's tail — pulse, band, receiver ranges, output times, time
-        march (sparc.f90:106-168) — reads into the Receiver and the writer's
-        keywords, so write -> read_env -> write is the identity."""
+        march ``tStart tMult alpha beta V`` (sparc.f90:106-168) — reads into
+        the Receiver and the writer's keywords, so write -> read_env ->
+        write is the identity, for the default and for a set scheme."""
         from uacpy.io import read_env
         from uacpy.io.oalib_writer import write_sparc_env_file
         env = Environment(bathymetry=100.0, ssp=1500.0,
@@ -193,7 +199,7 @@ class TestReadEnvInvertsTheDeckWriters:
             first, env, src, rcv, output_mode='R', c_low=1400.0,
             c_high=1e7, pulse_type='P', freq_min=50.0, freq_max=150.0,
             n_time_samples=101, time_max=3.0, march_start=-0.1,
-            courant_factor=0.999)
+            courant_factor=0.999, **scheme)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
             env2, gsrc, grcv, opt = read_env(first)
@@ -204,20 +210,20 @@ class TestReadEnvInvertsTheDeckWriters:
                 opt['freq_max'], opt['n_time_samples'], opt['time_max'],
                 opt['march_start'], opt['courant_factor']) == (
             'R', 'P', 50.0, 150.0, 101, 3.0, -0.1, 0.999)
+        assert (opt['consistent_mass'], opt['implicitness'],
+                opt['convection_velocity']) == read_back
         write_sparc_env_file(second, env2, gsrc, grcv, **self._settings(opt))
         assert second.read_text() == first.read_text()
 
     @pytest.mark.parametrize('edit, said', [
         (('101\n0.0 3.000000 /', '4\n0.0 0.1 0.2 0.5 /'), 'output times'),
-        (('-0.100000 0.999000 0.0 0.0 0.0', '-0.100000 0.999000 0.25 0.0 0.0'),
-         'alpha = 0.25'),
     ])
     def test_a_sparc_tail_the_writer_cannot_state_is_refused(
             self, tmp_path, edit, said):
         """write_sparc_env_file states the output times as 0 .. time_max
-        evenly spaced and alpha = beta = V = 0 (sparc.f90:159-168), so a deck
-        with uneven times or a non-zero integration record is refused rather
-        than read into settings that would write another deck."""
+        evenly spaced (sparc.f90:159), so a deck with uneven times is
+        refused rather than read into settings that would write another
+        deck."""
         from uacpy.core.exceptions import UnsupportedFeatureError
         from uacpy.io import read_env
         from uacpy.io.oalib_writer import write_sparc_env_file
@@ -394,20 +400,26 @@ class TestReadEnvReadsDecksOtherToolsWrite:
         assert np.asarray(rcv.depths).tolist() == [10.0, 50.0]
         assert np.asarray(rcv.ranges).tolist() == [1000.0, 2000.0]
 
-    def test_a_broadband_bellhop_deck_reads_its_frequency_vector(
+    def test_a_broadband_bellhop_deck_is_refused_as_bellhop_refuses_it(
             self, tmp_path):
-        """Bellhop reads the frequency vector between the receiver ranges
-        and the RunType when TopOpt(6) is 'B' (ReadEnvironmentBell.f90:118,
-        ReadfreqVec), and keeps it as given (no sort)."""
+        """Bellhop's ReadTopOpt (ReadEnvironmentBell.f90:59) stops on a
+        sixth TopOpt letter other than 'I' or blank (:337-342) before
+        ReadfreqVec (:118) is reached, so a 'B' deck read as Bellhop is no
+        deck Bellhop runs; the same deck without the 'B' and its frequency
+        vector reads."""
+        from uacpy.core.exceptions import FileFormatError
         from uacpy.io import read_env
+        head = "'t'\n100.0\n1\n'CVW  {}'\n0 0.0 100.0\n 0.0 1500.0 /\n"
+        tail = (" 100.0 1500.0 /\n'V' 0.0\n1\n25.0 /\n2\n10.0 50.0 /\n3\n"
+                "1.0 2.0 3.0 /\n{}'CG'\n11\n-10 10 /\n5.0 120.0 4.0\n")
         path = tmp_path / 'b.env'
-        path.write_text("'t'\n100.0\n1\n'CVW  B'\n0 0.0 100.0\n"
-                        " 0.0 1500.0 /\n 100.0 1500.0 /\n'V' 0.0\n1\n25.0 /\n"
-                        "2\n10.0 50.0 /\n3\n1.0 2.0 3.0 /\n3\n"
-                        "50.0 100.0 200.0 /\n'CG'\n11\n-10 10 /\n"
-                        "5.0 120.0 4.0\n")
+        path.write_text(head.format('B') + tail.format(
+            "3\n50.0 100.0 200.0 /\n"))
+        with pytest.raises(FileFormatError, match=r"TopOpt\(6\) 'B'"):
+            read_env(path)
+        path.write_text(head.format(' ') + tail.format(''))
         _, src, _, opt = read_env(path)
-        assert np.asarray(src.frequencies).tolist() == [50.0, 100.0, 200.0]
+        assert np.asarray(src.frequencies).tolist() == [100.0]
         assert opt['run_type'] == 'C'
 
     def test_a_lowercase_cerveny_letter_runs_as_a_hat_beam(self, tmp_path):
@@ -546,6 +558,30 @@ class TestReadEnvReadsDecksOtherToolsWrite:
         assert (hs.attenuation, hs.shear_attenuation) == pytest.approx(
             expected, rel=1e-12)
 
+    @pytest.mark.parametrize('alpha_water', [0.5, 0.0])
+    def test_a_water_column_under_a_volume_law_is_refused_not_dropped(
+            self, tmp_path, alpha_water):
+        """CRCI adds the TopOpt(4) law to the row's own alpha
+        (AttenMod.f90:58, :83-107); an Environment holds one water law, so
+        a non-zero column under 'T' is refused, and a zero one reads as
+        the law alone."""
+        from uacpy.core.absorption import Thorp
+        from uacpy.core.exceptions import UnsupportedFeatureError
+        from uacpy.io import read_env
+        path = tmp_path / 'vt.env'
+        path.write_text("'t'\n100.0\n1\n'CVWT'\n0 0.0 100.0\n"
+                        f" 0.0 1500.0 0.0 1.0 {alpha_water} /\n"
+                        f" 100.0 1500.0 0.0 1.0 {alpha_water} /\n'V' 0.0\n"
+                        + _KRAKEN_TAIL)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            if alpha_water:
+                with pytest.raises(UnsupportedFeatureError,
+                                   match="TopOpt\\(4\\) = 'T'"):
+                    read_env(path)
+            else:
+                assert type(read_env(path)[0].absorption) is Thorp
+
     def test_bellhops_grain_size_boundary_reads_as_its_half_space(
             self, tmp_path):
         from uacpy.io import read_env
@@ -564,6 +600,34 @@ class TestReadEnvReadsDecksOtherToolsWrite:
         assert hs.attenuation == pytest.approx(
             8.6858896 * 2 * np.pi * loss, rel=1e-12)
         assert hs.grain_size_phi == 1.5
+
+    @pytest.mark.parametrize('mz', [-1.0, -0.5, 0.0, 0.7, 1.0, 2.0, 2.6, 3.5,
+                                    4.5, 5.0, 5.3, 6.0, 7.5, 9.0, 9.49])
+    def test_the_grain_size_relations_are_the_core_ones_inside_their_shared_range(
+            self, tmp_path, mz):
+        """The reader transcribes ReadEnvironmentBell.f90:497-527, the
+        binary it reads for; over -1 <= Mz < 9.5 those are the APL-UW ratios
+        and Hamilton's attenuation regressions of ``core.sediment``, so a
+        coefficient corrected in one copy and not the other fails here.
+        (Below -1 and from 9.5 the Fortran takes its own branches.)"""
+        from uacpy.core.sediment import (apl_uw_density_ratio,
+                                         apl_uw_sound_speed_ratio,
+                                         hamilton_attenuation)
+        from uacpy.io import read_env
+        path = tmp_path / 'g.env'
+        path.write_text("'t'\n100.0\n1\n'CVW'\n0 0.0 100.0\n 0.0 1500.0 /\n"
+                        f" 100.0 1500.0 /\n'G' 0.0\n100.0 {mz!r}\n1\n25.0 /\n"
+                        "1\n50.0 /\n1\n1.0 /\n'C'\n11\n-10 10 /\n0.0 120.0 2.0\n")
+        env, *_ = read_env(path)
+        hs = env.bottom.halfspace_at(range=0.0)
+        vr = apl_uw_sound_speed_ratio(mz)
+        loss = (hamilton_attenuation(mz) * (vr / 1000) * 1500.0
+                * np.log(10.0) / (40.0 * np.pi))
+        assert hs.sound_speed == pytest.approx(1500.0 * vr, rel=1e-12)
+        assert hs.density == pytest.approx(apl_uw_density_ratio(mz),
+                                           rel=1e-12)
+        assert hs.attenuation == pytest.approx(
+            8.6858896 * 2 * np.pi * loss, rel=1e-12)
 
     def test_a_bounce_deck_is_refused_by_name(self, tmp_path):
         from uacpy.core.exceptions import UnsupportedFeatureError
@@ -651,6 +715,35 @@ class TestReadEnvReadsBackUacpysOwnBellhopDecks:
         write_bellhop_env_file(tmp_path / 'a.env', env, *self._geometry())
         got, *_ = read_env(tmp_path / 'a.env')
         np.testing.assert_array_equal(got.ssp.depths, [0.0, 100.0])
+
+    @pytest.mark.parametrize('interp', ['linear', 'curvilinear'])
+    def test_the_boundary_interpolation_letter_writes_back(self, interp,
+                                                           tmp_path):
+        """A ``.bty`` / ``.ati`` TYPE letter is an engine option, so it comes
+        back in ``options`` under the writer's keyword and the deck writes
+        back unchanged ('C' stays curvilinear: Bellhop's curvilinear
+        boundary also changes the normals the reflection uses)."""
+        from uacpy.io import read_env
+        from uacpy.io.bellhop_writer import write_bellhop_env_file
+        env = Environment(
+            bathymetry=[(0.0, 100.0), (2000.0, 120.0), (4000.0, 90.0)],
+            ssp=SoundSpeedProfile(depths=[0.0, 120.0],
+                                  sound_speed=[1500.0, 1510.0]),
+            altimetry=[(0.0, 0.0), (2000.0, 1.0), (4000.0, 0.0)])
+        write_bellhop_env_file(tmp_path / 'c.env', env, *self._geometry(),
+                               interp_bathymetry=interp,
+                               interp_altimetry=interp)
+        got, source, receiver, options = read_env(tmp_path / 'c.env')
+        assert options['interp_bathymetry'] == interp
+        assert options['interp_altimetry'] == interp
+        settings = {k: v for k, v in options.items()
+                    if k not in ('model', 'title')}
+        write_bellhop_env_file(tmp_path / 'back.env', got, source, receiver,
+                               **settings)
+        letter = {'linear': "'L'", 'curvilinear': "'C'"}[interp]
+        for suffix in ('.bty', '.ati'):
+            assert (tmp_path / f'back{suffix}').read_text().splitlines()[
+                0].strip().startswith(letter)
 
     def test_a_range_dependent_seabed_reads_back_step_for_step(
             self, tmp_path):

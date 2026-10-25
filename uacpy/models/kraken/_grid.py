@@ -1,6 +1,7 @@
 """The grids of a Kraken run: the mode-depth mesh (points per metre), the
 merged receiver/tabulation depths, the maximum range, the range segments of a
-field run and the size limits of field.exe's tabulation and ``.mod`` file."""
+field run, the size limits of field.exe's tabulation and ``.mod`` file and
+the blocks a band longer than field.exe reads whole runs in."""
 
 import math
 import numpy as np
@@ -10,7 +11,8 @@ from uacpy.core.run_settings import Notice
 from uacpy.core.run_settings import RunMode
 from uacpy.core.source import Source
 from uacpy.core.constants import DEFAULT_SOUND_SPEED
-from uacpy.core.exceptions import ConfigurationError, NumericsWarning
+from uacpy.core.exceptions import (ConfigurationError, FallbackWarning,
+                                   NumericsWarning)
 from uacpy.io.oalib_writer import (
     plan_multi_profile_media, at_mesh_floor, at_env_media,
     reject_coarse_at_mesh, deck_depth, SOURCE_TYPE_CODE as _SOURCE_TYPE_CODE,
@@ -31,6 +33,18 @@ from uacpy.models.kraken._window import phase_speed_window
 #: 0.24 rad over a 1550 m/s mud seabed, where 100 km gave none.
 KRAKEN_RMAX_NO_RANGE = 100_000.0
 
+#: Fewest points of a mode-depth grid sized by ``mode_points_per_meter``
+#: (:func:`mode_depth_count`). uacpy guidance, unmeasured.
+MIN_MODE_DEPTHS = 100
+
+
+def mode_depth_count(total_depth: float, points_per_meter: float) -> int:
+    """Points of a mode-depth grid over ``total_depth`` (m) at
+    ``points_per_meter``, rounded to the nearest, at least
+    :data:`MIN_MODE_DEPTHS`."""
+    return max(MIN_MODE_DEPTHS,
+               int(round(float(total_depth) * float(points_per_meter))))
+
 
 #: ``KrakenField/field.f90:24`` declares ``MaxNfreq = 1000``, allocates
 #: ``freqVec( MaxNfreq )`` (:164) and runs ``FreqLoop`` to that bound (:168);
@@ -38,7 +52,8 @@ KRAKEN_RMAX_NO_RANGE = 100_000.0
 #: ``freqVec( 1 : Nfreq )`` with the ``Nfreq`` taken from the mode-file header.
 #: The solver has no such cap (``misc/SourceReceiverPositions.f90:58``
 #: allocates ``freqVec`` dynamically), so a longer grid is solved and written
-#: happily and only overruns when field.exe reads the header back.
+#: happily and only overruns when field.exe reads the header back; a longer
+#: band therefore runs as blocks of at most this many (:func:`field_exe_blocks`).
 _FIELD_MAX_NFREQ = 1000
 
 #: ``KrakenField/ReadModes.f90:8`` declares ``MaxN = 100001`` and reads the
@@ -180,7 +195,9 @@ def mode_points_per_meter(env, frequencies, *, pinned_mode_points_per_meter
     at 200 Hz: keeping the term gives 5.0 pts/m against the 1.5 pts/m
     floor that dropping it would leave, and the two TL fields differ by
     a mean 0.033 dB and a max 0.050 dB. Small, but not zero — so the
-    term stays, on this rationale rather than on the shear-sampling one.
+    term stays, on this rationale rather than on the shear-sampling one:
+    uacpy guidance, as no source sizes the tabulation grid by a shear
+    speed.
 
     ``multi_profile_n_mesh`` and ``bounce._plan.resolve_n_mesh`` also read
     the shear speed, but for the different quantity that genuinely is
@@ -256,8 +273,8 @@ def dense_mode_depths(env, source, *, pinned_mode_depths,
     receivers, so this grid decides how much of each mode shape survives —
     a sparse one leaves too few samples per mode to plot or to reconstruct a
     field from. ``pinned_mode_depths`` verbatim when set, else
-    ``max(100, total_depth * mode_points_per_meter)`` points linearly spaced
-    from 0 to the total media depth (the 100 is uacpy guidance, unmeasured).
+    :func:`mode_depth_count` points linearly spaced from 0 to the total
+    media depth.
 
     ``env`` is the one profile the modes are solved on: stage 1 has
     reduced a range-dependent environment by the collapse policy
@@ -275,7 +292,7 @@ def dense_mode_depths(env, source, *, pinned_mode_depths,
     ppm, notice = mode_points_per_meter(
         env, source.frequencies,
         pinned_mode_points_per_meter=pinned_mode_points_per_meter)
-    n_pts = max(100, int(round(float(total_depth) * ppm)))
+    n_pts = mode_depth_count(total_depth, ppm)
     return np.linspace(0.0, float(total_depth), n_pts), notice
 
 
@@ -580,31 +597,42 @@ def mode_file_size_notice(env, mode_depths, frequencies, *,
     )
 
 
-def reject_band_over_field_limit(frequencies, *, model_name) -> None:
-    """Refuse a native band longer than field.exe's ``MaxNfreq``
-    (:data:`_FIELD_MAX_NFREQ`)."""
+def field_exe_blocks(frequencies) -> list:
+    """The band ``frequencies`` (Hz) in the contiguous blocks field.exe can
+    read whole: the band itself when it holds at most
+    :data:`_FIELD_MAX_NFREQ` frequencies, else the fewest blocks of at most
+    that many, in the band's order, their sizes within one of each other —
+    so no block is a single bin, which no ``TopOpt(6)='B'`` deck carries."""
     # A source beam pattern on a multi-frequency run runs: field.f90
     # allocated its beam-pattern work arrays inside FreqLoop while the
     # matching DEALLOCATE sat after the loop, and uacpy's patch to that
     # block reallocates per frequency (MSrc may change with it) — see
     # third_party/MODIFICATIONS.md — so the pattern reaches every
     # frequency.
-    if frequencies.size <= _FIELD_MAX_NFREQ:
-        return
-    raise ConfigurationError(
-        f"{model_name}: {frequencies.size} frequencies exceed "
-        f"field.exe's MaxNfreq = {_FIELD_MAX_NFREQ} "
-        f"(KrakenField/field.f90:24). kraken.exe writes the longer "
-        f"grid into the .mod header, then field.exe overruns its fixed "
-        f"freqVec buffer reading it back.",
-        remediation=(
-            f"Pass at most {_FIELD_MAX_NFREQ} frequencies in "
-            f"frequencies=, or for RunMode.TIME_SERIES shorten "
-            f"output_duration / lower sample_rate so the auto-derived "
-            f"grid is coarser. Longer bands can be run as successive "
-            f"<= {_FIELD_MAX_NFREQ}-frequency passes and concatenated."
-        ),
-    )
+    frequencies = np.asarray(frequencies, dtype=float)
+    n_blocks = max(1, -(-frequencies.size // _FIELD_MAX_NFREQ))
+    return [np.array(block) for block in np.array_split(frequencies,
+                                                        n_blocks)]
+
+
+def band_split_notice(blocks, *, model_name) -> Optional[Notice]:
+    """A :class:`~uacpy.core.run_settings.Notice` when a band runs as
+    several field.exe passes (:func:`field_exe_blocks`), else ``None``."""
+    if len(blocks) < 2:
+        return None
+    n = sum(block.size for block in blocks)
+    sizes = sorted({block.size for block in blocks}, reverse=True)
+    return Notice(
+        f"band of {n} frequencies run as {len(blocks)} field.exe passes",
+        f"{model_name}: the band holds {n} frequencies, more than "
+        f"field.exe's MaxNfreq = {_FIELD_MAX_NFREQ} (KrakenField/field.f90:24), "
+        f"so it runs as {len(blocks)} field.exe passes: decks of "
+        f"{' / '.join(str(size) for size in sizes)} contiguous frequencies, "
+        f"each solved by the modes binary and summed by field.exe, the "
+        f"fields joined in frequency order. Every deck carries the "
+        f"band's own settings, and the modes binary solves each frequency "
+        f"of a deck on its own (Kraken/kraken.f90:56-118), so the values "
+        f"are those of one deck.", FallbackWarning)
 
 
 def build_field_option(is_range_dependent: bool,

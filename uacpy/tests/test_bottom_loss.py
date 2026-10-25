@@ -8,8 +8,6 @@ import warnings
 import numpy as np
 import pytest
 
-from uacpy.core.exceptions import FallbackWarning
-
 from uacpy.acoustics import bottom_loss_curve
 from uacpy.core.acoustics import reflection_coeff
 from uacpy.core.constants import DEFAULT_WATER_DENSITY
@@ -26,6 +24,14 @@ def _curve(material, **kwargs):
     table: its ``angles_deg`` and its ``dB`` view."""
     rc = bottom_loss_curve(material, **kwargs)
     return rc.angles_deg, rc.dB
+
+
+def _fluid(name):
+    """The preset ``name`` as a fluid seabed (its shear dropped): the
+    Rayleigh fluid–fluid case the closed-form anchors below are. A preset
+    name itself is the elastic seabed ``from_preset`` builds."""
+    from uacpy.core import BoundaryProperties
+    return BoundaryProperties.from_preset(name, elastic=False)
 
 
 
@@ -62,7 +68,7 @@ class TestBottomLossCurve:
         # arrays, not merely finite ones.
         m = dict(sound_speed=1650.0, density=1.9 * _RHO_W, attenuation=0.8)
         ang_d, loss_d = _curve(m)
-        ang_p, loss_p = _curve('sand')
+        ang_p, loss_p = _curve(_fluid('sand'))
         np.testing.assert_array_equal(ang_d, ang_p)
         np.testing.assert_array_equal(loss_d, loss_p)
         # A dict with different values still yields a finite curve.
@@ -73,7 +79,7 @@ class TestBottomLossCurve:
 
     def test_custom_angle_grid(self):
         custom = np.linspace(5.0, 85.0, 41)
-        ang, loss = _curve('limestone', grazing_angles_deg=custom)
+        ang, loss = _curve('limestone', grazing_deg=custom)
         assert np.array_equal(ang, custom)
 
 
@@ -88,8 +94,8 @@ class TestPresetBottomLossAnchors:
     alone (13.98 dB), 13.9 dB at 10°."""
 
     def test_sand_per_bounce_losses_at_10_and_24_degrees(self):
-        _, loss = _curve('sand',
-                                    grazing_angles_deg=np.array([10.0, 24.0]))
+        _, loss = _curve(_fluid('sand'),
+                         grazing_deg=np.array([10.0, 24.0]))
         # Computed 0.719 / 2.042 dB; the doc rounds to 0.7 / 2.0.
         assert loss[0] == pytest.approx(0.72, abs=0.02)
         assert loss[1] == pytest.approx(2.04, abs=0.02)
@@ -102,7 +108,7 @@ class TestPresetBottomLossAnchors:
         # below (1.54 dB) — sand's absorption keeps the sub-critical floor
         # well above zero, so the factual ratio is ~2.5, not "several".
         g = np.linspace(crit - 5.0, crit + 5.0, 101)
-        _, loss = _curve('sand', grazing_angles_deg=g)
+        _, loss = _curve('sand', grazing_deg=g)
         assert loss[g > crit].mean() > 2.0 * loss[g < crit].mean()
 
     def test_clay_reflects_the_bare_density_contrast(self):
@@ -112,7 +118,7 @@ class TestPresetBottomLossAnchors:
         # |R| = (1.5-1)/(1.5+1) = 0.2 -> 13.98 dB — flat at every angle
         # steeper than a few degrees (attenuation perturbs the 3rd digit:
         # 13.88 dB at 10°).
-        ang, loss = _curve('clay')
+        ang, loss = _curve(_fluid('clay'))
         steep = ang >= 10.0
         R = 10.0 ** (-loss[steep] / 20.0)
         np.testing.assert_allclose(R, 0.2, atol=3e-3)
@@ -126,7 +132,7 @@ class TestPresetBottomLossAnchors:
         ang, textbook = _curve(
             dict(sound_speed=1500.0, density=1.5, attenuation=0.2),
             water_density=1.0)
-        _, preset = _curve('clay')
+        _, preset = _curve(_fluid('clay'))
         np.testing.assert_allclose(textbook, preset, atol=1e-10)
         _, absolute = _curve(
             dict(sound_speed=1500.0, density=1.5, attenuation=0.2))
@@ -157,7 +163,7 @@ class TestSlowBottomIntromission:
         grazing_intro = self._closed_form_intromission_grazing(_RHO_W)
         assert grazing_intro == pytest.approx(16.61, abs=0.01)  # doc's 16.6°
         g = np.linspace(10.0, 20.0, 2001)
-        _, loss = _curve(self.MUD, grazing_angles_deg=g)
+        _, loss = _curve(self.MUD, grazing_deg=g)
         assert g[np.argmax(loss)] == pytest.approx(grazing_intro, abs=0.02)
 
     def test_textbook_water_density_moves_the_dip_to_the_coa_angle(self):
@@ -166,7 +172,7 @@ class TestSlowBottomIntromission:
         grazing_intro = self._closed_form_intromission_grazing(1.0)
         assert grazing_intro == pytest.approx(15.68, abs=0.01)
         g = np.linspace(10.0, 20.0, 2001)
-        _, loss = _curve(self.MUD, grazing_angles_deg=g,
+        _, loss = _curve(self.MUD, grazing_deg=g,
                                     water_density=1.0)
         assert g[np.argmax(loss)] == pytest.approx(grazing_intro, abs=0.02)
 
@@ -175,7 +181,7 @@ class TestSlowBottomIntromission:
         # 0 at the exact angle, 16.61°, so the sub-1e-3 bound is the robust
         # pin on a grid that need not land on it).
         g = np.linspace(16.0, 17.5, 2001)
-        _, loss = _curve(self.MUD, grazing_angles_deg=g)
+        _, loss = _curve(self.MUD, grazing_deg=g)
         assert 10.0 ** (-loss.max() / 20.0) < 1e-3
         # The curve PEAKS there rather than saturating: both window edges
         # are far below the dip's loss.
@@ -200,11 +206,13 @@ class TestReflectionCoeffCrossCheck:
     def test_same_curve_from_the_presets_numbers(self):
         from uacpy.core.materials import get_material
         g = np.linspace(1.0, 89.0, 89)
-        _, loss = _curve('sand', grazing_angles_deg=g)
+        _, loss = _curve('sand', grazing_deg=g)
         sand = get_material('sand')
         R = reflection_coeff(g, sound_speed=sand['sound_speed'],
                              density=sand['density'],
-                             attenuation=sand['attenuation'])
+                             attenuation=sand['attenuation'],
+                             shear_speed=sand['shear_speed'],
+                             shear_attenuation=sand['shear_attenuation'])
         np.testing.assert_allclose(loss, -20.0 * np.log10(np.abs(R)),
                                    atol=1e-10)
 
@@ -286,41 +294,75 @@ def _fluid_solid_R(graz_deg, cp1, rho1, cp2, cs2, rho2,
     return (Ztot - Z1) / (Ztot + Z1)
 
 
-class TestAnIgnoredShearSpeedIsAnnounced:
-    """The curve is fluid-fluid. A carrier or dict that carries a positive
-    shear speed is evaluated as that fluid with a FallbackWarning naming
-    the speed; the same seabed without shear, and a preset name (its fluid
-    curve by definition), are silent. Both sides pinned."""
+class TestACarriersShearIsPassedOn:
+    """A carrier or dict that carries a positive shear speed gives the
+    elastic coefficient (its shear speed and attenuation reach
+    reflection_coeff), checked against the fluid–solid closed form above;
+    the same seabed without shear is the fluid curve, and a preset name is
+    the elastic seabed BoundaryProperties.from_preset builds from it. All
+    silent."""
+
+    G = np.array([55.0, 60.0, 70.0])
 
     @staticmethod
-    def _warnings(material):
-        import warnings
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter('always')
-            _curve(material, grazing_angles_deg=[30.0, 60.0])
-        return [w for w in caught
-                if issubclass(w.category, FallbackWarning)]
+    def _silent_curve(material, grazing):
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            return _curve(material, grazing_deg=grazing)[1]
 
-    @pytest.mark.parametrize('shear, warns', [(2500.0, True), (1e-3, True),
-                                              (0.0, False)])
-    def test_a_carrier_warns_exactly_when_it_carries_shear(self, shear, warns):
+    def test_lossless_basalt_loses_to_shear_between_its_critical_angles(self):
         from uacpy.core import BoundaryProperties
-        rock = BoundaryProperties('half-space', density=2.773,
-                                  sound_speed=5250.0, attenuation=0.1,
-                                  shear_speed=shear)
-        caught = self._warnings(rock)
-        assert len(caught) == int(warns)
-        if warns:
-            assert f'shear speed ({shear:g} m/s) is ignored' in str(
-                caught[0].message)
+        rock = BoundaryProperties('half-space', density=2.7,
+                                  sound_speed=5250.0, attenuation=0.0,
+                                  shear_speed=2500.0)
+        loss = self._silent_curve(rock, self.G)
+        ref = -20.0 * np.log10(np.abs(_fluid_solid_R(
+            self.G, 1500.0, _RHO_W, 5250.0, 2500.0, 2.7)))
+        np.testing.assert_allclose(loss, ref, atol=1e-9)
+        # The docstring's 2.8-3.6 dB at 55-70°; the fluid curve is 0 dB.
+        np.testing.assert_allclose(loss, [2.81, 2.95, 3.51], atol=0.005)
+        fluid = self._silent_curve(
+            BoundaryProperties('half-space', density=2.7, sound_speed=5250.0,
+                               attenuation=0.0), self.G)
+        assert np.max(np.abs(fluid)) < 1e-9
 
-    def test_a_dict_with_shear_warns(self):
-        assert len(self._warnings({'sound_speed': 1650.0, 'density': 1.9,
-                                   'attenuation': 0.8,
-                                   'shear_speed': 110.0})) == 1
+    def test_a_dict_carries_its_shear_attenuation_too(self):
+        sand = {'sound_speed': 1650.0, 'density': 1.9, 'attenuation': 0.8,
+                'shear_speed': 110.0, 'shear_attenuation': 2.5}
+        g = np.linspace(5.0, 85.0, 17)
+        ref = -20.0 * np.log10(np.abs(_fluid_solid_R(
+            g, 1500.0, _RHO_W, 1650.0, 110.0, 1.9, ap_dbl=0.8, as_dbl=2.5)))
+        np.testing.assert_allclose(self._silent_curve(sand, g), ref,
+                                   atol=1e-9)
+        lossless_shear = dict(sand, shear_attenuation=0.0)
+        assert not np.allclose(self._silent_curve(lossless_shear, g), ref,
+                               atol=1e-6)
 
-    def test_a_preset_name_is_its_fluid_curve_silently(self):
-        assert self._warnings('basalt') == []
+    @pytest.mark.parametrize('name', ['limestone', 'basalt', 'sand'])
+    def test_a_preset_name_is_the_seabed_from_preset_builds(self, name):
+        """Every preset is elastic by default: the name gives what
+        BoundaryProperties.from_preset(name) gives, its shear kept;
+        elastic=False is the fluid curve."""
+        from uacpy.core import BoundaryProperties
+        g = np.linspace(5.0, 85.0, 17)
+        named = self._silent_curve(name, g)
+        rock = BoundaryProperties.from_preset(name)
+        np.testing.assert_array_equal(named, self._silent_curve(rock, g))
+        fluid = self._silent_curve(
+            BoundaryProperties.from_preset(name, elastic=False), g)
+        assert np.max(np.abs(named - fluid)) > 0.05
+        if name == 'limestone':
+            # Its 1500 m/s shear wave carries energy at every grazing angle
+            # (11.4 dB at 23°, where the fluid curve is under 0.02 dB).
+            assert np.max(named - fluid) > 10.0
+        # The preset's shear speed and shear attenuation both reach the
+        # coefficient: the fluid–solid closed form on its numbers.
+        ref = -20.0 * np.log10(np.abs(_fluid_solid_R(
+            g, 1500.0, _RHO_W, rock.sound_speed, rock.shear_speed,
+            rock.density, ap_dbl=rock.attenuation,
+            as_dbl=rock.shear_attenuation)))
+        assert rock.shear_speed > 0.0 and rock.shear_attenuation > 0.0
+        np.testing.assert_allclose(named, ref, atol=1e-9)
 
 
 class TestShearLossMagnitude:
@@ -340,7 +382,7 @@ class TestShearLossMagnitude:
                            m['shear_speed'], m['density'],
                            ap_dbl=m['attenuation'],
                            as_dbl=m['shear_attenuation'])
-        _, fluid = _curve(name, grazing_angles_deg=self.G)
+        _, fluid = _curve(_fluid(name), grazing_deg=self.G)
         return -20.0 * np.log10(np.abs(R)) - fluid
 
     def test_reference_reduces_to_the_fluid_curve_without_shear(self):
@@ -348,7 +390,7 @@ class TestShearLossMagnitude:
         # curve — validates the test-local closed form against the code.
         R = _fluid_solid_R(self.G, 1500.0, _RHO_W, 1650.0, 0.0,
                            1.9 * _RHO_W, ap_dbl=0.8)
-        _, fluid = _curve('sand', grazing_angles_deg=self.G)
+        _, fluid = _curve(_fluid('sand'), grazing_deg=self.G)
         np.testing.assert_allclose(-20.0 * np.log10(np.abs(R)), fluid,
                                    atol=1e-10)
 
@@ -392,7 +434,7 @@ class TestReflectionCoeffSpeaksThePackagesUnits:
             with pytest.raises(ConfigurationError, match='grazing_deg'):
                 reflection_coeff(g, sound_speed=1700.0, density=1.8)
 
-    def test_the_old_positional_call_is_a_type_error(self):
+    def test_the_medium_properties_are_keyword_only(self):
         with pytest.raises(TypeError, match='takes 1 positional argument but'):
             reflection_coeff(0.5, 1800.0, 1700.0)
 
@@ -430,7 +472,7 @@ class TestTheBottomLossIsAReflectionCoefficient:
 
     def test_it_is_the_complex_rayleigh_coefficient(self):
         g = np.array([10.0, 45.0, 80.0])
-        rc = bottom_loss_curve('sand', grazing_angles_deg=g)
+        rc = bottom_loss_curve(_fluid('sand'), grazing_deg=g)
         assert isinstance(rc, ReflectionCoefficient) and not rc.is_broadband
         np.testing.assert_allclose(
             rc.coefficient,
@@ -520,7 +562,7 @@ class TestTheBottomLossIsAReflectionCoefficient:
                                    magnitude=[1.0, 0.5, 0.3],
                                    phase=[0.0, 0.1, 0.2])
         assert rc.critical_angle_deg is None
-        with pytest.raises(ConfigurationError, match='critical_angle'):
+        with pytest.raises(ConfigurationError, match='critical_angle_deg'):
             rc.plot(mark_critical=True)
 
     def test_the_packages_own_seabed_objects_are_read(self):
@@ -564,18 +606,18 @@ class TestTheBottomLossIsAReflectionCoefficient:
         rc = bottom_loss_curve('sand')
         assert ReflectionCoefficient.from_dict(
             rc.to_dict()).critical_angle_deg == rc.critical_angle_deg
-        assert rc.at(angle=30.0).critical_angle_deg == rc.critical_angle_deg
+        assert rc.at(angle_deg=30.0).critical_angle_deg == rc.critical_angle_deg
 
 
 class TestTheCriticalAngleHasAnEntryPointOfItsOwn:
-    """`arccos(c_water / c_bottom)` is `uacpy.acoustics.critical_angle`, the
+    """`arccos(c_water / c_bottom)` is `uacpy.acoustics.critical_angle_deg`, the
     one formula: `bottom_loss_curve` carries its value on the table and the
     loss view rules that value, so the number is obtained without drawing
     the figure."""
 
     def test_a_faster_seabed_has_one(self):
         import uacpy
-        assert uacpy.acoustics.critical_angle(1650.0, 1500.0) == pytest.approx(
+        assert uacpy.acoustics.critical_angle_deg(1650.0, 1500.0) == pytest.approx(
             np.degrees(np.arccos(1500.0 / 1650.0)), rel=1e-12)
 
     def test_a_seabed_no_faster_than_the_water_has_none(self):
@@ -584,26 +626,26 @@ class TestTheCriticalAngleHasAnEntryPointOfItsOwn:
         would read as "totally reflecting everywhere", the opposite."""
         import uacpy
         from uacpy.core.materials import get_material
-        assert np.isnan(uacpy.acoustics.critical_angle(
+        assert np.isnan(uacpy.acoustics.critical_angle_deg(
             float(get_material('clay')['sound_speed']), 1500.0))
-        assert np.isnan(uacpy.acoustics.critical_angle(1400.0, 1500.0))
+        assert np.isnan(uacpy.acoustics.critical_angle_deg(1400.0, 1500.0))
 
     def test_a_non_positive_speed_is_refused(self):
         import uacpy
         from uacpy.core.exceptions import ConfigurationError
         with pytest.raises(ConfigurationError, match='must be > 0'):
-            uacpy.acoustics.critical_angle(0.0, 1500.0)
+            uacpy.acoustics.critical_angle_deg(0.0, 1500.0)
 
     def test_the_seabed_speed_is_spelled_as_on_reflection_coeff(self):
         """`sound_speed` beside `water_sound_speed`, as `reflection_coeff`
         and `BottomParameters.from_geoacoustics` spell them."""
         import inspect
         import uacpy
-        assert uacpy.acoustics.critical_angle(
+        assert uacpy.acoustics.critical_angle_deg(
             sound_speed=1650.0, water_sound_speed=1500.0) == \
-            uacpy.acoustics.critical_angle(1650.0, 1500.0)
+            uacpy.acoustics.critical_angle_deg(1650.0, 1500.0)
         names = list(inspect.signature(
-            uacpy.acoustics.critical_angle).parameters)
+            uacpy.acoustics.critical_angle_deg).parameters)
         assert names == ['sound_speed', 'water_sound_speed']
 
     def test_the_figure_rules_exactly_what_the_function_returns(self):
@@ -623,7 +665,7 @@ class TestTheCriticalAngleHasAnEntryPointOfItsOwn:
             ruled = sorted(float(l.get_xdata()[0]) for l in ax.lines
                            if l.get_linestyle() == ':')
             want = sorted(
-                a for a in (uacpy.acoustics.critical_angle(
+                a for a in (uacpy.acoustics.critical_angle_deg(
                     float(get_material(n)['sound_speed']), 1500.0)
                     for n in names) if np.isfinite(a))
             assert ruled == pytest.approx(want, rel=1e-12)
@@ -738,7 +780,7 @@ class TestANonHalfSpaceCarrierIsNotReadAsOne:
         """Rigid reflects with R = +1, pressure-release with R = -1."""
         from uacpy.core.boundary import BoundaryProperties
         rc = bottom_loss_curve(BoundaryProperties(acoustic_type=kind),
-                               grazing_angles_deg=[10.0, 45.0, 90.0])
+                               grazing_deg=[10.0, 45.0, 90.0])
         np.testing.assert_array_equal(rc.angles_deg, [10.0, 45.0, 90.0])
         np.testing.assert_array_equal(rc.dB, [0.0, 0.0, 0.0])
         np.testing.assert_allclose(rc.coefficient, [R, R, R], atol=1e-15)

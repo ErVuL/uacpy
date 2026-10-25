@@ -70,7 +70,7 @@ def wind_sea_state():
         ax_s.semilogx(f, wenz.wind, color=cmap(i / (len(speeds) - 1)),
                       label=f'{u:g} kn')
     ax_s.set_xlabel('Frequency [Hz]')
-    ax_s.set_ylabel(r'Wind noise [dB re 1 µPa$^2$/Hz]')
+    ax_s.set_ylabel(r'Wind noise [dB re 1 µPa²/Hz]')
     ax_s.set_title('Wind component vs wind speed',
                    fontweight='bold', fontsize=11)
     ax_s.grid(which='both', alpha=0.3)
@@ -82,17 +82,18 @@ def wind_sea_state():
     for j, fp in enumerate(probes):
         label = f'{fp:.0f} Hz' if fp < 1000 else f'{fp / 1000:.0f} kHz'
         ax_u.plot(u_grid, levels[:, j], color=f'C{j}', label=label)
-    # Beaufort force from the wind-speed bands in the WenzNoise docstring.
-    for force, (lo, hi) in enumerate(
-            [(1, 3), (4, 6), (7, 10), (11, 16), (17, 21), (22, 27), (28, 33),
-             (34, 40)], start=1):
+    # Beaufort force from uacpy.units.BEAUFORT_SCALE, each label at the speed
+    # the force-indexed curves are plotted against (beaufort_to_wind_speed).
+    for force in range(1, 9):
+        hi = uacpy.units.BEAUFORT_SCALE[force][1][1]
         ax_u.axvline(hi + 0.5, color='0.8', linewidth=0.7, zorder=0)
-        ax_u.text(np.sqrt(lo * hi), 73.0, f'B{force}', ha='center', va='top',
-                  fontsize=7.5, color='0.45')
+        ax_u.text(float(uacpy.units.beaufort_to_wind_speed(force)), 73.0,
+                  f'B{force}', ha='center', va='top', fontsize=7.5,
+                  color='0.45')
     ax_u.set_xlim(1.0, 40.0)
     ax_u.set_ylim(20.0, 75.0)
     ax_u.set_xlabel('Wind speed [kn]')
-    ax_u.set_ylabel(r'Wind noise [dB re 1 µPa$^2$/Hz]')
+    ax_u.set_ylabel(r'Wind noise [dB re 1 µPa²/Hz]')
     ax_u.set_title('Level vs wind speed, with Beaufort force',
                    fontweight='bold', fontsize=11)
     ax_u.grid(alpha=0.3)
@@ -116,7 +117,7 @@ def shipping_and_rain():
                       linewidth=1.2, label=f'{level} (shallow)')
     ax_s.set_ylim(20.0, 100.0)
     ax_s.set_xlabel('Frequency [Hz]')
-    ax_s.set_ylabel(r'Shipping noise [dB re 1 µPa$^2$/Hz]')
+    ax_s.set_ylabel(r'Shipping noise [dB re 1 µPa²/Hz]')
     ax_s.set_title('Shipping — traffic density and water depth',
                    fontweight='bold', fontsize=11)
     ax_s.grid(which='both', alpha=0.3)
@@ -132,7 +133,7 @@ def shipping_and_rain():
               fontsize=7.5, color='0.35', ha='right', va='top')
     ax_r.set_ylim(20.0, 100.0)
     ax_r.set_xlabel('Frequency [Hz]')
-    ax_r.set_ylabel(r'Rain noise [dB re 1 µPa$^2$/Hz]')
+    ax_r.set_ylabel(r'Rain noise [dB re 1 µPa²/Hz]')
     ax_r.set_title('Rain — rate, against a 15 kn wind',
                    fontweight='bold', fontsize=11)
     ax_r.grid(which='both', alpha=0.3)
@@ -156,7 +157,7 @@ def component_models():
                       label=f"coates, {u:g} kn")
     ax_w.set_ylim(10.0, 80.0)
     ax_w.set_xlabel('Frequency [Hz]')
-    ax_w.set_ylabel(r'Wind noise [dB re 1 µPa$^2$/Hz]')
+    ax_w.set_ylabel(r'Wind noise [dB re 1 µPa²/Hz]')
     ax_w.set_title("WIND_MODELS", fontweight='bold', fontsize=11)
     ax_w.grid(which='both', alpha=0.3)
     ax_w.legend(fontsize=8)
@@ -172,7 +173,7 @@ def component_models():
                       label=f'coates, {level}')
     ax_s.set_ylim(10.0, 100.0)
     ax_s.set_xlabel('Frequency [Hz]')
-    ax_s.set_ylabel(r'Shipping noise [dB re 1 µPa$^2$/Hz]')
+    ax_s.set_ylabel(r'Shipping noise [dB re 1 µPa²/Hz]')
     ax_s.set_title('SHIPPING_MODELS', fontweight='bold',
                    fontsize=11)
     ax_s.grid(which='both', alpha=0.3)
@@ -198,8 +199,10 @@ def ship_source_level():
     uacpy.plot.plot_source_level(
         fc, msl, ax=ax_l, label=f'MSL, $d_s$ = {d_s:g} m (ISO 17208-2)',
         title='Ship radiated noise — measured RNL to monopole source level')
-    ax_l.semilogx(fc, rnl, color='0.35', linestyle='--', marker='',
-                  label='RNL (ISO 17208-1)')
+    uacpy.plot.plot_source_level(
+        fc, rnl, ax=ax_l, color='0.35', linestyle='--', marker='',
+        label='RNL (ISO 17208-1)',
+        title='Ship radiated noise — measured RNL to monopole source level')
     ax_l.fill_between(fc, rnl - sigma, rnl + sigma, color='0.6', alpha=0.25,
                       label='RNL_UNCERTAINTY_DB')
     ax_l.set_xlabel('')
@@ -257,7 +260,7 @@ def weighted_soundscape():
                       label=f'{g}-weighted ({weighted[g]:.0f} dB)')
     ax_s.set_ylim(0.0, 100.0)
     ax_s.set_xlabel('Frequency [Hz]')
-    ax_s.set_ylabel(r'Level density [dB re 1 µPa$^2$/Hz]')
+    ax_s.set_ylabel(r'Level density [dB re 1 µPa²/Hz]')
     ax_s.set_title('Ambient spectrum, weighted',
                    fontweight='bold', fontsize=11)
     ax_s.grid(which='both', alpha=0.3)
@@ -273,7 +276,7 @@ def weighted_soundscape():
                   ha='center', fontsize=8)
     ax_b.set_xticks(range(len(in_water)), in_water)
     ax_b.set_ylim(75.0, 102.0)
-    ax_b.set_ylabel(r'Broadband level [dB re 1 µPa$^2$]')
+    ax_b.set_ylabel(r'Broadband level [dB re 1 µPa²]')
     ax_b.set_title('Same ocean, per hearing group',
                    fontweight='bold', fontsize=11)
     ax_b.grid(axis='y', alpha=0.3)

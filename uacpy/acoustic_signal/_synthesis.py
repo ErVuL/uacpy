@@ -17,7 +17,7 @@ from typing import Callable, NamedTuple, Optional, Tuple
 
 import numpy as np
 
-from uacpy.acoustic_signal.windows import _taper
+from uacpy.acoustic_signal._windows import _taper
 from uacpy.core.constants import DEFAULT_SOUND_SPEED
 from uacpy.core.exceptions import (
     ConfigurationError, FallbackWarning, NumericsWarning, ValidityWarning,
@@ -195,8 +195,9 @@ def band_sum(G, freqs, *, sample_rate: float, t_start, n_samples: int
 
 
 #: The synthesis' documented band window: none, spelled ``'boxcar'``. The
-#: received signal is ``S(f)·H(f)`` with no extra filter (Jensen et al.,
-#: *Computational Ocean Acoustics*, sect. 8.2.1.1); a window across the band
+#: received spectrum is the source spectrum times the channel transfer
+#: function, with no extra filter (Jensen et al., *Computational Ocean
+#: Acoustics*, sect. 8.2.1.1); a window across the band
 #: filters the pulse. Every synthesis takes it for ``window=None``.
 SYNTHESIS_WINDOW = 'boxcar'
 
@@ -261,10 +262,11 @@ def synthesis_grid(
             remediation="Use a coarser frequency grid, or the "
                         "impulse-response route, which convolves a "
                         "signal of any length in blocks: "
-                        "Field.impulse_response(sample_rate) and "
+                        "Field.impulse_response(sample_rate=fs) and "
                         "apply(), or acoustic_signal."
                         "apply_impulse_response_blocks.")
-    win = _taper(band_window_name(window), n_freq, who=who)
+    win = _taper(band_window_name(window), n_freq, who=who,
+                 given=window is not None)
     return SynthesisPlan(freqs, df, float(sample_rate), n_samples, win)
 
 
@@ -574,7 +576,7 @@ def record_edge_levels(analytic: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
     return head, tail
 
 
-def record_edges_are_judgeable(record_s: float, pulse_s: Optional[float],
+def record_edges_are_judgeable(record_s: float, pulse_s: float,
                                  lead_s: float) -> bool:
     """Whether an auto-placed record's edges can be quiet at all.
 
@@ -585,10 +587,7 @@ def record_edges_are_judgeable(record_s: float, pulse_s: Optional[float],
     ``pulse_s < T(1 - f) - lead_s``. Below that
     the edge energy measures the grid against the pulse — which the
     DFT-period check and the model TIME_SERIES route's derived-grid notice
-    name — not an arrival train running past the record. ``pulse_s=None``
-    (a raw source spectrum of unknown duration) is not judged."""
-    if pulse_s is None:
-        return False
+    name — not an arrival train running past the record."""
     return record_s * (1.0 - _RECORD_EDGE_FRACTION) - lead_s > pulse_s
 
 
@@ -639,9 +638,8 @@ def synthesize_traces(
     spectra: np.ndarray,
     plan: SynthesisPlan,
     *,
-    source_spectrum: Optional[np.ndarray],
+    source_spectrum: np.ndarray,
     t_start,
-    who: str,
 ) -> Tuple[np.ndarray, Tuple[np.ndarray, np.ndarray]]:
     """Synthesise a batch of cell spectra ``(M, n_f)`` on ``plan``: returns
     ``(traces, (head_dB, tail_dB))``, the traces ``(M, plan.n_samples)``
@@ -655,26 +653,14 @@ def synthesize_traces(
     halved at 0 Hz and on the Nyquist frequency of the output rate: a
     sampled record holds those lines once, with no separate
     negative-frequency twin for the ``2·Re`` to stand for. A line above the
-    Nyquist frequency cannot be sampled at this rate and is left out; a
-    waveform's spectrum is zero there (:func:`waveform_spectrum_at`), and a
-    bare response (``source_spectrum=None``) warns that part of ``H`` is
-    dropped."""
+    Nyquist frequency cannot be sampled at this rate and is left out; the
+    waveform's spectrum ``source_spectrum`` is zero there
+    (:func:`waveform_spectrum_at`), so nothing it carries is lost."""
     freqs, rate = plan.freqs, plan.sample_rate
-    spectra = spectra * (plan.win * plan.df)
-    if source_spectrum is not None:
-        spectra = spectra * np.asarray(source_spectrum)
+    spectra = spectra * (plan.win * plan.df) * np.asarray(source_spectrum)
     nyquist = 0.5 * rate
     tol = 1e-9 * plan.df
     kept = freqs <= nyquist + tol
-    if not np.all(kept) and source_spectrum is None:
-        dropped = spectra[:, ~kept]
-        if np.any(np.isfinite(dropped) & (dropped != 0.0)):
-            warnings.warn(
-                f"{who}: the band reaches {freqs[-1]:g} Hz, above the "
-                f"Nyquist frequency {nyquist:g} Hz of the "
-                f"{rate:g} Hz output; the part of H above it cannot be "
-                f"sampled at that rate and is dropped.",
-                NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
     weights = np.where((np.abs(freqs) <= tol)
                        | (np.abs(freqs - nyquist) <= tol), 0.5, 1.0)
     analytic = band_sum(spectra[:, kept] * weights[kept], freqs[kept],
@@ -708,7 +694,7 @@ def refuse_record_shorter_than_waveform(df: float, wf: np.ndarray,
             f"Fourier synthesis on this grid returns the waveform folded "
             f"onto itself, not the received signal.",
             remediation=(f"Convolve instead, which holds a signal of any "
-                         f"length: Field.impulse_response(sample_rate) and "
+                         f"length: Field.impulse_response(sample_rate=fs) and "
                          f".apply(), or acoustic_signal."
                          f"impulse_response_from_transfer_function and "
                          f"apply_impulse_response on arrays; or refine the "
@@ -807,7 +793,7 @@ def waveform_synthesis_setup(freqs, wf, sample_rate, *, window, who,
     return source_spectrum, plan
 
 
-def synthesize_cells(spectra, source_spectrum, plan, t_start, *, who):
+def synthesize_cells(spectra, source_spectrum, plan, t_start):
     """Synthesise every row of ``spectra`` ``(M, n_f)`` on ``plan``:
     returns ``(traces (M, n_samples), elapsed, head_dB, tail_dB)``, sample
     ``n`` of row ``m`` at ``t_start[m] + elapsed[n]`` (``t_start`` a scalar
@@ -828,7 +814,7 @@ def synthesize_cells(spectra, source_spectrum, plan, t_start, *, who):
         idx = np.arange(a, min(a + chunk, n_cells))
         out[idx], (head_dB[idx], tail_dB[idx]) = synthesize_traces(
             spectra[idx], plan, source_spectrum=source_spectrum,
-            t_start=starts[idx], who=who)
+            t_start=starts[idx])
     return out, np.arange(n_samples) / plan.sample_rate, head_dB, tail_dB
 
 

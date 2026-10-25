@@ -260,7 +260,7 @@ def test_oasp_shares_the_travelling_wave_sign_with_scooter(oasp_field):
 
 @pytest.mark.requires_oases
 def test_oasn_replicas_are_scooters_pressure_on_the_same_geometry():
-    """OASES-2 / OASES-3: an OASN replica is the complex pressure a unit
+    """An OASN replica is the complex pressure a unit
     source at the candidate point puts on the array, so on the same geometry
     it is Scooter's field, sign included.
 
@@ -296,7 +296,7 @@ def test_oasn_replicas_are_scooters_pressure_on_the_same_geometry():
 
 @pytest.mark.requires_oases
 def test_oast_line_source_matches_scooters_line_source_tl():
-    """OASES-11: ``Source(source_type='line')`` runs OAST's plane geometry
+    """``Source(source_type='line')`` runs OAST's plane geometry
     (option 'P', written from the Source) and its TL is the package's
     line-source level — Scooter's on the same geometry, measured within
     0.35 dB from 1 km out. A point source on the same grid is ~30 dB
@@ -315,7 +315,7 @@ def test_oast_line_source_matches_scooters_line_source_tl():
 
 @pytest.mark.requires_oases
 def test_oasp_line_source_is_scooters_line_source_pressure():
-    """Decision A4: ``Source(source_type='line')`` runs OASP's plane
+    """``Source(source_type='line')`` runs OASP's plane
     geometry (option 'P', written from the Source), and its complex pressure
     is Scooter's line-source pressure on the same geometry: |ratio| within
     0.1 and phase within 10 deg from 1 km out. A point source on the same
@@ -339,7 +339,7 @@ def test_oasp_line_source_is_scooters_line_source_pressure():
 
 @pytest.mark.requires_oases
 def test_oasp_coherent_tl_is_the_field_at_the_source_frequency():
-    """OASES-1: ``OASP().run(env, Source(frequencies=100), rcv)`` returns
+    """``OASP().run(env, Source(frequencies=100), rcv)`` returns
     the field at 100 Hz — its phase to Scooter at 100 Hz stays within a few
     degrees out to 5 km. The 2047-bin default sweep returned the 99.976 Hz
     bin instead, whose phase error grew linearly with range (measured 14.5

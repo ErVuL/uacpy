@@ -40,10 +40,10 @@ def _rays():
     return Rays(
         rays=[{'r': np.linspace(0, 2000, 50),
                'z': 50 + 10 * np.sin(np.linspace(0, 5, 50)),
-               'launch_angle': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0},
+               'launch_angle_deg': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0},
               {'r': np.linspace(0, 2000, 50),
                'z': 50 + 20 * np.cos(np.linspace(0, 6, 50)),
-               'launch_angle': 3.0, 'n_top_bounces': 1, 'n_bot_bounces': 1}],
+               'launch_angle_deg': 3.0, 'n_top_bounces': 1, 'n_bot_bounces': 1}],
         receiver_depths=np.array([50.0]), receiver_ranges=np.array([2000.0]),
         source_depths=np.array([10.0]), model='Bellhop', model_source=_SRC,
     )
@@ -52,8 +52,8 @@ def _rays():
 def _arrivals():
     mk = lambda d, a, tb, bb: {                                  # noqa: E731
         'delay': d, 'amplitude': a, 'phase': 0.0,
-        'n_top_bounces': tb, 'n_bot_bounces': bb, 'source_angle': 0,
-        'receiver_angle': 0, 'kind': 'direct' if not (tb or bb) else 'both',
+        'n_top_bounces': tb, 'n_bot_bounces': bb, 'source_angle_deg': 0,
+        'receiver_angle_deg': 0, 'kind': 'direct' if not (tb or bb) else 'both',
         'src_idx': 0, 'depth_idx': 0, 'range_idx': 0}
     return Arrivals(
         arrivals=[mk(0.5, 1.0, 0, 0), mk(0.7, 0.4, 1, 1)],
@@ -155,8 +155,8 @@ def test_plot_detection_probability_shows_credit():
 # ── the identity surface itself ──────────────────────────────────────────────
 
 _ID_FIELDS = ('model', 'backend', 'source_depths', 'frequencies',
-              'phase_reference', 'model_source', 'run_mode',
-              'source_level_dB', 'source_weights', 'metadata',
+              'phase_reference', 'model_source', 'model_source_id',
+              'run_mode', 'source_level_dB', 'source_weights', 'metadata',
               'run_settings')
 
 
@@ -213,16 +213,18 @@ def test_a_run_mode_that_is_not_a_string_is_refused():
               run_mode=3)
 
 
-def test_synthesize_time_series_stamps_source_model():
-    """``to_time_trace`` and ``synthesize_time_series`` both produce p(t) from
-    an H(f), so both record which model produced that H(f)."""
+def test_a_synthesised_trace_carries_its_models_identity_once():
+    """``to_time_trace`` and ``synthesize_time_series`` produce p(t) from an
+    H(f): the trace's identity ``model`` is the H(f)'s, and no metadata key
+    repeats it."""
     H = _broadband()
     wf = np.zeros(64)
     wf[0] = 1.0
     ts = H.synthesize_time_series(source_waveform=wf, sample_rate=4000.0)
-    assert ts.metadata['source_model'] == H.model
-    assert H.to_time_trace(
-        sample_rate=4000.0).metadata['source_model'] == H.model
+    trace = H.to_time_trace(sample_rate=4000.0)
+    for synthesised in (ts, trace):
+        assert synthesised.model == H.model
+        assert 'source_model' not in synthesised.metadata
 
 
 class TestModelProvenanceLookup:
@@ -267,7 +269,7 @@ class TestBellhopCreditsTheBinaryThatRan:
         model = uacpy.Bellhop(verbose=False, backend=version)
         if model._resolved_backend != version:
             pytest.skip(f"the {version} binary is not built on this machine")
-        assert model.provenance.id == expected_id
+        assert model.model_source.id == expected_id
 
     @pytest.mark.parametrize('model,backend,credit', [
         ('Bellhop', 'cuda', 'Bellhop (cuda) — '),
@@ -363,3 +365,113 @@ class TestEveryRunStampsItsRunMode:
         assert list(field.coords)[0] == 'source_depth'
         assert field.run_mode is RunMode.COHERENT_TL
         assert field.isel(source_depth=1).run_mode is RunMode.COHERENT_TL
+
+
+class TestTheEngineIdTravelsThroughAFile:
+    """``result.model_source_id`` is the engine id — the attached record's,
+    else the one read from a file — and a tuple of ids for a result derived
+    from several models. A NetCDF save writes it, a reload reads it back as
+    the attribute (not metadata), a second save keeps it, and the reloaded
+    result's figure credits the engine by it."""
+
+    @staticmethod
+    def _tl(model, source_id, level):
+        return Field(data=np.full((2, 3), level),
+                     coords={'depth': np.array([10.0, 20.0]),
+                             'range': np.array([100.0, 200.0, 300.0])},
+                     unit='dB', model=model, frequencies=100.0,
+                     model_source=model_provenance(source_id))
+
+    @staticmethod
+    def _through_a_file(result, tmp_path, name):
+        path = tmp_path / f'{name}.nc'
+        result.to_netcdf(path)
+        return type(result).from_netcdf(path)
+
+    def test_a_field_keeps_its_engine_and_credit_through_two_saves(
+            self, tmp_path):
+        pytest.importorskip('xarray')
+        kraken = self._tl('Kraken', 'acoustics_toolbox', 60.0)
+        assert kraken.model_source_id == 'acoustics_toolbox'
+        back = self._through_a_file(kraken, tmp_path, 'one')
+        assert back.model_source is None
+        assert back.model_source_id == 'acoustics_toolbox'
+        assert 'model_source_id' not in back.metadata
+        twice = self._through_a_file(back, tmp_path, 'two')
+        assert twice.model_source_id == 'acoustics_toolbox'
+        # Derived results and the dict export keep the id too.
+        assert back.at(depth=10.0).model_source_id == 'acoustics_toolbox'
+        np.savez(tmp_path / 'b.npz', **back.to_dict())
+        with np.load(tmp_path / 'b.npz', allow_pickle=True) as saved:
+            assert (Field.from_dict(dict(saved)).model_source_id
+                    == 'acoustics_toolbox')
+        fig, _ = back.plot()
+        try:
+            assert 'Kraken — Michael B. Porter' in ' '.join(_credits(fig))
+        finally:
+            import matplotlib.pyplot as plt
+            plt.close(fig)
+
+    def test_modes_keep_their_engine_through_a_file(self, tmp_path):
+        pytest.importorskip('xarray')
+        back = self._through_a_file(_modes(), tmp_path, 'modes')
+        assert back.model_source is None
+        assert back.model_source_id == 'acoustics_toolbox'
+
+    def test_a_difference_keeps_both_engines_through_a_file(self, tmp_path):
+        pytest.importorskip('xarray')
+        d = uacpy.metrics.tl_difference(self._tl('Kraken', 'acoustics_toolbox',
+                                                 60.0),
+                                        self._tl('RAM', 'collins_ram', 63.0))
+        assert d.model_source_id == ('acoustics_toolbox', 'collins_ram')
+        back = self._through_a_file(d, tmp_path, 'diff')
+        assert back.model_source_id == ('acoustics_toolbox', 'collins_ram')
+        fig, _ = back.plot()
+        try:
+            credit = ' '.join(_credits(fig))
+            for source_id in ('acoustics_toolbox', 'collins_ram'):
+                record = model_provenance(source_id)
+                assert f"{record.name} — {record.attribution}" in credit
+        finally:
+            import matplotlib.pyplot as plt
+            plt.close(fig)
+
+    def test_a_figure_credits_an_uncatalogued_id_by_itself(self):
+        """core.results cannot read the catalogue, so any id is kept; the
+        credit resolves a catalogued one to its record and names any other
+        by the id itself, never raising."""
+        import matplotlib.pyplot as plt
+
+        def credit(source_id):
+            field = Field(data=np.full((2, 3), 60.0),
+                          coords={'depth': np.array([10.0, 20.0]),
+                                  'range': np.array([100.0, 200.0, 300.0])},
+                          unit='dB', model='Kraken', model_source_id=source_id)
+            fig, _ = field.plot()
+            try:
+                return ' '.join(_credits(fig))
+            finally:
+                plt.close(fig)
+
+        assert 'Kraken — Michael B. Porter' in credit('acoustics_toolbox')
+        assert 'Model: my_engine' in credit('my_engine')
+        both = credit(('acoustics_toolbox', 'my_engine'))
+        assert 'Acoustics Toolbox — Michael B. Porter' in both
+        assert 'my_engine' in both
+
+    def test_the_id_is_read_only_and_must_agree_with_the_record(self):
+        kraken = self._tl('Kraken', 'acoustics_toolbox', 60.0)
+        with pytest.raises(AttributeError, match="model_source_id"):
+            kraken.model_source_id = 'collins_ram'
+        with pytest.raises(ConfigurationError,
+                           match="model_source_id='collins_ram' contradicts "
+                                 "the model_source"):
+            Field(data=np.zeros((1, 1)),
+                  coords={'depth': np.array([1.0]),
+                          'range': np.array([1.0])},
+                  unit='dB', model_source=_SRC, model_source_id='collins_ram')
+        with pytest.raises(ConfigurationError, match="must be an engine id"):
+            Field(data=np.zeros((1, 1)),
+                  coords={'depth': np.array([1.0]),
+                          'range': np.array([1.0])},
+                  unit='dB', model_source_id=3)

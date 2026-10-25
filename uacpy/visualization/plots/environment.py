@@ -16,9 +16,21 @@ from uacpy.core.environment import Environment
 from uacpy.core.ssp import SoundSpeedProfile
 from uacpy.visualization.style import (
     BOTTOM_FILL_STYLE, BOTTOM_CMAP, BOTTOM_HALFSPACE_COLOR, BOTTOM_LINE_STYLE,
-    BOTTOM_LINE_STYLE_FLAT, SURFACE_LINE_COLOR, hatched_fill,
+    BOTTOM_LINE_STYLE_FLAT, BOTTOM_PROPERTY_COLORMAP_START,
+    BOTTOM_PROPERTY_COLORMAPS, SSP_RANGE_COLORMAP,
+    SURFACE_LINE_COLOR, WATER_SOUND_SPEED_COLORMAP, hatched_fill,
 )
-from uacpy.visualization.plots._common import _plot_warn, ZORDER_SEDIMENT, _colorbar_extend, _credit_attributions, _draw_credit, _draw_geometry, _draw_sea_ice, _draw_surface_boundary, _draw_altimetry, _fill_margins, fig_ax, typed_plot_error, invert_yaxis_once, _title_or, _grid_figure
+from uacpy.visualization.plots._credits import (_credit_attributions,
+                                                _draw_credit)
+from uacpy.visualization.plots._figure import (_colorbar_extend, fig_ax,
+                                               _grid_figure, invert_yaxis_once,
+                                               _plot_warn, _title_or,
+                                               typed_plot_error)
+from uacpy.visualization.plots._overlays import (_draw_altimetry,
+                                                 _draw_geometry, _draw_sea_ice,
+                                                 _draw_surface_boundary,
+                                                 _fill_margins,
+                                                 ZORDER_SEDIMENT)
 from uacpy.core.exceptions import ConfigurationError, FallbackWarning
 from uacpy.core.units import km_to_m, m_to_km
 
@@ -161,12 +173,12 @@ def _layered_halfspace_style(hs, cmap, cs_min, cs_range) -> dict:
 
 
 def _draw_layered_bottom(ax_bathy, column, r_km, seafloor, z_max_layer,
-                        _layer_cmap_and_norm):
+                        layer_norm):
     # Per-layer fills (earthy BOTTOM_CMAP by sound speed) + dashed inter-layer
     # edges + hatched half-space, keyed by the caller's right-margin
     # 'Bottom cp' colorbar. Same visual template as the range-dependent
     # layered branch below.
-    cmap, cs_min, cs_max = _layer_cmap_and_norm()
+    cmap, cs_min, cs_max = layer_norm
     cs_range = max(1e-9, cs_max - cs_min)
     # Every layer rides the seafloor, as in the range-dependent layered branch.
     # A scalar top anchored at the deepest bathymetry point would detach the
@@ -178,9 +190,9 @@ def _draw_layered_bottom(ax_bathy, column, r_km, seafloor, z_max_layer,
         column.layers, cmap, cs_min, cs_range, linewidth=0.4, dashed_edges=True)
     hs = column.halfspace
     # The half-space reaches at least the panel floor, so no axis is left
-    # blank below the sediment. Extended by a margin taken from the stack
-    # alone, a 2 m seabed under 1500 m of water stopped at 1512 m on a 1650 m
-    # panel and the bottom read as absent.
+    # blank below the sediment: a margin from the stack alone would stop a 2 m
+    # seabed under 1500 m of water at 1512 m on a 1650 m panel, and the
+    # bottom would read as absent.
     hs_display = np.maximum(z_top + max(10.0, column.total_thickness() * 0.3),
                             _panel_floor(z_max_layer))
     ax_bathy.fill_between(
@@ -192,7 +204,7 @@ def _draw_layered_bottom(ax_bathy, column, r_km, seafloor, z_max_layer,
 
 
 def _draw_rdl_bottom(ax_bathy, bottom, r_km, seafloor, z_max_layer,
-                     env, _layer_cmap_and_norm):
+                     env, layer_norm):
     # Geological cross-section: one column per profile range, dashed
     # vertical boundaries between columns, P# labels above each
     # column, hatched half-space at the column bottom.
@@ -208,7 +220,7 @@ def _draw_rdl_bottom(ax_bathy, bottom, r_km, seafloor, z_max_layer,
                                 min(r_lo_panel, float(prof_ranges_km[0])),
                                 max(r_hi_panel, float(prof_ranges_km[-1])))
 
-    cmap, cs_min, cs_max = _layer_cmap_and_norm()
+    cmap, cs_min, cs_max = layer_norm
     cs_range = max(1e-9, cs_max - cs_min)
 
     max_thickness = max(
@@ -261,7 +273,7 @@ def _draw_rdl_bottom(ax_bathy, bottom, r_km, seafloor, z_max_layer,
 
 
 def _draw_rd_bottom(ax_bathy, bottom, r_km, seafloor, z_max_layer,
-                    _layer_cmap_and_norm):
+                    layer_norm):
     # A range-dependent half-space: properties vary with range, uniform with
     # depth. So each node colours its whole column (seafloor → floor) by its
     # sound speed, hatched like any half-space, with Voronoi boundaries: each
@@ -275,7 +287,7 @@ def _draw_rd_bottom(ax_bathy, bottom, r_km, seafloor, z_max_layer,
     bathy_r = r_km
     bathy_z = seafloor
     cs = np.asarray(bottom.halfspace_sound_speed, dtype=float)
-    cmap, cs_min, cs_max = _layer_cmap_and_norm()
+    cmap, cs_min, cs_max = layer_norm
     cs_range = max(1e-9, cs_max - cs_min)
     hs_floor = _panel_floor(z_max_layer)
 
@@ -487,7 +499,7 @@ def plot_environment(
     # normalized to its own cs range so neither is washed out by the
     # other's extent. Convention: blue family for water, the earthy BOTTOM_CMAP for the
     # sediment / bottom.
-    water_cmap = _truncated('Blues', 0.25, 0.95)
+    water_cmap = _truncated(WATER_SOUND_SPEED_COLORMAP, 0.25, 0.95)
     bottom_cmap_truncated = _truncated(BOTTOM_CMAP, 0.25, 0.85)
 
     water_cs_pool = list(np.asarray(ssp.sound_speed, dtype=float).ravel())
@@ -508,7 +520,7 @@ def plot_environment(
     if not bottom_has_cp:
         # Vacuum / rigid / file half-space, no layers: nothing down there has
         # a cp to normalize against. Neither reader runs — ``has_bottom_cbar``
-        # below is False, and ``_layer_cmap_and_norm`` is called only by the
+        # below is False, and ``layer_norm`` is read only by the
         # layered branches, which cannot be reached with an empty pool because
         # every layer carries a sound speed. A bottom map normalized to the
         # WATER speeds as a stand-in would be a mappable nothing draws.
@@ -524,12 +536,11 @@ def plot_environment(
             bottom_cs_pool, bottom_cmap_truncated,
         )
 
-    def _layer_cmap_and_norm():
-        """Bottom-only normalization shared by the layered / range-dependent
-        seabed branches: ``(BOTTOM_CMAP, cs_min, cs_max)``. Branches sample
-        the raw map at ``0.25 + 0.6 * norm`` for the truncated band, so the
-        colorbar's ``ScalarMappable`` is built on the truncated map to match."""
-        return BOTTOM_CMAP, bot_cs_min, bot_cs_max
+    # Bottom-only normalization shared by the layered / range-dependent
+    # seabed branches: ``(BOTTOM_CMAP, cs_min, cs_max)``. Branches sample the
+    # raw map at ``0.25 + 0.6 * norm`` for the truncated band, so the
+    # colorbar's ``ScalarMappable`` is built on the truncated map to match.
+    layer_norm = (BOTTOM_CMAP, bot_cs_min, bot_cs_max)
 
     # Water column on the bathy panel — water cmap (Blues), normalized
     # to its own cs range. The bottom rendering below covers anything
@@ -551,11 +562,13 @@ def plot_environment(
             ssp_r_km_b, ssp.depths, ssp_grid,
             cmap=water_cmap,
             vmin=water_cs_min, vmax=water_cs_max,
-            # Linear between the profile's samples: in depth, as every engine
-            # interpolates a profile, and in range, as Bellhop's 'Q' option
+            # Linear between the profile's samples: in depth, as the engines'
+            # default C-linear option does (Kraken and Bellhop also take
+            # spline / pchip / n2-linear through interp_ssp), and in range,
+            # as Bellhop's 'Q' option
             # does (Bellhop/sspMod.f90 Quad; the RAM family instead switches
             # to the nearest profile midway between nodes,
-            # models/ram/collins.py). A model-agnostic rendering; 'nearest'
+            # models/ram/_collins.py). A model-agnostic rendering; 'nearest'
             # would paint a 3-sample profile as flat blocks stepping at depths
             # it never has.
             shading='gouraud', zorder=0,
@@ -575,15 +588,14 @@ def plot_environment(
 
     if bottom.is_range_dependent and bottom.is_layered:
         z_max_layer = _draw_rdl_bottom(
-            ax_bathy, bottom, r_km, seafloor, z_max_layer, env,
-            _layer_cmap_and_norm)
+            ax_bathy, bottom, r_km, seafloor, z_max_layer, env, layer_norm)
     elif bottom.is_range_dependent:
         z_max_layer = _draw_rd_bottom(
-            ax_bathy, bottom, r_km, seafloor, z_max_layer, _layer_cmap_and_norm)
+            ax_bathy, bottom, r_km, seafloor, z_max_layer, layer_norm)
     elif bottom.is_layered:
         z_max_layer = _draw_layered_bottom(
             ax_bathy, bottom.columns[0], r_km, seafloor, z_max_layer,
-            _layer_cmap_and_norm)
+            layer_norm)
     else:  # single half-space
         z_max_layer = _draw_halfspace_bottom(
             ax_bathy, bottom.columns[0].halfspace, r_km, seafloor, z_max_layer)
@@ -611,9 +623,10 @@ def plot_environment(
             extend=_colorbar_extend(bottom_cs_pool, (bot_cs_min, bot_cs_max)))
         for cb in (cbar_water, cbar_bottom):
             cb.ax.tick_params(labelsize='x-small')
-            # Relative like the ticks beside it: an absolute 7 pt here left the
-            # label SMALLER than its own ticks under any profile that raises
-            # font.size (the slide deck's is 20), which reads as a broken axis.
+            # Relative like the ticks beside it: an absolute 7 pt would leave
+            # the label smaller than its own ticks under any profile that
+            # raises font.size (the slide deck's is 20), which reads as a
+            # broken axis.
             cb.ax.yaxis.label.set_size('x-small')
             cb.ax.yaxis.set_major_locator(MaxNLocator(3))
             _speeds_read_absolute(cb)
@@ -788,7 +801,7 @@ def plot_ssp(env_or_ssp, ax=None, *, depths=None, ranges=None,
         line_kwargs.setdefault('linewidth', 1.2)
         ranges_km = m_to_km(np.asarray(ssp.ranges, dtype=float))
         if color is None:
-            cmap = plt.get_cmap('viridis')
+            cmap = plt.get_cmap(SSP_RANGE_COLORMAP)
             norm = Normalize(vmin=float(ranges_km.min()),
                              vmax=float(ranges_km.max()) or 1.0)
             colours = [cmap(norm(r_km)) for r_km in ranges_km]
@@ -830,18 +843,17 @@ def plot_ssp(env_or_ssp, ax=None, *, depths=None, ranges=None,
 
 # Seabed geoacoustic properties shown by ``plot_bottom_properties`` —
 # (attribute, symbol, unit, colormap). cp / density are always present; the
-# rest are skipped when uniformly zero (e.g. shear for a fluid seabed).
-# Per-property colormaps, grouped by physical quantity so the panels read as
-# a coherent set: cool perceptually-uniform 'viridis' for the wave speeds, a
-# neutral 'bone_r' for density (heavier → darker), and a clean warm 'YlOrRd'
-# for the attenuations (lossier → redder). Avoids the muddy cividis/YlOrBr mix.
-_BOTTOM_PROPERTIES = (
-    ('sound_speed',       'cp', 'm/s',   'viridis'),
-    ('shear_speed',       'cs', 'm/s',   'viridis'),
-    ('density',           'ρ',  'g/cm³', 'bone_r'),
-    ('attenuation',       'αp', 'dB/λ',  'YlOrRd'),
-    ('shear_attenuation', 'αs', 'dB/λ',  'YlOrRd'),
-)
+# rest are skipped when uniformly zero (e.g. shear for a fluid seabed). The
+# colormaps are the house style's (style.BOTTOM_PROPERTY_COLORMAPS).
+_BOTTOM_PROPERTIES = tuple(
+    (attribute, symbol, unit, BOTTOM_PROPERTY_COLORMAPS[attribute])
+    for attribute, symbol, unit in (
+        ('sound_speed',       'cp', 'm/s'),
+        ('shear_speed',       'cs', 'm/s'),
+        ('density',           'ρ',  'g/cm³'),
+        ('attenuation',       'αp', 'dB/λ'),
+        ('shear_attenuation', 'αs', 'dB/λ'),
+    ))
 
 
 def _layered_property_at_depths(layered, prop, seafloor, z):
@@ -1049,8 +1061,10 @@ def plot_bottom_properties(env, *, properties=None, title: Optional[str] = None,
             # half-unit window makes the colorbar print offset ticks.
             pad = 0.05 * abs(vmin) if vmin else 0.5
             vmin, vmax = vmin - pad, vmax + pad
-        pcm = ax_p.pcolormesh(r_km, z, grid, cmap=cmap,
-                              vmin=vmin, vmax=vmax, shading='auto')
+        pcm = ax_p.pcolormesh(
+            r_km, z, grid,
+            cmap=_truncated(cmap, BOTTOM_PROPERTY_COLORMAP_START, 1.0),
+            vmin=vmin, vmax=vmax, shading='auto')
         ax_p.plot(r_km, seafloor_r, color='black', linewidth=1.2, zorder=5)
         ax_p.set_title(f"{sym}  ({unit})", fontweight='bold', fontsize='large')
         if idx % ncols == 0:                       # left column only

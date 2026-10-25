@@ -1,7 +1,6 @@
 # Utilities — presets, metrics, physics helpers, batching, logging
 
 > `uacpy.materials` · `uacpy.metrics` · `uacpy.acoustics` · `uacpy.run_parallel`
-> · `uacpy._log`
 
 The five things that are not a model, not a carrier, and not a result: the
 seabed catalogue you build environments from, the metrics you compare two
@@ -18,9 +17,8 @@ figure code.
 ## 1. `uacpy.materials` — the seabed catalogue
 
 Nine class-typical seafloor materials, keyed by name. Its four names
-(`MATERIALS`, `list_materials`, `get_material`, `materials_table`) are on the
-package root; the module itself is `uacpy.materials`
-(`from uacpy.materials import get_material`).
+(`MATERIALS`, `list_materials`, `get_material`, `materials_table`) are read
+from the package root: `uacpy.get_material('sand')`.
 
 ```python
 import uacpy
@@ -103,17 +101,22 @@ for name in ['clay', 'silt', 'sand', 'gravel', 'limestone']:
 ![Bottom loss from the presets](figures/util_bottom_loss.png)
 
 Dotted lines mark the **critical grazing angle**, `arccos(1500/c_p)`. Below it
-the seabed totally reflects, and the only loss is what attenuation leaks away;
-above it energy refracts into the sediment and the loss jumps. Limestone at
-`c_p = 3000 m/s` has a critical angle of 60°, so it is a near-perfect mirror
-for everything shallower — which is exactly why a limestone basement carries
-energy so much further than sand. Clay has no critical angle at all: its
+a fluid seabed totally reflects, and the only loss is what attenuation leaks
+away; above it energy refracts into the sediment and the loss jumps. A preset
+name is the seabed `BoundaryProperties.from_preset(name)` builds, elastic by
+default, and an elastic seabed also gives energy to the shear wave it excites
+(Jensen et al., §1.6.2, Eq. 1.61). Limestone at `c_p = 3000 m/s` has a
+critical angle of 60°, so as a fluid it would be a near-perfect mirror for
+everything shallower; its preset shear speed, 1500 m/s, is the water's, so the
+shear wave travels away at every grazing angle and the elastic preset loses
+4.1 dB at 10° and 11.4 dB at 23°. Clay has no critical angle at all: its
 preset `c_p` is 1500 m/s — exactly the reference water speed, and `c_p/c_w
 = 1.00` in *Computational Ocean Acoustics* Table 1.3, where the preset comes
 from — so `arccos(1500/c_p)` degenerates to 0° and the angle dependence drops
 out. What is left is the density contrast alone,
 `|R| = (ρ_b/ρ_w − 1)/(ρ_b/ρ_w + 1) = (1.5 − 1)/(1.5 + 1) = 0.2`: a flat
-~14.0 dB at every angle steeper than a few degrees. The 1.5 is Table 1.3's
+~14.0 dB at every angle steeper than a few degrees (14.1–14.2 dB with the
+preset's 80 m/s shear). The 1.5 is Table 1.3's
 ratio, which the preset carries against the 1.027 g/cm³ water every deck writes
 (`bottom_loss_curve`'s `water_density` default), so the default reproduces the
 textbook. A seabed typed in as an absolute `density=1.5` is read against that
@@ -126,20 +129,23 @@ vanishes and everything transmits into the sediment. Its loss curve *peaks*
 there, at 10–20° grazing for real sediments, instead of saturating. Pass
 `bottom_loss_curve` a property `dict` to see one.
 
-`bottom_loss_curve` is fluid–fluid: it ignores shear entirely. That costs under
-0.25 dB for clay through gravel, whose shear speeds are far below the water's,
-but 11–16 dB near 20–30° grazing for chalk and limestone, whose are not. A
-preset name is its fluid curve; a carrier or dict that carries a positive
-`shear_speed` (an elastic environment's half-space) is evaluated as that fluid
-with a `FallbackWarning`. For the
-real `R(θ)` of an elastic or layered seabed use [Bounce](../models/bounce.md);
+`bottom_loss_curve` of a preset name is the elastic curve: the preset's shear
+speed and shear attenuation reach `reflection_coeff`, as from any carrier or
+dict that carries a positive `shear_speed` (an elastic environment's
+half-space). The shear changes the loss by under 0.25 dB for clay through
+gravel, whose shear speeds are far below the water's, but by 11–16 dB near
+20–30° grazing for chalk and limestone, whose are not. The fluid curve is
+`bottom_loss_curve(BoundaryProperties.from_preset(name, elastic=False))`. For
+the real `R(θ)` of a layered seabed use [Bounce](../models/bounce.md);
 [environment](environment.md) has the full breakdown.
 
 ### Building a seabed from presets
 
-Three constructors read the catalogue, and all three are **fluid by default** —
-the preset's shear properties are dropped so the result works in every model.
-Pass `elastic=True` to keep them.
+Three constructors read the catalogue, and all three **keep the preset's shear
+properties** by default (rock "must be modeled as elastic", Jensen et al. §1.6;
+[environment](environment.md) quotes the passage). Pass `elastic=False` for the
+fluid seabed; `env.without_shear()` gives the fluid copy of a whole
+environment.
 
 ```python
 uacpy.BoundaryProperties.from_preset('sand')                      # half-space
@@ -148,7 +154,7 @@ uacpy.SeabedColumn.from_presets(layers=[('sand', 10.0), ('silt', 25.0)],
                                 halfspace='limestone')            # a stack
 ```
 
-`from_presets(layers, *, halfspace, halfspace_overrides=None, elastic=False)`
+`from_presets(layers, *, halfspace, halfspace_overrides=None, elastic=True)`
 takes `(name, thickness)` pairs, or `(name, thickness, overrides)` triples when
 one layer needs site-specific tuning. Any extra keyword on the two single-entry
 constructors overrides a preset field the same way. See
@@ -172,7 +178,7 @@ from uacpy.metrics import tl_rmse, tl_max_error, tl_bias
 | `tl_max_error(field, reference, …)` | Largest absolute TL difference, dB |
 | `tl_bias(field, reference, …)` | Mean **signed** difference `field - reference`; positive means `field` reports more loss |
 | `tl_rmse_on_shared_ranges(field, reference, *, depth=None)` | RMS dB difference at one depth over the ranges both reach, **resampling** onto the coarser axis; two Fields with `depth=`, two range cuts (`field.at(depth=z)`), or two `(ranges, tl_dB)` curves |
-| `tl_difference(field, reference)` | The difference map `field - reference` in dB as a `Field` (`kind='difference'`); a no-energy cell of either is NaN; `.plot()` draws it on a diverging map symmetric about zero, ±max\|Δ\| unless `vmax=` fixes it |
+| `tl_difference(field, reference)` | The difference map `field - reference` in dB as a `Field` (`kind='difference'`); a no-energy cell of either is NaN; it keeps the frequencies and source depths both share, and both engines as `model_source` (the tuple of their records), so its figure credits both; `.plot()` draws it on a diverging map symmetric about zero, ±max\|Δ\| unless `vmax=` fixes it |
 | `field_statistics(fields, labels=None, *, depth)` | A `FieldStatistics` record of several fields at one depth: `mean_dB`, `std_dB` per field and the pairwise `rms_dB` table (`tl_rmse_on_shared_ranges` per pair); `.plot()` draws the bars and the table |
 | `same_grid(field, reference)` | Whether two Fields are on one grid, by the rule every metric above applies |
 
@@ -292,7 +298,7 @@ import uacpy
 from uacpy import analytic, BoundaryProperties
 
 env = uacpy.Environment(bathymetry=100, ssp=1500, bottom=BoundaryProperties(
-    acoustic_type='half-space', sound_speed=1800, density=2.0, attenuation=0.0))
+    sound_speed=1800, density=2.0, attenuation=0.0))
 src = uacpy.Source(depths=36.0, frequencies=50.0)
 rx = uacpy.Receiver(depths=np.linspace(5, 95, 10),
                     ranges=np.linspace(1000, 10000, 10))
@@ -303,7 +309,8 @@ tl_rmse(uacpy.Kraken().run(env, src, rx), truth)   # 0.017 dB
 
 The environment-taking forms refuse an environment they do not model — a
 refracting profile, range dependence, water absorption, a lossy or layered
-bottom — rather than return an answer to a different problem. `pekeris` omits
+bottom, a rough surface or seabed — rather than return an answer to a different
+problem. `pekeris` omits
 the continuous spectrum, so compare beyond a few water depths from the source.
 `pekeris_modes(env, 50.0).k` beside `Kraken().compute_modes(env, src).k` checks
 the eigenvalues themselves; tabulate it with `depths=` where a modal sum will
@@ -333,7 +340,7 @@ name a sub-module.
 
 | Function | Implements | Inputs |
 |---|---|---|
-| `sound_speed_mackenzie(temperature, salinity, *, depth=)` | Mackenzie (1981), nine-term | °C, PSU, **metres** |
+| `sound_speed_mackenzie(temperature, salinity, *, depth= \| pressure_dbar=, latitude=)` | Mackenzie (1981), nine-term | °C, PSU, **metres** (a `pressure_dbar=` is converted to depth at `latitude=`) |
 | `sound_speed_unesco(temperature, salinity, *, depth= \| pressure_dbar=, latitude=)` | UNESCO (1983) / Chen & Millero (1977) | °C (ITS-90), PSU (PSS-78), **decibars** |
 | `sound_speed_delgrosso(temperature, salinity, *, depth= \| pressure_dbar=, latitude=)` | Del Grosso (1974), "NRL II" | °C (ITS-90), PSU, **decibars** |
 | `sound_speed_teos10(temperature, salinity, *, depth= \| pressure_dbar=, latitude=)` | TEOS-10 (IOC/SCOR/IAPSO 2010), Eqn. (2.17.1) on the IAPWS-08/09 Gibbs function | °C (ITS-90), PSU (PSS-78), **decibars** |
@@ -368,7 +375,12 @@ a single value or pairs; its `from_temperature_salinity(depths, T, S)` also
 takes arrays of `depths`' shape. A profile the law holds comes back as a
 record (`law.temperature`) that every water-property input takes again. One
 helper, `uacpy.core._validate.water_property`, applies the rule for all of
-them. `absorption_thorp(f, depth=)` takes the same depth argument, so its
+them. The two formulas with no depth at all, `density(temperature,
+salinity)` and `ph_to_nbs(pH, scale, temperature=, salinity=)`, take a
+single value or an array of values per property, one value per water
+point: the arrays share one shape and are never broadcast against each
+other, and `(depth, value)` pairs are not read there (there is no depth to
+put them on — a two-column array is values). `absorption_thorp(f, depth=)` takes the same depth argument, so its
 call has the shape of `absorption_francois_garrison`'s; Thorp has no water
 inputs and no depth term, so its value is the same at every depth.
 
@@ -401,7 +413,7 @@ CTDs that report pressure.
 
 An ocean model reports potential temperature (`thetao`), the temperature a
 parcel would have brought adiabatically to the surface; the equations take
-in-situ temperature. `insitu_from_potential(*, salinity, theta, pressure_dbar)` (keyword-only)
+in-situ temperature. `insitu_from_potential(*, salinity, potential_temperature, pressure_dbar)` (keyword-only)
 converts it with the UNESCO 44 adiabatic lapse rate (Fofonoff & Millard
 1983, routines `ATG` and `THETA`). The difference grows with depth: about
 +2 m/s of sound speed at 5000 m.
@@ -493,12 +505,13 @@ positioning, and for little else.
 | `density(temperature, salinity)` | Fofonoff (1985), IES 80 — near-surface seawater density in **g/cm³** (the equation's kg/m³ divided by 1000), temperature ITS-90 (converted to EOS-80's IPTS-68); `Environment(water_density=density(T, S))` is how a measured value reaches the decks |
 | `reflection_coeff(grazing_deg, *, sound_speed, density, attenuation=0, shear_speed=0, shear_attenuation=0, water_sound_speed=1500, water_density=1.027)` | Plane-wave `R` of a fluid half-space (Rayleigh, Brekhovskikh & Lysanov Eq. 3.1.12) or, with `shear_speed=`, an elastic one (Eq. 3.4.22, the coefficient BOUNCE and OASR compute), complex, in the package's units: grazing **degrees**, g/cm³, dB/λ |
 | `bottom_loss_curve(material, …)` | Preset-aware wrapper returning a `ReflectionCoefficient` (grazing angles in **degrees**, its `.dB` the loss in dB, its `critical_angle_deg`); `.plot(value='loss')` draws the loss |
-| `doppler(speed, frequency, sound_speed=None)` | Doppler-shifted frequency `f·(1 + v/c)` (not the shift), `speed ≪ sound_speed` |
+| `doppler_shifted_frequency(speed, frequency, sound_speed=None)` | Doppler-shifted frequency `f·(1 + v/c)` (not the shift), `speed ≪ sound_speed` |
 | `bubble_resonance(radius, depth=0.0, …, water_density=1.027)` | Minnaert resonance (Medwin & Clay 1998); water density in **g/cm³** |
 | `bubble_surface_loss(wind_speed_kn, frequency, grazing_deg)` | APL-UW (1994) surface loss at a grazing angle in **degrees** — returns a **linear multiplier** in `(0, 1]` |
-| `bubble_sound_speed(void_fraction, sound_speed=None, gas_sound_speed=340, gas_density_ratio=1000)` | Wood's two-phase speed (Medwin & Clay Eq. 8.3.39; low-frequency limit); the gas defaults are uacpy guidance |
+| `bubble_sound_speed(void_fraction, water_sound_speed=None, gas_sound_speed=340, gas_density_ratio=1000)` | Wood's two-phase speed (Medwin & Clay Eq. 8.3.39; low-frequency limit); the gas defaults are uacpy guidance |
 | `scholte_wave_speed(sound_speed, shear_speed, density, *, water_sound_speed=1500, water_density=1.027)` | Speed (m/s) of the Scholte wave, the interface wave a liquid carries on a solid (Jensen et al. §8.5.4; between two solids it is a Stoneley wave, not solved here): the root of Brekhovskikh & Lysanov Eq. 3.4.29, slower than the shear wave and the liquid. The solid and the water are named as on `reflection_coeff` (Jensen et al. §4.10.1: 1500 m/s water on sand of 1800/600 m/s gives `k_r` 0.24 m⁻¹ at 20 Hz). Arrays broadcast; `nan` where `shear_speed = 0` or `shear_speed ≥ (√3/2)·sound_speed`, which no solid has (Garrett §4.2.3); `water_density=0` gives the Rayleigh wave. The derived `c_low` of the wavenumber engines counts it |
 | `pekeris_root(gamma2)` | The Pekeris branch of `sqrt`, enforcing decay in the half-space |
+| `resample_along_axis(values, coords, new_coords, *, axis=-1, method='linear', dB=False)` | One axis of any array resampled onto `new_coords` (linear, nearest or cubic; complex as real and imaginary parts; past either end the end sample, as `numpy.interp`), every other axis carried; a scalar `new_coords` removes the axis — `Field.eval` on plain arrays. `dB=True` reads the values as dB levels or losses: next to the ±600 dB no-energy marker the energy is interpolated (the marker as zero) and a cubic interpolation is refused |
 | `resample_depth_range(values, depths, ranges, new_depths, new_ranges, *, method='linear', axis=(-2, -1), dB=False)` | A `(depth, range)` grid of any array resampled onto another (linear, nearest or cubic; complex as real and imaginary parts; `NaN` outside the grid or where a `NaN` sample enters the stencil), every other axis carried — `Field.resample_to` on plain arrays, without its quarter-wavelength check. `dB=True` reads the values as dB levels or losses: where the ±600 dB no-energy marker enters the stencil the energy is interpolated (the marker as zero) and a cubic interpolation is refused |
 
 Every density here is in **g/cm³**, the unit of the seabed carriers and of the
@@ -531,7 +544,7 @@ number consistent with `bottom_loss_curve`, negate the log:
 | `sum_levels_dB(*levels_dB, axis=None)` | The **incoherent** (power) sum of dB levels — the separate arguments, or one array's levels along `axis` (`sum_levels_dB([L1, L2, L3])` without `axis` is the three levels unchanged), `10·log10(Σ10^(L/10))`, through `logaddexp` so a very loud term cannot overflow and a `-inf` term adds nothing; two equal levels give +3.01 dB. The sum of no-energy markers stays the marker, and a NaN level sums to NaN |
 | `integrate_psd(psd, frequencies, freq_min=None, freq_max=None, *, axis=-1)` | The power a one-sided PSD carries in a band, `∫ psd df` (Pa²/Hz → Pa²), with the band edges spliced into the grid; a band reaching past the spectrum is refused. An N-D `psd` (a spectrogram, a PSD per depth) gives one power per spectrum along `axis` |
 | `band_level(level_density_dB, frequencies, freq_min=None, freq_max=None, *, axis=-1)` | The band level of a level density, `10·log10 ∫ 10^(L/10) df`, one per spectrum along `axis`; an empty band is `-inf`, and a band fed only by the no-energy marker (a silent record's −600 dB/Hz) is the marker. `WenzNoise.band_level`, `WenzNoise.decidecade_levels`, `weighted_level` and `band_levels` all integrate through it |
-| `received_level_dB(source_level_dB, tl_dB)` | The sonar-equation propagation term `SL - TL` (dB re 1 µPa); a no-energy cell (`\|TL\| >= 600`) stays the marker, at -600, instead of becoming a finite `SL - 600`. `Field.at_source_level` is this on a field |
+| `received_level_dB(source_level_dB, tl_dB)` | The sonar-equation propagation term `SL - TL` (dB re 1 µPa²); a no-energy cell (`\|TL\| >= 600`) stays the marker, at -600, instead of becoming a finite `SL - 600`. `Field.at_source_level` is this on a field |
 | `no_energy_mask(levels_dB)` | `True` where a dB value is the **no-energy marker** (±600 dB, `NO_ENERGY_DB`: a cell a model reached with no energy), not a level — the one test every metric and plotter excludes such cells with. A genuine deep null is kept |
 
 #### Volts → Pa → spectrum → dB
@@ -546,7 +559,7 @@ from uacpy.acoustics import pressure_from_recording, spl
 from uacpy.acoustic_signal import welch
 
 p = pressure_from_recording(volts, sensitivity_dB=-165.0, gain_dB=20.0)   # Pa
-spl(p)                                               # dB re 1 µPa
+spl(p)                                               # dB re 1 µPa²
 est = welch(p, sample_rate)         # Pa²/Hz
 est.plot()                                           # dB re 1 µPa²/Hz
 ```
@@ -632,7 +645,7 @@ To sweep one model's knobs, use `model.copy(**overrides)` — configuration is
 constructor-only, so a sweep is "build it again with one thing changed":
 
 ```python
-base = RAM(dr=2.0, dz=0.5, n_pade=8)
+base = RAM(dr=2.0, dz=0.5)
 jobs = [uacpy.Job(base.copy(dr=dr), env, source, receiver, label=dr)
         for dr in (1.0, 2.0, 4.0)]
 stack = uacpy.run_parallel(jobs, coordinate_name='dr').stack()
@@ -753,7 +766,8 @@ consistently formatted output from its writers and readers too.
 
 ### One format for warnings too
 
-`install_warning_formatter()` replaces `warnings.formatwarning` so that every
+`uacpy._log.install_warning_formatter()`, which `import uacpy` runs, replaces
+`warnings.formatwarning` so that every
 uacpy warning (a `uacpy.UACPYWarning`) renders in the same
 `[timestamp] [LEVEL] [source] message` shape as `log_message`, its class after
 the level, the name a filter takes. Every other warning — your own, numpy's,

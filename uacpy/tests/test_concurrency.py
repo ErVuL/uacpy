@@ -1,34 +1,36 @@
-"""Thread safety: shared state that two threads used to corrupt.
+"""Thread safety: the shared state threads can race on, and the rule each
+piece follows.
 
 Nothing in ``docs/``, ``README.md`` or ``DOCUMENTATION.md`` says uacpy is
 single-threaded, and the pure-Python layers (carriers, dsp, plotting) and the
-``run_parallel`` process path are in fact thread-safe. The defects were four
-localised pieces of shared state plus one blind spot in the parallel reaper.
+``run_parallel`` process path are thread-safe. Four localised pieces of shared
+state and the parallel reaper are pinned here.
 
-**F1/F4** every memo in :mod:`uacpy.data` was a bare
-``if key not in store: store[key] = factory()``. N threads racing a cold entry
-all ran the factory: the array-backed readers built N copies and kept the last
-(8 threads took EMODnet from 620 MB to 4158 MB of peak RSS, with the 7 losers
-unreachable from ``invalidate_grids``), and the netCDF-backed ones opened one
+**Data memos** in :mod:`uacpy.data` build each cold entry once. Under a bare
+``if key not in store: store[key] = factory()`` N threads racing a cold entry
+all run the factory: the array-backed readers build N copies and keep the last
+(8 threads take EMODnet from 620 MB to 4158 MB of peak RSS, the 7 losers
+unreachable from ``invalidate_grids``), and the netCDF-backed ones open one
 HDF5 file N times at once, which the non-thread-safe HDF5 build under netCDF4
-answered with a SIGSEGV — measured 3/3 runs, exit 139.
+answers with a SIGSEGV (measured 3/3 runs, exit 139).
 
-**F2** two threads pointed at one pinned ``work_dir`` returned each other's
-answers: 3 of 6 results wrong across 3 trials, the 1600 m/s job handing back
-the 1800 m/s job's ``|R|`` bit-identically, with nothing raised.
-``run_parallel`` refuses that configuration across its own jobs; nothing
-refused it anywhere else.
+**A pinned work_dir has one owning thread.** Two threads sharing one would
+return each other's answers (measured: 3 of 6 results wrong across 3 trials,
+the 1600 m/s job handing back the 1800 m/s job's ``|R|`` bit-identically,
+with nothing raised), so a second thread is refused, as ``run_parallel``
+refuses it across its own jobs.
 
-**F3** 8 threads x 480 reads of one already-open netCDF handle raised
-``RuntimeError: NetCDF: HDF error`` or segfaulted (3 of 7 runs). The untyped
-``RuntimeError`` also escaped the ``data.environment`` source-fallback chains,
-which catch ``DataFetchError`` / ``ConfigurationError`` only — so an ``'auto'``
-chain that is documented never to fail aborted.
+**netCDF reads are serialised and typed.** 8 threads x 480 reads of one open
+netCDF handle raise ``RuntimeError: NetCDF: HDF error`` or segfault (3 of 7
+runs) unserialised, and an untyped ``RuntimeError`` would escape the
+``data.environment`` source-fallback chains, which catch ``DataFetchError`` /
+``ConfigurationError`` only, aborting an ``'auto'`` chain documented never to
+fail.
 
-**F5** ``run_parallel``'s reaper decided from ``os.listdir(scratch_root)``,
-but ``use_tmpfs=True`` work dirs live in ``/dev/shm``, outside that root. Three
-kept RAM-backed dirs produced zero warnings, against a correctly-warning
-non-tmpfs control.
+**Kept RAM-backed work dirs are named** by ``run_parallel``'s reaper:
+``use_tmpfs=True`` work dirs live in ``/dev/shm``, outside the
+``scratch_root`` a ``listdir`` of it would read, so three kept RAM-backed dirs
+would give no warning against a correctly-warning non-tmpfs control.
 
 The threading tests force their race with barriers and events rather than
 waiting for one, so a pass means the invariant holds and not that the timing
@@ -112,7 +114,7 @@ def _race_calls(calls):
         return list(pool.map(call, calls))
 
 
-# ── F1 / F4: one factory call per cold memo entry ────────────────────────────
+# ── data memos: one factory call per cold memo entry ─────────────────────────
 
 def test_threads_racing_a_cold_grid_memo_open_the_file_once(tmp_path):
     path = tmp_path / 'grid.nc'
@@ -140,7 +142,7 @@ def test_threads_racing_a_cold_woa23_handle_open_the_file_once(tmp_path,
     assert len({id(h) for h in handles}) == 1
 
 
-# One row per data memo that used to double-load: the module, its memo dict
+# One row per data memo that could double-load: the module, its memo dict
 # (None: the entry is a ``_cache.per_root_memo`` and holds it as ``.memo``),
 # the entry point threads call, and the builder behind it.
 _MEMOS = [
@@ -207,7 +209,7 @@ def test_a_failed_memo_build_is_not_cached(tmp_path):
     assert str(path) not in _cache._GRIDS
 
 
-# ── F3: netCDF reads are serialised and typed ────────────────────────────────
+# ── netCDF reads are serialised and typed ────────────────────────────────────
 
 class _NetcdfEntryCounter:
     """Records the most threads ever inside the netCDF4 stand-ins at once.
@@ -333,7 +335,7 @@ def test_the_netcdf_lock_is_reentrant():
             assert True
 
 
-# ── R1: the live downloaders read and close inside the lock too ──────────────
+# ── the live downloaders read and close inside the lock too ─────────────────
 #
 # Both reach netCDF4 through a downloaded scratch file, so they cannot be run
 # offline against a real grid. The handle is the stand-in instead: the module's
@@ -404,7 +406,7 @@ def test_concurrent_wind_climatology_reads_never_enter_netcdf_together(
     assert counter.max_concurrent == 1
 
 
-# ── F2: one pinned work_dir, one owning thread ───────────────────────────────
+# ── one pinned work_dir, one owning thread ───────────────────────────────────
 
 class _StubModel:
     """Minimal stand-in driving the real ``_setup_file_manager`` recipe."""
@@ -755,7 +757,7 @@ def test_an_unpinned_work_dir_is_never_claimed(tmp_path):
     assert _PINNED_WORK_DIRS == {}
 
 
-# ── F5: kept RAM-backed work dirs are named ──────────────────────────────────
+# ── kept RAM-backed work dirs are named ──────────────────────────────────────
 
 class _TmpfsJobModel:
     """Job model stand-in carrying only the scratch policy the reaper
@@ -875,7 +877,7 @@ def test_the_fork_reset_drops_inherited_work_dir_claims(tmp_path):
 
 
 def test_a_pinned_work_dir_held_by_another_process_is_refused(tmp_path):
-    """RA-CONTRACT-13: the in-memory claim registry cannot see another
+    """The in-memory claim registry cannot see another
     process, so the claim also takes an advisory flock on the directory; a
     run in this process into a directory another process holds is refused
     instead of trading scratch files with it. Released with the claim."""
@@ -910,7 +912,7 @@ def test_a_pinned_work_dir_held_by_another_process_is_refused(tmp_path):
 
 
 def test_source_depths_that_print_alike_get_their_own_scratch_dirs():
-    """RA-CONTRACT-17: the per-depth subdirectory names ``:g`` (six
+    """The per-depth subdirectory names ``:g`` (six
     significant digits) only while that keeps them apart; 1000.001 and
     1000.004 m share ``source_depth_1000m``, so both take their full repr
     and no slab's ``*_file`` paths point at another's files."""

@@ -40,15 +40,16 @@ from uacpy.core._warn_frames import USER_FRAME_SKIP
 # Geometric-scattering validity bounds. Sphere-family: the rigid-sphere
 # approximation is "reasonably accurate when ka > 10" (Abraham §3.4,
 # after eq. 3.218). Cylinder: Urick Table 9.1 requires only ka >> 1 on the
-# radius, and Abraham's reference cylinder (Fig. 3.24) runs at ka ≈ 4.
+# radius, and Abraham's reference cylinder (Fig. 3.24) runs at ka ≈ 4; the
+# ka > 1 bound that stands for ">>" is uacpy guidance.
 #
 # The plate needs its own, larger bound. Its check scale is a full dimension,
 # not a radius, so ka > 1 would pass any plate wider than λ/2π ≈ 0.16λ — deep
 # in the Rayleigh regime, where the physical-optics 20·log10(A/λ) has no
-# validity at all (a 0.2 × 0.2 m plate at λ = 1 m returned TS = -28.0 dB
+# validity at all (a 0.2 × 0.2 m plate at λ = 1 m would give TS = -28.0 dB
 # unflagged). Urick Table 9.1 and Abraham §3.4 both require every dimension
-# ≫ λ, so the bound is set at exactly one wavelength, k·w = 2π, and the
-# formula only becomes accurate well above it.
+# ≫ λ, so the bound is set at exactly one wavelength, k·w = 2π (uacpy
+# guidance for "≫"), and the formula only becomes accurate well above it.
 _KA_MIN_SPHERE = 10.0
 _KA_MIN_CYLINDER = 1.0
 _KA_MIN_PLATE = 2.0 * np.pi

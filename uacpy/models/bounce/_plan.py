@@ -9,10 +9,13 @@ from typing import Optional, Tuple
 import numpy as np
 
 from uacpy.core.environment import Environment
-from uacpy.core.exceptions import ConfigurationError, UnsupportedFeatureError
+from uacpy.core.exceptions import (
+    ConfigurationError, UnsupportedFeatureError, ValidityWarning,
+)
+from uacpy.core.run_settings import Notice
 from uacpy.core.deck_limits import NO_RECEIVER_RANGE_FALLBACK
 from uacpy.core.units import m_to_km
-from uacpy.io.oalib_writer import writable_layers
+from uacpy.io.oalib_writer import at_mesh_floor, writable_layers
 from uacpy.models._defaults import DEFAULT_C_MIN
 from uacpy.models._window import DEFAULT_C_MAX_UNBOUNDED
 from uacpy.models._knobs import is_real_number
@@ -193,7 +196,7 @@ def resolve_c_low(env: Environment, *, c_low: Optional[float]) -> float:
     ``(n_depth, n_range)`` block, and every ``collapse['ssp']`` method is a
     per-depth reduction of those same columns, so ``min(data)`` is at or
     below the projected profile's minimum whichever method runs. The two
-    agree for a 1-D profile and for the ``'r0'`` collapse default.
+    agree for a 1-D profile and for the ``'r0'`` collapse.
 
     Below the seafloor water speed this buys **head rows, not coverage**:
     ``bounce.f90:198-210`` computes ``theta`` only ``WHERE( k0 > kx )``
@@ -211,41 +214,39 @@ def resolve_c_low(env: Environment, *, c_low: Optional[float]) -> float:
     return min(DEFAULT_C_MIN, float(env.ssp.sound_speed.min()))
 
 
-def reject_c_low_above_the_water(env: Environment, c_low: float) -> None:
-    """``c_low`` above the water sound speed drops the grazing wedge.
+def c_low_above_the_water_notice(env: Environment,
+                                 c_low: float) -> Optional[Notice]:
+    """The notice of a ``c_low`` above the water sound speed at the
+    seafloor, which BOUNCE runs as given; ``None`` at or below it.
 
     ``bounce.f90:46`` sets ``kMax = omega/cLow`` and ``:195`` takes
-    ``k0 = omega/c0`` with ``c0 = HSTop%cP`` — which
+    ``k0 = omega/c0`` with ``c0 = HSTop%cP`` (``:186-190``) — which
     ``write_bounce_input_file`` fills with the water sound speed at the
     seafloor. ``:198-210`` computes ``theta = ATAN2( kz, kx )`` only
-    ``WHERE( k0 > kx )``, so when ``cLow > c0`` the table simply starts at
+    ``WHERE( k0 > kx )``, so when ``cLow > c0`` the table starts at
     ``ATAN2( sqrt(k0**2 - kMax**2), kMax ) > 0`` instead of 0 deg. Every
-    consumer then substitutes ``R = 0, phi = 0`` below that first angle
-    (``misc/RefCoef.f90:137-141``, whose warning goes to the ``.prt`` only),
+    consumer then reads ``R = 0, phi = 0`` below that first angle
+    (``misc/RefCoef.f90:137-141``, which writes a warning to its ``.prt``),
     and ``Bellhop/bellhop.f90:688-693`` applies it as
-    ``ray2D%Amp = Amp * RInt%R``, annihilating the ray on its first bounce.
-    ``c_low`` 1.3 % above the water speed already costs a mean 5.1 dB /
-    max 25 dB against the same environment run as a direct half-space.
+    ``ray2D%Amp = Amp * RInt%R``, so a ray reflected there carries nothing
+    further. The table over steeper angles only is the caller's choice,
+    the symmetric case of a finite ``c_high`` that stops it short of 90°.
     """
     c_ref = float(np.atleast_1d(env.ssp.sound_speed_at(env.depth))[0])
     if c_low <= c_ref:
-        return
+        return None
     theta_min = np.degrees(np.arctan2(
         np.sqrt(max(1.0 / c_ref ** 2 - 1.0 / c_low ** 2, 0.0)),
         1.0 / c_low))
-    raise ConfigurationError(
-        f"Bounce(c_low={c_low}) exceeds the water sound speed at the "
-        f"seafloor ({c_ref:.1f} m/s), which BOUNCE uses as its reference "
-        f"speed: the table would start at {theta_min:.2f} deg grazing "
-        f"instead of 0, and every consumer silently reads R = 0 below "
-        f"that.",
-        remediation=f"Set c_low <= {c_ref:.1f} m/s, or leave it None so "
-                    f"uacpy derives min({DEFAULT_C_MIN:.0f}, min(env.ssp)) "
-                    f"— AT bounce.htm's 'lowest speed in the problem', "
-                    f"which covers the full grazing span for any column; "
-                    f"to concentrate the samples on a narrower band, "
-                    f"lower c_high instead.",
-    )
+    return Notice(
+        f"table from {theta_min:.2f} deg grazing (c_low above the water)",
+        f"Bounce: c_low={c_low:g} m/s is above the water sound speed at the "
+        f"seafloor ({c_ref:.1f} m/s), BOUNCE's reference speed "
+        f"(bounce.f90:186-190): the table starts at {theta_min:.2f} deg "
+        f"grazing (bounce.f90:198-210 tabulates where k0 > kx), and a "
+        f"consumer of it reads R = 0 below that angle (misc/RefCoef.f90:"
+        f"137-141). A c_low at or below {c_ref:.1f} m/s tabulates from 0 deg.",
+        ValidityWarning)
 
 
 def resolve_rmax(receiver, frequency: float, c_low: float, *, n_angles,
@@ -399,16 +400,16 @@ def resolve_n_mesh(env: Environment, frequency: float,
         for i, (layer, count) in enumerate(zip(layers, counts)):
             shear = float(layer.shear_speed)
             speed = shear if shear > 0.0 else float(layer.sound_speed)
-            needed = max(int(20.0 * float(layer.thickness) * frequency
-                             / speed), 10)
-            if 0 < count < needed // 2:
+            floor = at_mesh_floor([(float(layer.thickness), speed)],
+                                  frequency)
+            if 0 < count < floor:
                 raise ConfigurationError(
                     f"Bounce(n_mesh=...) gives medium {i + 1} {count} mesh "
-                    f"points, under the {needed // 2} "
+                    f"points, under the {floor} "
                     f"misc/ReadEnvironmentMod.f90:110-112 requires at "
                     f"{frequency:g} Hz; the run would stop with 'Mesh is too "
                     f"coarse'.",
-                    remediation=f"Pass at least {needed // 2} for medium "
+                    remediation=f"Pass at least {floor} for medium "
                                 f"{i + 1}, 0 for the reader's automatic "
                                 f"mesh, or n_mesh=None.")
         return counts

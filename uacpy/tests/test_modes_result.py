@@ -38,9 +38,9 @@ class TestModesPhaseSpeeds:
         modes = self._build_modes(frequencies=None)
         with pytest.raises(ConfigurationError,
                            match='needs the mode set') as raised:
-            modes.grazing_angles(1500.0)
+            modes.grazing_angles_deg(1500.0)
         message = str(raised.value)
-        assert message.startswith('Modes.grazing_angles:')
+        assert message.startswith('Modes.grazing_angles_deg:')
         assert 'phase_speeds' not in message
         assert message.endswith('.')
 
@@ -142,6 +142,36 @@ class TestTheModeCountSplitsAtTheSeabedSpeed:
     def test_a_mode_counts_as_above_only_past_the_seabed_speed(self, speed,
                                                                bit):
         assert bit in repr(self._modes([1500.0, 1700.0, speed]))
+
+    @pytest.mark.parametrize('backend, said', [
+        ('kraken', True), ('krakenc', False), (None, False)])
+    def test_kraken_exe_s_roots_above_the_seabed_say_they_are_rigid_ones(
+            self, backend, said):
+        """kraken.exe's real arithmetic solves the seabed as rigid above its
+        speed (BCImpedanceMod.f90:83-88), krakenc's roots there are leaky:
+        the count says which."""
+        modes = self._modes([1500.0, 1700.0, 1800.1])
+        modes.backend = backend
+        assert ('1 above the 1800 m/s seabed, solved there as rigid by '
+                'kraken.exe)' in repr(modes)) is said
+
+    def test_the_repr_counts_the_roots_whose_shape_the_engine_zeroed(self):
+        """Kraken zeroes the shape of a root whose inverse iteration failed
+        and keeps the root (kraken.f90:665-668, krakenc.f90:708-711): the
+        repr states it beside the trapped count, which stays the roots'."""
+        modes = self._modes([1500.0, 1600.0, 1700.0])
+        phi = np.asarray(modes.phi).copy()
+        phi[:, :2] = 0.0
+        zeroed = type(modes)(k=modes.k, phi=phi, depths=modes.depths,
+                             model='Kraken', frequencies=100.0,
+                             media=modes.media)
+        assert ' 3 modes (3 trapped; 2 with zero shapes: inverse iteration ' \
+               'failed), ' in repr(zeroed)
+        np.testing.assert_array_equal(zeroed.trapped, [True, True, True])
+        hand = type(modes)(k=modes.k, phi=phi, depths=modes.depths,
+                           model='Test', frequencies=100.0, media=modes.media)
+        assert ' 3 modes (3 trapped; 2 with zero shapes), ' in repr(hand)
+        assert 'zero shapes' not in repr(modes)
 
     @pytest.mark.parametrize('kw', [{'c_bottom': None},
                                     {'frequencies': None}])

@@ -24,7 +24,7 @@ in time" (*Computational Ocean Acoustics*, sect. 2.4.4.1, pointing on
 to sect. 8.3.1). Ainslie names multipath first among the causes of
 coherence loss and prices two replicas in Table 6.9: the input
 carries `a^2 + b^2` and the matched filter's output only `a^2`,
-worst case 3 dB for equal amplitudes (*Sonar Performance Modeling*,
+worst case 3 dB for equal amplitudes (*Principles of Sonar Performance Modelling*,
 sect. 6.2.6).
 
 **The recipe is not new.** Transforming a *windowed* impulse response
@@ -162,7 +162,7 @@ as the marine-mammal exposure criteria are written in (Southall et
 al. 2019, where it is the weighted metric paired with peak sound
 pressure level). Ainslie builds the active sonar equation on the
 same integral, as the energy propagation factor behind total path
-loss and energy source level (*Sonar Performance Modeling*,
+loss and energy source level (*Principles of Sonar Performance Modelling*,
 sect. 3.3.2.1).
 
 **A fold corrupts this, and neither method can tell you.**
@@ -249,8 +249,8 @@ where the band is known.
 
 **What it does not do** is gate. Averaging over the band removes the
 *interference* between paths further apart than `1/B`, and leaves
-their energy in the sum — Ainslie's energy definition takes "time
-intervals chosen to contain the whole of the transmitted pulse"
+their energy in the sum — in Ainslie's energy definition "the time
+intervals are chosen to contain the whole of the transmitted pulse"
 (sect. 3.3.2.1). Discarding a late path instead is
 `truncate_response`, which answers a receiver-side question
 about one cell, not a propagation quantity over a grid.
@@ -258,9 +258,9 @@ about one cell, not a propagation quantity over a grid.
 ## From a trace back to H(f) (`Field.to_transfer_function`)
 
 The final rotation is what makes it an inverse rather than merely a
-spectrum. A record starting at `t0` carries that offset in every
+spectrum. A record starting at `t_start` carries that offset in every
 sample, so a bare `rfft` returns `H` multiplied by
-`exp(+2 pi i f t0)` — correct in magnitude and wrong in phase,
+`exp(+2 pi i f t_start)` — correct in magnitude and wrong in phase,
 which is invisible until something interferes two of them. Verified
 against a two-path `H`: with the rotation the round trip
 reproduces it to `max|err| = 0.0000`; without it, 3.16.
@@ -278,8 +278,12 @@ offset, so its lines are not whole cycles per record and an
 between two spectral samples gives "false" components), on an
 axis shifted from the model's by the offset. The inverse therefore
 evaluates the trace at its identity grid whenever that grid is
-spaced the record's resolution `1/(N·dt)`, as every synthesised
-trace's is: rotating the record by the offset puts the lines back
+spaced the record's resolution `1/(N·dt)`, as the trace of every
+synthesis at a `sample_rate` that is a whole multiple of `Δf` is
+(at any other rate the record holds the next whole number of
+samples above `sample_rate/Δf`, its resolution is not `Δf`, and the
+inverse returns the leaked `rfft` bins inside the band, with a
+warning): rotating the record by the offset puts the lines back
 on bins, and the mirror image the real record carries at the
 negative frequencies — whose lines still sit between bins — is
 removed by fixed-point passes, each shrinking the error by the
@@ -368,6 +372,25 @@ Note also that the contour MAGNIFIES aliasing from earlier windows,
 so it additionally requires the record to start before the first
 arrival.
 
+Which window the band is for matters on a range grid. One record
+shared by every cell (`t_start=None`, what `Field.synthesize_time_series`
+places by default) has to hold the travel-time difference across the
+section, so the pooled delays are budgeted. Jensen et al. let the
+record start vary with range instead, `t_min ≤ r/c_max` (eq. 8.15):
+"we effectively produce a 'running' time window", and ask, as an
+exercise, for "the minimum length T_r of the time window if you allow
+the starting time t_min to be receiver-dependent" (sect. 8.2.1.3 and
+its problems). `synthesis_band(t_start='reduced', reduction_speed=c)`
+answers that for the record `Field.impulse_response` builds by default:
+each arrival's reduced delay `τ − |r|/c` is budgeted from the reduced
+origin, and the record also holds the lead it opens before `|r|/c`
+(the larger of a tenth of the record and `4/B`, never more than half),
+so `T − lead ≥ margin × span`. On ten ranges 1-10 km with paths 0, 10
+and 30 ms after `r/1500`, the shared budget is 1449 frequencies over
+200 Hz, the reduced one 13 — model solves, the cost Jensen et al. weigh
+the window by. The speed must be the field's own reduction speed: a
+path faster than `c` arrives before its range's record opens.
+
 ## H(f) of an arrival set (`Arrivals.transfer_function`)
 
 **Why this exists when `RunMode.BROADBAND` already does it.** That
@@ -420,10 +443,12 @@ float32 step of noise however small Δf is, and the storage contributes
 `Δf ≈ (spacing(k_r)·v_g / (2π·|d²k_r/dω²|))^(1/3)`,
 
 which moves with frequency and mode order: on a 100 m Pekeris guide
-(c 1500/1800 m/s, ρ 1.0/1.8) at 100 Hz the optimum is Δf = 1 Hz, at
-7.3e-06 relative against exact roots; a decade below it the answer is
-6x worse, two decades below 85x worse, and at Δf = 1e-4 Hz the seven
-modes collapse onto four distinct speeds. Upcasting `k` recovers
+(c 1500/1800 m/s, ρ 1.0/1.8) at 100 Hz, with the pair `f ± Δf/2` and the
+largest relative error over the seven trapped modes against exact roots
+(the default Kraken run also returns an eighth root, above 1800 m/s),
+the optimum is Δf = 1 Hz, at 5.8e-06; a decade below it the answer is
+6.9x worse, two decades below 106x worse, and at Δf = 1e-4 Hz the seven
+modes collapse onto three distinct speeds. Upcasting `k` recovers
 none of this — the bits were never written — so a step whose storage
 floor exceeds 1e-5 is warned about instead.
 

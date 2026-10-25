@@ -241,7 +241,7 @@ def dsp_plotters():
     sample_rate = 4000.0
     trace = _time_series().isel(depth=0).at(range=1000.0)
     # Model pressure is referenced to a unit source at 1 m; scale it to a
-    # 170 dB re 1 µPa @ 1 m projector so the dB axes read physically.
+    # 170 dB re 1 µPa² m² projector so the dB axes read physically.
     p_t = 316.0 * np.asarray(trace.data, dtype=float)
 
     # detrend=False on both: the synthesised pressure has no DC to remove,

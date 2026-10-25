@@ -127,9 +127,11 @@ def geodesic_waypoints(
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Evenly spaced great-circle waypoints between two ``(lat, lon)``.
 
-    Returns ``(lats_deg, lons_deg, ranges)`` where ``ranges`` is the
-    cumulative spherical surface distance from ``start`` (0 at the first
-    point, total length at the last). Spherical-Earth slerp — accurate to a
+    Returns ``(lats, lons, ranges)``: the waypoints' latitudes and
+    longitudes (°) and ``ranges``, the cumulative spherical surface distance
+    (m) from ``start`` (0 at the first point, total length at the last).
+    ``n_points`` counts the waypoints, endpoints included: an integer of at
+    least 2, the fewest that define a path. Spherical-Earth slerp — accurate to a
     few parts in 10³ versus the WGS84 ellipsoid, ample for sampling a grid
     of ~450 m resolution.
 
@@ -138,6 +140,12 @@ def geodesic_waypoints(
     and the slerp's ``1/sin(ang)`` returns waypoints that do not lie on the
     reported ranges), raise :class:`ConfigurationError`.
     """
+    if (isinstance(n_points, bool)
+            or not isinstance(n_points, (int, np.integer)) or n_points < 2):
+        raise ConfigurationError(
+            f"geodesic_waypoints: n_points must be an integer of at least 2 "
+            f"(the two endpoints); got {n_points!r}.",
+            remediation="Pass the number of waypoints, endpoints included.")
     lat1, lon1 = np.radians(as_coordinate(start))
     lat2, lon2 = np.radians(as_coordinate(end))
 

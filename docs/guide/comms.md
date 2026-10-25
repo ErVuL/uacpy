@@ -1,6 +1,6 @@
 # Communications — digital modems for the underwater channel
 
-> `uacpy.comms` · 90 public names · modulation, coding, equalisation,
+> `uacpy.comms` · 92 public names · modulation, coding, equalisation,
 > synchronisation, OFDM, DSSS, Doppler, and the NATO JANUS standard
 
 `uacpy.comms` is a digital-communications toolbox built for the one channel
@@ -70,9 +70,11 @@ Eleven sub-modules carry it, split by where a stage sits in that chain:
 | `transceiver` | the whole chain as objects | the `Transmitter` / `CommsReceiver` and `OFDMTransmitter` / `OFDMReceiver` pairs |
 | `janus` | the standard beacon | NATO STANAG 4748 encode/decode, FH-BFSK modulation, detection, and the one-call transmit/receive pair |
 
-You will not type those names: every public name is re-exported from
-`uacpy.comms`, so it is `uacpy.comms.simulate_link`, never
-`...link.simulate_link`. The boundaries are for whoever maintains the package.
+You will not type those names: every public function and class is
+re-exported from `uacpy.comms`, so it is `uacpy.comms.simulate_link`, never
+`...link.simulate_link`. Constants stay in the sub-module that owns them
+(`uacpy.comms.sync.PREAMBLE_THRESHOLD`, the JANUS constants in
+`uacpy.comms.janus`). The boundaries are for whoever maintains the package.
 
 Every stage is a function you can call on its own, and the whole chain is also
 available as one call:
@@ -134,9 +136,11 @@ framed payload (`pack_frame`) carries its own length, so the receivers decode
 the full stream and `unpack_frame` reads the payload out of it.
 
 Decoding is **hard-decision**: the demodulator slices to bits before the
-Viterbi runs, so the ~2 dB that soft decisions would buy you is left on the
-table. That is the price of a decoder that composes with any demodulator in
-the package.
+Viterbi runs. On the AWGN channel this costs approximately 2 dB of coding gain
+against soft-decision Viterbi decoding (Proakis & Salehi 2008, *Digital
+Communications*, 5th ed., §8.6, p. 533; measured by Heller & Jacobs 1971,
+*IEEE Trans. Commun. Technol.* 19, 835–848). That is the price of a decoder
+that composes with any demodulator in the package.
 
 ---
 
@@ -154,7 +158,7 @@ symbols = mod.modulate(bits)
 |---|---|---|
 | M-PSK | `bpsk`, `qpsk`, `8psk`, `16psk` | constant modulus — survives a power amp |
 | Square M-QAM | `16qam`, `64qam`, `256qam` | more bits/symbol, needs a cleaner channel |
-| Differential | `dpsk_modulate` / `dpsk_demodulate` | no carrier-phase reference needed |
+| Differential | `dpsk2`, `dpsk4`, `dpsk8` … through `dpsk_modulate(bits, scheme)` / `dpsk_demodulate(symbols, scheme)` | no carrier-phase reference needed |
 | M-FSK | `fsk_modulate` / `fsk_demodulate` | non-coherent, works in the waveform domain |
 
 The table is the package's own: `SCHEMES` maps each scheme name to its
@@ -242,13 +246,13 @@ the stochastic and time-varying parts, and the noise.
 
 | Call | Channel |
 |---|---|
-| `multipath_channel(amplitudes, delays, *, sample_rate)` | static FIR taps from sparse arrivals |
+| `multipath_channel(amplitudes, delays, *, sample_rate, fractional=False)` | static FIR taps from sparse arrivals |
 | `pulse_shaped_taps(amplitudes, delays, symbol_rate, *, pulse='rc', rolloff=0.25, sps=1, span=8)` | the same arrivals laid down through the modem's **own pulse** (raised cosine or root raised cosine) rather than on the nearest sample — what a symbol-rate equalizer actually sees; a `ChannelTaps`, the type `Arrivals.channel_taps` returns, so `simulate_link(channel=...)` and `plot_channel` take it whole |
 | `Arrivals.channel_taps(symbol_rate, fc=…)` | the same taps straight from a propagation result, carrier rotation and pulse included ([§14](#14-driving-the-modem-with-a-modelled-channel)) |
 | `apply_channel(signal, h)` | convolve with a static channel — the linear convolution by FFT overlap-add (`acoustic_signal.apply_impulse_response`; the direct sum below 19 taps), so a long recording through a long channel costs `O(N log M)` |
 | `fading_taps(n_taps, n_samples, doppler_shift_max, *, sample_rate, rician_k=..., rng=...)` | time-varying tap gains, Rayleigh or Rician |
 | `apply_fading_channel(signal, taps, delays_samples)` | apply the time-varying tap-delay line |
-| `awgn(signal, snr_dB, rng=...)` | additive white noise at a target SNR over the whole sampled band (an oversampled signal's in-band SNR is higher by `10·log10(fs/B)`, 8.06 dB for a complex RRC baseband at `sps=8`, `rolloff=0.25`) |
+| `awgn(signal, snr_dB, *, reference_power=None, rng=...)` | additive white noise at a target SNR over the whole sampled band (an oversampled signal's in-band SNR is higher by `10·log10(fs/B)`, 8.06 dB for a complex RRC baseband at `sps=8`, `rolloff=0.25`); the SNR is referred to `signal`'s mean power, or to `reference_power` when the array holds more than the signal it describes (a beacon inside a longer record: `reference_power=np.mean(np.abs(clean)**2)`) |
 | `ebn0_to_snr_dB(ebn0_dB, *, bits_per_symbol, symbol_rate, sample_rate, code_rate=1.0, real=False)` / `snr_to_ebn0_dB` | the `awgn` `snr_dB` that realises an information-bit Eb/N0, `SNR = Eb/N0·k·R·Rs/B` with `B = fs` (complex) or `fs/2` (real) — the conversion `simulate_link` makes at one sample per symbol, and the one a passband, FSK or JANUS waveform needs to be plotted against `ber_theory` |
 | `remove_cfo(signal, cfo)` | remove a normalised carrier offset (cycles/sample); `remove_cfo(x, -cfo)` puts one on |
 
@@ -348,7 +352,7 @@ expect, not from the tap count.
 | `bit_error_rate(*, reference, received)` | fraction of differing bits over the overlap |
 | `symbol_error_rate(*, reference, received)` | same, on labels or exact symbols |
 | `evm(*, reference, received)` | RMS error-vector magnitude (a fraction) |
-| `ber_theory(scheme, ebn0_dB)` | closed-form AWGN BER; also `'dbpsk'` (`exp(-Eb/N0)/2`) and non-coherent `'bfsk'` (`exp(-Eb/2N0)/2`) for the `dpsk_*`/`fsk_*` modems |
+| `ber_theory(scheme, ebn0_dB)` | closed-form AWGN BER; also `'dpsk2'` (`exp(-Eb/N0)/2`) and non-coherent `'bfsk'` (`exp(-Eb/2N0)/2`) for the `dpsk_*`/`fsk_*` modems |
 | `ber_theory_curve(scheme, ebn0_dB)` | the same on a grid, as a `BerTheory` `(ebn0_dB, ber)` whose `.plot(ax=)` overlays it dashed on a measured curve |
 | `ber_sweep(scheme, ebn0_dB, n_bits, ...)` | measured BER over a list of Eb/N0, as a `BerCurve` (single-carrier) |
 | `ofdm_ber_sweep(tx, rx, ebn0_dB, n_bits, *, channel=, frame_bits=2048, rng=)` | the same for an `OFDMTransmitter` / `OFDMReceiver` pair: frames through the channel, AWGN and the receiver, as a `BerCurve` |
@@ -438,7 +442,8 @@ that matters most.
 
 | Equaliser | Knowledge needed | Returns |
 |---|---|---|
-| `DFE(n_ff, n_fb, step=, forget=, pll_gain=)` | training symbols | `(eq_symbols, mse)` from `.equalize`; `step` (LMS, unset 0.01) and `forget` (RLS) are refused together |
+| `dfe_equalizer(received, constellation, n_ff=12, n_fb=6, step=None, forget=None, pll_gain=0.0, train=None)` | training symbols | `(eq_symbols, mse)`; `step` (LMS, unset 0.01) and `forget` (RLS) are refused together |
+| `DFE(n_ff, n_fb, step=, forget=, pll_gain=)` | training symbols | the same settings held for `simulate_link` / `CommsReceiver`; `.equalize(received, constellation, train)` is `dfe_equalizer` with them |
 | `lms_equalizer(received, constellation, n_taps, step, train)` | training symbols | `(eq_symbols, mse)` |
 | `rls_equalizer(received, constellation, n_taps, forget, train)` | training symbols | `(eq_symbols, mse)` |
 | `mmse_equalizer(received, h, snr_linear)` | the channel `h` | equalised signal only |
@@ -519,7 +524,8 @@ link = comms.simulate_link('qpsk', 16.0, 40000, channel=channel,
 ```
 
 `LinkResult` carries `ber`, `evm`, `scheme`, `ebn0_dB`, `tx_symbols`,
-`rx_symbols` and the equaliser's `mse`.
+`rx_symbols` and the equaliser's `mse` — a frozen record, its arrays
+read-only (copy one to edit it).
 
 **`Transmitter` / `CommsReceiver`** go all the way to real passband samples —
 what you write to a `.wav` with `uacpy.io.write_wav` and play through a
@@ -674,8 +680,8 @@ significant fraction of its centre frequency.
 
 | Call | Purpose |
 |---|---|
-| `doppler_from_speed(speed, sound_speed=1500)` | `a = v/c` (a float for a scalar speed, an array for an array of speeds) |
-| `estimate_doppler_scale(received, template, scales=None)` | a `DopplerEstimate(best_scale, scales, peak_metric)` record (it unpacks as the three); its `.plot()` draws the ambiguity curve with `best_scale` marked |
+| `doppler_from_speed(speed, sound_speed=None)` (`None` = 1500 m/s) | `a = v/c` (a float for a scalar speed, an array for an array of speeds) |
+| `estimate_doppler_scale(received, template, scales=None)` | a `DopplerEstimate(best_scale, scales, peak_metric)` record (it unpacks as the three; `peak_metric` is NaN at a candidate the record cannot support, not evaluated); its `.plot()` draws the ambiguity curve with `best_scale` marked, a gap where a candidate was not evaluated |
 | `compensate_doppler(signal, scale)` | stretch back to the transmit time base by exactly `1 + scale`: output sample `m` is the record's Fourier series at `m/(1+scale)`, `round((1+scale)·N)` samples in all |
 
 ```python
@@ -747,7 +753,8 @@ point = uacpy.Receiver(depths=60.0, ranges=3000.0)
 arrivals = Bellhop(n_beams=4000, launch_angles_deg=(-10.0, 10.0)).run(
     env, source, point, run_mode=RunMode.ARRIVALS)
 
-gains = arrivals.received_amplitudes
+fc = source.frequencies[0]             # the carrier: the 200 Hz the arrivals were traced at
+gains = arrivals.received_amplitudes * np.exp(-2j * np.pi * fc * arrivals.delays)
 delays = arrivals.delays - arrivals.delays.min()
 channel = comms.multipath_channel(gains, delays, sample_rate=BAUD)
 channel /= np.abs(channel).max()
@@ -759,8 +766,14 @@ link = comms.simulate_link('qpsk', 20.0, 20000, channel=channel, n_train=2000,
 
 ![A QPSK link over a Bellhop-modelled channel](figures/comms_bellhop_channel.png)
 
-Three lines convert a propagation result into a modem channel:
-`arrivals.received_amplitudes` are the complex path gains, `arrivals.delays`
+Four lines convert a propagation result into a modem channel:
+`arrivals.received_amplitudes` are the complex path gains, and the carrier
+rotates each of them — a path delayed by `τ` reaches a receiver mixing at
+`f_c` rotated by `e^{−i2πf_cτ}`, so at 12 kHz a microsecond of extra path is
+4° of tap phase, and it is the relative rotation of the paths that sets where
+the fades sit. (The sign follows from the package's `e^{+iωt}` convention, the
+one `delayandsum` synthesises with; the comms test suite mixes a passband
+burst through that synthesis and back down to check it.) `arrivals.delays`
 are absolute travel times, so subtracting the earliest re-references the
 impulse response to the first arrival. Use `received_amplitudes` rather than
 building the gains yourself from `amplitudes * exp(1j * phases)`: those two
@@ -775,11 +788,12 @@ whatever rate you pass — 1 kBd here, giving a symbol-spaced channel.
 The result is not a textbook three-tap channel. It is 25 ms of structure — 25
 symbols at this rate — with seven arrivals, at 0, 2, 6, 9, 15, 20 and 24 ms,
 every one after the first within 1 dB of the strongest, and a frequency
-response spanning 40 dB, whose four deepest fades sit 22 to 40 dB below its
+response spanning 32 dB, whose four deepest fades sit 24 to 32 dB below its
 peak. A DFE with 24 feedforward and 32 feedback taps reopens it at BER
-1.0×10⁻³.
+9.5×10⁻⁴: its 32 feedback taps reach past the 25 symbols of structure, the
+span the equaliser has to cover (see the DFE entry in the Gotchas).
 
-`Arrivals.channel_taps` does those three lines, and two things they leave
+`Arrivals.channel_taps` does those four lines, and the one thing they leave
 out, in one call:
 
 ```python
@@ -790,15 +804,12 @@ link = comms.simulate_link('qpsk', 20.0, 20000, channel=taps, n_train=2000,
                            rng=rng)
 ```
 
-The first thing it adds is the carrier: a path delayed by `τ` reaches a
-receiver mixing at `f_c` rotated by `e^{−i2πf_cτ}`, so the taps are
-`Σ aᵢ·e^{iφᵢ}·e^{−i2πf_cτᵢ}·g(kT − τᵢ)` and not the bare gains — at 12 kHz a
-microsecond of extra path is 4° of tap phase, and it is the relative rotation
-of the paths that sets where the fades sit. (The sign follows from the
-package's `e^{+iωt}` convention, the one `delayandsum` synthesises with; the
-comms test suite mixes a passband burst through that synthesis and back down
-to check it.) The second is the pulse, and which pulse depends on where in
-the receiver the taps are meant to sit. At `sps=1` the default is the
+Its taps are `Σ aᵢ·e^{iφᵢ}·e^{−i2πf_cτᵢ}·g(kT − τᵢ)`: the same rotation,
+with `aᵢ·e^{iφᵢ}` the received complex amplitude at `fc` (the absorption
+scaled to the carrier) — `received_amplitudes` when `fc` is the frequency the
+arrivals were traced at, as here. What it adds is the pulse `g`, and which
+pulse depends on where in the receiver the taps are meant to sit. At `sps=1`
+the default is the
 **raised cosine**: transmit root-raised-cosine times the receiver's matched
 filter, sampled at `kT − τᵢ`, which is the channel at the decision instants.
 `simulate_link` applies no matched filter of its own, so this is the
@@ -810,13 +821,17 @@ agree to an NMSE of 1e-4, the root-raised-cosine half alone is 2e-2 off. At
 `sps > 1` the default is the transmit **root-raised-cosine** alone, for a
 receiver that will matched-filter the waveform itself:
 `apply_channel(upsampled_symbols, taps.taps)` is then the pulse-shaped burst
-after the ocean. `pulse='nearest'` is the nearest-sample binning of
-`multipath_channel`, tap for tap. `channel_regime` says in
+after the ocean. `pulse='nearest'` is no pulse: the four lines above, tap
+for tap. `channel_regime` says in
 one line whether the rate you chose sees the channel flat or
 frequency-selective: it compares the symbol band with the coherence
 bandwidth `1/τ_rms` — the inverse of the delay spread, the convention APL-UW
-TR 9407 (§II.7.b) and Abraham (§8.8.1) state — and reports the delay spread in
-symbols, which is the length the equaliser has to span. Rappaport's stricter
+TR 9407 (§II.7.b) and Abraham (§8.8.1) state — and reports the rms delay
+spread in symbols (`isi_symbols`). That is a width, not the length the
+equaliser needs: an equaliser has to span the whole channel response, its
+feedback taps the post-cursor part (Istepanian & Stojanovic, ch. 1 §2) —
+`len(taps.taps)` symbols at `sps=1`, or `arrivals.energy_support() * BAUD`.
+Rappaport's stricter
 0.5- and 0.9-correlation rules, `1/(5·τ_rms)` and `1/(50·τ_rms)`, are the
 named options `convention='rappaport_0.5'` and `'rappaport_0.9'`, and
 `factor=k` sets any other divisor.
@@ -844,11 +859,11 @@ Some deliberate choices in that snippet are worth copying:
 
 For a *broadband* channel rather than a set of arrivals, `RunMode.BROADBAND`
 gives `H(d, r, f)`, `Field.to_time_trace` turns one cell of it into `h(t)`
-and `plot_impulse_response` draws that, and `Field.impulse_response(fs)
+and `plot_impulse_response` draws that, and `Field.impulse_response(sample_rate=fs)
 .apply(source_waveform=…, sample_rate=fs)` plays a waveform through it — see
 [results](results.md). A model's arrival list goes through the arrival family,
 flat to the Nyquist frequency: `arrival_impulse_response` /
-`simulate_arrival_reception` on arrays, `Arrivals.impulse_response(fs).apply(…)`
+`simulate_arrival_reception` on arrays, `Arrivals.impulse_response(sample_rate=fs).apply(…)`
 and `Arrivals.synthesize_time_series` on the result
 ([signal processing](signal.md)); the short `impulse_response` /
 `simulate_reception` pair keeps its comms role, the static taps
@@ -933,7 +948,7 @@ other. uacpy implements the **baseline 64-bit packet** and its physical layer.
 | `JanusPacket(class_id, app_type, app_data, mobility, ...)` | the 64-bit packet, `.to_bits()` / `.from_bits()` |
 | `janus_encode` / `janus_decode` | 64 bits ↔ 144 coded, interleaved channel symbols |
 | `janus_modulate` / `janus_demodulate` | FH-BFSK waveform ↔ a `JanusReception`, which unpacks as `(bits, crc_ok)` |
-| `janus_detect(waveform, sample_rate)` | `(start, statistic)` from the CMRE GO-CFAR detector |
+| `janus_detect(waveform, sample_rate)` | a `JanusDetection`, which unpacks as `(start, statistic)`, from the CMRE GO-CFAR detector; it carries `.times`, the statistic's time axis (s, one value per quarter-chip column), and `.detected` (whether the threshold was crossed) |
 | `janus_transmit(packet, *, sample_rate, ...)` / `janus_receive(waveform, sample_rate, ...)` | packet ↔ waveform, one call; `janus_receive` returns `(packet, reception)`, the `JanusReception` holding `crc_ok` and how the packet was found (`packet` is `None` when no complete frame was in the recording) |
 
 `sample_rate` is required on every JANUS function: a recording read at the
@@ -966,7 +981,12 @@ The implementation is **cross-verified bit-exact against the official CMRE
 `janus-c` 3.0.5 reference** — the packet layout, CRC-8, generators, hop
 sequence and 32-chip preamble all match, and uacpy decodes waveforms the
 reference implementation emitted. It is a worked interoperability case, not a
-lookalike.
+lookalike. The check covers clean, noisy and Doppler-shifted reference
+waveforms; through dense multipath it is no guarantee for either receiver. On
+a modelled 60 m channel with 15 arrivals within 4 dB of each other over
+46 ms, neither `janus-rx` 3.0.5 nor uacpy decodes every packet received
+through that channel cut to its first k arrivals, for k = 1, 2, 4, 6, 8, 10,
+12 and 15 (measured on the same waveforms).
 
 The receiver is ours to choose, and one choice departs from the reference on
 purpose. When nothing crosses the GO-CFAR threshold, the reference decodes
@@ -1005,7 +1025,7 @@ plotters of `uacpy.plot`. The comms family:
 |---|---|
 | `plot_received_symbols(symbols, ax, ideal=)` | a received constellation |
 | `plot_constellation(constellation, ax)` | an ideal Gray-labelled constellation |
-| `plot_eye_diagram(signal, samples_per_symbol, ax)` | the eye |
+| `plot_eye_diagram(signal, sps, ax)` | the eye |
 | `plot_ber_curve(ebn0_dB, ber_measured, ax, n_bits=)` or `plot_ber_curve(curve)` | measured BER (a `BerCurve`, or arrays), or a `BerTheory` drawn dashed; a zero-error point is marked at `1/n_bits` (▽), not drawn as a measurement |
 | `plot_convergence(mse, ax)` | an equaliser learning curve |
 | `plot_sync_metric(metric, ax, threshold=)` | a synchronisation metric |
@@ -1032,8 +1052,9 @@ applied inside, so coded and uncoded curves compare on the same axis without a
 shift; applying `-10·log₁₀(rate)` yourself counts it twice.
 
 **Decoding is hard-decision throughout.** The demodulator slices before the
-Viterbi decoder runs. Expect roughly 2 dB less coding gain than a soft-decision
-decoder would deliver.
+Viterbi decoder runs. Expect approximately 2 dB less coding gain on an AWGN
+channel than a soft-decision decoder would deliver (Proakis & Salehi 2008,
+§8.6).
 
 **`ConvCode.decode` returns the payload plus the block padding unless you pass
 `info_len=`.** The codec holds no per-message state, so a loopback test compares

@@ -29,13 +29,13 @@ c = 1500.0                                      # isovelocity water, m/s
 # field is the direct path and its surface image alone.
 deep = uacpy.Environment(
     name='Lloyd mirror', water_density=1.0, bathymetry=3000.0, ssp=c,
-    bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                    sound_speed=c, density=1.0,
+    bottom=uacpy.BoundaryProperties(sound_speed=c, density=1.0,
                                     attenuation=0.0))
 source = uacpy.Source(depths=18.0, frequencies=200.0)
 line = uacpy.Receiver(depths=[18.0], ranges=np.linspace(200.0, 2000.0, 120))
 mirror = analytic.lloyd_mirror(source, line, sound_speed=c)
-# Hat beams (beam_type='G', the default) carry the geometric two-path sum.
+# Hat beams (beam_type='G', the default, spelled out for the contrast with
+# 'B') carry the geometric two-path sum.
 # Gaussian beams (beam_type='B') floor each beam's width at pi*lambda, 23.6 m
 # at 200 Hz, wider than the 18 m between the source and its surface image,
 # and read about 2 dB too much loss here (docs/models/bellhop.md, the beam

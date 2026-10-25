@@ -91,7 +91,7 @@ def test_oasp_consumes_frequencies_on_coherent_tl(pekeris, stop_at):
 @pytest.mark.requires_binary
 def test_sparc_time_series_takes_frequencies_as_its_pulse_band(pekeris,
                                                                stop_at):
-    """``frequencies=`` sets the band SPARC marches (RA-WAVE-4), so an
+    """``frequencies=`` sets the band SPARC marches, so an
     unpinned band raises no 'ignoring' warning."""
     from uacpy.models import SPARC
     model = SPARC(verbose=False)
@@ -270,7 +270,7 @@ def test_oasr_refuses_waveform_kwargs_before_projecting(pekeris,
                                                          stop_at):
     """OASR has no TIME_SERIES mode, so no run of it reads a waveform: the
     keywords are refused by the checking stage, before the environment is
-    projected (RA-CONTRACT-3)."""
+    projected."""
     from uacpy.models.oases import OASR
     model = OASR(verbose=False)
     stop_at(OASR, 'project')

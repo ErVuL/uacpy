@@ -111,7 +111,7 @@ for when you need physics BOUNCE does not model, or a broadband picture.
 | Layered bottom | ✅ | the whole point — an arbitrary stack of fluid layers |
 | Elastic media (shear) | ✅ | elastic layers and half-space; P-P coefficient only |
 | Range-dependent bottom | ❌ | collapsed to the median column, with a `FallbackWarning` |
-| Range-dependent bathymetry / SSP | ❌ | Bounce reads no range axis |
+| Range-dependent bathymetry / SSP | ❌ | Bounce reads no range axis: collapsed (the SSP by its track mean, the package default) |
 | Sea-surface altimetry | ❌ | |
 | Multiple frequencies | ❌ | raises; loop, or use OASR |
 
@@ -139,7 +139,7 @@ from uacpy.models import Bounce, RunMode
 That is the entire list, and it is the default — `run_mode=` can be omitted.
 
 The result carries `angles_deg` (grazing), `magnitude` (0–1) and `phase`
-(radians), plus the usual `.at` / `.isel` / `.eval` slicing on an `angle=` axis.
+(radians), plus the usual `.at` / `.isel` / `.eval` slicing on an `angle_deg=` axis.
 Note the deliberate asymmetry documented in [results](../guide/results.md):
 slicing an *angle* keeps `angles_deg` as a length-1 axis, because θ is this type's permanent
 abscissa.
@@ -148,7 +148,8 @@ Like every uacpy result it draws itself with `.plot()` — see
 [plotting](../guide/plotting.md). `show_phase=True` adds `φ(θ)` on a twin axis;
 `value='loss'` draws the bottom loss `-20·log10 |R|` in dB instead of `|R|`,
 and `value='phase'` the phase `φ(θ)` as the line, so several tables' phases
-overlay on one `ax=`; a 2-D `R(θ, f)` (which only OASR produces) renders as a
+overlay on one `ax=` (pass `label=` for a legend; an unlabelled overlay takes
+the next colour); a 2-D `R(θ, f)` (which only OASR produces) renders as a
 heatmap instead.
 
 ---
@@ -161,10 +162,10 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 
 | Name | Default | Meaning |
 |---|---|---|
-| `c_low` | `None` | Lowest phase velocity tabulated (m/s). Must be `> 0`. `None` derives `min(1400, min(env.ssp))` at `run()` time — AT `bounce.htm` asks for "the lowest speed in the problem (say 1400.0)", and the 1400 there is the example, not the rule, so cold or brackish water needs the lower value or the table loses its grazing wedge. |
+| `c_low` | `None` | Lowest phase velocity tabulated (m/s). Must be `> 0`. `None` derives `min(1400, min(env.ssp))` at `run()` time — AT `bounce.htm` asks for "the lowest speed in the problem (say 1400.0)", and the 1400 there is the example, not the rule, so cold or brackish water needs the lower value or the table loses its grazing wedge. A value above the water sound speed at the seafloor (BOUNCE's reference speed, `bounce.f90:186-190`) runs as given: the table starts above 0° grazing (`bounce.f90:198-210`), a consumer reads `R = 0` below that angle (`misc/RefCoef.f90:137-141`), and a `ValidityWarning` names the angle. |
 | `c_high` | `None` | Highest phase velocity; `None` resolves to `1e9`, which zeroes the minimum wavenumber and buys the full 0–90° sweep — the manual's value: "For a full 90 degree calculation set CMin to the lowest speed in the problem (say 1400.0) CMax to 1.0E9." (`doc/bounce.htm`; `bounce.f90:47` sets `kMin = 0` above 1e6). |
 | `rmax` | `None` | Range (m) the table is sized for — it sets how many angles you get. `None` auto-derives from `receiver.range_max` (10 km when that is 0); with `receiver=None`, pin it or `n_angles`. Refused beside `n_angles`, which sets it. |
-| `n_angles` | `None` | The number of tabulated angles, exactly: `rmax` is set half an angle above the count, so the `INT` of `bounce.f90:49` gives `n_angles`; a count the deck's six-decimal km RMax cannot give is refused, naming the one it gives. A whole number ≥ 2; refused beside `rmax`. |
+| `n_angles` | `None` | The number of angles the deck tabulates (the `NkTab` rows), exactly: `rmax` is set half an angle above the count, so the `INT` of `bounce.f90:49` gives `n_angles`. The returned table holds fewer: the rows below the water speed are evanescent (θ = 0, R = 1, byte-identical, `bounce.f90:198-210`) and are read back as one row, about `1 − c_low/c_w` of the sweep (`Bounce(n_angles=50)` over 1500 m/s water with `c_low` 1400 m/s returns 47 angles); a count the deck's six-decimal km RMax cannot give is refused, naming the one it gives. A whole number ≥ 2; refused beside `rmax`. |
 
 **Everything else**
 
@@ -173,7 +174,7 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 | `executable` | `None` | Path to `bounce`; auto-detected. |
 | `n_mesh` | `None` | Finite-difference points per sediment medium (`NPTS`), written as given: one count for every medium, or one per medium; `0` is the reader's automatic 20 points per wavelength (`doc/bounce.htm`). `None` = 100 points per wavelength of each medium's slowest wave, at least 100 — the manual's "perhaps 100 points/wavelength as a good balance between run time and accuracy" (10 per wavelength, the reader's floor, it calls "very poor"). A count under the reader's floor (`ReadEnvironmentMod.f90:110-112`, "Mesh is too coarse") is refused; over a bare half-space, which has no medium to mesh, a pinned count gets a notice. Use it to check `R(θ)` for mesh convergence. |
 | `interp_ssp` | `None` | SSP interpolation scheme written into the `.env`; unset → `'linear'` (AT `'C'`), the manual's choice when unsure (`doc/EnvironmentalFile.htm`: "If your not sure which option to take, I'd suggest you use 'C'."). Over a bare half-space the deck carries no sediment medium to interpolate, so a set value is not used and a notice says so. |
-| `collapse` | `None` | Override the collapse policy (default `bottom_range='median'`). |
+| `collapse` | `None` | Override the collapse policy (defaults `ssp='mean'`, `bottom_range='median'`). |
 | `use_tmpfs` | `False` | Stage scratch files in RAM. |
 | `work_dir` | `None` | Pin the scratch dir to keep `.brc` / `.irc` / `.env` / `.prt`. |
 | `cleanup` | `None` | Defaults to *keep* when `work_dir` is pinned. |
@@ -196,7 +197,6 @@ import uacpy
 from uacpy.models import Bounce
 
 GRID = dict(c_low=1400.0, c_high=1e9, rmax=10_000.0)
-PROBE = uacpy.Receiver(depths=50.0, ranges=10_000.0)
 WATER_SPEED = 1500.0
 
 
@@ -213,7 +213,7 @@ def seabed(bottom):
 def reflection(bottom, frequency=200.0):
     """Plane-wave reflection coefficient of ``bottom`` at ``frequency``."""
     source = uacpy.Source(depths=25.0, frequencies=frequency)
-    return Bounce(**GRID).run(seabed(bottom), source, PROBE)
+    return Bounce(**GRID).compute_reflection(seabed(bottom), source)
 ```
 
 ### The critical angle
@@ -236,7 +236,12 @@ That angle is `arccos(c_water / c_bottom) = arccos(1500/1650)`, and the reason
 is Snell's law. A wave arriving flatter than the critical angle would need
 `cos θ₂ > 1` to continue into the sediment — impossible, so no propagating wave
 exists down there. The field below the interface is evanescent, it carries no
-energy away, and everything comes back.
+energy away, and everything comes back. The table carries that angle:
+`rc.critical_angle_deg` is `arccos(c0/c_p)` from the deck's own speeds, `c0` the
+water at the seafloor (`bounce.f90:186-187`) — NaN for a seabed slower than the
+water, `None` for a layered one, whose apparent critical angle moves with
+frequency (JKPS §1.6.3) — and `rc.plot(value='loss', mark_critical=True)` marks
+it.
 
 The phase (dashed) tells the other half of the story. At grazing incidence the
 seabed behaves like a pressure-release surface — `R = −1`, a π (180°) shift — and as
@@ -281,13 +286,14 @@ where the plateau ends.
 ```python
 names = ['clay', 'silt', 'sand', 'gravel', 'limestone', 'granite']
 for i, name in enumerate(names):
-    bottom = uacpy.BoundaryProperties.from_preset(name)
+    bottom = uacpy.BoundaryProperties.from_preset(name, elastic=False)
     rc = reflection(bottom)
     colour = f'C{i}'
     rc.plot(ax=ax, label=f'{name} ({bottom.sound_speed:.0f} m/s)',
             color=colour, lw=1.6)
-    if bottom.sound_speed > WATER_SPEED:
-        theta_c = uacpy.acoustics.critical_angle(bottom.sound_speed, WATER_SPEED)
+    # The table's own critical angle; NaN under a slower seabed
+    theta_c = rc.critical_angle_deg
+    if np.isfinite(theta_c):
         ax.plot([theta_c], [np.interp(theta_c, rc.angles_deg, rc.magnitude)],
                 'o', color=colour, ms=5.0)
 ```
@@ -329,15 +335,15 @@ Building these bottoms — presets, overrides, layer stacks — is
 ### Shear: what a fluid model cannot see
 
 ```python
-fluid = uacpy.BoundaryProperties.from_preset('granite')
+fluid = uacpy.BoundaryProperties.from_preset('granite', elastic=False)
 elastic = uacpy.BoundaryProperties.from_preset('granite', elastic=True)
 ```
 
 ![Granite half-space with and without shear](figures/bounce_shear.png)
 
 Same rock, same density, same compressional speed — the only difference is
-whether the preset's shear speed (3000 m/s) is kept. `from_preset` drops shear
-by default so the result works with every model; `elastic=True` keeps it.
+whether the preset's shear speed (3000 m/s) is kept. `from_preset` keeps the
+preset's shear by default (`elastic=True`); `elastic=False` gives the fluid.
 
 An elastic solid supports two body waves, and each gets its own critical angle:
 60° for shear, 75° for compression (`θc = arccos(c1/c2)`, JKPS §1.6.1, with
@@ -357,9 +363,9 @@ elastic media directly.
 ### A layer turns a mirror into a filter
 
 ```python
-bare = uacpy.BoundaryProperties.from_preset('granite')
+bare = uacpy.BoundaryProperties.from_preset('granite', elastic=False)
 stack = uacpy.SeabedColumn.from_presets(
-    layers=[('sand', 8.0)], halfspace='granite')
+    layers=[('sand', 8.0)], halfspace='granite', elastic=False)
 ```
 
 ![Bare granite vs 8 m of sand over granite](figures/bounce_layered.png)
@@ -387,9 +393,8 @@ too — the seabed is the same stack as above, under the canonical water column.
 ```python
 env, _, _ = layered_elastic()          # 8 m sand over granite
 freqs = np.linspace(100.0, 2000.0, 72)
-tables = [Bounce(**GRID).run(env, uacpy.Source(depths=25.0,
-                                               frequencies=float(f)),
-                             PROBE)
+tables = [Bounce(**GRID).compute_reflection(
+              env, uacpy.Source(depths=25.0, frequencies=float(f)))
           for f in freqs]
 rc = uacpy.ReflectionCoefficient.stack(
     tables, angles_deg=np.linspace(0.0, 90.0, 601))

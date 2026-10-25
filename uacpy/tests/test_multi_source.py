@@ -678,6 +678,15 @@ def test_a_time_series_field_superposes_to_the_summed_traces():
                                rtol=1e-12)
     with pytest.raises(ConfigurationError, match='real time-domain traces'):
         stack.superpose([1.0, 1j])
+    # A snapshot of the traces (time pinned) is the same real sum, one
+    # sample of it.
+    snapshot = stack.at(time=0.010)
+    assert 'time' in snapshot.pinned
+    np.testing.assert_allclose(
+        np.ravel(snapshot.superpose([2.0, 0.5]).data),
+        2.0 * a[10] + 0.5 * b[10], rtol=1e-12)
+    with pytest.raises(ConfigurationError, match='real time-domain traces'):
+        snapshot.superpose([1.0, 1j])
 
 
 @pytest.mark.requires_binary
@@ -1172,13 +1181,13 @@ class TestTheFieldsOfSeveralSourcesJoinOnOneAxis:
     def test_metadata_the_depths_disagree_on_is_kept_per_depth(self):
         a, b = _complex_slab(10.0, 1.0), _complex_slab(20.0, 2.0)
         a.metadata.update(prt_file='/x/source_depth_10m/a.prt',
-                          source_model='Scooter')
+                          transform_method='direct_dft')
         b.metadata.update(prt_file='/x/source_depth_20m/a.prt',
-                          source_model='Scooter')
+                          transform_method='direct_dft')
         pair = _pair(a, b)
         assert pair.metadata['prt_file'] == ['/x/source_depth_10m/a.prt',
                                              '/x/source_depth_20m/a.prt']
-        assert pair.metadata['source_model'] == 'Scooter'
+        assert pair.metadata['transform_method'] == 'direct_dft'
 
     def test_components_held_once_are_kept_and_differing_ones_stacked(self):
         from uacpy.tests._synthetic_fields import _bounce
@@ -1280,7 +1289,7 @@ class TestTheFieldsOfSeveralSourcesJoinOnOneAxis:
         from uacpy.core.run_settings import RunSettings, WaveguideSpeeds
 
         def record(z, **changes):
-            return RunSettings(model='Test', mode=RunMode.COHERENT_TL,
+            return RunSettings(model='Test', run_mode=RunMode.COHERENT_TL,
                                frequencies=np.array([F0]),
                                source_depths=np.array([z]),
                                waveguide=WaveguideSpeeds(1500.0, 1700.0),
@@ -1521,7 +1530,7 @@ class TestTheFieldsOfSeveralSourcesJoinOnOneAxis:
         assert H.axes == ['depth', 'range', name]
         np.testing.assert_array_equal(H.data[..., 3], slabs[3].data)
         if name == 'frequency':
-            assert H.impulse_response(1000.0, t_start=0.0).axes == [
+            assert H.impulse_response(sample_rate=1000.0, t_start=0.0).axes == [
                 'depth', 'range', 'time']
         pair = stack_fields([slabs[0], slabs[0].replace(
             data=2.0 * slabs[0].data)], [10.0, 20.0], coordinate_name='trial')

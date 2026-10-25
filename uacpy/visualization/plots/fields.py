@@ -21,7 +21,6 @@ from uacpy.core.results._superposition import split_source_depths
 from uacpy.core.results.quantities import label as quantity_label
 from uacpy.core.units import m_to_km
 from uacpy.visualization.style import (cmap_for_field, reversed_cmap,
-                                      DB_VIEW_COLORMAPS,
                                       LINEAR_VIEW_COLORMAP,
                                       NO_ENERGY_COLOR, PHASE_COLORMAP,
                                       PROBABILITY_COLORMAP,
@@ -29,8 +28,29 @@ from uacpy.visualization.style import (cmap_for_field, reversed_cmap,
                                       FIELD_SPREAD_COLORMAP,
                                       FIELD_SPREAD_EMPTY_COLOR,
                                       DETECTED_COLOR)
-from uacpy.visualization.plots.signal import _log_freq_xlim
-from uacpy.visualization.plots._common import _value_array, _value_label, _time_trace_label, _default_value, _coord_label, _coord_axis, _coordinate_caption, _TL_LIMITS, _is_loss_view, _overlay_seafloor, _pinned_subtitle, _draw_result_credit, fig_ax, invert_yaxis_once, _draw_geometry, typed_plot_error, _plot_warn, _title_or, _grid_figure, _grid_colorbar, _axes_pair, _cell_edges, _no_energy_as_gap, _colorbar_extend, _label_shared_x_outer, _frame_wrapped_phase, _ENVELOPE_VALUES, _ENVELOPE_DYNAMIC_RANGE_DB, _envelope_view, NULL_FLOOR_DB, _checked_dynamic_range_dB, _is_source_spectrum_product
+from uacpy.visualization.plots.signal import _draw_frf_pair
+from uacpy.visualization.plots._credits import _draw_result_credit
+from uacpy.visualization.plots._figure import (_axes_pair, _colorbar_extend,
+                                               fig_ax, _grid_colorbar,
+                                               _grid_figure, invert_yaxis_once,
+                                               _label_shared_x_outer,
+                                               _plot_warn, _title_or,
+                                               typed_plot_error)
+from uacpy.visualization.plots._grids import _cell_edges
+from uacpy.visualization.plots._inputs import _checked_dynamic_range_dB
+from uacpy.visualization.plots._overlays import (_draw_geometry,
+                                                 _overlay_seafloor)
+from uacpy.visualization.plots._values import (_coord_axis, _coord_label,
+                                               _coordinate_caption,
+                                               _default_value,
+                                               _ENVELOPE_DYNAMIC_RANGE_DB,
+                                               _ENVELOPE_VALUES,
+                                               _envelope_view, _is_loss_view,
+                                               _is_source_spectrum_product,
+                                               _no_energy_as_gap,
+                                               NULL_FLOOR_DB, _pinned_subtitle,
+                                               _time_trace_label, _TL_LIMITS,
+                                               _value_array, _value_label)
 
 
 # Which of ``plot_field``'s knobs each of its three render branches reads.
@@ -183,6 +203,9 @@ def plot_field(
     cmap : str, optional
         Override the default colormap (2-D heatmap only).
     title : str, optional
+        Axes title. ``None`` draws the default caption — the pinned axes
+        (``'Depth = 50 m'``), or a signal-excess map's own caption — and
+        ``''`` draws none.
     label : str, optional
         Legend label for the 1-D line cut.
     figsize : tuple
@@ -453,18 +476,49 @@ def _plot_field_stacked(
     step = max(1, len(other_coord) // 12)
     shown = range(0, len(other_coord), step)
     ax.set_yticks([i * step_offset for i in shown])
-    # Significant digits, not fixed decimals: a range axis in km spans values
-    # a single decimal place would round to the same label.
-    ax.set_yticklabels([f"{float(other_coord[i]):.4g}" for i in shown])
+    ax.set_yticklabels(_stack_tick_labels([float(other_coord[i])
+                                           for i in shown]))
     ax.grid(True, alpha=0.3)
-    if title:
-        ax.set_title(title)
+    # The caption the line and map views draw: the pinned axes.
+    caption = _title_or(title, _pinned_subtitle(field))
+    if caption:
+        ax.set_title(caption)
     return fig, ax
+
+
+#: Most decimals a stacked-trace label is written with to read its value
+#: back exactly (uacpy guidance); values that need more are no short
+#: decimal, and take the spacing rule of :func:`_stack_tick_labels`.
+_STACK_LABEL_MAX_DECIMALS = 4
+
+
+def _stack_tick_labels(values):
+    """Tick labels of a stacked-trace axis, all with one number of decimals:
+    the fewest at which every labelled value reads back to itself (traces at
+    0.5, 1.625, 2.75 km read 0.500, 1.625, 2.750). Values that are no short
+    decimal (a 0.409 km step) take as many decimals as the spacing of the
+    labelled traces needs, one more until no two labels read alike."""
+    values = np.asarray(values, dtype=float)
+    tolerance = (1e-9 * max(1.0, float(np.max(np.abs(values))))
+                 if values.size else 0.0)
+    for decimals in range(_STACK_LABEL_MAX_DECIMALS + 1):
+        if np.all(np.abs(np.round(values, decimals) - values) <= tolerance):
+            return [f"{v:.{decimals}f}" for v in values]
+    gaps = np.abs(np.diff(values))
+    gaps = gaps[gaps > 0]
+    decimals = (max(0, int(np.ceil(-np.log10(gaps.min()))))
+                if gaps.size else 0)
+    labels = [f"{v:.{decimals}f}" for v in values]
+    while len(set(labels)) < len(labels) and decimals < 6:
+        decimals += 1
+        labels = [f"{v:.{decimals}f}" for v in values]
+    return labels
 
 
 def _plot_field_1d(
     field, arr, value_label, axis_name, value,
-    *, ax, title, label, figsize, level_floor_dB=None, **mpl_kw,
+    *, ax, title, label, figsize, level_floor_dB=None, shade_detected=True,
+    **mpl_kw,
 ):
     fig, ax = fig_ax(ax, figsize)
     coord = field.coords[axis_name]
@@ -502,7 +556,16 @@ def _plot_field_1d(
     marked = (field.kind == 'signal_excess' and value == 'dB'
               and axis_name == 'range')
     if marked:
-        _mark_detection(ax, np.asarray(coord, dtype=float), vals)
+        _mark_detection(ax, np.asarray(coord, dtype=float), vals,
+                        shade=shade_detected)
+    elif (field.kind == 'probability_of_detection' and axis_name == 'range'
+          and not any(line.get_label() == _P_D_HALF_LABEL
+                      for line in ax.lines)):
+        # The same boundary on a P_D cut: Urick's transition curve gives
+        # P_D = 0.5 on SE = 0 (sonar.transition_probability).
+        ax.axhline(0.5, color='black', linewidth=1.0, linestyle='--',
+                   label=_P_D_HALF_LABEL)
+        marked = True
     ax.grid(True, alpha=0.3)
     if title is not None:
         ax.set_title(title)
@@ -515,17 +578,26 @@ def _plot_field_1d(
     return fig, ax
 
 
-def _mark_detection(ax, ranges, signal_excess_dB):
+#: The legend entry of the P_D = 0.5 line on a detection-probability cut.
+_P_D_HALF_LABEL = 'P_D = 0.5 (SE = 0 dB)'
+
+
+def _mark_detection(ax, ranges, signal_excess_dB, *, shade=True):
     """The detection threshold and the detection ranges on a signal-excess
     curve against range: the SE = 0 dB line, and the ranges where the
     signal excess is non-negative shaded, as Etter, *Underwater Acoustic
     Modeling and Simulation*, Fig. 11.10 marks them ("detection ranges are
     indicated by regions of positive signal excess"). The regions are
     :func:`uacpy.sonar.detection_annuli` of the curve drawn, so a convergence
-    zone beyond a shadow is a second region."""
+    zone beyond a shadow is a second region. The line is drawn once per
+    axes; ``shade=False`` leaves the regions out (several curves on one
+    axes would shade over one another with nothing to tell them apart)."""
     from uacpy.sonar import detection_annuli
-    ax.axhline(0.0, color='black', linewidth=1.0, linestyle='--',
-               label='SE = 0 dB')
+    if not any(line.get_label() == 'SE = 0 dB' for line in ax.lines):
+        ax.axhline(0.0, color='black', linewidth=1.0, linestyle='--',
+                   label='SE = 0 dB')
+    if not shade:
+        return
     annuli = detection_annuli(ranges, signal_excess_dB=signal_excess_dB)
     for index, (start, end) in enumerate(annuli):
         ax.axvspan(m_to_km(start), m_to_km(end), color=DETECTED_COLOR,
@@ -552,7 +624,9 @@ def _extend_water_cells_to_seafloor(ax, mesh, x_km, depths, Z, env,
     down to the drawn seabed line is painted blank. Per column, the deepest
     finite cell above a masked one is extended as a polygon from its lower
     edge down to the seabed line, never past the masked cell's centre, in the
-    cell's own value and on the mesh's colormap and norm. A no-energy cell
+    cell's own value and on the mesh's colormap and norm — only for a column
+    whose seabed, at its own range, lies above that centre, so a NaN cell in
+    mid-water keeps its whole footprint blank. A no-energy cell
     (``marked``, NaN in ``Z``) is a water cell too, and its strip takes
     ``style.NO_ENERGY_COLOR``, as the cell itself does. Nothing is drawn
     for a column with no masked cell under its water (a receiver grid that
@@ -580,6 +654,12 @@ def _extend_water_cells_to_seafloor(ax, mesh, x_km, depths, Z, env,
         xl, xr = x_edges[j], x_edges[j + 1]
         xs = np.concatenate(([xl], bathy_km[(bathy_km > xl) & (bathy_km < xr)],
                              [xr]))
+        # Only a cell masked because its centre is under the seabed at the
+        # column's own range (where the model decided it): a seabed below
+        # that centre makes it a water sample the model gave no value (a
+        # mid-water NaN), whose footprint stays blank.
+        if not float(_seafloor_depth_km(env, x_km[j])) < floor:
+            continue
         bottom = np.clip(_seafloor_depth_km(env, xs), top, floor)
         if not np.any(bottom > top):
             continue
@@ -1148,7 +1228,7 @@ def plot_signal_excess(
     source=None,
     receiver=None,
     vmax: Optional[float] = None,
-    cmap: str = DB_VIEW_COLORMAPS['signal_excess'],
+    cmap: Optional[str] = None,
     contours: Optional[Sequence[float]] = (0.0,),
     show_colorbar: bool = True,
     title: Optional[str] = None,
@@ -1179,7 +1259,8 @@ def plot_signal_excess(
         kind, so the two doors paint one field alike and SE = 0 dB lands on
         the diverging map's neutral colour.
     cmap : str, optional
-        Diverging colormap. Default ``'RdBu_r'``.
+        Diverging colormap. ``None`` (default) is the signal-excess map of
+        the house style, ``'RdBu_r'``.
     contours : sequence of float, optional
         Signal-excess levels (dB) drawn as labelled contour lines,
         ``(0.0,)`` — the detection boundary — by default; e.g.
@@ -1237,11 +1318,13 @@ def plot_signal_excess(
     _refuse_heatmap_keywords('plot_signal_excess', mpl_kw)
 
     # plot_field's (depth, range) heatmap, so the two doors draw one field
-    # with the same mesh, no-energy cells, overlays and colorbar.
+    # with the same mesh, colours, no-energy cells, overlays and colorbar.
     fig, ax = _plot_field_2d(
         field, np.asarray(field.data, dtype=float), 'Signal excess (dB)',
         ['depth', 'range'], ax=ax, env=env, source=source, receiver=receiver,
-        vmin=-vmax, vmax=vmax, cmap=cmap, value='dB', title=title,
+        vmin=-vmax, vmax=vmax,
+        cmap=cmap,
+        value='dB', title=title,
         figsize=figsize, show_colorbar=show_colorbar,
         who='plot_signal_excess', **mpl_kw)
     _draw_contours(ax, m_to_km(field.coords['range']), field.coords['depth'],
@@ -1260,7 +1343,7 @@ def plot_detection_probability(
     env: Optional[Environment] = None,
     source=None,
     receiver=None,
-    cmap: str = PROBABILITY_COLORMAP,
+    cmap: Optional[str] = None,
     contours: Optional[Sequence[float]] = (0.1, 0.5, 0.9),
     show_colorbar: bool = True,
     title: Optional[str] = None,
@@ -1284,7 +1367,8 @@ def plot_detection_probability(
     env : Environment, optional
         Overlays the seafloor, as in :func:`plot_field`.
     cmap : str, optional
-        Colormap. Default ``'RdYlGn'`` (red = lost, green = detected).
+        Colormap. ``None`` (default) is the house style's probability map,
+        ``'RdYlGn'`` (red = lost, green = detected).
     contours : sequence of float, optional
         ``P_D`` levels drawn as labelled contour lines. Default
         ``(0.1, 0.5, 0.9)``; any sequence or array; ``()`` or ``None`` draws
@@ -1336,12 +1420,13 @@ def plot_detection_probability(
     if sigma is not None:
         auto += f' (σ = {sigma:g} dB)'
     # plot_field's (depth, range) heatmap, so the two doors draw one field
-    # with the same mesh, overlays and colorbar.
+    # with the same mesh, colours, overlays and colorbar.
     Z = np.asarray(field.data, dtype=float)
     fig, ax = _plot_field_2d(
         field, Z, 'Probability of detection', ['depth', 'range'], ax=ax,
         env=env, source=source, receiver=receiver,
-        vmin=PROBABILITY_LIMITS[0], vmax=PROBABILITY_LIMITS[1], cmap=cmap,
+        vmin=PROBABILITY_LIMITS[0], vmax=PROBABILITY_LIMITS[1],
+        cmap=cmap,
         value='real', title=_title_or(title, f"{auto} — {pin}" if pin else auto),
         figsize=figsize, show_colorbar=show_colorbar,
         who='plot_detection_probability', **mpl_kw)
@@ -1510,8 +1595,10 @@ def plot_track_exposure(
         if events_km.size <= _MAX_EVENT_TICKS:
             ax.plot(events_km, np.zeros(events_km.size), linestyle='none',
                     marker='|', markersize=6, color='black')
+    # Black, as on every other map: the criteria contours sit near the
+    # track, where viridis is at its yellow end and a white line vanishes.
     _draw_contours(ax, along_km, across, image, contours, who=who,
-                   fmt='%g dB', linewidth=1.5, unit=' dB', color='white')
+                   fmt='%g dB', linewidth=1.5, unit=' dB', color='black')
     # The unit part of the registry's SEL label, which names the map's own
     # reference pressure when it is not 1 µPa: '(dB re 1 µPa²·s)'.
     unit = quantity_label('sound_exposure', 'dB',
@@ -1619,13 +1706,17 @@ def compare(
     :func:`compare_models` takes; ``None`` entries are dropped as models that
     did not run.
 
-    Axes follow :func:`plot_field`, so one field cuts the same way through
-    either: depth increases downward, and so does the value axis of a loss
-    cut — transmission loss or reverberation, see :func:`_is_loss_view` — but
-    not that of any other dB quantity, which is a level and reads upward.
+    Each cut is drawn by :func:`plot_field`'s line view, so one field cuts
+    the same way through either: depth increases downward, and so does the
+    value axis of a loss cut — transmission loss or OASS reverberation in
+    dB, the two dB quantities that are losses — but not that of any other dB
+    quantity, which is a level and reads upward; a one-sample cut gets a marker; a time trace
+    takes the envelope views; a signal-excess range cut gets the SE = 0 dB
+    line (once), and its detected ranges shaded when it is the only curve.
     ``value=None`` picks the view :func:`plot_field` would pick for the
-    first field on its own (:func:`_default_value`): the dB view wherever
-    one exists, the raw samples of a time trace.
+    first field on its own: the dB view wherever one exists, the raw
+    samples of a time trace. A range axis is drawn in km, as in every view:
+    overlay a curve of your own on the returned axes with ``ranges / 1e3``.
 
     Parameters
     ----------
@@ -1659,7 +1750,6 @@ def compare(
               for f in fields]
     fig, ax = fig_ax(ax, figsize)
     common_axis = None
-    x_label = None
     for f, lbl in zip(fields, labels):
         if not isinstance(f, Field):
             kind = type(f).__name__
@@ -1680,18 +1770,23 @@ def compare(
                 f"physical quantities and share no value axis.",
                 remediation="Compare like with like, or plot them separately "
                             "with plot_field.")
-        if value is None:
-            # Every field shares the first one's kind, so its default view
-            # is the shared view.
-            value = _default_value(fields[0])
-        if value in _PHASE_VALUES:
-            f._check_sampling('phase', f"compare(value={value!r})")
+        # Every field shares the first one's kind, so its default view is
+        # the shared view.
+        view = _default_value(fields[0]) if value is None else value
+        if view in _PHASE_VALUES:
+            f._check_sampling('phase', f"compare(value={view!r})")
         axes = list(f.coords)
         if len(axes) != 1:
+            # A cut passed to compare itself lands in **mpl_kw unread.
+            stray = [k for k in mpl_kw if k in axes]
             raise ConfigurationError(
                 f"compare: each field must have exactly 1 surviving axis; "
-                f"{lbl!r} has {axes}."
-            )
+                f"{lbl!r} has {axes}"
+                + (f" ({', '.join(f'{k}=' for k in stray)} reached compare "
+                   f"as a matplotlib keyword, which cuts nothing)"
+                   if stray else "") + ".",
+                remediation="Cut each field first, e.g. "
+                            "compare([f1.at(depth=20.0), f2.at(depth=20.0)]).")
         if common_axis is None:
             common_axis = axes[0]
         elif axes[0] != common_axis:
@@ -1699,36 +1794,25 @@ def compare(
                 f"compare: axis mismatch — {labels[0]!r} on {common_axis!r}, "
                 f"{lbl!r} on {axes[0]!r}."
             )
-        arr, _ = _value_array(f, value, who='compare')
-        vals = np.asarray(arr).ravel()
-        if value in _DB_VALUES:
-            vals = _no_energy_as_gap(vals)
-        if common_axis == 'depth':
-            # Depth-cut overlays follow plot_field's convention:
-            # depth on Y, increasing downward.
-            ax.plot(vals, f.coords[common_axis], label=lbl, **mpl_kw)
+        if view in _ENVELOPE_VALUES:
+            arr, value_label = _trace_envelope(f, view, who='compare')
         else:
-            x_plot, x_label = _coord_axis(f.coords[common_axis], common_axis,
-                                          f)
-            ax.plot(x_plot, vals, label=lbl, **mpl_kw)
+            arr, value_label = _value_array(f, view, who='compare')
+        # plot_field's own line view, so the two cannot draw one cut two
+        # ways; the shared title and value label are set once, below.
+        _plot_field_1d(f, arr, value_label, common_axis, view, ax=ax,
+                       title='', label=lbl, figsize=figsize,
+                       shade_detected=len(fields) == 1, **mpl_kw)
     # The kind check above makes the first field representative of them all,
-    # so it settles the shared value-axis label and — for a loss cut — the
-    # direction that axis runs. ``view`` is the resolved name of the view the
-    # loop drew (``fields`` is non-empty, so it is never the default here).
-    view: str = value if value is not None else _default_value(fields[0])
-    vlabel = _value_label(fields[0], view, who='compare',
-                          weightings=_distinct_weightings(fields))
-    value_is_loss = _is_loss_view(fields[0], view)
-    if common_axis == 'depth':
-        ax.set_ylabel(_coord_label(common_axis))
-        ax.set_xlabel(vlabel)
-        invert_yaxis_once(ax)
-    else:
-        ax.set_xlabel(x_label)
-        ax.set_ylabel(vlabel)
-        if value_is_loss:
-            invert_yaxis_once(ax)
-    ax.grid(True, alpha=0.3)
+    # so it settles the shared value-axis label, naming every weighting the
+    # fields carry; an envelope view keeps the label its line view set.
+    if view not in _ENVELOPE_VALUES:
+        vlabel = _value_label(fields[0], view, who='compare',
+                              weightings=_distinct_weightings(fields))
+        if common_axis == 'depth':
+            ax.set_xlabel(vlabel)
+        else:
+            ax.set_ylabel(vlabel)
     ax.legend()
     if title is not None:
         if title:
@@ -1786,8 +1870,8 @@ def compare_models(
     ``labels``. ``ncols`` controls the grid width — defaults to ``n`` (single
     row). ``contours`` adds dB-level contour lines to every panel.
     ``value=None`` picks the view :func:`plot_field` would pick for the first
-    panel on its own (:func:`_default_value`): the dB view wherever one
-    exists, the raw samples of a time-domain wavefield. ``source`` and
+    panel on its own: the dB view wherever one exists, the raw samples of a
+    time-domain wavefield. ``source`` and
     ``receiver`` draw the run geometry on **every** panel, exactly as
     :func:`plot_field` draws it — two models of the same scene should carry
     the same markers, and a comparison that hides what is listening to what
@@ -2208,14 +2292,17 @@ def plot_field_difference(
         colour = dict(vmin=None if limit is None else -limit, vmax=limit,
                       cmap=cmap)
     fig, ax = fig_ax(ax, figsize)
+    drawn_before = set(map(id, ax.collections))
     _draw_field(difference, ax, who=who, env=env, title=title, **colour,
                 **mpl_kw)
     if not is_line:
         # A NaN cell has no difference — no energy, or no number, in either
         # field — and blank it would read as the neutral colour, 0 dB of
-        # agreement: it takes the no-energy grey instead.
+        # agreement: it takes the no-energy grey instead. Only the mesh this
+        # call drew: one a caller drew earlier on the same ``ax=`` is theirs.
         for mesh in ax.collections:
-            if isinstance(mesh, _mcoll.QuadMesh):
+            if (isinstance(mesh, _mcoll.QuadMesh)
+                    and id(mesh) not in drawn_before):
                 mesh.set_cmap(mesh.get_cmap().with_extremes(
                     bad=NO_ENERGY_COLOR))
     # The registry names the quantity ('Difference (dB)'); the panel also
@@ -2230,6 +2317,14 @@ def plot_field_difference(
         if cbar is not None:
             cbar.set_label(label)
     return fig, ax
+
+
+#: The RMS-difference colour scale of :func:`plot_field_statistics` reaches
+#: at least this (dB), so a few-dB agreement is not drawn at full scale; past
+#: it, the 95th percentile of the pairs. uacpy guidance.
+_RMS_COLOUR_FLOOR_DB = 10.0
+#: Its top when no pair has a positive RMS to scale by. uacpy guidance.
+_RMS_COLOUR_EMPTY_DB = 15.0
 
 
 @typed_plot_error
@@ -2282,7 +2377,7 @@ def plot_field_statistics(
             remediation="Compute it first: s = uacpy.metrics."
                         "field_statistics(fields, depth=...); then s.plot().")
     names = list(statistics.labels)
-    fig, axes, owns_fig = _grid_figure(fig, 1, 2, figsize, (12, 5), who=who)
+    fig, axes, _owns_fig = _grid_figure(fig, 1, 2, figsize, (12, 5), who=who)
     axes = axes[0]
 
     x = np.arange(len(names))
@@ -2310,8 +2405,10 @@ def plot_field_statistics(
     else:
         rms = np.asarray(statistics.rms_dB, dtype=float)
         comparable = rms[np.isfinite(rms)]
-        limit = (max(10.0, float(np.percentile(rms[rms > 0], 95)))
-                 if comparable.size and comparable.max() > 0 else 15.0)
+        limit = (max(_RMS_COLOUR_FLOOR_DB,
+                     float(np.percentile(rms[rms > 0], 95)))
+                 if comparable.size and comparable.max() > 0
+                 else _RMS_COLOUR_EMPTY_DB)
         # Masked: a pair with no shared range, and a pair of different
         # kinds — both are "no answer", not agreement. The diagonal stays a
         # real 0.0 and lands on the colormap's own deep green.
@@ -2337,6 +2434,8 @@ def plot_field_statistics(
                 axes[1].text(j, i, f'{value:.1f}', ha='center', va='center',
                              color='white' if value > limit / 2 else 'black',
                              fontweight='bold')
+    # Each field's engine joins the footnote (FieldStatistics.model_source).
+    _draw_result_credit(fig, statistics)
     if title:
         fig.suptitle(title, fontweight='bold')
     return fig, axes
@@ -2557,7 +2656,7 @@ def plot_transfer_function(field, ax=None, *, title=None, label=None,
         The ``(ax_mag, ax_phase)`` pair (see above).
     title : str, optional
         Title of the modulus panel. ``None`` draws the default caption,
-        "Frequency response" (plot_frf's) — "Received spectrum" for the S·H
+        "Frequency response" (plot_frf's) — "Received spectrum" for the
         transform of a received trace — and the cell it is drawn at;
         ``''`` draws none.
     label : str, optional
@@ -2572,7 +2671,7 @@ def plot_transfer_function(field, ax=None, *, title=None, label=None,
         a null drawn on the floor; ``None`` is 120 dB, as on
         :func:`plot_frf`.
     **kwargs
-        Keywords of :meth:`Field.plot` for both panels.
+        Matplotlib line keywords for both lines.
     """
     who = 'plot_transfer_function'
     if not isinstance(field, Field):
@@ -2597,31 +2696,25 @@ def plot_transfer_function(field, ax=None, *, title=None, label=None,
     else:
         ax_mag, ax_phase = axes
         fig = ax_mag.figure
-    if label is not None:
-        kwargs['label'] = label
     span = (NULL_FLOOR_DB if dynamic_range_dB is None else
             _checked_dynamic_range_dB(who, dynamic_range_dB))
     caption = ('Received spectrum' if _is_source_spectrum_product(spec)
                else 'Frequency response')
     pin = _pinned_subtitle(spec)
-    _draw_field(spec, ax_mag, who=who, value='level',
-                title=_title_or(title, f"{caption} — {pin}" if pin
-                                else caption),
-                level_floor_dB=span, **kwargs)
-    _draw_field(spec, ax_phase, who=who, value='phase', **kwargs)
-    _frame_wrapped_phase(ax_phase)
-    ax_phase.set_title('')       # keep the title/pinned subtitle on top only
-    ax_mag.set_xlabel('')        # shared axis: label only the bottom panel
-    # A log frequency axis, as plot_frf's: an FRF is read across decades.
-    for panel in (ax_mag, ax_phase):
-        panel.set_xscale('log')
-        panel.set_xlim(_log_freq_xlim(spec.coords['frequency']))
-    if label is not None:
-        # One legend for the pair, on the magnitude panel, as plot_frf draws
-        # it; the phase line's own legend goes.
-        ax_mag.legend(fontsize='small')
-        if ax_phase.get_legend() is not None:
-            ax_phase.get_legend().remove()
+    # The field's own level view (its unit and reference in the label), the
+    # no-energy marker a gap, a null on the floor ``span`` under the peak;
+    # then plot_frf's picture.
+    level, level_label = _value_array(spec, 'level', who=who)
+    level = _no_energy_as_gap(np.asarray(level).ravel())
+    if np.isfinite(level).any():
+        level = np.maximum(level, np.nanmax(level) - span)
+    phase, _ = _value_array(spec, 'phase', who=who)
+    _draw_frf_pair(
+        ax_mag, ax_phase, np.asarray(spec.coords['frequency'], dtype=float),
+        level, np.asarray(phase).ravel(), value_label=level_label,
+        title=_title_or(title, f"{caption} — {pin}" if pin else caption),
+        label=label, who=who, **kwargs)
+    _draw_result_credit(fig, spec)
     return fig, np.array([ax_mag, ax_phase], dtype=object)
 
 
@@ -2634,7 +2727,7 @@ def plot_impulse_response(field, ax=None, *, title=None, figsize=(8, 4),
     Draws the trace it is handed:
     ``plot_impulse_response(H.to_time_trace(depth=…, range=…,
     sample_rate=fs))``, or one cell of :meth:`Field.impulse_response`
-    (``plot_impulse_response(H.impulse_response(fs).at(depth=…,
+    (``plot_impulse_response(H.impulse_response(sample_rate=fs).at(depth=…,
     range=…))``); singleton axes are squeezed. A transfer function ``H(f)``
     is refused, naming those calls. :meth:`Field.plot_impulse_response` is
     the method form. Returns ``(fig, ax)``.
@@ -2664,7 +2757,7 @@ def plot_impulse_response(field, ax=None, *, title=None, figsize=(8, 4),
             f"'impulse_response' on a 'time' axis); got kind={field.kind!r} "
             f"on axes {list(field.coords)}. Compute it first: "
             f"H.to_time_trace(depth=…, range=…, sample_rate=fs), or "
-            f"H.impulse_response(fs).at(depth=…, range=…).")
+            f"H.impulse_response(sample_rate=fs).at(depth=…, range=…).")
     trace = _squeeze_receiver_axes(field)
     if list(trace.coords) != ['time']:
         raise ConfigurationError(

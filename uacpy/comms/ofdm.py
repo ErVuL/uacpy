@@ -465,6 +465,13 @@ def schmidl_cox_metric(received, n_subcarriers):
 #: to from its argmax.
 _SC_EDGE_FRACTION = 0.9
 
+#: The Schmidl-Cox timing metric a preamble plateau must reach, the default
+#: of :func:`schmidl_cox_sync` and the OFDM receivers (uacpy guidance; see
+#: :func:`schmidl_cox_sync` for what it costs at low SNR). A different
+#: metric from :data:`~uacpy.comms.sync.PREAMBLE_THRESHOLD`'s matched-filter
+#: correlation, which happens to share the value.
+_SCHMIDL_COX_THRESHOLD = 0.5
+
 
 def _schmidl_cox_backoff(n_subcarriers):
     """Samples :func:`schmidl_cox_sync` returns ahead of the frame boundary
@@ -475,7 +482,7 @@ def _schmidl_cox_backoff(n_subcarriers):
                        * n_subcarriers / 2.0))
 
 
-def schmidl_cox_sync(received, n_subcarriers, threshold=0.5):
+def schmidl_cox_sync(received, n_subcarriers, threshold=_SCHMIDL_COX_THRESHOLD):
     """Locate the Schmidl & Cox preamble and estimate the fractional CFO.
 
     Returns ``(start, cfo)`` — ``start`` is the index where the preamble's
@@ -546,8 +553,8 @@ def schmidl_cox_sync(received, n_subcarriers, threshold=0.5):
 def remove_cfo(signal, cfo):
     """Remove a carrier frequency offset ``cfo`` (cycles/sample) from a
     baseband signal: ``x * e^{-j2pi cfo n}``, the de-rotation
-    :func:`schmidl_cox_sync`'s estimate is fed back into. A signal carrying
-    an offset ``cfo`` is ``remove_cfo(x, -cfo)``.
+    :func:`schmidl_cox_sync`'s estimate is fed back into. To put an offset
+    ``cfo`` on ``x``, call ``remove_cfo(x, -cfo)``.
 
     Parameters
     ----------

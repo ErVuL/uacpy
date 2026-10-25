@@ -30,8 +30,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 # converts to ramsurf's "depth below z=0" internally.
 env = uacpy.Environment(
     name='altimetry-rough', bathymetry=100.0, ssp=1500.0,
-    bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                    sound_speed=1700.0, density=1.7,
+    bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.7,
                                     attenuation=0.5),
     altimetry=[(0.0, 0.0), (1500.0, -1.5), (3000.0, 0.0),
                (4500.0, -1.5), (6000.0, 0.0)],
@@ -66,8 +65,7 @@ uacpy.plot.compare([bellhop.at(depth=50.0), ram.at(depth=50.0)],
                          f'{source.frequencies[0]:.0f} Hz — RMSE '
                          f'{tl_rmse(ram, bellhop, range_window=window):.2f} dB')
 
-# Ray and PE diverge past ~3 km as surface multipaths accumulate; the single
-# large spikes are interference nulls the two place a little apart.
+# Their difference along range
 uacpy.metrics.tl_difference(ram, bellhop).plot(ax=ax_diff)
 ax_diff.set_ylim(-25, 25)
 

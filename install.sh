@@ -684,7 +684,7 @@ choose_data() {
         && sel="${sel}coastline,"
     prompt_yes_no "  • Sediment samples: NCEI grain-size DB (~3 MB, public domain)?" \
         && sel="${sel}sediment,"
-    prompt_yes_no "  • EMODnet seabed substrate: Folk 5cl, European seas (~200 MB, CC-BY 4.0)?" \
+    prompt_yes_no "  • EMODnet seabed substrate: Folk 5cl, European seas + Caribbean (~200 MB, CC-BY 4.0)?" \
         && sel="${sel}emodnet,"
     prompt_yes_no "  • GlobSed total sediment thickness, global (~11 MB, public domain)?" \
         && sel="${sel}globsed,"

@@ -16,17 +16,18 @@ NBS is a U.S. Government work — **public domain**.
 import numpy as np
 
 from uacpy.core.exceptions import ConfigurationError, DataFetchError
-from uacpy.core.units import ms_to_knots
+from uacpy.core.units import mps_to_knots
 from uacpy.core.geo import as_coordinate
-from uacpy.data._chain import lower_source_spec
+from uacpy.data._chain import lower_source_spec, raise_substantive
 from uacpy.data._geo import (AlongTrack, along_track_waypoints,
                              cell_half_diagonal_km, checked_max_distance,
                              checked_offset, require_source)
-from uacpy.data._http import (erddap_griddap_url, erddap_point,
+from uacpy.data._http import (USER_AGENT, erddap_griddap_url, erddap_point,
                               http_get)
 from uacpy.core.geo import parse_date
 from uacpy.data.sources import SOURCES, DataProvenance
-from uacpy.data._provenance_notice import one_provenance_notice
+from uacpy.data._provenance_notice import (one_provenance_notice,
+                                           provenance_notice)
 
 __all__ = ['fetch_wind', 'fetch_wind_transect', 'ERDDAP_URL', 'WIND_SOURCES']
 
@@ -38,17 +39,23 @@ NBS_GRID_DEG = 0.25
 #: ``u_wind`` / ``v_wind`` — then scalar speed candidates as schema tolerance.
 _COMPONENT_VARS = (('u_wind', 'v_wind'), ('u', 'v'))
 _SPEED_VARS = ('windspeed', 'wind_speed')
-_USER_AGENT = 'uacpy (+https://github.com/ErVuL/uacpy)'
 
 #: The live NBS product by its catalogue id (the id its provenance records
 #: carry), and ``'local'`` for its cached monthly climatology.
 WIND_SOURCES = ('nbs', 'local')
 
 
-def _check_source(source):
-    require_source(source, WIND_SOURCES, 'wind source',
-                   "Use 'nbs' (NBS live) or 'local' (cached monthly "
-                   "climatology; see install.sh --data wind).")
+#: The sources :func:`fetch_wind` and :func:`fetch_wind_transect` take:
+#: :data:`WIND_SOURCES` and ``'auto'`` (live, then the climatology).
+_FETCH_WIND_SOURCES = WIND_SOURCES + ('auto',)
+
+
+def _check_source(source, allowed=WIND_SOURCES):
+    require_source(source, allowed, 'wind source',
+                   "Use 'nbs' (NBS live), 'local' (cached monthly "
+                   "climatology; see install.sh --data wind)"
+                   + (" or 'auto' (live, then the climatology)."
+                      if 'auto' in allowed else "."))
 
 
 def _griddap_url(var, when, lat, lon, base_url=None):
@@ -74,7 +81,7 @@ def _fetch_var(var, when, lat, lon, *, timeout, verbose, base_url=None):
     step read (ISO 8601 UTC, ``None`` when unnamed)."""
     url = _griddap_url(var, when, lat, lon, base_url)
     body = http_get(url, timeout=timeout, verbose=verbose, source='wind',
-                    user_agent=_USER_AGENT).decode('utf-8', 'replace')
+                    user_agent=USER_AGENT).decode('utf-8', 'replace')
     point = erddap_point(body)
     node = None if point.lat is None else (point.lat, point.lon)
     return point.value, node, point.time
@@ -121,7 +128,7 @@ def _wind_speed(lat, lon, when, *, timeout, verbose, base_url=None):
     ) from last_exc
 
 
-def wind_at(point, *, date, source='nbs', timeout=60.0, verbose=False,
+def _wind_at(point, *, date, source='nbs', timeout=60.0, verbose=False,
             max_distance_km=None, who='fetch_wind', base_url=None):
     """``(speed in knots, the 'nbs' DataProvenance of the cell read)`` at a
     ``(lat, lon)`` point: the reading :func:`fetch_wind` returns and the
@@ -153,7 +160,7 @@ def wind_at(point, *, date, source='nbs', timeout=60.0, verbose=False,
         warn_km=cell_half_diagonal_km(lat if node is None else node[0],
                                       NBS_GRID_DEG, NBS_GRID_DEG),
         max_distance_km=max_distance_km)
-    return float(ms_to_knots(speed)), prov
+    return float(mps_to_knots(speed)), prov
 
 
 def fetch_wind(point, *, date, source='nbs', timeout=60.0, verbose=False,
@@ -165,13 +172,21 @@ def fetch_wind(point, *, date, source='nbs', timeout=60.0, verbose=False,
     (a time of day in ``date`` is ignored; the record
     :func:`uacpy.data.fetch_sea_surface` stamps names the step read in its
     ``data_date``); ``source='local'``
-    reads the cached monthly climatology (``install.sh --data wind``).
-    ``base_url=`` reads NBS from a mirror. Raises
-    ``DataFetchError`` where no wind is available (land / out of range).
+    reads the cached monthly climatology (``install.sh --data wind``), a
+    mean state for the month, not the day's; ``source='auto'`` reads NBS
+    live and, when it gives no wind, the cached climatology, with a
+    ``ProvenanceWarning`` stating the time offset (the month's mean over the
+    climatology's period instead of ``date``). The climatology is not the
+    cache-first twin the other fetchers try first: for a dated request the
+    live product is the better answer. ``base_url=`` reads NBS from a
+    mirror. Raises ``DataFetchError`` where no wind is available (land /
+    out of range).
 
-    The value is raw and carries no provenance;
-    :func:`uacpy.data.fetch_sea_surface` returns the carrier that records
-    it in ``.data_sources``.
+    The value is raw and carries no provenance. The cell and period it was
+    read from are recorded by :func:`fetch_wind_transect` (an
+    ``AlongTrack`` whose ``.provenance`` holds one record per waypoint) and
+    by :func:`uacpy.data.fetch_sea_surface` (``point``, ``date=``,
+    ``rmax=``), whose carrier holds it in ``.data_sources``.
 
     Parameters
     ----------
@@ -179,8 +194,9 @@ def fetch_wind(point, *, date, source='nbs', timeout=60.0, verbose=False,
         Site coordinates in decimal degrees.
     date : str or datetime.date
         Calendar date, read at 00:00 UTC (the time of day is ignored).
-    source : {'nbs', 'local'}, optional
-        NBS live (default) or the cached monthly climatology.
+    source : {'nbs', 'local', 'auto'}, optional
+        NBS live (default), the cached monthly climatology, or live then the
+        climatology with a time-offset notice.
     timeout : float, optional
         Per-request network timeout in seconds.
     verbose : bool or str, optional
@@ -193,11 +209,36 @@ def fetch_wind(point, *, date, source='nbs', timeout=60.0, verbose=False,
         module constant :data:`ERDDAP_URL`. Refused with ``source='local'``,
         which reads no host.
     """
-    speed, _prov = wind_at(point, date=date, source=source, timeout=timeout,
-                           verbose=verbose, max_distance_km=checked_max_distance(
-                               max_distance_km, 'fetch_wind'),
-                           base_url=base_url)
-    return speed
+    limit = checked_max_distance(max_distance_km, 'fetch_wind')
+    source = lower_source_spec(source)
+    _check_source(source, _FETCH_WIND_SOURCES)
+    kw = dict(date=date, timeout=timeout, verbose=verbose,
+              max_distance_km=limit)
+    if source != 'auto':
+        return _wind_at(point, source=source, base_url=base_url, **kw)[0]
+    return _wind_live_then_cached(point, base_url=base_url, **kw)[0]
+
+
+def _wind_live_then_cached(point, *, date, timeout, verbose,
+                           max_distance_km, who='fetch_wind', base_url=None):
+    """``source='auto'``: :func:`_wind_at` from NBS live and, when it gives
+    no wind, from the cached climatology, with a provenance notice stating
+    the time offset; both failures raise as one."""
+    kw = dict(date=date, timeout=timeout, verbose=verbose,
+              max_distance_km=max_distance_km, who=who)
+    try:
+        return _wind_at(point, source='nbs', base_url=base_url, **kw)
+    except DataFetchError as live:
+        why = str(live).splitlines()[0]
+        try:
+            speed, prov = _wind_at(point, source='local', **kw)
+        except (ConfigurationError, DataFetchError) as cached:
+            raise_substantive([live, cached])
+    provenance_notice(
+        f"{who}: NBS live gave no wind for {parse_date(date).isoformat()} "
+        f"({why}); the cached climatology answered, the {prov.data_date} "
+        f"mean: a mean state, not that day's.")
+    return speed, prov
 
 
 @one_provenance_notice(subject='the samples',
@@ -228,8 +269,10 @@ def fetch_wind_transect(start, end, *, date, n_points=None, max_points=None,
         The waypoints ``'auto'`` probes; ``None`` (default) is 1000 (uacpy
         guidance). An explicit ``n_points`` above an explicit
         ``max_points`` is refused.
-    source : {'nbs', 'local'}, optional
-        NBS live (default) or the cached monthly climatology.
+    source : {'nbs', 'local', 'auto'}, optional
+        NBS live (default), the cached monthly climatology, or, at each
+        waypoint, live then the climatology with a time-offset notice, as in
+        :func:`fetch_wind`.
     timeout : float, optional
         Per-request network timeout in seconds.
     verbose : bool or str, optional
@@ -243,7 +286,7 @@ def fetch_wind_transect(start, end, *, date, n_points=None, max_points=None,
     who = 'fetch_wind_transect'
     limit = checked_max_distance(max_distance_km, who)
     source = lower_source_spec(source)
-    _check_source(source)
+    _check_source(source, _FETCH_WIND_SOURCES)
     _refuse_an_unread_base_url(base_url, source, who)
     if isinstance(n_points, str) and n_points == 'auto' and source != 'local':
         raise ConfigurationError(
@@ -258,9 +301,10 @@ def fetch_wind_transect(start, end, *, date, n_points=None, max_points=None,
 
     lats, lons, ranges = along_track_waypoints(
         start, end, n_points, max_points, who=who, cell_of=cell_of)
-    readings = [wind_at((la, lo), date=date, source=source, timeout=timeout,
-                        verbose=verbose, max_distance_km=limit, who=who,
-                        base_url=base_url)
+    kw = dict(date=date, timeout=timeout, verbose=verbose,
+              max_distance_km=limit, who=who, base_url=base_url)
+    readings = [(_wind_live_then_cached((la, lo), **kw) if source == 'auto'
+                 else _wind_at((la, lo), source=source, **kw))
                 for la, lo in zip(lats, lons)]
     return AlongTrack(ranges=np.asarray(ranges), lats=np.asarray(lats),
                       lons=np.asarray(lons),

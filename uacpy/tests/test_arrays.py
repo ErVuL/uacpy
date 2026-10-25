@@ -448,7 +448,7 @@ class TestTwoSourceRayleighResolution:
     at Δθ = arcsin(λ/L) the Bartlett dip between the peaks is only
     ~0.9 dB; the peaks merge at 0.83·arcsin(λ/L). Deterministic
     R = a₁a₁ᴴ + a₂a₂ᴴ (no noise), so both numbers are exact properties of
-    the pattern (Rayleigh criterion = FNBW/2, Balanis §2.2)."""
+    the pattern (Rayleigh criterion = FNBW/2, Balanis §2.5)."""
 
     N, D = 16, LAM / 2.0
 
@@ -567,8 +567,8 @@ class TestIsotropicNoiseArrayGain:
 
 class TestShadingTapers:
     """The arrays.md §4 shading table, 32 elements at λ/2 (deterministic
-    patterns): Hann −31.5 dB peak sidelobe / 5.35° width / −1.90 dB gain,
-    Chebyshev-50 −50.0 dB / 4.90° / −1.54 dB. Hann's highest sidelobe
+    patterns): Hann −31.5 dB peak sidelobe / 5.33° width / −1.90 dB gain,
+    Chebyshev-50 −50.0 dB / 4.88° / −1.54 dB. Hann's highest sidelobe
     31.5 dB down and the Dolph–Chebyshev constant equiripple floor are the
     textbook window values (Abraham §4.10)."""
 
@@ -588,16 +588,16 @@ class TestShadingTapers:
 
     def test_hann_pattern_numbers(self):
         width, sll = self._width_and_sidelobe('hann')
-        # Measured 5.318° on the discrete 32-element pattern (the doc's
-        # figure grid rounds to 5.35°) and −31.47 dB.
-        assert width == pytest.approx(5.35, abs=0.05)
+        # Measured 5.318° on this 0.0025° scan (5.327° at the exact
+        # −3.01 dB; the doc rounds to 5.33°) and −31.47 dB.
+        assert width == pytest.approx(5.33, abs=0.02)
         assert sll == pytest.approx(-31.5, abs=0.1)
 
     def test_chebyshev_50_pattern_numbers(self):
         width, sll = self._width_and_sidelobe(('chebwin', 50))
-        # Measured 4.867° (doc 4.90°); the equiripple floor sits at the
-        # design level −50.0 dB by construction.
-        assert width == pytest.approx(4.90, abs=0.05)
+        # Measured 4.867° (4.875° at the exact −3.01 dB; doc 4.88°); the
+        # equiripple floor sits at the design level −50.0 dB by construction.
+        assert width == pytest.approx(4.88, abs=0.02)
         assert sll == pytest.approx(-50.0, abs=0.1)
 
     def test_hann_end_weights_are_exactly_zero(self):
@@ -660,6 +660,61 @@ class TestBeamformedFieldSNR:
         levelled = _snr(p[:, None], pos, grid, FREQ, 150.0, 40.0,
                         sound_speed=C)
         np.testing.assert_allclose(levelled - snr, 110.0, atol=1e-9)
+
+
+class TestBeamformFieldTakesAField:
+    """A complex pressure Field goes in whole: its depth axis holds the
+    elements, whatever its axis order, its other axes are the grid with
+    their coordinates, and a band's frequency axis goes last — the same
+    beams as the array spelled out by hand."""
+
+    @staticmethod
+    def _field(axes, shape, band=None):
+        from uacpy.core.results import Field
+        rng = np.random.default_rng(11)
+        data = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
+        coords = {}
+        for name, n in zip(axes, shape):
+            coords[name] = {'depth': _array()[:n] + 10.0,
+                            'range': np.linspace(1000.0, 3000.0, n),
+                            'frequency': band}[name]
+        return Field(data=data, coords=coords), data
+
+    def test_a_narrowband_field_in_any_axis_order(self):
+        ang = np.linspace(-30.0, 30.0, 13)
+        field, data = self._field(('range', 'depth'), (5, 16))
+        pos = np.asarray(field.coords['depth'])
+        got = beamform_field(field, pos, ang, 200.0, sound_speed=C)
+        want = beamform_field(data.T, pos, ang, 200.0, sound_speed=C,
+                              grid_coords={'range': field.coords['range']})
+        np.testing.assert_array_equal(got.response, want.response)
+        np.testing.assert_array_equal(got.grid_coords['range'],
+                                      field.coords['range'])
+
+    def test_a_band_keeps_its_frequency_axis_last(self):
+        band = np.linspace(150.0, 250.0, 9)
+        ang = np.linspace(-30.0, 30.0, 13)
+        field, data = self._field(('frequency', 'depth', 'range'), (9, 16, 3),
+                                  band)
+        pos = np.asarray(field.coords['depth'])
+        got = beamform_field(field, pos, ang, band, sound_speed=C)
+        want = beamform_field(np.transpose(data, (1, 2, 0)), pos, ang, band,
+                              sound_speed=C)
+        np.testing.assert_array_equal(got.response, want.response)
+        with pytest.raises(ConfigurationError, match='must be the same'):
+            beamform_field(field, pos, ang, band[:-1], sound_speed=C)
+
+    def test_a_field_with_no_phase_or_no_depth_axis_is_refused(self):
+        from uacpy.core.results import Field
+        field, data = self._field(('depth', 'range'), (16, 3))
+        pos = np.asarray(field.coords['depth'])
+        tl = Field(data=np.abs(data), coords=field.coords)
+        with pytest.raises(ConfigurationError, match='a beam sums complex'):
+            beamform_field(tl, pos, [0.0], 200.0)
+        line = Field(data=data[:, 0], coords={'range': np.linspace(
+            0.0, 15.0, 16)})
+        with pytest.raises(ConfigurationError, match='vertical array'):
+            beamform_field(line, pos, [0.0], 200.0)
 
 
 class TestBeamformFieldGoesBroadband:
@@ -760,9 +815,9 @@ class TestBeamformedFieldDrawsItsBeam:
         assert x[np.argmax(y)] == pytest.approx(12.0, abs=0.6)
         plt.close(fig)
 
-    def test_normalize_false_keeps_the_absolute_level(self):
+    def test_no_reference_keeps_the_absolute_level(self):
         beams = self._beams()
-        fig, ax = beams.plot(normalize=False)
+        fig, ax = beams.plot(reference=None)
         _, y = ax.get_lines()[0].get_data()
         np.testing.assert_allclose(y, 10.0 * np.log10(beams.power))
         plt.close(fig)
@@ -1135,6 +1190,18 @@ class TestMatchedReplicaGainIsTheWhiteNoiseCeiling:
              + 1j * rng.standard_normal((16, 40)))      # a multi-mode arrival
         scan = beamform_field(p, pos, ang, FREQ, sound_speed=C).array_gain()
         assert np.all(scan <= matched_replica_gain(p) + 1e-9)
+
+
+def test_independent_beams_takes_the_sound_speed_by_keyword():
+    """As ``beamform_field``: ``sound_speed`` is a keyword, so a fourth
+    positional value is refused rather than read as a speed."""
+    from uacpy.acoustic_signal import independent_beams
+    z = np.arange(16) * 0.5
+    angles = np.linspace(-45.0, 45.0, 91)
+    with pytest.raises(TypeError, match='positional argument'):
+        independent_beams(z, angles, 1500.0, 1500.0)
+    assert independent_beams(z, angles, 1500.0, sound_speed=1500.0) == (
+        independent_beams(z, angles, 1500.0))
 
 
 class TestIndependentBeamsCountsOrthogonalLooks:

@@ -326,7 +326,7 @@ class TestEveryPlotMethodSpellsTheAxesArgumentAx:
         plt.close(fig)
 
     def test_the_pair_has_one_keyword(self):
-        """``ax`` is the one keyword for the pair (H10); ``axes=`` is not
+        """``ax`` is the one keyword for the pair; ``axes=`` is not
         another name for it, and falls through to matplotlib's own ``axes``
         artist property, which refuses it."""
         field = self._broadband()

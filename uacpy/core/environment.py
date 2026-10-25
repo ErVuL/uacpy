@@ -256,7 +256,8 @@ _RESOLVED_DEFAULT: Any = None
 # The constructor keeps the input types the Parameters section documents; the
 # field annotations state what each attribute holds once built.
 @carrier(eq=False, repr=False, init_annotations=dict(
-    bathymetry=Union[float, List[Tuple[float, float]], np.ndarray],
+    bathymetry=Union[float, List[Tuple[float, float]], np.ndarray,
+                     Bathymetry],
     ssp=Optional[Union[
         float, int,
         List[Tuple[float, float]],
@@ -295,12 +296,13 @@ class Environment(DeepCopyMixin, CarrierExport):
 
     Parameters
     ----------
-    bathymetry : float or array-like
-        Either a scalar water depth in metres (flat bottom), or a
-        range-dependent bathymetry as ``[(range, depth), …]``.
+    bathymetry : float, array-like or Bathymetry
+        Either a scalar water depth in metres (flat bottom), a
+        range-dependent bathymetry as ``[(range, depth), …]``, or a
+        :class:`Bathymetry` (copied).
         The maximum depth in this argument defines the water column
         extent; ``env.depth`` exposes it as a read-only property.
-    ssp : scalar (m/s), list of (depth, c_m_s) pairs, or SoundSpeedProfile, optional
+    ssp : scalar (m/s), list of (depth, sound_speed) pairs, or SoundSpeedProfile, optional
         Sound-speed profile.
 
         * Scalar — isovelocity at the given speed.
@@ -319,11 +321,16 @@ class Environment(DeepCopyMixin, CarrierExport):
     bottom : Bottom, SeabedColumn, BoundaryProperties, float, or str, optional
         Seabed. Coerced to a :class:`Bottom`: a scalar is a half-space sound
         speed (``bottom=1800``), a string is a material preset
-        (``bottom='sand'``), and a ``BoundaryProperties`` / ``SeabedColumn`` /
-        ``Bottom`` is copied into one. Default is a generic fluid half-space
+        (``bottom='sand'``, elastic as
+        :meth:`BoundaryProperties.from_preset` builds it; :meth:`without_shear`
+        gives its fluid copy), and a ``BoundaryProperties`` /
+        ``SeabedColumn`` / ``Bottom`` is copied into one. Default is a
+        generic fluid half-space
         (``sound_speed=1600`` m/s, ``density=1.5`` g/cm³,
-        ``attenuation=0.5`` dB/wavelength; uacpy guidance, matching no
-        preset and no published case). For a perfectly reflecting bottom,
+        ``attenuation=0.5`` dB/wavelength: the seabed of Jensen's 1984
+        downslope wedge, Etter §5.3.3.2, whose density *ratio* 1.5 is
+        stored as an absolute 1.5 g/cm³; it matches no preset). For a
+        perfectly reflecting bottom,
         pass ``BoundaryProperties(acoustic_type='rigid')``.
     surface : Surface, BoundaryProperties, or list, optional
         Top boundary. Coerced to a :class:`Surface`: a single
@@ -357,8 +364,8 @@ class Environment(DeepCopyMixin, CarrierExport):
         ratios — the RAM codes and BOUNCE — receive each seabed density
         divided by it. Default ``None`` is
         :data:`~uacpy.core.constants.DEFAULT_WATER_DENSITY` (1.027);
-        ``uacpy.acoustics.density(T, S)`` (g/cm³) gives the value for a
-        measured column. Seabed densities stay absolute g/cm³ (Hamilton's
+        ``uacpy.acoustics.density(T, S)`` (g/cm³) gives the value of one
+        T/S point. Seabed densities stay absolute g/cm³ (Hamilton's
         tables), so the impedance contrast the engines see is ρ_b/ρ_w
         rather than ρ_b/1 — 2.7 % less, a few tenths of a dB per bottom
         bounce. Pass ``water_density=1.0`` to reproduce a textbook
@@ -436,7 +443,8 @@ class Environment(DeepCopyMixin, CarrierExport):
         # ``__init__`` is ``@carrier``'s, with the same parameters.
         def __init__(
             self,
-            bathymetry: Union[float, List[Tuple[float, float]], np.ndarray],
+            bathymetry: Union[float, List[Tuple[float, float]], np.ndarray,
+                              Bathymetry],
             ssp: Optional[Union[
                 float, int, List[Tuple[float, float]], np.ndarray,
                 SoundSpeedProfile,
@@ -721,6 +729,34 @@ class Environment(DeepCopyMixin, CarrierExport):
             or self.bottom.is_range_dependent
             or self.surface.is_range_dependent
         )
+
+    def without_shear(self) -> 'Environment':
+        """A copy of this environment with no shear anywhere: every shear
+        speed and shear attenuation set to 0 — in each seabed column's layers
+        and half-space, and in the surface (an elastic sea-ice cover becomes
+        a fluid one) — with the compressional speeds, densities and
+        attenuations kept. This environment is not changed.
+
+        The fluid counterpart of an elastic environment, at run time:
+        ``Environment(bottom='limestone')`` keeps the preset's shear
+        (:meth:`BoundaryProperties.from_preset`), and
+        ``env.without_shear()`` is the same seabed as a fluid, the
+        comparison that shows what the shear changes on one engine. At load
+        time the same choice is ``from_preset(name, elastic=False)``.
+        """
+        env = self.copy()
+        media = [*(layer for column in env.bottom.columns
+                   for layer in column.layers),
+                 *(column.halfspace for column in env.bottom.columns),
+                 *env.surface.nodes]
+        for medium in media:
+            # A medium without shear is left as it is: a parameter-free
+            # boundary (rigid, vacuum) refuses a shear_speed it is given,
+            # zero included.
+            if medium.shear_speed or medium.shear_attenuation:
+                medium.shear_speed = 0.0
+                medium.shear_attenuation = 0.0
+        return env
 
     def __repr__(self) -> str:
         surface = self.surface

@@ -115,12 +115,11 @@ def shallow_water():
 def deep_water():
     """5000 m Munk profile, 50 Hz — the deep-sound-channel case."""
     import uacpy
-    from uacpy.core.ssp import SoundSpeedProfile
 
     env = uacpy.Environment(
         name='Deep water (Munk)',
         bathymetry=5000.0,
-        ssp=SoundSpeedProfile.from_munk(5000.0),
+        ssp=uacpy.SoundSpeedProfile.from_munk(5000.0),
         bottom=uacpy.BoundaryProperties(
             acoustic_type='half-space',
             sound_speed=1600.0, density=1.8, attenuation=0.2,
@@ -157,7 +156,9 @@ def sloping_shelf():
 
 
 def layered_elastic():
-    """Sand over a granite basement — the elastic case Bounce/OASES need."""
+    """Sand over a granite basement, built fluid (``elastic=False``: the
+    presets' shear dropped) — the shared layered scenario the model pages
+    set beside the same stack with its shear kept."""
     import uacpy
 
     env = uacpy.Environment(
@@ -165,7 +166,7 @@ def layered_elastic():
         bathymetry=100.0,
         ssp=[(0.0, 1500.0), (100.0, 1490.0)],
         bottom=uacpy.SeabedColumn.from_presets(
-            layers=[('sand', 8.0)], halfspace='granite',
+            layers=[('sand', 8.0)], halfspace='granite', elastic=False,
         ),
     )
     source = uacpy.Source(depths=25.0, frequencies=200.0)

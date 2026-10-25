@@ -60,8 +60,9 @@ class ChannelRegime(FieldsRepr, CarrierExport):
     ``frequency_selective`` is
     ``signal_bandwidth > coherence_bandwidth``:
     the symbol band spans more than one fade of the channel, so the symbols
-    overlap their neighbours (``isi_symbols`` of them, the rms delay spread
-    in symbol periods) and a flat gain cannot describe the link.
+    overlap their neighbours and a flat gain cannot describe the link.
+    ``isi_symbols`` is the rms delay spread in symbol periods, a width: an
+    equaliser spans the whole response, not ``isi_symbols`` symbols.
 
     On the export protocol: ``to_dict`` / ``from_dict`` through the
     constructor, ``to_xarray`` / ``to_netcdf`` with the fields as JSON.
@@ -104,7 +105,8 @@ def _profile(delays, powers, who):
 
 
 def rms_delay_spread(delays, powers) -> float:
-    """Energy-weighted spread of a power delay profile, in seconds.
+    """Energy-weighted spread of a power delay profile ``(delays, powers)``,
+    in seconds.
 
     The second central moment of the profile: delays weighted by ``powers``,
     about their weighted mean. It measures how much the arrival pattern
@@ -157,7 +159,8 @@ def _rms_delay_spread(delays, powers, *,
 
 
 def energy_support(delays, powers, fraction: float = 0.999) -> float:
-    """Delay span holding ``fraction`` of a profile's energy, in seconds.
+    """Delay span holding ``fraction`` of the energy of a power delay
+    profile ``(delays, powers)``, in seconds.
 
     Measured from the first arrival to the one by which ``fraction`` of the
     energy has arrived. It answers the question a synthesis window asks —
@@ -266,9 +269,12 @@ def _fold_notice(delays, powers, record: float, *, who: str, remediation: str,
 def synthesis_band(delays, powers, *, bandwidth: float, fc: float,
                    output_duration: Optional[float] = None,
                    energy_fraction: Optional[float] = None,
-                   margin: Optional[float] = None) -> np.ndarray:
+                   margin: Optional[float] = None,
+                   t_start: Optional[str] = None,
+                   reduction_speed: Optional[float] = None,
+                   ranges=None) -> np.ndarray:
     """Frequency grid wide enough to synthesise a power delay profile
-    un-aliased.
+    ``(delays, powers)`` un-aliased.
 
     A record built by an inverse FFT is ``1/df`` long, so the frequency
     spacing — not the bandwidth — decides how much multipath the trace can
@@ -303,6 +309,24 @@ def synthesis_band(delays, powers, *, bandwidth: float, fc: float,
         (``dtau·df < 0.5``, ``docs/theory/broadband_products.md``), and
         enough samples across the band. Not used when ``output_duration``
         is given: a given one then gets a ``FallbackWarning``.
+    t_start : {None, 'reduced'}, optional
+        Which record the band is for. ``None``: one record every arrival
+        shares, so the window holds the delays as given. ``'reduced'``:
+        each range its own record on the reduced time ``t − |r|/c`` (Jensen
+        et al., *Computational Ocean Acoustics*, sect. 8.2.1.3, eq. 8.15,
+        the "running" time window): the window holds each delay reduced to
+        ``τ − |r|/c`` from the reduced time 0 on, and the record also the
+        lead the running window opens before ``|r|/c``, so across a range
+        grid it holds the dispersion, not the travel time across the
+        section.
+    reduction_speed : float, optional
+        The ``c`` (m/s) of ``t_start='reduced'``, required there: the speed
+        the synthesised field is reduced by (its ``Field.reduction_speed``).
+        A path faster than ``c`` arrives before its range's record opens.
+    ranges : array_like, optional
+        The receiver range (m) of each delay, required with
+        ``t_start='reduced'``. With ``t_start=None`` a ``reduction_speed``
+        or ``ranges`` given is not used, with a ``FallbackWarning``.
 
     Returns
     -------
@@ -325,15 +349,31 @@ def synthesis_band(delays, powers, *, bandwidth: float, fc: float,
         fc=fc,
         output_duration=output_duration,
         energy_fraction=energy_fraction,
-        margin=margin)
+        margin=margin,
+        t_start=t_start,
+        reduction_speed=reduction_speed,
+        ranges=ranges)
 
 
 def _synthesis_band(delays, powers, *, bandwidth: float, fc: float,
                    output_duration: Optional[float] = None,
                    energy_fraction: Optional[float] = None,
                    margin: Optional[float] = None,
+                   t_start: Optional[str] = None,
+                   reduction_speed: Optional[float] = None,
+                   ranges=None,
                    who: str = "synthesis_band") -> np.ndarray:
-    """:func:`synthesis_band` reporting its refusals as ``who``."""
+    """:func:`synthesis_band` reporting its refusals as ``who``.
+
+    With ``t_start='reduced'`` the delays are reduced to ``τ − |r|/c``
+    (:func:`_reduced_delays`), the delays of a record that runs with range
+    (Jensen et al., *Computational Ocean Acoustics*, sect. 8.2.1.3,
+    eq. 8.15), whose start is the reduced time 0 less the lead
+    :func:`~uacpy.acoustic_signal._synthesis.record_lead` places before
+    it. The derived window then spans from that anchor and the record also
+    holds the lead."""
+    delays, running_window = _reduced_delays(delays, t_start,
+                                             reduction_speed, ranges, who)
     bandwidth = float(bandwidth)
     require_positive(bandwidth, f"{who} bandwidth", hint="Hz")
     fc = float(fc)
@@ -374,8 +414,12 @@ def _synthesis_band(delays, powers, *, bandwidth: float, fc: float,
                 f"is the aliasing this function exists to prevent. Pass "
                 f"margin >= 1 (1.2 leaves the last arrival inside the "
                 f"window off the final sample).")
+        anchored = (np.append(np.asarray(delays, dtype=float).ravel(), 0.0)
+                    if running_window else delays)
         support = _energy_support(
-            delays, powers,
+            anchored,
+            np.append(np.asarray(powers, dtype=float).ravel(), 0.0)
+            if running_window else powers,
             0.999 if energy_fraction is None else energy_fraction, who=who)
         if not np.isfinite(support):
             raise ConfigurationError(
@@ -383,15 +427,23 @@ def _synthesis_band(delays, powers, *, bandwidth: float, fc: float,
                 "non-finite delay or amplitude, so the span they occupy "
                 "is undefined and no window can be derived from them. "
                 "Pass output_duration= (s) to state one.")
+        span = margin * support
+        if running_window:
+            span = _running_record(span, bandwidth)
         # A single arrival spans no time, and a grid still needs two
         # points to define a spacing: fall back to the shortest record
         # that holds it.
-        record = max(margin * support, 1.0 / bandwidth)
+        record = max(span, 1.0 / bandwidth)
     delays = np.asarray(delays, dtype=float).ravel()
     if delays.size >= 2 and np.all(np.isfinite(delays)):
+        start = None
         span = float(delays.max() - delays.min())
+        if running_window:
+            from uacpy.acoustic_signal._synthesis import record_lead
+            start = -record_lead(record, bandwidth)
+            span = _running_record(float(delays.max()), bandwidth)
         notice = _fold_notice(
-            delays, powers, record, who=who,
+            delays, powers, record, who=who, first=start,
             remediation=(f"Pass energy_fraction=1.0 (or output_duration="
                          f"{span:g}) to hold "
                     f"every arrival, or drop the tail arrivals before "
@@ -402,6 +454,69 @@ def _synthesis_band(delays, powers, *, bandwidth: float, fc: float,
     n_freq = max(int(np.ceil(bandwidth * record)) + 1, 2)
     return np.linspace(fc - bandwidth / 2.0,
                        fc + bandwidth / 2.0, n_freq)
+
+
+def _reduced_delays(delays, t_start, reduction_speed, ranges, who: str):
+    """``(delays, running_window)`` of :func:`synthesis_band`'s ``t_start``:
+    the delays as given for ``None`` (one shared record; a
+    ``reduction_speed`` or ``ranges`` given then is not used and said so),
+    ``τ − |r|/c`` for ``'reduced'``, which needs the speed and one range per
+    delay. Another ``t_start`` is refused."""
+    if t_start is None:
+        unused = ([] if reduction_speed is None
+                  else [f"reduction_speed={reduction_speed!r}"])
+        if ranges is not None:
+            unused.append("ranges=")
+        if unused:
+            several = len(unused) > 1
+            warnings.warn(
+                f"{who}: {' and '.join(unused)} "
+                f"{'are' if several else 'is'} for t_start='reduced', and "
+                f"t_start=None budgets one shared record, which no speed "
+                f"reduces, so {'they are' if several else 'it is'} not "
+                f"used.",
+                FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
+        return delays, False
+    if t_start != 'reduced':
+        raise ConfigurationError(
+            f"{who}: t_start must be None (one shared record) or "
+            f"'reduced' (each range its own record on the reduced time); "
+            f"got {t_start!r}.")
+    if reduction_speed is None:
+        raise ConfigurationError(
+            f"{who}: t_start='reduced' budgets the records on the reduced "
+            f"time t − |r|/c and needs that c.",
+            remediation="Pass reduction_speed= (m/s): the speed the "
+                        "synthesised field is reduced by (its "
+                        "Field.reduction_speed: the fastest speed its run "
+                        "stamps, for Bellhop the environment's fastest "
+                        "water sound speed).")
+    speed = require_positive_finite_scalar(reduction_speed, who,
+                                           "reduction_speed", " m/s")
+    tau = np.asarray(delays, dtype=float).ravel()
+    distance = (None if ranges is None
+                else np.abs(np.asarray(ranges, dtype=float).ravel()))
+    if distance is None or distance.shape != tau.shape:
+        raise ConfigurationError(
+            f"{who}: t_start='reduced' reduces each delay by its receiver "
+            f"range, and needs one range per delay ({tau.size}); got "
+            f"{'none' if distance is None else distance.size}.",
+            remediation="Pass ranges= (m), the receiver range of each "
+                        "arrival.")
+    return tau - distance / speed, True
+
+
+def _running_record(span: float, bandwidth: float) -> float:
+    """The least record ``T`` (s) of a running window that holds ``span``
+    seconds after its anchor. The record opens
+    :func:`~uacpy.acoustic_signal._synthesis.record_lead` before the
+    anchor — the larger of ``RECORD_LEAD_FRACTION·T`` and
+    ``RECORD_ONSET_BANDWIDTHS/bandwidth``, never more than ``T/2`` — so
+    ``T − lead(T) >= span`` takes the larger of the two forms below."""
+    from uacpy.acoustic_signal._synthesis import (RECORD_LEAD_FRACTION,
+                                                  RECORD_ONSET_BANDWIDTHS)
+    return max(span / (1.0 - RECORD_LEAD_FRACTION),
+               span + RECORD_ONSET_BANDWIDTHS / bandwidth)
 
 
 def _coherence_factor(convention, factor, *, who: str) -> float:
@@ -436,8 +551,9 @@ def coherence_bandwidth(delays, powers, *,
                         convention: Optional[str] = None,
                         factor=None) -> float:
     """Bandwidth over which a channel's transfer function stays correlated,
-    in Hz, as ``1 / (k * tau_rms)`` with ``tau_rms`` the
-    :func:`rms_delay_spread` of the profile.
+    in Hz, from its power delay profile ``(delays, powers)``, as
+    ``1 / (k * tau_rms)`` with ``tau_rms`` the :func:`rms_delay_spread` of
+    the profile.
 
     The default ``k = 1`` is the convention the underwater-acoustics
     sources state: "the inverse
@@ -480,7 +596,12 @@ def _coherence_bandwidth(delays, powers, *,
                         ) -> float:
     """:func:`coherence_bandwidth` reporting its refusals as ``who``."""
     k = _coherence_factor(convention, factor, who=who)
-    spread = _rms_delay_spread(delays, powers, who=who)
+    return _coherence_from_spread(_rms_delay_spread(delays, powers, who=who),
+                                  k)
+
+
+def _coherence_from_spread(spread: float, k: float) -> float:
+    """``1/(k·spread)``: NaN for an undefined spread, infinite for none."""
     if not np.isfinite(spread):
         return float('nan')
     if spread <= 0.0:
@@ -491,16 +612,16 @@ def _coherence_bandwidth(delays, powers, *,
 def channel_regime(delays, powers, symbol_rate: float, *,
                    convention: Optional[str] = None, factor=None,
                    rolloff: float = 0.0) -> ChannelRegime:
-    """Whether a modem at ``symbol_rate`` sees this profile as flat or
-    frequency-selective.
+    """Whether a modem at ``symbol_rate`` sees the power delay profile
+    ``(delays, powers)`` as flat or frequency-selective.
 
     Compares the signal bandwidth ``(1 + rolloff) * symbol_rate`` with
     :func:`coherence_bandwidth` under ``convention`` / ``factor``:
-    selective when the signal is the wider (Proakis, *Digital
-    Communications*, 4th ed., sect. 14.1.2; Stojanovic and Preisig 2009,
-    sect. II). ``isi_symbols`` is the rms delay spread in symbol periods,
-    the number of neighbours each symbol overlaps. The result records the
-    convention it was judged under (``factor=k`` is recorded as
+    selective when the signal is the wider (Proakis and Salehi, *Digital
+    Communications*, 5th ed., sect. 13.1-1 and 13.2; Stojanovic and
+    Preisig 2009, sect. II). ``isi_symbols`` is the rms delay spread in symbol periods,
+    a width rather than the span an equaliser has to cover. The result
+    records the convention it was judged under (``factor=k`` is recorded as
     ``'factor=k'``).
 
     Parameters
@@ -536,8 +657,8 @@ def _channel_regime(delays, powers, symbol_rate: float, *,
         raise ConfigurationError(
             f"{who}: rolloff must be in [0, 1]; got {rolloff!r}.")
     k = _coherence_factor(convention, factor, who=who)
-    coherence = _coherence_bandwidth(delays, powers, factor=k, who=who)
     spread = _rms_delay_spread(delays, powers, who=who)
+    coherence = _coherence_from_spread(spread, k)
     signal = (1.0 + rolloff) * symbol_rate
     return ChannelRegime(
         coherence_bandwidth=coherence,

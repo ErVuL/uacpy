@@ -3,7 +3,7 @@ constraints it applies, the seafloor and surface placement of the depth
 nodes, and the notices of what the grid cannot resolve."""
 
 import numpy as np
-from typing import Optional
+from typing import NamedTuple, Optional
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.models._notices import give_notice
 from uacpy.models._window import steep_path_clear_range, steep_path_cut
@@ -38,7 +38,7 @@ from uacpy.models.ram._stability import (
     rams_stability,
     resolve_rams_rotation_angle,
 )
-from uacpy.models._checks import speed_bounds
+from uacpy.models._checks import FLUID_SEABED_ROUTES, speed_bounds
 
 
 #: Depth samples per wavelength of the slowest medium at which the
@@ -99,7 +99,7 @@ SEAFLOOR_CELL_OFFSET = 0.25
 #: How far (a fraction of a cell, either way round the cell) the shallowest
 #: seafloor may sit from the quarter-cell placement
 #: :data:`SEAFLOOR_CELL_OFFSET` when mpiramS's grid takes a ``dz`` that
-#: divides a pinned ``zmax`` (``mpirams.dz_dividing_the_domain``). uacpy's
+#: divides a pinned ``zmax`` (``_mpirams.dz_dividing_the_domain``). uacpy's
 #: guidance, not a property of the binaries: they march the same seafloor
 #: for every depth inside one cell, and the tolerance is read off
 #: measurements — mpiramS
@@ -485,9 +485,11 @@ def tighten_rams_dr(env: 'Environment', freq: float, dr_opt: float,
     # (``:780-850``) applies ``Π(1+pd1·X)/(1+pd2·X)`` — a Crank-Nicolson
     # step in range of the rotated rational-linear square root
     # (Milinazzo, Zala & Brooke 1997), O(dr²) in truncation with real
-    # amplification ``|G| > 1`` on the propagating band (1.028 at the
-    # Lytaev dr of 2.46 λ on a 1500/1800 case, where the march diverges;
-    # 0.41 / 2.45 / 14.1 dB rms against krakenc at 0.2 / 0.6 / 1.8 λ).
+    # amplification ``|G| > 1`` on the propagating band (up to 1.37 per
+    # step at dr = 2.46 λ, order 8, 45°, ``pe_grid.rotated_cn_growth``;
+    # measured on the JKPS §4.10.1 guide at 100 Hz, 0.61 / 0.62 / 1.25 /
+    # 2.23 dB rms from Scooter at 0.2 / 0.6 / 1.8 / 2.46 λ — docs/models/
+    # ram.md §6 constraint 3 states the case).
     # So the Lytaev ``dr`` is not a valid step for this operator and two
     # constraints replace it, the tighter one winning:
     #   1. ``rams_dr_factor`` divides Lytaev's ``dr``;
@@ -525,7 +527,7 @@ def tighten_rams_dr(env: 'Environment', freq: float, dr_opt: float,
                     remediation="rams_rotation_angle_deg is a constructor knob (a "
                                 "float, or a callable f -> degrees across a "
                                 "band); see docs/models/ram.md §6 "
-                                "constraint 3.",
+                                f"constraint 3. {FLUID_SEABED_ROUTES}",
                 )
             give_notice(notices,
                 f"RAM:rams at f={freq:.1f} Hz: "
@@ -732,10 +734,28 @@ def put_the_ramsurf_surface_on_a_node(env: 'Environment',
     return dz_opt
 
 
+class GridSearch(NamedTuple):
+    """The accuracy ε and the aperture θ (°) one Lytaev search of
+    :func:`compute_grid_lytaev` met its ``(dr, dz)`` at, after any
+    relaxation (:func:`optimize_grid_relaxing`)."""
+    accuracy: float
+    angle_max_deg: float
+
+
+def loosest_search(searches) -> Optional[GridSearch]:
+    """The weakest guarantee of the searches that chose one grid's steps
+    (a band's ``dr`` and ``dz`` may come from two): the largest ε and the
+    narrowest θ; ``None`` when no search ran (both steps pinned)."""
+    if not searches:
+        return None
+    return GridSearch(max(s.accuracy for s in searches),
+                      min(s.angle_max_deg for s in searches))
+
+
 def grid_for_pinned_accuracy(
     env: 'Environment', freq: float,
     *, max_range: float, kind: str, warn_dz: bool = True,
-    zs: Optional[float] = None, notices=None, knobs, log
+    zs: Optional[float] = None, notices=None, searches=None, knobs, log
 ) -> 'tuple[float, float]':
     """``(dr, dz)`` of :func:`compute_grid_lytaev` when ``accuracy`` is
     pinned: the coarsest grid on the Lytaev (2023) ladders whose score
@@ -752,6 +772,7 @@ def grid_for_pinned_accuracy(
     and the source row — and the score falls as either step is refined. A
     grid past :data:`MAX_DEPTH_POINTS` is marched, with a notice of its
     cost. ``ConfigurationError`` when no candidate meets the ``accuracy``.
+    ``searches``, when a list, receives the search's :class:`GridSearch`.
     """
     c0_pe, c_min, c_max, c_min_all, c_max_all = band_speeds(
         env, knobs=knobs)
@@ -824,13 +845,15 @@ def grid_for_pinned_accuracy(
         f"dr={dr:.4g} m, dz={dz:.4g} m (predicted error {err:.2e}, "
         f"θ_max={theta:g}°{held_text})."
     )
+    if searches is not None:
+        searches.append(GridSearch(float(knobs.accuracy), float(theta)))
     return dr, dz
 
 
 def compute_grid_lytaev(
     env: 'Environment', freq: float,
     *, max_range: float, kind: str, warn_dz: bool = True,
-    zs: Optional[float] = None, notices=None, knobs, log
+    zs: Optional[float] = None, notices=None, searches=None, knobs, log
 ) -> 'tuple[float, float]':
     """Padé-error-based ``(dr, dz)`` selection following Lytaev
     (2023, https://doi.org/10.3390/jmse11030496).
@@ -878,12 +901,14 @@ def compute_grid_lytaev(
 
     All of the above is the default chooser, for an ``accuracy`` left
     unset. A pinned ``accuracy`` is met as given instead
-    (:func:`grid_for_pinned_accuracy`).
+    (:func:`grid_for_pinned_accuracy`). ``searches``, when a list,
+    receives the ε and θ the search met (:class:`GridSearch`), which the
+    run's record carries.
     """
     if knobs.accuracy_pinned:
         return grid_for_pinned_accuracy(
             env, freq, max_range=max_range, kind=kind, warn_dz=warn_dz,
-            zs=zs, notices=notices, knobs=knobs, log=log)
+            zs=zs, notices=notices, searches=searches, knobs=knobs, log=log)
     c0_pe, c_min, c_max, c_min_all, c_max_all = band_speeds(
         env, knobs=knobs)
 
@@ -1067,7 +1092,10 @@ def compute_grid_lytaev(
         f"ξ∈[{scores.xi_stab_min:.3f}, {scores.xi_min:.3f}); "
         f"c₀={c0_pe:.1f} m/s [{c0_origin}], ε={knobs.accuracy:.0e})."
     )
+    if searches is not None:
+        searches.append(GridSearch(float(eps_used), float(theta_used)))
     return dr_opt, dz_opt
+
 
 def dz_for_trapped_modes(dr, dz, score_kw):
     """The coarsest ``dz`` (to 1 %, three significant digits) at which
@@ -1241,7 +1269,11 @@ def warn_if_receivers_see_paths_steeper_than_the_band(
     (:func:`~uacpy.models.ram._domain.resolve_angle_max`) and the critical
     angle of the fastest medium against the fastest water — the band the
     grid is scored on. A steeper component is damped or garbled at the
-    marched ``dr`` rather than propagated, so the field there is wrong with
+    marched ``dr`` rather than propagated — the Padé approximant's precision
+    falls away from ξ = 0, and "a stable numerical scheme should suppress
+    the waves with wave numbers outside the desired segment" (Lytaev 2022,
+    *Rational interpolation of the one-way Helmholtz propagator*, §4.1,
+    §5.2) — so the field there is wrong with
     no sign of it in the result: on a 100 m sand channel at 200 Hz
     (source 25 m, receiver 60 m) RAM read 18, 10 and 20 dB from
     ``Scooter(c_high=1e9)`` at 5, 20 and 50 m. The geometry is the one
@@ -1264,16 +1296,22 @@ def warn_if_receivers_see_paths_steeper_than_the_band(
         return
     cut, steepest = reach
     clear = steep_path_clear_range(source.depths, receiver.depths, cut)
+    # Scooter solves one profile, so it is the remedy only where the
+    # environment is one.
+    scooter = ("" if env.is_range_dependent else
+               " For the closer receivers run Scooter, whose default c_high "
+               "integrates from k = 0.")
     give_notice(
         notices,
         f"RAM: the PE's angular band reaches {cut:.1f}° ({origin}), but "
         f"the closest receiver sees a direct or surface-reflected path at "
         f"{steepest:.1f}°. A component steeper than the band is damped or "
-        f"garbled at the marched range step rather than propagated, so the "
+        f"garbled at the marched range step rather than propagated (Lytaev "
+        f"2022, §5.2: a stable scheme suppresses the waves outside the "
+        f"desired segment), so the "
         f"near-range field can be wrong; from {clear} m on no direct or "
         f"surface-reflected "
-        f"path is steeper than the band. For the closer receivers run "
-        f"Scooter, whose default c_high integrates from k = 0.",
+        f"path is steeper than the band.{scooter}",
         NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
 
@@ -1305,7 +1343,7 @@ def warn_if_pinned_rams_dr_factor_is_unused(backend: str, *, notices=None,
     ``dr`` the caller pinned too (``knobs.dr_pinned``: not a model rebuilt
     from a run's record): it divides the automatic ``dr`` only
     (:func:`tighten_rams_dr`). Other backends' runs are named by
-    ``RAM._warn_on_mpirams_only_overrides``."""
+    ``RAM._note_settings_the_backend_ignores``."""
     if (backend == 'rams' and knobs.rams_dr_factor is not None
             and knobs.dr_pinned):
         give_notice(notices,
@@ -1426,7 +1464,7 @@ def ramsurf_surface_nodes(env, *, knobs):
     surface drops by zsrf at that range). So negate, then clamp wave crests
     (height > 0 → would imply zsrf < 0) to 0 — ramsurf only models surface
     depressions / ice keels, not crests above z=0. The clamp's notice is
-    :func:`collins.warn_if_ramsurf_crests`, recorded when stage 3 resolves the
+    :func:`_collins.warn_if_ramsurf_crests`, recorded when stage 3 resolves the
     launch; the deck writer re-reads these nodes without it."""
     if env.altimetry is None:
         raise ConfigurationError(
@@ -1452,7 +1490,7 @@ def anchored_at_the_origin(pairs):
     sample is at r > 0 is extrapolated backward along its opening slope,
     against the constant extension ``env.bathymetry`` / ``env.altimetry``
     evaluate and against the mpiramS deck, which
-    :func:`mpirams.prepare_bathymetry` anchors at the origin.
+    :func:`_mpirams.prepare_bathymetry` anchors at the origin.
     """
     pairs = list(pairs)
     if pairs and float(pairs[0][0]) > 0.0:

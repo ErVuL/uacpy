@@ -131,8 +131,9 @@ HEARING_GROUPS = {
 #: ``"VHF"`` NMFS's HF; :data:`HEARING_GROUPS`): Table 6 (``'non_impulsive'`` noise, weighted SEL) and Table 7
 #: (``'impulsive'`` noise, weighted SEL and unweighted ``'peak'`` SPL), as
 #: ``EXPOSURE_THRESHOLDS[group][kind][onset][metric]`` in dB. SEL is re
-#: 1 µPa²·s and peak re 1 µPa under water; the in-air groups ``'PCA'`` and
-#: ``'OCA'`` are re (20 µPa)²·s and re 20 µPa. A SEL is compared after the
+#: 1 µPa²·s and peak re 1 µPa² under water (Southall et al. 2019 write the
+#: peak re 1 µPa: the same number); the in-air groups ``'PCA'`` and
+#: ``'OCA'`` are re (20 µPa)²·s and re (20 µPa)². A SEL is compared after the
 #: group's own weighting (``weighting=group``); a peak with none. Their
 #: rules: non-impulsive PTS = TTS + 20 dB; impulsive PTS = TTS + 15 dB
 #: (SEL) and + 6 dB (peak).

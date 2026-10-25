@@ -63,7 +63,8 @@ class TestSourceBeamPatternRoundTrip:
         angles = np.array([-90.0, -30.0, 0.0, 30.0, 90.0])
         levels = np.array([-20.0, -6.0, 0.0, -6.0, -20.0])
         path = tmp_path / 'beam.sbp'
-        write_source_beam_pattern(path, angles, levels)
+        # The writer's level column is named as the reader's record names it.
+        write_source_beam_pattern(path, angles_deg=angles, levels_dB=levels)
         back = read_source_beam_pattern(path)
         assert np.allclose(back.angles_deg, angles)
         assert np.allclose(back.levels_dB, levels)
@@ -71,7 +72,7 @@ class TestSourceBeamPatternRoundTrip:
     def test_the_table_record_exports_its_levels_on_the_angle_axis(
             self, tmp_path):
         """The record names its columns and units: ``values()`` is the dB
-        levels, ``to_xarray`` puts them on ``angle`` in degrees, the table
+        levels, ``to_xarray`` puts them on ``angle_deg`` in degrees, the table
         is one row per angle, and ``to_dict`` / ``from_dict`` rebuild it."""
         from uacpy.io import BeamPatternTable
         from uacpy.io.refl_io import (
@@ -87,9 +88,9 @@ class TestSourceBeamPatternRoundTrip:
         assert np.array_equal(back.angles_deg, table.angles_deg)
         pytest.importorskip('xarray')
         ds = table.to_xarray()
-        assert ds['levels_dB'].dims == ('angle',)
+        assert ds['levels_dB'].dims == ('angle_deg',)
         assert ds['levels_dB'].attrs['units'] == 'dB'
-        assert ds['angle'].attrs['units'] == 'deg'
+        assert ds['angle_deg'].attrs['units'] == 'deg'
         pytest.importorskip('pandas')
         assert table.to_dataframe().shape == (3, 2)
 
@@ -553,8 +554,35 @@ class TestTheReaderReturnsTheReflectionResult:
         assert back.phase_reference == table.phase_reference
         assert back.frequencies is None
         frame = back.to_dataframe()
-        assert list(frame.columns) == ['angle', 'magnitude', 'phase']
-        assert frame['angle'].tolist() == [0.0, 30.0, 60.0, 90.0]
+        assert list(frame.columns) == ['angle_deg', 'magnitude', 'phase']
+        assert frame['angle_deg'].tolist() == [0.0, 30.0, 60.0, 90.0]
+
+    def test_a_phase_through_pi_is_written_unwrapped(self, tmp_path):
+        """The engines interpolate the phase column linearly and assume it
+        unwrapped (misc/RefCoef.f90:118-119, :163-167), so the phase taken
+        from a complex R crossing ±π is written without the 2π step, and
+        the coefficient it states is the same."""
+        from uacpy.io.refl_io import write_reflection_coefficient
+        theta = np.linspace(40.0, 60.0, 21)
+        phase = np.linspace(2.5, 3.8, 21)      # through +π, rad
+        R = 0.8 * np.exp(1j * phase)
+        path = tmp_path / 'wrap.brc'
+        write_reflection_coefficient(path, theta, R)
+        rows = np.loadtxt(path, skiprows=1)
+        assert np.abs(np.diff(rows[:, 2])).max() < 180.0
+        np.testing.assert_allclose(np.radians(rows[:, 2]), phase, atol=1e-6)
+        np.testing.assert_allclose(
+            rows[:, 1] * np.exp(1j * np.radians(rows[:, 2])), R, atol=1e-6)
+
+    def test_a_given_phase_column_is_written_as_given(self, tmp_path):
+        from uacpy.io.refl_io import write_reflection_coefficient
+        theta = np.array([0.0, 10.0, 20.0])
+        given = np.column_stack([[0.9, 0.8, 0.7], [3.0, -3.0, 3.0]])
+        path = tmp_path / 'given.brc'
+        write_reflection_coefficient(path, theta, given)
+        rows = np.loadtxt(path, skiprows=1)
+        np.testing.assert_allclose(np.radians(rows[:, 2]), given[:, 1],
+                                   atol=1e-6)
 
     def test_a_negative_magnitude_is_a_format_error_naming_the_file(
             self, tmp_path):

@@ -49,6 +49,12 @@ from uacpy.core._validate import (
 #: a band edge computed in floating point may miss by rounding.
 BAND_EDGE_RTOL = 1e-12
 
+#: Hz. The exposure functions refuse a ``sample_rate`` below this as a
+#: sample interval passed for the rate: ``1/fs`` read as a rate puts the
+#: level ``20·log10(fs)`` high (93.6 dB at 48 kHz). The bound is uacpy
+#: guidance.
+_MIN_EXPOSURE_SAMPLE_RATE = 1.0
+
 __all__ = [
     'BAND_EDGE_RTOL',
     'pressure_from_recording', 'recording_from_pressure',
@@ -358,13 +364,13 @@ def spl(x: np.ndarray, ref: float = REFERENCE_PRESSURE_WATER,
     Examples
     --------
     A 100 µPa-rms white signal — 1e-4 Pa — sits at ``20*log10(100) = 40`` dB
-    re 1 µPa; the seed makes the sampling scatter around that reproducible.
+    re 1 µPa²; the seed makes the sampling scatter around that reproducible.
 
     >>> rng = np.random.default_rng(0)
     >>> pressure_signal = rng.standard_normal(1000) * 100e-6
     >>> spl_dB = spl(pressure_signal)
-    >>> print(f"SPL: {spl_dB:.2f} dB re 1 µPa")
-    SPL: 39.81 dB re 1 µPa
+    >>> print(f"SPL: {spl_dB:.2f} dB re 1 µPa²")
+    SPL: 39.81 dB re 1 µPa²
 
     The ratio ``mean(x²) / ref²`` is floored at ``floor`` (default
     ``PRESSURE_FLOOR**2``) before the log, so a silent (all-zero) signal
@@ -592,7 +598,7 @@ def _exposure_rate(sample_rate, who):
     passed by mistake."""
     fs = require_positive_finite_scalar(sample_rate, who, "sample_rate",
                                         " Hz")
-    if fs < 1.0:
+    if fs < _MIN_EXPOSURE_SAMPLE_RATE:
         raise ConfigurationError(
             f"{who}: sample_rate={fs:g} Hz reads as a sample "
             f"INTERVAL; the argument is the rate.",
@@ -637,7 +643,8 @@ def cumulative_sound_exposure_level(pressure, sample_rate: float,
     ref : float, optional
         Reference pressure (default 1 µPa in water).
     step : float, default 1.0
-        Seconds between curve values; the last step may be partial.
+        Seconds between curve values; the last step may be partial. The
+        1 s default is uacpy guidance (a reporting resolution).
     reset : float, optional
         Accumulation period in seconds, a whole number of ``step``.
     weighting : str, callable or (array_like, array_like), optional
@@ -817,7 +824,7 @@ def track_exposure(sel_dB, ranges, positions, *, closest_approach,
     sel_dB : array_like
         Single-event SEL (dB re 1 µPa²·s) along ``axis``, one value per
         range; any other axes (depth, …) are carried through. With
-        ``event_duration``, the received level (dB re 1 µPa) the source
+        ``event_duration``, the received level (dB re 1 µPa²) the source
         holds over each event instead.
     ranges : array_like
         The strictly increasing horizontal ranges (m) of ``sel_dB``.
@@ -1188,7 +1195,7 @@ def band_level(level_density_dB, frequencies, freq_min=None,
 
 
 def received_level_dB(source_level_dB, tl_dB):
-    """Received level ``SL - TL`` (dB re 1 µPa), keeping the no-energy
+    """Received level ``SL - TL`` (dB re 1 µPa²), keeping the no-energy
     marker.
 
     The propagation term of the sonar equation: a transmission loss is
@@ -1202,7 +1209,7 @@ def received_level_dB(source_level_dB, tl_dB):
     Parameters
     ----------
     source_level_dB : float or array_like
-        Source level, dB re 1 µPa at 1 m.
+        Source level, dB re 1 µPa² m².
     tl_dB : float or array_like
         Transmission loss, dB re 1 m; broadcast against the source level.
 

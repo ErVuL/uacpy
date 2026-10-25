@@ -10,9 +10,11 @@ from typing import NamedTuple, Optional
 from uacpy.core.environment import Bottom, BoundaryProperties, Environment
 from uacpy.core.run_settings import RunMode
 from uacpy.core.surface import Surface
+from uacpy.io.at_codes import writes_alpha_per_ssp_row
 from uacpy.models.base import PropagationModel, StageInputs
 from uacpy.models.bellhop._plan import launch_source
 from uacpy.core.exceptions import FallbackWarning, NumericsWarning
+from uacpy.models._band import BAND_MODES
 from uacpy.models._notices import message_notice
 
 
@@ -62,7 +64,7 @@ def bounce_route_notices(env, mode, fc, bounce_origin, *, model_name):
     every bin reuses the one reflection table computed at ``fc``, and a
     layered bottom routed there by ``auto_bounce`` (``bounce_origin``)."""
     notices = []
-    if (mode in (RunMode.BROADBAND, RunMode.TIME_SERIES)
+    if (mode in BAND_MODES
             and env.bottom.is_layered):
         # BOUNCE tabulates R(theta) at the one frequency it is
         # handed (fc). A layer stack's R(theta) changes with
@@ -112,14 +114,18 @@ def bounce_producer(knobs: _BounceKnobs, *, verbose, user_collapse,
 
 
 def bounce_view(env):
-    """``env`` as BOUNCE is handed it: without its surface and
-    altimetry, which BOUNCE never reads — its deck omits the water
-    column and puts the water's seafloor sound speed in the top
-    half-space (``oalib_writer.write_bounce_input_file``) — so it has
-    nothing of them to drop."""
+    """``env`` as BOUNCE is handed it: without its surface, its altimetry
+    and an absorption law the water rows carry
+    (:func:`~uacpy.io.at_codes.writes_alpha_per_ssp_row`), which BOUNCE
+    never reads — its deck omits the water column and puts the water's
+    seafloor sound speed in the top half-space
+    (``oalib_writer.write_bounce_input_file``) — so it has nothing of them
+    to drop; Bellhop's own deck carries the water's absorption."""
     view = env.copy()
     view.altimetry = None
     view.surface = Surface.coerce(None)
+    if writes_alpha_per_ssp_row(view.absorption):
+        view.absorption = None
     return view
 
 
@@ -129,7 +135,7 @@ def resolve_bounce_settings(env, source, receiver, *, producer,
     the stages 1-3 of ``producer`` (the
     :class:`~uacpy.models.bounce.Bounce` of the route) for its
     REFLECTION mode on :func:`bounce_view`, and the notices of Bounce's
-    projection, which the calling model's
+    projection and settings, which the calling model's
     :meth:`~uacpy.models.base.PropagationModel._announce_engine_settings`
     says once per call.
 
@@ -155,6 +161,8 @@ def resolve_bounce_settings(env, source, receiver, *, producer,
                         f"trace keeps the {what} as given.", FallbackWarning))
     notices.extend(message_notice(n, FallbackWarning)
                    for n in projection_notices)
+    # Bounce's own settings notices (a c_low above the water speed, say).
+    notices.extend(settings.engine.notices)
     return settings, notices
 
 

@@ -118,8 +118,8 @@ def ber_theory(scheme, ebn0_dB):
     forms (same text; they match this package's own demodulators in
     simulation, pinned in the tests):
 
-    * ``'dbpsk'`` — binary DPSK with differential detection
-      (:func:`dpsk_modulate` / :func:`dpsk_demodulate`, ``M=2``):
+    * ``'dpsk2'`` — binary DPSK with differential detection
+      (:func:`dpsk_modulate` / :func:`dpsk_demodulate` with ``'dpsk2'``):
       ``P_b = exp(-Eb/N0) / 2`` (sect. 4.5-5, Differential PSK).
     * ``'bfsk'`` — orthogonal binary FSK with non-coherent (tone-energy)
       detection (:func:`fsk_modulate` / :func:`fsk_demodulate` with two
@@ -130,7 +130,7 @@ def ber_theory(scheme, ebn0_dB):
     Parameters
     ----------
     scheme : str
-        A scheme of :data:`SCHEMES`, or ``'dbpsk'`` / ``'bfsk'``.
+        A scheme of :data:`SCHEMES`, or ``'dpsk2'`` / ``'bfsk'``.
     ebn0_dB : float or array_like
         Energy per bit over the noise density, in dB.
     """
@@ -138,7 +138,7 @@ def ber_theory(scheme, ebn0_dB):
     s = scheme.lower()
     if s in ("bpsk", "qpsk"):
         return _q(np.sqrt(2.0 * ebn0))
-    if s == "dbpsk":
+    if s == "dpsk2":
         return 0.5 * np.exp(-ebn0)
     if s == "bfsk":
         return 0.5 * np.exp(-0.5 * ebn0)
@@ -149,7 +149,7 @@ def ber_theory(scheme, ebn0_dB):
             return (2.0 / k) * _q(np.sqrt(2.0 * k * ebn0) * np.sin(np.pi / M))
         c = 4.0 / k * (1.0 - 1.0 / np.sqrt(M))
         return c * _q(np.sqrt(3.0 * k / (M - 1.0) * ebn0))
-    valid = (*SCHEMES, "dbpsk", "bfsk")
+    valid = (*SCHEMES, "dpsk2", "bfsk")
     raise ConfigurationError(
         f"ber_theory: unsupported scheme {scheme!r}; valid: {', '.join(valid)}.")
 

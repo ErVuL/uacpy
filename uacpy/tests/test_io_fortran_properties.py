@@ -25,7 +25,7 @@ import pytest
 from uacpy.core.exceptions import UACPYError
 from uacpy.core.exceptions import FileFormatError
 import io as _io
-from uacpy.models.ram import grid as ram_grid
+from uacpy.models.ram import _grid as ram_grid
 
 
 # ---------------------------------------------------------------------------
@@ -132,7 +132,7 @@ class TestFortranFloatSpellings:
     lettered form; the only divergence is the letterless 3-digit exponent."""
 
     def test_every_generated_spelling_parses_to_the_exact_value(self):
-        from uacpy.io._fortran_helpers import fortran_float
+        from uacpy.io._fortran_records import fortran_float
         rng = np.random.default_rng(0x5EED01)
         for _ in range(400):
             text, value = _spell_float(rng)
@@ -160,7 +160,7 @@ class TestFortranFloatSpellings:
         toolbox produced at its own request whenever a sample fell below
         ~1e-99. gfortran's list-directed READ takes the form at any exponent
         width; the sign is what marks it."""
-        from uacpy.io._fortran_helpers import fortran_float
+        from uacpy.io._fortran_records import fortran_float
         assert fortran_float(text) == value
 
     @pytest.mark.parametrize('text', [
@@ -169,7 +169,7 @@ class TestFortranFloatSpellings:
     def test_a_signed_tail_does_not_make_junk_parseable(self, text):
         """The letterless branch is a last resort, not a loosening: anything
         gfortran itself rejects still raises."""
-        from uacpy.io._fortran_helpers import fortran_float
+        from uacpy.io._fortran_records import fortran_float
         with pytest.raises(ValueError,
                            match='could not convert string to float'):
             fortran_float(text)
@@ -197,7 +197,7 @@ class TestListDirectedRecovery:
     exactly N values from ANY legal layout of those N values."""
 
     def test_count_records(self):
-        from uacpy.io._fortran_helpers import list_directed_int
+        from uacpy.io._fortran_records import list_directed_int
         rng = np.random.default_rng(0x5EED02)
         tails = ['', ',', ' ,', '\t! M', '   ! npts', ',   ! count',
                  '  NUMBER OF ELEMENTS', ' 42 17', ', 3, 4', '  words']
@@ -208,7 +208,7 @@ class TestListDirectedRecovery:
             assert list_directed_int(rec) == n, rec
 
     def test_any_legal_layout_recovers_the_exact_values(self):
-        from uacpy.io._fortran_helpers import read_list_directed_values
+        from uacpy.io._fortran_records import read_list_directed_values
         rng = np.random.default_rng(0x5EED03)
         for _ in range(30):
             n = int(rng.integers(1, 30))
@@ -234,7 +234,7 @@ class TestListDirectedSlashAndCommentTolerance:
 
     @staticmethod
     def _read(text, n):
-        from uacpy.io._fortran_helpers import read_list_directed_values
+        from uacpy.io._fortran_records import read_list_directed_values
         return read_list_directed_values(io.StringIO(text), n, 'vals', 'gen')
 
     def test_a_trailing_slash_on_a_satisfied_record_is_accepted(self):
@@ -357,7 +357,7 @@ class TestWriterReaderRoundTrips:
 
     def test_ramin_seafloor_node_survives_the_deck(self, tmp_path):
         """The invariant the dz bug violated: with ``dz`` from
-        ``ram.grid.snap_dz_to_seafloor(h, n)`` and both ``h`` and ``dz``
+        ``ram._grid.snap_dz_to_seafloor(h, n)`` and both ``h`` and ``dz``
         round-tripped through write_ram_in's %.12g deck, the binaries'
         seafloor node (``iz = int(1 + zb/dz)`` at ramgeo1.5.f:133 and
         ramsurf1.5.f:118, ``iz = z/dz`` at rams0.5.f:135) must land at
@@ -406,7 +406,7 @@ class TestWriterReaderRoundTrips:
         does not round-trip so kindly: the deck writes ``%.12g`` and the
         binaries divide the *read-back* depth by the *read-back* ``dz``, so
         both spellings of each have to clear ``n``.
-        ``ram.grid.snap_dz_to_seafloor`` is what guarantees it, by lowering
+        ``ram._grid.snap_dz_to_seafloor`` is what guarantees it, by lowering
         ``dz`` until every spelling pair does.
         """
         h, n = 36.56550087062047, 2000
@@ -533,7 +533,7 @@ class TestTextReaderTotality:
         both raise ``FileFormatError`` from ``read_vector``'s finite guard
         instead of returning non-finite axis values."""
         from uacpy.core.exceptions import FileFormatError
-        from uacpy.io._fortran_helpers import read_vector
+        from uacpy.io._fortran_records import read_vector
         p = tmp_path / 'v.txt'
         for deck in ('5\n0.0 1e999 /\n', '3\n0.0 NaN 2.0\n'):
             p.write_text(deck)
@@ -572,7 +572,7 @@ class TestTextReaderTotality:
         in any deck the Acoustics Toolbox ships — ``10001`` then
         ``0.0 500.0 /`` — three orders of magnitude below the ceiling.
         """
-        from uacpy.io._fortran_helpers import read_vector
+        from uacpy.io._fortran_records import read_vector
         p = tmp_path / 'v.txt'
         p.write_text('10001\n0.0 500.0 /\n')
         with p.open() as fh:
@@ -591,7 +591,7 @@ class TestTypedFormatErrorWrapsParseErrorsOnly:
 
     def test_code_bugs_surface_unwrapped(self, tmp_path):
         from uacpy.core.exceptions import FileFormatError
-        from uacpy.io._fortran_helpers import typed_format_error
+        from uacpy.io._fortran_records import typed_format_error
 
         p = tmp_path / 'wellformed.dat'
         p.write_text('3\n0.0 100.0\n')
@@ -608,7 +608,7 @@ class TestTypedFormatErrorWrapsParseErrorsOnly:
 
     def test_parse_errors_from_the_same_reader_stay_wrapped(self, tmp_path):
         from uacpy.core.exceptions import FileFormatError
-        from uacpy.io._fortran_helpers import typed_format_error
+        from uacpy.io._fortran_records import typed_format_error
 
         p = tmp_path / 'wellformed.dat'
         p.write_text('3\n0.0 100.0\n')
@@ -704,7 +704,7 @@ class TestBinaryReaderTotality:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# io/_fortran_helpers.py — record framing and list-directed parsing boundaries
+# io/_fortran_records.py — record framing and list-directed parsing boundaries
 # ─────────────────────────────────────────────────────────────────────────────
 
 
@@ -714,12 +714,12 @@ class TestBoundCountsBoundary:
     densest legal file and must pass."""
 
     def test_product_exactly_at_capacity_is_accepted(self):
-        from uacpy.io._fortran_helpers import _bound_counts
+        from uacpy.io._fortran_records import _bound_counts
         # 64 bytes at 8 bytes/item -> at most 8 items; 2 x 4 = 8 exactly.
         _bound_counts('f.bin', 64, 8, n_rcv=2, n_freq=4)
 
     def test_product_one_past_capacity_is_rejected(self):
-        from uacpy.io._fortran_helpers import _bound_counts
+        from uacpy.io._fortran_records import _bound_counts
         with pytest.raises(FileFormatError, match="implausible"):
             _bound_counts('f.bin', 64, 8, n_rcv=3, n_freq=3)
 
@@ -729,12 +729,12 @@ class TestTakeTokensExhaustsTheStream:
     for one more is a truncation."""
 
     def test_consuming_the_whole_stream_succeeds(self):
-        from uacpy.io._fortran_helpers import take_tokens
+        from uacpy.io._fortran_records import take_tokens
         vals, cursor = take_tokens(['1.0', '2.0'], 0, 2, 'amps', 'x.rts')
         assert vals == ['1.0', '2.0'] and cursor == 2
 
     def test_one_past_the_stream_raises(self):
-        from uacpy.io._fortran_helpers import take_tokens
+        from uacpy.io._fortran_records import take_tokens
         with pytest.raises(FileFormatError, match="token stream ended"):
             take_tokens(['1.0', '2.0'], 0, 3, 'amps', 'x.rts')
 
@@ -745,11 +745,11 @@ class TestStripFortranQuotes:
     bare."""
 
     def test_quoted_title_with_trailing_comment(self):
-        from uacpy.io._fortran_helpers import strip_fortran_quotes
+        from uacpy.io._fortran_records import strip_fortran_quotes
         assert strip_fortran_quotes("'PEKERIS' ! title\n") == 'PEKERIS'
 
     def test_empty_quoted_string_is_empty(self):
-        from uacpy.io._fortran_helpers import strip_fortran_quotes
+        from uacpy.io._fortran_records import strip_fortran_quotes
         assert strip_fortran_quotes("''\n") == ''
 
 
@@ -760,13 +760,13 @@ class TestFortranRecordFraming:
 
     def test_zero_length_record_is_valid(self):
         import struct
-        from uacpy.io._fortran_helpers import read_fortran_record
+        from uacpy.io._fortran_records import read_fortran_record
         f = _io.BytesIO(struct.pack('<i', 0) + struct.pack('<i', 0))
         assert read_fortran_record(f, raw=True) == b''
 
     def test_length_at_the_cap_reads_rather_than_rejects(self):
         import struct
-        from uacpy.io._fortran_helpers import read_fortran_record
+        from uacpy.io._fortran_records import read_fortran_record
         # A marker of exactly 2**28 is within the cap: the reader proceeds
         # and then reports the truncated payload, not an unreasonable length.
         f = _io.BytesIO(struct.pack('<i', 1 << 28) + b'xyz')
@@ -775,7 +775,7 @@ class TestFortranRecordFraming:
 
     def test_length_past_the_cap_is_rejected_before_reading(self):
         import struct
-        from uacpy.io._fortran_helpers import read_fortran_record
+        from uacpy.io._fortran_records import read_fortran_record
         f = _io.BytesIO(struct.pack('<i', (1 << 28) + 1) + b'xyz')
         with pytest.raises(FileFormatError, match="Unreasonable"):
             read_fortran_record(f, raw=True)
@@ -788,25 +788,25 @@ class TestDetectEndianResolution:
     warning only for big-endian files."""
 
     def test_marker_implausible_both_ways_raises(self):
-        from uacpy.io._fortran_helpers import detect_endian
+        from uacpy.io._fortran_records import detect_endian
         # little: 0x10000080 >= 2**28; big: 0x80000010 < 0 — no valid order.
         with pytest.raises(FileFormatError, match="cannot resolve"):
             detect_endian(b'\x80\x00\x00\x10')
 
     def test_a_probe_shorter_than_one_marker_is_refused(self):
-        from uacpy.io._fortran_helpers import detect_endian
+        from uacpy.io._fortran_records import detect_endian
         with pytest.raises(FileFormatError, match='need 4 bytes'):
             detect_endian(b'\x00\x01\x02')
 
     def test_palindromic_marker_prefers_little_endian(self):
-        from uacpy.io._fortran_helpers import detect_endian
+        from uacpy.io._fortran_records import detect_endian
         # Reads as 65792 in both orders; the documented tie-break is '<'.
         assert detect_endian(b'\x00\x01\x01\x00') == '<'
 
     def test_warns_for_big_endian_only(self):
         import struct
         import warnings as _w
-        import uacpy.io._fortran_helpers as fh
+        import uacpy.io._fortran_records as fh
         emitted = fh._ENDIAN_WARN_EMITTED
         try:
             fh._ENDIAN_WARN_EMITTED = False
@@ -825,14 +825,14 @@ class TestReadVectorGeneratesAtMinimumLength:
     Nx >= 3 — including Nx = 3 itself, the shortest generatable vector."""
 
     def test_two_value_shorthand_at_nx_3(self):
-        from uacpy.io._fortran_helpers import read_vector
+        from uacpy.io._fortran_records import read_vector
         x, nx = read_vector(_io.StringIO("3\n0 100 /\n"))
         assert nx == 3
         np.testing.assert_allclose(x, [0.0, 50.0, 100.0])
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# io/_fortran_helpers.py — endian probe values, raw records, SubTab replicate
+# io/_fortran_records.py — endian probe values, raw records, SubTab replicate
 # ─────────────────────────────────────────────────────────────────────────────
 
 
@@ -841,7 +841,7 @@ class TestBoundCountsUnitItemBytes:
     file size itself, not half of it."""
 
     def test_byte_sized_items_fill_the_file(self):
-        from uacpy.io._fortran_helpers import _bound_counts
+        from uacpy.io._fortran_records import _bound_counts
         _bound_counts('f.bin', 64, 1, n=64)
 
 
@@ -851,12 +851,12 @@ class TestDetectEndianUnitMarkers:
 
     def test_little_endian_one_is_little(self):
         import struct
-        from uacpy.io._fortran_helpers import detect_endian
+        from uacpy.io._fortran_records import detect_endian
         assert detect_endian(struct.pack('<i', 1)) == '<'
 
     def test_big_endian_one_is_big(self):
         import struct
-        import uacpy.io._fortran_helpers as fh
+        import uacpy.io._fortran_records as fh
         emitted = fh._ENDIAN_WARN_EMITTED
         try:
             fh._ENDIAN_WARN_EMITTED = False
@@ -894,7 +894,7 @@ class TestDirectAccessByteOrderIsConfirmedByTheHeader:
 
     @pytest.mark.parametrize('order', ['<', '>'])
     def test_the_order_whose_counts_fit_is_kept(self, tmp_path, order):
-        import uacpy.io._fortran_helpers as fh
+        import uacpy.io._fortran_records as fh
         emitted = fh._ENDIAN_WARN_EMITTED
         try:
             fh._ENDIAN_WARN_EMITTED = True
@@ -907,7 +907,7 @@ class TestDirectAccessByteOrderIsConfirmedByTheHeader:
             fh._ENDIAN_WARN_EMITTED = emitted
 
     def test_without_counts_the_smaller_reading_wins(self, tmp_path):
-        import uacpy.io._fortran_helpers as fh
+        import uacpy.io._fortran_records as fh
         emitted = fh._ENDIAN_WARN_EMITTED
         try:
             fh._ENDIAN_WARN_EMITTED = True
@@ -924,7 +924,7 @@ class TestEndianWarningFiresOnce:
     def test_second_detect_is_silent(self):
         import struct
         import warnings as _w
-        import uacpy.io._fortran_helpers as fh
+        import uacpy.io._fortran_records as fh
         emitted = fh._ENDIAN_WARN_EMITTED
         try:
             fh._ENDIAN_WARN_EMITTED = False
@@ -943,7 +943,7 @@ class TestRawRecordIgnoresFmt:
 
     def test_raw_with_fmt_returns_bytes(self):
         import struct
-        from uacpy.io._fortran_helpers import read_fortran_record
+        from uacpy.io._fortran_records import read_fortran_record
         payload = struct.pack('<i', 7)
         f = _io.BytesIO(struct.pack('<i', 4) + payload + struct.pack('<i', 4))
         assert read_fortran_record(f, fmt='i', raw=True) == payload
@@ -954,21 +954,64 @@ class TestReadVectorReplicateBranch:
     the vector with that value — including at Nx = 3 exactly."""
 
     def test_single_value_replicates_at_nx_3(self):
-        from uacpy.io._fortran_helpers import read_vector
+        from uacpy.io._fortran_records import read_vector
         x, nx = read_vector(_io.StringIO("3\n5.0 /\n"))
         assert nx == 3
         np.testing.assert_allclose(x, [5.0, 5.0, 5.0])
 
 
-class TestReadVectorEmptyCount:
-    """``Nx <= 0`` returns immediately without consuming further records."""
+class TestReadVectorRefusesANonPositiveCount:
+    """``Nx <= 0`` is refused, as AT's ``ReadVector`` stops on it."""
 
-    def test_stream_position_is_preserved(self):
-        from uacpy.io._fortran_helpers import read_vector
-        f = _io.StringIO("0\nNEXT RECORD\n")
-        x, nx = read_vector(f)
-        assert nx == 0 and len(x) == 0
-        assert f.readline().strip() == "NEXT RECORD"
+    @pytest.mark.parametrize('count', ['0', '-3'])
+    def test_a_non_positive_count_is_refused_as_readvector_refuses_it(
+            self, count, tmp_path):
+        """ReadVector stops on Nx <= 0 ('Number of … must be positive',
+        misc/SourceReceiverPositions.f90:212), so the reader refuses it
+        rather than return an empty axis; a count of one reads."""
+        from uacpy.core.exceptions import FileFormatError
+        from uacpy.io._fortran_records import read_vector
+        p = tmp_path / 'v.txt'
+        p.write_text(f'{count}\n100.0 /\n')
+        with p.open() as fh, pytest.raises(
+                FileFormatError, match=f'the source depth count is {count}'):
+            read_vector(fh, 'source depth')
+        p.write_text('1\n100.0 /\n')
+        with p.open() as fh:
+            x, nx = read_vector(fh)
+        assert nx == 1 and x.tolist() == [100.0]
+
+    @pytest.mark.parametrize('deck, vector', [
+        ("'t'\n'RA'\n9\n0\n", 'profile ranges'),
+        ("'t'\n'RA'\n9\n1\n0.0 /\n0\n", 'receiver ranges'),
+        ("'t'\n'RA'\n9\n1\n0.0 /\n1\n1.0 /\n0\n", 'source depths'),
+        ("'t'\n'RA'\n9\n1\n0.0 /\n1\n1.0 /\n1\n50.0 /\n0\n",
+         'receiver depths'),
+        ("'t'\n'RA'\n9\n1\n0.0 /\n1\n1.0 /\n1\n50.0 /\n1\n50.0 /\n0\n",
+         'receiver range offsets')])
+    def test_read_flp_names_the_vector_as_field_exe_names_it(
+            self, deck, vector, tmp_path):
+        from uacpy.core.exceptions import FileFormatError
+        from uacpy.io.oalib_reader import read_flp
+        p = tmp_path / 'f.flp'
+        p.write_text(deck)
+        with pytest.raises(FileFormatError,
+                           match=f'the {vector} count is 0; ReadVector'):
+            read_flp(p)
+
+    def test_a_3d_boundary_states_bellhop3ds_own_reading_of_the_count(
+            self, tmp_path):
+        """BELLHOP3D reads the 3-D grid's counts itself, unchecked
+        (bdry3DMod.f90:261, :276), not through ReadVector."""
+        from uacpy.core.exceptions import FileFormatError
+        from uacpy.io.bathy_io import read_boundary_3d
+        p = tmp_path / 'g.bty'
+        p.write_text("'R'\n0\n0.0 1.0 /\n")
+        with pytest.raises(FileFormatError,
+                           match='the x boundary point count is 0') as err:
+            read_boundary_3d(p)
+        text = str(err.value)
+        assert 'bdry3DMod.f90:261' in text and 'ReadVector' not in text
 
 
 class TestReadVectorFortranSemantics:
@@ -978,7 +1021,7 @@ class TestReadVectorFortranSemantics:
     @staticmethod
     def _read(text):
         import io as _io
-        from uacpy.io._fortran_helpers import read_vector
+        from uacpy.io._fortran_records import read_vector
         return read_vector(_io.StringIO(text))
 
     def test_explicit_vector_wrapped_across_records(self):
@@ -1042,7 +1085,7 @@ class TestReadVectorRepeatCounts:
     @staticmethod
     def _read(text):
         import io as _io
-        from uacpy.io._fortran_helpers import read_vector
+        from uacpy.io._fortran_records import read_vector
         return read_vector(_io.StringIO(text))
 
     def test_repeat_counts_expand_in_a_vector_record(self):
@@ -1051,14 +1094,14 @@ class TestReadVectorRepeatCounts:
         assert np.allclose(x, [0.0, 0.0, 1.5, 1.5, 1.5])
 
     def test_a_repeat_count_at_the_ceiling_expands_lazily(self):
-        from uacpy.io._fortran_helpers import (
+        from uacpy.io._fortran_records import (
             _MAX_REPEAT_EXPANSION, expand_repeat_counts)
         first = next(expand_repeat_counts([f"{_MAX_REPEAT_EXPANSION}*0.25"]))
         assert first == "0.25"
 
     def test_a_repeat_count_over_the_ceiling_is_a_typed_error(self):
         from uacpy.core.exceptions import FileFormatError
-        from uacpy.io._fortran_helpers import (
+        from uacpy.io._fortran_records import (
             _MAX_REPEAT_EXPANSION, expand_repeat_counts)
         with pytest.raises(FileFormatError,
                            match="ceiling on one record's repeat groups"):
@@ -1077,7 +1120,7 @@ class TestSplitFortranTokensKeepsLiteralsWhole:
 
     @staticmethod
     def _split(line):
-        from uacpy.io._fortran_helpers import split_fortran_tokens
+        from uacpy.io._fortran_records import split_fortran_tokens
         return split_fortran_tokens(line)
 
     def test_a_quoted_item_holding_blanks_is_one_token(self):
@@ -1109,7 +1152,7 @@ class TestSplitFortranTokensKeepsLiteralsWhole:
     def test_the_result_undelimits_through_strip_fortran_quotes(self):
         """The two helpers compose: split into items, then undelimit the
         CHARACTER one, honouring the doubled-quote escape."""
-        from uacpy.io._fortran_helpers import strip_fortran_quotes
+        from uacpy.io._fortran_records import strip_fortran_quotes
         tokens = self._split("0.0 1.0 'It''s a mode file'")
         assert strip_fortran_quotes(tokens[2]) == "It's a mode file"
 
@@ -1117,29 +1160,41 @@ class TestSplitFortranTokensKeepsLiteralsWhole:
 class TestStripFortranQuotesDecodesDoubledApostrophes:
 
     def test_doubled_apostrophe_reads_as_one_apostrophe(self):
-        from uacpy.io._fortran_helpers import strip_fortran_quotes
+        from uacpy.io._fortran_records import strip_fortran_quotes
         assert strip_fortran_quotes("'It''s a title'") == "It's a title"
 
     def test_doubled_apostrophe_does_not_end_the_literal(self):
-        from uacpy.io._fortran_helpers import strip_fortran_quotes
+        from uacpy.io._fortran_records import strip_fortran_quotes
         assert strip_fortran_quotes("'a''b' ! comment") == "a'b"
 
     def test_literal_holding_only_an_escaped_apostrophe(self):
-        from uacpy.io._fortran_helpers import strip_fortran_quotes
+        from uacpy.io._fortran_records import strip_fortran_quotes
         assert strip_fortran_quotes("''''") == "'"
 
     def test_empty_literal_returns_empty_string(self):
-        from uacpy.io._fortran_helpers import strip_fortran_quotes
+        from uacpy.io._fortran_records import strip_fortran_quotes
         assert strip_fortran_quotes("''") == ''
 
     def test_plain_literal_returns_its_contents(self):
-        from uacpy.io._fortran_helpers import strip_fortran_quotes
+        from uacpy.io._fortran_records import strip_fortran_quotes
         assert strip_fortran_quotes("'CVW'  ! options") == 'CVW'
 
     def test_unquoted_line_falls_back_to_comment_stripping(self):
-        from uacpy.io._fortran_helpers import strip_fortran_quotes
+        from uacpy.io._fortran_records import strip_fortran_quotes
         assert strip_fortran_quotes('CVW ! options') == 'CVW'
 
+    @pytest.mark.parametrize('line, text', [
+        ('"PEKERIS" ! title', 'PEKERIS'),
+        ('"say ""hi"""', 'say "hi"'),
+        ('"It\'s"', "It's"),
+        ("'a \"quoted\" word'", 'a "quoted" word')])
+    def test_a_double_quoted_literal_reads_as_a_list_directed_read_does(
+            self, line, text):
+        # A list-directed READ takes "…" as it takes '…' (the token splitter
+        # already does); the other kind of quote inside is plain text.
+        from uacpy.io._fortran_records import strip_fortran_quotes
+        assert strip_fortran_quotes(line) == text
+
     def test_unclosed_literal_falls_back_to_comment_stripping(self):
-        from uacpy.io._fortran_helpers import strip_fortran_quotes
+        from uacpy.io._fortran_records import strip_fortran_quotes
         assert strip_fortran_quotes("'unclosed") == "'unclosed"

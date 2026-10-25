@@ -4,7 +4,7 @@ Four sound-speed equations over temperature, salinity and depth — Mackenzie
 1981 (:func:`sound_speed_mackenzie`), UNESCO/Chen-Millero
 (:func:`sound_speed_unesco`), Del Grosso 1974 (:func:`sound_speed_delgrosso`)
 and TEOS-10 (:func:`sound_speed_teos10`) — plus :func:`density` (Fofonoff
-IES-80) and :func:`doppler`, which reads a frequency shift off one of them.
+IES-80) and :func:`doppler_shifted_frequency`, which reads a frequency shift off one of them.
 :func:`depth_to_pressure_dbar` / :func:`pressure_dbar_to_depth` convert the
 depth axis, and :func:`insitu_from_potential` turns an ocean model's potential
 temperature into the in-situ temperature the equations take (UNESCO 44).
@@ -47,7 +47,8 @@ from typing import Union, Optional
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.exceptions import (
     ConfigurationError, FallbackWarning, ValidityWarning)
-from uacpy.core._validate import canonical_choice, water_property
+from uacpy.core._validate import (canonical_choice, water_point_values,
+                                  water_property)
 from uacpy.core.constants import (
     DEFAULT_SOUND_SPEED, REFERENCE_DEPTH, REFERENCE_SALINITY,
     REFERENCE_TEMPERATURE, STANDARD_GRAVITY)
@@ -58,7 +59,7 @@ _DBAR_PER_KGF_CM2 = STANDARD_GRAVITY
 __all__ = [
     'sound_speed_mackenzie', 'sound_speed_unesco', 'sound_speed_delgrosso',
     'sound_speed_teos10', 'sound_speed_at_depth', 'depth_to_pressure_dbar',
-    'pressure_dbar_to_depth', 'insitu_from_potential', 'density', 'doppler',
+    'pressure_dbar_to_depth', 'insitu_from_potential', 'density', 'doppler_shifted_frequency',
     'REFERENCE_LATITUDE', 'DEFAULT_SOUND_SPEED_FORMULA',
     'SOUND_SPEED_FORMULAS', 'canonical_formula',
 ]
@@ -78,6 +79,8 @@ def sound_speed_mackenzie(
     salinity: Union[float, np.ndarray] = REFERENCE_SALINITY,
     *,
     depth: Optional[Union[float, np.ndarray]] = None,
+    pressure_dbar: Optional[Union[float, np.ndarray]] = None,
+    latitude: Optional[float] = None,
 ) -> Union[float, np.ndarray]:
     """
     Calculate speed of sound in water using Mackenzie (1981) formula.
@@ -89,16 +92,26 @@ def sound_speed_mackenzie(
         reference sea water, ``constants.REFERENCE_TEMPERATURE``); see
         the water-property rule below.
     salinity : float or ndarray, optional
-        Salinity in parts per thousand (ppt) (default: 35)
+        Practical Salinity (PSU) (default: 35)
     depth : float or ndarray, optional
         Depth in meters (default: ``None``, the surface, 0 m)
+    pressure_dbar : float or ndarray, optional (keyword)
+        Pressure [dbar] the equation is evaluated at, for pressure-native
+        data such as an Argo cast: Mackenzie's formula is stated in depth, so
+        it is converted to depth with :func:`pressure_dbar_to_depth`
+        (Leroy & Parthiot's standard ocean) at ``latitude``. Pass ``depth``
+        or ``pressure_dbar``, not both.
+    latitude : float, optional (keyword)
+        Latitude [deg] of the pressure -> depth conversion; ``None``
+        (default) takes ``REFERENCE_LATITUDE`` (45°). Beside ``depth`` it is
+        not used, and a ``FallbackWarning`` says so.
 
     Returns
     -------
     float or ndarray
         Sound speed in m/s, evaluated point by point: the shape of
-        ``depth`` (and of an array of water, which has it); a float when
-        every input is a single value.
+        ``depth`` / ``pressure_dbar`` (and of an array of water, which has
+        it); a float when every input is a single value.
 
     Examples
     --------
@@ -133,10 +146,25 @@ def sound_speed_mackenzie(
     Mackenzie, K. V. (1981). "Nine-term equation for sound speed in the oceans".
     The Journal of the Acoustical Society of America, 70(3), 807-812.
     """
+    who = 'sound_speed_mackenzie'
+    if depth is not None and pressure_dbar is not None:
+        raise ConfigurationError(
+            f"{who}: pass depth= (m) or pressure_dbar= (dbar), not both.")
+    if latitude is not None and pressure_dbar is None:
+        _warnings.warn(
+            f"{who}: latitude={latitude!r} is not used: it converts "
+            f"pressure_dbar= to depth, and no pressure_dbar= was given.",
+            FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
+    at, at_name = ((depth, 'depth') if pressure_dbar is None
+                   else (pressure_dbar, 'pressure_dbar'))
     temperature = _sequence_as_array(water_property(
-        temperature, depth, name='temperature', who='sound_speed_mackenzie'))
+        temperature, at, name='temperature', who=who, at_name=at_name))
     salinity = _sequence_as_array(water_property(
-        salinity, depth, name='salinity', who='sound_speed_mackenzie'))
+        salinity, at, name='salinity', who=who, at_name=at_name))
+    if pressure_dbar is not None:
+        depth = pressure_dbar_to_depth(
+            pressure_dbar,
+            REFERENCE_LATITUDE if latitude is None else float(latitude))
     depth = _sequence_as_array(REFERENCE_DEPTH if depth is None else depth)
     if np.any(np.asarray(temperature) < -2) or np.any(np.asarray(temperature) > 30):
         _warnings.warn(
@@ -164,7 +192,7 @@ def sound_speed_mackenzie(
     )
     c += 1.340 * (salinity - 35) + 1.630e-2 * depth + 1.675e-7 * depth**2
     c += -1.025e-2 * temperature * (salinity - 35) - 7.139e-13 * temperature * depth**3
-    return c
+    return float(c) if np.ndim(c) == 0 else c
 
 
 def _water_at_pressure(temperature, salinity, depth, pressure_dbar,
@@ -631,10 +659,11 @@ def sound_speed_teos10(temperature=REFERENCE_TEMPERATURE,
     sound-speed data (manual appendix O, Table O.1; rms 0.035 m/s) and so
     reproduces Del Grosso (1974) to within a few cm/s over the ocean, while
     the uncorrected Chen–Millero polynomial of :func:`sound_speed_unesco`
-    carries a pressure-dependent bias of about +0.6 m/s below 3000 dbar
-    (APL-UW TR 9407, "Chen-Millero-Li Equation"; Etter §2, citing Dushaw et
-    al. 1993). Choose this equation when the profile must agree with a
-    TEOS-10-based oceanographic tool or with travel-time work.
+    carries pressure-dependent biases of about 0.6 m/s (APL-UW TR 9407
+    §I.A.1, "Chen-Millero-Li Equation"), over-predicting at great depths
+    (Etter §2.3.1, citing Dushaw et al. 1993). Choose this equation when the
+    profile must agree with a TEOS-10-based oceanographic tool or with
+    travel-time work.
 
     Valid over the manual's §2.6 range: ``S_A ∈ [0, 42] g/kg`` (``S ∈
     [0, 41.80]`` on the Practical scale), ``t ∈ [−6, 40] °C`` and
@@ -845,7 +874,8 @@ def _shift_adiabatically(salinity, temp, pres_from, pres_to):
     return t + (xk - 2.0 * q) / 6.0
 
 
-def insitu_from_potential(*, salinity, theta, pressure_dbar) -> np.ndarray:
+def insitu_from_potential(*, salinity, potential_temperature,
+                          pressure_dbar) -> np.ndarray:
     """Potential temperature (°C, referenced to the surface) → in-situ °C.
 
     Ocean models report ``thetao``, the temperature a parcel *would* have if
@@ -858,7 +888,7 @@ def insitu_from_potential(*, salinity, theta, pressure_dbar) -> np.ndarray:
     S=34.7 the in-situ excess and the sound-speed error it costs are
 
     ======  ==========  =======  ==============
-    depth   theta (°C)  ΔT (°C)  Δc (m/s)
+    depth   θ (°C)      ΔT (°C)  Δc (m/s)
     ======  ==========  =======  ==============
     2000 m         2.5    0.149  +0.64
     5000 m         1.5    0.462  +1.97
@@ -869,14 +899,14 @@ def insitu_from_potential(*, salinity, theta, pressure_dbar) -> np.ndarray:
     are unaffected — WOA23's ``t_an`` and Argo's ``TEMP`` are already in-situ.
 
     Temperatures are ITS-90 in and out. UNESCO 44's adiabatic-gradient and
-    potential-temperature routines are stated on IPTS-68, so ``theta`` is
-    scaled by Saunders' 1.00024 on the way in and the result back, as
+    potential-temperature routines are stated on IPTS-68, so
+    ``potential_temperature`` is scaled by Saunders' 1.00024 on the way in and the result back, as
     :func:`sound_speed_unesco` scales its argument (up to 3e-4 °C over the
     oceanic range).
 
     Keyword-only: every other seawater function here takes temperature first,
-    and a positional ``(theta, salinity, …)`` call read as ``(salinity,
-    theta, …)`` would return 36.1 °C for a 2 °C parcel with nothing to flag
+    and a positional ``(potential_temperature, salinity, …)`` call read as
+    ``(salinity, potential_temperature, …)`` would return 36.1 °C for a 2 °C parcel with nothing to flag
     it.
 
     Parameters
@@ -885,8 +915,8 @@ def insitu_from_potential(*, salinity, theta, pressure_dbar) -> np.ndarray:
         Practical salinity (PSS-78). Conserved by the adiabatic shift. A
         scalar, or an array of ``pressure_dbar``'s shape (the water-property
         rule; no broadcasting).
-    theta : array_like
-        Potential temperature (°C), referenced to 0 dbar; a scalar, or an
+    potential_temperature : array_like
+        Potential temperature θ (°C), referenced to 0 dbar; a scalar, or an
         array of ``pressure_dbar``'s shape.
     pressure_dbar : array_like
         In-situ pressure (dbar), as :func:`depth_to_pressure_dbar` returns.
@@ -900,13 +930,15 @@ def insitu_from_potential(*, salinity, theta, pressure_dbar) -> np.ndarray:
     # value per pressure; any other shape, pairs on depths included, is
     # refused rather than broadcast against pressure_dbar.
     who = 'insitu_from_potential'
-    theta = water_property(theta, pressure_dbar, name='theta', who=who,
-                           at_name='pressure_dbar')
+    potential_temperature = water_property(
+        potential_temperature, pressure_dbar, name='potential_temperature',
+        who=who, at_name='pressure_dbar')
     salinity = water_property(salinity, pressure_dbar, name='salinity',
                               who=who, at_name='pressure_dbar')
     # UNESCO 44's ATG and THETA are IPTS-68 polynomials, as UNESCO's sound
-    # speed is: the ITS-90 theta goes in on that scale, the result comes back.
-    theta68 = np.asarray(theta, dtype=float) * _IPTS68_PER_ITS90
+    # speed is: the ITS-90 potential temperature goes in on that scale, the
+    # result comes back.
+    theta68 = np.asarray(potential_temperature, dtype=float) * _IPTS68_PER_ITS90
     insitu68 = _shift_adiabatically(salinity, theta68, 0.0, pressure_dbar)
     return np.asarray(insitu68, dtype=float) / _IPTS68_PER_ITS90
 
@@ -914,22 +946,10 @@ def insitu_from_potential(*, salinity, theta, pressure_dbar) -> np.ndarray:
 #: The reference latitude the depth<->pressure standard ocean is stated at.
 #: Leroy & Parthiot write h(Z, phi) = h(Z, 45) * k(Z, phi), so 45 deg is the
 #: equation's own base case rather than an invented value: using it where the
-#: caller's latitude is unknown costs at most half the equator-to-pole spread,
-#: 0.53 % of pressure, which is 0.24 m/s of sound speed at 5000 m and 0.04 at
-#: 1000 m -- under the difference between the formulas themselves.
+#: caller's latitude is unknown costs at most half the 0.53 % equator-to-pole
+#: spread of pressure (0.27 %), which is 0.24 m/s of sound speed at 5000 m and
+#: 0.04 at 1000 m -- under the difference between the formulas themselves.
 REFERENCE_LATITUDE = 45.0
-
-
-def _mackenzie_at_pressure(temperature, salinity, pressure_dbar):
-    """Mackenzie (1981) on the ``(T, S, p_dbar)`` signature the table's other
-    entries share. :func:`uacpy.core.acoustics.sound_speed_mackenzie` takes DEPTH in
-    metres as its third argument, so the pressure is inverted through the
-    same Leroy & Parthiot standard ocean the callers converted with, at the
-    45° reference latitude ``extend_ssp_below_data`` defaults to (exact
-    there; a column converted at another latitude comes back within the
-    ±0.26 % of ``k(Z, φ)``, under 15 m at 5500 m)."""
-    depth = pressure_dbar_to_depth(pressure_dbar, REFERENCE_LATITUDE)
-    return sound_speed_mackenzie(temperature=temperature, salinity=salinity, depth=depth)
 
 
 #: The formula every public ``formula=`` keyword defaults to. Named once so
@@ -961,7 +981,12 @@ _PRESSURE_EQUATIONS = {
 #: ``SoundSpeedProfile.formula``).
 SOUND_SPEED_FORMULAS = {
     **{name: _on_pressure(eq) for name, eq in _PRESSURE_EQUATIONS.items()},
-    'mackenzie': _mackenzie_at_pressure,
+    # Stated in depth: its pressure_dbar= inverts the pressure through the
+    # Leroy & Parthiot standard ocean the callers converted with, at the
+    # 45° reference latitude extend_ssp_below_data defaults to (exact there;
+    # a column converted at another latitude comes back within the ±0.26 %
+    # of k(Z, φ), under 15 m at 5500 m).
+    'mackenzie': _on_pressure(sound_speed_mackenzie),
 }
 
 
@@ -1053,13 +1078,19 @@ def density(
         Water temperature in degrees Celsius, ITS-90 (default: 10, the
         package's reference sea water)
     salinity : float or ndarray, optional
-        Salinity in parts per thousand (ppt) (default: 35)
+        Practical Salinity (PSU) (default: 35)
+
+    Each of the two is a single value or an array of values, one per water
+    point; two arrays have the same shape and are never broadcast against
+    each other. The formula has no depth, so a profile is not accepted:
+    ``(depth, value)`` pairs have no depth to be put on, and a two-column
+    array is read as values.
 
     Returns
     -------
     float or ndarray
-        Density in g/cm³. Evaluated element-wise, so an array argument gives
-        an array of the broadcast shape.
+        Density in g/cm³, the arrays' shape (a float for two single
+        values).
 
     Examples
     --------
@@ -1079,8 +1110,10 @@ def density(
     # are the S / S^1.5 / S^2 coefficients. Pressure is not a parameter, so this
     # is surface density only; deeper water needs the full EOS-80 with the
     # secant bulk modulus.
-    t = np.asarray(temperature, dtype=float) * _IPTS68_PER_ITS90  # -> IPTS-68
-    salinity = _sequence_as_array(salinity)
+    water = water_point_values(who='density', temperature=temperature,
+                               salinity=salinity)
+    t = water['temperature'] * _IPTS68_PER_ITS90                  # -> IPTS-68
+    salinity = water['salinity']
     A = 1.001685e-04 + t * (-1.120083e-06 + t * 6.536332e-09)
     A = 999.842594 + t * (6.793952e-02 + t * (-9.095290e-03 + t * A))
     B = 7.6438e-05 + t * (-8.2467e-07 + t * 5.3875e-09)
@@ -1091,7 +1124,7 @@ def density(
     return rho_kg_m3 / 1000.0                              # kg/m³ → g/cm³
 
 
-def doppler(
+def doppler_shifted_frequency(
     speed: Union[float, np.ndarray],
     frequency: Union[float, np.ndarray],
     sound_speed: Optional[float] = None,
@@ -1125,15 +1158,16 @@ def doppler(
     See Also
     --------
     uacpy.comms.doppler_from_speed : the dimensionless scale factor
-        ``a = v/c`` on the same default ``c``; ``doppler(v, f) == f·(1 + a)``.
+        ``a = v/c`` on the same default ``c``;
+        ``doppler_shifted_frequency(v, f) == f·(1 + a)``.
 
     Examples
     --------
-    >>> f_shifted = doppler(2, 50000)  # 2 m/s approach
+    >>> f_shifted = doppler_shifted_frequency(2, 50000)  # 2 m/s approach
     >>> print(f"Shifted frequency: {f_shifted:.2f} Hz")
     Shifted frequency: 50066.67 Hz
 
-    >>> f_shifted = doppler(-1, 50000)  # 1 m/s receding
+    >>> f_shifted = doppler_shifted_frequency(-1, 50000)  # 1 m/s receding
     >>> print(f"Shifted frequency: {f_shifted:.2f} Hz")
     Shifted frequency: 49966.67 Hz
     """

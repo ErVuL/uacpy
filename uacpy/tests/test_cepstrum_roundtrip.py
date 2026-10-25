@@ -134,6 +134,30 @@ def test_inverse_complex_cepstrum_requires_the_namedtuple():
     np.testing.assert_allclose(inverse_complex_cepstrum(cc), x, atol=1e-12)
 
 
+def test_a_multichannel_complex_cepstrum_is_its_channels_one_by_one():
+    """``axis=`` names the time axis as on ``cepstrum``: the channels come
+    first and the quefrencies last, each channel's cepstrum and ``delay``
+    are its own 1-D transform's (different delays here: 10 and 25 samples
+    of shift), and the inverse returns every channel."""
+    base = np.exp(-np.arange(128) / 8.0)
+    x = np.stack([np.roll(base, 10), np.roll(base, 25), base * 0.5])
+    x[2, 40] += 0.3                                   # an echo on the third
+    one = [complex_cepstrum(row) for row in x]
+    block = complex_cepstrum(x.T, axis=0)             # time first, as given
+    assert block.cepstrum.shape == (3, 128)
+    assert block.delay.tolist() == [c.delay for c in one]
+    assert len(set(block.delay.tolist())) == 3
+    for row, c in zip(block.cepstrum, one):
+        np.testing.assert_array_equal(row, c.cepstrum)
+    np.testing.assert_allclose(inverse_complex_cepstrum(block), x,
+                               atol=1e-12)
+    assert block.quefrencies.size == 128
+    import pytest
+    from uacpy.core.exceptions import ConfigurationError
+    with pytest.raises(ConfigurationError, match='one whole number'):
+        inverse_complex_cepstrum(block._replace(delay=0))
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # acoustic_signal/timefreq.py — lifter, smoothing windows, cwt, cepstra
 # ─────────────────────────────────────────────────────────────────────────────

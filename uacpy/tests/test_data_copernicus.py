@@ -155,7 +155,7 @@ def test_mackenzie_reads_the_model_depths_directly(monkeypatch):
     _install_fake_toolbox(monkeypatch, _DSStub(_DEPTH, _T, _S))
     z, s = np.array(_DEPTH), np.array(_S)
     for lat in (0.0, 60.0):
-        t = insitu_from_potential(salinity=s, theta=np.array(_T),
+        t = insitu_from_potential(salinity=s, potential_temperature=np.array(_T),
                                   pressure_dbar=depth_to_pressure_dbar(z, lat))
         expected = sound_speed_mackenzie(temperature=t, salinity=s, depth=z)
         # No notice about a latitude the caller never passed.
@@ -192,11 +192,15 @@ def test_a_bad_tolerance_is_refused_before_the_dataset_is_opened(
         getattr(copernicus, fetch)(*where, date='2020-06-15', **bad)
 
 
-def test_missing_toolbox_raises_helpful_error(monkeypatch):
+def test_missing_toolbox_is_an_install_problem(monkeypatch):
+    """An absent optional extra is fixed by installing it: a
+    ConfigurationError (the guide's "fix the call or the install"), not a
+    DataFetchError about the data."""
     # Force the import to fail even if the package were present.
     monkeypatch.setitem(sys.modules, 'copernicusmarine', None)
-    with pytest.raises(DataFetchError, match='copernicusmarine'):
+    with pytest.raises(ConfigurationError, match='copernicusmarine') as raised:
         copernicus.fetch_ts_profile_operational((0.0, 0.0), date='2020-01-01')
+    assert not isinstance(raised.value, DataFetchError)
 
 
 def test_open_dataset_failure_wrapped(monkeypatch):
@@ -321,10 +325,13 @@ def test_environment_copernicus_ssp_prefers_bgc_ph(monkeypatch, tmp_path):
     env = data.fetch_environment((30.0, -40.0), bathymetry=1000.0,
                                  ssp_sources='copernicus', date='2020-06-15',
                                  with_absorption=True)
-    # pH is read at the Francois-Garrison nominal-row depth (the T/S column
-    # mid-depth), so the stub level nearest that depth wins — not the 8.02
-    # surface value the old surface-pH pairing returned.
-    assert env.absorption.pH == pytest.approx(7.90)
+    # The BGC column reaches the law whole, as (depth, pH) pairs on its own
+    # levels, as GLODAP's does.
+    from uacpy.core._water import WaterProfile
+    column = env.absorption.pH
+    assert isinstance(column, WaterProfile)
+    assert list(column.depths) == [0.0, 500.0, 2000.0]
+    assert list(column.values) == pytest.approx([8.02, 7.95, 7.90])
     assert 'copernicus_bgc' in [s.source.id for s in env.data_sources]
 
 
@@ -343,8 +350,11 @@ def test_environment_max_days_reaches_the_bgc_ph(monkeypatch, tmp_path,
     env = data.fetch_environment((30.0, -40.0), bathymetry=1000.0,
                                  ssp_sources='copernicus', date='2020-06-15',
                                  with_absorption=True, max_days=max_days)
-    assert env.absorption.pH == pytest.approx(
-        7.90 if from_bgc else REFERENCE_PH)
+    if from_bgc:
+        assert list(env.absorption.pH.values) == pytest.approx(
+            [8.02, 7.95, 7.90])
+    else:
+        assert env.absorption.pH == pytest.approx(REFERENCE_PH)
 
 
 def test_environment_copernicus_absorption_row_is_in_situ_temperature(
@@ -361,7 +371,7 @@ def test_environment_copernicus_absorption_row_is_in_situ_temperature(
     # that pressure, as the sound-speed route already does.
     assert env.absorption.is_profile
     expected = float(insitu_from_potential(
-        salinity=35.0, theta=5.0,
+        salinity=35.0, potential_temperature=5.0,
         pressure_dbar=depth_to_pressure_dbar(1000.0, 30.0)))
     assert expected != 5.0
     t_profile = env.absorption.temperature
@@ -813,7 +823,7 @@ def test_the_ts_profile_returns_in_situ_temperature(monkeypatch):
         (30.0, -40.0), date='2020-06-15').temperature
     z, s = np.array(_DEEP_DEPTH), np.array(_DEEP_S)
     expected = insitu_from_potential(
-        salinity=s, theta=np.array(_DEEP_THETA),
+        salinity=s, potential_temperature=np.array(_DEEP_THETA),
         pressure_dbar=depth_to_pressure_dbar(z, 30.0))
     np.testing.assert_array_equal(t, expected)
     assert t[-1] > _DEEP_THETA[-1]

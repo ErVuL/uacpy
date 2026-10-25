@@ -28,9 +28,9 @@ source = uacpy.Source(frequencies=200, depths=25)
 receiver = uacpy.Receiver(depths=np.linspace(1, 95, 30),
                           ranges=np.linspace(500, 5000, 40))
 isovelocity = uacpy.SoundSpeedProfile.from_pairs([(0, 1500), (100, 1500)])
-sand = uacpy.BoundaryProperties(acoustic_type='half-space', sound_speed=1600,
+sand = uacpy.BoundaryProperties(sound_speed=1600,
                                 density=1.5, attenuation=0.5)
-rock = uacpy.BoundaryProperties(acoustic_type='half-space', sound_speed=2500,
+rock = uacpy.BoundaryProperties(sound_speed=2500,
                                 density=2.5, attenuation=0.1)
 
 # Ice: angles here follow the ocean-acoustics convention, θ from the
@@ -41,16 +41,16 @@ rock = uacpy.BoundaryProperties(acoustic_type='half-space', sound_speed=2500,
 # arccos(1480/1800) = 34.7° the binding one. Shallow-water modes sit at small
 # grazing angles, well below both, so TL stays close to the vacuum case and the
 # difference shows up in the interference phase rather than the loss level.
-ice = uacpy.BoundaryProperties(acoustic_type='half-space', sound_speed=3500.0,
+ice = uacpy.BoundaryProperties(sound_speed=3500.0,
                                shear_speed=1800.0, density=0.9,
                                attenuation=1.0, shear_attenuation=2.0)
 
-# Presets are fluid by default (elastic=False), so RAM dispatches to the fluid
-# mpiramS backend; the rams0.5 elastic PE is conservative on its dz cap and
-# would degrade accuracy at 200 Hz over 100 m of water.
+# A fluid preset column (elastic=False drops the presets' shear), so RAM
+# dispatches to the fluid mpiramS backend; the rams0.5 elastic PE is
+# conservative on its dz cap and would degrade accuracy at 200 Hz over 100 m.
 preset_column = uacpy.SeabedColumn.from_presets(
     layers=[('clay', 5.0), ('silt', 15.0), ('sand', 30.0)],
-    halfspace='limestone')
+    halfspace='limestone', elastic=False)
 
 scenarios = {
     'Flat surface (Bellhop)': (
@@ -106,7 +106,7 @@ scenarios = {
                                                 sound_speed=1580, density=1.5,
                                                 attenuation=0.6)],
                     halfspace=uacpy.BoundaryProperties(
-                        acoustic_type='half-space', sound_speed=1800,
+                        sound_speed=1800,
                         density=2.0, attenuation=0.2)),
                  uacpy.SeabedColumn(                     # sand over rock
                     layers=[uacpy.SedimentLayer(thickness=3.0,
@@ -116,7 +116,7 @@ scenarios = {
                                                 sound_speed=1750, density=2.0,
                                                 attenuation=0.2)],
                     halfspace=uacpy.BoundaryProperties(
-                        acoustic_type='half-space', sound_speed=2500,
+                        sound_speed=2500,
                         density=2.5, attenuation=0.05))],
                 ranges=np.array([0, 10000]))),
         uacpy.RAM()),
@@ -144,11 +144,9 @@ for index, (label, field) in enumerate(fields.items()):
 axes.flat[-1].axis('off')
 fig.suptitle('Boundary conditions — surface and bottom', fontsize='x-large',
              fontweight='bold', y=0.995)
-# Margins first: the bar takes its space from the panels as they stand, so a
-# subplots_adjust after it would move the panels back over it.
+# Margins before the bar, which takes its space from the panels as they stand
 fig.subplots_adjust(left=0.06, top=0.90, bottom=0.07, wspace=0.20, hspace=0.30)
-# One bar for all seven panels; it refuses the job if they are not on one
-# colour scale, which is the whole point of computing vmin/vmax above.
+# One bar for the seven panels, on the vmin/vmax shared above
 uacpy.plot.shared_colorbar(fig, axes.flat[:7], label='TL (dB)')
 fig.savefig(OUT / 'example_17_boundary_conditions.png', dpi=150)
 plt.close(fig)

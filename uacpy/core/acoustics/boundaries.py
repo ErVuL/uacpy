@@ -44,11 +44,12 @@ from typing import Union
 from uacpy.core.constants import DEFAULT_SOUND_SPEED, DEFAULT_WATER_DENSITY
 from uacpy.core.exceptions import ConfigurationError, FallbackWarning
 from uacpy.core._warn_frames import USER_FRAME_SKIP
-from uacpy.core._validate import DENSITY_UNITS_SUSPECT
+from uacpy.core._validate import (DENSITY_UNITS_SUSPECT,
+                                  MAX_SHEAR_TO_SOUND_SPEED)
 
 __all__ = [
     'reflection_coeff',
-    'critical_angle',
+    'critical_angle_deg',
     'scholte_wave_speed',
     'pekeris_root',
 ]
@@ -204,7 +205,7 @@ def reflection_coeff(
     return V.real if np.all(V.imag == 0) else V
 
 
-def critical_angle(
+def critical_angle_deg(
     sound_speed: float,
     water_sound_speed: float = DEFAULT_SOUND_SPEED,
 ) -> float:
@@ -213,8 +214,9 @@ def critical_angle(
     ``theta_c = arccos(c_water / c_bottom)``. Below it the transmitted wave is
     evanescent in the seabed and the plane-wave reflection loss is nominally
     zero; above it energy radiates in and the loss climbs. It is the same
-    ratio-of-speeds angle as :meth:`uacpy.core.results.modes.Modes.grazing_angles`,
-    seen from the boundary instead of from a mode, which is why the modal
+    ratio-of-speeds angle as
+    :meth:`uacpy.core.results.modes.Modes.grazing_angles_deg`, seen from the
+    boundary instead of from a mode, which is why the modal
     cutoff *is* the critical angle.
 
     Returns ``nan`` when the seabed is not faster than the water, because
@@ -243,7 +245,7 @@ def critical_angle(
     c_w = float(water_sound_speed)
     if not (c_b > 0.0 and c_w > 0.0):
         raise ConfigurationError(
-            f"critical_angle: both speeds must be > 0 m/s; got "
+            f"critical_angle_deg: both speeds must be > 0 m/s; got "
             f"bottom={c_b}, water={c_w}.")
     if c_b <= c_w:
         return float('nan')
@@ -254,13 +256,6 @@ def critical_angle(
 #: on ``s = (v/c_s)²``, which starts inside ``(0, 1]``, so 100 steps leave it
 #: below double-precision spacing.
 _SCHOLTE_BISECTIONS = 100
-
-#: The largest shear-to-compressional speed ratio of an isotropic solid,
-#: ``c_s/c_p < √3/2``: ``c_p² = (B + 4G/3)/ρ`` and ``c_s² = G/ρ`` (Garrett,
-#: *Understanding Acoustics*, §4.2.3 and Table 4.1), and a positive bulk
-#: modulus ``B`` (Poisson's ratio above −1, §4.2.3) keeps ``G/(B + 4G/3)``
-#: under 3/4.
-_MAX_SHEAR_TO_SOUND_SPEED = np.sqrt(3.0) / 2.0
 
 
 def scholte_wave_speed(
@@ -360,7 +355,7 @@ def scholte_wave_speed(
                     / np.sqrt(1.0 - s * r))
 
     low = np.full(c.shape, 1e-9)
-    bracketed = ((cs > 0.0) & (cs < _MAX_SHEAR_TO_SOUND_SPEED * cp)
+    bracketed = ((cs > 0.0) & (cs < MAX_SHEAR_TO_SOUND_SPEED * cp)
                  & (excess(low) > 0.0)
                  & (excess(high) < 0.0))
     for _ in range(_SCHOLTE_BISECTIONS):

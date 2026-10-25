@@ -137,8 +137,17 @@ head (lateral) wave generated near the critical angle. `Bellhop(beam_shift=True)
 turns on BELLHOP's own beam-displacement correction. Where those effects
 dominate, use [OASES](oases.md) or [Scooter](scooter.md). Disable the route with
 `Bellhop(auto_bounce=False)` — the layer stack is then collapsed to a single
-halfspace by the collapse policy (the halfspace reflection itself stays exact,
-shear included; what is lost is the stack's interference structure).
+halfspace by the collapse policy, with one notice naming the knob (the
+halfspace reflection itself stays exact, shear included; what is lost is the
+stack's interference structure).
+
+`bellhop.run_with_bounce(env, source, receiver, c_low=, c_high=, rmax=)` forces
+the route with BOUNCE knobs of your own, on any bottom. It has no preview:
+`run_settings` / `validate_inputs` take none of the three and route only a
+layered bottom, so such a call's BOUNCE settings are read from
+`result.run_settings.engine.bounce` after it runs. On a layered bottom with
+the three unset, `run_settings(env, source, receiver).engine.bounce` is the
+record the call writes.
 
 ---
 
@@ -159,11 +168,11 @@ from uacpy.models import Bellhop, RunMode
 | `BROADBAND` | `Field` | `H(d, r, f)` transfer function |
 | `TIME_SERIES` | `Field` | `p(d, r, t)` |
 
-Default is `COHERENT_TL`. A multi-frequency `Source` left on the default run
-mode raises `ConfigurationError` — here as in every model. The one promotion
-that exists is Kraken's, and it keys on the `frequencies=` *run kwarg*, not on
-the `Source`: Bellhop leaves the default alone even then. Ask for
-`RunMode.BROADBAND` (or `TIME_SERIES`) explicitly.
+Default is `COHERENT_TL`, or `BROADBAND` when `run(frequencies=[...])` has
+more than one element — the rule of every engine with a `BROADBAND` mode. It
+keys on the `frequencies=` *run kwarg*, not on the `Source`: a multi-frequency
+`Source` left on the default run mode raises `ConfigurationError`, here as in
+every model. Ask for `RunMode.BROADBAND` (or `TIME_SERIES`) explicitly.
 
 ### The three TL modes, side by side
 
@@ -197,7 +206,7 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 
 | Name | Default | Meaning |
 |---|---|---|
-| `n_beams` | `0` | Number of rays. `0` lets Bellhop choose, as `doc/bellhop.htm` advises: "use 0 to have the program calculate a value automatically, but conservatively" (`angleMod.f90:38-51`); the count it chose, read from its `.prt`, is in `result.run_settings.notes`. |
+| `n_beams` | `0` | Number of rays. `0` lets Bellhop choose, as `doc/bellhop.htm` advises: "use 0 to have the program calculate a value automatically, but conservatively" (`angleMod.f90:38-51`): 50 for a ray trace, otherwise the larger of `max(0.3·r·freq/c0, 300)` and `π/atan(Depth/(10·r))`, with `r` the **farthest** receiver range (`angleMod.f90:44-49`) — so one receiver can be computed with different counts in two receiver grids. The count it chose, read from its `.prt`, is in `result.run_settings.notes`. |
 | `single_beam` | `None` | Trace and sum one beam of the fan, by index (1 = lowest launch angle): `TopOpt(6:6) = 'I'` with the index after `NBeams` (`angleMod.f90:32-33`, `bellhop.f90:265`). Bellhop User Guide §6.2, "Plotting a single beam": "It is sometimes useful to be able to plot an individual beam in the sum." The beam keeps its width in the full fan, which `n_beams=1` does not give. Refused past a pinned `n_beams` (`angleMod.f90:80-83` stops on it). |
 | `launch_angles_deg` | `(-80, 80)` | Launch-angle fan, degrees. Narrow it to isolate paths. uacpy guidance (no value in the manual: the Bellhop User Guide leaves the fan to "what part of the field the user is interested in seeing"); a receiver whose direct path needs a steeper launch is warned about. |
 | `beam_type` | `'G'` | Cross-beam profile. `'G'` geometric hat and `'B'` geometric Gaussian, both Cartesian; `'g'` the ray-centred hat; `'S'` Bucker simple Gaussian; `'C'`/`'R'` Červený beams in Cartesian / ray-centred coordinates. `'G'` is BELLHOP's own default too (`ReadEnvironmentBell.f90:393-395`); pass `'B'` for finite caustics. The Bellhop User Guide finds `'B'` "In general ... more accurate TL plots" and keeps `'G'` the default "since people are usually most familiar with that approach"; uacpy keeps `'G'` for ducts and reciprocity (measured, `Bellhop.beam_type`). |
@@ -210,9 +219,9 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 |---|---|---|
 | `grid_type` | `'R'` | Receiver grid: `'R'` rectilinear (every depth × every range; BELLHOP's default, `doc/bellhop.htm` OPTION(5:5)); `'I'` irregular — the i-th depth pairs with the i-th range (equal lengths). BELLHOP sorts both lists before pairing (`SourceReceiverPositions.f90:224` depths, `:268` ranges), so an `'I'` grid is always a monotone diagonal, shallow-near to deep-far; for arbitrary (depth, range) points run `'R'` and sample with `Field.at`. |
 | `interp_ssp` | `None` | SSP connection scheme: `'linear'` (AT `C`), `'pchip'`, `'spline'`, `'quad'` (2-D `.ssp`), `'n2linear'`. `None` auto-picks `'quad'` for a range-dependent `env.ssp`, `'linear'` otherwise; `'quad'` on a range-independent `env.ssp` runs as `'Q'`, its `.ssp` written from the one profile. `'analytic'` (AT's `'A'`, a hard-coded Munk curve that ignores `env.ssp`) raises `ConfigurationError`. |
-| `interp_bathymetry` | `'linear'` | `'linear'` or `'curvilinear'`. Linear as `doc/ATI_BTY_File.htm` advises: "Generally the piecewise linear option should be selected." |
-| `interp_altimetry` | `'linear'` | as above, for the sea surface. |
-| `auto_bounce` | `True` | Route *layered* bottoms through BOUNCE (elastic half-spaces run natively) — the manual's route: "elastic boundaries can be treated using BOUNCE to generate an equivalent reflection coefficient" (`doc/bellhop.htm`). |
+| `interp_bathymetry` | `None` | `'linear'` or `'curvilinear'` for the `.bty`; `None` → `'linear'`, as `doc/ATI_BTY_File.htm` advises: "Generally the piecewise linear option should be selected." The deck writes a `.bty` only for a bathymetry or bottom that varies with range; a value set without one gives a notice that the run does not use it. |
+| `interp_altimetry` | `None` | as above, for the sea surface's `.ati`, written only for an `env.altimetry`. |
+| `auto_bounce` | `None` | `None` → `True`: route *layered* bottoms through BOUNCE (elastic half-spaces run natively) — the manual's route: "elastic boundaries can be treated using BOUNCE to generate an equivalent reflection coefficient" (`doc/bellhop.htm`). A value set beside a bottom that is not layered, or on a `run_with_bounce` call, gives a notice that the run does not use it. |
 | `beam_shift` | `False` | BELLHOP's beam-displacement correction on boundary reflections (RunType position 7 `'S'`). Off is BELLHOP's own default (`ReadEnvironmentBell.f90:159-165`). |
 
 **Červený beams only** (`beam_type='C'` or `'R'`)
@@ -233,8 +242,11 @@ A line source on `beam_type='S'` with `backend='fortran'` keeps the
 point-source launch weight `sqrt(cos α)` (`influence.f90:665`), where the other
 beam types and the C++/CUDA ports weight a line source by 1, so a path launched
 at `α` comes back changed by `10·log10(cos α)` dB; the run says so. As a
-measured illustration, on a 100 m Pekeris guide at 300 Hz the mean TL sits
-0.45 dB from Scooter there and 0.28 dB on the ports.
+measured illustration, on a 100 m Pekeris guide (1500 m/s water over
+1700 m/s, 1.8 g/cm³, 0.5 dB/λ; 300 Hz; line source at 50 m, receivers at
+20 / 50 / 80 m over 1–5 km) the mean TL of `beam_type='S'` sits 0.57 dB above
+Scooter's on `backend='fortran'` and 0.46 dB above it on `'cxx'`, where the
+default `'G'` sits 0.07 dB below it on both.
 
 A line source's level is set to unit amplitude at 1 m in free space by the
 frequency-independent factor `1/(4√π)` (the binary's raw line field is
@@ -282,12 +294,20 @@ frequency; the taps of `Arrivals.impulse_response`, which a long recording
 is played through instead, cannot rotate content below about one over their
 margin (188 Hz at 48 kHz for a lone arrival).
 
+The rays are traced once, at `fc` (`result.metadata['fc']`); the result's
+`frequencies` stamp is the band the synthesised `p(t)` represents, derived
+from the source waveform as the IFFT engines derive their grid, and only
+labels the trace. A multi-depth `Source` traces each depth once; when the
+depths' records would open at different instants (`t_start` unset), each
+depth's trace is summed again from its own arrivals at the earliest of those
+starts — no second trace — and `result.run_settings.notes` says so.
+
 **Execution**
 
 | Name | Default | Meaning |
 |---|---|---|
 | `backend` | `None` | `'fortran'`, `'cxx'`, `'cuda'`; `None` auto-picks in the order cuda → cxx → fortran, silently (uacpy guidance: fastest first, after the speed-ups `bellhopcuda/README.md` reports under "Speed"). The auto-pick's usual winner, `cuda`, is not run-to-run reproducible — §7. |
-| `dimensionality` | `'2D'` | Only `'2D'`; `'3D'` raises. It is passed to the cxx/cuda CLIs as `--2D` (accepted, not required: without a flag they assume 2D, `cmdline.cpp:186-191`); the Fortran binary takes none. |
+| `dimension` | `'2D'` | The propagation geometry, the binaries' `--2D` / `--3D` flag. `'2D'` is passed to the cxx/cuda CLIs as `--2D` (accepted, not required: without a flag they assume 2D, `cmdline.cpp:186-191`); the Fortran binary takes none. `'3D'`, the entry point of 3-D propagation, is refused: the env writer emits the 2-D input format. The BELLHOP3D / FIELD3D file layer it needs is in `uacpy.io`. |
 | `executable` | `None` | Path to the Bellhop binary; auto-detected. The run record names the build (`run_settings.engine.backend`) and, for a binary whose name matches no build (`'custom'`), its file name in `engine.executable`; it never holds the path, so a saved result carries no machine path. |
 | `work_dir` | `None` | Pin the scratch dir to keep `.env`/`.shd`/`.prt`. |
 | `cleanup` | `None` | Defaults to *keep* when `work_dir` is pinned. |
@@ -366,7 +386,9 @@ fig, ax = eig.top_n_by_miss(12).plot(
 
 Eigenrays are the subset of the fan that lands near the receiver.
 `top_n_by_miss(n)` keeps the `n` that pass closest — unfiltered, this run
-returns 60 of them; with `beam_type='B'` it returns 2625, for the same
+returns 60 of them, a pair per path: with the default hat beams "the rays that
+are written will be only the bracketing rays for the receiver location" (the
+BELLHOP user's guide, §3); with `beam_type='B'` it returns 2625, for the same
 beam-window reason as the arrivals below.
 
 ### Arrivals — the impulse structure
@@ -382,8 +404,11 @@ fig, ax = arr.plot(figsize=WIDE,
 
 Each marker is one *beam* contribution: its delay is the travel time, its
 height the amplitude, its colour the multipath class. The default hat beams
-(`beam_type='G'`) give one arrival per path — 30 here, on every backend —
-which is what the BELLHOP user guide prescribes for arrivals and eigenrays.
+(`beam_type='G'`) give one arrival per path — 30 here, on every backend, half
+the 60 eigenrays: the bracketing rays "come in pairs, corresponding to a ray
+tube that encloses the receiver", and BELLHOP has "logic inside ... to try and
+combine such pairs into a single arrival" (the BELLHOP user's guide, Arrivals) —
+which is what the guide prescribes for arrivals and eigenrays.
 With Gaussian beams (`beam_type='B'`)
 every physical path is resolved into a picket of neighbouring beams that fall inside the beam window — several
 hundred entries for the same run (measured 566 on the Fortran binary, 567 on
@@ -527,8 +552,10 @@ outside every beam keeps an exact zero — the engine's answer, reported at the
 Bellhop never evaluates it: for a point source, whose `1/√r` factor is set to
 0 there (`influence.f90:786-787`), and for a line source on every beam type
 but `'S'`, whose receiver loops start right of the source; a line source on
-`'S'` returns the column it computes. A receiver below the seafloor is `NaN`
-too. Reduce with
+`'S'` returns the column it computes. A receiver below the local seafloor is
+`NaN` too, and its ARRIVALS cell is empty (`n_arrivals = 0`) — on a
+range-dependent `.bty` as well, where beam tails reach receivers just under
+the seafloor that BELLHOP does not clamp. Reduce with
 `np.nanmedian(tl[~no_energy_mask(tl)])`, not `np.median(tl)`.
 
 **Beam count is a convergence parameter.** Too few beams gives a speckled,
@@ -584,8 +611,8 @@ Bellhop's measured agreement with closed forms and the published benchmarks, and
 
 ## 8. References
 
-- Porter, M. B., *The BELLHOP Manual and User's Guide*, HLS Research, 2011 —
-  vendored at [`docs/other/Bellhop_userGuide.pdf`](../other/Bellhop_userGuide.pdf).
+- Porter, M. B., *The BELLHOP Manual and User's Guide: Preliminary Draft*,
+  Heat, Light, and Sound Research, Inc., La Jolla, CA, 31 January 2011.
 - Porter, M. B. & Bucker, H. P., "Gaussian beam tracing for computing ocean
   acoustic fields", *JASA* 82(4), 1987.
 - Jensen, Kuperman, Porter & Schmidt, *Computational Ocean Acoustics*, 2nd ed.,

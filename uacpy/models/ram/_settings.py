@@ -31,19 +31,47 @@ class RamGrid(FrozenRecord):
         ``icount = floor(zmax/dz - 0.5) + 2`` (``peramx.f90:391``), the
         Collins codes' ``nz = zmax/dz - 0.5`` (``ramgeo1.5.f:130``).
     rams_rotation_angle_deg : float or None
-        Padé rotation angle (degrees) a Collins deck carries: rams0.5 reads
-        it on row 5, where the fluid codes read their stability terms
-        instead. ``None`` on mpiramS.
+        Padé rotation angle (degrees) a rams0.5 deck carries on row 5.
+        ``None`` on the fluid Collins codes, which read their stability
+        terms on that row instead, and on mpiramS.
     ndr : int or None
         Collins output stride: the binary writes every ``ndr``-th range step.
     rmax_march : float or None
         The ``rmax`` a Collins deck carries (m): the first written range at
         or beyond the farthest receiver, less half a step
-        (:func:`collins.collins_output_stride`).
+        (:func:`_collins.collins_output_stride`).
     zmplt : float or None
         Collins row-4 ``zmplt`` (m, deck frame): the deepest stored output.
     zr_line : float or None
         Collins ``tl.line`` receiver depth (m, deck frame).
+    n_stability : int or None
+        The stability terms ``ns`` the deck carries (the pinned
+        ``n_stability``, else 1: :data:`_stability.DEFAULT_N_STABILITY`).
+        ``None`` on rams0.5, whose row 5 carries its rotation instead.
+    rams_rotation : bool or None
+        rams0.5's rotation flag ``irot`` the deck carries (the pinned
+        ``rams_rotation``, else on). ``None`` on the other backends.
+    n_sediment_points : int or None
+        mpiramS's sediment control points ``nzs`` the deck carries (the
+        pinned ``n_sediment_points``, else
+        :func:`_mpirams.mpirams_sediment_points`). ``None`` on the Collins
+        codes, which read no such count.
+    absorber_attenuation : tuple or None
+        The attenuation (dB/wavelength) each sediment profile of the deck
+        carries at the domain floor, in range order: the bottom of the
+        absorbing ramp (:func:`_domain.absorber_floor_attenuation`; the
+        seabed's own value where no ramp fits). On rams0.5 each entry is
+        the pair ``(compressional, shear)``, the two blocks it reads
+        (``rams0.5.f:195-196``).
+    search_accuracy, search_angle_max_deg : float or None
+        The accuracy ε and the aperture θ (°) the Lytaev search that chose
+        ``dr`` / ``dz`` met, after any relaxation
+        (:func:`_grid.compute_grid_lytaev`); for steps two searches chose
+        (a rams0.5 band sizes ``dr`` at its lowest frequency, ``dz`` at
+        its highest) the loosest of them (:func:`_grid.loosest_search`).
+        ``None`` when ``dr`` and ``dz`` are both pinned. Not knob names, so
+        a replay (:meth:`RAM.from_run_settings`) takes its grid from
+        ``dr`` / ``dz`` and does not re-path through a pinned accuracy.
     """
 
     frequency: float
@@ -56,13 +84,26 @@ class RamGrid(FrozenRecord):
     rmax_march: Optional[float] = None
     zmplt: Optional[float] = None
     zr_line: Optional[float] = None
+    n_stability: Optional[int] = None
+    rams_rotation: Optional[bool] = None
+    n_sediment_points: Optional[int] = None
+    absorber_attenuation: Optional[tuple] = None
+    search_accuracy: Optional[float] = None
+    search_angle_max_deg: Optional[float] = None
 
     _REPR_UNITS = {'frequency': 'Hz', 'dr': 'm', 'dz': 'm', 'zmax': 'm',
                    'rams_rotation_angle_deg': '°', 'rmax_march': 'm',
-                   'zmplt': 'm'}
+                   'zmplt': 'm', 'absorber_attenuation': 'dB/λ',
+                   'search_angle_max_deg': '°'}
 
     @classmethod
     def from_dict(cls, d) -> 'RamGrid':
+        d = dict(d)
+        floors = d.get('absorber_attenuation')
+        if floors is not None:
+            d['absorber_attenuation'] = tuple(
+                tuple(v) if isinstance(v, (list, tuple)) else v
+                for v in floors)
         return cls(**d)
 
     def summary(self) -> str:

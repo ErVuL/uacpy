@@ -21,7 +21,7 @@ import numbers
 import warnings
 
 from uacpy.core._warn_frames import USER_FRAME_SKIP
-from uacpy.acoustic_signal.windows import _taper
+from uacpy.acoustic_signal._windows import _taper
 
 #: s — the silent lead-in :func:`make_mseq_probe` puts before the
 #: first m-sequence period: ``lead_time = 0.2`` in the Acoustics Toolbox's
@@ -31,6 +31,11 @@ MSEQ_PROBE_LEAD_TIME = 0.2
 #: :func:`synthesize_noise_from_psd`'s default IFFT chunk (uacpy guidance):
 #: 2**16 samples, 1.4 s at 48 kHz.
 NOISE_SYNTH_DEFAULT_NFFT = 2 ** 16
+
+#: Relative slack under which a target's top frequency counts as ON Nyquist:
+#: an endpoint built in floating point misses it by rounding
+#: (``np.logspace(1, np.log10(24000), 500)[-1]`` is 24000.00000000002).
+_ON_NYQUIST_RTOL = 1e-12
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -316,7 +321,8 @@ def ricker_wavelet(times: np.ndarray, frequency: float,
     return s
 
 
-def gaussian_pulse(times: np.ndarray, delay: float, duration: float) -> np.ndarray:
+def gaussian_pulse(times: np.ndarray, delay: float,
+                   half_width: float) -> np.ndarray:
     """
     Generate a Gaussian pulse.
 
@@ -326,8 +332,10 @@ def gaussian_pulse(times: np.ndarray, delay: float, duration: float) -> np.ndarr
         Vector of sample times
     delay : float
         Time of the pulse peak location
-    duration : float
-        Pulse duration (width parameter)
+    half_width : float
+        Half-width of the pulse at 1/e of its peak: the pulse falls to
+        ``exp(-1)`` at ``delay ± half_width``. A Gaussian of standard
+        deviation σ has ``half_width = σ·√2``.
 
     Returns
     -------
@@ -336,23 +344,23 @@ def gaussian_pulse(times: np.ndarray, delay: float, duration: float) -> np.ndarr
 
     Notes
     -----
-    The pulse has form: exp(-((t - delay) / duration)^2)
+    The pulse has form: exp(-((t - delay) / half_width)^2)
 
-    Time, delay, and duration should all be in the same units (e.g., seconds).
+    Time, delay, and half_width should all be in the same units (e.g., seconds).
 
     Examples
     --------
     >>> times = np.linspace(0, 1, 1000)
-    >>> pulse = gaussian_pulse(times, delay=0.5, duration=0.1)
+    >>> pulse = gaussian_pulse(times, delay=0.5, half_width=0.1)
 
     References
     ----------
     Original MATLAB code by mbp, 2001
     """
-    duration = require_positive_finite_scalar(duration, "gaussian_pulse",
-                                              "duration", " s")
+    half_width = require_positive_finite_scalar(half_width, "gaussian_pulse",
+                                                "half_width", " s")
     times = np.asarray(times, dtype=float)
-    y = np.exp(-(((times - delay) / duration) ** 2))
+    y = np.exp(-(((times - delay) / half_width) ** 2))
     return y
 
 
@@ -513,7 +521,10 @@ def tone_burst(
 
     s = np.sin(2 * np.pi * frequency * time)
 
-    s = s * _taper('hann' if window is None else window, N, who='tone_burst')
+    # A window other than the default is the caller's own choice, refused
+    # rather than replaced on a burst too short to taper.
+    s = s * _taper('hann' if window is None else window, N, who='tone_burst',
+                   given=window not in (None, 'hann'))
 
     return time, s
 
@@ -904,7 +915,8 @@ def m_sequence(n_register: int, taps=None) -> np.ndarray:
     return 1.0 - 2.0 * bits[1:].astype(float)
 
 
-def make_mseq_probe(freq_min: float, freq_max: float, *, sample_rate: float, duration: float) -> np.ndarray:
+def make_mseq_probe(freq_min: float, freq_max: float, duration: float, *,
+                    sample_rate: float) -> np.ndarray:
     """
     Generate an m-sequence probe signal with BPSK modulation.
 
@@ -917,10 +929,10 @@ def make_mseq_probe(freq_min: float, freq_max: float, *, sample_rate: float, dur
         Minimum frequency in Hz
     freq_max : float
         Maximum frequency in Hz
+    duration : float
+        Total duration in seconds, positional as on :func:`lfm_chirp`
     sample_rate : float
         Sampling rate in Hz
-    duration : float
-        Total duration in seconds
 
     Returns
     -------
@@ -953,7 +965,7 @@ def make_mseq_probe(freq_min: float, freq_max: float, *, sample_rate: float, dur
     Examples
     --------
     >>> # Generate 10-second probe, 1-2 kHz
-    >>> probe = make_mseq_probe(1000, 2000, sample_rate=10000, duration=10.0)
+    >>> probe = make_mseq_probe(1000, 2000, 10.0, sample_rate=10000)
     >>> print(f"Probe length: {len(probe)} samples")
     Probe length: 100000 samples
     """
@@ -1054,7 +1066,8 @@ def synthesize_noise_from_psd(psd, frequencies, duration=1, *,
     ----------
     psd : array_like
         One-sided power spectral density in U²/Hz, ``U`` the unit of the
-        output signal (Pa²/Hz for a pressure). Length ≥ 2.
+        output signal (Pa²/Hz for a pressure). Length ≥ 2, finite and
+        non-negative.
     frequencies : array_like
         Frequency array in Hz, strictly increasing. Need not be uniform.
     duration : float
@@ -1067,7 +1080,9 @@ def synthesize_noise_from_psd(psd, frequencies, duration=1, *,
         synthesis holds the last one-sided bin real as the Nyquist bin,
         which only an even length has.
     sample_rate : float, optional
-        Output sample rate in Hz. Defaults to 2*frequencies[-1]. Target power above
+        Output sample rate in Hz. Unset, ``2*frequencies[-1]``, the lowest
+        rate that holds the whole target (uacpy guidance), its top point on
+        Nyquist. Target power above
         ``sample_rate/2`` cannot be synthesised: it is dropped with a warning
         naming the fraction of band power lost, and a target lying entirely
         above it raises.
@@ -1108,6 +1123,13 @@ def synthesize_noise_from_psd(psd, frequencies, duration=1, *,
         raise ConfigurationError(
             f"synthesize_noise_from_psd: psd must have at least 2 points (got {psd.size})"
         )
+    bad = ~np.isfinite(psd) | (psd < 0.0)
+    if np.any(bad):
+        raise ConfigurationError(
+            f"synthesize_noise_from_psd: psd is a power spectral density, "
+            f"finite and non-negative; got {int(np.count_nonzero(bad))} "
+            f"value(s) that are not, first {float(psd[np.argmax(bad)])!r} at "
+            f"{frequencies[np.argmax(bad)]:g} Hz.")
     if not np.all(np.diff(frequencies) > 0):
         raise ConfigurationError(
             "synthesize_noise_from_psd: frequencies must be strictly increasing; got "
@@ -1129,7 +1151,7 @@ def synthesize_noise_from_psd(psd, frequencies, duration=1, *,
             f"{nyquist:g} Hz, so the realisation would be all zeros.",
             remediation=f"Raise sample_rate above {2 * frequencies[-1]:g} Hz, or leave "
                         f"it unset (2*frequencies[-1]).")
-    if frequencies[-1] > nyquist:
+    if frequencies[-1] > nyquist * (1.0 + _ON_NYQUIST_RTOL):
         total = np.trapezoid(psd, frequencies)
         above = frequencies > nyquist
         f_above = np.concatenate(([nyquist], frequencies[above]))
@@ -1220,8 +1242,7 @@ def synthesize_noise_from_psd(psd, frequencies, duration=1, *,
 def _resample_psd(Pxx, Fxx, f_target, method):
     """Resample a one-sided PSD onto ``f_target``; out-of-range bins → 0."""
     if method == 'linear':
-        return np.maximum(
-            np.interp(f_target, Fxx, Pxx, left=0.0, right=0.0), 0.0)
+        return np.interp(f_target, Fxx, Pxx, left=0.0, right=0.0)
 
     in_range = (f_target >= Fxx[0]) & (f_target <= Fxx[-1])
     out = np.zeros_like(f_target)
@@ -1250,7 +1271,7 @@ def _resample_psd(Pxx, Fxx, f_target, method):
         out[in_range] = interp1d(
             Fxx, Pxx, kind='nearest',
             bounds_error=False, fill_value=0.0)(f_target[in_range])
-        return np.maximum(out, 0.0)
+        return out
 
     raise ConfigurationError(
         f"synthesize_noise_from_psd: unknown method={method!r}; "
@@ -1403,7 +1424,7 @@ def make_bandlimited_noise(
     Placing a received signal at a source level is a separate multiply,
     not a job of this function: a record ``x`` computed for a 0 dB source
     (pressure re 1 m) becomes pressure in Pa at source level ``SL`` (dB re
-    1 µPa at 1 m) as ``x * REFERENCE_PRESSURE_WATER * 10**(SL/20)``, and the
+    1 µPa² m²) as ``x * REFERENCE_PRESSURE_WATER * 10**(SL/20)``, and the
     noise adds to that. For noise set RELATIVE to a signal's own power, use
     :func:`uacpy.comms.awgn`; for an arbitrary spectrum at an absolute
     level, :func:`synthesize_noise_from_psd`.

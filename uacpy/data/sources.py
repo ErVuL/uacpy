@@ -46,8 +46,9 @@ def _resolve(obj, who='citations') -> List[DataProvenance]:
     (``TSProfile``, ``BathyGrid``, ``SeabedSample``, ...) gives its
     ``.provenance``, none when that is ``None`` (user-supplied data), and an
     ``AlongTrack`` its tuple of per-waypoint records. Anything else is
-    refused in ``who``'s name, including an object whose ``.provenance`` is
-    not a data record (a model's engine provenance)."""
+    refused in ``who``'s name, a model (its ``.model_source`` is the
+    engine's record) and an object whose ``.provenance`` is not a data
+    record included."""
     def wrap(x):
         if isinstance(x, DataProvenance):
             return x
@@ -63,6 +64,15 @@ def _resolve(obj, who='citations') -> List[DataProvenance]:
         return [DataProvenance(source=s) for s in SOURCES.values()]
     if hasattr(obj, 'data_sources'):       # an Environment / carrier
         return list(obj.data_sources)
+    if hasattr(obj, 'provenance_id'):      # a model: the engine's record
+        raise ConfigurationError(
+            f"{who}: a {type(obj).__name__} carries no data sources; its "
+            f".model_source is the engine's record.",
+            remediation=(
+                "A model's own reference is its .citation. Pass an "
+                "Environment or carrier (its .data_sources), a record a "
+                "fetcher returned, a DataProvenance or DataSource, a "
+                "source id, or an iterable of those."))
     if hasattr(obj, 'provenance'):         # a record a fetcher returned
         prov = obj.provenance
         if prov is None:
@@ -75,10 +85,9 @@ def _resolve(obj, who='citations') -> List[DataProvenance]:
                 f"{who}: a {type(obj).__name__} carries no data sources; its "
                 f".provenance is a {type(prov).__name__}.",
                 remediation=(
-                    "A model's own reference is its .citation. Pass an "
-                    "Environment or carrier (its .data_sources), a record a "
-                    "fetcher returned, a DataProvenance or DataSource, a "
-                    "source id, or an iterable of those."))
+                    "Pass an Environment or carrier (its .data_sources), a "
+                    "record a fetcher returned, a DataProvenance or "
+                    "DataSource, a source id, or an iterable of those."))
         return [wrap(prov)]
     if isinstance(obj, (str, DataSource, DataProvenance)):  # a single id/source
         obj = [obj]
@@ -146,7 +155,8 @@ def provenance_table(*objs):
         (its ``.data_sources``), a record a fetcher returned (its
         ``.provenance``), source ids, :class:`DataSource` or
         :class:`DataProvenance` records — and results: a result adds a row
-        for the engine that produced it (its ``model_source``). Pass the
+        for the engine that produced it (its ``model_source``), one per
+        engine for a result derived from several models (a tuple). Pass the
         environment and the result together for data and engine in one
         table. No argument tabulates the whole data catalogue.
 
@@ -166,16 +176,22 @@ def provenance_table(*objs):
     for obj in (objs or (None,)):
         model_source = getattr(obj, 'model_source', None)
         if model_source is not None:
-            rows.append({
-                'kind': 'engine', 'id': model_source.id,
-                'name': model_source.name, 'license': model_source.license,
-                'commercial_use': model_source.commercial_use,
-                'citation': model_source.citation_for(obj.model),
-                'product': None, 'data_date': None, 'requested_date': None,
-                'data_point': None, 'requested_point': None,
-                'offset_km': None, 'offset_days': None, 'point_kind': None,
-                'cell_size_deg': None,
-                'from_neighbour_cell': None, 'range': None})
+            # A result derived from several models (a tl_difference) holds
+            # a tuple of records: one engine row each.
+            records = (model_source if isinstance(model_source, tuple)
+                       else (model_source,))
+            for record in records:
+                rows.append({
+                    'kind': 'engine', 'id': record.id,
+                    'name': record.name, 'license': record.license,
+                    'commercial_use': record.commercial_use,
+                    'citation': record.citation_for(obj.model),
+                    'product': None, 'data_date': None,
+                    'requested_date': None, 'data_point': None,
+                    'requested_point': None, 'offset_km': None,
+                    'offset_days': None, 'point_kind': None,
+                    'cell_size_deg': None, 'from_neighbour_cell': None,
+                    'range': None})
             continue
         for prov in _resolve(obj, who='provenance_table'):
             src = prov.source

@@ -31,7 +31,7 @@ def test_wind_branch_scales_u10_to_reference_height(monkeypatch):
     monkeypatch.setattr(
         waves_mod, 'fetch_waves',
         lambda point, **kw: (_ for _ in ()).throw(DataFetchError("no waves")))
-    monkeypatch.setattr(wind_live, 'wind_at', lambda point, **kw: (
+    monkeypatch.setattr(wind_live, '_wind_at', lambda point, **kw: (
         10.0, DataProvenance(source=SOURCES['nbs'],
                              requested_point=tuple(point))))
     seen = {}
@@ -40,7 +40,7 @@ def test_wind_branch_scales_u10_to_reference_height(monkeypatch):
         (50.0, 0.0), date='2020-01-01', rmax=5000.0, n_points=32,
         rng=np.random.default_rng(1))
     assert alt.data_sources[0].source.id == 'nbs'
-    # the faked wind_at answers 10 kn; the PM wind is that scaled to 19.5 m
+    # the faked _wind_at answers 10 kn; the PM wind is that scaled to 19.5 m
     assert seen['wind'] == pytest.approx(10.0 / 0.94)
 
 
@@ -60,7 +60,7 @@ def test_waves_branch_wind_not_scaled(monkeypatch):
 
 
 def test_the_sea_surface_source_matches_in_any_case(monkeypatch):
-    monkeypatch.setattr(wind_live, 'wind_at', lambda point, **kw: (
+    monkeypatch.setattr(wind_live, '_wind_at', lambda point, **kw: (
         10.0, DataProvenance(source=SOURCES['nbs'],
                              requested_point=tuple(point))))
     _capture_surface(monkeypatch, {})

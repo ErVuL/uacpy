@@ -115,9 +115,10 @@ class TestPhaseReferenceIsValidatedAtIngest:
 
 
 class TestTheOassReverberationCitationNamesTheRoutineOnOptionRsPath:
-    """The quantity registry's docstring (:mod:`uacpy.core.results.quantities`)
-    explains the reverberation quantity by citing the OASES lines that convert
-    it to dB. Getting that
+    """The quantity registry module (:mod:`uacpy.core.results.quantities`:
+    its docstring cites the lines, the comment beside ``LOSS_KINDS`` rules
+    the other block out) explains the reverberation quantity by citing the
+    OASES lines that convert it to dB. Getting that
     address right takes the DATA PATH, not the block's contents.
 
     ``oassun26.f`` carries two byte-identical "CONVERT TO dB" blocks —
@@ -152,8 +153,13 @@ class TestTheOassReverberationCitationNamesTheRoutineOnOptionRsPath:
 
     @staticmethod
     def _sentence():
+        import inspect
         from uacpy.core.results import quantities
-        return quantities.__doc__
+        # The citation is the docstring's; the rule-out of the other block,
+        # a source-reading note, is the comment beside LOSS_KINDS.
+        assert 'oassun26.f:853-858' in quantities.__doc__
+        return ' '.join(inspect.getsource(quantities).replace(
+            '#', ' ').split())
 
     @pytest.mark.requires_oases
     def test_the_two_accumulators_are_different_quantities(self):
@@ -309,7 +315,7 @@ class TestArrayProductsCarryOneFrequencyPerSlice:
 
 class TestEveryResultTypeRoundTripsThroughADict:
     """``to_dict`` / ``from_dict`` on every result type, through
-    ``np.savez`` (RES-15)."""
+    ``np.savez``."""
 
     @staticmethod
     def _round_trip(result, tmp_path):
@@ -321,10 +327,10 @@ class TestEveryResultTypeRoundTripsThroughADict:
     def test_rays(self, tmp_path):
         from uacpy.core.results import Rays
         rays = Rays(rays=[{'r': np.array([0.0, 10.0, 20.0]),
-                           'z': np.array([5.0, 7.0, 9.0]), 'launch_angle': -3.0,
+                           'z': np.array([5.0, 7.0, 9.0]), 'launch_angle_deg': -3.0,
                            'n_top_bounces': 0, 'n_bot_bounces': 1},
                           {'r': np.array([0.0, 15.0]),
-                           'z': np.array([5.0, 2.0]), 'launch_angle': 4.5,
+                           'z': np.array([5.0, 2.0]), 'launch_angle_deg': 4.5,
                            'n_top_bounces': 1, 'n_bot_bounces': 0}],
                     is_eigen=True, receiver_depths=[9.0],
                     receiver_ranges=[20.0], model='Bellhop',

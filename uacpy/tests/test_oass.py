@@ -134,7 +134,7 @@ class TestBlockVIIIIsWrittenForEveryReverbOption:
     deck that omits Block VIII for a covariance run has its *next* record
     consumed as ``RMIN RMAX NR``, shifting everything after it."""
 
-    @pytest.mark.parametrize('option', ['r', 'a', 'C', 'D', 'R'])
+    @pytest.mark.parametrize('option', ['r', 'a', 'D', 'R'])
     def test_present_for_every_reverb_letter(self, tmp_path, option):
         lines = _write(tmp_path, options=option)
         # The range record is the one after NW IC1 IC2.
@@ -150,15 +150,16 @@ class TestBlockVIIIIsWrittenForEveryReverbOption:
         assert len(_write(tmp_path, options='I', phase_speed=1500.0)) == 16
 
 
-class TestBlockIXIsWrittenOnlyUnderC:
+class TestBlockIXIsNeverWritten:
     """Block IX (``DR NDR``, oass.tex:97-101) is read only under option 'C'
-    (unoass21.f:265): present on any other deck it would be consumed by
-    whatever READ follows, absent on a 'C' deck the binary reads past the
-    file's end. The writer pins DR = 1.0 m, NDR = 1 — the local horizontal
-    correlation array is not exposed through uacpy."""
+    (unoass21.f:264-265), whose contour goes to units 28/29
+    (unoass21.f:277-278): no uacpy reader takes it and no knob sets DR / NDR,
+    so the writer refuses 'C'. Present on any other deck the record would be
+    consumed by whatever READ follows."""
 
-    def test_a_contour_deck_ends_with_dr_ndr(self, tmp_path):
-        assert _write(tmp_path, options='C')[-1].split() == ['1.0', '1']
+    def test_a_contour_deck_is_refused(self, tmp_path):
+        with pytest.raises(UnsupportedFeatureError, match="option 'C'"):
+            _write(tmp_path, options='C')
 
     @pytest.mark.parametrize('option', ['r', 'a', 'D', 'R'])
     def test_every_other_reverb_deck_ends_with_the_range_block(
@@ -243,6 +244,16 @@ class TestWavenumberRecordIsExplicit:
             assert all(int(t) > 0 for t in nw.split()), \
                 f'-1 would be a negative wavenumber count for options={options!r}'
 
+    def test_an_unset_count_is_the_manuals_worked_deck(self, tmp_path):
+        # None writes OASS_N_WAVENUMBERS, oass.tex:425's "2048 1 2048"; a
+        # set count is written as given.
+        def nw(lines):
+            return [ln for ln in lines
+                    if len(ln.split()) == 3 and ln.split()[1] == '1'][0]
+        assert nw(_write(tmp_path)).split() == ['2048', '1', '2048']
+        assert nw(_write(tmp_path, n_wavenumbers=512)).split() == [
+            '512', '1', '512']
+
     def test_c_low_is_honoured_because_it_is_the_live_knob(self, tmp_path):
         # CMIN/CMAX form WK0/WKMAX at :190-191 and survive the REVERB
         # override, which is why raising c_low moves the answer ~30 dB while
@@ -264,8 +275,9 @@ from uacpy.core.exceptions import UnsupportedFeatureError    # noqa: E402
 from uacpy.io.oases_reader import read_oases_rhs_header      # noqa: E402
 from uacpy.models import OASS, OAST, OASN, OASP, OASES       # noqa: E402
 from uacpy.core.run_settings import RunMode                        # noqa: E402
-from uacpy.core.results import (                             # noqa: E402
-    Covariance, Field, _DOCUMENTED_METADATA, _UNIVERSAL_METADATA,
+from uacpy.core.results import Covariance, Field          # noqa: E402
+from uacpy.core.results._base import (                       # noqa: E402
+    _DOCUMENTED_METADATA, _UNIVERSAL_METADATA,
 )
 
 #: 100 Hz keeps the wavenumber axis short: the chain runs in ~0.1 s where the
@@ -494,7 +506,7 @@ class TestOptionLine:
     @pytest.mark.parametrize('run_mode',
                              [RunMode.REVERBERATION, RunMode.COVARIANCE])
     def test_derived_line_asks_for_exactly_one_product(self, run_mode):
-        # G7, at the source: 'a' sharing a deck with 'r'/'C'/'D' returns a
+        # At the source: 'a' sharing a deck with 'r'/'C'/'D' returns a
         # SILENTLY zero covariance (oassun26.f:683-688 zeroes ROUGH2 before
         # :899-904 reads it). One product per run, chosen by run_mode.
         chars = set(_options(_oass(), run_mode))
@@ -526,18 +538,19 @@ class TestOptionLine:
 
 @pytest.mark.requires_oases
 class TestGuardsThatFireBeforeAnyBinaryRuns:
-    """G1, G3 and the interface mapping are checked against the carriers, so
+    """A multi-frequency Source, a smooth interface and the interface mapping
+    are checked against the carriers, so
     they cost nothing and never leave a half-written work dir behind."""
 
     def test_multi_frequency_source_is_refused(self):
-        # G1 — OASS pins nfreq=1 (unoass21.f:123) and reads the second
+        # OASS pins nfreq=1 (unoass21.f:123) and reads the second
         # frequency's 5-word header as a 19-word boundary-operator record.
         src = uacpy.Source(depths=50.0, frequencies=[100.0, 200.0])
         with pytest.raises(ConfigurationError, match='single-frequency'):
             _oass().run(_env(), src, _CLASS_RCV)
 
     def test_smooth_interface_is_refused(self):
-        # G3 — SCTRHS skips any interface with ROUGH2 < 1e-10
+        # SCTRHS skips any interface with ROUGH2 < 1e-10
         # (oaseun31.f:2310, :379), so the mean field writes an empty .rhs and
         # OASS has no wavenumber step at all.
         with pytest.raises(ConfigurationError, match=r'oaseun31\.f:2310') as err:
@@ -828,7 +841,7 @@ class TestTwoBinaryRoundTrip:
         assert result.metadata['n_integrated_wavenumbers'] != deck_nw
 
     def test_both_decks_integrate_from_the_same_c_low(self, tmp_path):
-        # G4's contract, read off the two decks. CMIN truncates the OASS
+        # The c_low contract, read off the two decks. CMIN truncates the OASS
         # integral over the .rhs — measured 30.15 dB for 1350 → 2000 m/s —
         # and the two writers derive their default independently, so a
         # divergence between them would move the answer with nothing said.
@@ -872,13 +885,13 @@ class TestTwoBinaryRoundTrip:
         assert cov.covariance.shape == (1, n, n)
         C = cov.covariance[0]
         assert np.allclose(C, C.conj().T, atol=1e-5 * np.abs(C).max())
-        # G7's pathology, pinned: 'a' on a deck that also carries 'r' comes
+        # One product per deck, pinned: 'a' on a deck that also carries 'r' comes
         # back all zeros, and nothing downstream would notice.
         assert (np.real(np.diag(C)) > 0).all()
         assert cov.metadata['n_receivers'] == n
 
     def test_asking_for_two_products_in_one_deck_is_refused(self):
-        # The other half of G7: the wrapper never emits 'r a', and a raw
+        # The other half: the wrapper never emits 'r a', and a raw
         # option line that does is refused before the deck is written.
         with pytest.raises(ConfigurationError, match='more than one'):
             _oass(options='r a').run(_env(), _CLASS_SRC, _CLASS_RCV)
@@ -976,7 +989,7 @@ class TestRhsContract:
 
     def test_a_frequency_mismatch_is_refused_rather_than_substituted(
             self, tmp_path, monkeypatch):
-        # G2. unoass21.f:128-135 warns to stdout and then executes
+        # unoass21.f:128-135 warns to stdout and then executes
         # ``freq=fr1_in_file``, so a mismatch silently moves the run to the
         # .rhs's frequency while the Field would still be labelled with the
         # deck's.
@@ -997,7 +1010,7 @@ class TestRhsContract:
 
     def test_the_frequency_match_tolerance_is_a_tenth_of_a_percent(
             self, tmp_path, monkeypatch):
-        """G2's boundary at 100 Hz: |Δf| > 0.1 Hz refuses, |Δf| ≤ 0.1 Hz
+        """The frequency-match boundary at 100 Hz: |Δf| > 0.1 Hz refuses, |Δf| ≤ 0.1 Hz
         passes the guard (the producer's real .rhs carries the exact
         frequency, so the passing chain then completes normally)."""
         # The mean-field launch is the shared chain's (_mean_field).
@@ -1084,7 +1097,7 @@ class TestPhysics:
 
     def test_c_low_above_the_mean_fields_warns_because_it_moves_the_answer(
             self, tmp_path):
-        # G4. Measured on one .rhs, option 'r', only CMIN changed: 1350 →
+        # Measured on one .rhs, option 'r', only CMIN changed: 1350 →
         # 2000 m/s moved the field 30.15 dB; 1350 → 900 moved it 1e-4 dB.
         with pytest.warns(UserWarning, match='physically significant'):
             _oass(c_low=2000.0, work_dir=tmp_path).run(
@@ -1366,8 +1379,8 @@ class TestOassOptionSetMatchesGetopt:
     """``_OASS_OPTIONS`` must be exactly the letters ``GETOPT`` branches on —
     no more (a letter uacpy accepts that OASES prints
     ``>>>> UNKNOWN OPTION <<<<`` for) and no fewer (a legal letter uacpy
-    refuses). Pinned against the source because a re-audit mis-read ``'d'``
-    as absent when ``unoass21.f:643`` carries ``else if (opt(i).eq.'d')``.
+    refuses). Pinned against the source: ``'d'`` is among them,
+    ``unoass21.f:643`` carries ``else if (opt(i).eq.'d')``.
     """
 
     def test_the_set_is_exactly_getopts_branches(self):

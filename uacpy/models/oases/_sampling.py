@@ -1,9 +1,10 @@
 """The frequency and wavenumber sampling OASES settles on, computed before
-a launch: OASP's FFT grid and frequency ladder, and the wavenumber count of
-OASSP's roughness branch. The frequency sweep a deck carries is
-:func:`~uacpy.io.oases_writer.oases_frequency_sweep`."""
+a launch: OASP's FFT grid and frequency ladder, the wavenumber count of
+OASSP's roughness branch, and the slowest phase speed OAST's and OASN's
+automatic sampling reach (AUTSAM, AUTSMN). The frequency sweep a deck
+carries is :func:`~uacpy.io.oases_writer.oases_frequency_sweep`."""
 
-from typing import NamedTuple
+from typing import NamedTuple, Tuple
 
 import numpy as np
 
@@ -34,6 +35,128 @@ from uacpy.io.oases_writer import _OASES_MAX_WAVENUMBERS
 _OASSP_MAX_WAVENUMBERS = 4096
 
 
+#: OAST's automatic wavenumber sampling, SUBROUTINE AUTSAM
+#: (``unoast31.f:1181-1227``): ``NR`` points over the deck's range axis set
+#: the least wavenumber span, ``NKMIN`` the least count, and the period
+#: factor ``RFAC`` is 6 under the full Hankel transform (option ``'f'``,
+#: ``INTTYP = 2``, ``:1139``) and 3 otherwise (``:1192``, ``:1197-1201``).
+#: OASN's discrete-source sampling, SUBROUTINE AUTSMN
+#: (``oasnun22.f:1677-1718``), is the same scheme with ``NR = 10``,
+#: ``RFAC = 3`` and a fixed ``CREFA = 1500`` m/s (``:1687-1694``).
+_AUTSAM_NR = 300
+_AUTSAM_NKMIN = 256
+_AUTSMN_NR = 10
+_AUTSMN_RFAC = 3.0
+_AUTSMN_CREFA = 1500.0
+
+
+def _autsam_edge(c_low: float, c_high: float, *, frequency: float,
+                 r_min: float, r_max: float, reference_speed: float,
+                 rfac: float, n_ranges: int) -> Tuple[float, int]:
+    """``(CMIN, NW)``: the slowest phase speed (m/s) and the wavenumber
+    count of OAST's AUTSAM / OASN's AUTSMN, which compute it alike
+    (``unoast31.f:1202-1224``, ``oasnun22.f:1693-1715``), from the deck's
+    range span ``r_min``..``r_max`` (m):
+
+    * ``DK = min(2π/(RFAC·r_max), 2πf/(CREFA·NKMIN))``;
+    * ``WM = 2π/DR`` with ``DR = (r_max − r_min)/(NR − 1)``;
+    * ``WN1 = 2πf/c_high``, ``WN2 = 2πf/c_low``, ``WNMAX = max(WM,
+      1.1·(WN2 − WN1) + WN1)``, ``WNMIN = max(min(WNMAX − WM, WN1 −
+      0.1·(WN2 − WN1)), DK/2)``;
+    * ``NW`` the smallest power of two from NKMIN up holding
+      ``(WNMAX − WNMIN)/DK + 1`` wavenumbers, ``WNMAX = WNMIN + (NW −
+      1)·DK`` and ``CMIN = 2πf/WNMAX``.
+
+    A span of 0 makes ``WM = 2π/DR`` infinite: no edge, ``(0, 0)``."""
+    if not r_max > r_min:
+        return 0.0, 0
+    omega = 2.0 * np.pi * float(frequency)
+    dk = min(2.0 * np.pi / (rfac * r_max),
+             omega / (float(reference_speed) * _AUTSAM_NKMIN))
+    wm = 2.0 * np.pi * (n_ranges - 1) / (r_max - r_min)
+    wn1 = omega / float(c_high)
+    wn2 = omega / float(c_low)
+    wnmax = max(wm, 1.1 * (wn2 - wn1) + wn1)
+    wnmin = max(min(wnmax - wm, wn1 - 0.1 * (wn2 - wn1)), 0.5 * dk)
+    needed = int((wnmax - wnmin) / dk + 1)
+    nw = _AUTSAM_NKMIN
+    while nw < needed:
+        nw *= 2
+    return omega / (wnmin + (nw - 1) * dk), nw
+
+
+def oases_integration_edge(c_low: float, c_high: float, *,
+                           automatic: bool, frequency: float,
+                           range_min: float, range_max: float,
+                           source_speed: float,
+                           full_hankel: bool) -> Tuple[float, str]:
+    """``(edge, text)``: the slowest phase speed (m/s) OAST's wavenumber
+    integral reaches on its deck, and the sentence stating its source.
+
+    A pinned count integrates from ``c_low`` as given
+    (``unoast31.f:432-433``). Under automatic sampling (no
+    ``n_wavenumbers``) the edge is AUTSAM's ``CMIN`` (:func:`_autsam_edge`,
+    ``unoast31.f:1224``) on the deck's values: ``r_max = max(|XLEFT|,
+    |XRIGHT|)`` and ``r_min = r_max − |XRIGHT − XLEFT|`` (``:427-428``),
+    here ``range_min`` / ``range_max`` in metres; CREFA the compressional
+    speed of the source's layer (``source_speed``, ``:1203``); RFAC 6
+    under option ``'f'`` (``full_hankel``), else 3.
+
+    The kernel past ``2πf/c_low`` is integrated under a cosine taper that
+    falls to zero at WNMAX (CALIN3, ``oaseun31.f:2157-2159``): a wave
+    between ``c_low`` and the edge is in the field, attenuated by the
+    taper, not left out; a wave slower than the edge has no sample.
+    """
+    if not automatic:
+        return float(c_low), (f"c_low = {c_low:.1f} m/s with a pinned "
+                              f"n_wavenumbers (unoast31.f:432-433)")
+    r_max = max(abs(float(range_min)), abs(float(range_max)))
+    r_min = r_max - abs(float(range_max) - float(range_min))
+    edge, nw = _autsam_edge(c_low, c_high, frequency=frequency,
+                            r_min=r_min, r_max=r_max,
+                            reference_speed=source_speed,
+                            rfac=6.0 if full_hankel else 3.0,
+                            n_ranges=_AUTSAM_NR)
+    if nw == 0:
+        return 0.0, "0 m/s: the deck's range axis has no span"
+    return edge, (f"{edge:.1f} m/s at {float(frequency):g} Hz: OAST's "
+                  f"automatic sampling (AUTSAM, unoast31.f:1202-1224) "
+                  f"integrates {nw} wavenumbers up to it on this deck, "
+                  f"c_low = {c_low:.1f} m/s over a {r_min:g}-{r_max:g} m "
+                  f"range axis")
+
+
+def oasn_discrete_integration_edge(c_low: float, c_high: float, *,
+                                   automatic: bool, frequency: float,
+                                   first_range: float) -> Tuple[float, str]:
+    """``(edge, text)``: the slowest phase speed (m/s) OASN's
+    discrete-source wavenumber integral reaches. A pinned count integrates
+    from ``c_low`` as given (``oasnun22.f:436-437``). Under automatic
+    sampling AUTSMN runs once, at the band centre ``frequency`` (``FREQ =
+    0.5·(FREQ1 + FREQ2)``, ``unoasn22.f:147``), on the FIRST record's range
+    ``first_range`` (m) as ``RMAX`` and a tenth of it as ``RMIN``
+    (``oasnun22.f:424-433``), with ``NR = 10``, ``RFAC = 3`` and ``CREFA =
+    1500`` m/s (:func:`_autsam_edge`). Its ``CMIND`` bounds the integral in
+    slowness, ``SLOW2D = 2π/CMIND`` (``oasnun22.f:447``), so the edge is
+    that phase speed at every frequency."""
+    if not automatic:
+        return float(c_low), (f"c_low = {c_low:.1f} m/s with a pinned "
+                              f"n_wavenumbers (oasnun22.f:436-437)")
+    edge, nw = _autsam_edge(c_low, c_high, frequency=frequency,
+                            r_min=0.1 * float(first_range),
+                            r_max=float(first_range),
+                            reference_speed=_AUTSMN_CREFA,
+                            rfac=_AUTSMN_RFAC, n_ranges=_AUTSMN_NR)
+    if nw == 0:
+        return 0.0, "0 m/s: the first discrete source sits at range 0"
+    return edge, (f"{edge:.1f} m/s: OASN's automatic discrete-source "
+                  f"sampling (AUTSMN, oasnun22.f:422-447, :1677-1718) "
+                  f"integrates {nw} wavenumbers to it at the "
+                  f"{float(frequency):g} Hz band centre, c_low = "
+                  f"{c_low:.1f} m/s, the first source "
+                  f"{float(first_range):g} m out")
+
+
 class _OasspWavenumberSampling(NamedTuple):
     """What oassp2 integrates on (:func:`_oassp_wavenumber_sampling`):
     ``count`` wavenumbers (NWVNO) up to ``k_max`` (rad/m), ``WKMAX =
@@ -43,6 +166,73 @@ class _OasspWavenumberSampling(NamedTuple):
     count: int
     freq_top: float
     k_max: float
+
+
+def _autsam_option_flags(options: str) -> tuple:
+    """``(ibody, inttyp)`` OASP's and OASSP's GETOPT set from the option
+    line, the two flags their AUTSAM reads: ``ibody`` 1 under ``'B'`` and 2
+    under ``'A'`` (slowness integration; the first of the two letters
+    holds), ``inttyp`` 1 under ``'F'`` (Filon) and 2 under ``'f'`` (the full
+    Hankel transform; the last of the two holds), 0 otherwise."""
+    ibody, inttyp = 0, 0
+    for ch in str(options or ''):
+        if ch == 'B' and ibody == 0:
+            ibody = 1
+        elif ch == 'A' and ibody == 0:
+            ibody = 2
+        elif ch == 'F':
+            inttyp = 1
+        elif ch == 'f':
+            inttyp = 2
+    return ibody, inttyp
+
+
+def _least_depth_separation(source_depth, receiver_depths) -> float:
+    """``zsep``, the least source-receiver depth separation (m) AUTSAM's
+    ``rref`` takes."""
+    return min(abs(float(rd) - float(source_depth))
+               for rd in np.atleast_1d(receiver_depths))
+
+
+def _source_layer_speed(layer_speeds, source_depth) -> float:
+    """``V(LAYS(1), 2)``, the compressional speed (m/s) of the deck layer
+    holding the source: the deepest layer, from layer 2 on, whose top lies
+    at or above it (SOURCE, ``oaseun31.f:1233-1245``), on ``layer_speeds``
+    ``[(top_depth_m, cp_m_s), ...]`` in deck order."""
+    in_layer = [c for top, c in layer_speeds[1:] if top <= source_depth]
+    return in_layer[-1] if in_layer else layer_speeds[1][1]
+
+
+def _autsam(*, freq, c_low, c_high, rmi, ranref, zsep, source_speed, ibody,
+            inttyp) -> tuple:
+    """``(NW, WNMIN, DK)`` of OASES' automatic wavenumber sampling AUTSAM at
+    frequency ``freq`` (Hz) — one subroutine in OASP and OASSP
+    (``unoasp22.f:1088-1136``, ``unoassp30.f:1069-1134``):
+
+    * ``DK = 2*pi/(RFAC*RANREF)``, ``RFAC`` 1 for Filon (``inttyp`` 1) else
+      1.5;
+    * ``rref = rmi + 10*zsep``, one wavelength of the source layer
+      (``source_speed/freq``) when that is 0; ``taperk = 2*pi*10/rref``;
+    * ``WN1 = 2*pi*f/C2`` (``c_high``), ``WN2 = 2*pi*f/C1`` (``c_low``;
+      ``2*pi*1.2*f/C1`` under option ``'A'``, ``ibody`` 2);
+    * ``wnmin = max(WN1 - taperk, 1e-3*DK)``, ``wnmax = WN2 + taperk``,
+      ``DK = min(DK, (wnmax - wnmin)/199)``, ``NW = int((wnmax - wnmin)/DK
+      + 1)``.
+
+    The callers settle ``RANREF``, ``rmi`` and ``C2`` as their program
+    does."""
+    rref = rmi + 10.0 * zsep
+    if rref == 0.0:
+        rref = source_speed / freq
+    taperk = 2.0 * np.pi * 10.0 / rref
+    dk = 2.0 * np.pi / ((1.0 if inttyp == 1 else 1.5) * ranref)
+    wn1 = 2.0 * np.pi * freq / c_high
+    wn2 = (2.0 * np.pi * 1.2 * freq / c_low if ibody == 2
+           else 2.0 * np.pi * freq / c_low)
+    wnmax = wn2 + taperk
+    wnmin = max(wn1 - taperk, dk * 1e-3)
+    dk = min(dk, (wnmax - wnmin) / 199.0)
+    return int((wnmax - wnmin) / dk + 1), wnmin, dk
 
 
 def _oassp_wavenumber_count(**sampling) -> int:
@@ -102,17 +292,7 @@ def _oassp_wavenumber_sampling(
 
     opts = str(options or '')
     cylgeo = 'P' not in opts
-    ibody = 0
-    inttyp = 0
-    for ch in opts:
-        if ch == 'B' and ibody == 0:
-            ibody = 1
-        elif ch == 'A' and ibody == 0:
-            ibody = 2
-        elif ch == 'F':
-            inttyp = 1
-        elif ch == 'f':
-            inttyp = 2
+    ibody, inttyp = _autsam_option_flags(opts)
     if cylgeo:
         inttyp = 2
 
@@ -123,24 +303,12 @@ def _oassp_wavenumber_sampling(
     rmi = max(abs(rspace_km), 0.1 * ranref)
     ranref = min(ranref + 2.0 * rm, 6.0 * rm)
 
-    rfac = 1.0 if inttyp == 1 else 1.5
-    dk = 2.0 * np.pi / (rfac * ranref)
-    zsep = min(abs(float(rd) - float(source_depth))
-               for rd in np.atleast_1d(receiver_depths))
-    rref = rmi + 10.0 * zsep
-    if rref == 0.0:
-        # v(lays(1),2)/freq: one wavelength in the source's layer.
-        in_layer = [c for top, c in layer_speeds if top <= source_depth]
-        rref = (in_layer[-1] if in_layer else speeds[0]) / freq
-    taperk = 2.0 * np.pi * 10.0 / rref
-    c2 = 1e12 if cylgeo else float(c_high)
-    wn1 = 2.0 * np.pi * freq / c2
-    wn2 = (2.0 * np.pi * (freq + 0.2 * freq) / c_low if ibody == 2
-           else 2.0 * np.pi * freq / c_low)
-    wnmax = wn2 + taperk
-    wnmin = max(wn1 - taperk, dk * 1e-3)
-    dk = min(dk, (wnmax - wnmin) / 199.0)
-    nw = int((wnmax - wnmin) / dk + 1)
+    nw, wnmin, dk = _autsam(
+        freq=freq, c_low=float(c_low),
+        c_high=1e12 if cylgeo else float(c_high), rmi=rmi, ranref=ranref,
+        zsep=_least_depth_separation(source_depth, receiver_depths),
+        source_speed=_source_layer_speed(layer_speeds, source_depth),
+        ibody=ibody, inttyp=inttyp)
     return _OasspWavenumberSampling(
         count=nw if cylgeo else 2 * nw, freq_top=freq,
         k_max=wnmin + (nw - 1) * dk)
@@ -193,16 +361,7 @@ def _oasp_wavenumber_top(*, layer_speeds, c_low, c_high, source_depth,
     and FREQM as OASP settles them (:func:`_oasp_fft_grid`).
     """
     opts = str(options or '')
-    ibody, inttyp = 0, 0
-    for ch in opts:
-        if ch == 'B' and ibody == 0:
-            ibody = 1
-        elif ch == 'A' and ibody == 0:
-            ibody = 2
-        elif ch == 'F':
-            inttyp = 1
-        elif ch == 'f':
-            inttyp = 2
+    ibody, inttyp = _autsam_option_flags(opts)
     freq = float(freq_top)
     if n_wavenumbers is not None and int(n_wavenumbers) >= 1:
         k_max = 2.0 * np.pi * freq / float(c_low)
@@ -221,22 +380,13 @@ def _oasp_wavenumber_top(*, layer_speeds, c_low, c_high, source_depth,
         ranref = cref * int(n_time) * float(dt)
         rmi = max(abs(rspace), 0.1 * ranref)
         ranref = max(ranref, 6.0 * rm)
-    zsep = min(abs(float(rd) - float(source_depth))
-               for rd in np.atleast_1d(receiver_depths))
-    rref = rmi + 10.0 * zsep
-    fixed = ibody == 0 and rref != 0.0
-    if rref == 0.0:
-        in_layer = [c for top, c in layer_speeds[1:] if top <= source_depth]
-        rref = (in_layer[-1] if in_layer else layer_speeds[1][1]) / freq
-    taperk = 2.0 * np.pi * 10.0 / rref
-    dk = 2.0 * np.pi / ((1.0 if inttyp == 1 else 1.5) * ranref)
-    wn1 = 2.0 * np.pi * freq / float(c_high)
-    wn2 = (2.0 * np.pi * 1.2 * freq / float(c_low) if ibody == 2
-           else 2.0 * np.pi * freq / float(c_low))
-    wnmax = wn2 + taperk
-    wnmin = max(wn1 - taperk, dk * 1e-3)
-    dk = min(dk, (wnmax - wnmin) / 199.0)
-    nw = int((wnmax - wnmin) / dk + 1)
+    zsep = _least_depth_separation(source_depth, receiver_depths)
+    fixed = ibody == 0 and rmi + 10.0 * zsep != 0.0
+    nw, wnmin, dk = _autsam(
+        freq=freq, c_low=float(c_low), c_high=float(c_high), rmi=rmi,
+        ranref=ranref, zsep=zsep,
+        source_speed=_source_layer_speed(layer_speeds, source_depth),
+        ibody=ibody, inttyp=inttyp)
     k_max = wnmin + (nw - 1) * dk
     return _OaspWavenumberTop(freq_top=freq, k_max=k_max,
                               edge=2.0 * np.pi * freq / k_max, fixed=fixed)

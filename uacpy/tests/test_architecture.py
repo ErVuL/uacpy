@@ -1,27 +1,23 @@
 """Rules about the SHAPE of the package, not the value of any number.
 
-Every rule here was a defect first. Each one was found by reading, once, and
-fixed by hand; these exist so the next instance is found by the suite instead.
-They are deliberately narrow: a rule that cannot say precisely what is wrong
-is a rule that gets suppressed.
+Each rule is narrow — a rule that cannot say precisely what is wrong is a rule
+that gets suppressed — and names what it catches:
 
 * :func:`test_no_plotter_branches_on_a_model_name` — a plotter draws what it
-  is handed. ``plot_absorption(frequencies, model='thorp')`` both selected a
-  formula and drew it, which made it a second spelling of
-  ``Thorp().table(f).plot()``; the name-keyed map inside it had no other
-  caller in the package, so the map had no reason to exist either.
-* :func:`test_no_vocabulary_is_declared_twice` — ``LOSS_KINDS`` was declared
-  in the data layer and again in the plotting layer, beside a comment
-  asserting it was declared once. A third kind added to one would have made
-  ``Field.max`` report the loud end while the 1-D cut drew its axis the other
-  way.
+  is handed. A ``plot_absorption(frequencies, model='thorp')`` would both
+  select a formula and draw it, a second spelling of
+  ``Thorp().table(f).plot()``.
+* :func:`test_no_vocabulary_is_declared_twice` — a vocabulary such as
+  ``LOSS_KINDS`` is declared once: a kind added to one of two copies would
+  make ``Field.max`` report the loud end while the 1-D cut drew its axis the
+  other way.
 * :func:`test_a_decibel_is_never_spelled_db` — ``db`` is a database and ``dB``
-  is a decibel. Two identifiers broke it (``vmin_db``, ``diag_db``); the ten
-  that keep it are real databases and are listed.
-* :func:`test_every_refusal_pin_names_its_refusal` — 369 ``pytest.raises``
-  calls pinned the exception type alone, which any refusal of that type
-  satisfies: a test built to reach one refusal stayed green when another,
-  earlier one fired instead.
+  is a decibel; the identifiers that keep ``db`` are real databases and are
+  listed.
+* :func:`test_every_refusal_pin_names_its_refusal` — a ``pytest.raises`` that
+  pins the exception type alone is satisfied by any refusal of that type: a
+  test built to reach one refusal stays green when another, earlier one fires
+  instead.
 """
 import ast
 import builtins
@@ -34,8 +30,12 @@ import pytest
 import uacpy
 import uacpy.core.exceptions as _exceptions
 import numpy as np
-from uacpy.tests._internal_modules import (PACKAGE_INTERNAL_MODULES,
-                                           private_module)
+from uacpy.models.ram import _mpirams as ram_mpirams
+from uacpy.tests._doc_gate import (
+    engines_missing_from, package_python_files, _REPO_ROOT)
+from uacpy.tests._internal_modules import (
+    PACKAGE_INTERNAL_MODULES, PRIVATE_NAMES_ACROSS_BOUNDARIES,
+    crosses_a_package, module_of, private_module, private_module_imports)
 
 #: Every test here pins a repo convention (sources, docs, packaging), not
 #: runtime behaviour: ``-m "not convention"`` deselects the module.
@@ -898,21 +898,16 @@ class TestEveryDrawableTypeNamesItsPlotter:
 class TestEveryResultCarrierCanDrawItself:
     """``result = compute(...)`` then ``fig, ax = result.plot()``, everywhere.
 
-    uacpy returns a named carrier from every measurement, and most of them
-    grew a ``.plot()``; nine did not, so ``welch(x, fs).plot()`` worked while
-    ``spectrogram(x, fs).plot()`` did not, and the reader had to know which
-    of 56 plotters took which arrays in which order. The plotter still
-    exists and still takes arrays — ``.plot()`` is the one obvious way, not
-    the only way.
-
-    This gate is the part that outlives the fix: a carrier added later
-    cannot ship without either a ``.plot()`` or a line in
-    ``_NO_PLOTTER_YET`` saying why it has none.
+    Every public named carrier a measurement returns has a ``.plot()`` that
+    delegates to the plotter drawing it, so a reader need not know which
+    plotter takes which arrays in which order. The plotter still takes
+    arrays — ``.plot()`` is the one obvious way, not the only way. A carrier
+    without one is listed in ``_CARRIERS_WITHOUT_PLOTTER`` with the reason.
     """
 
     #: Carriers with no plotter in the package, and the reason. A name here
     #: is a statement that nothing draws it, not that nothing should.
-    _NO_PLOTTER_YET = {
+    _CARRIERS_WITHOUT_PLOTTER = {
         'NoiseComponents': 'a view of the five WenzNoise terms; WenzNoise '
                            'itself plots them, together or alone',
         'DataProvenance': 'attribution metadata, not a measurement',
@@ -986,22 +981,22 @@ class TestEveryResultCarrierCanDrawItself:
     def test_each_one_has_a_plot_method(self):
         missing = [name for name, cls in self._public_carriers().items()
                    if not hasattr(cls, 'plot')
-                   and name not in self._NO_PLOTTER_YET]
+                   and name not in self._CARRIERS_WITHOUT_PLOTTER]
         assert not missing, (
             f'result carrier(s) with no .plot(): {sorted(missing)}. Add one '
             f'delegating to the plotter that draws it, or record in '
-            f'_NO_PLOTTER_YET why nothing does.')
+            f'_CARRIERS_WITHOUT_PLOTTER why nothing does.')
 
     def test_the_exemptions_are_real(self):
         """An exemption naming a carrier that *does* plot is stale, and an
         exemption for a name that no longer exists is worse — it would
         silently excuse a future carrier that reused the name."""
         carriers = self._public_carriers()
-        for name in self._NO_PLOTTER_YET:
+        for name in self._CARRIERS_WITHOUT_PLOTTER:
             if name in carriers:
                 assert not hasattr(carriers[name], 'plot'), (
                     f'{name} has a .plot() but is listed as having no '
-                    f'plotter — drop it from _NO_PLOTTER_YET')
+                    f'plotter — drop it from _CARRIERS_WITHOUT_PLOTTER')
 
     def test_plot_returns_a_figure_and_an_axis(self):
         """The shape the whole package promises, measured on one carrier of
@@ -1034,11 +1029,9 @@ class TestBothSpellingsOfAPlotAgree:
     ``.plot()`` is the one obvious way; the free plotter is the one that
     still takes bare arrays, for numbers that did not come from uacpy. Both
     have to exist and they have to draw the same thing, or the convenience
-    method becomes a second, subtly different renderer.
-
-    Before this, only four of thirteen plotters accepted their own carrier:
-    the rest declared the other arrays as required positionals, so
-    ``plot_spectrogram(result)`` raised ``TypeError`` from the signature
+    method becomes a second, subtly different renderer. A plotter that
+    declares the other arrays as required positionals would refuse its own
+    carrier — ``plot_spectrogram(result)`` a ``TypeError`` from the signature
     before any code ran.
     """
 
@@ -1113,8 +1106,8 @@ class TestBothSpellingsOfAPlotAgree:
             'TauPResult': (lambda: sig.taup_transform(panel, fs, 1.0),
                            'plot_taup', {}),
             'RadonResult': (lambda: sig.radon_transform(panel, fs, 1.0,
-                                                        moveout * 1e-3,
-                                                        'parabolic'),
+                                                        moveout=moveout * 1e-3,
+                                                        kind='parabolic'),
                             'plot_radon', {}),
             'FRFResult': (lambda: sig.frf_welch(x, y, fs, nperseg=256),
                           'plot_frf', {}),
@@ -1131,6 +1124,12 @@ class TestBothSpellingsOfAPlotAgree:
                 lambda: comms.estimate_doppler_scale(
                     x, x, np.linspace(-2e-3, 2e-3, 21)),
                 'plot_doppler_ambiguity', {}),
+            'JanusDetection': (
+                lambda: comms.janus_detect(np.concatenate([
+                    np.zeros(800), comms.janus_transmit(
+                        comms.JanusPacket(), sample_rate=48000.0)]),
+                    48000.0),
+                'plot_sync_metric', {}),
             'BerTheory': (lambda: comms.ber_theory_curve('qpsk', [0.0, 4.0]),
                           'plot_ber_curve', {}),
             'ChannelResponse': (
@@ -1177,7 +1176,9 @@ class TestBothSpellingsOfAPlotAgree:
         import numpy as np
         if isinstance(ax, (tuple, np.ndarray)):
             return [TestBothSpellingsOfAPlotAgree._drawn(one) for one in ax]
-        lines = [tuple(np.asarray(ln.get_ydata()).ravel()[:8])
+        # A NaN sample (a gap in the curve) compares equal to itself here.
+        lines = [tuple('nan' if v != v else v for v in
+                       np.asarray(ln.get_ydata()).ravel()[:8].tolist())
                  for ln in ax.lines]
         images = [float(np.nansum(im.get_array())) for im in ax.images]
         meshes = [float(np.nansum(c.get_array())) for c in ax.collections
@@ -1317,138 +1318,17 @@ class TestBothSpellingsOfAPlotAgree:
             plt.close('all')
 
 
-class TestChannelTapsDrawsOnTheAxesItCarries:
-    """Both of ``plot_channel``'s axes come from the carrier, not the index.
-
-    ``ChannelTaps`` holds ``symbol_rate`` and ``sps`` but no sample rate, so
-    the rate is derived as ``symbol_rate * sps``; mutating that to
-    ``symbol_rate`` alone mislabels the frequency axis by a factor of ``sps``
-    — 4 to 8 in practice — and left every suite green.
-
-    The delay axis is ``delays``, and the same class of mistake lives there:
-    ``arange(n) / fs`` starts at zero, while the tap grid starts ``span/2``
-    symbols EARLIER than the first arrival, on the leading skirt of the
-    transmit pulse. On a span-8 channel at 50 Bd that draws the first arrival
-    at +80 ms with nothing on the figure to say so — and a reader who crops
-    to the first few symbols sees an empty axis with the taps climbing off
-    the right-hand edge.
-    """
-
-    SPS, SYMBOL_RATE = 4, 500.0
-
-    def _taps(self):
-        import numpy as np
-        from uacpy.comms.channel import ChannelTaps
-        # The peak is NOT the first sample and the grid starts negative, so
-        # an index axis and the carried one disagree about where the peak is.
-        return ChannelTaps(taps=np.array([0.4j, 1.0, -0.2]),
-                           delays=np.array([-1.0, 0.0, 1.0]) / (
-                               self.SYMBOL_RATE * self.SPS),
-                           symbol_rate=self.SYMBOL_RATE, fc=12000.0,
-                           sps=self.SPS, first_arrival=0.25)
-
-    @staticmethod
-    def _delay_axis(ax):
-        """The drawn delay x, in ms. ``stem`` puts the markers on a Line2D
-        and the stems on a collection, so reading the first line is enough
-        and is what a reader of the figure sees."""
-        import numpy as np
-        return np.asarray(ax.lines[0].get_xdata(), dtype=float)
-
-    def test_the_peak_tap_is_drawn_at_the_delay_it_carries(self):
-        """``delays`` places the taps. With an index axis the peak here
-        lands at +0.5 ms instead of 0, and every tap with it."""
-        import matplotlib
-        matplotlib.use('Agg')
-        import matplotlib.pyplot as plt
-        import numpy as np
-        import pytest as _pytest
-        taps = self._taps()
-        try:
-            _fig, axes = taps.plot()
-            drawn = self._delay_axis(axes)
-        finally:
-            plt.close('all')
-        peak = int(np.argmax(np.abs(taps.taps)))
-        assert drawn[peak] == _pytest.approx(0.0, abs=1e-9), (
-            f'the loudest tap is drawn at {drawn[peak]:g} ms; delays puts '
-            f'it at {taps.delays[peak] * 1e3:g} ms')
-        assert drawn[0] == _pytest.approx(taps.delays[0] * 1e3), (
-            f'the grid starts at {drawn[0]:g} ms; delays starts at '
-            f'{taps.delays[0] * 1e3:g} ms')
-
-    def test_the_free_plotter_and_the_method_draw_the_same_axis(self):
-        """``plot_channel(taps)`` is the call ``taps.plot()`` makes, so the
-        two have to place the taps identically. Passing bare arrays keeps the
-        index axis, which is the form for taps with no delay reference."""
-        import matplotlib
-        matplotlib.use('Agg')
-        import matplotlib.pyplot as plt
-        import numpy as np
-        from uacpy import plot as visualization
-        taps = self._taps()
-        try:
-            free = self._delay_axis(visualization.plot_channel(taps)[1])
-            method = self._delay_axis(taps.plot()[1])
-            bare = self._delay_axis(
-                visualization.plot_channel(taps.taps,
-                                           self.SYMBOL_RATE * self.SPS)[1])
-        finally:
-            plt.close('all')
-        assert np.allclose(free, method), (free, method)
-        assert np.allclose(bare, np.arange(taps.taps.size) * 1e3 / (
-            self.SYMBOL_RATE * self.SPS)), bare
-
-    def test_the_frequency_axis_spans_the_derived_sample_rate(self):
-        """``channel_response(taps)`` is two-sided, so its axis runs to
-        ±fs/2 with fs = symbol_rate * sps. Reading the axis is what catches
-        a rate that is wrong by a factor of sps; reading the taps would
-        not."""
-        import matplotlib
-        matplotlib.use('Agg')
-        import matplotlib.pyplot as plt
-        import pytest as _pytest
-        from uacpy.acoustic_signal import channel_response
-        taps = self._taps()
-        try:
-            _fig, ax = channel_response(taps).plot()
-            drawn = ax.lines[0].get_xdata()
-        finally:
-            plt.close('all')
-        expected_fs = self.SYMBOL_RATE * self.SPS
-        assert max(abs(drawn)) == _pytest.approx(expected_fs / 2.0,
-                                                 rel=1e-3), (
-            f'frequency axis reaches {max(abs(drawn)):g} Hz; a two-sided '
-            f'spectrum at symbol_rate*sps = {expected_fs:g} Hz should reach '
-            f'{expected_fs / 2.0:g}')
-
-    def test_it_returns_one_axes_like_the_rest_of_the_family(self):
-        """``plot_channel`` draws the taps against delay only; the frequency
-        response is ``channel_response(taps).plot()``."""
-        import matplotlib
-        matplotlib.use('Agg')
-        import matplotlib.pyplot as plt
-        try:
-            fig, ax = self._taps().plot()
-            assert ax.figure is fig and ax.containers
-        finally:
-            plt.close('all')
-
-
 class TestAPlotterDrawsOnlyItsOwnCarrier:
     """Every carrier against every plotter, not a sample.
 
-    Giving the array parameters ``None`` defaults removed a type check the
-    required positionals used to provide for free, and the first replacement
-    compared ``_fields`` only — which cannot separate ``SpectrogramResult``
-    from ``CQSpectrogramResult``, both ``(frequencies, times, power)``.
-    Drawing either with the other's plotter is a unit error in both
-    directions: a density comes out labelled ``Pa²``, geometric bins get a
-    linear axis, and linear bins get a log axis whose first bin is 0 Hz.
+    The array parameters default to ``None``, so the signature checks no
+    type, and comparing ``_fields`` alone cannot separate
+    ``SpectrogramResult`` from ``CQSpectrogramResult``, both ``(frequencies,
+    times, power)``. Drawing either with the other's plotter is a unit error
+    in both directions: a density comes out labelled ``Pa²``, geometric bins
+    get a linear axis, and linear bins get a log axis whose first bin is 0 Hz.
 
-    Sampling a few pairs is what let that through, so this sweeps the whole
-    matrix. `plot_fk` is in it because it kept a separate inline detection
-    and so missed the first fix entirely.
+    A sample of pairs can miss one, so this sweeps the whole matrix.
     """
 
     @staticmethod
@@ -1465,7 +1345,7 @@ class TestAPlotterDrawsOnlyItsOwnCarrier:
             'WignerVilleResult': sig.wigner_ville(x[:256], fs),
             'TauPResult': sig.taup_transform(panel, fs, 1.0),
             'RadonResult': sig.radon_transform(panel, fs, 1.0,
-                                               moveout * 1e-3, 'parabolic'),
+                                               moveout=moveout * 1e-3, kind='parabolic'),
             'STFTResult': sig.stft(x, fs),
             'FKResult': sig.fk_transform(panel, fs, 1.0),
             'AmbiguityResult': sig.ambiguity_function(x[:256], fs),
@@ -1813,7 +1693,6 @@ def test_every_module_patch_reaches_a_function_that_reads_it():
         + ', '.join(offenders))
 
 
-
 # ── every warning names its cause ─────────────────────────────────────────
 
 #: The uacpy warning classes a call may name (core/exceptions.py).
@@ -1830,7 +1709,7 @@ _WARNING_CAUSES = frozenset(
 #: worker's warning under the category the worker recorded, and
 #: ``_announce_engine_settings`` a notice under the class it carries.
 _WARNING_FORWARDERS = {
-    ('visualization/plots/_common.py', '_plot_warn'),
+    ('visualization/plots/_figure.py', '_plot_warn'),
     ('models/_notices.py', 'give_notice'),
     ('models/_notices.py', 'message_notice'),
     ('core/run_settings.py', '_saved_notice'),
@@ -1937,136 +1816,10 @@ _UPWARD_IMPORTS = frozenset({
     ('uacpy.core._plotting', 'lazy', 'uacpy.visualization.plots'),
 })
 
-#: ``(importer, module, name)`` for every module-private name (``_x``, not
-#: ``__x__``) imported across a layer boundary. A ``_``-prefixed module may
-#: cross a package boundary only when ``uacpy.tests._internal_modules``
-#: declares it (``test_packaging`` gates that), and the names such a module
-#: is imported for are covered by its declaration, so they are not repeated
-#: here; a ``_name`` inside any other module belongs to that module. The list
-#: may only shrink, as :data:`_UPWARD_IMPORTS` does, with two exceptions: the
-#: labelled twin of a public user-level function (the first group below)
-#: may be added, its entry naming that public function in a comment; and a
-#: helper a layer above already used may be made private when it is not for
-#: users (the last group), its entry saying what it is shared for.
-_PRIVATE_NAMES_ACROSS_LAYERS = frozenset({
-    # The labelled form of a user-level function: the public one carries no
-    # ``who``, and a method (or engine) that delegates passes its own name so
-    # a refusal names the call the user made.
-    ('uacpy.core.results.field', 'uacpy.acoustic_signal.channel',
-     '_broadband_loss'),
-    ('uacpy.core.results.field', 'uacpy.acoustic_signal.channel',
-     '_truncate_response'),
-    ('uacpy.core.results.field', 'uacpy.acoustic_signal.channel',
-     '_transfer_function_from_impulse_response'),
-    # labelled twin of impulse_response_from_transfer_function
-    ('uacpy.core.results._field_synthesis', 'uacpy.acoustic_signal.channel',
-     '_impulse_response_from_transfer_function'),
-    ('uacpy.core.results.field', 'uacpy.acoustic_signal.spectrum_at',
-     '_tone_phasor'),
-    ('uacpy.core.results.modes', 'uacpy.core.acoustics.modal',
-     '_modal_attenuation'),
-    ('uacpy.core.results.modes', 'uacpy.core.acoustics.modal',
-     '_modal_grazing_angles'),
-    # labelled twin of grain_size_to_geoacoustics: returns its report
-    # instead of warning
-    ('uacpy.data.sediment_db', 'uacpy.core.sediment',
-     '_grain_size_to_geoacoustics'),
-    # arrival_grid_impulse_response's, for Arrivals.impulse_response
-    ('uacpy.core.results.rays', 'uacpy.acoustic_signal.channel',
-     '_arrival_cells_impulse_response'),
-    ('uacpy.core.results.rays', 'uacpy.acoustic_signal.channel',
-     '_arrival_grid_transfer_function'),
-    ('uacpy.core.results.rays', 'uacpy.acoustic_signal.channel',
-     '_arrival_transfer_function'),
-    ('uacpy.core.results.rays', 'uacpy.acoustic_signal.channel',
-     '_simulate_arrival_grid'),
-    ('uacpy.core.results.rays', 'uacpy.acoustic_signal.delay_profile',
-     '_channel_regime'),
-    ('uacpy.core.results.rays', 'uacpy.acoustic_signal.delay_profile',
-     '_coherence_bandwidth'),
-    ('uacpy.core.results.rays', 'uacpy.acoustic_signal.delay_profile',
-     '_energy_support'),
-    ('uacpy.core.results.rays', 'uacpy.acoustic_signal.delay_profile',
-     '_rms_delay_spread'),
-    ('uacpy.core.results.rays', 'uacpy.acoustic_signal.delay_profile',
-     '_synthesis_band'),
-    ('uacpy.core.results.rays', 'uacpy.comms.channel',
-     '_pulse_shaped_taps'),
-    ('uacpy.models.bellhop._synthesis', 'uacpy.acoustic_signal.delay_profile',
-     '_fold_notice'),
-    ('uacpy.models.sparc._extract', 'uacpy.acoustic_signal.spectrum_at',
-     '_tone_phasor'),
-    ('uacpy.visualization.plots.rays_modes', 'uacpy.acoustic_signal.delay_profile',
-     '_energy_support'),
-    ('uacpy.core.results.modes', 'uacpy.core.acoustics.modal',
-     '_mode_shapes_at'),
-    ('uacpy.core.results.greens_function', 'uacpy.core.acoustics.wavenumber',
-     '_warn_zero_ranges'),
-    ('uacpy.models.bounce._model', 'uacpy.io.refl_io', '_scale_irc_impedance'),
-    ('uacpy.models.oases._common', 'uacpy.io.oases_writer',
-     '_OASES_MAX_WAVENUMBERS'),
-    ('uacpy.models.oases._sampling', 'uacpy.io.oases_writer',
-     '_OASES_MAX_WAVENUMBERS'),
-    ('uacpy.models.oases.oasn', 'uacpy.io.oases_writer',
-     '_check_oasn_discrete_sources'),
-    ('uacpy.models.oases.oasn', 'uacpy.io.oases_writer',
-     '_check_oasn_noise_level'),
-    ('uacpy.models.oases.oasn', 'uacpy.io.oases_writer',
-     '_check_oasn_replica_counts'),
-    ('uacpy.models.oases.oass', 'uacpy.io.oases_writer',
-     '_OASES_MAX_WAVENUMBERS'),
-    ('uacpy.models.oases.oass', 'uacpy.io.oases_writer',
-     '_OASS_REVERB_OPTIONS'),
-    ('uacpy.models.oases.oass', 'uacpy.io.oases_writer',
-     '_check_oass_range_count'),
-    # Helpers a layer above shares that are not for users: the check every
-    # engine that freezes the water absorption law over a band runs, with
-    # its threshold and depths; the law an environment's absorption is
-    # evaluated with (a measured table stays the user's AbsorptionCoefficient
-    # on env.absorption, and this one adapter makes it the tabulated law the
-    # deck writers and engines read, so that law has no public name); the
-    # grain-size selection every seabed backend applies; the provenance
-    # wording the data layer prints; the roughness notice an OASES run gives.
-    ('uacpy.io.bellhop_writer', 'uacpy.core.absorption', '_absorption_law'),
-    ('uacpy.io.oalib_writer', 'uacpy.core.absorption', '_absorption_law'),
-    ('uacpy.io.oases_writer', 'uacpy.core.absorption', '_absorption_law'),
-    ('uacpy.models.bellhop._synthesis', 'uacpy.core.absorption',
-     '_absorption_law'),
-    ('uacpy.models.ram._domain', 'uacpy.core.absorption', '_absorption_law'),
-    ('uacpy.models.ram.mpirams', 'uacpy.core.absorption', '_absorption_law'),
-    ('uacpy.io.oalib_writer', 'uacpy.core.absorption',
-     '_warn_if_band_absorption_frozen'),
-    ('uacpy.io.oalib_writer', 'uacpy.core.absorption',
-     '_BAND_ABSORPTION_WARN_DB_PER_KM'),
-    ('uacpy.io.oalib_writer', 'uacpy.core.absorption',
-     '_BAND_ABSORPTION_CHECK_DEPTHS'),
-    ('uacpy.io.oases_writer', 'uacpy.core.absorption',
-     '_BAND_ABSORPTION_CHECK_DEPTHS'),
-    ('uacpy.models.bellhop._synthesis', 'uacpy.core.absorption',
-     '_warn_if_band_absorption_frozen'),
-    ('uacpy.models.oases._common', 'uacpy.core.absorption',
-     '_warn_if_band_absorption_frozen'),
-    ('uacpy.models.oases._common', 'uacpy.sonar.scattering',
-     '_non_perturbative_roughness_notice'),
-    ('uacpy.data.diesing_local', 'uacpy.core.sediment',
-     '_canonical_grain_size_selection'),
-    ('uacpy.data.emodnet_local', 'uacpy.core.sediment',
-     '_canonical_grain_size_selection'),
-    ('uacpy.data.environment', 'uacpy.core.sediment',
-     '_canonical_grain_size_selection'),
-    ('uacpy.data.graw_local', 'uacpy.core.sediment',
-     '_canonical_grain_size_selection'),
-    ('uacpy.data.mars', 'uacpy.core.sediment',
-     '_canonical_grain_size_selection'),
-    ('uacpy.data.pelagic', 'uacpy.core.sediment',
-     '_canonical_grain_size_selection'),
-    ('uacpy.data.seabed', 'uacpy.core.sediment',
-     '_canonical_grain_size_selection'),
-    ('uacpy.data.sediment_db', 'uacpy.core.sediment',
-     '_canonical_grain_size_selection'),
-    ('uacpy.data.sources', 'uacpy.core.provenance', '_fetch_summary_line'),
-    ('uacpy.data._geo', 'uacpy.core.provenance', '_point_in_words'),
-})
+#: Every module-private name (``_x``, not ``__x__``) imported across a layer
+#: boundary is an entry of
+#: :data:`uacpy.tests._internal_modules.PRIVATE_NAMES_ACROSS_BOUNDARIES`,
+#: with its reason; that table says which list may grow and how.
 
 #: Layers ``core`` may not import when one of its modules is imported.
 _ABOVE_CORE_AT_IMPORT = ('models', 'io', 'visualization', 'data')
@@ -2124,7 +1877,7 @@ def _layering_violations(edges):
     for label, measured, allowed in (
             ('upward import', upward, _UPWARD_IMPORTS),
             ('private name across layers', private,
-             _PRIVATE_NAMES_ACROSS_LAYERS)):
+             PRIVATE_NAMES_ACROSS_BOUNDARIES)):
         problems += [f'new {label}: {entry}'
                      for entry in sorted(measured - allowed)]
         problems += [f'{label} gone, delete its allow-list entry: {entry}'
@@ -2354,7 +2107,7 @@ def _public_named_surfaces():
     read: ``AmbiguityResult`` is a NamedTuple, so ``delays`` is a keyword
     at construction *and* an attribute afterwards. Sweeping the surfaces
     together is what makes a suffix rule checkable everywhere at once rather
-    than at the one site an audit happened to open."""
+    than at one site."""
     import dataclasses
     import importlib
     import inspect
@@ -2527,7 +2280,7 @@ class TestNoPublicNameCarriesAnSIUnitSuffix:
                      'uacpy.acoustic_signal.BeamformedField.angles_deg',
                      'uacpy.comms.ChannelTaps.first_arrival',
                      'uacpy.comms.doppler_from_speed(speed)',
-                     'uacpy.acoustics.doppler(speed)',
+                     'uacpy.acoustics.doppler_shifted_frequency(speed)',
                      'uacpy.comms.fading_taps(doppler_shift_max)',
                      'uacpy.sonar.detection_threshold_energy(integration_time)',
                      'uacpy.sonar.volume_reverberation(pulse_length)',
@@ -2602,7 +2355,7 @@ class TestTheSeaSurfaceTakesThePiersonMoskowitzWind:
         assert params['wind_speed_19_5m_kn'].default is None
         assert inspect.signature(uacpy.Altimetry.from_sea_state).parameters[
             'wind_speed_19_5m_kn'].default is None
-        assert float(uacpy.units.knots_to_ms(DEFAULT_SEA_SURFACE_WIND_KN)) == pytest.approx(10.0, rel=1e-15)
+        assert float(uacpy.units.knots_to_mps(DEFAULT_SEA_SURFACE_WIND_KN)) == pytest.approx(10.0, rel=1e-15)
         unset = uacpy.generate_sea_surface(
             5000.0, rng=np.random.default_rng(3))
         given = uacpy.generate_sea_surface(
@@ -2681,7 +2434,7 @@ class TestTheWindArgumentsTakeKnots:
     def test_the_coates_wind_term_reads_its_m_per_s_from_knots(self):
         from uacpy.noise import ambient
         f = np.array([1000.0, 10000.0])
-        got = ambient._wind_coates(f, wind_speed_kn=uacpy.units.ms_to_knots(10.0))
+        got = ambient._wind_coates(f, wind_speed_kn=uacpy.units.mps_to_knots(10.0))
         fk = f / 1000.0
         want = (50.0 + 7.5 * np.sqrt(10.0) + 20.0 * np.log10(fk)
                 - 40.0 * np.log10(fk + 0.4))
@@ -2689,7 +2442,7 @@ class TestTheWindArgumentsTakeKnots:
 
     def test_the_merklinger_wind_term_reads_knots_as_given(self):
         """DRDC eq. 8 is fitted in knots and reads ``u`` as given: 59.66 dB
-        re 1 uPa^2/Hz at 1 kHz for 10 kn (the knots-native level the
+        re 1 µPa²/Hz at 1 kHz for 10 kn (the knots-native level the
         WenzNoise doctest's 59.7 dB total rounds); a conversion on the way in
         would read 19.4 kn or 5.1 kn instead."""
         from uacpy.noise import wind_noise_level
@@ -2701,7 +2454,7 @@ class TestTheWindArgumentsTakeKnots:
         theta = np.array([10.0, 30.0, 60.0])
         got = scattering.apl_uw_surface_backscatter(
             frequency=25e3, grazing_deg=theta,
-            wind_speed_kn=uacpy.units.ms_to_knots(8.0))
+            wind_speed_kn=uacpy.units.mps_to_knots(8.0))
         want = scattering._strength(theta, 25e3, 8.0)
         np.testing.assert_allclose(got, want, rtol=1e-12)
 
@@ -2709,136 +2462,8 @@ class TestTheWindArgumentsTakeKnots:
         from uacpy.core.altimetry import sea_surface_n_points
         from uacpy.core.constants import STANDARD_GRAVITY
         lambda_p = 2 * np.pi * 10.0 ** 2 / STANDARD_GRAVITY     # U = 10 m/s
-        n, needed = sea_surface_n_points(10_000.0, uacpy.units.ms_to_knots(10.0))
+        n, needed = sea_surface_n_points(10_000.0, uacpy.units.mps_to_knots(10.0))
         assert needed == int(np.ceil(8 * 10_000.0 / lambda_p)) + 1
-
-
-class TestTheHostHasOneAvailableMemoryReader:
-    """``uacpy.core._host.available_memory_bytes`` is the one reader the
-    memory budget (``models/_budget.py``) weighs every engine's estimate
-    against: MemAvailable first (in bytes),
-    the sysconf pair without ``/proc/meminfo``, and ``None`` — not a negative
-    size — when sysconf reports -1."""
-
-    @staticmethod
-    def _procfs(monkeypatch, text=None, pages=10):
-        import builtins
-        import io
-        import os
-        real_open = builtins.open
-
-        def fake_open(path, *args, **kwargs):
-            if path == '/proc/meminfo':
-                if text is None:
-                    raise OSError('no procfs')
-                return io.StringIO(text)
-            return real_open(path, *args, **kwargs)
-
-        monkeypatch.setattr(builtins, 'open', fake_open)
-        monkeypatch.setattr(os, 'sysconf', lambda name: (
-            pages if name == 'SC_AVPHYS_PAGES' else 4096))
-        from uacpy.core import _host
-        monkeypatch.setattr(_host, '_cgroup_memory_headroom', lambda: None)
-
-    def test_memavailable_is_read_in_bytes(self, monkeypatch):
-        from uacpy.core._host import available_memory_bytes
-        self._procfs(monkeypatch, "MemTotal:  100 kB\nMemFree:  1 kB\n"
-                                  "MemAvailable:  12345 kB\n")
-        assert available_memory_bytes() == 12345 * 1024
-
-    def test_without_the_file_the_sysconf_pair_is_used(self, monkeypatch):
-        from uacpy.core._host import available_memory_bytes
-        self._procfs(monkeypatch, None, pages=10)
-        assert available_memory_bytes() == 40960
-
-    def test_an_unknown_page_count_is_none(self, monkeypatch):
-        from uacpy.core._host import available_memory_bytes
-        self._procfs(monkeypatch, None, pages=-1)
-        assert available_memory_bytes() is None
-
-    @staticmethod
-    def _cgroup(tmp_path, lines, files):
-        """A fake ``/proc/self/cgroup`` + cgroup tree under ``tmp_path``."""
-        proc = tmp_path / 'cgroup'
-        proc.write_text('\n'.join(lines) + '\n')
-        root = tmp_path / 'fs'
-        for rel, text in files.items():
-            path = root / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
-        return str(proc), str(root)
-
-    def test_a_v2_cgroup_limit_caps_the_host_figure(self, tmp_path,
-                                                    monkeypatch):
-        """RA-CONTRACT-14: inside a container the host's MemAvailable
-        overstates what the job may allocate; the cgroup's
-        ``memory.max - memory.current`` wins when it is smaller, and a
-        parent's limit binds the child."""
-        from uacpy.core import _host
-        proc, root = self._cgroup(tmp_path, ['0::/job/step'], {
-            'job/memory.max': '1000000', 'job/memory.current': '400000',
-            'job/step/memory.max': 'max', 'job/step/memory.current': '300000',
-        })
-        assert _host._cgroup_memory_headroom(proc, root) == 600000
-        monkeypatch.setattr(_host, '_cgroup_memory_headroom', lambda: 600000)
-        monkeypatch.setattr(_host, '_host_available_memory_bytes',
-                            lambda: 10 ** 12)
-        assert _host.available_memory_bytes() == 600000
-
-    def test_the_inactive_page_cache_counts_as_headroom(self, tmp_path):
-        """A cgroup's usage includes the page cache the kernel reclaims for
-        a new allocation: its inactive file list (``memory.stat``) is
-        headroom, as ``MemAvailable`` counts it on the host; the active
-        list stays counted as used."""
-        from uacpy.core import _host
-        proc, root = self._cgroup(tmp_path, ['0::/job'], {
-            'job/memory.max': '1000000', 'job/memory.current': '900000',
-            'job/memory.stat': 'anon 200000\nfile 700000\n'
-                               'active_file 300000\ninactive_file 400000\n'})
-        assert _host._cgroup_memory_headroom(proc, root) == 500000
-        proc, root = self._cgroup(tmp_path, ['3:memory:/job'], {
-            'memory/job/memory.limit_in_bytes': '2048',
-            'memory/job/memory.usage_in_bytes': '1848',
-            'memory/job/memory.stat': 'cache 1500\ninactive_file 1\n'
-                                      'total_inactive_file 1000\n'})
-        assert _host._cgroup_memory_headroom(proc, root) == 1200
-
-    def test_an_unlimited_or_absent_cgroup_leaves_the_host_figure(self,
-                                                                 tmp_path):
-        from uacpy.core import _host
-        proc, root = self._cgroup(tmp_path, ['0::/job'], {
-            'job/memory.max': 'max', 'job/memory.current': '5'})
-        assert _host._cgroup_memory_headroom(proc, root) is None
-        assert _host._cgroup_memory_headroom(
-            str(tmp_path / 'missing'), root) is None
-
-    def test_a_v1_memory_controller_limit_is_read(self, tmp_path):
-        from uacpy.core import _host
-        proc, root = self._cgroup(
-            tmp_path, ['4:cpu,cpuacct:/x', '3:memory:/job'], {
-                'memory/job/memory.limit_in_bytes': '2048',
-                'memory/job/memory.usage_in_bytes': '48'})
-        assert _host._cgroup_memory_headroom(proc, root) == 2000
-        proc, root = self._cgroup(tmp_path, ['3:memory:/job'], {
-            'memory/job/memory.limit_in_bytes': str(1 << 62),
-            'memory/job/memory.usage_in_bytes': '48'})
-        assert _host._cgroup_memory_headroom(proc, root) is None
-
-    def test_every_engine_weighs_memory_through_the_budget(self):
-        from uacpy.core import _host
-        from uacpy.models import _budget
-        import uacpy.io.grn_reader as grn
-        import uacpy.models.bellhop._plan as bellhop
-        import uacpy.models.kraken._grid as kraken
-        import uacpy.models.ram.mpirams as ram
-        import uacpy.models.scooter._plan as scooter
-        import uacpy.models.sparc._plan as sparc
-        assert _budget.available_memory_bytes is _host.available_memory_bytes
-        for mod in (bellhop, kraken, ram, scooter, sparc):
-            assert mod.memory_budget is _budget.memory_budget
-            assert not hasattr(mod, 'available_memory_bytes')
-        assert not hasattr(ram, '_available_memory_bytes')
-        assert not hasattr(grn, 'available_memory_bytes')
 
 
 class TestACallCarriesWhatItAskedFor:
@@ -2918,8 +2543,8 @@ _WRITER_ENGINES = {
     ('io/oases_writer.py', 'write_oass_input'): 'OASS',
 }
 
-#: The deck / Fortran spellings of a knob, by the knob's name (decision 22:
-#: a writer takes the knob's name).
+#: The deck / Fortran spellings of a knob, by the knob's name (a writer
+#: takes the knob's name).
 _KNOB_ALIASES = {
     'q_factor': ('Q',), 'record_duration': ('T',),
     'dz': ('deltaz',), 'dr': ('deltar',), 'n_pade': ('np_pade', 'np'),
@@ -2968,7 +2593,7 @@ def _writer_knob_misnames(sources=None):
 
 
 def test_every_deck_writer_names_a_knob_as_its_model_does():
-    """Decision 22: a writer parameter that carries a model knob is spelled
+    """A writer parameter that carries a model knob is spelled
     as the knob, so a caller passing ``RAM.dz`` writes ``dz=`` and the deck
     writer's own vocabulary never leaks into the API."""
     bad = _writer_knob_misnames()
@@ -2984,3 +2609,643 @@ def test_the_writer_knob_gate_sees_a_deck_spelling():
         {rel: text.replace('def write_mpirams_inpe(\n    filepath: Union[str, Path],\n',
                            'def write_mpirams_inpe(\n    filepath: Union[str, Path],\n    deltaz,\n', 1)})
     assert ('io/mpirams_writer.py:write_mpirams_inpe', 'deltaz', 'dz') in bad
+
+
+# ── a docstring the interpreter cannot see ──────────────────────────────────
+#
+# A module whose first statement is an import and whose "docstring" comes after
+# it has no docstring at all: the string is a bare expression statement,
+# `__doc__` is None, and `help()`, a doc gate and every other tool see nothing.
+# It reads as documentation to a human and does not exist to anything else.
+#
+# An edit that inserts a line at position 1 leaves a file in this shape; this
+# walk finds one.
+
+def _shadowed_module_docstring(tree):
+    """Line number of a module-level bare string in a module that has no
+    docstring, or ``None`` when the module is well formed.
+
+    A module with a real docstring is fine however many strings follow it, and
+    a module with no strings at all is fine; the defect is specifically a
+    string sitting at module level with nothing claiming it.
+    """
+    if not tree.body or ast.get_docstring(tree) is not None:
+        return None
+    for node in tree.body:
+        if (isinstance(node, ast.Expr)
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)):
+            return node.lineno
+    return None
+
+
+def test_no_module_hides_its_docstring_behind_an_import():
+    """Every ``.py`` uacpy ships states its docstring where Python reads it.
+
+    Vendored ``third_party/`` is excluded: it is upstream code and rewriting it
+    would fork the tree.
+    """
+    offenders, scanned = [], 0
+    for path in package_python_files(_REPO_ROOT / "uacpy"):
+        if "third_party" in path.parts:
+            continue
+        scanned += 1
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except SyntaxError:                       # pragma: no cover - not ours
+            continue
+        lineno = _shadowed_module_docstring(tree)
+        if lineno is not None:
+            offenders.append(
+                f"{path.relative_to(_REPO_ROOT)}:{lineno}: module-level string "
+                f"with no docstring above it — __doc__ is None")
+
+    # Silence must mean "every file is well formed", never "the walk found
+    # nothing".
+    assert scanned > 250, (
+        f"only {scanned} modules were scanned — the package layout has changed "
+        f"and this gate needs updating")
+    assert not offenders, (
+        "module docstring(s) the interpreter cannot see — move the import below "
+        "the docstring:\n" + "\n".join(offenders))
+
+
+def test_the_shadowed_docstring_detector_fires_on_the_shape_it_hunts():
+    """Anti-vacuity: the gate above passes on a clean tree, so the detector
+    itself is pinned against the broken shape and the two well-formed ones it
+    must not confuse with it."""
+    broken = ast.parse("import warnings\n'''Looks like a docstring.'''\n")
+    assert _shadowed_module_docstring(broken) == 2
+
+    proper = ast.parse("'''A real docstring.'''\nimport warnings\n")
+    assert _shadowed_module_docstring(proper) is None
+
+    # A real docstring followed by other strings is still well formed.
+    trailing = ast.parse("'''Real.'''\nimport warnings\n'''incidental'''\n")
+    assert _shadowed_module_docstring(trailing) is None
+
+    # No strings at all is well formed.
+    assert _shadowed_module_docstring(ast.parse("import warnings\n")) is None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Private names crossing a package boundary
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _cross_package_private_imports():
+    """Every ``from <other package> import _name`` (``_x``, not ``__x__``)
+    in the shipped tree, as ``(file, module, name)``."""
+    import uacpy
+    package = Path(uacpy.__file__).resolve().parent
+
+    def owner(relative: str) -> str:
+        head = relative.split('/')[0]
+        return head if '/' in relative else '<top>'
+
+    found = set()
+    for path in package_python_files(package):
+        relative = path.relative_to(package).as_posix()
+        if relative.split('/')[0] in ('third_party', 'tests', 'examples'):
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+            if not isinstance(node, ast.ImportFrom) or not node.module:
+                continue
+            if not node.module.startswith('uacpy'):
+                continue
+            source = node.module[len('uacpy.'):] if node.module != 'uacpy' \
+                else '<top>'
+            source_owner = source.split('.')[0] if source != '<top>' \
+                else '<top>'
+            if source_owner == owner(relative):
+                continue
+            if private_module(node.module) in PACKAGE_INTERNAL_MODULES:
+                continue
+            for alias in node.names:
+                if (alias.name.startswith('_')
+                        and not alias.name.startswith('__')
+                        and f'{node.module}.{alias.name}'
+                        not in PACKAGE_INTERNAL_MODULES):
+                    found.add((relative, node.module, alias.name))
+    return found
+
+
+def _cross_package_private_modules():
+    """``(importer, private module)`` for every import of a ``_``-prefixed
+    module of another top-level package in the shipped tree."""
+    import uacpy
+    package = Path(uacpy.__file__).resolve().parent
+    found = set()
+    for path in package_python_files(package):
+        relative = path.relative_to(package).as_posix()
+        if relative.split('/')[0] in ('third_party', 'tests', 'examples'):
+            continue
+        found |= private_module_imports(
+            ast.parse(path.read_text(encoding='utf-8')), relative, package)
+    return found
+
+
+def _private_module_findings(found, table):
+    """``(undeclared, stale)``: the private modules imported across a
+    package boundary that ``table`` does not declare, and the entries of
+    ``table`` no such import uses."""
+    used = {module for _importer, module in found}
+    undeclared = sorted({(importer, module) for importer, module in found
+                         if module not in table})
+    return undeclared, sorted(set(table) - used)
+
+
+def test_a_private_module_crosses_a_package_boundary_only_when_declared():
+    """A ``_``-prefixed module may be imported from another top-level
+    package only when ``PACKAGE_INTERNAL_MODULES`` declares it, with the
+    reason it is shared; an entry no import uses any more is deleted. The
+    private-name list below reads names only, so without this a public name
+    taken from a private module (``from uacpy.data._http import
+    http_get``) crossed a package boundary unseen."""
+    found = _cross_package_private_modules()
+    # A sweep that stopped resolving imports would find nothing to hold.
+    assert len(found) >= 100, f'only {len(found)} imports were found'
+    undeclared, stale = _private_module_findings(
+        found, PACKAGE_INTERNAL_MODULES)
+    assert not undeclared, (
+        f"private module(s) imported from another package without a "
+        f"declaration: {undeclared}. Import a public name instead, or add "
+        f"the module to PACKAGE_INTERNAL_MODULES with the reason it is "
+        f"shared.")
+    assert not stale, (
+        f"PACKAGE_INTERNAL_MODULES declares module(s) no other package "
+        f"imports: {stale}. Delete them.")
+    assert all(reason.strip() for reason in
+               PACKAGE_INTERNAL_MODULES.values())
+
+
+def test_the_private_module_gate_reads_every_import_form():
+    """``from <private module> import name``, ``from <package> import
+    <_module>`` and ``import <private module>`` from another package are
+    each found; the same import from inside the owning package, a dunder
+    and a public module are not."""
+    import uacpy
+    package = Path(uacpy.__file__).resolve().parent
+    tree = ast.parse(
+        'from uacpy.data._http import http_get\n'
+        'from uacpy.data import _cache\n'
+        'import uacpy.core._validate\n'
+        'from uacpy.data import fetch_ssp\n'
+        'from uacpy import __version__\n')
+    assert private_module_imports(tree, 'visualization/x.py', package) == {
+        ('visualization/x.py', 'uacpy.data._http'),
+        ('visualization/x.py', 'uacpy.data._cache'),
+        ('visualization/x.py', 'uacpy.core._validate')}
+    assert private_module_imports(tree, 'data/x.py', package) == {
+        ('data/x.py', 'uacpy.core._validate')}
+
+
+def test_the_private_module_gate_refuses_undeclared_and_stale_entries():
+    """Both sides of the table: an undeclared private module is reported
+    with its importer, a declared one passes, and an entry nothing imports
+    is reported stale."""
+    found = {('visualization/basemap.py', 'uacpy.data._http'),
+             ('models/base.py', 'uacpy._log')}
+    table = {'uacpy._log': 'r', 'uacpy.core._host_memory': 'r'}
+    undeclared, stale = _private_module_findings(found, table)
+    assert undeclared == [('visualization/basemap.py', 'uacpy.data._http')]
+    assert stale == ['uacpy.core._host_memory']
+    assert _private_module_findings(
+        found, {'uacpy._log': 'r', 'uacpy.data._http': 'r'}) == ([], [])
+
+
+def test_no_undocumented_private_name_crosses_a_package_boundary():
+    """A leading underscore says "not public API"; it says nothing about
+    which package may import the name.
+
+    So the convention cannot answer the question a maintainer renaming a
+    private actually has — who depends on this? — and the answer is spread
+    across five packages. ``PRIVATE_NAMES_ACROSS_BOUNDARIES``
+    (``tests/_internal_modules.py``) is that answer, one entry per
+    dependency with its reason; its entries that cross a top-level package
+    (:func:`crosses_a_package`) are the imports read here.
+
+    BLIND SPOT, stated because a green run here is not coverage: only
+    ``from … import _name`` is read. A private reached as an attribute
+    (``module._name()``) never appears in an ``ImportFrom`` node and is
+    invisible here."""
+    found = {(module_of(relative), module, name)
+             for relative, module, name in _cross_package_private_imports()}
+    listed = {entry for entry in PRIVATE_NAMES_ACROSS_BOUNDARIES
+              if crosses_a_package(entry)}
+    added = sorted(found - listed)
+    dropped = sorted(listed - found)
+    assert not added, (
+        f"private name(s) newly crossing a package boundary: {added}. Add "
+        f"each to PRIVATE_NAMES_ACROSS_BOUNDARIES with the reason it is not "
+        f"public, or import a public name instead.")
+    assert not dropped, (
+        f"PRIVATE_NAMES_ACROSS_BOUNDARIES names package-crossing "
+        f"dependencies that no longer exist: {dropped}. Drop them.")
+
+
+def test_dev_md_points_at_the_list_rather_than_restating_it():
+    """``docs/DEV.md``'s underscore convention sends the reader to the list
+    above instead of summarising it.
+
+    A count or a set of directions written into that prose is a second copy
+    that nothing checks — the bullet said "Fifteen" and named six of the eight
+    package pairs, both already wrong. So the prose is held to naming the two
+    identifiers a reader needs to find, and to carrying no total."""
+    dev_md = _REPO_ROOT / 'docs' / 'DEV.md'
+    if not dev_md.is_file():
+        pytest.skip('docs/DEV.md is not present')
+    text = dev_md.read_text(encoding='utf-8')
+
+    bullets = [b for b in text.split('\n- ')
+               if 'leading underscore' in b.split('\n')[0]]
+    assert len(bullets) == 1, 'expected exactly one underscore-convention bullet'
+    bullet = bullets[0]
+
+    assert 'PRIVATE_NAMES_ACROSS_BOUNDARIES' in bullet
+    assert 'test_no_undocumented_private_name_crosses_a_package_boundary' in bullet
+
+    # A cardinal applied to the things the list holds is a claim about the
+    # list's size that only the list can settle. ``one`` is excluded from the
+    # alternation: in this bullet it is an article ("in one place", "the same
+    # edit"), not a total.
+    counted = re.findall(
+        r'\b(two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|'
+        r'thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|'
+        r'twenty|\d+)\b[^.]{0,60}?\b(names?|imports?|privates?|entries|'
+        r'pairs?|directions?|dependencies|sites?)\b',
+        bullet, flags=re.IGNORECASE)
+    assert not counted, (
+        f"docs/DEV.md's underscore bullet states a count {counted} that "
+        f"nothing gates; point at PRIVATE_NAMES_ACROSS_BOUNDARIES instead")
+
+
+def test_the_private_name_sweep_reads_the_shipped_tree():
+    """The sweep itself, so an empty collection cannot pass as a green gate."""
+    found = _cross_package_private_imports()
+    assert len(found) >= 10
+    assert ('models/bounce/_model.py', 'uacpy.io.refl_io',
+            '_scale_irc_impedance') in found
+
+
+# ── how much a single try block in models/ may hold ───────────────────────
+
+#: Longest ``try`` block permitted in ``uacpy/models/``, in source lines.
+#: The three that exceeded it were binary round-trips whose ``try`` held the
+#: deck write, the launch, the read *and* the whole assembly of the result —
+#: 136, 140 and 163 lines, against a package median well under 20. Each now
+#: ends by delegating to a named assembly helper, and the longest remaining
+#: block is 125. The ceiling sits above that with room to edit, and below the
+#: smallest of the three, so restoring any of them fails here.
+_MAX_TRY_SPAN_IN_MODELS = 135
+
+
+def _try_block_spans():
+    """``(span, path, lineno)`` for every ``try`` in ``uacpy/models/`` and
+    its subpackages, ``path`` relative to ``uacpy/models/``.
+
+    Refuses a sweep that read no file of some registered engine, which is
+    what a flat ``glob`` reads of an engine laid out as a package."""
+    import ast
+
+    models_dir = _REPO_ROOT / "uacpy" / "models"
+    paths = package_python_files(models_dir)
+    missing = engines_missing_from(paths, models_dir)
+    assert not missing, (
+        f"the try-span sweep read no file of the engine(s) {missing}")
+    spans = []
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Try):
+                spans.append((node.end_lineno - node.lineno,
+                              str(path.relative_to(models_dir)),
+                              node.lineno))
+    return sorted(spans, reverse=True)
+
+
+def test_no_try_block_in_models_swallows_a_whole_run():
+    """A ``try`` that spans the deck write, the launch, the read and the
+    assembly puts a hundred lines of array algebra inside the scope whose
+    ``finally`` deletes the work dir — and hides which of them the ``finally``
+    is actually protecting.
+
+    ``Kraken.run`` is the counter-example the finding cited: it dispatches
+    more run modes than any of the three and ends by delegating.
+    """
+    over = [f"{name}:{line} spans {span} lines"
+            for span, name, line in _try_block_spans()
+            if span > _MAX_TRY_SPAN_IN_MODELS]
+    assert not over, (
+        f"try block(s) longer than {_MAX_TRY_SPAN_IN_MODELS} lines in "
+        f"uacpy/models/: {over}. End the block by delegating to an assembly "
+        f"helper, as _assemble_tl_field / _assemble_broadband_field / "
+        f"a staged engine's _to_result / Bellhop's assemble do.")
+
+
+def test_the_try_span_sweep_reads_real_blocks():
+    """A walk that found nothing would pass the ceiling silently."""
+    spans = _try_block_spans()
+    assert len(spans) >= 20, f"only {len(spans)} try blocks found"
+    assert spans[0][0] >= 50, (
+        f"the longest try block is {spans[0][0]} lines — the sweep is either "
+        f"reading the wrong tree or the ceiling is no longer meaningful")
+
+
+def test_each_binary_round_trip_ends_by_delegating():
+    """The four assembly helpers exist and are reached from the ``run`` path.
+
+    Named individually so deleting one and inlining it back — which the line
+    ceiling alone would not necessarily catch, since each is under it — fails
+    here instead.
+    """
+    from uacpy.models.bellhop import Bellhop, _output as bellhop_output
+    from uacpy.models.oases import OASP
+    assert callable(ram_mpirams.assemble_tl_field)
+    assert callable(ram_mpirams.assemble_broadband_field)
+    assert '_to_result' in vars(OASP)
+    assert '_to_result' in vars(Bellhop)
+    assert callable(bellhop_output.assemble)
+
+
+# ── names state what the code does ──────────────────────────────────────────
+
+#: Tokens that place a name in time rather than describing what it asserts.
+#: ``..._still_runs`` / ``..._is_scored_as_before`` / ``..._no_longer_raises``
+#: each describe a *diff*: they go stale the moment the history stops
+#: mattering, and they tell a reader who never saw the bug nothing about the
+#: contract being pinned. The measured before/after belongs in the body or the
+#: docstring as evidence, never in the name.
+_HISTORICAL_TOKENS = frozenset({'still', 'previously', 'anymore', 'again'})
+
+#: The same idea spelled across two tokens.
+_HISTORICAL_BIGRAMS = frozenset({('as', 'before'), ('no', 'longer'),
+                                 ('used', 'to')})
+
+#: Names where the word is a *physical* state rather than a diff. Each entry
+#: is checked to still exist, so a stale exemption fails rather than widens
+#: the gate silently.
+_PHYSICAL_STATE_NAMES = {
+    # A SPARC trace that has not decayed by time_max: "still ringing" is what the
+    # trace is doing, not what the code used to do.
+    'test_a_still_ringing_trace_is_reported',
+}
+
+#: ``unchanged`` / ``untouched`` are deliberately absent from the token set;
+#: the gate's own docstring below carries the reason.
+
+
+def _identifier_words(name: str):
+    """The lowercase words of a ``snake_case`` or ``CamelCase`` identifier."""
+    return [w.lower() for w in
+            re.findall(r'[A-Z]+(?![a-z])|[A-Z][a-z]*|[a-z]+|\d+', name)]
+
+
+def _historical_words(name: str):
+    """The banned tokens and bigrams ``name`` carries, as whole words."""
+    words = _identifier_words(name)
+    return (sorted(set(words) & _HISTORICAL_TOKENS)
+            + [f'{a} {b}' for a, b in zip(words, words[1:])
+               if (a, b) in _HISTORICAL_BIGRAMS])
+
+
+def _defined_names():
+    """``(relative path, lineno, name)`` for every ``def``/``class`` under
+    ``uacpy/``, vendored sources excluded."""
+    package = _REPO_ROOT / "uacpy"
+    found = []
+    for path in package_python_files(package):
+        if "third_party" in path.parts:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                found.append((str(path.relative_to(_REPO_ROOT)), node.lineno,
+                              node.name))
+    return found
+
+
+_DEFINED_NAMES = _defined_names()
+
+
+def test_the_name_sweep_reads_the_whole_package():
+    """A walk that found nothing would pass the gate below silently."""
+    assert len(_DEFINED_NAMES) >= 5000, (
+        f"only {len(_DEFINED_NAMES)} def/class names found under uacpy/ — "
+        f"the walk is reading the wrong tree")
+    files = {path for path, _, _ in _DEFINED_NAMES}
+    assert len(files) >= 200, f"only {len(files)} files walked"
+
+
+def test_no_name_places_itself_in_time_instead_of_stating_the_behaviour():
+    """``still`` / ``as before`` / ``no longer`` / ``used to`` / ``previously``
+    / ``anymore`` / ``again`` in a ``def`` or ``class`` name.
+
+    Rename to the behaviour or the invariant the name is about:
+    ``test_a_track_that_stays_above_two_cells_runs``, not
+    ``test_a_track_still_runs``; ``test_oast_writes_the_rounded_count_not_the
+    _one_asked_for``, not ``test_oast_no_longer_writes_the_wrong_count``.
+    A word that names a *physical* state goes in ``_PHYSICAL_STATE_NAMES``
+    with the reason, not into the general vocabulary.
+
+    **``unchanged`` and ``untouched`` are deliberately NOT banned here**, and
+    adding them would make this gate worse rather than stricter. The test is
+    what the word is *about*: in this tree these two overwhelmingly name the
+    **pass-through contract** — "a real half-space is left untouched", "valid
+    samples pass through unchanged", "TL at a range is unchanged *by* a finer
+    output grid". That is what the code does to its input, not a claim about
+    an earlier revision, and a reader who never saw the bug learns the
+    contract from the name. Banning the words would flag every one of those to
+    reach the few whose subject is really the code's earlier state, and the
+    allowlist would end up longer than the set it protects — a shape this
+    project has rejected before. Those few were found and renamed by reading
+    each name against its assertions, which is not something a sweep can do.
+
+    Matching is on identifier **words**, not substrings, and
+    :func:`test_the_matcher_reads_whole_words_not_substrings` below owns that
+    claim rather than this paragraph: ``against`` contains ``again``, and a
+    substring test would flag every ``..._measured_against_...`` in the tree
+    and teach the next reader to widen the exemptions instead of fix a name.
+    """
+    offenders = []
+    for path, lineno, name in _DEFINED_NAMES:
+        if name in _PHYSICAL_STATE_NAMES:
+            continue
+        hit = _historical_words(name)
+        if hit:
+            offenders.append(f"{path}:{lineno}: {name} — {', '.join(hit)}")
+    assert not offenders, (
+        f"{len(offenders)} name(s) describe a diff against an earlier state "
+        f"instead of the behaviour they pin:\n" + "\n".join(offenders))
+
+
+@pytest.mark.parametrize('name,expected', [
+    # The substring traps. Each of these is a real shape in the tree, and a
+    # naive ``'again' in name`` would flag every one of them.
+    ('test_broadside_gain_against_isotropic_noise', []),
+    ('TestAgainstPublishedExpressions', []),
+    ('test_a_wavenumber_is_measured_against_float64', []),
+    ('test_the_used_topology_is_the_resolved_one', []),
+    # …and the shapes that must be caught, snake_case and CamelCase alike.
+    # A physics use of the word is caught here too — the matcher only reads
+    # words; ``_PHYSICAL_STATE_NAMES`` is what lets one through, in the gate.
+    ('test_a_still_ringing_trace_is_reported', ['still']),
+    ('test_a_track_still_runs', ['still']),
+    ('TestTheDeckStillWrites', ['still']),
+    ('test_it_is_scored_as_before', ['as before']),
+    ('test_it_no_longer_raises', ['no longer']),
+    ('test_it_used_to_clamp_to_one', ['used to']),
+    ('test_it_previously_returned_nan', ['previously']),
+    ('test_it_does_not_warn_anymore', ['anymore']),
+    ('test_a_second_geometry_warns_again', ['again']),
+])
+def test_the_matcher_reads_whole_words_not_substrings(name, expected):
+    """The claim the gate's docstring makes, owned by an assertion instead.
+
+    ``against`` / ``Against`` carry ``again`` as a substring and are ordinary
+    English; ``used_topology`` carries ``used`` without the bigram. A
+    substring matcher would flag all three and push the next reader towards
+    widening ``_PHYSICAL_STATE_NAMES`` rather than fixing a name — which is
+    how an exemption list grows past the set it protects.
+    """
+    assert _historical_words(name) == expected
+
+
+def test_every_physical_state_exemption_names_a_live_definition():
+    """A renamed or deleted test must not leave its exemption behind widening
+    the gate for whatever takes the name next."""
+    defined = {name for _, _, name in _DEFINED_NAMES}
+    stale = sorted(_PHYSICAL_STATE_NAMES - defined)
+    assert not stale, (
+        f"exemption(s) in _PHYSICAL_STATE_NAMES name nothing in the tree: "
+        f"{stale}. Drop them, or fix the name they were meant to cover.")
+
+
+def test_a_virtualenv_inside_the_package_is_not_swept_as_source(tmp_path):
+    """``package_python_files`` drops anything under a directory carrying
+    ``pyvenv.cfg``, whatever it is named: the repo layout doubles the
+    ``uacpy`` name, so a venv created one directory too deep lands inside
+    the package and would hand every source-convention gate pip's vendored
+    code to fail on."""
+    (tmp_path / "mod.py").write_text("x = 1\n", encoding="utf-8")
+    env = tmp_path / "oddly-named-env"
+    (env / "lib").mkdir(parents=True)
+    (env / "pyvenv.cfg").write_text("home = /usr\n", encoding="utf-8")
+    (env / "lib" / "vendored.py").write_text("import random\n",
+                                             encoding="utf-8")
+    swept = package_python_files(tmp_path)
+    assert [p.name for p in swept] == ["mod.py"]
+
+
+_EVENT_NAMED_TEST_FILE = re.compile(r"audit|20\d{6}|round\d|batch",
+                                    re.IGNORECASE)
+
+#: Words that name a *kind* of code rather than a subject. A file called
+#: ``utils`` or ``helpers`` tells a reader nothing about what breaks when it
+#: goes red, and it attracts whatever has no home (a grid check, a keyword
+#: guard and a table index in one module). The scope is every module a reader
+#: searches or imports by
+#: name: public and private modules and the test files.
+_CONTENT_FREE_NAME_WORDS = frozenset({
+    'util', 'utils', 'utilities', 'helper', 'helpers', 'misc', 'functions',
+    'stuff', 'things', 'various', 'comprehensive', 'extra', 'common',
+})
+
+
+def _content_free_words(stem: str):
+    """The content-free words ``stem`` carries, as whole underscore words.
+
+    Whole words, not substrings: ``uncommon`` carries ``common`` and
+    ``extrapolation`` carries ``extra`` as substrings, and a substring sweep
+    would flag both and teach the next reader to widen an exemption list
+    instead of fix a name.
+    """
+    return sorted(set(stem.split('_')) & _CONTENT_FREE_NAME_WORDS)
+
+
+def _searchable_module_names():
+    """``(relative path, stem)`` for every name a reader searches by: the
+    modules under ``uacpy/``, public and private, and the test files."""
+    package = _REPO_ROOT / "uacpy"
+    out = []
+    for path in sorted(package.rglob("*.py")):
+        rel = path.relative_to(_REPO_ROOT)
+        if "third_party" in rel.parts or "examples" in rel.parts:
+            continue
+        stem = path.stem
+        if stem != "__init__":
+            out.append((str(rel), stem))
+    return out
+
+
+def test_no_searchable_name_says_a_kind_of_code_instead_of_a_subject():
+    """A module, public or private, or a test file is named for what it
+    holds, never ``utils`` / ``helpers`` / ``functions`` / ``comprehensive``
+    / ``common``.
+
+    A file named for a kind of code is a different subject underneath: the
+    checks a writer makes on its input, readers and writers, published check
+    values. The name is what a reader searches and what a new test is filed
+    under, so a content-free one collects whatever has no home — a
+    "utilities" module holding a grid check, a keyword guard and a table
+    index at once.
+
+    The sibling ``_content_free_words`` matches whole underscore words, and
+    :func:`test_the_kind_matcher_reads_whole_words_not_substrings` owns that
+    claim.
+    """
+    offenders = [f"{path} — {', '.join(hit)}"
+                 for path, stem in _searchable_module_names()
+                 if (hit := _content_free_words(stem))]
+    assert not offenders, (
+        f"{len(offenders)} name(s) say a kind of code rather than the subject "
+        f"they hold:\n" + "\n".join(offenders))
+
+
+@pytest.mark.parametrize('stem,expected', [
+    # the substring traps: a naive ``'common' in stem`` flags both of these
+    ('test_uncommon_grid_spacings', []),
+    ('test_extrapolation_beyond_the_fit', []),
+    # and the shapes the gate exists for
+    ('test_io_functions', ['functions']),
+    ('utils', ['utils']),
+    ('test_acoustics_helpers', ['helpers']),
+    ('test_oases_comprehensive', ['comprehensive']),
+    # a subject name carries none
+    ('test_io_oalib', []), ('_fortran_records', []),
+])
+def test_the_kind_matcher_reads_whole_words_not_substrings(stem, expected):
+    assert _content_free_words(stem) == expected
+
+
+def test_the_kind_sweep_reaches_both_test_files_and_public_modules():
+    """The gate above passes trivially if its sweep reaches nothing, and a
+    filter written for ``rglob`` is exactly the kind that can stop matching
+    without anyone noticing — so this pins what the sweep sees: a test file,
+    a nested public module and a private one.
+    """
+    seen = dict(_searchable_module_names())
+    assert seen.get("uacpy/tests/test_packaging.py") == "test_packaging"
+    assert seen.get("uacpy/io/input_checks.py") == "input_checks"
+    assert seen.get("uacpy/core/acoustics/seawater.py") == "seawater"
+    assert seen.get("uacpy/io/_fortran_records.py") == "_fortran_records"
+    assert len(seen) > 200, len(seen)
+
+
+def test_no_test_file_is_named_after_the_work_session_that_produced_it():
+    """Test files are named by the module or behaviour they pin, never by
+    the audit, date, round, or batch that produced them: an event name says
+    nothing about what breaks when the file goes red, and the tests inside
+    it drift away from the per-module file the next reader searches.
+
+    ``round\\d`` rather than ``round`` keeps roundtrip names out of the
+    sweep."""
+    tests_dir = Path(__file__).resolve().parent
+    offenders = sorted(
+        path.name for path in tests_dir.glob("test_*.py")
+        if _EVENT_NAMED_TEST_FILE.search(path.name))
+    assert not offenders, (
+        f"test file(s) named after a work session rather than what they "
+        f"pin: {offenders}. Move each test into the per-module file that "
+        f"covers the same code.")

@@ -3,8 +3,12 @@
 A package split by plot kind. Every public ``plot_*`` (and the
 ``plot_result`` type-dispatcher) is re-exported here, so
 ``from uacpy.visualization.plots import plot_field`` and
-``uacpy.plot.plot_field`` both resolve. Shared primitives live in
-:mod:`._common`.
+``uacpy.plot.plot_field`` both resolve. The shared primitives live in one
+private module per subject: :mod:`._figure` (figures, axes, the typed-error
+decorator), :mod:`._inputs` (what a plotter is handed), :mod:`._values` (the
+value a view draws and its labels), :mod:`._grids` (heatmap cell geometry),
+:mod:`._overlays` (markers, seafloor, surface, sea ice) and :mod:`._credits`
+(the figure's credit line).
 """
 
 import inspect
@@ -66,14 +70,18 @@ from uacpy.visualization.plots.signal import (
     plot_frf, plot_coherence, plot_lsfir_diagnostics,
 )
 from uacpy.visualization.plots.comms import (
-    plot_channel, plot_channel_response, plot_doppler_ambiguity,
+    plot_channel, plot_delay_profile, plot_channel_response,
+    plot_doppler_ambiguity,
     plot_convergence, plot_sync_metric,
     plot_subcarriers, plot_received_symbols, plot_constellation,
     plot_eye_diagram, plot_ber_curve,
 )
 from uacpy.visualization.plots.noise import (
-    plot_wenz, plot_weighting, plot_source_level, plot_roc,
+    plot_wenz, plot_weighting, plot_source_level,
     plot_cumulative_exposure,
+)
+from uacpy.visualization.plots.sonar import (
+    plot_roc, plot_sonar_budget, plot_scattering_strength,
 )
 
 
@@ -234,6 +242,7 @@ __all__ = [
     'plot_coherence',
     'plot_lsfir_diagnostics',
     'plot_channel',
+    'plot_delay_profile',
     'plot_channel_response',
     'plot_doppler_ambiguity',
     'plot_convergence',
@@ -246,8 +255,10 @@ __all__ = [
     'plot_wenz',
     'plot_weighting',
     'plot_source_level',
-    'plot_roc',
     'plot_cumulative_exposure',
+    'plot_roc',
+    'plot_sonar_budget',
+    'plot_scattering_strength',
     'animate_field',
     'save_animation',
     'plot_time_snapshots',

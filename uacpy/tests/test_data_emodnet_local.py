@@ -90,7 +90,7 @@ def test_query_after_download(tmp_path, monkeypatch):
 
     bp = emodnet_local.fetch_bottom_emodnet_local((30.5, -40.5))
     assert bp.acoustic_type == 'half-space' and bp.grain_size_phi == 2.0
-    with pytest.raises(DataFetchError, match='European seas only'):
+    with pytest.raises(DataFetchError, match=r'European seas \+ Caribbean only'):
         emodnet_local.fetch_emodnet_substrate_local((0.0, -140.0))   # mid-Pacific, no polygon
 
 

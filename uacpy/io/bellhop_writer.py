@@ -38,14 +38,15 @@ from uacpy.io.oalib_writer import (
     SOURCE_TYPE_CODE,
     _biological_edge_nodes, _refuse_attenuation_past_at_ceiling,
     compose_topopt, deck_depth, format_halfspace_row,
-    get_top_bc_code, quote_fortran_title, resolve_ssp_topopt,
+    get_top_bc_code, quote_fortran_title, refuse_multi_frequency_source,
+    resolve_ssp_topopt,
     ssp_row_attenuation_texts, write_absorption_block, write_receiver_depths,
     write_receiver_ranges, write_source_depths, write_ssp,
     write_surface_halfspace,
 )
 from uacpy.io.refl_io import stage_reflection_file, stage_source_beam_pattern
 from uacpy.core.units import m_to_km
-from uacpy.io.input_checks import reject_unknown_kwargs
+from uacpy.io.input_checks import launch_angle_limits, reject_unknown_kwargs
 from uacpy.core.engine_defaults import (
     BELLHOP_BEAM_SHIFT,
     BELLHOP_BEAM_TYPE,
@@ -55,6 +56,7 @@ from uacpy.core.engine_defaults import (
     BELLHOP_LAUNCH_ANGLES_DEG,
     BELLHOP_N_BEAMS,
     BELLHOP_RAY_STEP,
+    BELLHOP_RUN_TYPE,
 )
 
 
@@ -237,6 +239,23 @@ def _write_altimetry_beside(filepath: Path, env, receiver, *,
                 verbose=verbose)
 
 
+def bathymetry_file_needed(env) -> bool:
+    """Whether the Bellhop deck for ``env`` writes a ``.bty`` beside it
+    (and says so with ``BotOpt(2:2) = '~'``, ``ReadEnvironmentBell.f90:97-99``):
+    when the bathymetry varies with range, or the seabed does — a
+    range-dependent seabed reaches Bellhop only through the long-format
+    ``.bty`` (:func:`_write_bathymetry_beside`)."""
+    return (env.bathymetry.n_ranges > 1
+            or (env.bottom.is_range_dependent
+                and len(env.bottom.ranges) > 0))
+
+
+def altimetry_file_needed(env) -> bool:
+    """Whether the Bellhop deck for ``env`` writes an ``.ati`` beside it
+    (``TopOpt(5:5) = '~'``): when the environment carries an altimetry."""
+    return env.altimetry is not None and env.altimetry.n_ranges >= 1
+
+
 def _write_bathymetry_beside(filepath: Path, env, receiver, *, z_max: float,
                              interp_code: str) -> bool:
     """Write the ``.bty`` when the seabed varies with range; report whether
@@ -249,11 +268,11 @@ def _write_bathymetry_beside(filepath: Path, env, receiver, *, z_max: float,
     second character selects the short format (``bdryMod.f90:179-181``). The
     first char is the interpolation the caller resolved.
     """
+    if not bathymetry_file_needed(env):
+        return False
     is_range_dependent_bathy = env.bathymetry.n_ranges > 1
     rd_bottom = (env.bottom.is_range_dependent
                  and len(env.bottom.ranges) > 0)
-    if not (is_range_dependent_bathy or rd_bottom):
-        return False
 
     bty_filepath = filepath.with_suffix(".bty")
     if rd_bottom:
@@ -414,8 +433,7 @@ def _write_top_block(f, filepath: Path, env, source, receiver, *,
     top_bc = get_top_bc_code(env)
 
     # Position 5: Altimetry flag ('~' = read .ati file, ' ' = flat surface)
-    has_altimetry = (env.altimetry is not None
-                     and env.altimetry.n_ranges >= 1)
+    has_altimetry = altimetry_file_needed(env)
     alti_char = '~' if has_altimetry else ' '
     # Position 6: 'I' traces one beam of the fan, whose index follows NBeams
     # (ReadEnvironmentBell.f90:337-342, angleMod.f90:32-33).
@@ -662,7 +680,7 @@ def _bellhop_run_type(run_type: str, beam_type: str, *,
        SBPFlag and misc/beampattern.f90:22 opens <base>.sbp only on '*'.
     4. ``source_type`` (R/X) and 5. ``grid_type`` (R/I), each checked to be
        one of its letters before the file opened.
-    6. dimensionality, a blank: see below.
+    6. the dimension, a blank: see below.
     7. ``'S'`` for beam shift (Beam%Type(4:4), :159), else blank.
 
     Position 6 is the one character that means plain 2-D to BOTH engines.
@@ -676,9 +694,10 @@ def _bellhop_run_type(run_type: str, beam_type: str, *,
     dimensionality 2, which usually means Nx2D, but you are running <prog>
     in 2D mode" and rewrites the character to ' '. That warning goes to
     stdout (src/util/errors.cpp:26-36), which uacpy logs only at debug
-    level. BELLHOP3D is not available: it would set '3', plug into the
-    ``--3D`` _build_command path and change several downstream blocks
-    (bearings, 3D bty, beam fan); the file layer it needs ships already
+    level. BELLHOP3D is refused (``Bellhop(dimension='3D')`` raises): a 3-D
+    run would set '3', plug into the ``--3D`` _build_command path and change
+    several downstream blocks (bearings, 3D bty, beam fan); the file layer it
+    needs ships already
     (``uacpy.io.write_bty_3d`` / ``read_boundary_3d``, ``read_ssp_3d``,
     ``write_field3dflp`` / ``read_flp3d``). Nx2D is the '2'.
     """
@@ -734,6 +753,29 @@ def _write_beam_block(f, beam_type: str, *, n_beams: int, launch_angles_deg, ray
             f"'{knobs['component']}'\n")
 
 
+def _warn_if_cerveny_knobs_unread(beam_type: str, cerveny: dict) -> None:
+    """``FallbackWarning`` naming the Cerveny knobs given (not ``None``) for a
+    beam type that reads none: Bellhop reads the two beam-shape records only
+    under ``CASE ( 'R', 'C' )`` (``ReadEnvironmentBell.f90:195-216``), and
+    the deck writes them only then. A ``component`` of ``'P'``, the deck's
+    default, is not counted: the Bellhop model passes its component on every
+    run."""
+    if beam_type.upper() in ('C', 'R'):
+        return
+    given = sorted(
+        name for name, value in cerveny.items()
+        if value is not None
+        and not (name == 'component' and str(value).upper() == 'P'))
+    if given:
+        warnings.warn(
+            f"write_bellhop_env_file: Cerveny beam knob(s) "
+            f"{', '.join(given)} are not used: beam_type={beam_type!r} reads "
+            f"no Cerveny beam records, which Bellhop reads only for "
+            f"beam_type 'C' or 'R' (ReadEnvironmentBell.f90:195-216), so the "
+            f"deck does not carry them.",
+            FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
+
+
 def _source_letters(source: Source, source_type: Optional[str],
                     source_beam_pattern: Optional[bool]):
     """RunType positions 4 and 3 as the Source states them: the letter of
@@ -767,7 +809,7 @@ def write_bellhop_env_file(
     source: Source,
     receiver: Receiver,
     *,
-    run_type: str = "C",
+    run_type: Optional[str] = None,
     beam_type: Optional[str] = None,
     source_type: Optional[str] = None,
     grid_type: Optional[str] = None,
@@ -803,7 +845,10 @@ def write_bellhop_env_file(
     receiver : Receiver
         Receiver definition (depths, ranges)
     run_type : str, optional
-        Run type (position 1): 'C'/'I'/'S'/'A'/'a'/'E'/'R'. Default is 'C'.
+        Run type (position 1): 'C'/'I'/'S'/'A'/'a'/'E'/'R'. ``None`` is
+        'C', coherent TL
+        (:data:`~uacpy.core.engine_defaults.BELLHOP_RUN_TYPE`, uacpy
+        guidance).
         Case is *significant*: 'A' is ASCII arrivals, 'a' is binary
         arrivals (ReadEnvironmentBell.f90:372-375).
         - C: Coherent TL
@@ -837,8 +882,8 @@ def write_bellhop_env_file(
         SSP connection scheme (drives ``TopOpt(1)``): ``'linear'``,
         ``'pchip'``, ``'spline'``, ``'quad'``, ``'n2linear'``. Default
         ``None`` is automatic: ``'quad'`` (a ``.ssp`` file is written) for a
-        range-dependent ``env.ssp``, ``'linear'`` otherwise. An isovelocity
-        ``env.ssp`` writes ``'C'`` whatever is asked.
+        range-dependent ``env.ssp``, ``'linear'`` otherwise. A pinned
+        scheme is written as given, on an isovelocity ``env.ssp`` too.
     interp_bathymetry : str, optional
         ``.bty`` interpolation: ``'linear'`` (default) or ``'curvilinear'``.
     interp_altimetry : str, optional
@@ -868,7 +913,9 @@ def write_bellhop_env_file(
         index below 1 or past a positive ``n_beams`` is refused
         (``angleMod.f90:80-83`` stops on it).
     launch_angles_deg : tuple, optional
-        Launch angle limits (min, max) in degrees. Default is (-80, 80).
+        Launch angle limits (min, max) in degrees; a sequence of another
+        length is refused (the deck line holds two values,
+        ``angleMod.f90:58``). Default is (-80, 80).
     ray_step : float, optional
         Step size in meters. If 0, uses automatic. Default is 0.
     z_box : float, optional
@@ -889,7 +936,10 @@ def write_bellhop_env_file(
         no monotonicity test (``misc/RefCoef.f90:45-55``).
     **kwargs
         Advanced Cerveny beam parameters (for beam_type 'C' or 'R'); one
-        absent or ``None`` takes :data:`CERVENY_DEFAULTS`:
+        absent or ``None`` takes :data:`CERVENY_DEFAULTS`. Given for another
+        beam type they are not written (Bellhop reads them only for those
+        two, ``ReadEnvironmentBell.f90:195-216``), with a
+        ``FallbackWarning`` naming them:
         - beam_width_type (str): 'F'/'M'/'W' (default 'F')
         - beam_curvature (str): 'D'/'S'/'Z' (default 'S')
         - eps_multiplier (float): Epsilon multiplier (default 1)
@@ -932,10 +982,12 @@ def write_bellhop_env_file(
     (``TopOpt(1:1) == 'Q'``), ``.trc`` / ``.brc`` (the BC letter 'F'),
     ``.sbp`` (``RunType(3:3) == '*'``).
     """
+    run_type = BELLHOP_RUN_TYPE if run_type is None else run_type
     beam_type = BELLHOP_BEAM_TYPE if beam_type is None else beam_type
     n_beams = BELLHOP_N_BEAMS if n_beams is None else n_beams
     launch_angles_deg = (BELLHOP_LAUNCH_ANGLES_DEG if launch_angles_deg is None
-                         else launch_angles_deg)
+                         else launch_angle_limits('write_bellhop_env_file',
+                                                  launch_angles_deg))
     ray_step = BELLHOP_RAY_STEP if ray_step is None else ray_step
     grid_type = BELLHOP_GRID_TYPE if grid_type is None else grid_type
     interp_bathymetry = BELLHOP_INTERP_BATHYMETRY if interp_bathymetry is None else interp_bathymetry
@@ -947,6 +999,12 @@ def write_bellhop_env_file(
     # consumed by the beam block; anything else is a typo'd option and is
     # rejected instead of silently dropped.
     reject_unknown_kwargs('write_bellhop_env_file', kwargs, CERVENY_DEFAULTS)
+    _warn_if_cerveny_knobs_unread(beam_type, kwargs)
+    refuse_multi_frequency_source(
+        'write_bellhop_env_file', source,
+        why="a Bellhop deck takes one frequency: its frequency record is "
+            "one value and Bellhop accepts no broadband TopOpt(6) 'B' "
+            "(Bellhop/ReadEnvironmentBell.f90:337-342)")
     source_type, source_beam_pattern = _source_letters(
         source, source_type, source_beam_pattern)
     n_beams = _check_bellhop_options(run_type, beam_type, source_type,

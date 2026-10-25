@@ -9,14 +9,14 @@ on.
 
 The loss in each decidecade band is averaged OVER the band: a band level is
 the energy of every frequency in it, and one tone at the band centre samples a
-single point of the multipath interference pattern instead — 12.2 dB off the
-band average in the 250 Hz band here, and 4.8 dB at 50 Hz. One BROADBAND run gives H(f) across the whole
+single point of the multipath interference pattern instead, which can sit
+several dB off the band average. One BROADBAND run gives H(f) across the whole
 range; ``Field.window(...).broadband_loss()`` averages it per band.
 
 Uses: sound_speed_unesco → Environment SSP · decidecade_bands ·
 radiated_noise_level / monopole_source_level (ISO 17208) · Bellhop BROADBAND ·
 Field.window · Field.broadband_loss · apply_weighting · sum_levels_dB ·
-env.ssp.plot
+env.ssp.plot · plot_source_level · Field over frequency · plot.compare
 """
 
 import os
@@ -72,44 +72,33 @@ received = monopole - tl
 groups = {"LF": "baleen whale", "VHF": "harbour porpoise"}
 weighted = {group: apply_weighting(received, frequency=bands, weighting=group) for group in groups}
 print(f"  received level at {animal_range / 1000:.0f} km, "
-      f"{animal_depth:.0f} m: peak {received.max():.1f} dB re 1 µPa")
+      f"{animal_depth:.0f} m: peak {received.max():.1f} dB re 1 µPa²")
 # Southall et al. (2019) state non-impulsive criteria as weighted SEL; a
 # level held for T seconds has SEL = level + 10·log10(T / 1 s) (ISO 18405).
 exposure_s = 3600.0
 for group, animal in groups.items():
     level = sum_levels_dB(weighted[group], axis=-1)
     print(f"  {group} ({animal}) weighted received level: {level:.1f} dB re "
-          f"1 µPa; held {exposure_s / 3600:.0f} h, weighted SEL "
+          f"1 µPa²; held {exposure_s / 3600:.0f} h, weighted SEL "
           f"{level + 10 * np.log10(exposure_s):.1f} dB re 1 µPa²·s")
 
 fig, axes = plt.subplots(2, 2, figsize=(12, 9), constrained_layout=True)
 env.ssp.plot(ax=axes[0, 0], color='C0')
 axes[0, 0].set_title("UNESCO sound-speed profile")
 
-axes[0, 1].semilogx(bands, tl, "C3o-")
-axes[0, 1].set_xlabel("Frequency [Hz]")
-axes[0, 1].set_ylabel("Transmission loss [dB]")
-axes[0, 1].set_title(f"Bellhop band-averaged TL @ {animal_range / 1000:.0f} km")
-axes[0, 1].grid(which="both", alpha=0.3)
-
-axes[1, 0].semilogx(bands, monopole, "C0o-", label="ship MSL (source)")
-axes[1, 0].semilogx(bands, received, color="k", marker="s",
-                    label="received @ animal")
-axes[1, 0].set_xlabel("Frequency [Hz]")
-axes[1, 0].set_ylabel("Level [dB re 1 µPa(·m)]")
-axes[1, 0].set_title("source vs received")
-axes[1, 0].grid(which="both", alpha=0.3)
-axes[1, 0].legend()
-
-axes[1, 1].semilogx(bands, received, "k-", label="unweighted")
-for group, animal in groups.items():
-    axes[1, 1].semilogx(bands, weighted[group], "o-",
-                        label=f"{group} ({animal})")
-axes[1, 1].set_xlabel("Frequency [Hz]")
-axes[1, 1].set_ylabel("Weighted level [dB]")
-axes[1, 1].set_title("auditory-weighted (Southall 2019)")
-axes[1, 1].grid(which="both", alpha=0.3)
-axes[1, 1].legend()
+# The band TL and levels as Fields over frequency
+uacpy.Field(data=tl, coords={'frequency': bands}, kind='pressure',
+            unit='dB').plot(ax=axes[0, 1], title=f"Bellhop band-averaged TL @ "
+                                                 f"{animal_range / 1000:.0f} km")
+axes[0, 1].set_xscale('log')
+uacpy.plot.plot_source_level(bands, monopole, ax=axes[1, 0],
+                             title="ship MSL (source)")
+levels = [uacpy.Field(data=x, coords={'frequency': bands}, kind='level',
+                      unit='dB') for x in (received, *weighted.values())]
+uacpy.plot.compare(levels, ["received @ animal, unweighted"]
+                   + [f"{group} ({animal})" for group, animal in groups.items()],
+                   ax=axes[1, 1], title="auditory-weighted (Southall 2019)")
+axes[1, 1].set_xscale('log')
 
 fig.savefig(OUT / "example_36_noise_impact_modeled.png", dpi=120)
 plt.close(fig)

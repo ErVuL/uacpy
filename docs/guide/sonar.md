@@ -102,8 +102,8 @@ is that failure, plotted.
 rule that [`noise.md`](noise.md#6-spectral-level-vs-band-level) defers to:
 
 > `SL`, `NL` and `RL` must all share one band reference. Either *all* spectral
-> levels (`NL` dB re 1 µPa²/Hz, `SL` dB re 1 µPa²·m²/Hz), or *all* band levels
-> over the processing band (`NL` dB re 1 µPa², `SL` dB re 1 µPa²·m²).
+> levels (`NL` dB re 1 µPa²/Hz, `SL` dB re 1 µPa² m²/Hz), or *all* band levels
+> over the processing band (`NL` dB re 1 µPa², `SL` dB re 1 µPa² m²).
 
 The two differ by `10·log10(w)` — 20 dB at a 100 Hz band. The `DT` from
 `detection_threshold_energy` is a **unitless power ratio**, correct for either
@@ -156,8 +156,10 @@ through the functions above: `.signal_excess(tl_dB)` is `passive_signal_excess`
 or `active_signal_excess` with its terms (a per-range `RL` runs along
 `range_axis`, the last axis by default), `.figure_of_merit()` is the loss at
 which `SE = 0` (one-way `TL` for a passive budget, two-way `2·TL` for an active
-one), and `.signal_excess_field(tl_field)` is the §2 map. `.to_dict()` and
-`SonarBudget.from_dict()` round-trip it; `.summary()` is one line.
+one), and `.signal_excess_field(tl_field)` is the §2 map. It has every
+record's exports: `.to_dict()` / `SonarBudget.from_dict()`, `.to_xarray()` /
+`from_xarray()` and `.to_netcdf(path)` / `from_netcdf(path)` round-trip it;
+`.summary()` is one line.
 
 ```python
 >>> budget = sonar.SonarBudget('passive', source_level_dB=160.0,
@@ -206,7 +208,7 @@ waveguide does not deliver that. Each trapped mode arrives at its own grazing
 angle, one beam holds only the modes inside its main lobe, and the gain the
 beamformer *realises* therefore changes from one point of the map to the next.
 
-Ainslie (*Sonar Performance Modelling*, eq. 6.70) prescribes the measurement:
+Ainslie (*Principles of Sonar Performance Modelling*, eq. 6.70) prescribes the measurement:
 compute the signal-to-noise ratio "not just once, but twice, with and without
 the effects of the beamformer", which on a modelled field is the best beam's
 output against the per-element mean. Passing that grid as `array_gain_dB` puts the
@@ -221,7 +223,7 @@ se = sonar.passive_signal_excess_field(tl, source_level_dB=120.0,
 ```
 
 The budget records a grid in full: `se.sonar_budget['array_gain_dB']`
-holds it as nested lists, so `SonarBudget.from_dict` rebuilds the budget that
+holds it as an array, so `SonarBudget.from_dict` rebuilds the budget that
 made the map, and `SonarBudget.summary()` describes the grid by its span and
 median, where a single number would misdescribe it. A scalar is stored as a
 scalar. `example_42` measures
@@ -302,14 +304,16 @@ recorded for you:
 
 ```python
 >>> se.sonar_budget
-{'mode': 'passive', 'source_level_dB': 125.0, 'detection_threshold_dB': -7.55...,
+{'__class__': 'uacpy.sonar.SonarBudget', 'mode': 'passive',
+ 'source_level_dB': 125.0, 'detection_threshold_dB': -7.55...,
  'noise_level_dB': 65.0, 'target_strength_dB': None, 'reverberation_level_dB': None,
  'directivity_index_dB': 15.0, 'array_gain_dB': None, 'processing_loss_dB': 0.0}
 >>> sonar.SonarBudget.from_dict(se.sonar_budget).summary()
 'passive: SL 125 dB, NL 65 dB, DI 15 dB, DT -7.55... dB, L_sp 0 dB'
 ```
 
-That dict is `SonarBudget.to_dict()`: every term, `None` for one not supplied.
+That dict is `SonarBudget.to_dict()`: the class and every term, `None` for one
+not supplied, an array term as an array; the map's NetCDF keeps it.
 
 ---
 
@@ -328,6 +332,10 @@ fom = sonar.figure_of_merit(**PASSIVE_SHELF)              # 57.55 dB
 cut = se.at(depth=60.0)
 r_det = sonar.detection_ranges_field(cut)                          # 3013.3 m
 ranges = sonar.detection_ranges_field(se)          # one per se.coords['depth']
+
+fig, axes = plt.subplots(1, 2, figsize=(11.0, 4.2))
+cut.plot(ax=axes[0])                                     # SE = 0 and the detected ranges
+plot_signal_excess(se, ax=axes[1], env=env)              # its SE = 0 contour: every depth
 ```
 
 ![Figure of merit and detection range](figures/sonar_detection_range.png)
@@ -347,9 +355,10 @@ That crossing is the entire passive budget, and it is why `figure_of_merit` is
 worth having as its own call — one number, comparable across sonars, that you
 can cross with any model's TL.
 
-**Right:** the same crossing repeated at every receiver depth.
-`detection_ranges_field` on the 2-D field finds the crossing of each depth row.
-The profile is not flat and not monotonic:
+**Right:** the same crossing repeated at every receiver depth: the signal-excess
+map of the whole field, whose SE = 0 contour is the detection range at each
+depth. `detection_ranges_field` on the 2-D field returns the crossing of each
+depth row as numbers. The profile is not flat and not monotonic:
 
 | Receiver depth | Detection range |
 |---|--:|
@@ -371,7 +380,9 @@ interval, as Etter (*Underwater Acoustic Modeling and Simulation*, Fig. 11.10)
 marks detection ranges.
 
 `detection_ranges` reports the outermost crossing by default; in deep water,
-where a convergence zone gives + / − / + along range, `crossing='first'` gives
+where the convergence zones give + / − / + along range (TL well below
+spherical spreading within the zones and well above it between them, Etter
+§3.9; the detection zones of his §6.8.1, Fig. 6.3), `crossing='first'` gives
 the range of first loss of detection instead, and `detection_annuli(ranges,
 signal_excess_dB=se)` lists every `(start, end)` interval (m) where SE ≥ 0.
 Both take `ranges` strictly increasing and refuse any other order.
@@ -448,7 +459,7 @@ fom = sonar.figure_of_merit(source_level_dB=110.0, noise_level_dB=nl_band,
 `WenzNoise.total` is a **spectral** level — 64.53 dB re 1 µPa²/Hz at 200 Hz for
 10 kn of wind and medium shipping. `figure_of_merit` neither knows nor can check
 that; it just subtracts whatever you hand it. So `SL = 110.0` here has to be a
-**band** level too, dB re 1 µPa²·m² over the same 50 Hz — which is why the
+**band** level too, dB re 1 µPa² m² over the same 50 Hz — which is why the
 `+ 10·log10(BW)` line exists, and why it must not be skipped.
 
 Skip it, pass the raw 64.53, and `figure_of_merit` returns **68.02 dB** instead
@@ -529,8 +540,8 @@ edge collapses.
 
 `sigma_dB` has **no default**, deliberately. It is a physical claim about the
 channel, not a processing knob. Dyer's *saturated-multipath* result gives
-`σ ≈ 5.6` dB; measured one-way totals typically run 5–9 dB, which is exactly
-the span the two panels bracket. Saturation is the precondition: many arrivals
+`σ ≈ 5.6` dB (Abraham §2.3.7.1), the left panel; the right panel's 9 dB
+illustrates a wider spread and quotes no measurement. Saturation is the precondition: many arrivals
 of comparable amplitude and effectively random phase are the central-limit
 condition for a circular complex-Gaussian field — a Rayleigh envelope and an
 **exponentially** distributed intensity. The log-normal is a *fit* to that, and
@@ -592,21 +603,11 @@ ax = None
 for deflection in [1.0, 2.0, 3.0, 4.0, 5.0]:
     fig, ax = sonar.roc_curve(deflection).plot(
         ax=ax, title='ROC — Gaussian detector')
-
-pd_axis = np.linspace(0.1, 0.99, 200)
-d = [sonar.detection_index(p, 1e-4) for p in pd_axis]
-
-wt = np.logspace(0.0, 5.0, 200)
-d = sonar.detection_index(0.5, 1e-4)
-dt_large_m = 5.0 * np.log10(d / wt)                          # eq. (2.77)
-dt_exact = [sonar.detection_threshold_energy(0.5, 1e-4, bandwidth=m,
-                                             integration_time=1.0, exact=True)
-            for m in wt]
 ```
 
 ![Detection theory](figures/sonar_detection_theory.png)
 
-**Left — the ROC.** One curve per deflection `d' = 1…5`; the legend also reports
+**The ROC.** One curve per deflection `d' = 1…5`; the legend also reports
 `d = (d')²`. Read it at the dashed line, `P_F = 10⁻⁴`: a detector with `d' = 4`
 reaches `P_D ≈ 0.61` there, and you need `d' = 5` to reach `P_D ≈ 0.9`. Buying a
 decade of false-alarm rate costs real deflection, which is what makes `P_F` an
@@ -615,26 +616,41 @@ curve as a `RocCurve` (`pfa, pd = curve` unpacks it); its `.plot()` — or
 `plot_roc(curve)`, which also takes two `pfa`/`pd` arrays — draws it, and
 `ax=` overlays the next one.
 
-**Middle — the price of a requirement.** `10·log10 d` against required `P_D`, for
-three false-alarm rates. This is the detector's side of the contract: at
-`P_D = 0.5` and `P_F = 10⁻⁴` you need `d = 13.8`, i.e. 11.4 dB. Tightening `P_F`
-from `10⁻²` to `10⁻⁶` costs 6.2 dB there — and only 4.5 dB at `P_D = 0.9`, which
-is why the three curves converge to the right. False alarms are cheapest to
-suppress on a sonar that is already asking for high detection probability. The
-curves also steepen as `P_D → 1`: the last few percent are the expensive ones.
+**The price of a requirement.** `10·log10 d`, the detection index
+`sonar.detection_index(pd, pf)` returns, for the two `P_D` this page uses and
+three false-alarm rates:
 
-**Right — where integration pays it back.** The detection threshold of an
-incoherent energy detector against the time-bandwidth product. The dashed lines
-are Abraham's large-`M` form `DT = 5·log10(d / (w·t))`, straight with slope
-**−5 dB per decade**: every tenfold increase in `w·t` relaxes the required SNR
-by 5 dB. That is the entire reason a passive sonar integrates. The solid curves
-are the exact threshold (`exact=True`), which the straight line approaches from
-below: 0.5 dB optimistic at `w·t = 100` and `P_D = 0.5`, but 5.2 dB at
-`w·t = 1` (12.4 dB at `P_D = 0.9`), the single-look short pulse. That is why
-the sweep calls the formula directly for the dashed line —
-`detection_threshold_energy(exact=False)` warns at every point outside its 1 dB envelope.
-At large `w·t` the two `P_D` curves are separated by only ~1.3 dB — cheap
-compared to what integration buys.
+| `10·log10 d` (dB) | `P_F = 10⁻²` | `P_F = 10⁻⁴` | `P_F = 10⁻⁶` |
+|---|--:|--:|--:|
+| `P_D = 0.5` | 7.3 | 11.4 | 13.5 |
+| `P_D = 0.9` | 11.1 | 14.0 | 15.6 |
+
+This is the detector's side of the contract: at `P_D = 0.5` and `P_F = 10⁻⁴`
+you need `d = 13.8`, i.e. 11.4 dB. Tightening `P_F` from `10⁻²` to `10⁻⁶` costs
+6.2 dB there — and only 4.5 dB at `P_D = 0.9`. False alarms are cheapest to
+suppress on a sonar that is already asking for high detection probability.
+
+**Where integration pays it back.** The detection threshold of an incoherent
+energy detector at `P_F = 10⁻⁴`, against the time-bandwidth product `w·t`:
+the exact threshold `detection_threshold_energy(pd, 1e-4, bandwidth=w·t,
+integration_time=1.0)` beside Abraham's large-`M` form
+`DT = 5·log10(d / (w·t))` (eq. 2.77), evaluated directly:
+
+| `w·t` | `P_D = 0.5`, exact | large-`M` | `P_D = 0.9`, exact | large-`M` |
+|--:|--:|--:|--:|--:|
+| 1 | 10.89 dB | 5.70 dB | 19.37 dB | 6.99 dB |
+| 10 | 2.33 dB | 0.70 dB | 5.07 dB | 1.99 dB |
+| 100 | −3.77 dB | −4.30 dB | −2.08 dB | −3.01 dB |
+| 1000 | −9.13 dB | −9.30 dB | −7.72 dB | −8.01 dB |
+
+The large-`M` form falls **5 dB per decade**: every tenfold increase in `w·t`
+relaxes the required SNR by 5 dB. That is the entire reason a passive sonar
+integrates. The exact threshold approaches it from above: 0.5 dB higher at
+`w·t = 100` and `P_D = 0.5`, but 5.2 dB at `w·t = 1` (12.4 dB at `P_D = 0.9`),
+the single-look short pulse — which is why the large-`M` column is the formula
+evaluated directly: `detection_threshold_energy(exact=False)` warns at every
+`w·t` outside its 1 dB envelope. At `w·t = 1000` the two `P_D` columns are
+separated by only 1.4 dB — cheap compared to what integration buys.
 
 This is where the page's `DT` values come from:
 
@@ -645,9 +661,10 @@ DT_ACTIVE  = sonar.detection_threshold_energy(
     0.5, 1e-4, bandwidth=100.0, integration_time=0.5)     # −2.05 dB
 ```
 
-Both aim at the same `(0.5, 10⁻⁴)` operating point. The passive sonar's
-`w·t = 500` earns a **negative** `DT` — it detects signals below the noise, which
-is the normal state of affairs for a narrowband passive system. The active
+Both aim at the same `(0.5, 10⁻⁴)` operating point, and both are the energy
+detector (the coherent matched-filter route closes this section). The passive
+sonar's `w·t = 500` earns a **negative** `DT` — it detects signals below the
+noise, which is the normal state of affairs for a narrowband passive system. The active
 sonar's half-second ping over 100 Hz gives `w·t = 50` and 5.5 dB less relief
 (5 dB on the large-`M` line; the exact threshold bends up as `w·t` falls).
 
@@ -695,6 +712,18 @@ Richards (2014) gives ~0.2 dB over
 silently inside it — so past 16 pulses, where Abraham's statement stops, it
 does not warn. It is the right call for a pulsed active system where the
 energy-detector model does not fit.
+
+For an active budget, `albersheim_snr` is the threshold of the coherent
+receiver. Active detection is a quadrature matched filter followed by the
+squared envelope, and the matched filter gains the processing time-bandwidth
+product `Tp·W` over its input SNR (Abraham §2.3.3, eq. 2.65; §8.2). Referred to
+the sonar equation's input SNR, its `DT` is therefore
+`albersheim_snr(pd, pf) − 10·log10(Tp·W)`, for a non-fluctuating target;
+`detection_threshold_energy` is the incoherent energy detector of a
+fluctuating signal. They are different receivers and give different numbers:
+at `(0.5, 10⁻⁴)` for a 0.1 s, 100 Hz pulse, 9.40 − 10.00 = −0.60 dB against
+the energy detector's 2.33 dB. The budget of §8 uses the energy detector; say
+which one a budget assumes.
 
 ---
 
@@ -748,7 +777,7 @@ semi-axes, the `a` it means is that radius of curvature.
 
 ```python
 freq = 5000.0
-angles = np.linspace(-30.0, 30.0, 2401)
+angles = np.array([0.0, 1.0, 2.0, 3.0, 5.0, 10.0, 20.0])
 
 plate     = sonar.ts_plate(4.0, 2.0, frequency=freq, angle_deg=angles)
 cylinder  = sonar.ts_cylinder(1.0, 8.0, frequency=freq, angle_deg=angles)
@@ -756,12 +785,19 @@ sphere    = sonar.ts_sphere(2.0, frequency=freq)                    #  0.0 dB
 ellipsoid = sonar.ts_ellipsoid(20.0, 4.0, 4.0, frequency=freq)      # −8.0 dB
 ```
 
-![Geometric-regime target strength](figures/sonar_target_strength.png)
-
 5 kHz, because the geometric forms need `ka ≫ 1` and the 200 Hz channels used
-elsewhere on this page do not deliver it.
+elsewhere on this page do not deliver it. Target strength (dB re 1 m²) against
+aspect — the plate's angle from normal incidence, the cylinder's from
+broadside:
 
-Two flat lines and two beam patterns, and the contrast is the point. The
+| Aspect | 0° | 1° | 2° | 3° | 5° | 10° | 20° |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| plate 4 × 2 m | 28.5 | 25.2 | 5.9 | 15.2 | 9.8 | 4.4 | −9.8 |
+| cylinder a = 1 m, L = 8 m | 20.3 | −2.4 | −2.6 | −2.9 | −4.0 | −11.8 | −18.7 |
+| sphere a = 2 m | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 |
+
+A shape that ignores aspect and two beam patterns, and the contrast is the
+point. The
 **sphere**, radius 2 m, returns 0.0 dB from every direction — the classic
 calibration anchor. The **ellipsoid**, 20 × 4 × 4 m viewed end-on, returns
 −8.0 dB: five times longer than the sphere is wide, and *quieter*, because
@@ -778,7 +814,7 @@ gone. **A single `TS` number in a budget is a strong assumption**, and
 the aspect-dependent forms exist to tell you how strong.
 
 Both patterns null exactly at end-on, and real bodies do not: end-caps and
-edges keep reflecting. Treat the aspect curves as valid near their main lobe
+edges keep reflecting. Treat the aspect forms as valid near their main lobe
 only.
 
 ---
@@ -821,6 +857,17 @@ page do.
 a callable to use a **modelled** TL instead — the same move as §2, and §8 does
 exactly that.
 
+**Which `τ` is `pulse_length`.** The transmit duration `T_p`. Abraham's cell
+(§3.5.3, eqs. 3.237-3.238; §2.3.3, eqs. 2.62-2.63) gives the reverberation
+level at the hydrophone, before matched filtering, with a down-range extent
+`c·T_p/2`; the matched filter's processing gain `10·log10(T_p·W)` is credited
+after it (eq. 2.65) — by the `DT` you pass ([§5](#5-detection-theory--where-dt-comes-from)).
+Other texts size the cell with the compressed pulse instead (Stergiopoulos,
+*Advanced Signal Processing Handbook*, §11.1.2.2: "τ is the effective pulse
+length after matched filter processing", about `1/W` for an FM sweep, §8).
+That form has already credited the matched filter's gain against the
+reverberation, so a `DT` used with it must not credit it again.
+
 ### Scattering strength
 
 | Call | |
@@ -861,12 +908,19 @@ volume = sonar.volume_reverberation(
 
 total = uacpy.acoustics.sum_levels_dB(bottom, surface, volume)
 background = sonar.noise_background(55.0, 20.0)          # 35.0 dB
+
+fig, ax = uacpy.plot.plot_sonar_budget(
+    slant, reverberation_level_dB={'total (incoherent sum)': total,
+                                   'surface — Chapman–Harris, 25 kn': surface,
+                                   'bottom — Lambert, µ = −27 dB': bottom,
+                                   'volume — $S_v$ = −70 dB re 1/m': volume},
+    noise_background_dB=background)
 ```
 
 ![Reverberation decay after a ping](figures/sonar_reverberation.png)
 
-A 20 ms ping at 5 kHz, plotted against two-way travel time with slant range
-on the top axis. The two boundary terms dominate at the start — 135 dB surface
+A 20 ms ping at 5 kHz, plotted against slant range `r`; the two-way travel
+time is `t = 2r/c`, 1.33 s per kilometre at 1500 m/s. The two boundary terms dominate at the start — 135 dB surface
 and 128 dB bottom 50 m out (71 m slant), against 95 dB of volume — but they decay **at three
 different rates**, and the rates are not empirical. They fall straight out of
 the cell geometry:
@@ -902,7 +956,7 @@ curve as outside its assumption; [OASS](../models/oases.md#2-the-six-sub-models)
 models reverberation in the waveguide itself (example 39).
 
 So the ordering **inverts with range**. Volume overtakes bottom at 906 m and
-surface at 2.46 km, and by 8 km the grey total is within 0.22 dB of the volume
+surface at 2.46 km, and by 8 km the total is within 0.22 dB of the volume
 term alone: the two boundary components have stopped mattering. Bottom
 reverberation crosses below the `NL − DI` line at 5.13 km (6.84 s) — past that
 it is quieter than the ambient noise and there is no point modelling it.
@@ -925,12 +979,13 @@ forward loss as `apl_uw_bottom_loss`.
 ```python
 grazing = np.linspace(1.0, 90.0, 180)
 params = sonar.BottomParameters.from_sediment(name)
-ax_b.plot(grazing, sonar.apl_uw_bottom_backscatter(grazing, 30e3, params),
-          ls=style, color='C1', lw=1.4, label=f'APL-UW {name}')
-ax_s.plot(grazing,
-          sonar.apl_uw_surface_backscatter(frequency=25e3, grazing_deg=grazing,
-                                           wind_speed_kn=wind_kn),
-          ls=style, color='C0', lw=1.4, label=f'APL-UW {wind_kn:g} kn')
+uacpy.plot.plot_scattering_strength(
+    grazing, sonar.apl_uw_bottom_backscatter(grazing, 30e3, params),
+    ax=ax_b, label=f'APL-UW {name}', ls=style, color='C1')
+uacpy.plot.plot_scattering_strength(
+    grazing, sonar.apl_uw_surface_backscatter(frequency=25e3, grazing_deg=grazing,
+                                              wind_speed_kn=wind_kn),
+    ax=ax_s, label=f'APL-UW {wind_kn:g} kn', ls=style, color='C0')
 ```
 
 ![The APL-UW boundary models beside the low-frequency laws](figures/sonar_boundary_scattering.png)
@@ -988,8 +1043,8 @@ handbook's fits are in m/s and take it converted). Bubble scattering dominates
 below about 60° and saturates above about 8 m/s (16 kn), which is why the 16
 and 30 kn curves sit within a few dB of each other while the 6 kn one is
 20 dB down at 30°; the specular facets take over near vertical, where every
-wind ends between +3 and +8 dB. Chapman–Harris at the same 16 kn, read 20 kHz
-above its band, lands within 1 dB of the model at 30° and 5.5 dB below it at
+wind ends between +3 and +8 dB. Chapman–Harris at the same 16 kn, read at
+25 kHz, far above its band, lands within 1 dB of the model at 30° and 5.5 dB below it at
 10°, the region where the bubbles carry the model. The handbook quotes ±4 dB
 above 8 m/s (16 kn) and ±5 dB below, and recommends running a ±1 m/s (2 kn)
 spread about the measured wind.
@@ -1041,12 +1096,18 @@ rl = sonar.boundary_reverberation(
     pulse_length=PULSE_LENGTH, horizontal_beamwidth=BEAMWIDTH,
     tl_dB=tl_bottom)
 
-se_noise = sonar.active_signal_excess(
-    ACTIVE_SL, tl, ts, noise_level_dB=ACTIVE_NL,
-    directivity_index_dB=DIRECTIVITY, detection_threshold_dB=DT_ACTIVE)
-se_both = sonar.active_signal_excess(
-    ACTIVE_SL, tl, ts, noise_level_dB=ACTIVE_NL, directivity_index_dB=DIRECTIVITY,
-    reverberation_level_dB=rl, detection_threshold_dB=DT_ACTIVE)
+budget = dict(source_level_dB=ACTIVE_SL, target_strength_dB=ts,
+              noise_level_dB=ACTIVE_NL, directivity_index_dB=DIRECTIVITY,
+              detection_threshold_dB=DT_ACTIVE)
+se_noise = sonar.active_signal_excess_field(tl_field, **budget)
+se_both = sonar.active_signal_excess_field(tl_field, reverberation_level_dB=rl,
+                                           **budget)
+
+fig, axes = plt.subplots(2, 1, figsize=(9.0, 7.0), sharex=True)
+uacpy.plot.plot_sonar_budget(ranges, echo_level_dB=el, reverberation_level_dB=rl,
+                             noise_background_dB=nl_di, ax=axes[0])
+uacpy.plot.compare([se_noise.at(depth=60.0), se_both.at(depth=60.0)],
+                   ['noise only', 'noise + reverberation'], ax=axes[1])
 ```
 
 Note `tl_dB=tl_bottom` on the reverberation call: the scattering patch is on the
@@ -1058,8 +1119,8 @@ TL field's range axis is horizontal, and at 200 m that is 0.29 dB of cell
 ([§7](#7-reverberation)).
 
 The `TS` is the weak number here. `ka = 1.7` at 200 Hz on a 2 m radius: above
-`ts_cylinder`'s stated `ka > 1` floor, so it does not warn, but inside the
-resonance regime [§6](#6-target-strength) says to avoid. Read 9.3 dB as an
+`ts_cylinder`'s stated `ka > 1` floor, so it does not warn, but far from the
+`ka ≫ 1` the geometric forms need ([§6](#6-target-strength)). Read 9.3 dB as an
 order of magnitude, not a measurement: it shifts `EL` and both `SE` curves
 bodily, and with them every range quoted below, while leaving their shape and
 the reverberation crossover untouched.
@@ -1074,8 +1135,10 @@ floor at 12.2 km, and detection survives 1.6 km past that, out to 13.8 km,
 because `DT_ACTIVE` is −2.05 dB: the integration gain of §5 is a credit that
 buys margin *below* the noise floor.
 
-**Bottom — what that does to signal excess.** Without reverberation (green), `SE`
-starts at 49.9 dB and falls monotonically. With it (red), `SE` at 200 m is
+**Bottom — what that does to signal excess.** The range cuts at 60 m of the two
+signal-excess fields, drawn on one axes by `compare`. Without reverberation
+(blue), `SE` starts at 49.9 dB and falls monotonically. With it (orange), `SE`
+at 200 m is
 48.5 dB lower — **1.4 dB** of margin instead of 50 — and then it *rises* with
 range to a peak of 14.5 dB at 3.5 km before rejoining the noise-limited curve.
 Both curves reach `SE = 0` at **the same 13.8 km**, to within 10 m (13.840 km
@@ -1193,8 +1256,7 @@ true_env = uacpy.Environment(
     name='The ocean, 2 m deeper than charted',
     bathymetry=102.0,
     ssp=[(0.0, 1500.0), (30.0, 1495.0), (102.0, 1490.0)],
-    bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                    sound_speed=1650.0, density=1.8,
+    bottom=uacpy.BoundaryProperties(sound_speed=1650.0, density=1.8,
                                     attenuation=0.6),
 )
 k_matched = simulated_csdm(modes)
@@ -1224,22 +1286,22 @@ cross.
 | | Bartlett | MVDR, `diagonal_loading=1e-3` |
 |---|---|---|
 | matched — estimate | (62 m, 3.20 km) — **exact** | (62 m, 3.20 km) — **exact** |
-| matched — median level below peak | −10.4 dB | **−21.7 dB** |
-| 2 m mismatch — estimate | (61 m, 3.08 km) | (60 m, 3.08 km) |
-| 2 m mismatch — median level below peak | −10.4 dB | −13.3 dB |
+| matched — median level below peak | −10.5 dB | **−21.8 dB** |
+| 2 m mismatch — estimate | (61 m, 3.08 km) | (60.5 m, 3.08 km) |
+| 2 m mismatch — median level below peak | −10.4 dB | −13.6 dB |
 
 Both processors find the source exactly when the replicas match the water. What
 separates them is everything that is *not* the source. Matched Bartlett is a
 mottled field of sidelobes sitting about 10 dB down — it is the matched filter,
 robust and broad-lobed, and it never claimed to suppress anything. Matched MVDR
-is almost black: its median cell is 21.7 dB below the peak, past the figure's
+is almost black: its median cell is 21.8 dB below the peak, past the figure's
 colour floor, which is why the panel reads as empty space around a single point.
 That contrast is the entire reason to pay for the inverse.
 
 Now chart the water 2 m too shallow. **Bartlett barely notices**: its estimate
 slips to (61 m, 3.08 km) — one metre and 120 m of range — and its background
 does not move at all, still 10.4 dB down. **MVDR loses the thing you bought it
-for**: the surface lifts from −21.7 dB to −13.3 dB, over 8 dB of suppression
+for**: the surface lifts from −21.8 dB to −13.6 dB, over 8 dB of suppression
 gone, and the panel turns from black to uniform mottled green with the peak
 barely distinguishable from the clutter. It still points roughly the right way,
 but it no longer speaks with authority.
@@ -1403,8 +1465,8 @@ plotters `plot_signal_excess` / `plot_detection_probability`, likewise take only
 the kind their builder tags.
 
 **`sigma_dB` has no default.** `transition_probability_field` requires it,
-because it is a claim about the channel. 5–9 dB covers most one-way
-measurements; Dyer's saturated-multipath value is 5.6 dB.
+because it is a claim about the channel. Dyer's saturated-multipath value is
+5.6 dB (Abraham §2.3.7.1); another channel takes its own measured value.
 
 **Frequency on the flat TS forms is a checker, not a parameter.**
 `ts_sphere`, `ts_convex` and `ts_ellipsoid` return the same number whatever you

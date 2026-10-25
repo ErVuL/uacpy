@@ -54,7 +54,7 @@ def radiated_noise_level(received_spl_dB, distance):
 
     ``L_RN = L_p + 20*log10(r)`` — the received decidecade-band SPL plus spherical
     (``20 log r``) spreading. ``distance`` is the slant range from the ship
-    reference point to the hydrophone. Returns dB re 1 µPa²·m².
+    reference point to the hydrophone. Returns dB re 1 µPa² m².
 
     Parameters
     ----------
@@ -65,10 +65,10 @@ def radiated_noise_level(received_spl_dB, distance):
     """
     r = np.asarray(distance, dtype=float)
     # Written as the negation of the admissible condition so NaN is refused
-    # too: every comparison against NaN is False, so `r <= 0` let a NaN range
-    # through to a NaN level. `isfinite` is the other half — an infinite range
-    # returned +inf, "no ship is loud enough to hear", the safe-looking
-    # direction for a source level to be wrong in.
+    # too: every comparison against NaN is False, so `r <= 0` alone would let
+    # a NaN range through to a NaN level. `isfinite` is the other half — an
+    # infinite range would return +inf, "no ship is loud enough to hear", the
+    # safe-looking direction for a source level to be wrong in.
     if not np.all(np.isfinite(r) & (r > 0)):
         raise ConfigurationError(
             f"radiated_noise_level: distance must be > 0 m and finite; got "
@@ -146,12 +146,12 @@ def monopole_source_level(rnl_dB, frequency, source_depth, sound_speed=DEFAULT_S
     """Equivalent Monopole Source Level ``L_s = L_RN + ΔL`` (ISO 17208-2 Formula 2).
 
     ``frequency`` is the decidecade band centre(s) [Hz]; ``source_depth`` the
-    nominal source depth (``0.7 * draught``). Returns dB re 1 µPa²·m².
+    nominal source depth (``0.7 * draught``). Returns dB re 1 µPa² m².
 
     Parameters
     ----------
     rnl_dB : float or array_like
-        Radiated noise level (dB re 1 µPa²·m²).
+        Radiated noise level (dB re 1 µPa² m²).
     frequency : float or array_like
         Decidecade band centre(s) (Hz).
     source_depth : float or array_like

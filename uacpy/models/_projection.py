@@ -77,15 +77,15 @@ def absent_feature_notices(env, *, model_name, user_collapse):
 #: engine's spec nor the caller names one. uacpy guidance: no engine manual
 #: or textbook names a reduction of a range-dependent environment to one
 #: column, so these are uacpy's choices — the deepest seafloor, the median
-#: seabed column over the track (one rule for every engine, so one
-#: environment reduces to the same seabed whichever engine runs it;
-#: ``collapse={'bottom_range': 'r0'}`` takes the column at the source), and
-#: the column at the source (r = 0) for the profiles and the surface — as is
-#: the per-model override an engine's ``spec.collapse`` declares (the mean
-#: SSP of the single-solve engines).
+#: seabed column over the track and the track mean of the sound-speed
+#: profile (one rule for every engine that solves one profile, so one
+#: environment reduces to the same seabed and water column whichever engine
+#: runs it; ``collapse={'bottom_range': 'r0', 'ssp': 'r0'}`` takes the
+#: column at the source), and the column at the source (r = 0) for the
+#: surface.
 DEFAULT_COLLAPSE: Dict[str, str] = {
     'bathymetry': 'max',
-    'ssp': 'r0',
+    'ssp': 'mean',
     'bottom_range': 'median',
     'bottom_layers': 'halfspace',
     'altimetry': 'drop',
@@ -242,6 +242,14 @@ def collapse_elastic_boundary(boundary, method: str):
     return b
 
 
+def layered_bottom_notice(model_name: str, method: str) -> str:
+    """The notice of :func:`environment_projection` for a layered bottom it
+    flattened with ``collapse['bottom_layers'] = method``."""
+    return (f"{model_name} does not support layered (depth-dependent) "
+            f"bottoms; flattened each column to a half-space "
+            f"(collapse['bottom_layers']={method!r}).")
+
+
 def environment_projection(env: 'Environment', *, model_name: str,
                            supported, collapse, user_collapse=None):
     """``(projected, notices)``: a copy of ``env`` with every unsupported
@@ -366,7 +374,10 @@ def environment_projection(env: 'Environment', *, model_name: str,
         used.add('ssp')
         notices.append(
             f"{model_name} does not support range-dependent SSP; "
-            f"collapsed to 1-D (collapse['ssp']={method!r})."
+            f"collapsed to 1-D (collapse['ssp']={method!r}; "
+            f"collapse={{'ssp': "
+            f"{'|'.join(repr(m) for m in RANGE_COLLAPSE_METHODS)}}} "
+            f"chooses)."
         )
 
     # Bottom: two orthogonal axes. Collapse the range axis first (to a
@@ -381,18 +392,17 @@ def environment_projection(env: 'Environment', *, model_name: str,
         notices.append(
             f"{model_name} does not support range-dependent bottoms; "
             f"reduced to a single column "
-            f"(collapse['bottom_range']={method!r})."
+            f"(collapse['bottom_range']={method!r}; "
+            f"collapse={{'bottom_range': "
+            f"{'|'.join(repr(m) for m in RANGE_COLLAPSE_METHODS)}}} "
+            f"chooses)."
         )
 
     if e.bottom.is_layered and 'layered_bottom' not in supported:
         method = collapse["bottom_layers"]
         e.bottom = e.bottom.collapse(layers=method)
         used.add('bottom_layers')
-        notices.append(
-            f"{model_name} does not support layered (depth-dependent) "
-            f"bottoms; flattened each column to a half-space "
-            f"(collapse['bottom_layers']={method!r})."
-        )
+        notices.append(layered_bottom_notice(model_name, method))
 
     if 'elastic_media' not in supported:
         collapsed_at = []
@@ -407,13 +417,16 @@ def environment_projection(env: 'Environment', *, model_name: str,
             )
             collapsed_at.append('bottom')
         if collapsed_at:
+            # Imported here: models._checks imports models._band, which
+            # reaches this module through ._budget, ._workspace and ._host.
+            from uacpy.models._checks import FLUID_SEABED_ROUTES
             used.add('elastic')
             method = collapse["elastic"]
             where = '/'.join(collapsed_at)
             notices.append(
                 f"{model_name} does not support elastic media; "
                 f"collapsed shear properties on {where} "
-                f"(collapse['elastic']={method!r})."
+                f"(collapse['elastic']={method!r}). {FLUID_SEABED_ROUTES}"
             )
 
     for key, value in (user_collapse or {}).items():

@@ -22,10 +22,10 @@ import urllib.parse
 
 import numpy as np
 
-from uacpy.core.exceptions import ConfigurationError, DataFetchError
+from uacpy.core.exceptions import DataFetchError
 from uacpy.core.geo import as_coordinate, normalize_lon
-from uacpy.data._geo import depth_from_elevation, nearest_indices
-from uacpy.data._http import erddap_point, http_get
+from uacpy.data._geo import depth_from_elevation, depth_mesh, plain_lon_box
+from uacpy.data._http import USER_AGENT, erddap_point, http_get
 
 __all__ = ['point_depth', 'depths_along', 'region_grid', 'ERDDAP_URL',
            'DATASETS']
@@ -34,7 +34,6 @@ ERDDAP_URL = 'https://erddap.emodnet.eu/erddap/griddap'
 #: The European DTM then the Caribbean tile — tried in order so a point in
 #: either is resolved and one outside both falls through.
 DATASETS = ('bathymetry_dtm_2024', 'bathymetry_dtm_carib_2024')
-_USER_AGENT = 'uacpy (+https://github.com/ErVuL/uacpy)'
 #: DTM native grid spacing (1/16 arc-minute ≈ 0.001041667°) — used to size the
 #: strided ``region_grid`` subset.
 EMODNET_NATIVE_DEG = 1.0 / 960.0
@@ -60,7 +59,7 @@ def _elevation(lat, lon, dataset, *, timeout, verbose, base_url=None):
     url = _griddap_url(dataset, f"[({lat})][({normalize_lon(lon)})]",
                        base_url)
     body = http_get(url, timeout=timeout, verbose=verbose, source='bathymetry',
-                    user_agent=_USER_AGENT).decode('utf-8', 'replace')
+                    user_agent=USER_AGENT).decode('utf-8', 'replace')
     return erddap_point(body)
 
 
@@ -135,15 +134,7 @@ def region_grid(lat_range, lon_range, n_lat, n_lon, *, timeout=120.0,
     :func:`uacpy.data.fetch_bathy_grid`.
     """
     la0, la1 = sorted((float(lat_range[0]), float(lat_range[1])))
-    if normalize_lon(lon_range[1]) < normalize_lon(lon_range[0]):
-        raise ConfigurationError(
-            f"emodnet_bathy_live: lon_range {lon_range} crosses the antimeridian "
-            f"(end < start means an eastward crossing on the GEBCO/local "
-            f"path), but this service takes plain min<max boxes — the "
-            f"sorted request would silently sweep the long way around.",
-            remediation="Use bathymetry source 'local'/'gebco', or split "
-                        "the request at 180 deg.")
-    lo0, lo1 = sorted((normalize_lon(lon_range[0]), normalize_lon(lon_range[1])))
+    lo0, lo1 = plain_lon_box(lon_range, 'emodnet_bathy_live')
     stride_lat = _stride(la1 - la0, n_lat)
     stride_lon = _stride(lo1 - lo0, n_lon)
     constraint = (f"[({la0}):{stride_lat}:({la1})]"
@@ -153,11 +144,7 @@ def region_grid(lat_range, lon_range, n_lat, n_lon, *, timeout=120.0,
 
     lats = np.linspace(la0, la1, n_lat)
     lons = np.linspace(lo0, lo1, n_lon)
-    ri = nearest_indices(glat, lats)
-    ci = nearest_indices(glon, lons)
-    block = gz[np.ix_(ri, ci)]
-    depth = np.where(block < 0.0, -block, np.nan)
-    return lats, lons, depth
+    return lats, lons, depth_mesh(glat, glon, gz, lats, lons)
 
 
 def _stride(span_deg, n):
@@ -179,7 +166,7 @@ def _subset(constraint, *, timeout, verbose, base_url=None):
         url = _griddap_url(dataset, constraint, base_url)
         try:
             body = http_get(url, timeout=timeout, verbose=verbose,
-                            source='bathymetry', user_agent=_USER_AGENT)
+                            source='bathymetry', user_agent=USER_AGENT)
         except DataFetchError as exc:
             outcomes.append(f"{dataset}: {exc.message}")
             continue
@@ -210,7 +197,7 @@ def _parse_grid_csv(body):
         try:
             lat_lon_z.append((float(parts[0]), float(parts[1]), float(parts[2])))
         except ValueError:
-            continue                                 # NaN / malformed cell
+            continue                                 # a malformed row
     if not lat_lon_z:
         raise DataFetchError(
             "EMODnet DTM subset returned no parseable cells.",

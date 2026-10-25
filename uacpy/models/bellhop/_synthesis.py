@@ -30,7 +30,7 @@ def arrivals_run_settings(settings, source, *, output):
     ``settings.engine.fc``, every depth of ``source`` in one
     deck, unweighted, with ``output`` (the model's ARRIVALS output)."""
     return settings._replace(
-        mode=RunMode.ARRIVALS,
+        run_mode=RunMode.ARRIVALS,
         frequencies=np.array([settings.engine.fc]),
         source_depths=np.atleast_1d(np.asarray(source.depths,
                                                dtype=float)),
@@ -46,7 +46,7 @@ def synthesise(inputs: StageInputs, arr_field, *, model_name, provenance,
 
     1. **BROADBAND**: the frequency-domain transfer function H(f) on
        ``settings.frequencies`` from the arrivals → ``Field``. Use
-       ``Field.impulse_response(sample_rate)`` (the impulse response) or
+       ``Field.impulse_response(sample_rate=fs)`` (the impulse response) or
        ``Field.synthesize_time_series(source_waveform=, sample_rate=)`` (a
        waveform's reception) downstream.
 
@@ -77,7 +77,7 @@ def synthesise(inputs: StageInputs, arr_field, *, model_name, provenance,
     """
     settings = inputs.settings
     engine = settings.engine
-    run_mode = settings.mode
+    run_mode = settings.run_mode
     env, source, receiver = inputs.env, inputs.source, inputs.receiver
     fc = engine.fc
     time = settings.time

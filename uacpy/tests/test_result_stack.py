@@ -17,7 +17,7 @@ def _rays(*, source_depth=50.0, frequencies=100.0, model='Test',
           model_source=None, n=2, **identity):
     return Rays(rays=[{'r': np.array([0.0, 3.0, 6.0]),
                        'z': np.array([source_depth, 9.0, 5.0]),
-                       'launch_angle': -10.0 + i,
+                       'launch_angle_deg': -10.0 + i,
                        'n_top_bounces': 0, 'n_bot_bounces': 1}
                       for i in range(n)],
                 receiver_depths=[5.0], receiver_ranges=[6.0],
@@ -199,7 +199,7 @@ class TestResultStackInvariants:
         from uacpy.core.run_settings import RunMode, RunSettings
 
         def record(z, **changes):
-            return RunSettings(model='Test', mode=RunMode.RAYS,
+            return RunSettings(model='Test', run_mode=RunMode.RAYS,
                                frequencies=np.array([100.0]),
                                source_depths=np.array([z]), **changes)
 
@@ -345,6 +345,22 @@ class TestAResultStackIsAnExportableResult:
         # The base class reads the file back to the class it names.
         self._same(stack, Result.from_netcdf(tmp_path / 's.nc'))
 
+    def test_the_engine_id_survives_the_netcdf_round_trip(self, tmp_path):
+        """A slab read back carries its engine id without the record, and
+        the stack answers it as its slabs do (a figure credits by it)."""
+        pytest.importorskip('xarray')
+        from uacpy.models.provenance import MODEL_PROVENANCE
+        slabs = [_arrivals(5.0), _arrivals(15.0)]
+        for slab in slabs:
+            slab.model_source = MODEL_PROVENANCE['acoustics_toolbox']
+        stack = ResultStack(slabs, [5.0, 15.0])
+        assert stack.model_source_id == 'acoustics_toolbox'
+        stack.to_netcdf(tmp_path / 's.nc')
+        back = Result.from_netcdf(tmp_path / 's.nc')
+        assert back.model_source is None
+        assert back[0].model_source_id == 'acoustics_toolbox'
+        assert back.model_source_id == 'acoustics_toolbox'
+
     def test_each_slab_keeps_its_components_through_netcdf(self, tmp_path):
         pytest.importorskip('xarray')
         from uacpy.tests._synthetic_fields import _bounce
@@ -450,3 +466,38 @@ class TestAResultStackRoundTrips:
         d['slabs'][0]['__class__'] = 'os.path.join'
         with pytest.raises(ConfigurationError, match='not a uacpy class'):
             ResultStack.from_dict(d)
+
+
+class TestAStacksSourceDepthComponentFollowsTheSelection:
+    """A Field selected on ``source_depth`` keeps the slab of its components
+    at that depth, matched with the tolerance the source weights are matched
+    with (``axis_match_tolerance``): a label read back from a deck carries
+    its rounding, and the components and the weights must agree on it."""
+
+    def test_a_label_off_by_deck_rounding_finds_its_slab(self):
+        from uacpy.core.results import Field
+        # 4e-6 m off: inside 1e-6 of the 20 m span, outside 1e-9 of 20 m.
+        stack = ResultStack([_rays(source_depth=20.0 + 4e-6),
+                             _rays(source_depth=40.0)], [20.0 + 4e-6, 40.0])
+        field = Field(data=np.ones((2, 1, 3), dtype=complex),
+                      coords={'source_depth': np.array([20.0, 40.0]),
+                              'depth': np.array([10.0]),
+                              'range': np.array([1.0, 2.0, 3.0])},
+                      source_weights=[1.0, 2.0],
+                      components={'arrivals': stack})
+        first = field.isel(source_depth=0)
+        assert first.components['arrivals'] is stack.slabs[0]
+        both = field.window(source_depth=(10.0, 50.0))
+        assert both.source_weights is not None
+        assert both.components['arrivals'].n_slabs == 2
+
+
+def test_the_stacks_identity_block_reads_its_run_settings_property():
+    """ResultStack does not run Result.__init__, so the identity block the
+    base writes reads the stack's run_settings property, never the base's
+    private slot (which a stack does not have)."""
+    stack = ResultStack([_rays(source_depth=10.0), _rays(source_depth=20.0)],
+                        [10.0, 20.0])
+    block = stack._identity_dict()
+    assert block['run_settings'] is None and stack.run_settings is None
+    assert block['model'] == 'Test'

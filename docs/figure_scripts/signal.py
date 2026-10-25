@@ -24,7 +24,6 @@ from uacpy.acoustic_signal import (
     analytic_signal,
     cwt,
     band_levels,
-    envelope,
     fk_transform,
     gaussian_pulse,
     hfm_chirp,
@@ -33,7 +32,6 @@ from uacpy.acoustic_signal import (
     inverse_fk,
     lfm_chirp,
     make_bandlimited_noise,
-    modal_group_speeds,
     m_sequence,
     nwave,
     processing_gain_dB,
@@ -49,8 +47,7 @@ from uacpy.acoustic_signal import (
 )
 from uacpy.models import Bellhop, Kraken, RunMode
 from uacpy.plot import (plot_band_levels, plot_psd, plot_spectrogram,
-                        plot_wigner_ville)
-from uacpy.visualization.plots._common import _cell_edge_extent, _flip_y
+                        plot_waveform, plot_wigner_ville)
 
 # Write into docs/guide/figures/ rather than docs/models/figures/.
 GUIDE = True
@@ -85,7 +82,7 @@ def waveform_gallery():
     t_hfm, hfm = hfm_chirp(200.0, 1200.0, 0.10, sample_rate=fs)
     t_burst, burst = tone_burst(400.0, 8, sample_rate=fs)
     ricker = ricker_wavelet(t, 200.0)
-    gauss = gaussian_pulse(t, delay=0.05, duration=0.012)
+    gauss = gaussian_pulse(t, delay=0.05, half_width=0.012)
     nw = nwave(t - 0.02, 200.0)
     hann4, hann4_title = sparc_pulse(t - 0.02, 200.0, 'H')
     chips = m_sequence(6)
@@ -101,11 +98,12 @@ def waveform_gallery():
     ]
     fig, axes = plt.subplots(2, 4, figsize=(13.0, 5.2))
     for ax, (tt, sig, label) in zip(axes.ravel(), panels):
-        ax.plot(tt * 1e3, sig, lw=0.9, color='#1f4e79')
-        ax.set_title(label, fontsize=8.5, fontweight='bold')
-        ax.set_xlabel('Time (ms)', fontsize=8)
+        plot_waveform(sig, fs, ax, t_start=float(tt[0]), time_unit='ms', lw=0.9,
+                      color='#1f4e79', title=label)
+        ax.title.set(fontsize=8.5, fontweight='bold')
+        ax.xaxis.label.set_fontsize(8)
+        ax.yaxis.label.set_fontsize(8)
         ax.tick_params(labelsize=7)
-        ax.grid(alpha=0.3)
     ax = axes.ravel()[-1]
     ax.step(np.arange(chips.size), chips, where='mid', lw=0.9, color='#8c2d04')
     ax.set_title('m_sequence(6) — 63 chips, ±1', fontsize=8.5, fontweight='bold')
@@ -171,7 +169,7 @@ def pulse_compression_gain():
     received = arr.synthesize_time_series(source_waveform=tx, sample_rate=fs)
     t_rx = received.times
     rx = received.data[0, 0]
-    # The 0 dB-source record placed at SL = 180 dB re 1 µPa at 1 m, in Pa,
+    # The 0 dB-source record placed at SL = 180 dB re 1 µPa² m², in Pa,
     # plus noise at 72 dB re 1 µPa²/Hz over the chirp's band.
     clean = rx * 1e-6 * 10.0 ** (180.0 / 20.0)
     _, noise = make_bandlimited_noise(3000.0, 4000.0, rx.size / fs, sample_rate=fs,
@@ -190,15 +188,14 @@ def pulse_compression_gain():
                              / np.std(noisy - clean))
 
     fig, axes = plt.subplots(2, 1, figsize=(9.5, 6.4))
-    win = (t_rx > 1.85) & (t_rx < 2.45)
-    axes[0].plot(t_rx[win], noisy[win], lw=0.4, color='#9aa5b1')
-    axes[0].plot(t_rx[win], envelope(noisy)[win], lw=0.7, color='#c0392b',
-                 label='envelope()')
-    axes[0].set_title(f'Received — a 50 ms chirp smeared over '
-                      f'{1e3 * (span[1] - span[0]):.0f} ms of Bellhop '
-                      f'multipath, at {snr_dB:+.0f} dB in-band SNR',
-                      fontweight='bold', fontsize=10)
-    axes[0].set_xlabel('Time (s)')
+    plot_waveform(noisy, fs, axes[0], t_start=float(t_rx[0]), lw=0.4,
+                  color='#9aa5b1')
+    plot_waveform(noisy, fs, axes[0], t_start=float(t_rx[0]), value='envelope',
+                  lw=0.7, color='#c0392b', label='envelope()',
+                  title=f'Received — a 50 ms chirp smeared over '
+                        f'{1e3 * (span[1] - span[0]):.0f} ms of Bellhop '
+                        f'multipath, at {snr_dB:+.0f} dB in-band SNR')
+    axes[0].title.set(fontweight='bold', fontsize=10)
     axes[0].set_ylabel('Pressure (Pa)')
 
     keep = (lags > 1.85) & (lags < 2.45)
@@ -238,7 +235,7 @@ def ambiguity_surfaces():
     for ax, sig, name in [(axes[0], lfm, 'lfm_chirp'), (axes[1], hfm, 'hfm_chirp')]:
         ambiguity_function(analytic_signal(sig), fs,
                            doppler_shifts=doppler).plot(
-            ax=ax, value='dB', dynamic_range_dB=30.0, show_colorbar=False,
+            ax=ax, reference='peak', dynamic_range_dB=30.0, show_colorbar=False,
             title=f'{name} — |χ(τ, ν)|')
         ax.set_xlim(-6.0, 6.0)
         ax.title.set(fontweight='bold', fontsize=11)
@@ -275,7 +272,10 @@ def resolution_tradeoff():
     fs = 2000.0
     t, sig = _two_tones_and_a_click(fs)
 
-    fig, axes = plt.subplots(1, 3, figsize=(13.0, 4.2), sharey=True)
+    # The spectrograms share a linear frequency axis; the scalogram draws its
+    # geometric frequencies on a log axis, so it keeps its own.
+    fig, axes = plt.subplots(1, 3, figsize=(13.0, 4.2))
+    axes[1].sharey(axes[0])
     for ax, nperseg in [(axes[0], 64), (axes[1], 512)]:
         spectrogram(sig, fs, nperseg=nperseg, noverlap=nperseg - 8).plot(
             ax=ax, reference='peak', dynamic_range_dB=40.0, cmap='magma',
@@ -287,6 +287,9 @@ def resolution_tradeoff():
         ax=axes[2], reference='peak', dynamic_range_dB=40.0, cmap='magma',
         show_colorbar=False, title='cwt(wavelet="morlet") — Δf/f constant')
     axes[0].set_ylim(0.0, 900.0)
+    axes[1].set_ylabel('')
+    axes[1].tick_params(labelleft=False)
+    axes[2].set_ylim(20.0, 900.0)
     for ax in axes:
         ax.title.set(fontweight='bold', fontsize=10)
         ax.set_facecolor('k')
@@ -390,12 +393,9 @@ def fk_round_trip():
 
     def draw(ax, data, title):
         v = 0.3 * np.abs(gather).max()
-        ax.imshow(data, aspect='auto', origin='upper', cmap='RdBu_r',
-                  extent=_flip_y(_cell_edge_extent(depths, times)),
-                  vmin=-v, vmax=v)
-        ax.set_title(title, fontweight='bold', fontsize=10)
-        ax.set_xlabel('Receiver depth (m)')
-        ax.set_ylabel('Time (s)')
+        uacpy.Field(data=data.T, coords={'depth': depths, 'time': times}).plot(
+            ax=ax, vmin=-v, vmax=v, show_colorbar=False, title=title)
+        ax.title.set(fontweight='bold', fontsize=10)
 
     fig, axes = plt.subplots(2, 2, figsize=(11.0, 8.0))
     draw(axes[0, 0], gather, 'Bellhop gather — 64-element vertical array, 1 km')
@@ -441,12 +441,10 @@ def modal_warping():
     cutoffs = [(2 * m - 1) * c / (4.0 * depth) for m in range(1, 8)]
 
     sweep = np.linspace(30.0, 70.0, 40)
-    kr = [Kraken().compute_modes(env, uacpy.Source(depths=20.0,
-                                                   frequencies=float(f))).k
-          for f in sweep]
-    n_modes = min(len(k) for k in kr)
-    k_matrix = np.real(np.array([k[:n_modes] for k in kr]))
-    v_group = modal_group_speeds(sweep, k_horizontal=k_matrix)
+    mode_sets = [Kraken().compute_modes(
+                     env, uacpy.Source(depths=20.0, frequencies=float(f)))
+                 for f in sweep]
+    n_modes = min(modes.n_modes for modes in mode_sets)
 
     fs, n = 150.0, 2048
     df = fs / n
@@ -463,14 +461,10 @@ def modal_warping():
     fs_warp = 1.0 / float(t_warp[1] - t_warp[0])
 
     fig, axes = plt.subplots(1, 3, figsize=(13.0, 4.2))
-    for m in range(n_modes):
-        axes[0].plot(sweep, v_group[:, m], lw=1.4, label=f'mode {m + 1}')
-    axes[0].set_xlabel('Frequency (Hz)')
-    axes[0].set_ylabel('Group velocity (m/s)')
-    axes[0].set_title('modal_group_speeds(f, kr) from Kraken',
-                      fontweight='bold', fontsize=10)
-    axes[0].legend(fontsize=8, loc='lower right')
-    axes[0].grid(alpha=0.3)
+    uacpy.Modes.dispersion(mode_sets).plot(
+        ax=axes[0], n_modes=n_modes,
+        title='Modes.dispersion of the Kraken sweep')
+    axes[0].title.set(fontweight='bold', fontsize=10)
 
     # The arrival starts at r/c, so its frame times are offset by it.
     f_a, t_a, S_a = spectrogram(arrival, fs, nperseg=128, noverlap=124)
@@ -524,12 +518,12 @@ def spectra_and_bands():
              title='synthesize_noise_from_psd → welch')
     plot_psd(f_target, target, ax=axes[0], label='target PSD', ymin=55,
              ymax=125, color='#f0ad4e', lw=2.0, ls='--')
+    # The density at each band centre, drawn under the band levels
+    plot_psd(centers, np.interp(centers, frequencies, power), ax=axes[1],
+             ymin=55, ymax=125, color='#f0ad4e', lw=2.0, zorder=3,
+             label='density level at the same frequency')
     plot_band_levels(bands, ax=axes[1], color='#1f4e79',
                      title='band_levels(power, frequencies)')
-    density_at_center = np.interp(centers, frequencies, 10.0 * np.log10(
-        np.maximum(power, 1e-30) / 1e-12))
-    axes[1].plot(centers, density_at_center, color='#f0ad4e', lw=2.0,
-                 label='density level at the same frequency')
     axes[1].set_ylim(55, 125)
     axes[1].legend(fontsize=8, loc='lower left')
     fig.suptitle('Spectral density versus band level',

@@ -17,18 +17,12 @@ from uacpy.core.exceptions import (
 from uacpy.io.oalib_writer import at_env_media
 from uacpy.models._budget import memory_budget
 from uacpy.core.run_settings import Notice
-from uacpy.models._knobs import positive_finite, whole_count
+from uacpy.core.engine_defaults import SPARC_IMPLICITNESS
+from uacpy.models._knobs import is_real_number, positive_finite, whole_count
 from uacpy.models._window import check_pinned_window
 from uacpy.models.sparc._pulse import _validate_pulse_type
 
 
-#: SPARC's automatic time window, in direct travel times to the
-#: farthest receiver at the slowest SSP speed. uacpy guidance (no value in
-#: the manual); Jensen et al. (*Computational Ocean Acoustics*, Sect.
-#: 8.2.1.3) size the window from the slowest modal group speed instead,
-#: T >= r_max·(1/u_min − 1/c_max); a trace still ringing at the window's end
-#: warns.
-SPARC_WINDOW_TRAVEL_TIMES = 2.5
 #: The margin on the record in SPARC's unpinned ``RMax``,
 #: ``r + SPARC_RMAX_TIME_MARGIN · c_fast · time_max`` (:func:`resolve_rmax`):
 #: uacpy's measured margin on Jensen et al.'s criterion (*Computational Ocean
@@ -37,6 +31,14 @@ SPARC_WINDOW_TRAVEL_TIMES = 2.5
 #: end of the record; 1.2, which on the auto window equals 4 × the farthest
 #: range, did not.
 SPARC_RMAX_TIME_MARGIN = 1.2
+#: The implicitness (``BETA``) from which SPARC's time march is
+#: unconditionally stable. ``sparc.f90:458-474`` builds Newmark's recurrence
+#: with γ = 0.5 (its ``A2`` / ``A1`` / ``A0`` are the three brackets of
+#: Jensen et al., *Computational Ocean Acoustics*, eq. 7.130, with the
+#: damping term at ``0.5·Δt``), and Sect. 7.4.8: γ = 0.5 "will only provide
+#: unconditionally stable solutions provided β ≥ 0.25"; "unconditionally
+#: stable implicit schemes ... allow for much longer time steps".
+SPARC_UNCONDITIONAL_IMPLICITNESS = 0.25
 
 #: SPARC's unpinned ``c_high`` (m/s), its "no upper limit": ``k_min = 0`` as
 #: Jensen et al. (*Computational Ocean Acoustics*, ch. 4 App. 1) recommend,
@@ -139,13 +141,17 @@ _LOOPED_TIME_SERIES_MODES = {
 
 def check_knobs(*, c_low, c_high, output_mode, pulse_type, march_start,
                 freq_min, freq_max, courant_factor, max_launches, n_mesh,
-                rmax_factor, window_sound_speed) -> None:
+                rmax_factor, window_sound_speed, consistent_mass=None,
+                implicitness=None, convection_velocity=None) -> None:
     """Refuse a constructor knob no run could use: a pinned phase-speed
     bound that is not a positive finite speed or two with
     ``c_low >= c_high``, an unknown ``output_mode`` or
     ``pulse_type``, a positive ``march_start``, a negative ``freq_min``, a
     non-positive ``freq_max`` or a pinned band with ``freq_min >= freq_max``,
-    a ``courant_factor`` outside (0, 1], a pinned ``max_launches`` below 1,
+    a non-positive ``courant_factor``, one past 1 under an ``implicitness``
+    below :data:`SPARC_UNCONDITIONAL_IMPLICITNESS`, a pinned
+    ``consistent_mass``, ``implicitness`` or ``convection_velocity`` that is
+    not a finite number, a pinned ``max_launches`` below 1,
     a pinned ``n_mesh`` count (one, or one per medium) that is not a whole
     number of at least 0, an
     ``rmax_factor`` below 1, and a non-positive or non-finite
@@ -155,16 +161,34 @@ def check_knobs(*, c_low, c_high, output_mode, pulse_type, march_start,
     reassigned in between).
     """
     check_pinned_window('SPARC', c_low=c_low, c_high=c_high)
+    for name, value in (('consistent_mass', consistent_mass),
+                        ('implicitness', implicitness),
+                        ('convection_velocity', convection_velocity)):
+        if value is not None and not (is_real_number(value)
+                                      and np.isfinite(value)):
+            raise ConfigurationError(
+                f"SPARC: {name} must be a finite number if set; got "
+                f"{value!r}.")
     # sparc.f90:265 sets dt = courant_factor / SQRT(1/crossT² + (0.5 cMax k)²):
-    # 1 is the march's stability limit, and past it the field blows up to
-    # NaN (measured: courant_factor=1.5 on a 100 m rigid guide, every sample
-    # non-finite, at exit 0).
+    # doc/sparc.htm's "TMULT = 1.0 means that the maximum stable time step
+    # is used", and past it the explicit march blows up to NaN (measured:
+    # courant_factor=1.5 on a 100 m rigid guide, every sample non-finite, at
+    # exit 0). From BETA = 0.25 the march is unconditionally stable
+    # (SPARC_UNCONDITIONAL_IMPLICITNESS), so a longer step is the user's.
     positive_finite('SPARC: courant_factor', courant_factor)
-    if courant_factor > 1.0:
+    beta = SPARC_IMPLICITNESS if implicitness is None else implicitness
+    if courant_factor > 1.0 and beta < SPARC_UNCONDITIONAL_IMPLICITNESS:
         raise ConfigurationError(
             f"SPARC: courant_factor={courant_factor} is past the march's "
             f"stability limit of 1 (sparc.f90:265 scales the time step by "
-            f"it), where the field grows to NaN. Use a value in (0, 1].")
+            f"it; doc/sparc.htm: 'TMULT = 1.0 means that the maximum stable "
+            f"time step is used'), where the field grows to NaN, and "
+            f"implicitness={beta:g} is below "
+            f"{SPARC_UNCONDITIONAL_IMPLICITNESS:g}, the implicitness from "
+            f"which the march is unconditionally stable (Jensen et al., "
+            f"Computational Ocean Acoustics, Sect. 7.4.8). Use a "
+            f"courant_factor in (0, 1], or implicitness >= "
+            f"{SPARC_UNCONDITIONAL_IMPLICITNESS:g}.")
     if max_launches is not None:
         whole_count('SPARC: max_launches', max_launches, 1)
     if isinstance(n_mesh, (list, tuple, np.ndarray)):
@@ -237,10 +261,11 @@ def reject_halfspace_bottom(env: Environment) -> None:
     waveguide: it reflects every grazing angle without loss, where a
     half-space transmits energy at every bounce steeper than its
     critical angle (JKPS §1.6.1). As an illustration, Scooter on 100 m
-    of water at 100 and 500 Hz puts the rigid bottom 7.2-10.5 dB above
-    the default half-space over 1-9 km, 6.5-10.4 dB above 'sand' and
-    12.6-33.9 dB above 'clay'. The caller chooses the boundary; the
-    model does not substitute one.
+    of 1500 m/s water (source and receiver at 50 m, 1-9 km) puts the
+    rigid floor's TL a median 5.6 / 7.5 dB (100 / 500 Hz) below the
+    default half-space's, 5.8 / 7.5 dB below 'sand''s and 19.1 / 13.9 dB
+    below 'clay''s. The caller chooses the boundary; the model does not
+    substitute one.
 
     For a ``Bottom`` the ``acoustic_type`` lives on each column's
     ``.halfspace`` (per range when range-dependent), so every column is
@@ -401,8 +426,8 @@ def resolve_rmax(r_ref: float, c_fast: float, time_max: float, *,
     — no replica energy inside the record — applied to the mirrored fold is
     ``RMax >= r + c_fast·time_max``; at equality the replica starts at
     ``time_max`` and its tails reach back into the record (0.975-0.992), so
-    the default takes :data:`SPARC_RMAX_TIME_MARGIN` × that time. On the auto
-    window (2.5 travel times) that is 4 × ``r`` for a uniform speed; on a
+    the default takes :data:`SPARC_RMAX_TIME_MARGIN` × that time. On a
+    window of 2.5 travel times that is 4 × ``r`` for a uniform speed; on a
     window pinned twice as long it measured 0.995-0.997 where 4 × ``r``
     measured 0.74-0.80. User-pinned values win; :func:`range_alias_notice`
     checks a pinned margin against the window actually written.
@@ -414,8 +439,11 @@ def resolve_rmax(r_ref: float, c_fast: float, time_max: float, *,
     if rmax_factor is not None:
         return (float(rmax_factor) * r_ref, float(rmax_factor),
                 'SPARC(rmax_factor=…)')
-    rmax = r_ref + SPARC_RMAX_TIME_MARGIN * c_fast * time_max
-    return (rmax, rmax / r_ref,
+    # Formed through the factor, so a model rebuilt with that factor pinned
+    # writes the same RMax to the last bit.
+    rmax_factor = 1.0 + SPARC_RMAX_TIME_MARGIN * c_fast * time_max / r_ref
+    rmax = rmax_factor * r_ref
+    return (rmax, rmax_factor,
             f"r + {SPARC_RMAX_TIME_MARGIN:g} × c_fast × time_max: no range "
             f"replica inside the record (Jensen et al., Sect. 8.3.2, on "
             f"sparc.f90's mirrored fold; uacpy's measured margin)")
@@ -491,8 +519,9 @@ def lossless_march_notice(env):
         f"lossless. sparc.f90:221 converts each complex sound speed to "
         f"single precision with REAL(cp, 4), keeping the real part only, "
         f"so no attenuation reaches the march (c2I = 0 at :223); that "
-        f"keeps the explicit scheme consistent, whose step divides by "
-        f"the diagonal of A2 alone. Use Scooter for the same waveguide "
+        f"keeps the default explicit scheme (consistent_mass and "
+        f"implicitness unset) consistent, whose step divides by the "
+        f"diagonal of A2 alone. Use Scooter for the same waveguide "
         f"with its attenuation (a TIME_SERIES from the spectral "
         f"solution).", FallbackWarning)
 

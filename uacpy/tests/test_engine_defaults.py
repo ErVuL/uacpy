@@ -1,6 +1,6 @@
 """The engine knob defaults: each constructor states its default once, as
 the named constant of ``uacpy.core.engine_defaults`` or as ``None`` where the
-model derives the value (ruling 26), and every writer defaults to ``None``
+model derives the value, and every writer defaults to ``None``
 and resolves it to the constant, the value the engine's deck takes."""
 import inspect
 
@@ -13,11 +13,14 @@ import uacpy.io as io
 DEFAULTS = [
     ('Bellhop', 'beam_type', 'G'), ('Bellhop', 'n_beams', 0),
     ('Bellhop', 'launch_angles_deg', (-80, 80)), ('Bellhop', 'ray_step', None),
-    ('Bellhop', 'grid_type', 'R'), ('Bellhop', 'interp_bathymetry', 'linear'),
-    ('Bellhop', 'interp_altimetry', 'linear'), ('Bellhop', 'beam_shift', False),
+    ('Bellhop', 'grid_type', 'R'), ('Bellhop', 'interp_bathymetry', None),
+    ('Bellhop', 'interp_altimetry', None), ('Bellhop', 'beam_shift', False),
     ('Kraken', 'n_mesh', None), ('Kraken', 'mode_coupling', None),
     ('Scooter', 'n_mesh', None), ('SPARC', 'n_mesh', None),
-    ('SPARC', 'output_mode', 'R'), ('OAST', 'integration_offset', 0.0),
+    ('Bounce', 'n_mesh', None),
+    ('SPARC', 'output_mode', 'R'), ('SPARC', 'consistent_mass', None),
+    ('SPARC', 'implicitness', None), ('SPARC', 'convection_velocity', None),
+    ('OAST', 'integration_offset', 0.0),
     ('OAST', 'vrec', 0.0), ('OASN', 'integration_offset', 0.0),
     ('OASP', 'integration_offset', 0.0), ('OASP', 'freq_min', None),
     ('OASR', 'angle_type', 'grazing'), ('OASSP', 'spectral_exponent', None),
@@ -38,6 +41,7 @@ def test_the_constructor_default_keeps_its_value(engine, knob, value):
 @pytest.mark.parametrize('writer, engine', [
     ('write_bellhop_env_file', 'BELLHOP'), ('write_kraken_env_file', 'KRAKEN'),
     ('write_scooter_env_file', 'SCOOTER'), ('write_sparc_env_file', 'SPARC'),
+    ('write_bounce_input_file', 'BOUNCE'),
     ('write_oast_input', 'OAST'), ('write_oasn_input', 'OASN'),
     ('write_oasp_input', 'OASP'), ('write_oasr_input', 'OASR'),
     ('write_oassp_input', 'OASSP')])

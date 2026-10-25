@@ -103,7 +103,7 @@ class TestVendoredArrayBoundsAreTheContract:
                    for m in pkgutil.iter_modules(package.__path__)]
         readers = [m for m in modules if hasattr(m, '_OASES_MAX_WAVENUMBERS')]
         assert {m.__name__.rpartition('.')[2] for m in readers} == {
-            '_common', '_sampling', 'oass'}
+            '_programs', '_sampling', 'oass'}
         for module in readers:
             assert module._OASES_MAX_WAVENUMBERS is _OASES_MAX_WAVENUMBERS
         assert not [m for m in modules if hasattr(m, '_OASES_NP')]
@@ -612,7 +612,7 @@ class TestContourOffsetZeroInvokesTheBinarysOwnDefault:
 
     def _run(self, tmp_path, offset):
         from uacpy.models import OAST
-        from uacpy.models.oases._common import _oases_subprocess_env
+        from uacpy.models.oases._programs import _oases_subprocess_env
         base = 'oast_run'
         write_oast_input(tmp_path / f'{base}.dat', make_pekeris(), _SRC, _RCV,
                          options='N T J', integration_offset=offset,

@@ -144,7 +144,7 @@ def marker_fraction_inside():
     marker glyph (``'*'`` the source star, ``'o'`` the receiver dots);
     ``side`` picks the point that can be clipped on that spine — the
     smallest x for ``'left'``, the largest for ``'right'``."""
-    from uacpy.visualization.plots._common import _marker_half_width_in_data
+    from uacpy.visualization.plots._overlays import _marker_half_width_in_data
 
     def fraction(ax, marker='*', side='left'):
         line = next(ln for ln in ax.get_lines() if ln.get_marker() == marker)
@@ -573,7 +573,7 @@ def two_layer_dB_per_m(frequency, depth):
     t = np.interp(depth, TWO_LAYER_DEPTHS, TWO_LAYER_TEMPERATURE)
     s = np.interp(depth, TWO_LAYER_DEPTHS, TWO_LAYER_SALINITY)
     return float(absorption_francois_garrison(frequency, t, s, 8.0,
-                                             depth)) / 1000.0
+                                             depth=depth)) / 1000.0
 
 
 def measured_absorption_table(depths=(0.0, 100.0)):

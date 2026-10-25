@@ -9,19 +9,19 @@ frequency:
 1. boric acid relaxation, below ~1 kHz — temperature, salinity and pH
    dependent (there is no low-frequency viscous mechanism; viscosity is term 3);
 2. magnesium sulfate relaxation, ~10-500 kHz — relaxation at
-   f₂ = 8.17·10^(8 − 1990/T_K) kHz, i.e. 76 kHz at 10 °C and rising steeply
-   with temperature. Its A₂P₂ coefficient FALLS as temperature rises, so at
-   10 kHz warming *reduces* attenuation — the sign people get wrong;
+   f₂ = 8.17·10^(8 − 1990/T_K) kHz, i.e. 76 kHz at 10 °C and 132 kHz at
+   20 °C. Well below f₂ the term goes as A₂P₂·f²/f₂, so at 10 kHz warming
+   *reduces* attenuation even though A₂ grows with temperature — the sign
+   people get wrong (Francois & Garrison 1982, Part II);
 3. pure-water viscous absorption, above ~500 kHz — proportional to f².
 
 Uses: Thorp.table · FrancoisGarrison.table ·
 convert_attenuation_units · acoustics.sound_speed_mackenzie ·
 AbsorptionCoefficient.plot (curve and overlay) · the α(z, f) values of
-a depth-resolved AbsorptionCoefficient
+a depth-resolved AbsorptionCoefficient · Field.plot of a loss along range
 """
 
 import os
-import warnings
 from pathlib import Path
 
 import numpy as np
@@ -38,16 +38,11 @@ OUT.mkdir(parents=True, exist_ok=True)
 frequencies = np.logspace(1, 6, 501)     # 10 Hz - 1 MHz, every decade a sample
 TEMPERATURE, SALINITY, PH, DEPTH = 10.0, 35.0, 8.0, 100.0
 a_thorp = uacpy.Thorp().table(frequencies)
-# The band runs below the 200 Hz Francois & Garrison fitted down to, on
-# purpose: the comparison is over the whole band. The notice says how much of
-# it is outside, and is printed here.
-with warnings.catch_warnings(record=True) as caught:
-    warnings.simplefilter('always')
-    a_francois = uacpy.FrancoisGarrison(
-        temperature=TEMPERATURE, salinity=SALINITY,
-        pH=PH).table(frequencies, depths=DEPTH)
-for warning in caught:
-    print(f"  noted: {str(warning.message).split(' — ')[0]}")
+# The band runs below the 200 Hz Francois-Garrison is fitted from, on purpose:
+# its ValidityWarning says how much of the band is outside (here and below)
+a_francois = uacpy.FrancoisGarrison(
+    temperature=TEMPERATURE, salinity=SALINITY,
+    pH=PH).table(frequencies, depths=DEPTH)
 thorp, francois = a_thorp.data, a_francois.data
 
 print(f"  at {TEMPERATURE:.0f} °C, S={SALINITY:.0f}, pH {PH}, {DEPTH:.0f} m:")
@@ -57,10 +52,8 @@ for probe in (100, 1000, 10000, 100000):
           f"F-G {francois[index]:9.4f}  Δ {francois[index] - thorp[index]:+8.4f}"
           f" dB/km")
 
-fig, axes = plt.subplots(1, 3, figsize=(18, 5))
-# A carrier draws itself on log-log axes; a second .plot() with the same ax=
-# overlays the other model. Each call sets the axes title (its default when
-# title= is not given), so the title goes on the last one.
+fig, axes = plt.subplots(1, 2, figsize=(13, 5))
+# A second .plot() on the same ax= overlays; the title goes on the last call
 a_thorp.plot(ax=axes[0], label='Thorp (1967)', color='b', linewidth=2.5,
              alpha=0.8)
 a_francois.plot(ax=axes[0], label='Francois-Garrison (1982)', color='r',
@@ -71,72 +64,44 @@ axes[0].set_xlim([frequencies[0], frequencies[-1]])
 low_band = frequencies[frequencies <= 10000]
 uacpy.Thorp().table(low_band).plot(
     ax=axes[1], label='Thorp', color='b', linewidth=2.5, alpha=0.8)
-with warnings.catch_warnings():          # the same sub-200 Hz notice
-    warnings.simplefilter('ignore', uacpy.ValidityWarning)
-    low_francois = uacpy.FrancoisGarrison(
-        temperature=TEMPERATURE, salinity=SALINITY,
-        pH=PH).table(low_band, depths=DEPTH)
+low_francois = uacpy.FrancoisGarrison(
+    temperature=TEMPERATURE, salinity=SALINITY,
+    pH=PH).table(low_band, depths=DEPTH)
 low_francois.plot(ax=axes[1], label='Francois-Garrison', color='r',
                   linewidth=2.5, alpha=0.8,
                   title='Low frequency (10 Hz - 10 kHz)')
 axes[1].set_yscale('linear')
-
-axes[2].semilogx(frequencies / 1000, francois - thorp, 'g-', linewidth=2.5)
-axes[2].axhline(0, color='k', ls='--', lw=1, alpha=0.5)
-axes[2].set_xlabel('Frequency (kHz)', fontweight='bold')
-axes[2].set_ylabel('Difference (dB/km)', fontweight='bold')
-axes[2].set_title('Francois-Garrison − Thorp', fontweight='bold', fontsize='x-large')
-axes[2].grid(True, alpha=0.3)
-axes[2].set_xlim([frequencies[0] / 1000, frequencies[-1] / 1000])
 
 fig.tight_layout()
 fig.savefig(OUT / 'example_12a_model_comparison.png', dpi=150,
             bbox_inches='tight')
 plt.close(fig)
 
-# ── One parameter at a time, at 10 kHz ──────────────────────────────────────
-# The plain-array form of the law takes one water value per point, so each
-# sweep is one call. Each crosses the fitted envelope on purpose (salinity
-# down to fresh water, pH past 7.7-8.3).
+# ── One parameter at a time, over Francois-Garrison's fitted band ───────────
+# Three values of T, S and pH each, the other two held at the baseline
 PROBE_HZ = 10000
 WATER = dict(temperature=TEMPERATURE, salinity=SALINITY, pH=PH)
-temperatures = np.linspace(0, 30, 31)
-salinities = np.linspace(0, 40, 41)
-ph_values = np.linspace(7.5, 8.5, 21)
-depths_m = np.linspace(0, 6000, 61)
-sweeps = [
-    ('Temperature (°C)', temperatures, TEMPERATURE, 'r',
-     dict(temperature=temperatures, depth=np.full(temperatures.shape, DEPTH))),
-    ('Salinity (ppt)', salinities, SALINITY, 'b',
-     dict(salinity=salinities, depth=np.full(salinities.shape, DEPTH))),
-    ('pH', ph_values, PH, 'g',
-     dict(pH=ph_values, depth=np.full(ph_values.shape, DEPTH))),
-    ('Depth (m)', depths_m, DEPTH, 'm', dict(depth=depths_m)),
-]
+fg_frequencies = np.logspace(np.log10(200.0), 6, 300)    # 200 Hz - 1 MHz
+sweeps = [('temperature', (0.0, 10.0, 20.0), '°C'),
+          ('salinity', (30.0, 35.0, 40.0), 'PSU'),
+          ('pH', (7.7, 8.0, 8.3), '')]
 
-fig, axes = plt.subplots(2, 2, figsize=(14, 10))
+fig, axes = plt.subplots(1, 3, figsize=(18, 5))
 print(f"  sensitivity at {PROBE_HZ / 1000:.0f} kHz:")
-for ax, (label, values, baseline, colour, varied) in zip(axes.flat, sweeps):
-    alpha = uacpy.acoustics.absorption_francois_garrison(
-        PROBE_HZ, **{**WATER, **varied})
-    ax.plot(values, alpha, f'{colour}-', linewidth=2.5)
-    ax.axvline(baseline, color='k', ls='--', alpha=0.5,
-               label=f'baseline ({baseline:g})')
-    ax.set_xlabel(label, fontweight='bold')
-    ax.set_ylabel('Attenuation (dB/km)', fontweight='bold')
-    ax.set_title(f'{label.split(" (")[0]} effect', fontweight='bold',
-                 fontsize='large')
-    ax.legend()
-    ax.grid(True, alpha=0.3)
-    print(f"    {label:<18} {alpha.min():.3f} to {alpha.max():.3f} dB/km "
-          f"(spread {np.ptp(alpha):.3f})")
+for ax, (name, values, unit) in zip(axes, sweeps):
+    for value in values:
+        law = uacpy.FrancoisGarrison(**{**WATER, name: value})
+        law.table(fg_frequencies, depths=DEPTH).plot(
+            ax=ax, label=f'{name} = {value:g} {unit}'.strip(),
+            title=f'Effect of {name}')
+        alpha = float(np.ravel(law.table(PROBE_HZ, depths=DEPTH).data)[0])
+        print(f"    {name} = {value:g} {unit}: {alpha:.3f} dB/km")
 fig.tight_layout()
 fig.savefig(OUT / 'example_12b_environmental_sensitivity.png', dpi=150,
             bbox_inches='tight')
 plt.close(fig)
 
-# The sign is the thing people get wrong, so it is measured rather than
-# asserted: at 10 kHz the MgSO4 term dominates and warming REDUCES attenuation.
+# The sign: at 10 kHz the MgSO4 term dominates and warming REDUCES attenuation
 warm = uacpy.acoustics.absorption_francois_garrison(
     PROBE_HZ, **{**WATER, 'temperature': 20.0}, depth=DEPTH)
 cool = uacpy.acoustics.absorption_francois_garrison(
@@ -159,34 +124,21 @@ back = convert_attenuation_units(
 print(f"    round trip through dB/m: {back:.4f} dB/km, "
       f"matches {np.isclose(back, per_km)}")
 
-ranges_km = np.linspace(0, 100, 101)
-fig, ax = plt.subplots(figsize=(8, 5))
-ax.plot(ranges_km, per_km * ranges_km, 'b-', linewidth=2.5)
-ax.set_xlabel('Range (km)', fontweight='bold')
-ax.set_ylabel('Total attenuation loss (dB)', fontweight='bold')
-ax.set_title(f'Cumulative Thorp attenuation vs range '
-             f'({PROBE_HZ / 1000:.0f} kHz)',
-             fontweight='bold', fontsize='large')
-ax.grid(True, alpha=0.3)
+# The absorption part of TL along range, as a Field
+ranges = np.linspace(0.0, 100e3, 101)
+absorption_loss = uacpy.Field(data=per_km * ranges / 1000.0,
+                              coords={'range': ranges}, kind='pressure',
+                              unit='dB')
+fig, ax = absorption_loss.plot(
+    figsize=(8, 5), title=f'Cumulative Thorp attenuation vs range '
+                          f'({PROBE_HZ / 1000:.0f} kHz)')
 fig.tight_layout()
 fig.savefig(OUT / 'example_12c_unit_conversions.png', dpi=150,
             bbox_inches='tight')
 plt.close(fig)
 
-# α over depth as well as frequency: pass a depth axis and the carrier holds
-# α(z, f). Thorp has no depth term, so this is Francois-Garrison alone. T, S
-# and pH are held constant with depth here, so pressure (through depth) is the
-# only thing that varies. In F-G it enters as pressure-correction factors on
-# the MgSO4 and pure-water terms, P2 = 1 − 1.37e-4 z + 6.2e-9 z² and
-# P3 = 1 − 3.83e-5 z + 4.9e-10 z²; the boric-acid factor is P1 = 1 (F&G 1982
-# Part II, Eq. (1) and Fig. 7; these values as AttenMod.f90:152-161 codes
-# them). The boric and MgSO4 strengths also scale as
-# 1/c, and F-G's own c = 1412 + 3.21 T + 1.19 S + 0.0167 z rises 67 m/s over
-# 4 km, which takes about 4 % off the boric term too.
-# On a colour map spanning ~8 decades of α, a factor of two is invisible, so
-# the left panel maps the ratio α(z)/α(0) and the right one overlays α(f)
-# at four depths.
-fg_frequencies = np.logspace(np.log10(200.0), 6, 300)    # F-G's fitted band
+# α(z, f): a depth axis on Francois-Garrison, T, S, pH held constant, so only
+# the pressure terms vary (docs/guide/environment.md): α(f) at four depths
 fg_depths = np.linspace(0.0, 4000.0, 81)
 deep_francois = uacpy.FrancoisGarrison(temperature=TEMPERATURE,
                                        salinity=SALINITY, pH=PH)
@@ -197,19 +149,11 @@ for probe in (1e3, 1e4, 1e5, 1e6):
     index = int(np.argmin(np.abs(fg_frequencies - probe)))
     print(f"    α(4 km)/α(0) at {probe / 1e3:6.0f} kHz: {ratio[-1, index]:.2f}")
 
-fig, (left, right) = plt.subplots(1, 2, figsize=(15, 5.5))
-mesh = left.pcolormesh(fg_frequencies / 1e3, fg_depths / 1e3, ratio,
-                       cmap='viridis', vmin=0.5, vmax=1.0, shading='auto')
-left.set_xscale('log')
-left.invert_yaxis()
-left.set_xlabel('Frequency (kHz)')
-left.set_ylabel('Depth (km)')
-left.set_title('α(z) / α(z = 0) — Francois-Garrison', fontweight='bold')
-fig.colorbar(mesh, ax=left, label='α(z) / α(0)')
+fig, ax = plt.subplots(figsize=(8, 5.5))
 khz_band = fg_frequencies[fg_frequencies >= 1e3]         # 1 kHz - 1 MHz
 for depth_km in (0, 1, 2, 4):
     deep_francois.table(khz_band, depths=1000.0 * depth_km).plot(
-        ax=right, label=f'z = {depth_km} km', title='α(f) at four depths')
+        ax=ax, label=f'z = {depth_km} km', title='α(f) at four depths')
 fig.suptitle(f'Volume absorption over depth — {TEMPERATURE:.0f} °C, '
              f'S = {SALINITY:.0f}, pH {PH:g}, held constant with depth',
              fontweight='bold')

@@ -50,7 +50,7 @@ def _instances():
     r20 = np.linspace(100.0, 10000.0, 20)
     f12 = np.linspace(100.0, 1000.0, 12)
     t64 = np.arange(64) / 1000.0
-    sand = BoundaryProperties.from_preset('sand')
+    sand = BoundaryProperties.from_preset('sand', elastic=False)
     src = DataSource(id='gebco', name='GEBCO 2024 Grid', used_for='bathymetry',
                      license='public domain', attribution='GEBCO Compilation Group',
                      citation='GEBCO 2024', url='https://www.gebco.net',
@@ -86,23 +86,23 @@ def _instances():
         ranges=np.array([0.0, 2000.0, 5000.0]))
     c['Surface'] = lambda: Surface(nodes=[BoundaryProperties('vacuum')])
     c['Thorp'] = lambda: A.Thorp()
-    c['FrancoisGarrison'] = lambda: A.FrancoisGarrison(10.0, 35.0, 8.0)
+    c['FrancoisGarrison'] = lambda: A.FrancoisGarrison(temperature=10.0, salinity=35.0, pH=8.0)
     c['WaterProfile'] = lambda: WaterProfile([0.0, 60.0, 200.0],
                                              [22.0, 12.0, 10.0])
     c['FrancoisGarrison_profile'] = lambda: A.FrancoisGarrison(
-        [(0.0, 22.0), (60.0, 12.0), (200.0, 10.0)], 35.0, 8.0)
+        temperature=[(0.0, 22.0), (60.0, 12.0), (200.0, 10.0)], salinity=35.0, pH=8.0)
     c['ConstantAbsorption'] = lambda: A.ConstantAbsorption(0.01)
     c['BiologicalLayer'] = lambda: A.BiologicalLayer(z_top=100.0, z_bottom=300.0,
                                                      f0=5000.0, Q=10.0, a0=0.5)
     c['Biological'] = lambda: A.Biological(layers=[A.BiologicalLayer(
         z_top=100.0, z_bottom=300.0, f0=5000.0, Q=10.0, a0=0.5)])
     c['AbsorptionCoefficient'] = lambda: A.FrancoisGarrison(
-        10.0, 35.0, 8.0).table(f12, units='dB/km')
+        temperature=10.0, salinity=35.0, pH=8.0).table(f12, units='dB/km')
     c['Environment'] = lambda: uacpy.Environment(
         bathymetry=100.0, ssp=1500.0, bottom='sand', name='shelf')
     c['Environment_full'] = lambda: uacpy.Environment(
         bathymetry=[(0.0, 100.0), (10000.0, 200.0)], ssp=1500.0,
-        bottom='sand', absorption=A.FrancoisGarrison(10.0, 35.0, 8.0),
+        bottom='sand', absorption=A.FrancoisGarrison(temperature=10.0, salinity=35.0, pH=8.0),
         name='slope', water_density=1.026)
     c['DataSource'] = lambda: src
     c['DataProvenance'] = lambda: prov
@@ -117,7 +117,9 @@ def _instances():
         arrivals=[{'delay': 0.1}, {'delay': 0.2}],
         receiver_depths=np.array([50.0]), receiver_ranges=np.array([1000.0]),
         model='Bellhop', frequencies=100.0)
-    c['Modes'] = lambda: Modes(k=np.array([0.1 + 0j, 0.2 + 0j]), phi=np.zeros((12, 2)),
+    # Non-zero shapes: a zero one is Kraken's failed-inverse-iteration mark,
+    # which the repr counts.
+    c['Modes'] = lambda: Modes(k=np.array([0.1 + 0j, 0.2 + 0j]), phi=np.ones((12, 2)),
                                depths=z12, model='Kraken', frequencies=25.0)
     c['Rays'] = lambda: Rays(rays=[{'r': [0.0], 'z': [0.0]}] * 41,
                              model='Bellhop', frequencies=100.0)
@@ -144,7 +146,7 @@ def _instances():
     def _stack():
         def slab(z):
             return Rays(rays=[{'r': np.array([0.0, 3.0]),
-                               'z': np.array([z, 5.0]), 'launch_angle': -10.0,
+                               'z': np.array([z, 5.0]), 'launch_angle_deg': -10.0,
                                'n_top_bounces': 0, 'n_bot_bounces': 1}],
                         model='Bellhop', frequencies=100.0,
                         source_depths=np.array([z]))
@@ -227,6 +229,9 @@ def _instances():
     c['BerCurve'] = lambda: link.BerCurve(ebn0_dB=np.arange(0.0, 12.0, 2.0),
                                           ber=np.logspace(-1, -6, 6), scheme='qpsk', n_bits=100000)
     c['JanusReception'] = lambda: janus.JanusReception(bits=np.zeros(64, int), crc_ok=True)
+    c['JanusDetection'] = lambda: janus.JanusDetection(
+        start=811, statistic=np.linspace(0.0, 1.0, 40),
+        times=np.arange(40) * 1.5625e-3, detected=True)
     c['DopplerEstimate'] = lambda: sync.DopplerEstimate(
         best_scale=0.0015, scales=np.linspace(0.0, 3e-3, 61),
         peak_metric=np.linspace(0.0, 1.0, 61))
@@ -331,7 +336,7 @@ def _instances():
     c['CommsReceiver'] = lambda: transceiver.CommsReceiver('qpsk')
     c['OFDMTransmitter'] = lambda: transceiver.OFDMTransmitter('qpsk')
     c['OFDMReceiver'] = lambda: transceiver.OFDMReceiver('qpsk')
-    def _settings(model, bottom='sand'):
+    def _settings(model, bottom=sand):
         env = uacpy.Environment(bathymetry=100.0, ssp=1500.0, bottom=bottom)
         return model.run_settings(env, uacpy.Source(depths=20.0, frequencies=200.0),
                                   uacpy.Receiver(depths=z12, ranges=r20))
@@ -605,6 +610,8 @@ EXPECTED = {
         'BerCurve(6 ebn0_dB 0–10 dB, 6 ber 1e-06–0.1, scheme=qpsk, n_bits=100000, n_train=400)',
     'JanusReception':
         'JanusReception(64 bits, crc_ok=True, doppler_scale=0)',
+    'JanusDetection':
+        'JanusDetection(start=811, 40 statistic 0–1, detected=True)',
     'DopplerEstimate':
         'DopplerEstimate(best_scale=0.0015, 61 scales 0–0.003, 61 peak_metric 0–1)',
     'NoiseComponents':
@@ -686,7 +693,7 @@ EXPECTED = {
     'OFDMReceiver':
         "OFDMReceiver(modulation='qpsk')",
     'RamGrid':
-        'RamGrid(frequency=200 Hz, dr=57.3403 m, dz=0.2589 m, zmax=321.812 m, n_depth_points=1244)',
+        'RamGrid(frequency=200 Hz, dr=57.3403 m, dz=0.2589 m, zmax=321.812 m, n_depth_points=1244, n_stability=1, n_sediment_points=1000, absorber_attenuation 10 dB/λ, search_accuracy=0.003, search_angle_max_deg=30 °)',
     'KrakenLaunch':
         'KrakenLaunch(deck_frequency=200 Hz, 162 tabulation_depths 0–100 m, c_low=0 m/s, c_high 1732.5 m/s, rmax=10000 m, n_mesh=0, field_option=RA C)',
     'ModelSpec':

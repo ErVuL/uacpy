@@ -45,7 +45,7 @@ def test_mpirams_narrowband_matches_closed_form():
 
 
 def test_mpirams_broadband_matches_closed_form():
-    """``ram.mpirams.assemble_broadband_field`` site: psif shape (n_z, n_f,
+    """``ram._mpirams.assemble_broadband_field`` site: psif shape (n_z, n_f,
     n_r); range on axis 2."""
     g = _rng(1)
     psif = g.standard_normal((3, 2, 4)) + 1j * g.standard_normal((3, 2, 4))
@@ -63,7 +63,7 @@ def test_mpirams_broadband_matches_closed_form():
 
 
 def test_rams_broadband_no_carrier_no_radial():
-    """``ram.collins.assemble_collins_band_field`` site for ``rams0.5``:
+    """``ram._collins.assemble_collins_band_field`` site for ``rams0.5``:
     file already carries ψ·exp(+i k0 r); conj plus the Hankel ``exp(-iπ/4)``
     the Collins codes never factor out (``rams0.5.f:270`` divides by √r
     only). No radial scaling here — the Collins binaries write that in
@@ -80,7 +80,7 @@ def test_rams_broadband_no_carrier_no_radial():
 
 
 def test_ramsurf_broadband_carrier_applied():
-    """``ram.collins.assemble_collins_band_field`` site for ``ramsurf1.5``:
+    """``ram._collins.assemble_collins_band_field`` site for ``ramsurf1.5``:
     bare envelope needs explicit carrier ``exp(-i k0 r)`` multiplied in."""
     g = _rng(3)
     H = g.standard_normal((4, 6, 8)) + 1j * g.standard_normal((4, 6, 8))

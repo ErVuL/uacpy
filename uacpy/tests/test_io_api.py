@@ -118,7 +118,7 @@ def test_no_io_reader_takes_a_logging_switch():
 
 class TestTheIoSurfaceIsTheFormatsAUserNames:
     """``uacpy.io.__all__`` holds the readers and writers of files a user
-    can name (decision 24). The deck blocks and staging helpers the model
+    can name. The deck blocks and staging helpers the model
     wrappers assemble decks from have one home each, the format module that
     defines them, and computation that is not format code lives where it
     belongs."""

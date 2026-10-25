@@ -15,7 +15,6 @@ env.plot · compare_models · plot.compare · metrics.field_statistics
 """
 
 import os
-import warnings
 from pathlib import Path
 
 import numpy as np
@@ -32,8 +31,7 @@ munk_env = uacpy.Environment(
     name="Deep ocean — Munk profile",
     bathymetry=5000.0,
     ssp=uacpy.SoundSpeedProfile.from_munk(5000.0),
-    bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                    sound_speed=1600, density=1.5,
+    bottom=uacpy.BoundaryProperties(sound_speed=1600, density=1.5,
                                     attenuation=0.2),
 )
 
@@ -43,8 +41,7 @@ pekeris_env = uacpy.Environment(
     name="Pekeris waveguide — elastic bottom",
     bathymetry=100.0,
     ssp=1500.0,
-    bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                    sound_speed=1700.0, shear_speed=400.0,
+    bottom=uacpy.BoundaryProperties(sound_speed=1700.0, shear_speed=400.0,
                                     density=1.8, attenuation=0.5,
                                     shear_attenuation=0.8),
 )
@@ -56,23 +53,16 @@ coastal_env = uacpy.Environment(
     bathymetry=200.0,
     ssp=uacpy.SoundSpeedProfile.from_pairs([(0, 1520), (50, 1520),
                                             (200, 1480)]),
-    bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                    sound_speed=1600, density=1.7,
+    bottom=uacpy.BoundaryProperties(sound_speed=1600, density=1.7,
                                     attenuation=0.5),
 )
 
-# What the elastic seabed changes, measured on its modes. The trapped count is
-# set by the compressional critical angle, so the fluid half-space with the
-# same c_p traps as many modes as the elastic one (both 4 at 50 Hz; a rigid
-# bottom traps 7). Shear shows up in the loss instead: the seabed carries
-# energy away as shear waves, so every trapped mode decays faster
-# (Im k about 1.2-2.3x the fluid's here).
+# Elastic vs fluid vs rigid seabed, on the modes: trapped count and modal loss
 pekeris_source = uacpy.Source(depths=50.0, frequencies=50.0)
 fluid_env = uacpy.Environment(
     name="Pekeris waveguide — fluid bottom, same c_p", bathymetry=100.0,
     ssp=1500.0,
-    bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                    sound_speed=1700.0, density=1.8,
+    bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.8,
                                     attenuation=0.5))
 rigid_env = uacpy.Environment(
     name="Pekeris waveguide — rigid bottom", bathymetry=100.0, ssp=1500.0,
@@ -111,19 +101,13 @@ scenarios = [
       'Kraken': uacpy.Kraken(), 'Scooter': uacpy.Scooter()}),
 ]
 
-# Two model limits stay in the comparison on purpose: in the Munk column the
-# 1 km receivers see paths steeper than Kraken's mode window keeps (none are
-# past about 14 km), a notice printed rather than hidden; at 50 Hz the 100 m
-# Pekeris guide is 3.3 wavelengths deep, where Stergiopoulos §10.2.2 puts
-# mode methods (D/λ ≲ 30), not rays (≳ 100). The panels show where each
-# departs from the others.
+# TL computing and plots per scenario. Two Kraken notices are expected: the
+# mode window on the Munk run (its 1 km receivers see paths steeper than the
+# window keeps) and, on the elastic Pekeris guide, the Scholte wave below the
+# mode-search floor, which the notice names
 for prefix, env, source, receiver, models in scenarios:
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter('always')
-        fields = {name: model.run(env, source, receiver)
-                  for name, model in models.items()}
-    for warning in caught:
-        print(f"  noted: {str(warning.message).splitlines()[0]}")
+    fields = {name: model.run(env, source, receiver)
+              for name, model in models.items()}
     # Both cuts sit on receiver samples (each grid holds the source depth), so
     # every model is cut at the same place: Field.at picks the nearest sample.
     depth = float(source.depths[0])

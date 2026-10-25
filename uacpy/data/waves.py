@@ -68,8 +68,8 @@ def _waverys_point(_backend, point, *, date, verbose, max_distance_km,
 def _ww3_point(_backend, point, *, date, timeout, verbose, max_distance_km,
                base_url=None, **_request):
     """A :data:`_WAVE_CHAIN` point fetch: the WaveWatch III record."""
-    from uacpy.data.ww3_live import hs_at
-    hs, prov = hs_at(point, date=date, timeout=timeout, verbose=verbose,
+    from uacpy.data.ww3_live import _hs_at
+    hs, prov = _hs_at(point, date=date, timeout=timeout, verbose=verbose,
                      max_distance_km=max_distance_km, who='fetch_waves',
                      base_url=base_url)
     return SeaStateRecord(hs=hs, tp=None, provenance=prov)

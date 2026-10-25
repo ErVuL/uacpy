@@ -9,8 +9,10 @@ from typing import Dict, Optional, Tuple, Union
 
 import numpy as np
 
-from uacpy.models._band import BandResolution
-from uacpy.models._knobs import whole_count
+from uacpy.models._band import (
+    ARRIVALS_RECORD_FACTOR, ESTIMATED_RECORD_ORIGIN, BandResolution,
+)
+from uacpy.models._knobs import boolean_knob, whole_count
 from uacpy.models._spec import ModelSpec
 from uacpy.models._window import check_pinned_window
 from uacpy.core.run_settings import (
@@ -26,14 +28,15 @@ from uacpy.io.oases_writer import (
     write_oassp_input, oases_wavenumber_bounds, bottom_interface_roughness,
     oassp_bottom_interfaces, refuse_unintegrable_spectral_exponent,
     refuse_unusable_correlation_length, refuse_unusable_integration_window,
+    oases_option_letters,
 )
 from uacpy.io.oases_reader import OasesRhsHeader
 from uacpy.models.base import DEFAULT_RUN_TIMEOUT, _host_options
-from uacpy.models.oases._common import (
-    C_LOW_MATCH_RTOL,
+from uacpy.models.oases._programs import (
+    C_LOW_MATCH_RTOL, DERIVED_C_HIGH_ORIGIN,
     _check_n_wavenumbers_knob, _OASES_TRAITS, _OASS_MIN_MEAN_FIELD_ROUGHNESS, _OASS_SPECTRA,
     _pinned_count_note,
-    _geometry_options, _oases_binary, _option_letters,
+    _geometry_options, _oases_binary,
     _reject_plane_geometry_letter_on_a_point_source,
     _reject_unreadable_trf_options, _require_mean_field_rhs,
     _reject_wavenumber_overrun,
@@ -55,7 +58,6 @@ from uacpy.core.engine_defaults import (
     OASES_PRESSURE_LETTER, OASSP_INTEGRATION_OFFSET, OASSP_REALIZATION,
     default_c_low, scholte_waves,
 )
-from uacpy.models._projection import collapse_elastic_boundary, has_shear
 from uacpy.models._extract import (
     attach_output_paths, finish_broadband, mask_source_axis, result_kwargs,
 )
@@ -187,7 +189,7 @@ def _check_oassp_knobs(*, correlation_length,
     """Refuse an OASSP knob no run could use: a missing, negative (volume),
     zero or non-finite correlation length, an unintegrable spectral exponent, an unknown
     roughness spectrum, a supplied ``mean_field`` whose option line has no
-    ``'s'`` (:func:`~uacpy.models.oases._common._require_mean_field_rhs`),
+    ``'s'`` (:func:`~uacpy.models.oases._programs._require_mean_field_rhs`),
     FFT knobs beside the ``mean_field`` that owns
     them (``mean_field_knobs``, name to value), and a raw ``options``
     string beside the typed flags it would discard."""
@@ -258,7 +260,7 @@ def _oassp_wavenumber_echo_scale(options: str) -> int:
     catch. Cylindrical geometry keeps ``icut2 = nwvno`` and needs no
     correction.
     """
-    return 2 if 'P' in _option_letters(options) else 1
+    return 2 if 'P' in oases_option_letters(options) else 1
 
 
 def _oassp_options(options, scattered_only, roughness_spectrum) -> str:
@@ -319,10 +321,26 @@ def _deck_sampling(deck_text: str, receiver) -> dict:
         dt=float(dt), options=options, n_wavenumbers=nw)
 
 
-def _reject_roughness_wavenumber_overflow(deck_text: str,
-                                          receiver) -> int:
+def _shorter_record(pinned: bool, settings) -> str:
+    """The knob that shortens the mean field's time window NX·DT, for
+    :func:`_reject_roughness_wavenumber_overflow`'s remedy: ``n_time_samples``
+    when it fixes the record (``pinned``, or a run that is not TIME_SERIES),
+    else ``output_duration=``, with the record's rule when it was unset."""
+    time = settings.time
+    if pinned or settings.run_mode != RunMode.TIME_SERIES or time is None:
+        return "fewer n_time_samples"
+    if time.output_duration_origin == ESTIMATED_RECORD_ORIGIN:
+        return (f"a shorter output_duration= (unset, the record is "
+                f"{ARRIVALS_RECORD_FACTOR:g} times the arrival estimate)")
+    return "a shorter output_duration="
+
+
+def _reject_roughness_wavenumber_overflow(deck_text: str, receiver, *,
+                                          shorter_record: str) -> int:
     """NWVNO of the deck, refused when it overruns oassp2's roughness
     arrays (stage 3, from the deck text the settings write).
+    ``shorter_record`` names the knob that shortens the time window
+    (:func:`_shorter_record`).
 
     See :data:`_OASSP_MAX_WAVENUMBERS`: past 4096 wavenumbers the binary
     dies with SIGSEGV in ``pv_`` or writes a ``.trf`` that cannot be read.
@@ -351,24 +369,18 @@ def _reject_roughness_wavenumber_overflow(deck_text: str,
             f"Pin n_wavenumbers={_OASSP_MAX_WAVENUMBERS} (fewer samples "
             f"under-resolve the wavenumber integral), or shorten the "
             f"receiver range extent, or shorten the mean field's time "
-            f"window NX*DT (fewer n_time_samples; the cref*NX*DT "
-            f"term)."),
+            f"window NX*DT (the cref*NX*DT term): {shorter_record}."),
     )
 
 
 def _compressional_c_low(env) -> float:
     """The ``c_low`` (m/s) :func:`~uacpy.core.engine_defaults.default_c_low`
-    gives on ``env`` with every shear speed left out (its media collapsed
-    to fluids, as an engine without shear collapses them): 0.90 × the
+    gives on ``env`` with every shear speed left out
+    (:meth:`~uacpy.core.environment.Environment.without_shear`): 0.90 × the
     slowest compressional speed ("phase speed must be some 10% below
     slowest acoustic speed", ``scooter.f90:258``). Equal to the derived
     value itself when no medium carries shear."""
-    fluid = env.copy()
-    if fluid.surface is not None and has_shear(fluid.surface):
-        fluid.surface = collapse_elastic_boundary(fluid.surface, 'fluid')
-    if fluid.bottom.is_elastic:
-        fluid.bottom = collapse_elastic_boundary(fluid.bottom, 'fluid')
-    return default_c_low(fluid)[0]
+    return default_c_low(env.without_shear())[0]
 
 
 def _fitted_c_low(name, env, source, receiver, engine):
@@ -445,7 +457,10 @@ def _fitted_c_low(name, env, source, receiver, engine):
         f"{edge:.1f}·f/{freq_top:.2f} m/s; {waves}. "
         f"Pin n_wavenumbers={_OASSP_MAX_WAVENUMBERS} to keep "
         f"c_low = {documented:g} m/s on a coarser wavenumber step, or pin "
-        f"c_low.", NumericsWarning)
+        f"c_low; if the seabed's shear is not wanted, the fluid seabed — "
+        f"env.without_shear(), or a preset built with "
+        f"from_preset(name, elastic=False) — takes its documented c_low, "
+        f"{c_low_max:g} m/s, which fits.", NumericsWarning)
     return c_low, origin, notice
 
 
@@ -617,7 +632,7 @@ def _oassp_settings(name: str, mean_settings, projection_notices, *,
                     rms_roughness, realization, interface, c_low_pinned,
                     c_high, n_wavenumbers, integration_window,
                     integration_offset, env, source,
-                    receiver) -> OASSPSettings:
+                    receiver, shorter_record) -> OASSPSettings:
     """The OASSP deck's option line (``options`` resolved) and Block
     IV/VII values, over ``mean_settings``, the mean field's own
     settings (its BROADBAND run on the same environment and receiver,
@@ -626,7 +641,8 @@ def _oassp_settings(name: str, mean_settings, projection_notices, *,
     (:data:`_OASSP_MAX_MEAN_FIELD_WAVENUMBERS`). An unpinned ``c_low`` is
     the documented rule's, or the value :func:`_fitted_c_low` gives when
     that one's wavenumber count passes oassp2's bound. ``name`` is the
-    model the roughness and ``c_low`` notices name."""
+    model the roughness and ``c_low`` notices name; ``shorter_record`` the
+    knob the wavenumber-bound refusal names (:func:`_shorter_record`)."""
     mean_nw = mean_settings.engine.n_wavenumbers
     if mean_nw is not None and mean_nw > _OASSP_MAX_MEAN_FIELD_WAVENUMBERS:
         raise ConfigurationError(
@@ -645,11 +661,11 @@ def _oassp_settings(name: str, mean_settings, projection_notices, *,
         origin = default_c_low(env)[1]
     options = _geometry_options(options, source)
     if c_high is None:
-        c_high_origin = "1e8, OASES' no upper limit (oast.tex:487, :568)"
+        c_high_origin = DERIVED_C_HIGH_ORIGIN
         c_high = oases_wavenumber_bounds(env)[1]
     else:
         c_high_origin = f'{name}(c_high=…)'
-    if 'P' not in _option_letters(options):
+    if 'P' not in oases_option_letters(options):
         c_high_origin += ("; without 'P' OASSP replaces it with 1e12 "
                           "(unoassp30.f:205-217)")
     # 'g' is the Goff-Jordan spectrum; OASSP's 'G' is another option
@@ -699,6 +715,21 @@ def _oassp_settings(name: str, mean_settings, projection_notices, *,
                         f"the same c_low on both, or leave the mean field to OASSP.",
                         ValidityWarning))
     notices.append(message_notice(unused, FallbackWarning))
+    # oassp2's GETOPT sets RESCAT on 'p' (unoassp30.f:1038-1041), but the
+    # four integration routines it dispatches to (CALSVC / CALSVP / CALSRC /
+    # CALSRP, unoassp30.f:680-687) zero ROUGH2 with their `if (.not.rescat)`
+    # guard commented out ("re-scattering disabled 980402",
+    # oasvun31.f:76-80, :336-340, :962-966, :1367-1371), so the letter
+    # changes nothing.
+    if 'p' in oases_option_letters(options):
+        notices.append(message_notice(
+            f"{name}(options={options!r}): option 'p' (re-scattering) is not "
+            f"used — oassp2 sets RESCAT on it (unoassp30.f:1038-1041), but "
+            f"the integration routines it runs (unoassp30.f:680-687) zero "
+            f"ROUGH2 whatever RESCAT holds, their 'if (.not.rescat)' guard "
+            f"commented out ('re-scattering disabled 980402', "
+            f"oasvun31.f:76-80, :336-340, :962-966, :1367-1371), so the "
+            f"field is the single-scatter one.", FallbackWarning))
     # P grows with k, so the top of the band is the worst case. The band
     # OASSP computes is the mean field's FR1..FR2, which on the OASP
     # producer reaches past the source frequency.
@@ -726,7 +757,7 @@ def _oassp_settings(name: str, mean_settings, projection_notices, *,
         _write_oassp_deck(deck, env, source.at_depth(i), receiver,
                           engine, warn=False)
         counts.append(_reject_roughness_wavenumber_overflow(
-            deck.getvalue(), receiver))
+            deck.getvalue(), receiver, shorter_record=shorter_record))
     return dataclasses.replace(engine, n_integrated_wavenumbers=tuple(counts))
 
 
@@ -760,9 +791,9 @@ class OASSP(_ScatteringPostProcessor):
         default Gaussian spectrum does not read it, and set there the run
         says so.
     roughness_spectrum : {'gaussian', 'goff-jordan'}, optional
+        The roughness power spectrum the scattering integral runs over.
         ``'goff-jordan'`` adds option ``'g'``. Default ``'gaussian'``,
         OASES' own (oass.tex:136-137).
-        The ROUGHNESS power spectrum the scattering integral runs over.
     rms_roughness : float, optional
         ``|RG|`` (m) at the scattering interface. ``None`` takes the
         environment's own value for that interface.
@@ -810,7 +841,9 @@ class OASSP(_ScatteringPostProcessor):
         read back out of the ``.rhs``, never guessed — see Notes. A pinned
         ``freq_min`` / ``freq_max`` beside ``run(frequencies=)`` is refused,
         naming both; beside the band a TIME_SERIES waveform derives, the run
-        says it is not used.
+        says it is not used. A pinned ``n_time_samples``, here or on the
+        ``mean_field``, fixes the TIME_SERIES record, so the run does not
+        size it to the arrivals (:meth:`_record_is_pinned_by_a_knob`).
     options : str, optional
         Raw OASSP option string, exclusive with the typed flags above.
         ``None`` derives the letters.
@@ -868,8 +901,8 @@ class OASSP(_ScatteringPostProcessor):
     configuring the *mean field*, or by passing ``run(frequencies=…)``, which
     is forwarded to it.
 
-    **Collapse defaults (overrides of :data:`DEFAULT_COLLAPSE`).**
-    Per-model: ``'ssp': 'mean'``.
+    **Collapse defaults.** The package's (:data:`DEFAULT_COLLAPSE`: the
+    SSP by its track mean).
 
     Examples
     --------
@@ -895,7 +928,6 @@ class OASSP(_ScatteringPostProcessor):
         # Both decks run in plane geometry for a line Source, option 'P'
         # (unoassp30.f:959-961).
         source_types=frozenset({'point', 'line'}),
-        collapse={'ssp': 'mean'},
         traits=dataclasses.replace(
             _OASES_TRAITS,
             consumes_run_t_start=True,
@@ -978,13 +1010,16 @@ class OASSP(_ScatteringPostProcessor):
                                             n_time_samples)
         self.interface = int(interface) if interface is not None else None
         self.realization = int(realization)
-        self.scattered_only = bool(scattered_only)
+        self.scattered_only = boolean_knob('OASSP: scattered_only',
+                                           scattered_only)
         # OASSP takes no multiple_scattering (OASS does): the vendor disabled
         # re-scattering in OASSP's integration path on 980402 — every routine
         # unoassp30.f:677-688 dispatches to (oasvun31.f:76-80, :336-340,
         # :962-966, :1367-1371) has the `if (.not.rescat)` guard commented
         # out with ROUGH2(II)=0 left live, so option 'p' would return a
-        # single-scatter answer under a multiple-scattering label.
+        # single-scatter answer under a multiple-scattering label. A raw
+        # options= line carrying 'p' is written as given, with the notice
+        # that it is not used (_oassp_settings).
         self.mean_field = mean_field
         self.n_time_samples = (
             int(n_time_samples) if n_time_samples is not None else None
@@ -1067,6 +1102,7 @@ class OASSP(_ScatteringPostProcessor):
         construction and again by every
         run (:meth:`_validate_engine`), since the attributes can be
         reassigned in between."""
+        boolean_knob('OASSP: scattered_only', self.scattered_only)
         _check_n_wavenumbers_knob(self.n_wavenumbers)
         check_pinned_window('OASSP', c_low=self.c_low, c_high=self.c_high)
         refuse_unusable_integration_window('OASSP', self.integration_window,
@@ -1085,7 +1121,7 @@ class OASSP(_ScatteringPostProcessor):
         """Stage 2: the family's boundary refusals
         (:meth:`OASES._validate_engine`), then an option line whose ``.trf``
         uacpy cannot read back
-        (:func:`~uacpy.models.oases._common._reject_unreadable_trf_options`),
+        (:func:`~uacpy.models.oases._programs._reject_unreadable_trf_options`),
         a raw ``'P'`` with a point
         Source (the Source decides the geometry), and an environment whose
         ``.rhs`` oassp2 cannot consume
@@ -1104,18 +1140,42 @@ class OASSP(_ScatteringPostProcessor):
             'unoassp30.f:959-961')
         _require_single_rough_interface(env)
 
+    def _record_knob(self):
+        """The knob that fixes the TIME_SERIES record, for the fold
+        warning's remedy: this model's ``n_time_samples``, else the supplied
+        mean field's; ``None`` when neither pins it."""
+        if self.n_time_samples is not None:
+            return 'n_time_samples'
+        if self._record_is_pinned_by_a_knob():
+            return "the mean field's n_time_samples"
+        return None
+
+    def _record_is_pinned_by_a_knob(self) -> bool:
+        """The mean field owns the FFT grid, so its pinned NX fixes the
+        TIME_SERIES record (:meth:`OASP._record_is_pinned_by_a_knob`): this
+        model's ``n_time_samples``, or the supplied ``mean_field``'s."""
+        return (self.n_time_samples is not None
+                or (self.mean_field is not None
+                    and self.mean_field._record_is_pinned_by_a_knob()))
+
     def _requested_frequencies(self, mode, source, frequencies, time):
         """The frequencies (Hz) the call asks the mean field for — which
         owns the FFT grid — or ``None`` for its default sweep:
-        ``run(frequencies=)``, or for TIME_SERIES the grid the pulse
-        implies. :meth:`_marched_frequencies` then records the bins the mean
-        field's sweep gives, which are the scattered field's."""
+        ``run(frequencies=)``; for TIME_SERIES the grid the pulse implies;
+        for BROADBAND a multi-element ``source.frequencies``, which names a
+        band as explicitly as ``frequencies=`` does (as for OASP,
+        :meth:`OASP._requested_frequencies`). :meth:`_marched_frequencies`
+        then records the bins the mean field's sweep gives, which are the
+        scattered field's."""
         if frequencies is not None:
             return BandResolution(
                 np.atleast_1d(np.asarray(frequencies, dtype=float)))
         if mode == RunMode.TIME_SERIES:
             return super()._requested_frequencies(mode, source, None, time)
-        return BandResolution(None)
+        source_freqs = np.atleast_1d(np.asarray(source.frequencies,
+                                                dtype=float))
+        return BandResolution(source_freqs if source_freqs.size > 1
+                              else None)
 
     def _marched_frequencies(self, settings):
         """The bins the mean field propagates
@@ -1137,20 +1197,23 @@ class OASSP(_ScatteringPostProcessor):
                   for name in ('freq_min', 'freq_max')
                   if getattr(self, name) is not None]
         if band_from_call and pinned:
-            if (request is not None
+            if settings.run_mode == RunMode.BROADBAND or (
+                    request is not None
                     and request.kwargs.get('frequencies') is not None):
                 raise ConfigurationError(
                     f"OASSP({', '.join(pinned)}) pins the mean field's "
-                    f"sweep and run(frequencies=) names the band too; the "
+                    f"sweep and the call names the band too "
+                    f"(run(frequencies=) or the Source's frequencies); the "
                     f"mean field runs one sweep (FR1 FR2, unoasp22.f:176), "
                     f"so the two contradict each other.",
                     remediation=(
                         "Leave OASSP(freq_min=, freq_max=) unset to sweep "
-                        "the call's band, or drop frequencies= to sweep the "
+                        "the call's band, or drop the band from the call (a "
+                        "one-frequency Source, no frequencies=) to sweep the "
                         "pinned edges."))
             own_notices.append(message_notice(
                 f"OASSP({', '.join(pinned)}) is not used: the mean field "
-                f"sweeps the band this {settings.mode.name} run derives "
+                f"sweeps the band this {settings.run_mode.name} run derives "
                 f"from its source waveform.", FallbackWarning))
         def resolve(c_low=None):
             mean_settings, projection_notices = (
@@ -1171,7 +1234,9 @@ class OASSP(_ScatteringPostProcessor):
                 n_wavenumbers=self.n_wavenumbers,
                 integration_window=self.integration_window,
                 integration_offset=self.integration_offset,
-                env=env, source=source, receiver=receiver)
+                env=env, source=source, receiver=receiver,
+                shorter_record=_shorter_record(
+                    self._record_is_pinned_by_a_knob(), settings))
 
         mean_settings, engine = resolve()
         if (self.mean_field is None and self.c_low is None
@@ -1299,7 +1364,7 @@ class OASSP(_ScatteringPostProcessor):
             # length at it.
             synthesis_floor=rhs.n_time_samples,
             **result_kwargs(
-                self.model_name, self.provenance, source,
+                self.model_name, self.model_source, source,
                 phase_reference=PhaseReference.TRAVELLING_WAVE.value,
                 backend='oassp',
                 frequencies=trf_data['freq'],
@@ -1311,7 +1376,9 @@ class OASSP(_ScatteringPostProcessor):
         )
         result = mask_source_axis(self.model_name, result, source)
         if settings.time is not None:
-            result = finish_broadband(self.model_name, result, settings)
+            result = finish_broadband(
+                self.model_name, result, settings,
+                record_knob=self._record_knob())
         attach_output_paths(
             result, inputs.work_dir, deck[1].stem,
             primary_files=(('trf_file', '.trf'),),

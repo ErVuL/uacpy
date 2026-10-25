@@ -12,7 +12,8 @@ Two things follow, and they are the spine of this page:
 
 1. **`io` is the only place unit conversion happens.** uacpy is SI-metres
    everywhere else. Kilometres exist inside these file formats and on plot
-   axes — nowhere in the API.
+   axes — no `uacpy.io` function takes or returns a position in km (the
+   `uacpy.data` fetchers state a distance in km, by its `_km` name).
 2. **`io` is public.** The same functions the models call are importable, so
    you can read a `.shd` another tool produced, or the outputs a pinned
    `work_dir` left behind, without reverse-engineering a record layout.
@@ -124,10 +125,11 @@ bytes and picks the interpretation that yields a plausible record length — a
 sane positive integer under `2**28`. Usually only one byte order qualifies;
 when both do it takes the smaller marker, and when neither does the file is
 corrupt and it says so. Decoding a big-endian file emits a one-shot
-`IOWarning`: it works, but uacpy's CI is little-endian, so that path is not
-exercised.
+`IOWarning`: it works, but the tests check big-endian detection and the
+header words on synthetic bytes only, never a whole big-endian payload.
 
-Used by: OASES `.trf` / `.rpo`, the RAM family's `tl.grid` and `pcomplex.bin`,
+Used by: OASES `.trf` / `.rpo`, Bellhop's binary `.arr` (RunType `'a'`), the
+RAM family's `tl.grid` and `pcomplex.bin`,
 and mpiramS' `psif.dat` (which goes through `scipy.io.FortranFile` — it is
 written by a binary uacpy just launched on this host, so its byte order is the
 host's by construction).
@@ -180,7 +182,7 @@ build of the Collins codes accepts one extra `(z, attw)` block per section for
 Every helper named in this section — `read_fortran_record`,
 `detect_endian`, `read_vector` and the string
 strippers — lives in
-[`uacpy/io/_fortran_helpers.py`](../../uacpy/io/_fortran_helpers.py) and is
+`uacpy/io/_fortran_records.py` and is
 deliberately **private**: mechanism, not interface.
 
 ---
@@ -215,7 +217,8 @@ contributors in `uacpy.io.oalib_writer`: `write_header`, `write_ssp_section`, `w
 `write_bottom_section`, `write_source_depths`, `write_receiver_depths`,
 `write_receiver_ranges`, `write_phase_speed_and_rmax`.
 
-Every model entry point takes `(filepath, env, source, receiver)` and writes
+Every model entry point but BOUNCE's, which reads no receivers, takes
+`(filepath, env, source, receiver)`, and each writes
 what the `Environment` says: the SSP letter from `interp_ssp=` (the name the
 models take, resolved by `resolve_ssp_topopt`), the boundary letters from
 `env.surface` and the seabed half-space, and — for Bellhop's RunType — the
@@ -225,10 +228,20 @@ contradicts the Source is refused naming both). The KRAKEN, SCOOTER, SPARC and
 BOUNCE decks hold one sound-speed profile: their writers take `interp_ssp=None`
 as `'linear'`, refuse `'quad'` (Bellhop's `.ssp` file, which
 `ReadEnvironmentMod` cannot read), and refuse a range-dependent `env.ssp`
-(collapse it first, or run the model, which collapses or segments it). Their
-solver options default:
-`n_mesh=0` lets the engine size each medium and `rmax` of `None` is the
-farthest receiver range (the models pass their own padded RMax). The
+(collapse it first, or run the model, which collapses or segments it). A
+deck's frequency record holds one value: the Bellhop, BOUNCE and multi-profile
+KRAKEN writers refuse a `Source` carrying several frequencies, the KRAKEN
+and SCOOTER writers write its first with a `FallbackWarning` unless
+`frequencies=` gives the band (TopOpt(6) `'B'`), and the SPARC writer writes
+its first with a `FallbackWarning` (SPARC's band is the pulse's,
+`freq_min`/`freq_max`); the models run a band themselves. Their solver options default:
+`n_mesh=None` writes 0, which lets the engine size each medium
+(`misc/ReadEnvironmentMod.f90:103-109`), Bellhop's `run_type=None` writes
+`'C'`, coherent TL (uacpy guidance: `ReadEnvironmentBell.f90:361-377` lists
+the letters and names no default), and `rmax` of `None` is the
+farthest receiver range (the models pass their own padded RMax); BOUNCE's
+`rmax` is required, since it has no receiver to take it from and it sets
+the angle count (`NkTab`, `Kraken/bounce.f90:49`). The
 phase-speed window `c_low`/`c_high` (m/s) is required: deriving it is the
 engines' decision, so a deck written by hand states its own. SPARC's pulse
 band and time window have no answer in the `Environment` and are required
@@ -246,8 +259,10 @@ values:
 - `resolve_ssp_interp(env, model_interp)` — the user-facing `interp_ssp` after
   auto-resolution (`'quad'` for a range-dependent SSP, `'linear'` otherwise).
 - `resolve_ssp_topopt(env, model_interp)` — the AT `TopOpt(1)` character it maps
-  to. The only environment-side override is `ssp.kind='isovelocity'`, which
-  forces `'C'`; see [environment](environment.md).
+  to. A pinned scheme is written as given, on an isovelocity profile too (the
+  readers take every letter on a two-point medium, `misc/sspMod.f90:61-89`,
+  and the scheme also connects the rows' attenuation and density); see
+  [environment](environment.md).
 
 `writable_layers(bottom)` keeps every sediment layer: each one has positive
 thickness by construction and is written at that thickness — the deck's depth
@@ -269,12 +284,15 @@ continued on the next line is not supported. It returns
 `(env, source, receiver, options)`, with `options` keyed by the writers' own
 keyword names (`c_low`, `c_high`, `rmax`, `n_mesh` (one per medium),
 `interp_ssp`, or Bellhop's `run_type`, `beam_type`, `n_beams`,
-`launch_angles_deg`, `ray_step`, `z_box`, `r_box`, …) beside `model` (`'kraken'`,
+`launch_angles_deg`, `ray_step`, `z_box`, `r_box`, and `interp_bathymetry` /
+`interp_altimetry` — `'linear'` or `'curvilinear'`, the TYPE letter of the
+`.bty` / `.ati` the deck reads — …) beside `model` (`'kraken'`,
 `'sparc'` or `'bellhop'`) and `title`, which describe the deck; without those
 two they write it back unchanged. A SPARC deck is read to its end: its
 receiver ranges, and `output_mode`, `pulse_type`, `freq_min`, `freq_max`,
-`n_time_samples`, `time_max`, `march_start` and `courant_factor` for
-`write_sparc_env_file`; a Scooter deck's TopOpt(7) `'0'` comes back as
+`n_time_samples`, `time_max`, `march_start`, `courant_factor`,
+`consistent_mass`, `implicitness` and `convection_velocity` (the deck's
+`alpha beta V`) for `write_sparc_env_file`; a Scooter deck's TopOpt(7) `'0'` comes back as
 `topopt_extra`. The
 sibling files the deck names come with it — a Bellhop
 `.bty`/`.ati` (a long-format `.bty` under an `'A'` bottom is a
@@ -291,19 +309,25 @@ written from. A construct the carriers cannot hold exactly — Np/m or dB/m
 attenuation, the analytic or 3-D SSP, a BELLHOP3D deck, a gradient
 sediment, a BOUNCE deck, a multi-profile (range-dependent) KRAKEN deck, a
 SPARC tail `write_sparc_env_file` cannot state (output times not from 0
-evenly spaced, a non-zero `alpha`/`beta`/`V`), a Bellhop launch-angle list
+evenly spaced), a Bellhop launch-angle list
 that is not one evenly spaced fan — raises `UnsupportedFeatureError` rather
 than being approximated. Of the 409 decks the Acoustics Toolbox ships in
-its `tests/`, 244 read (the test suite re-reads them all and pins that
+its `tests/`, 247 read (the test suite re-reads them all and pins that
 count).
 Re-running a uacpy Kraken deck from what `read_env`
-returns reproduces its TL exactly.
+returns, its solver settings passed as read (a deck's `c_low` of 0 is
+Kraken's own lower bound, not an unset one), reproduces its TL exactly.
 
 ```python
 env, source, receiver, options = uacpy.io.read_env('run/kfield.env')
-uacpy.Kraken(c_low=options['c_low'] or None,
-             c_high=options['c_high']).run(env, source, receiver)
+uacpy.Kraken(c_low=options['c_low'], c_high=options['c_high'],
+             n_mesh=options['n_mesh'],
+             rmax=options['rmax']).run(env, source, receiver)
 ```
+
+The re-run pins the deck's `c_high`, so a window above the seabed speed is
+announced as a pinned choice is (the manual-citing notice), where the deck's
+own run derived it in silence.
 
 ### `.shd` — pressure out
 
@@ -318,12 +342,23 @@ Multi-bearing and multi-source-position files raise `UnsupportedFeatureError`
 The pressure is the **engine's own normalisation**. The models bridge each
 binary onto the package convention after reading, in the model layer: Kraken
 multiplies `field.exe`'s output by −1 (and by `e^{-iπ/4}·√k0` for a line
-source) and divides by `ρ(z_s)`; Bellhop applies its own sign and line-source
-factor; SPARC's `'R'` output has its `1/√π` divided back in the SPARC model.
+source, times `i` more for the coupled-mode evaluator, `EvaluateCMMod.f90:60-63`)
+and divides by `ρ(z_s)` — `uacpy.models.kraken.shd_to_pressure(field, source,
+env, coupled=…)` applies the same factors to a `.shd` you read; an
+mpiramS `psif.dat` and a ramgeo / ramsurf `pcomplex.bin` become the run's
+travelling-wave pressure through `uacpy.models.ram.envelope_to_pressure(read_psif(path))`
+and `envelope_to_pressure(read_pcomplex_grid(path, …), backend='ramgeo',
+frequency=f, c0=c0)` (rams0.5's dilatation file is refused: its λ rescaling
+needs the deck's profile sections); Bellhop applies its
+own sign and line-source factor; SPARC's `'R'` output has its `1/√π` divided
+back in the SPARC model (`uacpy.models.sparc.rts_to_pressure`).
 SPARC's snapshot `×(−2)` is applied by the `GreensFunction` a `.grn` is read
 into (`snapshot_to_time_field`). So a re-read `.shd` can differ from the model's
-own result in sign, phase and, for a line source, level — the re-read field
-says so by carrying `phase_reference=None` and an empty `model`.
+own result in sign, phase and level — a Kraken one by the `ρ(z_s)` division
+(20·log10(1.027) = 0.23 dB for a source in water of the default density,
+1.027 g/cm³) and, for a line source, the `√k0` factor — and the re-read field
+says so by carrying `backend='shd file'`, `phase_reference=None` and an empty
+`model`; its printout reads "values in the engine's own normalisation".
 
 ```python
 tl = uacpy.Bellhop(work_dir='./run').run(env, source, receiver)
@@ -591,9 +626,11 @@ surface.
 ### `use_tmpfs`
 
 `use_tmpfs=True` puts the scratch directory on `/dev/shm`, which is worth it for
-the models that write large intermediate grids. It is ignored — with a warning
-— when `work_dir` is pinned, because a named directory cannot be relocated to
-RAM. Point `work_dir` at a tmpfs mount yourself if you want both.
+the models that write large intermediate grids. Beside a pinned `work_dir` it is
+refused, naming both (`ConfigurationError`, at construction, through
+`.copy(work_dir=)` and for a reassigned attribute on every entry point),
+because a named directory cannot be relocated to RAM. Point `work_dir` at a
+tmpfs mount yourself if you want both.
 
 ### The `cleanup` default, and how you tell
 
@@ -745,9 +782,9 @@ The submodules (`uacpy.io.oalib_reader`, …) are importable but not listed in
 | `write_bty_3d` | BELLHOP3D `.bty` grid from `X`/`Y` (m) and a `(ny, nx)` depth array — **3-D, retained for planned support** |
 | `read_boundary_3d` | BELLHOP3D `.bty`/`.ati` grid → `Boundary3dFile`: `interpolation` (`'R'`/`'C'`), `x`, `y` (m), `depths` `(n_y, n_x)` (m) — **3-D, retained for planned support** |
 | `Boundary3dFile` | The record `read_boundary_3d` returns; `to_dict`, `to_xarray` |
-| `write_ati_file` | `.ati` altimetry: an `(N, 2)` array positive down as on disk, or an `Altimetry` (positive up), whose heights it negates |
+| `write_ati_file` | `.ati` altimetry: an `(N, 2)` array positive down as on disk, or an `Altimetry` (positive up), whose heights it negates — pass `generate_sea_surface`'s positive-up output as the carrier (`Altimetry.from_sea_state`), not as the array |
 | `write_reflection_coefficient` | `.brc`/`.trc` from angles (deg) + complex or `[|R|, phase]` (phase in radians) coefficients — the writer side of `read_reflection_coefficient` |
-| `write_source_beam_pattern` | `.sbp` from angles (deg) + dB re peak |
+| `write_source_beam_pattern(filepath, angles_deg, levels_dB)` | `.sbp` from angles (deg) + levels (dB re peak) |
 
 ### OASES
 
@@ -765,7 +802,7 @@ The submodules (`uacpy.io.oalib_reader`, …) are importable but not listed in
 | `read_oasp_trf` | `.trf` → the pressure `Field`: OASP's default output `'K'`, the bulk pressure, as written (`oasp.tex:178-183`), or the normal stress `'N'` negated (`oasp.tex:185`); any other output parameter is refused; `receiver_depths` is required — the header carries only a uniform `RD`…`RDLOW` grid whatever the deck asked for, so it cannot reproduce a non-uniform array |
 | `read_oasr_reflection_coefficients` | `.trc` grazing-angle table → `ReflectionCoefficient`, phase unwrapped along angle; a slowness-sampled `.rco` raises `UnsupportedFeatureError` (no sound speed in the file to convert with) |
 | `read_oasn_covariance` | `.xsm` → `Covariance`; `receiver_depths=` fills the positions of a vertical array; the header fields ride in `metadata` |
-| `read_oasn_replicas` | `.rpo` → `Replicas`, grid axes in metres; element types and gains (dB) in `metadata` |
+| `read_oasn_replicas` | `.rpo` → `Replicas`, the file's field parameters (a hydrophone's is the normal stress `σ_zz`, `-p` in a fluid; `OASN.run` returns it negated to pressure), `phase_reference` unset; grid axes in metres; element types and gains (dB) in `metadata` |
 | `read_oases_rhs_header` | `.rhs` mean-field header → `OasesRhsHeader`; feeds the OASS / OASSP consumer decks |
 | `OasesRhsHeader` | The record `read_oases_rhs_header` returns; `to_dict` |
 

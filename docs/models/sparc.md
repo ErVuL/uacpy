@@ -51,11 +51,18 @@ and the runtime — grows in proportion. The upstream manual puts it bluntly:
 *"FMax should be no higher than necessary since the runtime is proportional to
 the bandwidth."* The `.prt` file prints the `Nk` it chose.
 
-**The time step is a stability condition, not a choice.** Each wavenumber
-marches on its own Courant step, `Δt = courant_factor / √(1/t_cross² + (½·c_max·k)²)`,
+**On the default explicit march the time step is a stability condition.** Each
+wavenumber marches on its own Courant step, `Δt = courant_factor / √(1/t_cross² + (½·c_max·k)²)`,
 where `t_cross` is the shortest mesh-cell transit time (`sparc.f90:217,271`).
 `courant_factor = 1.0` means *exactly* the maximum stable step; the default `0.999`
-sits just inside it. Because the step shrinks as `k` grows, the highest
+sits just inside it. The scheme is the deck's `ALPHA` / `BETA`, the knobs
+`consistent_mass` / `implicitness` ([§5](#5-constructor-knobs)), unset the
+standard explicit march (`ALPHA = BETA = 0`). From `implicitness=0.25` the
+march is unconditionally stable (Jensen et al., Sect. 7.4.8) and a
+`courant_factor` past `1` is yours to choose — each step then solves a
+tridiagonal system (`sparc.f90:541-545`). No scheme restores the attenuation:
+the march drops `Im c` whatever `ALPHA` and `BETA` are
+([the march is lossless](#the-march-is-lossless)). Because the step shrinks as `k` grows, the highest
 wavenumbers cost the most steps, and the runtime rises faster than `Nk` alone
 suggests — which is why lowering `c_low` is the expensive knob. (The single
 `Δt` printed in the `.prt` is the one for `k = kMax`, used for its flop
@@ -116,15 +123,16 @@ or vacuum** boundary.
 | Range-dependent SSP | ❌ | collapsed — `'mean'` across range |
 | Range-dependent bottom | ❌ | collapsed — `'median'` column |
 | Sea-surface altimetry | ❌ | collapsed |
-| Elastic media (shear) | ❌ | `sparc.f90` is fluid-only; shear is dropped up front |
-| Rough surface / bottom (`sigma`) | ❌ | `sparc.f90` refuses a non-zero `sigma` outright |
+| Elastic media (shear) | ❌ | `sparc.f90` is fluid-only; shear is collapsed to fluid up front, with a `FallbackWarning` |
+| Rough surface / bottom (`sigma`) | ❌ | `sparc.f90` refuses a non-zero `sigma` outright, so the roughness is dropped with a `FallbackWarning` |
 | Multiple source depths | ❌ | one march per depth; `run()` loops and returns one time-domain `Field` over `source_depth` |
-| Source beam pattern | ❌ | |
+| Source beam pattern | ❌ | refused with a `ConfigurationError` naming the engines that read one |
 | Source geometry (`point`/`line`/`scaled`) | `'S'` only | `'R'` and `'D'` are `point` only |
 | Water absorption, seabed attenuation | ❌ | the march is lossless — see below; a run with either warns |
 
-Anything marked ❌ is collapsed with a `FallbackWarning` naming what was dropped —
-see the [collapse policy](../guide/environment.md).
+The range-dependent rows are collapsed with a `FallbackWarning` naming what was
+dropped — see the [collapse policy](../guide/environment.md); the other ❌ rows say
+in their note what happens instead.
 
 ### The march is lossless
 
@@ -139,11 +147,11 @@ matrix built in `CONTRIB`, `:437-451`), is therefore zero. Measured on a
 applies 0.95–3.37 dB, and raising the sediment from 0 to 5 dB/λ changes the
 trace energy by less than 1e-5 relative where Scooter loses 4–8 dB.
 
-Restoring the imaginary part is not a one-line fix. uacpy writes SPARC's
-standard explicit scheme (`ALPHA = BETA = 0`), whose step divides by the
-diagonal of `A2` alone, and the damping matrix is not lumped: with `Im c`
-restored, a 1–3 dB loss came back as a 4–13 dB gain and a lossy sediment
-diverged. Under the implicit scheme (`BETA = 0.25`) the damping behaves —
+Restoring the imaginary part is not a one-line fix. SPARC's standard explicit
+scheme (`ALPHA = BETA = 0`) steps by dividing by the diagonal of `A2` alone,
+and the damping matrix is not lumped: with `Im c` restored, a 1–3 dB loss came
+back as a 4–13 dB gain and a lossy sediment diverged. Under the implicit scheme
+(`BETA = 0.25`) the damping behaves —
 loss growing as `f²`, exact at the deck frequency — but that march took 1.8×
 as long and moved a 2 km arrival by 5.9 ms at the same time step. So a run with
 any attenuation warns, and SPARC reports `supports_feature('volume_attenuation')`
@@ -157,9 +165,12 @@ aborts on any boundary that is not vacuum or rigid — top **or** bottom — wit
 *"SPARC only allows Vacuum or Rigid boundary conditions"*. uacpy refuses a
 half-space bottom before the deck is written, with a `ConfigurationError`,
 rather than putting a rigid floor in its place: a rigid floor is a different
-waveguide. Measured with Scooter on 100 m of water at 100 and 500 Hz, the
-rigid bottom sits 7.2–10.5 dB above the default half-space over 1–9 km,
-6.5–10.4 dB above `'sand'` and 12.6–33.9 dB above `'clay'`.
+waveguide. Measured with Scooter (100 m of 1500 m/s water, source and receiver
+at 50 m, 1–9 km every 10 m), the rigid floor's TL is lower — the field louder —
+than over the default half-space (1600 m/s, 1.5 g/cm³, 0.5 dB/λ) by a median
+5.6 dB at 100 Hz and 7.5 dB at 500 Hz, than over `'sand'` by 5.8 / 7.5 dB and
+than over `'clay'` by 19.1 / 13.9 dB (1 km means 4.0–9.6, 4.0–9.4 and
+10.2–26.8 dB).
 
 ```
 ConfigurationError: SPARC's deck carries only 'vacuum' and 'rigid' bottom
@@ -311,7 +322,10 @@ The position-4 filter is applied **per wavenumber** at `k·c_low/2π` and
 | `output_mode` | `'R'` | `'R'` horizontal array, `'D'` vertical array, `'S'` snapshot. uacpy guidance: `doc/sparc.htm` lists the three and names no default. |
 | `n_time_samples` | `None` | Output time samples over `[0, time_max]`. `None` ⇒ the least count with more than eight samples per period at `freq_max`, `floor(8·freq_max·time_max) + 2` — Jensen et al. (*Computational Ocean Acoustics*, Sect. 8.2.1.3): "A more appropriate value of Δt is Δt = T/N < 1/(8 f max) which corresponds to more than eight samples per period" (the manual gives no count). A set value is used verbatim and warns when its Nyquist sits below `freq_max`. |
 | `march_start` | `-0.1` | Where the **march** starts (s) — must be before the source rises. Not the output window. `-0.1` is the TSTART of `doc/sparc.htm`'s sample deck and of every toolbox SPARC test deck; the manual: "This should always be earlier than the time at which the source begins to rise." |
-| `courant_factor` | `0.999` | Courant multiplier; `1.0` is the maximum stable step (`doc/sparc.htm`: "Specifying TMULT = 1.0 means that the maximum stable time step is used"). `0.999` is the TMULT of the toolbox's `tests/iso.env`; the manual's sample deck writes `0.9`. |
+| `courant_factor` | `0.999` | Courant multiplier; `1.0` is the maximum stable step (`doc/sparc.htm`: "Specifying TMULT = 1.0 means that the maximum stable time step is used"). `0.999` is the TMULT of the toolbox's `tests/iso.env`; the manual's sample deck writes `0.9`. A value past `1` is refused under an `implicitness` below `0.25` (the explicit march blows up to NaN there) and passed as given from `implicitness=0.25`, where the march is unconditionally stable (Jensen et al., *Computational Ocean Acoustics*, Sect. 7.4.8). |
+| `consistent_mass` | `None` | The deck's `ALPHA`, the "Lumping parameter" (`doc/sparc.htm`): `0` a lumped, `1` the consistent mass matrix (`sparc.f90:161-165`). `None` ⇒ `0.0`, the value of the manual's sample deck and of every toolbox SPARC test deck. Under an `implicitness` below `0.25` stability depends on the step length (Jensen et al., Sect. 7.4.8); measured on a 100 m rigid guide at `implicitness=0`, `consistent_mass=1` came back non-finite at `courant_factor=0.6` and finite at `0.57`, and `consistent_mass=0.5` non-finite at the default `0.999`. |
+| `implicitness` | `None` | The deck's `BETA`, the "Explicitness parameter": `0` the standard explicit, `0.25` the standard implicit march (`sparc.f90:161-165`) — the `β` of Newmark's recurrence, which the march builds with `γ = 0.5` (`sparc.f90:458-474`; Jensen et al., eq. 7.130). Sect. 7.4.8: `γ = 0.5` "will only provide unconditionally stable solutions provided β ≥ 0.25", and such schemes "allow for much longer time steps"; with `β = 0` and a lumped mass the step needs no matrix inversion (the efficient explicit scheme). With `consistent_mass` and `implicitness` both `0` each step divides by the diagonal of `A2`, otherwise it solves the tridiagonal system (`sparc.f90:541-545`). `None` ⇒ `0.0`, as the sample decks. |
+| `convection_velocity` | `None` | The deck's `V`, the "Convection velocity" (m/s, `doc/sparc.htm`); `sparc.f90` enters it in the element stiffness and damping matrices (`:437-451`) and as the source phase `exp(−i·k·V·t)` (`:529`). `None` ⇒ `0.0`, as the sample decks. |
 | `max_launches` | `None` | Cap on the looped axis: depths for `'R'`, ranges for `'D'`; a grid past it is refused (`UnsupportedFeatureError`). `None` runs every element. `'S'` runs once, so a cap set there is not used and a notice says so. |
 
 **Numerics and environment**
@@ -320,11 +334,11 @@ The position-4 filter is applied **per wavenumber** at `k·c_low/2π` and
 |---|---|---|
 | `c_low`, `c_high` | `None` | Phase-speed bounds (m/s) — they set `kMin`/`kMax`. `None` ⇒ 0.90 × the slowest speed of every medium, sediment and half-space included (`scooter.f90:193-259`'s `cMin` rule; SPARC's shear is collapsed to fluid first, so no shear speed or Scholte wave enters and the result differs from 0.90 × the slowest water speed only under a sediment slower than the water) and `c_high = 1e7`, the "no upper limit" every toolbox SPARC deck writes (`tests/iso.env:9` `1000.0 1.0E7`, `tests/head/iso.env:12`, `tests/head/head.env:12`), so `k_min = 0` as Jensen et al. (ch. 4 App. 1) recommend. Not the AT family's `1e9`: a `'B'`/`'H'` pulse is band-passed at each wavenumber up to `k·c_high/2π` (`sparc.f90:398`), and `tslib/bandpassc.f90:16` indexes that edge as `INT(f/Δf)` on the source series — at `1e9` the index passes the INTEGER range once `freq_max ×` the series duration exceeds about `2.15 × c_low`, every band-pass weight goes to zero and the source falls silent at exit 0 (a 16 s series came back 78 % rms off). A deck whose index would overflow is refused (`ConfigurationError`, naming both lines). Jensen et al. (Sect. 8.3.2) set `k_max = 2π f_max/c_min` and `k_min = 2π f_min/c_max` for the time-marched solve. |
 | `n_mesh` | `None` | Mesh points per medium: one count for every medium, or one per medium, water first (`n_mesh=[400, 1200]`); a count under the deck reader's floor at the deck frequency (`ReadEnvironmentMod.f90:110-112`, "Mesh is too coarse") or a list of the wrong length is refused. `None` → 20 points per wavelength at `freq_max`, per medium; a set `0` is the toolbox's automatic mesh at the deck frequency (`ReadEnvironmentMod.f90:101-106`), its storage check left to the binary. |
-| `interp_ssp` | `None` | SSP interpolation scheme; `None` auto-picks (`'linear'`, AT `'C'`, the manual's choice when unsure: `doc/EnvironmentalFile.htm`). |
-| `rmax_factor` | `None` | `RMax = receiver.ranges.max() × this`. `None` ⇒ `RMax = r + 1.2 · c_fast · time_max` (`r` the farthest receiver range, `c_fast` the fastest speed in any medium): Jensen et al.'s criterion (*Computational Ocean Acoustics*, Sect. 8.3.2: "Δk r = 2π/r max and r max is the maximum range to which the pulse will propagate before the calculation is terminated") that no range replica reach the record, applied to SPARC's mirrored fold (`sparc.f90:595`, `:622`); `1.2` is uacpy's measured margin. Their rule read literally, `RMax = c_fast · time_max`, puts the replica inside the record here (see §7). On the auto window it is `4 × r` for a uniform speed, and it lengthens with `run(output_duration=)`. |
+| `interp_ssp` | `None` | SSP interpolation scheme; `None` auto-picks (`'linear'`, AT `'C'`, the manual's choice when unsure: `doc/EnvironmentalFile.htm`). `run_settings(...).engine.interp_ssp` records the scheme the deck carries. |
+| `rmax_factor` | `None` | `RMax = receiver.ranges.max() × this`. `None` ⇒ `RMax = r + 1.2 · c_fast · time_max` (`r` the farthest receiver range, `c_fast` the fastest speed in any medium): Jensen et al.'s criterion (*Computational Ocean Acoustics*, Sect. 8.3.2: "Δk r = 2π/r max and r max is the maximum range to which the pulse will propagate before the calculation is terminated") that no range replica reach the record, applied to SPARC's mirrored fold (`sparc.f90:595`, `:622`); `1.2` is uacpy's measured margin. Their rule read literally, `RMax = c_fast · time_max`, puts the replica inside the record here (see §7). On a window of 2.5 travel times it is `4 × r` for a uniform speed (the case measured in §7), and it lengthens with the window. |
 | `window_sound_speed` | `None` | Reference speed for the auto `time_max` window; `None` ⇒ the slowest speed in `env.ssp` (uacpy guidance), or 1500 m/s only when the profile carries no usable speed. Set beside `run(output_duration=)`, it is not used and a notice says so. |
 
-The record end `time_max` (s) is `run(..., output_duration=)` when given, as on every TIME_SERIES engine, else `2.5 ×` the travel time to the farthest receiver at `window_sound_speed` (`RMax`'s wavenumber margin is *not* folded in) — uacpy guidance (the manual gives no window; Jensen et al. §8.2.1.3 size it from the slowest modal group speed, `T ≥ r_max·(1/u_min − 1/c_max)`). `run_settings(...).engine.time_max` records it, with `time_max_origin`.
+The record end `time_max` (s) is `run(..., output_duration=)` when given, as on every TIME_SERIES engine, else the record every TIME_SERIES engine estimates from its inputs: `ARRIVALS_RECORD_FACTOR` (3, uacpy guidance, measured on the IFFT engines) × the record from emission to the travel time to the farthest receiver at `window_sound_speed`, plus the pulse (the run's `source_waveform`; a canned wavelet's length is not counted). SPARC's record opens at emission, where its march starts, while an IFFT engine's opens just before the first arrival, so SPARC's window ends later by about twice the first-arrival time: for a 0.5 s pulse, 2.10 s against 1.70 s at 300 m and 21.5 s against 8.2 s at 10 km. `RMax`'s wavenumber margin is *not* folded in. The manual gives no window; Jensen et al. §8.2.1.3 size it from the slowest modal group speed, `T ≥ r_max·(1/u_min − 1/c_max)`. `run_settings(...).engine.time_max` records it, with `time_max_origin` and `window_sound_speed`, the speed it was sized at (`None` when `output_duration=` sets the record).
 
 **Execution**
 
@@ -362,8 +376,8 @@ env = uacpy.Environment(
 source = uacpy.Source(depths=25.0, frequencies=200.0)
 ```
 
-`output_duration=` pins the record in every snippet below. The automatic window is `2.5 ×` the
-travel time to the **farthest receiver** — `RMax` is a wavenumber-sampling knob
+`output_duration=` pins the record in every snippet below. The automatic window is 3 × (the
+travel time to the **farthest receiver** plus the pulse) — `RMax` is a wavenumber-sampling knob
 derived *from* the window, and is deliberately *not* folded into it —
 which is longer than these figures need. An unset `n_time_samples` puts more than
 eight samples per period at `freq_max` across whichever window is in force; a
@@ -398,8 +412,8 @@ point = uacpy.Receiver(depths=50.0, ranges=np.array([800.0]))
 p = SPARC(n_time_samples=2048).run(env, source, point, output_duration=0.8)
 trace = p.at(depth=50.0, range=800.0)
 
-S_H = trace.to_transfer_function(band=(0.0, 700.0))  # the received spectrum, Pa·s
-freqs, spectrum = S_H.coords['frequency'], S_H.data.ravel()
+received = trace.to_transfer_function(band=(0.0, 700.0))  # the received spectrum, Pa·s
+...  # received.plot(value='magnitude'), beside the trace
 ```
 
 ![SPARC single trace and spectrum](figures/sparc_trace.png)
@@ -537,8 +551,9 @@ raises `ConfigurationError` before a deck is written. Set the bottom to
 [Scooter](scooter.md) if it is not.
 
 **The default window is long, and the default `n_time_samples` grows with it.**
-`time_max = 2.5 × ranges.max()/c` — 2.5 travel times to the farthest receiver —
-and the default grid puts more than eight samples per period at `freq_max` across
+`time_max = 3 × (ranges.max()/c + pulse)` — three times the record from emission
+to the farthest receiver's arrival plus the pulse, the rule of every TIME_SERIES
+engine — and the default grid puts more than eight samples per period at `freq_max` across
 all of it, so a long range at a high frequency returns a long trace (and an
 `output_mode='S'` snapshot holds `n_time_samples × depths × Nk`). Pass
 `run(output_duration=)` for the span you actually want to see.
@@ -549,7 +564,7 @@ windowing error is truncation: a window that ends while the coda is still
 ringing cuts the record, and any spectrum you take from that trace picks up the
 truncation. A run whose trace is still within 20 dB of its peak over the last
 10 % of the window warns (`NumericsWarning`), naming the knob that set the
-window (`run(output_duration=)` or the automatic 2.5 travel times,
+window (`run(output_duration=)` or the automatic estimate from the inputs,
 which does not bound a waveguide's slow modal tail). It is not a small effect
 here — the same receiver read from a 0.8 s
 window and from a 2.4 s one differs by a median 5.7 dB across 100–400 Hz. Nor
@@ -610,9 +625,9 @@ puts the replica at `time_max − r/c`, inside it: on a rigid guide at 100 Hz an
 at 50 Hz and 2 km). The criterion applied to the mirrored fold is
 `RMax ≥ r + c_fast · time_max`; at equality the replica starts exactly at
 `time_max` and its tails reach back into the record (0.975–0.992), so the default
-takes `RMax = r + 1.2 · c_fast · time_max` (0.994–0.997; `4 × r` on the auto
-window). Because it follows the window, an `output_duration=` twice the auto one
-still measures 0.995–0.997, where a fixed `4 × r` measured 0.74–0.80 — at 1.9×
+takes `RMax = r + 1.2 · c_fast · time_max` (0.994–0.997; `4 × r` on a window of
+2.5 travel times, the one measured here). Because it follows the window, an
+`output_duration=` twice that one still measures 0.995–0.997, where a fixed `4 × r` measured 0.74–0.80 — at 1.9×
 the run time. Tightening the margin pulls the alias *earlier* into the window,
 where it arrives looking like a second wavefront rather than like a bug; a
 pinned margin that leaves it inside the window draws a `NumericsWarning` naming

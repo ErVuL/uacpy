@@ -29,13 +29,12 @@ visible.
 
 Uses: data.fetch_bathy_grid · data.fetch_environment (range-dependent
 bathymetry + SSP + bottom + ice) · data.is_installed ·
-data.fetch_bottom · data.fetch_bottom_transect · data.sea_ice_grid ·
-data.citations · plot.plot_overview(map_fn=) · plot.plot_sea_ice_map · plot.plot_bottom_properties
+data.fetch_bottom · data.fetch_bottom_transect · data.fetch_sea_ice_grid ·
+data.fetch_sea_ice_concentration_transect · data.citations · plot.plot_overview(map_fn=) · plot.plot_sea_ice_map · plot.plot_bottom_properties
 """
 
-import datetime as _dt
+import datetime
 import os
-import warnings
 from pathlib import Path
 
 import numpy as np
@@ -57,14 +56,8 @@ SOURCE_DEPTH, FREQ_HZ, RDLB_FREQ_HZ = 100.0, 800.0, 50.0
 DATE = '2026-01-15'                      # picks the WOA climatology month
 BATHY_SOURCE = 'gebco'                   # 'gebco' (global) or 'gmrt'
 
-# fetch_environment is cache-first WITHIN EACH SOURCE: an installed dataset is
-# sampled before that source's own network call. It is NOT cache-first across
-# the chain — 'auto' is ordered by data quality, so it can reach the network
-# for a better source before falling through to an installed global grid.
-# (Passing *_sources='local' keeps only the cached backends.)
-# fetch_bathy_grid(source='gebco') is cache-first too: the installed GEBCO
-# grid has no rate limit, so go fine; without it the online OpenTopoData API
-# answers, and it is fair-use-capped, so stay coarse.
+# Every fetch is cache-first within its source (docs/guide/data.md); the map
+# grid goes fine from the installed GEBCO, coarse from the capped online API
 GRID_SOURCE = 'gebco'
 GRID_CACHED = data.is_installed('gebco')
 N_LAT = N_LON = 400 if GRID_CACHED else 10
@@ -80,20 +73,17 @@ def run_tl(env, frequency=FREQ_HZ):
     """Coherent TL over the whole section, with the geometry it used.
 
     The ranges start at 1 km, where Bellhop's ±80° fan reaches every
-    receiver's direct path even over the deep Arctic basin. What Bellhop
-    reduces on a fetched section is printed: a range-dependent ice canopy
-    is collapsed to one top boundary, and a depth-varying absorption is
-    written from its range-0 column.
+    receiver's direct path even over the deep Arctic basin. Bellhop's notices
+    say what it reduces on a fetched section (a range-dependent ice canopy to
+    one top boundary, a depth-varying absorption to its range-0 column), and
+    Francois-Garrison's says where the 5190 m Arctic basin passes the 5000 m
+    depth its equation is stated for.
     """
     source = uacpy.Source(depths=SOURCE_DEPTH, frequencies=frequency)
     receiver = uacpy.Receiver(
         depths=np.linspace(1, env.bathymetry.depth, 150),
         ranges=np.linspace(1000.0, env.bathymetry.range_max, 350))
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter('always')
-        tl = uacpy.Bellhop(backend='fortran').run(env, source, receiver)
-    for warning in caught:
-        print(f"  TL note: {str(warning.message).splitlines()[0]}")
+    tl = uacpy.Bellhop(backend='fortran').run(env, source, receiver)
     print(f"  TL: ok ({tl.dB.shape} grid, {frequency:g} Hz)")
     return tl, source, receiver
 
@@ -117,10 +107,7 @@ print(f"  environment: ok ({env!r})")
 
 tl, source, receiver = run_tl(env)
 
-# The North Sea transect lies inside EMODnet coverage, so its cached 'local'
-# bottom is EMODnet's Folk seabed; this is the substrate at one waypoint.
-# data.fetch_bottom(source='emodnet') resolves it exactly as fetch_environment
-# does: the offline polygons when installed, the live WFS otherwise.
+# The EMODnet substrate at one waypoint (offline polygons, else the live WFS)
 point = (56.0, 3.0)
 try:
     seabed = data.fetch_bottom(point, source='emodnet')
@@ -151,14 +138,10 @@ if data.is_installed('sediment'):
         TRANSECT_START, TRANSECT_END, source='grainsize',
         n_points=BOTTOM_POINTS)
 
-    # A fluid (no-shear) layered column per range node: the real surficial
-    # sediment over a faster consolidated half-space. Fluid + layered +
-    # range-varying is ramgeo's case, and its bathymetry-parallel layering
-    # models it robustly. The elastic backend is deliberately not used:
-    # Collins' rotated elastic PE is accurate only for WEAK range variation
-    # (Collins 1991), and a strongly range-dependent elastic seabed is outside
-    # every RAM backend uacpy vendors — which is why CRUST1.0 below is plotted
-    # rather than propagated.
+    # A fluid layered column per range node (surficial sediment over a faster
+    # half-space): fluid + layered + range-varying is ramgeo's case; the elastic
+    # rams suits only weak range variation (Collins 1991), so CRUST1.0 below is
+    # plotted, not propagated
     columns = []
     for node in grain.ranges:
         half = grain.halfspace_at(range=float(node))
@@ -168,30 +151,25 @@ if data.is_installed('sediment'):
                                         density=float(half.density),
                                         attenuation=float(half.attenuation))],
             halfspace=uacpy.BoundaryProperties(
-                acoustic_type='half-space',
                 sound_speed=float(half.sound_speed) + 350.0,
                 density=float(half.density) + 0.4, attenuation=0.2)))
-    # Thorp's volume absorption: Francois-Garrison, which the fetched
-    # environment carries, is fitted only above 200 Hz.
+    # Thorp: Francois-Garrison is fitted only above 200 Hz
     layered_env = uacpy.Environment(
         name="Range-dependent layered seabed", bathymetry=env.bathymetry,
         ssp=env.ssp, absorption=uacpy.Thorp(),
         bottom=uacpy.Bottom.from_columns(
             columns, ranges=np.asarray(grain.ranges, dtype=float)))
 
-    # RAM's own grid choice. A pinned accuracy= is met as given, and over
-    # this 300 m deep, 374 km section a tight one needs more depth points
-    # than ramgeo's arrays hold, which RAM refuses by name.
+    # RAM's own grid choice
     model = uacpy.RAM()
-    backend = model.select_backend(layered_env)
     layered_source = uacpy.Source(depths=SOURCE_DEPTH,
                                   frequencies=RDLB_FREQ_HZ)
-    # From 1 km, as in run_tl: closer in, the direct and surface-reflected
-    # paths are steeper than the PE's angular band.
+    # from 1 km, as in run_tl
     layered_receiver = uacpy.Receiver(
         depths=np.linspace(1, env.bathymetry.depth, 100),
         ranges=np.linspace(1000.0, env.bathymetry.range_max, 200))
     layered_tl = model.run(layered_env, layered_source, layered_receiver)
+    backend = layered_tl.backend                 # the backend that ran
     print(f"  layered seabed: RAM→{backend} at {RDLB_FREQ_HZ:g} Hz, "
           f"{layered_tl.dB.shape} grid")
 
@@ -227,9 +205,9 @@ if data.is_installed('sediment') and data.is_installed('crust1'):
                                   ssp=env.ssp, bottom=crust)
 
     fig, axes = plt.subplots(1, 2, figsize=(15, 5.2))
-    grain_env.plot(ax=axes[0], show_bottom_colorbar=False, show_data_credit=None)
+    grain_env.plot(ax=axes[0], show_bottom_colorbar=False)
     axes[0].set_title("Grain-size half-space (surficial · high-freq)")
-    crust_env.plot(ax=axes[1], show_bottom_colorbar=False, show_data_credit=None)
+    crust_env.plot(ax=axes[1], show_bottom_colorbar=False)
     axes[1].set_title("CRUST1.0 layered elastic (deep · low-freq)")
     fig.suptitle("Seabed model comparison — grain size vs sediment layers",
                  fontsize='large', fontweight='bold')
@@ -238,10 +216,8 @@ if data.is_installed('sediment') and data.is_installed('crust1'):
                 bbox_inches='tight')
     plt.close(fig)
 
-    # CRUST1.0 is elastic. plot_bottom_properties lays out every geoacoustic
-    # property (cp, cs, ρ, αp, αs) as its own cross-section — the visual home
-    # for shear, which env.plot() (cp only) omits.
-    fig, _ = uacpy.plot.plot_bottom_properties(crust_env, show_data_credit=None)
+    # Every geoacoustic property of the elastic CRUST1.0 as its own section
+    fig, _ = uacpy.plot.plot_bottom_properties(crust_env)
     fig.suptitle("CRUST1.0 seabed properties along A→B (cp · cs · ρ · αp · αs)",
                  fontsize='large', fontweight='bold')
     fig.savefig(OUT / 'example_37_bottom_properties.png', dpi=130,
@@ -263,13 +239,10 @@ else:
 # ── An under-ice Arctic transect, the same composite with a different map ───
 if data.is_installed('seaice'):
     ice_a, ice_b = (84.0, 0.0), (87.0, 40.0)      # central Arctic pack
-    month = _dt.date.fromisoformat(DATE).month
+    month = datetime.date.fromisoformat(DATE).month
     try:
-        # The ice canopy is fetched along the transect too, so the marginal ice
-        # zone rides on env.surface (a range-dependent Surface) and is drawn on
-        # the environment panel. The solvers carry a single global top
-        # boundary, so the TL run collapses it (with a warning) — the carrier
-        # is for the visualisation.
+        # The ice canopy rides on env.surface (drawn on the environment panel;
+        # the TL run collapses it to one top boundary, with a notice)
         ice_env = data.fetch_environment(
             ice_a, date=DATE, transect_to=ice_b, n_points=TRANSECT_POINTS,
             bathymetry_sources=BATHY_SOURCE,
@@ -280,22 +253,13 @@ if data.is_installed('seaice'):
             with_absorption=True)
         ice_track = data.fetch_sea_ice_concentration_transect(
             ice_a, ice_b, month=month, n_points=BOTTOM_POINTS)
-        ice_grid = data.sea_ice_grid(month, hemi='N')
-        seasons = {name: (data.fetch_sea_ice_concentration(spot, month=3),
-                          data.fetch_sea_ice_concentration(spot, month=9))
-                   for name, spot in [
-                       ("Central Arctic (88 N, perennial)", (88.0, 0.0)),
-                       ("Fram Strait (79 N, seasonal)", (79.0, -3.0))]}
+        ice_grid = data.fetch_sea_ice_grid(month)
     except uacpy.DataFetchError as exc:   # a sea-ice fetch failed: say why
         print(f"  sea-ice overview: [skipped] {exc.message.splitlines()[0]}")
     else:
-        for name, (march, september) in seasons.items():
-            print(f"  {name}: March {march:.0%} ice, "
-                  f"September {september:.0%} ice")
         ice_tl, ice_source, ice_receiver = run_tl(ice_env)
 
-        # The same composite, with the pluggable left panel swapped for the
-        # NSIDC sea-ice map.
+        # The same composite, the left panel swapped for the NSIDC sea-ice map
         fig, _ = uacpy.plot.plot_overview(
             ice_env, ice_grid, map_fn=uacpy.plot.plot_sea_ice_map,
             transect=(ice_a, ice_b), tl=ice_tl,
@@ -312,6 +276,6 @@ if data.is_installed('seaice'):
 else:
     print("  sea ice: [skipped] needs ./install.sh --data seaice")
 
-if getattr(env, 'data_sources', None):
+if env.data_sources:
     print("\nData sources (attribution required):")
     print(data.citations(env))
