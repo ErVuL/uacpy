@@ -23,7 +23,8 @@ run. What an engine must satisfy:
   it declares what every mode returns and resolves its own frozen settings
   and the speed bounds of the environment it runs on;
 * what a run returns — every mode returns what it declared, stamped with
-  the engine and the source; a two-depth Source returns one field over the
+  the engine, the source and the environment's site, date and data
+  records; a two-depth Source returns one field over the
   single-depth runs and a weight scales one; a field keeps the requested grid and masks
   the cells no engine can fill; a run cleans up after itself, a failed
   launch releases its directory, a timeout kills the launch and says so, a
@@ -168,16 +169,32 @@ def _engine(key, **kw):
         pytest.skip(f"{cls.__name__} binary not available")
 
 
+#: Where and when the conformance guide is, which every result a run returns
+#: records (``models._extract.stamp_environment``).
+_TRANSECT = ((46.2, -4.5), (46.3, -4.4))
+_DATE = '2026-06-14'
+
+
+def _data_record():
+    """The one data record the conformance guide holds."""
+    from uacpy.data.sources import SOURCES, DataProvenance
+    return DataProvenance(source=SOURCES['woa23'], data_date='2026-06',
+                          data_point=(46.125, -4.375),
+                          requested_point=(46.25, -4.45))
+
+
 def _carriers(key):
     """A 100 m guide the registered engine ``key`` runs: over the Pekeris
     half-space, or over the seabed its registry entry names
-    (``EngineEntry.example_bottom``)."""
+    (``EngineEntry.example_bottom``), on :data:`_TRANSECT` at
+    :data:`_DATE` with one data record, which no engine reads."""
     bottom = dict(ENGINES[key].example_bottom) or dict(
         acoustic_type='half-space', sound_speed=1700.0, density=1.8,
         attenuation=0.5)
     env = uacpy.Environment(
         bathymetry=100.0, ssp=1500.0,
-        bottom=uacpy.BoundaryProperties(**bottom))
+        bottom=uacpy.BoundaryProperties(**bottom), transect=_TRANSECT,
+        date=_DATE, extra_data_sources=(_data_record(),))
     src = uacpy.Source(depths=50.0, frequencies=100.0)
     rcv = uacpy.Receiver(depths=[20.0, 50.0], ranges=[200.0, 400.0])
     return env, src, rcv
@@ -700,7 +717,8 @@ def test_a_time_series_and_every_snapshot_of_it_answer_coherence_alike(
         warnings.simplefilter('ignore')
         trace = model.run(env, src, rcv, RunMode.TIME_SERIES,
                           source_waveform=pulse, sample_rate=800.0,
-                          output_duration=1.0)
+                          **({} if model._record_knob() is not None
+                             else dict(output_duration=1.0)))
     declared = type(model).outputs[RunMode.TIME_SERIES].coherent
     assert declared is None
     t = float(trace.coords['time'][trace.coords['time'].size // 2])
@@ -786,14 +804,19 @@ _RERUN_TOLERANCE = {'bellhop': 1e-5}
 _RUNS = {}
 
 
-def _mode_kwargs(mode):
-    """The run keywords a mode needs: TIME_SERIES takes a pulse."""
+def _mode_kwargs(mode, model):
+    """The run keywords a mode needs: TIME_SERIES takes a pulse, and a
+    1 s record unless the engine's own knob fixes the record
+    (``_record_knob``: OASSP's example pins ``n_time_samples``), which
+    refuses an ``output_duration=`` beside it."""
     if mode != RunMode.TIME_SERIES:
         return {}
     n = np.arange(64)
+    record = ({} if model._record_knob() is not None
+              else dict(output_duration=1.0))
     return dict(source_waveform=np.hanning(64)
                 * np.sin(2 * np.pi * 100.0 * n / 800.0),
-                sample_rate=800.0, output_duration=1.0)
+                sample_rate=800.0, **record)
 
 
 def _run(key, mode=None):
@@ -806,7 +829,7 @@ def _run(key, mode=None):
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             _RUNS[key, mode] = model.run(env, src, rcv, mode,
-                                         **_mode_kwargs(mode))
+                                         **_mode_kwargs(mode, model))
     return _RUNS[key, mode]
 
 
@@ -893,9 +916,39 @@ def test_every_mode_stamps_the_settings_run_settings_resolves(key, mode):
     model = _engine(key)
     env, src, rcv = _carriers(key)
     stamped = _run(key, mode).run_settings
-    preview = model.run_settings(env, src, rcv, mode, **_mode_kwargs(mode))
+    preview = model.run_settings(env, src, rcv, mode, **_mode_kwargs(mode, model))
     assert stamped.notes[:len(preview.notes)] == preview.notes
     assert stamped._replace(notes=preview.notes) == preview
+
+
+def _every_part(result):
+    """``result``, each slab of a stack and every component below them, at
+    every level."""
+    from uacpy.core.results import ResultStack
+    parts, pending = [], [result]
+    while pending:
+        part = pending.pop()
+        parts.append(part)
+        if isinstance(part, ResultStack):
+            pending.extend(part.slabs)
+        pending.extend(part.components.values())
+    return parts
+
+
+@pytest.mark.parametrize('key,mode', _MODE_CASES)
+def test_every_result_a_run_returns_records_the_environment_it_read(key,
+                                                                    mode):
+    """The run stamps the ``location``, ``transect``, ``date`` and
+    ``data_sources`` of the environment it was handed on the result, on
+    each slab of a stack and on every component (the arrivals a synthesis
+    used, a BOUNCE table, a mean field) — one stamp for every engine."""
+    import datetime
+    env, _, _ = _carriers(key)
+    for part in _every_part(_run(key, mode)):
+        assert part.transect == _TRANSECT, type(part).__name__
+        assert part.location == env.location, type(part).__name__
+        assert part.date == datetime.date(2026, 6, 14), type(part).__name__
+        assert part.data_sources == (_data_record(),), type(part).__name__
 
 
 @pytest.mark.parametrize('key', _KEYS)
@@ -923,9 +976,9 @@ def test_a_two_depth_source_returns_one_field_over_the_single_depth_runs(key):
         warnings.simplefilter('ignore')
         field = model.run(env, uacpy.Source(depths=depths, frequencies=100.0,
                                             weights=weights), rcv, mode,
-                          **_mode_kwargs(mode))
+                          **_mode_kwargs(mode, model))
         singles = [model.run(env, uacpy.Source(depths=z, frequencies=100.0),
-                             rcv, mode, **_mode_kwargs(mode))
+                             rcv, mode, **_mode_kwargs(mode, model))
                    for z in depths]
     assert isinstance(field, Field)
     assert list(field.coords)[0] == 'source_depth'
@@ -957,9 +1010,9 @@ def test_a_single_depth_weight_scales_the_unit_run(key):
         warnings.simplefilter('ignore')
         if unit.unit == 'dB':
             with pytest.raises(uacpy.ConfigurationError, match='dB'):
-                model.run(env, weighted, rcv, mode, **_mode_kwargs(mode))
+                model.run(env, weighted, rcv, mode, **_mode_kwargs(mode, model))
             return
-        scaled = model.run(env, weighted, rcv, mode, **_mode_kwargs(mode))
+        scaled = model.run(env, weighted, rcv, mode, **_mode_kwargs(mode, model))
     assert _relative_error(scaled.data, w * unit.data) < \
         _RERUN_TOLERANCE.get(key, 1e-9)
     assert scaled.superposed_sources == {
@@ -983,7 +1036,7 @@ def _mask_run(key):
         mode = model._default_run_mode_for(None)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
-            field = model.run(env, src, rcv, mode, **_mode_kwargs(mode))
+            field = model.run(env, src, rcv, mode, **_mode_kwargs(mode, model))
         _MASK_RUNS[key] = field, [str(w.message) for w in caught]
     return _MASK_RUNS[key]
 
@@ -1066,7 +1119,7 @@ def test_an_unpinned_run_leaves_no_directory_behind(key, tmp_path):
     mode = model._default_run_mode_for(None)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        model.run(env, src, rcv, mode, **_mode_kwargs(mode))
+        model.run(env, src, rcv, mode, **_mode_kwargs(mode, model))
     assert list(tmp_path.iterdir()) == []
 
 
@@ -1078,7 +1131,7 @@ def test_a_pinned_run_that_keeps_its_files_leaves_the_deck(key, tmp_path):
     mode = model._default_run_mode_for(None)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        model.run(env, src, rcv, mode, **_mode_kwargs(mode))
+        model.run(env, src, rcv, mode, **_mode_kwargs(mode, model))
     assert any(path.is_file() for path in work.rglob('*'))
 
 
@@ -1184,7 +1237,7 @@ def test_run_parallel_returns_what_a_direct_run_returns(key):
     mode = model._default_run_mode_for(None)
     direct = _run(key)
     batch = run_parallel([Job(model, env, src, rcv, run_mode=mode,
-                              run_kwargs=_mode_kwargs(mode))], n_workers=1)
+                              run_kwargs=_mode_kwargs(mode, model))], n_workers=1)
     (result,) = batch.results
     assert type(result) is type(direct)
     assert result.run_settings == direct.run_settings

@@ -271,6 +271,55 @@ def test_the_quadrature_label_of_a_wide_constellation_stays_on_the_figure():
     plt.close(fig)
 
 
+@pytest.mark.parametrize('scheme', ['16qam', '8psk', 'bpsk'])
+def test_every_bit_label_stays_inside_the_axes(scheme):
+    """A point's bit label sits to its right, the rightmost column's to its
+    left: no label crosses the right spine on the default panel."""
+    from uacpy import comms
+    from uacpy.visualization.plots.comms import plot_constellation
+    fig, ax = plot_constellation(comms.constellation(scheme), scheme=scheme)
+    try:
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        frame = ax.get_window_extent(renderer)
+        labels = [t for t in ax.texts if set(t.get_text()) <= {'0', '1'}]
+        assert len(labels) == comms.constellation(scheme).size
+        for text in labels:
+            box = text.get_window_extent(renderer)
+            assert frame.x0 <= box.x0 and box.x1 <= frame.x1, text.get_text()
+    finally:
+        plt.close(fig)
+
+
+@pytest.mark.parametrize('plotter', ['constellation', 'received'])
+@pytest.mark.parametrize('scheme', ['bpsk', '16qam'])
+def test_the_iq_plane_is_square_and_holds_every_point(plotter, scheme):
+    """The I/Q plane is square, centred on the origin, and holds every
+    point drawn with a margin: a real-only BPSK set was drawn on the
+    y-range of its imaginary rounding (±1e-16), a strip with its points
+    out of sight."""
+    from uacpy import comms
+    from uacpy.visualization.plots.comms import (plot_constellation,
+                                                 plot_received_symbols)
+    points = comms.constellation(scheme)
+    fig, ax = (plot_constellation(points, scheme=scheme)
+               if plotter == 'constellation'
+               else plot_received_symbols(1.02 * points, ideal=points))
+    try:
+        outer = 1.02 * float(np.max(np.abs(np.concatenate(
+            [points.real, points.imag]))))
+        x0, x1 = ax.get_xlim()
+        y0, y1 = ax.get_ylim()
+        assert (x0, x1) == pytest.approx((y0, y1))
+        assert x0 == pytest.approx(-x1)
+        assert outer < x1 < 1.25 * outer
+        fig.canvas.draw()
+        frame = ax.get_window_extent(fig.canvas.get_renderer())
+        assert frame.height == pytest.approx(frame.width, rel=1e-3)
+    finally:
+        plt.close(fig)
+
+
 def test_an_error_free_point_is_not_drawn_as_a_measured_ber():
     """Zero errors in N bits measures no BER; drawing it on the line at a
     floor of 1e-12 put a fabricated waterfall decades deep. The measured line

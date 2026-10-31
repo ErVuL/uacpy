@@ -158,6 +158,28 @@ def test_probabilistic_constant_q():
     assert abs(pp.frequencies[np.nanargmax(pp.mean_dB)] - 440.0) < 60.0
 
 
+def test_the_probabilistic_estimate_builds_its_kernel_bank_once(monkeypatch):
+    """The bank depends only on the rate and the ladder, so several records
+    share one, built once; each record is still checked on its own (a
+    short one among them is warned about) and pooled as before."""
+    from uacpy.acoustic_signal import cqt
+    built = []
+    real_kernels = cqt._cq_kernels
+    monkeypatch.setattr(cqt, '_cq_kernels',
+                        lambda *a, **k: built.append(1) or real_kernels(*a, **k))
+    records = [_tone(440.0), _tone(440.0), _tone(440.0)]
+    pooled = _cq_probabilistic_spectrum(records, FS, freq_min=100,
+                                        freq_max=2000, bins_per_octave=12)
+    assert len(built) == 1
+    single = _cq_probabilistic_spectrum(_tone(440.0), FS, freq_min=100,
+                                        freq_max=2000, bins_per_octave=12)
+    np.testing.assert_allclose(pooled.mean_dB, single.mean_dB, atol=1e-9)
+    with pytest.warns(UserWarning, match="lowest bin needs"):
+        _cq_probabilistic_spectrum([_tone(440.0), _tone(440.0, dur=0.02)],
+                                   FS, freq_min=20, freq_max=2000,
+                                   bins_per_octave=12)
+
+
 # ── validation / robustness ──────────────────────────────────────────────────
 def test_validation_errors():
     x = _tone(440.0)

@@ -28,12 +28,14 @@ import numpy as np
 import matplotlib.pyplot as plt
 import uacpy
 from uacpy.acoustic_signal import beamform_field, shading_taper
+from uacpy.acoustics import power_to_dB
 
 OUT = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
            or Path(__file__).parent / 'output')
 OUT.mkdir(parents=True, exist_ok=True)
 
 FREQ, C_REF = 200.0, 1500.0
+SOURCE_LEVEL_dB, NOISE_LEVEL_dB = 180.0, 60.0
 HALF = 0.5 * C_REF / FREQ                     # the Nyquist element spacing
 
 env = uacpy.Environment(
@@ -42,7 +44,8 @@ env = uacpy.Environment(
         sound_speed=1700.0, density=1.9,
         attenuation=0.5)),
 )
-source = uacpy.Source(depths=25.0, frequencies=FREQ, source_level_dB=180.0)
+source = uacpy.Source(depths=25.0, frequencies=FREQ,
+                      source_level_dB=SOURCE_LEVEL_dB)
 kraken = uacpy.Kraken()
 
 # 24 elements at lambda/2, centred in the duct: an 86 m aperture in 100 m.
@@ -61,7 +64,6 @@ print(f"{mode_angles.size} trapped modes span "
       f"{mode_angles.min():.1f}-{mode_angles.max():.1f} deg grazing")
 
 angles = np.linspace(-60.0, 60.0, 1201)
-
 
 fig, axes = plt.subplots(1, 3, figsize=(16, 4.4))
 
@@ -82,7 +84,7 @@ ax = axes[1]
 for name, style in (('boxcar', 'C0-'), ('hann', 'C1-'), ('hamming', 'C2--')):
     shaded = beamform_field(field, elements, angles, FREQ, sound_speed=C_REF,
                             weights=shading_taper(n_el, name))
-    b = 10.0 * np.log10(shaded.power / shaded.power.max())
+    b = power_to_dB(shaded.power / shaded.power.max(), ref=1.0)
     out = np.abs(angles) > theta_max + 2.0     # sidelobes: outside the fan
     shaded.plot(ax=ax, color=style[:2], ls=style[2:] or '-', lw=1.2,
                 label=f"{name} (worst sidelobe {b[out].max():.0f} dB)")
@@ -106,9 +108,11 @@ fig.savefig(OUT / 'example_41_beam_response.png', dpi=140,
 plt.close(fig)
 
 # ── 4. SNR per look angle, and the beam power inside the fan ────────────
-snr = scan.snr_dB(source_level_dB=180.0, noise_level_dB=60.0)   # (n_angles,)
+snr = scan.snr_dB(source_level_dB=SOURCE_LEVEL_dB,
+                  noise_level_dB=NOISE_LEVEL_dB)               # (n_angles,)
 print(f"peak beam at {angles[int(np.nanargmax(snr))]:+.1f} deg, "
-      f"SNR {np.nanmax(snr):.1f} dB (SL 180, NL 60 per element)")
+      f"SNR {np.nanmax(snr):.1f} dB (SL {SOURCE_LEVEL_dB:g}, "
+      f"NL {NOISE_LEVEL_dB:g} per element)")
 inside_fan = np.abs(angles) <= theta_max
 print(f"beam power inside the ±{theta_max:.1f} deg fan: "
       f"{100.0 * scan.power[inside_fan].sum() / scan.power.sum():.1f} % "

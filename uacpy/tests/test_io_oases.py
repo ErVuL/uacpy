@@ -621,6 +621,25 @@ class TestOasesSeaSurfaceRoughnessRecord:
         assert not [w for w in recwarn
                     if 'sound-speed gradient' in str(w.message)]
 
+    @pytest.mark.parametrize('top', [0.0, -5.0])
+    def test_a_folded_isovelocity_column_keeps_its_first_depth(self, tmp_path,
+                                                               top):
+        """OAST and OASS write an isovelocity column as one water record;
+        INENVI puts the surface at the first water record's depth
+        (oaseun31.f:56-57), so the record carries the profile's first depth
+        — 0 m, or a depth above it — as OASP's one-record-per-row form
+        does."""
+        from uacpy.core import Source, Receiver
+        from uacpy.io.oases_writer import write_oast_input
+        path = tmp_path / 'top.dat'
+        write_oast_input(path, self._env([(top, 1500.0), (100.0, 1500.0)]),
+                         Source(depths=50, frequencies=100.0),
+                         Receiver(depths=[20.0, 50.0, 80.0],
+                                  ranges=np.linspace(100.0, 5000.0, 10)))
+        water = self._layer_records(path.read_text())[1]
+        assert float(water[0]) == top
+        assert float(water[1]) == 1500.0
+
     def test_oasr_layer_one_carries_no_surface_roughness(self, tmp_path):
         """OASR's layer 1 IS the water half-space (``SD=V(2,1)-1.0E-3``,
         unoasr21.f:89) — there is no sea surface in the model, and its RG is

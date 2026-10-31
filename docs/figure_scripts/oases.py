@@ -167,7 +167,7 @@ def oasp_gather():
     pulse = (np.sin(2 * np.pi * 100.0 * (t - t0))
              * np.exp(-((t - t0) ** 2) / (2 * 0.012 ** 2)))
 
-    ts = OASP(n_time_samples=512).run(
+    ts = OASP().run(
         env, source, receiver, run_mode=RunMode.TIME_SERIES,
         source_waveform=pulse, sample_rate=sample_rate, output_duration=1.2)
     gather = ts.at(depth=90.0)

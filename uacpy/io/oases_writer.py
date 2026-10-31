@@ -532,10 +532,12 @@ def _warn_rough_gradient_surface(rg: float, c_top: float, cs: float, *,
             f"env.surface.roughness = {rg:g} m caps a water column whose "
             f"first layer has a sound-speed gradient ({c_top:g} -> "
             f"{abs(cs):g} m/s). OASES writes '*** SURFACE ROUGHNESS NOT "
-            f"ALLOWED BETWEEN LAYERS WITH SOUND SPEED GRADIENT ***' to the "
-            f".prt for that pairing (oases/src/oaseun31.f:382-388) and "
-            f"applies its Kirchhoff perturbation regardless, so the scattered "
-            f"field is approximate.",
+            f"ALLOWED BETWEEN LAYERS WITH SOUND SPEED GRADIENT. INSERT A "
+            f"DUMMY ISOVELOCITY LAYER. THIS RUN MUST BE FOR VOLUME "
+            f"SCATTERING ONLY ***' to the .prt for that pairing "
+            f"(oases/src/oaseun31.f:382-388) and runs on, its STOP commented "
+            f"out. Its remedy, an isovelocity layer under the surface, is a "
+            f"profile whose first two samples share the top speed.",
             FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
 
@@ -699,7 +701,10 @@ def _write_environment_block(
     isovelocity column as a single layer instead: INENVI folds every
     ``CC = |CS|`` layer back to isovelocity anyway (``oaseun31.f:181-182``),
     so the general form would spend one of OASES' layer slots per SSP sample
-    to say the same thing. ``water_ac(z_top, z_bot, c)`` gives each water
+    to say the same thing — its one record at the first row's depth, where
+    INENVI places the surface (``oaseun31.f:56-57``), as the general form's
+    first record does for a profile starting above 0 m.
+    ``water_ac(z_top, z_bot, c)`` gives each water
     layer's attenuation; ``extra_columns`` inert trailing tokens pad every
     record without a roughness spectrum. ``surface_suffix`` replaces the
     first water record's roughness column, and ``bottom_suffix_fn`` gives
@@ -714,10 +719,11 @@ def _write_environment_block(
     f.write(f"{1 + n_water_layers + _count_bottom_layers(env) + 1}\n")
     f.write(f"{_format_upper_halfspace(env)}\n")
     if fold:
-        ac = water_ac(0.0, env.depth, c_values[0])
+        z_top = float(np.asarray(ssp_rows, dtype=float)[0, 0])
+        ac = water_ac(z_top, env.depth, c_values[0])
         tail = (surface_suffix if surface_suffix is not None
                 else f" {_surface_roughness(env):.4f}" + " 0" * extra_columns)
-        f.write(f"0.00 {c_values[0]:.6f} 0 {ac:.6e} 0 "
+        f.write(f"{z_top:.2f} {c_values[0]:.6f} 0 {ac:.6e} 0 "
                 f"{env.water_density:.6f}{tail}\n")
     else:
         _emit_water_layers(
@@ -1001,9 +1007,12 @@ def _emit_oases_freq_line(
 ) -> None:
     """Write the OASES Block-III frequency-sweep line for OAST and OASN.
 
-    Layout: ``FREQ1 FREQ2 NFREQ COFF [VREC]``. The 5-token Doppler form
-    fires only when the lowercase ``'d'`` option is enabled, which is OAST's
-    alone (unoast31.f:125-126); OASN has no Doppler read.
+    Layout: ``FREQ1 FREQ2 NFREQ COFF [VREC]``. The 5-token form, with the
+    source/receiver velocity VREC, is written only when the lowercase
+    ``'d'`` option is enabled — source and receiver moving at the same
+    speed, so there is no Doppler shift (oast.tex:215-222) — which is
+    OAST's alone: its ``doppler`` flag reads VREC (unoast31.f:125-126);
+    OASN reads no VREC.
 
     COFF is read only when the complex contour is on — ``ICNTIN > 0`` from
     'J', or CFRFL from 'O' in OAST (unoast31.f:128-133, unoasn22.f:141-146).
@@ -3964,8 +3973,9 @@ range_step
     # off INTFC directly lands on the wrong record, and the failure is SILENT:
     # the named interface then carries a non-negative RG, INENVI leaves
     # CLEN = 0 (oaseun31.f:102), and unoassp30.f:606-615 calls PV with a zero
-    # correlation length, from a run that exits 0.
-    geom = _oasp_layer_geometry(env, warn=warn)
+    # correlation length, from a run that exits 0. The deck write below
+    # computes the same geometry and is the one that announces a decimated SSP.
+    geom = _oasp_layer_geometry(env, warn=False)
     first_bottom_layer = 1 + geom['n_water_layers'] + 1
     suffix_index = int(interface) - (first_bottom_layer - 1)
     if not 1 <= suffix_index <= geom['n_sed_layers'] + 1:
@@ -4053,6 +4063,16 @@ def check_oasr_reflection_type(reflection_type, *, refused=()) -> None:
         )
 
 
+def check_oasr_angle_type(angle_type) -> None:
+    """Refuse an OASR ``angle_type`` other than ``'grazing'`` /
+    ``'incidence'``, the two axes :func:`_oasr_angle_axis` writes Block V
+    from."""
+    if angle_type not in ('grazing', 'incidence'):
+        raise ConfigurationError(
+            f"OASR: angle_type must be 'grazing' or 'incidence', got "
+            f"{angle_type!r}.")
+
+
 def _oasr_angle_axis(angles_deg, angle_type, angle_min_deg, angle_max_deg,
                      n_angles) -> Tuple[float, float, int]:
     """Block V's ``ANGLE1 ANGLE2 NANG`` in grazing degrees: from
@@ -4065,10 +4085,7 @@ def _oasr_angle_axis(angles_deg, angle_type, angle_min_deg, angle_max_deg,
     grid than asked for — and is refused, the same rule as OASP's uniform
     range axis; so is an ``angle_type`` other than ``'grazing'`` /
     ``'incidence'``."""
-    if angle_type not in ('grazing', 'incidence'):
-        raise ConfigurationError(
-            f"OASR: angle_type must be 'grazing' or 'incidence', got {angle_type!r}."
-        )
+    check_oasr_angle_type(angle_type)
     if angles_deg is not None:
         angles_arr = np.atleast_1d(np.asarray(angles_deg, dtype=float))
         if angles_arr.size > 1:

@@ -122,8 +122,8 @@ def write_ram_in(
         is the fluid, flat-surface form — row-5 ``(ns, rs)``, no surface
         block, no shear blocks (i.e. ``'ramsurf'`` without the surface).
     frequency, zs, zr_line : float
-        Centre frequency (Hz), source depth (m), receiver depth (m) at
-        which ``tl.line`` is written.
+        Frequency (Hz) of the run (the one the deck marches), source depth
+        (m), receiver depth (m) at which ``tl.line`` is written.
     rmax_march, dr, range_decimation : float, float, int
         Domain range (m), range step (m), output stride (every
         ``range_decimation`` steps; the deck's ``ndr``).

@@ -22,10 +22,12 @@ from uacpy.visualization.style import (
 )
 from uacpy.visualization.plots._credits import (_credit_attributions,
                                                 _draw_credit)
-from uacpy.visualization.plots._figure import (_colorbar_extend, fig_ax,
+from uacpy.visualization.plots._figure import (_axes_colorbar,
+                                               _colorbar_extend, fig_ax,
                                                _grid_figure, invert_yaxis_once,
                                                _plot_warn, _title_or,
                                                typed_plot_error)
+from uacpy.visualization.plots._grids import _cell_edges, _log_cell_edges
 from uacpy.visualization.plots._overlays import (_draw_altimetry,
                                                  _draw_geometry, _draw_sea_ice,
                                                  _draw_surface_boundary,
@@ -661,7 +663,12 @@ def plot_environment(
     # hatched half-space extension); taking the max keeps a thick sediment
     # column on-panel instead of clipping its lower layers away, and leaves
     # the water-column margin in charge whenever the bottom is thin.
-    ax_bathy.set_ylim(0, max(_panel_floor(seafloor_depth), z_max_layer))
+    # A profile may start above z = 0 (a sensor offset); the
+    # Acoustics-Toolbox engines and OASES put the surface at that first
+    # depth (environment.md §3) and the water column is painted from it, so
+    # the panel starts there.
+    top = min(0.0, float(np.min(ssp.depths)))
+    ax_bathy.set_ylim(top, max(_panel_floor(seafloor_depth), z_max_layer))
     if not ax_bathy.get_xlabel():
         ax_bathy.set_xlabel('Range (km)')
     ax_bathy.set_ylabel('Depth (m)')
@@ -678,8 +685,7 @@ def plot_environment(
     # default names the environment and then its seabed.
     name = env.name if env.name and env.name != 'unnamed' else 'Environment'
     ax_bathy.set_title(title if title is not None
-                       else f"{name} — seabed: {_bottom_kind(bottom)}",
-                       fontweight='bold', fontsize='large')
+                       else f"{name} — seabed: {_bottom_kind(bottom)}")
 
     _draw_credit(fig, _credit_attributions(show_data_credit, carrier=env),
                  reserve=ax is not None)
@@ -729,7 +735,7 @@ def _ssp_to_draw(env_or_ssp, depths, ranges):
 def plot_ssp(env_or_ssp, ax=None, *, depths=None, ranges=None,
              title: Optional[str] = None,
              figsize=(5, 6), label: Optional[str] = None, color=None,
-             show_legend: Optional[bool] = None, **line_kwargs):
+             show_legend: Optional[bool] = None, **mpl_kw):
     """Plot the sound-speed profile ``c(z)`` as a depth-down line.
 
     Accepts an :class:`~uacpy.core.environment.Environment`, a
@@ -741,8 +747,9 @@ def plot_ssp(env_or_ssp, ax=None, *, depths=None, ranges=None,
     Pass ``ax=`` to draw into an existing axis; returns ``(fig, ax)``.
 
     **Overlaying several profiles on one axis.** Pass the same ``ax=`` to
-    successive calls, each with its own ``label=`` and ``color=``, to compare
-    profiles from different sites or different model runs::
+    successive calls, each with its own ``label=``, to compare profiles from
+    different sites or different model runs; a range-independent profile
+    takes the axes' next colour, and ``color=`` sets one::
 
         fig, ax = ligurian.ssp.plot(label='Ligurian', color='C0')
         norwegian.ssp.plot(ax=ax, label='Norwegian', color='C1')
@@ -757,7 +764,7 @@ def plot_ssp(env_or_ssp, ax=None, *, depths=None, ranges=None,
     is attached to the first column only — one legend entry per profile rather
     than one per range column. ``show_legend`` forces the legend on or off;
     the default (``None``) draws one exactly when some artist on the axis
-    carries a label. Remaining ``line_kwargs`` (``linestyle``, ``alpha``, ``zorder`` ...)
+    carries a label. Remaining ``mpl_kw`` (``linestyle``, ``alpha``, ``zorder`` ...)
     are forwarded to ``ax.plot``.
 
     The profile's data sources (``ssp.data_sources``, a fetched profile's
@@ -776,7 +783,8 @@ def plot_ssp(env_or_ssp, ax=None, *, depths=None, ranges=None,
     ax : matplotlib.axes.Axes, optional
         Existing axes; a new figure is made when omitted.
     title : str, optional
-        Axes title; none is drawn when unset.
+        Axes title. ``None`` draws the default caption, "Sound-speed
+        profile"; ``''`` draws none.
     figsize : tuple, optional
         Size (inches) of the new figure, ``(5, 6)`` by default; unused when
         ``ax`` is given.
@@ -787,7 +795,7 @@ def plot_ssp(env_or_ssp, ax=None, *, depths=None, ranges=None,
     show_legend : bool, optional
         Force the legend on or off; ``None`` draws one when an artist is
         labelled.
-    **line_kwargs
+    **mpl_kw
         Matplotlib keywords for every line.
     """
     ssp = _ssp_to_draw(env_or_ssp, depths, ranges)
@@ -798,7 +806,7 @@ def plot_ssp(env_or_ssp, ax=None, *, depths=None, ranges=None,
     data = np.asarray(ssp.sound_speed, dtype=float)           # (n_depth, n_range)
 
     if ssp.is_range_dependent:
-        line_kwargs.setdefault('linewidth', 1.2)
+        mpl_kw.setdefault('linewidth', 1.2)
         ranges_km = m_to_km(np.asarray(ssp.ranges, dtype=float))
         if color is None:
             cmap = plt.get_cmap(SSP_RANGE_COLORMAP)
@@ -813,15 +821,16 @@ def plot_ssp(env_or_ssp, ax=None, *, depths=None, ranges=None,
             # Label the first column only: the label names the profile, and
             # repeating it per column would fill the legend with duplicates.
             ax.plot(data[:, j], depths, color=colours[j],
-                    label=label if j == 0 else None, **line_kwargs)
+                    label=label if j == 0 else None, **mpl_kw)
         if color is None:
             sm = ScalarMappable(cmap=cmap, norm=norm)
             sm.set_array([])
-            fig.colorbar(sm, ax=ax, label='Range (km)')
+            _axes_colorbar(fig, sm, ax=ax, label='Range (km)')
     else:
-        line_kwargs.setdefault('linewidth', 1.5)
-        ax.plot(data[:, 0], depths, color='C0' if color is None else color,
-                label=label, **line_kwargs)
+        mpl_kw.setdefault('linewidth', 1.5)
+        # color=None takes the axes' next colour, so overlaid profiles
+        # differ without one.
+        ax.plot(data[:, 0], depths, color=color, label=label, **mpl_kw)
 
     ax.set_xlabel('Sound speed (m/s)')
     # Speeds are 6-character labels ("1482.5"); five ticks is what the
@@ -830,8 +839,7 @@ def plot_ssp(env_or_ssp, ax=None, *, depths=None, ranges=None,
     ax.set_ylabel('Depth (m)')
     invert_yaxis_once(ax)                               # depth positive down
     ax.grid(True, alpha=0.3)
-    if title:
-        ax.set_title(title)
+    ax.set_title(_title_or(title, "Sound-speed profile"))
     # ``get_legend_handles_labels`` already drops matplotlib's '_'-prefixed
     # placeholder labels, so this is empty exactly when nothing was named.
     if show_legend or (show_legend is None
@@ -1072,7 +1080,7 @@ def plot_bottom_properties(env, *, properties=None, title: Optional[str] = None,
         if idx + ncols >= n:                       # bottom-most visible per col
             ax_p.set_xlabel("Range (km)")
             ax_p.tick_params(labelbottom=True)
-        cb = fig.colorbar(pcm, ax=ax_p, pad=0.015, fraction=0.05)
+        cb = _axes_colorbar(fig, pcm, ax=ax_p)
         cb.ax.tick_params(labelsize='small')
 
     invert_yaxis_once(axes_flat[0])                # shared → inverts all
@@ -1163,7 +1171,10 @@ def plot_absorption(coefficient, ax=None, *, frequencies=None, depths=None,
     depths : array_like, optional
         The depth axis (m) of a 2-D bare array; refused for a carrier.
     label : str, optional
-        Legend label of a 1-D curve; ``None`` is the carrier's model name.
+        Legend label of a 1-D curve; ``None`` is the law's name
+        (``'Thorp'``, ``'Francois-Garrison'`` for the carrier's model id
+        ``'thorp'``, ``'francois_garrison'``), a measured table's own model
+        name as it is.
     title : str, optional
         Axes title. ``None`` draws the default caption; ``''`` draws none.
     figsize : tuple, optional
@@ -1198,15 +1209,24 @@ def plot_absorption(coefficient, ax=None, *, frequencies=None, depths=None,
     fig, ax = fig_ax(ax, figsize)
     if coefficient.is_depth_dependent:
         depths = np.asarray(coefficient.depths, dtype=float)
-        mesh = ax.pcolormesh(freqs, depths, values, shading='nearest',
-                             **mpl_kw)
+        if np.all(freqs > 0.0):
+            # Cells centred on their frequency on the log axis.
+            mesh = ax.pcolormesh(_log_cell_edges(freqs),
+                                 _cell_edges(depths, 0.5), values,
+                                 shading='flat', **mpl_kw)
+        else:
+            # A log axis has no place for a frequency at or below zero, and
+            # leaves its cells out, as the curve view leaves out its points.
+            mesh = ax.pcolormesh(freqs, depths, values, shading='nearest',
+                                 **mpl_kw)
         ax.set_xscale('log')
         invert_yaxis_once(ax)
         ax.set_ylabel("Depth (m)")
         if show_colorbar:
-            fig.colorbar(mesh, ax=ax, label=value_label)
+            _axes_colorbar(fig, mesh, ax=ax, label=value_label)
     else:
-        name = label or coefficient.model
+        name = label or _ABSORPTION_LAW_NAMES.get(coefficient.model,
+                                                  coefficient.model)
         ax.loglog(freqs, values, label=name, **mpl_kw)
         ax.set_ylabel(value_label)
         ax.grid(which="both", alpha=0.3)
@@ -1217,6 +1237,13 @@ def plot_absorption(coefficient, ax=None, *, frequencies=None, depths=None,
     _draw_credit(fig, _credit_attributions(True, carrier=coefficient))
     return fig, ax
 
+
+#: The legend name of each absorption law by the model id its carrier
+#: records (``AbsorptionCoefficient.model``, which a file brings back as
+#: text); any other id (a measured table's own) is shown as it is.
+_ABSORPTION_LAW_NAMES = {'thorp': 'Thorp',
+                         'francois_garrison': 'Francois-Garrison',
+                         'biological': 'Biological', 'constant': 'Constant'}
 
 #: What a range-profile carrier declares for :func:`plot_range_profile`.
 _RANGE_PROFILE_DECLARATIONS = ('_values', '_VALUE_LABEL', '_VALUE_UNIT',
@@ -1275,7 +1302,6 @@ def plot_range_profile(profile, ax=None, *, title=None, figsize=(10, 4),
     if axis_down:
         invert_yaxis_once(ax)
     ax.set_title(title if title is not None
-                 else f"{type(profile).__name__} profile",
-                 fontweight='bold', fontsize='large')
+                 else f"{type(profile).__name__} profile")
     _draw_credit(fig, _credit_attributions(True, carrier=profile))
     return fig, ax

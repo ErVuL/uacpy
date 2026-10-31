@@ -24,6 +24,23 @@ def _cell_edges(coord, half):
     return np.concatenate(([2 * c[0] - mid[0]], mid, [2 * c[-1] - mid[-1]]))
 
 
+#: Half-width, in decades, of the cell a single frequency is drawn over on a
+#: log axis: its decidecade band, ``f·10^(±1/20)`` (IEC 61260-1:2014 base-10
+#: band edges, as :func:`uacpy.acoustic_signal.decidecade_bands`).
+_SINGLE_LOG_CELL_HALF_DECADES = 0.05
+
+
+def _log_cell_edges(coord):
+    """Cell edges for a positive, centre-sampled axis drawn on a log scale:
+    :func:`_cell_edges` of ``log10(coord)``, so the interior edges are the
+    geometric midpoints ``√(c_i·c_{i+1})`` and each cell is centred on its
+    sample on the log axis. Linear midpoints put the first edge of a wide
+    ladder at or below zero (1, 10, 50 kHz: -3.5 kHz), where a log axis
+    cannot place it."""
+    c = np.asarray(coord, dtype=float)
+    return 10.0 ** _cell_edges(np.log10(c), _SINGLE_LOG_CELL_HALF_DECADES)
+
+
 def _cell_edge_extent(x: np.ndarray, y: np.ndarray):
     """Edge-aligned ``imshow`` extent for centre-sampled ``x``/``y`` axes.
 

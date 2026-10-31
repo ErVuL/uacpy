@@ -8,7 +8,7 @@
     "bottom_layers": "halfspace",
     "bottom_range": "median",
     "elastic": "fluid",
-    "ssp": "r0",
+    "ssp": "mean",
     "surface": "r0"
    },
    "default_run_mode": "COHERENT_TL",
@@ -81,6 +81,12 @@
     ],
     "none_receiver_modes": [],
     "pads_pulse_to_output_duration": true,
+    "prt_line_notes": [
+     [
+      "Receiver below or too near the bottom bdry has been moved up",
+      " [uacpy returns NaN at receivers below the deck's bottom boundary (the deepest interface it carries), not the moved receiver's field]"
+     ]
+    ],
     "python_stacked_modes": [
      "EIGENRAYS"
     ],
@@ -94,6 +100,7 @@
      "RAYS",
      "SEMICOHERENT_TL"
     ],
+    "surface_at_first_ssp_depth": true,
     "time_series_ignores_frequencies": "synthesises p(t) by delay-and-sum from a single arrivals run at fc"
    }
   }
@@ -107,7 +114,7 @@
     "bottom_layers": "halfspace",
     "bottom_range": "median",
     "elastic": "fluid",
-    "ssp": "r0",
+    "ssp": "mean",
     "surface": "r0"
    },
    "default_run_mode": "REFLECTION",
@@ -162,6 +169,7 @@
      "REFLECTION"
     ],
     "pads_pulse_to_output_duration": true,
+    "prt_line_notes": [],
     "python_stacked_modes": [],
     "receivers_reach_sediment": false,
     "single_frequency_modes": [
@@ -174,6 +182,7 @@
      "REFLECTION",
      "SEMICOHERENT_TL"
     ],
+    "surface_at_first_ssp_depth": false,
     "time_series_ignores_frequencies": null
    }
   }
@@ -187,7 +196,7 @@
     "bottom_layers": "halfspace",
     "bottom_range": "median",
     "elastic": "fluid",
-    "ssp": "r0",
+    "ssp": "mean",
     "surface": "r0"
    },
    "default_run_mode": "COHERENT_TL",
@@ -262,6 +271,16 @@
      "MODES"
     ],
     "pads_pulse_to_output_duration": true,
+    "prt_line_notes": [
+     [
+      "Receiver below or too near the bottom bdry has been moved up",
+      " [uacpy returns NaN at receivers below the deck's bottom boundary (the deepest interface it carries), not the moved receiver's field]"
+     ],
+     [
+      "Inverse iteration failed to converge",
+      " [the binary zeroes this mode's shape and keeps its root, so the mode adds nothing to the field; docs/models/kraken.md \u00a77]"
+     ]
+    ],
     "python_stacked_modes": [],
     "receivers_reach_sediment": true,
     "single_frequency_modes": [
@@ -273,6 +292,7 @@
      "RAYS",
      "SEMICOHERENT_TL"
     ],
+    "surface_at_first_ssp_depth": true,
     "time_series_ignores_frequencies": null
    }
   }
@@ -313,9 +333,7 @@
    ]
   },
   "spec": {
-   "collapse": {
-    "ssp": "mean"
-   },
+   "collapse": {},
    "modes": [
     "COVARIANCE",
     "REPLICA"
@@ -341,6 +359,7 @@
     "native_multi_depth_modes": [],
     "none_receiver_modes": [],
     "pads_pulse_to_output_duration": true,
+    "prt_line_notes": [],
     "python_stacked_modes": [],
     "receivers_reach_sediment": true,
     "single_frequency_modes": [
@@ -352,6 +371,7 @@
      "RAYS",
      "SEMICOHERENT_TL"
     ],
+    "surface_at_first_ssp_depth": true,
     "time_series_ignores_frequencies": null
    }
   }
@@ -394,9 +414,7 @@
    ]
   },
   "spec": {
-   "collapse": {
-    "ssp": "mean"
-   },
+   "collapse": {},
    "modes": [
     "COHERENT_TL",
     "BROADBAND",
@@ -423,6 +441,7 @@
     "native_multi_depth_modes": [],
     "none_receiver_modes": [],
     "pads_pulse_to_output_duration": true,
+    "prt_line_notes": [],
     "python_stacked_modes": [],
     "receivers_reach_sediment": true,
     "single_frequency_modes": [
@@ -434,6 +453,7 @@
      "RAYS",
      "SEMICOHERENT_TL"
     ],
+    "surface_at_first_ssp_depth": true,
     "time_series_ignores_frequencies": null
    }
   }
@@ -447,7 +467,7 @@
     "bottom_layers": "halfspace",
     "bottom_range": "median",
     "elastic": "fluid",
-    "ssp": "r0",
+    "ssp": "mean",
     "surface": "r0"
    },
    "default_run_mode": "REFLECTION",
@@ -503,6 +523,7 @@
      "REFLECTION"
     ],
     "pads_pulse_to_output_duration": true,
+    "prt_line_notes": [],
     "python_stacked_modes": [],
     "receivers_reach_sediment": true,
     "single_frequency_modes": [
@@ -514,6 +535,7 @@
      "RAYS",
      "SEMICOHERENT_TL"
     ],
+    "surface_at_first_ssp_depth": false,
     "time_series_ignores_frequencies": null
    }
   }
@@ -555,9 +577,7 @@
    ]
   },
   "spec": {
-   "collapse": {
-    "ssp": "mean"
-   },
+   "collapse": {},
    "modes": [
     "REVERBERATION",
     "COVARIANCE"
@@ -584,6 +604,7 @@
     "native_multi_depth_modes": [],
     "none_receiver_modes": [],
     "pads_pulse_to_output_duration": true,
+    "prt_line_notes": [],
     "python_stacked_modes": [],
     "receivers_reach_sediment": true,
     "single_frequency_modes": [
@@ -595,6 +616,7 @@
      "RAYS",
      "SEMICOHERENT_TL"
     ],
+    "surface_at_first_ssp_depth": true,
     "time_series_ignores_frequencies": null
    }
   }
@@ -636,9 +658,7 @@
    ]
   },
   "spec": {
-   "collapse": {
-    "ssp": "mean"
-   },
+   "collapse": {},
    "modes": [
     "BROADBAND",
     "TIME_SERIES"
@@ -664,6 +684,7 @@
     "native_multi_depth_modes": [],
     "none_receiver_modes": [],
     "pads_pulse_to_output_duration": true,
+    "prt_line_notes": [],
     "python_stacked_modes": [],
     "receivers_reach_sediment": true,
     "single_frequency_modes": [
@@ -675,6 +696,7 @@
      "RAYS",
      "SEMICOHERENT_TL"
     ],
+    "surface_at_first_ssp_depth": true,
     "time_series_ignores_frequencies": null
    }
   }
@@ -715,9 +737,7 @@
    ]
   },
   "spec": {
-   "collapse": {
-    "ssp": "mean"
-   },
+   "collapse": {},
    "modes": [
     "COHERENT_TL"
    ],
@@ -743,6 +763,7 @@
     "native_multi_depth_modes": [],
     "none_receiver_modes": [],
     "pads_pulse_to_output_duration": true,
+    "prt_line_notes": [],
     "python_stacked_modes": [],
     "receivers_reach_sediment": true,
     "single_frequency_modes": [
@@ -754,6 +775,7 @@
      "RAYS",
      "SEMICOHERENT_TL"
     ],
+    "surface_at_first_ssp_depth": true,
     "time_series_ignores_frequencies": null
    }
   }
@@ -767,7 +789,7 @@
     "bottom_layers": "halfspace",
     "bottom_range": "median",
     "elastic": "fluid",
-    "ssp": "r0",
+    "ssp": "mean",
     "surface": "r0"
    },
    "default_run_mode": "COHERENT_TL",
@@ -824,6 +846,7 @@
     "native_multi_depth_modes": [],
     "none_receiver_modes": [],
     "pads_pulse_to_output_duration": true,
+    "prt_line_notes": [],
     "python_stacked_modes": [],
     "receivers_reach_sediment": true,
     "single_frequency_modes": [
@@ -835,6 +858,7 @@
      "RAYS",
      "SEMICOHERENT_TL"
     ],
+    "surface_at_first_ssp_depth": false,
     "time_series_ignores_frequencies": null
    }
   }
@@ -878,9 +902,7 @@
    ]
   },
   "spec": {
-   "collapse": {
-    "ssp": "mean"
-   },
+   "collapse": {},
    "modes": [
     "COHERENT_TL",
     "BROADBAND",
@@ -910,6 +932,12 @@
     ],
     "none_receiver_modes": [],
     "pads_pulse_to_output_duration": true,
+    "prt_line_notes": [
+     [
+      "Receiver below or too near the bottom bdry has been moved up",
+      " [uacpy returns NaN at receivers below the deck's bottom boundary (the deepest interface it carries), not the moved receiver's field]"
+     ]
+    ],
     "python_stacked_modes": [],
     "receivers_reach_sediment": true,
     "single_frequency_modes": [
@@ -921,6 +949,7 @@
      "RAYS",
      "SEMICOHERENT_TL"
     ],
+    "surface_at_first_ssp_depth": true,
     "time_series_ignores_frequencies": null
    }
   }
@@ -960,9 +989,7 @@
    ]
   },
   "spec": {
-   "collapse": {
-    "ssp": "mean"
-   },
+   "collapse": {},
    "modes": [
     "TIME_SERIES"
    ],
@@ -981,6 +1008,12 @@
     "native_multi_depth_modes": [],
     "none_receiver_modes": [],
     "pads_pulse_to_output_duration": false,
+    "prt_line_notes": [
+     [
+      "Receiver below or too near the bottom bdry has been moved up",
+      " [uacpy returns NaN at receivers below the deck's bottom boundary (the deepest interface it carries), not the moved receiver's field]"
+     ]
+    ],
     "python_stacked_modes": [],
     "receivers_reach_sediment": true,
     "single_frequency_modes": [
@@ -992,6 +1025,7 @@
      "RAYS",
      "SEMICOHERENT_TL"
     ],
+    "surface_at_first_ssp_depth": true,
     "time_series_ignores_frequencies": null
    }
   }

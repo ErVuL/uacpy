@@ -187,6 +187,15 @@ class TestMetrics:
                            match='ber_theory: unsupported scheme'):
             comms.ber_theory(scheme, 8.0)
 
+    @pytest.mark.parametrize("scheme", [4, None, ("qpsk",)])
+    def test_ber_theory_refuses_a_scheme_that_is_no_name(self, scheme):
+        """A non-string scheme is refused typed, naming the valid names,
+        not by a bare AttributeError from ``.lower()``."""
+        with pytest.raises(ConfigurationError,
+                           match=r"ber_theory: scheme must be a scheme name;"
+                                 r".*valid: .*qpsk"):
+            comms.ber_theory(scheme, 8.0)
+
     def test_evm_rejects_empty_input_like_its_siblings(self):
         """bit_error_rate/symbol_error_rate raise on empty input; evm must not
         silently return nan."""
@@ -2187,8 +2196,8 @@ class TestBerSweepReturnsACurve:
 @pytest.mark.parametrize('oversample', [0, 2.7, '4'])
 def test_the_ofdm_passband_refuses_an_oversample_that_is_not_a_count(
         oversample):
-    """``oversample`` is a whole interpolation factor: 0 divided by zero in
-    the band check and 2.7 ran at 2 under ``int()``."""
+    """``oversample`` is a whole interpolation factor, at least 1: 0 would
+    divide by zero in the band check, and ``int()`` would run 2.7 as 2."""
     tx = comms.OFDMTransmitter('qpsk', 64, 16)
     rx = comms.OFDMReceiver('qpsk', 64, 16)
     for call, who in (
@@ -2201,6 +2210,15 @@ def test_the_ofdm_passband_refuses_an_oversample_that_is_not_a_count(
         with pytest.raises(ConfigurationError,
                            match=rf"^{who}: oversample must be a whole number"):
             call()
+
+
+def test_the_ofdm_passband_band_refusal_names_the_method():
+    """Both refusals of ``to_passband`` name it the same way."""
+    tx = comms.OFDMTransmitter('qpsk', 64, 16)
+    with pytest.raises(ConfigurationError,
+                       match=r"^OFDMTransmitter\.to_passband: OFDM band"):
+        tx.to_passband(np.ones(80, complex), sample_rate=48000.0, fc=1000.0,
+                       oversample=4)
 
 
 @pytest.mark.parametrize('make', [

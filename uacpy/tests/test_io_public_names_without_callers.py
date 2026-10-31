@@ -657,13 +657,24 @@ class TestAsciiModeFile:
     def test_read_modes_refuses_a_profile_a_moa_does_not_hold(self, tmp_path):
         """A ``.moa`` holds one profile: ``profile=2`` is refused rather than
         ignored, and the default reads the file, its one frequency whatever
-        ``frequency=`` asks (the closest, as on a one-frequency ``.mod``)."""
+        ``frequency=`` asks (the closest, as on a one-frequency ``.mod``),
+        with the same FallbackWarning the ``.mod`` path gives when the file
+        holds none at the frequency asked; the frequency it holds is
+        silent."""
+        import warnings
+        from uacpy.core.exceptions import FallbackWarning
         from uacpy.io import read_modes
         path = _write_lines(tmp_path / 'p.moa', self.DECK)
         with pytest.raises(ConfigurationError, match='holds one profile'):
             read_modes(path, profile=2)
-        got = read_modes(path, frequency=200.0)
+        with pytest.warns(FallbackWarning,
+                          match='holds no record at 200 Hz; the closest, '
+                                '100 Hz, is read'):
+            got = read_modes(path, frequency=200.0)
         assert float(np.atleast_1d(got.frequencies)[0]) == 100.0
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', FallbackWarning)
+            read_modes(path, frequency=100.0)
 
     def test_m_counts_the_modes_returned(self, tmp_path):
         """``M`` means ``len(k)`` in both readers, so a ``modes=`` subset does

@@ -134,6 +134,11 @@ def ber_theory(scheme, ebn0_dB):
     ebn0_dB : float or array_like
         Energy per bit over the noise density, in dB.
     """
+    valid = (*SCHEMES, "dpsk2", "bfsk")
+    if not isinstance(scheme, str):
+        raise ConfigurationError(
+            f"ber_theory: scheme must be a scheme name; got "
+            f"{type(scheme).__name__} {scheme!r}; valid: {', '.join(valid)}.")
     ebn0 = 10.0 ** (np.asarray(ebn0_dB, dtype=float) / 10.0)
     s = scheme.lower()
     if s in ("bpsk", "qpsk"):
@@ -149,7 +154,6 @@ def ber_theory(scheme, ebn0_dB):
             return (2.0 / k) * _q(np.sqrt(2.0 * k * ebn0) * np.sin(np.pi / M))
         c = 4.0 / k * (1.0 - 1.0 / np.sqrt(M))
         return c * _q(np.sqrt(3.0 * k / (M - 1.0) * ebn0))
-    valid = (*SCHEMES, "dpsk2", "bfsk")
     raise ConfigurationError(
         f"ber_theory: unsupported scheme {scheme!r}; valid: {', '.join(valid)}.")
 

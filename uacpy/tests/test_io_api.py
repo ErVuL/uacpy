@@ -103,6 +103,59 @@ def test_every_io_reader_and_writer_names_its_file_filepath():
     assert not offenders
 
 
+#: Every public reader with one conventional extension, and that extension.
+#: The readers of fixed file names (tl.line, tl.grid, pcomplex.bin,
+#: psif.dat), of two kinds of file (read_boundary_3d: .bty or .ati;
+#: OASR's .rco or .trc) and read_oast_tl (a .plt/.plp pair by base name)
+#: have none.
+_READER_SUFFIXES = [
+    ('read_shd_file', '.shd'), ('read_shd_bin', '.shd'),
+    ('read_shd_asc', '.asc'),
+    ('read_arr_file', '.arr'), ('read_ray_file', '.ray'),
+    ('read_prt', '.prt'), ('read_ssp_2d', '.ssp'), ('read_ssp_3d', '.ssp'),
+    ('read_flp', '.flp'), ('read_flp3d', '.flp'), ('read_rts_file', '.rts'),
+    ('read_grn_file', '.grn'), ('read_env', '.env'), ('read_modes', '.mod'),
+    ('read_bathymetry', '.bty'), ('read_altimetry', '.ati'),
+    ('read_reflection_coefficient', '.brc'),
+    ('read_source_beam_pattern', '.sbp'), ('read_oasp_trf', '.trf'),
+    ('read_oases_rhs_header', '.rhs'), ('read_oasn_covariance', '.xsm'),
+    ('read_oasn_replicas', '.rpo'), ('read_wav', '.wav'),
+    ('read_wav_info', '.wav'), ('read_wav_metadata', '.wav'),
+]
+
+
+@pytest.mark.parametrize('name, suffix', _READER_SUFFIXES)
+def test_every_reader_resolves_a_path_by_one_suffix_rule(tmp_path, name,
+                                                         suffix):
+    """A path with no suffix that names no file is read with the reader's
+    suffix appended; a file that exists is read as named, even with no
+    suffix (never shadowed by a sibling); a missing path with a suffix is
+    reported as named. The files hold no valid record, so which file was
+    opened shows in the error: any but MissingFileError means it was
+    found."""
+    import uacpy.io
+    from uacpy.core.exceptions import MissingFileError
+    reader = getattr(uacpy.io, name)
+    extra = {'receiver_depths': [10.0]} if name == 'read_oasp_trf' else {}
+
+    def opened(path):
+        try:
+            reader(path, **extra)
+        except MissingFileError:
+            return False
+        except Exception:
+            return True
+        return True
+
+    (tmp_path / f'root{suffix}').write_bytes(b'not a valid record\n')
+    assert opened(tmp_path / 'root')
+    (tmp_path / 'bare').write_bytes(b'not a valid record\n')
+    assert opened(tmp_path / 'bare')
+    assert not opened(tmp_path / 'missing')
+    with pytest.raises(MissingFileError, match=f'other\\{suffix}'):
+        reader(tmp_path / f'other{suffix}', **extra)
+
+
 def test_no_io_reader_takes_a_logging_switch():
     """A reader returns its record, which states what was read; none takes
     ``verbose=`` (the models and writers keep theirs: they narrate a

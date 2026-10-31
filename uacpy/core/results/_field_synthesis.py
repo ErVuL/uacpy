@@ -145,11 +145,12 @@ def _record_placement(tf: "Field", ranges: np.ndarray, record_s: float,
     return np.full(ranges.size, t_start), t_start, None
 
 
-def _check_range_span(tf: "Field", ranges: np.ndarray, time_vec: np.ndarray,
+def _check_range_span(tf: "Field", ranges: np.ndarray, record: float,
                       who: str, *, reduced_call: str,
                       fold_report: Optional[dict] = None) -> None:
-    """Warn when one shared record is shorter than the travel time across
-    the receiver range span.
+    """Warn when one shared record — ``record`` (s), one period ``1/Δf`` of
+    the inverse FFT — is shorter than the travel time across the receiver
+    range span.
 
     All cells share one time window anchored at the nearest range; arrivals
     for ranges further out than the window can hold wrap back into early
@@ -157,7 +158,7 @@ def _check_range_span(tf: "Field", ranges: np.ndarray, time_vec: np.ndarray,
     silently. ``reduced_call`` is the caller's own call that gives each range
     its own record; ``fold_report`` collects the finding (``'range_span'``:
     the span in m and s, the record in s) instead of warning it."""
-    if ranges.size < 2 or time_vec.size < 2:
+    if ranges.size < 2:
         return
     # The water speed the producer stated (Bellhop's surface speed), else
     # the slowest speed of the waveguide the run resolved, which spreads the
@@ -168,7 +169,7 @@ def _check_range_span(tf: "Field", ranges: np.ndarray, time_vec: np.ndarray,
                or DEFAULT_SOUND_SPEED)
     span_m = float(ranges.max() - ranges.min())
     span_s = span_m / c0
-    window_s = float(time_vec[-1] - time_vec[0])
+    window_s = float(record)
     if span_s <= window_s:
         return
     if fold_report is not None:
@@ -269,7 +270,7 @@ def _synthesize_time_series(
 
     if placement_checks and reduction_speed is None:
         _check_range_span(
-            tf, ranges, time_vec, who, fold_report=fold_report,
+            tf, ranges, 1.0 / df, who, fold_report=fold_report,
             reduced_call="Field.synthesize_time_series(..., "
                          "t_start='reduced') on a BROADBAND result")
 
@@ -342,7 +343,7 @@ def _impulse_response(
     time_vec = origin + np.arange(plan.n_samples) / fs
     if reduction_speed is None:
         _check_range_span(
-            tf, ranges, time_vec, who,
+            tf, ranges, 1.0 / plan.df, who,
             reduced_call="Field.impulse_response(..., t_start='reduced'), "
                          "its default")
     id_kwargs = tf.id_kwargs()

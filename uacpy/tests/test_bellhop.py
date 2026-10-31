@@ -4991,6 +4991,19 @@ class TestTheBounceRouteWarnsOfWhatIsModelled:
         assert not any('Bounce does not support sea-surface altimetry' in m
                        for m in said), said
 
+    def test_a_profile_sample_between_the_crests_routes_too(self):
+        """A sample at -0.5 m under crests 1 m above 0 m: BOUNCE's view
+        drops the altimetry and keeps the profile (its deck reads the
+        seafloor speed only), and the route's settings build on both."""
+        from uacpy.models.bellhop._bounce_route import bounce_view
+        env = _layered_env(altimetry=[(0.0, 0.0), (1000.0, 1.0),
+                                      (2000.0, 0.0)])
+        env.ssp = [(-0.5, 1500.0), (100.0, 1500.0)]
+        view = bounce_view(env)
+        assert view.altimetry is None and view.ssp.depths[0] == -0.5
+        self._messages(env)
+        assert env.ssp.depths[0] == -0.5
+
     def test_a_collapsed_bathymetry_is_said_to_concern_the_table(self):
         from uacpy.core.bottom import Bottom
         env = Environment(

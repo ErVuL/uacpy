@@ -25,6 +25,7 @@ from uacpy.core._grid import nearest_index_on_axis
 from uacpy.core._repr import axis, build
 from uacpy.core._validate import (
     require_non_negative, require_real_array, require_strictly_increasing,
+    require_whole_index,
 )
 from uacpy.core.collapse import RANGE_COLLAPSE_METHODS, _method_list
 from uacpy.core._provenance import dedupe_provenance
@@ -81,6 +82,10 @@ class Surface(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
     nodes: List[BoundaryProperties]
     ranges: Optional[np.ndarray] = None
+
+    #: ``to_xarray`` also writes the table as NetCDF variables
+    #: (:meth:`~uacpy.core._export.CarrierExport._table_variables`).
+    _TABLE_VARIABLES = True
 
     def __post_init__(self):
         self.nodes = list(self.nodes)
@@ -233,7 +238,7 @@ class Surface(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         range : int
             Node index.
         """
-        i = int(range)
+        i = require_whole_index(range, 'Surface.isel', 'range')
         n = len(self.nodes)
         if not -n <= i < n:
             raise IndexError(

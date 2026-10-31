@@ -488,8 +488,8 @@ class TestAMultiFrequencyModeFileNeedsAFrequency:
             read_modes(str(mod), frequency=150.0)
         with pytest.warns(FallbackWarning,
                           match=r"no record at 120 Hz; the closest, 100 Hz, "
-                                r"is read \(the file's frequencies: 50, 100, "
-                                r"150 Hz\)"):
+                                r"is read \(the file holds 3 frequencies, "
+                                r"50-150 Hz\)"):
             got = read_modes(str(mod), frequency=120.0)
         assert got.frequencies.tolist() == [pytest.approx(100.0)]
 

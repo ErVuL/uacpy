@@ -190,6 +190,22 @@ def test_fetch_wind_auto_with_neither_source_raises(monkeypatch):
         wind_live.fetch_wind((50.0, 0.0), date='2020-07-15', source='auto')
 
 
+def test_an_unreachable_nbs_server_is_asked_once(monkeypatch):
+    """Every wind variable is its own request: a server that cannot be
+    reached at all ends the search at the first, with the transport's own
+    reason, instead of one retry line per variable name."""
+    from uacpy.data._http import ServiceUnreachableError
+    asked = []
+
+    def unreachable(url, **kw):
+        asked.append(url)
+        raise ServiceUnreachableError("Could not reach coastwatch: timed out.")
+    monkeypatch.setattr(wind_live, 'http_get', unreachable)
+    with pytest.raises(ServiceUnreachableError, match='Could not reach'):
+        wind_live.fetch_wind((50.0, 0.0), date='2020-01-01')
+    assert len(asked) == 1
+
+
 def test_fetch_wind_land_raises(monkeypatch):
     monkeypatch.setattr(wind_live, 'http_get',
                         _nbs_server({'u_wind': 'NaN', 'v_wind': 'NaN'}))

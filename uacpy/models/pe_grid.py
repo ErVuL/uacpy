@@ -674,7 +674,7 @@ def optimize_grid(
     alpha : float
         Vertical-FD scheme parameter. ``0.0`` = standard second-order
         tridiagonal (rams0.5 / ramsurf1.5). ``1/12`` = 4th-order Numerov
-        (Lytaev's enhancement, not currently used by the Collins binaries).
+        (Lytaev's enhancement, which no Collins binary marches).
     tau_cache : dict, optional
         Memo for the per-step error τ(Δx, Δz), shareable across calls. τ is
         a property of the grid and the medium; ``eps`` is only the threshold
@@ -975,12 +975,11 @@ def rotated_growth_floor(xi, k0: float, n_pade: int,
     """The part of :func:`rotated_cn_growth` no range step removes: the
     per-metre amplification ``−k0·Im s(ξ)`` (Np/m) of the rotated square
     root ``s(ξ)`` itself, which is what the Crank-Nicolson step converges
-    to as ``dr → 0``. At θ = 45° it peaks just above cutoff, at 3.7e-4
-    Np/m per kHz with np = 6 (ξ ≈ −0.89) and 2.3e-4 with np = 8
-    (ξ ≈ −0.93) — a
-    rotation that maps the steepest propagating components slightly into
-    the lower half-plane — and it falls below 1e-6 Np/m per kHz at
-    θ ≤ 20°.
+    to as ``dr → 0``. It scales with ``k0 = 2πf/c0``; at 1 kHz and
+    c0 = 1500 m/s, θ = 45°, it peaks just above cutoff at 3.9e-4 Np/m with
+    np = 6 (ξ ≈ −0.89) and 2.4e-4 with np = 8 (ξ ≈ −0.93) — a rotation that
+    maps the steepest propagating components slightly into the lower
+    half-plane — and it stays below 1e-6 Np/m at θ ≤ 20° (2.8e-7 at 20°).
 
     Parameters
     ----------

@@ -13,7 +13,8 @@ from uacpy.core.results import Field
 from uacpy.core.results._superposition import split_source_depths
 from uacpy.visualization.style import LINEAR_VIEW_COLORMAP
 from uacpy.visualization.plots._credits import _draw_result_credit
-from uacpy.visualization.plots._figure import _grid_figure, typed_plot_error
+from uacpy.visualization.plots._figure import (_axes_colorbar, _grid_figure,
+                                               typed_plot_error)
 from uacpy.visualization.plots._grids import (_depth_range_heatmap,
                                               _painted_x_span)
 from uacpy.visualization.plots._overlays import (DEPTH_AXIS_HEADROOM,
@@ -239,7 +240,7 @@ def animate_field(
         zorder=1,
     )
     if show_colorbar:
-        cbar = fig.colorbar(im, ax=ax, pad=0.02)
+        cbar = _axes_colorbar(fig, im, ax=ax)
         cbar.set_label(_time_trace_label(field))
 
     ax.set_xlabel('Range (km)')

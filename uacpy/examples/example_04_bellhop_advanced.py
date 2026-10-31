@@ -16,7 +16,8 @@ beam_width_type=, beam_curvature=, eps_multiplier=, r_loop=, n_image=, ib_win=)
 · Source(source_type='line') · Source(beam_pattern=) ·
 Source.plot_beam_pattern · multi-depth Source → one Field over source_depth ·
 Field.superpose(weights=) ·
-RunMode.RAYS · Rays.plot(color_by=) · uacpy.Thorp · Bottom.from_halfspaces ·
+RunMode.RAYS · Rays.plot (rays coloured by bounces) · uacpy.Thorp ·
+Bottom.from_halfspaces ·
 plot_field(source=) · plot.shared_colorbar
 """
 
@@ -147,7 +148,7 @@ fig.savefig(OUT / 'example_04_source_comparison.png', dpi=150,
             bbox_inches='tight')
 plt.close(fig)
 
-fig, ax = rays.plot(env=env, color_by="bounces")
+fig, ax = rays.plot(env=env)
 ax.set_title("Ray trace with beam shift\nRunType: 'Rg RR S' — "
              "rays coloured by bounce type")
 fig.savefig(OUT / 'example_04_rays.png', dpi=150, bbox_inches='tight')

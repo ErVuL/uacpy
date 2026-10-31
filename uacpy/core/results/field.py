@@ -8,7 +8,8 @@ import numpy as np
 from typing import Optional, Dict, Any, List, Tuple, Union
 
 from uacpy.core._validate import (
-    UNIFORM_STEP_RTOL, require_finite, reject_complex, steps_are_uniform,
+    UNIFORM_STEP_RTOL, location_follows_transect, require_finite,
+    reject_complex, steps_are_uniform,
 )
 from uacpy.core._weighting_inputs import (
     warn_in_air_group_in_water, warn_table_leaves_energy_out,
@@ -25,7 +26,7 @@ from uacpy.core.exceptions import (
 from uacpy.core._plotting import plotter
 from uacpy.core._grid import (INTERP_METHODS, coarse_axes, nearest_index_on_axis,
                               collapse_axis, finite_scalar_label,
-                              _resample_depth_range)
+                              quarter_wavelength, _resample_depth_range)
 from uacpy.core.bathymetry import mask_below_seafloor
 from uacpy.core.environment import Bathymetry, Environment
 from uacpy.core._warn_frames import USER_FRAME_SKIP
@@ -39,9 +40,10 @@ from uacpy.core.acoustics.levels import (
 )
 from uacpy.core.acoustics.weighting import frequency_weighting
 from uacpy.core.results import quantities as _quantities
-from uacpy.core._export import (_from_json, _to_json, units_attrs,
-                                encode_attrs, join_complex, read_only,
-                                require_extra)
+from uacpy.core._export import (GLOBAL_ATTRS_KEY, _from_json, _to_json,
+                                units_attrs, coordinate_attrs, encode_attrs,
+                                join_complex, read_only, require_extra,
+                                untagged_array)
 from uacpy.core.results._base import (Result, _integer_index,
                                      _window_pair, axis_match_tolerance,
                                      coordinate_axis)
@@ -73,6 +75,11 @@ def _weighting_label(weighting) -> str:
     name as given, ``'custom'`` for a function or a table."""
     return weighting if isinstance(weighting, str) else 'custom'
 
+
+#: The Field classes whose ``from_xarray`` has said, this process, that an
+#: array carrying neither a ``kind`` nor a ``units`` attribute was read with
+#: the constructor's defaults: the note is given once per process for each.
+_SAID_UNTAGGED_ARRAY: set = set()
 
 #: The ``backend`` :func:`uacpy.io.read_shd_file` stamps on the Field it
 #: reads: its values are the engine's own normalisation, which the model
@@ -501,7 +508,8 @@ class Field(Result):
         fields (``model``, ``backend``, ``source_depths``, ``frequencies``,
         ``phase_reference``, ``model_source``, ``run_mode``,
         ``source_level_dB``, ``source_weights``, ``metadata``,
-        ``run_settings``) and ``components``; everything not named carries
+        ``run_settings``, ``location``, ``transect``, ``date``,
+        ``data_sources``) and ``components``; everything not named carries
         over, :attr:`components` only while the quantity's ``kind`` is
         unchanged. The result
         is built by the constructor, so it passes every check a new Field
@@ -529,6 +537,11 @@ class Field(Result):
                 f"Field.replace: {unknown} name no field of a Field; the "
                 f"names are {sorted(allowed)}.")
         fields.update(changes)
+        # A location derived from the transect follows a new transect, as an
+        # Environment's does (location_follows_transect).
+        if ('transect' in changes and 'location' not in changes
+                and location_follows_transect(self.location, self.transect)):
+            fields['location'] = None
         # The same quantity keeps the results it was built from, as the same
         # objects; a derivation to another quantity starts without them.
         if 'components' not in changes and fields['kind'] == self.kind:
@@ -821,8 +834,10 @@ class Field(Result):
         series behind :meth:`sound_exposure_level` and
         :meth:`peak_sound_pressure_level`) puts the delay back
         first, so its record sits on the true time. ``None`` on any other
-        field. A copy: the field's own record cannot be edited through
-        it."""
+        field, a dB map derived from an advanced ``H(f)`` (:meth:`to_dB`, a
+        band-collapsing reducer, an incoherent :meth:`superpose`) included:
+        it holds no phase to put the delay back into. A copy: the field's
+        own record cannot be edited through it."""
         record = self._removed_delay
         return None if record is None else dict(record)
 
@@ -946,10 +961,20 @@ class Field(Result):
         )
 
     #: ``attrs`` keys :meth:`to_xarray` writes for the identity surface;
-    #: every other attr is read back into ``metadata``.
+    #: every other attr is read back into ``metadata``, ``long_name`` too
+    #: unless it is the one uacpy writes for the kind and unit
+    #: (:meth:`_own_long_name`).
     _XARRAY_IDENTITY_ATTRS = ('kind', 'units', 'unit', 'coherent',
                               'reference', 'reference_unit',
                               *Result._IDENTITY_ATTRS)
+
+    @staticmethod
+    def _own_long_name(kind, unit):
+        """The CF ``long_name`` uacpy writes for a ``(kind, unit)``
+        field (:class:`~uacpy.core.results.quantities.Quantity`'s
+        ``long_names``), ``None`` for a pairing that has none."""
+        quantity = _quantities.QUANTITIES.get(kind)
+        return None if quantity is None else quantity.long_names.get(unit)
 
     def to_xarray(self):
         """This field as an ``xarray.DataArray`` (optional extra
@@ -968,7 +993,10 @@ class Field(Result):
         ``', '``, of a result derived from several models); the settings the run
         used as the JSON record ``run_settings``, which reads back as
         :attr:`run_settings`, beside the one-line ``run_settings_summary``,
-        which reads back as metadata), the synthesis inputs (each stated member of
+        which reads back as metadata; the environment's ``location`` as
+        ``[lat, lon]``, ``transect`` as ``[lat0, lon0, lat1, lon1]``,
+        ``date`` as ISO text and ``data_sources`` as JSON, each when set),
+        the synthesis inputs (each stated member of
         :attr:`speeds`, the run settings' waveguide included, as
         ``speeds_<member>``, and ``synthesis_floor``), the derivation record
         under its own names (:attr:`band` as a real array named in
@@ -987,13 +1015,21 @@ class Field(Result):
         ``attrs['string_list_attrs']``. :meth:`from_xarray` restores all
         four. Any other entry (a dict, an array of more than one dimension)
         is left out, with a warning naming it. The DataArray's
-        ``name`` is the ``kind``, so ``to_dataset()`` works directly;
+        ``name`` says what its numbers are
+        (:meth:`~uacpy.core.results.quantities.Quantity.export_name`): a
+        ``pressure`` field is ``pressure`` in Pa, ``transmission_loss`` in
+        dB and ``received_spectrum`` in Pa·s, every other kind its own
+        name; ``attrs['kind']`` holds the kind. ``to_dataset()`` works
+        directly;
         :meth:`to_netcdf` writes complex data as real and imaginary parts
         any netCDF backend stores.
         """
         xr = require_extra('xarray', 'Field.to_xarray')
+        # Each coordinate with its CF units and, by name, the CF axis
+        # attributes (a depth axis: positive='down', axis='Z').
         coords = {name: (name, np.asarray(v),
-                         units_attrs(_quantities.coordinate_unit(name)))
+                         coordinate_attrs(name,
+                                          _quantities.coordinate_unit(name)))
                   for name, v in self.coords.items()}
         coords.update({name: (dim, np.asarray(values),
                               units_attrs(_quantities.coordinate_unit(name)))
@@ -1002,6 +1038,13 @@ class Field(Result):
                               units_attrs(_quantities.coordinate_unit(name)))
                        for name, v in self.pinned.items()})
         attrs = {'kind': self.kind, 'units': self.unit}
+        # CF's ``long_name``: what the numbers are, in words beside the
+        # variable name; a ``long_name`` of the metadata is the user's and
+        # is written instead.
+        quantity = _quantities.quantity(self.kind)
+        long_name = self._own_long_name(self.kind, self.unit)
+        if long_name is not None and 'long_name' not in (self.metadata or {}):
+            attrs['long_name'] = long_name
         for tag in ('coherent', 'reference', 'reference_unit'):
             if getattr(self, tag) is not None:
                 attrs[tag] = getattr(self, tag)
@@ -1030,11 +1073,15 @@ class Field(Result):
         if derivation['superposed_sources'] is not None:
             derivation['superposed_sources'] = json.dumps(
                 _to_json(derivation['superposed_sources']))
+        # The file's global attributes are the file's: to_netcdf writes
+        # them at the root.
         encode_attrs({**(self.metadata or {}), **source, **derivation},
                      attrs,
-                     skip=self._XARRAY_IDENTITY_ATTRS, who='Field.to_xarray')
+                     skip=(*self._XARRAY_IDENTITY_ATTRS, GLOBAL_ATTRS_KEY),
+                     who='Field.to_xarray')
         return xr.DataArray(np.asarray(self.data), coords=coords,
-                            dims=list(self.coords), name=self.kind,
+                            dims=list(self.coords),
+                            name=quantity.export_name(self.unit),
                             attrs=attrs)
 
     @classmethod
@@ -1071,6 +1118,7 @@ class Field(Result):
         """
         # A file's complex data, stored as real and imaginary parts.
         array = join_complex(array)
+        untagged = untagged_array(array)
         missing = [d for d in array.dims if d not in array.coords]
         if missing:
             raise ConfigurationError(
@@ -1087,6 +1135,10 @@ class Field(Result):
         identity = cls._identity_from_attrs(attrs,
                                             cls._XARRAY_IDENTITY_ATTRS)
         metadata = dict(identity.pop('metadata') or {})
+        # The long_name uacpy writes is passed over; any other is metadata.
+        if metadata.get('long_name') == cls._own_long_name(
+                attrs.get('kind'), attrs.get('units')):
+            metadata.pop('long_name', None)
         source = {tag: identity.pop(tag) for tag in cls._SOURCE_IDENTITY}
         named = {key[len('speeds_'):]: float(metadata.pop(key))
                  for key in list(metadata) if key.startswith('speeds_')}
@@ -1117,7 +1169,7 @@ class Field(Result):
                                np.asarray(identity[key], dtype=float),
                                coords[axis]))],
             coords=coords, pinned=pinned)
-        return cls(
+        field = cls(
             data=np.asarray(array.values), coords=coords,
             pinned=pinned or None, aux_coords=aux_coords or None,
             # CF's ``units``.
@@ -1131,6 +1183,21 @@ class Field(Result):
             **derivation,
             **identity, **source,
         )
+        if untagged and cls not in _SAID_UNTAGGED_ARRAY:
+            # A routine reading note: said once per process for each class.
+            _SAID_UNTAGGED_ARRAY.add(cls)
+            loss = (' (transmission loss)' if field.kind == 'pressure'
+                    and field.unit == 'dB' else '')
+            warnings.warn(
+                f"{cls.__name__}.from_xarray: the array carries neither a "
+                f"'kind' nor a 'units' attribute, so it is read with the "
+                f"constructor's defaults: {field.kind!r} in "
+                f"{field.unit!r}{loss}. Set da.attrs['kind'] and "
+                f"da.attrs['units'] (or build Field(data=..., coords=..., "
+                f"kind=..., unit=...)) to say what it holds. Said once per "
+                f"process.", FallbackWarning,
+                skip_file_prefixes=USER_FRAME_SKIP)
+        return field
 
     def __repr__(self) -> str:
         bits = [self.model or None,
@@ -1385,8 +1452,8 @@ class Field(Result):
     #: What a Field adds to ``to_dataframe``'s refusal (a Field is gridded):
     #: the route to a table of levels.
     _TABLE_HINT = (" For a table of levels (TL in dB), take the dB view "
-                   "first and name its column, which xarray otherwise names "
-                   "after the field's kind: "
+                   "first and name its column with its unit, which xarray "
+                   "otherwise names after the array (transmission_loss): "
                    "field.to_dB().to_xarray().to_dataframe(name='TL_dB').")
 
     #: The views :meth:`view` computes, by name.
@@ -2345,8 +2412,9 @@ class Field(Result):
         loss = np.asarray(self.dB, dtype=float)
         # SL - TL is received_level_dB's, which keeps a no-energy cell at
         # the level view of the marker rather than a finite SL - 600.
+        # A level map holds no phase, so no removed-delay record (as to_dB).
         return self.replace(data=_received_level_dB(sl, loss), kind='level',
-                            unit='dB', source_level_dB=sl)
+                            unit='dB', source_level_dB=sl, removed_delay=None)
 
     def superpose(self, weights=None, *, coherent: bool = True) -> "Field":
         """The field of the sources on the ``source_depth`` axis driven
@@ -2448,8 +2516,10 @@ class Field(Result):
         if self.unit == _RECEIVED_SPECTRUM_UNIT:
             raise ConfigurationError(_received_spectrum_refusal(
                 'Field.to_dB', 'a real-dB Field of it would read as one'))
+        # A dB map holds no phase, so no delay record of one: the
+        # syntheses that put a removed delay back take complex data.
         return self.replace(data=transmission_loss_dB(self.data), unit='dB',
-                            phase_reference=None)
+                            phase_reference=None, removed_delay=None)
 
     # ── (depth, range) operations ─────────────────────────────────────
 
@@ -2551,7 +2621,7 @@ class Field(Result):
                 f"level is wanted.",
                 NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
             return
-        quarter = DEFAULT_SOUND_SPEED / (4.0 * float(f_hi))
+        quarter = quarter_wavelength(f_hi)
         # |diff|: a descending axis is the same physical grid stored the other
         # way round, and ``eval`` walks it in reverse for the same values, so
         # the spacing it is judged by must not depend on the orientation.
@@ -3190,7 +3260,11 @@ class Field(Result):
             25 Hz-4 kHz axis pins 500 Hz, not the axis's 2 kHz midpoint,
             which is what a plotter would otherwise caption the map with),
             and the mean of the samples for a white source, which is the
-            band centre on the uniform axes these runs produce.
+            band centre on the uniform axes these runs produce. A
+            ``weighting`` does not move it: the pin is the source
+            spectrum's centroid, as on :meth:`sound_exposure_level` and
+            :meth:`peak_sound_pressure_level`, the weighting being recorded
+            in :attr:`weighting`.
             A cell no path reached (zero H at every bin) is the 600 dB
             no-energy marker (:data:`~uacpy.core.constants.NO_ENERGY_DB`);
             a ``NaN`` cell (no data) stays ``NaN``. The :attr:`no_mode_bins`
@@ -3253,6 +3327,11 @@ class Field(Result):
         # argument source_spectrum.
         weights = (None if source_spectrum is None else
                    np.abs(np.asarray(source_spectrum)).astype(float) ** 2)
+        # The pinned frequency is the source spectrum's centroid, the rule
+        # of every band-collapsing reducer (_waveform_centroid): a frequency
+        # weighting changes what is averaged, not which signal it is.
+        spectrum_weights = (np.ones(freqs.size, dtype=float) if weights is None
+                            else weights)
         if weighting is not None:
             weights = self._weighted_band(freqs, weights, weighting, who)
         # The weighted average and its dB step are
@@ -3266,18 +3345,16 @@ class Field(Result):
         loss = _broadband_loss(self._no_mode_bins_as_zero(who),
                                           weights, axis=axis, who=who,
                                           weights_name='source_spectrum')
-        if weights is None:
-            weights = np.ones(freqs.size, dtype=float)
         coords = {name: v for name, v in self.coords.items()
                   if name != 'frequency'}
-        # The WEIGHTED centroid, not the axis midpoint: a 500 Hz burst
-        # weighted onto a 25 Hz-4 kHz axis is a map of 500 Hz, and labelling
-        # it 2 kHz is the same defect Field.window's identity narrowing
-        # exists to prevent — a legal frequency, and the wrong one. Uniform
-        # weights still give the band centre.
-        result = self._collapse_band(loss, coords,
-                                     spectral_centroid(freqs, weights),
-                                     'pressure')
+        # The spectrum-weighted centroid, not the axis midpoint: a 500 Hz
+        # burst weighted onto a 25 Hz-4 kHz axis is a map of 500 Hz, and
+        # labelling it 2 kHz is the same defect Field.window's identity
+        # narrowing exists to prevent — a legal frequency, and the wrong
+        # one. Uniform weights still give the band centre.
+        result = self._collapse_band(
+            loss, coords, spectral_centroid(freqs, spectrum_weights),
+            'pressure')
         if weighting is None:
             return result
         return result.replace(weighting=_weighting_label(weighting))
@@ -4246,7 +4323,7 @@ class Field(Result):
             band=(float(band[0]), float(band[-1])),
             kind=kind, unit='dB',
             coherent=False if kind == 'pressure' else None,
-            phase_reference=None,
+            phase_reference=None, removed_delay=None,
             **_narrowed_identity({}, ['frequency'], coords=coords,
                                  pinned=pinned),
             **changes)

@@ -335,6 +335,22 @@ def test_environment_copernicus_ssp_prefers_bgc_ph(monkeypatch, tmp_path):
     assert 'copernicus_bgc' in [s.source.id for s in env.data_sources]
 
 
+def test_the_bgc_ph_record_states_its_point_and_date(monkeypatch, tmp_path):
+    """The BGC pH node is cited with the point and date asked for and the
+    node read, as every fetched axis is, not as a bare catalogue entry."""
+    import uacpy.data as data
+    monkeypatch.setenv('UACPY_DATA_CACHE', str(tmp_path / 'empty'))
+    _install_routing_toolbox(monkeypatch, bgc=_BGCStub([8.02, 7.95, 7.90]))
+    env = data.fetch_environment((30.0, -40.0), bathymetry=1000.0,
+                                 ssp_sources='copernicus', date='2020-06-15',
+                                 with_absorption=True)
+    bgc = [s for s in env.data_sources if s.source.id == 'copernicus_bgc']
+    assert len(bgc) == 1
+    assert bgc[0].requested_point == (30.0, -40.0)
+    assert bgc[0].requested_date == '2020-06-15'
+    assert bgc[0].point_kind == 'cell'
+
+
 @pytest.mark.parametrize('max_days, from_bgc', [(14, True), (13, False)])
 def test_environment_max_days_reaches_the_bgc_ph(monkeypatch, tmp_path,
                                                  max_days, from_bgc):

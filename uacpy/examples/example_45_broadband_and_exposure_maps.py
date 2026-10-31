@@ -45,7 +45,7 @@ receiver = uacpy.Receiver(depths=depths, ranges=ranges)
 # One broadband run, read as a CW map and as two band averages
 band = np.arange(800.0, 1201.0, 20.0)
 H = model.run(env, uacpy.Source(depths=SOURCE_DEPTH, frequencies=band),
-              receiver, run_mode=uacpy.RunMode.BROADBAND, frequencies=band)
+              receiver, run_mode=uacpy.RunMode.BROADBAND)
 cw = H.at(frequency=TONE)
 narrow = H.window(frequency=(TONE - 25.0, TONE + 25.0)).broadband_loss()
 wide = H.window(frequency=(TONE - 200.0, TONE + 200.0)).broadband_loss()

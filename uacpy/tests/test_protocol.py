@@ -969,28 +969,36 @@ _SOURCE_AXIS_ENTRY_POINTS = [
 
 #: Entry points that can hand back a ``ResultStack``: Bellhop's RAYS,
 #: ARRIVALS and EIGENRAYS over a Source with several depths (test_bellhop.py
-#: drives each), and every route that reaches those modes.
+#: drives each), and every route that reaches those modes. The third item is
+#: the one-result class a mode's ``compute_*`` declares beside ``ResultStack``
+#: (``None``: a route reaching several modes, declared ``Result``).
 _RESULT_STACK_ENTRY_POINTS = [
-    ('PropagationModel', 'run'), ('Bellhop', 'run'),
-    ('Bellhop', 'run_with_bounce'),
-    ('PropagationModel', 'compute_rays'),
-    ('PropagationModel', 'compute_arrivals'),
-    ('PropagationModel', 'compute_eigenrays'),
+    ('PropagationModel', 'run', None), ('Bellhop', 'run', None),
+    ('Bellhop', 'run_with_bounce', None),
+    ('PropagationModel', 'compute_rays', 'Rays'),
+    ('PropagationModel', 'compute_arrivals', 'Arrivals'),
+    ('PropagationModel', 'compute_eigenrays', 'Rays'),
 ]
 
 
-#: The rest of ``compute_*``: the non-field modes. Every model that declares
-#: these **refuses** a multi-depth ``Source`` with a ``ConfigurationError``
-#: ("<model> takes a single source depth per <MODE> run"), or, for
-#: REFLECTION, reads no source depth and returns one table, so their
-#: ``-> Result`` is total. Pinned so widening one needs the measurement
-#: repeated rather than assumed.
+#: The rest of ``compute_*``: the non-field modes, with the class each
+#: declares. Every model that declares these **refuses** a multi-depth
+#: ``Source`` with a ``ConfigurationError`` ("<model> takes a single source
+#: depth per <MODE> run"), or, for REFLECTION, reads no source depth and
+#: returns one table, so one class is total. Pinned so widening one needs the
+#: measurement repeated rather than assumed.
 _SINGLE_RESULT_ENTRY_POINTS = [
-    ('PropagationModel', 'compute_modes'),
-    ('PropagationModel', 'compute_reflection'),
-    ('PropagationModel', 'compute_covariance'),
-    ('PropagationModel', 'compute_replicas'),
+    ('PropagationModel', 'compute_modes', 'Modes'),
+    ('PropagationModel', 'compute_reflection', 'ReflectionCoefficient'),
+    ('PropagationModel', 'compute_covariance', 'Covariance'),
+    ('PropagationModel', 'compute_replicas', 'Replicas'),
 ]
+
+
+def _result_class(name):
+    """The result class ``name`` from ``uacpy.core.results``."""
+    import uacpy.core.results as results
+    return getattr(results, name)
 
 
 _OWNERS = {'PropagationModel': PropagationModel, 'Bellhop': Bellhop}
@@ -1056,17 +1064,19 @@ def test_a_field_entry_point_declares_a_field_and_names_the_source_axis(
         f"source_depth axis a multi-depth Source adds to its Field")
 
 
-@pytest.mark.parametrize('owner_name,method_name', _RESULT_STACK_ENTRY_POINTS,
-                         ids=[f'{o}.{m}' for o, m in
+@pytest.mark.parametrize('owner_name,method_name,one_result',
+                         _RESULT_STACK_ENTRY_POINTS,
+                         ids=[f'{o}.{m}' for o, m, _ in
                               _RESULT_STACK_ENTRY_POINTS])
-def test_an_entry_point_that_can_return_a_result_stack_declares_result(
-        owner_name, method_name):
-    """``ResultStack`` is a ``Result`` subclass, so ``-> Result`` covers
-    both shapes these return: one result, or a ResultStack of rays,
-    arrivals or eigenrays over a Source with several depths. The stacking
-    is not visible at the call site — for RAYS and ARRIVALS it happens
-    inside the ``.ray`` / ``.arr`` readers — so the docstring names
-    ResultStack."""
+def test_an_entry_point_that_can_return_a_result_stack_declares_both_shapes(
+        owner_name, method_name, one_result):
+    """These return one result, or a ResultStack of rays, arrivals or
+    eigenrays over a Source with several depths. A mode's ``compute_*``
+    declares both, ``Union[<its result>, ResultStack]``; a route reaching
+    several modes declares ``Result``, which covers ``ResultStack`` as a
+    subclass. The stacking is not visible at the call site — for RAYS and
+    ARRIVALS it happens inside the ``.ray`` / ``.arr`` readers — so the
+    docstring names ResultStack."""
     import typing
 
     from uacpy.core.results import Result
@@ -1075,39 +1085,39 @@ def test_an_entry_point_that_can_return_a_result_stack_declares_result(
     assert issubclass(ResultStack, Result), ResultStack.__mro__
     method = getattr(_OWNERS[owner_name], method_name)
     annotation = typing.get_type_hints(method)['return']
-    assert annotation is Result, (
+    expected = (Result if one_result is None
+                else Union[_result_class(one_result), ResultStack])
+    assert annotation == expected, (
         f"{owner_name}.{method_name} declares {annotation!r}; over a "
-        f"multi-depth Source it can hand back a ResultStack, which only "
-        f"Result covers")
+        f"multi-depth Source it can hand back a ResultStack, so it declares "
+        f"{expected!r}")
     assert 'ResultStack' in (method.__doc__ or ''), (
         f"{owner_name}.{method_name}'s docstring Returns section does not "
         f"name ResultStack, so a reader who trusts the prose over the "
         f"annotation is told the wrong type")
 
 
-@pytest.mark.parametrize('owner_name,method_name',
+@pytest.mark.parametrize('owner_name,method_name,one_result',
                          _SINGLE_RESULT_ENTRY_POINTS,
-                         ids=[f'{o}.{m}' for o, m in
+                         ids=[f'{o}.{m}' for o, m, _ in
                               _SINGLE_RESULT_ENTRY_POINTS])
 def test_an_entry_point_that_refuses_multiple_depths_declares_one_shape(
-        owner_name, method_name):
+        owner_name, method_name, one_result):
     """The other side, pinned so it cannot be widened on a hunch either.
 
     Every model declaring these modes raises ``ConfigurationError`` on a
     ``Source`` with more than one depth, so neither multi-depth shape (a
     Field over ``source_depth``, a ResultStack) is reachable through them
-    and ``-> Result`` is total. Widening one of these means the
+    and the one result class is total. Widening one of these means the
     sweep has to be re-run, not re-argued."""
     import typing
 
-    from uacpy.core.results import Result
-
     method = getattr(_OWNERS[owner_name], method_name)
     annotation = typing.get_type_hints(method)['return']
-    assert annotation is Result, (
+    assert annotation is _result_class(one_result), (
         f"{owner_name}.{method_name} declares {annotation!r}; every model "
-        f"that supports this mode refuses a multi-depth Source, so no "
-        f"multi-depth shape is reachable here")
+        f"that supports this mode refuses a multi-depth Source, so it "
+        f"declares its one result class, {one_result}")
 
 
 class TestMissingVolumeAbsorptionIsAnnounced:
@@ -1564,6 +1574,44 @@ class TestRunSettings:
         with pytest.raises(ValueError,
                            match='assignment destination is read-only'):
             back.frequencies[0] = 0.0
+
+
+class TestALawTheRunWouldRefuseIsRefusedByItsSettings:
+    """``run_settings`` and ``validate_inputs`` refuse what ``run`` refuses
+    before it launches: a Francois–Garrison law whose α turns negative over
+    the run's frequencies at the profile's depths (a kelvin temperature) is
+    refused at the settings stage, with the law's own message, on every
+    engine that reads the absorption; the same water in °C passes."""
+
+    @staticmethod
+    def _env(temperature):
+        from uacpy.core.absorption import FrancoisGarrison
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            law = FrancoisGarrison(temperature=temperature, salinity=35.0,
+                                   pH=8.05)
+        return Environment(bathymetry=100.0, ssp=1500.0, bottom=1700.0,
+                           absorption=law)
+
+    @pytest.mark.parametrize('name', ['Bellhop', 'Kraken', 'Scooter', 'RAM',
+                                      'OAST'])
+    def test_a_kelvin_law_is_refused_before_anything_launches(self, name):
+        import uacpy
+        model = getattr(uacpy.models, name)(verbose=False)
+        call = (Source(depths=30.0, frequencies=1000.0),
+                uacpy.Receiver(depths=[50.0], ranges=[1000.0, 2000.0]))
+        for entry in (model.run_settings, model.validate_inputs):
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                with pytest.raises(ConfigurationError,
+                                   match=r'FrancoisGarrison: alpha must be '
+                                         r'non-negative; got -\S+ dB/km at '
+                                         r'1000 Hz .* A negative absorption '
+                                         r'is a gain\.'):
+                    entry(self._env(291.15), *call)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            model.run_settings(self._env(18.0), *call)
 
 
 class TestTheStampCarriesTheGridTheResultWasComputedOn:
@@ -2386,6 +2434,64 @@ def test_the_shared_multi_frequency_refusal_names_the_broadband_modes():
         f"got 2: [90, 110] Hz. For broadband H(f) use "
         f"RunMode.BROADBAND, and for time-domain p(t) use "
         f"RunMode.TIME_SERIES.")
+
+
+@pytest.mark.parametrize('mode, remedy', [
+    (RunMode.MODES, "Run one MODES run per frequency; "
+                    "Modes.dispersion([modes_1, modes_2, ...]) gives the "
+                    "phase and group speeds against frequency."),
+    (RunMode.RAYS, "Run one RAYS run per frequency."),
+    (RunMode.EIGENRAYS, "Run one EIGENRAYS run per frequency."),
+    (RunMode.ARRIVALS, "Run one ARRIVALS run per frequency. For broadband "
+                       "H(f) use RunMode.BROADBAND, and for time-domain p(t) "
+                       "use RunMode.TIME_SERIES."),
+])
+def test_the_multi_frequency_refusal_names_a_remedy_that_gives_the_product(
+        mode, remedy):
+    """Neither BROADBAND nor TIME_SERIES gives modes or ray paths: the
+    refusal of several frequencies on those modes names one run per
+    frequency (and, for modes, the dispersion across the runs)."""
+    from types import SimpleNamespace
+    from uacpy import Source
+    src = Source(depths=50.0, frequencies=[90.0, 110.0])
+    exc = PropagationModel._multi_frequency_refusal(
+        SimpleNamespace(model_name='Kraken'), mode, src)
+    assert str(exc) == (
+        f"Kraken.run(run_mode={mode.name}) takes a single source frequency; "
+        f"got 2: [90, 110] Hz. {remedy}")
+
+
+@pytest.mark.requires_binary  # constructs the engines
+@pytest.mark.parametrize('engine, top, altimetry, said', [
+    ('Kraken', -0.5, False, True), ('Kraken', 0.0, False, False),
+    ('Bellhop', -0.5, False, True), ('Bellhop', -0.5, True, False),
+    ('RAM', -0.5, False, False), ('Bounce', -0.5, False, False)])
+def test_a_profile_above_0_m_says_where_the_surface_is(engine, top,
+                                                       altimetry, said):
+    """An engine that puts its flat surface at the profile's first depth
+    (spec.traits.surface_at_first_ssp_depth) says so when that depth is
+    above 0 m; a profile from 0 m, a surface the altimetry sets, RAM (which
+    writes the profile from 0 m, with its own notice) and BOUNCE (whose
+    trait is False: it marches no water column, and its environment keeps
+    the profile above 0 m) say nothing of it."""
+    import uacpy
+    from uacpy import Environment, Receiver, Source
+    from uacpy.core.exceptions import ValidityWarning
+    env = Environment(
+        bathymetry=100.0, ssp=[(top, 1500.0), (100.0, 1500.0)],
+        altimetry=[(0.0, 0.0), (5000.0, 0.0)] if altimetry else None)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        getattr(uacpy, engine)(verbose=False).run_settings(
+            env, Source(depths=30.0, frequencies=100.0),
+            Receiver(depths=[30.0], ranges=[1000.0]))
+    notes = [w for w in caught if w.category is ValidityWarning
+             and 'puts its flat sea surface there' in str(w.message)]
+    assert len(notes) == int(said), [str(w.message) for w in caught]
+    if said:
+        assert 'starts at -0.5 m, above 0 m' in str(notes[0].message)
+        assert ('Bellhop/ReadEnvironmentBell.f90:88 for Bellhop'
+                in str(notes[0].message))
 
 
 def test_a_refusal_lists_six_frequencies_and_elides_the_middle_of_more():

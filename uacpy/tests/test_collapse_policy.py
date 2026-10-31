@@ -57,6 +57,37 @@ def test_user_collapse_overrides_per_model_defaults():
     assert bn._collapse['bottom_range'] == 'r0'  # not the global 'median'
 
 
+@pytest.mark.requires_binary  # constructs every concrete model
+def test_every_engine_projects_a_profile_held_above_0_m_by_crests():
+    """Surface waves on every engine: crests 1 m above 0 m hold a profile
+    sample at -0.8 m. An engine that reads the altimetry keeps both; one
+    that drops it runs a flat surface at 0 m, the sample left out and the
+    speed at 0 m interpolated linearly in depth, and says so."""
+    from uacpy.models._registry import engine_classes
+    depths, speeds = [-0.8, 100.0], [1499.2, 1510.0]
+    env = Environment(bathymetry=100.0, ssp=list(zip(depths, speeds)),
+                      altimetry=[(0.0, 0.0), (250.0, 1.0), (500.0, -1.0),
+                                 (5000.0, 0.0)])
+    dropped = []
+    # The roughness spectrum OASS and OASSP integrate has no default.
+    needs = {name: dict(correlation_length=10.0) for name in ('OASS', 'OASSP')}
+    for name, cls in sorted(engine_classes().items()):
+        model = cls(verbose=False, **needs.get(cls.__name__, {}))
+        projected, notices = model._environment_projection(env)
+        if projected.altimetry is not None:
+            np.testing.assert_array_equal(projected.ssp.depths, depths)
+            continue
+        dropped.append(name)
+        np.testing.assert_array_equal(projected.ssp.depths, [0.0, 100.0])
+        assert projected.ssp.sound_speed[0, 0] == pytest.approx(
+            np.interp(0.0, depths, speeds), abs=1e-12)
+        assert any("profile's 1 sample(s) above it are left out" in m
+                   for m in notices), (name, notices)
+    assert {'kraken', 'scooter', 'oast'} <= set(dropped), dropped
+    assert not {'bellhop', 'ram'} & set(dropped), dropped
+    assert env.ssp.depths[0] == -0.8
+
+
 def test_unknown_collapse_key_raises():
     """Passing an unknown collapse key raises ``ConfigurationError``."""
     from uacpy.models import Bellhop
@@ -215,6 +246,33 @@ def test_ram_judges_the_elastic_key_on_the_media_its_deck_carries(
     assert [m for m in said if 'modelled as vacuum' in m]
     assert (len(native), len(surface_only)) == (
         (1, 0) if elastic_bottom else (0, 1)), said
+
+
+@pytest.mark.requires_binary  # constructs RAM
+@pytest.mark.parametrize('surface_kind', ['ice', 'vacuum'])
+def test_ram_says_a_surface_collapse_reduces_nothing_over_a_vacuumed_surface(
+        surface_kind):
+    """RAM makes the sea surface vacuum before the projection, so a
+    collapse['surface'] over a two-node ice surface reduces nothing and is
+    said to, as collapse['elastic'] is above; over a surface that was vacuum
+    already RAM has nothing to say about it."""
+    from uacpy.core.surface import Surface
+    from uacpy.models import RAM
+    ice = BoundaryProperties(acoustic_type='half-space', sound_speed=3500.0,
+                             density=0.9, attenuation=0.4)
+    vacuum = BoundaryProperties(acoustic_type='vacuum')
+    surface = Surface(nodes=[vacuum, ice if surface_kind == 'ice' else vacuum],
+                      ranges=[0.0, 2000.0])
+    env = Environment(bathymetry=100.0, ssp=1450.0, surface=surface)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        RAM(collapse={'surface': 'mean'}).run_settings(
+            env, Source(depths=30.0, frequencies=100.0),
+            Receiver(depths=[30.0], ranges=[1000.0, 3000.0]))
+    said = [str(w.message) for w in caught
+            if "collapse['surface']='mean' reduces nothing: every RAM "
+               "backend models the sea surface as vacuum" in str(w.message)]
+    assert len(said) == (1 if surface_kind == 'ice' else 0), said
 
 
 # ---------------------------------------------------------------------

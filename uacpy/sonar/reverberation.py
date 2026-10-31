@@ -229,12 +229,15 @@ def boundary_reverberation(
     sound_speed : float
         Sound speed (m/s).
     tl_dB : None, callable, or array
-        One-way transmission loss (dB). ``None`` -> spherical spreading.
+        One-way transmission loss (dB). ``None`` -> spherical spreading. A
+        no-energy cell (the ``PRESSURE_FLOOR`` marker, 600 dB) gives a
+        -600 dB level, the marker carried across.
 
     Returns
     -------
     ndarray
-        Reverberation level (dB) at each range.
+        Reverberation level (dB) at each range; NaN (no data) at ``r = 0``,
+        where the scattering cell has zero area.
     """
     return _reverberation(
         "boundary_reverberation", "horizontal_beamwidth", horizontal_beamwidth,
@@ -276,7 +279,15 @@ def volume_reverberation(
     sound_speed : float, optional
         Sound speed (m/s). Default :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`.
     tl_dB : callable or array_like, optional
-        One-way transmission loss (dB); ``None`` is spherical spreading.
+        One-way transmission loss (dB); ``None`` is spherical spreading. A
+        no-energy cell (the ``PRESSURE_FLOOR`` marker, 600 dB) gives a
+        -600 dB level, the marker carried across.
+
+    Returns
+    -------
+    ndarray
+        Reverberation level (dB) at each range; NaN (no data) at ``r = 0``,
+        where the scattering cell has zero volume.
     """
     return _reverberation(
         "volume_reverberation", "solid_angle_beamwidth", solid_angle_beamwidth,

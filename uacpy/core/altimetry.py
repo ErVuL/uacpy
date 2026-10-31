@@ -62,6 +62,7 @@ class Altimetry(_RangeProfile):
     _VALUE_FIELD = 'heights'
     _PAYLOAD_NAME = 'height'
     _XARRAY_FIELDS = {'height': 'heights', 'range': 'ranges'}
+    _PAYLOAD_ATTRS = {'height': {'long_name': 'sea-surface height'}}
     _VALUE_LABEL = 'sea-surface height'
 
     def __post_init__(self):

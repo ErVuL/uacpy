@@ -4,7 +4,9 @@ The four textbook solutions Jensen, Kuperman, Porter & Schmidt,
 *Computational Ocean Acoustics* (2nd ed., 2011) present as benchmarks for
 wave-equation codes, returned as the same complex-pressure :class:`Field`
 an engine returns, so ``compare_models`` and :mod:`uacpy.metrics` take them
-unchanged:
+unchanged. They are not engine runs, so their results hold no
+``location`` / ``transect`` / ``date`` / ``data_sources`` (``None`` /
+``()``) unless given them through ``replace``:
 
 ========================  ====================================================
 :func:`free_field`        point source in an unbounded medium (JKPS §2.3.2,
@@ -48,6 +50,7 @@ from uacpy.core.acoustics.modal import (SAMPLES_PER_VERTICAL_WAVELENGTH,
                                         modal_field)
 from uacpy.core.constants import DEFAULT_SOUND_SPEED
 from uacpy.core.exceptions import ConfigurationError, ValidityWarning
+from uacpy.core._validate import require_positive_finite_scalar
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.results import Field, MediaTable, Modes, PhaseReference
 from uacpy.core.results._superposition import _stack_fields
@@ -178,9 +181,11 @@ def free_field(source, receiver, *, sound_speed=DEFAULT_SOUND_SPEED):
     receiver : Receiver
         Depth x range grid (m).
     sound_speed : float
-        Medium sound speed (m/s).
+        Medium sound speed (m/s), finite and positive.
     """
     _check_source(source, 'free_field')
+    sound_speed = require_positive_finite_scalar(sound_speed, 'free_field',
+                                                 'sound_speed', ' m/s')
     z = np.asarray(receiver.depths, dtype=float)
     r = np.asarray(receiver.ranges, dtype=float)
     return _assemble(
@@ -197,8 +202,6 @@ def lloyd_mirror(source, receiver, *, sound_speed=DEFAULT_SOUND_SPEED):
     ``R2`` from its image at ``-z_s``; the interference nulls of the
     Lloyd-mirror pattern.
 
-    Parameters are as :func:`free_field`.
-
     Parameters
     ----------
     source : Source
@@ -207,9 +210,12 @@ def lloyd_mirror(source, receiver, *, sound_speed=DEFAULT_SOUND_SPEED):
     receiver : Receiver
         Depth x range grid (m).
     sound_speed : float, optional
-        Sound speed (m/s). Default :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`.
+        Sound speed (m/s), finite and positive. Default
+        :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`.
     """
     _check_source(source, 'lloyd_mirror')
+    sound_speed = require_positive_finite_scalar(sound_speed, 'lloyd_mirror',
+                                                 'sound_speed', ' m/s')
     z = np.asarray(receiver.depths, dtype=float)
     r = np.asarray(receiver.ranges, dtype=float)
 

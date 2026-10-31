@@ -10,6 +10,7 @@ from typing import Optional, Tuple, Union
 
 from uacpy.core.exceptions import ConfigurationError, ValidityWarning
 from uacpy.core._export import ExportRecord, read_only
+from uacpy.core._provenance import coerce_data_sources, dedupe_records
 from uacpy.core._plotting import plotter
 from uacpy.core._records import FrozenRecord
 from uacpy.core._warn_frames import USER_FRAME_SKIP
@@ -249,7 +250,8 @@ class Modes(Result):
         tabulated row). Below the half-space interface ``D`` the file
         records (``metadata['bottom_halfspace']['depth']``) a mode continues
         as ``phi * exp(-gamma * (z - D))``, and above the top interface the
-        same way (``KrakenField/ReadModes.f90:275-279``). Set by :func:`~uacpy.io.read_modes` from a ``.mod``, and so on
+        same way (``KrakenField/ReadModes.f90:275-279``). Set by
+        :func:`~uacpy.io.read_modes` from a ``.mod``, and so on
         the mode sets :class:`~uacpy.Kraken` returns (an empty dict when no
         half-space is acoustic); ``None`` otherwise, and on the set
         :meth:`with_attenuation` returns, whose ``k`` it no longer matches.
@@ -842,7 +844,10 @@ class Modes(Result):
                               group_frequencies=group_freqs,
                               group_speeds=group, model=first.model,
                               backend=first.backend,
-                              model_source_id=first.model_source_id)
+                              model_source_id=first.model_source_id,
+                              data_sources=dedupe_records(
+                                  record for m in sets
+                                  for record in m.data_sources))
 
     def excitation_pattern(self, source, *, sound_speed=None,
                            env=None) -> "ExcitationPattern":
@@ -924,7 +929,8 @@ class Modes(Result):
             sound_speed=float(sound_speed), n_sources=int(depths.size),
             aperture=float(np.ptp(depths)), model=self.model,
             backend=self.backend,
-            model_source_id=self.model_source_id)
+            model_source_id=self.model_source_id,
+            data_sources=self.data_sources)
 
     def with_attenuation(
         self,
@@ -1305,6 +1311,10 @@ class ModeDispersion(ExportRecord):
         Group speed (m/s); NaN where none is known.
     model, backend, model_source_id : str or None
         The engine the mode sets came from, for the figure's credit.
+    data_sources : tuple of DataProvenance
+        The ``data_sources`` records of every mode set (the environments
+        their runs read), each once; ``()`` when they hold none. The
+        figure credits them.
     """
 
     frequencies: np.ndarray
@@ -1314,6 +1324,7 @@ class ModeDispersion(ExportRecord):
     model: str = ''
     backend: Optional[str] = None
     model_source_id: Optional[str] = None
+    data_sources: tuple = ()
 
     _ARRAY_FIELDS = ('frequencies', 'phase_speeds', 'group_frequencies',
                      'group_speeds')
@@ -1323,6 +1334,11 @@ class ModeDispersion(ExportRecord):
                       'group_frequency': 'group_frequencies',
                       'phase_speed': 'phase_speeds',
                       'group_speed': 'group_speeds'}
+
+    def __post_init__(self):
+        object.__setattr__(self, 'data_sources', coerce_data_sources(
+            self.data_sources, 'ModeDispersion data_sources'))
+        super().__post_init__()
 
     def _payload(self):
         return {'phase_speed': (self.phase_speeds, ('frequency', 'mode'),
@@ -1374,6 +1390,9 @@ class ExcitationPattern(ExportRecord):
         The array's vertical extent (m).
     model, backend, model_source_id : str or None
         The engine the modes came from, for the figure's credit.
+    data_sources : tuple of DataProvenance
+        The modes' ``data_sources`` records (the environment their run
+        read); ``()`` when they hold none. The figure credits them.
     """
 
     grazing_angles_deg: np.ndarray
@@ -1387,6 +1406,7 @@ class ExcitationPattern(ExportRecord):
     model: str = ''
     backend: Optional[str] = None
     model_source_id: Optional[str] = None
+    data_sources: tuple = ()
 
     _ARRAY_FIELDS = ('grazing_angles_deg', 'excitation', 'pattern_angles_deg',
                      'pattern')
@@ -1396,6 +1416,11 @@ class ExcitationPattern(ExportRecord):
                       'excitation': 'excitation',
                       'pattern_angle_deg': 'pattern_angles_deg',
                       'pattern': 'pattern'}
+
+    def __post_init__(self):
+        object.__setattr__(self, 'data_sources', coerce_data_sources(
+            self.data_sources, 'ExcitationPattern data_sources'))
+        super().__post_init__()
 
     def _payload(self):
         return {'grazing_angle_deg': (self.grazing_angles_deg, ('mode',), 'deg'),

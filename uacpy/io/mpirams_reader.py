@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Union
 from uacpy.core._export import ExportRecord
 from uacpy.core.exceptions import FileFormatError
-from uacpy.io._fortran_records import require_model_output
+from uacpy.io._fortran_records import _bound_counts, require_model_output
 
 
 @dataclass(frozen=True, eq=False)
@@ -195,21 +195,13 @@ def _read_psif_records(psif_file: Path) -> PsifFile:
 
         # ``nf`` and ``nr`` are validated against the frq/rout records above;
         # ``nzo`` is a raw header field driving the (nzo, nf, nr) psif
-        # allocation. Each depth record holds 1 + 2*nf float64 (+ two Fortran
-        # length markers), so nzo*nr records cannot occupy more than the file;
-        # bound nzo against the remaining bytes before allocating to reject a
-        # corrupt/garbage header (e.g. nzo = 0x7fffffff) that would otherwise
-        # drive a multi-GB np.zeros.
-        if nzo < 0:
-            raise FileFormatError(f"{psif_file}: negative nzo={nzo}.")
+        # read. Each depth record holds 1 + 2*nf float64 (+ two Fortran
+        # length markers), so the nzo*nr records cannot occupy more than the
+        # file: a corrupt/garbage header (e.g. nzo = 0x7fffffff) is refused
+        # before the read sizes anything off it.
         rec_bytes = (1 + 2 * nf) * 8 + 8  # payload + two 4-byte markers
-        file_size = psif_file.stat().st_size
-        max_records = file_size // max(rec_bytes, 1)
-        if nr > 0 and nzo > max_records // nr:
-            raise FileFormatError(
-                f"{psif_file}: header counts (nzo={nzo}, nf={nf}, nr={nr}) "
-                f"imply more depth records than a {file_size}-byte file holds."
-            )
+        _bound_counts(psif_file, psif_file.stat().st_size, rec_bytes,
+                      nzo=nzo, nr=nr)
 
     # Depth records: 1 + 2*nf reals each, nzo records per range, nr ranges.
     # Each record is [z, Re_1, Im_1, ..., Re_nf, Im_nf], so the real parts
@@ -245,10 +237,12 @@ def _read_psif_records(psif_file: Path) -> PsifFile:
         )
     # The depth axis repeats across ranges; take it from the first only.
     zg = body['z'][:nzo].copy()
-    re_im = body['re_im'].reshape(nr, nzo, 2 * nf) if n_records else \
-        np.zeros((nr, nzo, 2 * nf))
-    psif = np.transpose(re_im[:, :, 0::2] + 1j * re_im[:, :, 1::2],
-                        (1, 2, 0)).astype(np.complex128)
+    # [Re_1, Im_1, ..., Re_nf, Im_nf] is complex128's own memory layout, so
+    # the field is a view of the records read, reshaped to (nr, nzo, nf) and
+    # transposed to (nzo, nf, nr) without a copy: reading holds one field.
+    psif = (body['re_im'].view(np.complex128).reshape(nr, nzo, nf)
+            .transpose(1, 2, 0) if n_records
+            else np.zeros((nzo, nf, nr), dtype=np.complex128))
 
     return PsifFile(n_samples=Nsam, c0=c0, water_min=cmin, sample_rate=fs,
                     q_factor=Q,

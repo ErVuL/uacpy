@@ -263,6 +263,19 @@ def typed_format_error(reader):
     return wrapper
 
 
+def path_with_default_suffix(filepath, suffix: str) -> Path:
+    """``filepath`` as given, or with ``suffix`` appended when it carries no
+    suffix and names no file: the one rule every public reader with a
+    conventional extension resolves a path by (``read_bathymetry('run/a')``
+    reads ``run/a.bty``). A file that exists is read as named, so it is
+    never shadowed by a sibling, and a missing path with a suffix is
+    reported as named."""
+    path = Path(filepath)
+    if not path.suffix and not path.exists():
+        return path.with_name(path.name + suffix)
+    return path
+
+
 def require_model_output(filepath, reader: str) -> None:
     """Raise :class:`~uacpy.core.exceptions.MissingFileError` when a model
     output file is absent, saying the run may have failed before writing
@@ -286,8 +299,9 @@ def require_user_input(filepath, reader: str) -> None:
     if not Path(filepath).exists():
         raise MissingFileError(
             f"{reader}: no file at {str(filepath)!r}.",
-            remediation="Check the path; an input deck is read exactly as "
-                        "named.",
+            remediation="Check the path; a path with no suffix that names "
+                        "no file is read with the reader's own suffix "
+                        "appended.",
         )
 
 
@@ -473,20 +487,27 @@ def read_list_directed_values(fid, n: int, what: str, source,
 _ENDIAN_WARN_EMITTED = False
 
 
+#: Relative tolerance (taken on a magnitude of at least 1) within which a
+#: requested frequency or source position is a file's own entry.
+AXIS_MATCH_RTOL = 1e-6
+
+
 def nearest_frequency_index(freq_vec, frequency, who: str) -> int:
     """Index of the ``freq_vec`` entry closest to ``frequency`` (Hz), the
-    record a reader takes for it; a ``FallbackWarning`` names both values
-    when the file holds no entry at ``frequency`` (within 1e-6 of it,
-    relative)."""
+    record a reader takes for it; a ``FallbackWarning`` names both values,
+    and the file's frequencies by count and span, when the file holds no
+    entry at ``frequency`` (within :data:`AXIS_MATCH_RTOL`)."""
     freq_vec = np.atleast_1d(np.asarray(freq_vec, dtype=float))
     asked = float(frequency)
     index = int(np.argmin(np.abs(freq_vec - asked)))
     taken = float(freq_vec[index])
-    if abs(taken - asked) > 1e-6 * max(abs(asked), 1.0):
+    if abs(taken - asked) > AXIS_MATCH_RTOL * max(abs(asked), 1.0):
+        held = (f"{freq_vec[0]:g} Hz" if freq_vec.size == 1 else
+                f"{freq_vec.size} frequencies, {freq_vec.min():g}-"
+                f"{freq_vec.max():g} Hz")
         warnings.warn(
             f"{who}: the file holds no record at {asked:g} Hz; the closest, "
-            f"{taken:g} Hz, is read (the file's frequencies: "
-            f"{', '.join(f'{f:g}' for f in freq_vec)} Hz).",
+            f"{taken:g} Hz, is read (the file holds {held}).",
             FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
     return index
 

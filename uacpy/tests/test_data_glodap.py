@@ -78,7 +78,7 @@ def full_cache(tmp_path, monkeypatch):
 
 def test_ph_profile_trims_at_seafloor(glodap_cache):
     profile = glodap_local.fetch_ph_profile((30.5, -40.5))
-    depths, ph = profile.depths, profile.ph
+    depths, ph = profile.depths, profile.pH
     assert profile.ph_scale == 'total'
     assert profile.provenance.source.id == 'glodap'
     # The deepest (2000 m) level is a NaN fill → trimmed; two finite levels stay.
@@ -110,7 +110,7 @@ def test_ph_defaults_to_the_level_nearest_the_column_mid_depth(glodap_cache):
     # level.
     point = (31.5, -40.5)
     profile = glodap_local.fetch_ph_profile(point)
-    depths, ph = profile.depths, profile.ph
+    depths, ph = profile.depths, profile.pH
     mid = 0.5 * (depths.min() + depths.max())
     assert glodap_local.fetch_ph(point) == glodap_local.fetch_ph(
         point, reference_depth=mid)
@@ -296,7 +296,7 @@ def test_fillvalue_levels_are_dropped_not_read_as_ph(tmp_path, monkeypatch):
     _write_glodap_fillvalue(root)
 
     profile = glodap_local.fetch_ph_profile((30.5, -40.5))
-    depths, ph = profile.depths, profile.ph
+    depths, ph = profile.depths, profile.pH
     assert np.all(np.isfinite(ph)), f"non-finite pH survived: {ph}"
     assert np.all((ph > 6.0) & (ph < 9.0)), f"implausible pH values: {ph}"
     np.testing.assert_allclose(depths, [0.0, 500.0])

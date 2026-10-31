@@ -54,11 +54,11 @@ print(f"  draught {draught} m → source depth {source_depth} m; peak MSL "
       f"{band_centers[np.argmax(monopole)]:.0f} Hz")
 
 # Out to 2 km: spherical spreading plus Thorp volume absorption.
-range_m = 2000.0
+distance = 2000.0
 alpha = uacpy.Thorp().table(band_centers, units='dB/m').data
-tl = 20 * np.log10(range_m) + np.ravel(alpha) * range_m
+tl = 20 * np.log10(distance) + np.ravel(alpha) * distance
 received = monopole - tl
-print(f"  received level at {range_m / 1000:.0f} km: "
+print(f"  received level at {distance / 1000:.0f} km: "
       f"{received.max():.1f} dB re 1 µPa² (band peak)")
 
 groups = {"LF": "baleen whale", "VHF": "harbour porpoise"}

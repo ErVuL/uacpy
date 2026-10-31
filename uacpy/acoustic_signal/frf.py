@@ -940,7 +940,12 @@ class FRF(SettingsRepr):
         order : int or str, optional
             FIR order for ``'lsfir'``, or the criterion that selects it
             (``'AIC'``, ``'BIC'``, ``'FPE'``, ``'CP'``) — :func:`lsfir`'s
-            ``order``. Unset, 512 (uacpy guidance).
+            ``order``. Unset, 512 (uacpy guidance): one fit at a fixed
+            length per record, where a criterion fits order after order up
+            to ``max_order``; no source sets an FIR order apart from the
+            system measured, so match it to the response length and the
+            excited band (an order the band cannot support is singular:
+            :func:`lsfir` warns).
         period : int, optional
             The excitation's period in samples, which ``'periodic_etfe'`` requires
             and averages the records over (:func:`periodic_etfe`'s

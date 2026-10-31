@@ -242,13 +242,13 @@ def read_mode_record(mod_base, frequency, profile=1, *, model_name):
     return modes if modes.n_modes > 0 else None
 
 
-def halfspace_compressional_speed(env, range_m=0.0):
+def halfspace_compressional_speed(env, range=0.0):
     """The compressional speed (m/s) of the fluid or elastic half-space
-    under the column at ``range_m``, ``None`` for vacuum, rigid or a
+    under the column at ``range`` (m), ``None`` for vacuum, rigid or a
     reflection table. Above it a root lies in the continuous spectrum
     (Computational Ocean Acoustics §2.4.5.1; over an elastic bottom "for
     wavenumbers up to k_r = 2πf/c_p", §4.10.1)."""
-    halfspace = env.bottom.halfspace_at(range=float(range_m))
+    halfspace = env.bottom.halfspace_at(range=float(range))
     if not BoundaryType.from_string(halfspace.acoustic_type).is_geoacoustic:
         return None
     return float(halfspace.sound_speed)
@@ -294,18 +294,18 @@ def trapped_among(cp, c_bottom) -> np.ndarray:
     return np.sort(cp[keep])
 
 
-def record_seabed_speed(modes, env, range_m=0.0):
+def record_seabed_speed(modes, env, range=0.0):
     """The compressional speed (m/s) of the bottom half-space the mode
     record ``modes`` was solved over: a fluid half-space's as its ``.mod``
     records it (:attr:`~uacpy.core.results.MediaTable.halfspace_sound_speed`,
     ``Kraken/kraken.f90:602-605``), else an elastic half-space's from the
     environment ``env`` the deck was written from, at the profile's
-    ``range_m`` (m, :func:`halfspace_compressional_speed`); ``None`` for a
+    ``range`` (m, :func:`halfspace_compressional_speed`); ``None`` for a
     vacuum, rigid or tabulated seabed."""
     media = modes.media
     speed = None if media is None else media.halfspace_sound_speed
     if speed is None:
-        return halfspace_compressional_speed(env, range_m)
+        return halfspace_compressional_speed(env, range)
     return float(speed)
 
 

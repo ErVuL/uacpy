@@ -359,7 +359,8 @@ def spl(x: np.ndarray, ref: float = REFERENCE_PRESSURE_WATER,
     ConfigurationError
         The record holds a NaN or inf: the first is named by its sample
         (and channel, in a block of records). A level of a record with a
-        missing sample is undefined.
+        missing sample is undefined. The record holds no sample along the
+        reduced axis (:func:`_refuse_an_empty_record`).
 
     Examples
     --------
@@ -382,6 +383,7 @@ def spl(x: np.ndarray, ref: float = REFERENCE_PRESSURE_WATER,
     >>> float(spl(np.zeros(16)))
     -600.0
     """
+    _refuse_an_empty_record(x, 'spl', axis)
     rmsx = np.sqrt(np.mean(_squared_pressure(x, complex_record, 'spl'),
                            axis=axis))
     _refuse_a_non_finite_record(rmsx, x, 'spl', axis)
@@ -471,8 +473,10 @@ def peak_level(x, ref: float = REFERENCE_PRESSURE_WATER, *, axis=None,
     ConfigurationError
         The record holds a NaN or inf: the first is named by its sample
         (and channel, in a block of records). A level of a record with a
-        missing sample is undefined.
+        missing sample is undefined. The record holds no sample along the
+        reduced axis (:func:`_refuse_an_empty_record`).
     """
+    _refuse_an_empty_record(x, 'peak_level', axis)
     peak = np.max(_peak_amplitude(x, complex_record, 'peak_level'),
                   axis=axis)
     _refuse_a_non_finite_record(peak, x, 'peak_level', axis)
@@ -548,11 +552,13 @@ def sound_exposure_level(pressure, sample_rate: float,
     ConfigurationError
         The record holds a NaN or inf: the first is named by its sample
         (and channel, in a block of records). A level of a record with a
-        missing sample is undefined.
+        missing sample is undefined. The record holds no sample along the
+        reduced axis (:func:`_refuse_an_empty_record`).
     """
     who = 'sound_exposure_level'
     fs = _exposure_rate(sample_rate, who)
     warn_in_air_group_in_water(weighting, ref, who)
+    _refuse_an_empty_record(pressure, who, axis)
     if weighting is None:
         p2 = _squared_pressure(pressure, complex_record, who)
         energy = np.sum(p2, axis=axis)
@@ -565,6 +571,26 @@ def sound_exposure_level(pressure, sample_rate: float,
     for channels, _start, y in _weighted_blocks(rows, fs, weighting, who=who):
         energy[channels] += np.sum(y ** 2, axis=-1)
     return power_to_dB(energy.reshape(x.shape[:-1]) / fs, ref, floor=floor)
+
+
+def _refuse_an_empty_record(pressure, who, axis):
+    """Refuse a record with no sample along ``axis`` (``None`` or a tuple:
+    no sample at all), the one answer of every level function: the mean
+    square and the peak of no sample are undefined, and an exposure summed
+    over none would read as the no-energy level of a silent record."""
+    x = np.asarray(pressure)
+    if axis is None or isinstance(axis, tuple) or x.ndim == 0:
+        n = x.size
+    elif -x.ndim <= axis < x.ndim:
+        n = x.shape[axis]
+    else:
+        return  # numpy names an axis out of range itself
+    if n == 0:
+        raise ConfigurationError(
+            f"{who}: the record is empty (shape {x.shape}, no sample along "
+            f"the axis the level is taken over).",
+            remediation="Pass a record holding at least one sample; a "
+                        "time window cut outside the record leaves none.")
 
 
 def _refuse_a_non_finite_record(level, pressure, who, axis):
@@ -668,7 +694,8 @@ def cumulative_sound_exposure_level(pressure, sample_rate: float,
     ConfigurationError
         The record holds a NaN or inf: the first is named by its sample
         (and channel, in a block of records). A level of a record with a
-        missing sample is undefined.
+        missing sample is undefined. The record holds no sample along the
+        reduced axis (:func:`_refuse_an_empty_record`).
 
     Examples
     --------
@@ -686,10 +713,9 @@ def cumulative_sound_exposure_level(pressure, sample_rate: float,
     fs = _exposure_rate(sample_rate, who)
     warn_in_air_group_in_water(weighting, ref, who)
     step = require_positive_finite_scalar(step, who, "step", " s")
+    _refuse_an_empty_record(pressure, who, axis)
     x = np.moveaxis(np.asarray(pressure), axis, -1)
     n = x.shape[-1]
-    if n == 0:
-        raise ConfigurationError(f"{who}: the record is empty.")
     per_step = step * fs
     if per_step < 1.0:
         raise ConfigurationError(

@@ -87,7 +87,8 @@ def absorption_thorp(frequency: _ArrayLike,
         Depth (m) the formula is evaluated at, taken for the call shape
         :func:`absorption_francois_garrison` has: Thorp has no depth term,
         so the value is the same at every depth and ``depth`` only broadcasts
-        with ``frequency``. Default ``None``: the shape of ``frequency``.
+        with ``frequency``; a negative depth (a profile row above 0 m) is
+        taken as given. Default ``None``: the shape of ``frequency``.
 
     Returns
     -------
@@ -204,7 +205,11 @@ def absorption_francois_garrison(
     pH : float or array
         Acidity. Default 8.
     depth : float or array, optional
-        Depth (m). Default ``None``, the surface (0 m).
+        Depth (m), positive down. Default ``None``, the surface (0 m). A
+        negative depth — a row of a profile that starts above 0 m, which
+        an environment admits (environment guide §3) and whose absorption
+        is evaluated on those rows — is evaluated as given, unlike the
+        ``sound_speed_*`` formulas, which refuse it.
         The defaults are the package's reference sea water
         (``core.constants.REFERENCE_*``). Each water property is exactly
         one of a single value (constant water), an array of exactly

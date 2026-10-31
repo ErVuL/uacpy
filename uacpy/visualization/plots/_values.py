@@ -76,14 +76,15 @@ def _envelope_view(x, value, *, who, reference='peak',
     ``'envelope'`` is ``|analytic signal|``, the public transform
     :func:`uacpy.acoustic_signal.envelope` a caller calls for the numbers;
     ``'envelope_dB'`` is the same in dB re ``reference``: the envelope's
-    peak for ``'peak'``, 1 µPa (the absolute level of a trace in Pa) for
-    ``None``, that amplitude for a positive number. It is floored
+    peak for ``'peak'``, 1 µPa² (the absolute level of a trace in Pa) for
+    ``None``, that amplitude squared for a positive number. It is floored
     ``dynamic_range_dB`` (default :data:`_ENVELOPE_DYNAMIC_RANGE_DB`) below
     the trace's peak level, because ``20·log10`` of a silence is minus
     infinity. ``label`` names the dB reference; ``floor_dB`` is ``None`` for
     the linear view."""
     # Deferred like every compute-side import here: at file scope it pulls
     # scipy.signal into every ``import uacpy.visualization``.
+    from uacpy.acoustic_signal._results import squared_reference_text
     from uacpy.acoustic_signal.timefreq import envelope
     y = np.asarray(envelope(x), dtype=float)
     if value == 'envelope':
@@ -92,7 +93,7 @@ def _envelope_view(x, value, *, who, reference='peak',
     if isinstance(reference, str) and reference == 'peak':
         ref, label = peak, "Envelope (dB re peak)"
     elif reference is None:
-        ref, label = REFERENCE_PRESSURE_WATER, "Envelope (dB re 1 µPa)"
+        ref, label = REFERENCE_PRESSURE_WATER, "Envelope (dB re 1 µPa²)"
     else:
         try:
             ref = float(reference)
@@ -101,9 +102,9 @@ def _envelope_view(x, value, *, who, reference='peak',
         if not np.isfinite(ref) or ref <= 0.0:
             raise ConfigurationError(
                 f"{who}: reference must be 'peak' (dB re the trace's peak), "
-                f"None (dB re 1 µPa) or a positive, finite amplitude; got "
+                f"None (dB re 1 µPa²) or a positive, finite amplitude; got "
                 f"{reference!r}.")
-        label = f"Envelope (dB re {ref:g})"
+        label = f"Envelope (dB re {squared_reference_text(ref)})"
     reach_dB = (_ENVELOPE_DYNAMIC_RANGE_DB if dynamic_range_dB is None
                 else _checked_dynamic_range_dB(who, dynamic_range_dB))
     if peak <= 0.0:

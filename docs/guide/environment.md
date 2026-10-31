@@ -21,7 +21,7 @@ result = Model(**knobs).run(env, source, receiver, run_mode=...)
 ## 1. The `Environment` carrier
 
 `Environment` is a container of six independent carriers, each owning one
-aspect of the ocean:
+aspect of the ocean, and the water density:
 
 | Field | Type | What it owns | Default |
 |---|---|---|---|
@@ -53,6 +53,9 @@ env = uacpy.Environment(
 `'unnamed'`, `None` or empty for a hand-built environment, and are stamped for
 you by `uacpy.data.fetch_environment`; the read-only `env.data_sources` gathers
 every carrier's records with the extra ones. See [external data](data.md).
+`metadata=` holds your own entries about the environment (a dict, kept as a
+copy; a key naming a setting, such as `location`, is refused); its
+`'global_attrs'` entry is the saved file's global attributes ([Saving an environment](#saving-an-environment)).
 
 ### The six carriers, drawn at once
 
@@ -174,14 +177,65 @@ env = uacpy.Environment.from_netcdf('env.nc')
 `to_dict()` nests every carrier's own `to_dict()` under its public class name;
 the provenance is written by source id (`'gebco'`, `'woa23'`, …) with the fetch's
 actual date and point, and restored from the catalogue. The NetCDF file has one
-group per carrier — `bathymetry`, `ssp`, `altimetry`, `bottom`, `surface`,
-`absorption` — each the carrier's `to_xarray()`: the gridded values (the sound
+group per carrier the environment holds — of `bathymetry`, `ssp`, `altimetry`,
+`bottom`, `surface`, `absorption`, a carrier left unset has no group — each the
+carrier's `to_xarray()`: the gridded values (the sound
 speed on `(depth, range)`, on `depth` alone for a range-independent profile;
 the seafloor depth and the surface height on `range`; α on `(depth,
-frequency)`) as variables with CF `units`, every other field as JSON in the
-group's `uacpy_fields` attribute. It needs xarray (the
+frequency)`) as variables with CF `units` and a `long_name` (the sound speed
+also the CF `standard_name` `speed_of_sound_in_sea_water`), every depth axis
+with `positive='down'` and `axis='Z'` and no coordinate with a `_FillValue`,
+every other field as JSON in the group's `uacpy_fields` attribute, which
+`from_netcdf` rebuilds from. The
+`bottom` and `surface` groups also hold their numbers as a table, the one
+`env.bottom.to_dataframe()` / `env.surface.to_dataframe()` gives: one variable
+per column (`range`, `layer`, `name`, `acoustic_type`, `top`, `bottom`, the
+acoustic properties) on a `row` dimension, one row per layer and half-space of
+each column (per range node for the surface), with CF `units`, `inf` for a
+half-space's floor and NaN where a boundary carries no value — the group's
+Dataset `.to_dataframe()` (opened as below) reads that table back without
+uacpy. The units are uacpy's own spellings, written as given: an attenuation's
+`dB/λ` (decibels per wavelength) names no UDUNITS unit, so a CF checker reports
+it, while uacpy reads it back as written. The file's global attributes also state the
+site and date as ACDD 1.3 discovery attributes, which any NetCDF reader or
+catalogue reads: `geospatial_lat_min` / `geospatial_lat_max`
+(`geospatial_lat_units='degrees_north'`) and `geospatial_lon_min` /
+`geospatial_lon_max` (`geospatial_lon_units='degrees_east'`, in [-180, 180),
+`lon_min > lon_max` for a box across the antimeridian) from the `location`
+and the `transect`'s end points, and `time_coverage_start`, the ISO `date` —
+each only when it is set, with `Conventions='ACDD-1.3'` beside them; `from_netcdf` reads the fields from `uacpy_fields`,
+not from them. `env.to_netcdf(path, global_attrs={'title': 'Site A'})` writes
+your own global attributes beside them (text, numbers, or lists of numbers or
+of text; a
+`Conventions` among them gets `'ACDD-1.3'` appended, an ACDD attribute uacpy
+writes from the location, transect or date is refused).
+`Environment.from_netcdf` gives them back in `env.metadata['global_attrs']`,
+with any a catalogue added to the root afterwards, and the next `to_netcdf`
+writes them again; the other `metadata` entries travel in `uacpy_fields`, and
+one the file cannot hold as it is (an object of your own, a numpy date or
+duration scalar) is left out with a warning naming it
+(`np.savez(path, **env.to_dict())` keeps it). Every
+carrier's `to_netcdf` takes `global_attrs=` too, and its `from_netcdf` passes
+them over. A model result saved with `to_netcdf` writes the same
+attributes from the `location`, `transect` and `date` it records of the
+environment ([results guide §8](results.md)). It needs xarray (the
 `uacpy[xarray]` extra) and a NetCDF engine that writes groups: netCDF4, which
-is installed with uacpy, or h5netcdf when it is installed.
+is installed with uacpy, or h5netcdf when it is installed. Outside uacpy, plain
+xarray opens the whole file as a tree, `xr.open_datatree('env.nc')` (xarray
+2024.10 or later, `tree['bottom'].to_dataset()` for one group), or one group at
+a time in a `with` block, which closes the file once read:
+
+```python
+with xr.open_dataset('env.nc', group='bottom') as ds:
+    table = ds.to_dataframe()
+```
+
+Opening the groups one after the other without closing them, one of them a
+group the file does not hold (its open fails), then the file again, has crashed
+the interpreter (a segmentation fault inside the netCDF4 open) with xarray
+2026.9.0 and netCDF4 1.7.4 on a grouped file holding string variables, with or
+without uacpy — the `bottom` and `surface` tables hold such variables. Neither
+the `with` block nor `open_datatree` met it.
 
 Every carrier has the same calls on its own: `to_dict()` / `from_dict()`,
 `to_xarray()` / `from_xarray()` and `to_netcdf(path)` / `from_netcdf(path)`
@@ -286,12 +340,27 @@ range-independent case.
 | `SoundSpeedProfile.from_munk(depth_max, n_points=101)` | deep-water canonical profile |
 | `SoundSpeedProfile.from_temperature_salinity(depths, temperature, salinity, *, formula=None, latitude=None)` | from in-situ `T(z)` and `S(z)`: values on `depths`, single values, or `(depth, value)` pairs (§6 states the rule); `formula=None` is TEOS-10 |
 | `SoundSpeedProfile.from_2d(depths, ranges, matrix)` | range-dependent `c(z, r)` on one shared depth axis |
-| `SoundSpeedProfile.from_casts(ranges, casts, *, depths=None)` | range-dependent from casts on their own depth grids: sorted, repeated depths averaged, interpolated onto the union of depths, a short cast holding its deepest value |
+| `SoundSpeedProfile.from_casts(ranges, casts, *, depths=None)` | range-dependent from casts on their own depth grids — `(depth, c)` rows or one-column `SoundSpeedProfile`s (a `from_temperature_salinity` CTD cast): sorted, repeated depths averaged, interpolated onto the union of depths, a short cast holding its deepest value |
 
 `Environment(ssp=…)` coerces the shorthands for you: `None` → isovelocity at
 1500 m/s spanning the water column, a scalar → isovelocity at that speed, a
 list of `(depth, c)` pairs → `from_pairs`, and a `SoundSpeedProfile` is used
 as-is.
+
+Depths are metres, positive down (§8). A profile may start above 0 m when it
+also runs below it: an Acoustics Toolbox deck takes its first SSP depth as the
+top boundary (`misc/sspMod.f90:355`, `Bellhop/ReadEnvironmentBell.f90:88`), as
+AT's free-space decks do (−200 … 200 m). Bellhop, Kraken, Scooter and SPARC
+receive such a profile as given and put the surface there, and so does OASES
+(INENVI places it at the first water record's depth, `oaseun31.f:56-57`); a
+`ValidityWarning` says so under a flat surface (with an altimetry the surface
+is the altimetry's).
+Every RAM grid starts at 0 m (`ramsurf1.5.f:7-10`), so RAM writes such a
+profile from 0 m, its samples above it left out and the speed at 0 m
+interpolated linearly in depth, and a `FallbackWarning` says so; a model
+comparison on such a profile compares two water columns. A profile whose samples all sit at or above 0 m, some above
+it — a z-up axis such as −200 … 0, in either order — is refused, naming the
+convention: pass `-z`.
 
 ```python
 shallow = {
@@ -533,7 +602,9 @@ tuning, and layer entries may be `(name, thickness, overrides)` triples.
 
 Two other routes to a half-space: `BoundaryProperties.from_grain_size(phi)`
 converts a Wentworth ϕ to explicit `c_p` / `ρ` / `α` via Hamilton (default) or
-APL-UW, and `BoundaryProperties(acoustic_type='rigid')` gives a perfectly
+APL-UW — ratios to the water above, scaled by `water_sound_speed=` and
+`water_density=` (default the package's one water, 1500 m/s and 1.027 g/cm³;
+pass your site's, e.g. `env.water_density`) — and `BoundaryProperties(acoustic_type='rigid')` gives a perfectly
 reflecting boundary. A bare `grain_size_phi=` is rejected: it carries no
 geoacoustics until converted, so inferring a bottom from it would silently use
 the default properties.
@@ -652,11 +723,16 @@ triggers the half-space inference.
 
 Which models consume it differs by boundary. [Kraken](../models/kraken.md) and
 the [OASES](../models/oases.md) family take it at both the sea surface and the
-seabed. [Scooter](../models/scooter.md) takes it at the sea surface **only when
+seabed, except OASSP, which scatters from one rough seabed interface and refuses
+a rough sea surface. [Scooter](../models/scooter.md) takes it at the sea surface **only when
 that surface is a vacuum** — its solver reads the value through the
 pressure-release impedance branch and nowhere else — and does not take it at
 the seabed at all. Every other model, and every combination not listed, drops
-it with a warning naming what was dropped.
+it with a warning naming what was dropped. Kraken and Scooter read each
+interface's roughness through `misc/ReadEnvironmentMod.f90`, which writes "The
+roughness parameter exceeds the region of validity for the scatter
+approximation" to the run's `.prt` when `((25 f/1500) σ)² > 1` (`:93-94`), that
+is past σ = 60/f m (0.3 m at 200 Hz), and runs the roughness as given.
 
 What `Surface` and `altimetry` between them do **not** carry is a bubble layer.
 Wind-driven bubbles change the sound speed in the top few metres — a void
@@ -712,8 +788,8 @@ OASSP, an OAST or OASN sweep) carries one value per layer for the whole
 band, so across it the loss grows linearly in frequency. The value is
 evaluated at the minimax anchor: the frequency in the band whose line
 `α(f_a)·f/f_a` departs least, at its worst, from the law over the band and
-the water column (`uacpy.core.absorption.minimax_anchor_frequency`; the band
-centre when the law is already linear in frequency). The run warns when even
+the water column (the band centre when the law is already linear in
+frequency). The run warns when even
 that line departs from the law by more than 0.05 dB/km. With `absorption=None` its water is written
 lossless rather than left at the zero OASES would replace with its own
 Skretting-Leroy law. OASR's water is a lossless half-space, and it says so
@@ -850,7 +926,19 @@ pairs — the `sound_speed_*` and `absorption_*` formulas and
 `SoundSpeedProfile.from_temperature_salinity` too, which with
 `depths=None` builds its profile on the pairs' depths (see
 [utilities](utilities.md#sound-speed)). Build the law, look at its table,
-then hand the law to the environment.
+then hand the law to the environment. Water outside the range the equation
+was fitted over is used as given with a `ValidityWarning`; an evaluated
+absorption below zero — what the formula returns for a temperature given in
+kelvin — is refused (`ConfigurationError`) when the table or an engine
+evaluates the law (`run_settings` and `validate_inputs` evaluate it over the
+run's frequencies at the profile's depths, so they refuse it before anything
+launches, as `run` does), as `ConstantAbsorption` and a measured table refuse one:
+absorption turns acoustic energy into heat (JKPS §1.5.2), so a negative value
+is a gain. The law varies with depth only: over a range-dependent profile built
+from several casts, give it the water of the cast that stands for the track.
+Bellhop writes it on the `.env` rows, the range-0 column, and takes the volume
+attenuation from that single c(z) profile at every range
+(`Bellhop/sspMod.f90:520`); its run says so with a `FallbackWarning`.
 
 ```python
 z = np.array([0.0, 30.0, 60.0, 200.0])        # m
@@ -1054,7 +1142,10 @@ is kept; it applies to the next environment that has the feature.
 Two behaviours are not `collapse` keys because they have no meaningful choice:
 interfacial **roughness** is zeroed for models whose solver has nowhere to put
 it, and `altimetry` only supports `'drop'`, on the engines that cannot read a
-sea-surface shape (Bellhop and RAM's `ramsurf` read it natively).
+sea-surface shape (Bellhop and RAM's `ramsurf` read it natively). The flat
+surface left is the mean level, 0 m: profile samples above it, in the water the
+crests raised, are left out and the speed at 0 m is interpolated linearly in
+depth, and the drop notice says so.
 
 ### Order matters for the seabed
 
@@ -1183,7 +1274,13 @@ ranges all inside one wavelength of the source warn at run time (typed in km
 at low frequency).
 
 **Depth is positive down, altimetry positive up.** Range is measured from the
-source, which sits at `r = 0`.
+source, which sits at `r = 0`. A negative `depth=` (a z-up coordinate) is
+refused by the four `sound_speed_*` formulas, `sound_speed_at_depth` and
+`SoundSpeedProfile.from_temperature_salinity`, as by `Source`, `Receiver` and
+`Bathymetry`; a profile above 0 m follows §3's rule. The `absorption_*`
+formulas take a negative `depth=` as given, since such a profile carries its
+absorption on its rows above 0 m: Francois–Garrison evaluates its depth terms
+there, Thorp has none.
 
 **The water has a density, and it is not 1.** Seabed densities are absolute
 g/cm³ (the presets store Table 1.3's ratio times 1.027: sand 1.951, clay
@@ -1229,8 +1326,8 @@ indexes positionally. When a carrier has only `at`, it is because interpolating
 that quantity is not well defined — layer stacks and boundary types cannot be
 blended.
 
-**Validation is at construction.** Non-monotonic axes, negative depths,
-mismatched array lengths and unknown preset names all raise
+**Validation is at construction.** Non-monotonic axes, negative depths (a
+profile above 0 m: §3), mismatched array lengths and unknown preset names all raise
 `ConfigurationError` when you build the carrier, not when a solver chokes on
 the file it generated.
 

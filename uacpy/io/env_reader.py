@@ -48,7 +48,8 @@ from uacpy.io.at_codes import (
 )
 from uacpy.io._fortran_records import (
     PARSE_ERRORS, _read_vector_values, expand_repeat_counts, fortran_float,
-    list_directed_int, read_list_directed_values, read_vector,
+    list_directed_int, path_with_default_suffix, read_list_directed_values,
+    read_vector,
     split_fortran_tokens, strip_fortran_comment, strip_fortran_quotes,
     typed_format_error,
 )
@@ -216,37 +217,31 @@ def _grain_size_row(fid, path, what: str):
     evaluate. The sound speed is the ratio times the 1500 m/s that code
     uses (not the water's), the density is the ratio as written, and the
     loss parameter it hands ``CRCI`` with unit ``'L'`` becomes
-    dB/wavelength by :func:`_db_per_wavelength`. It transcribes that code's
+    dB/wavelength by :func:`_db_per_wavelength`. It follows that code's
     branch edges, out-of-domain values included (an ``Mz`` below -1 takes
     the fine-sediment ``ELSE`` lines and the attenuation constant 0.0601,
     as past 9.5), so it is not
     :func:`~uacpy.core.sediment.grain_size_to_geoacoustics`, which follows
-    TR 9407's edges and clamps ϕ to [-1, 9]. Returns the half-space row
+    TR 9407's edges and clamps ϕ to [-1, 9]. Inside -1 <= Mz < 9.5 the
+    values are the core relations that code transcribes
+    (:func:`~uacpy.core.sediment.apl_uw_sound_speed_ratio`,
+    :func:`~uacpy.core.sediment.apl_uw_density_ratio`,
+    :func:`~uacpy.core.sediment.hamilton_attenuation`); only the two
+    out-of-domain branches are written here. Returns the half-space row
     and ``Mz``."""
+    from uacpy.core.sediment import (
+        apl_uw_density_ratio, apl_uw_sound_speed_ratio, hamilton_attenuation)
     z, mz = _values(_record(fid, f"{what} grain-size", path))[:2]
-    if -1 <= mz < 1:
-        vr = 0.002709 * mz ** 2 - 0.056452 * mz + 1.2778
-        rhor = 0.007797 * mz ** 2 - 0.17057 * mz + 2.3139
-    elif 1 <= mz < 5.3:
-        vr = (-0.0014881 * mz ** 3 + 0.0213937 * mz ** 2
-              - 0.1382798 * mz + 1.3425)
-        rhor = (-0.0165406 * mz ** 3 + 0.2290201 * mz ** 2
-                - 1.1069031 * mz + 3.0455)
-    else:
+    if mz < -1:
+        # ReadEnvironmentBell.f90:503-505, the ELSE lines an Mz below -1
+        # falls to.
         vr = -0.0024324 * mz + 1.0019
         rhor = -0.0012973 * mz + 1.1565
-    if -1 <= mz < 0:
-        alpha2_f = 0.4556
-    elif 0 <= mz < 2.6:
-        alpha2_f = 0.4556 + 0.0245 * mz
-    elif 2.6 <= mz < 4.5:
-        alpha2_f = 0.1978 + 0.1245 * mz
-    elif 4.5 <= mz < 6.0:
-        alpha2_f = 8.0399 - 2.5228 * mz + 0.20098 * mz ** 2
-    elif 6.0 <= mz < 9.5:
-        alpha2_f = 0.9431 - 0.2041 * mz + 0.0117 * mz ** 2
     else:
-        alpha2_f = 0.0601
+        vr = apl_uw_sound_speed_ratio(mz)
+        rhor = apl_uw_density_ratio(mz)
+    # ReadEnvironmentBell.f90:518-519: 0.0601 outside -1 <= Mz < 9.5.
+    alpha2_f = hamilton_attenuation(mz) if -1 <= mz < 9.5 else 0.0601
     cp = vr * 1500.0
     loss = alpha2_f * (vr / 1000) * 1500.0 * np.log(10.0) / (40.0 * np.pi)
     row = (z, cp, 0.0, rhor, _db_per_wavelength('L', loss, cp), 0.0)
@@ -907,11 +902,12 @@ def read_env(
     from uacpy.core.receiver import Receiver
     from uacpy.core.source import Source
 
-    path = Path(filepath)
+    path = path_with_default_suffix(filepath, '.env')
     if not path.is_file():
         raise MissingFileError(
             f"read_env: no file at {str(path)!r}.",
-            remediation="Check the path; a deck is read exactly as named.")
+            remediation="Check the path; a path with no suffix that names no "
+                        "file is read as <path>.env.")
     if model is not None and model not in ('kraken', 'bellhop'):
         raise ConfigurationError(
             f"read_env: model must be 'kraken', 'bellhop' or None; got "

@@ -694,6 +694,17 @@ message. See [environment](environment.md) for the wider exception hierarchy.
 `typed_format_error` does not convert a missing path: each reader checks its
 own and names the provenance in the remediation.
 
+**One rule resolves a path.** Every reader with a conventional extension reads
+a path with no suffix that names no file with that extension appended:
+`read_shd_file('run/model')` reads `run/model.shd`, `read_bathymetry('run/model')`
+`run/model.bty`, `read_wav('take')` `take.wav`. A file that exists is read as
+named, so a sibling never shadows it, and a missing path with a suffix is
+reported as named. The readers of fixed file names (`read_tl_line`,
+`read_tl_grid`, `read_pcomplex_grid`, `read_psif`), of two kinds of file
+(`read_boundary_3d`: `.bty` or `.ati`; `read_oasr_reflection_coefficients`:
+`.rco` or `.trc`) and `read_oast_tl` (a `.plt`/`.plp` pair by base name) read
+the path they are given.
+
 **A malformed file arrives as a `FileFormatError`, not a bare `ValueError`.**
 File-format readers do `int()` and `float()` on tokens, call `next()` on line
 iterators, and index binary records — so a bad file naturally leaks a
@@ -749,7 +760,7 @@ The submodules (`uacpy.io.oalib_reader`, …) are importable but not listed in
 | `read_rts_file` | SPARC `.rts` time series → `RtsFile` (`title`, `positions`, `times`, `pressure`) |
 | `RtsFile` | The record `read_rts_file` returns; `to_dict`, `to_xarray` |
 | `read_prt` | `.prt` diagnostic log (whole file, or a trailing `tail_bytes`) |
-| `read_modes` | Binary `.mod` (a bare root gets `.mod`) or ASCII `.moa` → the `Modes` carrier `Kraken` returns. `frequency=` selects the closest entry of a multi-frequency `.mod`, which without it raises naming its frequencies; `modes=` (1-based) and `profile=` select within the file; `component='H'`/`'V'`/`'T'`/`'N'` keeps one stress-displacement component of an elastic medium; `water_density=` is stored for the modal sums. `metadata` carries the title and the `.mod`'s top/bottom half-space records as the file holds them; `Modes.halfspace_tails` carries, per acoustic half-space, the `k2`/`gamma`/`phi` terms a mode continues into it with (OALIB `read_modes.m`) |
+| `read_modes` | Binary `.mod` (a path with no suffix that names no file gets `.mod`) or ASCII `.moa` → the `Modes` carrier `Kraken` returns. `frequency=` selects the closest entry of a multi-frequency `.mod`, which without it raises naming its frequencies; `modes=` (1-based) and `profile=` select within the file; `component='H'`/`'V'`/`'T'`/`'N'` keeps one stress-displacement component of an elastic medium; `water_density=` is stored for the modal sums. `metadata` carries the title and the `.mod`'s top/bottom half-space records as the file holds them; `Modes.halfspace_tails` carries, per acoustic half-space, the `k2`/`gamma`/`phi` terms a mode continues into it with (OALIB `read_modes.m`) |
 | `read_grn_file` | `.grn` Green's function → `GreensFunction`, whose methods transform it to a `Field` |
 
 ### Acoustics Toolbox — writers

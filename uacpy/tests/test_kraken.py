@@ -359,6 +359,13 @@ class TestATimeSeriesRunNamesItself:
         return [str(w.message) for w in record
                 if 'range span' in str(w.message)]
 
+    def test_a_named_band_quotes_its_record_as_one_over_its_step(self):
+        # The record is one period of the inverse FFT, 1/Δf = 0.2 s for a
+        # 5 Hz step, not the 0.1987 s its first and last samples span.
+        span = self._run(frequencies=np.arange(50.0, 151.0, 5.0))
+        assert len(span) == 1, span
+        assert 'halving the step doubles the 0.2 s record' in span[0], span[0]
+
     def test_the_range_span_is_said_in_the_runs_one_fold_warning(self):
         span = self._run(output_duration=0.5)
         assert len(span) == 1, span

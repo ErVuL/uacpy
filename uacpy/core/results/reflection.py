@@ -11,6 +11,7 @@ from typing import Optional, Sequence
 
 from uacpy.core.acoustics.boundaries import critical_angle_deg, reflection_coeff
 from uacpy.core.acoustics.levels import transmission_loss_dB
+from uacpy.core._grid import resample_along_axis
 from uacpy.core.bottom import Bottom
 from uacpy.core.constants import (DEFAULT_SOUND_SPEED,
                                   DEFAULT_WATER_DENSITY)
@@ -278,9 +279,10 @@ class ReflectionCoefficient(Result):
             columns = [(tables[i].magnitude, tables[i].phase) for i in order]
         else:
             grid = np.asarray(angles_deg, dtype=float)
-            columns = [(np.interp(grid, tables[i].angles_deg,
-                                  tables[i].magnitude),
-                        np.interp(grid, tables[i].angles_deg, tables[i].phase))
+            columns = [(resample_along_axis(tables[i].magnitude,
+                                            tables[i].angles_deg, grid),
+                        resample_along_axis(tables[i].phase,
+                                            tables[i].angles_deg, grid))
                        for i in order]
         return cls(angles_deg=grid,
                    magnitude=np.column_stack([m for m, _ in columns]),

@@ -78,7 +78,7 @@ tl.plot(env=env, source=source)
 |---|---|---|
 | `bathymetry` | ✅ GEBCO | you must pass `bathymetry=` |
 | `ssp` | ✅ WOA23 | you must pass `ssp=` |
-| `bottom` | ❌ | uacpy's default half-space (1600 m/s, 1.5 g/cm³, 0.5 dB/λ; uacpy guidance) |
+| `bottom` | ❌ | uacpy's default half-space (1600 m/s, 1.5 g/cm³, 0.5 dB/λ; Jensen's 1984 downslope wedge, Etter §5.3.3.2) |
 | `surface` | ❌ | free (pressure-release) surface |
 | `altimetry` | ❌ | flat sea surface |
 | `absorption` | ❌ (`with_absorption=True`) | none: lossless water (pass `absorption=Thorp()` for a frequency-only law) |
@@ -132,7 +132,7 @@ environment with no `bottom_sources=` has a *made-up* seabed, and
 | `bottom_model` | `None` | `'hamilton'`: grain-size → geoacoustics relations behind every seabed that arrives as a ϕ (all sources but `crust1`, and a ϕ literal): `'apl-uw'` for 10–100 kHz work, see [§5](#the-grain-size-conversion) |
 | `bottom_hamilton_fit` | `None` | which Hamilton & Bachman fit `'hamilton'` evaluates (the per-layer fetchers' `hamilton_fit=`): `'continental-terrace'` when `None`, `'abyssal-hill'` or `'abyssal-plain'`; a deep-ocean site wants an abyssal fit, which nothing infers; refused beside `bottom_model='apl-uw'` |
 | `surface_threshold` | `None` | lowest sea-ice concentration (fraction 0–1) a fetched surface takes as ice cover; `None` = 0.15, NSIDC's ice edge, uacpy guidance as the acoustic switch (see [ice](#ice--a-different-top-boundary)) |
-| `with_absorption` | `False` | build a `FrancoisGarrison` profile from the site's T/S column (and GLODAP pH) |
+| `with_absorption` | `False` | build a `FrancoisGarrison` profile from the site's T/S column (and its pH column: Copernicus BGC on that SSP branch, else GLODAP) |
 | `max_distance_km` | `None` | refuse data whose point (cast, sample, or cell centre) stands farther than this from the site, on every fetched axis; see [the offset rule](#the-offset-rule) |
 | `max_days` | `None` | staleness guard for every **time-specific** read: the SSP sources (`argo`, `copernicus`), the absorption's T/S and Copernicus BGC pH on those branches, the WAVERYS sea state; ignored by climatologies, WaveWatch III and live NBS wind |
 | `formula` | `'teos10'` | sound-speed equation; `'unesco'` (Chen–Millero 1977, ≈ 0.6 m/s high in deep water), `'delgrosso'` (open-ocean salinity only) and `'mackenzie'` (Mackenzie 1981's nine-term equation, also `formula='mackenzie'` on `SoundSpeedProfile.from_temperature_salinity`) also available, see [utilities](utilities.md) |
@@ -368,12 +368,12 @@ instead of lossless water: every engine evaluates the formula at each depth
 with the temperature and salinity there
 (`FrancoisGarrison.from_temperature_salinity`; its `collapse_to_depth=` keeps
 the one row nearest that depth instead, whose water then stands for the whole
-column). pH is the cached GLODAP column when installed, as `(depth, pH)`
-pairs on its own levels (at a coastal point whose own GLODAP cell holds no
-column, the column of the cell the T/S came from, so the two share one
-location, the offset announced), the Copernicus BGC column, the same way, on that
-branch, and 8.0 (the package's reference sea water, announced in
-the call's notice with the reason) otherwise (a fetched pH is declared `ph_scale='total'` and converted to the
+column). pH is a column as `(depth, pH)` pairs on its own levels: on the
+Copernicus SSP branch the Copernicus BGC column is tried first; then the
+cached GLODAP column when installed (at a coastal point whose own GLODAP cell
+holds no column, the column of the cell the T/S came from, so the two share
+one location, the offset announced); and 8.0 (the package's reference sea
+water, announced in the call's notice with the reason) otherwise (a fetched pH is declared `ph_scale='total'` and converted to the
 NBS scale the formula was fitted on; see [environment](environment.md)). The
 mid-depth T/S row sets `env.water_density` (IES-80 at that T and S; uacpy guidance), the one
 density every deck's water column carries — see
@@ -386,8 +386,8 @@ cast's deepest row, and the water density is the cast's mid-depth row. On a
 transect the column is read at the start
 point, and when the track's deepest seafloor sample lies below that column's
 deepest level, the column read at that sample (one more request) continues it
-below — T/S rows, and GLODAP pH levels when the start's pH is a GLODAP column —
-so the deep water is not given the start's deepest row (the law holds a
+below — T/S rows, and the pH levels of the start's pH column's own dataset
+(Copernicus BGC or GLODAP) — so the deep water is not given the start's deepest row (the law holds a
 column's end rows past its depths). The added column is cited in
 `env.data_sources`; the water density stays the start column's; a column that
 cannot be read is named in the call's notice. The T/S and pH records are the
@@ -450,9 +450,11 @@ the shapes, not just the values:
   is the only mapped *polygon* product in European seas: it flips between two
   Folk classes as the track crosses substrate boundaries.
 - **`grainsize`** is flat because the whole 320 km resolves to a *single* NCEI
-  sample, ϕ = 1.07, which sits 249 km from the middle of the track and 261 km and
-  336 km from its two ends — so both ends fall outside the database's 250 km
-  search radius entirely and are filled from the middle. Sparse point
+  sample, ϕ = 1.07: the track passes 245 km from it at its closest, 90 km from
+  the start, and it sits 261 km and 336 km from the two ends and 255 km from the
+  track's midpoint. Only the waypoints from about 50 km to 120 km along the track
+  lie inside the database's 250 km search radius, and the rest are filled from
+  them. Sparse point
   data does not become a map by being interpolated, and uacpy does not pretend
   otherwise: it returns the nearest sample and refuses one that is too far.
 - **`diesing`** covers deep sea only (> 500 m), so its shelf-end values are the
@@ -814,9 +816,10 @@ Data of your own goes on the same geodesic.
 `transect_waypoints(A, B, n_points=n)` returns the `(lats, lons, ranges)`
 the fetchers sample, so a regional
 multibeam grid or a set of CTD casts lands on the fetched range axis, and
-`SoundSpeedProfile.from_casts(ranges, casts)` stacks your own casts (a 1-D
-`SoundSpeedProfile` column as `column.to_pairs()`) into a 2-D profile on the
-union of their depths, as a fetched transect does:
+`SoundSpeedProfile.from_casts(ranges, casts)` stacks your own casts (`(depth,
+c)` rows, or 1-D `SoundSpeedProfile` columns as they are) into a 2-D profile on the
+union of their depths, keeping each column's `data_sources` (stamped with its
+range) and the `formula` the columns share, as a fetched transect does:
 
 ```python
 lats, lons, r = uacpy.data.transect_waypoints(A, B, n_points=200)
@@ -888,8 +891,8 @@ This is the part that gets people into trouble, so uacpy makes it hard to lose.
   `fetch_sediment_thickness`, `fetch_sea_ice_concentration`) holds none. Each
   one's docstring names the carrier-level function that records it.
 
-A carrier built from a dict fetcher cites that dict's own record, so the two
-can never disagree.
+A carrier built from a fetcher's record cites that record, so the two can
+never disagree.
 
 ### Two levels, one renderer
 
@@ -941,7 +944,10 @@ known, and judges it against a threshold of its own source:
 
 The warning is a `ProvenanceWarning` naming the source, what the data point is
 — `the nearest wet 1° cell, centred 42.50 N, 4.50 E`, `the cast at …`,
-`the sample at …` — and the km. `max_distance_km=` on any fetcher but the bathymetry ones (and once on
+`the sample at …` — and the km. A point on a cell edge or corner (46 N, 4 W on
+the 1° WOA23 grid) lies between two or four cells, which can hold different
+water (a shelf cell beside a slope cell); the record names the one read, so
+pass the point you mean (45.99, −4.01) to choose it. `max_distance_km=` on any fetcher but the bathymetry ones (and once on
 `fetch_environment`, for every axis, bathymetry included) turns it into a
 refusal: data farther than that raise `DataFetchError`, and a chain falls
 through to its next source. `fetch_bathy`, `fetch_bathy_transect` and
@@ -986,11 +992,11 @@ leaves it shown, and ignoring `ProvenanceWarning` hides it with the rest of the
 summary. The same note from a fetcher called on its own, outside such a call,
 is a `FallbackWarning`.
 The point fetchers whose answer can carry more than one note — `fetch_ssp`,
-`fetch_bottom`, `fetch_sea_surface`, `fetch_waves`, `fetch_argo_profile`,
-`fetch_ssp_argo` and the `*_operational` Copernicus fetchers (a cast both far
-and stale gives a distance and a date note) — fold them the same way, under
-the name of the function called; the other point fetchers give their one
-notice as it is.
+`fetch_ts_profile`, `deepen_with_climatology`, `fetch_bottom`,
+`fetch_sea_surface`, `fetch_waves`, `fetch_argo_profile`, `fetch_ssp_argo` and
+the `*_operational` Copernicus fetchers (a cast both far and stale gives a
+distance and a date note) — fold them the same way, under the name of the
+function called; the other point fetchers give their one notice as it is.
 A WOA23 month whose profile runs below 1500 m is spliced to the annual mean
 there (the monthly fields stop at 1500 m; the annual mean rather than the
 season is uacpy guidance, the installed grids holding the months and the
@@ -1217,8 +1223,8 @@ A missing dataset raises a typed `ConfigurationError` naming the exact flag:
 Offline gebco data not found: GEBCO 2025 global bathymetry grid (~7.5 GB).
 
 How to fix:
-Run `./install.sh --data gebco` to download it, or set $UACPY_DATA_CACHE to a
-directory that has it.
+Run `./install.sh --data gebco` from the uacpy repository root to download it,
+or set $UACPY_DATA_CACHE to a directory that has it.
 ```
 
 Three reasons to install the cache even with a working network:
@@ -1244,8 +1250,9 @@ no attribution required).
 
 **A fetched environment without `bottom_sources=` has a default seabed.**
 Bathymetry and sound speed are fetched by default; the bottom is not. The
-half-space you get is 1600 m/s / 1.5 g/cm³ / 0.5 dB/λ, a generic fluid
-half-space labelled uacpy guidance, not data; `fetch_environment` warns when it hands one back. This is
+half-space you get is 1600 m/s / 1.5 g/cm³ / 0.5 dB/λ, the fluid half-space of
+Jensen's 1984 downslope wedge (Etter §5.3.3.2), not data about the site;
+`fetch_environment` warns when it hands one back. This is
 the mistake to check for first.
 
 **`bottom=` is a material, `bottom_sources=` is a source.** `bottom='sand'` is a
@@ -1283,8 +1290,9 @@ point inside it — about 79 km on the 1° WOA23 grid at the equator — so a
 limit below that refuses ordinary cells, not only far samples.
 
 **A ϕ outside a model's range is clamped.** It is not extrapolated, because
-neither published relation is valid there. Both models warn (`ValidityWarning`)
-for every quantity read outside its own source's range, as §5 sets out: on
+neither published relation is valid there. Both models warn (`FallbackWarning`,
+the category of a substituted value) for every quantity read outside its own
+source's range, as §5 sets out: on
 `'hamilton'` at ϕ = −0.5 the attenuation's `k_p` is its ϕ = 0 value, and past
 ϕ = 9 the speed and density are their ϕ = 9 values; `'apl-uw'` adds what its
 unclamped polynomials would have given. A sweep across the range therefore

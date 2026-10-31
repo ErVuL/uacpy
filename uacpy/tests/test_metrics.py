@@ -694,6 +694,25 @@ class TestTheDifferenceMapIsAField:
         np.testing.assert_array_equal(diff.coords['range'], r)
         assert diff.pinned == {'frequency': 250.0}
 
+    def test_it_keeps_a_paired_grids_receiver_depths(self):
+        """An irregular receiver line (one receiver per range, its depth an
+        auxiliary coordinate along range) keeps that coordinate on its
+        difference map, as both fields hold it."""
+        r = np.array([100.0, 200.0, 300.0, 400.0])
+        depths = ('range', [10.0, 20.0, 30.0, 40.0])
+
+        def run(level, model):
+            return Field(data=np.full((1, 4), level),
+                         coords={'depth': np.array([0.0]), 'range': r},
+                         aux_coords={'receiver_depth': depths}, unit='dB',
+                         model=model)
+
+        diff = uacpy.metrics.tl_difference(run(70.0, 'A'), run(64.0, 'B'))
+        dim, values = diff.aux_coords['receiver_depth']
+        assert dim == 'range'
+        np.testing.assert_array_equal(values, [10.0, 20.0, 30.0, 40.0])
+        np.testing.assert_array_equal(diff.data, np.full((1, 4), 6.0))
+
     def test_it_keeps_the_frequencies_and_source_depths_both_share(self):
         d = np.linspace(5, 95, 4)
         r = np.linspace(100, 1000, 5)

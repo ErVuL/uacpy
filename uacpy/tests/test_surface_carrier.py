@@ -55,6 +55,35 @@ class TestSurfaceCarrier:
                            match='must have the same length'):
             Surface(nodes=[_ice(), _ice()], ranges=[0.0])
 
+    def test_isel_reads_a_whole_index_only(self):
+        """A position is a whole number: 1.0 reads node 1, while 1.7, a bool
+        or text is refused rather than truncated (int() would read 1.7 as
+        1), on every range carrier with ``isel``."""
+        from uacpy.core import Bottom, SeabedColumn, SedimentLayer
+        s = Surface.coerce([(0.0, _ice()), (5000.0, _ice())])
+        bathy = Bathymetry.coerce([(0.0, 10.0), (100.0, 20.0), (200.0, 30.0)])
+        column = SeabedColumn(
+            layers=[SedimentLayer(thickness=5.0, sound_speed=1600.0,
+                                  density=1.6, attenuation=0.2)],
+            halfspace=BoundaryProperties(acoustic_type='half-space',
+                                         sound_speed=1800.0, density=2.0,
+                                         attenuation=0.5))
+        bottom = Bottom(columns=[column, column], ranges=[0.0, 1.0])
+        assert bathy.isel(range=1.0) == 20.0
+        np.testing.assert_array_equal(bathy.isel(range=[0, 2.0]),
+                                      [10.0, 30.0])
+        for call in (lambda i: s.isel(range=i),
+                     lambda i: bathy.isel(range=i),
+                     lambda i: bottom.isel(range=i),
+                     lambda i: column.isel(layer=i)):
+            call(0.0)
+            for bad in (1.7, True, 'a'):
+                with pytest.raises(ConfigurationError,
+                                   match='must be a whole index'):
+                    call(bad)
+        with pytest.raises(ConfigurationError, match='must be a whole index'):
+            bathy.isel(range=[0, 1.5])
+
     def test_isel_out_of_range_is_typed(self):
         s = Surface.coerce([(0.0, _ice()), (5000.0, _ice())])
         with pytest.raises(IndexError, match="Surface.isel"):

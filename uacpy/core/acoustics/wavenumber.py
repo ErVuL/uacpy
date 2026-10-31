@@ -299,7 +299,9 @@ def hankel_transform(
     ``2*pi/dk`` (:func:`alias_period`): a range at or beyond it warns, since
     folded energy cannot be told from real energy afterwards (see
     :func:`ranges_fit_alias_period`), and a range beyond ``10/dk`` is
-    refused, as ``fieldsco.m:109-111`` refuses it.
+    refused, as ``fieldsco.m:109-111`` refuses it. For
+    ``source_type='point'`` the ``1/√(2πr)`` factor is singular at r = 0: a
+    range there returns NaN (no data), and a ``ValidityWarning`` says so.
 
     A direct (trapezoidal-rule) DFT over the uniform ``k`` grid — the matrix
     product ``-G_scaled @ X`` below — not an FFT, matching ``fieldsco.m:5``
@@ -335,6 +337,19 @@ def hankel_transform(
         for a ``.grn`` file it is ``gf.contour_attenuation(f)``
     source_type, spectrum : see table above
     """
+    out = _hankel_sum(G_src, k, ranges,
+                      contour_attenuation=contour_attenuation,
+                      source_type=source_type, spectrum=spectrum)
+    _warn_zero_ranges(ranges, source_type)
+    return out
+
+
+def _hankel_sum(G_src, k, ranges, *, contour_attenuation, source_type,
+                spectrum) -> np.ndarray:
+    """:func:`hankel_transform` without its r = 0 notice, for a caller that
+    gives that notice once itself with its own context: the
+    ``GreensFunction`` methods transform one slab at a time and name the
+    ``.grn`` in the notice."""
     who = "hankel_transform"
     if source_type not in ('point', 'line', 'scaled'):
         raise ConfigurationError(

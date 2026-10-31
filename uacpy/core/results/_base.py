@@ -18,9 +18,16 @@ from uacpy.core._plotting import plotter
 from uacpy.core._carrier import DeepCopyMixin
 from uacpy.core._repr import axis, build, plural
 from uacpy.core.results.quantities import coordinate_unit
-from uacpy.core._export import (Exportable, _resolve_class, decode_attrs,
+from uacpy.core._export import (ACDD_ATTRS, ACDD_CONVENTION,
+                                GLOBAL_ATTRS_KEY, Exportable, _decode,
+                                _encode, without_convention, _resolve_class,
+                                acdd_attrs, checked_global_attrs,
+                                decode_attrs, take_global_attrs,
                                 write_netcdf_groups, _from_json, _to_json,
                                 encode_attrs, saved_class_path)
+from uacpy.core._provenance import coerce_data_sources, dedupe_records
+from uacpy.core._validate import checked_location, checked_transect
+from uacpy.core.geo import parse_date
 from uacpy.core.run_settings import RunMode, RunSettings
 
 
@@ -481,6 +488,37 @@ def joint_model_source(results):
     return records[0] if len(records) == 1 else tuple(records)
 
 
+def environment_identity(result) -> Dict[str, Any]:
+    """``result``'s ``location``, ``transect``, ``date`` and
+    ``data_sources`` (:data:`Result._ENVIRONMENT_IDENTITY`) as constructor
+    keywords, for a result derived from it alone."""
+    return {name: getattr(result, name)
+            for name in Result._ENVIRONMENT_IDENTITY}
+
+
+def joint_environment_identity(results) -> Dict[str, Any]:
+    """The ``location``, ``transect``, ``date`` and ``data_sources`` of a
+    result derived from ``results``, as constructor keywords: each of the
+    first three the value every one of them holds, else ``None`` — the
+    ``location`` else the great-circle midpoint of the transect they share,
+    as an unset location is derived (:func:`checked_location`); the
+    ``data_sources`` every record of theirs, in order, each once
+    (:func:`~uacpy.core._provenance.dedupe_records`)."""
+    results = list(results)
+    joint: Dict[str, Any] = {}
+    for name in ('location', 'transect', 'date'):
+        values = [getattr(result, name) for result in results]
+        joint[name] = (values[0] if values
+                       and all(value == values[0] for value in values[1:])
+                       else None)
+    if joint['location'] is None:
+        joint['location'] = checked_location(None, joint['transect'],
+                                             'joint_environment_identity')
+    joint['data_sources'] = dedupe_records(
+        record for result in results for record in result.data_sources)
+    return joint
+
+
 def axis_match_tolerance(axis_values, value):
     """How far ``value`` may sit from a point of ``axis_values`` and still
     be that point: a coordinate written to an engine's deck and read back
@@ -507,7 +545,9 @@ class Result(DeepCopyMixin, Exportable):
     :class:`~uacpy.core.environment.Environment`,
     :class:`~uacpy.core.source.Source` or
     :class:`~uacpy.core.receiver.Receiver`, and none may be added. Only the
-    scalar/array identification above crosses over, so a result stays a
+    scalar/array identification above crosses over, with where, when and
+    from which data the environment the run read was (its ``location``,
+    ``transect``, ``date`` and ``data_sources``), so a result stays a
     self-contained record of what the model returned and the geometry keeps
     a single source of truth — the carrier the caller still holds.
     Everything that needs the geometry takes it explicitly, plotters
@@ -590,6 +630,39 @@ class Result(DeepCopyMixin, Exportable):
         ``PropagationModel.run`` and carried onto every result derived from
         it; read it back as the read-only :attr:`run_settings`. ``None`` for
         a result not produced by a model run.
+    location : (float, float), optional
+        Representative site as ``(lat, lon)`` in WGS84 decimal degrees: the
+        ``location`` of the :class:`~uacpy.core.environment.Environment`
+        the run read. Default ``None``; falls back to the great-circle
+        midpoint of the ``transect`` when only a transect is given. Stored
+        as given: the longitude in either sign convention within one full
+        wrap (``|lon| <= 360``); a lookup wraps it
+        (:func:`uacpy.core.geo.normalize_lon`).
+    transect : ((float, float), (float, float)), optional
+        Great-circle path as ``((lat, lon) start, (lat, lon) end)`` in WGS84
+        decimal degrees, for a range-dependent environment fetched along a
+        track: the environment's ``transect``, stored as given. Default
+        ``None``.
+    date : str, datetime.date, datetime.datetime or numpy.datetime64, optional
+        The time the environment represents, stored as its UTC calendar
+        date (:func:`uacpy.core.geo.parse_date`): no data source reads a
+        finer time. Default ``None``.
+    data_sources : tuple of DataProvenance, optional
+        Provenance of the data the environment holds: its ``data_sources``,
+        which a figure of this result credits. Default ``()``.
+
+        ``PropagationModel.run`` stamps these four from the environment it
+        is given, on every result it returns (each slab of a
+        :class:`ResultStack`, each component); a result derived from one
+        result keeps them, and one built from several (``stack_fields``,
+        ``tl_difference``, a :class:`ResultStack`) holds each of
+        ``location``, ``transect`` and ``date`` when all of them hold the
+        same, else ``None`` (the ``location`` else the midpoint of the
+        transect they share), and every one of their ``data_sources``
+        records, each once; ``replace(transect=…)`` moves a location derived
+        from the transect with it, as on an Environment. A result built by hand or by an engine-output
+        reader holds ``None`` / ``()`` unless given them. Read back as the
+        read-only attributes of the same names.
     components : mapping, optional
         The results this one was built from that are results in their own
         right, by name (:data:`COMPONENT_NAMES`): ``'arrivals'``, the
@@ -607,6 +680,10 @@ class Result(DeepCopyMixin, Exportable):
     #: The source's identity fields a result carries as attributes.
     _SOURCE_IDENTITY = ('source_level_dB', 'source_weights')
 
+    #: The environment's identity fields a result carries as attributes,
+    #: under the names and with the types of the Environment's own.
+    _ENVIRONMENT_IDENTITY = ('location', 'transect', 'date', 'data_sources')
+
     def __init__(
         self,
         *,
@@ -622,10 +699,16 @@ class Result(DeepCopyMixin, Exportable):
         source_weights: Optional[np.ndarray] = None,
         metadata: Optional[Dict[str, Any]] = None,
         run_settings: Optional[Any] = None,
+        location: Optional[Tuple[float, float]] = None,
+        transect: Optional[Tuple[Tuple[float, float],
+                                 Tuple[float, float]]] = None,
+        date: Optional[Any] = None,
+        data_sources: tuple = (),
         components: Optional[Mapping[str, 'Result']] = None,
     ):
         # An identity field held in metadata would be a second decider.
-        carried = sorted(set(metadata or {}) & set(self._SOURCE_IDENTITY))
+        carried = sorted(set(metadata or {}) & {*self._SOURCE_IDENTITY,
+                                                *self._ENVIRONMENT_IDENTITY})
         if carried:
             raise ConfigurationError(
                 f"{type(self).__name__}: metadata carries {carried}, which "
@@ -700,6 +783,7 @@ class Result(DeepCopyMixin, Exportable):
             None if source_weights is None else np.array(source_weights))
         self.metadata: Dict[str, Any] = dict(metadata) if metadata else {}
         self._run_settings = run_settings
+        self._record_environment(location, transect, date, data_sources)
         if components:
             unknown = sorted(set(components) - set(self.COMPONENT_NAMES))
             if unknown:
@@ -749,6 +833,49 @@ class Result(DeepCopyMixin, Exportable):
         the record is what the run did, not a knob."""
         return self._run_settings
 
+    def _record_environment(self, location, transect, date,
+                            data_sources) -> None:
+        """Store the environment identity (see the ``location`` parameter),
+        each value checked as an Environment checks its own: what the
+        constructor and the stamp of a run
+        (:func:`~uacpy.models._extract.stamp_environment`) store."""
+        who = type(self).__name__
+        self._transect = checked_transect(transect, who)
+        self._location = checked_location(location, self._transect, who)
+        self._date = (None if date is None
+                      else parse_date(date, label=f"{who}: date"))
+        self._data_sources = coerce_data_sources(data_sources,
+                                                 f"{who} data_sources")
+
+    @property
+    def location(self) -> Optional[Tuple[float, float]]:
+        """The ``(lat, lon)`` site, WGS84 decimal degrees, of the
+        environment the run read, or ``None`` (the ``location``
+        parameter). Read-only, as every field of what the run read."""
+        return self._location
+
+    @property
+    def transect(self):
+        """The ``((lat, lon) start, (lat, lon) end)`` great-circle path,
+        WGS84 decimal degrees, of the environment the run read, or ``None``
+        (the ``transect`` parameter). Read-only."""
+        return self._transect
+
+    @property
+    def date(self):
+        """The UTC calendar date (:class:`datetime.date`) the environment
+        the run read represents, or ``None`` (the ``date`` parameter).
+        Read-only."""
+        return self._date
+
+    @property
+    def data_sources(self) -> tuple:
+        """The :class:`~uacpy.core.provenance.DataProvenance` records of
+        the environment the run read, ``()`` when it holds none (the
+        ``data_sources`` parameter); a figure of this result credits them.
+        Read-only."""
+        return self._data_sources
+
     # Convenience ------------------------------------------------------------
 
     @property
@@ -786,6 +913,7 @@ class Result(DeepCopyMixin, Exportable):
             source_weights=self.source_weights,
             metadata=dict(self.metadata),
             run_settings=self.run_settings,
+            **environment_identity(self),
         )
 
     # Persistence ------------------------------------------------------------
@@ -818,6 +946,9 @@ class Result(DeepCopyMixin, Exportable):
             # Plain types, like everything else here; from_dict rebuilds it.
             'run_settings': (None if self.run_settings is None
                              else self.run_settings.to_dict()),
+            # The environment identity as it is held: tuples of degrees, a
+            # date and the provenance records, as model_source is kept.
+            **environment_identity(self),
         }
         if self.components:
             out['components'] = {
@@ -831,7 +962,8 @@ class Result(DeepCopyMixin, Exportable):
     _IDENTITY_KEYS = ('model', 'backend', 'source_depths', 'frequencies',
                       'phase_reference', 'model_source', 'model_source_id',
                       'run_mode', 'source_level_dB', 'source_weights',
-                      'metadata', 'run_settings')
+                      'metadata', 'run_settings', 'location', 'transect',
+                      'date', 'data_sources')
 
     @classmethod
     def _unwrap_saved(cls, d, payload=(), required=(),
@@ -862,7 +994,9 @@ class Result(DeepCopyMixin, Exportable):
         wrote, the phase reference restored to its member and each component
         rebuilt by its own class's ``from_dict``. The run settings are the
         record's plain-type dict, or the record itself as
-        :meth:`_identity_from_attrs` rebuilds it."""
+        :meth:`_identity_from_attrs` rebuilds it. The environment identity
+        goes to the constructor as saved; it reads the arrays an npz file
+        holds for its tuples back into tuples."""
         phase_reference = d.get('phase_reference')
         if phase_reference in {m.value for m in PhaseReference}:
             phase_reference = PhaseReference(phase_reference)
@@ -890,13 +1024,18 @@ class Result(DeepCopyMixin, Exportable):
             **source,
             metadata=metadata or None,
             run_settings=run_settings,
+            location=d.get('location'),
+            transect=d.get('transect'),
+            date=d.get('date'),
+            data_sources=d.get('data_sources'),
         )
 
     #: ``attrs`` keys the xarray export writes for the identity surface;
     #: every other attr reads back into ``metadata``.
     _IDENTITY_ATTRS = ('model', 'backend', 'phase_reference', 'run_mode',
                        'frequencies', 'source_depths', 'model_source_id',
-                       'run_settings')
+                       'run_settings', 'location', 'transect', 'date',
+                       'data_sources')
 
     #: The attrs :meth:`to_netcdf` adds to each part of a file: the class
     #: that reads the part back, and the names of its components (each in
@@ -909,8 +1048,11 @@ class Result(DeepCopyMixin, Exportable):
         ``source_depths`` as arrays, the producing engine as
         ``model_source_id``, and the run settings as the JSON record
         ``run_settings`` (read back as :attr:`run_settings`) beside the
-        one-line ``run_settings_summary`` (which reads back as metadata);
-        unset entries are left out."""
+        one-line ``run_settings_summary`` (which reads back as metadata),
+        and the environment identity: ``location`` as the array ``[lat,
+        lon]``, ``transect`` as ``[lat0, lon0, lat1, lon1]``, ``date`` as
+        ISO text and ``data_sources`` as the JSON of the records; unset
+        entries are left out."""
         attrs: Dict[str, Any] = {'model': self.model,
                                  'backend': self.backend or ''}
         if self.phase_reference is not None:
@@ -932,6 +1074,16 @@ class Result(DeepCopyMixin, Exportable):
             attrs['run_settings'] = json.dumps(
                 _to_json(self.run_settings.to_dict()))
             attrs['run_settings_summary'] = self.run_settings.summary()
+        if self.location is not None:
+            attrs['location'] = np.asarray(self.location, dtype=float)
+        if self.transect is not None:
+            attrs['transect'] = np.asarray(self.transect, dtype=float).ravel()
+        if self.date is not None:
+            attrs['date'] = self.date.isoformat()
+        if self.data_sources:
+            import json
+            attrs['data_sources'] = json.dumps(
+                _to_json(_encode(self.data_sources)))
         names = tuple(sorted(self.components))
         said = (type(self).__name__, names)
         if (names and not _WRITING_GROUPS.get()
@@ -949,34 +1101,72 @@ class Result(DeepCopyMixin, Exportable):
                 FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
         return attrs
 
-    def to_netcdf(self, path, **kwargs) -> None:
+    def to_netcdf(self, path, *, global_attrs=None, **kwargs) -> None:
         """Write this result to a NetCDF file at ``path``: its
         :meth:`to_xarray` at the file's root, and each of its
         :attr:`components` (with their own) in the group
         ``components/<name>`` below it. Each part records its class
         (``uacpy_class``) and its components' names
         (``uacpy_components``), so :meth:`from_netcdf` rebuilds the whole
-        result. Each part is written as
-        :func:`~uacpy.core._export.write_netcdf_groups` writes it: complex
-        values as real and imaginary parts on a trailing
-        ``_pfnc_complex`` dimension, boolean attributes as ``int8`` — what
-        every backend stores and any netCDF reader opens.
+        result. Each part holds its complex values as real and imaginary
+        parts on a trailing ``_pfnc_complex`` dimension and its boolean
+        attributes as ``int8`` — what every backend stores and any netCDF
+        reader opens — and its coordinate variables with no
+        ``_FillValue``. The file's global
+        attributes also state the result's site and date as ACDD 1.3
+        discovery attributes (external: Attribute Convention for Data
+        Discovery 1.3), for any NetCDF reader: ``geospatial_lat_min`` /
+        ``_max`` and ``geospatial_lon_min`` / ``_max`` with their units, from
+        :attr:`location` and the :attr:`transect`'s end points (a stack's:
+        every slab's), and
+        ``time_coverage_start``, the ISO :attr:`date`, each only when the
+        value is set, with ``Conventions='ACDD-1.3'``;
+        :meth:`from_netcdf` reads the result's own attributes, not them.
+        The user's global attributes — ``metadata['global_attrs']`` (what
+        :meth:`from_netcdf` read from a file's root), updated by the
+        ``global_attrs`` given here — are written at the root beside them.
 
         Parameters
         ----------
         path : str or path-like
             The file to write (replaced if it exists).
+        global_attrs : dict, optional
+            Global attributes of the file, ``{'title': 'Site A TL, 200 Hz',
+            'institution': 'My lab'}``: text, numbers, or lists of numbers or
+            of text (a catalogue's string-array attribute).
+            A ``Conventions`` among them is the file's list, ``'ACDD-1.3'``
+            appended when the file states the site or date. Refused: an
+            ACDD attribute uacpy writes from :attr:`location`,
+            :attr:`transect` and :attr:`date`, a ``uacpy_`` name, and a
+            name the root already holds from the result's own record (a
+            result exported as a Dataset writes its metadata there).
         **kwargs
             Passed to xarray's ``to_netcdf`` (an ``engine=``, for one).
 
         """
+        who = f"{type(self).__name__}.to_netcdf"
+        held = (self.metadata or {}).get(GLOBAL_ATTRS_KEY)
+        user_attrs = {
+            **checked_global_attrs(held, f"{who} (metadata"
+                                         f"[{GLOBAL_ATTRS_KEY!r}])"),
+            **checked_global_attrs(global_attrs, who)}
         parts = []
         token = _WRITING_GROUPS.set(True)
         try:
             self._netcdf_parts(None, parts)
         finally:
             _WRITING_GROUPS.reset(token)
-        write_netcdf_groups(parts, path, **kwargs)
+        write_netcdf_groups(
+            parts, path,
+            global_attrs=acdd_attrs(self.location, self.transect, self.date,
+                                    sites=self._part_sites()),
+            user_attrs=user_attrs, who=who, **kwargs)
+
+    def _part_sites(self) -> tuple:
+        """The ``(location, transect)`` of each result this one holds as a
+        part (a stack's slabs), whose points the file's ACDD box also holds
+        (:meth:`to_netcdf`); none for a single result."""
+        return ()
 
     def _netcdf_parts(self, group, parts) -> None:
         """Append ``(group, xarray object)`` for this result and, below it,
@@ -993,19 +1183,25 @@ class Result(DeepCopyMixin, Exportable):
     @classmethod
     def from_netcdf(cls, path, **kwargs) -> 'Result':
         """The result :meth:`to_netcdf` wrote to ``path``, its components
-        read back from their groups.
+        read back from their groups, and the file's global attributes other
+        than the ones uacpy writes itself (the ACDD site and date, the
+        ``'ACDD-1.3'`` of ``Conventions``) in ``metadata['global_attrs']``:
+        those ``to_netcdf(global_attrs=)`` wrote, and, on a Field's file,
+        any a catalogue added to the root afterwards. ``to_netcdf`` writes
+        them again.
 
         The class each part names (``uacpy_class``) rebuilds it, and must be
         this class (or a subclass) for the root and a :class:`Result` for a
         component. The complex values the file stored as real and
-        imaginary parts are joined back
-        (:func:`~uacpy.core._export.join_complex`), and the booleans it
-        stored as ``int8`` (:func:`~uacpy.core._export.portable_attrs`)
-        come back booleans through each class's ``from_xarray``. A file written by
+        imaginary parts are joined back, and the booleans it stored as
+        ``int8`` come back booleans through each class's ``from_xarray``. A file written by
         :meth:`to_xarray` and xarray alone, which names no class, is read by
         this class's :meth:`from_xarray`; one whose one variable is an array
         (``Field.to_xarray().to_netcdf(path)``) is read as the
-        :class:`Field` it holds by ``Result`` and ``Field``. uacpy reads the
+        :class:`Field` it holds by ``Result`` and ``Field``, unless the array
+        carries neither a ``kind`` nor a ``units`` attribute: nothing then
+        says what its numbers are, and the file is refused, naming
+        ``Field.from_xarray`` with those attributes set. uacpy reads the
         files this version writes, and no other format.
 
         Parameters
@@ -1015,8 +1211,8 @@ class Result(DeepCopyMixin, Exportable):
         **kwargs
             Passed to ``xarray.open_dataset``. Without an ``engine``, the
             one that also reads a file holding complex values natively
-            (:func:`~uacpy.core._export.complex_netcdf_backend`: h5netcdf,
-            else netCDF4 1.7.1 or later with ``auto_complex=True``).
+            (h5netcdf, else netCDF4 1.7.1 or later with
+            ``auto_complex=True``).
 
         Returns
         -------
@@ -1026,8 +1222,10 @@ class Result(DeepCopyMixin, Exportable):
         Raises
         ------
         ConfigurationError
-            A root of another class, a class path outside uacpy, or a
-            variable that comes back as netCDF4's ``(r, i)`` compound
+            A root of another class, a class path outside uacpy, one array
+            naming no class with neither a ``kind`` nor a ``units``
+            attribute, or a variable that comes back as netCDF4's
+            ``(r, i)`` compound
             record because no backend that reads complex values is
             installed.
         """
@@ -1052,7 +1250,8 @@ class Result(DeepCopyMixin, Exportable):
         other than a Field. Anything else is refused naming what the file holds and the call
         that reads it (:func:`~uacpy.core._export.netcdf_holding`)."""
         from uacpy.core._export import (join_complex, netcdf_holding,
-                                        refuse_complex_without_backend)
+                                        refuse_complex_without_backend,
+                                        untagged_array)
         with xarray.open_dataset(path, group=group, **kwargs) as ds:
             ds = join_complex(ds.load())
         # Read before the class attributes are taken off below.
@@ -1097,12 +1296,22 @@ class Result(DeepCopyMixin, Exportable):
             # sources side by side included): a Field.
             if not issubclass(Field, base) and not issubclass(base, Field):
                 refuse()
+            # One array whose attributes say nothing of what its numbers
+            # are is not read as a Field: the constructor's defaults would
+            # label it (a real map as TL in dB).
+            if untagged_array(obj):
+                refuse()
             klass = Field if base is Result else base
         elif base is Result or issubclass(base, Field):
             # Several variables naming no class: no Field is written so.
             refuse()
         else:
             klass = base
+        # The file's own global attributes, at its root only: a Field's
+        # root holds nothing of its record (the variable does), a Dataset
+        # root is the result's record and names the user's attributes.
+        file_attrs = (take_global_attrs(ds.attrs, record_at_root=obj is ds)
+                      if group is None else {})
         try:
             result = klass._from_netcdf_part(xarray, path, group, obj,
                                              kwargs, who)
@@ -1124,6 +1333,12 @@ class Result(DeepCopyMixin, Exportable):
             for name in names}
         if components:
             result._components = components
+        if file_attrs:
+            # A stack's metadata are its first slab's (ResultStack.metadata).
+            from uacpy.core.results.stack import ResultStack
+            owner = (result.slabs[0] if isinstance(result, ResultStack)
+                     else result)
+            owner.metadata[GLOBAL_ATTRS_KEY] = file_attrs
         return result
 
     @classmethod
@@ -1141,8 +1356,10 @@ class Result(DeepCopyMixin, Exportable):
         attribute can hold, both written by :func:`encode_attrs` (complex
         source weights as a real/imaginary pair)."""
         attrs = self._identity_attrs()
+        # The file's global attributes are the file's: to_netcdf writes
+        # them at the root.
         encode_attrs({**(self.metadata or {}), **self._source_identity()},
-                     attrs, skip=self._IDENTITY_ATTRS,
+                     attrs, skip=(*self._IDENTITY_ATTRS, GLOBAL_ATTRS_KEY),
                      who=f"{type(self).__name__}.to_xarray")
         return attrs
 
@@ -1150,6 +1367,25 @@ class Result(DeepCopyMixin, Exportable):
         """``source_level_dB`` and ``source_weights`` by name, as the
         exports write them beside the metadata; ``None`` when unset."""
         return {tag: getattr(self, tag) for tag in self._SOURCE_IDENTITY}
+
+    def to_dataframe(self):
+        """The table of :meth:`Exportable.to_dataframe
+        <uacpy.core._export.Exportable.to_dataframe>`, its ``df.attrs``
+        holding, beside ``'units'``, each of :attr:`location`,
+        :attr:`transect`, :attr:`date` and :attr:`data_sources` that is set,
+        under its name and as the result holds it.
+
+        Raises
+        ------
+        ConfigurationError
+            A result whose data are gridded rather than tabular (a
+            :class:`Field`: its labelled form is ``to_xarray``).
+        """
+        frame = super().to_dataframe()
+        frame.attrs.update({name: value for name, value
+                            in environment_identity(self).items()
+                            if value is not None and value != ()})
+        return frame
 
     @classmethod
     def _identity_from_attrs(cls, attrs: Dict[str, Any],
@@ -1160,9 +1396,40 @@ class Result(DeepCopyMixin, Exportable):
         attr outside ``reserved``, the encoded entries restored
         (:func:`decode_attrs`), the engine by its id(s) as
         ``model_source_id``, since the engine record does not travel through
-        a file, and the ``run_settings`` record rebuilt from its JSON."""
+        a file, the ``run_settings`` record rebuilt from its JSON, and the
+        environment identity from its own attrs; the ACDD discovery
+        attributes of a file's root (:data:`~uacpy.core._export.ACDD_ATTRS`)
+        are passed over, ``Conventions`` only for the ``'ACDD-1.3'`` it
+        lists (the other conventions it lists stay metadata). An identity
+        attr that does not hold what
+        :meth:`_export_attrs` writes there — a foreign array may carry an
+        attr of the same name — is refused naming it."""
+        import json
+        import reprlib
+        who = cls.__name__
+
+        def read(name, written, decode):
+            """``decode(attrs[name])``, refused naming the attr when it is
+            not the ``written`` form uacpy writes there."""
+            try:
+                return decode(attrs[name])
+            except (ConfigurationError, ValueError, TypeError, KeyError,
+                    AttributeError) as error:
+                raise ConfigurationError(
+                    f"{who}: attrs[{name!r}] = {reprlib.repr(attrs[name])} "
+                    f"is not {written}, the form uacpy writes there.",
+                    remediation=(f"Rename or drop attrs[{name!r}] before "
+                                 f"reading the array.")) from error
+
         metadata = decode_attrs(
-            attrs, (*cls._IDENTITY_ATTRS, *cls._FILE_ATTRS, *reserved))
+            attrs, (*cls._IDENTITY_ATTRS, *cls._FILE_ATTRS, *ACDD_ATTRS,
+                    *reserved))
+        # ``Conventions`` loses only the 'ACDD-1.3' uacpy writes there: the
+        # rest (a CF file's 'CF-1.8') is metadata like any attr, as written.
+        foreign = without_convention(attrs.get('Conventions'),
+                                     ACDD_CONVENTION)
+        if foreign and 'Conventions' not in reserved:
+            metadata['Conventions'] = foreign
         source = {tag: metadata.pop(tag, None)
                   for tag in cls._SOURCE_IDENTITY}
         # A one-element attribute reads back from a file as a scalar; the
@@ -1174,9 +1441,28 @@ class Result(DeepCopyMixin, Exportable):
             phase_reference = PhaseReference(phase_reference)
         run_settings = None
         if attrs.get('run_settings'):
-            import json
-            run_settings = RunSettings.from_dict(
-                _from_json(json.loads(attrs['run_settings'])))
+            run_settings = read(
+                'run_settings', 'the JSON of a RunSettings record',
+                lambda v: RunSettings.from_dict(_from_json(json.loads(v))))
+        data_sources = ()
+        if attrs.get('data_sources'):
+            data_sources = read(
+                'data_sources', 'the JSON of DataProvenance records',
+                lambda v: coerce_data_sources(
+                    _decode(_from_json(json.loads(v))),
+                    f"{who} data_sources"))
+        transect = location = date = None
+        if attrs.get('transect') is not None:
+            transect = read(
+                'transect', 'a (lat, lon, lat, lon) path in degrees',
+                lambda v: checked_transect(
+                    np.reshape(np.asarray(v, dtype=float), (2, 2)), who))
+        if attrs.get('location') is not None:
+            location = read('location', 'a (lat, lon) pair in degrees',
+                            lambda v: checked_location(v, None, who))
+        if attrs.get('date') is not None:
+            date = read('date', 'an ISO-8601 date',
+                        lambda v: parse_date(v, label=f"{who}: date"))
         return dict(
             model=str(attrs.get('model', '')),
             backend=(str(attrs['backend']) if attrs.get('backend') else None),
@@ -1188,6 +1474,10 @@ class Result(DeepCopyMixin, Exportable):
             **source,
             metadata=metadata or None,
             run_settings=run_settings,
+            location=location,
+            transect=transect,
+            date=date,
+            data_sources=data_sources,
         )
 
     def __repr__(self) -> str:

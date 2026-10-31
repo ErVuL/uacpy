@@ -47,8 +47,9 @@ from typing import Union, Optional
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.exceptions import (
     ConfigurationError, FallbackWarning, ValidityWarning)
-from uacpy.core._validate import (canonical_choice, water_point_values,
-                                  water_property)
+from uacpy.core._validate import (canonical_choice,
+                                  refuse_depth_above_the_surface,
+                                  water_point_values, water_property)
 from uacpy.core.constants import (
     DEFAULT_SOUND_SPEED, REFERENCE_DEPTH, REFERENCE_SALINITY,
     REFERENCE_TEMPERATURE, STANDARD_GRAVITY)
@@ -74,6 +75,20 @@ def _sequence_as_array(x):
     return np.asarray(x, dtype=float)
 
 
+#: The temperature warnings' reminder of the unit: the equations take °C,
+#: and sea water in kelvin reads near 270-310.
+_KELVIN_HINT = "a value in kelvin reads near 270-310"
+
+
+def _given_span(values) -> str:
+    """``'given a'`` or ``'given a to b'``: the span of the water property
+    ``values`` a validity warning names beside the range it was fitted
+    on."""
+    v = np.asarray(values, dtype=float)
+    lo, hi = float(np.nanmin(v)), float(np.nanmax(v))
+    return f"given {lo:g}" if lo == hi else f"given {lo:g} to {hi:g}"
+
+
 def sound_speed_mackenzie(
     temperature: Union[float, np.ndarray] = REFERENCE_TEMPERATURE,
     salinity: Union[float, np.ndarray] = REFERENCE_SALINITY,
@@ -94,7 +109,8 @@ def sound_speed_mackenzie(
     salinity : float or ndarray, optional
         Practical Salinity (PSU) (default: 35)
     depth : float or ndarray, optional
-        Depth in meters (default: ``None``, the surface, 0 m)
+        Depth in meters, positive down (default: ``None``, the surface,
+        0 m); a negative depth, above the surface, is refused
     pressure_dbar : float or ndarray, optional (keyword)
         Pressure [dbar] the equation is evaluated at, for pressure-native
         data such as an Argo cast: Mackenzie's formula is stated in depth, so
@@ -127,13 +143,15 @@ def sound_speed_mackenzie(
     -----
     **Water properties.** ``temperature`` and ``salinity`` are each
     exactly one of: a single value (constant water); an array of exactly
-    ``depth``'s shape, one value per point; or otherwise ``(depth, value)``
-    pairs, an ``(M, 2)`` array (a profile on depths of its own,
-    interpolated onto ``depth``, which it then needs). Any other array is
-    refused: it is never broadcast against ``depth``, so an omitted or
-    scalar ``depth`` takes single values and pairs only, and two casts side
-    by side take a depth grid of their shape. Values come first: ``M``
-    pairs on a depth grid of exactly shape ``(M, 2)`` are read as values.
+    the shape of the coordinate given (``depth`` or ``pressure_dbar``), one
+    value per point; or otherwise ``(depth, value)`` pairs, an ``(M, 2)``
+    array (a profile on depths of its own, interpolated onto ``depth``,
+    which it then needs: at ``pressure_dbar`` pairs are refused). Any other
+    array is refused: it is never broadcast against the coordinate, so an
+    omitted or scalar ``depth`` takes single values and pairs only, and two
+    casts side by side take a depth grid of their shape. Values come first:
+    ``M`` pairs on a depth grid of exactly shape ``(M, 2)`` are read as
+    values.
 
     Mackenzie's nine-term formula is validated for
     ``temperature ∈ [-2, 30] °C``, ``salinity ∈ [25, 40] PSU``,
@@ -150,6 +168,7 @@ def sound_speed_mackenzie(
     if depth is not None and pressure_dbar is not None:
         raise ConfigurationError(
             f"{who}: pass depth= (m) or pressure_dbar= (dbar), not both.")
+    refuse_depth_above_the_surface(depth, f"{who}: depth=")
     if latitude is not None and pressure_dbar is None:
         _warnings.warn(
             f"{who}: latitude={latitude!r} is not used: it converts "
@@ -168,14 +187,15 @@ def sound_speed_mackenzie(
     depth = _sequence_as_array(REFERENCE_DEPTH if depth is None else depth)
     if np.any(np.asarray(temperature) < -2) or np.any(np.asarray(temperature) > 30):
         _warnings.warn(
-            "Mackenzie sound speed: temperature outside validated range "
-            "[-2, 30] °C; treating as extrapolation.",
+            f"Mackenzie sound speed: temperature outside validated range "
+            f"[-2, 30] °C ({_KELVIN_HINT}); treating as extrapolation.",
             ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
     if np.any(np.asarray(salinity) < 25) or np.any(np.asarray(salinity) > 40):
         _warnings.warn(
-            "Mackenzie sound speed: salinity outside validated range "
-            "[25, 40] PSU; treating as extrapolation.",
+            f"Mackenzie sound speed: salinity outside validated range "
+            f"[25, 40] PSU ({_given_span(salinity)}); treating as "
+            f"extrapolation.",
             ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
     if np.any(np.asarray(depth) < 0) or np.any(np.asarray(depth) > 8000):
@@ -197,17 +217,19 @@ def sound_speed_mackenzie(
 
 def _water_at_pressure(temperature, salinity, depth, pressure_dbar,
                        latitude, who):
-    """``(T, S, P)`` as float arrays for an equation stated in pressure
-    (dbar), evaluated at ``depth`` (m, converted by
-    :func:`depth_to_pressure_dbar` at ``latitude``, default
+    """``(T, S, P, given)``: ``T, S, P`` as float arrays for an equation
+    stated in pressure (dbar), evaluated at ``depth`` (m, positive down,
+    converted by :func:`depth_to_pressure_dbar` at ``latitude``, default
     ``REFERENCE_LATITUDE``) or at ``pressure_dbar``; neither is the
-    surface. ``temperature`` and ``salinity`` follow the water-property
+    surface. ``given`` names that coordinate for the pressure-range
+    warning. ``temperature`` and ``salinity`` follow the water-property
     rule (:func:`~uacpy.core._validate.water_property`) on the coordinate
     given: an array of values has its shape, and ``(depth, value)`` pairs
     need ``depth``."""
     if depth is not None and pressure_dbar is not None:
         raise ConfigurationError(
             f"{who}: pass depth= (m) or pressure_dbar= (dbar), not both.")
+    refuse_depth_above_the_surface(depth, f"{who}: depth=")
     if latitude is not None and depth is None:
         # An input the call does not use: announced, not refused (it
         # contradicts nothing), as sound_speed_at_depth does for Mackenzie.
@@ -226,10 +248,12 @@ def _water_at_pressure(temperature, salinity, depth, pressure_dbar,
         lat = (REFERENCE_LATITUDE if latitude is None
                else float(latitude))
         p = depth_to_pressure_dbar(depth, lat)
+        given = f"the pressure of depth= at {lat:g}° latitude"
     else:
         p = 0.0 if pressure_dbar is None else pressure_dbar
+        given = "pressure_dbar= is in DECIBARS"
     return (np.asarray(t, dtype=float), np.asarray(s, dtype=float),
-            np.asarray(p, dtype=float))
+            np.asarray(p, dtype=float), given)
 
 
 #: Saunders' (1990) scaling of an ITS-90 temperature onto the IPTS-68 scale
@@ -279,8 +303,9 @@ def sound_speed_unesco(temperature=REFERENCE_TEMPERATURE,
     salinity : float or array_like, optional
         Practical salinity [PSU, PSS-78]. Default 35.
     depth : float or array_like, optional (keyword)
-        Depth [m] the equation is evaluated at, converted to pressure (see
-        below).
+        Depth [m, positive down] the equation is evaluated at, converted to
+        pressure (see below); a negative depth, above the surface, is
+        refused.
     pressure_dbar : float or array_like, optional (keyword)
         Pressure [dbar] — decibars, *not* bar — the equation is evaluated at, for pressure-native
         data; ``None`` with no ``depth`` is the surface.
@@ -319,16 +344,16 @@ def sound_speed_unesco(temperature=REFERENCE_TEMPERATURE,
     pressures." JASA 62(5), 1129-1135. UNESCO (1983) Technical Papers in Marine
     Science 44, Eqns 33-37.
     """
-    t, s, p = _water_at_pressure(temperature, salinity, depth,
-                                 pressure_dbar, latitude,
-                                 'sound_speed_unesco')
+    t, s, p, given = _water_at_pressure(temperature, salinity, depth,
+                                        pressure_dbar, latitude,
+                                        'sound_speed_unesco')
     p = p / 10.0                                       # dbar -> bar
     t68 = t * _IPTS68_PER_ITS90                        # ITS-90 -> IPTS-68
     if np.any(t < _COLDEST_SEAWATER_C) or np.any(t > 40):
         _warnings.warn(
             f"UNESCO sound speed: temperature outside validated range "
-            f"[{_COLDEST_SEAWATER_C:g}, 40] °C; treating as "
-            f"extrapolation.",
+            f"[{_COLDEST_SEAWATER_C:g}, 40] °C ({_KELVIN_HINT}); treating "
+            f"as extrapolation.",
             ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
     # Split at zero because the two sides are not the same kind of miss: the
@@ -344,17 +369,17 @@ def sound_speed_unesco(temperature=REFERENCE_TEMPERATURE,
         )
     elif np.any(s > 40):
         _warnings.warn(
-            "UNESCO sound speed: salinity outside validated range "
-            "[0, 40] PSU; treating as extrapolation.",
+            f"UNESCO sound speed: salinity outside validated range "
+            f"[0, 40] PSU ({_given_span(s)}); treating as extrapolation.",
             ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
     # Bounds are tested on the converted bar so they read as the equation
     # states them; the argument itself is decibars, ten times the number.
     if np.any(p < 0) or np.any(p > 1000):
         _warnings.warn(
-            "UNESCO sound speed: pressure outside validated range "
-            "[0, 1000] bar = [0, 10000] dbar (this argument is in DECIBARS); "
-            "treating as extrapolation.",
+            f"UNESCO sound speed: pressure outside validated range "
+            f"[0, 1000] bar = [0, 10000] dbar ({given}); treating as "
+            f"extrapolation.",
             ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
 
@@ -426,8 +451,9 @@ def sound_speed_delgrosso(temperature=REFERENCE_TEMPERATURE,
     salinity : float or array_like, optional
         Salinity [PSU]. Default 35.
     depth : float or array_like, optional (keyword)
-        Depth [m] the equation is evaluated at, converted to pressure (see
-        below).
+        Depth [m, positive down] the equation is evaluated at, converted to
+        pressure (see below); a negative depth, above the surface, is
+        refused.
     pressure_dbar : float or array_like, optional (keyword)
         Pressure [dbar], converted to the equation's kg/cm², for pressure-native
         data; ``None`` with no ``depth`` is the surface.
@@ -463,21 +489,23 @@ def sound_speed_delgrosso(temperature=REFERENCE_TEMPERATURE,
     domain is tabulated in Etter, *Underwater Acoustic Modeling and
     Simulation*, Table 2.1.
     """
-    t, s, p = _water_at_pressure(temperature, salinity, depth,
-                                 pressure_dbar, latitude,
-                                 'sound_speed_delgrosso')
+    t, s, p, given = _water_at_pressure(temperature, salinity, depth,
+                                        pressure_dbar, latitude,
+                                        'sound_speed_delgrosso')
     p = p / _DBAR_PER_KGF_CM2                           # dbar -> kg/cm²
     t68 = t * _IPTS68_PER_ITS90                         # ITS-90 -> IPTS-68
     if np.any(t < _COLDEST_SEAWATER_C) or np.any(t > 35):
         _warnings.warn(
             f"Del Grosso sound speed: temperature outside validated range "
-            f"[{_COLDEST_SEAWATER_C:g}, 35] °C; treating as extrapolation.",
+            f"[{_COLDEST_SEAWATER_C:g}, 35] °C ({_KELVIN_HINT}); treating "
+            f"as extrapolation.",
             ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
     if np.any(s < 29) or np.any(s > 43):
         _warnings.warn(
-            "Del Grosso sound speed: salinity outside validated range "
-            "[29, 43] ppt; treating as extrapolation. This equation was fitted "
+            f"Del Grosso sound speed: salinity outside validated range "
+            f"[29, 43] ppt ({_given_span(s)}); treating as extrapolation. "
+            "This equation was fitted "
             "to open-ocean salinities only — for fresher water use "
             "sound_speed_unesco, which is validated to S = 0.",
             ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP,
@@ -487,7 +515,7 @@ def sound_speed_delgrosso(temperature=REFERENCE_TEMPERATURE,
     if np.any(p < 0) or np.any(p > 1000):
         _warnings.warn(
             "Del Grosso sound speed: pressure outside validated range "
-            "[0, 1000] kg/cm² = [0, 9807] dbar (this argument is in DECIBARS); "
+            f"[0, 1000] kg/cm² = [0, 9807] dbar ({given}); "
             "treating as extrapolation.",
             ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
@@ -679,8 +707,9 @@ def sound_speed_teos10(temperature=REFERENCE_TEMPERATURE,
     salinity : float or array
         Practical salinity [PSU, PSS-78].
     depth : float or array_like, optional (keyword)
-        Depth [m] the equation is evaluated at, converted to pressure (see
-        below).
+        Depth [m, positive down] the equation is evaluated at, converted to
+        pressure (see below); a negative depth, above the surface, is
+        refused.
     pressure_dbar : float or array_like, optional (keyword)
         Sea pressure [dbar] — decibars, *not* Pa —, for pressure-native
         data; ``None`` with no ``depth`` is the surface.
@@ -723,14 +752,14 @@ def sound_speed_teos10(temperature=REFERENCE_TEMPERATURE,
     Feistel, R. (2008). "A Gibbs function for seawater thermodynamics for
     −6 to 80 °C and salinity up to 120 g kg⁻¹." Deep-Sea Res. I 55, 1639-1671.
     """
-    t, s, p = _water_at_pressure(temperature, salinity, depth,
-                                 pressure_dbar, latitude,
-                                 'sound_speed_teos10')
+    t, s, p, given = _water_at_pressure(temperature, salinity, depth,
+                                        pressure_dbar, latitude,
+                                        'sound_speed_teos10')
     s_max = 42.0 / _TEOS10_PSS78_TO_G_PER_KG          # 42 g/kg on the PSS-78 scale
     if np.any(t < -6.0) or np.any(t > 40.0):
         _warnings.warn(
-            "TEOS-10 sound speed: temperature outside validated range "
-            "[-6, 40] °C; treating as extrapolation.",
+            f"TEOS-10 sound speed: temperature outside validated range "
+            f"[-6, 40] °C ({_KELVIN_HINT}); treating as extrapolation.",
             ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
     if np.any(s < 0):
@@ -743,15 +772,14 @@ def sound_speed_teos10(temperature=REFERENCE_TEMPERATURE,
     elif np.any(s > s_max):
         _warnings.warn(
             f"TEOS-10 sound speed: salinity outside validated range "
-            f"[0, {s_max:.2f}] PSU (S_A = 42 g/kg); treating as "
-            f"extrapolation.",
+            f"[0, {s_max:.2f}] PSU (S_A = 42 g/kg; {_given_span(s)}); "
+            f"treating as extrapolation.",
             ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
     if np.any(p < 0) or np.any(p > 10000.0):
         _warnings.warn(
-            "TEOS-10 sound speed: pressure outside validated range "
-            "[0, 10000] dbar (this argument is in DECIBARS); treating as "
-            "extrapolation.",
+            f"TEOS-10 sound speed: pressure outside validated range "
+            f"[0, 10000] dbar ({given}); treating as extrapolation.",
             ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
 
@@ -1027,7 +1055,8 @@ def sound_speed_at_depth(
         or ``(depth, value)`` pairs of shape ``(M, 2)`` interpolated onto
         ``depth``.
     depth : float or ndarray
-        Depth (m, positive down).
+        Depth (m, positive down); a negative depth, above the surface, is
+        refused.
     formula : {'teos10', 'unesco', 'delgrosso', 'mackenzie'}, optional
         Default ``DEFAULT_SOUND_SPEED_FORMULA`` (TEOS-10).
     latitude : float, optional
@@ -1041,18 +1070,27 @@ def sound_speed_at_depth(
     ...                                  formula='mackenzie')), 2)
     1507.9
     """
-    formula = canonical_formula(formula, 'sound_speed_at_depth')
-    temperature = water_property(temperature, depth, name='temperature',
+    return _sound_speed_at_depth(temperature, salinity, depth,
+                                 formula=formula, latitude=latitude,
                                  who='sound_speed_at_depth')
-    salinity = water_property(salinity, depth, name='salinity',
-                              who='sound_speed_at_depth')
+
+
+def _sound_speed_at_depth(temperature, salinity, depth, *, formula,
+                          latitude, who: str):
+    """:func:`sound_speed_at_depth`, its refusals and notices in the name
+    of the call ``who`` that delegates to it
+    (:meth:`~uacpy.core.ssp.SoundSpeedProfile.from_temperature_salinity`)."""
+    formula = canonical_formula(formula, who)
+    refuse_depth_above_the_surface(depth, f"{who}: depth")
+    temperature = water_property(temperature, depth, name='temperature',
+                                 who=who)
+    salinity = water_property(salinity, depth, name='salinity', who=who)
     if formula == 'mackenzie':
         if latitude is not None:
             _warnings.warn(
-                f"sound_speed_at_depth: latitude={latitude!r} is "
-                f"not used: Mackenzie (1981) is stated in depth, so no "
-                f"depth-to-pressure conversion is made.",
-                FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
+                f"{who}: latitude={latitude!r} is not used: Mackenzie (1981) "
+                f"is stated in depth, so no depth-to-pressure conversion is "
+                f"made.", FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
         return sound_speed_mackenzie(temperature=temperature,
                                      salinity=salinity, depth=depth)
     return _PRESSURE_EQUATIONS[formula](

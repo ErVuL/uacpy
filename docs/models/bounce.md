@@ -561,7 +561,7 @@ Bounce's measured agreement with closed forms and the published benchmarks, and 
 ## 9. References
 
 - Porter, M. B., *The KRAKEN Normal Mode Program*, SACLANT Undersea Research
-  Centre Memorandum SM-245, 1991 — BOUNCE shares KRAKEN's environment format
+  Centre, 17 May 2001 — BOUNCE shares KRAKEN's environment format
   and mesh machinery.
 - Brekhovskikh, L. M., *Waves in Layered Media*, 2nd ed., Academic Press, 1980 —
   the classical treatment of `R(θ)` for stratified media.

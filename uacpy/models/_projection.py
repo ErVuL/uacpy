@@ -4,6 +4,7 @@ and shear helpers, and :func:`environment_projection`, which reduces an
 environment to what a model reads."""
 
 import copy as _copy
+import dataclasses
 from typing import Dict
 
 import numpy as np
@@ -242,6 +243,24 @@ def collapse_elastic_boundary(boundary, method: str):
     return b
 
 
+def ssp_from_the_surface(ssp):
+    """``ssp`` from z = 0 down: its samples above the surface left out and,
+    where none sits at 0 m, the speed there interpolated linearly in depth
+    on each column; ``ssp`` itself when no sample is above 0 m. The
+    profile a flat surface at 0 m reads once an altimetry that raised the
+    surface over those samples is dropped."""
+    depths = np.asarray(ssp.depths, dtype=float)
+    if not depths[0] < 0.0:
+        return ssp
+    speeds = np.asarray(ssp.sound_speed, dtype=float)
+    below = depths > 0.0
+    top = np.array([np.interp(0.0, depths, speeds[:, j])
+                    for j in range(speeds.shape[1])])
+    return dataclasses.replace(
+        ssp, depths=np.append(0.0, depths[below]),
+        sound_speed=np.vstack([top, speeds[below]]))
+
+
 def layered_bottom_notice(model_name: str, method: str) -> str:
     """The notice of :func:`environment_projection` for a layered bottom it
     flattened with ``collapse['bottom_layers'] = method``."""
@@ -303,13 +322,21 @@ def environment_projection(env: 'Environment', *, model_name: str,
         if method != 'drop':
             raise ConfigurationError(
                 f"Unknown collapse['altimetry']={method!r}. "
-                "Currently only 'drop' is supported."
+                "The only collapse['altimetry'] method is 'drop'."
             )
+        n_above = int(np.sum(np.asarray(e.ssp.depths) < 0.0))
+        # The flat surface left is the mean level, 0 m: the profile's
+        # samples above it, in the water the crests raised, go with the
+        # altimetry.
+        e.ssp = ssp_from_the_surface(e.ssp)
         e.altimetry = None
         used.add('altimetry')
         notices.append(
             f"{model_name} does not support sea-surface altimetry; "
             f"using flat surface (collapse['altimetry']={method!r})."
+            + (f" The surface is at 0 m, so the sound-speed profile's "
+               f"{n_above} sample(s) above it are left out (the speed at "
+               f"0 m interpolated linearly in depth)." if n_above else "")
         )
 
     # No model consumes a range-dependent surface deck (the AT family

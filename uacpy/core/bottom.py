@@ -25,7 +25,7 @@ from uacpy.core._grid import (
 )
 from uacpy.core._validate import (
     require_strictly_increasing, require_non_negative, require_real_array,
-    scalar_or_none,
+    require_whole_index, scalar_or_none,
 )
 from uacpy.core.collapse import (
     COLUMN_COLLAPSE_METHODS, RANGE_COLLAPSE_METHODS, _method_list,
@@ -71,6 +71,10 @@ class SeabedColumn(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     """
     layers: List[SedimentLayer]
     halfspace: BoundaryProperties
+
+    #: ``to_xarray`` also writes the table as NetCDF variables
+    #: (:meth:`~uacpy.core._export.CarrierExport._table_variables`).
+    _TABLE_VARIABLES = True
 
     #: Which total sediment thickness shaped a column the CRUST1.0 fetcher
     #: built (``uacpy.data.crust1_local.fetch_bottom_crust1``): ``'globsed'``,
@@ -245,7 +249,7 @@ class SeabedColumn(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         layer : int
             Layer index.
         """
-        i = int(layer)
+        i = require_whole_index(layer, 'SeabedColumn.isel', 'layer')
         n = len(self.layers)
         if not -n <= i < n:
             raise IndexError(
@@ -459,6 +463,10 @@ class Bottom(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     columns: List[SeabedColumn]
     ranges: Optional[np.ndarray] = None
 
+    #: ``to_xarray`` also writes the table as NetCDF variables
+    #: (:meth:`~uacpy.core._export.CarrierExport._table_variables`).
+    _TABLE_VARIABLES = True
+
     #: ``'globsed'`` when the CRUST1.0 transect fetcher
     #: (``uacpy.data.crust1_local.fetch_bottom_crust1_transect``) rescaled
     #: any of its columns to GlobSed, else ``None``, as
@@ -623,7 +631,7 @@ class Bottom(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         range : int
             Column index.
         """
-        i = int(range)
+        i = require_whole_index(range, 'Bottom.isel', 'range')
         n = len(self.columns)
         if not -n <= i < n:
             raise IndexError(

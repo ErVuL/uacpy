@@ -289,7 +289,7 @@ def _instances():
         layer_names=('upper sediments', 'middle sediments'), thickness=np.array([100.0, 200.0]),
         sound_speed=np.array([1600.0, 1800.0]), shear_speed=np.array([0.0, 400.0]),
         density=np.array([1.7, 1.9]), provenance=prov)
-    c['PHProfile'] = lambda: PHProfile(depths=z5, ph=np.linspace(8.1, 7.9, 5),
+    c['PHProfile'] = lambda: PHProfile(depths=z5, pH=np.linspace(8.1, 7.9, 5),
         ph_scale='total', provenance=prov)
     c['SeabedSample'] = lambda: SeabedSample(grain_size_phi=2.5, material='sand',
         folk_class='S', folk_class_scheme='folk', sample_point=(43.0, 5.0),
@@ -591,7 +591,7 @@ EXPECTED = {
     'FRFResult':
         'FRFResult(12 frequencies 100–1000 Hz, transfer_function 12 complex, method=h1)',
     'FKResult':
-        'FKResult(65 frequencies 0–500 Hz, 32 wavenumbers -0.5–0.5 rad/m, power 65×32 Pa²/(Hz·rad/m), spectrum 65×32 complex, scaling=density)',
+        'FKResult(65 frequencies 0–500 Hz, 32 wavenumbers -0.5–0.5 rad/m, power 65×32 Pa²/(Hz·rad/m), spectrum 65×32 complex, scaling=density, complex_input=False)',
     'RadonResult':
         'RadonResult(21 moveout 0–0.001 s/m², 64 taus 0–0.063 s, panel 21×64, kind=parabolic, sample_rate=1000, dx=5, nx=16, x0=0)',
     'TauPResult':
@@ -643,7 +643,7 @@ EXPECTED = {
     'Crust1Profile':
         'Crust1Profile(water_depth=2500 m, sediment_thickness=300 m, layer_names [upper sediments, middle sediments], thickness [100, 200] m, sound_speed [1600, 1800] m/s, shear_speed [0, 400] m/s, density [1.7, 1.9] g/cm³, provenance=gebco)',
     'PHProfile':
-        'PHProfile(5 depths 0–500 m, 5 ph 7.9–8.1, ph_scale=total, provenance=gebco)',
+        'PHProfile(5 depths 0–500 m, 5 pH 7.9–8.1, ph_scale=total, provenance=gebco)',
     'SeabedSample':
         'SeabedSample(grain_size_phi=2.5, material=sand, folk_class=S, folk_class_scheme=folk, sample_point [43, 5], distance_km=3.2 km, provenance=gebco)',
     'TSProfile':
@@ -840,3 +840,18 @@ def test_a_long_integer_zero_one_vector_reads_as_bits(name, values, text):
     other integer array, a short one, or a boolean mask keeps the span."""
     from uacpy.core._repr import array_bit
     assert array_bit(name, values) == text
+
+
+def test_a_padded_pulse_is_summarised_with_its_signal_length():
+    """The padding engines store the pulse zero-padded to the record; the
+    summary names the signal's length, to its last nonzero sample (a pulse
+    given with a trailing zero, as a tone burst ending on -0.0, is counted
+    to the sample before it), beside the record's."""
+    from uacpy.core import run_settings as RS
+    padded = RS.TimeSettings(
+        source_waveform=np.r_[np.ones(400), np.zeros(80939)],
+        sample_rate=8000.0)
+    assert ('pulse 400 samples to its last nonzero one, zero-padded to '
+            '81339') in repr(padded)
+    given = RS.TimeSettings(source_waveform=np.ones(400), sample_rate=8000.0)
+    assert 'pulse 400 samples, at 8000 Hz' in repr(given)

@@ -35,7 +35,7 @@ from scipy.spatial import cKDTree
 
 from uacpy._log import log_message
 from uacpy.core.exceptions import (ConfigurationError, DataFetchError,
-                                   ValidityWarning)
+                                   FallbackWarning)
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.data import _cache
 from uacpy.core.geo import as_coordinate, normalize_lon, EARTH_RADIUS_KM
@@ -652,7 +652,7 @@ def _checked_samples(lats, lons, phis, who):
 
 def _report_sample_substitutions(phis, who, *, model, hamilton_fit,
                                  water_sound_speed):
-    """One ``ValidityWarning``, under ``who``, naming the samples whose
+    """One ``FallbackWarning``, under ``who``, naming the samples whose
     grain size lies outside the data the relations come from: the array
     report of :func:`~uacpy.data.grain_size_to_geoacoustics` over every
     sample's ϕ, so a survey of any size reports once. Its counts are of
@@ -663,7 +663,7 @@ def _report_sample_substitutions(phis, who, *, model, hamilton_fit,
         hamilton_fit=hamilton_fit or DEFAULT_GRAIN_SIZE_ENVIRONMENT,
         water_sound_speed=water_sound_speed, water_density=None, who=who)
     if report:
-        warnings.warn(f"{who}: of the samples, {report}.", ValidityWarning,
+        warnings.warn(f"{who}: of the samples, {report}.", FallbackWarning,
                       skip_file_prefixes=USER_FRAME_SKIP)
 
 
@@ -680,7 +680,7 @@ def bottom_from_samples(lats, lons, phis, start, end, *, n_points='auto',
     :func:`fetch_sediment_sample` uses — converted to a fluid half-space by
     :func:`~uacpy.data.grain_size_to_geoacoustics`, once per distinct
     sample; the samples whose ϕ lies outside the relations' data are named in
-    one ``ValidityWarning`` under this function's name, counted in samples.
+    one ``FallbackWarning`` under this function's name, counted in samples.
     The waypoints are those of
     :func:`~uacpy.data.sediment.range_dependent_bottom_along`, which builds
     the :class:`~uacpy.core.environment.Bottom`: with ``n_points='auto'``

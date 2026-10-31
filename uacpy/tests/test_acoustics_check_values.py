@@ -59,7 +59,7 @@ class TestMackenzieValidityWarnings:
         dict(salinity=10.0),             # S < 25
         dict(salinity=45.0),             # S > 40
         dict(depth=9000.0),              # D > 8000
-        dict(depth=-1.0),                # D < 0
+        dict(pressure_dbar=-1.0),        # D < 0, from a negative pressure
     ])
     def test_out_of_range_input_warns_of_extrapolation(self, kwargs):
         with pytest.warns(UserWarning, match='outside validated range'):
@@ -994,6 +994,17 @@ class TestAnalyticReferenceFields:
         k = 2 * np.pi * 50.0 / DEFAULT_SOUND_SPEED
         np.testing.assert_allclose(f.data * big_r, np.exp(-1j * k * big_r))
 
+    @pytest.mark.parametrize('speed', [0.0, -1500.0, float('nan')])
+    def test_the_image_solutions_refuse_a_sound_speed_that_is_no_speed(
+            self, speed):
+        """0 divided by zero in k = 2πf/c and a negative speed flipped the
+        phase in silence: both formulas refuse it, as every formula does."""
+        from uacpy import analytic
+        src, rx = self._geometry()
+        for formula in (analytic.free_field, analytic.lloyd_mirror):
+            with pytest.raises(ConfigurationError, match='sound_speed'):
+                formula(src, rx, sound_speed=speed)
+
     def test_lloyd_mirror_vanishes_at_the_surface(self):
         from uacpy import Receiver, analytic
         src, _ = self._geometry()
@@ -1373,6 +1384,26 @@ class TestTheHankelTransformAnnouncesTheAliasPeriod:
         from uacpy.core.acoustics import hankel_transform
         with pytest.raises(ConfigurationError, match='alias periods'):
             hankel_transform(self.G, self.k, np.array([1001.0]), contour_attenuation=0.0)
+
+    @pytest.mark.parametrize('source_type, notices', [
+        ('point', 1), ('scaled', 0), ('line', 0)])
+    def test_a_point_source_range_at_zero_is_no_data_and_says_so(
+            self, source_type, notices):
+        """At r = 0 the point-source 1/√(2πr) factor is singular: that cell
+        is NaN and one ValidityWarning names it, as the GreensFunction
+        methods give; the geometries without the factor return a value and
+        say nothing."""
+        from uacpy.core.acoustics import hankel_transform
+        from uacpy.core.exceptions import ValidityWarning
+        with recorded_warnings() as caught:
+            p = hankel_transform(self.G, self.k, np.array([0.0, 100.0]),
+                                 contour_attenuation=0.0,
+                                 source_type=source_type)
+        said = [w for w in caught if w.category is ValidityWarning
+                and '1 receiver range(s) at r = 0' in str(w.message)]
+        assert len(said) == notices
+        assert np.isnan(p[0, 0]) == bool(notices)
+        assert np.isfinite(p[0, 1])
 
     def test_the_public_name_is_its_own_function(self):
         import inspect
@@ -2074,6 +2105,76 @@ def test_pairs_from_the_surface_down_are_accepted():
         sound_speed_mackenzie(np.full(4, 12.0), 35.0, depth=_AT))
 
 
+def _sound_speed_at_depth(t, s, *, depth):
+    from uacpy.core.acoustics import sound_speed_at_depth
+    return sound_speed_at_depth(t, s, depth)
+
+
+@pytest.mark.parametrize('equation, who', [
+    (sound_speed_mackenzie, 'sound_speed_mackenzie: depth='),
+    (sound_speed_unesco, 'sound_speed_unesco: depth='),
+    (sound_speed_delgrosso, 'sound_speed_delgrosso: depth='),
+    (sound_speed_teos10, 'sound_speed_teos10: depth='),
+    (_sound_speed_at_depth, 'sound_speed_at_depth: depth')],
+    ids=['mackenzie', 'unesco', 'delgrosso', 'teos10', 'at_depth'])
+def test_a_depth_above_the_surface_is_refused(equation, who):
+    """Depths are metres, positive down, as Source and Receiver take them:
+    a negative depth — a z-up axis — is refused, naming the call and the
+    argument; the surface itself, 0 m, is evaluated."""
+    for depth, remedy in ((-1e-9, 'pass -z for a z-up axis'),
+                          (np.array([0.0, -200.0]), 'pass -z for a z-up axis'),
+                          (np.array([0.0, 10.0, -200.0]),
+                           "drop the 1 sample(s) above 0 m (a cast's records "
+                           "above the surface)")):
+        with pytest.raises(ConfigurationError,
+                           match=re.escape(who) + r' must be non-negative, '
+                                 r'>= 0 \(metres, positive down') as info:
+            equation(10.0, 35.0, depth=depth)
+        assert remedy in info.value.remediation
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', UserWarning)
+        assert np.isfinite(equation(10.0, 35.0, depth=0.0))
+
+
+@pytest.mark.parametrize('equation', [
+    sound_speed_mackenzie, sound_speed_unesco, sound_speed_delgrosso,
+    sound_speed_teos10], ids=['mackenzie', 'unesco', 'delgrosso', 'teos10'])
+def test_a_temperature_past_the_range_names_the_kelvin_reading(equation):
+    """The equations take °C: past the validated range the warning says
+    that sea water in kelvin reads near 270-310."""
+    with pytest.warns(ValidityWarning,
+                      match=r'temperature outside validated range .* °C \(a '
+                            r'value in kelvin reads near 270-310\)'):
+        equation(291.15, 35.0, depth=10.0)
+
+
+@pytest.mark.parametrize('equation', [
+    sound_speed_mackenzie, sound_speed_unesco, sound_speed_delgrosso,
+    sound_speed_teos10], ids=['mackenzie', 'unesco', 'delgrosso', 'teos10'])
+def test_a_salinity_past_the_range_names_the_values_given(equation):
+    """Past the validated salinity range the warning names the values
+    given beside the range."""
+    with pytest.warns(ValidityWarning,
+                      match=r'salinity outside validated range .*given 30 '
+                            r'to 50\)?;'):
+        equation(10.0, np.array([30.0, 50.0]), depth=np.array([10.0, 20.0]))
+
+
+@pytest.mark.parametrize('equation', [
+    sound_speed_unesco, sound_speed_delgrosso, sound_speed_teos10],
+    ids=['unesco', 'delgrosso', 'teos10'])
+def test_the_pressure_range_message_names_the_coordinate_given(equation):
+    """Past the pressure range the warning names what was passed: a
+    depth= is converted, so its pressure is not "in DECIBARS"; a negative
+    pressure_dbar= is evaluated, not refused."""
+    with pytest.warns(ValidityWarning,
+                      match='the pressure of depth= at 45° latitude') as got:
+        equation(2.0, 35.0, depth=10500.0)
+    assert not any('DECIBARS' in str(w.message) for w in got)
+    with pytest.warns(ValidityWarning, match='pressure_dbar= is in DECIBARS'):
+        equation(2.0, 35.0, pressure_dbar=-1.0)
+
+
 @pytest.mark.parametrize('name', sorted(_entry_points()))
 def test_an_array_against_one_depth_is_refused(name):
     """A single depth is one point, shape (): an array of values there would
@@ -2255,8 +2356,14 @@ def test_every_water_entry_point_uses_the_shared_helper():
             {"'pH'", "'temperature'", "'salinity'"},
         ssp.SoundSpeedProfile.from_temperature_salinity: {'value'},
     }
+    # sound_speed_at_depth hands its arguments to its labelled twin, which
+    # routes them.
+    delegates = {sw.sound_speed_at_depth: sw._sound_speed_at_depth}
+    assert '_sound_speed_at_depth(' in inspect.getsource(
+        sw.sound_speed_at_depth)
     for func, params in expect.items():
-        assert params <= routed(func), (func.__qualname__, routed(func))
+        body = delegates.get(func, func)
+        assert params <= routed(body), (func.__qualname__, routed(body))
     # Every public sound_speed_* formula taking T and S is in the list.
     public = {n for n in sw.__all__ if n.startswith('sound_speed_')}
     listed = {f.__name__ for f in expect if f.__name__.startswith('sound_')}
@@ -2886,6 +2993,19 @@ class TestEveryLevelRefusesARecordWithAMissingSample:
         levels = self._call(name, np.ones((3, 3000)))
         levels = getattr(levels, 'levels_dB', levels)      # a cumulative curve
         assert np.all(np.isfinite(levels))
+
+    @pytest.mark.parametrize('shape', [(0,), (3, 0)])
+    @pytest.mark.parametrize('name', NAMES)
+    def test_an_empty_record_is_refused_by_every_level(self, name, shape):
+        """No sample along the time axis — a window cut outside the record —
+        is one typed refusal everywhere: not a NaN, a bare numpy error, or
+        the -600 dB a silent record gives. One sample is a record."""
+        with pytest.raises(ConfigurationError,
+                           match=r'the record is empty \(shape '):
+            self._call(name, np.zeros(shape))
+        if name in ('spl', 'peak_level', 'sel'):
+            assert np.all(self._call(name, np.zeros(shape[:-1] + (1,)))
+                          == -600.0)
 
 
 class TestATrackSumsOneEventsExposureAtEachEventsDistance:

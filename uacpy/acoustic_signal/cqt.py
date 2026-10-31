@@ -350,13 +350,39 @@ def _resolve_hop(hop, kernels, n_samples, who):
     return hop
 
 
+def _cq_record(data, who):
+    """One record of a constant-Q estimator, validated: real and finite."""
+    return require_real_signal(
+        data, who, why="; a complex array would be silently real-cast.")
+
+
+def _warn_bins_never_fit(x, kernels, who, drops_short_bins):
+    """Warn when the record ``x`` is shorter than the lowest bin's kernel,
+    so the low bins never fit a full window (see :func:`_cq_setup`)."""
+    n_lowest = kernels[0][0]
+    if n_lowest > x.size:
+        fate = ("dropped from the average" if drops_short_bins else
+                "evaluated on a zero-padded window and read low there")
+        # Every public constant-Q estimator funnels through this helper
+        # (from _cq_setup, or a per-record loop), so the frame the user
+        # wrote is several deep here, not one: a hand-counted
+        # ``stacklevel=2`` names this module's own call line for all four of
+        # them (measured). ``skip_file_prefixes`` walks out to the
+        # first frame outside the package, which is the caller's own line
+        # whichever estimator they chose.
+        warnings.warn(
+            f"{who}: lowest bin needs {n_lowest} samples (Q·fs/freq_min) but the "
+            f"signal has {x.size}; low-frequency bins never fit a full window "
+            f"and are {fate}. Raise freq_min or lengthen the signal.",
+            NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
+
+
 def _cq_setup(data, sample_rate, freq_min, freq_max, bins_per_octave, window, who,
               drops_short_bins):
     """Validate, build the kernel bank and warn about bins that never fit;
     ``drops_short_bins`` says whether ``who`` drops such a bin (the
     averaging estimators) or evaluates it on a zero-padded window."""
-    x = require_real_signal(
-        data, who, why="; a complex array would be silently real-cast.")
+    x = _cq_record(data, who)
     fs = require_positive_finite_scalar(sample_rate, who,
                                         "sample_rate", " Hz")
     fmax_given = freq_max is not None
@@ -370,21 +396,7 @@ def _cq_setup(data, sample_rate, freq_min, freq_max, bins_per_octave, window, wh
     Q = _cq_quality(bins_per_octave)
     # None is the constant-Q estimators' documented default kernel taper.
     kernels = _cq_kernels(freqs, Q, fs, "hann" if window is None else window)
-    n_lowest = kernels[0][0]
-    if n_lowest > x.size:
-        fate = ("dropped from the average" if drops_short_bins else
-                "evaluated on a zero-padded window and read low there")
-        # Every public constant-Q estimator funnels through this setup helper,
-        # so the frame the user wrote is two deep here, not one: a
-        # hand-counted ``stacklevel=2`` names this module's own call line for
-        # all four of them (measured). ``skip_file_prefixes`` walks out to the
-        # first frame outside the package, which is the caller's own line
-        # whichever estimator they chose.
-        warnings.warn(
-            f"{who}: lowest bin needs {n_lowest} samples (Q·fs/freq_min) but the "
-            f"signal has {x.size}; low-frequency bins never fit a full window "
-            f"and are {fate}. Raise freq_min or lengthen the signal.",
-            NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
+    _warn_bins_never_fit(x, kernels, who, drops_short_bins)
     bias_dB = 10.0 * np.log10(1.0 + _cq_image_ratio(freqs, fs, kernels) ** 2)
     hot = np.flatnonzero(bias_dB > _IMAGE_BIAS_WARN_DB)
     if not fmax_given and hot.size and hot[0] > 0:
@@ -473,7 +485,9 @@ def constant_q_spectrogram(data, sample_rate, *, freq_min=20.0, freq_max=None,
     tone's level, as on :func:`constant_q`. Returns a :class:`CQSpectrogramResult`
     ``(frequencies, times, power)`` with ``power`` shaped ``(n_frequencies,
     n_frames)`` — every frame is kept, so edge frames carry visible edge
-    effects.
+    effects. ``times`` (s) count from the first sample of ``data``: add a
+    record's own start (a time Field's ``times[0]``) to read them on its
+    time axis.
 
     Parameters
     ----------
@@ -568,12 +582,18 @@ def _probabilistic_constant_q(data, sample_rate, *, window, scaling, who,
     _check_scaling(scaling, who)
     # Every record's frames go into the one histogram per bin, as every
     # segment does on the Welch twin; the kernel bank depends only on the
-    # rate and the ladder, so each record yields the same bins.
+    # rate and the ladder, so it is built (and its notices given) once, and
+    # each record yields the same bins. Each record is checked on its own.
     pooled = None
+    kernels = None
     for record in _split_records(data, who):
-        x, fs, freqs, kernels = _cq_setup(
-            record, sample_rate, freq_min, freq_max, bins_per_octave, window,
-            who, drops_short_bins=True)
+        if kernels is None:
+            x, fs, freqs, kernels = _cq_setup(
+                record, sample_rate, freq_min, freq_max, bins_per_octave,
+                window, who, drops_short_bins=True)
+        else:
+            x = _cq_record(record, who)
+            _warn_bins_never_fit(x, kernels, who, drops_short_bins=True)
         powers = _cq_bin_powers(x, kernels, scaling)
         pooled = powers if pooled is None else [
             np.concatenate(pair) for pair in zip(pooled, powers)]

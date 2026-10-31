@@ -36,6 +36,7 @@ from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.io._fortran_records import (
     _bound_counts,
     fortran_float,
+    path_with_default_suffix,
     read_fortran_record as _read_fortran_record,
     detect_endian,
     typed_format_error,
@@ -209,7 +210,7 @@ def _read_oasn_covariance_payload(
     >>> cov = data['covariance']  # shape: (n_freq, n_rcv, n_rcv)
     >>> print(f"Covariance for {data['n_receivers']} receivers")
     """
-    filepath = Path(filepath)
+    filepath = path_with_default_suffix(filepath, '.xsm')
 
     if not filepath.exists():
         raise MissingFileError(
@@ -366,7 +367,7 @@ def _read_oasn_replicas_payload(
     >>> data = _read_oasn_replicas_payload('test.rpo')
     >>> replicas = data['replicas']  # shape: (n_freq, n_z, n_x, n_y, n_rcv)
     """
-    filepath = Path(filepath)
+    filepath = path_with_default_suffix(filepath, '.rpo')
 
     if not filepath.exists():
         raise MissingFileError(
@@ -535,6 +536,7 @@ def read_oasp_trf(
         velocity or a stress as one would misread it. uacpy has no reader
         for those records.
     """
+    filepath = path_with_default_suffix(filepath, '.trf')
     raw = parse_oasp_trf(filepath, receiver_depths)
     return Field(
         data=oasp_trf_pressure(raw, 'read_oasp_trf', filepath),
@@ -829,7 +831,7 @@ def read_oases_rhs_header(filepath: Union[str, Path]) -> OasesRhsHeader:
         ``FREQ``), ``source_layer`` (``LAYS(1)``), ``n_wavenumbers``
         (``NWVNO``), ``interface`` (``IN1``, 1-based OASES layer index).
     """
-    filepath = Path(filepath)
+    filepath = path_with_default_suffix(filepath, '.rhs')
 
     if not filepath.is_file():
         raise MissingFileError(

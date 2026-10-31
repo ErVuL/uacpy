@@ -146,7 +146,7 @@ class PHProfile(ExportRecord):
     ----------
     depths : ndarray
         The GLODAP standard levels (m), trimmed at the seafloor.
-    ph : ndarray
+    pH : ndarray
         In-situ pH at each level, on the scale ``ph_scale`` names.
     ph_scale : {'total'}
         GLODAP's ``pHtsinsitutp`` is on the total scale;
@@ -158,12 +158,12 @@ class PHProfile(ExportRecord):
     """
 
     depths: np.ndarray
-    ph: np.ndarray
+    pH: np.ndarray
     ph_scale: str
     provenance: DataProvenance
 
-    _ARRAY_FIELDS = ('depths', 'ph')
-    _TABLE_FIELDS = ('depths', 'ph')
+    _ARRAY_FIELDS = ('depths', 'pH')
+    _TABLE_FIELDS = ('depths', 'pH')
 
 
 def fetch_ph_profile(point, *, max_distance_km=None) -> PHProfile:
@@ -202,7 +202,7 @@ def _ph_profile(point, *, max_distance_km, who, read_at=None) -> PHProfile:
             "(land or unmapped).",
             remediation="Pick an ocean location, or supply pH directly.",
         )
-    return PHProfile(depths=depths, ph=ph, ph_scale='total',
+    return PHProfile(depths=depths, pH=ph, ph_scale='total',
                      provenance=prov)
 
 
@@ -240,4 +240,4 @@ def fetch_ph(point, *, reference_depth=None, max_distance_km=None):
 def _ph_at_depth(profile: PHProfile, reference_depth=None) -> float:
     """The pH of ``profile`` at ``reference_depth`` (m, nearest level), or at
     the column's mid-depth when ``None`` — the row :func:`fetch_ph` returns."""
-    return value_at_depth(profile.depths, profile.ph, reference_depth)
+    return value_at_depth(profile.depths, profile.pH, reference_depth)

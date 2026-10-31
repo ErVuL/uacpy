@@ -269,8 +269,8 @@ def along_track_waypoints(start, end, n_points, max_points, *, who, cell_of):
     return lats[keep], lons[keep], ranges[keep]
 
 
-def point_along_track(start, end, range_m: float) -> Tuple[float, float]:
-    """The ``(lat, lon)`` ``range_m`` metres from ``start`` on the great
+def point_along_track(start, end, range: float) -> Tuple[float, float]:
+    """The ``(lat, lon)`` ``range`` metres from ``start`` on the great
     circle to ``end``: the spherical interpolation
     :func:`~uacpy.core.geo.geodesic_waypoints` samples, at one range (so a
     range a transect reports maps back to its waypoint)."""
@@ -279,8 +279,8 @@ def point_along_track(start, end, range_m: float) -> Tuple[float, float]:
     ang = central_angle(start, end)
     if ang == 0.0:
         return as_coordinate(start)
-    a = np.sin(ang - range_m / EARTH_RADIUS) / np.sin(ang)
-    b = np.sin(range_m / EARTH_RADIUS) / np.sin(ang)
+    a = np.sin(ang - range / EARTH_RADIUS) / np.sin(ang)
+    b = np.sin(range / EARTH_RADIUS) / np.sin(ang)
     x = a * np.cos(lat1) * np.cos(lon1) + b * np.cos(lat2) * np.cos(lon2)
     y = a * np.cos(lat1) * np.sin(lon1) + b * np.cos(lat2) * np.sin(lon2)
     z = a * np.sin(lat1) + b * np.sin(lat2)

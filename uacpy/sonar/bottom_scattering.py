@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass, fields, replace
-from typing import Dict, Optional, Union
+from typing import Dict, Optional, Union, cast
 
 import numpy as np
 from scipy.special import erf, gamma as _gamma, hankel1
@@ -42,7 +42,8 @@ from uacpy.core.sediment import (
     apl_uw_density_ratio, apl_uw_sound_speed_ratio, hamilton_attenuation)
 from uacpy.core.constants import DEFAULT_SOUND_SPEED, DEFAULT_WATER_DENSITY
 from uacpy.core._export import CarrierExport
-from uacpy.core.exceptions import ConfigurationError, ValidityWarning
+from uacpy.core.exceptions import (ConfigurationError, FallbackWarning,
+                                   ValidityWarning)
 from uacpy.core._validate import require_positive_finite_scalar
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 
@@ -144,7 +145,7 @@ def _checked_grain_size(grain_size_phi: float, who: str) -> float:
             f"BottomParameters.{who}: Mz={mz:g} is outside the "
             f"{lo:g} <= Mz <= {hi:g} interval TR 9407 Eqs. 2-10 are defined "
             f"on (p. IV-8); evaluating at the nearer end.",
-            ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP)
+            FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
         mz = min(max(mz, lo), hi)
     return mz
 
@@ -403,10 +404,14 @@ class BottomParameters(FieldsRepr, CarrierExport):
         if mz is not None and method in ('grain-size', 'auto'):
             return cls.from_grain_size(mz)
         # A resolved half-space or sediment layer always carries the three
-        # (BoundaryProperties fills unset ones with its defaults).
+        # (BoundaryProperties fills unset ones with its defaults);
+        # BoundaryProperties declares them Optional (None means "unset" at
+        # construction), so the casts narrow them to float for the type
+        # checker.
         return cls.from_geoacoustics(
-            sound_speed=top.sound_speed, density=top.density,
-            attenuation=top.attenuation,
+            sound_speed=cast(float, top.sound_speed),
+            density=cast(float, top.density),
+            attenuation=cast(float, top.attenuation),
             water_sound_speed=water_sound_speed, water_density=water_density,
             grain_size_phi=mz)
 

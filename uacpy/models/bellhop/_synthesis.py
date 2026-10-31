@@ -53,8 +53,8 @@ def synthesise(inputs: StageInputs, arr_field, *, model_name, provenance,
     2. **TIME_SERIES**: the source pulse through every receiver's arrivals
        (amplitude, phase, delay, absorption across the band) — each cell's
        impulse response, convolved with the pulse → ``Field`` with data
-       shape (n_depths, n_ranges, n_samples) and metadata carrying
-       'time', 'dt', 'fs'. Its window is ``output_duration`` long and
+       shape (n_depths, n_ranges, n_samples) on ``coords['time']`` (s, the
+       sample times) and metadata carrying ``fc``. Its window is ``output_duration`` long and
        opens at ``t_start``, else just before the earliest arrival — the
        placement the wave-equation solvers use — and, when
        ``output_duration`` is unset, it closes after the latest arrival

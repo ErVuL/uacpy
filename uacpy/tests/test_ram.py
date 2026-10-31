@@ -2743,7 +2743,7 @@ class TestRangeDependentBottomIsHonoured:
 
 def test_near_side_receivers_lie_within_the_march_exit_tolerance() -> None:
     """The premise the near side of the mpiramS range rule
-    (``ram._mpirams._psif_on_receiver_grid``) rests on.
+    (``ram._mpirams._psif_on_receiver_ranges``) rests on.
 
     ``rout[0]`` is the achieved range of ``receiver.ranges[0]``: the deck
     writer emits ``receiver.ranges`` verbatim and in order, and the carrier
@@ -3265,6 +3265,80 @@ class TestBathyAnchorRanges:
         assert repr(got[0]) == '34.21309872922776'
         assert repr(got[-1]) == '4995.112414467253'
 
+    @staticmethod
+    def _largest_move_between_kept_sections(env):
+        """Re-derived from the sampled seafloor alone: each probe sample
+        belongs to the last kept section at or before it."""
+        probe = np.linspace(0.0, 5000.0, 1024)
+        floor = np.interp(probe, [0.0, 5000.0], [60.0, 400.0])
+        kept = [0.0] + ram_collins.bathy_anchor_ranges(env, env.bottom)
+        move = 0.0
+        for r, z in zip(probe, floor):
+            start = max(k for k in kept if k <= r)
+            move = max(move, abs(z - floor[np.argmin(np.abs(probe - start))]))
+        return move
+
+    def test_a_capped_track_says_how_far_the_seafloor_moves(self):
+        """The 4 m layer on the 60→400 m slope needs a section every 2 m of
+        seafloor move, more than ``MAX_BATHY_SECTIONS``: the run is told the
+        count and the largest move between two kept sections (past the 2 m
+        bound), not left to march a layer off its seafloor in silence."""
+        env = _env_slope_range_independent_bottom()
+        needed = len(ram_collins.bathy_anchor_track(
+            env, env.bottom)['anchors'])
+        assert needed > MAX_BATHY_SECTIONS
+        sink = []
+        ram_collins.warn_if_bathy_sections_capped(env, 'rams', notices=sink)
+        assert len(sink) == 1
+        assert sink[0].category is NumericsWarning
+        move = self._largest_move_between_kept_sections(env)
+        assert move > 2.0
+        assert (f"needs {needed} such sections and the deck carries at most "
+                f"{MAX_BATHY_SECTIONS}") in sink[0].message
+        assert f"moves by up to {move:.3g} m" in sink[0].message
+        assert "moves by 2 m (half the thinnest layer, 4 m thick)" \
+            in sink[0].message
+
+    def test_the_cap_notice_comes_only_past_the_cap_and_only_on_rams(
+            self, monkeypatch):
+        """Both sides of the cap: exactly as many sections as it allows is
+        silent, one more is not; the seafloor-relative backends re-anchor
+        on their own and are never told."""
+        env = _env_slope_range_independent_bottom()
+        needed = len(ram_collins.bathy_anchor_track(
+            env, env.bottom)['anchors'])
+        sink = []
+        monkeypatch.setattr(ram_collins, 'MAX_BATHY_SECTIONS', needed)
+        ram_collins.warn_if_bathy_sections_capped(env, 'rams', notices=sink)
+        assert sink == []
+        monkeypatch.setattr(ram_collins, 'MAX_BATHY_SECTIONS', needed - 1)
+        ram_collins.warn_if_bathy_sections_capped(env, 'rams', notices=sink)
+        assert len(sink) == 1
+        for kind in ('ramgeo', 'ramsurf'):
+            ram_collins.warn_if_bathy_sections_capped(env, kind,
+                                                      notices=sink)
+        assert len(sink) == 1
+
+    def test_a_rams_run_on_a_capped_track_records_the_notice(self):
+        """The notice reaches a rams run's settings on the TL and the band
+        resolvers alike."""
+        env = Environment(
+            name='slope-elastic', bathymetry=[(0.0, 60.0), (5000.0, 400.0)],
+            ssp=1500.0, bottom=_elastic_column(4.0, 1600.0))
+        rcv = Receiver(depths=[30.0], ranges=[1000.0, 4000.0])
+        for mode, src in ((RunMode.COHERENT_TL,
+                           Source(depths=30.0, frequencies=25.0)),
+                          (RunMode.BROADBAND,
+                           Source(depths=30.0, frequencies=[20.0, 25.0]))):
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                settings = RAM(verbose=False).run_settings(
+                    env, src, rcv, run_mode=mode)
+            assert settings.engine.backend == 'rams'
+            capped = [n for n in settings.engine.notices
+                      if 'deck carries at most' in n.message]
+            assert len(capped) == 1, mode
+
     def test_a_single_column_bottom_answers_every_node_the_same(self):
         """What the copy de-duplication rests on: a bottom with one column
         has nothing to choose between, so every node resolves to it and the
@@ -3535,9 +3609,9 @@ class TestCollinsBroadbandSizesItsRangeStepAtTheBandTop:
     ``freq_min = 100 Hz`` (54.05 m) is 8.85 dB rms / 16.86 dB max out, against
     1.64 / 5.24 with ``dr`` from ``freq_max`` (12.81 m).
 
-    ``rams`` keeps ``freq_min`` as a cost choice (_collins.py states the
-    measured price: under 1 dB per bin at a third of the run time on a 3:1
-    elastic band); the fluid backends sized there were under-resolved.
+    ``rams`` sizes its step at ``freq_max`` too: a ``dr`` sized at
+    ``freq_min`` breaks the rams stability rule over the top of a wide band
+    (_collins.py states the measured case and the cost).
     """
 
     @staticmethod
@@ -4065,6 +4139,54 @@ def _assemble_band(model, rout, ranges, tmp_path):
         log=model._log, model_name=model.model_name,
         provenance=model.model_source, cleanup=model.cleanup,
         knobs=model._knob_record())
+
+
+def test_the_mpirams_band_assembly_holds_the_receiver_rows_not_the_field(
+        tmp_path):
+    """The band assembly takes the receiver depths first, so beside the
+    field read it holds copies of the receiver rows only — at most
+    ``_MPIRAMS_RECEIVER_ROW_COPIES`` of them, the count the memory budget
+    weighs, and more than one fewer, so the constant stays in step with the
+    code (measured with tracemalloc, which numpy reports its buffers to).
+    600 march depths onto 30 receiver depths: a step on the whole field
+    would cost 20 rows."""
+    import gc
+    import tracemalloc
+    import types
+    from uacpy.io import PsifFile
+    model = RAM(backend='mpirams', verbose=False)
+    nzo, nf, nr, nd = 600, 20, 20, 30
+    freqs = np.linspace(90.0, 110.0, nf)
+    ranges = np.linspace(500.0, 5000.0, nr)
+    rng = np.random.default_rng(1)
+    result = PsifFile(
+        n_samples=0.0, c0=1500.0, water_min=1500.0, sample_rate=0.0,
+        q_factor=0.0, frequencies=freqs, depths=np.linspace(0.0, 400.0, nzo),
+        ranges=ranges,
+        pe_field=(rng.normal(size=(nzo, nf, nr))
+                  + 1j * rng.normal(size=(nzo, nf, nr))))
+    engine = types.SimpleNamespace(requested_frequencies=None,
+                                   marched_frequencies=freqs,
+                                   record_duration=1.0, zmax_frequency=90.0)
+    grid = types.SimpleNamespace(dr=10.0, dz=400.0 / (nzo - 1), zmax=400.0)
+    receiver = uacpy.Receiver(depths=np.linspace(1.0, 150.0, nd),
+                              ranges=ranges)
+    rows = 16 * nd * nf * nr
+    gc.collect()
+    tracemalloc.start()
+    try:
+        base, _ = tracemalloc.get_traced_memory()
+        ram_mpirams.assemble_broadband_field(
+            result, uacpy.Environment(bathymetry=200.0, ssp=1500.0),
+            uacpy.Source(depths=50.0, frequencies=freqs), receiver,
+            Path(tmp_path), engine, grid, log=model._log,
+            model_name=model.model_name, provenance=model.model_source,
+            cleanup=False, knobs=model._knob_record())
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    copies = ram_mpirams._MPIRAMS_RECEIVER_ROW_COPIES
+    assert (copies - 1) * rows < peak - base <= copies * rows
 
 
 @pytest.mark.requires_binary
@@ -5688,6 +5810,34 @@ class TestRamsRangeStepStability:
                                    '(500.0-600.0 Hz).')
         assert 'dr <= 2.024 m holds at every one of them' in texts[0]
 
+    def test_the_worst_bin_and_its_step_are_taken_among_step_limited_bins(
+            self, monkeypatch):
+        """A rotation-limited bin has no step that holds: the notice takes
+        the worst bin and the holding step among the bins a smaller step
+        holds, says so, and names the rotation-limited bin apart."""
+        from types import SimpleNamespace as NS
+        from uacpy.models.ram import _stability
+        stab = {
+            100.0: {'dr': None, 'margin': NS(excess=5.0, grazing_deg=80.0,
+                                             growth=9e-3, leak=1e-3)},
+            200.0: {'dr': 1.5, 'margin': NS(excess=1.0, grazing_deg=60.0,
+                                            growth=2e-3, leak=1e-3)}}
+        monkeypatch.setattr(_stability, 'rams_stability',
+                            lambda env, frequency, **kw: stab[frequency])
+        monkeypatch.setattr(_stability, 'rams_rotation_remedy',
+                            lambda s, **kw: 'rotate further.')
+        grids = [NS(frequency=f, dr=3.0, rams_rotation_angle_deg=0.0)
+                 for f in (100.0, 200.0)]
+        with recorded_warnings() as rec:
+            _stability.warn_if_rams_band_step_unstable(
+                None, grids, sizing_frequency=100.0, knobs=NS(dr=3.0))
+        (text,) = [str(w.message) for w in rec]
+        assert ('At f=200.0 Hz its rotated Crank-Nicolson step amplifies the '
+                'steepest propagating components (grazing 60°) at 2.00e-03 '
+                'Np/m') in text
+        assert 'dr <= 1.5 m holds at every step-limited bin' in text
+        assert 'At f=100.0 Hz no step holds: rotate further.' in text
+
     def test_the_automatic_band_step_is_sized_at_the_top_bin(self):
         """Sized at the band's top frequency, the automatic step holds the
         stability rule at every bin (the 3 m a 100 Hz sizing gives does
@@ -6099,6 +6249,33 @@ def test_a_record_reruns_the_band_it_records(backend):
         assert (a is None and b is None) or np.array_equal(a, b), name
 
 
+def test_a_refused_copy_names_the_record_knobs_its_refusal_names(
+        monkeypatch):
+    """A copy refused over a replayed run's values names, of the knobs the
+    record pinned, those the refusal names as whole words: ``dz=`` in
+    "dz=0.5 …", not ``dr`` for the letters of "drop" or "hydrophone"."""
+    call = (_pekeris_guide(), Source(depths=30.0, frequencies=100.0),
+            Receiver(depths=[30.0], ranges=[1000.0, 2000.0]))
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        rebuilt = RAM.from_run_settings(RAM(verbose=False).run_settings(*call))
+    assert {'dr', 'dz'} <= rebuilt._pinned_from_record
+
+    import functools
+
+    @functools.wraps(RAM.__init__)      # the copy reads its signature
+    def refusing(self, *args, **kwargs):
+        raise ConfigurationError("RAM: dz=0.5 conflicts with the drop of a "
+                                 "hydrophone.")
+    monkeypatch.setattr(RAM, '__init__', refusing)
+    with pytest.raises(ConfigurationError,
+                       match='dz=0.5 conflicts with the drop') as excinfo:
+        rebuilt.copy()
+    assert excinfo.value.remediation.startswith(
+        f"dz={rebuilt.dz!r} was taken from the replayed run's record; pass "
+        f"dz=None")
+
+
 @pytest.mark.parametrize('knobs, elastic', [
     ({'accuracy': 1e-3}, False),
     ({'accuracy': 1e-3, 'backend': 'ramgeo'}, False),
@@ -6310,6 +6487,28 @@ class TestCollinsDecksCarryOnlyTheMarchedTrack:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             result = RAM(backend='ramgeo').compute_field(
+                env, uacpy.Source(depths=50.0, frequencies=100.0), rcv)
+        assert np.isfinite(np.asarray(result.tl)).all()
+
+
+class TestTheFarthestReceiverIsTheLastOutputSample:
+    """The output range axis is rebuilt as ``k·dr·ndr``
+    (``ram._collins.read_collins_grid``); 780 · 30/13 falls 2e-13 m short of
+    1800 m, so a receiver at 1800 m is that last output sample, not a point
+    outside the grid."""
+
+    @pytest.mark.requires_binary
+    def test_a_receiver_the_axis_misses_by_rounding_reads_the_march(self):
+        env = uacpy.Environment(
+            bathymetry=100.0, ssp=1500.0,
+            bottom=BoundaryProperties(acoustic_type='half-space',
+                                      sound_speed=1700.0, density=1.5,
+                                      attenuation=0.5))
+        rcv = uacpy.Receiver(depths=[20.0, 50.0],
+                             ranges=[600.0, 1200.0, 1800.0])
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            result = RAM(backend='ramgeo', dr=30 / 13).compute_field(
                 env, uacpy.Source(depths=50.0, frequencies=100.0), rcv)
         assert np.isfinite(np.asarray(result.tl)).all()
 
@@ -7030,6 +7229,8 @@ class TestNearRangePathsSteeperThanTheBand:
         (message,) = self._notices('sand', 147.0)
         assert 'band reaches 30.0° (angle_max_deg=30°)' in message
         assert 'from 148 m on' in message
+        # atan(85 / 147) = 30.04°, named rounded up so the value clears it.
+        assert 'angle_max_deg= at or above 30.1° widens the band' in message
         # Scooter's default c_high is already the unbounded one.
         assert 'run Scooter, whose default c_high integrates from k = 0' \
             in message
@@ -7354,3 +7555,136 @@ def test_ram_broadband_grid_round_trips_the_request():
         ram_band.resolve_broadband_grid(
             uacpy.Source(depths=25.0, frequencies=np.linspace(100, 110, 11)),
             knobs=ram._knob_record(), log=ram._log)
+
+
+@pytest.mark.requires_binary  # constructs RAM (resolves its binary)
+@pytest.mark.parametrize('backend', ['ramgeo', 'mpirams'])
+@pytest.mark.parametrize('band', [False, True])
+@pytest.mark.parametrize('extra', [0, 1])
+def test_a_depth_decimation_past_a_quarter_wavelength_is_said(backend, band,
+                                                              extra):
+    """The receiver depths are interpolated between the kept output depths:
+    at 100 Hz (the tone, or the top of a 50-100 Hz band) the quarter
+    wavelength is 1500/(4·100) = 3.75 m, so the largest decimation of the
+    march's dz that stays under it is silent and one more is marched as
+    given with a notice naming that largest. The band's centre, 75 Hz,
+    would allow 10 on dz = 0.5 m: the bound is the band's top."""
+    rcv = Receiver(depths=np.array([10.0, 30.0, 50.0]),
+                   ranges=np.array([500.0, 1000.0]))
+    src = Source(depths=50.0, frequencies=100.0)
+    call = (dict(run_mode=RunMode.BROADBAND,
+                 frequencies=np.linspace(50.0, 100.0, 11)) if band else {})
+    dz = RAM(verbose=False, backend=backend, dr=5.0, dz=0.5).run_settings(
+        make_pekeris(), src, rcv, **call).engine.grids[0].dz
+    largest = int(np.floor(3.75 / dz))
+    with recorded_warnings() as caught:
+        settings = RAM(verbose=False, backend=backend, dr=5.0, dz=0.5,
+                       depth_decimation=largest + extra).run_settings(
+            make_pekeris(), src, rcv, **call)
+    said = [str(w.message) for w in caught
+            if 'quarter wavelength' in str(w.message)]
+    assert settings.engine.knobs['depth_decimation'] == largest + extra
+    assert bool(said) is bool(extra), said
+    if extra:
+        assert (f'depth_decimation={largest + 1} keeps every '
+                f'{largest + 1}-th depth') in said[0]
+        assert f'depth_decimation={largest} or lower keeps them' in said[0]
+
+
+def test_the_mpirams_memory_remedy_bounds_the_depth_decimation(monkeypatch):
+    """The memory notice's depth_decimation remedy says the receivers are
+    interpolated between the kept depths and names the largest factor that
+    keeps them under a quarter wavelength at the band's top (dz 0.5 m at
+    100 Hz: 3.75 m, 7 steps)."""
+    from uacpy.models import _budget
+    from uacpy.models.ram._mpirams import check_mpirams_memory
+    monkeypatch.setattr(_budget, 'available_memory_bytes', lambda: 1)
+    knobs = RAM(verbose=False, backend='mpirams')._knob_record()
+    with pytest.raises(ConfigurationError, match='RAM:mpirams') as info:
+        check_mpirams_memory(200.0, 0.5, 100.0, 1e6, 1.0, 3, 1, knobs=knobs)
+    assert ('the receiver depths are then interpolated between the kept '
+            'depths, faithful while they stay under a quarter wavelength '
+            'apart at the band\'s top, 100 Hz: depth_decimation <= 7 here'
+            ) in info.value.remediation
+
+
+@pytest.mark.parametrize('case', ['faithful', 'past_the_bound', 'none'])
+def test_the_mpirams_memory_refusal_names_the_settings_that_fit(monkeypatch,
+                                                                case):
+    """A refused run opens its remedy with what fits the memory free, on the
+    run's own estimate (``mpirams_peak_bytes``): the smallest
+    depth_decimation when it is faithful (<= 7 here: dz 0.5 m at 100 Hz);
+    when it is past that bound, that decimation and the most receiver
+    ranges that fit at the bound; and it says so when no decimation fits.
+    Every boundary is checked on both sides of the free memory."""
+    from uacpy.models import _budget
+    from uacpy.models.ram import _mpirams as M
+    knobs = RAM(verbose=False, backend='mpirams')._knob_record()
+    band, nr, nd = (200.0, 0.5, 100.0, 1e6, 1.0), 40, 10
+
+    def peak(decimation, ranges=nr):
+        return M.mpirams_peak_bytes(*band, ranges, nd,
+                                    depth_decimation=decimation, knobs=knobs)
+
+    rows = M.mpirams_field_shape(*band, nr, knobs=knobs)[0]
+    available = {'faithful': peak(4), 'past_the_bound': peak(9),
+                 'none': peak(rows) - 1}[case]
+    monkeypatch.setattr(_budget, 'available_memory_bytes', lambda: available)
+    with pytest.raises(ConfigurationError, match='RAM:mpirams') as info:
+        M.check_mpirams_memory(*band, nr, nd, knobs=knobs)
+    remedy = info.value.remediation
+    free = f"{available / 1024.0 ** 3:.1f} GiB"
+    if case == 'faithful':
+        assert peak(3) > available >= peak(4)
+        assert remedy.startswith(f"depth_decimation=4 fits the {free} free. ")
+        return
+    fit_ranges = max(n for n in range(nr + 1)
+                     if n == 0 or peak(7, n) <= available)
+    assert fit_ranges == nr or peak(7, fit_ranges + 1) > available
+    if case == 'past_the_bound':
+        assert peak(8) > available >= peak(9)
+        head = ("depth_decimation alone cannot fit this run faithfully: "
+                f"<= 7 is faithful, and it fits the {free} free from 9")
+    else:
+        head = f"No depth_decimation alone fits this run in the {free} free"
+    tail = (f"at depth_decimation=7 it fits with at most {fit_ranges} of the "
+            f"{nr} receiver ranges. " if fit_ranges else
+            "at depth_decimation=7 no receiver-range count fits either. ")
+    assert remedy.startswith(f"{head}; {tail}")
+
+
+@pytest.mark.requires_binary  # runs ramgeo
+@pytest.mark.parametrize('top, surface_speed, said',
+                         [(0.0, 1510.0, False), (-1.0, 1505.0, True)])
+def test_a_profile_above_the_surface_is_written_from_0_m_and_said(
+        top, surface_speed, said, tmp_path):
+    """Every RAM grid starts at 0 m, where the Acoustics Toolbox engines and
+    OASES put their surface at the profile's first depth: a profile with
+    samples above 0 m is written from 0 m, the speed there interpolated
+    linearly (1510 m/s at -1 m, 1500 m/s at 1 m: 1505 m/s), with a notice
+    counting the samples left out. The deck's water block is parsed from the
+    file the binary is handed."""
+    env = uacpy.Environment(
+        bathymetry=100.0,
+        ssp=SoundSpeedProfile.from_pairs([(top, 1510.0), (1.0, 1500.0),
+                                          (100.0, 1490.0)]),
+        bottom=BoundaryProperties(acoustic_type='half-space',
+                                  sound_speed=1700.0, density=1.8,
+                                  attenuation=0.5))
+    with recorded_warnings() as caught:
+        RAM(verbose=False, backend='ramgeo', work_dir=str(tmp_path),
+            cleanup=False).run(
+            env, Source(depths=50.0, frequencies=100.0),
+            Receiver(depths=[30.0], ranges=[1000.0]))
+    texts = [str(w.message) for w in caught
+             if 'above 0 m are left out' in str(w.message)]
+    assert bool(texts) is said, texts
+    if said:
+        assert "profile's 1 sample(s) above 0 m are left out" in texts[0]
+    # The water block follows the bathymetry block's terminator.
+    lines = (tmp_path / 'ramgeo.in').read_text().splitlines()
+    water = lines[lines.index('-1 -1') + 1:]
+    water = [tuple(map(float, row.split()))
+             for row in water[:water.index('-1 -1')]]
+    assert water[0] == (0.0, surface_speed)
+    assert water[1:] == [(1.0, 1500.0), (100.0, 1490.0)]

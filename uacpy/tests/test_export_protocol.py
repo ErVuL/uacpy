@@ -8,12 +8,23 @@ import pytest
 
 import uacpy
 from uacpy.core.exceptions import ConfigurationError
+from uacpy.data.sources import SOURCES, DataProvenance
 from uacpy.core.results import (Arrivals, Covariance, Field, GreensFunction,
                                 Modes, Rays, ReflectionCoefficient, Replicas)
 
 #: The source identity every fixture carries beside its arrays, complex
 #: weights included, so a round trip that loses a scalar fails.
 _SOURCE = {'source_level_dB': 170.0, 'source_weights': np.array([1.0 + 0.5j])}
+
+#: The environment identity every fixture carries: a transect (whose
+#: midpoint is the location), a date and one data record, so a round trip
+#: that loses where, when or from which data fails.
+_ENVIRONMENT = {
+    'transect': ((43.0, 7.0), (43.2, 7.3)), 'date': '2024-05-01',
+    'data_sources': (DataProvenance(source=SOURCES['woa23'],
+                                    data_date='2024-05',
+                                    data_point=(43.125, 7.125),
+                                    requested_point=(43.1, 7.15)),)}
 
 
 def _arrivals():
@@ -30,7 +41,7 @@ def _arrivals():
                     receiver_depths=[10.0, 20.0],
                     receiver_ranges=[100.0, 200.0], frequencies=1000.0,
                     source_depths=[5.0], model='Bellhop', run_mode='arrivals',
-                    **_SOURCE)
+                    **_SOURCE, **_ENVIRONMENT)
 
 
 def _rays():
@@ -40,7 +51,7 @@ def _rays():
                       {'r': np.array([0.0, 4.0]), 'z': np.array([5.0, 2.0]),
                        'launch_angle_deg': 12.0, 'n_top_bounces': 1, 'n_bot_bounces': 0}],
                 receiver_depths=[5.0], receiver_ranges=[6.0],
-                frequencies=1000.0, run_mode='rays', **_SOURCE)
+                frequencies=1000.0, run_mode='rays', **_SOURCE, **_ENVIRONMENT)
 
 
 def _field():
@@ -48,7 +59,7 @@ def _field():
                  coords={'depth': np.array([10.0, 20.0]),
                          'range': np.array([100.0, 200.0, 300.0])},
                  frequencies=100.0, model='Kraken', metadata={'note': 'x'},
-                 run_mode='coherent_tl', **_SOURCE)
+                 run_mode='coherent_tl', **_SOURCE, **_ENVIRONMENT)
 
 
 def _greens_function(snapshot):
@@ -59,14 +70,14 @@ def _greens_function(snapshot):
             receiver_depths=np.array([10.0, 20.0], np.float32),
             source_depths=[5.0], frequencies=50.0, times=[0.0, 0.1, 0.2],
             title='SPARC- test', model='SPARC', run_mode='time_series',
-            **_SOURCE)
+            **_SOURCE, **_ENVIRONMENT)
     return GreensFunction(
         data=np.ones((2, 1, 2, 4), np.complex64) * (1 + 2j),
         phase_speeds=np.linspace(1700.0, 1400.0, 4),
         receiver_depths=np.array([10.0, 20.0], np.float32),
         source_depths=[5.0], frequencies=[50.0, 60.0],
         stabilizing_attenuation=0.25, title='SCOOTER- test', model='Scooter',
-        run_mode='coherent_tl', **_SOURCE)
+        run_mode='coherent_tl', **_SOURCE, **_ENVIRONMENT)
 
 
 MAKERS = {
@@ -78,22 +89,23 @@ MAKERS = {
                            depths=np.array([1.0, 2.0, 3.0]),
                            group_speeds=np.array([1490.0, 1480.0]),
                            frequencies=100.0, model='Kraken',
-                           run_mode='modes', **_SOURCE),
+                           run_mode='modes', **_SOURCE, **_ENVIRONMENT),
     'ReflectionCoefficient': lambda: ReflectionCoefficient(
         angles_deg=[10.0, 20.0, 30.0], magnitude=[[0.9, 0.8], [0.7, 0.6], [0.5, 0.4]],
         phase=[[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]], frequencies=[50.0, 60.0],
-        model='Bounce', run_mode='reflection', **_SOURCE),
+        model='Bounce', run_mode='reflection', **_SOURCE, **_ENVIRONMENT),
     'Covariance': lambda: Covariance(
         covariance=np.eye(2, dtype=complex)[None] * 2.0,
         receiver_positions=[[0.0, 0.0, 10.0], [0.0, 0.0, 20.0]],
         frequencies=[50.0], model='OASN', unit='Pa^2/Hz',
-        run_mode='covariance', **_SOURCE),
+        run_mode='covariance', **_SOURCE, **_ENVIRONMENT),
     'Replicas': lambda: Replicas(
         replicas=np.ones((1, 2, 3, 2), complex),
         candidates={'depth': np.array([10.0, 20.0]),
                     'range': np.array([1.0, 2.0, 3.0])},
         receiver_positions=[[0.0, 0.0, 10.0], [0.0, 0.0, 20.0]],
-        frequencies=[50.0], model='OASN', run_mode='replica', **_SOURCE),
+        frequencies=[50.0], model='OASN', run_mode='replica', **_SOURCE,
+        **_ENVIRONMENT),
     'GreensFunction': lambda: _greens_function(False),
     'GreensFunction snapshot': lambda: _greens_function(True),
 }
@@ -169,6 +181,59 @@ class TestUnitsAreWrittenAsCfAttributes:
         # An amplitude is the pressure a path delivers from the unit source.
         assert ds['amplitudes'].attrs['units'] == 'Pa'
 
+    def test_a_field_is_exported_under_the_name_of_what_its_numbers_are(self):
+        """A pressure field's variable is named for its unit — ``pressure``
+        in Pa, ``transmission_loss`` in dB, ``received_spectrum`` in Pa·s —
+        and its CF ``long_name`` says the same in words (a level at a
+        source level, a received level); ``attrs['kind']`` keeps the kind,
+        so reading the array back gives a pressure field again, with
+        ``long_name`` out of the metadata."""
+        pytest.importorskip('xarray')
+        field = Field(data=np.full((2, 3), 0.5 + 0.1j),
+                      coords={'depth': np.array([10.0, 20.0]),
+                              'range': np.array([1e3, 2e3, 3e3])},
+                      frequencies=100.0)
+        da = field.to_xarray()
+        assert (da.name, da.attrs['long_name']) == (
+            'pressure', 'acoustic pressure')
+        tl = field.to_dB()
+        da = tl.to_xarray()
+        assert (da.name, da.attrs['kind'], da.attrs['units'],
+                da.attrs['long_name']) == (
+            'transmission_loss', 'pressure', 'dB', 'transmission loss')
+        back = Field.from_xarray(da)
+        assert (back.kind, back.unit) == ('pressure', 'dB')
+        assert 'long_name' not in (back.metadata or {})
+        level = tl.at_source_level(170.0).to_xarray()
+        assert (level.name, level.attrs['long_name']) == (
+            'level', 'received level')
+        spectrum = Field(data=np.full(4, 1.0 + 0.0j),
+                         coords={'frequency': np.arange(1.0, 5.0)},
+                         unit='Pa·s').to_xarray()
+        assert (spectrum.name, spectrum.attrs['long_name']) == (
+            'received_spectrum', 'received spectrum')
+
+    def test_a_users_long_name_is_kept_both_ways(self, tmp_path):
+        """A ``long_name`` the field's metadata holds is the user's: it is
+        written in place of uacpy's and reads back as metadata, from the
+        array and from a file; uacpy's own for the kind and unit reads back
+        as nothing."""
+        pytest.importorskip('xarray')
+        tl = Field(data=np.full((2, 3), 0.5 + 0.1j),
+                   coords={'depth': np.array([10.0, 20.0]),
+                           'range': np.array([1e3, 2e3, 3e3])},
+                   frequencies=100.0,
+                   metadata={'long_name': 'TL along the shelf'}).to_dB()
+        da = tl.to_xarray()
+        assert da.attrs['long_name'] == 'TL along the shelf'
+        assert Field.from_xarray(da).metadata['long_name'] == \
+            'TL along the shelf'
+        tl.to_netcdf(tmp_path / 'tl.nc')
+        assert Field.from_netcdf(tmp_path / 'tl.nc').metadata[
+            'long_name'] == 'TL along the shelf'
+        da.attrs['long_name'] = 'transmission loss'
+        assert 'long_name' not in (Field.from_xarray(da).metadata or {})
+
     def test_modes_state_the_wavenumber_and_group_speed_units(self):
         pytest.importorskip('xarray')
         ds = MAKERS['Modes']().to_xarray()
@@ -184,6 +249,21 @@ class TestTablesAreDataFrames:
     def test_one_row_per_record(self, name, rows):
         pytest.importorskip('pandas')
         assert len(MAKERS[name]().to_dataframe()) == rows
+
+    def test_a_result_table_carries_its_environment_identity(self):
+        """``df.attrs`` holds the result's ``location``, ``transect``,
+        ``date`` and ``data_sources`` beside ``units``, and only ``units``
+        for a result that holds none of them."""
+        pytest.importorskip('pandas')
+        arrivals = MAKERS['Arrivals']()
+        attrs = arrivals.to_dataframe().attrs
+        for name in ('location', 'transect', 'date', 'data_sources'):
+            assert attrs[name] == getattr(arrivals, name), name
+        assert attrs['transect'] == _ENVIRONMENT['transect']
+        bare = Arrivals(by_receiver=arrivals.by_receiver,
+                        receiver_depths=[10.0, 20.0],
+                        receiver_ranges=[100.0, 200.0])
+        assert set(bare.to_dataframe().attrs) == {'units'}
 
     @pytest.mark.parametrize('kind, column', [('Bathymetry', 'depth'),
                                               ('Altimetry', 'height')])
@@ -466,6 +546,56 @@ class TestAnEnvironmentSavesAndLoads:
         back = uacpy.Environment.from_netcdf(tmp_path / 'env.nc',
                                              engine='h5netcdf')
         assert _plain(back.to_dict()) == _plain(env.to_dict())
+
+    @pytest.mark.parametrize('engine', ['netcdf4', 'h5netcdf'])
+    def test_the_netcdf_states_its_site_and_date_as_acdd_attributes(
+            self, tmp_path, engine):
+        """The root's global attributes give the location as an ACDD 1.3
+        bounding box and the date as ``time_coverage_start``; an
+        environment with neither writes none of them, and the file reads
+        back from its own record either way."""
+        xr = pytest.importorskip('xarray')
+        pytest.importorskip({'netcdf4': 'netCDF4'}.get(engine, engine))
+        import uacpy
+        from uacpy.core._export import ACDD_ATTRS
+        env = _environment()
+        env.to_netcdf(tmp_path / 'env.nc', engine=engine)
+        with xr.open_dataset(tmp_path / 'env.nc', engine=engine) as root:
+            attrs = dict(root.attrs)
+        assert {k: attrs[k] for k in ACDD_ATTRS} == {
+            'geospatial_lat_min': 43.0, 'geospatial_lat_max': 43.0,
+            'geospatial_lon_min': 7.0, 'geospatial_lon_max': 7.0,
+            'geospatial_lat_units': 'degrees_north',
+            'geospatial_lon_units': 'degrees_east',
+            'time_coverage_start': '2024-05-01', 'Conventions': 'ACDD-1.3'}
+        back = uacpy.Environment.from_netcdf(tmp_path / 'env.nc',
+                                             engine=engine)
+        assert _plain(back.to_dict()) == _plain(env.to_dict())
+        plain = uacpy.Environment(bathymetry=100.0)
+        plain.to_netcdf(tmp_path / 'plain.nc', engine=engine)
+        with xr.open_dataset(tmp_path / 'plain.nc', engine=engine) as root:
+            assert not set(root.attrs) & set(ACDD_ATTRS)
+
+    def test_the_acdd_box_spans_a_transect_and_crosses_the_antimeridian(
+            self):
+        """The box holds the location and the transect's ends; its
+        longitudes run west to east along the narrowest arc, so a track
+        across 180° has ``geospatial_lon_min`` > ``geospatial_lon_max``."""
+        from uacpy.core._export import acdd_attrs
+        box = acdd_attrs((46.25, -4.45), ((46.2, -4.5), (46.3, -4.4)))
+        assert (box['geospatial_lat_min'], box['geospatial_lat_max'],
+                box['geospatial_lon_min'], box['geospatial_lon_max']) \
+            == (46.2, 46.3, -4.5, -4.4)
+        across = acdd_attrs((0.0, 180.0), ((-1.0, 179.0), (1.0, -179.0)))
+        assert (across['geospatial_lon_min'], across['geospatial_lon_max']) \
+            == (179.0, -179.0)
+        # A longitude past 180 is read in [-180, 180).
+        assert acdd_attrs((10.0, 350.0))['geospatial_lon_min'] == -10.0
+        assert 'time_coverage_start' not in box
+        # A file writing ACDD attributes names the convention; one with
+        # none of them writes nothing.
+        assert box['Conventions'] == 'ACDD-1.3'
+        assert acdd_attrs() == {}
 
     def test_the_provenance_is_saved_by_source_id_and_restored(self):
         import uacpy

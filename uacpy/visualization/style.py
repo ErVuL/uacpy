@@ -23,9 +23,11 @@ DB_VIEW_COLORMAPS = {
     'level': 'jet',
 }
 
-# The signed linear views (real, imaginary part) of any quantity, and a
-# time-domain wavefield. The unsigned modulus takes its dB view's ordered map
-# instead (plots/fields.py).
+# The signed linear views (real, imaginary part) of any quantity, a
+# time-domain wavefield and the Wigner-Ville distribution (signed: its
+# interference terms oscillate through negative values), each centred on zero.
+# The unsigned modulus takes its dB view's ordered map instead
+# (plots/fields.py).
 LINEAR_VIEW_COLORMAP = 'seismic'
 
 # A phase is cyclic: -π and +π are one phase, so its map wraps onto itself and
@@ -76,13 +78,21 @@ BOTTOM_PROPERTY_COLORMAP_START = 0.25
 SEA_ICE_MAP_COLORMAP = 'Blues_r'
 SEA_ICE_MAP_LAND_COLOR = '#b8a98f'
 
-# A level image of a signal in dB (a spectrogram, a constant-Q spectrogram,
-# a scalogram, a Wigner-Ville distribution): a perceptually ordered map. The
-# f-k panel takes matplotlib's own default (``rcParams['image.cmap']``).
+# An unsigned level image of a signal (a spectrogram, a constant-Q
+# spectrogram, a scalogram in dB or as its linear |W|): a perceptually ordered
+# map. The f-k panel takes matplotlib's own default (``rcParams['image.cmap']``).
 LEVEL_IMAGE_COLORMAP = 'viridis'
 
 # The probability density of levels (the PPSD histograms).
 PPSD_COLORMAP = 'jet'
+
+# A colorbar beside one axes: the fraction of the axes' width it takes and
+# its gap, one geometry for every per-axes bar, so panels composed side by
+# side through ``ax=`` keep plot areas of one size. A grid's bar and a bar
+# shared by panels keep their own (plots/_figure.py, ``shared_colorbar``),
+# and so does a map's, sized to the map's drawn height (plots/maps.py).
+COLORBAR_FRACTION = 0.046
+COLORBAR_PAD = 0.02
 
 # The Radon and tau-p panels of a gather transform.
 SLANT_STACK_COLORMAP = 'jet'

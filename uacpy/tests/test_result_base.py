@@ -467,6 +467,32 @@ class TestAFileOfAnotherClassIsRefusedNamingItsReader:
                                  r"Field\..*How to fix"):
             Field.from_netcdf(tmp_path / 'two.nc')
 
+    def test_an_array_saying_nothing_of_what_it_holds_is_refused(
+            self, tmp_path):
+        """One array naming no class with neither a ``kind`` nor a
+        ``units`` attribute (a colleague's file) is refused by every
+        reader, naming the way in, rather than read as TL in dB by the
+        constructor's default; ``units`` alone is enough to read it."""
+        xr = pytest.importorskip('xarray')
+        coords = {'a': [0.0, 1.0, 2.0], 'b': [0.0, 1.0, 2.0, 3.0]}
+        values = np.linspace(0.0, 1.0, 12).reshape(3, 4)
+        xr.Dataset({'x': (('a', 'b'), values)}, coords=coords,
+                   attrs={'Conventions': 'CF-1.8'}).to_netcdf(
+            tmp_path / 'foreign.nc')
+        for reader in (Field, Result, Environment):
+            with pytest.raises(ConfigurationError,
+                               match=r"(?s)holds one array, 'x' over "
+                                     r"\['a', 'b'\], naming no class and "
+                                     r"carrying neither a 'kind' nor a "
+                                     r"'units' attribute.*"
+                                     r"Field\.from_xarray\(da\) once"):
+                reader.from_netcdf(tmp_path / 'foreign.nc')
+        xr.Dataset({'x': (('a', 'b'), values, {'units': 'Pa'})},
+                   coords=coords).to_netcdf(tmp_path / 'tagged.nc')
+        back = Field.from_netcdf(tmp_path / 'tagged.nc')
+        assert (back.kind, back.unit) == ('pressure', 'Pa')
+        np.testing.assert_array_equal(back.data, values)
+
     def test_the_refusal_reads_an_before_a_vowel(self, tmp_path):
         xr = pytest.importorskip('xarray')
         from uacpy.core.results import Arrivals

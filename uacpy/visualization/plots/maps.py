@@ -380,7 +380,7 @@ def plot_bathymetry_map(
 
     if show_colorbar:
         _map_colorbar(fig, ax, pc, "Water depth (m)")
-    ax.set_title(_title_or(title, "Bathymetry"), fontsize='large', fontweight='bold')
+    ax.set_title(_title_or(title, "Bathymetry"))
     _draw_credit(fig, _credit_attributions(
         [provenance] if show_data_credit is True and provenance is not None
         else show_data_credit), reserve=not own_fig)
@@ -780,8 +780,7 @@ def plot_sea_ice_map(grid, ax=None, *, transect=None,
         ax.legend(loc='best')
     if show_colorbar:
         _map_colorbar(fig, ax, im, concentration_label)
-    ax.set_title(_title_or(title, "Sea-ice concentration"), fontsize='large',
-                 fontweight='bold')
+    ax.set_title(_title_or(title, "Sea-ice concentration"))
     ax.set_xticks([])
     ax.set_yticks([])
     for spine in ax.spines.values():                   # match the depth-map frame

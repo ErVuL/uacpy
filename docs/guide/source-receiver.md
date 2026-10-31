@@ -626,6 +626,14 @@ with a warning; Bellhop returns `NaN` below the local seafloor
 column alone). `field.plot(env=env, seabed='line')` draws the seafloor as a
 line, so the values under it show; the default fill covers them.
 
+On a **sloping seafloor** the warning is narrower: a full rectangular
+(depth × range) grid over a slope always puts some cells under the local bed,
+so those cells are logged (`verbose=True`) and a `ValidityWarning` comes only
+for a receiver range whose every depth is buried, or for a receiver point
+under the bed on an engine whose deck pairs each depth with one range. Each engine still returns its own answer
+there, as above; `field.mask_below_seafloor()` puts every engine on the water
+column.
+
 A **source is an input**. It injects the energy the whole solution is built
 from, and a model has no defined behaviour for energy injected outside the
 domain it discretised. There is no answer to hand back, so it raises:

@@ -143,13 +143,14 @@ asked for.
 | Range-dependent bathymetry | ✅ | every backend; this is the point of the model |
 | Range-dependent SSP | ✅ | linear in range between the declared profiles, as `SoundSpeedProfile.eval`, Bellhop and Kraken read it. Every RAM binary marches the written profile *nearest* the current range, so uacpy writes intermediate profiles until adjacent ones differ by at most 0.5 m/s anywhere in the column (at most 128 profiles); two declared profiles 10 km apart would otherwise be a step at 5 km, measured 3.3 dB (median) off the gradient |
 | Range-dependent bottom | ✅ | including a range-dependent layer stack |
-| Layered bottom | ✅ | `ramgeo` and `ramsurf` both track the layers *parallel to the bathymetry* |
+| Layered bottom | ✅ | `ramgeo` and `ramsurf` both track the layers *parallel to the bathymetry*. `rams` reads the seabed at absolute depths, so uacpy adds a profile section wherever the seafloor moves by half the thinnest layer, at most 64 sections (uacpy guidance); a track that needs more gets a `NumericsWarning` giving the largest seafloor move between two kept sections |
 | Sea-surface altimetry | ✅ | `ramsurf` only |
 | Elastic media (shear) | ✅ | `rams` only; the **top** sediment layer must itself carry `shear_speed > 0` — a fluid layer over an elastic half-space is refused (see [§4](#forcing-a-backend)) |
 | Multiple source depths | ❌ | one march per depth; `run()` loops and returns one `Field` over `source_depth` |
 | Source beam pattern | ❌ | raises; the march starts from Collins' self-starter, which is omnidirectional — use [Bellhop](bellhop.md) or [Kraken](kraken.md) |
 | Water-column volume attenuation | ✅ | every backend, as a dB/wavelength profile on the water wavenumber — Thorp, Francois-Garrison, biological layers and a constant alike; per bin on a broadband sweep (uacpy-patched binaries) |
 | Non-vacuum surface (rigid, fluid or elastic ice) | ❌ | collapsed to vacuum with a `FallbackWarning` naming the kind; every backend hard-codes a pressure-release surface and no deck carries a surface record |
+| Sound-speed samples above 0 m | ❌ | the profile is written from 0 m, where every backend's grid starts (`ramsurf1.5.f:7-10`), the speed there interpolated linearly in depth, with a `FallbackWarning` counting the samples left out; the Acoustics Toolbox engines and OASES take the first SSP depth as the top boundary instead ([environment guide §3](../guide/environment.md)) |
 | Rigid / vacuum / tabulated-reflection seabed | ❌ | raises `UnsupportedFeatureError` — the RAM decks express the seabed only as fluid geoacoustic layers, and the domain floor at `zmax` is an **absorbing layer**, not a Neumann wall |
 
 See [collapse policy](../guide/environment.md) for what "collapsed" means and
@@ -226,6 +227,17 @@ The two fields agree to 0.1 dB in median level but differ by 0.85 dB sample by
 sample (mean `|Δ|`; median 0.5 dB) — a shifted interference pattern, not a
 level offset.
 
+Other sites can put the two backends further apart. On a slope from 30 to 80 m
+over 6 km, `bottom='sand'` (the preset keeps its 110 m/s shear), 125 Hz, the
+transmission loss at 15 m depth averaged over 1–6 km is 1.9 dB lower on `rams` than on
+`mpirams` with `env.without_shear()`, while Kraken's elastic and fluid runs of
+the same pair (`krakenc` against `kraken`) differ by 0.1 dB. The elastic grid
+also costs more: `rams` sizes `dz` on the shear wavelength (§6), and that run
+took 7× the fluid one's time (6911 depth points against 655), a ratio that
+grows with frequency. `run_settings(...).engine.backend_origin` says which rule
+chose the backend; `env.without_shear()` (or `elastic=False` on the preset) is
+the fluid route.
+
 ---
 
 ## 5. Run modes
@@ -279,7 +291,8 @@ the array to march the `(fc, q_factor, record_duration)` sweep. The grid a `TIME
 pulse implies is a default, not a request: a pinned knob replaces what it names and the
 pulse's grid supplies the other. With `output_duration` unset, a `TIME_SERIES` record is
 estimated from the inputs (as on every IFFT engine, [results guide](../guide/results.md)),
-except under a pinned `record_duration`, which is then the record. mpiramS and
+except under a pinned `record_duration`, which is then the record (`output_duration=` beside
+it is refused, naming both: the two would state one record). mpiramS and
 `TIME_SERIES` refuse non-uniform spacing; on `BROADBAND` the Collins backends
 (`backend='ramgeo'` / `'rams'` / `'ramsurf'`) march any increasing list of
 frequencies bin for bin, one subprocess each. `COHERENT_TL` always marches the
@@ -817,7 +830,7 @@ override one the selected backend cannot read.
 | Name | Default | Meaning |
 |---|---|---|
 | `backend` | `None` | Force `'mpirams'`, `'ramgeo'`, `'rams'` or `'ramsurf'`. `None` routes by what each code can represent (uacpy guidance; `ramgeo1.5.f:3-4`, `ramsurf1.5.f:3-11`). |
-| `depth_decimation` | `1` | Output depth decimation. `1` = none, as Collins' sample deck ("ndz depth decimation factor for tl.grid (1=no decimation)", `ram.pdf` p.12-13). |
+| `depth_decimation` | `1` | Output depth decimation. `1` = none, as Collins' sample deck ("ndz depth decimation factor for tl.grid (1=no decimation)", `ram.pdf` p.12-13). The receiver depths are interpolated between the kept depths, faithful while they stay under a quarter wavelength apart at the band's top (the rule `Field.resample_to` checks, uacpy guidance); a larger factor is marched as given with a `NumericsWarning` naming the largest that keeps them under it. |
 | `executable` | `None` | Path to the binary of the backend named by `backend` (`s_mpiram` when `backend=None`); auto-detected. A relative path resolves against the working directory at construction. With `backend=None`, a run that dispatches to a Collins backend raises `ConfigurationError` — pin `backend` together with a Collins build. |
 | `work_dir` | `None` | Pin the scratch dir to keep the input decks and outputs. `uacpy.models.ram.envelope_to_pressure` applies the run's conversion (`_pe_phase.psi_to_travelling_wave`) to the complex file a run leaves: an mpiramS `psif.dat` (`uacpy.io.read_psif`) as is, a ramgeo / ramsurf `pcomplex.bin` (`uacpy.io.read_pcomplex_grid`) with `backend=`, `frequency=` and `c0=` (`run_settings.engine.c0`). A rams0.5 `pcomplex.bin` is refused: it holds the dilatation, which the run rescales by `λ(z, r)/λ(z_s, 0)` from its deck's profile sections. |
 | `cleanup` | `None` | Defaults to *keep* when `work_dir` is pinned. |
@@ -933,6 +946,18 @@ frequencies requested — the internal `(fc, Q, T)` sweep is trimmed onto the
 request. Feed it to
 `Field.synthesize_time_series()`, or ask for `RunMode.TIME_SERIES` directly, to
 get `p(t)`.
+
+**Memory.** mpiramS allocates its whole output field before it marches,
+`psif(nzo, nf, nr)` of complex(8) (`peramx.f90:399`): `nzo` the march's depth
+rows over `zmax` thinned by `depth_decimation`, `nf` the bins of the `(fc, Q, T)`
+sweep, `nr` the receiver ranges, 16 bytes each. uacpy reads that file into one
+copy of it and converts only its rows at the receiver depths. `run_settings`
+weighs the two field copies, five copies of the receiver rows (measured) and the
+marching threads' arrays against the memory the host reports free before
+anything is written: over half of it gives a `NumericsWarning`, over all of it
+a `ConfigurationError` whose remedy names the `depth_decimation` that fits, and,
+when that one is past the faithful bound (the knob's row in [§7](#7-constructor-knobs)),
+how many receiver ranges fit at the bound.
 
 ---
 

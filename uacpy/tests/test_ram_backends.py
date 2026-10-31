@@ -2410,8 +2410,9 @@ class TestNarrowbandMarchesOneMpiramsFrequency:
 @pytest.mark.requires_binary
 class TestMpiramsMemoryIsEstimatedBeforeTheDeckIsWritten:
     """mpiramS allocates ``psif(nzo, nf, nr)`` complex(8) with no estimate of
-    its own (``peramx.f90:399``), and the wrapper then holds about four more
-    copies, so a many-range broadband run at high ``Q`` dies of a MemoryError
+    its own (``peramx.f90:399``), the reader holds a copy of it and the
+    wrapper converts its receiver rows, so a many-range broadband run at
+    high ``Q`` dies of a MemoryError
     or an OOM kill after the march; each marching thread also holds its
     depth arrays, which a pinned ``accuracy`` lets grow with no depth-point
     cap. The deck writer estimates both first, from the binary's own
@@ -2469,6 +2470,7 @@ class TestMpiramsMemoryIsEstimatedBeforeTheDeckIsWritten:
         from uacpy.models.ram._mpirams import (
             _MPIRAMS_FIELD_COPIES,
             _MPIRAMS_FIELD_BYTES_PER_SAMPLE,
+            _MPIRAMS_RECEIVER_ROW_COPIES,
         )
         model = RAM(backend='mpirams', verbose=False)
         nzo, nf, nr = ram_mpirams.mpirams_field_shape(
@@ -2483,6 +2485,9 @@ class TestMpiramsMemoryIsEstimatedBeforeTheDeckIsWritten:
             knobs=model._knob_record(), log=model._log)
         total = (_MPIRAMS_FIELD_COPIES * _MPIRAMS_FIELD_BYTES_PER_SAMPLE
                  * nzo * nf * nr
+                 + _MPIRAMS_RECEIVER_ROW_COPIES
+                 * _MPIRAMS_FIELD_BYTES_PER_SAMPLE
+                 * self.RCV.depths.size * nf * nr
                  + ram_mpirams.mpirams_march_bytes(
                      zmax, 0.5, nr, ram_mpirams.mpirams_threads(nf),
                      knobs=model._knob_record()))
@@ -4587,8 +4592,7 @@ class TestMpiramsBroadbandGridSpansTheBand:
     def test_range_step_resolves_the_top_of_the_band(
             self, tmp_path, monkeypatch):
         """The Padé error per range step grows with ``k0·dr``, so ``dr`` has
-        to be sized at ``freq_max`` too — unlike the Collins path, which trades
-        that accuracy away to keep rams0.5's elastic march short."""
+        to be sized at ``freq_max`` too, as the Collins path sizes it."""
         deltar, _, _ = self._deck(tmp_path, monkeypatch, self.BAND)
         env = _env(bottom=_fluid_bottom())
         ram = RAM(verbose=False)
@@ -5521,6 +5525,36 @@ class TestTheAbsorbingLayerTopFollowsEachDeck:
                                                [0.0, 5000.0], knobs=knobs)
         np.testing.assert_allclose(top, np.array([100.0, 150.0]) + span,
                                    rtol=1e-12)
+
+    def test_mpirams_under_earth_curvature_starts_the_layer_on_its_own_axis(
+            self):
+        """peramx maps the bathymetry onto the flat-earth axis
+        (``peramx.f90:328-333``) but not ``sedlayer``, so the layer top is
+        ``F⁻¹(F(seafloor) + sedlayer)``, not ``F⁻¹(seafloor + sedlayer)``:
+        about seafloor²/(2·Re) deeper, 1.25 m under 4 km of water, a strip
+        of solved seabed a mask from the second would NaN."""
+        import types
+        from uacpy.models.ram._domain import (flat_earth_depth,
+                                              flat_earth_depth_inverse)
+        env = Environment(name='deep', bathymetry=[(0.0, 1000.0),
+                                                   (5000.0, 4000.0)],
+                          ssp=1500.0)
+        knobs = RAM(backend='mpirams', verbose=False,
+                    earth_curvature=True)._knob_record()
+        engine = types.SimpleNamespace(zmax_frequency=self.FREQ)
+        grid = types.SimpleNamespace(zmax=6000.0, dz=0.5)
+        sedlayer = ram_mpirams.mpirams_sedlayer(
+            env, ram_domain.absorber_span(env, self.FREQ, 6000.0,
+                                          knobs=knobs), 0.5)
+        top = ram_mpirams.mpirams_absorber_top(env, engine, grid,
+                                               [0.0, 5000.0], knobs=knobs)
+        seafloor = np.array([1000.0, 4000.0])
+        np.testing.assert_allclose(
+            top, flat_earth_depth_inverse(flat_earth_depth(seafloor)
+                                          + sedlayer), rtol=1e-12)
+        shift = top - flat_earth_depth_inverse(seafloor + sedlayer)
+        np.testing.assert_allclose(shift, seafloor ** 2 / (2 * 6378137.0),
+                                   rtol=0.02)
 
     def test_the_mask_keeps_the_top_and_nans_below_it_per_bin(self):
         data = np.ones((3, 2, 2), dtype=complex)

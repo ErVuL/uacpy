@@ -42,7 +42,7 @@ from uacpy.core import Environment
 from uacpy.core.absorption import (
     AbsorptionCoefficient, ConstantAbsorption, Thorp, _absorption_law,
 )
-from uacpy.core.exceptions import ValidityWarning
+from uacpy.core.exceptions import FallbackWarning, ValidityWarning
 from uacpy.io.at_codes import writes_alpha_per_ssp_row
 from uacpy.tests.conftest import (
     TWO_LAYER_DEPTHS, measured_absorption_table, two_layer_absorption,
@@ -2215,12 +2215,12 @@ class TestAMeasuredTable:
             Environment(bathymetry=100.0,
                         absorption=measured_absorption_table((0.0, 60.0)))
         notes = [str(w.message) for w in rec
-                 if issubclass(w.category, ValidityWarning)]
+                 if issubclass(w.category, FallbackWarning)]
         assert notes and 'below 60 m it takes the 60 m row' in notes[0]
         with recorded_warnings() as rec:
             Environment(bathymetry=100.0,
                         absorption=measured_absorption_table((0.0, 100.0)))
-        assert not [w for w in rec if issubclass(w.category, ValidityWarning)]
+        assert not [w for w in rec if issubclass(w.category, FallbackWarning)]
 
 
 def test_a_profile_prints_its_ocean():
@@ -2332,6 +2332,41 @@ class TestAProfileOutsideTheEnvelopeWarnsOnce:
             salinity=self._salinity(np.linspace(41.1, 42.4, 12)))
         assert 'temperature=31 at 5 of 40 depths' in msg
         assert 'salinity=41.1–42.4 at 12 of 40 depths' in msg
+
+
+class TestANegativeEvaluatedAbsorptionIsRefused:
+    """Absorption turns acoustic energy into heat (JKPS §1.5.2): the
+    formula evaluated far outside its fitted temperatures — a cast given in
+    kelvin — returns a negative value, a gain, refused when the law is
+    evaluated, as ConstantAbsorption and the tabulated law refuse one; the
+    construction warns, naming the kelvin reading."""
+
+    def test_a_kelvin_cast_is_refused_when_evaluated(self):
+        z = np.linspace(0.0, 200.0, 10)
+        with recorded_warnings() as rec:
+            law = FrancoisGarrison.from_temperature_salinity(
+                z, 284.15 + 0.035 * z, 35.6, pH=8.05)
+        assert any('a value in kelvin reads near 270-310' in str(w.message)
+                   for w in rec)
+        with pytest.raises(ConfigurationError,
+                           match=r'FrancoisGarrison: alpha must be '
+                                 r'non-negative; got -0\.62\d+ dB/km at 10000 '
+                                 r'Hz and 200 m, where the temperature is '
+                                 r'291\.15 °C \(Table IV tabulates '
+                                 r'-1\.8\.\.30 °C\)\. A negative absorption '
+                                 r'is a gain\.'):
+            law.table(1e4)
+        # The engines' deck route evaluates the same law.
+        with pytest.raises(ConfigurationError, match='is a gain'):
+            law._alpha_dB_per_wavelength_at_frequency(
+                5e3, np.array([0.0, 50.0]), np.array([1500.0, 1500.0]))
+
+    def test_the_same_cast_in_celsius_evaluates(self):
+        z = np.linspace(0.0, 200.0, 10)
+        law = FrancoisGarrison.from_temperature_salinity(
+            z, 11.0 + 0.035 * z, 35.6, pH=8.05)
+        alpha = np.asarray(law.table(1e4, depths=z).data)
+        assert np.all(alpha > 0)
 
 
 class TestAbsorptionCoefficientFromPairs:

@@ -384,7 +384,8 @@ def _draw_surface_boundary(ax, env):
     An elastic or non-vacuum half-space surface (e.g. an ice cover) rides the
     water surface as a hatched solid band; a vacuum / pressure-release surface
     leaves the plain free surface untouched. A range-dependent surface (a
-    marginal ice zone) is drawn as per-range zones, mirroring the bottom.
+    marginal ice zone) is drawn as per-range zones, mirroring the bottom. A
+    rough surface is named with its RMS roughness (``σ``).
     """
     surface = env.surface
     props = getattr(surface, 'nodes', None)
@@ -422,6 +423,18 @@ def _draw_surface_boundary(ax, env):
                 va='top', fontsize='small', style='italic',
                 color=ICE_BOUNDARY_EDGE_COLOR,
                 zorder=ZORDER_SOURCE)
+    # A rough surface has no shape on a depth axis metres deep (its RMS
+    # height is a statistic, not a profile): it is named, with its RMS
+    # roughness, below the surface at the left.
+    sigmas = sorted({float(getattr(bp, 'roughness', 0.0) or 0.0)
+                     for bp in props} - {0.0})
+    if sigmas:
+        rms = (f"{sigmas[0]:g} m" if len(sigmas) == 1
+               else f"{sigmas[0]:g}–{sigmas[-1]:g} m")
+        ax.text(0.015, 0.93 if not drew else 0.86,
+                f"rough surface, σ = {rms} RMS", transform=ax.transAxes,
+                ha='left', va='top', fontsize='small', style='italic',
+                color=ICE_BOUNDARY_EDGE_COLOR, zorder=ZORDER_SOURCE)
 
 
 def _draw_altimetry(ax, env):

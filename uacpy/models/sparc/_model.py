@@ -418,8 +418,11 @@ class SPARC(PropagationModel):
             no replica energy reach the record, applied to that mirrored
             fold, with 1.2 uacpy's measured margin. Their rule read literally,
             ``RMax = c_fast·time_max``, puts the replica inside the record
-            here; on the auto window the default is ``4 × r`` for a uniform
-            speed, and it lengthens with ``run(output_duration=)``. Increasing ``RMax`` raises ``Nk`` (and
+            here. On a window of 2.5 travel times, the case measured, the
+            default is ``4 × r`` for a uniform speed; the auto window,
+            3 × (``r/c_slow`` + pulse), gives
+            ``RMax = r·(1 + 3.6·c_fast/c_slow) + 3.6·c_fast·pulse``, 4.6 × ``r``
+            or more, and it lengthens with ``run(output_duration=)``. Increasing ``RMax`` raises ``Nk`` (and
             SPARC runtime) in proportion. A pinned margin that leaves the
             alias inside the output window emits a ``NumericsWarning`` naming
             the margin that clears it.
@@ -746,8 +749,8 @@ class SPARC(PropagationModel):
             window_sound_speed = None
         else:
             pulse_duration = (0.0 if time.source_waveform is None
-                       else pulse_length(time.source_waveform,
-                                         time.sample_rate))
+                              else pulse_length(time.source_waveform,
+                                                time.sample_rate))
             bound = arrivals_record(receiver.ranges, pulse_duration, 0.0,
                                     c_max=c_fast, c_min=c_slow, t_start=0.0)
             time_max = 0.0 if bound is None else bound.estimated_record

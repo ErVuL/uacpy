@@ -69,7 +69,8 @@ range-independent, so the seabed collapses to one column.
 ³ routes to the `rams` backend.
 ⁴ sea surface only, and only under a pressure-release (vacuum) surface —
 Scooter drops seabed roughness, and a rough rigid/elastic surface, with a
-warning. Kraken and OASES carry both interfaces unconditionally.
+warning. Kraken and OASES carry both interfaces unconditionally, except OASSP:
+one rough seabed interface, a rough sea surface refused.
 ⁵ as a dB-per-wavelength profile on the water wavenumber in every backend,
 per bin on a broadband sweep (uacpy-patched binaries). Bounce tabulates a
 reflection coefficient at an interface, so volume loss has no path to act on.
@@ -140,6 +141,19 @@ duct thickness and bathymetric relief included.
 The 5 and 20 are uacpy guidance. Stergiopoulos gives stricter numbers: ray
 models accurate at `D/λ ≥ 100`, mode models used at `D/λ ≲ 30` (*Advanced
 Signal Processing Handbook*, §10.2.2).
+
+**A band that spans the transition** — a pulse from tens of hertz to tens of
+kilohertz in shallow water — runs on one wave engine over the whole band
+([RAM](ram.md) where the site varies in range, [Scooter](scooter.md) or
+[Kraken](kraken.md) where it is stratified), valid at both ends. Its limit at
+high frequency is cost: above about 500 Hz "many wave-theoretical models
+become computationally intensive" (Etter, *Underwater Acoustic Modeling and
+Simulation*, §4.9, notes to the domains of applicability); normal modes, for
+one, are limited there "due to computational considerations (and not due to
+any limitations in the underlying physics)", the number of modes growing in
+proportion to frequency (Etter §4.4.6). `run_settings` shows that cost
+before any launch. A ray engine over the whole band holds only above the
+`D/λ` rows above.
 
 Independently of frequency:
 

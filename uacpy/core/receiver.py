@@ -175,7 +175,9 @@ class Receiver(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
             )
 
         require_non_negative(
-            self.depths, "receiver depths", hint="metres, positive down from surface")
+            self.depths, "receiver depths",
+            hint="metres, positive down from surface",
+            sign_hint="pass -z for a z-up axis")
         require_non_negative(
             self.ranges, "receiver ranges", hint="metres, outward from source")
 

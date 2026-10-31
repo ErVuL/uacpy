@@ -14,8 +14,10 @@ from uacpy.models._launch import (
     BinarySearch, Launch, openmp_thread_env, require_output, run_launch,
 )
 from uacpy.core._warn_frames import USER_FRAME_SKIP
-from uacpy.models._band import BAND_MODES, BandResolution, broadband_band
+from uacpy.models._band import (
+    BAND_MODES, BandResolution, broadband_band, refuse_a_record_stated_twice)
 from uacpy.models._notices import give_notice
+from uacpy.models._projection import ssp_from_the_surface
 from uacpy.models._knobs import (
     boolean_knob, is_real_number, is_whole_number, positive_finite,
     whole_count,
@@ -209,6 +211,9 @@ class RAM(PropagationModel):
         },
         traits=EngineTraits(
             consumes_run_t_start=True,
+            # Every RAM grid starts at 0 m: a profile above it is written
+            # from there, with its own notice (_project_environment).
+            surface_at_first_ssp_depth=False,
             # Every backend applies ``env.absorption`` as a dB/wavelength
             # profile on the water wavenumber
             # (:func:`_domain.water_attenuation_block`).
@@ -459,7 +464,13 @@ class RAM(PropagationModel):
         depth_decimation : int, optional
             Output depth decimation factor. Default: 1 (no decimation), as
             Collins' sample deck (``ram.pdf`` p.12-13: "ndz depth decimation
-            factor for tl.grid (1=no decimation)").
+            factor for tl.grid (1=no decimation)"). The receiver depths are
+            interpolated between the kept depths, faithful while they stay
+            under a quarter wavelength apart at the band's top
+            (:func:`~uacpy.core._grid.quarter_wavelength`, the rule
+            :meth:`uacpy.Field.resample_to` checks); a factor past it is
+            marched as given, with a ``NumericsWarning`` naming the largest
+            that keeps them under it.
             **[all backends]**
         earth_curvature : bool, optional
             Apply the flat-earth transformation (Earth-curvature correction of
@@ -829,11 +840,26 @@ class RAM(PropagationModel):
 
     # ── stages 1-2: the environment ─────────────────────────────────────
 
-    def _record_is_pinned_by_a_knob(self) -> bool:
-        """A pinned ``record_duration``, the T of the (fc, Q, T) sweep, is
-        the record of a band run (``Δf = 1/T``), so the run does not size
-        the record to the arrivals."""
-        return self.record_duration is not None
+    def _check_time_series_request(self, call) -> None:
+        """Stage 2: the pulse pair (the base rule), and ``output_duration=``
+        refused beside a pinned ``record_duration``, the T of the (fc, Q,
+        T) sweep, which fixes the band's spacing ``Δf = 1/T`` and so the
+        record its inverse FFT synthesises: the two would state one record
+        (:func:`~uacpy.models._band.refuse_a_record_stated_twice`)."""
+        super()._check_time_series_request(call)
+        output_duration = call.kwargs['output_duration']
+        if self.record_duration is not None and output_duration is not None:
+            refuse_a_record_stated_twice(
+                self.model_name, output_duration,
+                f"record_duration={self.record_duration:g}",
+                record=self.record_duration)
+
+    def _record_knob(self) -> Optional[str]:
+        """``'record_duration'`` when it is pinned: the T of the (fc, Q, T)
+        sweep is the record of a band run (``Δf = 1/T``), so the run does
+        not size the record to the arrivals; else ``None``."""
+        return ('record_duration' if self.record_duration is not None
+                else None)
 
     def _requested_frequencies(self, mode, source, frequencies, time):
         """The frequencies a RAM band run is asked for (Hz): the shared rule
@@ -903,15 +929,47 @@ class RAM(PropagationModel):
         environment every backend runs on has a vacuum surface, and the
         projection judges the caller's ``collapse=`` keys against the media
         the deck carries. A ``collapse['elastic']`` whose only elastic
-        medium was the surface reduces nothing, and is said to."""
+        medium was the surface reduces nothing, and is said to; so does a
+        ``collapse['surface']`` over a surface made vacuum. A profile
+        with samples above 0 m is written from 0 m
+        (:func:`~uacpy.models._projection.ssp_from_the_surface`), with a
+        notice."""
         surfaced = collapse_surface_to_pressure_release(env)
+        surface_collapsed = surfaced is not env
+        n_above = int(np.sum(np.asarray(env.ssp.depths) < 0.0))
+        if n_above:
+            # Every RAM grid starts at z = 0 (ramsurf1.5.f:7-10: "The
+            # computational grid extends from z=0", "zsrf must be greater
+            # than or equal to zero"); a deck row above it would land
+            # before zread's first node, which has no bound test
+            # (ramgeo1.5.f:215-218). The Acoustics Toolbox engines and
+            # OASES put their surface at the profile's first depth instead
+            # (misc/sspMod.f90:355, oaseun31.f:56-57).
+            surfaced = surfaced.copy() if surfaced is env else surfaced
+            surfaced.ssp = ssp_from_the_surface(env.ssp)
+            warnings.warn(
+                f"{self.model_name}: the sound-speed profile's {n_above} "
+                f"sample(s) above 0 m are left out: every RAM backend's "
+                f"grid starts at 0 m, so the profile is written from there, "
+                f"the speed at 0 m interpolated linearly in depth. The "
+                f"Acoustics Toolbox engines and OASES take the first SSP "
+                f"depth as the top boundary instead, so a comparison with "
+                f"them on this profile compares two water columns.",
+                FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
         method = (self._user_collapse or {}).get('elastic')
-        if (method is not None and surfaced is not env
+        if (method is not None and surface_collapsed
                 and env.surface.is_elastic and not env.bottom.is_elastic):
             warnings.warn(
                 f"{self.model_name}: collapse['elastic']={method!r} reduces "
                 f"nothing: the only elastic medium is the sea surface, which "
                 f"every RAM backend models as vacuum.",
+                FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
+        surface_method = (self._user_collapse or {}).get('surface')
+        if surface_method is not None and surface_collapsed:
+            warnings.warn(
+                f"{self.model_name}: collapse['surface']={surface_method!r} "
+                f"reduces nothing: every RAM backend models the sea surface "
+                f"as vacuum, so the surface it would reduce is not run.",
                 FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
         return super()._project_environment(surfaced, request=request)
 
@@ -1217,7 +1275,9 @@ class RAM(PropagationModel):
                     else self._assemble_collins)
         field = assemble(inputs, raw)
         if settings.run_mode == RunMode.TIME_SERIES:
-            field = finish_broadband(self.model_name, field, settings)
+            field = finish_broadband(
+                self.model_name, field, settings,
+                record_knob=self._record_knob())
         return field
 
     # ── the backend families' steps ─────────────────────────────────────

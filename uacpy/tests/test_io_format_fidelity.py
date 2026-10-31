@@ -1087,6 +1087,59 @@ class TestReadPsifFullContract:
     de-interleaves each depth record's real/imag pairs into a complex
     ``psif`` of shape ``(nzo, nf, nr)``."""
 
+    @pytest.mark.parametrize('nzo', [0x7fffffff, -1])
+    def test_a_header_count_the_file_cannot_hold_is_refused(self, tmp_path,
+                                                            nzo):
+        """The header's nzo sizes the read: a garbage count (or a negative
+        one) is refused by the bound every binary reader shares, before
+        anything is sized off it."""
+        from scipy.io import FortranFile
+        from uacpy.io.mpirams_reader import read_psif
+        with FortranFile(tmp_path / 'psif.dat', 'w') as f:
+            f.write_record(np.array([1024.0, 2, nzo, 2,
+                                     1600.0, 1450.0, 8000.0, 4.0]))
+            f.write_record(np.array([50.0, 51.0]))
+            f.write_record(np.array([1000.0, 2000.0]))
+        with pytest.raises(FileFormatError,
+                           match='implausible|negative header count nzo'):
+            read_psif(tmp_path)
+
+    def test_reading_holds_one_copy_of_the_field(self, tmp_path):
+        """Each depth record's [Re, Im, ...] pairs are complex128's own
+        layout, so the field is a view of the records read: the reader's
+        peak is one field plus the records' z and length markers
+        (tracemalloc, which numpy reports its buffers to), the copy the
+        mpiramS memory budget counts."""
+        import gc
+        import tracemalloc
+        from scipy.io import FortranFile
+        from uacpy.io.mpirams_reader import read_psif
+        nf, nzo, nr = 8, 50, 20
+        values = np.arange(nr * nzo * 2 * nf, dtype=float).reshape(
+            nr, nzo, 2 * nf)
+        with FortranFile(tmp_path / 'psif.dat', 'w') as f:
+            f.write_record(np.array([1024.0, nf, nzo, nr,
+                                     1600.0, 1450.0, 8000.0, 4.0]))
+            f.write_record(np.linspace(50.0, 57.0, nf))
+            f.write_record(np.linspace(100.0, 2000.0, nr))
+            for ir in range(nr):
+                for iz in range(nzo):
+                    f.write_record(np.concatenate([[iz + 1.0],
+                                                   values[ir, iz]]))
+        gc.collect()
+        tracemalloc.start()
+        try:
+            out = read_psif(tmp_path)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        field = 16 * nf * nzo * nr
+        records = (16 * nf + 16) * nzo * nr
+        assert field <= peak <= 1.1 * records
+        np.testing.assert_array_equal(
+            out.pe_field, np.transpose(values[:, :, 0::2]
+                                       + 1j * values[:, :, 1::2], (1, 2, 0)))
+
     def test_round_trip_of_a_synthetic_file(self, tmp_path):
         from scipy.io import FortranFile
         from uacpy.io.mpirams_reader import read_psif

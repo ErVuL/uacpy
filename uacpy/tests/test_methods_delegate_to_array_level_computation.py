@@ -1498,6 +1498,17 @@ class TestTheP47ComputationsAreReachableWithoutACarrier:
         assert spectral_centroid([100.0, 300.0], [3.0, 1.0]) == 150.0
         assert spectral_centroid([100.0, 300.0], [0.0, 0.0]) == 200.0
 
+    @pytest.mark.parametrize('weights', [[3.0, -1.0], [3.0, np.nan],
+                                         [np.inf, 1.0]])
+    def test_the_spectral_centroid_refuses_a_weight_no_spectrum_holds(
+            self, weights):
+        """The weights are documented non-negative: a negative one moved the
+        centroid outside the band (``[3, -1]`` on 100/300 Hz gave 0 Hz)."""
+        from uacpy.acoustic_signal import spectral_centroid
+        with pytest.raises(ConfigurationError,
+                           match=r"spectral_centroid: weights must be"):
+            spectral_centroid([100.0, 300.0], weights)
+
     @pytest.mark.parametrize('weights', [[1.0, 2.0], 1.0])
     def test_the_spectral_centroid_refuses_weights_off_the_axis(self, weights):
         """One weight per frequency along ``axis`` is the contract: a scalar

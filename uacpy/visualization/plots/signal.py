@@ -23,12 +23,14 @@ from uacpy.acoustic_signal._results import POWER_UNITS, squared_reference_text
 from uacpy.core.exceptions import ConfigurationError, FallbackWarning
 from uacpy.core.units import m_to_km
 from uacpy.visualization.plots._credits import _draw_result_credit
-from uacpy.visualization.plots._figure import (_axes_pair, _ConstrainedFigure,
+from uacpy.visualization.plots._figure import (_axes_colorbar, _axes_pair,
+                                               _ConstrainedFigure,
                                                fig_ax, invert_yaxis_once,
                                                _plot_warn, _title_or,
                                                typed_plot_error)
 from uacpy.visualization.plots._grids import (_cell_edge_extent, _cell_edges,
-                                              _flip_y, _is_uniform_axis)
+                                              _flip_y, _is_uniform_axis,
+                                              _log_cell_edges)
 from uacpy.visualization.plots._inputs import (_carrier_or_arrays,
                                                _checked_dynamic_range_dB,
                                                _refuse_axes_after_carrier,
@@ -43,8 +45,8 @@ from uacpy.visualization.plots._values import (_ENVELOPE_VALUES,
                                                _VALUE_LABELS)
 from uacpy.core.results.quantities import label as quantity_label
 from uacpy.visualization.style import (
-    INFORMATION_MATRIX_COLORMAP, LEVEL_IMAGE_COLORMAP, PPSD_COLORMAP,
-    SLANT_STACK_COLORMAP, SOURCE_MARKER_STYLE, cmap_for_field)
+    INFORMATION_MATRIX_COLORMAP, LEVEL_IMAGE_COLORMAP, LINEAR_VIEW_COLORMAP,
+    PPSD_COLORMAP, SLANT_STACK_COLORMAP, SOURCE_MARKER_STYLE, cmap_for_field)
 
 
 def _require_image_grid(arr, n0, n1, who, name0, name1):
@@ -452,11 +454,11 @@ def plot_fk(frequencies, wavenumbers=None, power=None, ax=None, *,
         # With the reference: `power_to_dB(panel, ref)` above makes this an
         # ABSOLUTE level, so the number is meaningless without saying what it
         # is referred to — as every sibling axis in this module does.
-        fig.colorbar(im, ax=ax,
-                     label=(_fk_colorbar_label(scaling, wavenumber_unit, ref)
-                            if reference is None else
-                            f"{'PSD' if scaling == 'density' else '|FK|²'} "
-                            f"(dB re peak)"))
+        _axes_colorbar(fig, im, ax=ax,
+                            label=(_fk_colorbar_label(scaling, wavenumber_unit, ref)
+                                   if reference is None else
+                                   f"{'PSD' if scaling == 'density' else '|FK|²'} "
+                                   f"(dB re peak)"))
     return fig, ax
 
 
@@ -482,7 +484,7 @@ def _plot_tau_panel(x, taus, amp, ax, *, vmin, vmax, cmap, figsize,
                    cmap=cmap, **mpl_kw)
     ax.set_ylabel("Intercept time tau (s)")
     if show_colorbar:
-        fig.colorbar(im, ax=ax, label="Stack amplitude")
+        _axes_colorbar(fig, im, ax=ax, label="Stack amplitude")
     return fig, ax
 
 
@@ -790,11 +792,15 @@ def plot_waveform(signal, sample_rate, ax=None, *, value='real',
         Draw here instead of a new figure.
     value : {'real', 'envelope', 'envelope_dB'}, default 'real'
     reference : {'peak', None} or float, default 'peak'
-        ``'envelope_dB'`` only, as on every level plotter. ``'peak'``
-        references each trace to its own peak, which compares SHAPES;
-        ``None`` draws the absolute level, dB re 1 µPa for a trace in Pa;
-        a positive number references every trace to that amplitude. The
-        last two compare LEVELS. Two traces normalised separately cannot be
+        ``'envelope_dB'`` only. ``'peak'`` references each trace to its own
+        peak, which compares SHAPES; ``None`` draws the absolute level, dB
+        re 1 µPa² for a trace in Pa; a positive number references every
+        trace to that amplitude, in the trace's unit, and the axis caption
+        states it in Pa, the unit of a pressure trace (``2e-5`` draws dB re
+        (20 µPa)²). The last two compare LEVELS. ``'peak'`` and ``None`` are
+        the ``reference=`` of the other level plotters (``plot_fk``,
+        ``plot_constant_q_spectrogram`` …); the number is what those take
+        as ``ref=``. Two traces normalised separately cannot be
         read against each other for level, so the axis label says which it
         is. Refused with any other ``value``, which has no dB axis.
     dynamic_range_dB : float, optional
@@ -1057,9 +1063,9 @@ def _plot_level_histogram(result, ax, *, y_label, default_title, who,
                         shown, cmap=cmap, shading="auto",
                         vmin=vmin, vmax=vmax, **mpl_kw)
     if show_colorbar:
-        fig.colorbar(pcm, ax=ax,
-                     label=f"Probability density (1/dB), "
-                           f"{result.level_step_dB:.1f} dB bins")
+        _axes_colorbar(fig, pcm, ax=ax,
+                            label=f"Probability density (1/dB), "
+                                  f"{result.level_step_dB:.1f} dB bins")
     # Thin and half-transparent: on fine bins the statistics lines run
     # over every column, and the histogram stays readable under them.
     drawn = [np.ravel(result.mean_dB)] if 'mean' in statistics else []
@@ -1235,7 +1241,10 @@ def plot_spectrogram(frequencies, times=None, Sxx=None, ax=None, *,
     ``freq_min`` / ``freq_max`` bound the frequency axis (Hz; the level window is
     ``vmin`` / ``vmax``, as on every image plotter) and are symmetric: ``None``
     on either end takes the record's own first / last bin, so ``freq_min=None``
-    drops the 1 Hz clamp the default applies. A clamp that sits above the record's
+    drops the 1 Hz clamp the default applies. That 1 Hz (uacpy guidance) is
+    the low end every log frequency axis of the spectral plotters takes, where
+    DC cannot be drawn (``plot_psd``, ``plot_ppsd``); kept on the
+    spectrogram's linear axis, it hides the 0 Hz row alone. A clamp that sits above the record's
     whole band would reverse the axis, so such a band starts at its own first
     positive bin instead.
 
@@ -1351,9 +1360,9 @@ def plot_spectrogram(frequencies, times=None, Sxx=None, ax=None, *,
                             cmap=LEVEL_IMAGE_COLORMAP if cmap is None else cmap,
                             shading="auto", vmin=vmin, vmax=vmax, **mpl_kw)
     if show_colorbar:
-        fig.colorbar(pcm, ax=ax, label=(
-            f"Level (dB re {_level_unit(ref, unit)})" if reference is None
-            else "Level (dB re peak)"))
+        _axes_colorbar(fig, pcm, ax=ax, label=(
+                   f"Level (dB re {_level_unit(ref, unit)})" if reference is None
+                   else "Level (dB re peak)"))
     ax.set_title(_title_or(title, "Spectrogram"))
     ax.set_xlabel("Time (s)")
     ax.set_ylabel("Frequency (Hz)")
@@ -1513,14 +1522,14 @@ def plot_constant_q_spectrogram(frequencies, times=None, power=None,
         power_dB = _re_peak(power_dB)
     vmin, vmax = _level_window(power_dB, vmin, vmax, dynamic_range_dB)
     fig, ax = fig_ax(ax, figsize)
-    pcm = ax.pcolormesh(times, frequencies, power_dB,
+    x, y, shading = _log_axis_mesh(times, frequencies)
+    pcm = ax.pcolormesh(x, y, power_dB,
                         cmap=LEVEL_IMAGE_COLORMAP if cmap is None else cmap,
-                        shading="auto",
-                        vmin=vmin, vmax=vmax, **mpl_kw)
+                        shading=shading, vmin=vmin, vmax=vmax, **mpl_kw)
     if show_colorbar:
-        fig.colorbar(pcm, ax=ax, label=(f"Level (dB re {unit})"
-                                        if reference is None
-                                        else "Level (dB re peak)"))
+        _axes_colorbar(fig, pcm, ax=ax, label=(f"Level (dB re {unit})"
+                                               if reference is None
+                                               else "Level (dB re peak)"))
     ax.set_title(_title_or(title, "Constant-Q spectrogram"))
     ax.set_xlabel("Time (s)")
     ax.set_ylabel("Frequency (Hz)")
@@ -1616,16 +1625,30 @@ def plot_cwt(frequencies, W=None, sample_rate=None, ax=None, *,
         mpl_kw.setdefault('vmax', 0.0)
         label = "|W| (dB re peak)"
     fig, ax = fig_ax(ax, figsize)
-    pcm = ax.pcolormesh(t, frequencies, amp,
+    x, y, shading = _log_axis_mesh(t, frequencies)
+    pcm = ax.pcolormesh(x, y, amp,
                         cmap=LEVEL_IMAGE_COLORMAP if cmap is None else cmap,
-                        shading="auto", **mpl_kw)
+                        shading=shading, **mpl_kw)
     if show_colorbar:
-        fig.colorbar(pcm, ax=ax, label=label)
+        _axes_colorbar(fig, pcm, ax=ax, label=label)
     ax.set_title(_title_or(title, "CWT scalogram"))
     ax.set_xlabel("Time (s)")
     ax.set_ylabel("Frequency (Hz)")
     ax.set_yscale("log")
     return fig, ax
+
+
+def _log_axis_mesh(times, frequencies):
+    """``pcolormesh``'s ``X``, ``Y`` and ``shading`` for a heatmap of
+    ``times`` (s) by a frequency ladder (Hz) drawn on a log axis: cell edges
+    with each cell centred on its frequency on that axis
+    (:func:`_log_cell_edges`, as :func:`plot_absorption` draws its rows);
+    a ladder holding a frequency at or below zero, which a log axis cannot
+    place, keeps matplotlib's own cells."""
+    f = np.asarray(frequencies, dtype=float)
+    if np.all(f > 0.0):
+        return _cell_edges(times, 0.5), _log_cell_edges(f), 'flat'
+    return times, f, 'auto'
 
 
 @typed_plot_error
@@ -1646,8 +1669,13 @@ def plot_wigner_ville(frequencies, times=None, W=None, ax=None, *,
     ax : matplotlib.axes.Axes, optional
         Existing axes; a new figure is made when omitted.
     cmap : str, optional
-        Colormap; ``None`` (default) is the house style's level-image map,
-        ``'viridis'`` (perceptually uniform).
+        Colormap; ``None`` (default) is the house style's signed linear map,
+        ``'seismic'``. The distribution is signed — its interference terms
+        "include positive and negative oscillations" (Mallat, *A Wavelet
+        Tour of Signal Processing*, §4.5.2) — so it is drawn as every signed
+        linear view is: on a diverging map whose limits, unless ``vmin=`` /
+        ``vmax=`` / ``norm=`` are passed, are ``±max|W|``, zero at its
+        centre.
     title : str, optional
         Axes title. ``None`` draws the default caption; ``''`` draws none.
     figsize : tuple, optional
@@ -1674,12 +1702,21 @@ def plot_wigner_ville(frequencies, times=None, W=None, ax=None, *,
     W_real = _require_image_grid(np.real(np.asarray(W)), len(frequencies),
                                  len(times), 'plot_wigner_ville',
                                  'frequencies', 'times')
+    # Limits symmetric about zero, so zero takes the map's centre colour and
+    # a cross-term's negative lobe reads as negative; a user's limits or norm
+    # are passed through as given.
+    limits = {}
+    if 'norm' not in mpl_kw:
+        finite = np.abs(W_real[np.isfinite(W_real)])
+        vabs = float(finite.max()) if finite.size else 1.0
+        limits = {'vmin': -vabs, 'vmax': vabs}
     fig, ax = fig_ax(ax, figsize)
     pcm = ax.pcolormesh(times, frequencies, W_real,
-                        cmap=LEVEL_IMAGE_COLORMAP if cmap is None else cmap,
-                        shading="auto", **mpl_kw)
+                        **{'cmap': (LINEAR_VIEW_COLORMAP if cmap is None
+                                    else cmap),
+                           'shading': "auto", **limits, **mpl_kw})
     if show_colorbar:
-        fig.colorbar(pcm, ax=ax, label="WVD")
+        _axes_colorbar(fig, pcm, ax=ax, label="WVD")
     ax.set_title(_title_or(title, "Wigner-Ville"))
     ax.set_xlabel("Time (s)")
     ax.set_ylabel("Frequency (Hz)")
@@ -1918,7 +1955,7 @@ def plot_band_levels(centers, levels_dB=None, ax=None, *, lower=None,
                    "density": "Band density"}[scaling]
     # ``duration`` is the caller's own note about the record; without it the
     # title states the quantity alone rather than "(Nones)".
-    ax.set_title(_title_or(title, f"{default} ({duration}s)"
+    ax.set_title(_title_or(title, f"{default} ({float(duration):g} s)"
                            if duration is not None else default))
     ax.set_ylim(_level_window_dB(lv, ymin, ymax, held))
     _warn_if_offscreen(ax, lv, who, "ymin=/ymax")
@@ -2065,7 +2102,7 @@ def plot_matched_field(field, ax=None, *, dynamic_range_dB=None,
                 zorder=ZORDER_SOURCE + 1, label='peak')
     if show_colorbar:
         # The registry's label, the one plot_field gives the same quantity.
-        fig.colorbar(im, ax=ax, label=quantity_label('ambiguity', 'dB'))
+        _axes_colorbar(fig, im, ax=ax, label=quantity_label('ambiguity', 'dB'))
     ax.set_xlabel(f'Candidate {horizontal[0]} (km)')
     ax.set_ylabel('Candidate depth (m)')
     ax.set_title(_title_or(title, 'Matched-field ambiguity surface'))
@@ -2187,7 +2224,7 @@ def plot_ambiguity(delays, doppler_shifts=None, chi=None, ax=None, *,
                                             doppler_shifts),
                    cmap=cmap, **mpl_kw)
     if show_colorbar:
-        fig.colorbar(im, ax=ax, label=label)
+        _axes_colorbar(fig, im, ax=ax, label=label)
     ax.set_title(_title_or(title, "Ambiguity surface"))
     ax.set_xlabel("Delay (ms)")
     ax.set_ylabel("Doppler (Hz)")
@@ -2434,7 +2471,7 @@ def plot_lsfir_diagnostics(information_matrix, information_vector=None,
     ax1.set_title(_title_or(title, "Information matrix"))
     ax1.set_xlabel("Index j")
     ax1.set_ylabel("Index i")
-    fig.colorbar(im, ax=ax1, shrink=0.8, label="Correlation value")
+    _axes_colorbar(fig, im, ax=ax1, shrink=0.8, label="Correlation value")
     ax2 = fig.add_subplot(gs[0, 1])
     ax2.bar(np.arange(len(information_vector)), information_vector,
             color="skyblue", edgecolor="navy")

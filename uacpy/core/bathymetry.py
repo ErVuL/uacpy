@@ -53,6 +53,7 @@ class Bathymetry(_RangeProfile):
     _VALUE_FIELD = 'depths'
     _PAYLOAD_NAME = 'depth'
     _XARRAY_FIELDS = DEPTH_RANGE_XARRAY_FIELDS
+    _PAYLOAD_ATTRS = {'depth': {'long_name': 'seafloor depth'}}
     _VALUE_LABEL = 'depth'
     _AXIS_DOWN = True
 
@@ -66,7 +67,8 @@ class Bathymetry(_RangeProfile):
         require_positive(
             self.depths, "Bathymetry depths",
             hint="metres, down; end a shoaling track at a small positive "
-                 "depth, short of the apex or shoreline")
+                 "depth, short of the apex or shoreline",
+            sign_hint="pass -z for a z-up axis")
 
     def collapse_range(self, method: str = 'max') -> float:
         """The one depth (m) that stands for this seafloor: the reduction a

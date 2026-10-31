@@ -450,19 +450,19 @@ def fetch_environment(
         request): the whole column, as a profile every engine evaluates at
         each depth with the water there
         (:meth:`~uacpy.core.absorption.FrancoisGarrison.from_temperature_salinity`).
-        pH is the cached GLODAP column, as ``(depth, pH)`` pairs on its own
-        levels, when installed (``install.sh --data glodap``) — at a coastal
-        point whose own GLODAP cell holds none, the column of the cell the
-        T/S came from; the Copernicus BGC column, the same way, on that
-        branch; else the
+        pH is a column as ``(depth, pH)`` pairs on its own levels: on the
+        Copernicus SSP branch the Copernicus BGC column, tried first; else
+        (or when it cannot be read) the cached GLODAP column when installed
+        (``install.sh --data glodap``) — at a coastal point whose own GLODAP
+        cell holds none, the column of the cell the T/S came from; else the
         reference-water default (8.0). The water density is the mid-depth
         row's (uacpy guidance), and every grain-size seabed (fetched or a ϕ literal) is
         converted against it. The column is read at ``point``; on a
         transect whose deepest seafloor sample lies below that column's
         deepest level, the column read at that sample (same dataset, one
-        more request) continues it below — its T/S rows, and its GLODAP pH
-        levels when the start's pH is a GLODAP column — so deep water is
-        not given the start's deepest row. The added column is in
+        more request) continues it below — its T/S rows, and the pH levels
+        of the start's pH column's own dataset (Copernicus BGC or GLODAP) —
+        so deep water is not given the start's deepest row. The added column is in
         ``env.data_sources``; the water density stays the start column's.
         When Argo answers the SSP axis the column is the cast's own T/S:
         the SSP is continued below the cast by WOA23, the absorption is not,
@@ -1256,16 +1256,18 @@ def _fetch_absorption(point, *, date, ssp_source, ssp_backend, cache_only,
     ``resolution`` is the same WOA23 grid the SSP was drawn from, so both come
     from one cell. ``cache_only`` (a ``*_sources='local'`` run) forces the local
     WOA23 grid so the T/S column never hits the network either — including when
-    a cache-pinned SSP fell back to a literal. pH comes from the cached GLODAP
-    grid when installed (``ph_source='glodap'``), else the model default. A
-    fetched pH is declared ``ph_scale='total'`` so the absorption converts
-    it to the NBS scale the formula was fitted on.
+    a cache-pinned SSP fell back to a literal. pH comes from :func:`_fetch_ph`
+    (the Copernicus BGC column on the Copernicus SSP branch, else the cached
+    GLODAP grid, else the reference pH). A fetched pH is declared
+    ``ph_scale='total'`` so the absorption converts it to the NBS scale the
+    formula was fitted on.
 
     On a transect (``transect_to``, with the fetched ``seafloor``), a start
     column that ends above the track's deepest seafloor sample is continued
     below its deepest level by the column read at that sample, from the same
-    dataset: its T/S rows, and its GLODAP pH levels when the start's pH is a
-    GLODAP column too. The law holds a column's end rows beyond its depths,
+    dataset: its T/S rows, and the pH levels of the start's pH column from
+    that column's own dataset (GLODAP, or Copernicus BGC on that branch).
+    The law holds a column's end rows beyond its depths,
     so without this every depth below the start's seafloor would take the
     start's deepest water. When that column cannot be read, the start column
     stands alone and the call's notice says so.
@@ -1314,8 +1316,10 @@ def _fetch_absorption(point, *, date, ssp_source, ssp_backend, cache_only,
                                   np.asarray(s_d, float)[below]])
             ts_sources.append(ts_record)
             if isinstance(pH, np.ndarray):
-                pH, ph_record = _deepened_ph(pH, deepest.point, where,
-                                             max_distance_km=max_distance_km)
+                pH, ph_record = _deepened_ph(
+                    pH, ph_src, deepest.point, where, date=date,
+                    max_distance_km=max_distance_km, max_days=max_days,
+                    verbose=verbose)
                 ph_sources.append(ph_record)
             log_message('environment', f"absorption column continued below "
                         f"{z_end:.0f} m by the column at {where}",
@@ -1391,26 +1395,51 @@ def _deepest_waypoint(point, transect_to, seafloor):
                      float(ranges[k]), float(depths[k]))
 
 
-def _deepened_ph(pairs, point, where, *, max_distance_km):
-    """GLODAP ``(depth, pH)`` ``pairs`` continued below their deepest level
-    by GLODAP's column at ``point`` (described by ``where``), and the record
-    of the node read; ``pairs`` unchanged, and ``None``, when that column
-    cannot be read or ends no deeper (the call's notice says so for the
-    first)."""
+def _deepened_ph(pairs, start, point, where, *, date, max_distance_km,
+                 max_days, verbose):
+    """``(depth, pH)`` ``pairs`` continued below their deepest level by the
+    column of their own dataset at ``point`` (described by ``where``) —
+    Copernicus BGC's when ``start``, the record of the start column, is that
+    product's, else GLODAP's — and the record of the node read; ``pairs``
+    unchanged, and ``None``, when that column cannot be read or ends no
+    deeper (the call's notice says so for the first)."""
     z_end = float(pairs[:, 0].max())
+    bgc = start.source.id == 'copernicus_bgc'
     try:
-        deep, record = _glodap_ph_column(point,
-                                         max_distance_km=max_distance_km)
+        if bgc:
+            deep, record = _copernicus_ph_column(
+                point, date=date, verbose=verbose,
+                max_distance_km=max_distance_km, max_days=max_days)
+        else:
+            deep, record = _glodap_ph_column(point,
+                                             max_distance_km=max_distance_km)
     except (DataFetchError, ConfigurationError) as exc:
         provenance_fallback(
             f"fetch_environment: the absorption holds the start column's "
-            f"deepest pH below {z_end:.0f} m, because GLODAP has no column "
-            f"at {where} ({exc.message}).")
+            f"deepest pH below {z_end:.0f} m, because "
+            f"{'Copernicus BGC' if bgc else 'GLODAP'} has no column at "
+            f"{where} ({exc.message}).")
         return pairs, None
     below = deep[deep[:, 0] > z_end]
     if not below.size:
         return pairs, None
     return np.vstack([pairs, below]), record
+
+
+def _copernicus_ph_column(point, *, date, verbose, max_distance_km,
+                          max_days):
+    """The Copernicus BGC pH column at ``point`` on ``date`` as ``(depth,
+    pH)`` pairs on its finite levels (an ``(N, 2)`` array), with the record
+    of the node read (:func:`~uacpy.data.copernicus._ph_column_operational`,
+    under ``max_days``; ``None``: the fetcher's own);
+    ``DataFetchError`` / ``ConfigurationError`` when there is none."""
+    from uacpy.data.copernicus import _ph_column_operational
+    extra = {} if max_days is None else {'max_days': max_days}
+    z, ph, record = _ph_column_operational(
+        point, date=date, verbose=verbose, max_distance_km=max_distance_km,
+        **extra)
+    z_u, first = np.unique(z, return_index=True)
+    return np.column_stack([z_u, ph[first]]), record
 
 
 def _glodap_ph_column(point, *, max_distance_km, read_at=None):
@@ -1429,7 +1458,7 @@ def _glodap_ph_column(point, *, max_distance_km, read_at=None):
                 max_distance_km, 'fetch_environment'),
             who='fetch_environment', read_at=read_at)
     z = np.asarray(profile.depths, dtype=float)
-    ph = np.asarray(profile.ph, dtype=float)
+    ph = np.asarray(profile.pH, dtype=float)
     keep = np.isfinite(z) & np.isfinite(ph)
     z_u, first = np.unique(z[keep], return_index=True)
     if z_u.size == 0:
@@ -1444,14 +1473,14 @@ def _fetch_ph(point, *, date=None, ssp_source=None, cache_only=False,
 
     Returns ``(pH, source)``: one value, or the source's column as ``(depth,
     pH)`` pairs (an ``(N, 2)`` array on its finite levels; one value when it
-    has a single level). On the Copernicus SSP branch (``ssp_source ==
-    'copernicus'`` and not ``cache_only``) the time-varying BGC ``ph`` field is
-    preferred (``source='copernicus_bgc'``), riding the same Copernicus
-    session as the SSP, under the caller's ``max_days`` (``None``: the
-    fetcher's own). Otherwise — or if the BGC fetch fails — it falls back to
-    the cached GLODAP climatology, whose ``source`` is the
-    :class:`DataProvenance` record of the node read (its point and offset),
-    and finally to the model default (``REFERENCE_PH``, ``None``). Where
+    has a single level), and the :class:`DataProvenance` record of the node
+    read (its point, date and offsets). On the Copernicus SSP branch
+    (``ssp_source == 'copernicus'`` and not ``cache_only``) the time-varying
+    BGC ``ph`` field is preferred (:func:`_copernicus_ph_column`), riding the
+    same Copernicus session as the SSP, under the caller's ``max_days``
+    (``None``: the fetcher's own). Otherwise — or if the BGC fetch fails —
+    it falls back to the cached GLODAP climatology, and finally to the model
+    default (``REFERENCE_PH``, source ``None``). Where
     GLODAP has no column at ``point`` (a coastal cell), the column at
     ``ts_cell`` — the cell the absorption's T/S column came from, which the
     WOA23 search may have taken from a wet neighbour — is read instead, so
@@ -1474,20 +1503,16 @@ def _fetch_ph(point, *, date=None, ssp_source=None, cache_only=False,
         return REFERENCE_PH, None
 
     if ssp_source == 'copernicus' and not cache_only and date is not None:
-        from uacpy.data.copernicus import _ph_column_operational
-        extra = {} if max_days is None else {'max_days': max_days}
         try:
-            z, ph = _ph_column_operational(point, date=date, verbose=verbose,
-                                           max_distance_km=max_distance_km,
-                                           **extra)
-            z_u, first = np.unique(z, return_index=True)
-            pairs = np.column_stack([z_u, ph[first]])
+            pairs, record = _copernicus_ph_column(
+                point, date=date, verbose=verbose,
+                max_distance_km=max_distance_km, max_days=max_days)
             log_message('copernicus', f"pH {pairs[:, 1].min():.3f}-"
                         f"{pairs[:, 1].max():.3f} over {len(pairs)} levels "
                         f"from Copernicus BGC at {lat:.3f}, {lon:.3f}",
                         verbose=verbose)
             return ((float(pairs[0, 1]) if len(pairs) == 1 else pairs),
-                    'copernicus_bgc')
+                    record)
         except (DataFetchError, ConfigurationError) as exc:
             failures.append(f"Copernicus BGC: {exc.message}")  # then GLODAP
     try:
@@ -2147,8 +2172,8 @@ def _unused_bottom_settings_notices(bottom, who, *, water_sound_speed,
     unused_setting_notices(who, unused)
 
 
-def _seabed_sound_speed(ssp, seafloor, range_m=0.0):
-    """In-water sound speed (m/s) at the seafloor under ``range_m``, or ``None``.
+def _seabed_sound_speed(ssp, seafloor, range=0.0):
+    """In-water sound speed (m/s) at the seafloor under ``range`` (m), or ``None``.
 
     Scales grain-size geoacoustics to the in-situ water *at the interface*
     rather than the nominal 1500 m/s default. ``ssp`` takes any form
@@ -2158,9 +2183,9 @@ def _seabed_sound_speed(ssp, seafloor, range_m=0.0):
     """
     if ssp is None:
         return None
-    depth = float(seafloor.eval(range=float(range_m)))
+    depth = float(seafloor.eval(range=float(range)))
     profile = SoundSpeedProfile.coerce(ssp, depth_max=depth)
-    return float(profile.eval(depth=depth, range=float(range_m)).value)
+    return float(profile.eval(depth=depth, range=float(range)).value)
 
 
 def _seabed_sound_speed_along(ssp, seafloor, start):
@@ -2177,7 +2202,7 @@ def _seabed_sound_speed_along(ssp, seafloor, start):
     def at(lat, lon):
         return _seabed_sound_speed(
             ssp, seafloor,
-            range_m=great_circle_km(lat0, lon0, lat, lon) * 1000.0)
+            range=great_circle_km(lat0, lon0, lat, lon) * 1000.0)
     return at
 
 

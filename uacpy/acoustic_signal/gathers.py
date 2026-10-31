@@ -19,7 +19,8 @@ from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.acoustic_signal._results import PlottedResult
 from uacpy.core._validate import (
     _MAX_CHANNELS_GUESSED, require_finite_signal,
-    require_positive_finite_scalar, require_real_signal,
+    require_positive_finite_scalar, require_real_signal, require_whole_count,
+    whole_number_or_none,
 )
 from uacpy.acoustic_signal._windows import (_default_noverlap, _fk_tapers,
                                            _spectral_window)
@@ -127,23 +128,23 @@ class FKResult(PlottedResult, _FKFields):
     of :data:`FK_SCALINGS` and tells :func:`~uacpy.plot.plot_fk`
     which unit the panel is in, so it is not a fifth tuple element: a fifth
     element would change every unpack site for one flag the plotter reads.
-    The private ``_complex_input`` records whether the forward gather was
-    complex, so that :func:`inverse_fk` gives a complex gather back complex
-    and a real one real.
+    ``complex_input`` is ``True`` when the forward gather was complex, so
+    that :func:`inverse_fk` gives a complex gather back complex and a real
+    one real (the real part of the inverse FFT).
     """
 
-    _attrs = ("scaling", "_complex_input")
+    _attrs = ("scaling", "complex_input")
     _plotter = "plot_fk"
 
     def __new__(cls, frequencies, wavenumbers, power, spectrum, *, scaling,
-                _complex_input=False):
+                complex_input=False):
         if scaling not in FK_SCALINGS:
             raise ConfigurationError(
                 f"FKResult: scaling must be one of {FK_SCALINGS}; got "
                 f"{scaling!r}.")
         self = super().__new__(cls, frequencies, wavenumbers, power, spectrum)
         self.scaling = scaling
-        self._complex_input = bool(_complex_input)
+        self.complex_input = bool(complex_input)
         return self
 
     def _field_units(self):
@@ -231,15 +232,16 @@ def _fk_nfft(nfft, nt, nx):
     """Resolve the zero-padded f-k transform shape ``(NT, NX) >= (nt, nx)``."""
     if nfft is None:
         return nt, nx
-    if np.isscalar(nfft):
-        NT = NX = int(nfft)
-    else:
-        nfft = tuple(nfft)
-        if len(nfft) != 2:
-            raise ConfigurationError(
-                "fk_transform: nfft must be an int or (n_time, n_space)"
-                f"; got {len(nfft)} entries.")
-        NT, NX = int(nfft[0]), int(nfft[1])
+    shape = (nfft, nfft) if np.isscalar(nfft) else tuple(nfft)
+    if len(shape) != 2:
+        raise ConfigurationError(
+            "fk_transform: nfft must be an int or (n_time, n_space)"
+            f"; got {len(shape)} entries.")
+    NT, NX = (whole_number_or_none(n) for n in shape)
+    if NT is None or NX is None:
+        raise ConfigurationError(
+            "fk_transform: nfft must be a whole number of samples, or a "
+            f"(n_time, n_space) pair of them; got {nfft!r}.")
     if NT < nt or NX < nx:
         raise ConfigurationError(
             f"fk_transform: nfft {(NT, NX)} must be >= data shape {(nt, nx)} "
@@ -593,7 +595,11 @@ def taup_transform(data, sample_rate, dx, *, slownesses=None,
     fs = require_positive_finite_scalar(sample_rate, "taup_transform",
                                         "sample_rate", " Hz")
     dx = require_positive_finite_scalar(dx, "taup_transform", "dx", " m")
-    NT = nt if nfft is None else int(nfft)
+    NT = nt if nfft is None else whole_number_or_none(nfft)
+    if NT is None:
+        raise ConfigurationError(
+            f"taup_transform: nfft must be a whole number of samples; got "
+            f"{nfft!r}.")
     if NT < nt:
         raise ConfigurationError(
             f"taup_transform: nfft ({NT}) must be >= nt ({nt}) (zero-pad only)")
@@ -602,9 +608,10 @@ def taup_transform(data, sample_rate, dx, *, slownesses=None,
     x = np.arange(nx) * dx - float(x0)
     if slownesses is None:
         p_max = _TAUP_P_MAX if p_max is None else p_max
-        slownesses = np.linspace(
-            -p_max, p_max,
-            _TAUP_N_SLOWNESS if n_slownesses is None else int(n_slownesses))
+        n_p = (_TAUP_N_SLOWNESS if n_slownesses is None
+               else require_whole_count(n_slownesses, "taup_transform",
+                                        "n_slownesses", "slownesses"))
+        slownesses = np.linspace(-p_max, p_max, n_p)
     else:
         unused = [f"{name}={value!r}" for name, value in (
             ("n_slownesses", n_slownesses), ("p_max", p_max)) if value is not None]
@@ -708,7 +715,7 @@ def inverse_fk(FK):
         _flip_wavenumber_axis(np.fft.ifftshift(fk, axes=(0, 1))))
     # A real gather keeps the real part: a mask that breaks the panel's
     # conjugate symmetry leaves an imaginary residue a real record has not.
-    return gather if FK._complex_input else np.real(gather)
+    return gather if FK.complex_input else np.real(gather)
 
 
 def fk_transform(data, sample_rate, dx, *, nperseg=None, noverlap=None,
@@ -760,7 +767,8 @@ def fk_transform(data, sample_rate, dx, *, nperseg=None, noverlap=None,
         whole record (one segment, invertible).
     noverlap : int, optional
         Overlap between segments (samples). Defaults, when ``nperseg`` is
-        set, to the window's own overlap, as on :func:`welch` (half a
+        set, to the time taper's own overlap (the first entry of a
+        ``[time_spec, space_spec]`` list), as on :func:`welch` (half a
         segment for a rectangular or Hann window, 78 % for flat-top); ``0``
         otherwise. Must satisfy ``0 <= noverlap < nperseg``. A given one on
         a record that holds a single segment (``nperseg=None`` always does)
@@ -793,18 +801,22 @@ def fk_transform(data, sample_rate, dx, *, nperseg=None, noverlap=None,
     fs = require_positive_finite_scalar(
         sample_rate, "fk_transform", "sample_rate", " Hz")
     dx = require_positive_finite_scalar(dx, "fk_transform", "dx", " m")
-    seg = nt if nperseg is None else int(nperseg)
-    if seg > nt or seg < 1:
+    seg = nt if nperseg is None else whole_number_or_none(nperseg)
+    if seg is None or seg > nt or seg < 1:
         raise ConfigurationError(
-            f"fk_transform: nperseg ({seg}) must be in [1, nt={nt}].")
+            f"fk_transform: nperseg must be a whole number of samples in "
+            f"[1, nt={nt}]; got {nperseg!r}.")
     wt, wx = _fk_tapers(window, seg, nx)
     # The segments split the time axis, so the time taper sets the overlap.
     time_window = window[0] if isinstance(window, list) else window
-    ov = (_default_noverlap(time_window, seg)
-          if (noverlap is None and nperseg is not None) else int(noverlap or 0))
-    if not (0 <= ov < seg):
+    if noverlap is None:
+        ov = 0 if nperseg is None else _default_noverlap(time_window, seg)
+    else:
+        ov = whole_number_or_none(noverlap)
+    if ov is None or not (0 <= ov < seg):
         raise ConfigurationError(
-            f"fk_transform: noverlap ({ov}) must be in [0, nperseg={seg})")
+            f"fk_transform: noverlap must be a whole number of samples in "
+            f"[0, nperseg={seg}); got {noverlap!r}.")
     NF, NX = _fk_nfft(nfft, seg, nx)
 
     # Whole-segment starts only (trailing samples that don't fill a segment are
@@ -846,4 +858,4 @@ def fk_transform(data, sample_rate, dx, *, nperseg=None, noverlap=None,
     wavenumbers = 2.0 * np.pi * np.fft.fftshift(np.fft.fftfreq(NX, d=dx))
     spectrum = last_spectrum if n_seg == 1 else None
     return FKResult(freqs, wavenumbers, power, spectrum, scaling=scaling,
-                    _complex_input=np.iscomplexobj(d))
+                    complex_input=np.iscomplexobj(d))

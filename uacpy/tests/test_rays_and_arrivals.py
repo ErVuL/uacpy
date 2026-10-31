@@ -244,6 +244,9 @@ class TestArrivalsFilterChain:
         assert list(df.sort_values('delay')['delay']) == [0.1, 0.2, 0.3, 0.4]
         np.testing.assert_array_equal(df['received_amplitude'],
                                       a.received_amplitudes)
+        # The received amplitude is the same pressure as the amplitude.
+        assert df.attrs['units']['received_amplitude'] == \
+            df.attrs['units']['amplitude'] == 'Pa'
         assert list(df['kind']) == list(a.kinds)
         assert 'delays' in a.to_dict() and 'kinds' in a.to_dict()
 

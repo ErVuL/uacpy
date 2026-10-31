@@ -73,6 +73,11 @@ PACKAGE_INTERNAL_MODULES = {
     'uacpy.core._repr':
         "the one-line repr formatting (axis, quantity, record and tool "
         "helpers) every public class prints with, one form across packages",
+    'uacpy.core.results._base':
+        "the environment identity of a result (environment_identity: its "
+        "location, transect, date and data_sources) that the matched-field "
+        "records uacpy.sonar builds from a result carry, one rule for every "
+        "derived record",
     'uacpy.core.results._superposition':
         "the fields of several sources as one Field over source_depth: the "
         "joining and splitting the depth loop, the readers, the engines' "
@@ -128,6 +133,9 @@ PRIVATE_NAMES_ACROSS_BOUNDARIES = frozenset({
      '_truncate_response'),
     ('uacpy.core.results.field', 'uacpy.acoustic_signal.channel',
      '_transfer_function_from_impulse_response'),
+    # labelled twin of sound_speed_at_depth
+    ('uacpy.core.ssp', 'uacpy.core.acoustics.seawater',
+     '_sound_speed_at_depth'),
     # labelled twin of impulse_response_from_transfer_function
     ('uacpy.core.results._field_synthesis', 'uacpy.acoustic_signal.channel',
      '_impulse_response_from_transfer_function'),
@@ -172,6 +180,8 @@ PRIVATE_NAMES_ACROSS_BOUNDARIES = frozenset({
      '_mode_shapes_at'),
     ('uacpy.core.results.greens_function', 'uacpy.core.acoustics.wavenumber',
      '_warn_zero_ranges'),
+    ('uacpy.core.results.greens_function', 'uacpy.core.acoustics.wavenumber',
+     '_hankel_sum'),
     ('uacpy.models.bounce._model', 'uacpy.io.refl_io', '_scale_irc_impedance'),
     ('uacpy.models.oases._programs', 'uacpy.io.oases_writer',
      '_OASES_MAX_WAVENUMBERS'),

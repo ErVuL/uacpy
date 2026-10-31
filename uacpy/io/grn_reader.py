@@ -27,7 +27,8 @@ from typing import Union
 
 from uacpy.core.results import GreensFunction
 from uacpy.io._fortran_records import (
-    DirectAccessFile, _bound_counts, require_model_output, typed_format_error,
+    DirectAccessFile, _bound_counts, path_with_default_suffix,
+    require_model_output, typed_format_error,
 )
 from uacpy.io.oalib_reader import (
     _read_shd_pressure_rows, _shd_header_counts, read_shd_header,
@@ -65,7 +66,7 @@ def read_grn_file(filepath: Union[str, Path]) -> GreensFunction:
         (``'sparc'``, ``'scooter'`` or ``''``), as on
         :func:`~uacpy.io.modes_reader.read_modes`.
     """
-    filepath = Path(filepath)
+    filepath = path_with_default_suffix(filepath, '.grn')
     require_model_output(filepath, 'read_grn_file')
 
     with open(filepath, "rb") as f:

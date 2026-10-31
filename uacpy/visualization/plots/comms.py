@@ -11,7 +11,7 @@ returns ``(fig, ax)``, as :func:`plot_field` does.
 """
 import numpy as np
 
-from uacpy.core._validate import whole_number_or_none
+from uacpy.core._validate import require_whole_count
 from uacpy.core.exceptions import ConfigurationError, FallbackWarning
 from uacpy.visualization.style import ENERGY_SPAN_ALPHA, ENERGY_SPAN_COLOR
 from uacpy.visualization.plots._figure import (fig_ax, _plot_warn, _stem,
@@ -438,6 +438,7 @@ def plot_subcarriers(response, ax=None, *, title=None, figsize=(8, 3.5),
                         "n_subcarriers)).")
     _require_nonempty('plot_subcarriers', response=response)
     H = np.asarray(response).ravel()
+    own_fig = ax is None
     fig, ax = fig_ax(ax, figsize)
     ax.plot(np.arange(H.size),
             _floored_dB(H, dynamic_range_dB=dynamic_range_dB,
@@ -446,11 +447,35 @@ def plot_subcarriers(response, ax=None, *, title=None, figsize=(8, 3.5),
     ax.set_ylabel(_VALUE_LABELS['level'])
     ax.set_title(_title_or(title, "OFDM subcarrier response"))
     ax.grid(alpha=0.3)
+    if own_fig:
+        # Lay the plotter's own figure out around its labels, as
+        # plot_sync_metric does on the same (8, 3.5) default: the x label
+        # otherwise ends below the canvas.
+        fig.tight_layout()
     return fig, ax
 
 
+#: The margin an I/Q plane keeps past its outermost point, as a fraction of
+#: that point's distance from the axes' centre: matplotlib's own 5 % of a
+#: symmetric span, so a symmetric constellation keeps the limits autoscale
+#: gave it (uacpy guidance).
+_IQ_MARGIN = 0.10
+
+
 def _iq_axes(ax) -> None:
-    """Furnish an I/Q plane: zero lines, equal aspect, grid, axis names."""
+    """Furnish an I/Q plane: square limits centred on the origin and
+    holding everything drawn, zero lines, equal aspect, grid, axis names.
+
+    Square and centred: a real-only constellation (BPSK) would otherwise
+    keep the y-range of its imaginary rounding (±1e-16), a plane flattened
+    to a strip at equal aspect with its points out of sight."""
+    drawn = ax.dataLim
+    corners = np.abs([drawn.x0, drawn.x1, drawn.y0, drawn.y1])
+    corners = corners[np.isfinite(corners)]
+    half = float(corners.max()) if corners.size else 0.0
+    half = (1.0 + _IQ_MARGIN) * half if half > 0.0 else 1.0
+    ax.set_xlim(-half, half)
+    ax.set_ylim(-half, half)
     ax.axhline(0, color="k", lw=0.5)
     ax.axvline(0, color="k", lw=0.5)
     ax.set_aspect("equal")
@@ -527,9 +552,17 @@ def plot_constellation(constellation, ax=None, *, scheme="", annotate=True,
     ax.scatter(c.real, c.imag, marker="o", s=60, **mpl_kw)
     if annotate and len(c) >= 2:
         bps = int(np.ceil(np.log2(len(c))))
+        # Each label sits to the right of its point, except on the rightmost
+        # column, whose labels go to its left: to their right is the spine.
+        span = float(np.ptp(c.real)) or 1.0
+        rightmost = np.isclose(c.real, c.real.max(), rtol=0.0,
+                               atol=1e-6 * span)
         for label, pt in enumerate(c):
             ax.annotate(format(label, f"0{bps}b"), (pt.real, pt.imag),
-                        textcoords="offset points", xytext=(6, 4), fontsize='small')
+                        textcoords="offset points",
+                        xytext=(-6, 4) if rightmost[label] else (6, 4),
+                        ha='right' if rightmost[label] else 'left',
+                        fontsize='small')
     _iq_axes(ax)
     ax.set_title(_title_or(title, f"{scheme} constellation".strip()))
     if own_fig:
@@ -566,16 +599,10 @@ def plot_eye_diagram(signal, sps, ax=None, *, n_symbols=2,
     _require_nonempty('plot_eye_diagram', signal=signal)
     x = np.real(np.asarray(signal)).ravel()
     # int() would draw sps=2.5 at 2 in silence, and 0 divides by zero below.
-    counts = []
-    for name, value, unit in (('sps', sps, 'samples per symbol'),
-                              ('n_symbols', n_symbols, 'symbols')):
-        count = whole_number_or_none(value)
-        if count is None or count < 1:
-            raise ConfigurationError(
-                f"plot_eye_diagram: {name} must be a whole number of {unit}, "
-                f"at least 1; got {value!r}.")
-        counts.append(count)
-    sps, n_symbols = counts
+    sps = require_whole_count(sps, 'plot_eye_diagram', 'sps',
+                              'samples per symbol')
+    n_symbols = require_whole_count(n_symbols, 'plot_eye_diagram',
+                                    'n_symbols', 'symbols')
     span = sps * n_symbols
     fig, ax = fig_ax(ax, figsize)
     mpl_kw.setdefault("color", "#1f77b4")

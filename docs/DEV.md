@@ -209,8 +209,8 @@ code (a hook added, removed or newly overridden fails it).
 | `_refuse_run_mode` | 1 | nothing: the generic `UnsupportedFeatureError` follows | SPARC |
 | `_normalise_env` | 1 | the environment as given | Kraken |
 | `_project_environment` | 1 | the collapse projection, one `FallbackWarning` per dropped feature (an override calls `super()`) | Bellhop, Kraken, RAM, Scooter |
-| `_check_time_series_request` | 2 | refuses a missing or unusable pulse pair (`_checks.require_timeseries_signal`) | SPARC |
-| `_multi_frequency_refusal` | 2 | a `ConfigurationError` pointing at `BROADBAND` / `TIME_SERIES` | Bounce, OAST |
+| `_check_time_series_request` | 2 | refuses a missing or unusable pulse pair (`_checks.require_timeseries_signal`) | OASP, OASSP, RAM, SPARC |
+| `_multi_frequency_refusal` | 2 | a `ConfigurationError` naming a remedy that gives the mode's product: `BROADBAND` / `TIME_SERIES` for a field, one run per frequency for `RAYS` / `EIGENRAYS`, the same plus `BROADBAND` / `TIME_SERIES` for `ARRIVALS`, one run per frequency and `Modes.dispersion` for `MODES` | Bounce, OAST |
 | `_validate_geometry` | 2 | beam pattern, multi-depth source, source depths, receiver grid; nothing on a REFLECTION run, which reads no geometry | Bellhop |
 | `_check_source_depths` | 2 | refuses a source below `_max_receiver_depth` | RAM |
 | `_max_receiver_depth` | 2 | the seafloor, or the deepest interface with `spec.traits.receivers_reach_sediment` | — |
@@ -218,7 +218,7 @@ code (a hook added, removed or newly overridden fails it).
 | `_receiver_grid_is_paired` | 2 | `False`: the deck spans the depth-by-range product | Bellhop |
 | `_validate_engine` | 2 | nothing to refuse | Bellhop, Bounce, Kraken, OASN, OASP, OASR, OASS, OASSP, OAST, RAM, SPARC, Scooter |
 | `_requested_frequencies` | 3 | `_band.resolve_band` | OASP, OASSP, RAM, SPARC |
-| `_record_is_pinned_by_a_knob` | 3 | `False`: an unset `output_duration` gives an IFFT engine's TIME_SERIES record the estimate from the inputs (`_band.ArrivalsRecord.estimated_record`); an override says when a knob of the engine pins the record instead (RAM's `record_duration`; OASP's and OASSP's `n_time_samples`, OASSP's also through its `mean_field`) | OASP, OASSP, RAM |
+| `_record_knob` | 3 | `None`: an unset `output_duration` gives an IFFT engine's TIME_SERIES record the estimate from the inputs (`_band.ArrivalsRecord.estimated_record`); an override names the knob of the engine that pins the record instead (RAM's `record_duration`; OASP's and OASSP's `n_time_samples`, OASSP's also through its `mean_field`), which the band notice and the fold warning's remedy name | OASP, OASSP, RAM |
 | `_resolve_engine_settings` | 3 | `None`: no settings of its own | every engine |
 | `_announce_engine_settings` | 3 | one warning per notice of `settings.engine.notices` | OASS, OASSP |
 | `_marched_frequencies` | 3 | `settings.frequencies` | OASP, OASSP, RAM, SPARC |
@@ -245,7 +245,7 @@ refusal of stages 1-3 therefore reads the same from all three entry points.
 
 An engine that another engine runs first (BOUNCE for Bellhop's seabed, the
 OASES mean field for OASS / OASSP) is reached through the producer's
-`_producer_settings`, `_write_producer_deck`, `_launch_producer` and
+`_producer_settings`, its own stage hooks `_write_input` and `_launch`, and
 `_run_producer_launch`, so the producer runs the same projection and checks
 as a direct run.
 
@@ -322,7 +322,8 @@ REVERBERATION                          # Reverberation loss vs range (OASS)
 
 An engine declares its supported subset in `spec.modes` (§2.5) and refuses
 anything else with `UnsupportedFeatureError`. The first entry is the default
-when `run_mode=None`. A multi-frequency `Source` in a single-frequency mode
+when `run_mode=None`, except that a multi-element `frequencies=` runs
+`BROADBAND` on an engine that has it (`_default_run_mode_for`). A multi-frequency `Source` in a single-frequency mode
 (`COHERENT_TL`, `RAYS`, `MODES`, ...) is refused; BROADBAND, TIME_SERIES or an
 OASES sweep mode takes it.
 
@@ -697,8 +698,7 @@ These are the physics-agnostic primitives every model consumes:
   one.
 - `acoustics/` — user-helper physics, one module per subject:
   `seawater.py` (four sound-speed equations, density, Doppler),
-  `boundaries.py` (`reflection_coeff`, `bottom_loss_curve`,
-  `pekeris_root`), `bubbles.py` (resonance, bubbly-water speed, surface
+  `boundaries.py` (`reflection_coeff`, `pekeris_root`), `bubbles.py` (resonance, bubbly-water speed, surface
   loss), `levels.py` (volts → Pa → dB), `wavenumber.py` (Hankel transform,
   alias period), `modal.py` (mode shapes at depths, modal sum),
   `arrays.py` (free-field line-array physics), `attenuation.py` (seawater
@@ -972,7 +972,7 @@ the `.prt` the binary writes (removed first, its tail attached to a failure),
 an optional `tolerate_exit` for a failure that is read anyway (Kraken's
 field.exe teardown), and the checks run in order on the completed process: the
 engine's fatal scans and warning passes over its marker tables
-(`_STDOUT_FATAL_MARKERS` for OASES, `_COLLINS_STOP_MARKERS` for RAM's Collins
+(`_STDOUT_FATAL_MARKERS` for OASES, `_RAM_STOP_MARKERS` for RAM's Collins
 codes, `_FIELD_COMPLETION_MARKER` / `_FIELD_FATAL_MARKER` for field.exe) and
 the outputs the run must leave. `prt_launch` builds the record of a binary
 that writes `<base>.prt` (the Acoustics Toolbox, OASES), and
@@ -1502,9 +1502,9 @@ Every modification to a vendored source must:
 1. Be documented with an exact diff in
    `uacpy/third_party/MODIFICATIONS.md`.
 2. Be re-validated against upstream behaviour for the regime affected
-   (Pekeris / Munk / canonical case agreement within tolerance). The
-   README roadmap calls this out — silent numerical drift in vendored
-   sources is the single biggest correctness risk in the project.
+   (Pekeris / Munk / canonical case agreement within tolerance): silent
+   numerical drift in vendored sources is the single biggest correctness
+   risk in the project.
 3. Be followed by a re-resolution of every citation into the patched file.
    An inserted or deleted line shifts every `file.f90:NNN` address below it,
    and the citation gates cannot see that: they check that a target carries

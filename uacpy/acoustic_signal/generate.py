@@ -13,8 +13,8 @@ import numpy as np
 from uacpy.core.exceptions import ConfigurationError, NumericsWarning
 from uacpy.core.constants import REFERENCE_PRESSURE_WATER
 from uacpy.core._validate import (
-    require_below_nyquist, require_generator,
-    require_positive_finite_scalar,
+    require_below_nyquist, require_finite, require_generator,
+    require_positive_finite_scalar, require_real_scalar,
 )
 import math
 import numbers
@@ -331,7 +331,8 @@ def gaussian_pulse(times: np.ndarray, delay: float,
     times : ndarray
         Vector of sample times
     delay : float
-        Time of the pulse peak location
+        Time of the pulse peak location; a finite number (a NaN or an
+        infinite delay is refused).
     half_width : float
         Half-width of the pulse at 1/e of its peak: the pulse falls to
         ``exp(-1)`` at ``delay ± half_width``. A Gaussian of standard
@@ -359,6 +360,8 @@ def gaussian_pulse(times: np.ndarray, delay: float,
     """
     half_width = require_positive_finite_scalar(half_width, "gaussian_pulse",
                                                 "half_width", " s")
+    delay = require_real_scalar(delay, "gaussian_pulse: delay", hint="s")
+    require_finite(delay, "gaussian_pulse: delay", hint="s")
     times = np.asarray(times, dtype=float)
     y = np.exp(-(((times - delay) / half_width) ** 2))
     return y
@@ -1264,6 +1267,9 @@ def _resample_psd(Pxx, Fxx, f_target, method):
         from scipy.interpolate import PchipInterpolator
         out[in_range] = PchipInterpolator(
             Fxx, Pxx, extrapolate=False)(f_target[in_range])
+        # On a non-negative psd PCHIP still returns values about 1e-16 of
+        # the peak below zero in floating point (measured: a last sample of
+        # 0 read back as -8.9e-16); the synthesis takes their square root.
         return np.maximum(np.where(np.isnan(out), 0.0, out), 0.0)
 
     if method == 'nearest':

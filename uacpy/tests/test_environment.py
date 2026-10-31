@@ -150,6 +150,28 @@ class TestEnvironment:
                            match='Bathymetry depths must be positive'):
             uacpy.Environment(name="Test", bathymetry=-10, ssp=1500)
 
+    def test_a_z_up_profile_is_refused_and_one_running_below_0_m_kept(self):
+        """Depths are positive down: a z-up cast sorted bottom-first
+        (-200 … 0, increasing) is refused naming the convention. A profile
+        that starts above 0 m and runs below it is kept as given, with or
+        without an altimetry: an Acoustics Toolbox deck's first SSP depth
+        is its top boundary (misc/sspMod.f90:355), as in AT's free-space
+        decks (-200 … 200 m)."""
+        z = np.linspace(0.0, 200.0, 11)
+        c = 1500.0 + 0.05 * z
+        with pytest.raises(ConfigurationError,
+                           match=r'every sample is at or above the sea '
+                                 r'surface \(-200 to 0 m\); depths are '
+                                 r'metres, positive down'):
+            Environment(bathymetry=200.0,
+                        ssp=np.column_stack([-z[::-1], c[::-1]]))
+        free_space = np.column_stack([np.r_[-z[::-1], z[1:]],
+                                      np.r_[c[::-1], c[1:]]])
+        for altimetry in (None, [(0.0, 0.0), (500.0, 1.0), (1000.0, -1.0)]):
+            env = Environment(bathymetry=200.0, ssp=free_space,
+                              altimetry=altimetry)
+            np.testing.assert_array_equal(env.ssp.depths, free_space[:, 0])
+
     def test_a_track_ending_at_zero_depth_is_told_where_to_end(self):
         """A wedge run to its apex (depth 0) is refused with the remedy:
         stop at a small positive depth short of the apex."""
@@ -158,6 +180,26 @@ class TestEnvironment:
                                  r"depth, short of the apex or shoreline\); "
                                  r"got 0\.0 at flat index 1"):
             uacpy.Environment(bathymetry=[(0.0, 200.0), (4000.0, 0.0)])
+
+    def test_a_negative_depth_names_the_z_up_reading(self):
+        """A negative bathymetry, source or receiver depth is refused with
+        the z-up remedy the profile's refusal gives, pass -z; a NaN depth,
+        which no z-up axis explains, is refused without it."""
+        with pytest.raises(ConfigurationError,
+                           match=r"Bathymetry depths must be positive, > 0 "
+                                 r"\(metres, down; end a shoaling track .*; "
+                                 r"pass -z for a z-up axis\)"):
+            uacpy.Environment(bathymetry=-50.0)
+        for depth, said in ((-5.0, True), (np.nan, False)):
+            for carrier in (
+                    lambda: uacpy.Source(depths=depth, frequencies=100.0),
+                    lambda: uacpy.Receiver(depths=depth, ranges=100.0)):
+                with pytest.raises(ConfigurationError,
+                                   match=r"depths must be") as info:
+                    carrier()
+                assert ('(metres, positive down from surface; pass -z for '
+                        'a z-up axis)' in str(info.value)) is said
+                assert ('z-up' in str(info.value)) is said
 
     def test_bathymetry_rejects_negative_range(self):
         """Bathymetry ranges are measured from the source; they cannot
@@ -352,6 +394,43 @@ class TestCopyAndGeolocation:
                 uacpy.Environment(bathymetry=100., ssp=1500., date=bad)
             else:
                 uacpy.Environment(bathymetry=100., ssp=1500., location=bad)
+
+    def test_metadata_is_the_environments_own_copy_and_survives_copies(self):
+        """``metadata`` is copied in, so the caller's later edit leaves the
+        environment as built; ``copy()``, ``without_shear()`` and the
+        ``to_dict`` / ``from_dict`` round trip keep it, a datetime
+        included."""
+        import datetime
+        mine = {'cruise': 'PEL-26', 'cast_ids': [12, 13],
+                'launched': datetime.datetime(2026, 1, 1, 12, 30)}
+        env = Environment(bathymetry=100.0, bottom='sand', metadata=mine)
+        mine['cast_ids'].append(14)
+        assert env.metadata['cast_ids'] == [12, 13]
+        assert Environment(bathymetry=100.0).metadata == {}
+        assert env.copy().metadata == env.metadata
+        assert env.without_shear().metadata == env.metadata
+        assert Environment.from_dict(env.to_dict()).metadata == env.metadata
+
+    @pytest.mark.parametrize('bad, match', [
+        ('cruise PEL-26', 'metadata must be a dict, got str'),
+        ({'location': (48.3, -4.6)}, r"metadata carries \['location'\]"),
+        ({'date': '2026-07-15', 'data_sources': ()},
+         r"metadata carries \['data_sources', 'date'\](.|\n)*"
+         r"Set each as the environment's own setting "
+         r"\(extra_data_sources=\.\.\., date=\.\.\.")])
+    def test_metadata_refuses_a_non_dict_and_a_setting_of_the_environment(
+            self, bad, match):
+        """A setting held in metadata would be a second value of it, which
+        nothing reads; an assignment is refused as the constructor refuses
+        it and leaves the environment's own."""
+        with pytest.raises(ConfigurationError, match=match):
+            Environment(bathymetry=100.0, metadata=bad)
+        env = Environment(bathymetry=100.0, metadata={'note': 'kept'})
+        with pytest.raises(ConfigurationError, match=match):
+            env.metadata = bad
+        assert env.metadata == {'note': 'kept'}
+        nested = Environment(bathymetry=100.0, metadata={'metadata': {}})
+        assert nested.metadata == {'metadata': {}}
 
 
 class TestWithoutShearIsTheFluidCopy:
@@ -616,6 +695,23 @@ class TestAProfileHeldOverTheDeepWaterIsAnnounced:
         if warns:
             assert issubclass(caught[0].category, uacpy.FallbackWarning)
             assert f'bottom {gap:g} m' in str(caught[0].message)
+
+    def test_a_measured_absorption_table_short_of_the_seafloor_is_held(self):
+        """The water below a measured table's last row takes that row: a
+        substituted value, announced as a FallbackWarning; a table that
+        reaches the seafloor is silent."""
+        from uacpy.tests.conftest import measured_absorption_table
+        for depth, warns in ((100.0, False), (150.0, True)):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter('always')
+                Environment(bathymetry=depth,
+                            absorption=measured_absorption_table())
+            held = [w for w in caught if 'held there' in str(w.message)]
+            assert len(held) == int(warns)
+            if warns:
+                assert held[0].category is uacpy.FallbackWarning
+                assert 'below 100 m it takes the 100 m row' in \
+                    str(held[0].message)
 
     def test_an_isovelocity_profile_held_over_a_gap_is_silent(self):
         # Isovelocity is a statement that the speed does not change, so
@@ -2195,6 +2291,19 @@ class TestAssignmentIsValidatedLikeConstruction:
         with pytest.raises(ConfigurationError, match="must be an Absorption law"):
             env.absorption = 'thorp'
         assert env.absorption is None
+
+    def test_an_assigned_z_up_profile_is_refused_and_waves_drop_freely(self):
+        """Assigning a z-up profile is refused and the environment keeps its
+        own; dropping the altimetry over a sample its crests held is
+        accepted (the profile runs below 0 m)."""
+        env = Environment(bathymetry=100.0,
+                          ssp=[(-0.5, 1499.5), (100.0, 1510.0)],
+                          altimetry=[(0.0, 1.0), (1000.0, -1.0)])
+        with pytest.raises(ConfigurationError, match='positive down'):
+            env.ssp = [(-100.0, 1490.0), (-50.0, 1495.0), (0.0, 1510.0)]
+        assert env.ssp.depths[0] == -0.5
+        env.altimetry = None
+        assert env.altimetry is None and env.ssp.depths[0] == -0.5
 
     def test_source_normalises_assigned_depths_and_frequencies(self):
         src = uacpy.Source(depths=50.0, frequencies=100.0)

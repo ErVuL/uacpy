@@ -107,7 +107,7 @@ class ResultTuple(Exportable):
     def __repr__(self) -> str:
         """One line: each coordinate field as an axis, each other field by
         its size, in its unit, then each attribute that is a number or a
-        word (an array, an object or a private attribute is left out)."""
+        word (an array or an object is left out)."""
         units = self._field_units()
         coords = self._coords()
         bits = []
@@ -119,8 +119,6 @@ class ResultTuple(Exportable):
                 bits.append(value_bit(name, value, unit))
         for name in self._attrs:
             value = getattr(self, name)
-            if name.startswith('_'):
-                continue
             if isinstance(value, (str, bool, int, float, np.number)):
                 bits.append(value_bit(name, value))
         return build(type(self).__name__, bits)

@@ -22,8 +22,8 @@ from uacpy.data._chain import lower_source_spec, raise_substantive
 from uacpy.data._geo import (AlongTrack, along_track_waypoints,
                              cell_half_diagonal_km, checked_max_distance,
                              checked_offset, require_source)
-from uacpy.data._http import (USER_AGENT, erddap_griddap_url, erddap_point,
-                              http_get)
+from uacpy.data._http import (USER_AGENT, ServiceUnreachableError,
+                              erddap_griddap_url, erddap_point, http_get)
 from uacpy.core.geo import parse_date
 from uacpy.data.sources import SOURCES, DataProvenance
 from uacpy.data._provenance_notice import (one_provenance_notice,
@@ -69,9 +69,9 @@ def _refuse_an_unread_base_url(base_url, source, who):
     climatology reads no host."""
     if base_url is not None and source == 'local':
         raise ConfigurationError(
-            f"{who}: base_url= is the NBS ERDDAP griddap root, which only "
-            f"source='nbs' reads; source='local' reads the cached "
-            f"climatology.",
+            f"{who}: base_url= is the NBS ERDDAP griddap root, which "
+            f"source='nbs' and source='auto' read; source='local' reads the "
+            f"cached climatology.",
             remediation="Drop base_url=, or pass source='nbs'.")
 
 
@@ -90,7 +90,9 @@ def _fetch_var(var, when, lat, lon, *, timeout, verbose, base_url=None):
 def _wind_speed(lat, lon, when, *, timeout, verbose, base_url=None):
     """``(speed, node, time)``: the 10 m wind speed (m/s) at a cell,
     √(u²+v²), else a scalar speed var, the ``(lat, lon)`` of the node read
-    and the time step read."""
+    and the time step read. Each variable is its own request; a server that
+    cannot be reached at all (``ServiceUnreachableError``) ends the search
+    at the first, since no other variable name would reach it."""
     last_exc = None
     for u_var, v_var in _COMPONENT_VARS:
         try:
@@ -99,6 +101,8 @@ def _wind_speed(lat, lon, when, *, timeout, verbose, base_url=None):
                                        base_url=base_url)
             v, _, _ = _fetch_var(v_var, when, lat, lon, timeout=timeout,
                                  verbose=verbose, base_url=base_url)
+        except ServiceUnreachableError:
+            raise
         except DataFetchError as exc:
             last_exc = exc
             continue
@@ -114,6 +118,8 @@ def _wind_speed(lat, lon, when, *, timeout, verbose, base_url=None):
             speed, node, step = _fetch_var(var, when, lat, lon,
                                            timeout=timeout, verbose=verbose,
                                            base_url=base_url)
+        except ServiceUnreachableError:
+            raise
         except DataFetchError as exc:
             last_exc = exc
             continue

@@ -186,8 +186,10 @@ The first three take two [`Field`](results.md) instances on the same `depth`
 and/or `range` axes (a 2-D grid, or a 1-D cut such as `field.at(depth=50.0)`),
 or two plain dB arrays of one shape (a measured TL curve, a table from another
 code; the windows need Fields). TL is pulled from `.dB`, so it does not matter
-whether a field stores complex pressure or real dB. Non-finite cells — Bellhop's shadow zones, an empty modal
-sum — are dropped rather than propagated.
+whether a field stores complex pressure or real dB. A NaN cell (no data) and
+a cell no energy reached — the 600 dB no-energy marker of a Bellhop shadow
+zone or an empty modal sum — are dropped rather than propagated, the latter
+counted in a `FallbackWarning`.
 
 The windows take `(min, max)` in metres, inclusive, and default to the whole grid. Use
 them: the near field is where two models disagree for uninteresting reasons.
@@ -341,9 +343,9 @@ name a sub-module.
 | Function | Implements | Inputs |
 |---|---|---|
 | `sound_speed_mackenzie(temperature, salinity, *, depth= \| pressure_dbar=, latitude=)` | Mackenzie (1981), nine-term | °C, PSU, **metres** (a `pressure_dbar=` is converted to depth at `latitude=`) |
-| `sound_speed_unesco(temperature, salinity, *, depth= \| pressure_dbar=, latitude=)` | UNESCO (1983) / Chen & Millero (1977) | °C (ITS-90), PSU (PSS-78), **decibars** |
-| `sound_speed_delgrosso(temperature, salinity, *, depth= \| pressure_dbar=, latitude=)` | Del Grosso (1974), "NRL II" | °C (ITS-90), PSU, **decibars** |
-| `sound_speed_teos10(temperature, salinity, *, depth= \| pressure_dbar=, latitude=)` | TEOS-10 (IOC/SCOR/IAPSO 2010), Eqn. (2.17.1) on the IAPWS-08/09 Gibbs function | °C (ITS-90), PSU (PSS-78), **decibars** |
+| `sound_speed_unesco(temperature, salinity, *, depth= \| pressure_dbar=, latitude=)` | UNESCO (1983) / Chen & Millero (1977) | °C (ITS-90), PSU (PSS-78), **metres** (`depth=`) or **decibars** (`pressure_dbar=`); stated in pressure |
+| `sound_speed_delgrosso(temperature, salinity, *, depth= \| pressure_dbar=, latitude=)` | Del Grosso (1974), "NRL II" | °C (ITS-90), PSU, **metres** (`depth=`) or **decibars** (`pressure_dbar=`); stated in pressure |
+| `sound_speed_teos10(temperature, salinity, *, depth= \| pressure_dbar=, latitude=)` | TEOS-10 (IOC/SCOR/IAPSO 2010), Eqn. (2.17.1) on the IAPWS-08/09 Gibbs function | °C (ITS-90), PSU (PSS-78), **metres** (`depth=`) or **decibars** (`pressure_dbar=`); stated in pressure |
 
 **Water properties, one rule everywhere.** Every water-property input —
 `temperature`, `salinity` and `pH` of these formulas, of
@@ -374,8 +376,7 @@ The `FrancoisGarrison` law has no evaluation depth of its own, so it takes
 a single value or pairs; its `from_temperature_salinity(depths, T, S)` also
 takes arrays of `depths`' shape. A profile the law holds comes back as a
 record (`law.temperature`) that every water-property input takes again. One
-helper, `uacpy.core._validate.water_property`, applies the rule for all of
-them. The two formulas with no depth at all, `density(temperature,
+rule, applied by every function above. The two formulas with no depth at all, `density(temperature,
 salinity)` and `ph_to_nbs(pH, scale, temperature=, salinity=)`, take a
 single value or an array of values per property, one value per water
 point: the arrays share one shape and are never broadcast against each
@@ -400,7 +401,13 @@ are stated in **pressure**, so they convert the depth themselves with
 `SoundSpeedProfile.from_temperature_salinity` uses; pressure-native data (an
 Argo cast) passes `pressure_dbar=` instead, keyword only. Depth and pressure
 are numerically close (≈ 1 dbar per metre) but they are not the same
-quantity.
+quantity. `depth=` is metres, positive down, as `Source` and `Receiver` take
+it: a negative depth (a z-up coordinate, above the surface) is refused by the
+four formulas, `sound_speed_at_depth` and
+`SoundSpeedProfile.from_temperature_salinity`, while a pressure past an
+equation's validated range — a `depth=` deeper than it, or a negative
+`pressure_dbar=` — is evaluated with a `ValidityWarning` naming which of the
+two was given.
 
 A cast held in depth reaches any of the four through
 `sound_speed_at_depth(temperature, salinity, depth, formula=, latitude=)`:
@@ -438,7 +445,7 @@ TEOS-10 is the current international standard for seawater thermodynamics.
 `c = g_P·sqrt(g_TT / (g_TP² − g_TT·g_PP))`, on the full Gibbs function (the
 IAPWS-09 pure-water and IAPWS-08 saline coefficient tables are written out in
 `core/acoustics/seawater.py`; no library is needed). It takes the same
-triple as the other two — Practical Salinity is converted to Reference Salinity with the
+arguments as the other three — Practical Salinity is converted to Reference Salinity with the
 exact `35.16504/35` factor; the ≤ 0.025 g/kg Absolute Salinity anomaly of
 real seawater is not applied (≈ 0.03 m/s). Valid over `S ∈ [0, 41.8] PSU`,
 `T ∈ [−6, 40] °C`, `P ∈ [0, 10000] dbar`. The Gibbs function was fitted to
@@ -487,8 +494,8 @@ the uncertainty in your `T` and `S`.
 Right: the same difference over the full temperature–pressure plane. Del Grosso
 is slower than UNESCO everywhere here but on the surface row between 14.5 and
 20.5 °C, where it is faster by at most 0.011 m/s, and the gap grows with both temperature
-and pressure to −3.7 m/s in the 30 °C / 5600 dbar corner — 0.22 %, or 0.14 s of
-travel time over a 100 km path. That corner is a numerical extreme rather than
+and pressure to −3.7 m/s at 30 °C, 5600 dbar, on the grid's 30 °C edge — 0.22 %,
+or 0.14 s of travel time over a 100 km path. That edge is a numerical extreme rather than
 an ocean: Del Grosso built his tables from *realistic* `(S, T, P)` triads and
 pairs 30 °C with 1 kg/cm² (≈ 10 dbar), not 570. Down a column the ocean actually
 presents, the two agree far better: over the Biscay cast the [data
@@ -730,7 +737,7 @@ Two channels, and the split is by *who the message is for*.
 
 | | For | Goes through | Silenced by |
 |---|---|---|---|
-| **Status** | You, watching a run | `log_message` → stdout (DEBUG/INFO), stderr (WARN/ERROR) | `verbose` |
+| **Status** | You, watching a run | one internal logger → stdout (DEBUG/INFO), stderr (WARN/ERROR) | `verbose` |
 | **Problem** | You, about a decision uacpy made on your behalf | `warnings.warn(...)` with a `UACPYWarning` subclass | `warnings.simplefilter` |
 
 A collapsed environment feature, a backend that fell back, a receiver clamped
@@ -753,10 +760,8 @@ Models are quiet by default: only `WARN` and `ERROR` print.
 Anything else raises `ConfigurationError` at the call, rather than being
 treated as truthy.
 
-Every uacpy module routes status through one function —
-`uacpy._log.log_message(source, message, *, verbose=False, level='info')` —
-and never through a bare `print`. It is an underscore module: internal, but
-worth knowing about because it is why `verbose='debug'` on one model produces
+Every uacpy module routes its status lines through one internal logger, never
+through a bare `print`, which is why `verbose='debug'` on one model gives
 consistently formatted output from its writers and readers too.
 
 ```
@@ -766,10 +771,10 @@ consistently formatted output from its writers and readers too.
 
 ### One format for warnings too
 
-`uacpy._log.install_warning_formatter()`, which `import uacpy` runs, replaces
+`import uacpy` installs one warning format: it replaces
 `warnings.formatwarning` so that every
 uacpy warning (a `uacpy.UACPYWarning`) renders in the same
-`[timestamp] [LEVEL] [source] message` shape as `log_message`, its class after
+`[timestamp] [LEVEL] [source] message` shape as the status lines, its class after
 the level, the name a filter takes. Every other warning — your own, numpy's,
 matplotlib's — is handed back to the formatter it replaced and prints as it
 does without uacpy:

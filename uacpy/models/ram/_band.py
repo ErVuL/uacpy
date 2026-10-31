@@ -330,7 +330,9 @@ def report_band_grid_cost(env: Environment, kind: str,
     if grid.n_depth_points > ABSORBER_COST_NOTICE_POINTS and share > 0.5:
         give_notice(notices,
             text + " Pass a narrower frequencies= band, or lower "
-            "absorber_width_wavelengths, to shrink it.",
+            "absorber_width_wavelengths, to shrink it; a band narrower than "
+            "the pulse's support leaves part of its energy out, which the "
+            "synthesis states.",
             NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
     else:

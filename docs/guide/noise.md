@@ -813,7 +813,7 @@ def my_W(f):
 sound_exposure_level(recording, fs, weighting='VHF')            # a record
 H.sound_exposure_level(source_waveform=waveform, sample_rate=fs,
                        weighting='LF')             # a model map
-sound_exposure_level(recording, fs, weighting=lambda f: my_W(f))  # yours
+sound_exposure_level(recording, fs, weighting=my_W)  # yours
 frequency_weighting(f, ([100.0, 1e3, 1e4], [-30.0, 0.0, -10.0]))  # look at it
 ```
 
@@ -885,7 +885,13 @@ strikes = worst_sel.data + 10 * np.log10(3000)                       # 3000 iden
    from 25 Hz moves the pulse's own peak 0.36 dB, and the peak map warns so,
    naming the support (0–681 Hz) and what a Hann band window would cost
    instead (−34.5 dB at the spectrum's 200 Hz peak, which takes every peak
-   range here to "never").
+   range here to "never"). Bellhop is a ray model, a high-frequency
+   approximation: the part of the band below `D/λ ≈ 5` (about 250 Hz in
+   30 m) is outside the ray regime ([models: Validity](../models/README.md#validity-which-approximation-breaks-when)).
+   For a strike whose energy sits there, run that band on a wave engine
+   (Scooter, Kraken, RAM) or check it against one: on this environment
+   Bellhop is within about 1 dB of Scooter at 200 Hz, where this strike
+   peaks, and 2–3 dB off at 50 Hz.
 3. **The two metrics.** The weighted SEL (`weighting=` the group) and the
    unweighted peak; Southall's impulsive criteria are the pair, and either
    one exceeded is enough.

@@ -51,6 +51,13 @@ frequencies, power = welch(x, fs)
 f, t, Sxx = spectrogram(x, fs, nperseg=1024)
 ```
 
+A model's received trace is a `Field`; an estimator takes its `.data` and
+`.sample_rate`, and the times it returns (`spectrogram`, `stft`,
+`constant_q_spectrogram`, `cwt`, a pulse-compression lag) then count from the
+array's first sample. A synthesised record opens at `field.times[0]`, not at
+0, so add it to read them on the trace's own time axis:
+`t = t + trace.times[0]`.
+
 Each result also carries `.units` (the unit of every field) and the export
 protocol the model results have: `to_dict()` / `from_dict()`, `to_xarray()` /
 `from_xarray()` — every array on its axes, an axis being the earlier 1-D field
@@ -780,7 +787,7 @@ transforms have standalone adjoints.
 
 | Forward | Returns | Inverse (f-k) / adjoint (tau-p, Radon) |
 |---|---|---|
-| `fk_transform(data, sample_rate, dx, *, nperseg=None, noverlap=None, window='boxcar', nfft=None, scaling='density', axis=None)` | `FKResult(frequencies, wavenumbers, power, spectrum)`, carrying `.scaling` (`'density'` or `'raw'`, the `scaling=` passed) | `inverse_fk(fk)`, the result whole (a masked spectrum: `fk._replace(spectrum=…)`) |
+| `fk_transform(data, sample_rate, dx, *, nperseg=None, noverlap=None, window='boxcar', nfft=None, scaling='density', axis=None)` | `FKResult(frequencies, wavenumbers, power, spectrum)`, carrying `.scaling` (`'density'` or `'raw'`, the `scaling=` passed) and `.complex_input` (`True` when the gather was complex; `inverse_fk` then returns a complex gather, else the real part) | `inverse_fk(fk)`, the result whole (a masked spectrum: `fk._replace(spectrum=…)`) |
 | `taup_transform(data, sample_rate, dx, *, slownesses=None, n_slownesses=None, p_max=None, x0=0.0, window='boxcar', nfft=None, axis=None)` | `TauPResult(slownesses, taus, panel)`; unset, the axis is 201 slownesses over ±1e-3 s/m (uacpy guidance); `n_slownesses`/`p_max` given with `slownesses` get a `FallbackWarning` | `adjoint_taup(taup)`, the result whole, carrying `.sample_rate`, `.dx`, `.nx`, `.x0` |
 | `radon_transform(data, sample_rate, dx, *, moveout, kind, x0=0.0, axis=None)` | `RadonResult(moveout, taus, panel)`, carrying `.kind` and the geometry | `adjoint_radon(R)`, the result whole |
 
@@ -877,9 +884,11 @@ rad/m, matching the `k = ω/c` convention the propagation models use, so a wave
 of speed `c` lies on the line `ω = c·k`. A linear event `t = t₀ + p·z` maps to
 `k = +2πf·p`, so for `f > 0` the down-going half (`p > 0`, later at greater
 depth) is `k > 0`. Muting `k < 0` for `f > 0`, and its conjugate `k > 0` for
-`f < 0`, is what keeps the down-going field. Get the conjugate quadrant wrong
-and `inverse_fk` returns a complex-symmetry-violating panel that no longer
-means anything.
+`f < 0`, is what keeps the down-going field. Forget the conjugate quadrant
+and the mask breaks the panel's conjugate symmetry; for a real gather
+`inverse_fk` returns the real part of the inverse, which is the inverse of the
+masked spectrum's Hermitian part: the down-going field plus half the up-going
+one, a real panel that looks plausible.
 
 **Units.** `power` is in one of two scalings, and the result says which in
 its `scaling` attribute (a fifth tuple element would have changed every
@@ -1496,7 +1505,7 @@ pair or 2-D block of measurements it is given:
 |---|---|---|
 | `method` | `'welch'` | `'welch'` (`frf_welch`), `'etfe'`, `'periodic_etfe'` (`periodic_etfe` over periods of `period` samples), `'lsfir'` (`lsfir`) |
 | `estimator` | `None` (`'H1'`) | the `frf_welch` estimator |
-| `order` | `None` (`512`, uacpy guidance) | the `lsfir` order — **or** an order-selection criterion |
+| `order` | `None` (`512`, uacpy guidance: one fit at a fixed length, where a criterion fits order after order up to `max_order`; no source sets an FIR order apart from the system measured — see *Match the FIR order* below) | the `lsfir` order — **or** an order-selection criterion |
 | `period` (keyword) | `None` | the excitation period in samples that `'periodic_etfe'` requires (its rfft grid is the result's); refused under another method |
 | `max_order`, `stop_count` (keywords) | `None` (`lsfir`'s `4096`, `50`) | the `lsfir` criterion search's bounds |
 | other keywords | `frf_welch`'s | Welch options, as on `frf_welch`; `nperseg` is also the `'lsfir'` grid (unset, `frf_welch`'s: 8192 samples, or the whole record when shorter) |

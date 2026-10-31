@@ -39,7 +39,8 @@ _FOREIGN_METHODS = frozenset({
     'flatten', 'tolist', 'item', 'pop', 'add', 'remove', 'sort', 'index', 'count',
     'strip', 'startswith', 'endswith', 'lower', 'upper', 'load', 'apply', 'filter',
     'interp', 'window', 'shift', 'spectrum', 'power', 'transform', 'fit', 'to_dict',
-    'from_dict', 'invert_yaxis', 'fill_between', 'step', 'errorbar', 'twinx'})
+    'from_dict', 'invert_yaxis', 'fill_between', 'step', 'errorbar', 'twinx',
+    'to_dataframe'})
 
 #: Calls the gate cannot bind and why; each entry is (file, line text
 #: fragment) -> the reason. Kept short: an entry is a decision, not a skip list.

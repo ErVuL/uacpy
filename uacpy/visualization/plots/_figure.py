@@ -14,6 +14,7 @@ from matplotlib.layout_engine import ConstrainedLayoutEngine
 
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.exceptions import ConfigurationError, FallbackWarning
+from uacpy.visualization.style import COLORBAR_FRACTION, COLORBAR_PAD
 
 
 def _close_figures_since(before) -> None:
@@ -144,6 +145,15 @@ def fig_ax(ax, figsize):
     if ax is None:
         return plt.subplots(figsize=figsize)
     return ax.figure, ax
+
+
+def _axes_colorbar(fig, mappable, *, ax, **colorbar_kw):
+    """``fig.colorbar(mappable, ax=ax, **colorbar_kw)`` at the house
+    geometry of a bar beside one axes (``COLORBAR_FRACTION``,
+    ``COLORBAR_PAD``), so plotters drawn side by side through ``ax=`` keep
+    plot areas of one size."""
+    return fig.colorbar(mappable, ax=ax, fraction=COLORBAR_FRACTION,
+                        pad=COLORBAR_PAD, **colorbar_kw)
 
 
 #: Gap between a heatmap and its colorbar, as a fraction of the panel's

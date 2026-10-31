@@ -742,7 +742,7 @@ def _columns_by_site(monkeypatch, *, deep_fails=False):
         deep = tuple(point) != _START
         return glodap_local.PHProfile(
             depths=np.array([0.0, 50.0, 2000.0] if deep else [0.0, 50.0]),
-            ph=np.array([8.1, 8.05, 7.9] if deep else [8.1, 8.0]),
+            pH=np.array([8.1, 8.05, 7.9] if deep else [8.1, 8.0]),
             ph_scale='total',
             provenance=DataProvenance(source=SOURCES['glodap'],
                                       data_point=(42.5, 8.5) if deep
@@ -806,6 +806,38 @@ def test_a_transect_absorption_column_is_continued_only_below_its_end(
                         lambda a, b, **kw: np.array(profile))
     env_mod.fetch_environment(_START, transect_to=_END, with_absorption=True)
     assert (len(seen) == 2) is deep_read
+
+
+@pytest.mark.parametrize('start_id', ['copernicus_bgc', 'glodap'])
+def test_a_transect_ph_column_is_continued_from_its_own_dataset(
+        monkeypatch, start_id):
+    """The pH levels continuing the start column below its deepest level
+    come from that column's own dataset, as its T/S rows do: a Copernicus
+    BGC column from Copernicus BGC at the deepest site, a GLODAP column from
+    GLODAP; the record of the node read is returned for citation."""
+    from uacpy.data.sources import SOURCES, DataProvenance
+    calls = []
+
+    def reader(source_id):
+        def read(point, **kw):
+            calls.append(source_id)
+            return (np.array([[0.0, 8.1], [50.0, 8.0], [2000.0, 7.9]]),
+                    DataProvenance(source=SOURCES[source_id],
+                                   requested_point=tuple(point)))
+        return read
+    monkeypatch.setattr(env_mod, '_copernicus_ph_column',
+                        reader('copernicus_bgc'))
+    monkeypatch.setattr(env_mod, '_glodap_ph_column', reader('glodap'))
+    pairs, record = env_mod._deepened_ph(
+        np.array([[0.0, 8.1], [50.0, 8.0]]),
+        DataProvenance(source=SOURCES[start_id]), (42.5, 8.5), 'there',
+        date='2020-06-15', max_distance_km=None, max_days=None,
+        verbose=False)
+    assert calls == [start_id]
+    np.testing.assert_array_equal(pairs, [[0.0, 8.1], [50.0, 8.0],
+                                          [2000.0, 7.9]])
+    assert record.source.id == start_id
+    assert record.requested_point == (42.5, 8.5)
 
 
 def test_a_transect_absorption_column_unread_below_is_announced(
@@ -875,7 +907,7 @@ def test_a_reference_ph_standing_in_for_the_sites_is_announced(
 
     def present(point, **kw):
         return glodap_local.PHProfile(
-            depths=np.array([0.0, 50.0]), ph=np.array([8.05, 8.0]),
+            depths=np.array([0.0, 50.0]), pH=np.array([8.05, 8.0]),
             ph_scale='total',
             provenance=DataProvenance(source=SOURCES['glodap']))
 
@@ -920,7 +952,7 @@ def test_a_ph_missing_at_a_coastal_point_is_read_at_the_ts_cell(
     def at_cell(point, *, read_at, **kw):
         seen.append(tuple(read_at))
         return glodap_local.PHProfile(
-            depths=np.array([0.0, 50.0]), ph=np.array([8.1, 8.0]),
+            depths=np.array([0.0, 50.0]), pH=np.array([8.1, 8.0]),
             ph_scale='total',
             provenance=DataProvenance(source=SOURCES['glodap'],
                                       data_point=(43.5, 7.5),
@@ -1327,6 +1359,18 @@ class TestDeepSSPExtension:
         c = np.array([1540.0, 1484.0, 1547.34, 1549.20, 1551.05])
         return SoundSpeedProfile.from_pairs(np.column_stack([z, c]))
 
+    def test_the_remedy_is_in_the_sentence_the_summary_keeps(self):
+        """A fetch's one ProvenanceWarning keeps each notice's first
+        sentence, so the remedy stands in it."""
+        from uacpy.data._provenance_notice import _first_sentence
+        from uacpy.data.sound_speed import extend_ssp_below_data
+        with recorded_warnings() as rec:
+            extend_ssp_below_data(self._profile(), 8801.0, latitude=29.78)
+        (msg,) = [str(w.message) for w in rec
+                  if 'extrapolated the last' in str(w.message)]
+        assert ('supply a measured profile (ssp=) or a nearby point if the '
+                'deep column matters') in _first_sentence(msg)
+
     def test_extends_along_the_profiles_own_gradient(self):
         import warnings as _w
         from uacpy.data.sound_speed import extend_ssp_below_data
@@ -1720,7 +1764,7 @@ def test_with_absorption_records_the_ph_node_it_read(monkeypatch,
     monkeypatch.setattr(glodap_local, 'fetch_ph_profile',
                         lambda point, **kw: glodap_local.PHProfile(
                             depths=np.array([0.0, 1000.0, 2000.0]),
-                            ph=np.array([8.1, 7.8, 7.7]), ph_scale='total',
+                            pH=np.array([8.1, 7.8, 7.7]), ph_scale='total',
                             provenance=node))
     env = env_mod.fetch_environment((43.2, 7.5), with_absorption=True)
     (record,) = [p for p in env.data_sources if p.source.id == 'glodap']
@@ -1730,7 +1774,7 @@ def test_with_absorption_records_the_ph_node_it_read(monkeypatch,
 
 def test_with_absorption_without_a_ph_source_keeps_the_model_default_as_nbs(
         monkeypatch, stub_fetchers):
-    """The 8.1 fallback is a model default, not a measurement on any scale;
+    """The 8.0 fallback (REFERENCE_PH) is a model default, not a measurement on any scale;
     it stays on the formula's own scale so a source-less run is unchanged."""
     from uacpy.core.constants import REFERENCE_PH
     monkeypatch.setattr(env_mod, '_fetch_ts_profile_backend',

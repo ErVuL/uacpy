@@ -38,7 +38,7 @@ engines with analytic solutions evaluated in the test file.
 ### 1.1 Pekeris waveguide
 
 The isovelocity waveguide over a fluid half-space, summed over its trapped
-modes: Porter, *The KRAKEN Normal Mode Program* (SACLANTCEN SM-245, 1991),
+modes: Porter, *The KRAKEN Normal Mode Program* (SACLANT Undersea Research Centre, 2001),
 eq. 2.19 (`test_benchmarks_analytic.py::test_kraken_tl_matches_pekeris_modal_sum`).
 A 100 m guide at 50 Hz, absolute TL in dB re 1 m.
 

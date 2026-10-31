@@ -8,8 +8,10 @@ import path for every carrier an :class:`Environment` holds.
 
 import copy as _copy
 import datetime
+import json
 from dataclasses import KW_ONLY
-from typing import TYPE_CHECKING, Any, List, Optional, Tuple, Union
+from typing import (TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple,
+                    Union)
 
 import numpy as np
 
@@ -20,12 +22,14 @@ from uacpy.core.exceptions import (
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core._plotting import plotter
 from uacpy.core._validate import (
-    DENSITY_UNITS_SUSPECT, real_scalar_or_none, sanitize_title)
+    DENSITY_UNITS_SUSPECT, checked_location, checked_transect,
+    location_follows_transect,
+    real_scalar_or_none, sanitize_title)
 from uacpy.core._provenance import (
     coerce_data_sources, dedupe_provenance, dedupe_records)
 from uacpy.core._carrier import (
     DeepCopyMixin, _under_construction, carrier, refuse_unknown_attribute)
-from uacpy.core._export import CarrierExport
+from uacpy.core._export import CarrierExport, _to_json
 from uacpy.core._repr import build, extent, qty
 from uacpy.core.boundary import SedimentLayer, BoundaryProperties
 from uacpy.core.bottom import SeabedColumn, Bottom
@@ -40,7 +44,7 @@ from uacpy.core.constants import (
     DEFAULT_WATER_DENSITY, REFERENCE_SALINITY,
     REFERENCE_TEMPERATURE,
 )
-from uacpy.core.geo import as_coordinate, great_circle_midpoint, parse_date
+from uacpy.core.geo import parse_date
 
 
 def _check_absorption(value):
@@ -82,7 +86,7 @@ def _warn_if_table_misses_water(absorption, depth: float) -> None:
             f"Environment: the measured absorption table does not reach "
             f"the whole water column: {'; '.join(gaps)}, "
             f"held there rather than extrapolated.",
-            ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP)
+            FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
 
 #: How far (°C, psu) a water's temperature or salinity stands from the
@@ -160,29 +164,6 @@ def _owned(coerced, given):
     return _copy.deepcopy(coerced) if coerced is given else coerced
 
 
-def _coerce_transect(value):
-    """The transect as a pair of checked ``(lat, lon)`` coordinates, or
-    ``None``."""
-    if value is None:
-        return None
-    try:
-        start, end = value
-    except (TypeError, ValueError):
-        raise ConfigurationError(
-            "Environment: transect must be a ((lat, lon) start, "
-            f"(lat, lon) end) pair; got {value!r}.")
-    return (as_coordinate(start, label="Environment: transect start"),
-            as_coordinate(end, label="Environment: transect end"))
-
-
-def _coerce_location(value, transect):
-    """The checked ``location``, else the ``transect``'s great-circle
-    midpoint, else ``None``."""
-    if value is not None:
-        return as_coordinate(value, label="Environment: location")
-    return None if transect is None else great_circle_midpoint(*transect)
-
-
 #: m/s per m: the depth term of Mackenzie's (1981) sound-speed equation
 #: (:func:`~uacpy.core.acoustics.seawater.sound_speed_mackenzie`), how fast
 #: water below a cast speeds up from pressure alone.
@@ -227,6 +208,54 @@ def _spanning(ssp, depth):
     return ssp.extend_to(depth)
 
 
+def _coerce_metadata(value) -> Dict[str, Any]:
+    """The environment's own copy of the user's ``metadata`` (``None`` is
+    empty). A key naming a setting of the environment is refused: it would
+    be a second value of that setting, which nothing reads. Run on
+    construction, on assignment, and on saving, which also catches a key
+    added in place (``env.metadata['date'] = ...``)."""
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise ConfigurationError(
+            f"Environment: metadata must be a dict, got "
+            f"{type(value).__name__}.",
+            remediation="Pass metadata={'global_attrs': {'title': ...}} or "
+                        "any entries of your own.")
+    # data_sources is read-only: extra_data_sources is the setting it reads.
+    keyword = {name: name for name in Environment.__dataclass_fields__
+               if name != 'metadata'}
+    keyword['data_sources'] = 'extra_data_sources'
+    carried = sorted(set(value) & set(keyword))
+    if carried:
+        raise ConfigurationError(
+            f"Environment: metadata carries {carried}, which are settings "
+            f"of the environment, not metadata.",
+            remediation="Set each as the environment's own setting ("
+                        + ", ".join(f"{keyword[name]}=..." for name in carried)
+                        + ", a constructor keyword or an assignment) and "
+                        "leave it out of metadata.")
+    return _copy.deepcopy(dict(value))
+
+
+def _record_holds(value) -> bool:
+    """Whether a JSON record holds the encoded ``value`` as it is: JSON
+    takes it, and it holds no numpy date or duration scalar, which
+    :func:`~uacpy.core._export._to_json` writes as its bare number (an
+    array keeps its dtype)."""
+    if isinstance(value, (np.datetime64, np.timedelta64)):
+        return False
+    if isinstance(value, dict):
+        return all(_record_holds(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return all(_record_holds(v) for v in value)
+    try:
+        json.dumps(_to_json(value))
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 #: Each field an assignment checks alone: the value as the constructor
 #: stores it. ``bathymetry``, ``ssp``, ``transect`` and ``location`` move
 #: with another field and are handled in :meth:`Environment._assignment`.
@@ -238,6 +267,7 @@ _FIELD_COERCION = {
                        else parse_date(v, label="Environment: date")),
     'extra_data_sources': lambda v: coerce_data_sources(
         v, "Environment extra_data_sources"),
+    'metadata': _coerce_metadata,
     'altimetry': lambda v: _owned(Altimetry.coerce(v), v),
     'surface': lambda v: _owned(Surface.coerce(v), v),
     'bottom': lambda v: _owned(Bottom.coerce(v), v),
@@ -276,6 +306,7 @@ _RESOLVED_DEFAULT: Any = None
     ]],
     date=Optional[Union[str, datetime.date, np.datetime64]],
     water_density=Optional[float],
+    metadata=Optional[Mapping[str, Any]],
 ))
 class Environment(DeepCopyMixin, CarrierExport):
     """
@@ -313,7 +344,10 @@ class Environment(DeepCopyMixin, CarrierExport):
 
         A profile that ends above the deepest seafloor is extended to it
         (:meth:`SoundSpeedProfile.extend_to`); one that reaches past the
-        seabed is kept whole.
+        seabed is kept whole. Depths are metres, positive down: a profile
+        may start above 0 m when it also runs below it (its first depth is
+        the top boundary, as in an Acoustics Toolbox deck); one whose
+        samples all sit at or above 0 m, a z-up axis, is refused.
     altimetry : Altimetry or array-like, optional
         Surface altimetry as ``[(range, height), …]`` (height
         positive up), or an :class:`Altimetry`. Default ``None`` (flat
@@ -393,6 +427,12 @@ class Environment(DeepCopyMixin, CarrierExport):
         temperature, salinity and pH are the law's own
         ``absorption.data_sources``). Default ``()``. :attr:`data_sources`
         merges them with the carriers' own records.
+    metadata : dict, keyword-only
+        Your own entries about this environment, kept as a copy. uacpy reads
+        one key: ``metadata['global_attrs']``, the file's global attributes
+        :meth:`to_netcdf` writes and :meth:`from_netcdf` reads back. A key
+        naming a setting of the environment (``location``, ``date`` …) is
+        refused. Default ``None`` (empty).
 
     Examples
     --------
@@ -435,6 +475,7 @@ class Environment(DeepCopyMixin, CarrierExport):
     date: Optional[datetime.date] = None
     water_density: float = _RESOLVED_DEFAULT
     extra_data_sources: tuple = ()
+    metadata: Dict[str, Any] = _RESOLVED_DEFAULT
 
     if TYPE_CHECKING:
         # The attributes hold what ``__post_init__`` builds (the field
@@ -469,6 +510,7 @@ class Environment(DeepCopyMixin, CarrierExport):
             date: Optional[Union[str, datetime.date, np.datetime64]] = None,
             water_density: Optional[float] = None,
             extra_data_sources: tuple = (),
+            metadata: Optional[Mapping[str, Any]] = None,
         ) -> None: ...
 
     def __post_init__(self):
@@ -483,11 +525,13 @@ class Environment(DeepCopyMixin, CarrierExport):
         # representative site point — an explicit value if given, else the
         # transect midpoint. Stamped by ``uacpy.data.fetch_environment``;
         # ``None`` for a hand-built env. All survive ``env.copy()`` (deepcopy).
-        self.transect = _coerce_transect(self.transect)
-        self.location = _coerce_location(self.location, self.transect)
+        self.transect = checked_transect(self.transect, 'Environment')
+        self.location = checked_location(self.location, self.transect,
+                                         'Environment')
         self.date = coerce['date'](self.date)
         self.extra_data_sources = coerce['extra_data_sources'](
             self.extra_data_sources)
+        self.metadata = coerce['metadata'](self.metadata)
 
         # Bathymetry is a first-class carrier (seafloor depth vs range),
         # mirroring env.ssp; it validates in its own __post_init__.
@@ -516,34 +560,70 @@ class Environment(DeepCopyMixin, CarrierExport):
     _GROUPS = ('bathymetry', 'ssp', 'altimetry', 'bottom', 'surface',
                'absorption')
 
-    def to_netcdf(self, path, **kwargs) -> None:
+    def to_netcdf(self, path, *, global_attrs=None, **kwargs) -> None:
         """Save this environment to one NetCDF file, one group per carrier.
 
         Each of ``bathymetry``, ``ssp``, ``altimetry``, ``bottom``,
         ``surface`` and ``absorption`` that is set is written by its own
         ``to_xarray()`` as the group of that name — gridded values as
         variables with CF ``units``, everything else as JSON in the group's
-        ``uacpy_fields`` attribute — and the environment's remaining fields
+        ``uacpy_fields`` attribute, the JSON :meth:`from_netcdf` rebuilds
+        from. The ``bottom`` and ``surface`` groups also hold their numbers
+        for any NetCDF reader: the table ``env.bottom.to_dataframe()`` /
+        ``env.surface.to_dataframe()`` gives, one variable per column on a
+        ``row`` dimension, with CF ``units``; they are not read back. The
+        environment's remaining fields
         (name, location, transect, date, water density, extra provenance) go
         in the root group's ``uacpy_fields``. :meth:`from_netcdf` reads it
-        back. ``kwargs`` go to xarray's ``to_netcdf`` (a groups-capable
-        engine is needed: netCDF4 or h5netcdf). ``np.savez(path,
+        back. The file's global attributes also state the site and date as
+        ACDD 1.3 discovery attributes (external: Attribute Convention for
+        Data Discovery 1.3), for any NetCDF reader:
+        ``geospatial_lat_min`` / ``_max`` and ``geospatial_lon_min`` /
+        ``_max`` with their units, from the location and the transect's end
+        points, and ``time_coverage_start``, the ISO date, each only when
+        the value is set, with ``Conventions='ACDD-1.3'`` beside them
+        (:func:`~uacpy.core._export.acdd_attrs`); :meth:`from_netcdf` reads
+        the fields from ``uacpy_fields``, not from them. The user's global
+        attributes — ``metadata['global_attrs']`` (what :meth:`from_netcdf`
+        read from a file's root), updated by the ``global_attrs`` given
+        here — are written beside them. The other ``metadata`` entries go in
+        the root's ``uacpy_fields``; one it cannot hold as it is (an object
+        of your own, a numpy date or duration scalar) is left out with a
+        ``FallbackWarning`` naming it. ``kwargs`` go to xarray's
+        ``to_netcdf`` (a groups-capable engine is needed: netCDF4 or
+        h5netcdf). ``np.savez(path,
         **env.to_dict())`` is the other save format.
 
         Parameters
         ----------
         path : str or Path
             Output file.
+        global_attrs : dict, optional
+            Global attributes of the file, ``{'title': 'Site A',
+            'institution': 'My lab'}``: text, numbers, or lists of numbers
+            or of text; a boolean or a nested dict is
+            refused, NetCDF holding neither. A ``Conventions`` among them is the file's list, ``'ACDD-1.3'``
+            appended when the file states the site or date; an ACDD
+            attribute uacpy writes from the location, transect and date is
+            refused.
         **kwargs
             Keywords of xarray's ``to_netcdf``.
         """
-        import json
         from uacpy.core._export import (
-            require_extra, _to_json, write_netcdf_groups)
-        xarray = require_extra('xarray', 'Environment.to_netcdf')
-        rest = self.to_dict()
+            GLOBAL_ATTRS_KEY, acdd_attrs, checked_global_attrs, require_extra,
+            write_netcdf_groups)
+        who = 'Environment.to_netcdf'
+        xarray = require_extra('xarray', who)
+        user_attrs = {
+            **checked_global_attrs(self.metadata.get(GLOBAL_ATTRS_KEY),
+                                   f"{who} (metadata[{GLOBAL_ATTRS_KEY!r}])"),
+            **checked_global_attrs(global_attrs, who)}
+        rest = self._record()
         for name in self._GROUPS:
             rest.pop(name)
+        # The user's global attributes are the root's attributes, which
+        # from_netcdf reads back; the record keeps the other entries.
+        rest['metadata'].pop(GLOBAL_ATTRS_KEY, None)
         groups = [name for name in self._GROUPS
                   if getattr(self, name) is not None]
         rest['__groups__'] = groups
@@ -552,12 +632,45 @@ class Environment(DeepCopyMixin, CarrierExport):
         write_netcdf_groups(
             [(None, root),
              *((name, getattr(self, name).to_xarray()) for name in groups)],
-            path, **kwargs)
+            path, global_attrs=acdd_attrs(self.location, self.transect,
+                                          self.date),
+            user_attrs=user_attrs, who=who, **kwargs)
+
+    def _constructor_fields(self) -> Dict[str, Any]:
+        # A setting added to metadata in place is refused as an assignment
+        # is, before anything is saved that from_dict would refuse.
+        fields = super()._constructor_fields()
+        fields['metadata'] = _coerce_metadata(fields['metadata'])
+        return fields
+
+    def _record(self) -> Dict[str, Any]:
+        """:meth:`to_dict` as the JSON ``uacpy_fields`` record holds it
+        (:meth:`to_netcdf`, :meth:`to_xarray`): a ``metadata`` entry it
+        cannot hold as it is (:func:`_record_holds`) is left out with a
+        ``FallbackWarning`` naming it; ``np.savez(path, **env.to_dict())``
+        keeps it."""
+        record = self.to_dict()
+        dropped = sorted(key for key, value in record['metadata'].items()
+                         if not _record_holds(value))
+        if dropped:
+            for key in dropped:
+                del record['metadata'][key]
+            warnings.warn(
+                f"Environment: metadata {dropped} cannot be held in the "
+                f"JSON record of a NetCDF file or an xarray Dataset and is "
+                f"left out of it; np.savez(path, **env.to_dict()) keeps it.",
+                FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
+        return record
 
     @classmethod
     def from_netcdf(cls, path, **kwargs) -> 'Environment':
         """The environment :meth:`to_netcdf` wrote to ``path``, rebuilt
-        through the constructor. ``kwargs`` go to ``xarray.open_dataset``.
+        through the constructor, and the file's global attributes other than
+        the ones uacpy writes itself (the ACDD site and date, the
+        ``'ACDD-1.3'`` of ``Conventions``) in ``metadata['global_attrs']``:
+        those ``to_netcdf(global_attrs=)`` wrote and any a catalogue added to
+        the root afterwards. ``to_netcdf`` writes them again. ``kwargs`` go
+        to ``xarray.open_dataset``.
 
         Parameters
         ----------
@@ -573,10 +686,10 @@ class Environment(DeepCopyMixin, CarrierExport):
             another carrier); the refusal names it and the call that reads
             it.
         """
-        import json
-        from uacpy.core._export import (CarrierExport, _from_json,
-                                        netcdf_holding, require_extra,
-                                        _resolve_class)
+        from uacpy.core._export import (GLOBAL_ATTRS_KEY, CarrierExport,
+                                        _from_json, netcdf_holding,
+                                        require_extra, _resolve_class,
+                                        take_global_attrs)
         xarray = require_extra('xarray', 'Environment.from_netcdf')
         with xarray.open_dataset(path, **kwargs) as root:
             saved = root.attrs.get(cls._FIELDS_ATTR)
@@ -587,6 +700,13 @@ class Environment(DeepCopyMixin, CarrierExport):
                     f"Environment.from_netcdf: {str(path)!r} holds {what}, "
                     f"not an Environment.",
                     remediation=f"Read it with {reader}.")
+            # The root holds no record but uacpy_fields: every attribute
+            # other than uacpy's own is the user's or a catalogue's.
+            file_attrs = take_global_attrs(dict(root.attrs),
+                                           record_at_root=False)
+        if file_attrs:
+            fields['metadata'] = {**fields.get('metadata', {}),
+                                  GLOBAL_ATTRS_KEY: file_attrs}
         for name in fields.pop('__groups__'):
             with xarray.open_dataset(path, group=name, **kwargs) as group:
                 group = group.load()
@@ -628,16 +748,15 @@ class Environment(DeepCopyMixin, CarrierExport):
                          value)
             return {'ssp': _spanning(ssp, depth)}
         if name == 'transect':
-            transect = _coerce_transect(value)
+            transect = checked_transect(value, 'Environment')
             fields = {'transect': transect}
-            derived = (self.location is None
-                       or (self.transect is not None and self.location
-                           == great_circle_midpoint(*self.transect)))
-            if derived:
-                fields['location'] = _coerce_location(None, transect)
+            if location_follows_transect(self.location, self.transect):
+                fields['location'] = checked_location(None, transect,
+                                                      'Environment')
             return fields
         if name == 'location':
-            return {'location': _coerce_location(value, self.transect)}
+            return {'location': checked_location(value, self.transect,
+                                                 'Environment')}
         if name == 'absorption':
             absorption = _FIELD_COERCION[name](value)
             _warn_if_table_misses_water(absorption, self.bathymetry.depth)

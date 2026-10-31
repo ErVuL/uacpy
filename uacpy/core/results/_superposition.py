@@ -18,7 +18,8 @@ from uacpy.core.exceptions import ConfigurationError, FallbackWarning
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core._validate import real_array_or_none
 from uacpy.core.results import quantities as _quantities
-from uacpy.core.results._base import PhaseReference, axis_match_tolerance
+from uacpy.core.results._base import (PhaseReference, axis_match_tolerance,
+                                      joint_environment_identity)
 
 
 #: The kinds whose values are the power behind a loss or a level, so that
@@ -236,7 +237,7 @@ def superpose_field(field, weights=None, *, coherent: bool = True,
     # the run mode it inherits would say otherwise.
     return field.replace(
         data=np.asarray(level, dtype=float), coords=coords, unit='dB',
-        coherent=False,
+        coherent=False, removed_delay=None,
         superposed_sources={'depths': depths.tolist(),
                             'weights': amp.tolist(), 'coherent': False},
         **id_kwargs)
@@ -534,8 +535,11 @@ def stack_fields(fields, coordinate, *,
     stacked along the axis otherwise. The run record is the fields' shared
     one, the multi-depth record when they are one-depth runs that differ
     only in their source depth, and ``None`` when they ran under different
-    settings (each field keeps its own). Nothing is resampled: fields on
-    different grids are refused.
+    settings (each field keeps its own). The ``location``, ``transect`` and
+    ``date`` are the ones every field holds, else ``None`` (a sweep over
+    sites; the ``location`` else the midpoint of the transect they share),
+    and the ``data_sources`` every field's records, each once.
+    Nothing is resampled: fields on different grids are refused.
 
     Parameters
     ----------
@@ -661,7 +665,8 @@ def _stack_fields(slabs, coordinate, *, coordinate_name: str = SOURCE_AXIS,
         components=(_merged_components(slabs, coordinate, coordinate_name,
                                        who) or None),
         synthesis_floor=max(floors) if floors else None,
-        **_stacked_run_settings(slabs, coordinate, coordinate_name))
+        **_stacked_run_settings(slabs, coordinate, coordinate_name),
+        **joint_environment_identity(slabs))
     varying = _AXIS_IDENTITY_ATTR.get(coordinate_name)
     if varying is not None:
         changes[varying] = coordinate.copy()

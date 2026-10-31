@@ -68,6 +68,21 @@ def test_ssp_plot_overlays_labelled_profiles_on_one_axis():
     assert [line.get_xdata()[-1] for line in ax.lines] == [1500.0, 1520.0, 1490.0]
 
 
+def test_ssp_plot_overlays_take_the_axes_colour_cycle():
+    """Without ``color=`` each range-independent profile takes the axes'
+    next colour, so overlaid profiles differ; the first is the cycle's
+    first."""
+    from matplotlib.colors import same_color
+    fig, ax = _profile(1500.0, 1500.0).plot(label='constant')
+    _profile(1490.0, 1520.0).plot(ax=ax, label='increasing')
+    _profile(1520.0, 1490.0).plot(ax=ax, label='decreasing')
+    colours = [line.get_color() for line in ax.lines]
+    assert same_color(colours[0], 'C0')
+    assert not same_color(colours[0], colours[1])
+    assert not same_color(colours[1], colours[2])
+    plt.close(fig)
+
+
 def test_ssp_plot_labels_a_range_dependent_profile_once_not_per_column():
     """The label names the profile, so N columns still give one legend entry."""
     fig, ax = _profile(1490.0, 1520.0, n_columns=4).plot(label='fetched',
@@ -95,7 +110,7 @@ def test_ssp_plot_draws_a_legend_only_when_something_is_labelled():
                                          show_legend=False)[1].get_legend() is None
 
 
-def test_ssp_plot_forwards_line_kwargs():
+def test_ssp_plot_forwards_matplotlib_keywords():
     fig, ax = _profile(1490.0, 1520.0).plot(linestyle='--', alpha=0.5)
     assert ax.lines[0].get_linestyle() == '--'
     assert ax.lines[0].get_alpha() == 0.5
@@ -118,6 +133,20 @@ def test_thorp_curve_is_drawn_from_the_carrier():
     line = ax.lines[0]
     assert np.allclose(line.get_xdata(), _FREQS)
     assert np.all(line.get_ydata() > 0)
+
+
+def test_the_legend_names_the_law_not_its_model_id():
+    """A curve's legend reads the law's name, not the id its carrier
+    records; a measured table's own model name is shown as it is."""
+    for law, name in ((Thorp(), 'Thorp'),
+                      (FrancoisGarrison(temperature=10, salinity=35, pH=8.0),
+                       'Francois-Garrison')):
+        fig, ax = law.table(_FREQS).plot()
+        assert [t.get_text() for t in ax.get_legend().get_texts()] == [name]
+        plt.close(fig)
+    fig, ax = Thorp().table(_FREQS).plot(label='mine')
+    assert [t.get_text() for t in ax.get_legend().get_texts()] == ['mine']
+    plt.close(fig)
 
 
 def test_evaluating_requires_frequencies():

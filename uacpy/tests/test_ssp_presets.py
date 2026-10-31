@@ -200,6 +200,53 @@ class TestCastsOnTheirOwnGridsBuildOneProfile:
         np.testing.assert_array_equal(ssp.depths, [0.0, 60.0])
         np.testing.assert_array_equal(ssp.sound_speed[:, 0], [1500.0, 1495.0])
 
+    def test_a_one_column_profile_is_a_cast_and_a_wider_one_is_refused(self):
+        """A one-column SoundSpeedProfile — what from_temperature_salinity
+        builds from one CTD cast — is taken as its rows (to_pairs), mixed
+        with literal casts; one of several columns is refused, being several
+        casts."""
+        shelf = SoundSpeedProfile.from_pairs(self.shelf)
+        ssp = SoundSpeedProfile.from_casts([0.0, 5000.0], [shelf, self.slope])
+        expected = SoundSpeedProfile.from_casts([0.0, 5000.0],
+                                                [self.shelf, self.slope])
+        np.testing.assert_array_equal(ssp.depths, expected.depths)
+        np.testing.assert_array_equal(ssp.sound_speed, expected.sound_speed)
+        with pytest.raises(ConfigurationError,
+                           match=r'cast 1 is a range-dependent '
+                                 r'SoundSpeedProfile \(2 columns\); a cast is '
+                                 r'one column'):
+            SoundSpeedProfile.from_casts([0.0, 5000.0], [shelf, ssp])
+
+    def test_profile_casts_keep_their_records_and_shared_formula(self):
+        """A fetched cast's data_sources reach the stacked profile, each
+        record stamped with its cast's range, and the formula the casts
+        share is the profile's; casts on different formulas, or beside a
+        literal cast, give none."""
+        from uacpy.data.sources import SOURCES, DataProvenance
+
+        def cast(rows, lat, formula):
+            record = DataProvenance(source=SOURCES['woa23'],
+                                    data_date='2026-06',
+                                    data_point=(lat, -4.375))
+            profile = SoundSpeedProfile.from_pairs(rows)
+            return SoundSpeedProfile(
+                depths=profile.depths, sound_speed=profile.sound_speed,
+                data_sources=(record,), formula=formula)
+
+        shelf = cast(self.shelf, 46.125, 'unesco')
+        slope = cast(self.slope, 46.375, 'unesco')
+        ssp = SoundSpeedProfile.from_casts([0.0, 5000.0], [shelf, slope])
+        assert [(r.data_point, r.range) for r in ssp.data_sources] == [
+            ((46.125, -4.375), 0.0), ((46.375, -4.375), 5000.0)]
+        assert ssp.formula == 'unesco'
+        mixed = cast(self.slope, 46.375, 'mackenzie')
+        assert SoundSpeedProfile.from_casts(
+            [0.0, 5000.0], [shelf, mixed]).formula is None
+        beside_rows = SoundSpeedProfile.from_casts([0.0, 5000.0],
+                                                   [shelf, self.slope])
+        assert beside_rows.formula is None
+        assert [r.range for r in beside_rows.data_sources] == [0.0]
+
     def test_one_range_per_cast_and_at_least_two(self):
         with pytest.raises(ConfigurationError, match='one range per cast'):
             SoundSpeedProfile.from_casts([0.0], [self.shelf, self.slope])

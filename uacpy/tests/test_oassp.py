@@ -322,21 +322,30 @@ class TestWriterGuards:
         """``warn=False`` (OASSP's stage-3 wavenumber count writes the deck
         for its text alone) reaches the helpers that warn: the deck below
         warns from write_oassp_input itself (c_high without 'P') and from
-        _check_n_time_samples with ``warn=True``, and says nothing with
-        ``warn=False``, byte for byte the same deck."""
-        env = _env()
+        _check_ssp_layer_count (an SSP longer than OASES' layer budget) with
+        ``warn=True``, and says nothing with ``warn=False``, byte for byte
+        the same deck."""
+        z = np.linspace(0.0, 128.0, 1200)
+        env = make_pekeris(
+            bathymetry=128.0,
+            ssp=uacpy.SoundSpeedProfile(depths=z, sound_speed=1500.0 + 0.1 * z),
+            sound_speed=2300.0, density=2.65, roughness=0.5)
         decks, said = {}, {}
         for warn in (True, False):
             folder = tmp_path / str(warn)
             folder.mkdir()
+            # One upper half-space + the 999 water rows the 1001-layer
+            # budget leaves: the seabed record is deck layer 1001.
             with recorded_warnings() as caught:
                 _write(folder, env=env, warn=warn, c_high=1.0e5,
-                       n_time_samples=500)
+                       interface=1001)
             decks[warn] = (folder / 'oassp_run.dat').read_bytes()
             said[warn] = [str(w.message) for w in caught]
-        assert [m.split(' ')[:2] for m in said[True]] == [
-            ['write_oassp_input:', 'n_time_samples=500'],
-            ['write_oassp_input:', 'c_high=100000']]
+        # Each said once: the interface check computes the layer geometry
+        # too, silently, before the deck write announces the decimation.
+        assert sorted(m.split(' ')[:3] for m in said[True]) == [
+            ['env.ssp', 'has', '1200'],
+            ['write_oassp_input:', 'c_high=100000', 'm/s']]
         assert said[False] == []
         assert decks[False] == decks[True]
 
@@ -509,6 +518,36 @@ class TestModelConfiguration:
         with pytest.raises(ConfigurationError, match="mean_field"):
             uacpy.OASSP(correlation_length=5.0, n_time_samples=256,
                         mean_field=uacpy.OASP(n_time_samples=512))
+
+    @pytest.mark.parametrize('own', [True, False])
+    def test_a_pinned_count_beside_output_duration_is_refused_naming_both(
+            self, own):
+        """OASSP's own n_time_samples, or its mean field's, fixes the
+        TIME_SERIES record (the mean field owns the FFT grid), as
+        output_duration= does: the two together are refused naming both."""
+        from uacpy.tests.conftest import make_pekeris
+        model = (uacpy.OASSP(correlation_length=10.0, n_time_samples=1024,
+                             verbose=False) if own else
+                 uacpy.OASSP(correlation_length=10.0, verbose=False,
+                             mean_field=uacpy.OASP(n_time_samples=1024,
+                                                   options='K J s')))
+        setting = ('OASSP(n_time_samples=1024)' if own
+                   else "the mean field's OASP(n_time_samples=1024)")
+        fs = 2000.0
+        t = np.arange(27) / fs
+        with pytest.raises(ConfigurationError,
+                           match='both set the record') as info:
+            model.run_settings(
+                make_pekeris(roughness=0.5),
+                uacpy.Source(depths=10.0, frequencies=300.0),
+                uacpy.Receiver(depths=[30.0], ranges=[1000.0, 2000.0]),
+                run_mode=uacpy.RunMode.TIME_SERIES,
+                source_waveform=np.sin(2 * np.pi * 300.0 * t)
+                * np.hanning(t.size),
+                sample_rate=fs, output_duration=2.0)
+        assert str(info.value).startswith(
+            "OASSP.run(run_mode=TIME_SERIES): output_duration=2 s and "
+            f"{setting} both set the record.")
 
     def test_typed_flags_reach_the_option_line(self):
         # 'p' is deliberately absent: OASSP refuses multiple_scattering
@@ -1136,6 +1175,22 @@ class TestOasspTakesExactlyOneRoughBottomInterface:
         with pytest.raises(ConfigurationError, match='smooth'):
             _require_single_rough_interface(self._env(0.0, 0.0))
 
+    def test_a_rough_sea_surface_refusal_names_routes_that_give_a_pulse(self):
+        """OASSP scatters from one rough bottom interface only. Its refusal
+        of a rough sea surface names OASS for what OASS gives
+        (reverberation, a covariance; no time series) and, for a pulse over
+        a rough surface, a realised surface on the TIME_SERIES engines that
+        take altimetry."""
+        with pytest.raises(UnsupportedFeatureError,
+                           match='a rough sea surface') as info:
+            _require_single_rough_interface(self._env(0.4, 0.5))
+        routes = info.value.alternatives
+        assert 'OASS, for the reverberation or the covariance' in routes[0]
+        assert 'it gives no time series' in routes[0]
+        assert ('Altimetry.from_sea_state(...)) on Bellhop or RAM, both of '
+                'which run RunMode.TIME_SERIES') in routes[1]
+        assert 'a different scatterer' in routes[2]
+
 
 class TestRoughnessBranchWavenumberBound:
     """oassp2's roughness branch rounds NWVNO up to a power of two
@@ -1595,6 +1650,8 @@ class TestThePinnedSweepEdgesFollowTheCallsBand:
         assert mean.freq_min <= 450.0 and mean.freq_max >= 550.0
 
     def test_edges_beside_a_pulse_band_are_said_unused(self):
+        """The record is the one the pinned n_time_samples fixes (an
+        output_duration= beside it is refused, naming both)."""
         fs = 4000.0
         t = np.arange(80) / fs
         pulse = np.hanning(80) * np.sin(2 * np.pi * 500.0 * t)
@@ -1602,7 +1659,7 @@ class TestThePinnedSweepEdgesFollowTheCallsBand:
             self._model(freq_min=400.0).run_settings(
                 _env(), _source(), _receiver(n_depths=2),
                 run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
-                sample_rate=fs, output_duration=0.064)
+                sample_rate=fs)
         said = [str(w.message) for w in caught
                 if 'OASSP(freq_min=400) is not used' in str(w.message)]
         assert len(said) == 1, said

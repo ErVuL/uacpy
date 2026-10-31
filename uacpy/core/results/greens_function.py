@@ -8,7 +8,7 @@ from typing import Optional
 import numpy as np
 
 from uacpy.core.acoustics.wavenumber import (
-    _warn_zero_ranges, hankel_transform, snapshot_frequency_component,
+    _hankel_sum, _warn_zero_ranges, snapshot_frequency_component,
     wavenumber_taper, wavenumbers_from_phase_speeds,
 )
 from uacpy.core.exceptions import (ConfigurationError, FallbackWarning,
@@ -308,7 +308,7 @@ class GreensFunction(Result):
         if c_low is not None or c_high is not None:
             win = wavenumber_taper(k, freq_i, c_low, c_high)
             G_src = G_src * win[np.newaxis, :]
-        return hankel_transform(
+        return _hankel_sum(
             G_src, k, ranges,
             contour_attenuation=atten,
             source_type=source_type,
@@ -604,7 +604,7 @@ class GreensFunction(Result):
             taper = wavenumber_taper(k, frequency, c_low, c_high)
             G_at_f0 = G_at_f0 * taper[np.newaxis, :]
 
-        p_out = hankel_transform(
+        p_out = _hankel_sum(
             G_at_f0, k, ranges,
             contour_attenuation=self._contour_attenuation(k),
             source_type=source_type, spectrum=spectrum,
@@ -700,8 +700,8 @@ class GreensFunction(Result):
 
         # (nrd, n_ranges) per output time -> (nrd, n_ranges, nt).
         p_t = np.stack(
-            [hankel_transform(G[it], k, ranges, contour_attenuation=atten,
-                              source_type=source_type, spectrum=spectrum)
+            [_hankel_sum(G[it], k, ranges, contour_attenuation=atten,
+                         source_type=source_type, spectrum=spectrum)
              for it in range(G.shape[0])],
             axis=-1,
         )

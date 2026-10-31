@@ -126,7 +126,7 @@ class _ScatteringPostProcessor(OASES):
             producer = inputs.prepared.producer
             self._log(f"Running {producer.model_name} for the mean field "
                       f"(option 's')")
-            return producer._write_producer_deck(
+            return producer._write_input(
                 self._mean_field_stage_inputs(inputs))
         return self._write_scattering_deck(inputs)
 
@@ -134,7 +134,7 @@ class _ScatteringPostProcessor(OASES):
         """Stage 4. Launch 0: the producer's own ``_launch``. Launch 1:
         :meth:`_launch_scattering`."""
         if inputs.launch == 0:
-            inputs.prepared.producer._launch_producer(
+            inputs.prepared.producer._launch(
                 self._mean_field_stage_inputs(inputs), deck)
             return
         self._launch_scattering(inputs, deck)

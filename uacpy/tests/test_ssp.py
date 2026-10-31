@@ -14,6 +14,7 @@ import warnings
 from uacpy.core.environment import Environment
 from uacpy.core.exceptions import ConfigurationError
 from uacpy.core.ssp import SoundSpeedProfile
+from uacpy.tests.conftest import recorded_warnings
 
 
 def test_a_one_dimensional_profile_collapses_to_a_copy():
@@ -627,6 +628,23 @@ class TestFromTemperatureSalinityTakesTheWaterRule:
                                      depth=z)
         np.testing.assert_array_equal(ssp.sound_speed[:, 0], want)
 
+    @pytest.mark.parametrize('formula', ['teos10', 'unesco'])
+    def test_a_temperature_in_kelvin_is_refused_naming_the_unit(self,
+                                                               formula):
+        """A temperature in kelvin drives these equations to a negative
+        speed, which no profile holds: the refusal names the equation and
+        the unit to give, not only that the speeds are not positive."""
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            with pytest.raises(ConfigurationError,
+                               match=rf"from_temperature_salinity: "
+                                     rf"formula='{formula}' gives a sound "
+                                     rf"speed of -\d") as info:
+                SoundSpeedProfile.from_temperature_salinity(
+                    [0.0, 50.0], [288.0, 285.0], 35.0, formula=formula)
+        assert 'temperature in °C' in info.value.remediation
+
     def test_a_profile_record_builds_like_its_pairs(self):
         """The record a law hands back (``law.temperature``) is read as the
         pairs it holds."""
@@ -653,6 +671,32 @@ class TestFromTemperatureSalinityTakesTheWaterRule:
                            match='no property is given as .depth, value. '
                                  'pairs'):
             SoundSpeedProfile.from_temperature_salinity(None, 10.0, 35.0)
+
+    def test_an_unused_latitude_is_announced_in_this_calls_name(self):
+        """Mackenzie is stated in depth: a latitude= is announced as not
+        used, naming the call the user made, once."""
+        with recorded_warnings() as rec:
+            SoundSpeedProfile.from_temperature_salinity(
+                [0.0, 100.0], 12.0, 35.0, formula='mackenzie', latitude=46.0)
+        said = [str(w.message) for w in rec]
+        assert len(said) == 1
+        assert said[0].startswith('SoundSpeedProfile.from_temperature_'
+                                  'salinity: latitude=46.0 is not used')
+
+    def test_a_z_up_depth_axis_is_refused_in_either_order(self):
+        """Depths are metres, positive down: a z-up cast is refused naming
+        this call, whether listed from the surface (0 … -200) or from the
+        bottom (-200 … 0, which is increasing); a cast from 0 m down is
+        built."""
+        z = np.linspace(0.0, 200.0, 11)
+        for depths in (-z, -z[::-1], [0.0, -1e-9]):
+            with pytest.raises(ConfigurationError,
+                               match=r'from_temperature_salinity: depths '
+                                     r'must be non-negative'):
+                SoundSpeedProfile.from_temperature_salinity(
+                    depths, 12.0, 35.0)
+        assert SoundSpeedProfile.from_temperature_salinity(
+            z, 12.0, 35.0).depths[0] == 0.0
 
     @pytest.mark.parametrize('temperature', [
         [10.0, 9.0, 8.0], [10.0], [[10.0], [9.0]], [[10.0, 9.0, 8.0]]],
@@ -705,6 +749,28 @@ def test_ssp_ranges_must_be_strictly_increasing():
 def test_ssp_duplicate_depths_rejected():
     with pytest.raises(ConfigurationError, match="strictly increasing"):
         SoundSpeedProfile.from_pairs([(0, 1500), (10, 1490), (10, 1480)])
+
+
+def test_a_z_up_depth_axis_is_refused_naming_positive_down():
+    """Depths are metres, positive down: samples all at or above 0 m, some
+    above it — a z-up cast listed from the surface (0 … -200) or from the
+    bottom (-200 … 0) — are refused naming the convention. A profile that
+    starts above 0 m and runs below it is kept as given (an Acoustics
+    Toolbox deck's first depth is its top boundary, misc/sspMod.f90:355),
+    and so is one from 0 m down: the boundary is pinned on both sides."""
+    z = np.linspace(0.0, 200.0, 11)
+    c = 1500.0 + 0.05 * z
+    for depths, speeds in ((-z, c), (-z[::-1], c[::-1]),
+                           ([-1.0, 0.0], [1500.0, 1500.0])):
+        with pytest.raises(ConfigurationError,
+                           match=r'every sample is at or above the sea '
+                                 r'surface \(-\S+ to 0 m\); depths are '
+                                 r'metres, positive down'):
+            SoundSpeedProfile(depths=depths, sound_speed=speeds)
+    for depths in ([-1.0, 1e-6], [-200.0, 200.0], [0.0, 1.0], [0.0]):
+        ssp = SoundSpeedProfile(depths=depths,
+                                sound_speed=np.full(len(depths), 1500.0))
+        np.testing.assert_array_equal(ssp.depths, depths)
 
 
 def test_ssp_eval_interpolates_off_grid_range():

@@ -16,8 +16,8 @@ from uacpy.acoustic_signal.channel import (
 )
 from uacpy.comms.phy import rc_pulse, rrc_pulse
 from uacpy.core._validate import (
-    real_array_or_none, real_scalar_or_none, require_generator,
-    require_positive_finite_scalar, whole_number_or_none)
+    real_array_or_none, require_generator, require_positive_finite_scalar,
+    require_whole_count, whole_number_or_none)
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core._plotting import plotter
 from uacpy.core.exceptions import (
@@ -323,18 +323,6 @@ def pulse_shaped_taps(amplitudes, delays, symbol_rate, *, pulse='rc',
         span=span)
 
 
-def _whole_count(value, who: str, name: str, unit: str) -> int:
-    """``value`` as an ``int`` when it is a whole number >= 1 (an integer,
-    or a float with no fraction), else a ``ConfigurationError`` naming
-    ``who`` and ``name`` — ``int()`` would truncate 2.5 to 2 in silence."""
-    number = whole_number_or_none(value)
-    if number is None or number < 1:
-        raise ConfigurationError(
-            f"{who}: {name} must be a whole number of {unit}, at least 1; "
-            f"got {value!r}.")
-    return number
-
-
 def _pulse_shaped_taps(amplitudes, delays, symbol_rate, *, pulse='rc',
                       rolloff=0.25, sps=1, span=8,
                       who: str = "pulse_shaped_taps"):
@@ -350,8 +338,8 @@ def _pulse_shaped_taps(amplitudes, delays, symbol_rate, *, pulse='rc',
             f"{who}: pulse must be 'rc' or 'rrc'; got {pulse!r}.")
     symbol_rate = require_positive_finite_scalar(
         symbol_rate, who, "symbol_rate", " Bd")
-    span = _whole_count(span, who, 'span', 'symbol(s)')
-    sps = _whole_count(sps, who, 'sps', 'sample(s) per symbol')
+    span = require_whole_count(span, who, 'span', 'symbol(s)')
+    sps = require_whole_count(sps, who, 'sps', 'sample(s) per symbol')
     if rel.size == 0:
         raise ConfigurationError(
             f"{who}: no arrivals; a channel no path reaches has no taps.")
@@ -513,14 +501,13 @@ def fading_taps(n_taps, n_samples, doppler_shift_max, *, sample_rate, rician_k=0
     rng = require_generator(rng, "fading_taps")
     fs = require_positive_finite_scalar(sample_rate, "fading_taps",
                                         "sample_rate", " Hz")
-    n_taps = _whole_count(n_taps, "fading_taps", 'n_taps', 'tap(s)')
-    n = real_scalar_or_none(n_samples)
-    if n is None or not np.isfinite(n) or n != int(n) or n < 1:
+    n_taps = require_whole_count(n_taps, "fading_taps", 'n_taps', 'tap(s)')
+    n = whole_number_or_none(n_samples)
+    if n is None or n < 1:
         raise ConfigurationError(
             f"fading_taps: n_samples must be a whole number of samples, at "
             f"least 1 (it sets the Doppler resolution sample_rate/"
             f"n_samples); got {n_samples!r}.")
-    n = int(n)
     # Written as the negation of the admissible condition so NaN is refused
     # too: `doppler_shift_max < 0` is False for NaN, and `|f| <= nan` is all-False,
     # which would make every tap NaN. `isfinite` is the other half —

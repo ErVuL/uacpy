@@ -9,13 +9,11 @@ The wave height drives the Pierson-Moskowitz sea surface in
 :func:`uacpy.data.fetch_sea_surface`.
 """
 
-import warnings
 from dataclasses import dataclass
 from typing import Optional
 
 from uacpy.core._export import ExportRecord
-from uacpy.core.exceptions import ConfigurationError, FallbackWarning
-from uacpy.core._warn_frames import USER_FRAME_SKIP
+from uacpy.core.exceptions import ConfigurationError
 from uacpy.core.geo import as_coordinate
 from uacpy.data._chain import (SourceChain, SourceProvider,
                                unused_setting_notices)
@@ -150,13 +148,13 @@ def fetch_waves(point, *, date, source='auto', max_days=None, timeout=120.0,
             src, backend, (point,), request, who='fetch_waves',
             keyword='source='),
         who='fetch_waves', keyword='source=')
-    if max_days is not None and name == 'ww3':
-        warnings.warn(
-            f"fetch_waves: max_days={max_days} was not used: WaveWatch III "
-            f"answered, and it reads the field at 00:00 UTC of date= itself, "
-            f"with no time tolerance (only WAVERYS reads max_days).",
-            FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
-    if name != 'ww3':
+    if name == 'ww3':
+        unused_setting_notices('fetch_waves', [(
+            'max_days', max_days,
+            "WaveWatch III answered, and it reads the field at 00:00 UTC of "
+            "date= itself, with no time tolerance (only WAVERYS reads "
+            "max_days)")])
+    else:
         unused_setting_notices('fetch_waves', [(
             'base_url', base_url,
             "WAVERYS answered, and only WaveWatch III reads base_url")])

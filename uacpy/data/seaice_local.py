@@ -65,8 +65,9 @@ __all__ = ['download_seaice_db', 'fetch_sea_ice_concentration',
 # 0.4 dB/λ for compressional waves and 1.0 dB/λ for shear waves"). Typical
 # ranges (Etter, *Underwater Acoustic Modeling*): cp 1300-3900, cs 1400-1900
 # m/s. COA §4.10.4 gives the speeds (Figs. 4.22, 4.24 captions) and the
-# attenuations (with Fig. 4.23) to a 4 m thick plate and states no density; the 0.9 g/cm³ is the 900 kg/m³ COA
-# §8.5.7 gives for the same 4 m, 3500 / 1800 m/s ice plate. sea_ice_surface
+# attenuations (with Fig. 4.23) to a 4 m thick plate and states no density;
+# the 0.9 g/cm³ is the 900 kg/m³ COA §8.5.7 gives for the same 4 m,
+# 3500 / 1800 m/s ice plate. sea_ice_surface
 # builds them into an elastic half-space, the plate's thick-ice limit (its
 # docstring states where that holds).
 SEA_ICE_COMPRESSIONAL_SPEED = 3500.0       # m/s

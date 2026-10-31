@@ -652,8 +652,10 @@ class Arrivals(Result):
         Degrees, not radians — unlike :attr:`phases`, which is radians because
         its consumer is ``exp(1j * phase)``. These angles are reported for
         reading and for geometry (a Doppler projection, a grazing-angle
-        filter), so they keep the unit ``ArrMod.f90:55`` writes and
-        ``read_arr_file`` documents. Call ``np.deg2rad`` yourself before
+        filter), so they keep the unit Bellhop makes them in
+        (``bellhop.f90:263``, ``SrcDeclAngle = RadDeg * ...``), which the
+        ``.arr`` write (``ArrMod.f90:123``) passes on and ``read_arr_file``
+        documents. Call ``np.deg2rad`` yourself before
         feeding a trigonometric function.
 
         Sign follows Bellhop's convention: positive is downward-declined.
@@ -668,7 +670,8 @@ class Arrivals(Result):
         calculation wants: a platform closing at speed ``v`` shifts each path
         by ``f * v * cos(theta) / c`` with ``theta`` the arrival angle, so the
         SPREAD of this column across the arrivals is the channel's Doppler
-        spread. Degrees, as ``ArrMod.f90:56`` writes them.
+        spread. Degrees, as the ``.arr`` write (``ArrMod.f90:124``) holds
+        them.
         """
         return self._required_column('receiver_angle_deg', 'receiver_angles_deg')
 
@@ -707,10 +710,12 @@ class Arrivals(Result):
 
     def _table_units(self):
         """The stored columns' units under the table's one-arrival names,
-        and the receiver's position in metres."""
+        the received amplitude's (Pa, the amplitude with the absorption
+        applied) and the receiver's position in metres."""
         units = {key: self._COLUMN_UNITS.get(name, '')
                  for key, name in self._COLUMNS.items()}
-        units.update(receiver_depth='m', receiver_range='m')
+        units.update(received_amplitude='Pa', receiver_depth='m',
+                     receiver_range='m')
         return units
 
     #: The unit of each stored column; an amplitude is the pressure (Pa) a
@@ -2002,8 +2007,8 @@ class Arrivals(Result):
         "the inverse [of the elongation time] in hertz is a measure of the
         coherence bandwidth of the channel" (APL-UW TR 9407, sect. II.7.b,
         p. II-32) and ``W < 1 / sigma_t = W_c`` (Abraham, *Underwater
-        Acoustic Signal Processing*, sect. 8.8.1, Fig. 8.34; 1/(33 ms) =
-        30 Hz). The named options ``'rappaport_0.5'``
+        Acoustic Signal Processing*, sect. 8.8.1, Fig. 8.34): a 33 ms
+        spread gives 1/(33 ms) = 30 Hz. The named options ``'rappaport_0.5'``
         (``k = 5``) and ``'rappaport_0.9'`` (``k = 50``) are the
         0.5- and 0.9-correlation rules of Rappaport, *Wireless
         Communications*, 2nd ed., sect. 5.4.3, eqs 5.39-5.40.

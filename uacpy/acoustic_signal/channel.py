@@ -30,7 +30,8 @@ from typing import Optional, Tuple
 from uacpy.core._validate import (
     normalize_axis, real_array_or_none, real_scalar_or_none,
     require_finite_signal, require_positive_finite_scalar,
-    require_strictly_increasing, steps_are_uniform, whole_number_or_none,
+    require_strictly_increasing, require_whole_count, steps_are_uniform,
+    whole_number_or_none,
 )
 from uacpy.acoustic_signal._synthesis import (
     ARRIVAL_IR_MARGIN_SAMPLES, arrival_ir_margin, band_sum, record_samples,
@@ -200,12 +201,8 @@ def impulse_response(amplitudes, delays, *, sample_rate: float,
         else:
             n_samples = 1
     else:
-        count = whole_number_or_none(n_samples)
-        if count is None or count < 1:
-            raise ConfigurationError(
-                f"impulse_response: n_samples must be a whole number of "
-                f"samples, at least 1; got {n_samples!r}.")
-        n_samples = count
+        n_samples = require_whole_count(n_samples, 'impulse_response',
+                                        'n_samples', 'samples')
     n_samples = int(n_samples)
     dtype = complex if np.iscomplexobj(a) else float
     h = np.zeros(n_samples, dtype=dtype)

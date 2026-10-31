@@ -14,7 +14,9 @@ from uacpy.models._extract import (
     _restore_requested_axis, attach_output_paths, finish_broadband,
     mask_source_axis, result_kwargs,
 )
-from uacpy.models._band import BAND_MODES, FREQUENCY_ARRAY_FIELDS, BandResolution
+from uacpy.models._band import (
+    BAND_MODES, FREQUENCY_ARRAY_FIELDS, BandResolution,
+    refuse_a_record_stated_twice)
 from uacpy.models._spec import ModelSpec
 from uacpy.models._knobs import is_real_number, positive_finite, whole_count
 from uacpy.models._window import (
@@ -62,7 +64,8 @@ from uacpy.models._launch import require_output
 _OASP_DEFAULT_OPTIONS = f"{OASES_PRESSURE_LETTER} J"
 
 
-def _warn_if_trf_grid_replaced_request(requested, produced) -> None:
+def _warn_if_trf_grid_replaced_request(requested, produced, *,
+                                       time_series: bool = False) -> None:
     """Warn when OASP's ``.trf`` grid is not the frequency the caller asked.
 
     OASP is a *pulse* model: its frequency axis is the FFT ladder implied by
@@ -75,10 +78,15 @@ def _warn_if_trf_grid_replaced_request(requested, produced) -> None:
 
     Not an error: the ladder is what OASP computes and it is usable. But the
     caller asked for specific bins and silently got a different axis, so the
-    substitution has to be visible. Both OASP branches call this: BROADBAND
-    with the whole ladder, COHERENT_TL with the single nearest bin its Field
-    is stamped with, hence the two phrasings below. ``Field.at(frequency=…)``
-    picks the nearest ladder bin.
+    substitution has to be visible. Every OASP run mode calls this:
+    BROADBAND with the whole ladder, the axis on its Field
+    (``Field.at(frequency=…)`` picks the nearest ladder bin); TIME_SERIES
+    (``time_series``) with the whole ladder its trace is synthesised from,
+    a Field on a time axis — and so does the BROADBAND mean field of an
+    OASSP TIME_SERIES run, whose ladder OASSP's trace is synthesised from
+    (``OASP._trace_synthesised_by_owner``); COHERENT_TL with the single
+    nearest bin its Field is stamped with — hence the three phrasings
+    below.
     """
     if requested is None:
         return
@@ -98,14 +106,24 @@ def _warn_if_trf_grid_replaced_request(requested, produced) -> None:
             FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
         return
+    if time_series:
+        consequence = (
+            "and the trace is synthesised from that ladder, so its record "
+            "is the ladder's 1/Δf. OASP is a pulse model — its frequency "
+            "axis follows the time window, not the run's band.")
+    else:
+        consequence = (
+            "which is the axis on the Field. OASP is a pulse model — its "
+            "frequency axis follows the time window, not the requested "
+            "list. Use Field.at(frequency=…) to take the nearest bin, or "
+            "Kraken/Scooter if you need exactly the frequencies you name.")
     warnings.warn(
-        f"OASP: frequencies= asked for {req.size} bin(s) spanning "
-        f"{req.min():g}-{req.max():g} Hz; the .trf returns OASP's own FFT "
+        f"OASP: the run's band (frequencies=, the Source's frequencies or "
+        f"the grid the TIME_SERIES pulse implies) asks for {req.size} bin(s) "
+        f"spanning {req.min():g}-{req.max():g} Hz; the .trf returns OASP's "
+        f"own FFT "
         f"ladder of {got.size} bin(s) spanning {got.min():g}-{got.max():g} Hz, "
-        f"which is the axis on the Field. OASP is a pulse model — its "
-        f"frequency axis follows the time window, not the requested list. Use "
-        f"Field.at(frequency=…) to take the nearest bin, or Kraken/Scooter if "
-        f"you need exactly the frequencies you name.",
+        f"{consequence}",
         FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP,
     )
 
@@ -715,6 +733,10 @@ class OASP(OASES):
     #: the window its mean field carries, so this run gives no Scholte-wave
     #: notice of its own.
     _scholte_said_by_owner = False
+    #: True on the BROADBAND mean field of an OASSP TIME_SERIES run
+    #: (:meth:`OASSP._producer_for`): its ladder is the one OASSP's trace
+    #: is synthesised from, so its band notice speaks of the trace.
+    _trace_synthesised_by_owner = False
 
     # A line Source runs in OASP's plane geometry, option 'P' (ICDR = 1,
     # unoasp22.f:946-948), which _resolve_engine_settings writes for it.
@@ -794,9 +816,10 @@ class OASP(OASES):
             A value given is written as given in every case, and must be a
             power of two (oasp.tex:129 ``NT = 2^M``); a notice says when
             its bins are coarser than a requested spacing. It fixes the
-            TIME_SERIES record, so with ``output_duration`` unset the run
-            does not size the record to the arrivals
-            (:meth:`_record_is_pinned_by_a_knob`).
+            TIME_SERIES record, so the run does not size the record to the
+            arrivals, and a TIME_SERIES call that also passes
+            ``output_duration=`` is refused naming both
+            (:meth:`_record_knob`).
         freq_min : float, optional
             Lower edge of the OASP broadband sweep (Hz), at least 0 and
             below ``freq_max`` when that is pinned. ``None`` (default) is
@@ -947,13 +970,26 @@ class OASP(OASES):
                      else _OASP_DEFAULT_OPTIONS),
             self.options, source, 'unoasp22.f:946-948')
 
-    def _record_is_pinned_by_a_knob(self) -> bool:
-        """A pinned ``n_time_samples`` fixes the TIME_SERIES record: OASP's
-        bins are ``DLFREQ = 1/(DT·NX)`` apart (``unoasp22.f:237``) with DT
-        at the band's Nyquist (:func:`_oasp_sweep`), so the trace spans
-        ``NX·DT`` whatever record is asked for, and the run does not size
-        the record to the arrivals."""
-        return self.n_time_samples is not None
+    def _check_time_series_request(self, call) -> None:
+        """Stage 2 of a TIME_SERIES call: the base's pulse checks, and
+        ``output_duration=`` refused beside a pinned ``n_time_samples``,
+        which fixes the record (:meth:`_record_knob`): the two would state
+        one record (:func:`~uacpy.models._band.refuse_a_record_stated_twice`)."""
+        super()._check_time_series_request(call)
+        output_duration = call.kwargs['output_duration']
+        if self.n_time_samples is not None and output_duration is not None:
+            refuse_a_record_stated_twice(
+                self.model_name, output_duration,
+                f"OASP(n_time_samples={self.n_time_samples})")
+
+    def _record_knob(self) -> Optional[str]:
+        """``'n_time_samples'`` when it is pinned, which fixes the
+        TIME_SERIES record: OASP's bins are ``DLFREQ = 1/(DT·NX)`` apart
+        (``unoasp22.f:237``) with DT at the band's Nyquist
+        (:func:`_oasp_sweep`), so the trace spans ``NX·DT`` whatever record
+        is asked for, and the run does not size the record to the
+        arrivals; else ``None``."""
+        return 'n_time_samples' if self.n_time_samples is not None else None
 
     def _requested_frequencies(self, mode, source, frequencies, time):
         """The frequencies (Hz) a call asks OASP for, which its sweep is
@@ -1070,8 +1106,10 @@ class OASP(OASES):
         # variable dim.
         pressure = oasp_trf_pressure(raw, 'OASP', deck.with_suffix('.trf'))
         if settings.run_mode in BAND_MODES:
-            _warn_if_trf_grid_replaced_request(engine.requested_frequencies,
-                                               raw['freq'])
+            _warn_if_trf_grid_replaced_request(
+                engine.requested_frequencies, raw['freq'],
+                time_series=(settings.run_mode == RunMode.TIME_SERIES
+                             or self._trace_synthesised_by_owner))
             result = Field(
                 data=pressure,
                 coords={
@@ -1094,9 +1132,7 @@ class OASP(OASES):
             if settings.time is not None:
                 result = finish_broadband(
                     self.model_name, result, settings,
-                    record_knob=('n_time_samples'
-                                 if self._record_is_pinned_by_a_knob()
-                                 else None))
+                    record_knob=self._record_knob(), own_ladder=True)
         else:
             # COHERENT_TL: the bin at the source frequency, as complex
             # narrowband pressure on (n_depth, n_range). Users get TL via

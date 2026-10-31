@@ -15,11 +15,11 @@ import numpy as np
 
 from uacpy.core._repr import axis, build, extent
 from uacpy.core.exceptions import ConfigurationError
-from uacpy.core.constants import NO_ENERGY_DB
+from uacpy.core.constants import DEFAULT_SOUND_SPEED, NO_ENERGY_DB
 from uacpy.core.deck_limits import DECK_RANGE_RESOLUTION
 from uacpy.core._validate import (
     normalize_axis, real_scalar_or_none, require_non_negative,
-    require_real_array, require_strictly_increasing,
+    require_real_array, require_strictly_increasing, require_whole_index,
 )
 from uacpy.core._carrier import DeepCopyMixin, RevalidateOnAssignMixin
 from uacpy.core._export import CarrierExport
@@ -82,6 +82,18 @@ def _reject_label_absorbing_axis(axis, label, name, *, who):
             remediation=f"Pass a {name} near the axis span [{span_low:g}, "
                         f"{span_high:g}]; past either end the edge sample is "
                         f"the nearest.")
+
+
+def quarter_wavelength(frequency: float) -> float:
+    """The quarter wavelength (m) at ``frequency`` (Hz), at the nominal
+    :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`: the spacing under
+    which the samples of a coherent field are interpolated faithfully, on
+    depth as on range (the vertical wavenumber never exceeds the total
+    one). uacpy guidance, from the biases measured past it
+    (:meth:`uacpy.Field.resample_to`'s check); one rule for every
+    interpolation of a coherent field between its samples, a RAM run's
+    decimated output depths included."""
+    return DEFAULT_SOUND_SPEED / (4.0 * float(frequency))
 
 
 def coarse_axes(axes, limit: float, *, inclusive: bool = False):
@@ -486,17 +498,17 @@ class _RangeProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     def isel(self, *, range):
         """Value at integer index ``range`` — the positional counterpart of
         :meth:`at`."""
-        idx = np.asarray(range)
+        idx = require_whole_index(range, f"{type(self).__name__}.isel",
+                                  'range')
         v = self._values
         n = v.size
-        if idx.ndim == 0:
-            i = int(idx)
-            if not -n <= i < n:
+        if np.ndim(idx) == 0:
+            if not -n <= idx < n:
                 raise IndexError(
-                    f"{type(self).__name__}.isel: range index {i} out of "
+                    f"{type(self).__name__}.isel: range index {idx} out of "
                     f"range for {n} point(s)")
-        out = v[idx.astype(int)]
-        return float(out) if idx.ndim == 0 else out
+        out = v[idx]
+        return float(out) if np.ndim(idx) == 0 else out
 
     def _query(self, range, method, who):
         return _query_profile(self.ranges, self._values, range, method,

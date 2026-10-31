@@ -78,7 +78,7 @@ MODEL_PROVENANCE: Dict[str, ModelProvenance] = {
         authors='Michael B. Porter (HLS Research)',
         license='GPL-3.0-or-later',
         citation='M. B. Porter, "The KRAKEN Normal Mode Program", '
-                 'SACLANTCEN SM-245 (1991); Acoustics Toolbox.',
+                 'SACLANT Undersea Research Centre (2001); Acoustics Toolbox.',
         url='http://oalib.hlsresearch.com/AcousticsToolbox/',
         commercial_use=True,      # GPL permits commercial use (copyleft applies)
         redistributable=True,
@@ -91,7 +91,7 @@ MODEL_PROVENANCE: Dict[str, ModelProvenance] = {
              'La Jolla, CA (2011); Acoustics Toolbox.'),
             ('Kraken',
              'M. B. Porter, "The KRAKEN Normal Mode Program", '
-             'SACLANTCEN SM-245 (1991); Acoustics Toolbox.'),
+             'SACLANT Undersea Research Centre (2001); Acoustics Toolbox.'),
             ('SPARC',
              'M. B. Porter, "The time-marched fast-field program (FFP) for '
              'modeling acoustic pulse propagation", J. Acoust. Soc. Am. 87, '

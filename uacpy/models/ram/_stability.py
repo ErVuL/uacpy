@@ -272,8 +272,10 @@ def warn_if_rams_step_unstable(env, fc, dr, *, notices=None, knobs):
 def warn_if_rams_band_step_unstable(env, grids, *, sizing_frequency,
                                     notices=None, knobs):
     """One notice for a rams band whose one ``dr`` the stability rule
-    predicts to diverge at some of its bins: the bins, the worst one's
-    growth against its leak, and the step that holds at every one of them.
+    predicts to diverge at some of its bins: the bins, the worst
+    step-limited one's growth against its leak and the step that holds at
+    every step-limited bin, and the rotation remedy of the bins no step
+    holds (rotation-limited).
 
     The band marches the same step at every bin, the caller's ``dr`` or
     the automatic one sized at ``sizing_frequency``; the notice says which,
@@ -293,21 +295,25 @@ def warn_if_rams_band_step_unstable(env, grids, *, sizing_frequency,
     step = (f"the pinned dr={dr_text}" if knobs.dr is not None
             else f"the automatic band step dr={dr_text}, sized at "
                  f"{sizing_frequency:.4g} Hz,")
-    worst_grid, worst = max(unstable, key=lambda u: u[1]['margin'].excess)
-    m = worst['margin']
     text = (f"RAM:rams: {step} is predicted to diverge at "
             f"{len(unstable)} of {len(grids)} bins "
             f"({min(freqs):.1f}-{max(freqs):.1f} Hz).")
-    holding = [s['dr'] for _, s in unstable if s['dr'] is not None]
-    if holding:
+    # The bins a smaller step holds; the others are rotation-limited.
+    step_limited = [(g, s) for g, s in unstable if s['dr'] is not None]
+    if step_limited:
+        worst_grid, worst = max(step_limited,
+                                key=lambda u: u[1]['margin'].excess)
+        m = worst['margin']
+        every = ("every step-limited bin" if len(step_limited) < len(unstable)
+                 else "every one of them")
         text += (f" At f={worst_grid.frequency:.1f} Hz its rotated "
                  f"Crank-Nicolson step amplifies the steepest propagating "
                  f"components (grazing {m.grazing_deg:.0f}°) at "
                  f"{m.growth:.2e} Np/m against the {m.leak:.2e} Np/m this "
                  f"seabed leaks them at, inside the rule's "
                  f"{RAMS_STABILITY_SAFETY:g}× safety margin; dr <= "
-                 f"{min(holding):.4g} m holds at every one of them: pass "
-                 f"dr= at or below it.")
+                 f"{min(s['dr'] for _, s in step_limited):.4g} m holds at "
+                 f"{every}: pass dr= at or below it.")
     rotation_limited = [(g, s) for g, s in unstable if s['dr'] is None]
     if rotation_limited:
         g, s = rotation_limited[0]

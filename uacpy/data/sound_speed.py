@@ -43,7 +43,6 @@ from uacpy.core.acoustics.seawater import (
     depth_to_pressure_dbar, sound_speed_at_depth,
 )
 from uacpy.core._export import ExportRecord
-from uacpy.core._provenance import dedupe_provenance
 from uacpy.core.environment import SoundSpeedProfile
 from uacpy.data import _cache
 from uacpy.core.geo import (
@@ -548,24 +547,9 @@ def _assemble_range_dependent(columns, ranges) -> SoundSpeedProfile:
     # seafloor-extension samples included), and np.interp across the gaps
     # re-flattens what the extension just fixed — measured -11 to -31 m/s.
     # The union reproduces every column exactly (residual 0.0 across 68 real
-    # transects).
-    stacked = SoundSpeedProfile.from_casts(
-        ranges, [np.column_stack([col.depths, col.sound_speed[:, 0]])
-                 for col in columns])
-    # Union the columns' provenance through the carriers' own aggregator, as
-    # ``Bottom``, ``Surface`` and ``Environment`` do: one record per column
-    # read, each stamped with its column's range, so every column's offset
-    # survives the assembly.
-    sources = dedupe_provenance(columns, ranges=ranges)
-    # One formula for the assembled field only if every column agrees on it;
-    # a mixed stack has none, and the extension then falls back to the default
-    # rather than picking an arbitrary column's equation.
-    formulas = {getattr(c, 'formula', None) for c in columns}
-    formula = formulas.pop() if len(formulas) == 1 else None
-    return SoundSpeedProfile(depths=stacked.depths,
-                             sound_speed=stacked.sound_speed,
-                             ranges=stacked.ranges, kind='measured',
-                             data_sources=sources, formula=formula)
+    # transects). from_casts also carries every column's provenance, stamped
+    # with its range, and the formula the columns share.
+    return SoundSpeedProfile.from_casts(ranges, columns)
 
 
 def _woa_provenance(lat, lon, lat_idx, lon_idx, resolution, date, month, *,
@@ -666,6 +650,8 @@ def _fetch_ts_profile_backend(
                          who=who, max_distance_km=max_distance_km))
 
 
+@one_provenance_notice(subject="the column's data",
+                       record="the result's .provenance")
 def fetch_ts_profile(
     point: Coordinate,
     *,
@@ -1346,9 +1332,10 @@ def extend_ssp_below_data(ssp, depth_max: float,
         provenance_fallback(
             f"sound-speed profile ends at {last:.0f} m but the seafloor is at "
             f"{depth_max:.0f} m; extrapolated the last {span:.0f} m along the "
-            f"profile's deep gradient to {new_row[0]:.1f} m/s. Analysed T/S "
-            f"products are shallower than bathymetry over much of the deep "
-            f"ocean — supply a measured profile if the deep column matters.")
+            f"profile's deep gradient to {new_row[0]:.1f} m/s — supply a "
+            f"measured profile (ssp=) or a nearby point if the deep column "
+            f"matters. Analysed T/S products are shallower than bathymetry "
+            f"over much of the deep ocean.")
 
     return type(ssp)(
         depths=np.append(depths, depth_max),
@@ -1450,6 +1437,8 @@ def _blend_cast_onto_column(cast, column, *, verbose=False):
         formula=cast.formula)
 
 
+@one_provenance_notice(subject="the profile's data",
+                       record='uacpy.data.citations(ssp)')
 def deepen_with_climatology(
     ssp,
     point: Coordinate,
@@ -1548,7 +1537,7 @@ def deepen_with_climatology(
             f"deepens one cast.",
             remediation="Deepen each column on its own point and stack them "
                         "with SoundSpeedProfile.from_casts(ranges, "
-                        "[c.to_pairs() for c in columns]).")
+                        "columns).")
     # Source ids match in any case, as on every other fetcher.
     if not isinstance(source, str) or source.lower() not in WOA_SOURCES:
         raise ConfigurationError(

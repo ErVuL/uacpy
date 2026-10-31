@@ -87,7 +87,7 @@ import numpy as np
 
 from uacpy.core.constants import (DEFAULT_SOUND_SPEED,
                                   DEFAULT_WATER_DENSITY)
-from uacpy.core.exceptions import ConfigurationError, ValidityWarning
+from uacpy.core.exceptions import ConfigurationError, FallbackWarning
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core._validate import canonical_choice
 
@@ -326,7 +326,9 @@ GRAIN_SIZE_MODEL_RANGES = {
 
 
 def hamilton_attenuation(phi: float) -> float:
-    """Hamilton (1972) attenuation constant ``k_p`` versus mean grain size.
+    """Hamilton (1972) attenuation constant ``k_p`` versus mean grain size,
+    ϕ held at 0 and 9.5 outside the regressions' range (no warning here:
+    the grain-size conversions that call it report the hold).
 
     ``α(dB/m) = k_p · f(kHz)``. The four regressions are the Fig. 3 caption of
     Hamilton, "Compressional-wave attenuation in marine sediments", Geophysics
@@ -513,7 +515,7 @@ def grain_size_from_density(
     Returns
     -------
     float
-        Mean grain size (ϕ); the fit's nearer end, with a ``ValidityWarning``,
+        Mean grain size (ϕ); the fit's nearer end, with a ``FallbackWarning``,
         for a density it cannot represent.
     """
     hamilton_fit = canonical_choice(hamilton_fit, tuple(GRAIN_SIZE_ENVIRONMENTS),
@@ -559,7 +561,7 @@ def grain_size_from_density(
             f"ϕ={held:g} end rather than one that reproduces ρ"
             + (f"; {_names_and(elsewhere)} covers this density"
                if elsewhere else "") + ".",
-            ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP,
+            FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
         return held
     return float(phi)
@@ -799,7 +801,7 @@ def grain_size_to_geoacoustics(
         Mean grain size on the Wentworth ϕ scale: one value, or an array of
         any shape (a grain-size map, the samples of a survey), each element
         converted as one value is. An array's substitutions are reported in
-        one ``ValidityWarning`` that names the ϕ values affected, grouped by
+        one ``FallbackWarning`` that names the ϕ values affected, grouped by
         what was substituted.
     model : {'hamilton', 'apl-uw'}, optional
         ``'hamilton'`` (default) — Hamilton & Bachman (1982) / Hamilton (1972).
@@ -829,7 +831,7 @@ def grain_size_to_geoacoustics(
         reproduce the Acoustics-Toolbox ``'G'`` bottom's absolute numbers.
 
     **Each returned quantity is reported against its own source.** A
-    ``ValidityWarning`` names the quantities whose source does not hold data at
+    ``FallbackWarning`` names the quantities whose source does not hold data at
     ``grain_size_phi``, together with the ϕ whose value they carry instead —
     because a held endpoint is indistinguishable from an interpolated value
     once returned, and because the answer differs *between quantities of one
@@ -912,7 +914,7 @@ def grain_size_to_geoacoustics(
         who='grain_size_to_geoacoustics')
     if report:
         warnings.warn(f"grain_size_to_geoacoustics: {report}.",
-                      ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP)
+                      FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
     return result
 
 

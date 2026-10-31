@@ -209,7 +209,7 @@ seabed the same way:
 |---|---|---|
 | Layered bottom | ✅ | any number of layers, written verbatim |
 | Elastic media (shear) | ✅ | **the reason this model exists** |
-| Rough surface / bottom (`sigma`) | ✅ | both interfaces; `OASR` also takes an explicit per-interface `interface_roughness` |
+| Rough surface / bottom (`sigma`) | ✅ | both interfaces; `OASR` also takes an explicit per-interface `interface_roughness`; `OASSP` scatters from one rough seabed interface and refuses a rough sea surface |
 | Range-dependent bathymetry | ❌ | collapsed to `max` depth |
 | Range-dependent SSP | ❌ | collapsed |
 | Range-dependent bottom | ❌ | collapsed to the median column |
@@ -410,11 +410,18 @@ t0 = t[len(t) // 2]
 pulse = (np.sin(2 * np.pi * 100.0 * (t - t0))
          * np.exp(-((t - t0) ** 2) / (2 * 0.012 ** 2)))
 
-ts = OASP(n_time_samples=512).run(
+ts = OASP().run(
     env, source, receiver, run_mode=RunMode.TIME_SERIES,
     source_waveform=pulse, sample_rate=sample_rate, output_duration=1.2)
 ts.at(depth=90.0).plot()
 ```
+
+OASP synthesises the trace on its own power-of-two frequency ladder
+(`DLFREQ = 1/(DT·NX)`, `unoasp22.f:237`), whose record is the smallest
+`NX·DT` that reaches the requested spacing: 1449 samples, 1.81 s here, for the
+1.2 s asked. The trace's `time` axis holds it, and two `FallbackWarning`s say
+so: one that the ladder's 149 bins replace the 99 the band asks for, one that
+the record is not the 1.2 s asked.
 
 ![OASP pulse gather](figures/oases_oasp_gather.png)
 
@@ -583,7 +590,10 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 **Shared by all six** — `executable`, `options`, `work_dir`, `cleanup`,
 `timeout`, `verbose`, `use_tmpfs`, `collapse`. `timeout` is the wall-clock
 limit (s) of each binary launch, 600 by default (uacpy guidance), positive and
-finite or `None` for no limit.
+finite or `None` for no limit. `verbose=True` prints uacpy's own stage lines
+(the deck it writes, the binary it launches); the binary's own output is
+captured when it exits, not streamed, so a long run shows no progress of its
+own until then.
 
 `options` is the raw OASES option line. On `OAST` and `OASR` it *replaces* the
 derived line, so passing it alongside a typed flag that would have contributed
@@ -619,7 +629,7 @@ noticed as unused.
 
 | Name | Default | Meaning |
 |---|---|---|
-| `n_time_samples` | `None` | FFT length, a power of two (`oasp.tex:129`: NT = 2^M; any other count is refused). `None`: 4096 for the default sweep (uacpy guidance: the manual's worked decks use 2048, `oasp.tex:583`, and 1024, `oasp.tex:773`); for a requested band (`frequencies=`, a TIME_SERIES pulse, COHERENT_TL's source frequency) the smallest power of two whose bins are as fine as the requested spacing. A value set is written as given on every sweep; when its bins are coarser than the requested spacing, a `NumericsWarning` names the count that reaches it. A value set fixes the TIME_SERIES record (`NX·DT`, bins `DLFREQ = 1/(DT·NX)`, `unoasp22.f:237`): with `output_duration` unset the run does not estimate the record from the inputs, and `run_settings.time.output_duration` stays `None`. |
+| `n_time_samples` | `None` | FFT length, a power of two (`oasp.tex:129`: NT = 2^M; any other count is refused). `None`: 4096 for the default sweep (uacpy guidance: the manual's worked decks use 2048, `oasp.tex:583`, and 1024, `oasp.tex:773`); for a requested band (`frequencies=`, a TIME_SERIES pulse, COHERENT_TL's source frequency) the smallest power of two whose bins are as fine as the requested spacing. A value set is written as given on every sweep; when its bins are coarser than the requested spacing, a `NumericsWarning` names the count that reaches it. A value set fixes the TIME_SERIES record (`NX·DT`, bins `DLFREQ = 1/(DT·NX)`, `unoasp22.f:237`), so a TIME_SERIES call that also passes `output_duration=` is refused naming both (on OASSP its own or its mean field's value); with `output_duration` unset the run does not estimate the record from the inputs, `run_settings.time.output_duration` stays `None`, and the notice of the grid the pulse implies states no record of its own (the trace's `time` axis holds the one `n_time_samples` fixes). |
 | `freq_min`, `freq_max` | `None`, `None` | Sweep edges (Hz); `None` derives `0` and `2.5 × fc`. A pinned edge that differs from a band the call names (`run(frequencies=)`, a multi-frequency `Source`) is refused, naming both; beside a band the run derives (a `TIME_SERIES` pulse, `COHERENT_TL`'s source frequency) it gets a notice that it is not used. `0` and `2.5 × FRC` are the manual's worked OASP deck (FRC 5 Hz at `oasp.tex:572`, `0.0 12.5` at `oasp.tex:583`). |
 | `fc` | `None` | Pulse carrier; defaults to the midpoint of the run's frequency band (a single frequency is its own centre). The manual's FRC, "Center frequency of source" (`oasp.tex:84`); OASP only records it (`oasp.tex:278-280`), uacpy derives `freq_max` from it. |
 | `integrand_plot_step` | `None` | `INTF`, the integrand-plot decimation (`unoasp22.f:591`); does **not** thin the `.trf`. `None` writes 0, the manual's worked deck (`oasp.tex:582`; `:772` writes 1): no integrand plots and none of the `.plp`/`.plt` plot files a value > 0 turns on (`unoasp22.f:173`). A whole number ≥ 0. |

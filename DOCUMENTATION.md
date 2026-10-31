@@ -191,6 +191,7 @@ returns, and the left column is the one to reach for first.
 | Detection range | `sonar.detection_ranges_field(se)` on a signal-excess `Field` (a float for a cut, one per depth for a map); `sonar.detection_ranges(ranges, signal_excess_dB=se)` on arrays | — |
 | Read a `.shd` file | `io.read_shd_file(path)` → `Field` | `io.read_shd_bin` / `read_shd_asc`, which return the raw file record |
 | Compare models on a plot | `plot.compare(fields)` overlays 1-D cuts; `plot.compare_models(fields)` draws 2-D maps side by side | — |
+| Use the numbers elsewhere (numpy, xarray, pandas, NetCDF) | `field.data` with `field.coords` on its axes; `field.to_xarray()` (a labelled `DataArray`, whose `.to_series()` / `.to_dataframe()` give pandas: a TL table is `field.to_dB().to_xarray().to_dataframe(name='TL_dB')`), `field.to_netcdf(path)` (a coherent TL run's field is complex pressure; a TL map for a catalogue is `field.to_dB().to_netcdf(path, global_attrs={'title': …})`), `field.to_dict()` for `np.savez`; every result type answers the same calls ([results guide](docs/guide/results.md#one-export-protocol)) | `field.dB` / `.values()`, bare arrays with no coordinates or units |
 | Beamform a field | `acoustic_signal.beamform_field(p, x, angles_deg, f)` → a `BeamformedField`, beam power with `.plot()` | its `.snr_dB(source_level_dB, noise_level_dB)`, the SNR per look of a sonar budget |
 | Matched-field processing | `sonar.bartlett(R, replicas)` / `sonar.mvdr(R, replicas)` | `acoustic_signal.bartlett` / `mvdr(R, weights)`, the same estimators over rows of element weights; a star import of both packages rebinds one pair |
 
@@ -251,7 +252,7 @@ override of one.
 | `compute_arrivals` | `ARRIVALS` | `Arrivals`: delay, amplitude and phase of each path at each receiver | Bellhop | — |
 | `compute_modes` | `MODES` | `Modes`: wavenumbers `k` and depth eigenfunctions `phi` | Kraken | takes no `receiver` |
 | `compute_reflection` | `REFLECTION` | `ReflectionCoefficient`: the plane-wave seabed reflection table | Bounce, OASR | — |
-| `compute_time_series` | `TIME_SERIES` | `Field` of real p(t) on a `time` axis | Bellhop, Kraken, OASP, OASSP, RAM, SPARC, Scooter | `source_waveform=` (the source pulse as pressure at 1 m, Pa, so the trace is in Pa), `sample_rate=`, `output_duration=` (record length; on the IFFT engines — Kraken, Scooter, RAM, OASP, OASSP — one period of a circular record; unset, the run is made once on a record estimated from the inputs, 3 times (uacpy guidance) the shortest record that, placed as the synthesis places it, runs from before `r_min/c_max` (JKPS §8.2.1.3, eq. 8.15) to `r_max/c_min` plus the pulse (one run on it held the response in 58 of 63 measured cases, and steep-angle multiples at short range can outlast it); the record used is `run_settings.time.output_duration`; a trace still ringing at its end, a record ending before the slowest arrival or a receiver range span longer than the record gives one warning that the later response folded onto it, naming a longer `output_duration=`), `t_start=` (first sample, s after emission; `None` = a tenth of the record (or `4/bandwidth`, whichever is longer) before the estimated earliest arrival on the IFFT engines, a tenth of the pulse before it on Bellhop's arrival reception; a value overrides it on every engine but SPARC, which warns and ignores it because its record starts at emission), `frequencies=` |
+| `compute_time_series` | `TIME_SERIES` | `Field` of real p(t) on a `time` axis | Bellhop, Kraken, OASP, OASSP, RAM, SPARC, Scooter | `source_waveform=` (the source pulse as pressure at 1 m, Pa, so the trace is in Pa), `sample_rate=`, `output_duration=` (record length; on the IFFT engines — Kraken, Scooter, RAM, OASP, OASSP — one period of a circular record; unset, the run is made once on a record estimated from the inputs, 3 times (uacpy guidance) the shortest record that, placed as the synthesis places it, runs from before `r_min/c_max` (JKPS §8.2.1.3, eq. 8.15) to `r_max/c_min` plus the pulse (one run on it held the response in 58 of 63 measured cases, and steep-angle multiples at short range can outlast it); `run_settings.time.output_duration` states the record asked for or estimated and the trace's `time` axis holds the record synthesised — on OASP and OASSP their own power-of-two frequency ladder's 1/Δf, on Kraken, Scooter and RAM the 1/Δf of a pulse band of fewer than 9 bins subdivided to 9, with a `FallbackWarning` when the two differ; beside a band the call names (`frequencies=`, a multi-frequency `Source`, RAM's `record_duration`), which fixes the record at its 1/Δf, a value is refused, naming both; a trace still ringing at its end, a record ending before the slowest arrival or a receiver range span longer than the record gives one warning that the later response folded onto it, naming a longer `output_duration=`), `t_start=` (first sample, s after emission; `None` = a tenth of the record (or `4/bandwidth`, whichever is longer) before the estimated earliest arrival on the IFFT engines, a tenth of the pulse before it on Bellhop's arrival reception; a value overrides it on every engine but SPARC, which warns and ignores it because its record starts at emission), `frequencies=` |
 | `compute_transfer_function` | `BROADBAND` | `Field` of complex H(f) on a `frequency` axis | Bellhop, Kraken, OASP, OASSP, RAM, Scooter | `frequencies=` |
 | `compute_covariance` | `COVARIANCE` | `Covariance`: the hydrophone cross-spectral matrix C(f, i, j) | OASN (noise field), OASS (reverberant field) | — |
 | `compute_replicas` | `REPLICA` | `Replicas`: the field at the array per candidate source position | OASN | — |
@@ -354,7 +355,7 @@ keep the inputs/outputs around — and to chain models that read each
 other's files:
 
 ```python
-model = uacpy.Bellhop(work_dir='./run_out', cleanup=False)
+model = uacpy.Bellhop(work_dir='./run_out')       # a pinned work_dir is kept
 ```
 
 `cleanup` defaults to `True` only when uacpy owns the directory (i.e.
@@ -416,8 +417,9 @@ formatter your application installed first is kept
 
 Models are quiet by default, printing only warnings and errors. Pass
 `verbose=True` (or `'info'`) to see progress, `verbose='debug'` for
-subprocess command lines and grid-resolution choices. Status goes through
-`uacpy._log` (never `print`); user-facing notices use `warnings.warn`.
+subprocess command lines and grid-resolution choices. Status lines are printed
+tagged `[UTC time] [LEVEL] [source]`, INFO and DEBUG on stdout, WARN and ERROR on
+stderr; user-facing notices use `warnings.warn`.
 
 Each model instance owns its own scratch directory, so independent
 instances are safe to run concurrently — use `uacpy.run_parallel` to fan
@@ -442,7 +444,7 @@ nothing about which solver runs over it. Build it once, reuse it everywhere.
 ```text
 Environment(bathymetry, ssp, altimetry, bottom, surface, absorption,
             *, name, location, transect, date, water_density,
-            extra_data_sources)
+            extra_data_sources, metadata)
 ```
 
 All arguments except `bathymetry` are optional. Each is a small typed carrier
@@ -563,6 +565,11 @@ SoundSpeedProfile.from_munk(depth_max=5000)                  # canonical Munk
 SoundSpeedProfile.from_temperature_salinity(depths, temperature, salinity)  # from T/S
 ```
 
+`from_temperature_salinity` converts with one of four sound-speed equations,
+`formula='teos10'` (the default), `'unesco'`, `'delgrosso'` or `'mackenzie'`; the
+[utilities guide](docs/guide/utilities.md#sound-speed) compares them and gives
+each as an array function (`sound_speed_teos10`, …).
+
 A **range-dependent** (2-D) profile carries a `sound_speed[n_depth, n_range]` matrix
 plus a `ranges` axis (metres). The depth axis is shared across ranges:
 
@@ -579,9 +586,12 @@ env = Environment(bathymetry=200, ssp=ssp)
 
 Casts measured on their own depth grids — a 60 m shelf cast beside an 800 m
 slope cast, or a raw down/up cast with repeated depths — go through
-`from_casts`: each cast is sorted, repeated depths are averaged, and all are
-interpolated onto the union of their depths, a short cast holding its deepest
-value:
+`from_casts`: each cast — `(depth, c)` rows, or a one-column
+`SoundSpeedProfile` such as `from_temperature_salinity` builds from a CTD
+cast — is sorted, repeated depths are averaged, and all are interpolated onto
+the union of their depths, a short cast holding its deepest value; a profile
+cast's `data_sources` (stamped with its range) and the `formula` the casts
+share carry over to the stacked profile:
 
 ```python
 ssp = SoundSpeedProfile.from_casts(
@@ -1142,7 +1152,8 @@ half-space, the half-space weighted by the deepest layer's thickness: 1 m of
 1500 m/s mud over 5250 m/s basalt collapses to 3375 m/s), `surface`
 (`r0`/`rmax`/`mean`/`median`), `altimetry` (`drop`, on the engines that cannot
 read a sea-surface shape — Kraken, Scooter, SPARC, Bounce, OASES; Bellhop and
-RAM's `ramsurf` read altimetry natively), `elastic` (`fluid`/`vacuum`).
+RAM's `ramsurf` read altimetry natively; the flat surface left is 0 m, the
+profile samples above it left out), `elastic` (`fluid`/`vacuum`).
 
 Warn versus raise: an unknown key or an invalid method raises
 `ConfigurationError` at construction, not deep inside a writer at `run()`
@@ -1532,7 +1543,10 @@ iterate `results`.
 Workers
 that own their scratch dir (`cleanup=True`, the default) drop on-disk artifacts —
 pin a unique `work_dir` per job with `cleanup=False` to keep them. Example 50
-runs a frequency sweep this way.
+runs a frequency sweep through a pool, one RAM `Job` per frequency, because
+each frequency gets its own PE grid there; one `BROADBAND` RAM run marches
+every frequency on one grid, its range step sized at the band's top
+frequency ([ram.md §6](docs/models/ram.md)).
 
 ## 8. Results
 
@@ -1562,6 +1576,27 @@ holds), `result.run_settings` (every setting the run resolved), the source's
 of ids for a result derived from several models; kept through a NetCDF save),
 the `result.components` it was built from,
 and a `result.metadata` dict of what no setting states.
+
+Every result also records where, when and from which data the environment of
+its run was, under the `Environment`'s own names, types and checks:
+`result.location` (`(lat, lon)`), `result.transect` (`((lat, lon), (lat,
+lon))`), `result.date` (a `datetime.date`) and `result.data_sources` (the
+environment's `DataProvenance` records), read-only. `model.run` stamps them in
+one place for every engine — every slab of a `ResultStack` and every component
+included — and a result derived from one keeps them; one built from several
+(`stack_fields`, `tl_difference`, a `ResultStack`) keeps each of the first
+three only when all hold the same (else `None`; the location then the
+midpoint of a transect they share) and every `data_sources` record, each
+once, as do the `ModeDispersion`, `ExcitationPattern` and `FieldStatistics`
+records computed from results. A result built by hand, read by an engine-output reader or computed by
+`uacpy.analytic` holds `None` / `()`. `to_dict`, npz, `to_xarray`, `to_netcdf` (netCDF4 and
+h5netcdf) and `to_dataframe` (in `df.attrs`) carry them, and a NetCDF file also
+states the site and date as ACDD 1.3 global attributes (`geospatial_lat_min` /
+`_max`, `geospatial_lon_min` / `_max` with their units, `time_coverage_start`,
+`Conventions='ACDD-1.3'`) for any NetCDF reader, beside your own
+(`to_netcdf(path, global_attrs={'title': …})`, read back in
+`metadata['global_attrs']`); a result's figure credits its own `data_sources`
+([results guide §8](docs/guide/results.md)).
 
 A result carries its own identity and provenance — never the carriers it was run
 against. The `Environment`, `Source` and `Receiver` stay yours to keep, and the
@@ -1648,6 +1683,7 @@ Field.from_dict(field.to_dict())           # round-trip the raw (data, coords) p
 da = field.to_xarray()                     # labelled xarray.DataArray (extra: uacpy[xarray])
 Field.from_xarray(da)                      # and back: coords, pinned, kind/unit, identity
 field.to_netcdf('field.nc')                # NetCDF; complex data as real/imag parts
+field.to_netcdf('field.nc', global_attrs={'title': 'Site A'})  # + your global attributes
 field.view('level')                        # any plotted view by name, read-only
 stack.to_netcdf('rays.nc')                 # a ResultStack: one NetCDF group per slab
 Arrivals.from_dict(arr.to_dict())          # arrivals as plain per-arrival columns
@@ -2068,7 +2104,7 @@ km, and `read_ssp_2d` hands its `ranges` back in metres.
 | AT field / rays / arrivals | `read_shd_file` (`read_shd_bin`, `read_shd_asc`), `read_ray_file`, `read_arr_file` | — |
 | AT modes | `read_modes` (`.mod` or `.moa` → `Modes`) | `write_fieldflp` |
 | AT env (`.env`) | `read_env` (→ Environment, Source, Receiver, options), `read_prt`, `read_flp` | `write_bellhop_env_file`, `write_kraken_env_file`, `write_scooter_env_file`, `write_sparc_env_file`, `write_bounce_input_file`, `write_multi_profile_env` |
-| AT env building blocks (`uacpy.io.oalib_writer`; staging in `uacpy.io.refl_io`) | — | `write_header`, `write_ssp_section`, `write_layer_sections`, `write_bottom_section`, `writable_layers`, `write_source_depths`, `write_receiver_depths`, `write_receiver_ranges`, `write_phase_speed_and_rmax`, `write_absorption_block`, `write_fg_params`, `write_bio_layers`, `write_broadband_freqs`, `resolve_ssp_interp`, `resolve_ssp_topopt` |
+| AT env building blocks, for contributors: module path only, not on `uacpy.io` ([io guide](docs/guide/io.md), *The deck blocks, for contributors*) (`uacpy.io.oalib_writer`; staging in `uacpy.io.refl_io`) | — | `write_header`, `write_ssp_section`, `write_layer_sections`, `write_bottom_section`, `writable_layers`, `write_source_depths`, `write_receiver_depths`, `write_receiver_ranges`, `write_phase_speed_and_rmax`, `write_absorption_block`, `write_fg_params`, `write_bio_layers`, `write_broadband_freqs`, `resolve_ssp_interp`, `resolve_ssp_topopt` |
 | Boundaries (`.bty`/`.ati`/`.ssp`/`.brc`/`.trc`/`.irc`/`.sbp`) | `read_bathymetry`, `read_altimetry`, `read_ssp_2d`, `read_reflection_coefficient` (returns a `ReflectionCoefficient`), `read_source_beam_pattern` (→ `BeamPatternTable`: `angles_deg`, `levels_dB`); the BELLHOP3D grid `read_boundary_3d` (→ `Boundary3dFile`: `x`, `y`, `depths`) | `write_bty_file`, `write_bty_long_format`, `write_ati_file`, `write_ssp`, `write_reflection_coefficient`, `write_source_beam_pattern`; staging in `uacpy.io.refl_io`: `stage_reflection_file`, `stage_source_beam_pattern`, `dedupe_reflection_file` |
 | Scooter / SPARC (`.grn`, `.rts`, `STSFIL`) | `read_grn_file` (→ `GreensFunction`: `to_field`, `to_transfer_function`, `snapshot_to_field`, `snapshot_to_time_field`, `wavenumbers`), `read_rts_file` (one frequency's pressure from it: `uacpy.models.sparc.rts_to_pressure`) | `write_sparc_source_time_series` |
 | OASES (`.dat`, `.trf`, `.rhs`) | `read_oast_tl` (→ a list of TL `Field`s, one per frequency), `read_oasp_trf` (→ a pressure `Field`), `read_oasr_reflection_coefficients` (→ `ReflectionCoefficient`), `read_oasn_covariance` (→ `Covariance`), `read_oasn_replicas` (→ `Replicas`), `read_oases_rhs_header` | `write_oast_input`, `write_oasp_input`, `write_oasr_input`, `write_oasn_input`, `write_oass_input`, `write_oassp_input` |
@@ -2277,7 +2313,7 @@ modules.
 | Active / pulse compression | `matched_filter`, `pulse_compression`, `processing_gain_dB`, `ambiguity_function` (→ `AmbiguityResult`) |
 | Time-frequency | `spectrogram` (the short-time PSD), `stft` (the complex short-time transform on the same segments), `inverse_stft` (the record an `STFTResult` of `stft(..., detrend=False)` came from, over the span its segments cover), `analytic_signal`, `envelope`, `instantaneous_frequency`, `wigner_ville`, `cwt`, `inverse_cwt`, `cepstrum`, `complex_cepstrum`, `inverse_complex_cepstrum` (→ `SpectrogramResult`/`STFTResult`/`WignerVilleResult`/`CWTResult` with its `times`/`Cepstrum` with its `quefrencies`/`ComplexCepstrum` with its `.quefrencies`); `axis=` names the time axis of a multichannel record on the analytic-signal family, `cwt` and `cepstrum` |
 | Constant-Q (Brown 1991) | `constant_q_transform`, `constant_q_spectrogram`, and `constant_q` / `probabilistic_constant_q` (→ `CQTResult`/`SpectralEstimate`/`CQSpectrogramResult`/`ProbabilisticSpectralEstimate`) |
-| Gather transforms | `fk_transform`, `taup_transform`, `radon_transform`, `inverse_fk`, `adjoint_taup`, `adjoint_radon` (→ `FKResult`/`TauPResult`/`RadonResult`). `FKResult.scaling` says whether `power` is a calibrated density per Hz·rad/m (`scaling='density'`, the default) or the raw unnormalised `\|FK\|²` (`scaling='raw'`), and `plot_fk` labels the panel from it; `radon_transform` scans the curved (parabolic, hyperbolic) moveouts, the linear one being `taup_transform`'s; `axis=` names the time axis of a `(nx, nt)` gather; each inverse or adjoint takes its forward result whole (`adjoint_taup(r)`, a filtered panel as `r._replace(panel=…)`), whose geometry rides on it |
+| Gather transforms | `fk_transform`, `taup_transform`, `radon_transform`, `inverse_fk`, `adjoint_taup`, `adjoint_radon` (→ `FKResult`/`TauPResult`/`RadonResult`). `FKResult.scaling` says whether `power` is a calibrated density per Hz·rad/m (`scaling='density'`, the default) or the raw unnormalised `\|FK\|²` (`scaling='raw'`), and `plot_fk` labels the panel from it; `FKResult.complex_input` says whether the gather was complex, so `inverse_fk` gives a complex gather back complex and a real one real; `radon_transform` scans the curved (parabolic, hyperbolic) moveouts, the linear one being `taup_transform`'s; `axis=` names the time axis of a `(nx, nt)` gather; each inverse or adjoint takes its forward result whole (`adjoint_taup(r)`, a filtered panel as `r._replace(panel=…)`), whose geometry rides on it |
 | System ID / channel | `frf_welch`, `etfe`, `periodic_etfe`, `lsfir` (→ `FRFResult`), `FRF` (one of them configured), `impulse_response`, `channel_response` (a `ChannelResponse`, `.plot()`), `impulse_response_from_transfer_function`, `transfer_function_from_impulse_response`, `synthesize_time_series` (a waveform through `H(f)` on its `1/Δf` record at exactly `sample_rate`, density convention; `t_start` required), `simulate_reception`, `apply_impulse_response` (a waveform through sampled taps, linear FFT overlap-add), `apply_impulse_response_blocks` (the same over a signal in blocks, `O(block + M)` memory), `fractional_delay_taps` |
 | Channel statistics (arrays) | `arrival_transfer_function`, `received_amplitudes`, `remove_delay`, `spectral_centroid`, `synthesis_band`, `broadband_loss`, `truncate_response`, `rms_delay_spread`, `energy_support`, `coherence_bandwidth`, `COHERENCE_BANDWIDTH_FACTORS`, `channel_regime`, `ChannelRegime`, `uniform_frequency_step`, `tone_phasor`, `waveform_spectrum_at`, `simulate_arrival_reception`, `simulate_arrival_grid`, `arrival_grid_transfer_function`, `arrival_impulse_response`, `arrival_grid_impulse_response`, `delayandsum` |
 | Modal acoustics (arrays) | `acoustics.modal_attenuation`, `acoustics.mode_shapes_at`, `acoustics.modal_field`, `acoustics.modal_phase_speeds`, `acoustics.modal_grazing_angles_deg`, `acoustics.modal_excitation`, `acoustics.medium_density_at` |
@@ -2589,7 +2625,11 @@ name with no suffix is in metres, seconds, Hz, m/s or radians (`ranges`,
 names in their stated units: density in g/cm³ and attenuation in dB per
 wavelength (`density`, `water_density`, `attenuation`), latitude and longitude
 in degrees (`lat`, `lon`, `latitude`), temperature in °C and salinity in PSU
-(`temperature`, `salinity`). Constants follow the same rule
+(`temperature`, `salinity`). Latitude and longitude are WGS84 decimal degrees
+north and east, a longitude in either sign convention within one wrap
+(`Environment.location`, `result.location`, the ACDD `geospatial_*`
+attributes a NetCDF file writes, in [-180, 180)); a `date` is a UTC calendar
+date (`datetime.date`, `Environment.date`, `result.date`). Constants follow the same rule
 (`DEFAULT_WATER_DENSITY`, `EARTH_RADIUS`, `DEFAULT_RUN_TIMEOUT`, but
 `EARTH_RADIUS_KM`). `TestNoPublicNameCarriesAnSIUnitSuffix` in
 `tests/test_architecture.py` holds every public parameter, attribute and
@@ -2686,7 +2726,12 @@ metadata keys the method reads, a coupling that arithmetic needs none of.
 ### Geometry & coordinate system
 
 - **Depth `z` is positive down** from the sea surface (`z = 0`); **altimetry is
-  positive up** (surface elevation above the mean).
+  positive up** (surface elevation above the mean). A negative `depth=` (a z-up
+  coordinate) is refused by the `sound_speed_*` formulas and
+  `from_temperature_salinity`; a sound-speed profile may start above 0 m only
+  when it also runs below it (an Acoustics Toolbox deck's first SSP depth is
+  its top boundary, `misc/sspMod.f90:355`) — one whose samples all sit at or
+  above 0 m is refused.
 - Range `r` is horizontal distance **from the source** (`r = 0` at the source);
   range-dependent carriers (`Bathymetry`/`ssp`/`Bottom`) index their `ranges`
   axis from the source too.
@@ -2829,7 +2874,8 @@ metadata keys the method reads, a coupling that arithmetic needs none of.
   scheme* is a model knob (`Model(interp_ssp=...)`).
 - Out-of-range positional indexing (`.isel`) raises `IndexError`; invalid
   configuration raises the typed `core.exceptions` hierarchy.
-- Status logging goes through `uacpy._log.log_message` (never `print`);
+- Status lines are printed tagged `[UTC time] [LEVEL] [source]` (INFO and
+  DEBUG on stdout, WARN and ERROR on stderr, gated by `verbose=`);
   user-facing notices go through `warnings.warn` (a custom formatter is
   installed at import).
 
@@ -2997,7 +3043,7 @@ Passed at call time, not construction — the fixed no-`**kwargs` signature (§4
 | `frequencies` | Hz | `None` | Explicit frequency vector for `BROADBAND` / `TIME_SERIES`, overriding `source.frequencies` for the call, and refused like a `Source`'s own frequencies (positive, finite, each value once). On a single-frequency run mode it raises `ConfigurationError`, since the frequency comes from the `Source`; OASP is the exception, its solver always runs a frequency sweep and the keyword pins it. `run_mode=None` runs `BROADBAND` when the vector is multi-element, on every engine with a `BROADBAND` mode. |
 | `source_waveform` | array | `None` | Source pressure pulse for `TIME_SERIES` synthesis. |
 | `sample_rate` | Hz | `None` | Sample rate of `source_waveform`, and of the returned trace on every engine: Bellhop places each arrival on its samples, and Kraken, Scooter, RAM and OASP sum their band at `t_start + n/sample_rate` exactly (`sample_rate/Δf` samples a record, the next whole number above it when that is not whole). |
-| `output_duration` | s | `None` | Time-series record length. `None` on the IFFT engines (Kraken, Scooter, RAM, OASP, OASSP): the run is made once on 3 times (uacpy guidance) the shortest record that holds the arrivals the inputs bound, from before `r_min/c_max` (JKPS §8.2.1.3, eq. 8.15) to `r_max/c_min` plus the pulse: one run on it held the response in 58 of 63 measured cases, and where it is short the fold warning names a longer `output_duration=`; the record used is `run_settings.time.output_duration`; a band (`frequencies=`, a multi-frequency source) or RAM's `record_duration` names the record instead. SPARC, whose record opens at emission, takes 3 times the record from emission to `r_max/c_min` plus the pulse as its `time_max`. A value is the record. |
+| `output_duration` | s | `None` | Time-series record length. `None` on the IFFT engines (Kraken, Scooter, RAM, OASP, OASSP): the run is made once on 3 times (uacpy guidance) the shortest record that holds the arrivals the inputs bound, from before `r_min/c_max` (JKPS §8.2.1.3, eq. 8.15) to `r_max/c_min` plus the pulse: one run on it held the response in 58 of 63 measured cases, and where it is short the fold warning names a longer `output_duration=`; `run_settings.time.output_duration` states that record, or the value asked for, and the trace's `time` axis holds the record synthesised. A band (`frequencies=`, a multi-frequency source) sets the record to its 1/Δf and RAM's `record_duration` names it, so a value beside either is refused, naming both. The trace's `time` axis is 1/Δf of the grid it is synthesised from, with a `FallbackWarning` when that differs from the record stated: OASP and OASSP synthesise their own power-of-two frequency ladder (`DLFREQ = 1/(DT·NX)`), and on Kraken, Scooter and RAM a pulse band of fewer than 9 bins on the record is subdivided to 9 so it resolves an arrival (a 0.1 s record of a 0.1 s pulse sampled at 400 Hz becomes 0.135 s). SPARC, whose record opens at emission, takes 3 times the record from emission to `r_max/c_min` plus the pulse as its `time_max`. Otherwise a value is the record. |
 | `t_start` | s | `None` | Time of the record's first sample, after emission, on every engine that can place its record (Bellhop, Kraken, Scooter, RAM, OASP, OASSP; SPARC's always starts at emission and warns). `None` opens it just before the estimated earliest arrival (a tenth of the record or `4/bandwidth`, whichever is longer, on the IFFT engines; a tenth of the pulse on Bellhop); a value replaces that placement. |
 
 ### Source / Receiver
@@ -3100,14 +3146,14 @@ with a warning naming the value it dropped.
 | `rmax_factor` | factor | `None` | RMax multiplier on the receiver max range; `None` → `RMax = r + 1.2 × c_fast × time_max`. SPARC synthesises range inline as a direct `deltak` sum (`sparc.f90:595,622`), periodic with period `2π/dk ≈ RMax` (`sparc.f90:116`) and folded mirrored, so receiver `r` sees the replica from `RMax − r`; the default keeps it out of the record — Jensen et al.'s criterion (Sect. 8.3.2) applied to that fold, `1.2` uacpy's measured margin (`4 × r` on a window of 2.5 travel times). |
 | `freq_min` | Hz | `None` | Pulse-band lower edge; `None` → the span of `run(frequencies=)`, else the band of a marched waveform, else `0` for a canned pulse (its spectral support starts at 0 Hz, `tslib/cans.f90`). |
 | `freq_max` | Hz | `None` | Pulse-band upper edge; `None` → as `freq_min`, and for a canned pulse on `f = source.frequencies[0]` the top of the support `tslib/cans.f90` states for its shape: `3f` for the default `'P'` ("support [0, 3F]"), `2f` `'R'`, `2.5f` `'A'`, `3f` `'N'`, and `3f` for a shape stated unbounded (uacpy guidance, the toolbox's SPARC decks). |
-| `window_sound_speed` | m/s | `None` | Reference speed for the travel-time window when `run(output_duration=)` is not given (the record end `time_max` is then the shared estimate from the inputs: 3 (uacpy guidance) × the travel time to the farthest receiver at this speed plus the pulse; the manual gives no window, and Jensen et al. §8.2.1.3 size it from the slowest modal group speed); `None` → the slowest speed in `env.ssp` (uacpy guidance), 1500 m/s only when the profile carries no usable speed. |
+| `window_sound_speed` | m/s | `None` | Reference speed for the travel-time window when `run(output_duration=)` is not given (the record end `time_max` is then the shared estimate from the inputs: 3 (uacpy guidance) × (the travel time to the farthest receiver at this speed plus the pulse); the manual gives no window, and Jensen et al. §8.2.1.3 size it from the slowest modal group speed); `None` → the slowest speed in `env.ssp` (uacpy guidance), 1500 m/s only when the profile carries no usable speed. |
 
 ### RAM parameters
 
 | Parameter | Unit | Default | Meaning |
 |---|---|---|---|
 | `backend` | — | `None` | RAM-family backend: `'mpirams'`/`'ramgeo'`/`'rams'`/`'ramsurf'`; `None` auto-dispatches by what each code can represent (uacpy guidance; `ramgeo1.5.f:3-4`, `ramsurf1.5.f:3-11`). |
-| `dr` | m | `None` | Range step; `None` → Lytaev optimiser (Lytaev 2023 §4.1; the RAM guide — Collins' *User's Guide for RAM Versions 1.0 and 1.0p*, `ram.pdf` below — asks for convergence tests rather than a value, `ram.pdf` p.8). |
+| `dr` | m | `None` | Range step; `None` → Lytaev optimiser (Lytaev 2023 §4.1; the RAM guide — Collins' *User's Guide for RAM Versions 1.0 and 1.0p*, `ram.pdf`, vendored at `uacpy/third_party/mpiramS/doc/ram.pdf` — asks for convergence tests rather than a value, `ram.pdf` p.8). |
 | `dz` | m | `None` | Depth step; `None` → Lytaev optimiser, floored at `λ/15` (the Acoustics Toolbox RAM writers' step), refined for the trapped modes, with the shallowest seafloor placed `SEAFLOOR_CELL_OFFSET` (a quarter cell) below a node on the fluid backends. |
 | `zmax` | m | `None` | PE domain depth; `None` = seafloor + sediment stack + a pad of real seabed (the depth the bottom field reaches over the track) + absorbing layer. |
 | `n_pade` | count | `8` | Number of Padé coefficients (2–10); 8 is Collins' sample deck, Lytaev's `[7/8]` and the Acoustics Toolbox RAM writer's order. |
@@ -3115,7 +3161,7 @@ with a warning naming the value it dropped.
 | `stability_range` | m | `None` | Range past which the stability terms are switched off; `None` keeps them at every range (mpiramS writes the max output range, the Collins codes 0 → `2 × rmax`), the RAM guide's default (`ram.pdf` p.7). |
 | `q_factor` | — | `None` | `fc / half-bandwidth`: the sweep spans `fc ± fc/q_factor`. `None` is resolved from the source: a single frequency with `record_duration` also unset → the default band (128 bins over `fc·(1 ± 0.25)`, as every broadband engine), `1e6` (one bin) for an explicit `run(frequencies=[fc])`; a single frequency with `T` pinned → `4.0`, the default band's half-width; a multi-frequency source → the array's own half-width, `fc / ((n//2 + ½)·Δf)`. |
 | `record_duration` | s | `None` | Time-window width, `Δf = 1/record_duration`. `None` is resolved alongside `q_factor`: a single frequency with `Q` also unset → the default band's spacing (`1.0` for an explicit `run(frequencies=[fc])`); a single frequency with `Q` pinned → `127/(fc·0.5)`, the default band's spacing; a multi-frequency source → `1/Δf` from the array's spacing. |
-| `depth_decimation` | factor | `1` | Output depth-decimation factor; `1` = none, as Collins' sample deck (`ram.pdf` p.12-13). |
+| `depth_decimation` | factor | `1` | Output depth-decimation factor; `1` = none, as Collins' sample deck (`ram.pdf` p.12-13). The receivers are interpolated between the kept depths: past a quarter wavelength apart at the band's top (the rule `Field.resample_to` checks, uacpy guidance) a `NumericsWarning` names the largest faithful factor. |
 | `earth_curvature` | — | `False` | Apply the flat-earth (Earth-curvature) transformation; off so RAM matches the other engines' flat Earth, on for long-range work (beyond ~56 km, Etter §5.5.2); uacpy guidance. |
 | `absorber_width_wavelengths` | λ | `20.0` | Absorbing-layer width below the seafloor (in wavelengths); uacpy guidance, measured on lossless seabeds — far thicker than the RAM guide's "lower few wavelengths" (`ram.pdf` p.7). |
 | `absorber_attenuation` | dB/λ | `None` | Attenuation at the absorbing-layer floor (ramped from the sediment's). `None` = 10, the floor of Collins' sample ramp (`ram.pdf` p.12), raised to the seabed's own where higher so the ramp never decreases (`ram.pdf` p.7); a set value is written as given, with a notice when it is below the seabed half-space's. |
@@ -3287,6 +3333,10 @@ refused; for the record, its file↔component order is the source's
 down-going shear, `trfuc` up-going compressional, `trfus` up-going shear),
 verified through `KERDEC` — `oassp.tex:185-189` has `ds` and `uc` swapped.
 Option `'b'` (bistatic) needs an undocumented third input file. The scattering
-interface must be a **bottom** interface: the water-layer records carry no
-nine-token form, so a rough sea surface cannot be the scatterer (the same limit
-as OASS).
+interface must be one **bottom** interface: the mean field writes one `.rhs`
+record per rough interface per wavenumber, the sea surface's first
+(`oaseun31.f:2306-2310`), and `oassp2` reads one record per wavenumber with no
+interface filter, taking its scattering interface from the first
+(`unoassp30.f:549`), so a rough sea surface is refused. OASS filters the
+records by its deck's interface (`oassun26.f:360-362`) and takes a rough sea
+surface.

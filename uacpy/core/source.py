@@ -2,6 +2,8 @@
 Source class for defining acoustic sources in underwater environments
 """
 
+import numbers
+
 import numpy as np
 from pathlib import Path
 from typing import TYPE_CHECKING, Union, List, Optional
@@ -222,7 +224,9 @@ class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
             )
 
         require_non_negative(
-            self.depths, "source depths", hint="metres, positive down from surface")
+            self.depths, "source depths",
+            hint="metres, positive down from surface",
+            sign_hint="pass -z for a z-up axis")
         # Strictly increasing, matching Receiver — outputs are indexed by source
         # depth, so a defined order keeps result rows unambiguous across models.
         require_strictly_increasing(self.depths, "source depths",
@@ -313,6 +317,16 @@ class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         if weights is None:
             return np.ones(n, dtype=np.complex128)
         scalar = np.ndim(weights) == 0
+        # A weight is a number: a bool would cast to 1 or 0, and text to a
+        # bare ValueError, as the carriers' real fields refuse both.
+        given = np.asarray(weights, dtype=object).ravel()
+        if not all(isinstance(w, numbers.Number)
+                   and not isinstance(w, (bool, np.bool_)) for w in given):
+            raise ConfigurationError(
+                f"Source weights must be numbers (real or complex); got "
+                f"{weights!r}.",
+                remediation="Pass one complex (or real) weight, or one per "
+                            "source depth.")
         arr = np.atleast_1d(np.asarray(weights, dtype=np.complex128))
         if arr.ndim != 1:
             raise ConfigurationError(

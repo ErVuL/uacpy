@@ -11,6 +11,7 @@ import numpy as np
 
 from uacpy.models._band import (
     ARRIVALS_RECORD_FACTOR, ESTIMATED_RECORD_ORIGIN, BandResolution,
+    refuse_a_record_stated_twice,
 )
 from uacpy.models._knobs import boolean_knob, whole_count
 from uacpy.models._spec import ModelSpec
@@ -505,11 +506,15 @@ def _require_single_rough_interface(env) -> None:
             f"with no interface filter, so the run scatters from the "
             f"water record's empty roughness spectrum and dies on "
             f"interleaved records",
-            ['OASS (its binary filters .rhs records by the deck '
-             'interface, so it handles a rough surface alongside a '
-             'rough bottom)',
-             'a smooth surface (env.surface.roughness <= 1e-5 m) with '
-             'the roughness on the seabed'],
+            ['OASS, for the reverberation or the covariance off a rough '
+             'sea surface (its binary filters .rhs records by the deck '
+             'interface, so it handles a rough surface alongside a rough '
+             'bottom); it gives no time series',
+             'for a pulse over a rough sea surface, a realised surface as '
+             'env.altimetry (Altimetry.from_sea_state(...)) on Bellhop or '
+             'RAM, both of which run RunMode.TIME_SERIES',
+             'a smooth surface (env.surface.roughness <= 1e-5 m) with the '
+             'roughness on the seabed, a different scatterer'],
             alternatives_label='configurations',
         )
     if not rough_bottoms:
@@ -843,7 +848,8 @@ class OASSP(_ScatteringPostProcessor):
         naming both; beside the band a TIME_SERIES waveform derives, the run
         says it is not used. A pinned ``n_time_samples``, here or on the
         ``mean_field``, fixes the TIME_SERIES record, so the run does not
-        size it to the arrivals (:meth:`_record_is_pinned_by_a_knob`).
+        size it to the arrivals, and a TIME_SERIES call that also passes
+        ``output_duration=`` is refused naming both (:meth:`_record_knob`).
     options : str, optional
         Raw OASSP option string, exclusive with the typed flags above.
         ``None`` derives the letters.
@@ -1140,23 +1146,39 @@ class OASSP(_ScatteringPostProcessor):
             'unoassp30.f:959-961')
         _require_single_rough_interface(env)
 
-    def _record_knob(self):
-        """The knob that fixes the TIME_SERIES record, for the fold
-        warning's remedy: this model's ``n_time_samples``, else the supplied
-        mean field's; ``None`` when neither pins it."""
+    def _check_time_series_request(self, call) -> None:
+        """Stage 2 of a TIME_SERIES call: the base's pulse checks, and
+        ``output_duration=`` refused beside a pinned ``n_time_samples``,
+        this model's or the supplied mean field's, which fixes the record
+        (:meth:`_record_knob`): the two would state one record
+        (:func:`~uacpy.models._band.refuse_a_record_stated_twice`)."""
+        super()._check_time_series_request(call)
+        output_duration = call.kwargs['output_duration']
+        if output_duration is None:
+            return
+        if self.n_time_samples is not None:
+            setting = f"OASSP(n_time_samples={self.n_time_samples})"
+        elif (self.mean_field is not None
+                and self.mean_field._record_knob() is not None):
+            setting = (f"the mean field's "
+                       f"OASP(n_time_samples={self.mean_field.n_time_samples})")
+        else:
+            return
+        refuse_a_record_stated_twice(self.model_name, output_duration,
+                                     setting)
+
+    def _record_knob(self) -> Optional[str]:
+        """The knob that fixes the TIME_SERIES record, as the notices name
+        it: the mean field owns the FFT grid, so its pinned NX fixes the
+        record (:meth:`OASP._record_knob`) — this model's
+        ``n_time_samples``, else the supplied mean field's; ``None`` when
+        neither pins it."""
         if self.n_time_samples is not None:
             return 'n_time_samples'
-        if self._record_is_pinned_by_a_knob():
+        if (self.mean_field is not None
+                and self.mean_field._record_knob() is not None):
             return "the mean field's n_time_samples"
         return None
-
-    def _record_is_pinned_by_a_knob(self) -> bool:
-        """The mean field owns the FFT grid, so its pinned NX fixes the
-        TIME_SERIES record (:meth:`OASP._record_is_pinned_by_a_knob`): this
-        model's ``n_time_samples``, or the supplied ``mean_field``'s."""
-        return (self.n_time_samples is not None
-                or (self.mean_field is not None
-                    and self.mean_field._record_is_pinned_by_a_knob()))
 
     def _requested_frequencies(self, mode, source, frequencies, time):
         """The frequencies (Hz) the call asks the mean field for — which
@@ -1236,7 +1258,7 @@ class OASSP(_ScatteringPostProcessor):
                 integration_offset=self.integration_offset,
                 env=env, source=source, receiver=receiver,
                 shorter_record=_shorter_record(
-                    self._record_is_pinned_by_a_knob(), settings))
+                    self._record_knob() is not None, settings))
 
         mean_settings, engine = resolve()
         if (self.mean_field is None and self.c_low is None
@@ -1260,8 +1282,15 @@ class OASSP(_ScatteringPostProcessor):
     def _producer_for(self, settings) -> 'OASP':
         """The mean-field producer for a call with ``settings``: its band
         set by the call when the call carries one
-        (:meth:`_build_mean_field`)."""
-        return self._build_mean_field(settings.frequencies is not None)
+        (:meth:`_build_mean_field`). It runs BROADBAND whatever this run's
+        mode; on a TIME_SERIES run it is told that this run's trace is
+        synthesised from its ladder, so its band notice speaks of the trace
+        (``OASP._trace_synthesised_by_owner``) — on a supplied producer's
+        copy too."""
+        producer = self._build_mean_field(settings.frequencies is not None)
+        producer._trace_synthesised_by_owner = (
+            settings.run_mode == RunMode.TIME_SERIES)
+        return producer
 
     def _mean_field_source(self, source):
         """The Source the producer runs on (:func:`_mean_field_source`)."""
@@ -1378,7 +1407,7 @@ class OASSP(_ScatteringPostProcessor):
         if settings.time is not None:
             result = finish_broadband(
                 self.model_name, result, settings,
-                record_knob=self._record_knob())
+                record_knob=self._record_knob(), own_ladder=True)
         attach_output_paths(
             result, inputs.work_dir, deck[1].stem,
             primary_files=(('trf_file', '.trf'),),

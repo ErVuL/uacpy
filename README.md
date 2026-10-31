@@ -572,7 +572,7 @@ modified sources live in
 
 Michael B. Porter --- http://oalib.hlsresearch.com/AcousticsToolbox/
 - Porter, *The BELLHOP Manual and User's Guide*, 2011
-- Porter, *The KRAKEN Normal Mode Program*, SACLANTCEN SM-245, 1991
+- Porter, *The KRAKEN Normal Mode Program*, SACLANT Undersea Research Centre, 2001
 
 ### bellhopcxx / bellhopcuda
 

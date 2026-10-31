@@ -85,7 +85,9 @@ class TestReverberation:
 
     def test_a_no_energy_cell_keeps_the_marker(self):
         """A 600 dB TL cell (no energy) reads the -600 dB level marker, as
-        the echo level does, not SL - 1200 + S + cell."""
+        the echo level does, not SL - 1200 + S + cell — on the boundary and
+        the volume levels alike."""
+        from uacpy.core.acoustics.levels import no_energy_mask
         from uacpy.core.constants import NO_ENERGY_DB
         r = np.array([1000.0, 2000.0])
         tl = np.array([60.0, NO_ENERGY_DB])
@@ -94,6 +96,14 @@ class TestReverberation:
             horizontal_beamwidth=0.1, sound_speed=1500.0, tl_dB=tl)
         assert rl[1] == -NO_ENERGY_DB
         assert rl[0] == pytest.approx(98.751, abs=0.01)
+        rv = sonar.volume_reverberation(
+            r, 220.0, -70.0, pulse_length=0.1, solid_angle_beamwidth=0.1,
+            sound_speed=1500.0, tl_dB=tl)
+        assert no_energy_mask(rv).tolist() == [False, True]
+        assert rv[1] == -NO_ENERGY_DB
+        assert rv[0] == pytest.approx(sonar.volume_reverberation(
+            r[:1], 220.0, -70.0, pulse_length=0.1, solid_angle_beamwidth=0.1,
+            sound_speed=1500.0, tl_dB=tl[:1])[0])
 
     def test_tl_dB_callable_matches_precomputed(self):
         # tl_dB accepts a callable r -> TL(r); the equation evaluates it on
@@ -3245,7 +3255,9 @@ class TestBottomParameters:
             seabed, water_sound_speed=1480.0, water_density=1.03)
 
     def test_grain_size_outside_the_fit_is_clamped_with_a_warning(self):
-        with pytest.warns(UserWarning, match='-1 <= Mz <= 9'):
+        """The clamp substitutes the nearer end: a FallbackWarning."""
+        from uacpy.core.exceptions import FallbackWarning
+        with pytest.warns(FallbackWarning, match='-1 <= Mz <= 9'):
             p = BottomParameters.from_grain_size(12.0)
         assert p == BottomParameters.from_grain_size(9.0)
 

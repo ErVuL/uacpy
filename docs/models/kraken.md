@@ -139,6 +139,7 @@ nonsense.
 | Layered bottom | ✅ | meshed as extra media — modes continue into the sediment |
 | Elastic media (shear) | ✅ | auto-selects `krakenc`; a forced `backend='kraken'` runs it too, computing the trapped, shear-lossless part only, with a `ValidityWarning` ([below](#real-or-complex-arithmetic-kraken-vs-krakenc)) |
 | Rough surface / bottom (`sigma`) | ✅ | |
+| Roughness past the scatter approximation | ✅ | run as given; `misc/ReadEnvironmentMod.f90:93-94` writes "The roughness parameter exceeds the region of validity for the scatter approximation" to the `.prt` when `((25 f/1500) σ)² > 1`, past σ = 60/f m |
 | Tabulated sea-surface reflection | ✅ | `env.surface = Surface(nodes=[BoundaryProperties(acoustic_type='file', reflection_file='top.trc')])`, staged as `<root>.trc` (`misc/RefCoef.f90:64-76`), auto-selects `krakenc`; its roughness is dropped with a warning (the scatter term is zero on a tabulated top) |
 | Source beam pattern | ✅ | staged as an `.sbp` |
 | Range-dependent bottom | ✅ | each profile block carries the seabed column at its own range, layers included (every block is a full environment, `kraken.f90:42-46`); the `MODES` path takes the track median (the package default, as every engine) unless `collapse=` sets `'bottom_range'` |
@@ -887,7 +888,8 @@ up to 130 dB quieter at 26 Hz.
   `compute_modes` returns every mode the binary kept, logs how many lie above
   the seabed speed at `verbose='info'`, and its repr counts the trapped ones.
 - *An empty sum.* Where inverse iteration does not converge the binary
-  zeroes the eigenvector and keeps the root (`krakenc.f90:708-711`); its
+  zeroes the eigenvector and keeps the root (`kraken.f90:665-668`,
+  `krakenc.f90:708-711`); its
   `.prt` warning is passed on as an `IOWarning`, with the mode number the
   binary writes beside it and a note that the mode adds nothing. `field.exe`'s sum of such a
   mode is zero, which the field holds as written; a sum with no level above

@@ -22,7 +22,7 @@ from uacpy.core.acoustics import no_energy_mask, power_to_dB
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core._validate import (
     _MAX_CHANNELS_GUESSED, refuse_non_finite_samples, require_finite_signal,
-    require_positive_finite_scalar,
+    require_non_negative, require_positive_finite_scalar,
 )
 from uacpy.acoustic_signal._windows import (
     _DEFAULT_NPERSEG, _welch_noverlap, _welch_nperseg,
@@ -1233,7 +1233,8 @@ def spectral_centroid(frequencies, weights, *, axis=-1):
         Frequencies (Hz), 1-D.
     weights : array_like
         A non-negative weight per frequency (e.g. an energy spectrum) along
-        ``axis``; every other axis is a channel with its own centroid.
+        ``axis``; every other axis is a channel with its own centroid. A
+        negative or non-finite weight is refused.
     axis : int, optional
         The frequency axis of ``weights``. Default ``-1``.
 
@@ -1245,6 +1246,8 @@ def spectral_centroid(frequencies, weights, *, axis=-1):
     """
     band = np.atleast_1d(np.asarray(frequencies, dtype=float))
     w = np.atleast_1d(np.asarray(weights, dtype=float))
+    require_non_negative(w, "spectral_centroid: weights",
+                         hint="one finite, non-negative weight per frequency")
     try:
         w = np.moveaxis(w, int(axis), -1)
     except (np.exceptions.AxisError, TypeError, ValueError) as exc:
@@ -1480,6 +1483,16 @@ def probabilistic_welch(
     recording reads as a distribution rather than as one averaged line. The
     defaults — 1 s segments overlapping 50 %, 1 dB level bins over 0-150 dB,
     and :func:`welch`'s 8192-sample ``nperseg`` — are uacpy guidance.
+
+    ``mean_dB`` is the mean of the segments' dB levels, which on noise sits
+    below the power mean :func:`welch` returns: a segment's estimate is the
+    average of ``L`` looks, each exponentially distributed, so it is
+    gamma-distributed with shape ``L`` (Abraham, *Underwater Acoustic Signal
+    Processing*, 2019, §7.3.6 and §9.3.2), whose mean dB level is
+    ``(10/ln10)·(ψ(L) − ln L)`` from the dB of its mean — the full
+    ``10·γ/ln10`` = 2.51 dB for one look, as at the defaults for any
+    ``sample_rate`` up to 8192 Hz (measured on white noise: 2.49 dB at
+    8 kHz, 0.23 dB at 48 kHz with ten looks).
 
     Parameters
     ----------

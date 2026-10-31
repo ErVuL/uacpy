@@ -30,7 +30,8 @@ from uacpy.visualization.style import (cmap_for_field, reversed_cmap,
                                       DETECTED_COLOR)
 from uacpy.visualization.plots.signal import _draw_frf_pair
 from uacpy.visualization.plots._credits import _draw_result_credit
-from uacpy.visualization.plots._figure import (_axes_pair, _colorbar_extend,
+from uacpy.visualization.plots._figure import (_axes_colorbar, _axes_pair,
+                                               _colorbar_extend,
                                                fig_ax, _grid_colorbar,
                                                _grid_figure, invert_yaxis_once,
                                                _label_shared_x_outer,
@@ -302,6 +303,14 @@ def _draw_field(field, ax=None, *, who, env=None, source=None, receiver=None,
         field = _drop_singleton_axes(
             field, keep_cross_section=(env is not None or source is not None
                                        or receiver is not None))
+    else:
+        # A run's length-1 axes (one receiver depth) leave the (offset,
+        # time) panel the stacked view draws; a 2-D field keeps both axes,
+        # so one trace still draws.
+        for axis in [a for a in field.coords
+                     if a != 'time' and field.coords[a].size == 1]:
+            if len(field.coords) > 2:
+                field = field.isel(**{axis: 0})
 
     if value is None:
         value = _default_value(field)
@@ -318,8 +327,10 @@ def _draw_field(field, ax=None, *, who, env=None, source=None, receiver=None,
         if n_axes != 2 or 'time' not in axes_present:
             raise ConfigurationError(
                 f"{who}(stacked=True): requires a 2-D field with a "
-                f"'time' axis; got coords {axes_present}."
-            )
+                f"'time' axis; got coords {axes_present}.",
+                remediation="Take one value of the other axes first, e.g. "
+                            "field.at(depth=...), so (offset, time) "
+                            "remains.")
         branch = 'stacked'
     elif n_axes == 1:
         branch = 'line'
@@ -491,6 +502,13 @@ def _plot_field_stacked(
 #: decimal, and take the spacing rule of :func:`_stack_tick_labels`.
 _STACK_LABEL_MAX_DECIMALS = 4
 
+#: Most decimals the spacing rule of :func:`_stack_tick_labels` writes to
+#: tell neighbouring labels apart (uacpy guidance). It separates labels
+#: rather than reading a value back exactly, so it may go past
+#: :data:`_STACK_LABEL_MAX_DECIMALS`. Traces closer than a millionth of the
+#: axis unit share a label.
+_STACK_LABEL_MAX_SPACING_DECIMALS = 6
+
 
 def _stack_tick_labels(values):
     """Tick labels of a stacked-trace axis, all with one number of decimals:
@@ -509,7 +527,8 @@ def _stack_tick_labels(values):
     decimals = (max(0, int(np.ceil(-np.log10(gaps.min()))))
                 if gaps.size else 0)
     labels = [f"{v:.{decimals}f}" for v in values]
-    while len(set(labels)) < len(labels) and decimals < 6:
+    while (len(set(labels)) < len(labels)
+           and decimals < _STACK_LABEL_MAX_SPACING_DECIMALS):
         decimals += 1
         labels = [f"{v:.{decimals}f}" for v in values]
     return labels
@@ -978,9 +997,8 @@ def _plot_field_2d(
                    fmt=_CONTOUR_FMT.get(value, '%g'), linewidth=1.5,
                    unit=_CONTOUR_UNIT.get(value, ''), alpha=0.8)
     if show_colorbar:
-        fig.colorbar(im, ax=ax, label=value_label,
-                     fraction=0.046, pad=0.02,
-                     extend=_colorbar_extend(Z, im.get_clim()))
+        _axes_colorbar(fig, im, ax=ax, label=value_label,
+                            extend=_colorbar_extend(Z, im.get_clim()))
     ax.grid(True, alpha=0.3, zorder=0)
     if title is not None:
         ax.set_title(title)
@@ -1608,8 +1626,8 @@ def plot_track_exposure(
     if field.weighting:
         label = f'{field.weighting}-weighted cumulative SEL {unit}'
     if show_colorbar:
-        fig.colorbar(im, ax=ax, label=label, fraction=0.046, pad=0.02,
-                     extend=_colorbar_extend(image, im.get_clim()))
+        _axes_colorbar(fig, im, ax=ax, label=label,
+                            extend=_colorbar_extend(image, im.get_clim()))
     ax.set_xlabel('Along track (km)')
     ax.set_ylabel('Distance from track (km)')
     ax.set_aspect('auto')
@@ -1736,8 +1754,11 @@ def compare(
     title : str, optional
         Axes title. Unset, the coordinates every field is pinned at caption
         the axes as :func:`plot_field` captions one cut (``'Depth = 49 m'``
-        for ``f.at(depth=50.0)`` on a 49 m grid row), and nothing when the
-        fields are pinned differently; ``''`` draws none.
+        for ``f.at(depth=50.0)`` on a 49 m grid row), nothing of them when
+        the fields are pinned differently, then the one frequency and the
+        one source depth every field holds, when no pin names them
+        (``'Depth = 49 m, Frequency = 200 Hz, Source depth = 10 m'``);
+        ``''`` draws none.
     **mpl_kw
         Matplotlib keywords for every line.
     """
@@ -1822,8 +1843,22 @@ def compare(
         # Field.at may have moved off the label asked for, as plot_field
         # captions one cut alone; fields pinned differently share no caption.
         pins = {_pinned_subtitle(f) for f in fields}
-        if len(pins) == 1 and next(iter(pins)):
-            ax.set_title(pins.pop())
+        parts = [pins.pop()] if len(pins) == 1 else []
+        # The identity every field shares, one frequency or one source
+        # depth that no pin names: without it a 200 Hz comparison is
+        # captioned by its cut alone.
+        for name, attr in (('frequency', 'frequencies'),
+                           ('source_depth', 'source_depths')):
+            held = {None if getattr(f, attr, None) is None
+                    else tuple(np.atleast_1d(getattr(f, attr)).tolist())
+                    for f in fields}
+            shared = next(iter(held)) if len(held) == 1 else None
+            if (shared is not None and len(shared) == 1
+                    and not any(name in f.pinned for f in fields)):
+                parts.append(_coordinate_caption(name, shared[0]))
+        caption = ', '.join(p for p in parts if p)
+        if caption:
+            ax.set_title(caption)
     _draw_result_credit(fig, *fields)
     return fig, ax
 
@@ -2416,7 +2451,7 @@ def plot_field_statistics(
             bad=FIELD_SPREAD_EMPTY_COLOR)
         image = axes[1].imshow(np.ma.masked_invalid(rms), cmap=cmap,
                                vmin=0, vmax=limit, interpolation='none')
-        fig.colorbar(image, ax=axes[1], label='RMS difference (dB)')
+        _axes_colorbar(fig, image, ax=axes[1], label='RMS difference (dB)')
         axes[1].set_xticks(range(n))
         axes[1].set_yticks(range(n))
         axes[1].set_xticklabels(names, rotation=45, ha='right')
@@ -2616,7 +2651,7 @@ def _reduce_to_spectrum(field, *, who) -> Field:
 
 @typed_plot_error
 def plot_transfer_function(field, ax=None, *, title=None, label=None,
-                           figsize=(8, 6), dynamic_range_dB=None, **kwargs):
+                           figsize=(8, 6), dynamic_range_dB=None, **mpl_kw):
     """Plot the transfer function ``H(f)`` at one receiver cell as two
     stacked panels: modulus in dB (``20·log10|H|``, top, autoscaled, a null
     drawn on a floor ``dynamic_range_dB`` below the peak) over phase
@@ -2670,7 +2705,7 @@ def plot_transfer_function(field, ax=None, *, title=None, label=None,
         Depth (dB) below the peak ``|H|`` at which the modulus is floored,
         a null drawn on the floor; ``None`` is 120 dB, as on
         :func:`plot_frf`.
-    **kwargs
+    **mpl_kw
         Matplotlib line keywords for both lines.
     """
     who = 'plot_transfer_function'
@@ -2713,7 +2748,7 @@ def plot_transfer_function(field, ax=None, *, title=None, label=None,
         ax_mag, ax_phase, np.asarray(spec.coords['frequency'], dtype=float),
         level, np.asarray(phase).ravel(), value_label=level_label,
         title=_title_or(title, f"{caption} — {pin}" if pin else caption),
-        label=label, who=who, **kwargs)
+        label=label, who=who, **mpl_kw)
     _draw_result_credit(fig, spec)
     return fig, np.array([ax_mag, ax_phase], dtype=object)
 

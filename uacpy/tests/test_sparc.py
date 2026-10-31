@@ -177,13 +177,17 @@ class TestSPARCRefusesAHalfSpaceBottom:
             bathymetry=100.0, ssp=1500.0, bottom=lb,
         )
         sparc = SPARC(verbose=False, work_dir=tmp_path, cleanup=False)
+        # A near receiver and a short record keep the march short: 300 m
+        # and 0.3 s march 876 m (~20 s); the default window at 1 km is a
+        # 2 s record over 4.84 km (~9 min, near the binary's timeout).
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             res = sparc.run(
                 env,
                 Source(depths=50.0, frequencies=200.0),
                 Receiver(depths=np.array([50.0]),
-                         ranges=np.array([1000.0])),
+                         ranges=np.array([300.0])),
+                output_duration=0.3,
             )
         # SPARC's only run mode is TIME_SERIES, so the trailing axis is time.
         assert res.data.ndim >= 2 and res.data.shape[-1] > 1

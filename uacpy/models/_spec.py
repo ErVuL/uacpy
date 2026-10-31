@@ -128,6 +128,16 @@ class EngineTraits:
         record, as the IFFT synthesis reads it. False for SPARC, whose
         ``output_duration`` is the end of its own record (``time_max``) and
         whose STSFIL carries the pulse unpadded.
+    surface_at_first_ssp_depth : bool
+        The engine puts a flat sea surface at the profile's first depth, as
+        Kraken, Scooter and SPARC take their top boundary
+        (``misc/sspMod.f90:355``), Bellhop its
+        (``Bellhop/ReadEnvironmentBell.f90:88``) and OASES its first water
+        record (``oaseun31.f:56-57``), so a profile starting above 0 m is a water
+        column starting there, which the run says
+        (:func:`~uacpy.models._checks.warn_if_the_surface_sits_above_0_m`).
+        False for RAM, whose grid starts at 0 m, and for the reflection
+        engines (BOUNCE, OASR), which march no water column.
     receivers_reach_sediment : bool
         The engine resolves the field THROUGH the sediment layers it is
         given (Kraken, Scooter, SPARC, OASES mesh them as media; RAM marches
@@ -174,6 +184,7 @@ class EngineTraits:
     consumes_single_mode_frequencies: bool = False
     time_series_ignores_frequencies: Optional[str] = None
     pads_pulse_to_output_duration: bool = True
+    surface_at_first_ssp_depth: bool = True
     receivers_reach_sediment: bool = False
     native_multi_depth_modes: frozenset = frozenset()
     python_stacked_modes: frozenset = frozenset()
@@ -182,6 +193,16 @@ class EngineTraits:
     single_frequency_modes: frozenset = _SINGLE_FREQUENCY_MODES
     benign_fortran_fatals: tuple = ()
     prt_line_notes: tuple = ()
+
+    @property
+    def synthesises_by_ifft(self) -> bool:
+        """Whether a TIME_SERIES trace is the inverse FFT of ``H(f)`` on
+        the band: the run reads ``frequencies=``
+        (``time_series_ignores_frequencies`` is ``None``) and zero-pads the
+        pulse to ``output_duration`` (``pads_pulse_to_output_duration``).
+        False for Bellhop's delay-and-sum and SPARC's time march."""
+        return (self.time_series_ignores_frequencies is None
+                and self.pads_pulse_to_output_duration)
 
     def validate(self, model_name: str) -> None:
         """Fail loudly at class-definition time on malformed traits: a mode

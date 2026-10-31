@@ -18,8 +18,6 @@ from uacpy.core.exceptions import ConfigurationError
 from uacpy.visualization.plots.signal import _level_unit
 
 
-
-
 @typed_plot_error
 def plot_wenz(wenz, ax=None, *, show_components=True, title=None, ymin=6,
               ymax=146, figsize=(8, 5), **mpl_kw):
@@ -209,7 +207,7 @@ def plot_source_level(frequencies, level_dB, ax=None, *, scaling='band',
         mpl_kw.setdefault("marker", "o")
     ax.semilogx(f, lv, label=label, **mpl_kw)
     if scaling == 'band':
-        ax.set_xlabel("Band centre (Hz)")
+        ax.set_xlabel("Frequency, band centres (Hz)")
         ax.set_ylabel("Source level (dB re 1 µPa² m²)")
     else:
         ax.set_xlabel("Frequency (Hz)")

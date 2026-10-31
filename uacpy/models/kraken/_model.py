@@ -1406,7 +1406,7 @@ class Kraken(PropagationModel):
             n_mesh = multi_profile_n_mesh(
                 segments, float(source.frequencies[0]),
                 pinned_n_mesh=self.n_mesh)
-            profiles = [seg_env for _range_m, seg_env in segments]
+            profiles = [seg_env for _range, seg_env in segments]
         else:
             # A pinned n_mesh is checked at the deck's freq0 (see
             # :func:`_grid.resolve_modes_launch`).
@@ -1621,23 +1621,23 @@ class Kraken(PropagationModel):
                 NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
     def _note_leaky(self, inputs, frequency, record, *, profile=0,
-                    range_m=0.0, cp=None) -> None:
+                    range=0.0, cp=None) -> None:
         """Record, for :meth:`_warn_leaky`, a profile (0-based, at
-        ``range_m`` m) at ``frequency`` Hz whose modes are all faster than
+        ``range`` m) at ``frequency`` Hz whose modes are all faster than
         the compressional speed of its bottom half-space
         (:func:`_modes.record_seabed_speed` of its mode ``record``): the
         phase speeds ``cp`` (m/s) of the binary's printed table, else the
         record's own."""
-        c_bottom = record_seabed_speed(record, inputs.env, range_m)
+        c_bottom = record_seabed_speed(record, inputs.env, range)
         if c_bottom is None:
             return
         speeds = (trapped_phase_speeds(record.k, frequency, c_bottom)
                   if cp is None else trapped_among(cp, c_bottom))
         if not speeds.size:
             shear = inputs.env.bottom.halfspace_at(
-                range=float(range_m)).shear_speed
+                range=float(range)).shear_speed
             inputs.prepared['leaky'].append(
-                (float(frequency), profile, float(range_m),
+                (float(frequency), profile, float(range),
                  bool(float(shear) > 0.0)))
 
     def _warn_leaky(self, inputs) -> None:
@@ -1915,8 +1915,8 @@ class Kraken(PropagationModel):
             if record is not None:
                 self._note_leaky(
                     inputs, frequency, record, profile=profile,
-                    range_m=(0.0 if launch.profile_ranges is None
-                             else launch.profile_ranges[profile]))
+                    range=(0.0 if launch.profile_ranges is None
+                           else launch.profile_ranges[profile]))
         self._run_field_exe(inputs.work_dir, deck.stem, launch.field_option)
         return None
 
@@ -2124,9 +2124,10 @@ class Kraken(PropagationModel):
         """Name, once, the band bins field.exe summed (``solved``) whose
         field ``tf`` is zero at every receiver: the binary's own answer
         there, kept as no energy — the PRESSURE_FLOOR in dB views. One
-        cause the modes binary states itself: krakenc zeroes an eigenvector
-        whose inverse iteration fails (``krakenc.f90:708-711``) and prints
-        the failure to its ``.prt``, which the run relays."""
+        cause the modes binary states itself: kraken and krakenc zero an
+        eigenvector whose inverse iteration fails (``kraken.f90:665-668``,
+        ``krakenc.f90:708-711``) and print the failure to the ``.prt``,
+        which the run relays."""
         data = np.asarray(tf.data)
         empty = [i for i in np.flatnonzero(solved)
                  if _no_level(data[..., i])]

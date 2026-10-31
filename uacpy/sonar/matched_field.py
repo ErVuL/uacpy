@@ -47,6 +47,7 @@ from typing import Union
 import numpy as np
 
 from uacpy.core.exceptions import ConfigurationError
+from uacpy.core.results._base import environment_identity
 from uacpy.core.acoustics import modal_field, mode_shapes_at
 from uacpy.core._beamforming import MVDR_DIAGONAL_LOADING, snapshot_covariance
 
@@ -171,9 +172,10 @@ def replica_bank(
         ``replicas[0, i, j]`` the replica vector over ``array_depths`` for a
         source at ``(candidate_depths[i], candidate_ranges[j])``;
         ``receiver_positions`` is the vertical array at the origin. The
-        bank carries the modes' ``model``, ``backend`` and engine
-        (``model_source``), which :func:`bartlett` and :func:`mvdr` hand on
-        to their surface.
+        bank carries the modes' ``model``, ``backend``, engine
+        (``model_source``) and environment identity (``location``,
+        ``transect``, ``date``, ``data_sources``), which :func:`bartlett`
+        and :func:`mvdr` hand on to their surface.
     """
     from uacpy.core.results import Replicas
     z_arr = np.atleast_1d(np.asarray(array_depths, dtype=float))
@@ -188,7 +190,8 @@ def replica_bank(
                     frequencies=getattr(modes, 'frequencies', None),
                     model=getattr(modes, 'model', ''),
                     backend=getattr(modes, 'backend', None),
-                    model_source=getattr(modes, 'model_source', None))
+                    model_source=getattr(modes, 'model_source', None),
+                    **environment_identity(modes))
 
 
 def replica_bank_from_field(field, *, array_depths=None):
@@ -248,7 +251,8 @@ def replica_bank_from_field(field, *, array_depths=None):
         source-depth sweep, ``{'range'}`` for one source depth), the
         element axis last, and ``receiver_positions`` the vertical array
         at the field's ``depth`` axis. The bank carries the field's
-        ``model``, ``backend`` and engine (``model_source``).
+        ``model``, ``backend``, engine (``model_source``) and environment
+        identity (``location``, ``transect``, ``date``, ``data_sources``).
     """
     from uacpy.core.results import Field, Replicas
     if not isinstance(field, Field):
@@ -301,7 +305,8 @@ def replica_bank_from_field(field, *, array_depths=None):
     return Replicas(replicas=bank[None], candidates=candidates,
                     receiver_positions=_vertical_array(field.coords['depth']),
                     frequencies=field.frequencies, model=field.model,
-                    backend=field.backend, model_source=field.model_source)
+                    backend=field.backend, model_source=field.model_source,
+                    **environment_identity(field))
 
 
 def csdm(snapshots: np.ndarray, *,
@@ -394,8 +399,10 @@ def bartlett(covariance: np.ndarray, replicas):
         candidate axes; ``.max()`` is the localization estimate.
         ``reference`` is the peak ``P_B`` (``reference_unit='1'``), so
         ``reference * 10**(field.data / 10)`` is ``P_B`` itself. The surface
-        carries the replicas' ``model``, ``backend`` and engine
-        (``model_source``), so its figure credits that engine.
+        carries the replicas' ``model``, ``backend``, engine
+        (``model_source``) and environment identity (``location``,
+        ``transect``, ``date``, ``data_sources``), so its figure credits
+        that engine and those data.
     """
     from uacpy.acoustic_signal.beamforming import bartlett as power
     from uacpy.core.results import ambiguity_field
@@ -404,7 +411,8 @@ def bartlett(covariance: np.ndarray, replicas):
         power(K, rows, normalize='trace'), replicas.candidates,
         reference_unit='1', frequencies=replicas.frequencies,
         model=replicas.model).replace(backend=replicas.backend,
-                                      model_source=replicas.model_source)
+                                      model_source=replicas.model_source,
+                                      **environment_identity(replicas))
 
 
 def mvdr(
@@ -454,4 +462,5 @@ def mvdr(
         replicas.candidates, reference_unit='1',
         frequencies=replicas.frequencies,
         model=replicas.model).replace(backend=replicas.backend,
-                                      model_source=replicas.model_source)
+                                      model_source=replicas.model_source,
+                                      **environment_identity(replicas))

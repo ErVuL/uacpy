@@ -856,7 +856,7 @@ def fetch_ph_operational(
     verbose : bool or str, optional
         Logging gate passed through to ``log_message``.
     """
-    depth, ph = _ph_column_operational(
+    depth, ph, _ = _ph_column_operational(
         point, date=date, max_days=max_days, dataset_id=dataset_id,
         verbose=verbose, max_distance_km=max_distance_km)
     return value_at_depth(depth, ph, reference_depth)
@@ -865,9 +865,11 @@ def fetch_ph_operational(
 def _ph_column_operational(point, *, date, max_days=DEFAULT_MAX_DAYS,
                            dataset_id=None, verbose=False,
                            max_distance_km=None):
-    """The Copernicus BGC pH column at ``point``: ``(depth, pH)`` on its
-    finite levels, the read :func:`fetch_ph_operational` takes one row of
-    (its parameters, refusals and provenance checks)."""
+    """The Copernicus BGC pH column at ``point``: ``(depth, pH, record)``,
+    the depths and pH on its finite levels and the
+    :class:`~uacpy.data.sources.DataProvenance` record of the node read
+    (its point, date and offsets) — the read :func:`fetch_ph_operational`
+    takes one row of (its parameters, refusals and provenance checks)."""
     lat, lon = as_coordinate(point)
     # Both refused before the dataset is opened (a login-gated remote read).
     limit = checked_max_distance(max_distance_km, 'fetch_ph_operational')
@@ -887,11 +889,11 @@ def _ph_column_operational(point, *, date, max_days=DEFAULT_MAX_DAYS,
     snapped = _snapped_point(ph_da)
     cell = _check_snapped_point(ds, lat, sel['longitude'], snapped)
     ph_date = _snapped_date(ph_da, when, max_days, 'ph')
-    _offset_checked(DataProvenance(source=SOURCES['copernicus_bgc'],
-                                   data_point=snapped, data_date=ph_date,
-                                   requested_point=(lat, lon),
-                                   requested_date=when, product=product),
-                    cell, who='fetch_ph_operational', max_distance_km=limit)
+    record = _offset_checked(
+        DataProvenance(source=SOURCES['copernicus_bgc'], data_point=snapped,
+                       data_date=ph_date, requested_point=(lat, lon),
+                       requested_date=when, product=product),
+        cell, who='fetch_ph_operational', max_distance_km=limit)
     depth = np.asarray(ds['depth'].values, float).reshape(-1)
     ph = np.asarray(ph_da.values, float).reshape(-1)
     n = min(depth.size, ph.size)
@@ -903,7 +905,7 @@ def _ph_column_operational(point, *, date, max_days=DEFAULT_MAX_DAYS,
             "(on land or outside the dataset domain).",
             remediation="Pick an ocean location/date within the dataset.",
         )
-    return depth[finite], ph[finite]
+    return depth[finite], ph[finite], record
 
 
 _LOGIN_HINT = ("Run `copernicusmarine login` (free account) and check "

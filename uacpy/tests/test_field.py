@@ -2379,6 +2379,23 @@ class TestFieldRemoveDelay:
         with pytest.raises(ConfigurationError, match='carries no'):
             self._transfer_function().to_dB().remove_delay(delay=1.0)
 
+    def test_a_db_map_of_an_advanced_field_holds_no_delay_record(self):
+        """A dB map holds no phase to put a removed delay back into, so the
+        maps derived from an advanced ``H(f)`` — its dB view, its band loss,
+        the intensity sum of its sources — carry no record of one, and their
+        printout names none."""
+        from uacpy.core.results import stack_fields
+        field = self._transfer_function().remove_delay(sound_speed=self.SPEED)
+        assert field.removed_delay == {'delay': 0.0, 'sound_speed': self.SPEED}
+        pair = stack_fields([field, field], [5.0, 20.0])
+        for derived in (field.to_dB(), field.broadband_loss(),
+                        pair.superpose(coherent=False),
+                        field.at_source_level(150.0)):
+            assert derived.unit == 'dB'
+            assert derived.removed_delay is None
+            assert 'removed' not in repr(derived)
+        assert pair.superpose().removed_delay == field.removed_delay
+
     def test_the_delay_is_recorded_and_adds_up(self):
         field = self._transfer_function()
         assert field.removed_delay is None
@@ -2747,6 +2764,33 @@ class TestAFieldRoundTripsThroughXarray:
             ('level', 'level', 'dB')
         np.testing.assert_array_equal(da.coords['range'], [100.0, 200.0, 300.0])
 
+    def test_an_untagged_array_is_read_with_the_defaults_and_said_once(
+            self, monkeypatch):
+        """An array carrying neither ``kind`` nor ``units`` is read as the
+        constructor reads untagged data (a real map: TL in dB), its values
+        as given, with one FallbackWarning per process naming the defaults
+        and the attributes that say what it holds; a tagged one is read
+        silently."""
+        xr = pytest.importorskip('xarray')
+        from uacpy.core.exceptions import FallbackWarning
+        from uacpy.core.results import field as field_module
+        monkeypatch.setattr(field_module, '_SAID_UNTAGGED_ARRAY', set())
+        values = np.linspace(0.0, 1.0, 6).reshape(2, 3)
+        da = xr.DataArray(values, dims=['depth', 'range'],
+                          coords={'depth': [1.0, 2.0],
+                                  'range': [1.0, 2.0, 3.0]})
+        with pytest.warns(FallbackWarning,
+                          match=r"neither a 'kind' nor a 'units' attribute"
+                                r".*'pressure' in 'dB' \(transmission "
+                                r"loss\).*da\.attrs\['kind'\]"):
+            back = Field.from_xarray(da)
+        assert (back.kind, back.unit) == ('pressure', 'dB')
+        np.testing.assert_array_equal(back.data, values)
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            Field.from_xarray(da)
+            Field.from_xarray(da.assign_attrs(units='Pa'))
+
     def test_every_axis_carries_its_cf_units(self):
         pytest.importorskip('xarray')
         da = self._field().to_xarray()
@@ -3064,8 +3108,8 @@ class TestTheSynthesisReadsTheWaveguideTheRunResolved:
             3000.0 / 1500.0 - 0.1, abs=1e-9)
 
     def test_a_range_span_is_timed_at_the_slowest_speed(self):
-        # 1490 m of span: 1.0068 s at 1480 m/s, past the 0.9995 s record;
-        # 0.9933 s at the 1500 m/s default, inside it.
+        # 1490 m of span: 1.0068 s at 1480 m/s, past the 1.0 s record
+        # (1/Δf); 0.9933 s at the 1500 m/s default, inside it.
         burst = np.sin(2 * np.pi * 200.0 * np.arange(0.0, 0.02, 1 / 2000.0))
         H = _two_path_grid(ranges=(150.0, 1640.0))
         with warnings.catch_warnings():
@@ -3080,6 +3124,24 @@ class TestTheSynthesisReadsTheWaveguideTheRunResolved:
         with pytest.warns(UserWarning, match='far-range arrivals wrap'):
             H.synthesize_time_series(source_waveform=burst, sample_rate=2000.0,
                                      t_start=0.0)
+
+    @pytest.mark.parametrize('span, wraps', [(1479.6, False),
+                                             (1480.4, True)])
+    def test_the_range_span_is_held_to_the_record_one_over_df(self, span,
+                                                              wraps):
+        """The record is 1/Δf = 1.0 s (N/fs, 2000 samples at 2 kHz), not
+        the 0.9995 s between the first and last sample: at 1480 m/s a
+        1479.6 m span (0.99973 s) fits it, a 1480.4 m one (1.00027 s)
+        does not."""
+        burst = np.sin(2 * np.pi * 200.0 * np.arange(0.0, 0.02, 1 / 2000.0))
+        H = _two_path_grid(ranges=(150.0, 150.0 + span))
+        H._run_settings = self._settings()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            H.synthesize_time_series(source_waveform=burst, sample_rate=2000.0,
+                                     t_start=0.0)
+        assert any('far-range arrivals wrap' in str(w.message)
+                   for w in caught) is wraps
 
 
 class TestAZeroHertzBinIsCountedOnce:

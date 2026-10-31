@@ -66,9 +66,7 @@ class RamGrid(FrozenRecord):
     search_accuracy, search_angle_max_deg : float or None
         The accuracy ε and the aperture θ (°) the Lytaev search that chose
         ``dr`` / ``dz`` met, after any relaxation
-        (:func:`_grid.compute_grid_lytaev`); for steps two searches chose
-        (a rams0.5 band sizes ``dr`` at its lowest frequency, ``dz`` at
-        its highest) the loosest of them (:func:`_grid.loosest_search`).
+        (:func:`_grid.compute_grid_lytaev`).
         ``None`` when ``dr`` and ``dz`` are both pinned. Not knob names, so
         a replay (:meth:`RAM.from_run_settings`) takes its grid from
         ``dr`` / ``dz`` and does not re-path through a pinned accuracy.
@@ -163,9 +161,9 @@ class RamSettings(EngineSettings):
     grids : tuple of RamGrid
         One per binary launch, in launch order: one for mpiramS and a
         Collins TL run, one per bin for a Collins band. A Collins band
-        marches one ``dr`` for every bin: sized at the band's top on the
-        fluid codes, at its bottom on rams0.5 (past ``λ/5`` for the bins
-        above it).
+        marches one ``dr`` for every bin, sized at the band's top bin on
+        every Collins backend (on rams0.5 that ``dr`` meets the ``λ/5`` cap
+        and the stability rule at every bin).
     notices : tuple of Notice
         What resolving these settings found worth saying about the run — a
         grid the budget coarsened, trapped modes it cannot carry, a pinned

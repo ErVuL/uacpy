@@ -11,7 +11,6 @@ import warnings
 
 import numpy as np
 
-from uacpy.comms.channel import _whole_count
 from uacpy.comms.coding import ConvCode, _encoded
 from uacpy.comms.constellations import Modulator, slicer
 from uacpy.comms.equalize import DFE, complex_gain
@@ -29,6 +28,7 @@ from uacpy.comms.sync import (
     estimate_doppler_scale, symbol_sync,
 )
 from uacpy.core._export import ExportRecord
+from uacpy.core._validate import require_whole_count
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core._repr import SettingsRepr
 from uacpy.core.exceptions import (
@@ -384,12 +384,13 @@ class OFDMTransmitter(SettingsRepr):
         image gap the receiver's decimation filter rejects).
         """
         from scipy.signal import resample_poly
-        factor = _whole_count(oversample, "OFDMTransmitter.to_passband",
-                              "oversample", "passband samples per baseband "
-                              "sample")
+        factor = require_whole_count(
+            oversample, "OFDMTransmitter.to_passband", "oversample",
+            "passband samples per baseband sample")
         if fc - sample_rate / (2 * factor) <= 0 or fc + sample_rate / (2 * factor) >= sample_rate / 2:
             raise ConfigurationError(
-                "to_passband: OFDM band fc +/- sample_rate/(2*oversample) "
+                "OFDMTransmitter.to_passband: OFDM band fc +/- "
+                "sample_rate/(2*oversample) "
                 "must lie in (0, sample_rate/2); got fc="
                 f"{float(fc):g} Hz, sample_rate={float(sample_rate):g} Hz, "
                 f"oversample={factor} — band "
@@ -562,9 +563,9 @@ class OFDMReceiver(SettingsRepr):
                 remediation="Pass doppler_scale= to compensate a known scale, "
                             "or scales= to estimate it over that grid, not "
                             "both.")
-        factor = _whole_count(oversample, "OFDMReceiver.from_passband",
-                              "oversample", "passband samples per baseband "
-                              "sample")
+        factor = require_whole_count(
+            oversample, "OFDMReceiver.from_passband", "oversample",
+            "passband samples per baseband sample")
         pb = np.asarray(samples, dtype=float)
         if doppler_scale is None:
             probe = upconvert(resample_poly(self.preamble, factor, 1), sample_rate, fc)

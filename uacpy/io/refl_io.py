@@ -39,8 +39,8 @@ from uacpy.io._fortran_records import _bound_counts
 from uacpy.io.input_checks import _collapsed_pair_index
 from uacpy.io._fortran_records import (
     expand_repeat_counts,
-    fortran_float, list_directed_int, read_list_directed_values,
-    typed_format_error,
+    fortran_float, list_directed_int, path_with_default_suffix,
+    read_list_directed_values, typed_format_error,
 )
 
 
@@ -98,14 +98,7 @@ def read_reflection_coefficient(
     ----------
     Based on BELLHOP/readrc.m
     """
-    # Use the path as given when it already exists (an explicit path is never
-    # shadowed by a sibling file); a bare root without an extension resolves
-    # to the conventional .brc bottom table. A missing path that carries an
-    # extension is left untouched so the error names the file that was asked
-    # for.
-    filepath = Path(filepath)
-    if not filepath.exists() and not filepath.suffix:
-        filepath = filepath.with_name(filepath.name + ".brc")
+    filepath = path_with_default_suffix(filepath, '.brc')
 
     try:
         with open(filepath, "r") as fid:
@@ -247,13 +240,7 @@ def read_source_beam_pattern(filepath: Union[str, Path]) -> BeamPatternTable:
     Translated from OALIB readpat.m
     """
 
-    # Take the path as given when it already exists; a bare root without an
-    # extension resolves to the conventional .sbp name (mirrors
-    # read_reflection_coefficient). A missing path with an extension is left
-    # untouched so the error names the file that was asked for.
-    sbp_file = Path(filepath)
-    if not sbp_file.exists() and not sbp_file.suffix:
-        sbp_file = sbp_file.with_name(sbp_file.name + ".sbp")
+    sbp_file = path_with_default_suffix(filepath, '.sbp')
     # ``stage_source_beam_pattern`` raises the same type for the identical
     # condition.
     if not sbp_file.exists():

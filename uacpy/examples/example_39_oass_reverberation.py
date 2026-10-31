@@ -4,11 +4,11 @@ The reverberant field scattered back from a rough water/sediment interface —
 and why it is not transmission loss. OASS computes nothing on its own: it
 integrates the scattered field over the mean-field boundary operators that a
 producer run leaves in a .rhs file, so run() drives the producer first, into
-the same work dir, and hands its .rhs to oass2. Pinning work_dir with
-cleanup=False keeps both decks on disk, which is what makes the chain
-debuggable.
+the same work dir, and hands its .rhs to oass2. A pinned work_dir keeps both
+decks on disk, which is what makes the chain debuggable.
 
-Uses: uacpy.OASS(interface=, correlation_length=, rms_roughness=) ·
+Uses: uacpy.OASS(correlation_length=, work_dir=) ·
+BoundaryProperties(roughness=) on the seabed ·
 RunMode.REVERBERATION · Field.kind ('reverberation', a different quantity
 from TL in the same dB unit) · result.plot()
 """
@@ -40,8 +40,7 @@ work_dir = OUT / 'example_39_work'
 
 # Reverberation run; OASS's notice says where the 0.5 m roughness leaves
 # perturbation theory at 250 Hz
-reverb = uacpy.OASS(correlation_length=10.0,
-                    work_dir=work_dir, cleanup=False).run(
+reverb = uacpy.OASS(correlation_length=10.0, work_dir=work_dir).run(
     env, source, receiver, run_mode=uacpy.RunMode.REVERBERATION)
 
 print(f"  kind={reverb.kind!r} unit={reverb.unit!r} grid={reverb.data.shape}")

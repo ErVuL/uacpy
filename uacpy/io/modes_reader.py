@@ -31,7 +31,8 @@ from uacpy.io.env_reader import _volume_absorption_of
 from uacpy.core._validate import real_scalar_or_none
 from uacpy.io._fortran_records import (
     DirectAccessFile, list_directed_int, nearest_frequency_index,
-    read_list_directed_values, require_model_output, typed_format_error,
+    path_with_default_suffix, read_list_directed_values, require_model_output,
+    typed_format_error,
 )
 
 
@@ -733,9 +734,7 @@ def _read_modes_payload(
             f"read_modes: profile must be >= 1 (got {profile}); mode-file "
             "profiles are numbered from 1 (Kraken/kraken.f90:42)."
         )
-    filename = os.fspath(filename)
-    if not os.path.splitext(filename)[1]:
-        filename = filename + ".mod"
+    filename = os.fspath(path_with_default_suffix(filename, '.mod'))
     require_model_output(filename, 'read_modes')
 
     with open(filename, "rb") as fid:
@@ -949,13 +948,11 @@ def _read_modes_with_halfspace(
         payload = _read_modes_with_halfspace('test.mod', frequency=100.0)
         print(payload['tails']['bottom']['gamma'])
     """
-    fileroot, ext = os.path.splitext(filename)
-
-    if not ext:
-        ext = ".mod"  # Default extension
-
-    filename = fileroot + ext
-    if ext != ".mod":
+    # A path with no suffix that names no file is the root of a .mod; one
+    # that names a file is read as named, as a .mod.
+    filename = os.fspath(path_with_default_suffix(filename, '.mod'))
+    ext = os.path.splitext(filename)[1]
+    if ext not in ('.mod', ''):
         raise FileFormatError(
             f"read_modes: {filename} is not a binary .mod mode file; the "
             f"binary direct-access .mod is the only mode format any "
@@ -1038,8 +1035,8 @@ def read_modes(
     Parameters
     ----------
     filepath : str or Path
-        A binary ``.mod`` (the extension is appended to a bare root) or an
-        ASCII ``.moa``. Any other extension raises
+        A binary ``.mod`` (a path with no suffix that names no file is read
+        as ``<path>.mod``) or an ASCII ``.moa``. Any other extension raises
         :class:`~uacpy.core.exceptions.FileFormatError`.
     frequency : float, optional
         Hz; the closest entry of a multi-frequency ``.mod`` is read, with a
@@ -1047,8 +1044,9 @@ def read_modes(
         (default) reads a single-frequency file and raises
         :class:`~uacpy.core.exceptions.ConfigurationError` naming the
         frequencies of a multi-frequency one. A ``.mod`` or ``.moa`` holding
-        one frequency returns it whatever is asked (it is the closest); the
-        result's ``frequencies`` says which.
+        one frequency returns it whatever is asked (it is the closest), with
+        a ``FallbackWarning`` naming both when the file holds none at the
+        frequency asked; the result's ``frequencies`` says which.
     modes : int, list or ndarray, optional
         Mode numbers to keep, **1-based** as in the file and in
         ``read_modes_bin.m``; out-of-range numbers are dropped. ``None``
@@ -1095,6 +1093,7 @@ def read_modes(
         ``top_halfspace`` / ``bottom_halfspace`` records (boundary code,
         ``cp``/``cs``/``rho`` as the file holds them) and ``media_types``.
     """
+    filepath = path_with_default_suffix(filepath, '.mod')
     root, ext = os.path.splitext(os.fspath(filepath))
     metadata: Dict[str, Any] = {}
     media = None
@@ -1108,6 +1107,9 @@ def read_modes(
                 remediation="Read the .mod of the run for a multi-profile "
                             "file, or leave profile at 1.")
         payload = _read_modes_asc_payload(filepath, modes=modes)
+        # One frequency: a frequency= far from it is read as the .mod path
+        # reads one, with the same notice.
+        _frequency_index(payload['freqVec'], frequency, os.fspath(filepath))
     else:
         payload = _read_modes_with_halfspace(filepath, frequency, modes,
                                              profile=profile)

@@ -12,7 +12,8 @@ from uacpy.core._repr import build, count
 from uacpy.core.exceptions import ConfigurationError
 from uacpy.core._plotting import plotter
 from uacpy.core._grid import nearest_index_on_axis
-from uacpy.core.results._base import Result, _integer_index, coordinate_axis
+from uacpy.core.results._base import (Result, _integer_index, coordinate_axis,
+                                      joint_environment_identity)
 from uacpy.core.results.field import Field, _AXIS_IDENTITY_ATTR
 from uacpy.core.results._superposition import (_check_labels, _same_value,
                                                _stacked_record)
@@ -38,8 +39,10 @@ class ResultStack(Result):
     ``source_weights``, and the same identity along every axis *except* the
     stacking one. The stack is a :class:`Result`: its identity is the one
     its slabs share (the stacking axis excepted; :attr:`run_settings` is
-    ``None`` when their records differ), and it saves and loads as every
-    result does —
+    ``None`` when their records differ, as are :attr:`location`,
+    :attr:`transect` and :attr:`date` when the slabs hold different ones,
+    and :attr:`data_sources` gathers every slab's records), and it saves and
+    loads as every result does —
     :meth:`to_dict` / :meth:`from_dict` (npz), :meth:`to_netcdf` /
     :meth:`~Result.from_netcdf` (each slab in its own NetCDF group), and
     :meth:`~uacpy.core._export.Exportable.to_dataframe` (the slabs' tables
@@ -267,6 +270,37 @@ class ResultStack(Result):
         the results a run's slabs were built from, which one run puts on
         every slab."""
         return self.slabs[0].components
+
+    @property
+    def location(self):
+        """The ``location`` every slab holds, else the midpoint of the
+        transect they share, else ``None`` — a sweep over sites (:func:`~uacpy.core.results._base.joint_environment_identity`;
+        each slab keeps its own)."""
+        return joint_environment_identity(self.slabs)['location']
+
+    @property
+    def transect(self):
+        """The ``transect`` every slab holds, else ``None``."""
+        return joint_environment_identity(self.slabs)['transect']
+
+    @property
+    def date(self):
+        """The ``date`` every slab holds, else ``None``."""
+        return joint_environment_identity(self.slabs)['date']
+
+    @property
+    def data_sources(self) -> tuple:
+        """Every slab's ``data_sources`` records, in slab order, each
+        once."""
+        return joint_environment_identity(self.slabs)['data_sources']
+
+    def _part_sites(self) -> tuple:
+        """Every slab's ``(location, transect)``, and those of the slabs'
+        own parts: the file's ACDD box holds every site of a sweep over
+        sites, whose joint ``location`` is ``None``."""
+        return tuple(site for slab in self.slabs
+                     for site in ((slab.location, slab.transect),
+                                  *slab._part_sites()))
 
     # ── access ─────────────────────────────────────────────────────────────
 

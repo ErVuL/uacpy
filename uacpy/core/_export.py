@@ -34,8 +34,10 @@ optional ``uacpy[xarray]`` extra.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import warnings
+from types import MappingProxyType
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 import numpy as np
@@ -46,7 +48,8 @@ from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core._repr import FieldsRepr, unit_of
 
 __all__ = ['Exportable', 'CarrierExport', 'read_only', 'encode_attrs',
-           'decode_attrs', 'units_attrs', 'require_extra', 'FrozenList',
+           'decode_attrs', 'units_attrs', 'coordinate_attrs',
+           'require_extra', 'FrozenList',
            'FrozenDict', 'saved_class_path']
 
 
@@ -217,6 +220,26 @@ def units_attrs(unit: Optional[str]) -> Dict[str, str]:
     return {'units': unit} if unit else {}
 
 
+#: The CF attributes an exported coordinate carries beside its ``units``, by
+#: coordinate name (external: CF Conventions 1.11, §3.1 ``long_name``; §4.3,
+#: a vertical coordinate in units of length states the direction its values
+#: grow in ``positive``; §4, ``axis='Z'`` marks it vertical). uacpy's depth
+#: grows downward from z = 0.
+COORDINATE_CF_ATTRS: Mapping[str, Mapping[str, str]] = MappingProxyType({
+    'depth': MappingProxyType({'long_name': 'depth', 'positive': 'down',
+                               'axis': 'Z'}),
+    'range': MappingProxyType({'long_name': 'horizontal range'}),
+    'frequency': MappingProxyType({'long_name': 'frequency'}),
+})
+
+
+def coordinate_attrs(name: str, unit: Optional[str]) -> Dict[str, str]:
+    """The attributes of exported coordinate ``name``: its CF ``units``
+    (:func:`units_attrs`) and the CF attributes :data:`COORDINATE_CF_ATTRS`
+    gives that name."""
+    return {**units_attrs(unit), **COORDINATE_CF_ATTRS.get(str(name), {})}
+
+
 class Exportable:
     """The derived half of the export protocol (see the module docstring).
 
@@ -231,6 +254,11 @@ class Exportable:
     #: A sentence a gridded type adds to its ``to_dataframe`` refusal (a
     #: Field: its dB table).
     _TABLE_HINT = ''
+
+    #: The CF attributes a payload variable carries beside its ``units``
+    #: (its ``long_name``, a CF ``standard_name`` where one names it), by
+    #: payload name.
+    _PAYLOAD_ATTRS: Mapping[str, Mapping[str, str]] = MappingProxyType({})
 
     def _payload(self) -> Dict[str, Tuple[np.ndarray, Tuple[str, ...], str]]:
         raise NotImplementedError
@@ -337,15 +365,21 @@ class Exportable:
         dimensions, every coordinate on its axis, and each carrying its unit
         as the CF ``units`` attribute. ``attrs`` hold the identity and the
         metadata a NetCDF attribute can hold (:func:`encode_attrs`).
-        :meth:`from_xarray` reads it back."""
+        A payload variable also carries the CF attributes ``_PAYLOAD_ATTRS``
+        gives it, a coordinate those of :func:`coordinate_attrs` (a depth
+        axis: ``positive='down'``, ``axis='Z'``). :meth:`from_xarray` reads
+        it back."""
         xarray = require_extra('xarray', f"{type(self).__name__}.to_xarray")
-        data_vars = {name: (dims, np.asarray(array), units_attrs(unit))
+        data_vars = {name: (dims, np.asarray(array),
+                            {**units_attrs(unit),
+                             **self._PAYLOAD_ATTRS.get(name, {})})
                      for name, (array, dims, unit) in self._payload().items()}
         coords = {}
         for name, entry in self._coords().items():
             values, unit = entry[0], entry[1]
             dim = entry[2] if len(entry) > 2 else name
-            coords[name] = (dim, np.asarray(values), units_attrs(unit))
+            coords[name] = (dim, np.asarray(values),
+                            coordinate_attrs(name, unit))
         return xarray.Dataset(data_vars, coords=coords,
                               attrs=self._export_attrs())
 
@@ -365,16 +399,28 @@ class Exportable:
                      attrs: Dict[str, Any]):
         raise NotImplementedError
 
-    def to_netcdf(self, path, **kwargs) -> None:
+    def to_netcdf(self, path, *, global_attrs=None, **kwargs) -> None:
         """Write :meth:`to_xarray` to a NetCDF file at ``path``
         (:func:`write_netcdf`): a complex payload or coordinate as its
         real and imaginary parts on a trailing ``_pfnc_complex``
         dimension (index 0 the real part, 1 the imaginary), which every
         backend writes and any netCDF reader opens: ``netCDF4.Dataset(path,
         auto_complex=True)`` (netCDF4 >= 1.7) reads it back as complex.
-        ``kwargs`` go to xarray's ``to_netcdf``.
+        ``global_attrs`` (a dict: ``{'title': ..., 'institution': ...}``)
+        are written as the file's global attributes
+        (:func:`checked_global_attrs`); a carrier's :meth:`from_netcdf` and
+        a signal result's ``from_xarray`` pass them over. ``kwargs`` go to
+        xarray's ``to_netcdf``.
         """
-        write_netcdf(self.to_xarray(), path, **kwargs)
+        obj = self.to_xarray()
+        given = checked_global_attrs(global_attrs,
+                                     f"{type(self).__name__}.to_netcdf")
+        refuse_global_attrs_held(given, obj.attrs,
+                                 f"{type(self).__name__}.to_netcdf")
+        if given:
+            obj.attrs.update(given)
+            obj.attrs[GLOBAL_ATTRS_LIST] = json.dumps(list(given))
+        write_netcdf(obj, path, **kwargs)
 
 
 def write_netcdf(obj, path, **kwargs) -> None:
@@ -386,23 +432,315 @@ def write_netcdf(obj, path, **kwargs) -> None:
     complex values as real and imaginary parts on a trailing
     :data:`COMPLEX_DIM` (:func:`split_complex`): both what every
     backend stores and any netCDF reader opens, so no backend is
-    special to a complex result. ``kwargs`` go to xarray's
-    ``to_netcdf``.
+    special to a complex result. A coordinate variable is written with no
+    ``_FillValue`` (:func:`_coordinate_encoding`). ``kwargs`` go to
+    xarray's ``to_netcdf``.
     """
     obj = split_complex(portable_attrs(obj))
-    obj.to_netcdf(path, **kwargs)
+    obj.to_netcdf(path, **_coordinate_encoding(obj, kwargs))
 
 
-def write_netcdf_groups(parts, path, **kwargs) -> None:
+def _coordinate_encoding(obj, kwargs) -> Dict[str, Any]:
+    """``kwargs`` with an ``encoding`` that writes every coordinate variable
+    of ``obj`` (a coordinate on its own one dimension) without a
+    ``_FillValue``, an ``encoding`` the caller gives winning per variable:
+    xarray writes a NaN ``_FillValue`` on a float variable by default, and
+    CF 1.11 §2.5.1 (external) allows no missing data in a coordinate
+    variable."""
+    encoding = {name: {'_FillValue': None}
+                for name, coord in obj.coords.items()
+                if coord.dims == (name,)}
+    encoding.update(kwargs.get('encoding') or {})
+    return {**kwargs, 'encoding': encoding}
+
+
+def write_netcdf_groups(parts, path, *, global_attrs=None, user_attrs=None,
+                        who='to_netcdf', **kwargs) -> None:
     """Write several xarray objects to one NetCDF file at ``path``: each of
     ``parts`` is ``(group, obj)``, ``group`` ``None`` for the file's root
     (written first) or a ``/``-separated group path, each written as
-    :func:`write_netcdf` writes one."""
+    :func:`write_netcdf` writes one. ``global_attrs`` (the
+    :func:`acdd_attrs`) are written as the file's global attributes: added
+    to the root Dataset's own, or, for a root DataArray, to the
+    one-variable Dataset that holds it (the variable keeps its attributes,
+    so ``xarray.open_dataarray`` and ``from_netcdf`` read the same
+    DataArray back). A ``Conventions`` the root already holds is kept,
+    the global one appended by its own separator when it does not list it
+    (:func:`with_convention`). ``user_attrs`` (what
+    :func:`checked_global_attrs` returns) are the user's global attributes,
+    written beside them and named in the root's :data:`GLOBAL_ATTRS_LIST`;
+    one the root already holds is refused (:func:`refuse_global_attrs_held`,
+    naming ``who``), and a ``Conventions`` among them is the list the ACDD
+    name is appended to."""
     parts = [(group, split_complex(portable_attrs(obj)))
              for group, obj in parts]
+    global_attrs = dict(global_attrs or {})
+    user_attrs = dict(user_attrs or {})
+    if global_attrs or user_attrs:
+        group, root = parts[0]
+        if not hasattr(root, 'data_vars'):
+            root = root.to_dataset(
+                name=('__xarray_dataarray_variable__' if root.name is None
+                      else root.name))
+        refuse_global_attrs_held(user_attrs, root.attrs, who)
+        held = user_attrs.get('Conventions', root.attrs.get('Conventions'))
+        if held and 'Conventions' in global_attrs:
+            global_attrs = {**global_attrs, 'Conventions': with_convention(
+                held, global_attrs['Conventions'])}
+        root.attrs.update({**user_attrs, **global_attrs})
+        if user_attrs:
+            root.attrs[GLOBAL_ATTRS_LIST] = json.dumps(list(user_attrs))
+        parts[0] = (group, root)
     for i, (group, obj) in enumerate(parts):
         obj.to_netcdf(path, mode='w' if i == 0 else 'a', group=group,
-                      **kwargs)
+                      **_coordinate_encoding(obj, kwargs))
+
+
+# ── discovery attributes of a NetCDF file ──────────────────────────────────
+
+#: The ACDD 1.3 global attributes :func:`acdd_attrs` writes (external:
+#: Attribute Convention for Data Discovery 1.3, ESIP). uacpy's readers pass
+#: them over and read the values they describe from the file's own uacpy
+#: record.
+ACDD_ATTRS = ('geospatial_lat_min', 'geospatial_lat_max',
+              'geospatial_lon_min', 'geospatial_lon_max',
+              'geospatial_lat_units', 'geospatial_lon_units',
+              'time_coverage_start', 'Conventions')
+
+#: The ``Conventions`` value of a file that writes ACDD attributes: ACDD 1.3
+#: asks a file following it to name ``'ACDD-1.3'`` there (external: ACDD
+#: 1.3, ``Conventions``).
+ACDD_CONVENTION = 'ACDD-1.3'
+
+
+def _convention_pieces(value) -> Tuple[List[str], str]:
+    """``(pieces, separator)`` of a ``Conventions`` value: its convention
+    names as written alternating with the separators between them, so
+    ``''.join(pieces)`` is the value (outer blanks trimmed), and the
+    separator a name appended to it takes. A value holding any comma is a
+    comma-separated list, any other a blank-separated one (external: CF
+    1.11 §2.6.1, "a list of the convention names separated by blank space
+    (recommended) or commas", "If the string contains any commas, it is
+    assumed to be a comma-separated list"; ACDD 1.3, ``Conventions``: "A
+    comma-separated list"). A comma list and a single name take ``', '``,
+    which both texts read as a list; a blank list of two names or more
+    keeps its blank."""
+    text = '' if value is None else str(value).strip()
+    if ',' in text:
+        return re.split(r'(,)', text), ', '
+    pieces = re.split(r'(\s+)', text) if text else []
+    return pieces, (' ' if len(pieces) > 1 else ', ')
+
+
+def convention_tokens(value) -> List[str]:
+    """The convention names a ``Conventions`` value lists
+    (:func:`_convention_pieces`); ``[]`` for none."""
+    pieces, _ = _convention_pieces(value)
+    return [piece.strip() for piece in pieces[0::2] if piece.strip()]
+
+
+def with_convention(value, name: str) -> str:
+    """``value`` listing ``name``: as it is when it lists it already, else
+    with ``name`` appended by the value's own separator (``', '`` after a
+    comma list or a single name, ``' '`` after a blank list of two names
+    or more); ``name`` alone when ``value`` lists nothing."""
+    names = convention_tokens(value)
+    if not names:
+        return name
+    if name in names:
+        return str(value)
+    pieces, separator = _convention_pieces(value)
+    return ''.join(pieces) + separator + name
+
+
+def without_convention(value, name: str) -> Optional[str]:
+    """``value`` with ``name`` taken out of its list and every other name
+    and separator kept as written: :func:`with_convention` undone.
+    ``None`` when nothing else is listed."""
+    pieces, _ = _convention_pieces(value)
+    kept: List[str] = []
+    for i, piece in enumerate(pieces[0::2]):
+        if piece.strip() == name:
+            continue
+        if kept:
+            kept.append(pieces[2 * i - 1])
+        kept.append(piece)
+    return ''.join(kept).strip() or None
+
+
+#: The metadata key under which a result holds its file's global
+#: attributes: what ``to_netcdf`` writes at the file's root beside the ACDD
+#: ones (with its ``global_attrs=``), and what ``from_netcdf`` reads back
+#: there.
+GLOBAL_ATTRS_KEY = 'global_attrs'
+
+#: The root attribute that lists, as JSON, the names of the user's global
+#: attributes a file holds, which a root that is itself a result's record
+#: (an Arrivals' Dataset) tells from its own attributes by.
+GLOBAL_ATTRS_LIST = 'uacpy_global_attrs'
+
+
+def checked_global_attrs(global_attrs, who) -> Dict[str, Any]:
+    """``global_attrs`` as the dict of global attributes a NetCDF file's root
+    takes, ``{}`` for ``None``. Refused (:class:`ConfigurationError`): a
+    value that is not a mapping; a name that is not a non-empty string, or
+    one uacpy writes at the root itself — an ACDD attribute of the site and
+    date (:data:`ACDD_ATTRS` but ``Conventions``, written from the
+    ``location``, ``transect`` and ``date``) or a ``uacpy_`` record; a value
+    other than text, a number, or a 1-D sequence of real numbers or of text
+    (a list of text, such as a catalogue's string-array attribute, kept as
+    a list; a boolean
+    is refused: NetCDF holds none). ``Conventions`` is the user's list, the
+    ACDD name appended to it when the file states the site or date."""
+    if global_attrs is None:
+        return {}
+    if not isinstance(global_attrs, Mapping):
+        raise ConfigurationError(
+            f"{who}: global_attrs must be a dict of attribute names to "
+            f"values; got {type(global_attrs).__name__}.",
+            remediation="Pass global_attrs={'title': ..., "
+                        "'institution': ...}.")
+    out: Dict[str, Any] = {}
+    for name, value in global_attrs.items():
+        if not isinstance(name, str) or not name.strip():
+            raise ConfigurationError(
+                f"{who}: global_attrs names must be non-empty strings; got "
+                f"{name!r}.")
+        if name in ACDD_ATTRS and name != 'Conventions':
+            raise ConfigurationError(
+                f"{who}: global_attrs[{name!r}] is an ACDD attribute uacpy "
+                f"writes itself, from a result's or an environment's "
+                f"location, transect and date.",
+                remediation="Set the location, transect or date (the "
+                            "geospatial_* and time_coverage_start "
+                            "attributes are written from them), and drop "
+                            f"{name!r} from global_attrs.")
+        if name.startswith('uacpy_'):
+            raise ConfigurationError(
+                f"{who}: global_attrs[{name!r}] takes the uacpy_ prefix of "
+                f"the records uacpy writes in the file.",
+                remediation="Name the attribute without the uacpy_ prefix.")
+        if isinstance(value, str):
+            out[name] = value
+            continue
+        if isinstance(value, (int, float, np.integer, np.floating)) \
+                and not isinstance(value, (bool, np.bool_)):
+            out[name] = value
+            continue
+        sequence = isinstance(value, (list, tuple, np.ndarray))
+        if (sequence and np.ndim(value) == 1 and len(value)
+                and all(isinstance(v, str) for v in value)):
+            # A string-array attribute (netCDF4's setncattr_string), which
+            # xarray writes from a list on either backend.
+            out[name] = [str(v) for v in value]
+            continue
+        array = np.asarray(value) if sequence else None
+        if (array is None or array.ndim != 1 or array.size == 0
+                or array.dtype.kind not in 'iuf'):
+            raise ConfigurationError(
+                f"{who}: global_attrs[{name!r}] = {value!r} is not what a "
+                f"NetCDF attribute holds.",
+                remediation="Give text, a number, or a list of real numbers "
+                            "or of text (a boolean as 0 or 1).")
+        out[name] = array
+    return out
+
+
+def refuse_global_attrs_held(given, held, who) -> None:
+    """Refuse a global attribute of ``given`` that the root's own attributes
+    ``held`` (a result's record at the root: its identity and metadata)
+    already hold, naming it: two values for one attribute. A
+    ``Conventions`` listing the same names as the held one is the same
+    value."""
+    clash = [name for name in given if name in held
+             and not (name == 'Conventions'
+                      and convention_tokens(given[name])
+                      == convention_tokens(held[name]))]
+    if clash:
+        raise ConfigurationError(
+            f"{who}: global_attrs names {clash}, which the file's root "
+            f"already holds from the object's own record (its identity or "
+            f"metadata).",
+            remediation="Keep one of the two: drop the name from "
+                        "global_attrs, or from the result's metadata.")
+
+
+def take_global_attrs(attrs, *, record_at_root: bool) -> Dict[str, Any]:
+    """The user's global attributes of a file, taken out of its root
+    ``attrs``: those the root's :data:`GLOBAL_ATTRS_LIST` names, and, when
+    the root holds no record of its own (``record_at_root`` False: a Field's
+    file, whose record is its variable's), every attribute but the ACDD ones
+    and the ``uacpy_`` records — one a catalogue added after writing
+    included. ``Conventions`` comes without the ACDD name, and only when it
+    lists another."""
+    listed = attrs.pop(GLOBAL_ATTRS_LIST, None)
+    names = [] if not listed else list(json.loads(listed))
+    if not record_at_root:
+        names += [name for name in attrs
+                  if name not in names and not name.startswith('uacpy_')
+                  and (name not in ACDD_ATTRS or name == 'Conventions')]
+    out: Dict[str, Any] = {}
+    for name in names:
+        if name not in attrs:
+            continue
+        value = attrs.pop(name)
+        if name == 'Conventions':
+            value = without_convention(value, ACDD_CONVENTION)
+            if value is None:
+                continue
+        out[name] = value
+    return out
+
+
+def acdd_attrs(location=None, transect=None, date=None, *,
+               sites=()) -> Dict[str, Any]:
+    """The ACDD 1.3 global attributes (external: Attribute Convention for
+    Data Discovery 1.3, ESIP) that say, to any NetCDF reader, where and when
+    the data of a file are:
+
+    * ``geospatial_lat_min`` / ``geospatial_lat_max`` (with
+      ``geospatial_lat_units='degrees_north'``) and ``geospatial_lon_min`` /
+      ``geospatial_lon_max`` (with ``geospatial_lon_units='degrees_east'``,
+      in [-180, 180)): the box that holds ``location`` and the end points
+      of ``transect`` — and those of every further ``(location, transect)``
+      pair of ``sites``, the slabs of a stack over several sites — its
+      longitudes the narrowest arc holding all of them
+      from its west end (``geospatial_lon_min``) to its east end, so
+      ``geospatial_lon_min`` > ``geospatial_lon_max`` when that arc crosses
+      the antimeridian;
+    * ``time_coverage_start``: ``date`` (a :class:`datetime.date`) as ISO
+      8601 text, ``'2026-06-14'``;
+    * ``Conventions``: :data:`ACDD_CONVENTION`, with any of the above.
+
+    Each is written only when its value exists, so the result is ``{}``
+    when none does."""
+    from uacpy.core.geo import normalize_lon
+    attrs: Dict[str, Any] = {}
+    points = [point for site, path in ((location, transect), *sites)
+              for point in (site, *(path or ())) if point is not None]
+    if points:
+        lats = [float(lat) for lat, _ in points]
+        # A longitude already in [-180, 180) is kept as given: the wrap's
+        # arithmetic would move it by a rounding error.
+        lons = sorted({float(lon) if -180.0 <= float(lon) < 180.0
+                       else normalize_lon(float(lon)) for _, lon in points})
+        # The arc that holds every longitude leaves out the widest gap
+        # between neighbouring ones, the gap across ±180° included: its west
+        # end is the longitude after that gap, its east end the one before.
+        gaps = [(lons[(i + 1) % len(lons)] - lons[i]) % 360.0
+                for i in range(len(lons))]
+        widest = int(np.argmax(gaps))
+        attrs.update(
+            geospatial_lat_min=min(lats), geospatial_lat_max=max(lats),
+            geospatial_lon_min=lons[(widest + 1) % len(lons)],
+            geospatial_lon_max=lons[widest],
+            geospatial_lat_units='degrees_north',
+            geospatial_lon_units='degrees_east')
+    if date is not None:
+        attrs['time_coverage_start'] = date.isoformat()
+    if attrs:
+        attrs['Conventions'] = ACDD_CONVENTION
+    return attrs
 
 
 def complex_netcdf_backend():
@@ -441,6 +779,13 @@ def refuse_complex_without_backend(who: str, name: str) -> None:
                     "later, whose compound type holds complex values.")
 
 
+def untagged_array(array) -> bool:
+    """Whether the xarray DataArray ``array`` carries neither a ``kind`` nor
+    a ``units`` attribute, so nothing in it says what its numbers are
+    (``Field.to_xarray`` writes both)."""
+    return 'kind' not in array.attrs and 'units' not in array.attrs
+
+
 def netcdf_holding(dataset) -> Tuple[str, str]:
     """``(what, reader)``: what the root ``dataset`` of a NetCDF file holds
     and the call that reads it back, for the refusal a reader of another
@@ -452,7 +797,9 @@ def netcdf_holding(dataset) -> Tuple[str, str]:
     reads back with its own ``from_netcdf``; a signal result
     lists its fields (``uacpy_result_fields``) and reads back with its
     class's ``from_xarray``. One array naming no class is a Field as
-    ``Field.to_xarray`` and xarray alone write it."""
+    ``Field.to_xarray`` and xarray alone write it, unless it carries neither
+    a ``kind`` nor a ``units`` attribute (:func:`untagged_array`): then
+    nothing says what it holds, and the user states it."""
     attrs = dict(dataset.attrs)
     variables = [str(name) for name in dataset.data_vars]
     if len(variables) == 1 and 'uacpy_class' not in attrs:
@@ -481,6 +828,14 @@ def netcdf_holding(dataset) -> Tuple[str, str]:
                 "meant")
     if len(variables) == 1:
         dims = [str(d) for d in dataset[variables[0]].dims]
+        if untagged_array(dataset[variables[0]]):
+            return (f"one array, {variables[0]!r} over {dims}, naming no "
+                    f"class and carrying neither a 'kind' nor a 'units' "
+                    f"attribute, so nothing says what its numbers are",
+                    "Field.from_xarray(da) once its attributes say what it "
+                    "is (da = xarray.open_dataarray(path); "
+                    "da.attrs.update(kind='pressure', units='dB')), or build "
+                    "Field(data=..., coords=..., kind=..., unit=...)")
         return (f"one array, {variables[0]!r} over {dims}, naming no class "
                 f"(a Field as Field.to_xarray writes it)",
                 "Field.from_netcdf(path), or Result.from_netcdf(path)")
@@ -663,8 +1018,9 @@ def _resolve_class(path: str, base: type, *,
 def _encode(value):
     """One carrier field as plain data: a nested carrier as its own
     :meth:`CarrierExport.to_dict`, a provenance record by its source id, a
-    date as ISO text, an enum by its value, a path as text; arrays copied,
-    sequences and mappings element by element, everything else as it is."""
+    date or a date and time as ISO text, an enum by its value, a path as text;
+    arrays copied, sequences and mappings element by element, everything else
+    as it is."""
     import datetime
     import enum
     import pathlib
@@ -677,6 +1033,8 @@ def _encode(value):
         # added to the record cannot be dropped here.
         fields = {k: v for k, v in value.to_dict().items() if v is not None}
         return {'__provenance__': str(fields.pop('source')), **fields}
+    if isinstance(value, datetime.datetime):
+        return {'__datetime__': value.isoformat()}
     if isinstance(value, datetime.date):
         return {'__date__': value.isoformat()}
     if isinstance(value, enum.Enum):
@@ -714,6 +1072,9 @@ def _decode(value):
         if '__date__' in value:
             import datetime
             return datetime.date.fromisoformat(value['__date__'])
+        if '__datetime__' in value:
+            import datetime
+            return datetime.datetime.fromisoformat(value['__datetime__'])
         return {k: _decode(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return type(value)(_decode(v) for v in value)
@@ -791,20 +1152,53 @@ class CarrierExport(Exportable):
     #: does not write as variables, as JSON.
     _FIELDS_ATTR = 'uacpy_fields'
 
+    #: Whether :meth:`to_xarray` also writes the carrier's ``_table`` as
+    #: variables on a ``row`` dimension (:meth:`_table_variables`): the
+    #: seabed and the sea surface, whose numbers are otherwise only in the
+    #: JSON.
+    _TABLE_VARIABLES = False
+
+    #: The dimension of the table variables :meth:`_table_variables` writes.
+    _TABLE_DIM = 'row'
+
+    def _table_variables(self) -> Dict[str, Tuple]:
+        """``column -> (dims, values, attrs)``: the table
+        :meth:`~Exportable.to_dataframe` gives, one variable per column on
+        the ``row`` dimension in the table's column order, each with the
+        CF ``units`` of :meth:`~Exportable._table_units` (none for a label
+        column), the strings as strings and NaN / inf as the table holds
+        them. Written for readers other than uacpy: :meth:`from_xarray`
+        rebuilds the carrier from the JSON, which also holds what the table
+        cannot (provenance, grain sizes, a reflection file)."""
+        units = self._table_units()
+        return {column: ((self._TABLE_DIM,), np.asarray(values),
+                         units_attrs(units.get(column, '')))
+                for column, values in (self._table() or {}).items()}
+
     def to_xarray(self):
         """This carrier as an ``xarray.Dataset`` (optional extra
         ``uacpy[xarray]``): its gridded values as variables on their named
         axes with CF ``units``, and every other constructor field — the
         nested carriers and the provenance included — as JSON in
         ``attrs['uacpy_fields']``, so :meth:`from_xarray` rebuilds it
-        exactly."""
-        import json
+        exactly. A carrier whose numbers are a table (``_TABLE_VARIABLES``:
+        a :class:`~uacpy.core.bottom.Bottom`, a
+        :class:`~uacpy.core.bottom.SeabedColumn`, a
+        :class:`~uacpy.core.surface.Surface`) also writes that table as
+        variables on a ``row`` dimension (:meth:`_table_variables`), for
+        other readers; they are not read back."""
         dataset = super().to_xarray()
-        rest = self.to_dict()
+        if self._TABLE_VARIABLES:
+            dataset = dataset.assign(self._table_variables())
+        rest = self._record()
         for field in self._XARRAY_FIELDS.values():
             rest.pop(field, None)
         dataset.attrs[self._FIELDS_ATTR] = json.dumps(_to_json(rest))
         return dataset
+
+    def _record(self) -> Dict[str, Any]:
+        """:meth:`to_dict` as the JSON ``uacpy_fields`` record holds it."""
+        return self.to_dict()
 
     @classmethod
     def from_netcdf(cls, path, **kwargs):
@@ -839,8 +1233,9 @@ class CarrierExport(Exportable):
     @classmethod
     def from_xarray(cls, obj):
         """The carrier :meth:`to_xarray` wrote, rebuilt through its
-        constructor."""
-        import json
+        constructor from ``attrs['uacpy_fields']`` and its gridded
+        variables; the table variables of a seabed or a sea surface
+        (:meth:`_table_variables`) are not read."""
         obj = join_complex(obj)
         d = _from_json(json.loads(obj.attrs[cls._FIELDS_ATTR]))
         path = d.get('__class__')

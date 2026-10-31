@@ -418,6 +418,29 @@ class TestStackedTraces:
         assert np.all(steps < 0) if first_on_top else np.all(steps > 0)
         plt.close(fig)
 
+    def test_a_runs_single_receiver_depth_leaves_the_range_stack(self):
+        """A TIME_SERIES run at one receiver depth holds (depth=1, range,
+        time); the stacked view draws its range traces, and a field with
+        two axes besides time is refused naming the slice to take."""
+        t = np.arange(64) / 1000.0
+        data = np.zeros((1, 3, 64))
+        data[0, :, 10] = 1.0
+        field = Field(data=data, coords={'depth': np.array([15.0]),
+                                         'range': np.array([500.0, 2e3,
+                                                            5e3]),
+                                         'time': t})
+        fig, ax = field.plot(stacked=True)
+        assert len(ax.lines) == 3
+        plt.close(fig)
+        two = Field(data=np.zeros((2, 3, 64)),
+                    coords={'depth': np.array([15.0, 30.0]),
+                            'range': np.array([500.0, 2e3, 5e3]), 'time': t})
+        with pytest.raises(ConfigurationError,
+                           match=r"requires a 2-D field with a 'time' "
+                                 r"axis") as info:
+            two.plot(stacked=True)
+        assert 'field.at(depth=...)' in info.value.remediation
+
     def test_per_trace_vertical_offsets(self, time_field):
         fig, ax = plots.plot_field(time_field, stacked=True, stack_offset=1.5,
                                    normalize='global')
@@ -1311,6 +1334,99 @@ class TestBottomTitles:
         plt.close(fig)
 
 
+def test_every_bar_beside_one_axes_takes_one_width():
+    """A TL map, a spectrogram, a Wigner-Ville image, a scalogram and a
+    modes heatmap drawn into same-sized axes keep plot areas of one size:
+    each bar takes the house share of its axes (style.COLORBAR_FRACTION),
+    where matplotlib's default took three times plot_field's."""
+    from uacpy.visualization.style import COLORBAR_FRACTION, COLORBAR_PAD
+    f = np.linspace(10.0, 400.0, 40)
+    t = np.linspace(0.0, 1.0, 30)
+    tl = Field(data=np.full((5, 6), 70.0),
+               coords={'depth': np.linspace(0.0, 100.0, 5),
+                       'range': np.linspace(100.0, 600.0, 6)}, unit='dB')
+    modes = Modes(k=np.array([0.8 + 1e-5j, 0.7 + 1e-5j]),
+                  phi=np.ones((3, 2)), depths=np.array([0.0, 50.0, 100.0]),
+                  model='Kraken', frequencies=[100.0])
+    draw = {
+        'field': lambda ax: plots.plot_field(tl, ax=ax),
+        'spectrogram': lambda ax: plots.plot_spectrogram(
+            f, t, np.ones((f.size, t.size)), ax=ax),
+        'wigner_ville': lambda ax: plots.plot_wigner_ville(
+            f, t, np.ones((f.size, t.size)), ax=ax),
+        'cwt': lambda ax: plots.plot_cwt(f, np.ones((f.size, 64)), 128.0,
+                                         ax=ax),
+        'modes_heatmap': lambda ax: plots.plot_modes_heatmap(modes, ax=ax),
+    }
+    widths = {}
+    try:
+        for name, call in draw.items():
+            fig, ax = plt.subplots(figsize=(6.0, 4.0))
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                call(ax)
+            fig.canvas.draw()
+            widths[name] = ax.get_position().width
+        assert max(widths.values()) - min(widths.values()) < 1e-6, widths
+        # matplotlib's default axes is 0.775 of the figure wide; the bar
+        # and its gap take their fractions of it.
+        assert widths['field'] == pytest.approx(
+            0.775 * (1.0 - COLORBAR_FRACTION - COLORBAR_PAD), rel=1e-6)
+    finally:
+        plt.close('all')
+
+
+def test_the_environment_section_shows_water_above_z0_and_a_rough_surface():
+    """A profile starting above z = 0 (a sensor offset; the AT engines put
+    the surface there) is drawn from its first depth, not cut at 0 m, and a
+    rough surface is named with its RMS roughness."""
+    env = uacpy.Environment(bathymetry=80.0,
+                            ssp=[(-0.5, 1500.0), (40.0, 1495.0), (80.0, 1490.0)],
+                            bottom=1650.0,
+                            surface=uacpy.BoundaryProperties(roughness=0.4))
+    fig, ax = env.plot(show_data_credit=None)
+    try:
+        assert min(ax.get_ylim()) == pytest.approx(-0.5)
+        assert any(t.get_text() == 'rough surface, σ = 0.4 m RMS'
+                   for t in ax.texts)
+    finally:
+        plt.close(fig)
+    fig, ax = uacpy.Environment(bathymetry=80.0, ssp=1500.0,
+                                bottom=1650.0).plot(show_data_credit=None)
+    try:
+        assert min(ax.get_ylim()) == 0.0
+        assert not any('rough' in t.get_text() for t in ax.texts)
+    finally:
+        plt.close(fig)
+
+
+def test_the_single_axes_carrier_plots_title_in_the_house_style():
+    """One title style: the environment section, a range profile, a sound-
+    speed profile and a bathymetry map caption their axes as every other
+    single-axes plotter does (matplotlib's own title weight and size, not
+    bold/large), and a sound-speed profile draws its default caption."""
+    env = uacpy.Environment(bathymetry=[(0.0, 100.0), (1000.0, 120.0)],
+                            ssp=[(0.0, 1500.0), (100.0, 1490.0)],
+                            bottom=1650.0, name='bt')
+    lats, lons = np.linspace(40.0, 41.0, 5), np.linspace(-5.0, -4.0, 6)
+    depth = np.full((5, 6), 100.0)
+    reference = plt.figure().add_subplot().set_title('x')
+    drawn = {'environment': env.plot(show_data_credit=None),
+             'range profile': env.bathymetry.plot(),
+             'ssp': env.ssp.plot(),
+             'map': plots.plot_bathymetry_map(lats, lons, depth,
+                                              basemap=False)}
+    try:
+        for name, (fig, ax) in drawn.items():
+            assert ax.title.get_fontweight() == reference.get_fontweight(), \
+                name
+            assert ax.title.get_fontsize() == reference.get_fontsize(), name
+        assert drawn['ssp'][1].get_title() == 'Sound-speed profile'
+        assert env.ssp.plot(title='')[1].get_title() == ''
+    finally:
+        plt.close('all')
+
+
 class TestPlotRangeProfile:
     def test_title_distinguishes_bathymetry_from_altimetry(self):
         bathy = uacpy.Bathymetry(ranges=[0.0, 1000.0], depths=[100.0, 120.0])
@@ -1515,7 +1631,8 @@ class TestPlotModes:
             assert curves.pop(f'm={fastest + 1} (not trapped)'
                                ).get_linestyle() == ':'
             assert {ln.get_linestyle() for ln in curves.values()} == {'-'}
-            assert ax.get_title() == 'Mode functions (n=5, 1 not trapped)'
+            assert ax.get_title() == ('Mode functions at 100 Hz (n=5, 1 not '
+                                      'trapped)')
             floor = [ln for ln in ax.lines
                      if np.allclose(ln.get_ydata(), seabed)]
             assert len(floor) == 1 and max(ax.get_ylim()) > seabed
@@ -1525,7 +1642,7 @@ class TestPlotModes:
                 if ln.get_label().startswith('m=')} == {'-'}
         plt.close(fig)
         fig, ax = plots.plot_mode_shapes(modes)
-        assert ax.get_title() == 'Mode functions (n=5)'
+        assert ax.get_title() == 'Mode functions at 100 Hz (n=5)'
         assert len(ax.lines) == modes.n_modes
         assert {ln.get_linestyle() for ln in ax.lines} == {'-'}
         plt.close(fig)
@@ -6287,7 +6404,7 @@ def test_plot_source_level_takes_a_caller_supplied_marker():
 
 
 @pytest.mark.parametrize('scaling, xlabel, unit', [
-    ('band', 'Band centre (Hz)', 'dB re 1 µPa² m²)'),
+    ('band', 'Frequency, band centres (Hz)', 'dB re 1 µPa² m²)'),
     ('density', 'Frequency (Hz)', 'dB re 1 µPa² m²/Hz)')])
 def test_plot_source_level_labels_band_levels_or_a_density(scaling, xlabel,
                                                            unit):
@@ -6407,7 +6524,9 @@ def test_a_mode_plotter_rejects_n_modes_together_with_mode_numbers(plotter):
 @pytest.mark.parametrize('kw, drawn', [({}, ['mode 1', 'mode 2', 'mode 3']),
                                        ({'n_modes': 2}, ['mode 1', 'mode 2']),
                                        ({'mode_numbers': [2, 5]},
-                                        ['mode 2', 'mode 5'])])
+                                        ['mode 2', 'mode 5']),
+                                       ({'n_modes': 10},
+                                        [f'mode {n}' for n in range(1, 11)])])
 def test_the_dispersion_diagram_draws_the_first_three_modes_unless_told(
         kw, drawn):
     assert inspect.signature(plots.plot_dispersion).parameters[
@@ -6416,6 +6535,11 @@ def test_the_dispersion_diagram_draws_the_first_three_modes_unless_told(
     try:
         assert [line.get_label() for line in ax.lines
                 if not line.get_label().startswith('_')] == drawn
+        # The caption says how many of the record's modes are drawn, and
+        # nothing when all of them are.
+        assert ax.get_title() == ('Modal dispersion' if len(drawn) == 10
+                                  else f'Modal dispersion ({len(drawn)} of '
+                                       f'10 modes)')
     finally:
         plt.close(fig)
 
@@ -6809,14 +6933,15 @@ def _snapshot_field():
 
 
 @pytest.mark.parametrize('name', ['plot_band_levels', 'plot_sync_metric',
+                                  'plot_subcarriers',
                                   'plot_weighting', 'plot_source_level',
                                   'plot_coherence', 'plot_time_snapshots'])
 def test_a_plotter_keeps_its_labels_on_its_own_canvas(name):
     """On its default figsize, a plotter that owns its figure lays it out:
     measured before the layout pass, ``plot_band_levels`` dropped its whole x
-    label 27 px below the canvas, ``plot_sync_metric`` 5 px, three others
-    2 px, and the snapshot montage's colorbar label ran 5 px past the right
-    edge."""
+    label 27 px below the canvas, ``plot_sync_metric`` and
+    ``plot_subcarriers`` 5 px, three others 2 px, and the snapshot montage's
+    colorbar label ran 5 px past the right edge."""
     rng = np.random.default_rng(0)
     centres = 10.0 ** (np.arange(10, 44) / 10.0)
     f = np.logspace(1, 4, 200)
@@ -6826,6 +6951,8 @@ def test_a_plotter_keeps_its_labels_on_its_own_canvas(name):
             **_decidecade_edges(centres)),
         'plot_sync_metric': lambda: uacpy.plot.plot_sync_metric(
             rng.uniform(0, 1, 4000), threshold=0.5),
+        'plot_subcarriers': lambda: uacpy.plot.plot_subcarriers(
+            uacpy.comms.subcarrier_response([1.0, 0.5, -0.3], 64)),
         'plot_weighting': lambda: uacpy.plot.plot_weighting(
             f, uacpy.noise.auditory_weighting(f, 'HF'), label='HF'),
         'plot_source_level': lambda: uacpy.plot.plot_source_level(
@@ -6978,16 +7105,64 @@ def test_a_spectrogram_outside_the_pinned_colour_window_says_it_is_flat():
             plt.close(fig)
 
 
-@pytest.mark.parametrize("plotter", ["plot_cwt", "plot_wigner_ville"])
-def test_the_scalogram_and_wigner_ville_default_to_a_perceptual_colormap(
-        plotter):
+def test_the_scalogram_defaults_to_a_perceptual_colormap():
     import uacpy.plot as up
     f = np.array([10.0, 20.0, 40.0])
-    W = np.ones((3, 8))
-    args = (f, W, 100.0) if plotter == "plot_cwt" else (
-        f, np.arange(8) / 100.0, W)
-    fig, ax = getattr(up, plotter)(*args)
+    fig, ax = up.plot_cwt(f, np.ones((3, 8)), 100.0)
     assert ax.collections[0].get_cmap().name == "viridis"
+    plt.close(fig)
+
+
+def test_the_wigner_ville_is_drawn_signed_about_zero():
+    """The distribution is signed (Mallat §4.5.2: its interference terms
+    oscillate through negative values), so it takes the signed linear map
+    with limits ±max|W|: zero at the map's centre. A two-tone record's
+    cross-term holds both extremes, so free limits would draw its positive
+    lobe as the brightest energy. A user's cmap and limits pass through."""
+    import uacpy.plot as up
+    from uacpy.visualization.style import LINEAR_VIEW_COLORMAP
+    fs = 8000.0
+    t = np.arange(512) / fs
+    x = np.cos(2 * np.pi * 800.0 * t) + np.cos(2 * np.pi * 2000.0 * t)
+    wvd = uacpy.acoustic_signal.wigner_ville(x, fs)
+    W = np.real(wvd.distribution)
+    assert W.min() < -0.5 * W.max()            # a signed fixture
+    vabs = np.max(np.abs(W))
+    fig, ax = wvd.plot()
+    try:
+        mesh = ax.collections[0]
+        assert mesh.get_cmap().name == LINEAR_VIEW_COLORMAP
+        np.testing.assert_allclose(mesh.get_clim(), (-vabs, vabs))
+    finally:
+        plt.close(fig)
+    fig, ax = up.plot_wigner_ville(wvd, cmap='magma', vmin=0.0, vmax=1.0)
+    try:
+        assert ax.collections[0].get_cmap().name == 'magma'
+        assert ax.collections[0].get_clim() == (0.0, 1.0)
+    finally:
+        plt.close(fig)
+
+
+@pytest.mark.parametrize("plotter", ["plot_constant_q_spectrogram",
+                                     "plot_cwt"])
+def test_a_log_frequency_ladder_is_drawn_on_cells_centred_on_its_rows(
+        plotter):
+    """The constant-Q and CWT rows sit on a log frequency axis, so their
+    cell edges are the geometric midpoints of the ladder (each row centred
+    on its frequency there), as plot_absorption draws its rows; the
+    linear midpoints are not."""
+    import uacpy.plot as up
+    f = np.array([10.0, 20.0, 40.0, 80.0])
+    times = np.arange(8) / 100.0
+    args = ((f, times, np.ones((4, 8))) if plotter != "plot_cwt"
+            else (f, np.ones((4, 8)), 100.0))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        fig, ax = getattr(up, plotter)(*args)
+    y_edges = np.unique(ax.collections[0].get_coordinates()[:, 0, 1])
+    np.testing.assert_allclose(
+        y_edges, [10.0 / np.sqrt(2.0), np.sqrt(200.0), np.sqrt(800.0),
+                  np.sqrt(3200.0), 80.0 * np.sqrt(2.0)])
     plt.close(fig)
 
 
@@ -7167,6 +7342,23 @@ class TestPlotterArrayForms:
         np.testing.assert_array_equal(
             np.asarray(ax.collections[0].get_array()).ravel(),
             np.asarray(table.data).ravel())
+        plt.close('all')
+
+    def test_a_heatmap_cell_is_centred_on_its_frequency_on_the_log_axis(self):
+        """On the log frequency axis the cell edges are the geometric
+        midpoints, the outer two mirrored in log: 1, 10, 50 kHz give
+        316 Hz, √10 kHz, √500 kHz, 112 kHz, and the axis starts at the first
+        cell's edge (linear midpoints put that edge at -3.5 kHz and the axis
+        at 5.5 kHz)."""
+        from uacpy.visualization.plots.environment import plot_absorption
+        f = np.array([1e3, 1e4, 5e4])
+        _f, ax = plot_absorption(np.ones((3, 3)), frequencies=f,
+                                 depths=self.Z)
+        x_edges = ax.collections[0].get_coordinates()[0, :, 0]
+        np.testing.assert_allclose(
+            x_edges, [1e3 * np.sqrt(0.1), np.sqrt(1e7), np.sqrt(5e8),
+                      5e4 * np.sqrt(5.0)], rtol=1e-12)
+        assert ax.get_xlim()[0] == pytest.approx(1e3 * np.sqrt(0.1))
         plt.close('all')
 
     @pytest.mark.parametrize('kwargs, match', [
@@ -10066,18 +10258,23 @@ class TestTheWaveformPlotterDrawsWhatItIsAsked:
                 x, self.FS, value='envelope_dB', reference=2.0)
             _t2, fixed = self._drawn(ax2)
             fixed_label = ax2.get_ylabel()
+            _fig3, ax3 = uacpy.plot.plot_waveform(
+                x, self.FS, value='envelope_dB', reference=2e-5)
+            air_label = ax3.get_ylabel()
         finally:
             plt.close('all')
         assert own.min() >= -40.0 - 1e-9 and own.max() == pytest.approx(0.0)
         assert own_label == 'Envelope (dB re peak)'
-        assert fixed_label == 'Envelope (dB re 2)'
+        # The squared reference with its unit, as every level label.
+        assert fixed_label == 'Envelope (dB re (2 Pa)²)'
+        assert air_label == 'Envelope (dB re (20 µPa)²)'
         # Referenced to 2.0 the same burst sits below 0 dB, so the two views
         # are not the same picture with a different caption.
         assert fixed.max() < -5.0
 
     def test_the_reference_is_spelled_as_on_every_level_plotter(self):
         """``reference='peak'`` (the default) is dB re the trace's peak and
-        ``None`` the absolute level re 1 µPa, as on the image plotters; the
+        ``None`` the absolute level re 1 µPa², as on the image plotters; the
         window reaches ``dynamic_range_dB`` below the peak level either
         way."""
         x = self._burst()
@@ -10094,7 +10291,7 @@ class TestTheWaveformPlotterDrawsWhatItIsAsked:
             bottoms = ax.get_ylim()[0], ax2.get_ylim()[0]
         finally:
             plt.close('all')
-        assert labels == ('Envelope (dB re peak)', 'Envelope (dB re 1 µPa)')
+        assert labels == ('Envelope (dB re peak)', 'Envelope (dB re 1 µPa²)')
         assert re_peak.max() == pytest.approx(0.0)
         assert absolute.max() == pytest.approx(peak_dB)
         np.testing.assert_allclose(absolute - peak_dB, re_peak, atol=1e-9)
@@ -10981,26 +11178,36 @@ def test_compare_marks_a_one_sample_cut_and_takes_the_envelope_views():
 def test_compare_captions_the_sample_its_cuts_are_pinned_at():
     # Field.at takes the nearest sample: a cut asked at 50 m on a grid
     # holding 49 m sits at 49 m, and compare says so as plot_field does for
-    # one cut; cuts pinned at different depths share no caption, and a
+    # one cut; cuts pinned at different depths share no such caption. The
+    # one frequency and source depth every cut holds follow (a 100 Hz
+    # comparison says so), a value the cuts differ in does not, and a
     # caller's title (or '') wins.
-    def cut(value):
+    def cut(value, frequency=100.0, source_depth=None):
         return Field(data=np.full((2, 3), value, dtype=complex),
                      coords={'depth': [10.0, 49.0],
                              'range': [100.0, 200.0, 300.0]},
-                     model='Test', frequencies=100.0,
+                     model='Test', frequencies=frequency,
+                     source_depths=source_depth,
                      phase_reference='travelling_wave')
 
     a, b = cut(1.0).at(depth=50.0), cut(2.0).at(depth=50.0)
     fig, ax = compare([a, b], labels=['a', 'b'])
     try:
-        assert ax.get_title() == 'Depth = 49 m'
+        assert ax.get_title() == 'Depth = 49 m, Frequency = 100 Hz'
         _, single = plots.plot_field(a)
-        assert single.get_title() == ax.get_title()
+        assert ax.get_title().startswith(single.get_title() + ', ')
     finally:
         plt.close('all')
     fig, ax = compare([a, cut(2.0).at(depth=10.0)], labels=['a', 'b'])
     try:
-        assert ax.get_title() == ''
+        assert ax.get_title() == 'Frequency = 100 Hz'
+    finally:
+        plt.close(fig)
+    fig, ax = compare([cut(1.0, 100.0, 10.0).at(depth=50.0),
+                       cut(2.0, 200.0, 10.0).at(depth=50.0)],
+                      labels=['a', 'b'])
+    try:
+        assert ax.get_title() == 'Depth = 49 m, Source depth = 10 m'
     finally:
         plt.close(fig)
     for title, shown in (('Mine', 'Mine'), ('', '')):

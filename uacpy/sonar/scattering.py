@@ -523,7 +523,8 @@ def chapman_harris_surface(*, frequency: float, grazing_deg,
     # rather than NaN specifically.
     if np.any(~np.isfinite(theta) | ~(theta >= 0)):
         warnings.warn(
-            "chapman_harris: grazing angle(s) that are negative or non-finite "
+            "chapman_harris_surface: grazing angle(s) that are negative or "
+            "non-finite "
             "return a non-finite level — grazing angles are measured from "
             "horizontal and must be >= 0 and finite.",
             ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP)

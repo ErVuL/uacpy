@@ -283,20 +283,31 @@ def test_a_sample_coarser_than_the_relations_says_so(monkeypatch, folk, model):
     assert bp.sound_speed == pytest.approx(edge.sound_speed)
 
 
-@pytest.mark.parametrize('model, attenuation_range', [
-    ('hamilton', 'attenuation [0, 9.5]'), ('apl-uw', 'attenuation [-1, 9]')])
-def test_the_coarse_sample_notice_states_each_quantitys_own_range(
-        monkeypatch, model, attenuation_range):
-    """Both models' sound speed and density stop at -1 ϕ, so the notice
-    states the per-quantity ranges and sends a coarser seabed to a material
-    class, not to the other model."""
+@pytest.mark.parametrize('model, fitted, per_quantity', [
+    ('hamilton', '[-1, 9.5]',
+     "sound_speed and density come from data covering -1 to 9 ϕ, so they "
+     "are its ϕ=-1 values; attenuation's k_p comes from data covering 0 to "
+     "9.5 ϕ, so it is its ϕ=0 value"),
+    ('apl-uw', '[-1, 9]',
+     "sound_speed, density and attenuation's k_p come from data covering -1 "
+     "to 9 ϕ, so they are its ϕ=-1 values")])
+def test_a_coarse_sample_names_its_fit_and_the_conversion_each_quantitys_range(
+        monkeypatch, model, fitted, per_quantity):
+    """The MARS notice names the sample, its route and the range the chosen
+    relations are fitted over, and sends a coarser seabed to a material
+    class, not to the other model; what each returned quantity was evaluated
+    at is the conversion's own warning (both models' sound speed and density
+    stop at -1 ϕ, Hamilton's attenuation at 0 ϕ), stated there once."""
     _install(monkeypatch, _collection(_feature(-34.0, 151.31, folk='G')))
     with recorded_warnings() as caught:
         mars.fetch_bottom_mars(_P, model=model)
-    [notice] = [str(w.message) for w in caught
-                if 'fitted over' in str(w.message)]
-    assert 'sound speed [-1, 9]' in notice and attenuation_range in notice
+    said = [str(w.message) for w in caught]
+    [notice] = [m for m in said if 'fitted over' in m]
+    assert f"outside the {fitted} ϕ the '{model}' grain-size relations" in notice
+    assert "the conversion's own warning" in notice
     assert 'uacpy.core.materials' in notice and "'apl-uw' relations" not in notice
+    [conversion] = [m for m in said if m.startswith('grain_size_to_geoacoustics')]
+    assert per_quantity in conversion
 
 
 @pytest.mark.parametrize('folk, model', [('msG', 'apl-uw'),    # -0.63 ϕ

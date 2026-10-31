@@ -50,12 +50,12 @@ from uacpy.core.ssp import SoundSpeedProfile
 from uacpy.io.at_codes import BELLHOP_GRID_TYPES
 from uacpy.io._fortran_records import (
     DirectAccessFile, _bound_counts, detect_endian, read_fortran_record,
-    read_vector as _read_vector, require_model_output,
-    require_user_input,
+    path_with_default_suffix, read_vector as _read_vector,
+    require_model_output, require_user_input,
     typed_format_error,
     fortran_float,
     expand_repeat_counts,
-    list_directed_int, nearest_frequency_index,
+    AXIS_MATCH_RTOL, list_directed_int, nearest_frequency_index,
     read_list_directed_values, split_fortran_tokens, take_tokens,
     strip_fortran_comment as _strip_fortran_comment,
     strip_fortran_quotes as _strip_fortran_quotes)
@@ -111,7 +111,7 @@ def read_shd_file(filepath: Union[str, Path]):
     filepath : str or Path
         The file to read.
     """
-    filepath = Path(filepath)
+    filepath = path_with_default_suffix(filepath, '.shd')
     shd = read_shd_bin(str(filepath))
 
     freqs = np.asarray(shd.frequencies, dtype=float)
@@ -547,6 +547,7 @@ def read_shd_bin(
         # Read specific frequency for broadband run
         shd = read_shd_bin('broadband.shd', frequency=100.0)
     """
+    filepath = path_with_default_suffix(filepath, '.shd')
     require_model_output(filepath, 'read_shd_bin')
 
     with open(filepath, "rb") as fid:
@@ -634,16 +635,16 @@ def read_shd_bin(
         # outermost). The 3D / irregular multi-source path (xs given) is written
         # one frequency per file (bellhop3D.f90: iRec has no frequency stride),
         # so there is no frequency to select there.
-        ifreq = 0
-        if frequency is not None:
-            ifreq = nearest_frequency_index(freqVec, frequency,
-                                            'read_shd_bin')
         if (xs is None) != (ys is None):
             raise ConfigurationError(
                 f"read_shd_bin: xs= and ys= select one source position "
                 f"together; got only {'xs' if ys is None else 'ys'}.",
                 remediation="Pass both, or neither for the (0, 0) slot.")
         if xs is None:
+            ifreq = 0
+            if frequency is not None:
+                ifreq = nearest_frequency_index(freqVec, frequency,
+                                                'read_shd_bin')
             if Nsx > 1 or Nsy > 1:
                 warnings.warn(
                     f"read_shd_bin: file has Nsx={Nsx}, Nsy={Nsy} source "
@@ -669,7 +670,8 @@ def read_shd_bin(
 
         else:
             # 3D / irregular multi-source files are single-frequency (no frequency
-            # stride in the record index), so frequency= cannot select a slice here.
+            # stride in the record index), so frequency= cannot select a slice
+            # here; it is only compared with the one frequency read.
             if frequency is not None and len(freqVec) > 1:
                 warnings.warn(
                     "read_shd_bin: frequency selection (frequency=) is not supported "
@@ -677,6 +679,8 @@ def read_shd_bin(
                     "carry a single frequency; returning freqVec[0].",
                     FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP,
                 )
+            elif frequency is not None:
+                nearest_frequency_index(freqVec, frequency, 'read_shd_bin')
             # Sx/Sy are metres on disk: ReadSxSy reads them as 'km' and
             # ReadVector scales by 1000 before WriteHeader runs
             # (misc/SourceReceiverPositions.f90:87-88, :277).
@@ -684,8 +688,9 @@ def read_shd_bin(
             idxX = np.argmin(x_diff)
             y_diff = np.abs(s_y - float(ys))
             idxY = np.argmin(y_diff)
-            if (x_diff[idxX] > 1e-6 * max(abs(float(xs)), 1.0)
-                    or y_diff[idxY] > 1e-6 * max(abs(float(ys)), 1.0)):
+            if (x_diff[idxX] > AXIS_MATCH_RTOL * max(abs(float(xs)), 1.0)
+                    or y_diff[idxY] > AXIS_MATCH_RTOL * max(abs(float(ys)),
+                                                            1.0)):
                 warnings.warn(
                     f"read_shd_bin: the file holds no source at (xs, ys) = "
                     f"({float(xs):g}, {float(ys):g}) m; the closest, "
@@ -710,12 +715,6 @@ def read_shd_bin(
         pressure_frequency=freq_label,
     )
 
-
-#: ``AddArr``'s bracketing-pair tolerance (``Bellhop/ArrMod.f90:8``):
-#: two arrivals at one receiver merge iff ``omega * |Δdelay| < 0.05``
-#: (complex delay, so the imaginary part participates) **and**
-#: ``|Δphase| < 0.05`` rad (``ArrMod.f90:44-45``).
-_ADDARR_PHASE_TOL = 0.05
 
 
 @typed_format_error
@@ -789,7 +788,9 @@ def read_shd_asc(filepath: Union[str, Path]) -> ShdFile:
     ----------
     Translated from ``Matlab/ReadWrite/read_shd_asc.m``.
     """
-    filepath = Path(filepath)
+    # read_shd.m:58-68 takes an ASCII shade file by its last three
+    # characters, 'asc' (or the fixed name ASCFIL).
+    filepath = path_with_default_suffix(filepath, '.asc')
     require_model_output(filepath, 'read_shd_asc')
 
     with open(filepath, "r") as fid:
@@ -860,6 +861,12 @@ def read_shd_asc(filepath: Union[str, Path]) -> ShdFile:
         pressure_frequency=float(freq_vec[0]),
     )
 
+
+#: ``AddArr``'s bracketing-pair tolerance (``Bellhop/ArrMod.f90:8``):
+#: two arrivals at one receiver merge iff ``omega * |Δdelay| < 0.05``
+#: (complex delay, so the imaginary part participates) **and**
+#: ``|Δphase| < 0.05`` rad (``ArrMod.f90:44-45``).
+_ADDARR_PHASE_TOL = 0.05
 
 def _merge_bracketing_pairs(omega, amps, phases, delays_r, delays_i,
                             src_angs, rcv_angs, n_tops, n_bots):
@@ -1153,7 +1160,7 @@ def read_arr_file(filepath: Union[str, Path], *, grid_type: str = 'R',
         metres and the reader applies no further conversion), frequencies
         in **Hz**.
     """
-    filepath = Path(filepath)
+    filepath = path_with_default_suffix(filepath, '.arr')
     require_model_output(filepath, 'read_arr_file')
     if grid_type not in BELLHOP_GRID_TYPES:
         raise ConfigurationError(
@@ -1309,7 +1316,7 @@ def read_ray_file(filepath: Union[str, Path]):
     -------
     :class:`Rays` or :class:`ResultStack`
     """
-    filepath = Path(filepath)
+    filepath = path_with_default_suffix(filepath, '.ray')
     require_model_output(filepath, 'read_ray_file')
 
     rays = []
@@ -1474,7 +1481,7 @@ def read_prt(filepath: Union[str, Path], *, tail_bytes: Optional[int] = None) ->
     ~uacpy.core.exceptions.MissingFileError
         The file is absent.
     """
-    path = Path(filepath)
+    path = path_with_default_suffix(filepath, '.prt')
     require_model_output(path, 'read_prt')
     if tail_bytes is not None:
         size = path.stat().st_size
@@ -1587,7 +1594,7 @@ def read_ssp_2d(filepath: Union[str, Path]) -> SspTable:
         # Sound speed at depth index 10, range index 5
         c = ssp.sound_speed[10, 5]
     """
-    filepath = Path(filepath)
+    filepath = path_with_default_suffix(filepath, '.ssp')
     require_user_input(filepath, 'read_ssp_2d')
     # Canonical AT/Bellhop layout (Bellhop/sspMod.f90:407,417,428):
     #   READ 1 : NProf (integer)
@@ -1738,7 +1745,7 @@ def read_ssp_3d(filepath: Union[str, Path]) -> Ssp3dFile:
     >>> float(ssp.sound_speed[1, 0, 1])
     1511.0
     """
-    filepath = Path(filepath)
+    filepath = path_with_default_suffix(filepath, '.ssp')
     require_user_input(filepath, 'read_ssp_3d')
 
     with open(filepath, "r") as fid:
@@ -1899,9 +1906,7 @@ def read_flp(filepath: Union[str, Path]) -> FlpFile:
     --------
     write_fieldflp : Write field parameters file
     """
-    filepath = Path(filepath)
-    if not filepath.suffix:
-        filepath = filepath.with_suffix(".flp")
+    filepath = path_with_default_suffix(filepath, '.flp')
     require_user_input(filepath, 'read_flp')
 
     # The title record holds bytes the engine cut to width, so undecodable
@@ -2114,9 +2119,7 @@ def read_flp3d(filepath: Union[str, Path]) -> Flp3dFile:
     See :func:`~uacpy.io.oalib_writer.write_field3dflp`, whose example
     writes a deck this reads back.
     """
-    filepath = Path(filepath)
-    if not filepath.suffix:
-        filepath = filepath.with_suffix(".flp")
+    filepath = path_with_default_suffix(filepath, '.flp')
     require_user_input(filepath, 'read_flp3d')
 
     def _sorted_vector(fid, label):
@@ -2333,7 +2336,7 @@ def read_rts_file(filepath: Union[str, Path]) -> RtsFile:
     to a new line every 12 values. The parser tokenises the whole stream
     and is therefore insensitive to line wrapping.
     """
-    filepath = Path(filepath)
+    filepath = path_with_default_suffix(filepath, '.rts')
     require_model_output(filepath, 'read_rts_file')
     title_line, ranges, time, p = _read_time_series_stream(
         filepath, 'read_rts_file')

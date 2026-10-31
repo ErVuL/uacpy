@@ -605,11 +605,11 @@ class TestReadEnvReadsDecksOtherToolsWrite:
                                     4.5, 5.0, 5.3, 6.0, 7.5, 9.0, 9.49])
     def test_the_grain_size_relations_are_the_core_ones_inside_their_shared_range(
             self, tmp_path, mz):
-        """The reader transcribes ReadEnvironmentBell.f90:497-527, the
-        binary it reads for; over -1 <= Mz < 9.5 those are the APL-UW ratios
-        and Hamilton's attenuation regressions of ``core.sediment``, so a
-        coefficient corrected in one copy and not the other fails here.
-        (Below -1 and from 9.5 the Fortran takes its own branches.)"""
+        """The reader follows ReadEnvironmentBell.f90:497-527, the binary
+        it reads for; over -1 <= Mz < 9.5 those are the APL-UW ratios and
+        Hamilton's attenuation regressions of ``core.sediment``, which the
+        reader calls. (Below -1 and from 9.5 the Fortran takes its own
+        branches, pinned by the next test.)"""
         from uacpy.core.sediment import (apl_uw_density_ratio,
                                          apl_uw_sound_speed_ratio,
                                          hamilton_attenuation)
@@ -625,6 +625,28 @@ class TestReadEnvReadsDecksOtherToolsWrite:
                 * np.log(10.0) / (40.0 * np.pi))
         assert hs.sound_speed == pytest.approx(1500.0 * vr, rel=1e-12)
         assert hs.density == pytest.approx(apl_uw_density_ratio(mz),
+                                           rel=1e-12)
+        assert hs.attenuation == pytest.approx(
+            8.6858896 * 2 * np.pi * loss, rel=1e-12)
+
+    @pytest.mark.parametrize('mz', [-3.0, -1.0001, 9.5, 11.0])
+    def test_the_grain_size_branches_outside_the_core_range_are_bellhops(
+            self, tmp_path, mz):
+        """ReadEnvironmentBell.f90:503-505 and :518-519: an Mz below -1
+        takes the fine-sediment ELSE ratio lines (not the coarse branch the
+        core ratios would extend), and from 9.5 as below -1 the attenuation
+        constant is 0.0601 (not Hamilton's 0.060075 held at 9.5)."""
+        from uacpy.io import read_env
+        path = tmp_path / 'g.env'
+        path.write_text("'t'\n100.0\n1\n'CVW'\n0 0.0 100.0\n 0.0 1500.0 /\n"
+                        f" 100.0 1500.0 /\n'G' 0.0\n100.0 {mz!r}\n1\n25.0 /\n"
+                        "1\n50.0 /\n1\n1.0 /\n'C'\n11\n-10 10 /\n0.0 120.0 2.0\n")
+        env, *_ = read_env(path)
+        hs = env.bottom.halfspace_at(range=0.0)
+        vr = -0.0024324 * mz + 1.0019
+        loss = 0.0601 * (vr / 1000) * 1500.0 * np.log(10.0) / (40.0 * np.pi)
+        assert hs.sound_speed == pytest.approx(1500.0 * vr, rel=1e-12)
+        assert hs.density == pytest.approx(-0.0012973 * mz + 1.1565,
                                            rel=1e-12)
         assert hs.attenuation == pytest.approx(
             8.6858896 * 2 * np.pi * loss, rel=1e-12)
@@ -715,6 +737,24 @@ class TestReadEnvReadsBackUacpysOwnBellhopDecks:
         write_bellhop_env_file(tmp_path / 'a.env', env, *self._geometry())
         got, *_ = read_env(tmp_path / 'a.env')
         np.testing.assert_array_equal(got.ssp.depths, [0.0, 100.0])
+
+    def test_a_sample_between_the_crests_reads_back_with_its_speed(
+            self, tmp_path):
+        """A sample at -0.8 m with its own speed under crests 1 m above
+        0 m is data: the deck carries it as written, and the Environment
+        read back holds it under the altimetry read back."""
+        from uacpy.io import read_env
+        from uacpy.io.bellhop_writer import write_bellhop_env_file
+        env = Environment(
+            bathymetry=100.0,
+            ssp=[(-0.8, 1499.5), (0.0, 1500.0), (100.0, 1510.0)],
+            altimetry=[(0.0, 0.0), (2000.0, 1.0), (4000.0, 0.0)])
+        write_bellhop_env_file(tmp_path / 'a.env', env, *self._geometry())
+        got, *_ = read_env(tmp_path / 'a.env')
+        np.testing.assert_array_equal(got.ssp.depths, [-0.8, 0.0, 100.0])
+        np.testing.assert_array_equal(np.asarray(got.ssp.sound_speed)[:, 0],
+                                      [1499.5, 1500.0, 1510.0])
+        assert got.altimetry.heights.max() == pytest.approx(1.0)
 
     @pytest.mark.parametrize('interp', ['linear', 'curvilinear'])
     def test_the_boundary_interpolation_letter_writes_back(self, interp,

@@ -335,3 +335,21 @@ def test_bellhop_broadband_records_where_its_band_came_from(pekeris):
     assert origin(source, frequencies=[90.0, 100.0, 110.0]) == 'frequencies='
     assert origin(band) == 'Source.frequencies'
     assert origin(source) == "128 bins over fc*(1 +/- 0.5/2)"
+
+
+def test_a_reduced_t_start_on_a_run_names_where_it_belongs(pekeris):
+    """``t_start='reduced'`` is a synthesis option of a BROADBAND result;
+    a run refuses it as a non-finite time and names the calls that take
+    it."""
+    from uacpy.core.exceptions import ConfigurationError
+    from uacpy.models import Kraken
+    env, source, receiver = pekeris
+    with pytest.raises(ConfigurationError,
+                       match=r"t_start must be a finite time in seconds after "
+                             r"emission; got 'reduced'\.") as info:
+        Kraken(verbose=False).run_settings(
+            env, source, receiver, run_mode=RunMode.TIME_SERIES,
+            source_waveform=np.ones(40), sample_rate=400.0,
+            t_start='reduced')
+    assert ('Field.synthesize_time_series and Field.impulse_response'
+            in info.value.remediation)

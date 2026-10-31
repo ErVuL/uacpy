@@ -105,7 +105,7 @@ band-limited transfer functions, SPARC to watch a pulse propagate.
 |---|---|---|
 | Layered bottom | ✅ | each layer is its own finite-element medium |
 | Elastic media (shear) | ✅ | `c_s`, shear attenuation carried through; a fluid sediment layer below an elastic one is refused (see [Layered and elastic seabeds](#layered-and-elastic-seabeds)) |
-| Rough surface / bottom (`sigma`) | ✅ | sea surface only, and only under a pressure-release (vacuum) surface — `SSP%sigma(1)` enters the solve through that branch alone. A rough rigid/elastic surface, and any seabed interfacial roughness, is dropped with a warning |
+| Rough surface / bottom (`sigma`) | ✅ | sea surface only, and only under a pressure-release (vacuum) surface — `SSP%sigma(1)` enters the solve through that branch alone. A rough rigid/elastic surface, and any seabed interfacial roughness, is dropped with a warning. A roughness past `((25 f/1500) σ)² > 1` (σ > 60/f m) is run as given, and `misc/ReadEnvironmentMod.f90:93-94` writes "The roughness parameter exceeds the region of validity for the scatter approximation" to the `.prt` |
 | Source type (`point`/`line`/`scaled`) | ✅ | `Source(source_type=…)` |
 | Range-dependent bathymetry | ❌ | collapsed — default `'max'` |
 | Range-dependent SSP | ❌ | collapsed — default `'mean'` |
@@ -148,10 +148,11 @@ There is no `INCOHERENT_TL`: incoherent summation needs a decomposition into
 paths or modes, and Scooter has neither — it produces the complex field
 directly.
 
-The default is `COHERENT_TL`, **always**. Like every model, Scooter's default
-mode rejects a multi-frequency `Source`: it raises a `ConfigurationError`
-naming the two modes that do take a band. Only Kraken switches its default, and
-only on a multi-element `frequencies=` run argument, never on the `Source`.
+The default is `COHERENT_TL`, or `BROADBAND` when `run(frequencies=[...])` has
+more than one element — the rule of every engine with a `BROADBAND` mode. It
+keys on the `frequencies=` run argument, never on the `Source`: like every
+model, Scooter's default mode rejects a multi-frequency `Source`, raising a
+`ConfigurationError` naming the two modes that do take a band.
 
 **A line source is normalised per frequency.** With
 `Source(source_type='line')` each bin of `H(f)` is scaled to unit amplitude at

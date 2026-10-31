@@ -920,6 +920,11 @@ class TestAWeightedMapIsTheWeightedReceivedPressure:
         unweighted = field.broadband_loss(source_spectrum=np.sqrt(density))
         assert np.max(np.abs(np.asarray(loss.data)
                              - np.asarray(unweighted.data))) > 0.01
+        # The pin is the source spectrum's centroid, as on the exposure
+        # maps: the weighting changes the average, not which signal it is.
+        assert loss.pinned['frequency'] == unweighted.pinned['frequency']
+        assert abs(loss.pinned['frequency']
+                   - by_hand.pinned['frequency']) > 10.0
 
     def test_a_weighting_with_no_weight_on_the_band_is_refused(self):
         with pytest.raises(ConfigurationError,

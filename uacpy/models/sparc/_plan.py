@@ -28,8 +28,8 @@ from uacpy.models.sparc._pulse import _validate_pulse_type
 #: uacpy's measured margin on Jensen et al.'s criterion (*Computational Ocean
 #: Acoustics*, Sect. 8.3.2) that no replica energy reach the record. Against
 #: the exact image sum of a rigid guide, 1.0 left the replica's tails in the
-#: end of the record; 1.2, which on the auto window equals 4 × the farthest
-#: range, did not.
+#: end of the record; 1.2, which on a window of 2.5 travel times equals
+#: 4 × the farthest range, did not.
 SPARC_RMAX_TIME_MARGIN = 1.2
 #: The implicitness (``BETA``) from which SPARC's time march is
 #: unconditionally stable. ``sparc.f90:458-474`` builds Newmark's recurrence

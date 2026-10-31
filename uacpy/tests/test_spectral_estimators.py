@@ -212,6 +212,8 @@ def test_sel_parseval():
     assert abs(np.sum(s) / (np.sum(x ** 2) / fs) - 1.0) < 0.01
     fig, ax = plot_band_levels(est, duration=T)
     assert ax.patches
+    # The duration in the caption, spaced from its unit as every caption.
+    assert ax.get_title().endswith('(5 s)')
     plt.close(fig)
 
 

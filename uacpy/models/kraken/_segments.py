@@ -204,15 +204,15 @@ def segment_environment_by_range(
     if not env.is_range_dependent:
         return [(0.0, env)]
 
-    bathy_ranges_m = env.bathymetry.ranges
-    max_range_m = float(bathy_ranges_m[-1])
+    bathy_ranges = env.bathymetry.ranges
+    max_range = float(bathy_ranges[-1])
 
     if env.ssp.is_range_dependent:
-        max_range_m = max(max_range_m, float(env.ssp.ranges[-1]))
+        max_range = max(max_range, float(env.ssp.ranges[-1]))
     if env.bottom.is_range_dependent:
-        max_range_m = max(max_range_m, float(env.bottom.ranges[-1]))
+        max_range = max(max_range, float(env.bottom.ranges[-1]))
 
-    if max_range_m <= 0:
+    if max_range <= 0:
         return [(0.0, env)]
 
     if n_segments is not None:
@@ -223,13 +223,13 @@ def segment_environment_by_range(
                 f"single profile at r=0. Pass n_segments=None for automatic "
                 f"segmentation at the environment's change points."
             )
-        segment_ranges = np.linspace(0, max_range_m, n_segments)
+        segment_ranges = np.linspace(0, max_range, n_segments)
     else:
         # Automatic segmentation: union the change-point ranges from
         # bathymetry, 2-D SSP, and RD-bottom axes; insert intermediate
         # points where the gap between consecutive change points exceeds
         # ``_MAX_SEGMENT_LENGTH_M``.
-        candidates = list(bathy_ranges_m.tolist())
+        candidates = list(bathy_ranges.tolist())
         if env.ssp.is_range_dependent:
             candidates.extend(env.ssp.ranges.tolist())
         if env.bottom.is_range_dependent:
@@ -240,22 +240,22 @@ def segment_environment_by_range(
         # would survive a set(). They then print as one token, and field.exe
         # divides by the zero gap (EvaluateADMod.f90:75) with no diagnostic.
         candidates.sort()
-        key_ranges_m = []
+        key_ranges = []
         for r in candidates:
-            if not key_ranges_m or r - key_ranges_m[-1] > DECK_RANGE_RESOLUTION:
-                key_ranges_m.append(r)
+            if not key_ranges or r - key_ranges[-1] > DECK_RANGE_RESOLUTION:
+                key_ranges.append(r)
         # A profile axis that starts beyond r=0 would leave everything
         # shoreward of its first sample without a segment; anchor at 0 and let
         # the constant extrapolation every carrier already does fill it.
-        if key_ranges_m[0] > 0:
-            key_ranges_m.insert(0, 0.0)
+        if key_ranges[0] > 0:
+            key_ranges.insert(0, 0.0)
 
         depth_step = _depth_step_ceiling(env, freq)
         ssp_step = _ssp_change_ceiling(env, freq)
-        segment_ranges = [key_ranges_m[0]]
-        for i in range(1, len(key_ranges_m)):
-            prev = key_ranges_m[i - 1]
-            curr = key_ranges_m[i]
+        segment_ranges = [key_ranges[0]]
+        for i in range(1, len(key_ranges)):
+            prev = key_ranges[i - 1]
+            curr = key_ranges[i]
             seg_length = curr - prev
             n_subseg = int(np.ceil(seg_length / _MAX_SEGMENT_LENGTH_M))
             if depth_step is not None:

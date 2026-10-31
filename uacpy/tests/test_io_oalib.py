@@ -366,19 +366,20 @@ class TestShdPressureIsTheFileAsWritten:
     the model wrappers mark the cells their engine never evaluates."""
 
     @staticmethod
-    def _write_bin(path, rows):
-        """Emit a tiny little-endian direct-access ``.shd`` (one frequency,
-        one bearing, one source, two receiver depths, two ranges) in the
-        record layout of ``misc/RWSHDFile.f90:100-114``, whose
-        ``LRecl = MAX(41, 2*Nfreq, …)`` is counted in 4-byte words."""
+    def _write_bin(path, rows, freqs=(100.0,)):
+        """Emit a tiny little-endian direct-access ``.shd`` (one frequency
+        unless ``freqs`` lists more, one bearing, one source, two receiver
+        depths, two ranges) in the record layout of
+        ``misc/RWSHDFile.f90:100-114``, whose ``LRecl = MAX(41, 2*Nfreq,
+        …)`` is counted in 4-byte words."""
         recl = 41
         rec_bytes = 4 * recl
         records = [
             np.array([recl], '<i4').tobytes() + b'title'.ljust(80),
             b'rectilin'.ljust(10),
-            (np.array([1, 1, 1, 1, 1, 2, 2], '<i4').tobytes()
+            (np.array([len(freqs), 1, 1, 1, 1, 2, 2], '<i4').tobytes()
              + np.array([100.0, 0.0], '<f8').tobytes()),
-            np.array([100.0], '<f8').tobytes(),          # freqVec
+            np.array(freqs, '<f8').tobytes(),            # freqVec
             np.array([0.0], '<f8').tobytes(),            # theta
             np.array([0.0], '<f8').tobytes(),            # Sx
             np.array([0.0], '<f8').tobytes(),            # Sy
@@ -432,6 +433,32 @@ class TestShdPressureIsTheFileAsWritten:
                           match=r"no source at \(xs, ys\) = \(5, 0\) m; the "
                                 r"closest, \(0, 0\) m, is read"):
             read_shd_bin(path, xs=5.0, ys=0.0)
+
+    def test_a_source_position_read_says_only_what_it_reads(self, tmp_path):
+        """A file read at a source position carries one frequency
+        (bellhop3D.f90 has no frequency stride): a frequency= there gets the
+        one notice that freqVec[0] is read, not first another naming the
+        closest entry, which is not read."""
+        from uacpy.core.exceptions import FallbackWarning
+        from uacpy.io.oalib_reader import read_shd_bin
+        path = str(self._write_bin(tmp_path / 'g.shd', [[1.0] * 4] * 2,
+                                   freqs=(100.0, 200.0)))
+        with pytest.warns(FallbackWarning) as caught:
+            shd = read_shd_bin(path, xs=0.0, ys=0.0, frequency=190.0)
+        said = [str(w.message) for w in caught]
+        assert len(said) == 1 and 'returning freqVec[0]' in said[0], said
+        assert shd.pressure_frequency == 100.0
+        # A one-frequency file (bellhop3D's own layout) read at a source
+        # position names the frequency it holds when frequency= differs.
+        path = str(self._write_bin(tmp_path / 'h.shd', [[1.0] * 4] * 2))
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', FallbackWarning)
+            read_shd_bin(path, xs=0.0, ys=0.0, frequency=100.0)
+        with pytest.warns(FallbackWarning,
+                          match=r"^read_shd_bin: the file holds no record at "
+                                r"200 Hz; the closest, 100 Hz, is read"):
+            shd = read_shd_bin(path, xs=0.0, ys=0.0, frequency=200.0)
+        assert shd.pressure_frequency == 100.0
 
     def test_read_shd_bin_returns_an_exact_zero_as_zero(self, tmp_path):
         from uacpy.io.oalib_reader import read_shd_bin

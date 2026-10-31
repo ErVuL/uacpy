@@ -66,6 +66,13 @@ def _hint(hint: str) -> str:
     return f" ({hint})" if hint else ""
 
 
+def _sign_hint(hint: str, sign_hint: str) -> str:
+    """``hint`` with ``sign_hint`` after it: the note of a refusal of a
+    negative value, whose remedy (a z-up axis read as depths) means nothing
+    for a NaN or a zero."""
+    return _hint('; '.join(h for h in (hint, sign_hint) if h))
+
+
 def reject_complex(values, label: str) -> None:
     """Raise ``ConfigurationError`` if any element is complex.
 
@@ -162,6 +169,39 @@ def whole_number_or_none(value) -> Optional[int]:
     if number is None or not np.isfinite(number) or number != int(number):
         return None
     return int(number)
+
+
+def require_whole_index(value, who: str, name: str):
+    """``value`` as a positional index: an ``int`` for one whole number (an
+    integer, or a float with no fraction), an integer array for an array of
+    them; else a ``ConfigurationError`` naming ``who`` and ``name`` — a bool,
+    text or a fraction is no index, and ``int()`` would truncate 1.7 to 1
+    in silence."""
+    arr = np.asarray(value)
+    if arr.ndim == 0:
+        number = whole_number_or_none(value)
+        if number is not None:
+            return number
+    elif (arr.dtype.kind in 'iu'
+          or (arr.dtype.kind == 'f' and np.all(np.isfinite(arr))
+              and np.all(arr == np.floor(arr)))):
+        return arr.astype(int)
+    raise ConfigurationError(
+        f"{who}: {name} must be a whole index (an integer); got {value!r}.",
+        remediation="Pass the integer position, or read at a coordinate "
+                    "with .at(...).")
+
+
+def require_whole_count(value, who: str, name: str, unit: str) -> int:
+    """``value`` as an ``int`` when it is a whole number >= 1 (an integer,
+    or a float with no fraction), else a ``ConfigurationError`` naming
+    ``who`` and ``name`` — ``int()`` would truncate 2.5 to 2 in silence."""
+    number = whole_number_or_none(value)
+    if number is None or number < 1:
+        raise ConfigurationError(
+            f"{who}: {name} must be a whole number of {unit}, at least 1; "
+            f"got {value!r}.")
+    return number
 
 
 def _holds_a_bool(values) -> bool:
@@ -290,7 +330,8 @@ def scalar_or_none(value, describe_bool) -> Optional[float]:
     return real_scalar_or_none(value)
 
 
-def require_positive(values, label: str, *, hint: str = "") -> None:
+def require_positive(values, label: str, *, hint: str = "",
+                     sign_hint: str = "") -> None:
     """Raise ``ConfigurationError`` unless every element is finite and ``> 0``.
 
     Finiteness is checked first (NaN/inf pass every plain ``<= 0`` test) and
@@ -318,7 +359,8 @@ def require_positive(values, label: str, *, hint: str = "") -> None:
         flat = arr.ravel()
         bad = int(np.flatnonzero(flat <= 0)[0])
         raise ConfigurationError(
-            f"{label} must be positive, > 0{_hint(hint)}; "
+            f"{label} must be positive, > 0"
+            f"{_sign_hint(hint, sign_hint if flat[bad] < 0 else '')}; "
             f"got {flat[bad]} at flat index {bad} of {flat.size} value(s)")
 
 
@@ -363,12 +405,14 @@ def warn_speed_typed_in_km_per_s(values, label: str) -> None:
             ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
 
-def require_non_negative(values, label: str, *, hint: str = "") -> None:
+def require_non_negative(values, label: str, *, hint: str = "",
+                         sign_hint: str = "") -> None:
     """Raise ``ConfigurationError`` unless every element is finite and ``>= 0``.
 
     Finiteness is reported separately so the sign message stays the contiguous
     phrase ``"<label> must be non-negative"``. Values that are not real
-    numbers are refused first, as by :func:`require_positive`.
+    numbers are refused first, as by :func:`require_positive`. ``sign_hint``
+    joins ``hint`` on the sign refusal only (:func:`_sign_hint`).
     """
     arr = require_real_array(values, label, hint=hint)
     require_finite(arr, label, hint=hint)
@@ -376,8 +420,38 @@ def require_non_negative(values, label: str, *, hint: str = "") -> None:
         flat = arr.ravel()
         bad = int(np.flatnonzero(flat < 0)[0])
         raise ConfigurationError(
-            f"{label} must be non-negative, >= 0{_hint(hint)}; "
+            f"{label} must be non-negative, >= 0"
+            f"{_sign_hint(hint, sign_hint)}; "
             f"got {flat[bad]} at flat index {bad} of {flat.size} value(s)")
+
+
+def refuse_depth_above_the_surface(depth, label: str) -> None:
+    """Raise ``ConfigurationError`` when a depth (m, positive down, as
+    Source, Receiver and Bathymetry take it) is negative: above the sea
+    surface, a z-up axis read as depths. ``None`` and a NaN pass (no depth
+    given, a missing sample), and so does a value that is not numbers,
+    which the caller's own checks refuse. The remedy fits what was given:
+    depths that also run below 0 m are a cast with records above the
+    surface, to drop; depths all at or above it are a z-up axis, to
+    negate."""
+    if depth is None:
+        return
+    try:
+        flat = np.asarray(depth, dtype=float).ravel()
+    except (TypeError, ValueError):
+        return
+    above = np.flatnonzero(flat < 0)
+    if above.size:
+        remedy = (f"drop the {above.size} sample(s) above 0 m (a cast's "
+                  f"records above the surface)" if np.any(flat > 0) else
+                  "pass -z for a z-up axis (an ocean model's vertical "
+                  "coordinate, heights)")
+        raise ConfigurationError(
+            f"{label} must be non-negative, >= 0 (metres, positive down from "
+            f"surface); got {flat[above[0]]:g} at flat index {above[0]} of "
+            f"{flat.size} value(s).",
+            remediation=f"Depths are positive down, as Source, Receiver and "
+                        f"Bathymetry take them: {remedy}.")
 
 
 #: dB/wavelength above which a seabed attenuation reads as another unit: ten
@@ -638,7 +712,10 @@ def require_finite_signal(data, who: str, name: str = "data"):
         # array-out by design (DOCUMENTATION.md calls acoustic_signal and
         # comms "pure computation"); `.data` is the documented bridge.
         what = type(data).__name__
-        bridge = (f"Pass {what}.data (and its .sample_rate)."
+        bridge = (f"Pass {what}.data (and its .sample_rate); the times the "
+                  f"result gives then count from that array's first sample, "
+                  f"so add {what}.times[0] to read them on the record's own "
+                  f"time axis."
                   if hasattr(data, "data") and hasattr(data, "coords")
                   else "Pass a numeric array.")
         raise ConfigurationError(
@@ -778,6 +855,49 @@ def sanitize_title(name: str) -> str:
     s = ''.join(ch if (ord(ch) >= 32 and ch != '\x7f') else ' ' for ch in s)
     s = s.replace("'", "")
     return s.strip() or 'unnamed'
+
+
+def checked_transect(value, owner: str):
+    """``value`` as a transect ``((lat, lon) start, (lat, lon) end)``, each
+    end a checked coordinate (:func:`uacpy.core.geo.as_coordinate`), or
+    ``None``: the check an :class:`~uacpy.core.environment.Environment` and
+    a :class:`~uacpy.core.results.Result` apply to their ``transect``.
+    ``owner`` (``'Environment'``, the result's class name) starts every
+    refusal."""
+    # Imported here: geo reads this module's number rule at import.
+    from uacpy.core.geo import as_coordinate
+    if value is None:
+        return None
+    try:
+        start, end = value
+    except (TypeError, ValueError):
+        raise ConfigurationError(
+            f"{owner}: transect must be a ((lat, lon) start, "
+            f"(lat, lon) end) pair; got {value!r}.")
+    return (as_coordinate(start, label=f"{owner}: transect start"),
+            as_coordinate(end, label=f"{owner}: transect end"))
+
+
+def checked_location(value, transect, owner: str):
+    """The checked ``location`` (:func:`uacpy.core.geo.as_coordinate`),
+    else the great-circle midpoint of ``transect`` (a
+    :func:`checked_transect` value), else ``None``: the ``location`` an
+    Environment and a Result store. ``owner`` starts every refusal."""
+    from uacpy.core.geo import as_coordinate, great_circle_midpoint
+    if value is not None:
+        return as_coordinate(value, label=f"{owner}: location")
+    return None if transect is None else great_circle_midpoint(*transect)
+
+
+def location_follows_transect(location, transect) -> bool:
+    """Whether ``location`` is the one :func:`checked_location` derives
+    from ``transect`` (unset, or that transect's great-circle midpoint):
+    such a location moves with a new transect, as an Environment's and a
+    Result's do; a location set apart from the transect stays."""
+    from uacpy.core.geo import great_circle_midpoint
+    return location is None or (
+        transect is not None
+        and tuple(location) == great_circle_midpoint(*transect))
 
 
 def equally_spaced(x: np.ndarray, tol: float = 1e-9) -> bool:

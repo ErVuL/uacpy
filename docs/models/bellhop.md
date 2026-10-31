@@ -543,6 +543,12 @@ default `interp_ssp=None` auto-picks `'quad'` whenever `env.ssp` is
 range-dependent, so you normally get it for free; pass `interp_ssp` yourself
 and you own it. On a range-independent profile `'quad'` runs too, its
 `.ssp` written from the one profile. (`grid_type` is unrelated — that selects the *receiver* grid.)
+A depth-dependent absorption law (Francois–Garrison, a measured table) is
+written on the `.env` rows, the range-0 column, and Bellhop takes the
+volume attenuation from that single c(z) profile at every range
+(`Bellhop/sspMod.f90:520`); the `FallbackWarning` saying so comes with the
+deck write when the run launches, so `run_settings(...).engine.notices` does
+not list it.
 
 **A cell no beam reached is the 600 dB no-energy marker; `r = 0` is `NaN`.**
 Bellhop zeroes its grid before the beam sum (`bellhop.f90:240-241`), so a cell

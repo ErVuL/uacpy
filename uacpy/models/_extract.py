@@ -22,8 +22,8 @@ from uacpy.core.results import PhaseReference, Result
 from uacpy.core.run_settings import RunMode, RunSettings
 from uacpy.core.source import Source
 from uacpy.models._band import (
-    ARRIVALS_RECORD_FACTOR, ESTIMATED_RECORD_ORIGIN, arrivals_record,
-    pulse_length,
+    _MIN_TIMESERIES_FREQS, ARRIVALS_RECORD_FACTOR, ESTIMATED_RECORD_ORIGIN,
+    arrivals_record, pulse_length,
 )
 from uacpy.models._stacking import _slabs_of
 
@@ -245,6 +245,23 @@ def stamp_result(model_name: str, provenance, result, source: 'Source', *,
     return result
 
 
+def stamp_environment(result, env) -> None:
+    """Stage 6: record ``env``'s ``location``, ``transect``, ``date`` and
+    ``data_sources`` — the environment the caller handed the run, before
+    any projection — on ``result``: on every slab of a ``ResultStack`` and
+    on every component below each, at every level, checked as the result's
+    constructor checks them. The one place every engine's result is
+    stamped with them, by :meth:`PropagationModel.run
+    <uacpy.models.base.PropagationModel.run>`."""
+    record = (env.location, env.transect, env.date, env.data_sources)
+    pending = list(_slabs_of(result))
+    while pending:
+        one = pending.pop()
+        one._record_environment(*record)
+        for component in one.components.values():
+            pending.extend(_slabs_of(component))
+
+
 def mask_unresolvable_depths(model_name: str, result, receiver, media_depth):
     """Restore the caller's depth axis on ``result``, NaN below
     ``media_depth``.
@@ -377,7 +394,8 @@ def warn_if_circular_record_rings(model_name: str, result, *,
                                   record_edge=None,
                                   record=None,
                                   estimated_record=None,
-                                  record_knob=None) -> None:
+                                  record_knob=None,
+                                  band_sets_record=False) -> None:
     """Warn, once, when a TIME_SERIES trace synthesised by inverse FFT has
     folded: when it is still ringing at the end of its record
     (:func:`record_tail_ratio` at or above :data:`RECORD_TAIL_LEVEL` on any
@@ -397,8 +415,8 @@ def warn_if_circular_record_rings(model_name: str, result, *,
     only the arrivals can show. ``late_arrival`` and ``range_span`` are the
     synthesis's own findings of that kind
     (:func:`~uacpy.core.results._field_synthesis._synthesize_time_series`'s
-    ``fold_report``): ``(start, end, arrival, speed, range)``, the record
-    ending before ``range/speed``, the arrival at the slowest stated water
+    ``fold_report``): ``(start, end, arrival, speed, range)``, the trace's
+    time axis ending before ``range/speed``, the arrival at the slowest stated water
     speed; ``(span, travel_time, record)``, the receivers' range span and its
     travel time against the record; ``(level_dB, edge, start, end)``, the
     energy at the record's ``'end'`` or ``'start'`` in dB re the trace
@@ -412,21 +430,28 @@ def warn_if_circular_record_rings(model_name: str, result, *,
     Jensen et al. (*Computational Ocean Acoustics*, sect. 8.2.1.3) find the
     window by increasing it "until a stable result is obtained".
     ``record_knob`` names the engine knob that fixes the record when one
-    does (:meth:`~uacpy.models.base.PropagationModel.
-    _record_is_pinned_by_a_knob`); the remedy then names that knob, since
-    ``output_duration=`` does not change such a record."""
+    does (:meth:`~uacpy.models.base.PropagationModel._record_knob`); the
+    remedy then names that knob, since
+    ``output_duration=`` does not change such a record. ``band_sets_record``
+    (no ``output_duration`` asked for or estimated: the record is ``1/Δf``
+    of the band the call named — ``frequencies=``, the Source's
+    frequencies — or of the pulse's own grid) names a finer frequency step
+    alone, the remedy valid there: ``output_duration=`` beside a named band
+    is refused (:func:`~uacpy.models._band.refuse_a_record_stated_twice`)."""
     worst = worst_record_tail(result)
     findings = []
     if late_arrival is not None:
         start, end, arrival, speed, range_ = late_arrival
         findings.append(
-            f"the [{start:.4g}, {end:.4g}] s record ends before r/c = "
+            f"the trace's [{start:.4g}, {end:.4g}] s time axis ends before "
+            f"r/c = "
             f"{arrival:.4g} s, the arrival at the slowest water speed "
             f"({speed:g} m/s) at {range_:.0f} m")
     if record_edge is not None:
         level_dB, edge, start, end = record_edge
         findings.append(
-            f"the [{start:.4g}, {end:.4g}] s record holds energy at its "
+            f"the trace's [{start:.4g}, {end:.4g}] s time axis holds energy "
+            f"at its "
             f"{edge}, {level_dB:.1f} dB re the trace maximum, so it cuts "
             f"through the arrival train")
     longest = None
@@ -434,7 +459,8 @@ def warn_if_circular_record_rings(model_name: str, result, *,
         span, longest, record = range_span
         findings.append(
             f"the receiver range span ({span:.0f} m ≈ {longest:.2f}s of "
-            f"travel time) exceeds the {record:.2f}s record, so far-range "
+            f"travel time) exceeds the {record:.4g} s record 1/Δf, so "
+            f"far-range "
             f"arrivals wrap back into early bins")
     if record is not None:
         if estimated_record is not None and estimated_record > record:
@@ -459,8 +485,14 @@ def warn_if_circular_record_rings(model_name: str, result, *,
         doubled = (f"; twice it doubles the {record:.4g} s record"
                    if record is not None else "")
         remedy = (f"Lengthen the record (a larger {record_knob}, which "
-                  f"fixes it whatever output_duration asks{doubled}) or "
-                  f"place it with t_start=.")
+                  f"fixes it{doubled}) or place it with t_start=.")
+    elif band_sets_record:
+        halved = (f"; halving the step doubles the {record:.4g} s record"
+                  if record is not None else "")
+        remedy = (f"Lengthen the record with a finer frequency step "
+                  f"(frequencies=, or the Source's frequencies when they "
+                  f"name the band: the record is 1/Δf{halved}) or place it "
+                  f"with t_start=.")
     if longest is not None:
         remedy += (" Or run BROADBAND and give each range its own record: "
                    "Field.synthesize_time_series(..., t_start='reduced').")
@@ -470,8 +502,8 @@ def warn_if_circular_record_rings(model_name: str, result, *,
         message = (
             f"{model_name}.run(run_mode=TIME_SERIES): p(t) is still at "
             f"{100.0 * ratio:.0f}% of its peak over the last "
-            f"{100.0 * RECORD_TAIL_FRACTION:.0f}% of the [{t0:.4g}, "
-            f"{t1:.4g}] s record. The record is one period of an inverse "
+            f"{100.0 * RECORD_TAIL_FRACTION:.0f}% of the trace's [{t0:.4g}, "
+            f"{t1:.4g}] s time axis. The record is one period of an inverse "
             f"FFT, so the response after {t1:.4g} s has folded back onto its "
             f"early part, where it reads as extra early arrivals.{also} "
             f"{remedy}")
@@ -545,7 +577,7 @@ def check_output_contract(model_name: str, result,
 
 
 def finish_broadband(model_name: str, result, settings: RunSettings, *,
-                     record_knob=None):
+                     record_knob=None, own_ladder: bool = False):
     """Return the BROADBAND transfer function ``result`` of engine
     ``model_name`` as computed or, for TIME_SERIES, its synthesis with the
     pulse of ``settings.time`` (validated in stage 2,
@@ -559,7 +591,11 @@ def finish_broadband(model_name: str, result, settings: RunSettings, *,
     still ringing at its end, or a record ending before the slowest
     arrival, warns once (:func:`warn_if_circular_record_rings`), whoever
     chose the record; ``record_knob`` names the engine knob that fixes the
-    record, when one does, for that warning's remedy.
+    record, when one does, for that warning's remedy, and a record no
+    ``output_duration`` set (the band's ``1/Δf``) gets a finer frequency
+    step as its remedy. ``own_ladder`` states that the engine synthesises
+    from a frequency ladder of its own (OASP, OASSP), the grid
+    :func:`warn_if_the_grid_changed_the_record` then names.
     """
     if settings.run_mode != RunMode.TIME_SERIES:
         return result
@@ -577,38 +613,63 @@ def finish_broadband(model_name: str, result, settings: RunSettings, *,
         time.source_waveform, time.sample_rate, t_start=time.t_start,
         window=None, placement_checks=True,
         who=f"{model_name}.run", fold_report=fold_report)
-    warn_if_ladder_changed_the_record(model_name, trace, time)
+    warn_if_the_grid_changed_the_record(model_name, trace, time,
+                                        settings.frequencies,
+                                        own_ladder=own_ladder)
     findings = dict(late_arrival=fold_report.get('late_arrival'),
                     range_span=fold_report.get('range_span'),
                     record_edge=fold_report.get('record_edge'),
                     **record_lengths(settings, trace.coords.get('range', ())))
-    warn_if_circular_record_rings(model_name, trace, record_knob=record_knob,
-                                  **findings)
+    warn_if_circular_record_rings(
+        model_name, trace, record_knob=record_knob,
+        band_sets_record=time.output_duration is None, **findings)
     return trace
 
 
-def warn_if_ladder_changed_the_record(model_name: str, trace, time) -> None:
+def warn_if_the_grid_changed_the_record(model_name: str, trace, time,
+                                        frequencies, *,
+                                        own_ladder: bool = False) -> None:
     """Say when the synthesised ``trace`` is not the record
-    ``time.output_duration`` states: an engine that returns its own
-    frequency ladder (OASP and OASSP: ``DLFREQ = 1/(DT·NX)`` with ``NX`` a
-    power of two, unoasp22.f:222-237) synthesises a record ``1/Δf`` long
-    from it, which the trace's time axis holds."""
+    ``time.output_duration`` states. The trace holds the record ``1/Δf``
+    of the grid ``frequencies`` (Hz) it is synthesised from, in whole
+    samples, and that grid can make
+    another record: an engine's own frequency ladder (``own_ladder``; OASP
+    and OASSP: ``DLFREQ = 1/(DT·NX)`` with ``NX`` a power of two,
+    unoasp22.f:222-237), else the band of the pulse on the record, which
+    makes another record only when it spans fewer than
+    :data:`~uacpy.models._band._MIN_TIMESERIES_FREQS` bins and is
+    subdivided so it resolves an arrival
+    (:func:`~uacpy.models._band._time_series_grid`). The warning names the
+    one that applied. The trace's time axis holds the record the run
+    made."""
     if time.output_duration is None:
         return
     n = int(np.asarray(trace.coords.get('time', ())).size)
     fs = float(time.sample_rate)
-    # Within one sample: the record rounded to whole samples, not a ladder.
+    # Within one sample: the record rounded to whole samples.
     if n == 0 or abs(n / fs - float(time.output_duration)) < 1.0 / fs:
         return
     stated = ("estimated from the inputs"
               if time.output_duration_origin == ESTIMATED_RECORD_ORIGIN
               else "asked for")
+    f = np.atleast_1d(np.asarray(frequencies, dtype=float))
+    spacing = (f", Δf = {float(f[1] - f[0]):.4g} Hz" if f.size > 1 else "")
+    period = (f"{1.0 / float(f[1] - f[0]):.4g} s " if f.size > 1 else "")
+    if own_ladder:
+        cause = (f"That grid is the frequency ladder {model_name} marches, "
+                 f"not the band of the pulse on the record.")
+    else:
+        cause = (f"The pulse's band on the record has fewer than "
+                 f"{_MIN_TIMESERIES_FREQS} bins and is subdivided so it "
+                 f"resolves an arrival.")
     warnings.warn(
-        f"{model_name}.run(run_mode=TIME_SERIES): the trace is {n} samples, "
-        f"{n / fs:.6g} s, the record 1/Δf of the {model_name} frequency "
-        f"ladder it is synthesised from, not the {time.output_duration:.6g} "
-        f"s record ({stated}) run_settings.time.output_duration states; the "
-        f"trace's time axis holds the record the run made.",
+        f"{model_name}.run(run_mode=TIME_SERIES): the trace holds the "
+        f"{period}record 1/Δf of the {f.size}-bin grid it is synthesised "
+        f"from (run_settings.frequencies{spacing}), {n} samples "
+        f"({n / fs:.4g} s at {fs:g} Hz), not the "
+        f"{time.output_duration:.4g} s record ({stated}) "
+        f"run_settings.time.output_duration states; the trace's time axis "
+        f"holds the record the run made. {cause}",
         FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
 
@@ -626,7 +687,7 @@ def record_lengths(settings: RunSettings, ranges) -> dict:
     if not (f.size > 1 and f[1] > f[0] and settings.waveguide is not None):
         return dict(record=None, estimated_record=None)
     record = 1.0 / float(f[1] - f[0])
-    if time.output_duration_origin is not None:
+    if time.output_duration_origin == ESTIMATED_RECORD_ORIGIN:
         return dict(record=record, estimated_record=None)
     bound = arrivals_record(
         ranges, pulse_length(time.source_waveform, time.sample_rate),

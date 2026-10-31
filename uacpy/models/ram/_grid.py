@@ -39,6 +39,8 @@ from uacpy.models.ram._stability import (
     resolve_rams_rotation_angle,
 )
 from uacpy.models._checks import FLUID_SEABED_ROUTES, speed_bounds
+from uacpy.core._grid import quarter_wavelength
+from uacpy.core.constants import DEFAULT_SOUND_SPEED
 
 
 #: Depth samples per wavelength of the slowest medium at which the
@@ -743,9 +745,9 @@ class GridSearch(NamedTuple):
 
 
 def loosest_search(searches) -> Optional[GridSearch]:
-    """The weakest guarantee of the searches that chose one grid's steps
-    (a band's ``dr`` and ``dz`` may come from two): the largest ε and the
-    narrowest θ; ``None`` when no search ran (both steps pinned)."""
+    """The guarantee the Lytaev searches behind one grid's steps met: the
+    largest ε and the narrowest θ of them (every grid comes from at most
+    one search); ``None`` when no search ran (both steps pinned)."""
     if not searches:
         return None
     return GridSearch(max(s.accuracy for s in searches),
@@ -885,10 +887,8 @@ def compute_grid_lytaev(
 
     ``warn_dz=False`` demotes the depth-step warnings (the
     ``MAX_DEPTH_POINTS`` cap and the shear-wavelength budget) to log
-    lines. Broadband
-    callers size ``dr`` and ``dz`` at different band edges, so the call
-    that keeps only ``dr`` would otherwise warn about a ``dz`` it throws
-    away.
+    lines. A caller that pins ``dz`` and keeps only this call's ``dr``
+    passes it, so no warning speaks of a ``dz`` the run discards.
 
     ``zs`` (the source depth) caps ``dz`` from above: every binary plants
     the source at row ``1 + zs/dz`` and no solver writes row 1
@@ -1263,7 +1263,8 @@ def warn_if_receivers_see_paths_steeper_than_the_band(
         env: Environment, source, receiver, *, notices=None, knobs) -> None:
     """``NumericsWarning`` when a receiver's direct or surface-reflected
     path is steeper than the PE's angular band reaches, naming the first
-    range clear of it.
+    range clear of it and the ``angle_max_deg`` that widens the band to
+    that path.
 
     The band is the wider of the ``angle_max_deg`` aperture
     (:func:`~uacpy.models.ram._domain.resolve_angle_max`) and the critical
@@ -1311,7 +1312,9 @@ def warn_if_receivers_see_paths_steeper_than_the_band(
         f"desired segment), so the "
         f"near-range field can be wrong; from {clear} m on no direct or "
         f"surface-reflected "
-        f"path is steeper than the band.{scooter}",
+        f"path is steeper than the band. angle_max_deg= at or above "
+        f"{np.ceil(steepest * 10.0) / 10.0:.1f}° widens the band to that "
+        f"path.{scooter}",
         NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
 
@@ -1496,3 +1499,37 @@ def anchored_at_the_origin(pairs):
     if pairs and float(pairs[0][0]) > 0.0:
         pairs.insert(0, (0.0, pairs[0][1]))
     return pairs
+
+
+def faithful_depth_decimation(dz: float, frequency: float) -> int:
+    """The largest ``depth_decimation`` whose kept output depths, every
+    n-th of the ``dz`` (m) march, stay under a quarter wavelength at
+    ``frequency`` (Hz) (:func:`~uacpy.core._grid.quarter_wavelength`): the
+    spacing the receiver depths are interpolated between faithfully; 1 when
+    ``dz`` itself is coarser."""
+    return max(1, int(np.floor(quarter_wavelength(frequency) / float(dz))))
+
+
+def warn_if_decimated_depths_undersample(kind: str, dz: float,
+                                         frequency: float, *, notices=None,
+                                         knobs) -> None:
+    """A notice when ``depth_decimation`` keeps output depths farther apart
+    than :func:`faithful_depth_decimation` allows at ``frequency`` (Hz),
+    the band's top: every backend hands its receivers depths interpolated
+    between the kept ones, which is faithful for a coherent field only
+    under a quarter wavelength (the rule :meth:`uacpy.Field.resample_to`
+    checks). The value is marched as given."""
+    ndz = max(1, int(knobs.depth_decimation))
+    largest = faithful_depth_decimation(dz, frequency)
+    if ndz <= largest:
+        return
+    give_notice(notices,
+        f"RAM:{kind}: depth_decimation={ndz} keeps every {ndz}-th depth of "
+        f"the dz={float(dz):.4g} m march, {ndz * float(dz):.4g} m apart, "
+        f"over the {quarter_wavelength(frequency):.3g} m quarter wavelength "
+        f"at {float(frequency):g} Hz (nominal c={DEFAULT_SOUND_SPEED:g} "
+        f"m/s); the receiver depths are interpolated between the kept "
+        f"depths, which is faithful only under that spacing (the rule "
+        f"Field.resample_to checks). depth_decimation={largest} or lower "
+        f"keeps them under it.",
+        NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)

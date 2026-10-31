@@ -43,6 +43,7 @@ from typing import NamedTuple, Optional, Union
 import numpy as np
 
 from uacpy.core._export import ExportRecord
+from uacpy.io._fortran_records import path_with_default_suffix
 from uacpy.core._validate import _MAX_CHANNELS_GUESSED
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.exceptions import (
@@ -339,7 +340,9 @@ def write_wav(
 
 
 def _wav_path(filepath: Union[str, Path], who: str) -> Path:
-    """The ``.wav`` the caller names, as a :class:`~pathlib.Path`.
+    """The ``.wav`` the caller names, as a :class:`~pathlib.Path` (a path
+    with no suffix that names no file is read as ``<path>.wav``,
+    :func:`~uacpy.io._fortran_records.path_with_default_suffix`).
 
     A path that names no file raises
     :class:`~uacpy.core.exceptions.MissingFileError` (a
@@ -347,7 +350,7 @@ def _wav_path(filepath: Union[str, Path], who: str) -> Path:
     ``who``; a file that is there but wrong raises :class:`FileFormatError`
     from the walk below.
     """
-    path = Path(filepath)
+    path = path_with_default_suffix(filepath, '.wav')
     if not path.is_file():
         raise MissingFileError(
             f"{who}: no file at {str(path)!r}.",
@@ -606,7 +609,8 @@ def read_wav(filepath: Union[str, Path], *, start=0, frames=None):
         Not a RIFF/WAVE file, no ``fmt ``/``data`` chunk, a ``fmt `` chunk
         shorter than a format block, a ``data`` chunk that is not a whole
         number of frames, or a format this module does not read
-        (compressed, or a bit depth outside 16/24/32).
+        (compressed, or an encoding outside the five :func:`write_wav`
+        writes: 16-, 24- and 32-bit PCM, 32- and 64-bit float).
 
     Warns
     -----
@@ -623,6 +627,7 @@ def read_wav(filepath: Union[str, Path], *, start=0, frames=None):
     read_wav_info : The encoding, channel count, rate and length, from the
         headers alone.
     """
+    filepath = _wav_path(filepath, 'read_wav')
     layout = _wav_layout(filepath, 'read_wav')
     first = _frame_count(start, 'start', layout.n_frames,
                          f"the file holds {layout.n_frames} frame(s)")

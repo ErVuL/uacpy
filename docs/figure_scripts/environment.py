@@ -151,7 +151,6 @@ def ssp_range_dependent():
 
     fig, (ax_l, ax_r) = plt.subplots(1, 2, figsize=(11.0, 4.4))
     ssp.plot(ax=ax_l, title='One cast per range node')
-    ax_l.title.set(fontweight='bold', fontsize=12)
     env.plot(ax=ax_r, show_bottom_colorbar=False,
              title='The same profile in the environment')
     fig.suptitle('SoundSpeedProfile — range-dependent (2-D)',

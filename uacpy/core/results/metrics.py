@@ -42,12 +42,15 @@ import numpy as np
 
 from uacpy.core.acoustics.levels import no_energy_mask
 from uacpy.core.results.field import Field
-from uacpy.core.results._base import (_window_pair, joint_model_source,
+from uacpy.core.results._base import (_window_pair,
+                                     joint_environment_identity,
+                                     joint_model_source,
                                      model_source_id_attr, saved_model_source,
                                      source_ids)
 from uacpy.core.exceptions import (ConfigurationError, FallbackWarning,
                                    ValidityWarning)
 from uacpy.core._export import ExportRecord
+from uacpy.core._provenance import coerce_data_sources, dedupe_records
 from uacpy.core._plotting import plotter
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 
@@ -634,7 +637,11 @@ def tl_difference(field, reference) -> Field:
         coordinates, with the ``frequencies`` and ``source_depths`` the two
         fields share (each unset when they differ) and the engines of both
         as ``model_source`` — the tuple of their records, or the one record
-        two runs of one engine share — so its figure credits both.
+        two runs of one engine share — so its figure credits both. Its
+        ``location``, ``transect`` and ``date`` are the two fields' when
+        they hold the same, else ``None`` (the ``location`` else the
+        midpoint of the transect they share), and its ``data_sources`` both
+        fields' records, each once.
         ``.plot()`` draws it with
         :func:`uacpy.plot.plot_field_difference` (a diverging map
         symmetric about zero).
@@ -650,10 +657,14 @@ def tl_difference(field, reference) -> Field:
     tl_field, tl_reference, _region = _tl_fields(field, reference, None,
                                                  None, fname)
     marker = no_energy_mask(tl_field) | no_energy_mask(tl_reference)
+    # The two share one grid (``_tl_fields``), its auxiliary coordinates
+    # (each receiver's depth along a paired grid's range axis) included.
     return Field(data=np.where(marker, np.nan, tl_field - tl_reference),
                  coords=dict(field.coords), pinned=dict(field.pinned or {}),
+                 aux_coords=dict(field.aux_coords) or None,
                  kind='difference', unit='dB',
                  model_source=joint_model_source((field, reference)),
+                 **joint_environment_identity((field, reference)),
                  **_shared_identity(field, reference))
 
 
@@ -702,6 +713,10 @@ class FieldStatistics(ExportRecord):
         so the figure credits each. ``None`` when no field carries one.
         :meth:`to_dict` keeps it; :meth:`to_xarray` writes the engines' ids
         (``attrs['model_source_id']``), as a Field's export does.
+    data_sources : tuple of DataProvenance
+        Every field's ``data_sources`` records (the environments their runs
+        read), each once; ``()`` when they hold none. The figure credits
+        them.
     """
 
     labels: Tuple[str, ...]
@@ -712,6 +727,7 @@ class FieldStatistics(ExportRecord):
     kinds: Tuple[str, ...]
     model_source: Optional[object] = _dataclass_field(default=None,
                                                       repr=False)
+    data_sources: tuple = ()
 
     _ARRAY_FIELDS = ('mean_dB', 'std_dB', 'rms_dB')
     _XARRAY_FIELDS = {'mean_dB': 'mean_dB', 'std_dB': 'std_dB',
@@ -723,6 +739,8 @@ class FieldStatistics(ExportRecord):
         object.__setattr__(self, 'depth', float(self.depth))
         object.__setattr__(self, 'model_source',
                            saved_model_source(self.model_source))
+        object.__setattr__(self, 'data_sources', coerce_data_sources(
+            self.data_sources, 'FieldStatistics data_sources'))
         for name in self._ARRAY_FIELDS:
             object.__setattr__(self, name,
                                np.asarray(getattr(self, name), dtype=float))
@@ -795,7 +813,8 @@ def field_statistics(fields, labels=None, *, depth: float) -> FieldStatistics:
     -------
     FieldStatistics
         ``.plot()`` draws the two panels; its ``model_source`` is the
-        fields' engines (a record, or the tuple of records of several).
+        fields' engines (a record, or the tuple of records of several), its
+        ``data_sources`` every field's data records, each once.
     """
     fname = 'field_statistics'
     if isinstance(fields, dict):
@@ -876,7 +895,10 @@ def field_statistics(fields, labels=None, *, depth: float) -> FieldStatistics:
                            rms_dB=rms, depth=float(depth),
                            kinds=tuple(f.kind for _, f in kept),
                            model_source=joint_model_source(
-                               f for _, f in kept))
+                               f for _, f in kept),
+                           data_sources=dedupe_records(
+                               record for _, f in kept
+                               for record in f.data_sources))
 
 
 __all__ = ["tl_rmse", "tl_max_error", "tl_bias",

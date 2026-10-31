@@ -72,6 +72,19 @@ def test_source_receiver_reject_non_finite(ctor, kwargs):
         ctor(**kwargs)
 
 
+@pytest.mark.parametrize('weights', [True, [True, False], 'a', [1.0, 'b']])
+def test_source_weights_are_numbers(weights):
+    """A bool would be stored as 1 or 0 and text raised a bare ValueError:
+    both are refused as the carriers' real fields refuse them; real and
+    complex numbers, numpy's included, are weights."""
+    with pytest.raises(ConfigurationError,
+                       match='Source weights must be numbers'):
+        Source(depths=[30.0, 70.0], frequencies=100.0, weights=weights)
+    got = Source(depths=[30.0, 70.0], frequencies=100.0,
+                 weights=[np.float64(1.0), 2 - 1j]).weights
+    np.testing.assert_array_equal(got, [1.0 + 0j, 2 - 1j])
+
+
 class TestReceiver:
     """Tests for Receiver class."""
 

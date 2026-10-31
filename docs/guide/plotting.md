@@ -253,7 +253,10 @@ so 1 or 2 axes remain.
 ```
 
 `stacked=True` on anything but a 2-D field carrying a `time` axis is rejected
-the same way.
+the same way; a run's length-1 axes (one receiver depth) are dropped first, so a
+single-depth TIME_SERIES run stacks its range traces. A handful of sparse
+ranges reads better stacked than as the heatmap, whose cells stretch over the
+gaps between them and whose ±RMS window saturates the near traces.
 
 ### 2.2 Keywords the selected branch cannot use are **rejected**
 
@@ -556,7 +559,7 @@ b_map, b_cut = ax_tl.get_position(), ax_cut.get_position()
 ax_cut.set_position([b_map.x0, b_cut.y0, b_map.width, b_cut.height])
 ```
 
-Three rules make this work:
+Four rules make this work:
 
 **Depth-axis inversion is idempotent.** `Axes.invert_yaxis` *toggles*, so a
 plotter that called it unconditionally would flip the axis back to
@@ -567,6 +570,13 @@ safe in any order and any number of times.
 
 **`figsize=` is ignored when you pass `ax=`.** The figure already exists. Size it
 yourself in `plt.subplots(figsize=…)` or `plt.figure(figsize=…)`.
+
+**A colourbar beside one axes has one width.** Every plotter that draws its bar
+beside the axes it is handed takes the same share of that axes for it
+(`uacpy.visualization.style.COLORBAR_FRACTION`, 4.6 % of its width, and
+`COLORBAR_PAD`, 2 %), so a TL map, a spectrogram and a modes heatmap drawn side
+by side keep plot areas of one size. A grid's bar, a bar shared by several
+panels and a map's bar (sized to the map's drawn height) keep their own.
 
 **Credits follow the result into any figure.** The grey provenance footnote —
 `Model: Bellhop (fortran) — Michael B. Porter`, naming the
@@ -764,7 +774,8 @@ per frequency — sorted by each result's own `f0`, so the caller need not —
 because a dispersion curve is not a property of any single run. Where a
 backend reported no group speed it takes the finite difference
 `Modes.group_speeds_between` of neighbouring frequencies, at their midpoint
-frequency; the record holds both on their own frequency axes. `plot_mode_speeds`
+frequency; the record holds both on their own frequency axes, and the mode
+sets' `data_sources`, which its figure credits. `plot_mode_speeds`
 draws the group speed only where the backend filled it — `krakenc` does,
 `kraken` prints zeros (see [Kraken](../models/kraken.md)).
 
@@ -774,7 +785,7 @@ draws the group speed only where the backend filled it — `krakenc` does,
 |---|---|---|
 | `plot_mode_excitation(pattern, ax=None, *, show_array_factor=True, dynamic_range_dB=None)` (40 dB when unset) | ✓ | the `ExcitationPattern` `modes.excitation_pattern(source, sound_speed=…)` (or `env=…`) returns — one of the two is required: the angle axis is measured against that speed, so the call refuses to default it; `.plot()` is the same picture. What a source array drives, both ways on one angle axis: a stem per mode at its grazing angle, height `|Σₙ wₙ·φₘ(zₙ)|` (the waveguide's answer — Medwin & Clay §11.3.1, *mode filters*), over the free-field pattern of the same array — its **array beam pattern** `P(θ)=f(θ)·A(θ)` when the elements are directional, the bare array factor `A(θ)` when not (Butler & Sherman §7.1.1). They agree while the pattern is symmetric in ±θ and part company once steering breaks it, which is why both are drawn |
 | `plot_beam_pattern(pattern=None, ax=None, *, polar=True, mirror=False, fill=True, rmin=None)` | ✓ | the `.sbp` directivity table, on polar axes oriented like the field: 0° along increasing range, positive angles downward. `source.plot_beam_pattern()` is the object form; `None` draws the flat 0 dB circle Bellhop substitutes for an omni source |
-| `plot_beam_power(beams, *, ax=None, at=None, reference='peak', value='dB', label=None)` | ✓ | a scanned beam's power against **look** angle, from the `BeamformedField` that `beamform_field` returns; `beams.plot()` is the object form. The receive dual of `plot_beam_pattern` — that one is a *launch* fan and labels itself so. `at=` picks the point when the beamformer ran over a grid, or the bin when it ran over a band — an index, or coordinates such as `at={'range': 4000.0}` read off its `grid_coords`; the title names the point |
+| `plot_beam_power(angles_deg, power=None, ax=None, *, at=None, reference='peak', value='dB', label=None, …)` | ✓ | a scanned beam's power against **look** angle, from the `BeamformedField` that `beamform_field` returns (or look angles and `power=` as arrays); `beams.plot()` is the object form. The receive dual of `plot_beam_pattern` — that one is a *launch* fan and labels itself so. `at=` picks the point when the beamformer ran over a grid, or the bin when it ran over a band — an index, or coordinates such as `at={'range': 4000.0}` read off its `grid_coords`; the title names the point |
 
 The polar orientation is not cosmetic. The `.sbp` angle axis *is* Bellhop's
 launch declination `alpha` — a Bellhop run refuses, angle for angle, a
@@ -809,7 +820,7 @@ against an omni one.
 
 | Plotter | ax | Draws |
 |---|---|---|
-| `plot_environment(env, ax=None, *, source=None, receiver=None, show_bottom_colorbar=True, …)` | ✓ | the water column (coloured by sound speed) over the seabed cross-section, with `source=`/`receiver=` markers; `env.plot()` is the object form |
+| `plot_environment(env, ax=None, *, source=None, receiver=None, show_bottom_colorbar=True, …)` | ✓ | the water column (coloured by sound speed, from the profile's first depth, above z = 0 when it starts there) over the seabed cross-section, with `source=`/`receiver=` markers; an ice cover is hatched, a rough surface named with its RMS roughness; `env.plot()` is the object form |
 | `plot_ssp(env_or_ssp, ax=None, *, depths=None, ranges=None, figsize=(5, 6), label=None, color=None, show_legend=None, …)` | ✓ | the sound-speed profile `c(z)`, one line per range column, from an `Environment`, a `SoundSpeedProfile`, or bare speeds (m/s) on `depths=` (and `ranges=` for a 2-D array); `ssp.plot()` is the object form |
 | `plot_range_profile(profile, ax=None, *, figsize=(10, 4), …)` | ✓ | a `Bathymetry` (axis down) or an `Altimetry` (axis up) against range; `bathymetry.plot()` is the object form |
 | `plot_bottom_properties(env, *, properties=None, n_ranges=240, n_depths=200, fig=None)` | — | small-multiples seabed cross-sections, one panel per property → [environment](environment.md) |
@@ -844,15 +855,15 @@ Every one consumes the output of the same-named routine in
 
 | Plotter | ax | Consumes |
 |---|---|---|
-| `plot_waveform(signal, sample_rate, ax=None, *, value='real', t_start=0.0, reference='peak', time_unit='s', …)` | ✓ | a bare 1-D waveform and its rate — the elementary time-domain view. `value='envelope'` draws `acoustic_signal.envelope` of the signal handed in (the plotter calls the public transform; call it yourself for the numbers) and `'envelope_dB'` the same in decibels — re the trace's peak with `reference='peak'` (default), the absolute level re 1 µPa with `reference=None`, or re a positive amplitude given as a number — floored `dynamic_range_dB` (default 60) below the trace's peak level because `20·log10` of a silence is `-inf`. `t_start` states the first sample's time, which a bare array cannot carry and a `Field` over `{'time'}` does. Overlay by handing the axis back. A gridded result plots itself instead — `Field({'time'}).plot()`, and `.plot(value='envelope')` / `'envelope_dB'` on one trace |
+| `plot_waveform(signal, sample_rate, ax=None, *, value='real', t_start=0.0, reference='peak', time_unit='s', …)` | ✓ | a bare 1-D waveform and its rate — the elementary time-domain view. `value='envelope'` draws `acoustic_signal.envelope` of the signal handed in (the plotter calls the public transform; call it yourself for the numbers) and `'envelope_dB'` the same in decibels — re the trace's peak with `reference='peak'` (default), the absolute level re 1 µPa² with `reference=None`, or re a positive amplitude given as a number in the trace's unit (the reference pressure the other level plotters take as `ref=`; the caption states it in Pa, the unit of a pressure trace: `2e-5` labels dB re (20 µPa)²) — floored `dynamic_range_dB` (default 60) below the trace's peak level because `20·log10` of a silence is `-inf`. `t_start` states the first sample's time, which a bare array cannot carry and a `Field` over `{'time'}` does. Overlay by handing the axis back. A gridded result plots itself instead — `Field({'time'}).plot()`, and `.plot(value='envelope')` / `'envelope_dB'` on one trace |
 | `plot_psd(frequencies, psd_linear, ax=None, *, ref=1e-6, freq_scale='log', …)` | ✓ | a `SpectralEstimate` from `welch` or `constant_q` — the spectrum in dB, labelled from its own scaling (also `.plot()`) |
 | `plot_ppsd(result, ax=None, *, statistics=('mean', 'std'), …)` | ✓ | a `ProbabilisticSpectralEstimate` from `probabilistic_welch`, `probabilistic_sound_exposure` or `probabilistic_constant_q` — 2-D histogram of levels on a log frequency axis (`statistics=` the mean / ±STD lines over it, `()` none), the title naming a constant-Q estimate (also `.plot()`) |
 | `plot_band_levels(result, *, ax=None, …)` or `plot_band_levels(centers, levels_dB, ax=None, *, lower=None, upper=None, ref=None, band_type=None, ymin=None, ymax=None, …)` | ✓ | band levels as bars, each spanning its band's edges on a log frequency axis, the level window fitted to the bars (as `plot_psd`'s): a `BandLevels` (`band_levels`; levels in dB re `ref`², its edges, `ref` and `band_type`), a banded `SpectralEstimate` (`sound_exposure`; Pa² band power converted to dB re `ref`², labelled from its scaling — SEL, band power, band density), or arrays in dB with `lower=`/`upper=` edges; each record's `.plot()` is this call |
-| `plot_spectrogram(frequencies, times, Sxx, ax=None, *, freq_min=1, vmin=None, vmax=None, dynamic_range_dB=None, cmap=None, …)` (60 dB, viridis when unset) | ✓ | `spectrogram`; `freq_min`/`freq_max` bound the frequency axis, `vmin`/`vmax` the level (colour) window, by default the panel's peak and 60 dB below it; drawn as an antialiased image, which blends every frequency row into the pixel row it shares, so a one-bin tonal stays visible when thousands of rows share a few hundred pixels (`freq_max=` or a taller figure shows it at its own level); an unevenly spaced grid is drawn as a mesh; `reference='peak'` draws the level in dB re the panel's peak (0 dB at the top of the window), for comparing shapes rather than levels |
+| `plot_spectrogram(frequencies, times, Sxx, ax=None, *, freq_min=1, vmin=None, vmax=None, dynamic_range_dB=None, cmap=None, …)` (60 dB, viridis when unset) | ✓ | `spectrogram`; `freq_min`/`freq_max` bound the frequency axis (the 1 Hz default is the low end of the spectral plotters' log axes, where DC cannot be drawn; on the spectrogram's linear axis it hides the 0 Hz row alone, which `freq_min=None` draws), `vmin`/`vmax` the level (colour) window, by default the panel's peak and 60 dB below it; drawn as an antialiased image, which blends every frequency row into the pixel row it shares, so a one-bin tonal stays visible when thousands of rows share a few hundred pixels (`freq_max=` or a taller figure shows it at its own level); an unevenly spaced grid is drawn as a mesh; `reference='peak'` draws the level in dB re the panel's peak (0 dB at the top of the window), for comparing shapes rather than levels |
 | `plot_constant_q_transform(frequencies, coefficients, ax=None, *, label=None, …)` | ✓ | `constant_q_transform` — one frame's \|X_cq\|, linear |
 | `plot_constant_q_spectrogram(frequencies, times, power, ax=None, *, scaling=None, reference=None, …)` | ✓ | `constant_q_spectrogram` (log frequency); `reference='peak'` draws dB re the panel's peak, as on `plot_spectrogram` |
 | `plot_cwt(result, *, ax=None, reference=None, dynamic_range_dB=None, …)` or `plot_cwt(frequencies, W, sample_rate, ax=None, …)` | ✓ | `cwt` — scalogram \|W\| on the result's own `times`; `reference='peak'` draws it in dB re its peak on a `dynamic_range_dB` (default 60) window |
-| `plot_wigner_ville(frequencies, times, W, ax=None, …)` | ✓ | `wigner_ville` |
+| `plot_wigner_ville(frequencies, times, W, ax=None, …)` | ✓ | `wigner_ville`; the distribution is signed (its cross-terms oscillate through negative values), so it is drawn on the diverging `seismic` map with limits ±max\|W\|, zero at its centre, unless `cmap=` / `vmin=` / `vmax=` / `norm=` are given |
 | `plot_cepstrum(cepstrum, ax=None, *, sample_rate=None, …)` | ✓ | a `Cepstrum` on its own quefrencies, a `ComplexCepstrum`, or a bare cepstrum array vs quefrency |
 | `plot_fk(frequencies, wavenumbers, power, ax=None, *, scaling=None, wavenumber_unit='rad/m', sound_speed=None, …)` | ✓ | `fk_transform` — f-k panel in dB, labelled from the result's scaling: `plot_fk(result)` draws a density (`scaling='density'`) as PSD in Pa²·m/(Hz·rad), or Pa²·m/Hz with `wavenumber_unit='cycles/m'` (axis `ν = k/2π`, panel ×2π), and the raw `|FK|²` as unnormalised power; bare arrays need `scaling='density'` or `'raw'`, and a `scaling=` that contradicts the result raises; the colour window spans `dynamic_range_dB` (60 dB unless given) below the panel's peak, as the spectrogram's does; `reference='peak'` draws dB re the panel's peak on the same window |
 | `plot_taup(slownesses, taus, taup, ax=None, *, sound_speed=None, …)` | ✓ | `taup_transform` |
@@ -876,8 +887,8 @@ Every one consumes the output of the same-named routine in
 | `plot_delay_profile(delays, powers, ax=None, *, energy_span=None, …)` | ✓ | a power delay profile, one stem of power per arrival against delay (ms), the input of `acoustic_signal.rms_delay_spread` / `energy_support` / `coherence_bandwidth` / `channel_regime`; `energy_span=` (s) shades a span you computed, from the first arrival, as `energy_support` measures it |
 | `plot_channel_response(response, *, ax=None, dynamic_range_dB=None, …)` or `plot_channel_response(frequencies, response, …)` | ✓ | \|H(f)\| in dB, two-sided about 0 Hz, of the `ChannelResponse` `acoustic_signal.channel_response(h, fs)` (or `channel_response(taps)`, at `symbol_rate × sps`) returns; `.plot()` is the same picture; a null is drawn on a floor `dynamic_range_dB` (120 dB) below the peak |
 | `plot_subcarriers(response, ax=None, *, dynamic_range_dB=None, …)` | ✓ | channel magnitude `\|H[k]\|` (dB) across the OFDM subcarriers, of the response `uacpy.comms.subcarrier_response(channel, n_subcarriers)` returns (or a channel estimate), unshifted so `k` is the subcarrier index |
-| `plot_constellation(constellation, ax=None, *, scheme='', annotate=True, …)` | ✓ | the ideal Gray-labelled constellation |
-| `plot_received_symbols(symbols, ax=None, *, ideal=None, …)` | ✓ | received symbols, optionally over the ideal points |
+| `plot_constellation(constellation, ax=None, *, scheme='', annotate=True, …)` | ✓ | the ideal Gray-labelled constellation, on a square I/Q plane centred on the origin (a real-only set such as BPSK included) |
+| `plot_received_symbols(symbols, ax=None, *, ideal=None, …)` | ✓ | received symbols, optionally over the ideal points, on the same square I/Q plane |
 | `plot_eye_diagram(signal, sps, ax=None, *, n_symbols=2, …)` | ✓ | overlaid symbol windows |
 | `plot_convergence(mse, ax=None, *, label=None, …)` | ✓ | equaliser learning curve (MSE vs symbol, dB) |
 | `plot_sync_metric(metric, ax=None, *, threshold=None, …)` | ✓ | synchronisation metric vs sample index, or the `JanusDetection` `comms.janus_detect` returns, its GO-CFAR statistic against its own time axis (s) |

@@ -288,6 +288,87 @@ class TestOASPNearestBinSubstitution:
         with pytest.warns(UserWarning, match='nearest bin, 99.97558 Hz'):
             _warn_if_trf_grid_replaced_request(100.0, 99.97558)
 
+    def test_a_replaced_band_is_named_without_blaming_frequencies(self):
+        """The band OASP replaces with its ladder may be the grid the
+        TIME_SERIES pulse implies, so the notice names the run's band, not
+        a frequencies= the call may not have passed."""
+        from uacpy.models.oases.oasp import _warn_if_trf_grid_replaced_request
+        with pytest.warns(UserWarning) as caught:
+            _warn_if_trf_grid_replaced_request(np.linspace(60.0, 140.0, 9),
+                                               np.linspace(59.0, 141.0, 149))
+        text = str(caught[0].message)
+        assert text.startswith("OASP: the run's band (frequencies=, the "
+                               "Source's frequencies or the grid the "
+                               "TIME_SERIES pulse implies) asks for 9 bin(s)")
+        assert 'frequencies= asked' not in text
+
+    def test_a_time_series_ladder_notice_speaks_of_the_trace(self):
+        """A TIME_SERIES run returns its trace on a time axis: the notice
+        says the trace is synthesised from the ladder and names neither
+        the Field's frequency axis nor Field.at(frequency=…), which the
+        BROADBAND notice keeps."""
+        from uacpy.models.oases.oasp import _warn_if_trf_grid_replaced_request
+        said = {}
+        for time_series in (False, True):
+            with pytest.warns(UserWarning) as caught:
+                _warn_if_trf_grid_replaced_request(
+                    np.linspace(60.0, 140.0, 9),
+                    np.linspace(59.0, 141.0, 149), time_series=time_series)
+            said[time_series] = str(caught[0].message)
+        assert 'Field.at(frequency=' in said[False]
+        assert 'the axis on the Field' in said[False]
+        assert 'Field.at(' not in said[True]
+        assert 'axis on the Field' not in said[True]
+        assert 'the trace is synthesised from that ladder' in said[True]
+
+    @pytest.mark.parametrize('supplied', [False, True])
+    def test_an_oassp_mean_field_speaks_of_the_trace_on_a_time_series_run(
+            self, supplied):
+        """OASSP's mean field runs OASP BROADBAND whatever OASSP's run mode:
+        on an OASSP TIME_SERIES run its ladder is the one OASSP's trace is
+        synthesised from, so its band notice speaks of the trace; on an
+        OASSP BROADBAND run, before or after one, it keeps the Field
+        wording. A supplied producer is told through its copy and is left
+        as it was."""
+        from uacpy.models import OASSP
+        env = uacpy.Environment(
+            bathymetry=100.0, ssp=1500.0,
+            bottom=uacpy.BoundaryProperties(
+                acoustic_type='half-space', sound_speed=1700.0, density=1.8,
+                attenuation=0.5, roughness=0.5))
+        receiver = uacpy.Receiver(depths=[20.0, 50.0, 80.0],
+                                  ranges=[200.0, 600.0, 1000.0, 1400.0])
+        mean = OASP(verbose=False, options='N J s') if supplied else None
+        model = OASSP(verbose=False, correlation_length=10.0,
+                      rms_roughness=0.5, mean_field=mean)
+        t = np.arange(40) / 400.0
+        broadband = (RunMode.BROADBAND, dict(frequencies=[90.0, 100.0,
+                                                          110.0]))
+        time_series = (RunMode.TIME_SERIES, dict(
+            source_waveform=np.hanning(40) * np.sin(2 * np.pi * 100.0 * t),
+            sample_rate=400.0, output_duration=0.1))
+        # BROADBAND, TIME_SERIES, BROADBAND: each run's notice follows its
+        # own mode, so nothing a TIME_SERIES run sets outlives it — on the
+        # owner, on its producer, or on a supplied producer.
+        said = []
+        for mode, call in (broadband, time_series, broadband):
+            with recorded_warnings() as caught:
+                model.run(env, uacpy.Source(depths=50.0, frequencies=100.0),
+                          receiver, run_mode=mode, **call)
+            (text,) = [str(w.message) for w in caught
+                       if "the .trf returns OASP's own FFT ladder"
+                       in str(w.message)]
+            said.append(text)
+            # After every run, the TIME_SERIES one included.
+            if supplied:
+                assert mean._trace_synthesised_by_owner is False
+        assert 'the trace is synthesised from that ladder' in said[1]
+        assert 'Field.at(' not in said[1]
+        assert 'Kraken/Scooter' not in said[1]
+        for text in (said[0], said[2]):
+            assert 'Field.at(frequency=' in text
+            assert 'the trace is synthesised' not in text
+
 
 @pytest.mark.requires_binary
 class TestOASNDegenerateCovarianceWarns:
@@ -811,10 +892,12 @@ class TestTheOaspDeckIsWrittenFromTheResolvedSettings:
         dict(run_mode=RunMode.BROADBAND,
              frequencies=np.linspace(30.5, 71.25, 9)),
         dict(),
+        # The pinned n_time_samples fixes the record: output_duration=
+        # beside it is refused, naming both.
         dict(run_mode=RunMode.TIME_SERIES,
              source_waveform=np.hanning(40) * np.sin(
                  2 * np.pi * 100.0 * np.arange(40) / 400.0),
-             sample_rate=400.0, output_duration=0.5),
+             sample_rate=400.0),
     ], ids=['default-sweep', 'band', 'coherent-tl', 'time-series'])
     def test_the_settings_frequencies_are_the_trf_axis(self, kw):
         model = OASP(verbose=False, n_time_samples=64)

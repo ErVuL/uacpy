@@ -36,7 +36,7 @@ def _broadband():
     )
 
 
-def _rays():
+def _rays(**extra):
     return Rays(
         rays=[{'r': np.linspace(0, 2000, 50),
                'z': 50 + 10 * np.sin(np.linspace(0, 5, 50)),
@@ -46,10 +46,10 @@ def _rays():
                'launch_angle_deg': 3.0, 'n_top_bounces': 1, 'n_bot_bounces': 1}],
         receiver_depths=np.array([50.0]), receiver_ranges=np.array([2000.0]),
         source_depths=np.array([10.0]), model='Bellhop', model_source=_SRC,
-    )
+        **extra)
 
 
-def _arrivals():
+def _arrivals(**extra):
     mk = lambda d, a, tb, bb: {                                  # noqa: E731
         'delay': d, 'amplitude': a, 'phase': 0.0,
         'n_top_bounces': tb, 'n_bot_bounces': bb, 'source_angle_deg': 0,
@@ -59,10 +59,10 @@ def _arrivals():
         arrivals=[mk(0.5, 1.0, 0, 0), mk(0.7, 0.4, 1, 1)],
         receiver_depths=np.array([50.0]), receiver_ranges=np.array([2000.0]),
         source_depths=np.array([10.0]), model='Bellhop', model_source=_SRC,
-    )
+        **extra)
 
 
-def _modes():
+def _modes(**extra):
     depths = np.linspace(0, 100, 25)
     phi = np.stack([np.sin((m + 1) * np.pi * depths / 100.0)
                     for m in range(4)], axis=1)
@@ -70,7 +70,7 @@ def _modes():
                           - ((m + 1) * np.pi / 100.0) ** 2 + 0j)
                   for m in range(4)])
     return Modes(k=k, phi=phi, depths=depths, model='Kraken',
-                 frequencies=100.0, model_source=_SRC)
+                 frequencies=100.0, model_source=_SRC, **extra)
 
 
 # ── derived results keep the model source ───────────────────────────────────
@@ -157,7 +157,7 @@ def test_plot_detection_probability_shows_credit():
 _ID_FIELDS = ('model', 'backend', 'source_depths', 'frequencies',
               'phase_reference', 'model_source', 'model_source_id',
               'run_mode', 'source_level_dB', 'source_weights', 'metadata',
-              'run_settings')
+              'run_settings', 'location', 'transect', 'date', 'data_sources')
 
 
 def test_id_kwargs_lives_on_result_and_covers_every_identity_field():
@@ -475,3 +475,271 @@ class TestTheEngineIdTravelsThroughAFile:
                   coords={'depth': np.array([1.0]),
                           'range': np.array([1.0])},
                   unit='dB', model_source_id=3)
+
+
+# ── where, when and from which data ──────────────────────────────────────────
+
+_TRANSECT = ((46.2, -4.5), (46.3, -4.4))
+_PULSE = np.r_[np.ones(8), np.zeros(56)]
+
+
+def _woa(lat=46.125, lon=-4.375):
+    """One WOA23 cell record, read at ``(lat, lon)``."""
+    from uacpy.data.sources import SOURCES, DataProvenance
+    return DataProvenance(source=SOURCES['woa23'], data_date='2026-06',
+                          data_point=(lat, lon), requested_point=(46.2, -4.5))
+
+
+def _site(**changes):
+    """The environment identity of a fetched transect: ``transect``,
+    ``date`` and one record (the ``location`` is the transect midpoint)."""
+    return {'transect': _TRANSECT, 'date': '2026-06-14',
+            'data_sources': (_woa(),), **changes}
+
+
+def _tl(level=60.0, **site):
+    return Field(data=np.full((2, 3), level),
+                 coords={'depth': np.array([10.0, 20.0]),
+                         'range': np.array([100.0, 200.0, 300.0])},
+                 unit='dB', model='Kraken', frequencies=100.0,
+                 model_source=_SRC, **site)
+
+
+def _identity(result):
+    from uacpy.core.results._base import environment_identity
+    return environment_identity(result)
+
+
+class TestTheEnvironmentIdentity:
+    """A result records where (``location``, ``transect``), when (``date``)
+    and from which data (``data_sources``) the environment its run read
+    was, under the Environment's names and with its checks; a result derived
+    from one keeps them, one built from several keeps what they share."""
+
+    def test_a_result_built_by_hand_holds_none_and_no_records(self):
+        field = _broadband()
+        assert (field.location, field.transect, field.date,
+                field.data_sources) == (None, None, None, ())
+
+    def test_each_value_is_what_the_environment_stores_for_it(self):
+        import datetime
+        given = dict(transect=_TRANSECT, date='2026-06-14T23:30:00-02:00')
+        env = uacpy.Environment(bathymetry=100.0, **given,
+                                extra_data_sources=(_woa(),))
+        field = _tl(**given, data_sources=(_woa(),))
+        # The transect's great-circle midpoint, the UTC calendar date.
+        assert field.location == env.location
+        assert field.transect == env.transect == _TRANSECT
+        assert field.date == env.date == datetime.date(2026, 6, 15)
+        assert field.data_sources == env.data_sources == (_woa(),)
+        assert _tl(location=(90.0, -360.0)).location == (90.0, -360.0)
+
+    @pytest.mark.parametrize('given', [
+        dict(location=(90.5, 0.0)), dict(location=(0.0, 360.5)),
+        dict(location=3.0), dict(transect=((0.0, 0.0),)),
+        dict(transect=((0.0, 0.0), (95.0, 0.0))), dict(date='14/06/2026'),
+        dict(date=np.datetime64('NaT', 'D')),
+    ], ids=['latitude', 'longitude', 'not a pair', 'one end',
+            'end latitude', 'date text', 'NaT'])
+    def test_a_value_is_refused_as_the_environment_refuses_it(self, given):
+        (name,) = given
+        with pytest.raises(ConfigurationError,
+                           match=f'Environment: {name}') as env_refusal:
+            uacpy.Environment(bathymetry=100.0, **given)
+        with pytest.raises(ConfigurationError,
+                           match=f'Field: {name}') as refusal:
+            _tl(**given)
+        assert (str(refusal.value)
+                == str(env_refusal.value).replace('Environment', 'Field'))
+
+    def test_data_sources_hold_provenance_records_only(self):
+        with pytest.raises(ConfigurationError,
+                           match="Field data_sources: data_sources elements "
+                                 "must be DataProvenance records"):
+            _tl(data_sources=('woa23',))
+
+    def test_the_values_are_read_only_and_never_metadata(self):
+        field = _tl(**_site())
+        for name in ('location', 'transect', 'date', 'data_sources'):
+            with pytest.raises(AttributeError, match=f"'{name}'"):
+                setattr(field, name, None)
+        with pytest.raises(ConfigurationError,
+                           match=r"metadata carries \['date'\]"):
+            Field(data=np.ones((1, 1)), coords={'depth': np.array([1.0]),
+                                                'range': np.array([1.0])},
+                  metadata={'date': '2026-06-14'})
+
+    @pytest.mark.parametrize('name, value', [
+        ('data_sources', 'WOA23'), ('data_sources', '"WOA23"'),
+        ('transect', 'A-B'), ('location', 'Bay of Biscay'),
+        ('date', 'June 2026'), ('run_settings', 'x')])
+    def test_a_foreign_identity_attr_is_refused_naming_it(self, name, value):
+        """An array uacpy did not write may carry an attr named like an
+        identity attr; reading it is refused naming that attr, as a typed
+        error with the remedy, never a raw decoding error."""
+        import xarray as xr
+        da = xr.DataArray(np.ones((2, 3)), dims=('depth', 'range'),
+                          coords={'depth': [10.0, 20.0],
+                                  'range': [100.0, 200.0, 300.0]},
+                          name='pressure', attrs={'units': 'dB', name: value})
+        with pytest.raises(ConfigurationError,
+                           match=rf"^Field: attrs\['{name}'\] = .* is not "
+                                 rf".*, the form uacpy writes there\.") as info:
+            Field.from_xarray(da)
+        assert info.value.remediation == (
+            f"Rename or drop attrs['{name}'] before reading the array.")
+        assert Field.from_xarray(_tl(**_site()).to_xarray()).location == (
+            _tl(**_site()).location)
+
+    @pytest.mark.parametrize('derive', [
+        lambda: _broadband().replace(**_site()).at(depth=25.0),
+        lambda: _broadband().replace(**_site()).isel(frequency=0),
+        lambda: _broadband().replace(**_site()).at_source_level(170.0),
+        lambda: _broadband().replace(**_site()).to_dB(),
+        lambda: uacpy.stack_fields(
+            [_broadband().replace(**_site()),
+             _broadband().replace(source_depths=[15.0], **_site())],
+            [5.0, 15.0]).superpose(),
+        lambda: _broadband().replace(**_site()).to_time_trace(
+            sample_rate=4000.0),
+        lambda: _broadband().replace(**_site()).synthesize_time_series(
+            source_waveform=_PULSE, sample_rate=4000.0),
+        lambda: _broadband().replace(**_site()).to_time_trace(
+            sample_rate=4000.0).to_transfer_function(),
+        lambda: _rays(**_site()).filter(lambda r: True),
+        lambda: _arrivals(**_site()).top_n_by_amplitude(1),
+        lambda: _modes(**_site()).first_n(2),
+        lambda: _modes(**_site()).modal_pressure_field(
+            source_depth=25.0, receiver_depths=np.linspace(5, 95, 6),
+            ranges=np.linspace(100, 2000, 8)),
+        lambda: uacpy.sonar.replica_bank(
+            _modes(**_site()), array_depths=[20.0, 40.0],
+            candidate_depths=[30.0], candidate_ranges=[500.0, 1000.0]),
+    ], ids=['at', 'isel', 'at_source_level', 'to_dB', 'superpose',
+            'to_time_trace',
+            'synthesize_time_series', 'to_transfer_function', 'rays filter',
+            'arrivals top_n', 'modes first_n', 'modal field',
+            'replica bank'])
+    def test_a_result_derived_from_one_keeps_them(self, derive):
+        derived = derive()
+        assert _identity(derived) == _identity(_tl(**_site()))
+
+    def test_a_result_built_from_several_keeps_what_they_share(self):
+        from uacpy.core.results import ResultStack, stack_fields
+        here = _tl(**_site())
+        elsewhere = _tl(63.0, **_site(transect=None, location=(46.0, -5.0),
+                                      data_sources=(_woa(46.0, -5.0),)))
+        shared = dict(location=None, transect=None, date=here.date,
+                      data_sources=(_woa(), _woa(46.0, -5.0)))
+        same = stack_fields([here, _tl(63.0, **_site())], [0.0, 1.0],
+                            coordinate_name='sweep')
+        assert _identity(same) == _identity(here)
+        assert _identity(stack_fields([here, elsewhere], [0.0, 1.0],
+                                      coordinate_name='sweep')) == shared
+        assert _identity(uacpy.metrics.tl_difference(here, elsewhere)) \
+            == shared
+        assert _identity(uacpy.metrics.tl_difference(
+            here, _tl(63.0, **_site()))) == _identity(here)
+        stack = ResultStack([_arrivals(**_site()),
+                             _arrivals(**_site(transect=None,
+                                               location=(46.0, -5.0),
+                                               data_sources=(
+                                                   _woa(46.0, -5.0),)))],
+                            [0.0, 1.0], coordinate_name='sweep')
+        assert _identity(stack) == shared
+        # One transect, two sites set apart from it: the location an
+        # Environment on that transect derives, on all three routes.
+        sites = ((46.0, -4.0), (46.1, -4.1))
+        apart = [_tl(**_site(location=site)) for site in sites]
+        midpoint = _tl(**_site()).location
+        assert stack_fields(apart, [0.0, 1.0],
+                            coordinate_name='sweep').location == midpoint
+        assert uacpy.metrics.tl_difference(*apart).location == midpoint
+        assert ResultStack([_arrivals(**_site(location=site))
+                            for site in sites], [0.0, 1.0],
+                           coordinate_name='sweep').location == midpoint
+
+    def test_a_location_derived_from_the_transect_follows_a_new_one(self):
+        other = ((10.0, 0.0), (10.0, 2.0))
+        moved = _tl(**_site()).replace(transect=other)
+        assert moved.location == uacpy.Environment(
+            bathymetry=100.0, transect=other).location
+        kept = _tl(**_site(location=(46.0, -4.0))).replace(transect=other)
+        assert kept.location == (46.0, -4.0)
+
+    def test_a_figure_credits_the_data_its_result_records(self):
+        import matplotlib.pyplot as plt
+        from uacpy.data.sources import SOURCES
+        attribution = SOURCES['woa23'].attribution
+
+        def footnote(field):
+            fig, _ = field.plot()
+            try:
+                return ' '.join(t.get_text() for t in fig.texts)
+            finally:
+                plt.close(fig)
+
+        assert attribution in footnote(_tl(**_site()))
+        assert attribution not in footnote(_tl())
+
+    def test_a_dispersion_carries_and_credits_the_data_of_its_mode_sets(self):
+        import matplotlib.pyplot as plt
+        from uacpy.core.results import ModeDispersion
+        from uacpy.data.sources import SOURCES
+        depths = np.linspace(0, 100, 25)
+        phi = np.stack([np.sin(m * np.pi * depths / 100.0) for m in (1, 2)],
+                       axis=1)
+
+        def modes_at(f, **site):
+            k = np.sqrt((2 * np.pi * f / 1500) ** 2
+                        - (np.array([1, 2]) * np.pi / 100.0) ** 2 + 0j)
+            return Modes(k=k, phi=phi, depths=depths, model='Kraken',
+                         frequencies=f, model_source=_SRC, **site)
+
+        records = (_woa(), _woa(46.0, -5.0))
+        dispersion = Modes.dispersion(
+            [modes_at(100.0, **_site()),
+             modes_at(150.0, **_site(data_sources=records))])
+        assert dispersion.data_sources == records
+        assert ModeDispersion.from_dict(
+            dispersion.to_dict()).data_sources == records
+        assert ModeDispersion.from_xarray(
+            dispersion.to_xarray()).data_sources == records
+        assert Modes.dispersion(
+            [modes_at(100.0), modes_at(150.0)]).data_sources == ()
+        fig, _ = dispersion.plot()
+        try:
+            assert SOURCES['woa23'].attribution in ' '.join(
+                t.get_text() for t in fig.texts)
+        finally:
+            plt.close(fig)
+
+    def test_an_excitation_pattern_and_field_statistics_carry_the_data(self):
+        import matplotlib.pyplot as plt
+        from uacpy.core.results import ExcitationPattern
+        from uacpy.data.sources import SOURCES
+        records = (_woa(), _woa(46.0, -5.0))
+        pattern = _modes(**_site()).excitation_pattern(
+            uacpy.Source(depths=[20.0, 40.0], frequencies=100.0),
+            sound_speed=1500.0)
+        statistics = uacpy.metrics.field_statistics(
+            [_tl(**_site()), _tl(63.0, **_site(data_sources=records))],
+            depth=10.0)
+        assert pattern.data_sources == (_woa(),)
+        assert statistics.data_sources == records
+        for record in (pattern, statistics):
+            kind = type(record)
+            assert kind.from_dict(record.to_dict()).data_sources \
+                == record.data_sources
+            assert kind.from_xarray(record.to_xarray()).data_sources \
+                == record.data_sources
+            fig, _ = record.plot()
+            try:
+                assert SOURCES['woa23'].attribution in ' '.join(
+                    t.get_text() for t in fig.texts)
+            finally:
+                plt.close(fig)
+        assert _modes().excitation_pattern(
+            uacpy.Source(depths=[20.0, 40.0], frequencies=100.0),
+            sound_speed=1500.0).data_sources == ()
+        assert isinstance(pattern, ExcitationPattern)

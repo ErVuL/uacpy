@@ -52,8 +52,7 @@ frequencies = np.arange(155.0, 8000.0, 2.0)
 print(f"arrivals at {ranges[-1] / 1e3:.0f} km span "
       f"{arrivals.energy_support(0.999) * 1e3:.0f} ms of the 500 ms record")
 H = model.run(env, uacpy.Source(depths=SOURCE_DEPTH, frequencies=frequencies),
-              receiver, run_mode=uacpy.RunMode.BROADBAND,
-              frequencies=frequencies)
+              receiver, run_mode=uacpy.RunMode.BROADBAND)
 
 # One shot, unweighted and weighted for the LF and VHF groups
 fs = 16000.0
@@ -118,7 +117,7 @@ heard = np.unique(np.round(distances, 3))
 H_heard = model.run(env, uacpy.Source(depths=SOURCE_DEPTH,
                                       frequencies=frequencies),
                     uacpy.Receiver(depths=[RECEIVER_DEPTH], ranges=heard),
-                    run_mode=uacpy.RunMode.BROADBAND, frequencies=frequencies)
+                    run_mode=uacpy.RunMode.BROADBAND)
 traces = H_heard.synthesize_time_series(source_waveform=waveform,
                                         sample_rate=fs)
 rate = traces.sample_rate

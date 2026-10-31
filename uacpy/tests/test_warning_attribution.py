@@ -365,7 +365,10 @@ CONVERTED_SITES = [
     ('acoustic_signal/spectral.py', '_warn_two_sided', 1),
     ('acoustic_signal/beamforming.py', '_powerless_covariance', 1),
     ('acoustic_signal/channel.py', 'impulse_response', 2),
-    ('acoustic_signal/cqt.py', '_cq_setup', 2),
+    ('acoustic_signal/cqt.py', '_cq_setup', 1),
+    # The short-record check, reached from _cq_setup and from the
+    # probabilistic estimator's record loop.
+    ('acoustic_signal/cqt.py', '_warn_bins_never_fit', 1),
     # Reached one frame below each of the three histogram doors.
     ('acoustic_signal/spectral.py', '_probabilistic_estimate', 2),
     ('acoustic_signal/frf.py', '_etfe_divide', 1),

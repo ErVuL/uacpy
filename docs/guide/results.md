@@ -66,7 +66,7 @@ fastest way to see what you are holding:
 Field(Bellhop, pressure Pa, frequency 200 Hz, 100 depths 1–99 m × 250 ranges 50–5000 m)
 Rays(Bellhop, frequency 200 Hz, 60 eigenrays, receiver depth 60 m, receiver range 3000 m)
 Arrivals(Bellhop, frequency 200 Hz, 30 arrivals, receiver depth 60 m, receiver range 3000 m)
-Modes(Kraken, frequency 200 Hz, 14 modes (11 trapped, 3 above the 1650 m/s seabed), 101 depths 1–99 m)
+Modes(Kraken, frequency 200 Hz, 14 modes (11 trapped, 3 above the 1650 m/s seabed, solved there as rigid by kraken.exe), 101 depths 1–99 m)
 ReflectionCoefficient(Bounce, frequency 200 Hz, 671 angles 0–90 deg)
 ResultStack(3 Rays slabs, source depths [15, 50, 85] m)
 ```
@@ -442,8 +442,8 @@ Grid-level operations, all requiring the canonical `['depth', 'range']` layout
 | `.check_sampling(view='interpolate')` | warn when the grid is too coarse: `'interpolate'` against a quarter wavelength (what `eval` and `resample_to` check), `'phase'` against half a wavelength (what a phase, real or imaginary plot checks) |
 | `.extract_tone(f)` | steady-state complex pressure at one frequency from any field with a `time` axis (the other axes are kept; a single `{time}` trace gives one phasor) |
 | `.to_dict()` / `Field.from_dict(d)` | round-trip to plain arrays for caching or pickling; a `np.savez(f, **field.to_dict())` file reads back with `Field.from_dict(np.load(f, allow_pickle=True))` |
-| `.to_xarray()` / `Field.from_xarray(da)` | a labelled `xarray.DataArray` — dims in axis order, pinned axes as scalar coordinates, the data unit and every axis's unit as the CF `units` attribute, `kind`/identity in `attrs`, named by the `kind` (a TL field is named `pressure`, its unit `dB` in `attrs`); the `run_settings` record goes with it, and with every slice, so a small cut can carry far more record than data; `xarray.open_dataarray` reads a NetCDF file of it back. Needs the optional extra `pip install "uacpy[xarray]"` |
-| `.to_netcdf(path)` | `to_xarray()` written to NetCDF; complex data as its real and imaginary parts on a trailing `_pfnc_complex` dimension, which every backend writes and plain netCDF4 opens; `from_netcdf` / `from_xarray` join them back exactly |
+| `.to_xarray()` / `Field.from_xarray(da)` | a labelled `xarray.DataArray` — dims in axis order, pinned axes as scalar coordinates, the data unit and every axis's unit as the CF `units` attribute (a `depth` axis also `positive='down'`, `axis='Z'` and a `long_name`; `range` and `frequency` a `long_name`), `kind`/identity in `attrs`, named for what its numbers are (a `pressure` field is `pressure` in Pa, `transmission_loss` in dB and `received_spectrum` in Pa·s; every other kind is named by its `kind`), its unit and CF `long_name` (`'transmission loss'` for TL) in `attrs`; the `run_settings` record goes with it, and with every slice, so a small cut can carry far more record than data; `xarray.open_dataarray` reads a NetCDF file of it back. Two runs' arrays share that name, so `xr.merge` refuses them (xarray's `MergeError`); name each in one Dataset: `xr.Dataset({'bellhop': tl_b.to_xarray(), 'ram': tl_r.to_xarray()})`. Needs the optional extra `pip install "uacpy[xarray]"` |
+| `.to_netcdf(path, *, global_attrs=None)` | `to_xarray()` written to NetCDF, with the ACDD 1.3 global attributes of the field's site and date and your own `global_attrs` at the root (§8), and no `_FillValue` on a coordinate variable (CF 1.11 §2.5.1 allows no missing data there); complex data as its real and imaginary parts on a trailing `_pfnc_complex` dimension, which every backend writes and plain netCDF4 opens; `from_netcdf` / `from_xarray` join them back exactly, and without uacpy `xr.open_dataset(path, engine='netcdf4', auto_complex=True)` or `netCDF4.Dataset(path, auto_complex=True)` (netCDF4 >= 1.7) reads them as complex |
 | `.values()` | the data as a **read-only** view; `.view(value)` is any derived view by name — `'dB'`, `'level'` (`20·log10\|p\|`, the `value='level'` a plotter draws), `'magnitude'`, `'phase'`, `'real'`, `'imag'` — so every plotted value is reachable without plotting |
 | `.copy()` | deep copy, symmetric with the carriers |
 
@@ -563,7 +563,10 @@ no grid, so `to_xarray()` refuses and names `stack[i].to_xarray()`. They share
 the identity the stack states (`model`, `backend`, `run_mode`,
 `phase_reference`, `source_level_dB`, `source_weights`; slabs that differ are
 refused), and `stack.run_settings` is `None` when their run records differ, as
-on a joined `Field`. Kraken's
+on a joined `Field`; `stack.location`, `.transect` and `.date` are `None` when
+the slabs hold different ones (the location then the midpoint of a transect
+they share), and `stack.data_sources` gathers every slab's
+records. Kraken's
 `MODES` returns one `Modes` for every depth (the mode set does not depend on
 the source depth; `source_depths` lists them). Every other non-field mode
 (`REFLECTION`, `COVARIANCE`, `REPLICA`, `REVERBERATION`) takes one source
@@ -672,7 +675,7 @@ picks Δf for you:
 ```python
 f = arrivals.synthesis_band(bandwidth=1600.0, fc=3000.0, energy_fraction=0.999)
 H = model.run(env, Source(depths=30.0, frequencies=f), rcv,
-              run_mode=RunMode.BROADBAND, frequencies=f)
+              run_mode=RunMode.BROADBAND)
 ```
 
 On the page's `shallow_water()` channel at 2 km (source 30 m, receiver 60 m,
@@ -800,7 +803,7 @@ Kraken, Scooter and RAM all offer it:
 ```python
 f = np.arange(800.0, 1201.0, 20.0)
 H = model.run(env, Source(depths=20.0, frequencies=f), rcv,
-              run_mode=RunMode.BROADBAND, frequencies=f)
+              run_mode=RunMode.BROADBAND)
 ```
 
 `Δf` sets the record length `1/Δf` that the exposure integral and any time
@@ -999,8 +1002,8 @@ that minimum (eq. 8.16), which is known only after the mode computation. At
 short range, "the steep bottom and surface-bounce signals and their multiples
 will constitute the 'tail' of the signal", and "the time window is best
 determined by trial and error, i.e. by increasing T until a stable result is
-obtained" (sect. 8.2.1.3). The record is three times that bound
-(`models._band.ARRIVALS_RECORD_FACTOR`, uacpy guidance), a factor chosen by
+obtained" (sect. 8.2.1.3). The record is three times that bound (uacpy
+guidance), a factor chosen by
 measurement: one run on it held the response, with no fold warning, in 58 of
 63 cases (Kraken, Scooter, RAM and OASP; 100 m of water over sand, fluid and
 elastic, clay, silt, gravel, limestone and granite, a 200 m shelf and 1000 m of
@@ -1015,9 +1018,15 @@ record the result used and `output_duration_origin` says it was estimated; a
 the fold warning measured on the trace says so and names the
 `output_duration=` to pass: the estimate when the record in use is shorter,
 otherwise twice the record, the trial and error of sect. 8.2.1.3 being the
-caller's; a record an engine knob fixes (OASP's or OASSP's `n_time_samples`)
-gets that knob named instead. A record the caller set (`output_duration=`) is the record, passed
-as given. The span check times the receiver ranges with `surface` (else
+caller's; a record an engine knob fixes (OASP's or OASSP's `n_time_samples`,
+RAM's `record_duration`) gets that knob named instead, and a record the call's
+band fixes (`frequencies=`, the Source's frequencies) a finer frequency step,
+the record being 1/Δf. A record the caller set (`output_duration=`) is the record, passed
+as given; the trace is 1/Δf of the grid it is synthesised from, and a `FallbackWarning` states
+it when the two differ (OASP's and OASSP's own power-of-two ladder, or a pulse band of fewer
+than 9 bins on the record subdivided so it resolves an arrival). Beside a band the call names
+(`frequencies=`, a multi-frequency `Source`, RAM's `record_duration`), which fixes the record
+at its 1/Δf, `output_duration=` is refused, naming both. The span check times the receiver ranges with `surface` (else
 `waveguide_min`). `Field.synthesis_floor` is the FFT length the producer's own
 transform used (mpiramS's `Nsam`, OASP's `NX`, OASSP's `NT`), a record of the
 run; the synthesis sizes its own record from `sample_rate` and `Δf`. Both are
@@ -1280,10 +1289,10 @@ Every result type answers the same calls, derived from the arrays it holds:
 |---|---|
 | `.values(name=None)` | a payload array (the primary one by default) as a read-only view |
 | `.to_dict()` / `Type.from_dict(d)` | plain arrays and the identity; `np.savez(path, **x.to_dict())` saves it and `Type.from_dict(dict(np.load(path, allow_pickle=True)))` reads it back |
-| `.to_xarray()` / `Type.from_xarray(obj)` | labelled: every array on its named dimensions, every coordinate on its axis, each with its CF `units` |
-| `.to_netcdf(path)` | NetCDF of `to_xarray()`, complex data as real and imaginary parts on a trailing `_pfnc_complex` dimension (index 0 real, 1 imaginary): `netCDF4.Dataset(path, auto_complex=True)` (netCDF4 >= 1.7) reads it back as complex |
-| `Type.from_netcdf(path)` / `uacpy.Result.from_netcdf(path)` | the result `.to_netcdf` wrote, identity and components included; `Result.from_netcdf` reads any type, the class the file names |
-| `.to_dataframe()` | one row per record, for the tabular types: `Arrivals`, `Rays`, `Modes` (`mode`, `k_real`, `k_imag`, `phase_speed`, `group_speed`, `attenuation_dB_per_km`) and `ReflectionCoefficient` (long form); `df.attrs['units']` maps every column to its unit (`''` for a count, a label or a ratio); a gridded type refuses it and names `to_xarray()` — a TL table is `field.to_dB().to_xarray().to_dataframe(name='TL_dB')`, whose column xarray otherwise names after the field's `kind` (`pressure`), with no unit |
+| `.to_xarray()` / `Type.from_xarray(obj)` | labelled: every array on its named dimensions, every coordinate on its axis, each with its CF `units` (a `depth` axis also `positive='down'`, `axis='Z'` and a `long_name`; `range` and `frequency` a `long_name`) |
+| `.to_netcdf(path, *, global_attrs=None)` | NetCDF of `to_xarray()`, your `global_attrs` at the file's root (§8), no `_FillValue` on a coordinate variable, complex data as real and imaginary parts on a trailing `_pfnc_complex` dimension (index 0 real, 1 imaginary): `xr.open_dataset(path, engine='netcdf4', auto_complex=True)` or `netCDF4.Dataset(path, auto_complex=True)` (netCDF4 >= 1.7) reads it back as complex |
+| `Type.from_netcdf(path)` / `uacpy.Result.from_netcdf(path)` | the result `.to_netcdf` wrote, identity and components included, the file's own global attributes in `metadata['global_attrs']` (§8); `Result.from_netcdf` reads any type, the class the file names |
+| `.to_dataframe()` | one row per record, for the tabular types: `Arrivals`, `Rays`, `Modes` (`mode`, `k_real`, `k_imag`, `phase_speed`, `group_speed`, `attenuation_dB_per_km`) and `ReflectionCoefficient` (long form); `df.attrs['units']` maps every column to its unit (`''` for a count, a label or a ratio), and `df.attrs` also holds the result's `location`, `transect`, `date` and `data_sources` that are set (§8); a gridded type refuses it and names `to_xarray()` — a TL table is `field.to_dB().to_xarray().to_dataframe(name='TL_dB')`, whose column xarray otherwise names after the array (`transmission_loss`), with no unit; xarray's `to_dataframe` drops the array's `attrs`, so `df.attrs.update(da.attrs)` (`da` the DataArray) carries its unit, `long_name`, site and date |
 
 The units are SI unsuffixed; a degree angle carries `_deg` in a record key, a
 column or a coordinate as in an attribute (`launch_angle_deg`, `angle_deg`), and
@@ -1408,7 +1417,8 @@ mask of the modes slower than that speed, trapped in the duct; a mode at or
 above it radiates into the seabed (Jensen et al., *Computational Ocean
 Acoustics*, sect. 2.4.5.1). It is `None` without a recorded seabed speed, and
 the repr counts the split: `8 modes (7 trapped, 1 above the 1800 m/s
-seabed)`. The count is of the roots the binary returned: near a mode's cut-off
+seabed)`, with `, solved there as rigid by kraken.exe` after it for a
+kraken.exe set ([Kraken §6.5](../models/kraken.md#65-leaky-modes)). The count is of the roots the binary returned: near a mode's cut-off
 kraken.exe and krakenc can keep different roots, one trapped where the other
 has none ([Kraken §7](../models/kraken.md#7-gotchas), *Compare the
 binaries*). A root whose inverse iteration failed keeps its root and gets a
@@ -1492,7 +1502,7 @@ Every result, gridded or sparse, carries the same identity surface:
 | Attribute | Type | What it records |
 |---|---|---|
 | `model` | `str` | wrapper class that produced it — `'Bellhop'`, `'Kraken'`, `'RAM'` |
-| `backend` | `str` | the concrete binary that ran — `'cuda'`, `'krakenc'`, `'mpirams'` |
+| `backend` | `str` | the concrete binary that ran — `'cuda'` (bellhopcuda, Bellhop's CUDA port), `'krakenc'`, `'mpirams'` |
 | `model_source` | `ModelProvenance`, a tuple of them, or `None` | engine provenance: authors, licence, citation, URL — a tuple of records for a result derived from several models (`tl_difference` of two runs). Drawn as the credit line on plots. |
 | `model_source_id` | `str`, a tuple of `str`, or `None` | read-only: the engine id(s) — the record's `id` when attached, else the id(s) a file recorded (`to_netcdf` writes it, `from_netcdf` reads it back; the record itself does not travel through a file). A reloaded result's figure credits its engine by it. |
 | `source_depths` | ndarray | source depths of the run, metres |
@@ -1501,8 +1511,89 @@ Every result, gridded or sparse, carries the same identity surface:
 | `run_mode` | `RunMode` or `None` | the mode of the model run the result came from, carried onto every result derived from it; an OAST `COHERENT_TL` field stores real dB and is still coherent. `None` for a result built by hand |
 | `source_level_dB` | `float` or `None` | the `Source`'s drive level, dB re 1 µPa² m², which `Field.at_source_level()` applies when given no argument |
 | `source_weights` | ndarray or `None` | the `Source` weights of a multi-depth run, one per source depth, which `Field.superpose()` applies by default; a selection keeps the weights of the depths it keeps, and one plane carries none |
-| `metadata` | `dict` | model-specific extras; it never holds an identity field, and a `metadata=` carrying `source_level_dB` or `source_weights` is refused |
+| `metadata` | `dict` | model-specific extras; it never holds an identity field, and a `metadata=` carrying `source_level_dB`, `source_weights`, `location`, `transect`, `date` or `data_sources` is refused |
 | `run_settings` | `RunSettings` or `None` | everything the run resolved: the knobs as given, every derived value, the frequency grid, the notices. `Model.from_run_settings(result.run_settings)` rebuilds the engine that repeats the run. It survives `to_dict` / `from_dict`, and `to_xarray` / `to_netcdf` write it as the JSON attribute `run_settings` that `from_xarray` / `from_netcdf` read back. `None` for a result built by hand |
+| `location` | `(lat, lon)` or `None` | read-only: the site of the environment the run read, WGS84 decimal degrees (`env.location`; the transect's great-circle midpoint when only a transect is set) |
+| `transect` | `((lat, lon), (lat, lon))` or `None` | read-only: the great-circle path of a range-dependent environment fetched along a track (`env.transect`) |
+| `date` | `datetime.date` or `None` | read-only: the UTC calendar date the environment represents (`env.date`) |
+| `data_sources` | tuple of `DataProvenance` | read-only: the records of the data the environment holds (`env.data_sources`), `()` when it holds none; a figure of the result credits them |
+
+`PropagationModel.run` stamps `location`, `transect`, `date` and
+`data_sources` from the environment it is given, under the names, types and
+checks of `Environment`'s own, on every result it returns — each slab of a
+`ResultStack` and each component included — so a saved result says where,
+when and from which data it was computed without its environment:
+
+```python
+>>> env = uacpy.data.fetch_environment((46.2, -4.5), transect_to=(46.3, -4.4), date='2026-06-14')
+>>> tl = uacpy.RAM().run(env, source, receiver)
+>>> tl.location, tl.transect, tl.date        # (46.25…, -4.45…), ((46.2, -4.5), (46.3, -4.4)), datetime.date(2026, 6, 14)
+>>> tl.to_netcdf('tl.nc')                    # the four in the result's attrs, plus ACDD 1.3 global attributes
+```
+
+A result derived from one result (`at`, `isel`, `to_dB`, a synthesis, a
+transform, `superpose`, a filtered `Rays` / `Arrivals`, a replica bank) keeps
+them. One built from several — `stack_fields`, `tl_difference`, a
+`ResultStack` — holds each of `location`, `transect` and `date` when all of
+them hold the same and `None` otherwise (a sweep over sites; the location then
+the great-circle midpoint of a transect they share, as an `Environment`
+derives an unset one), and every one of their `data_sources` records, each
+once; so do the records computed from results — the `ModeDispersion` of
+`Modes.dispersion`, the `ExcitationPattern` of `Modes.excitation_pattern` and
+the `FieldStatistics` of `field_statistics` hold their results' `data_sources`,
+each once, and their figures credit them. A result built by hand, read by an engine-output reader (`uacpy.io`) or
+computed by a closed-form reference of `uacpy.analytic` (no engine run) holds
+`None` / `()` unless given them (`Field(..., location=(46.2, -4.5),
+date='2026-06-14')`, `field.replace(location=…)`); `field.replace(transect=…)`
+moves a location derived from the transect with it, as on an `Environment`. Every writer carries them: `to_dict` keeps them
+as they are, `to_xarray` writes `location` as `[lat, lon]`, `transect` as
+`[lat0, lon0, lat1, lon1]`, `date` as ISO text and `data_sources` as JSON in
+`attrs`, and `to_dataframe` puts the ones that are set in `df.attrs` beside
+`units`. A NetCDF file of a result also states the site and date as ACDD 1.3
+global attributes for any NetCDF reader — `geospatial_lat_min` / `_max`
+(`degrees_north`) and `geospatial_lon_min` / `_max` (`degrees_east`, in
+[-180, 180), west end first, so `lon_min > lon_max` across the antimeridian)
+from the location and the transect's end points (a `ResultStack`'s box holds
+every slab's site), and `time_coverage_start`
+(the ISO date) — each only when its value is set, with
+`Conventions='ACDD-1.3'` beside them; uacpy reads its own
+attributes back, not these.
+
+The file's other global attributes are yours: `to_netcdf(global_attrs=…)`
+writes them at the root beside the ACDD ones, and `from_netcdf` gives back, in
+`metadata['global_attrs']`, every global attribute but the ones uacpy writes
+itself (the ACDD site and date, the `'ACDD-1.3'` of `Conventions`), which the
+next `to_netcdf` writes again:
+
+```python
+tl.to_netcdf('tl.nc', global_attrs={'title': 'Site A TL, 200 Hz',
+                                    'institution': 'My lab'})
+xr.open_dataset('tl.nc').attrs             # title, institution, Conventions, geospatial_* …
+tl2 = uacpy.Field.from_netcdf('tl.nc')
+tl2.metadata['global_attrs']               # {'title': …, 'institution': …}
+tl2.to_netcdf('again.nc')                  # the root attributes written back
+```
+
+They are text, numbers, or lists of numbers or of text (a catalogue's
+string-array attribute, read back as a list); an ACDD attribute uacpy writes
+from `location`, `transect` and `date`, a `uacpy_` name, or a name the root
+already holds from the result's own record is refused. A `Conventions` among
+them is the file's list, `'ACDD-1.3'` appended by the list's own separator —
+`', '` after a value with a comma or a single name, `' '` after a
+blank-separated list of two names or more (CF 1.11 §2.6.1) — never twice; a
+read takes out only that name. A `Field`'s metadata are attributes of its
+variable, so a `Conventions` or `title` in them describes the variable, not
+the file; on a Field's file, a global attribute a catalogue adds after
+writing (with `netCDF4.Dataset(path, 'a')`) reads back in
+`metadata['global_attrs']` too. A result exported as an xarray Dataset
+(`Arrivals`, `Rays`, `Modes` …) has its metadata as the root's attributes, so
+there an attribute added after writing reads back as a metadata entry. One
+array carrying neither a `kind` nor a `units` attribute (a file uacpy did not
+write) is refused by `from_netcdf`, which names the way in:
+`Field.from_xarray(da)` once `da.attrs` says what it holds, or
+`Field(data=…, coords=…, kind=…, unit=…)`; `Field.from_xarray` of such an
+array reads it with the constructor's defaults and says so once. Latitudes and longitudes are WGS84 decimal
+degrees; `date` is a UTC calendar date (DOCUMENTATION.md §15).
 
 Plus `copy()` (deep), `id_kwargs()` (the identity as a kwargs dict, for
 spawning a derived result with the provenance intact) and `list_metadata()`.

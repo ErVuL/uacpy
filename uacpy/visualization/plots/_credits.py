@@ -284,14 +284,22 @@ def _reserve_credit_margin(fig, credit, pad_px=4.0):
 def _draw_result_credit(fig, *results, env=None, show_data_credit=True,
                         **draw_kw):
     """Add the models that produced ``results`` and the data sources of
-    ``env`` to ``fig``'s credit footnote (:func:`_draw_credit`).
+    ``results`` and ``env`` to ``fig``'s credit footnote
+    (:func:`_draw_credit`).
 
     The single call every result plotter makes, on a figure it opened or a
     caller's — keeps data + model credit rendering identical across
     :func:`plot_field`, `plot_rays`, … . A result with no model provenance
     (a Field built from the caller's arrays) adds no model; one derived from
     two runs adds both, each engine once in the figure
-    (:func:`_add_model_credit`)."""
-    _draw_credit(fig, _credit_attributions(show_data_credit, carrier=env),
+    (:func:`_add_model_credit`). With ``show_data_credit=True`` the data
+    credited are each result's own ``data_sources`` (the environment its
+    run read), then those of ``env`` when one is drawn, each attribution
+    once."""
+    if show_data_credit is True:
+        show_data_credit = [record for r in (*results, env)
+                            for record in getattr(r, 'data_sources', ())
+                            or ()]
+    _draw_credit(fig, _credit_attributions(show_data_credit),
                  model=[credit for r in results
                         for credit in _model_credits(r)], **draw_kw)

@@ -582,13 +582,15 @@ def _provenance_columns():
 def test_assemble_range_dependent_aggregates_through_the_carrier_deduper(
         monkeypatch):
     """The assembly reaches ``_provenance.dedupe_provenance`` — the
-    module that declares itself the single home for this union — rather than
+    module that declares itself the single home for this union — through
+    ``SoundSpeedProfile.from_casts``, which stacks the columns, rather than
     re-deriving first-seen-order dedupe-by-source-id beside it.
 
     Monkeypatching the helper is what distinguishes delegation from a local
     copy: a re-implementation ignores the patch and returns the real union.
     """
     from uacpy.core import _provenance
+    from uacpy.core import ssp as core_ssp
     from uacpy.data.sources import SOURCES, DataProvenance
     # A record no column carries, so the real union can never return it.
     sentinel = (DataProvenance(source=SOURCES['gmrt'],
@@ -600,9 +602,9 @@ def test_assemble_range_dependent_aggregates_through_the_carrier_deduper(
         seen['ranges'] = list(ranges)
         return sentinel
 
-    # The name the assembly calls is the carrier deduper itself, not a copy.
-    assert ss.dedupe_provenance is _provenance.dedupe_provenance
-    monkeypatch.setattr(ss, 'dedupe_provenance', _spy)
+    # The name the stacking calls is the carrier deduper itself, not a copy.
+    assert core_ssp.dedupe_provenance is _provenance.dedupe_provenance
+    monkeypatch.setattr(core_ssp, 'dedupe_provenance', _spy)
     out = ss._assemble_range_dependent(_provenance_columns(),
                                        [3000.0, 0.0, 2000.0, 1000.0])
     assert tuple(out.data_sources) == sentinel
@@ -633,14 +635,12 @@ def test_assemble_range_dependent_keeps_every_columns_record_at_its_range():
 
 
 def test_assemble_range_dependent_tolerates_a_column_without_provenance():
-    """A carrier lacking the attribute entirely is skipped, not an error."""
-    class _NoProvenance:
-        depths = np.array([0.0, 10.0])
-        sound_speed = np.array([[1500.0], [1499.0]])
-
+    """A column carrying no record (one a user built) is skipped, not an
+    error."""
+    bare = SoundSpeedProfile(depths=np.array([0.0, 10.0]),
+                             sound_speed=np.array([1500.0, 1499.0]))
     cols = _provenance_columns()
-    out = ss._assemble_range_dependent([cols[0], _NoProvenance()],
-                                       [0.0, 100.0])
+    out = ss._assemble_range_dependent([cols[0], bare], [0.0, 100.0])
     assert [p.source.id for p in out.data_sources] == ['copernicus', 'woa23']
 
 
@@ -991,6 +991,40 @@ def _cast(depths, speed=1530.0, formula=None):
     return SoundSpeedProfile(
         depths=depths, sound_speed=[speed] * len(depths), formula=formula,
         data_sources=(DataProvenance(source=SOURCES['argo']),))
+
+
+@pytest.mark.parametrize('fetch', ['fetch_ssp', 'fetch_ts_profile',
+                                   'deepen_with_climatology'])
+def test_a_point_fetch_folds_its_dry_point_and_cell_notes_into_one_notice(
+        woa_cache, monkeypatch, fetch):
+    """With no GEBCO grid installed a cache-only call cannot check whether
+    the point is dry (one note), and the point's own WOA23 cell is empty so
+    the nearest wet one answers (a second): the call gives one
+    ProvenanceWarning listing both, named after the function called."""
+    from uacpy.core.exceptions import FallbackWarning, ProvenanceWarning
+    from uacpy.data import gebco_local
+
+    def absent():
+        raise ConfigurationError("GEBCO cache not installed")
+    monkeypatch.setattr(gebco_local, '_grid', absent)
+    monkeypatch.setattr(bathymetry, '_refuse_a_dry_point',
+                        _REAL_DRY_POINT_CHECK)
+    point = (31.2, -40.5)
+    calls = {
+        'fetch_ssp': lambda: ss.fetch_ssp(point, source='local'),
+        'fetch_ts_profile': lambda: ss.fetch_ts_profile(point,
+                                                        source='local'),
+        'deepen_with_climatology': lambda: ss.deepen_with_climatology(
+            _cast([0.0, 100.0, 200.0]), point, source='local'),
+    }
+    with recorded_warnings() as rec:
+        calls[fetch]()
+    assert not [w for w in rec if w.category is FallbackWarning]
+    notes = [str(w.message) for w in rec if w.category is ProvenanceWarning]
+    assert len(notes) == 1
+    assert notes[0].startswith(f"{fetch}: 2 note(s) on where ")
+    assert 'is dry was not checked' in notes[0]
+    assert 'nearest wet' in notes[0]
 
 
 class TestDeepenWithClimatology:

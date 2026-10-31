@@ -306,11 +306,11 @@ def compute_rmax(receiver) -> float:
     (``kraken.f90:80``: ``Error·1000·RMax < 1``): a larger value is a
     tighter tolerance (finer mesh, longer solve).
     """
-    farthest = _farthest_range_m(receiver)
+    farthest = _farthest_range(receiver)
     return KRAKEN_RMAX_NO_RANGE if farthest is None else farthest
 
 
-def _farthest_range_m(receiver) -> Optional[float]:
+def _farthest_range(receiver) -> Optional[float]:
     """The farthest positive receiver range (m), ``None`` when there is no
     receiver or no positive range."""
     ranges = getattr(receiver, 'ranges', None) if receiver is not None else None
@@ -340,7 +340,7 @@ def resolve_rmax(receiver, *, pinned_rmax) -> Tuple[float, str]:
     if pinned_rmax is not None:
         return float(pinned_rmax), _RMAX_PINNED
     rmax = compute_rmax(receiver)
-    if _farthest_range_m(receiver) is None:
+    if _farthest_range(receiver) is None:
         return rmax, "100 km: the receiver has no positive range"
     return rmax, "the farthest receiver range (doc/kraken.htm (8))"
 
@@ -506,7 +506,7 @@ def multi_profile_media(segments):
     of each profile is medium 1.
     """
     media = []
-    for _range_m, seg in segments:
+    for _range, seg in segments:
         seafloor = deck_depth(seg.depth)
         water = seg.ssp.extend_to(seafloor).to_pairs()
         media.append((seafloor, float(water[-1, 1])))
@@ -603,12 +603,10 @@ def field_exe_blocks(frequencies) -> list:
     :data:`_FIELD_MAX_NFREQ` frequencies, else the fewest blocks of at most
     that many, in the band's order, their sizes within one of each other —
     so no block is a single bin, which no ``TopOpt(6)='B'`` deck carries."""
-    # A source beam pattern on a multi-frequency run runs: field.f90
-    # allocated its beam-pattern work arrays inside FreqLoop while the
-    # matching DEALLOCATE sat after the loop, and uacpy's patch to that
-    # block reallocates per frequency (MSrc may change with it) — see
-    # third_party/MODIFICATIONS.md — so the pattern reaches every
-    # frequency.
+    # A ``.sbp`` beam pattern reaches every frequency of a block: uacpy's
+    # field.f90 patch reallocates the beam-pattern work arrays per
+    # frequency (MSrc may change with it; third_party/MODIFICATIONS.md),
+    # so a block may hold several frequencies of a beam-pattern run.
     frequencies = np.asarray(frequencies, dtype=float)
     n_blocks = max(1, -(-frequencies.size // _FIELD_MAX_NFREQ))
     return [np.array(block) for block in np.array_split(frequencies,

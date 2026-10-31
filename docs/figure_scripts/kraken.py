@@ -168,7 +168,7 @@ def deep_water_modes():
     axes[0].title.set(fontweight='bold', fontsize=11)
 
     plot_modes_heatmap(modes, n_modes=60, ax=axes[1],
-                       title=f'First 60 of {modes.n_modes} modes @ 50 Hz')
+                       title=f'First 60 of {modes.n_modes} modes at 50 Hz')
     axes[1].axhline(axis_depth, color='C3', linestyle='--', linewidth=1.0)
     axes[1].set_title(axes[1].get_title(), fontweight='bold', fontsize=11)
     axes[1].set_ylabel('')

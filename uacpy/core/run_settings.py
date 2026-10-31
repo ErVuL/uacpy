@@ -119,10 +119,12 @@ class TimeSettings(FrozenRecord):
         synthesise the trace by inverse FFT, the one the run estimated from
         its inputs, ``models._band.ARRIVALS_RECORD_FACTOR`` (3, uacpy
         guidance) times the record that holds the arrivals the inputs bound
-        (``models._band.arrivals_record``, JKPS sect. 8.2.1.3). OASP and
-        OASSP synthesise on their own FFT ladder (``NX`` a power of two), so
-        their trace can be longer than this record: a ``FallbackWarning``
-        gives its length, and the result's ``time`` axis holds it.
+        (``models._band.arrivals_record``, JKPS sect. 8.2.1.3). The trace is
+        ``1/Δf`` of the grid it is synthesised from, which can be longer
+        than this record — OASP's and OASSP's own FFT ladder (``NX`` a power
+        of two), or a pulse band of fewer than 9 bins on the record,
+        subdivided so it resolves an arrival: a ``FallbackWarning`` gives
+        its length, and the result's ``time`` axis holds it.
     output_duration_origin : str or None
         Where ``output_duration`` came from: ``None`` for the caller's value
         (or no record); else how the run estimated the record
@@ -150,7 +152,16 @@ class TimeSettings(FrozenRecord):
     def summary(self) -> str:
         bits = []
         if self.source_waveform is not None:
-            bits.append(f"pulse {self.source_waveform.size} samples")
+            # The pulse is stored zero-padded to the record on the padding
+            # engines, so the length it was given is not kept: what is
+            # counted is its run to the last nonzero sample, which a pulse
+            # given with trailing zeros ends before.
+            n = int(self.source_waveform.size)
+            nonzero = np.flatnonzero(self.source_waveform)
+            signal = int(nonzero[-1]) + 1 if nonzero.size else n
+            bits.append(f"pulse {n} samples" if signal == n else
+                        f"pulse {signal} samples to its last nonzero one, "
+                        f"zero-padded to {n}")
         if self.sample_rate is not None:
             bits.append(f"at {self.sample_rate:g} Hz")
         if self.output_duration is not None:

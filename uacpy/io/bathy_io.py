@@ -39,9 +39,8 @@ from uacpy.core.units import km_to_m, m_to_km
 from uacpy.io.at_codes import GEOMETRY_INTERP_CODES
 from uacpy.io.input_checks import _collapsed_pair_index
 from uacpy.io._fortran_records import (
-    list_directed_int, read_list_directed_values, read_vector,
-    strip_fortran_quotes,
-    typed_format_error,
+    list_directed_int, path_with_default_suffix, read_list_directed_values,
+    read_vector, strip_fortran_quotes, typed_format_error,
 )
 
 
@@ -56,12 +55,7 @@ def _read_boundary_2d(
     — range (m), depth (m, positive down, as the file carries it) and, on a
     long-format file, the five geoacoustic columns — and ``TYPE(1:1)``.
     """
-    # Use the path as given when it already exists (an explicit path is never
-    # shadowed by a sibling .bty/.ati); the suffix is appended only as a
-    # fallback so a bare base name still resolves to the conventional file.
-    filepath = Path(filepath)
-    if not filepath.exists() and not filepath.suffix:
-        filepath = filepath.with_suffix(suffix)
+    filepath = path_with_default_suffix(filepath, suffix)
     if not filepath.exists():
         raise MissingFileError(
             f"{kind.capitalize()} file not found: {filepath}.",

@@ -364,9 +364,9 @@ def wigner_ville(data, sample_rate: float, *, analytic: Optional[bool] = None,
     Parameters
     ----------
     data : 1-D array
-        Real or complex signal. A complex signal carrying more than
-        ``_WIGNER_NEGATIVE_ENERGY_MAX`` (0.1 %) of its energy at negative
-        frequencies is refused: its ridges would be drawn at ``fs/2 - f``.
+        Real or complex signal. A complex signal carrying more than 0.1 %
+        of its energy at negative frequencies is refused: its ridges would
+        be drawn at ``fs/2 - f``.
         Shift a complex baseband signal whose band sits in
         ``(-fs/4, fs/4)`` up by ``fs/4`` (``z * exp(2j*pi*(fs/4)*t)``) and
         subtract ``fs/4`` from the returned frequencies.
@@ -655,7 +655,9 @@ def cwt(data, sample_rate, *, frequencies=None, wavelet="morlet", w0=None,
     CWTResult
         ``(frequencies, times, coefficients)``: the analysis frequencies
         (Hz), the time (s) of each sample, ``arange(len(data)) /
-        sample_rate``, and the complex CWT coefficients, shape
+        sample_rate``, counted from the first sample of ``data`` (add a
+        record's own start, a time Field's ``times[0]``, to read it on its
+        time axis), and the complex CWT coefficients, shape
         ``(n_frequencies, n_samples)`` for one record — the channel axes of
         a multichannel one first; ``abs(coefficients)`` is the scalogram.
     """
@@ -1122,7 +1124,9 @@ def spectrogram(data, sample_rate, *, window=_SHORT_TIME_WINDOW,
     """Short-time power spectral density. Returns a
     :class:`SpectrogramResult` ``(frequencies, times, power)``, in Pa²/Hz
     under the default ``scaling='density'`` and Pa² per bin under
-    ``'spectrum'``.
+    ``'spectrum'``. ``times`` (s) are the segment centres, counted from the
+    first sample of ``data``: add a record's own start (a time Field's
+    ``times[0]``) to read them on its time axis.
 
     ``window='hann'`` under both scalings, where :func:`welch` takes flat-top
     for ``scaling='spectrum'``: a spectrogram is read for where the energy

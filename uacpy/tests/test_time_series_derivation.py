@@ -654,6 +654,28 @@ class TestAnUnsetRecordIsEstimatedAndRunOnce:
                    in str(w.message) and '58 of 63 measured cases'
                    in str(w.message) for w in caught)
 
+    def test_the_estimate_points_to_the_section_that_explains_late_arrivals(
+            self):
+        """The notice names the results-guide section holding why a later
+        arrival can outlast the estimate (Jensen et al.'s eq. 8.16, the
+        Airy-phase tail), and that section holds it."""
+        from pathlib import Path
+        from uacpy.models import Kraken
+        with recorded_warnings() as caught:
+            Kraken(verbose=False).run_settings(
+                uacpy.Environment(bathymetry=100.0, ssp=C_WATER),
+                uacpy.Source(depths=50.0, frequencies=50.0),
+                uacpy.Receiver(depths=[30.0], ranges=[1000.0]),
+                run_mode=RunMode.TIME_SERIES, source_waveform=self._ricker(),
+                sample_rate=1000.0)
+        (pointer,) = {match for w in caught for match in re.findall(
+            r'results guide §(\w+)\)', str(w.message))}
+        guide = (Path(uacpy.__file__).parent.parent / 'docs' / 'guide'
+                 / 'results.md').read_text(encoding='utf-8')
+        section = re.search(rf'^## {re.escape(pointer)}\. .*?(?=^## )',
+                            guide, flags=re.M | re.S).group(0)
+        assert 'eq. 8.16' in section and 'Airy phase' in section
+
 
 class TestTheBandIsMeasuredOffTheRecordLattice:
     """The band of a pulse is measured on the pulse zero-padded
@@ -1497,27 +1519,45 @@ class TestACircularRecordRingingAtItsEndWarns:
                      coords={'depth': np.array([50.0]),
                              'range': np.array([1000.0]), 'time': time})
 
-    @pytest.mark.parametrize('n, stated, said', [
-        (254, 0.42386554621851263, True),   # OASP's ladder: 0.635 s
-        (170, 0.42386554621851263, False),  # Kraken: the stated record
-        (201, 0.5004, False),               # rounded up to whole samples
+    @pytest.mark.parametrize('model, ladder, n, stated, said', [
+        ('OASP', True, 254, 0.42386554621851263, True),  # ladder: 0.635 s
+        ('Kraken', False, 54, 0.1, True),       # 7 bins subdivided to 9
+        ('Kraken', False, 170, 0.42386554621851263, False),  # as stated
+        ('Kraken', False, 201, 0.5004, False),  # rounded up to whole samples
     ])
-    def test_a_trace_off_the_stated_record_is_said(self, n, stated, said):
-        """An engine that returns its own frequency ladder (OASP, OASSP)
-        synthesises a record 1/Δf long; the notice names it when it is more
-        than a sample off ``run_settings.time.output_duration``."""
+    def test_a_trace_off_the_stated_record_is_said_with_its_grid(
+            self, model, ladder, n, stated, said):
+        """The trace holds the record 1/Δf of the grid it is synthesised
+        from, in whole samples: an engine's own frequency ladder (OASP, OASSP), or a pulse band of fewer than 9
+        bins on the record subdivided (0.1 s asked of a 0.1 s pulse sampled
+        at 400 Hz: 7 bins at 10 Hz become 9 at 7.5 Hz, a 54-sample trace).
+        The notice names the grid, and the one of the two that made it,
+        when the trace is more than a sample off
+        ``run_settings.time.output_duration``."""
         from types import SimpleNamespace
-        from uacpy.models._extract import warn_if_ladder_changed_the_record
+        from uacpy.models._extract import warn_if_the_grid_changed_the_record
         trace = SimpleNamespace(coords={'time': np.arange(n) / 400.0})
         time = SimpleNamespace(output_duration=stated, sample_rate=400.0,
                                output_duration_origin=None)
+        grid = np.linspace(70.0, 130.0, 9)
         with recorded_warnings() as caught:
-            warn_if_ladder_changed_the_record('OASP', trace, time)
+            warn_if_the_grid_changed_the_record(model, trace, time, grid,
+                                                own_ladder=ladder)
         texts = [str(w.message) for w in caught]
         assert bool(texts) is said
         if said:
-            assert 'the trace is 254 samples, 0.635 s' in texts[0]
-            assert '(asked for)' in texts[0]
+            # The record 1/Δf and the trace's N samples are each named for
+            # what they are, never equated.
+            assert (f'the trace holds the 0.1333 s record 1/Δf of the 9-bin '
+                    f'grid it is synthesised from (run_settings.frequencies, '
+                    f'Δf = 7.5 Hz), {n} samples ({n / 400.0:.4g} s at '
+                    f'400 Hz), not the {stated:.4g} s record (asked for)'
+                    ) in texts[0]
+            subdivided = ("The pulse's band on the record has fewer than 9 "
+                          "bins and is subdivided") in texts[0]
+            named_ladder = (f'That grid is the frequency ladder {model} '
+                            f'marches') in texts[0]
+            assert (subdivided, named_ladder) == (not ladder, ladder)
 
     @pytest.mark.parametrize('record, estimated_record, named', [
         (0.34, 0.5, 'output_duration=0.5, the record estimated from the '
@@ -1540,9 +1580,10 @@ class TestACircularRecordRingingAtItsEndWarns:
 
     @pytest.mark.parametrize('record_knob', ['n_time_samples', None])
     def test_a_record_an_engine_knob_pins_names_that_knob(self, record_knob):
-        """A record an engine knob fixes (OASP's ``n_time_samples``) is not
-        changed by ``output_duration=``, so the remedy names the knob;
-        unpinned, it names the ``output_duration=`` to pass."""
+        """A record an engine knob fixes (OASP's ``n_time_samples``) is the
+        knob's (``output_duration=`` beside it is refused), so the remedy
+        names the knob; unpinned, it names the ``output_duration=`` to
+        pass."""
         from uacpy.models._extract import warn_if_circular_record_rings
         with recorded_warnings() as caught:
             warn_if_circular_record_rings(
@@ -1550,9 +1591,8 @@ class TestACircularRecordRingingAtItsEndWarns:
                 record_knob=record_knob)
         (message,) = [str(w.message) for w in caught]
         if record_knob:
-            assert ('a larger n_time_samples, which fixes it whatever '
-                    'output_duration asks; twice it doubles the 0.34 s '
-                    'record') in message
+            assert ('a larger n_time_samples, which fixes it; twice it '
+                    'doubles the 0.34 s record') in message
             assert 'output_duration=' not in message
         else:
             assert 'output_duration=0.5' in message
@@ -1584,6 +1624,66 @@ class TestACircularRecordRingingAtItsEndWarns:
         assert len(folds) == 1, folds
         assert 'a larger n_time_samples' in folds[0]
         assert 'output_duration=' not in folds[0]
+
+    @pytest.mark.parametrize('band_sets_record', [True, False])
+    def test_a_record_the_band_sets_names_a_finer_step(self,
+                                                       band_sets_record):
+        """A record no output_duration set is 1/Δf of the band the call
+        named (frequencies=, the Source's frequencies), beside which
+        output_duration= is refused: the remedy names a finer frequency
+        step alone; a record output_duration set names the one to pass."""
+        from uacpy.models._extract import warn_if_circular_record_rings
+        with recorded_warnings() as caught:
+            warn_if_circular_record_rings(
+                'Kraken', self._trace(0.5), record=0.2, estimated_record=1.6,
+                band_sets_record=band_sets_record)
+        (message,) = [str(w.message) for w in caught]
+        if band_sets_record:
+            assert ('Lengthen the record with a finer frequency step '
+                    '(frequencies=, or the Source\'s frequencies when they '
+                    'name the band: the record is 1/Δf; halving the step '
+                    'doubles the 0.2 s record)') in message
+            assert 'output_duration=' not in message
+        else:
+            assert 'output_duration=1.6' in message
+
+    @pytest.mark.requires_binary
+    @pytest.mark.parametrize('engine', ['Kraken frequencies=',
+                                        'RAM record_duration='])
+    def test_a_folding_band_run_is_not_told_to_pass_output_duration(
+            self, engine):
+        """A ringing 100 Hz pulse at 500 and 1000 m on a 0.2 s record that
+        the call's band fixes — Kraken's frequencies= 5 Hz apart, RAM's
+        record_duration=0.2 — folds; the remedy names a finer step or the
+        knob, never the output_duration= that would be refused beside
+        them."""
+        from uacpy.models import Kraken, RAM
+        env = uacpy.Environment(
+            bathymetry=100.0, ssp=1500.0,
+            bottom=BoundaryProperties(acoustic_type='half-space',
+                                      sound_speed=1700.0, density=1.8,
+                                      attenuation=0.5))
+        t = np.arange(40) / 400.0
+        call = dict(run_mode=RunMode.TIME_SERIES,
+                    source_waveform=np.hanning(40) * np.sin(
+                        2 * np.pi * 100.0 * t),
+                    sample_rate=400.0)
+        if engine.startswith('Kraken'):
+            model = Kraken(verbose=False)
+            call['frequencies'] = np.arange(50.0, 151.0, 5.0)
+        else:
+            model = RAM(verbose=False, record_duration=0.2)
+        with recorded_warnings() as caught:
+            model.run(env, uacpy.Source(depths=50.0, frequencies=100.0),
+                      uacpy.Receiver(depths=[50.0], ranges=[500.0, 1000.0]),
+                      **call)
+        folds = [str(w.message) for w in caught
+                 if 'Lengthen the record' in str(w.message)]
+        assert len(folds) == 1, [str(w.message) for w in caught]
+        assert 'output_duration=' not in folds[0]
+        assert (('a finer frequency step' in folds[0])
+                if engine.startswith('Kraken')
+                else ('a larger record_duration' in folds[0]))
 
     @pytest.mark.parametrize('tail_level, warns', [
         (0.5, True), (0.1, True), (0.099, False), (0.01, False)])
@@ -1632,8 +1732,8 @@ class TestACircularRecordRingingAtItsEndWarns:
                                           record_edge=self._EDGE)
         said = [str(w.message) for w in caught]
         assert len(said) == 1, said
-        assert ('the [0.05406, 0.2916] s record holds energy at its end, '
-                '0.0 dB re the trace maximum') in said[0]
+        assert ("the trace's [0.05406, 0.2916] s time axis holds energy at "
+                "its end, 0.0 dB re the trace maximum") in said[0]
         assert ('still at' in said[0]) is rings
 
     @pytest.mark.requires_binary
@@ -1665,7 +1765,23 @@ class TestACircularRecordRingingAtItsEndWarns:
                  if 'fold' in str(w.message) or 'wrap' in str(w.message)
                  or 'holds energy' in str(w.message)]
         assert len(folds) == 1, folds
-        assert 'record holds energy at its' in folds[0]
+        assert 'time axis holds energy at its' in folds[0]
+        # The trace's record is the ladder's, and the notices say so: the
+        # record notice names the ladder (no subdivision ran), and OASP's
+        # band notice speaks of the trace, which has no frequency axis —
+        # OASSP's BROADBAND mean field's too, whose ladder the trace is
+        # synthesised from.
+        said = [str(w.message) for w in caught]
+        record = [s for s in said if 'record 1/Δf of the' in s]
+        assert len(record) == 1, said
+        assert (f'That grid is the frequency ladder {engine} marches'
+                in record[0]), record
+        assert 'subdivided' not in record[0]
+        band = [s for s in said
+                if "the .trf returns OASP's own FFT ladder" in s]
+        assert len(band) == 1, said
+        assert 'the trace is synthesised from that ladder' in band[0]
+        assert 'Field.at(' not in band[0]
 
     @pytest.mark.requires_binary
     @pytest.mark.parametrize('ranges', [[1000.0], [1000.0, 4000.0]])
@@ -2339,6 +2455,36 @@ def test_the_auto_derived_grid_says_how_long_a_record_it_bought():
     assert 'record' in text, text
     assert '0.02667 s' in text, f"the 0.02667 s record is not named: {text}"
     assert 'output_duration' in text, text
+
+
+@pytest.mark.parametrize('name', ['OASP', 'OASSP'])
+def test_a_record_pinned_by_a_knob_is_not_restated_by_the_band(name):
+    """OASP's and OASSP's pinned ``n_time_samples`` fixes the record the run
+    returns (NX·DT, unoasp22.f:237), so the notice of the grid the pulse
+    implies names that knob in place of a record of its own and names no
+    ``output_duration=`` remedy, which would not change it; unpinned, the
+    same pulse's notice names the record its Δf makes."""
+    from uacpy.models._band import time_settings
+    cls = getattr(uacpy.models, name)
+    extra = {'correlation_length': 10.0} if name == 'OASSP' else {}
+    fs = 20000.0
+    t = np.arange(0.0, 0.020, 1.0 / fs)
+    pulse = np.hanning(t.size) * np.sin(2 * np.pi * 500.0 * t)
+    time = time_settings(dict(source_waveform=pulse, sample_rate=fs,
+                              output_duration=None, t_start=None),
+                         pads_pulse=True)
+    source = uacpy.Source(depths=30.0, frequencies=500.0)
+
+    def notice(**knobs):
+        model = cls(verbose=False, **extra, **knobs)
+        return model._requested_frequencies(RunMode.TIME_SERIES, source,
+                                            None, time).notice
+    pinned = notice(n_time_samples=512)
+    assert 'makes the record' not in pinned
+    assert 'output_duration' not in pinned
+    assert ('The record the run returns is the one n_time_samples fixes, '
+            'not this Δf\'s') in pinned
+    assert 'That Δf makes the record 0.02667 s long' in notice()
 
 
 @pytest.mark.requires_binary  # runs a model
@@ -3390,6 +3536,84 @@ def test_output_duration_pads_the_pulse_except_on_the_time_marcher():
     assert marched.source_waveform.size == 400
     np.testing.assert_array_equal(marched.source_waveform, pulse)
     assert padded.output_duration == marched.output_duration == 0.5
+
+
+class TestAnOutputDurationBesideABandIsRefused:
+    """On an engine whose trace is the inverse FFT of H(f), a band the call
+    names — ``frequencies=``, a multi-element ``Source.frequencies``, RAM's
+    ``record_duration`` — fixes the record, 1/Δf, so ``output_duration=``
+    beside it states the record twice and is refused, naming both; each
+    alone runs. Bellhop's delay-and-sum and SPARC's march take
+    ``output_duration=`` as their record, so nothing is refused there."""
+
+    @staticmethod
+    def _call(model, *, source_frequencies=100.0, bottom=1700.0, **kw):
+        fs = 400.0
+        t = np.arange(40) / fs
+        pulse = np.hanning(40) * np.sin(2 * np.pi * 100.0 * t)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            return model.run_settings(
+                uacpy.Environment(bathymetry=100.0, ssp=1500.0,
+                                  bottom=bottom),
+                uacpy.Source(depths=50.0, frequencies=source_frequencies),
+                uacpy.Receiver(depths=[50.0], ranges=[1000.0]),
+                run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
+                sample_rate=fs, **kw)
+
+    @pytest.mark.parametrize('name', ['Kraken', 'Scooter', 'RAM', 'OASP',
+                                      'OASSP'])
+    def test_a_band_beside_output_duration_is_refused(self, name):
+        cls = getattr(uacpy.models, name)
+        model = (cls(verbose=False, correlation_length=10.0)
+                 if name == 'OASSP' else cls(verbose=False))
+        band = np.arange(30.0, 70.5, 0.5)
+        with pytest.raises(ConfigurationError,
+                           match=r'output_duration=2 s and frequencies= both '
+                                 r'set the record\. The trace is the inverse '
+                                 r'FFT of the band frequencies= fixes, whose '
+                                 r'record is 1/Δf = 2 s'):
+            self._call(model, frequencies=band, output_duration=2.0)
+        with pytest.raises(ConfigurationError,
+                           match=r'output_duration=2 s and Source\.frequencies '
+                                 r'\(81 values\) both set the record') as info:
+            self._call(model, source_frequencies=band, output_duration=2.0)
+        assert info.value.remediation.endswith(
+            'or a single-frequency Source with output_duration= (the band is '
+            'then derived from the pulse on that record).')
+        # One bin spans no Δf: the message names the band, not a record.
+        with pytest.raises(ConfigurationError,
+                           match=r'output_duration=2 s and frequencies= both '
+                                 r'set the band the trace is synthesised '
+                                 r'from: frequencies= names it, one bin '
+                                 r'here, which spans no Δf') as info:
+            self._call(model, frequencies=[100.0], output_duration=2.0)
+        assert 'both set the record' not in str(info.value)
+        if name != 'OASSP':     # its run needs a rough interface besides
+            assert self._call(model, frequencies=band).time is not None
+            assert self._call(model,
+                              output_duration=2.0).time.output_duration == 2.0
+
+    def test_a_pinned_ram_record_duration_beside_output_duration(self):
+        from uacpy.models import RAM
+        with pytest.raises(ConfigurationError,
+                           match=r'output_duration=2 s and record_duration=0\.5 '
+                                 r'both set the record\. .* whose record is '
+                                 r'1/Δf = 0\.5 s'):
+            self._call(RAM(verbose=False, record_duration=0.5),
+                       output_duration=2.0)
+        assert self._call(RAM(verbose=False, record_duration=0.5)
+                          ).time.output_duration is None
+
+    def test_bellhop_and_sparc_take_output_duration_beside_a_band(self):
+        from uacpy.models import SPARC
+        band = np.arange(30.0, 70.5, 0.5)
+        for model, bottom in ((Bellhop(verbose=False), 1700.0),
+                              (SPARC(verbose=False),
+                               BoundaryProperties(acoustic_type='rigid'))):
+            settings = self._call(model, source_frequencies=band,
+                                  bottom=bottom, output_duration=2.0)
+            assert settings.time.output_duration == 2.0
 
 
 class TestTheReceivedSignalIsAtTheCallersRate:

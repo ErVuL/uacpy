@@ -27,7 +27,8 @@ Layout:
 * ``at_codes`` — the Acoustics-Toolbox deck letters the writers and
   ``read_env`` share.
 * ``input_checks`` — what a reader or writer checks before it trusts its
-  input (``reject_unknown_kwargs``, ``_collapsed_pair_index``).
+  input (``reject_unknown_kwargs``, ``launch_angle_limits``,
+  ``_collapsed_pair_index``).
 * ``_fortran_records`` — private low-level Fortran-record helpers.
 * ``_parsers`` — the raw output-file parsers the engines read (OAST
   ``.plp``/``.plt``, OASP ``.trf``, Collins grids); package-internal.

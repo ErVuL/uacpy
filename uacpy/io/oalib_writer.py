@@ -327,7 +327,6 @@ def _refuse_attenuation_past_at_ceiling(env: Environment, who: str) -> None:
     every geoacoustic seabed layer and half-space, a geoacoustic surface,
     and a constant water absorption. The carriers keep such a value with a
     warning, since OASES and RAM take it; the AT deck is where it fails."""
-    from uacpy.core.absorption import ConstantAbsorption
     columns = env.bottom.columns
     media = []
     for c, column in enumerate(columns):
@@ -643,9 +642,9 @@ def _plan_unpadded_media(segments, acoustic_types
     range-dependent bathymetry over a boundary-condition seabed cannot
     satisfy it in any deck, so it is refused rather than approximated.
     """
-    plans = [_profile_media(env_seg) for _range_m, env_seg in segments]
+    plans = [_profile_media(env_seg) for _range, env_seg in segments]
     bottoms = {(media[-1][1] if media else deck_depth(env_seg.depth))
-               for media, (_range_m, env_seg) in zip(plans, segments)}
+               for media, (_range, env_seg) in zip(plans, segments)}
     counts = {len(media) for media in plans}
 
     if len(bottoms) > 1 or len(counts) > 1:
@@ -701,7 +700,7 @@ def plan_multi_profile_media(segments) -> Tuple[int, float, List[List[Tuple]]]:
     """
     non_geoacoustic = sorted(
         {kind for kind in {env_seg.bottom.halfspace_at(range=0.0).acoustic_type
-                           for _range_m, env_seg in segments}
+                           for _range, env_seg in segments}
          if not BoundaryType.from_string(kind).is_geoacoustic}
     )
     if non_geoacoustic:
@@ -710,7 +709,7 @@ def plan_multi_profile_media(segments) -> Tuple[int, float, List[List[Tuple]]]:
     n_media = max(_profile_n_media(seg) for _, seg in segments) + 1
 
     plans = []
-    for _range_m, env_seg in segments:
+    for _range, env_seg in segments:
         hs = env_seg.bottom.halfspace_at(range=0.0)
         media = _profile_media(env_seg)
         current = media[-1][1] if media else deck_depth(env_seg.depth)
@@ -1841,13 +1840,13 @@ def write_multi_profile_env(
             f"size each medium); got {n_mesh}.")
 
     max_n_media, _bottom_depth, media_plans = plan_multi_profile_media(segments)
-    for _range_m, env_seg in segments:
+    for _range, env_seg in segments:
         _refuse_attenuation_past_at_ceiling(env_seg, 'write_multi_profile_env')
 
     interp_ssp = 'linear' if interp_ssp is None else interp_ssp
 
     with open(filepath, 'w') as f:
-        for (_range_m, env_seg), all_extra_media, c_high_seg in zip(
+        for (_range, env_seg), all_extra_media, c_high_seg in zip(
                 segments, media_plans, c_highs):
             ssp_topopt = resolve_ssp_topopt(env_seg, interp_ssp)
             surface_type = parse_boundary_type(

@@ -488,7 +488,15 @@ def schmidl_cox_sync(received, n_subcarriers, threshold=_SCHMIDL_COX_THRESHOLD):
     Returns ``(start, cfo)`` — ``start`` is the index where the preamble's
     cyclic prefix begins, less a margin of ``ceil((1 - sqrt(0.9))·n/2)``
     samples (about ``n_subcarriers/40``, 7 at 256) that the search leaves
-    on purpose (see the comment in the code); ``cfo`` the normalized carrier
+    on purpose. The timing metric is flat across the cyclic prefix (the
+    plateau of Schmidl & Cox 1997, Fig. 3), so its argmax wanders along it
+    under noise; the search walks left from the argmax to where the metric
+    falls to 90 % of its peak, which sits that margin before the frame
+    boundary and keeps the FFT window inside the cyclic prefix under
+    multipath (measured: clean-frame yield at 20 dB, delay spread 6
+    samples, 100 % against 50 % for a fixed one-prefix step back).
+    :class:`OFDMReceiver` caps the margin at half the cyclic prefix, which
+    this function does not know. ``cfo`` the normalized carrier
     frequency offset (cycles/sample) from the half-symbol phase. ``start`` is ``None`` when the peak of the timing
     metric (:func:`schmidl_cox_metric`) is below ``threshold``. The metric
     depends only on the two identical ``n_subcarriers/2`` halves, so the

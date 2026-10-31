@@ -24,6 +24,7 @@ from uacpy.io.oases_writer import (
     OASR_DEFAULT_ANGLES_DEG, REFL_TYPE_TO_OPTION, oases_frequency_sweep,
     refuse_boundaries_without_deck_spelling, write_oasr_input,
     check_oasr_deck_inputs, roughness_entry_parts,
+    check_oasr_angle_type,
     check_oasr_reflection_type,
 )
 from uacpy.io.oases_reader import read_oasr_reflection_coefficients
@@ -415,7 +416,8 @@ class OASR(OASES):
         # a None receiver, as Bounce's does.
         traits=dataclasses.replace(
             _OASES_TRAITS, consumes_volume_absorption=False,
-            none_receiver_modes=frozenset({RunMode.REFLECTION})),
+            none_receiver_modes=frozenset({RunMode.REFLECTION}),
+            surface_at_first_ssp_depth=False),
     )
     provenance_id = 'oases'
     _BINARIES = MappingProxyType({'oasr': _oases_binary('oasr')})
@@ -555,8 +557,10 @@ class OASR(OASES):
         """Refuse a constructor knob no run could use: a raw ``options``
         string beside the ``reflection_type`` it would discard, a
         ``reflection_type`` that names no coefficient
-        (:func:`~uacpy.io.oases_writer.check_oasr_reflection_type`), the
-        Biot slow-wave type (:func:`_reject_biot_reflection_type`) and
+        (:func:`~uacpy.io.oases_writer.check_oasr_reflection_type`), an
+        ``angle_type`` that names no angle axis
+        (:func:`~uacpy.io.oases_writer.check_oasr_angle_type`), the Biot
+        slow-wave type (:func:`_reject_biot_reflection_type`) and
         slowness sampling (:func:`_reject_slowness_sampling`). Run at
         construction and again by every run (:meth:`_validate_engine`),
         since the attributes can be reassigned in between."""
@@ -571,6 +575,7 @@ class OASR(OASES):
         if self.reflection_type is not None:
             check_oasr_reflection_type(self.reflection_type,
                                        refused=('P-Slow',))
+        check_oasr_angle_type(self.angle_type)
         _reject_biot_reflection_type(self.reflection_type)
         _reject_slowness_sampling(self.options)
 

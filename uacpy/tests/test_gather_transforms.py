@@ -231,16 +231,25 @@ class TestFKInverse:
         rng = np.random.default_rng(3)
         d = rng.standard_normal((64, 8)) + 1j * rng.standard_normal((64, 8))
         fk = fk_transform(d, FS, DX)
+        assert fk.complex_input is True
         back = inverse_fk(fk)
         assert np.iscomplexobj(back)
         assert np.max(np.abs(back - d)) < 1e-9
-        # A masked spectrum, a pickle and a saved result keep the record.
+        # A masked spectrum, a pickle and a saved result keep the record,
+        # under its public name in every export.
         assert np.iscomplexobj(inverse_fk(fk._replace(spectrum=fk.spectrum)))
         assert np.iscomplexobj(inverse_fk(pickle.loads(pickle.dumps(fk))))
+        assert fk.to_dict()['complex_input'] is True
+        assert not [key for key in fk.to_dict() if key.startswith('_')]
+        assert fk.to_xarray().attrs['complex_input'] is True
         assert np.iscomplexobj(inverse_fk(FKResult.from_dict(fk.to_dict())))
-        assert '_complex_input' not in repr(fk)
+        assert np.iscomplexobj(
+            inverse_fk(FKResult.from_xarray(fk.to_xarray())))
+        assert 'complex_input=True' in repr(fk)
         # A real gather comes back real.
-        assert not np.iscomplexobj(inverse_fk(fk_transform(d.real, FS, DX)))
+        real_fk = fk_transform(d.real, FS, DX)
+        assert real_fk.complex_input is False
+        assert not np.iscomplexobj(inverse_fk(real_fk))
 
     def test_calibrated_psd_parseval(self):
         rng = np.random.default_rng(0)
@@ -694,11 +703,26 @@ def test_inverse_fk_roundtrip_and_none_guard():
 
 @pytest.mark.parametrize("kw", [dict(nperseg=999),
                                 dict(nperseg=32, noverlap=32),
-                                dict(nperseg=32, nfft=8)])
+                                dict(nperseg=32, nfft=8),
+                                # int() would run each of these one short.
+                                dict(nperseg=32.5),
+                                dict(nperseg=32, noverlap=8.5),
+                                dict(nfft=128.5),
+                                dict(nfft=(128, 32.5))])
 def test_fk_validation(kw):
     with pytest.raises(ConfigurationError,
                        match='fk_transform: (nfft|noverlap|nperseg)'):
         fk_transform(_gather(), 1000.0, 5.0, **kw)
+
+
+@pytest.mark.parametrize("kw", [dict(nfft=512.5), dict(n_slownesses=20.5),
+                                dict(n_slownesses=0)])
+def test_taup_counts_must_be_whole_numbers(kw):
+    """``int()`` would run 512.5 as 512 and 20.5 as 20 in silence."""
+    with pytest.raises(ConfigurationError,
+                       match=r'^taup_transform: (nfft|n_slownesses) must be '
+                             r'a whole number'):
+        taup_transform(np.zeros((NT, 8)), FS, DX, **kw)
 
 
 @pytest.mark.parametrize("direction", [+1, -1])

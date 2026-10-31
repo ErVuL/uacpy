@@ -220,6 +220,7 @@ class AbsorptionCoefficient(CarrierExport):
     # The export protocol: alpha on (depth, frequency) or (frequency).
     _XARRAY_FIELDS = {'alpha': 'data', 'frequency': 'frequencies',
                       'depth': 'depths'}
+    _PAYLOAD_ATTRS = {'alpha': {'long_name': 'absorption'}}
 
     def _payload(self):
         dims = (('depth', 'frequency') if self.is_depth_dependent
@@ -772,7 +773,12 @@ class FrancoisGarrison(Absorption):
     the sound speed ``c = 1412 + 3.21·T + 1.19·S + 0.0167·z``. Neither
     ``misc/AttenMod.f90`` (``Franc_Garr``) nor ``Matlab/Misc/franc_garr.m``
     — the two implementations this one follows — checks a validity
-    envelope, so none is enforced here either.
+    envelope, so none is enforced here either. An evaluated absorption
+    below zero, which the formula returns far outside its fitted
+    temperatures (a temperature given in kelvin), is refused when the law
+    is evaluated, as :class:`ConstantAbsorption` and the tabulated law
+    refuse one: absorption turns acoustic energy into heat (JKPS §1.5.2),
+    so a negative value is a gain.
 
     **Fitted envelope.** Outside the range the equation was fitted and
     tabulated over, a ``ValidityWarning`` names the field and the range, and
@@ -989,7 +995,8 @@ class FrancoisGarrison(Absorption):
         for label, value, (low, high), unit, basis in (
                 ('temperature', temperature,
                  _FG_TEMPERATURE_RANGE_C, '°C',
-                 'the span Table IV tabulates'),
+                 'the span Table IV tabulates; a value in kelvin reads '
+                 'near 270-310'),
                 ('salinity', salinity,
                  _FG_SALINITY_RANGE_PSU, 'PSU',
                  'the union of the data the two salinity terms were fitted '
@@ -1170,24 +1177,31 @@ class FrancoisGarrison(Absorption):
         f = frequencies[None, :]
         z = depths[:, None]
         if not self.is_profile:
-            a_km = absorption_francois_garrison(
-                frequency=f,
-                temperature=self.temperature,
-                salinity=self.salinity,
-                pH=self.ph_nbs,
-                depth=z,
-            )
-            return a_km / 1000.0
-        # Each property at each asked depth on its own axis, linear between
-        # its samples and held at its ends; the formula's own depth term
-        # takes the asked depth.
-        a_km = absorption_francois_garrison(
-            frequency=f,
-            temperature=self._local('temperature', depths)[:, None],
-            salinity=self._local('salinity', depths)[:, None],
-            pH=self._nbs_at(depths)[:, None],
-            depth=z,
-        )
+            t, s, ph = self.temperature, self.salinity, self.ph_nbs
+        else:
+            # Each property at each asked depth on its own axis, linear
+            # between its samples and held at its ends; the formula's own
+            # depth term takes the asked depth.
+            t = self._local('temperature', depths)[:, None]
+            s = self._local('salinity', depths)[:, None]
+            ph = self._nbs_at(depths)[:, None]
+        a_km = np.asarray(absorption_francois_garrison(
+            frequency=f, temperature=t, salinity=s, pH=ph, depth=z),
+            dtype=float)
+        if np.any(a_km < 0):
+            # Absorption turns acoustic energy into heat (JKPS §1.5.2): a
+            # negative value is a gain, refused as ConstantAbsorption and
+            # the tabulated law refuse one.
+            i, j = np.unravel_index(np.argmin(a_km), a_km.shape)
+            t_at = float(np.broadcast_to(t, a_km.shape)[i, j])
+            low, high = _FG_TEMPERATURE_RANGE_C
+            raise ConfigurationError(
+                f"FrancoisGarrison: alpha must be non-negative; got "
+                f"{a_km[i, j]:g} dB/km at {f[0, j]:g} Hz and {z[i, 0]:g} m, "
+                f"where the temperature is {t_at:g} °C (Table IV tabulates "
+                f"{low:g}..{high:g} °C). A negative absorption is a gain.",
+                remediation="Give the temperature in °C: a value in kelvin "
+                            "reads near 270-310.")
         return a_km / 1000.0
 
 @carrier

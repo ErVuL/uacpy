@@ -2018,6 +2018,22 @@ class TestOASRIncidenceAngleAxis:
                              angles_deg=np.linspace(10.0, 30.0, 21),
                              angle_type='vertical')
 
+    def test_unknown_angle_type_is_refused_at_construction(self):
+        """As SPARC(output_mode=) and Bellhop(grid_type=) are: the model
+        refuses the knob when it is set, not at the first run, and again on
+        a run after a reassignment."""
+        from uacpy.models import OASR
+        with pytest.raises(ConfigurationError,
+                           match="angle_type must be 'grazing' or "
+                                 "'incidence', got 'bogus'"):
+            OASR(verbose=False, angle_type='bogus')
+        model = OASR(verbose=False)
+        model.angle_type = 'vertical'
+        with pytest.raises(ConfigurationError, match='angle_type'):
+            model.run_settings(_pekeris(),
+                               Source(depths=50.0, frequencies=100.0),
+                               Receiver(depths=[50.0], ranges=[1000.0]))
+
     @pytest.mark.requires_binary
     def test_incidence_run_equals_the_mirrored_grazing_run(self):
         import warnings as _w

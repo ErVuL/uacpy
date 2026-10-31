@@ -1,6 +1,7 @@
 """The constructor introspection behind ``PropagationModel.copy`` and
 ``__repr__`` (:func:`model_copy`, :func:`model_repr`)."""
 
+import re
 from typing import Dict, List
 
 import numpy as np
@@ -112,16 +113,18 @@ def model_copy(model, overrides: dict):
             raise
         # The record's values the refusal names are the ones in conflict;
         # a refusal naming none of them is told every one.
-        taken = [name for name in taken if name in exc.message] or taken
+        taken = [name for name in taken
+                 if re.search(rf"\b{re.escape(name)}\b", exc.message)] or taken
         values = ", ".join(f"{name}={kwargs[name]!r}" for name in taken)
         reset = ", ".join(f"{name}=None" for name in taken)
-        origin = (f"{values} {'was' if len(taken) == 1 else 'were'} taken "
-                  f"from the replayed run's record; pass {reset} to derive "
-                  f"{'it' if len(taken) == 1 else 'them'} again.")
+        one = len(taken) == 1
         raise ConfigurationError(
             exc.message,
-            remediation=(origin if not exc.remediation
-                         else f"{origin} {exc.remediation}")) from exc
+            remediation=(
+                f"{values} {'was' if one else 'were'} taken from the "
+                f"replayed run's record; pass {reset} to derive "
+                f"{'it' if one else 'them'} again."
+                + (f" {exc.remediation}" if exc.remediation else ""))) from exc
     if pinned:
         copy._pinned_from_record = frozenset(pinned)
     return copy

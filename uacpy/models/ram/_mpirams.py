@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Optional, List
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.absorption import _absorption_law
+from uacpy.models import _budget
 from uacpy.models._budget import memory_budget
 from uacpy.models._launch import openmp_thread_env
 from uacpy.models._notices import give_notice
@@ -57,7 +58,9 @@ from uacpy.models.ram._grid import (
     SEAFLOOR_QUARTER_TOLERANCE,
     compute_grid_lytaev,
     loosest_search,
+    faithful_depth_decimation,
     seafloor_snap_depth,
+    warn_if_decimated_depths_undersample,
     warn_if_trapped_modes_unresolved,
 )
 from uacpy.models._extract import (
@@ -95,12 +98,22 @@ _PSIF_FREQUENCY_RTOL = 2.0 ** -48
 _SWITCH_PAIR_HALF_GAP_M = 0.5
 
 
-# Resident copies of the mpiramS field ``psif(nzo, nf, nr)`` (complex(8),
-# ``peramx.f90:399``) over one run: the binary's own, the reader's
-# (``mpirams_reader.py``), and the conjugate, ×4π and ×radial copies
-# ``psi_to_travelling_wave`` makes before the depth interpolation.
-_MPIRAMS_FIELD_COPIES = 5
+# Copies of the mpiramS field ``psif(nzo, nf, nr)`` (complex(8),
+# ``peramx.f90:399``) one run makes: the binary's own and the reader's, the
+# buffer of records ``mpirams_reader.py`` reads the field as a view of
+# (measured with tracemalloc: 1.05 fields held at its peak). The two are
+# counted together: while ``psif.dat`` sits on a memory-backed filesystem
+# the file itself is a copy beside either of them.
+_MPIRAMS_FIELD_COPIES = 2
 _MPIRAMS_FIELD_BYTES_PER_SAMPLE = 16
+# Copies of the receiver rows (the field at the receiver depths, ``n_d × nf
+# × nr``) the assembly holds beside the field read: the assemblies take the
+# receiver depths first (``_psif_on_receiver_depths``) and convert, trim
+# and mask those rows alone. Measured with tracemalloc at a peak of 4.7
+# rows (``assemble_broadband_field``, 600 depths × 20 bins × 20 ranges
+# onto 30 receiver depths); 5 is that measurement rounded up (uacpy
+# guidance).
+_MPIRAMS_RECEIVER_ROW_COPIES = 5
 
 
 #: How far an mpiramS output range may legitimately sit from the range it
@@ -471,15 +484,19 @@ def mpirams_absorber_top(env: Environment, engine, grid, ranges, *,
     domain floor (``mpiramS/src/ram.f90:328-342``), and uacpy raises only
     that last point to ``absorber_attenuation`` (:func:`sediment_profiles`),
     so the layer is ``[depth + sedlayer, zmax]``. Under
-    ``earth_curvature`` the binary's depth axis is the flat-earth one,
-    mapped back as its output is."""
+    ``earth_curvature`` that ``depth`` is on the flat-earth axis — peramx
+    maps the bathymetry it reads (``peramx.f90:328-333``) and leaves
+    ``sedlayer`` (read at ``:95``) as given — so the top is
+    ``F(seafloor) + sedlayer`` there, mapped back as the output is."""
     seafloor = np.asarray(env.bathymetry.eval(
         range=np.atleast_1d(np.asarray(ranges, dtype=float))), dtype=float)
-    top = seafloor + mpirams_sedlayer(
+    sedlayer = mpirams_sedlayer(
         env, absorber_span(env, engine.zmax_frequency, grid.zmax,
                            knobs=knobs), grid.dz)
-    return (np.asarray(flat_earth_depth_inverse(top), dtype=float)
-            if knobs.earth_curvature else top)
+    if knobs.earth_curvature:
+        return np.asarray(flat_earth_depth_inverse(
+            flat_earth_depth(seafloor) + sedlayer), dtype=float)
+    return seafloor + sedlayer
 
 
 def sample_layered_column(col, nzs: int, sedlayer: float):
@@ -713,13 +730,11 @@ def resolve_mpirams_band(env, source, receiver, *,
     layer at freq_min, where it is longest.
 
     This is the same one-grid-for-the-band split as
-    :func:`_collins.resolve_collins_band` except for dr, which that path
-    deliberately sizes at freq_min to hold rams0.5's rotated-Padé elastic
-    march to few range steps. mpiramS has no elastic march to
-    destabilise, so dr follows accuracy here: over a 50-350 Hz band an
-    freq_min dr is 6x coarser and its Lytaev error at 350 Hz is ~19x the
-    freq_max value, while the freq_max grid costs only ~15% more range steps
-    than fc did.
+    :func:`_collins.resolve_collins_band`: both steps at freq_max, the
+    absorbing layer at freq_min. Over a 50-350 Hz band a freq_min dr is
+    6x coarser and its Lytaev error at 350 Hz is ~19x the freq_max value,
+    while the freq_max grid costs only ~15% more range steps than a grid
+    sized at fc.
     """
     freq, Q_bb, T_bb = resolve_broadband_grid(source,
                                               notices=notices, knobs=knobs,
@@ -787,7 +802,12 @@ def resolve_mpirams_deck(env, source, receiver, freq: float,
                                        deck_depth(zmax_pe, knobs=knobs))
     check_mpirams_memory(
         zmax_pe, dz, freq, q_factor, record_duration,
-        len(np.atleast_1d(receiver.ranges)), notices=notices, knobs=knobs)
+        len(np.atleast_1d(receiver.ranges)),
+        len(np.atleast_1d(receiver.depths)), notices=notices, knobs=knobs)
+    warn_if_decimated_depths_undersample(
+        'mpirams', dz,
+        float(np.max(broadband_frequencies(freq, q_factor, record_duration))),
+        notices=notices, knobs=knobs)
     rs = (knobs.stability_range if knobs.stability_range is not None
           else rmax)
     warn_stability_range_inert_on_a_multi_range_grid(receiver,
@@ -897,17 +917,20 @@ def check_mpirams_output_range_spacing(receiver: Receiver) -> None:
 
 
 def mpirams_field_shape(zmax_pe: float, dz: float, freq: float,
-                         q_factor: float, record_duration: float, n_ranges: int, *, knobs):
+                         q_factor: float, record_duration: float, n_ranges: int, *, knobs,
+                         depth_decimation=None):
     """``(nzo, nf, nr)`` of the field ``psif`` this deck makes mpiramS
     allocate, from the binary's own arithmetic: ``icount =
     floor(zmax/deltaz - 0.5) + 2`` on the transformed ``zmax``
     (``peramx.f90:391``, after the ``:268-274`` flat-earth rescale),
-    ``nzo`` = every ``dzm``-th of those (``:393-396``), ``nf`` the
-    ``(fc, Q, T)`` sweep and ``nr`` the ranges file."""
+    ``nzo`` = every ``dzm``-th of those (``:393-396``; ``dzm`` the knob's
+    ``depth_decimation`` unless one is given), ``nf`` the ``(fc, Q, T)``
+    sweep and ``nr`` the ranges file."""
     transformed = (flat_earth_depth(zmax_pe) if knobs.earth_curvature
                    else float(zmax_pe))
     icount = int(np.floor(transformed / float(dz) - 0.5)) + 2
-    dzm = max(1, int(knobs.depth_decimation))
+    dzm = max(1, int(knobs.depth_decimation if depth_decimation is None
+                     else depth_decimation))
     nzo = len(range(1, icount + 1, dzm))
     nf = int(broadband_frequencies(freq, q_factor, record_duration).size)
     return nzo, nf, int(n_ranges)
@@ -956,43 +979,91 @@ def mpirams_march_bytes(zmax_pe: float, dz: float, n_ranges: int,
     return int(n_threads) * rows * per_row
 
 
+def mpirams_peak_bytes(zmax_pe, dz, freq, q_factor, record_duration,
+                       n_ranges, n_depths, *, depth_decimation, knobs) -> int:
+    """What an mpiramS run holds at its peak, in bytes: the field it makes
+    the binary allocate (:func:`mpirams_field_shape`, here at
+    ``depth_decimation``) times :data:`_MPIRAMS_FIELD_COPIES`, the
+    ``n_depths`` receiver rows times :data:`_MPIRAMS_RECEIVER_ROW_COPIES`,
+    and the arrays its threads march with (:func:`mpirams_march_bytes`)."""
+    nzo, nf, nr = mpirams_field_shape(
+        zmax_pe, dz, freq, q_factor, record_duration, n_ranges,
+        knobs=knobs, depth_decimation=depth_decimation)
+    per_sample = _MPIRAMS_FIELD_BYTES_PER_SAMPLE
+    return (_MPIRAMS_FIELD_COPIES * per_sample * nzo * nf * nr
+            + _MPIRAMS_RECEIVER_ROW_COPIES * per_sample * int(n_depths)
+            * nf * nr
+            + mpirams_march_bytes(zmax_pe, dz, nr, mpirams_threads(nf),
+                                  knobs=knobs))
+
+
 def check_mpirams_memory(zmax_pe, dz, freq, q_factor, record_duration,
-                         n_ranges, *, notices=None, knobs) -> None:
-    """Weigh what an mpiramS run holds at its peak — the field it will
-    allocate times the copies the wrapper then holds of it, and the arrays
-    its threads march with — with
+                         n_ranges, n_depths, *, notices=None, knobs) -> None:
+    """Weigh what an mpiramS run holds at its peak
+    (:func:`mpirams_peak_bytes`: the field it will allocate and the copy
+    the reader makes of it, the receiver rows the wrapper converts, and
+    the arrays its threads march with) with
     :func:`~uacpy.models._budget.memory_budget` before the deck is written:
     its notice goes to ``notices``, and a run over what the host reports
-    free is refused.
+    free is refused, naming the ``depth_decimation`` that fits and, when
+    that one is past the faithful bound, the receiver-range count that fits
+    at the bound.
 
     The binary has no estimate of its own (``allocate(psif(nzo,nf,nr))``
-    at ``peramx.f90:399`` is the first thing that fails), and the Python
-    side holds about four more copies, so a many-range broadband run at
-    high ``q_factor`` would die of a MemoryError or an OOM kill after the
-    march. The march arrays grow with the depth rows alone, which a pinned
-    ``accuracy`` marches with no depth-point cap
+    at ``peramx.f90:399`` is the first thing that fails), so a many-range
+    broadband run at high ``q_factor`` would die of a MemoryError or an OOM
+    kill after the march. The march arrays grow with the depth rows alone,
+    which a pinned ``accuracy`` marches with no depth-point cap
     (:func:`_grid.grid_for_pinned_accuracy`).
     """
+    dzm = max(1, int(knobs.depth_decimation))
     nzo, nf, nr = mpirams_field_shape(zmax_pe, dz, freq, q_factor,
                                       record_duration, n_ranges, knobs=knobs)
+    top = float(np.max(broadband_frequencies(freq, q_factor,
+                                             record_duration)))
+    faithful = faithful_depth_decimation(dz, top)
     field = _MPIRAMS_FIELD_BYTES_PER_SAMPLE * nzo * nf * nr
+    rows = _MPIRAMS_FIELD_BYTES_PER_SAMPLE * int(n_depths) * nf * nr
     threads = mpirams_threads(nf)
     march = mpirams_march_bytes(zmax_pe, dz, nr, threads, knobs=knobs)
-    total = _MPIRAMS_FIELD_COPIES * field + march
+
+    def peak(decimation, ranges=nr):
+        return mpirams_peak_bytes(zmax_pe, dz, freq, q_factor,
+                                  record_duration, ranges, n_depths,
+                                  depth_decimation=decimation, knobs=knobs)
+
+    total = peak(dzm)
     gib = 1024.0 ** 3
+    fits = ''
+    available = _budget.available_memory_bytes()
+    if available is not None and total > available:
+        fits = _mpirams_fitting_settings(peak, available, nr=nr,
+                                         faithful=faithful,
+                                         depth_rows=mpirams_field_shape(
+                                             zmax_pe, dz, freq, q_factor,
+                                             record_duration, nr,
+                                             knobs=knobs,
+                                             depth_decimation=1)[0])
     notice = memory_budget(
         total, model_name='RAM:mpirams', what='mpiramS field and march',
         detail=(
             f"this deck makes the binary allocate a field of nzo={nzo} "
             f"depths × nf={nf} frequencies × nr={nr} ranges, "
             f"{field / gib:.2f} GiB of complex(8) (peramx.f90:399), and the "
-            f"wrapper then holds about {_MPIRAMS_FIELD_COPIES} copies of it "
-            f"({_MPIRAMS_FIELD_COPIES * field / gib:.2f} GiB); its "
-            f"{threads} marching thread(s) hold {march / gib:.2f} GiB of "
-            f"arrays over the dz={float(dz):.4g} m depth grid (ram.f90:158, "
-            f"matrc.f90:24-25) — {total / gib:.2f} GiB in all."),
+            f"reader holds a copy of it "
+            f"({_MPIRAMS_FIELD_COPIES * field / gib:.2f} GiB for the two); "
+            f"the wrapper converts the {int(n_depths)} receiver depths of it "
+            f"({_MPIRAMS_RECEIVER_ROW_COPIES * rows / gib:.2f} GiB at its "
+            f"peak); its {threads} marching thread(s) hold "
+            f"{march / gib:.2f} GiB of arrays over the dz={float(dz):.4g} m "
+            f"depth grid (ram.f90:158, matrc.f90:24-25) — "
+            f"{total / gib:.2f} GiB in all."),
         remediation=(
-            "Thin the field with depth_decimation (every n-th depth), "
+            f"{fits}Thin the field with depth_decimation (every n-th depth; "
+            f"the receiver depths are then interpolated between the kept "
+            f"depths, faithful while they stay under a quarter wavelength "
+            f"apart at the band's top, {top:g} Hz: depth_decimation <= "
+            f"{faithful} here), "
             "fewer receiver ranges, or fewer frequency bins (a larger "
             "q_factor or a smaller record_duration); shrink the march with "
             "a coarser dz (a looser accuracy, or accuracy unset), a "
@@ -1000,6 +1071,45 @@ def check_mpirams_memory(zmax_pe, dz, freq, q_factor, record_duration,
     if notice is not None:
         give_notice(notices, notice.message, notice.category,
                     skip_file_prefixes=USER_FRAME_SKIP)
+
+
+def _mpirams_fitting_settings(peak, available, *, nr, faithful,
+                              depth_rows) -> str:
+    """The sentence an mpiramS memory refusal opens its remedy with: the
+    smallest ``depth_decimation`` whose run ``peak(decimation)`` fits in
+    ``available`` bytes, and, when that one is past the ``faithful`` bound,
+    the most receiver ranges that fit at the bound
+    (``peak(faithful, ranges)``). ``depth_rows`` is the undecimated row
+    count, the decimation that keeps one depth. Both searches bisect: the
+    peak shrinks as the decimation grows and grows with the ranges."""
+    free = available / 1024.0 ** 3
+    lo, hi = 1, depth_rows + 1
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if peak(mid) <= available:
+            hi = mid
+        else:
+            lo = mid + 1
+    fit = lo if lo <= depth_rows else None
+    if fit is not None and fit <= faithful:
+        return f"depth_decimation={fit} fits the {free:.1f} GiB free. "
+    lo, hi = 0, nr
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if peak(faithful, mid) <= available:
+            lo = mid
+        else:
+            hi = mid - 1
+    head = (f"No depth_decimation alone fits this run in the {free:.1f} GiB "
+            f"free" if fit is None else
+            f"depth_decimation alone cannot fit this run faithfully: "
+            f"<= {faithful} is faithful, and it fits the {free:.1f} GiB "
+            f"free from {fit}")
+    if lo == 0:
+        return (f"{head}; at depth_decimation={faithful} no receiver-range "
+                f"count fits either. ")
+    return (f"{head}; at depth_decimation={faithful} it fits with at most "
+            f"{lo} of the {nr} receiver ranges. ")
 
 
 def write_mpirams_deck(inputs, *, knobs, log) -> Path:
@@ -1123,9 +1233,11 @@ def assemble_tl_field(result, env, source, receiver, work_dir,
                        engine, grid, *, knobs, model_name, provenance,
                        cleanup):
     """Stage 5 of an mpiramS COHERENT_TL run: the TL :class:`Field` from a
-    finished ``psif`` result — pick the centre-frequency bin, convert it to
-    travelling-wave pressure on the march's grid, take it onto the receiver
-    grid (:func:`_psif_on_receiver_grid`) and mask the absorbing layer
+    finished ``psif`` result — pick the centre-frequency bin, take it onto
+    the receiver depths (:func:`_psif_on_receiver_depths`), convert it to
+    travelling-wave pressure on the ranges the march recorded, take it onto
+    the receiver ranges (:func:`_psif_on_receiver_ranges`) and mask the
+    absorbing layer
     (:func:`_domain.mask_absorbing_layer`). ``grid`` is the one grid the
     run marched (``engine.grids[0]``); a receiver at r = 0 is scaled at its
     ``dr``."""
@@ -1180,6 +1292,7 @@ def assemble_tl_field(result, env, source, receiver, work_dir,
     # assembly.
     rout_safe = np.asarray(rout, dtype=np.float64).copy()
     rout_safe[rout_safe <= 0.0] = dr
+    pressure = _psif_on_receiver_depths(pressure, zg, receiver)
     with np.errstate(divide='ignore', invalid='ignore'):
         pressure = psi_to_travelling_wave(
             pressure,
@@ -1187,8 +1300,8 @@ def assemble_tl_field(result, env, source, receiver, work_dir,
             ranges=rout_safe,
             range_axis=1,
         ).astype(np.complex128)
-    pressure_field = _psif_on_receiver_grid(pressure, zg, rout, receiver,
-                                            model_name=knobs.model_name)
+    pressure_field = _psif_on_receiver_ranges(pressure, rout, receiver,
+                                              model_name=knobs.model_name)
     # An exactly-zero sample is the pressure-release surface node (z = 0,
     # where mpiramS's field is identically zero). It is left at zero: the
     # shared ``transmission_loss_dB`` floors it to the one no-energy level every
@@ -1232,32 +1345,54 @@ def _on_requested_ranges(pressure, rout, rcv_ranges):
     return out, reached
 
 
-def _psif_on_receiver_grid(pressure, zg, rout, receiver, *, model_name):
-    """``pressure`` on the march's grid (depth ``zg`` on axis 0, range
-    ``rout`` on the last axis) taken onto ``receiver``'s grid: the one rule
-    both mpiramS assemblies use.
-
-    Range: each requested range takes the recorded column nearest it within
-    :data:`MPIRAMS_RANGE_TOL` (:func:`_on_requested_ranges`). uacpy writes
-    ``receiver.ranges`` into ``ranges.dat`` verbatim and in order, so
-    ``rout`` is that grid handed back, each range recorded where the march
-    stopped stepping toward it (``ram.f90:169``, ``:271``) — on the near
-    side too, since the march starts at ``rnow = 0`` and a receiver axis is
-    strictly increasing. A requested range with no recorded range within
-    that tolerance is one the march did not reach: NaN, with one warning. A
-    tolerance of half the receiver spacing would say nothing about the
-    march: on a short ``rout`` it pulled unmarched receivers onto
-    ``rout[-1]`` and handed back that position's field under their labels.
-
-    Depth: linear between the two ``zg`` samples around each receiver
-    depth, NaN outside ``zg`` (never an edge extrapolation). ``zg`` is
-    monotone but not uniform: with ``earth_curvature=1`` peramx
+def _psif_on_receiver_depths(pressure, zg, receiver):
+    """``pressure`` on the march's depth grid ``zg`` (axis 0) taken onto
+    ``receiver.depths``: linear between the two ``zg`` samples around each
+    receiver depth, NaN outside ``zg`` (never an edge extrapolation). ``zg``
+    is monotone but not uniform: with ``earth_curvature=1`` peramx
     un-transforms it by ``zg/(1 + eps/2 + eps²/3)``, ``eps = zg/Re``
-    (``peramx.f90:444-449``). Depth is interpolated alone, after the range
-    columns are taken: :func:`~uacpy.acoustics.resample_depth_range`
-    interpolates both axes, and its range stencil reaches the neighbouring
-    column even at a weight of 0, where a NaN (an unreached range) still
-    makes the product NaN."""
+    (``peramx.f90:444-449``).
+
+    Both mpiramS assemblies take the receiver depths first, on the field as
+    read: every later step (the phase factors, the bins, the ranges) then
+    works on the receiver rows alone, not on every depth the binary wrote.
+    Depth is interpolated on its own axis, then the range columns are taken
+    (:func:`_psif_on_receiver_ranges`), rather than through
+    :func:`~uacpy.acoustics.resample_depth_range`, whose range stencil
+    reaches the neighbouring column even at a weight of 0, where a NaN (an
+    unreached range) would still make the product NaN."""
+    out_depths = np.asarray(receiver.depths, dtype=np.float64)
+    if np.array_equal(zg, out_depths):
+        return pressure
+    idx_lo = np.clip(np.searchsorted(zg, out_depths, side='right') - 1,
+                     0, len(zg) - 2)
+    span = zg[idx_lo + 1] - zg[idx_lo]
+    with np.errstate(divide='ignore', invalid='ignore'):
+        w = np.where(span > 0.0, (out_depths - zg[idx_lo]) / span, 0.0)
+    w = np.clip(w, 0.0, 1.0).reshape((-1,) + (1,) * (pressure.ndim - 1))
+    out = pressure[idx_lo]
+    out *= 1.0 - w
+    upper = pressure[idx_lo + 1]
+    upper *= w
+    out += upper
+    out[(out_depths < zg[0]) | (out_depths > zg[-1])] = np.nan
+    return out
+
+
+def _psif_on_receiver_ranges(pressure, rout, receiver, *, model_name):
+    """``pressure`` with the march's recorded ranges ``rout`` on its last
+    axis taken onto ``receiver.ranges``: each requested range takes the
+    recorded column nearest it within :data:`MPIRAMS_RANGE_TOL`
+    (:func:`_on_requested_ranges`). uacpy writes ``receiver.ranges`` into
+    ``ranges.dat`` verbatim and in order, so ``rout`` is that grid handed
+    back, each range recorded where the march stopped stepping toward it
+    (``ram.f90:169``, ``:271``) — on the near side too, since the march
+    starts at ``rnow = 0`` and a receiver axis is strictly increasing. A
+    requested range with no recorded range within that tolerance is one the
+    march did not reach: NaN, with one warning. A tolerance of half the
+    receiver spacing would say nothing about the march: on a short ``rout``
+    it pulled unmarched receivers onto ``rout[-1]`` and handed back that
+    position's field under their labels."""
     rcv_ranges = np.asarray(receiver.ranges, dtype=np.float64)
     pressure, reached = _on_requested_ranges(pressure, rout, rcv_ranges)
     if not reached.all():
@@ -1268,17 +1403,6 @@ def _psif_on_receiver_grid(pressure, zg, rout, receiver, *, model_name):
             NumericsWarning,
             skip_file_prefixes=USER_FRAME_SKIP
         )
-    out_depths = np.asarray(receiver.depths, dtype=np.float64)
-    if np.array_equal(zg, out_depths):
-        return pressure
-    idx_lo = np.clip(np.searchsorted(zg, out_depths, side='right') - 1,
-                     0, len(zg) - 2)
-    span = zg[idx_lo + 1] - zg[idx_lo]
-    with np.errstate(divide='ignore', invalid='ignore'):
-        w = np.where(span > 0.0, (out_depths - zg[idx_lo]) / span, 0.0)
-    w = np.clip(w, 0.0, 1.0).reshape((-1,) + (1,) * (pressure.ndim - 1))
-    pressure = pressure[idx_lo] * (1.0 - w) + pressure[idx_lo + 1] * w
-    pressure[(out_depths < zg[0]) | (out_depths > zg[-1])] = np.nan
     return pressure
 
 
@@ -1288,8 +1412,9 @@ def assemble_broadband_field(result, env, source, receiver,
     """Stage 5 of an mpiramS BROADBAND / TIME_SERIES run: the
     transfer-function :class:`Field` from a finished ``psif`` result —
     convert to travelling-wave pressure, trim the marched band onto the
-    bins the settings ask for (``engine.requested_frequencies``), take it
-    onto the receiver grid (:func:`_psif_on_receiver_grid`), mask the
+    bins the settings ask for (``engine.requested_frequencies``), on the
+    receiver depths first (:func:`_psif_on_receiver_depths`) and the
+    receiver ranges last (:func:`_psif_on_receiver_ranges`), mask the
     absorbing layer
     (:func:`_domain.mask_absorbing_layer`), and tag with the sweep and the
     grid marched.
@@ -1313,10 +1438,13 @@ def assemble_broadband_field(result, env, source, receiver,
     # computes; mask_source_axis NaNs that column after assembly.
     rout_safe = rout.copy()
     rout_safe[rout_safe <= 0.0] = float(dr) if dr and dr > 0 else 1.0
-    # psif shape: (nzo, nf, nr) — convert to engineering
-    # travelling-wave pressure via models/ram/_pe_phase.py.
+    # The receiver depths first: the PE domain extends below the seafloor,
+    # and every step below then holds the receiver rows, not the field.
+    pressure = _psif_on_receiver_depths(psif, zg, receiver)
+    # (n_d, nf, nr) — convert to engineering travelling-wave pressure via
+    # models/ram/_pe_phase.py.
     pressure = psi_to_travelling_wave(
-        psif,
+        pressure,
         convention='mpirams',
         ranges=rout_safe,
         range_axis=2,
@@ -1355,11 +1483,10 @@ def assemble_broadband_field(result, env, source, receiver,
         pressure = pressure[:, idx, :]
         frq_out = np.asarray(target, dtype=float)
 
-    # The requested depths and ranges: the PE domain extends below the
-    # seafloor, and the march records each range where it stopped
-    # (_psif_on_receiver_grid, the TL path's rule).
-    pressure = _psif_on_receiver_grid(pressure, zg, rout, receiver,
-                                      model_name=model_name)
+    # The requested ranges: the march records each range where it stopped
+    # (_psif_on_receiver_ranges, the TL path's rule).
+    pressure = _psif_on_receiver_ranges(pressure, rout, receiver,
+                                        model_name=model_name)
     out_depths = np.asarray(receiver.depths, dtype=np.float64)
     rcv_ranges = np.asarray(receiver.ranges, dtype=np.float64)
     log(f"Output: {len(out_depths)} depths x {frq_out.size} "

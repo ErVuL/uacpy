@@ -23,7 +23,8 @@ from uacpy.visualization.style import (BOTTOM_LINE_STYLE_FLAT,
                                       RAY_CLASS_COLOURS,
                                       REPLICA_COLORMAP, SURFACE_LINE_COLOR)
 from uacpy.visualization.plots._credits import _draw_result_credit
-from uacpy.visualization.plots._figure import (fig_ax, invert_yaxis_once,
+from uacpy.visualization.plots._figure import (_axes_colorbar, fig_ax,
+                                               invert_yaxis_once,
                                                _plot_warn, _stem, _title_or,
                                                typed_plot_error)
 from uacpy.visualization.plots._inputs import (_checked_dynamic_range_dB,
@@ -730,7 +731,8 @@ def _plot_mode_shapes(
     if label is not None or columns.size <= 12:
         ax.legend(fontsize='small', loc='best')
     n_untrapped = int(np.sum(untrapped[columns]))
-    ax.set_title(_title_or(title, f"Mode functions (n={columns.size}"
+    at = f" at {modes.f0:g} Hz" if modes.f0 else ""
+    ax.set_title(_title_or(title, f"Mode functions{at} (n={columns.size}"
                            + (f", {n_untrapped} not trapped"
                               if n_untrapped else "") + ")"))
     _draw_result_credit(fig, modes)
@@ -1075,7 +1077,7 @@ def plot_greens_function(
                                        else cmap),
                               'vmin': floor_dB, 'vmax': 0.0, **mpl_kw})
         if show_colorbar is None or show_colorbar:
-            fig.colorbar(im, ax=ax, label='$|G|$ (dB re panel max)')
+            _axes_colorbar(fig, im, ax=ax, label='$|G|$ (dB re panel max)')
         ax.set_ylabel('Depth (m)')
         invert_yaxis_once(ax)
     else:
@@ -1332,7 +1334,8 @@ def plot_dispersion(
         The speeds to draw.
     n_modes : int, optional
         Draw the first ``n_modes``; exclusive with ``mode_numbers``. With
-        neither given, the first 3 (uacpy guidance).
+        neither given, the first 3 (uacpy guidance); the default caption
+        then says how many of the record's modes are drawn.
     mode_numbers : sequence of int, optional
         The modes to draw, 1-based.
     ax : matplotlib.axes.Axes, optional
@@ -1376,7 +1379,11 @@ def plot_dispersion(
     ax.grid(True, alpha=0.3)
     ax.legend(loc='best', fontsize='small', title='solid: phase   dashed: group',
               title_fontsize='x-small')
-    ax.set_title(_title_or(title, 'Modal dispersion'))
+    # The default draws the first few modes: the caption says how many the
+    # record holds.
+    shown = (f' ({columns.size} of {dispersion.n_modes} modes)'
+             if columns.size < dispersion.n_modes else '')
+    ax.set_title(_title_or(title, f'Modal dispersion{shown}'))
     _draw_result_credit(fig, dispersion)
     return fig, ax
 
@@ -1471,8 +1478,8 @@ def plot_modes_heatmap(
                           'shading': 'nearest', 'vmin': vmin, 'vmax': vmax,
                           **mpl_kw})
     if show_colorbar:
-        fig.colorbar(
-            im, ax=ax,
+        _axes_colorbar(
+            fig, im, ax=ax,
             label='Normalised amplitude' if normalize else r'$\psi_m(z)$',
         )
     ax.set_xlabel('Mode index')
@@ -1486,8 +1493,9 @@ def plot_modes_heatmap(
     ax.set_ylabel('Depth (m)')
     invert_yaxis_once(ax)
     # A Modes carrying no f0 gets no frequency in the title rather than a
-    # fabricated '@ 0.0 Hz', which a published figure would assert as fact.
-    auto = (f'Mode shapes — {n_plot} modes @ {modes.f0:.1f} Hz'
+    # fabricated 'at 0 Hz', which a published figure would assert as fact.
+    # The wording and format are the other mode plots' (' at 200 Hz').
+    auto = (f'Mode shapes — {n_plot} modes at {modes.f0:g} Hz'
             if modes.f0 is not None else f'Mode shapes — {n_plot} modes')
     ax.set_title(_title_or(title, auto))
     _draw_result_credit(fig, modes)
@@ -1747,8 +1755,8 @@ def _plot_reflection_coefficient(
         bar_label = (f'|{letter}|' if value == 'magnitude'
                      else f'{_loss_name(rc)} (dB)')
         if show_colorbar is None or show_colorbar:
-            fig.colorbar(im, ax=ax, label=bar_label,
-                         extend='max' if saturates else 'neither')
+            _axes_colorbar(fig, im, ax=ax, label=bar_label,
+                                extend='max' if saturates else 'neither')
         ax.set_xlabel(xlabel)
         ax.set_ylabel(ylabel)
         auto = (f'{quantity_name} |{letter}(θ, f)|' if value == 'magnitude'
@@ -1945,7 +1953,7 @@ def _plot_covariance(
             invert_yaxis_once(ax)
     unit = covariance.unit
     if show_colorbar:
-        fig.colorbar(im, ax=ax, label=f'|C| ({unit})' if unit else '|C|')
+        _axes_colorbar(fig, im, ax=ax, label=f'|C| ({unit})' if unit else '|C|')
     f_hz = (float(covariance.frequencies[frequency_index])
             if covariance.frequencies is not None else None)
     title = _title_or(title, f"Covariance at {f_hz:.1f} Hz"
@@ -2069,7 +2077,7 @@ def _plot_replicas(
            'vmin': vmin, 'vmax': vmax, **mpl_kw},
     )
     if show_colorbar:
-        fig.colorbar(im, ax=ax, label='|R|')
+        _axes_colorbar(fig, im, ax=ax, label='|R|')
     ax.set_xlabel(f'Candidate {horizontal[0]} (km)')
     ax.set_ylabel('Candidate depth (m)')
     invert_yaxis_once(ax)
@@ -2350,8 +2358,8 @@ def plot_beam_power(angles_deg, power=None, ax=None, *, at=None,
         coordinates, ``{'range': 4000.0}``, read at the nearest sample of
         the ``grid_coords`` the result carries (``'frequency'`` for the
         frequency axis of a band). The title names the point drawn. Not
-        needed when the beamformer ran on a single point; refused with
-        array input.
+        needed when the beamformer ran on a single point, a grid whose
+        axes all have length 1 included; refused with array input.
     reference : {'peak', None}, default 'peak'
         ``'peak'`` draws the curve relative to its peak, which is how a beam
         is read (the re-peak spelling of :func:`plot_spectrogram`,
@@ -2405,8 +2413,15 @@ def plot_beam_power(angles_deg, power=None, ax=None, *, at=None,
                 "beamform_field, or the look angles and the power, "
                 "plot_beam_power(angles_deg, power).")
         axes = _beam_grid_axes(beams, power.ndim - 1)
+        index = None
         if at is not None:
             index = _beam_grid_index(at, axes)
+        elif power.shape[1:] and all(n == 1 for n in power.shape[1:]):
+            # A grid of one point (a ``(n_elements, 1)`` pressure) holds one
+            # curve: its length-1 axes are dropped, as plot_field drops a
+            # field's (``_drop_singleton_axes``).
+            index = (0,) * (power.ndim - 1)
+        if index is not None:
             power = power[(slice(None),) + index]
             where = ', '.join(
                 f"{name}={values[i]:g}" for (name, values), i
@@ -2521,7 +2536,7 @@ def plot_beam_pattern(
     figsize: Tuple[float, float] = (6.5, 6.5),
     title: Optional[str] = None,
     rmin: Optional[float] = None,
-    **kwargs,
+    **mpl_kw,
 ):
     """Plot a source beam pattern — the ``.sbp`` directivity table.
 
@@ -2562,6 +2577,8 @@ def plot_beam_pattern(
         ``ax`` is given.
     title : str, optional
         Axes title. ``None`` draws the default caption; ``''`` draws none.
+    **mpl_kw
+        Matplotlib keywords for the pattern's line.
 
     Notes
     -----
@@ -2632,7 +2649,7 @@ def plot_beam_pattern(
 
     if not polar:
         fig, ax = fig_ax(ax, figsize)
-        ax.plot(angles, levels, **kwargs)
+        ax.plot(angles, levels, **mpl_kw)
         ax.set_xlabel('Launch angle (°)')
         ax.set_ylabel('Level (dB)')
         # The same limit the polar axes takes. Which launch angles exist is a
@@ -2645,7 +2662,7 @@ def plot_beam_pattern(
     fig, ax = _polar_fig_ax(ax, figsize)
     theta = np.deg2rad(angles)
     inner = floor if rmin is None else rmin
-    line, = ax.plot(theta, levels, **kwargs)
+    line, = ax.plot(theta, levels, **mpl_kw)
     if fill:
         # A pattern whose sidelobes sit near the radial floor draws as bare
         # spokes: the floor is the origin, so everything but the main lobe has

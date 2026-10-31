@@ -826,6 +826,23 @@ class TestBeamformedFieldDrawsItsBeam:
         with pytest.raises(ConfigurationError, match='at='):
             self._beams(n_r=7).plot()
 
+    def test_a_one_point_grid_draws_its_one_curve(self):
+        """A ``(n_elements, 1)`` pressure (beamform_field's own example
+        shape) is one curve, captioned with its point as at= would."""
+        pos = _array()
+        k = 2.0 * np.pi * FREQ / C
+        p = np.exp(-1j * k * pos * np.sin(np.deg2rad(12.0)))[:, None]
+        beams = beamform_field(p, pos, np.linspace(-45.0, 45.0, 181), FREQ,
+                               sound_speed=C,
+                               grid_coords={'range': np.array([4000.0])})
+        assert beams.power.shape == (181, 1)
+        fig, ax = beams.plot()
+        assert len(ax.get_lines()) == 1
+        x, y = ax.get_lines()[0].get_data()
+        assert x[np.argmax(y)] == pytest.approx(12.0, abs=0.6)
+        assert 'range=4000' in ax.get_title()
+        plt.close(fig)
+
     def test_at_selects_one_point_of_the_grid(self):
         """Each column is a plane wave from its own bearing, so the peak
         of the drawn curve says which column was taken."""

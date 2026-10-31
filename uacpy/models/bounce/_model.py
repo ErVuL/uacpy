@@ -180,7 +180,7 @@ class Bounce(PropagationModel):
     References
     ----------
     - Porter, M.B., "The KRAKEN Normal Mode Program", SACLANT Undersea Research
-      Centre Memorandum SM-245, 1991
+      Centre, 2001
     - Acoustics Toolbox: http://oalib.hlsresearch.com/
     """
 
@@ -207,6 +207,8 @@ class Bounce(PropagationModel):
         source_types=VALID_SOURCE_TYPES,
         traits=EngineTraits(
             none_receiver_modes=frozenset({RunMode.REFLECTION}),
+            # A reflection coefficient: no water column is marched.
+            surface_at_first_ssp_depth=False,
             # BOUNCE writes one frequency into the ``.env`` and returns one
             # table, so its REFLECTION takes a single frequency; the base
             # rule refuses a multi-frequency Source (OASR's REFLECTION

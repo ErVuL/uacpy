@@ -91,6 +91,15 @@ class TestGenerators:
         assert s[600] == pytest.approx(np.exp(-1.0), rel=1e-12)
         assert s[400] == pytest.approx(np.exp(-1.0), rel=1e-12)
 
+    @pytest.mark.parametrize('delay', [np.nan, np.inf, -np.inf, True])
+    def test_gaussian_pulse_refuses_a_delay_that_is_no_finite_time(self,
+                                                                   delay):
+        """A NaN or infinite delay returned an all-NaN or all-zero pulse in
+        silence; it is refused by name."""
+        with pytest.raises(ConfigurationError, match=r"gaussian_pulse: delay"):
+            gaussian_pulse(np.linspace(0, 0.1, 11), delay=delay,
+                           half_width=0.01)
+
     def test_lfm_chirp_sweeps_fmin_to_fmax(self):
         fs, freq_start, freq_end, T = 20_000.0, 500.0, 1500.0, 0.2
         t, s = lfm_chirp(freq_start=freq_start, freq_end=freq_end, duration=T, sample_rate=fs)
@@ -1734,6 +1743,20 @@ class TestSignalAxisGuardsRefuseAnEmptyAxis:
                                  rf"20 Hz\."):
             synthesize_noise_from_psd(psd, np.array([10.0, 20.0, 40.0, 80.0]),
                                       sample_rate=1000.0, method=method)
+
+    def test_the_pchip_resampling_of_a_non_negative_psd_stays_non_negative(
+            self):
+        """PCHIP evaluates this psd's last sample, 0, as -8.9e-16 in floating
+        point; the resampled density is clipped at 0 so that its square root
+        in the synthesis is not NaN."""
+        from scipy.interpolate import PchipInterpolator
+        from uacpy.acoustic_signal.generate import _resample_psd
+        F = np.array([0.0, 100.0, 200.0, 300.0])
+        psd = np.array([8.3, 8.9, 6.6, 0.0])
+        at = np.linspace(0.0, 300.0, 3001)
+        assert PchipInterpolator(F, psd, extrapolate=False)(at).min() < 0.0
+        resampled = _resample_psd(psd, F, at, 'pchip')
+        assert resampled.min() == 0.0 and resampled[-1] == 0.0
 
     def test_a_well_formed_axis_runs_through_all_three(self):
         f = np.linspace(100.0, 4000.0, 64)

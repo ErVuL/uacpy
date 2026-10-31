@@ -716,6 +716,8 @@ class TestAnArrayOfGrainSizes:
         with pytest.warns(UserWarning) as record:
             grain_size_to_geoacoustics([2.0, 9.2, 9.4, 9.2, -0.5])
         assert len(record) == 1
+        # A held endpoint is a substituted value: FallbackWarning.
+        assert record[0].category is uacpy.FallbackWarning
         text = str(record[0].message)
         assert text.startswith('grain_size_to_geoacoustics: at ϕ=-0.5 '
                                '(1 of 5 values), attenuation')
@@ -962,7 +964,7 @@ class TestEachQuantityIsReportedAgainstItsOwnSource:
             # reports its attenuation, which is a different statement.
             assert not [w for w in caught if 'reproduces' in str(w.message)]
         for rho, end in ((1.35, hi), (1.20, hi), (2.9, lo)):
-            with pytest.warns(UserWarning, match='reproduces'):
+            with pytest.warns(uacpy.FallbackWarning, match='reproduces'):
                 assert grain_size_from_density(rho) == pytest.approx(end)
 
     def test_the_inverse_names_an_environment_that_covers_the_density(self):
@@ -1495,7 +1497,9 @@ _CANONICALISED_ENTRY_POINTS = [
     ('uacpy/data/environment.py', 'fetch_bottom_transect', '_canonical_grain_size_selection'),
     ('uacpy/data/environment.py', 'fetch_environment', '_canonical_grain_size_selection'),
     ('uacpy/data/environment.py', 'fetch_environment', 'canonical_formula'),
-    ('uacpy/core/acoustics/seawater.py', 'sound_speed_at_depth', 'canonical_formula'),
+    # sound_speed_at_depth delegates to its labelled twin, which canonicalises.
+    ('uacpy/core/acoustics/seawater.py', '_sound_speed_at_depth', 'canonical_formula'),
+    ('uacpy/core/acoustics/seawater.py', 'sound_speed_at_depth', '_sound_speed_at_depth'),
     ('uacpy/core/ssp.py', 'SoundSpeedProfile.__post_init__', 'canonical_formula'),
     ('uacpy/core/ssp.py', 'SoundSpeedProfile.from_temperature_salinity', 'canonical_formula'),
     ('uacpy/data/sound_speed.py', 'fetch_ssp', 'canonical_formula'),
@@ -1693,6 +1697,7 @@ class TestBottomFromSamples:
                                 model='apl-uw')
         texts = [str(w.message) for w in record]
         assert len(texts) == 1, texts
+        assert record[0].category is uacpy.FallbackWarning
         assert texts[0].startswith('bottom_from_samples: of the samples, '
                                    'at ϕ=9.2, 9.4, 9.6, 9.8, 10 and 10.2 '
                                    '(6 of 6 values)'), texts

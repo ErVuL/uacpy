@@ -102,6 +102,30 @@ def warn_receiver_below_resolvable(
         )
 
 
+def warn_if_the_surface_sits_above_0_m(model_name: str,
+                                       env: 'Environment') -> None:
+    """Say where the run's sea surface is when ``env.ssp`` starts above
+    0 m under a flat surface: at the profile's first depth, the top boundary
+    Kraken, Scooter and SPARC take (``misc/sspMod.f90:355``) and Bellhop
+    takes (``Bellhop/ReadEnvironmentBell.f90:88``), and the first water
+    record OASES places (``oaseun31.f:56-57``) — the run's own water
+    column, nothing changed in the deck. RAM writes such a profile from 0 m
+    (:func:`~uacpy.models._projection.ssp_from_the_surface`), so a model
+    comparison on it compares two water columns."""
+    top = float(np.asarray(env.ssp.depths, dtype=float)[0])
+    if env.altimetry is not None or not top < 0.0:
+        return
+    warnings.warn(
+        f"{model_name}: the sound-speed profile starts at {top:g} m, above "
+        f"0 m, and {model_name} puts its flat sea surface there, at the "
+        f"profile's first depth (misc/sspMod.f90:355 for Kraken, Scooter "
+        f"and SPARC, Bellhop/ReadEnvironmentBell.f90:88 for Bellhop, "
+        f"oaseun31.f:56-57 for OASES): the water column runs from "
+        f"{top:g} m. RAM writes the same profile from 0 m, so a comparison "
+        f"with RAM on it compares two water columns.",
+        ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP)
+
+
 def warn_receivers_within_a_wavelength(
     model_name: str, env: 'Environment', frequencies,
     receiver: 'Receiver',
@@ -521,7 +545,11 @@ def validate_geometry(model, env, source, receiver, run_mode) -> None:
         return
 
     if receiver.depth_min < 0:
-        raise ConfigurationError("Receiver depths must be non-negative.")
+        raise ConfigurationError(
+            f"Receiver depths must be non-negative; the shallowest is "
+            f"{float(receiver.depth_min):g} m.",
+            remediation="Give every receiver a depth at or below the sea "
+                        "surface (z >= 0, positive down).")
 
     # A point source's field carries a 1/sqrt(r) factor that is singular
     # on the source axis, so a grid whose largest range is 0 m has no
@@ -572,7 +600,11 @@ def check_source_depths(model, env, source) -> float:
             exc.remediation = f"{exc.remediation}.\n\n{note}"
         raise exc
     if np.any(source.depths < 0):
-        raise ConfigurationError("Source depths must be non-negative.")
+        raise ConfigurationError(
+            f"Source depths must be non-negative; the shallowest is "
+            f"{float(np.min(source.depths)):g} m.",
+            remediation="Give every source a depth at or below the sea "
+                        "surface (z >= 0, positive down).")
     return resolvable_depth
 
 
@@ -705,3 +737,21 @@ def reject_precalc_surface(env, *, model_name) -> None:
                 'Bellhop',
             ],
         )
+
+
+def evaluate_absorption_over_the_band(env, frequencies) -> None:
+    """Stage 3: the environment's absorption law evaluated at the run's
+    ``frequencies`` (Hz) and the profile's depths, as a deck writer
+    evaluates it, so that a value the law's own evaluation refuses —
+    :class:`~uacpy.core.absorption.FrancoisGarrison`'s α < 0, a gain — is
+    refused here, by ``run_settings`` and ``validate_inputs`` as by
+    ``run``, before anything launches. No solve; no law, a measured table
+    (refused negative when built) or no frequencies leave nothing to
+    evaluate."""
+    from uacpy.core.absorption import Absorption
+    law = env.absorption
+    if not isinstance(law, Absorption) or frequencies is None:
+        return
+    law._alpha_dB_per_m(
+        np.atleast_1d(np.asarray(frequencies, dtype=float)),
+        np.atleast_1d(np.asarray(env.ssp.depths, dtype=float)))

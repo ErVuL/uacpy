@@ -897,6 +897,38 @@ class TestOASPSweepDerivation:
         if coarser:
             assert 'n_time_samples=128 or more' in said[0]
 
+    @pytest.mark.parametrize('pinned', [1024, None])
+    def test_a_pinned_count_beside_output_duration_is_refused_naming_both(
+            self, pinned):
+        """A pinned NX fixes the TIME_SERIES record (NX·DT, bins
+        ``DLFREQ = 1/(DT·NX)``, ``unoasp22.f:237``), as ``output_duration=``
+        does: the two together are refused naming both. Unpinned,
+        output_duration= sizes the record. BROADBAND keeps the coarser-bins
+        notice (above)."""
+        fs = 2000.0
+        t = np.arange(27) / fs
+        call = dict(run_mode=RunMode.TIME_SERIES,
+                    source_waveform=np.sin(2 * np.pi * 300.0 * t)
+                    * np.hanning(t.size),
+                    sample_rate=fs, output_duration=2.0)
+        args = (make_pekeris(), uacpy.Source(depths=10.0, frequencies=300.0),
+                uacpy.Receiver(depths=[30.0], ranges=[1000.0, 2000.0]))
+        model = OASP(n_time_samples=pinned, verbose=False)
+        if pinned is None:
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                settings = model.run_settings(*args, **call)
+            assert settings.time.output_duration == 2.0
+            return
+        with pytest.raises(ConfigurationError,
+                           match='both set the record') as info:
+            model.run_settings(*args, **call)
+        assert str(info.value).startswith(
+            "OASP.run(run_mode=TIME_SERIES): output_duration=2 s and "
+            "OASP(n_time_samples=1024) both set the record.")
+        assert info.value.remediation.startswith(
+            "Pass one of the two: OASP(n_time_samples=1024) alone")
+
     def test_coherent_tl_runs_the_sweep_frequencies_f_would_run(self):
         """A COHERENT_TL run asks for its source frequency, so its
         sweep is the one ``frequencies=[f]`` gives — ``FR1 = f`` and the bin
@@ -979,7 +1011,7 @@ class TestOASPSweepDerivation:
         engine = self._settings(
             OASP(n_time_samples=4096, verbose=False),
             run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
-            sample_rate=fs, output_duration=1.0).engine
+            sample_rate=fs).engine
         assert engine.n_time_samples == 4096
 
 

@@ -77,6 +77,7 @@ from uacpy.models.ram._grid import (
     compute_grid_lytaev,
     loosest_search,
     ramsurf_surface_nodes,
+    warn_if_decimated_depths_undersample,
     warn_if_trapped_modes_unresolved,
 )
 from uacpy.models._checks import FLUID_SEABED_ROUTES, speed_bounds
@@ -138,6 +139,12 @@ _COLLINS_MAX_OUTPUT_RANGES = 20000
 # uacpy guidance.
 _COLLINS_OUTPUT_RANGES_TARGET = 1000.0
 
+# Relative rounding of the output range axis, rebuilt as ``k·dr·ndr``
+# (``parse_tl_grid``): the product can fall a few ulps short of an equal
+# receiver range (780 · 30/13 = 1799.9999999999998). A receiver range within
+# this fraction beyond the last output range is that output sample.
+_RANGE_AXIS_RTOL = 1e-9
+
 
 #: The RAM binaries' marker table: the stdout lines of the stop conditions
 #: they diagnose themselves and end on a bare Fortran ``stop`` (exit 0) —
@@ -166,6 +173,9 @@ def resolve_collins_tl(env, source, receiver, kind: str, *,
     grid = resolve_collins_launch(
         env, source, receiver, kind=kind, freq=fc, theta=theta,
         notices=notices, knobs=knobs, log=log)
+    warn_if_decimated_depths_undersample(kind, grid.dz, fc, notices=notices,
+                                         knobs=knobs)
+    warn_if_bathy_sections_capped(env, kind, notices=notices)
     return dict(fc=None, q_factor=None, record_duration=None, bandwidth=None, df=None,
                 marched_frequencies=[fc], requested_frequencies=None,
                 zmax_frequency=fc,
@@ -309,6 +319,9 @@ def resolve_collins_band(env, source, receiver, kind: str, *,
         warn_if_rams_band_step_unstable(env, grids,
                                         sizing_frequency=freq_max,
                                         notices=notices, knobs=knobs)
+    warn_if_decimated_depths_undersample(kind, grids[0].dz, freq_max,
+                                         notices=notices, knobs=knobs)
+    warn_if_bathy_sections_capped(env, kind, notices=notices)
     report_band_grid_cost(env, kind, grids[0], freq_min, freq_max,
                           notices=notices, knobs=knobs, log=log)
     return dict(fc=fc, q_factor=Q_used, record_duration=T_used, bandwidth=2.0 * bw,
@@ -688,11 +701,19 @@ def read_collins_output(inputs: StageInputs, *, knobs) -> dict:
         raw, env, kind, reports=reports, knobs=knobs)
     # Receivers outside the PE output grid get NaN so pcolormesh and
     # downstream consumers render them transparent rather than as a
-    # saturated edge band.
+    # saturated edge band. A receiver range the rebuilt axis misses by
+    # rounding only (``_RANGE_AXIS_RTOL``) is read at the last output range.
+    rcv_ranges = np.atleast_1d(receiver.ranges).astype(float)
+    if raw['ranges'].size:
+        r_last = float(raw['ranges'][-1])
+        rcv_ranges = np.where(
+            (rcv_ranges > r_last)
+            & (rcv_ranges - r_last <= _RANGE_AXIS_RTOL * rcv_ranges),
+            r_last, rcv_ranges)
     psi = interp_envelope_to_receiver_grid(
         raw['depths'], raw['ranges'], psi_marked,
         np.atleast_1d(receiver.depths).astype(float),
-        np.atleast_1d(receiver.ranges).astype(float),
+        rcv_ranges,
         carrier_rate=collins_carrier_rate(
             env, kind, grid.frequency, grid.rams_rotation_angle_deg, knobs=knobs))
     return {'psi': psi, 'report': reports[0] if reports else None,
@@ -756,7 +777,7 @@ def read_collins_grid(inputs: StageInputs, *, knobs) -> dict:
     # rebuilt as ``k·dr·ndr``, which can miss an equal receiver range by
     # ulps.
     r_last = float(ranges[-1]) if ranges.size else 0.0
-    if max_range - r_last > 1e-9 * max_range:
+    if max_range - r_last > _RANGE_AXIS_RTOL * max_range:
         warnings.warn(
             f"RAM:{kind}: the binary's output grid stops at "
             f"{r_last:.1f} m but receiver ranges extend to "
@@ -1832,8 +1853,7 @@ def collins_deck_base(env: Environment, kind: str,
     # local seafloor in ``matrc`` (``ramgeo1.5.f:262-268``, ``ii=1 …
     # ii=ii+1``) and need no extra sections. A half-space column is
     # immune either way — both of its breakpoints carry the same value.
-    if (not seafloor_relative and b.is_layered
-            and env.bathymetry.varies_with_range):
+    if reanchors_layers_on_the_bathymetry(env, kind):
         added.update(bathy_anchor_ranges(env, b))
 
     # Where Bottom.at switches columns: midway between two of its
@@ -1998,12 +2018,28 @@ def bathy_anchor_ranges(env, bottom) -> list:
     thinnest sediment layer between two of them — the bound at which the
     layer would start to slide off its own interval. The bathymetry's own
     control points are not enough: a two-point linear slope has none in
-    between, and that is exactly where the layer detaches.
+    between, and that is exactly where the layer detaches. Past
+    ``MAX_BATHY_SECTIONS`` the list is thinned to that many, and the bound
+    no longer holds (:func:`warn_if_bathy_sections_capped` says so).
     """
+    anchors = bathy_anchor_track(env, bottom)['anchors']
+    if len(anchors) > MAX_BATHY_SECTIONS:
+        idx = np.linspace(0, len(anchors) - 1, MAX_BATHY_SECTIONS)
+        anchors = [anchors[int(round(i))] for i in idx]
+    return anchors
+
+
+def bathy_anchor_track(env, bottom) -> dict:
+    """The re-anchoring ranges :func:`bathy_anchor_ranges` needs before its
+    cap (``'anchors'``), the seafloor move that places them (``'tol'``,
+    half the thinnest layer) and the sampled seafloor they are read on
+    (``'probe'`` ranges, ``'floor'`` depths); no anchors and ``tol=None``
+    when the track has no extent or the bottom no layer."""
+    none = dict(anchors=[], tol=None, probe=None, floor=None)
     r_axis = np.atleast_1d(np.asarray(env.bathymetry.ranges, dtype=float))
     r_end = float(np.max(r_axis))
     if not r_end > 0.0:
-        return []
+        return none
     # Only layer thicknesses are read here, so the columns are read live
     # through ``Bottom.column_index_at``: ``Bottom.at`` would deep-copy a
     # whole layer stack per bathymetry node for one float per layer.
@@ -2021,7 +2057,7 @@ def bathy_anchor_ranges(env, bottom) -> list:
         if float(layer.thickness) > 0.0
     ]
     if not thicknesses:
-        return []
+        return none
     tol = 0.5 * min(thicknesses)
     probe = np.linspace(0.0, r_end, 1024)
     # One vectorised query, not 1024 scalar ones: ``Bathymetry.eval`` takes a
@@ -2033,10 +2069,51 @@ def bathy_anchor_ranges(env, bottom) -> list:
         if abs(z - anchor) >= tol:
             out.append(float(r))
             anchor = z
-    if len(out) > MAX_BATHY_SECTIONS:
-        idx = np.linspace(0, len(out) - 1, MAX_BATHY_SECTIONS)
-        out = [out[int(round(i))] for i in idx]
-    return out
+    return dict(anchors=out, tol=tol, probe=probe, floor=floor)
+
+
+def warn_if_bathy_sections_capped(env, kind: str, *, notices=None) -> None:
+    """Say so when a rams0.5 layered seabed on a sloping seafloor needs more
+    re-anchoring sections than ``MAX_BATHY_SECTIONS``
+    (:func:`bathy_anchor_ranges`): between two of the sections kept the
+    seafloor moves by more than half the thinnest layer, so that layer
+    does not follow the bathymetry there. The notice gives the largest
+    move, read on the same sampled seafloor the sections are placed on."""
+    if not reanchors_layers_on_the_bathymetry(env, kind):
+        return
+    track = bathy_anchor_track(env, env.bottom)
+    needed = len(track['anchors'])
+    if needed <= MAX_BATHY_SECTIONS:
+        return
+    probe, floor = track['probe'], track['floor']
+    starts = np.searchsorted(
+        probe, [0.0] + bathy_anchor_ranges(env, env.bottom))
+    owner = starts[np.searchsorted(starts, np.arange(probe.size),
+                                   side='right') - 1]
+    move = float(np.max(np.abs(floor - floor[owner])))
+    tol = track['tol']
+    # ramgeo re-reads its bottom blocks from the local seafloor node
+    # (``ramgeo1.5.f:262-268``, ``ii=1 … ii=ii+1``) and mpiramS places its
+    # sediment points below the interpolated seafloor (``ram.f90:328-339``).
+    give_notice(notices,
+        f"RAM:rams reads the seabed at absolute depths, so uacpy adds a "
+        f"profile section wherever the seafloor moves by {tol:.3g} m (half "
+        f"the thinnest layer, {2.0 * tol:.3g} m thick) to keep the layers "
+        f"on it. This track needs {needed} such sections and the deck "
+        f"carries at most {MAX_BATHY_SECTIONS} (uacpy guidance), so "
+        f"between two of them the seafloor moves by up to {move:.3g} m and "
+        f"the layers do not follow the bathymetry there. On a fluid seabed "
+        f"(env.without_shear()) the ramgeo and mpirams backends re-anchor "
+        f"the layers at the local seafloor themselves.",
+        NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
+
+
+def reanchors_layers_on_the_bathymetry(env, kind: str) -> bool:
+    """Whether :func:`collins_deck_base` adds re-anchoring sections: a
+    layered bottom under range-varying bathymetry on the backend that reads
+    the seabed at absolute depths (rams0.5)."""
+    return (not is_seafloor_relative(kind) and env.bottom.is_layered
+            and env.bathymetry.varies_with_range)
 
 
 def absorber_start(z_sediment_base, z_bottom,

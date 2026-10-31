@@ -20,13 +20,13 @@ from uacpy.core._grid import (
     collapse_axis, INTERP_METHODS, finite_scalar_label,
 )
 from uacpy.core._validate import (
-    real_array_or_none, refuse_two_columns, scalar_or_none, require_positive,
-    require_real_array, require_real_scalar, require_non_negative,
-    require_strictly_increasing,
+    real_array_or_none, refuse_depth_above_the_surface, refuse_two_columns,
+    scalar_or_none, require_positive, require_real_array, require_real_scalar,
+    require_non_negative, require_strictly_increasing,
     warn_speed_typed_in_km_per_s, water_pairs, water_property,
 )
 from uacpy.core.collapse import RANGE_COLLAPSE_METHODS, _method_list
-from uacpy.core._provenance import coerce_data_sources
+from uacpy.core._provenance import coerce_data_sources, dedupe_provenance
 from uacpy.core._plotting import plotter
 from uacpy.core._carrier import (
     DeepCopyMixin, RevalidateOnAssignMixin, carrier,
@@ -93,7 +93,10 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     Attributes
     ----------
     depths : ndarray, shape (N,)
-        Depth axis in metres, monotonically increasing.
+        Depth axis in metres, positive down, monotonically increasing. It
+        may start above 0 m (the top boundary, as in an Acoustics Toolbox
+        deck) when it also runs below 0 m; samples all at or above 0 m,
+        some above it (a z-up axis), are refused.
     sound_speed : ndarray, shape (N, M)
         Sound speed in m/s. ``M = 1`` for 1-D profiles.
     ranges : ndarray, shape (M,), optional
@@ -122,6 +125,9 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     # The export protocol: sound speed on (depth, range).
     _XARRAY_FIELDS = {'sound_speed': 'sound_speed', 'depth': 'depths',
                       'range': 'ranges'}
+    _PAYLOAD_ATTRS = {'sound_speed': {
+        'long_name': 'sound speed',
+        'standard_name': 'speed_of_sound_in_sea_water'}}
 
     def _payload(self):
         # A range-independent profile has no range coordinate, so its one
@@ -169,6 +175,23 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         require_positive(self.sound_speed, "SoundSpeedProfile sound speeds", hint="m/s")
         warn_speed_typed_in_km_per_s(self.sound_speed,
                                      "SoundSpeedProfile sound speeds")
+        # Depths are metres, positive down. A profile may start above 0 m
+        # when it also runs below it: an Acoustics Toolbox deck takes the
+        # first SSP depth as the top boundary (misc/sspMod.f90:355,
+        # Bellhop/ReadEnvironmentBell.f90:88). Samples all at or above
+        # 0 m, some above it, are a z-up axis (heights) read as depths.
+        if self.depths.min() < 0.0 and self.depths.max() <= 0.0:
+            raise ConfigurationError(
+                f"SoundSpeedProfile.depths: every sample is at or above the "
+                f"sea surface ({self.depths.min():g} to "
+                f"{self.depths.max() + 0.0:g} m); depths are metres, positive "
+                f"down from surface, as Source, Receiver and Bathymetry "
+                f"take them.",
+                remediation="Pass -z for a z-up axis (heights, an ocean "
+                            "model's vertical coordinate). A profile may "
+                            "start above 0 m only when it also runs below "
+                            "it (its first depth is the top boundary, as in "
+                            "an Acoustics Toolbox deck).")
         require_strictly_increasing(self.depths, "SoundSpeedProfile.depths",
                                     min_step=DECK_DEPTH_RESOLUTION)
         if self.ranges is not None:
@@ -825,9 +848,18 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         ----------
         ranges : array_like
             Range of each cast (m), strictly increasing, one per cast.
-        casts : sequence of array_like
+        casts : sequence of array_like or SoundSpeedProfile
             One ``(n_i, 2)`` array — or list of ``(depth, sound_speed)``
-            pairs — per cast: rows, as :meth:`from_pairs` takes them. A
+            pairs — per cast: rows, as :meth:`from_pairs` takes them; or a
+            one-column :class:`SoundSpeedProfile` (its depths and speeds,
+            :meth:`to_pairs`), such as :meth:`from_temperature_salinity`
+            builds from one CTD cast or a :mod:`uacpy.data` fetcher returns;
+            a profile of several columns is refused (it is several casts).
+            The profile cast's ``data_sources`` join the result's, each
+            record stamped with its cast's range, and the ``formula`` every
+            cast shares is the result's (``None`` when the casts differ or
+            one is an array), so :func:`~uacpy.data.extend_ssp_below_data`
+            continues the stack under that equation. A
             cast given as a tuple of two equal-length columns
             ``(depths, speeds)`` longer than 2 is refused naming
             ``np.column_stack``; a 2x2 cast is always two rows, as in
@@ -860,7 +892,19 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
                 f"{who}: a range-dependent profile needs at least two casts; "
                 f"for one, use from_pairs.")
         columns = []
+        profiles = [cast if isinstance(cast, SoundSpeedProfile) else None
+                    for cast in casts]
         for i, cast in enumerate(casts):
+            if isinstance(cast, SoundSpeedProfile):
+                if cast.sound_speed.shape[1] > 1:
+                    raise ConfigurationError(
+                        f"{who}: cast {i} is a range-dependent "
+                        f"SoundSpeedProfile ({cast.sound_speed.shape[1]} "
+                        f"columns); a cast is one column.",
+                        remediation="Pass one column of it, e.g. "
+                                    "profile.eval(range=r), or its "
+                                    "columns as separate casts.")
+                cast = cast.to_pairs()
             if (isinstance(cast, tuple) and len(cast) == 2
                     and all(np.ndim(part) == 1 for part in cast)
                     and len(cast[0]) == len(cast[1]) != 2):
@@ -886,7 +930,14 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
             depths = require_real_array(depths, f"{who}: depths",
                                         hint="m").ravel()
         axis, matrix = _columns_on_union_axis(columns, depths)
-        return cls(depths=axis, sound_speed=matrix, ranges=r, kind=kind)
+        # One record per cast read, each stamped with its cast's range, so
+        # every cast's offset survives the stacking; one formula only if
+        # every cast agrees on it: a mixed stack has none, and the extension
+        # then takes the default rather than an arbitrary cast's equation.
+        formulas = {getattr(p, 'formula', None) for p in profiles}
+        return cls(depths=axis, sound_speed=matrix, ranges=r, kind=kind,
+                   data_sources=dedupe_provenance(profiles, ranges=r),
+                   formula=formulas.pop() if len(formulas) == 1 else None)
 
     @classmethod
     def from_munk(
@@ -977,8 +1028,10 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         Parameters
         ----------
         depths : ndarray or None
-            Depths (m) of the profile; ``None`` takes the union of the
-            pairs' depths (then at least one property must be pairs).
+            Depths (m, positive down) of the profile; a negative depth,
+            above the surface, is refused, here or in the pairs' depths.
+            ``None`` takes the union of the pairs' depths (then at least
+            one property must be pairs).
         temperature : float, ndarray of ``depths``' shape or (M, 2) pairs
             In-situ temperature (°C).
         salinity : float, ndarray of ``depths``' shape or (M, 2) pairs
@@ -986,7 +1039,9 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         formula : str, optional
             Sound-speed equation; ``None`` is the package default (TEOS-10).
         latitude : float, optional
-            Latitude (deg) of the depth-to-pressure conversion; ``None`` is 45.
+            Latitude (deg) of the depth-to-pressure conversion; ``None`` is
+            45. Not used by ``formula='mackenzie'``, stated in depth: a value
+            given is announced.
 
         Examples
         --------
@@ -998,7 +1053,7 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         """
         from uacpy.core._water import WaterProfile
         from uacpy.core.acoustics.seawater import (
-            canonical_formula, sound_speed_at_depth,
+            _sound_speed_at_depth, canonical_formula,
         )
         who = 'SoundSpeedProfile.from_temperature_salinity'
         formula = canonical_formula(formula, who)
@@ -1020,6 +1075,7 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
             z = np.unique(np.concatenate(profile_axes))
         else:
             z = require_real_array(depths, f"{who}: depths", hint="m")
+            refuse_depth_above_the_surface(z, f"{who}: depths")
         values = {}
         for name, value in given.items():
             v = np.asarray(water_property(value, z, name=name, who=who),
@@ -1027,8 +1083,18 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
             values[name] = np.broadcast_to(v, z.shape).ravel()
         z = z.ravel()
         T, S = values['temperature'], values['salinity']
-        c = sound_speed_at_depth(T, S, z, formula=formula,
-                                 latitude=latitude)
+        # A latitude Mackenzie does not use is announced in this call's name.
+        c = _sound_speed_at_depth(T, S, z, formula=formula,
+                                  latitude=latitude, who=who)
+        if np.any(np.asarray(c) <= 0.0):
+            # A profile cannot hold it; say which input reads as another
+            # unit rather than only that the speeds are not positive.
+            raise ConfigurationError(
+                f"{who}: formula={formula!r} gives a sound speed of "
+                f"{float(np.min(c)):.4g} m/s, not positive, for the "
+                f"temperature and salinity given.",
+                remediation="Give temperature in °C (sea water in kelvin "
+                            "reads near 270-310) and salinity in PSU.")
         return cls(
             depths=z, sound_speed=np.asarray(c).reshape(-1, 1),
             ranges=None, formula=formula,

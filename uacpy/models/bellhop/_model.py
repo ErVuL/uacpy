@@ -1044,7 +1044,7 @@ class Bellhop(PropagationModel):
         engine = inputs.settings.engine
         if is_bounce_launch(inputs):
             self._log("Running BOUNCE to compute reflection coefficients...")
-            return inputs.prepared.producer._write_producer_deck(
+            return inputs.prepared.producer._write_input(
                 bounce_inputs(inputs))
         env = inputs.env
         if engine.bounce is not None:
@@ -1111,8 +1111,7 @@ class Bellhop(PropagationModel):
         (:meth:`_leave_cuda_without_a_device`).
         """
         if is_bounce_launch(inputs):
-            inputs.prepared.producer._launch_producer(
-                bounce_inputs(inputs), deck)
+            inputs.prepared.producer._launch(bounce_inputs(inputs), deck)
             return
         engine = inputs.settings.engine
         self._log("Running Bellhop...")

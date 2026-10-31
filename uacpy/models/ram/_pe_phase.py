@@ -109,7 +109,7 @@ def psi_to_travelling_wave(
     apply_radial: bool = True,
 ) -> np.ndarray:
     """Convert a PE backend's raw output to engineering travelling-wave
-    pressure ``p̄ ∝ ψ̄ · exp(-i k₀ r) / √r``.
+    pressure ``p̄ ∝ ψ̄ · exp(-i k₀ r) · exp(-iπ/4) / √r``.
 
     Parameters
     ----------
