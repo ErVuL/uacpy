@@ -100,6 +100,49 @@ def _cell_labels(tf: "Field"):
     return label
 
 
+def _path_lengths(tf: "Field") -> Optional[np.ndarray]:
+    """Straight-line source–receiver distance (m) of every cell of the
+    synthesis grid ``tf``, shaped as its axes ahead of ``frequency`` (any
+    ``source_depth``, then ``depth``, then ``range``), or ``None`` where a
+    record cannot be placed by it.
+
+    The first arrival travels this distance, not the range: 4000 m below
+    the source and 100 m away it comes after 2.66 s, where the range alone
+    says 0.07 s. The source depth is the row's own on a ``source_depth``
+    axis, else the nearest of the Field's ``source_depths``.
+
+    ``None``, and the placement falls back on the range, the bound that
+    never opens a record late, in three cases. The Field states no source
+    depth. Its depth axis holds the single value 0 m:
+    ``Field._on_synthesis_axes`` stands a Field that has no depth on that
+    axis, which nothing here can tell from a lone receiver at the surface.
+    Or it states ``water_max`` without a ``surface`` speed: a Field built
+    from arrivals states as ``water_max`` the fastest ``r/τ`` of a first
+    arrival (:class:`~uacpy.core.results.SoundSpeeds`), a horizontal speed
+    under which ``r/water_max`` is at or before every cell's arrival and
+    ``distance/water_max`` is not — 104 s after it for that receiver, whose
+    ``r/τ`` is 37.6 m/s. A run's settings add the waveguide's speeds
+    beside it, and the record is still anchored on ``water_max``; the one
+    producer that states ``water_max`` as a speed of the medium, Bellhop's
+    own field, states the ``surface`` speed with it."""
+    speeds = tf.speeds
+    if speeds is not None and speeds.water_max and not speeds.surface:
+        return None
+    depths = np.asarray(tf.coords['depth'], dtype=float)
+    if depths.size == 1 and depths[0] == 0.0:
+        return None
+    ranges = np.abs(np.asarray(tf.coords['range'], dtype=float))
+    if 'source_depth' in tf.coords:
+        sources = np.asarray(tf.coords['source_depth'], dtype=float)
+        offset = np.abs(depths[None, :] - sources[:, None])
+    elif tf.source_depths.size:
+        offset = np.min(np.abs(depths[:, None] - tf.source_depths[None, :]),
+                        axis=1)
+    else:
+        return None
+    return np.hypot(ranges, offset[..., None])
+
+
 def _record_placement(tf: "Field", ranges: np.ndarray, record_s: float,
                       bandwidth: float, t_start, who: str,
                       fold_report: Optional[dict] = None):
@@ -110,31 +153,38 @@ def _record_placement(tf: "Field", ranges: np.ndarray, record_s: float,
     axis).
 
     ``t_start`` a number: that shared start. ``None``: one shared start
-    anchored on the range nearest the source (:func:`~uacpy.acoustic_signal.
-    _synthesis.record_start`). ``'reduced'``: each range its own record
+    anchored on the cell nearest the source (:func:`~uacpy.acoustic_signal.
+    _synthesis.record_start`) — by its distance from the source, or by
+    range where :func:`_path_lengths` gives none.
+    ``'reduced'``: each range its own record
     (:func:`~uacpy.acoustic_signal._synthesis.reduced_record_starts`), on
-    the reduced time ``t − |r|/c``. ``fold_report`` collects the shared
+    the reduced time ``t − |r|/c``; the distances move none of them, and
+    only say which cells' arrivals they cannot hold. ``fold_report``
+    collects the shared
     start's late-arrival finding instead of warning it
     (:func:`~uacpy.acoustic_signal._synthesis.record_start`)."""
     c_max, c0 = _stamped_speeds(tf)
+    paths = _path_lengths(tf)
     if isinstance(t_start, str):
         if t_start != 'reduced':
             raise ConfigurationError(
                 f"{who}: t_start must be a time in seconds, None (one shared "
-                f"record placed from the nearest range) or 'reduced' (each "
+                f"record placed from the nearest cell) or 'reduced' (each "
                 f"range its own record, on the reduced time t − r/c); got "
                 f"{t_start!r}.")
         starts, speed, lead = reduced_record_starts(
             ranges, record_s, bandwidth=bandwidth, c_max=c_max, c0=c0,
-            c_slow=_stamped_slow_speed(tf), who=who)
+            c_slow=_stamped_slow_speed(tf), who=who, distances=paths)
         return starts, -lead, speed
     if t_start is None:
-        # One window for every cell, anchored on the range nearest the
-        # source — the smallest |range|, which is ranges[0] only on an
-        # ascending axis; anchored on a far cell, the near arrivals fall
-        # before the window and wrap to the record's end. The record is 1/Δf
-        # long whatever the sample rate.
-        t_start = record_start(float(np.min(np.abs(ranges))), record_s,
+        # One window for every cell, anchored on the cell nearest the
+        # source — the smallest distance, or the smallest |range| (which is
+        # ranges[0] only on an ascending axis) where no distance is to be
+        # had; anchored on a far cell, the near arrivals fall before the
+        # window and wrap to the record's end. The record is 1/Δf long
+        # whatever the sample rate.
+        nearest = np.abs(ranges) if paths is None else paths
+        t_start = record_start(float(np.min(nearest)), record_s,
                                bandwidth=bandwidth, c_max=c_max, c0=c0,
                                c_slow=_stamped_slow_speed(tf), who=who,
                                fold_report=fold_report)
@@ -150,16 +200,18 @@ def _check_range_span(tf: "Field", ranges: np.ndarray, record: float,
                       fold_report: Optional[dict] = None) -> None:
     """Warn when one shared record — ``record`` (s), one period ``1/Δf`` of
     the inverse FFT — is shorter than the travel time across the receiver
-    range span.
+    range span, or across the cells' distances from the source.
 
-    All cells share one time window anchored at the nearest range; arrivals
-    for ranges further out than the window can hold wrap back into early
+    All cells share one time window anchored at the nearest cell; arrivals
+    for cells further out than the window can hold wrap back into early
     bins (DFT periodicity, JKPS eqs. 8.9/8.11) — flagged rather than aliased
-    silently. ``reduced_call`` is the caller's own call that gives each range
-    its own record; ``fold_report`` collects the finding (``'range_span'``:
-    the span in m and s, the record in s) instead of warning it."""
-    if ranges.size < 2:
-        return
+    silently. The range span is judged first; where it fits the record, the
+    span of the cells' source–receiver distances (:func:`_path_lengths`) is
+    judged too, which is the larger one when the receivers are far apart
+    in depth at short range. ``reduced_call`` is the caller's own call that
+    gives each range its own record; ``fold_report`` collects the finding
+    (``'range_span'``: the span in m and s, the record in s) instead of
+    warning it."""
     # The water speed the producer stated (Bellhop's surface speed), else
     # the slowest speed of the waveguide the run resolved, which spreads the
     # arrivals over the span the most; the default without either.
@@ -167,9 +219,13 @@ def _check_range_span(tf: "Field", ranges: np.ndarray, record: float,
     c0 = float((speeds is not None
                 and (speeds.surface or speeds.waveguide_min))
                or DEFAULT_SOUND_SPEED)
-    span_m = float(ranges.max() - ranges.min())
-    span_s = span_m / c0
     window_s = float(record)
+    span_m = float(ranges.max() - ranges.min()) if ranges.size else 0.0
+    paths = _path_lengths(tf)
+    across_ranges = span_m / c0 > window_s or paths is None
+    if not across_ranges:
+        span_m = float(paths.max() - paths.min())
+    span_s = span_m / c0
     if span_s <= window_s:
         return
     if fold_report is not None:
@@ -177,17 +233,26 @@ def _check_range_span(tf: "Field", ranges: np.ndarray, record: float,
         # (warn_if_circular_record_rings).
         fold_report['range_span'] = (span_m, span_s, window_s)
         return
-    warnings.warn(
-        f"{who}: the receiver range span ({span_m:.0f} m ≈ {span_s:.2f}s "
-        f"of travel time) exceeds the {window_s:.2f}s synthesis window — "
-        f"far-range arrivals wrap back into early bins. Widen the one shared "
-        f"window with a frequency grid of Δf ≤ {1.0/span_s:.3g} Hz: on a "
-        f"TIME_SERIES run, output_duration ≥ {span_s:.2f}s sets that grid "
-        f"for you; a BROADBAND run takes it from frequencies=. Or give each "
-        f"range its own record on the reduced time t − r/c, which need hold "
-        f"only the dispersion: {reduced_call}.",
-        NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP,
-    )
+    widen = (f"Widen the one shared window with a frequency grid of Δf ≤ "
+             f"{1.0/span_s:.3g} Hz: on a TIME_SERIES run, output_duration ≥ "
+             f"{span_s:.2f}s sets that grid for you; a BROADBAND run takes "
+             f"it from frequencies=.")
+    if across_ranges:
+        said = (f"the receiver range span ({span_m:.0f} m ≈ {span_s:.2f}s "
+                f"of travel time) exceeds the {window_s:.2f}s synthesis "
+                f"window — far-range arrivals wrap back into early bins. "
+                f"{widen} Or give each range its own record on the reduced "
+                f"time t − r/c, which need hold only the dispersion: "
+                f"{reduced_call}.")
+    else:
+        said = (f"the receivers' distances from the source span "
+                f"{span_m:.0f} m (≈ {span_s:.2f}s of travel time), more "
+                f"than the {window_s:.2f}s synthesis window — the far "
+                f"cells' arrivals wrap back into early bins. {widen} Or "
+                f"synthesise the depths apart (.at(depth=…)), each on its "
+                f"own record.")
+    warnings.warn(f"{who}: {said}", NumericsWarning,
+                  skip_file_prefixes=USER_FRAME_SKIP)
 
 
 def _synthesize_time_series(

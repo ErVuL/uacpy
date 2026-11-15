@@ -455,6 +455,65 @@ def test_ww3_network_failure_is_named_not_called_land(monkeypatch):
         _ww3_hs((50.0, 0.0))
 
 
+def _ww3_transport(monkeypatch, reply):
+    """Every WaveWatch III request ends in ``reply`` (an exception to
+    raise) below the real ``http_get``, with no waiting between retries."""
+    def urlopen(request, timeout=None):
+        raise reply(request.full_url)
+
+    monkeypatch.setattr(_http.urllib.request, 'urlopen', urlopen)
+    monkeypatch.setattr(_http.time, 'sleep', lambda seconds: None)
+
+
+def _no_such_host(url):
+    import socket
+    import urllib.error
+    return urllib.error.URLError(socket.gaierror(
+        socket.EAI_NONAME, 'Name or service not known'))
+
+
+def _unavailable(url):
+    import urllib.error
+    return urllib.error.HTTPError(url, 503, 'Service Unavailable', {}, None)
+
+
+def test_ww3_not_reached_on_any_variable_is_an_unreachable_service(
+        monkeypatch):
+    """Every variable request failing in transport says nothing about the
+    point, so the error keeps the transport class."""
+    _ww3_transport(monkeypatch, _no_such_host)
+    with pytest.raises(_http.ServiceUnreachableError,
+                       match='Could not resolve'):
+        _ww3_hs((50.0, 0.0))
+
+
+def test_ww3_unavailable_on_every_variable_keeps_the_status(monkeypatch):
+    _ww3_transport(monkeypatch, _unavailable)
+    with pytest.raises(DataFetchError, match='HTTP 503') as raised:
+        _ww3_hs((50.0, 0.0))
+    assert _http.unavailable_status(raised.value) == 503
+
+
+def test_a_sea_surface_chain_names_an_unreachable_ww3(monkeypatch):
+    """source=('ww3', 'nbs') with the WaveWatch III host down: the wind
+    answers and the one notice says ww3 was skipped."""
+    record = DataProvenance(source=SOURCES['nbs'], data_point=(50.0, 0.125),
+                            data_date='2020-01-01T00:00:00Z',
+                            requested_point=(50.0, 0.0),
+                            requested_date='2020-01-01', point_kind='cell',
+                            cell_size_deg=0.25)
+    monkeypatch.setattr(wind_live, '_wind_at',
+                        lambda point, **kw: (10.0, record))
+    _ww3_transport(monkeypatch, _no_such_host)
+    with recorded_warnings() as rec:
+        alt = sea_surface.fetch_sea_surface(
+            (50.0, 0.0), date='2020-01-01', rmax=5000.0, n_points=32,
+            rng=np.random.default_rng(2), source=('ww3', 'nbs'))
+    assert alt.data_sources == (record,)
+    named = [w for w in rec if "'ww3'" in str(w.message)]
+    assert len(named) == 1 and "'nbs'" in str(named[0].message)
+
+
 def test_fetch_waves_auto_falls_to_ww3(monkeypatch):
     # Copernicus unavailable → 'auto' falls through to WW3.
     def no_copernicus(point, **kw):
@@ -1113,6 +1172,21 @@ def test_the_climatology_downloads_through_urllib_without_curl(tmp_path,
     with np.load(out) as cached:
         assert cached['speed'].shape == (12, 4, 8)
     assert not (tmp_path / 'c' / wind_local._NBS_RAW_FILE).exists()
+
+
+def test_a_climatology_file_netcdf_cannot_open_is_a_data_fetch_error(
+        tmp_path, monkeypatch):
+    """A file that begins like NetCDF-4 and is damaged past its first bytes
+    reaches the reader: the typed error, and nothing in the cache."""
+    damaged = b'\x89HDF\r\n\x1a\n' + bytes(120)
+    monkeypatch.setattr(
+        _http, 'curl_download',
+        lambda url, out, **kw: (pathlib.Path(out).write_bytes(damaged),
+                                True)[1])
+    cache = tmp_path / 'c'
+    with pytest.raises(DataFetchError, match='not a NetCDF file'):
+        wind_local.download_wind_db(cache_dir=str(cache), verbose=False)
+    assert [p.name for p in cache.rglob('*') if p.is_file()] == []
 
 
 def test_the_published_climatology_reports_its_own_reference_period(

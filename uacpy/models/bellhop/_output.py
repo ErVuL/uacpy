@@ -16,6 +16,7 @@ from uacpy.core.exceptions import ModelExecutionError, NumericsWarning
 from uacpy.core.results import ResultStack
 from uacpy.core.results._superposition import (restack_source_depths,
                                                split_source_depths)
+from uacpy.io._parsers import parse_ray_file
 from uacpy.io.oalib_reader import (
     read_arr_file, read_ray_file, read_shd_file,
 )
@@ -54,7 +55,7 @@ _BELLHOP_OUTPUT = {
     'I': ('shd_file', '.shd', read_shd_file),
     'S': ('shd_file', '.shd', read_shd_file),
     'A': ('arr_file', '.arr', read_arr_file),
-    'R': ('ray_file', '.ray', read_ray_file),
+    'R': ('ray_file', '.ray', parse_ray_file),
     'E': ('ray_file', '.ray', read_ray_file),
 }
 
@@ -80,11 +81,12 @@ def chosen_beam_count(work_dir, base_name) -> Optional[int]:
 
 
 def read_bellhop_output(work_dir, base_name, run_type, *, model_name,
-                        grid_type, backend, exe):
+                        grid_type, backend, exe, single_beam):
     """Read the one output ``_BELLHOP_OUTPUT[run_type]`` names, as its io
     reader returns it. A missing or empty output means the binary died
     silently, and the raised error carries the ``.prt`` tail with the
-    actual cause."""
+    actual cause. ``single_beam`` says the fan was cut to one beam, which a
+    ray trace then writes one ray per source depth of."""
     work_dir = Path(work_dir)
     output_key, output_suffix, reader = _BELLHOP_OUTPUT[run_type]
     output_file = require_output(
@@ -97,12 +99,19 @@ def read_bellhop_output(work_dir, base_name, run_type, *, model_name,
     # ``NRz_per_range`` depth blocks — 1 for an irregular grid
     # (``bellhop.f90:202-206,329``, ``ArrMod.f90:101-102``). Nothing in
     # the file distinguishes the two, so the reader has to be told.
-    result = (reader(output_file, grid_type=grid_type,
-                     merge=arrivals_need_merge(backend=backend, exe=exe,
-                                               model_name=model_name))
-              if run_type == 'A' else reader(output_file))
     if run_type == 'A':
+        result = reader(output_file, grid_type=grid_type,
+                        merge=arrivals_need_merge(backend=backend, exe=exe,
+                                                  model_name=model_name))
         warn_if_arrival_table_filled(result, work_dir, base_name)
+    elif run_type == 'R':
+        # A .ray file does not record whether it is a ray trace or an
+        # eigenray search, so one cut after a whole ray reads as a file of
+        # fewer rays. A ray trace writes one ray per source depth and beam,
+        # and the reader, told so, refuses a file holding fewer.
+        result = reader(output_file, fan=True, single_beam=single_beam)
+    else:
+        result = reader(output_file)
     return result
 
 

@@ -104,9 +104,10 @@ BUILD_MODELS=1     # 0 with --no-models: skip all native builds (data-only insta
 # -------------------------
 # Per-component build status
 # -------------------------
-# Every build phase sets one of these to "ok" / "skipped" / "failed" and
-# (optionally) appends a one-line note. The final summary prints every
-# component in the same format so the user sees a single, consistent report.
+# Every build phase sets one of these to "ok" / "partial" / "failed" by one
+# rule (component_status), or leaves it "skipped", and (optionally) appends a
+# one-line note. The final summary prints every component in the same format
+# so the user sees a single, consistent report.
 STATUS_OALIB="skipped"        # Bellhop (Fortran) + Kraken/KrakenC/Bounce/Scooter/SPARC/KrakenField
 STATUS_BELLHOPCUDA="skipped"  # bellhopcxx / bellhopcuda (optional)
 STATUS_OASES="skipped"        # OAST / OASN / OASR / OASP / OASS / OASSP (optional)
@@ -121,6 +122,25 @@ NOTE_MPIRAMS=""
 NOTE_RAMSURF=""
 NOTE_RAMGEO=""
 NOTE_DATA=""
+
+# A status describes this run; the bin directories outlive it. Nothing in them
+# is deleted when a build fails or a component is not selected, and uacpy runs
+# whatever they hold. So each component records the executables this run
+# installed, and the summary names the ones an earlier run left in place.
+# Space-padded names: membership is a `case` glob (bash 3.2 has no
+# associative arrays).
+INSTALLED_NOW_OALIB=" "
+INSTALLED_NOW_BELLHOPCUDA=" "
+INSTALLED_NOW_OASES=" "
+INSTALLED_NOW_MPIRAMS=" "
+INSTALLED_NOW_RAMSURF=" "
+INSTALLED_NOW_RAMGEO=" "
+
+# The executables the OALIB and OASES rows answer for; the package launches
+# every one of them. Defined here because the summary reads them on a
+# --no-models run too, which skips the build block.
+OALIB_REQUIRED_BASENAMES=(field.exe kraken.exe krakenc.exe bounce.exe scooter.exe sparc.exe bellhop.exe bellhop3d.exe)
+POSSIBLE_OASES_BINS=(oasn2_bin oast2 oasr2 oasp2 oass2 oassp2)
 
 # Pretty-print one component status row. Used by the final summary.
 print_status_row() {
@@ -160,13 +180,36 @@ get_nproc() {
     nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2
 }
 
+# Reads the answer to one interactive prompt into $ANSWER; $1 is the prompt.
+# Every prompt of this script reads through here, for one rule: no input is
+# not an answer. Enter alone is one — a line was read and it is empty, the
+# caller's default. End-of-file with nothing read (a closed stdin, /dev/null,
+# a pipe that ran dry) stops the run instead: taken as the default it answers
+# "No" to "Build propagation models?", so `RUN ./install.sh` in a Dockerfile
+# builds nothing and exits 0. A last line without its newline is an answer.
+# The test is read's status and not whether stdin is a terminal, so
+# `yes | ./install.sh` keeps answering.
+read_answer() {
+    ANSWER=""
+    if read -r -p "$1" ANSWER || [[ -n "$ANSWER" ]]; then
+        return 0
+    fi
+    echo "" >&2
+    echo -e "${RED}No answer to read for the prompt: $1${NC}" >&2
+    echo -e "${YELLOW}install.sh asks its questions on standard input, which is closed or has run out.${NC}" >&2
+    echo -e "${YELLOW}Run without prompts with -y/--yes, or answer every question with a flag:${NC}" >&2
+    echo -e "${YELLOW}  --bellhop fortran|cxx|cuda --oases yes|no --data LIST|no${NC}" >&2
+    echo -e "${YELLOW}or, for a data-only run, --no-models --data LIST|no.${NC}" >&2
+    exit 1
+}
+
 prompt_yes_no() {
     if [[ $AUTO_YES -eq 1 ]]; then
         return 0
     fi
     while true; do
-        read -r -p "$1 [y/N]: " ans
-        case "$ans" in
+        read_answer "$1 [y/N]: "
+        case "$ANSWER" in
             [Yy]* ) return 0 ;;
             [Nn]*|"" ) return 1 ;;
             * ) echo "Please answer y or n." ;;
@@ -199,6 +242,349 @@ hint_for() {
     esac
 }
 
+# Completes one summary row's note with what the component's bin directory
+# holds apart from this run's products:
+#   kept from an earlier build: …  executables there that this run did not
+#                                  install. uacpy runs them all the same.
+#   missing: …                     executables that are not there, unless the
+#                                  row is skipped.
+# Args: $1 the note so far, $2 the row's status, $3 the bin directory,
+#       $4 the space-padded names this run installed there,
+#       $5.. the executables the row answers for.
+row_note() {
+    local note="$1" status="$2" dir="$3" now="$4" kept="" missing="" name
+    shift 4
+    for name in "$@"; do
+        case "$now" in *" $name "*) continue ;; esac
+        if [ -x "$dir/$name" ]; then
+            kept="${kept}${name}, "
+        else
+            missing="${missing}${name}, "
+        fi
+    done
+    if [[ -n "$kept" ]]; then
+        note="${note:+${note}; }kept from an earlier build: ${kept%, }"
+    fi
+    if [[ -n "$missing" && "$status" != "skipped" ]]; then
+        note="${note:+${note}; }missing: ${missing%, }"
+    fi
+    printf '%s\n' "$note"
+}
+
+# The sentence the Bellhop row ends with: the backend a uacpy run that names
+# none gets. That is the first of CUDA > C++ > Fortran whose binary is
+# installed (BELLHOP_BINARIES in uacpy/models/bellhop/_backend.py), whichever
+# run installed it — so a bellhopcuda kept from an earlier build stays the
+# default over the bellhopcxx or the Fortran bellhop.exe this run built.
+bellhop_default_note() {
+    local label name now
+    if [ -x "$BIN_DIR_BELLHOP/bellhopcuda" ]; then
+        label="CUDA"; name="bellhopcuda"; now="$INSTALLED_NOW_BELLHOPCUDA"
+    elif [ -x "$BIN_DIR_BELLHOP/bellhopcxx" ]; then
+        label="C++"; name="bellhopcxx"; now="$INSTALLED_NOW_BELLHOPCUDA"
+    elif [ -x "$BIN_DIR_OALIB/bellhop.exe" ]; then
+        label="Fortran"; name="bellhop.exe"; now="$INSTALLED_NOW_OALIB"
+    else
+        echo "no Bellhop binary installed"
+        return 0
+    fi
+    case "$now" in
+        *" $name "*) echo "default Bellhop backend: ${label} (${name})" ;;
+        *)           echo "default Bellhop backend: ${label} (${name}, kept from an earlier build)" ;;
+    esac
+}
+
+# The status of a component this run built, by one rule for all of them:
+#   ok       the build returned 0 and this run installed every executable
+#   partial  it did not, and the bin directory holds at least one of them —
+#            installed by this run or kept from an earlier one
+#   failed   it holds none
+# Args: $1 build exit status, $2 the bin directory, $3 the space-padded names
+#       this run installed there, $4.. the executables the component makes.
+component_status() {
+    local rc="$1" dir="$2" now="$3" name complete=1 installed=0
+    shift 3
+    for name in "$@"; do
+        case "$now" in *" $name "*) ;; *) complete=0 ;; esac
+        if [ -x "$dir/$name" ]; then
+            installed=1
+        fi
+    done
+    if [[ "$rc" -eq 0 && "$complete" -eq 1 ]]; then
+        echo "ok"
+    elif [[ "$installed" -eq 1 ]]; then
+        echo "partial"
+    else
+        echo "failed"
+    fi
+}
+
+# Copies the executables a build made from its tree into the component's bin
+# directory; INSTALLED_LIST then holds their names, space-padded, and
+# INSTALLED_NUMBER how many they are.
+# After a make that returned 0 the whole tree is this run's — make rebuilt
+# what was out of date and vouches for the rest — and every executable in it
+# is installed. After one that failed the tree also holds what earlier builds
+# left, so only an executable written since this run's builds started ($2, a
+# file created before the first of them) is copied. The binary an earlier run
+# installed for any other stays in place, and the summary names it. Without
+# that file nothing can be shown to be this run's — `-nt` against a missing
+# file would call every leftover fresh — so nothing is copied, and
+# INSTALL_CAVEAT holds the clause the row's note says it with.
+# Beside each executable it installs goes a note of the compiler and flags it
+# was built with ($3; no note when empty), which the build record reads.
+# Args: $1 build exit status, $2 the start-of-builds marker, $3 compiler and
+#       flags, $4 the build tree, $5 the bin directory, $6.. executable paths
+#       under $4, each installed under its basename.
+install_built() {
+    local rc="$1" started="$2" built_with="$3" src="$4" dest="$5" path name
+    shift 5
+    INSTALLED_LIST=" "
+    INSTALLED_NUMBER=0
+    INSTALL_CAVEAT=""
+    if [[ "$rc" -ne 0 ]] && [ ! -f "$started" ]; then
+        INSTALL_CAVEAT="; the marker of when the builds started is gone, so nothing of this failed build was installed"
+        echo -e "  ${YELLOW}No marker of when this run's builds started (${started:-none}): what the failed build made cannot be told from what an earlier one left.${NC}"
+    fi
+    for path in "$@"; do
+        name="$(basename "$path")"
+        if [ ! -f "$src/$path" ]; then
+            echo -e "  ${YELLOW}Not built: ${path}${NC}"
+        elif [[ "$rc" -ne 0 ]] && { [ ! -f "$started" ] || [ "$started" -nt "$src/$path" ]; }; then
+            echo -e "  ${YELLOW}Not shown to be this run's, not installed: ${path}${NC}"
+        else
+            cp "$src/$path" "$dest/$name"
+            chmod +x "$dest/$name"
+            echo -e "  ✓ Installed: ${GREEN}${name}${NC}"
+            INSTALLED_LIST="${INSTALLED_LIST}${name} "
+            INSTALLED_NUMBER=$((INSTALLED_NUMBER + 1))
+            if [[ -n "$built_with" ]]; then
+                mkdir -p "$dest/.build-flags" 2>/dev/null || true
+                rm -f "$dest/.build-flags/$name" 2>/dev/null || true
+                printf '%s\n' "$built_with" 2>/dev/null > "$dest/.build-flags/$name" || true
+            fi
+        fi
+    done
+}
+
+# Readies a component's build tree for this run's compiler and flags. Run from
+# the tree, before make.
+# make rebuilds a file whose sources changed, not one whose flags did: over a
+# tree built with other flags it finds nothing to do, the binary keeps the old
+# ones, and the build record would state the new. So what the tree's objects
+# were built with is recorded, and the tree is cleaned first when that is not
+# this run's compiler and flags — or when there is no record, as for a tree
+# built before one was kept. --force cleans whatever the record says.
+# The record is <bin dir>/.build-flags/_tree: under uacpy/bin, which is
+# gitignored and which no `make clean` reaches, not in the vendored tree.
+# --force runs the tree's own `make clean`. So does a clean for changed flags
+# when that recipe removes nothing but what the build writes (mpiramS,
+# ramsurf, ramgeo). The Toolbox's also deletes every *.png, *.eps, *.grn,
+# *.shd and *.prt under its tree and the outputs of its test cases — files a
+# user's own runs leave there, and nobody asked for them to go. For it the
+# directories the build writes in are given ($4..), and the clean nobody
+# asked for removes from them, and no deeper, the objects, module files,
+# libraries and executables.
+# Args: $1 component name, $2 its bin directory, $3 compiler and flags,
+#       $4.. the directories of the tree to clean of build products, when its
+#       own `make clean` removes more than those.
+prepare_build_tree() {
+    local name="$1" record="$2/.build-flags/_tree" built_with="$3" recorded=""
+    shift 3
+    if [ -f "$record" ]; then
+        recorded="$(cat "$record" 2>/dev/null || true)"
+    fi
+    if [ "$FORCE" -eq 1 ]; then
+        echo -e "${YELLOW}Cleaning previous ${name} builds (--force)...${NC}"
+    elif [[ "$recorded" == "$built_with" ]]; then
+        return 0
+    elif [[ -n "$recorded" ]]; then
+        echo -e "${YELLOW}${name}: compiler or flags changed since the last build — rebuilding from clean.${NC}"
+        echo "    was: ${recorded}"
+        echo "    now: ${built_with}"
+    else
+        echo -e "${YELLOW}${name}: no record of what an earlier build used — building from clean.${NC}"
+    fi
+    rm -f "$record" 2>/dev/null || true
+    if [ "$FORCE" -eq 1 ] || [ "$#" -eq 0 ]; then
+        make clean 2>/dev/null || true
+    else
+        find "$@" -maxdepth 1 -type f \
+            \( -name '*.o' -o -name '*.mod' -o -name '*.a' -o -name '*.exe' \) \
+            -exec rm -f {} + 2>/dev/null || true
+    fi
+    mkdir -p "${record%/*}" 2>/dev/null || true
+    printf '%s\n' "$built_with" 2>/dev/null > "$record" \
+        || echo -e "${YELLOW}Cannot write ${record}: ${name} is built from clean again on the next run.${NC}"
+}
+
+# What the installed executables $2.. of bin directory $1 were built with, as
+# the build record states it: the note install_built left beside each one.
+# One line when they agree; one line per executable when they do not, as
+# after a failed build that installed some programs beside an earlier run's.
+built_with() {
+    local dir="$1" name note first="" each="" same=1 found=0
+    shift
+    for name in "$@"; do
+        if [ ! -x "$dir/$name" ]; then
+            continue
+        fi
+        note=""
+        if [ -f "$dir/.build-flags/$name" ]; then
+            note="$(cat "$dir/.build-flags/$name" 2>/dev/null || true)"
+        fi
+        if [[ -z "$note" ]]; then
+            note="unknown — built before flag stamps"
+        fi
+        if [[ "$found" -eq 0 ]]; then
+            first="$note"
+        elif [[ "$note" != "$first" ]]; then
+            same=0
+        fi
+        found=1
+        each="${each}"$'\n'"    ${name}: ${note}"
+    done
+    if [[ "$found" -eq 0 ]]; then
+        echo "<not installed>"
+    elif [[ "$same" -eq 1 ]]; then
+        echo "$first"
+    else
+        echo "differs by executable${each}"
+    fi
+}
+
+# Sorts file $1 by its first four bytes. Returns
+#   0  a NetCDF dataset: "CDF" then 1, 2 or 5 (the classic, 64-bit-offset and
+#      64-bit-data formats), or 0x89 "HDF" (NetCDF-4, which is an HDF5 file)
+#   1  four bytes were read, and they are none of those
+#   2  nothing could be read — not a regular file, no permission, od missing
+#      or failing — and NETCDF_UNREAD says which
+#   3  the file was read and is shorter than four bytes
+# curl exits 0 on any 200, whatever the body — an error page, a login page, a
+# JSON refusal — and none of those starts like a grid, so the four bytes tell
+# a grid from what a server says in its place. 1 and 2 are kept apart because
+# they are not the same knowledge: a file known to be something else, and a
+# file nothing is known about, which may be a good grid this user cannot read.
+netcdf_kind() {
+    local magic="" status=0
+    NETCDF_UNREAD=""
+    if [ ! -f "$1" ]; then
+        NETCDF_UNREAD="it is not a regular file"
+        return 2
+    fi
+    if ! command_exists od; then
+        NETCDF_UNREAD="od, which reads its first bytes, is not installed"
+        return 2
+    fi
+    magic="$(od -An -tx1 -N4 "$1" 2>/dev/null)" || status=$?
+    if [ "$status" -ne 0 ]; then
+        NETCDF_UNREAD="it cannot be read (od exit ${status})"
+        return 2
+    fi
+    magic="${magic//[[:space:]]/}"
+    case "$magic" in
+        43444601|43444602|43444605|89484446) return 0 ;;
+    esac
+    if [ "${#magic}" -eq 8 ]; then
+        return 1
+    fi
+    return 3
+}
+
+# Whether file $1 is a NetCDF dataset (netcdf_kind 0).
+is_netcdf() {
+    local kind=0
+    netcdf_kind "$1" || kind=$?
+    [ "$kind" -eq 0 ]
+}
+
+# What file $1 starts with, for the line that says it is not the dataset: its
+# first bytes in hex and, as far as they read as text, the text.
+file_start() {
+    local hex="" text=""
+    if [ -s "$1" ]; then
+        hex="$(od -An -tx1 -N8 "$1" 2>/dev/null || true)"
+        IFS= read -r -n 48 text 2>/dev/null < "$1" || true
+    fi
+    hex="${hex//[[:space:]]/}"
+    if [[ -z "$hex" ]]; then
+        echo "nothing (an empty or unreadable file)"
+    else
+        echo "0x${hex} \"${text//[^[:print:]]/.}\""
+    fi
+}
+
+# Moves a downloaded NetCDF grid from its staging name ($1) to its place in
+# the cache ($2), if a NetCDF grid is what it is. Returns
+#   0  moved
+#   1  it is something else: the staging file is removed, and the lines say
+#      what was expected and what arrived
+#   2  it could not be checked: the staging file is left where it is — it may
+#      be the grid, and it may predate this run, which resumes a partial file
+#      it finds — and the line says where
+# In neither failure does anything take the final name. NETCDF_REFUSAL holds
+# the word the caller records in NOTE_DATA.
+promote_netcdf() {
+    local kind=0
+    netcdf_kind "$1" || kind=$?
+    if [ "$kind" -eq 0 ]; then
+        mv -f "$1" "$2"
+        return 0
+    fi
+    if [ "$kind" -eq 2 ]; then
+        NETCDF_REFUSAL="unchecked"
+        echo -e "  ${RED}✗ ${2##*/}: the download could not be checked — ${NETCDF_UNREAD} — and is not installed. It is left at $1${NC}"
+        return 2
+    fi
+    NETCDF_REFUSAL="not-netcdf"
+    echo -e "  ${RED}✗ ${2##*/}: what the server sent is not a NetCDF file — not installed.${NC}"
+    echo "      expected: a file starting with CDF 01, CDF 02, CDF 05 or 0x89 HDF"
+    echo "      got:      $(file_start "$1")"
+    rm -f "$1"
+    return 1
+}
+
+# Whether the grid an earlier run left at $1 can be used as cached. Returns
+#   0  it is there and it is NetCDF
+#   1  it has to be fetched: it is not there; or it is shorter than any
+#      NetCDF file; or four bytes were read and say it is something else — an
+#      error page an earlier run moved into the cache on curl's exit status —
+#      and that file has been removed, so that nothing opens it meanwhile
+#   2  it is there and could not be checked. It is left exactly as it is, and
+#      the caller must not fetch over it: in a cache shared between users it
+#      may be a good grid, gigabytes of it, that this user cannot read.
+# Being there and non-empty decides nothing: an error page is both.
+cached_netcdf() {
+    local kind=0
+    if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+        return 1
+    fi
+    netcdf_kind "$1" || kind=$?
+    case "$kind" in
+        0)  return 0 ;;
+        1)  echo -e "  ${YELLOW}${1##*/} in the cache is not a NetCDF file (it starts with $(file_start "$1")) — removed; fetching it again.${NC}"
+            if rm -f "$1" 2>/dev/null; then
+                return 1
+            fi
+            NETCDF_UNREAD="it is not a NetCDF file and cannot be removed"
+            ;;
+        3)  echo -e "  ${YELLOW}${1##*/} in the cache is shorter than any NetCDF file — fetching it again.${NC}"
+            return 1 ;;
+    esac
+    echo -e "  ${YELLOW}${1##*/} in the cache could not be checked — ${NETCDF_UNREAD} — and is left as it is; nothing is fetched over it.${NC}"
+    return 2
+}
+
+# What a dataset function returns once a fetch has failed: 2 when the cache
+# still holds a good grid at $1 — a forced re-fetch that did not come through
+# leaves the earlier one — and 1 when it holds none.
+after_failed_fetch() {
+    if is_netcdf "$1"; then
+        return 2
+    fi
+    return 1
+}
+
 # One resilient-download policy shared by EVERY curl fetch (OASES + each data
 # grid). For multi-GB single streams this matters:
 #   --http1.1          HTTP/2 mid-stream CANCELs (curl exit 92) on long transfers
@@ -206,6 +592,9 @@ hint_for() {
 #   --retry-all-errors plain --retry ignores transport errors like exit 92 / 18
 #   --retry 3 / delay  quick in-process retries for transient blips
 #   --connect-timeout  bound the connect phase so a dead host fails fast
+#   --proto-redir      -L follows a redirect wherever it points; =https keeps
+#                      it from sending the transfer on over plain http
+#                      (in curl since 7.20.2)
 # Curl's *internal* --retry does not reliably resume mid-stream (it restarts from
 # the launch offset), so a flaky server that closes the connection early (curl
 # exit 18, "bytes missing") makes no forward progress. We therefore wrap it in an
@@ -230,12 +619,19 @@ robust_curl() {
         # under 1 kB/s for 30 s, which the next pass resumes, rather than
         # holding a dead connection until ``--connect-timeout`` or the server
         # drops it.
-        http_code=$(curl -fL --http1.1 --connect-timeout 30 \
+        http_code=$(curl -fL --proto-redir =https --http1.1 --connect-timeout 30 \
                 --speed-limit 1024 --speed-time 60 \
                 -C - -o "$out" -w '%{http_code}' "$@" "$url")
         rc=$?
         if (( rc == 0 )); then
             return 0
+        fi
+        # Exit 1 is a protocol curl will not speak: here, a redirect to
+        # something other than https. That is a refusal, not a transfer to
+        # resume, and the next pass would be refused the same way.
+        if (( rc == 1 )); then
+            echo -e "  ${RED}${url} redirects to a protocol other than https — refused, not retrying${NC}" >&2
+            return 1
         fi
         # Exit 22 means the server answered with an HTTP error (>= 400, since
         # -f). Those are permanent apart from the rate-limit codes, so
@@ -291,8 +687,11 @@ Options:
                          fortran — Fortran only (no C++/CUDA build)
                          cxx     — Fortran + C++ Bellhop (CPU, requires CMake)
                          cuda    — Fortran + CUDA Bellhop (GPU, needs nvcc + CMake)
+                       Naming a variant also answers "Build propagation
+                       models?" with yes.
   --oases [yes|no]     Download and build OASES (MIT, distributed separately):
                          yes — Download from MIT and build OAST/OASN/OASR/OASP/OASS/OASSP
+                               (also a yes to "Build propagation models?")
                          no  — Skip OASES entirely
   --data [LIST]        Download public datasets for uacpy.data's offline backend
                        into ./data_cache (gitignored). LIST is a comma list of:
@@ -327,6 +726,7 @@ Examples:
   ./install.sh -y                  # Auto-detect everything, no prompts
   ./install.sh --bellhop cuda      # Use CUDA Bellhop, prompt for rest
   ./install.sh --oases no          # Skip OASES, prompt for rest
+  ./install.sh --bellhop cxx --oases yes --data no   # Every choice by flag: no prompts
   ./install.sh --data sediment     # Only the small public-domain sediment DB
   ./install.sh --data crust1,globsed    # Low-frequency layered seabed stack
   ./install.sh --data all          # Full stack (gebco,woa23,sediment,emodnet,coastline,globsed,crust1,diesing,seaice,glodap,wind,graw)
@@ -474,13 +874,20 @@ echo ""
 # unrelated).
 
 # Offer a data-only install interactively (mirrors choose_oases / choose_data).
-# An explicit --no-models flag, or -y, bypasses the prompt.
+# The command line answers the question itself with --no-models (no), with -y
+# (yes), and with a flag that names something to build — --bellhop, whatever
+# its value, or --oases yes: nobody picks a Bellhop variant or asks for OASES
+# for a run that builds nothing. --oases no and --data name no build and leave
+# the question open.
 choose_models() {
     if [[ "$BUILD_MODELS" != "1" ]]; then
         return 0          # --no-models already set on the command line
     fi
     if [[ $AUTO_YES -eq 1 ]]; then
         return 0          # non-interactive default: build the models
+    fi
+    if [[ -n "$BELLHOP_VERSION" || "$INSTALL_OASES" == "yes" ]]; then
+        return 0          # --bellhop <variant> / --oases yes: a build is asked for
     fi
     echo -e "${BLUE}Build native propagation models (Bellhop, Kraken, RAM, OASES, ...)?${NC}"
     echo "  Compiling them needs gfortran/make (and optionally cmake/nvcc)."
@@ -496,7 +903,9 @@ choose_models
 
 # --no-models: a data-only install. Preset the model selections so their prompts
 # are skipped, mark every model component "skipped", and gate the build region
-# below. The offline data cache (choose_data + download) still runs.
+# below. The offline data cache (choose_data + download) still runs. The
+# presets also overwrite a --bellhop / --oases yes given beside --no-models:
+# of the two contradictory requests, the data-only one is the run.
 if [[ "$BUILD_MODELS" != "1" ]]; then
     echo -e "${YELLOW}--no-models: skipping native propagation-model builds (data-only).${NC}"
     echo ""
@@ -554,8 +963,8 @@ choose_bellhop() {
         echo -e "  3) Yes, CUDA    — Also build bellhopcuda (GPU) ${YELLOW}(nvcc not found)${NC}"
     fi
     echo ""
-    read -r -p "Enter choice [1]: " ch
-    ch="${ch:-1}"
+    read_answer "Enter choice [1]: "
+    ch="${ANSWER:-1}"
     case "$ch" in
         1) BELLHOP_VERSION="fortran" ;;
         2) BELLHOP_VERSION="cxx" ;;
@@ -737,7 +1146,10 @@ if ! command_exists gfortran; then
     fail_missing "gfortran" \
         "$(hint_for gfortran gcc-gfortran gcc-fortran gcc)"
 fi
-echo -e "✓ gfortran: ${GREEN}$(gfortran --version | head -n1)${NC}"
+# The compiler's own identification, part of what each Fortran component is
+# recorded as built with: a tree another gfortran built is rebuilt.
+FC_ID="$(gfortran --version 2>/dev/null | head -n1 || true)"
+echo -e "✓ gfortran: ${GREEN}${FC_ID}${NC}"
 
 # make (always required)
 if ! command_exists make; then
@@ -995,6 +1407,13 @@ ensure_dir "$BIN_DIR_MPIRAMS"
 ensure_dir "$BIN_DIR_RAMSURF"
 ensure_dir "$BIN_DIR_RAMGEO"
 
+# Marks the start of this run's builds: after a build that fails, what its
+# tree holds from before this moment is an earlier build's (install_built).
+# The file is under uacpy/bin, on the file system the trees are on, so both
+# dates are kept to the same precision.
+BUILD_STARTED="$BIN_ROOT/.build-started"
+touch "$BUILD_STARTED" 2>/dev/null || BUILD_STARTED=""
+
 # -------------------------
 # Build bellhopcxx / bellhopcuda (if selected)
 # -------------------------
@@ -1065,10 +1484,12 @@ fi
 #
 # We override FC/FFLAGS/etc. on the command line so they take precedence over
 # the hardcoded values in the root Makefile (command-line overrides beat
-# Makefile assignments unless -e is used). The -k flag keeps going past
-# individual target failures so a broken Bellhop Fortran build doesn't stop
-# Kraken/Scooter from completing; the copy step downstream verifies each
-# expected binary is present.
+# Makefile assignments unless -e is used). -k carries on past a failed target
+# inside a sub-directory — the root recipe hands it to every sub-make — so one
+# program that does not compile leaves the others of its directory built. It
+# does not carry the root recipe past a sub-directory that failed: the ones
+# after it are not visited. Either way the install step further down copies
+# the programs this run did build, and the run goes on to the summary.
 echo -e "${BLUE}=== Building OALIB (Acoustics-Toolbox) ===${NC}"
 
 cd "$OALIB_DIR"
@@ -1079,15 +1500,22 @@ cd "$OALIB_DIR"
 # Makefile's `export CC=gcc CFLAGS=-g` covers the C side.
 # -O1 is required: KRAKENC's root finder fails at higher optimisation on
 # at/tests/Noise/Sduct (documented in the AT root Makefile).
-OALIB_FFLAGS="${FORTRAN_ARCH_FLAGS} -O1 -ffast-math -funroll-loops -fomit-frame-pointer -I../misc -I../tslib"
+# -ffast-math is the AT root Makefile's own choice. -fno-finite-math-only
+# takes back one assumption it makes, that no value is ever NaN or Inf: under
+# it the compiler folds every NaN test to false, so the ISNAN checks on the
+# boundary coordinates in Bellhop/bdry3DMod.f90 are compiled away and a NaN
+# goes through unreported. It must follow -ffast-math — gfortran applies the
+# two in command-line order. The sub-makes put FFLAGS on the link line as
+# well, so it reaches both steps.
+OALIB_FFLAGS="${FORTRAN_ARCH_FLAGS} -O1 -ffast-math -fno-finite-math-only -funroll-loops -fomit-frame-pointer -I../misc -I../tslib"
 
-# Default rebuild is incremental — make tracks dependencies. --force wipes
-# everything for a from-scratch build (slower but bypasses any stale .mod /
-# .o issues).
-if [ "$FORCE" -eq 1 ]; then
-    echo -e "${YELLOW}Cleaning previous builds (--force)...${NC}"
-    make clean 2>/dev/null || true
-fi
+# Default rebuild is incremental — make tracks dependencies, though not the
+# flags: prepare_build_tree cleans first when the tree was built with another
+# compiler or other flags, as --force always does (a from-scratch build,
+# slower but past any stale .mod / .o issue). The directories named are the
+# ones the root Makefile's `all` builds in.
+OALIB_BUILT_WITH="${OALIB_FFLAGS}  [${FC_ID}]"
+prepare_build_tree "OALIB" "$BIN_DIR_OALIB" "$OALIB_BUILT_WITH" misc tslib Bellhop Kraken KrakenField Scooter
 
 # OALIB is built serially (no -j). The subdirectory Makefiles (misc/, Kraken/…)
 # declare Fortran module dependencies incompletely — e.g. the rule for
@@ -1113,9 +1541,10 @@ if [[ $OALIB_STATUS -eq 0 ]]; then
     NOTE_OALIB="$BIN_DIR_OALIB"
 else
     echo -e "${YELLOW}⚠ OALIB build had issues (exit $OALIB_STATUS). See ${BUILD_LOG_DIR}/oalib_build.log${NC}"
-    echo -e "${YELLOW}  Continuing — any binaries that built will still be installed.${NC}"
+    echo -e "${YELLOW}  Continuing. The programs this run did build are installed further down;${NC}"
+    echo -e "${YELLOW}  an older binary of any other stays as it is.${NC}"
     STATUS_OALIB="partial"
-    NOTE_OALIB="see ${BUILD_LOG_DIR}/oalib_build.log"
+    NOTE_OALIB="make exited $OALIB_STATUS (see ${BUILD_LOG_DIR}/oalib_build.log)"
 fi
 echo ""
 
@@ -1342,18 +1771,15 @@ if [ -d "$OASES_DIR" ]; then
         echo -e "${YELLOW}⚠ OASES build had issues. See ${BUILD_LOG_DIR}/oases_build.log${NC}"
     fi
 
-    # Try to copy installed binaries (if any)
-    OASES_INSTALLED=0
-    POSSIBLE_OASES_BINS=(oasn2_bin oast2 oasr2 oasp2 oass2 oassp2)
+    # Installs the programs this build made: all six after a make that
+    # returned 0, and after one that failed the ones written since the build
+    # started (install_built) — the tree can hold executables of an earlier
+    # build, or of a restored CI cache, and copying those would install an old
+    # binary as this run's. What $BIN_DIR_OASES already holds of the others
+    # stays in place and is named in the summary.
     mkdir -p "$BIN_DIR_OASES"
-    for b in "${POSSIBLE_OASES_BINS[@]}"; do
-        if [ -f "$OASES_BIN/$b" ]; then
-            cp "$OASES_BIN/$b" "$BIN_DIR_OASES/$b"
-            chmod +x "$BIN_DIR_OASES/$b"
-            echo -e "  ✓ Installed OASES binary: ${GREEN}$b${NC}"
-            OASES_INSTALLED=$((OASES_INSTALLED + 1))
-        fi
-    done
+    install_built "$OASES_STATUS" "$BUILD_STARTED" "" "$OASES_BIN" "$BIN_DIR_OASES" "${POSSIBLE_OASES_BINS[@]}"
+    INSTALLED_NOW_OASES="$INSTALLED_LIST"
 
     # Create compatibility symlinks if appropriate
     (cd "$BIN_DIR_OASES" || true; \
@@ -1363,16 +1789,20 @@ if [ -d "$OASES_DIR" ]; then
         [[ -f oasn2_bin && ! -f oasn ]] && ln -sf oasn2_bin oasn || true; \
     ) || true
 
-    if [[ $OASES_INSTALLED -eq 0 ]]; then
-        echo -e "${YELLOW}No OASES executables installed. Check ${BUILD_LOG_DIR}/oases_build.log${NC}"
-        STATUS_OASES="failed"
-        NOTE_OASES="see ${BUILD_LOG_DIR}/oases_build.log"
+    if [[ $OASES_STATUS -ne 0 ]]; then
+        NOTE_OASES="make exited $OASES_STATUS (see ${BUILD_LOG_DIR}/oases_build.log)${INSTALL_CAVEAT}"
+        echo -e "${YELLOW}OASES is not complete: ${NOTE_OASES}${NC}"
+    elif [[ $INSTALLED_NUMBER -ne ${#POSSIBLE_OASES_BINS[@]} ]]; then
+        NOTE_OASES="make built $INSTALLED_NUMBER of ${#POSSIBLE_OASES_BINS[@]} programs (see ${BUILD_LOG_DIR}/oases_build.log)"
+        echo -e "${YELLOW}OASES is not complete: ${NOTE_OASES}${NC}"
     else
-        echo -e "${GREEN}✓ Installed $OASES_INSTALLED OASES components${NC}"
-        STATUS_OASES="ok"
-        NOTE_OASES="$OASES_INSTALLED binaries → $BIN_DIR_OASES"
+        echo -e "${GREEN}✓ Installed $INSTALLED_NUMBER OASES components${NC}"
+        NOTE_OASES="$INSTALLED_NUMBER binaries → $BIN_DIR_OASES"
     fi
 fi
+# One rule for the row (component_status), whether make ran or the download
+# stopped before it.
+STATUS_OASES="$(component_status "${OASES_STATUS:-1}" "$BIN_DIR_OASES" "$INSTALLED_NOW_OASES" "${POSSIBLE_OASES_BINS[@]}")"
 echo ""
 fi  # end of INSTALL_OASES gate
 
@@ -1386,19 +1816,25 @@ if [ -d "$MPIRAMS_DIR" ]; then
     # Ensure obj/ and mod/ directories exist
     mkdir -p obj mod
 
-    if [ "$FORCE" -eq 1 ]; then
-        echo -e "${YELLOW}Cleaning previous mpiramS builds (--force)...${NC}"
-        make clean 2>/dev/null || true
-    fi
-
     echo -e "${BLUE}Compiling mpiramS (single-processor version, double precision)...${NC}"
     # -O2 without -ffast-math: PE with complex Padé recursion accumulates
     # phase over thousands of range steps, where reassociation, reciprocal
-    # approximations, and -ffinite-math-only would all be unsafe. -fopenmp
-    # is required for the !$OMP loop in peramx.f90; -flto links objects with
-    # link-time optimisation.
-    MPIRAMS_FFLAGS="-O2 ${FORTRAN_ARCH_FLAGS} -fopenmp -I mod -Wall -fuse-linker-plugin"
-    MPIRAMS_LDFLAGS="-O2 ${FORTRAN_ARCH_FLAGS} -fopenmp -flto"
+    # approximations, and -ffinite-math-only would all be unsafe.
+    # -ffp-contract=off keeps the compiler from fusing a multiply and an add
+    # into one FMA instruction. It does that by default wherever the target
+    # CPU has the instruction — which -march=native makes the build host's —
+    # and the fused operation rounds once where the two round twice, so the
+    # field would depend on the machine that compiled the binary. The flag
+    # follows the architecture flags, so it holds whatever
+    # UACPY_FORTRAN_ARCH_FLAGS carries, and it is in LDFLAGS as -O2 and the
+    # architecture flags are: under -flto the link step is the one that
+    # generates the code of any object compiled for it.
+    # -fopenmp is required for the !$OMP loop in peramx.f90; -flto links
+    # objects with link-time optimisation.
+    MPIRAMS_FFLAGS="-O2 ${FORTRAN_ARCH_FLAGS} -ffp-contract=off -fopenmp -I mod -Wall -fuse-linker-plugin"
+    MPIRAMS_LDFLAGS="-O2 ${FORTRAN_ARCH_FLAGS} -ffp-contract=off -fopenmp -flto"
+    MPIRAMS_BUILT_WITH="${MPIRAMS_FFLAGS}; LDFLAGS ${MPIRAMS_LDFLAGS}  [${FC_ID}]"
+    prepare_build_tree "mpiramS" "$BIN_DIR_MPIRAMS" "$MPIRAMS_BUILT_WITH"
     # FC=gfortran is required: GNU make's built-in default is FC=f77, which
     # is set before the Makefile's `FC ?= gfortran` runs (so ?= no-ops). On
     # Ubuntu the f77 symlink resolves to gfortran; on macOS no such alias
@@ -1408,16 +1844,14 @@ if [ -d "$MPIRAMS_DIR" ]; then
     MPIRAMS_STATUS=${PIPESTATUS[0]:-1}
     set -e
 
-    if [[ $MPIRAMS_STATUS -eq 0 ]] && [ -f "$MPIRAMS_DIR/s_mpiram" ]; then
-        cp "$MPIRAMS_DIR/s_mpiram" "$BIN_DIR_MPIRAMS/s_mpiram"
-        chmod +x "$BIN_DIR_MPIRAMS/s_mpiram"
-        echo -e "${GREEN}✓ Installed mpiramS binary: s_mpiram${NC}"
-        STATUS_MPIRAMS="ok"
+    install_built "$MPIRAMS_STATUS" "$BUILD_STARTED" "$MPIRAMS_BUILT_WITH" "$MPIRAMS_DIR" "$BIN_DIR_MPIRAMS" s_mpiram
+    INSTALLED_NOW_MPIRAMS="$INSTALLED_LIST"
+    STATUS_MPIRAMS="$(component_status "$MPIRAMS_STATUS" "$BIN_DIR_MPIRAMS" "$INSTALLED_NOW_MPIRAMS" s_mpiram)"
+    if [[ "$STATUS_MPIRAMS" == "ok" ]]; then
         NOTE_MPIRAMS="$BIN_DIR_MPIRAMS"
     else
         echo -e "${YELLOW}⚠ mpiramS build failed. See ${BUILD_LOG_DIR}/mpirams_build.log${NC}"
-        STATUS_MPIRAMS="failed"
-        NOTE_MPIRAMS="see ${BUILD_LOG_DIR}/mpirams_build.log"
+        NOTE_MPIRAMS="see ${BUILD_LOG_DIR}/mpirams_build.log${INSTALL_CAVEAT}"
     fi
 else
     echo -e "${YELLOW}mpiramS source not found at: $MPIRAMS_DIR. Skipping.${NC}"
@@ -1433,15 +1867,14 @@ echo -e "${BLUE}=== Building ramsurf (Collins RAM family) ===${NC}"
 if [ -d "$RAMSURF_DIR" ]; then
     cd "$RAMSURF_DIR"
 
-    if [ "$FORCE" -eq 1 ]; then
-        echo -e "${YELLOW}Cleaning previous ramsurf builds (--force)...${NC}"
-        make clean 2>/dev/null || true
-    fi
-
     echo -e "${BLUE}Compiling rams0.5 (elastic) / ramsurf1.5 (rough surface)...${NC}"
     # -O2 without -ffast-math: long-range PE with complex Padé recursion is
     # too sensitive to reassociation, reciprocal approximations, and
-    # -ffinite-math-only for unsafe-math to be acceptable. `-std=legacy -w`
+    # -ffinite-math-only for unsafe-math to be acceptable. -ffp-contract=off,
+    # placed after the architecture flags, keeps the compiler from fusing a
+    # multiply and an add into one FMA instruction where the build host's CPU
+    # has it: the fused operation rounds differently, so the field would
+    # depend on the machine that compiled the binary. `-std=legacy -w`
     # accepts the F77-era idioms in Calvo's sources.
     # -fdefault-real-8 -fdefault-double-8: the Collins march outside epade is
     # single precision in stock (ram.pdf section 3), which makes refining dz past
@@ -1451,7 +1884,9 @@ if [ -d "$RAMSURF_DIR" ]; then
     # (third_party/MODIFICATIONS.md). These flags are REQUIRED, not optional:
     # io/ramsurf_reader.py reads tl.grid / pcomplex.bin as 8-byte records, so a
     # single-precision build produces files uacpy cannot parse.
-    RAMSURF_FFLAGS="-O2 ${FORTRAN_ARCH_FLAGS} -std=legacy -w -fdefault-real-8 -fdefault-double-8"
+    RAMSURF_FFLAGS="-O2 ${FORTRAN_ARCH_FLAGS} -ffp-contract=off -std=legacy -w -fdefault-real-8 -fdefault-double-8"
+    RAMSURF_BUILT_WITH="${RAMSURF_FFLAGS}  [${FC_ID}]"
+    prepare_build_tree "ramsurf" "$BIN_DIR_RAMSURF" "$RAMSURF_BUILT_WITH"
     # FC=gfortran: same reason as mpiramS — make's built-in FC=f77 wins
     # over the Makefile's `FC ?= gfortran`, and no f77 alias exists on macOS.
     set +e
@@ -1459,32 +1894,14 @@ if [ -d "$RAMSURF_DIR" ]; then
     RAMSURF_STATUS=${PIPESTATUS[0]:-1}
     set -e
 
-    if [[ $RAMSURF_STATUS -eq 0 ]]; then
-        RAMSURF_INSTALLED=0
-        for bin in rams0.5 ramsurf1.5; do
-            if [ -f "$RAMSURF_DIR/$bin" ]; then
-                cp "$RAMSURF_DIR/$bin" "$BIN_DIR_RAMSURF/$bin"
-                chmod +x "$BIN_DIR_RAMSURF/$bin"
-                echo -e "${GREEN}✓ Installed ramsurf binary: $bin${NC}"
-                RAMSURF_INSTALLED=$((RAMSURF_INSTALLED + 1))
-            else
-                echo -e "${YELLOW}⚠ Expected binary not built: $bin${NC}"
-            fi
-        done
-        if [[ $RAMSURF_INSTALLED -eq 2 ]]; then
-            STATUS_RAMSURF="ok"
-            NOTE_RAMSURF="$BIN_DIR_RAMSURF"
-        elif [[ $RAMSURF_INSTALLED -gt 0 ]]; then
-            STATUS_RAMSURF="partial"
-            NOTE_RAMSURF="$RAMSURF_INSTALLED/2 binaries → $BIN_DIR_RAMSURF"
-        else
-            STATUS_RAMSURF="failed"
-            NOTE_RAMSURF="see ${BUILD_LOG_DIR}/ramsurf_build.log"
-        fi
+    install_built "$RAMSURF_STATUS" "$BUILD_STARTED" "$RAMSURF_BUILT_WITH" "$RAMSURF_DIR" "$BIN_DIR_RAMSURF" rams0.5 ramsurf1.5
+    INSTALLED_NOW_RAMSURF="$INSTALLED_LIST"
+    STATUS_RAMSURF="$(component_status "$RAMSURF_STATUS" "$BIN_DIR_RAMSURF" "$INSTALLED_NOW_RAMSURF" rams0.5 ramsurf1.5)"
+    if [[ "$STATUS_RAMSURF" == "ok" ]]; then
+        NOTE_RAMSURF="$BIN_DIR_RAMSURF"
     else
         echo -e "${YELLOW}⚠ ramsurf build failed. See ${BUILD_LOG_DIR}/ramsurf_build.log${NC}"
-        STATUS_RAMSURF="failed"
-        NOTE_RAMSURF="see ${BUILD_LOG_DIR}/ramsurf_build.log"
+        NOTE_RAMSURF="see ${BUILD_LOG_DIR}/ramsurf_build.log${INSTALL_CAVEAT}"
     fi
 else
     echo -e "${YELLOW}ramsurf source not found at: $RAMSURF_DIR. Skipping.${NC}"
@@ -1500,14 +1917,11 @@ echo -e "${BLUE}=== Building RAMGEO (range-dependent layered fluid) ===${NC}"
 if [ -d "$RAMGEO_DIR" ]; then
     cd "$RAMGEO_DIR"
 
-    if [ "$FORCE" -eq 1 ]; then
-        echo -e "${YELLOW}Cleaning previous RAMGEO builds (--force)...${NC}"
-        make clean 2>/dev/null || true
-    fi
-
     echo -e "${BLUE}Compiling ramgeo (Collins layered fluid PE)...${NC}"
-    # Same numerics rationale as ramsurf: -O2 (no -ffast-math) for the
-    # complex Padé recursion, -std=legacy -w for the F77-era source.
+    # Same numerics rationale as ramsurf: -O2 (no -ffast-math) and
+    # -ffp-contract=off (no FMA fusion, which would tie the field to the
+    # build host's CPU) for the complex Padé recursion, -std=legacy -w for
+    # the F77-era source.
     # -fdefault-real-8 -fdefault-double-8: the Collins march outside epade is
     # single precision in stock (ram.pdf section 3), which makes refining dz past
     # ~lambda/120 lose more to round-off than the finer grid gains — measured
@@ -1516,7 +1930,9 @@ if [ -d "$RAMGEO_DIR" ]; then
     # (third_party/MODIFICATIONS.md). These flags are REQUIRED, not optional:
     # io/ramsurf_reader.py reads tl.grid / pcomplex.bin as 8-byte records, so a
     # single-precision build produces files uacpy cannot parse.
-    RAMGEO_FFLAGS="-O2 ${FORTRAN_ARCH_FLAGS} -std=legacy -w -fdefault-real-8 -fdefault-double-8"
+    RAMGEO_FFLAGS="-O2 ${FORTRAN_ARCH_FLAGS} -ffp-contract=off -std=legacy -w -fdefault-real-8 -fdefault-double-8"
+    RAMGEO_BUILT_WITH="${RAMGEO_FFLAGS}  [${FC_ID}]"
+    prepare_build_tree "RAMGEO" "$BIN_DIR_RAMGEO" "$RAMGEO_BUILT_WITH"
     # FC=gfortran: make's built-in FC=f77 would otherwise win over the
     # Makefile's `FC ?= gfortran`, and no f77 alias exists on macOS
     # (gfortran ships via the Homebrew `gcc` formula). No OpenMP — RAMGEO is
@@ -1526,16 +1942,14 @@ if [ -d "$RAMGEO_DIR" ]; then
     RAMGEO_STATUS=${PIPESTATUS[0]:-1}
     set -e
 
-    if [[ $RAMGEO_STATUS -eq 0 ]] && [ -f "$RAMGEO_DIR/ramgeo" ]; then
-        cp "$RAMGEO_DIR/ramgeo" "$BIN_DIR_RAMGEO/ramgeo"
-        chmod +x "$BIN_DIR_RAMGEO/ramgeo"
-        echo -e "${GREEN}✓ Installed RAMGEO binary: ramgeo${NC}"
-        STATUS_RAMGEO="ok"
+    install_built "$RAMGEO_STATUS" "$BUILD_STARTED" "$RAMGEO_BUILT_WITH" "$RAMGEO_DIR" "$BIN_DIR_RAMGEO" ramgeo
+    INSTALLED_NOW_RAMGEO="$INSTALLED_LIST"
+    STATUS_RAMGEO="$(component_status "$RAMGEO_STATUS" "$BIN_DIR_RAMGEO" "$INSTALLED_NOW_RAMGEO" ramgeo)"
+    if [[ "$STATUS_RAMGEO" == "ok" ]]; then
         NOTE_RAMGEO="$BIN_DIR_RAMGEO"
     else
         echo -e "${YELLOW}⚠ RAMGEO build failed. See ${BUILD_LOG_DIR}/ramgeo_build.log${NC}"
-        STATUS_RAMGEO="failed"
-        NOTE_RAMGEO="see ${BUILD_LOG_DIR}/ramgeo_build.log"
+        NOTE_RAMGEO="see ${BUILD_LOG_DIR}/ramgeo_build.log${INSTALL_CAVEAT}"
     fi
 else
     echo -e "${YELLOW}RAMGEO source not found at: $RAMGEO_DIR. Skipping.${NC}"
@@ -1548,17 +1962,30 @@ echo ""
 # Install executables to bin directories
 # -------------------------
 echo -e "${BLUE}=== Installing executables to ${BIN_ROOT} ===${NC}"
-INSTALLED_COUNT=0
 
 # Install bellhopcxx/bellhopcuda artifacts (if built).
 # SetupCommon.cmake sets CMAKE_RUNTIME_OUTPUT_DIRECTORY = ${CMAKE_SOURCE_DIR}/bin,
 # so the linked binaries actually land in $BHC_DIR/bin, NOT $BUILD_DIR. Search
 # both to stay robust against future CMake changes.
+#
+# Only after a build that succeeded, and only the names that build makes: the
+# tree keeps what earlier builds left in it, and uacpy runs the first of
+# CUDA > C++ > Fortran it finds installed. A failed build would otherwise
+# install an old binary as this run's, and a C++ build — configured with CUDA
+# off — would copy along the bellhopcuda of an earlier --bellhop cuda build,
+# which then runs by default in place of the bellhopcxx just built. The CUDA
+# configuration builds its port in addition to the C++ one.
 if [[ "$BELLHOP_VERSION" == "cxx" || "$BELLHOP_VERSION" == "cuda" ]]; then
     BUILD_DIR="$BHC_DIR/build"
     BHC_OUT_DIR="$BHC_DIR/bin"
-    SEARCH_NAMES=(bellhopcxx bellhopcxx2d bellhopcxx3d bellhopcxxnx2d \
-                  bellhopcuda bellhopcuda2d bellhopcuda3d bellhopcudanx2d)
+    SEARCH_NAMES=(bellhopcxx bellhopcxx2d bellhopcxx3d bellhopcxxnx2d)
+    if [[ "$BELLHOP_VERSION" == "cuda" ]]; then
+        SEARCH_NAMES+=(bellhopcuda bellhopcuda2d bellhopcuda3d bellhopcudanx2d)
+    fi
+    BHC_RC=0
+    if [ "$BHC_CONFIGURE_RC" -ne 0 ] || [ "$BHC_BUILD_RC" -ne 0 ]; then
+        BHC_RC=1
+    fi
 
     # bash 3.2 (macOS default) has no associative arrays, so track seen
     # basenames as a space-padded string and test membership with a case glob.
@@ -1566,6 +1993,7 @@ if [[ "$BELLHOP_VERSION" == "cxx" || "$BELLHOP_VERSION" == "cuda" ]]; then
     SEEN_BHC=" "
     BHC_INSTALLED=0
     for search_root in "$BHC_OUT_DIR" "$BUILD_DIR"; do
+        [ "$BHC_RC" -eq 0 ] || break
         [ -d "$search_root" ] || continue
         for name in "${SEARCH_NAMES[@]}"; do
             while IFS= read -r -d $'\0' file; do
@@ -1575,14 +2003,23 @@ if [[ "$BELLHOP_VERSION" == "cxx" || "$BELLHOP_VERSION" == "cuda" ]]; then
                 cp "$file" "$BIN_DIR_BELLHOP/$base"
                 chmod +x "$BIN_DIR_BELLHOP/$base"
                 echo -e "  ✓ Installed bellhop binary: ${GREEN}$base${NC}"
-                INSTALLED_COUNT=$((INSTALLED_COUNT + 1))
                 BHC_INSTALLED=$((BHC_INSTALLED + 1))
             done < <(find "$search_root" -type f -perm -u+x -name "$name" -print0 2>/dev/null || true)
         done
     done
 
-    if [ "$BHC_INSTALLED" -eq 0 ]; then
-        echo -e "${YELLOW}No bellhop (cxx/cuda) executables found in $BHC_OUT_DIR or $BUILD_DIR.${NC}"
+    INSTALLED_NOW_BELLHOPCUDA="$SEEN_BHC"
+
+    # The row answers for the port that was asked for, under the names uacpy
+    # launches: bellhopcxx, and bellhopcuda as well for a CUDA build.
+    if [[ "$BELLHOP_VERSION" == "cuda" ]]; then
+        STATUS_BELLHOPCUDA="$(component_status "$BHC_RC" "$BIN_DIR_BELLHOP" "$SEEN_BHC" bellhopcuda bellhopcxx)"
+    else
+        STATUS_BELLHOPCUDA="$(component_status "$BHC_RC" "$BIN_DIR_BELLHOP" "$SEEN_BHC" bellhopcxx)"
+    fi
+    if [[ "$BHC_RC" -eq 0 && "$STATUS_BELLHOPCUDA" != "ok" ]]; then
+        echo -e "${YELLOW}The Bellhop (${BELLHOP_VERSION}) build left no bellhop${BELLHOP_VERSION} in $BHC_OUT_DIR or $BUILD_DIR ($BHC_INSTALLED executables found).${NC}"
+        NOTE_BELLHOPCUDA="the build returned 0 without making bellhop${BELLHOP_VERSION}"
     fi
 fi
 
@@ -1601,46 +2038,29 @@ OALIB_EXECUTABLES=(
 # regardless of whether a C++/CUDA variant was also selected.
 OALIB_EXECUTABLES+=("Bellhop/bellhop.exe" "Bellhop/bellhop3d.exe")
 
-# Every uacpy model wrapper depends on one of these binaries; missing any of
-# them silently turns the corresponding wrapper into a runtime error. Treat
-# them all as required and downgrade STATUS_OALIB to "failed" if any is
-# absent — better a loud failure now than a confusing ExecutableNotFoundError
-# at user runtime.
-OALIB_REQUIRED_BASENAMES=(field.exe kraken.exe krakenc.exe bounce.exe scooter.exe sparc.exe bellhop.exe bellhop3d.exe)
-OALIB_MISSING=()
-
-for path in "${OALIB_EXECUTABLES[@]}"; do
-    if [ -f "$OALIB_DIR/$path" ]; then
-        bn=$(basename "$path")
-        cp "$OALIB_DIR/$path" "$BIN_DIR_OALIB/$bn"
-        chmod +x "$BIN_DIR_OALIB/$bn"
-        echo -e "  ✓ Installed OALIB binary: ${GREEN}$bn${NC}"
-        INSTALLED_COUNT=$((INSTALLED_COUNT + 1))
-    else
-        echo -e "  ${YELLOW}Not found (OALIB): $path${NC}"
+# Every uacpy model wrapper depends on one of these binaries
+# ($OALIB_REQUIRED_BASENAMES): a missing one turns the corresponding wrapper
+# into an ExecutableNotFoundError at run time. After a make that failed, the
+# programs it did build are installed all the same (install_built); the row
+# is ok only when this run built and installed all eight, and the summary
+# names the ones that are missing and the ones kept from an earlier build.
+install_built "$OALIB_STATUS" "$BUILD_STARTED" "$OALIB_BUILT_WITH" "$OALIB_DIR" "$BIN_DIR_OALIB" "${OALIB_EXECUTABLES[@]}"
+INSTALLED_NOW_OALIB="$INSTALLED_LIST"
+STATUS_OALIB="$(component_status "$OALIB_STATUS" "$BIN_DIR_OALIB" "$INSTALLED_NOW_OALIB" "${OALIB_REQUIRED_BASENAMES[@]}")"
+if [[ "$STATUS_OALIB" != "ok" ]]; then
+    if [[ $OALIB_STATUS -eq 0 ]]; then
+        NOTE_OALIB="make returned 0 without building every binary (see ${BUILD_LOG_DIR}/oalib_build.log)"
     fi
-done
-
-for bn in "${OALIB_REQUIRED_BASENAMES[@]}"; do
-    if [ ! -x "$BIN_DIR_OALIB/$bn" ]; then
-        OALIB_MISSING+=("$bn")
-    fi
-done
-
-if [ ${#OALIB_MISSING[@]} -gt 0 ]; then
-    OALIB_MISSING_LIST="$(IFS=,; echo "${OALIB_MISSING[*]}")"
-    echo -e "${RED}✗ OALIB build is missing required binaries: ${OALIB_MISSING_LIST}${NC}"
-    STATUS_OALIB="failed"
-    NOTE_OALIB="missing: ${OALIB_MISSING_LIST} (see ${BUILD_LOG_DIR}/oalib_build.log)"
+    NOTE_OALIB="${NOTE_OALIB}${INSTALL_CAVEAT}"
+    echo -e "${RED}✗ OALIB is not complete: this run installed $INSTALLED_NUMBER of ${#OALIB_REQUIRED_BASENAMES[@]} binaries.${NC}"
 fi
 echo ""
 
 # Install OASES copies were already attempted above (BIN_DIR_OASES)
 
-# Final check: at least one executable installed
-if [[ $INSTALLED_COUNT -eq 0 ]]; then
-    echo -e "${RED}Error: No executables were installed. Aborting.${NC}"
-    exit 1
+# No build of this run starts after this point.
+if [[ -n "$BUILD_STARTED" ]]; then
+    rm -f "$BUILD_STARTED"
 fi
 
 # -------------------------
@@ -1712,7 +2132,29 @@ data_requested() {
 download_gebco() {
     local dir="${DATA_CACHE_DIR}/gebco"
     mkdir -p "$dir"
-    if [[ "$FORCE" != "1" ]] && ls "$dir"/*.nc >/dev/null 2>&1; then
+    # Any NetCDF grid in the directory counts as the cached one, under whatever
+    # name it was put there. A *.nc that is not NetCDF does not; the one this
+    # function installs is removed when it is known not to be (cached_netcdf).
+    # A *.nc that could not be checked is left alone, and nothing is fetched
+    # over it or beside it: it may be 7.5 GB of someone's good grid.
+    local final="${dir}/GEBCO_2025.nc" grid kind found=0 unverified=0
+    cached_netcdf "$final" || true
+    for grid in "$dir"/*.nc; do
+        if [ ! -e "$grid" ] && [ ! -L "$grid" ]; then
+            continue
+        fi
+        kind=0
+        netcdf_kind "$grid" || kind=$?
+        case "$kind" in
+            0) found=1 ;;
+            2) unverified=1 ;;
+        esac
+    done
+    if [[ "$found" != "1" && "$unverified" == "1" ]]; then
+        echo -e "${YELLOW}◐ GEBCO: a grid in ${dir} could not be checked; not downloading another.${NC}"
+        NOTE_DATA="${NOTE_DATA} gebco:unverified"; return 2
+    fi
+    if [[ "$FORCE" != "1" && "$found" == "1" ]]; then
         echo -e "${GREEN}✓ GEBCO grid already cached → ${dir}${NC}"; return 0
     fi
     echo -e "${BLUE}Downloading GEBCO 2025 grid (~7.5 GB) — this is large...${NC}"
@@ -1723,7 +2165,8 @@ download_gebco() {
     local tmp="${dir}/GEBCO_2025.nc.part"
     if ! robust_curl "$GEBCO_NC_URL" "$tmp"; then
         echo -e "${RED}✗ GEBCO download failed — re-run --data gebco to resume from the partial file${NC}"
-        NOTE_DATA="${NOTE_DATA} gebco:failed"; return 1
+        NOTE_DATA="${NOTE_DATA} gebco:failed"
+        after_failed_fetch "$final" || return $?
     fi
     # Verify the digest before the file is promoted to the cache, the way the
     # OASES tarball is pinned. ``-C -`` resumes onto whatever ``.part`` a
@@ -1745,46 +2188,80 @@ download_gebco() {
                 echo -e "${RED}    expected: ${GEBCO_MD5}${NC}"
                 echo -e "${RED}    got:      ${actual_md5}${NC}"
                 rm -f "$tmp"
-                NOTE_DATA="${NOTE_DATA} gebco:md5-mismatch"; return 1
+                NOTE_DATA="${NOTE_DATA} gebco:md5-mismatch"
+                after_failed_fetch "$final" || return $?
             fi
         else
             echo -e "${YELLOW}Neither md5sum nor md5 found; cannot verify the GEBCO grid.${NC}"
         fi
     fi
-    mv -f "$tmp" "${dir}/GEBCO_2025.nc"
+    if ! promote_netcdf "$tmp" "$final"; then
+        NOTE_DATA="${NOTE_DATA} gebco:${NETCDF_REFUSAL}"
+        after_failed_fetch "$final" || return $?
+    fi
     echo -e "${GREEN}✓ GEBCO grid ready → ${dir}${NC}"; return 0
 }
 
 download_woa23() {
     local dir="${DATA_CACHE_DIR}/woa23"; mkdir -p "$dir"
     local base="https://www.ncei.noaa.gov/data/oceans/woa/WOA23/DATA"
-    local ok=1 var folder p fname url header_shown=0 got=0
+    local grids="" grid var folder p fname staged url header_shown=0 got=0 why="" state kind
+    local total=0 present=0 unverified=0 missing
     for var in t s; do
-        if [[ "$var" == "t" ]]; then folder="temperature"; else folder="salinity"; fi
         for p in 00 01 02 03 04 05 06 07 08 09 10 11 12; do
-            fname="woa23_${WOA_DECADE}_${var}${p}_${WOA_CODE}.nc"
-            if [[ "$FORCE" != "1" && -s "${dir}/${fname}" ]]; then continue; fi
-            url="${base}/${folder}/netcdf/${WOA_DECADE}/${WOA_RESOLUTION}/${fname}"
-            if [[ "$header_shown" == "0" ]]; then
-                echo -e "${BLUE}Downloading WOA23 ${WOA_RESOLUTION}° T/S grids (annual + 12 months)...${NC}"
-                header_shown=1
-            fi
-            # Fetch to .part and move into place only on success: an
-            # interrupted transfer must never leave a truncated file the
-            # -s re-run guard above would accept as complete.
-            if robust_curl "$url" "${dir}/${fname}.part"; then
-                mv -f "${dir}/${fname}.part" "${dir}/${fname}"
-                got=1
-            else
-                echo -e "${RED}  ✗ ${fname}${NC}"; rm -f "${dir}/${fname}.part"; ok=0
-                if [[ "${got:-0}" == "0" ]]; then
-                    echo -e "${YELLOW}◐ WOA23: the first grid failed with none fetched — the server looks unreachable; stopping before the remaining files. Re-run --data woa23 when it answers.${NC}"
-                    NOTE_DATA="${NOTE_DATA} woa23:unreachable"; return 1
-                fi
-            fi
+            grids="${grids} ${var}${p}"
         done
     done
-    if [[ "$ok" == "1" ]]; then
+    for grid in $grids; do
+        if [[ "${grid%??}" == "t" ]]; then folder="temperature"; else folder="salinity"; fi
+        fname="woa23_${WOA_DECADE}_${grid}_${WOA_CODE}.nc"
+        staged="${dir}/${fname}.part"
+        state=0
+        cached_netcdf "${dir}/${fname}" || state=$?
+        if [[ "$state" == "2" ]]; then continue; fi
+        if [[ "$state" == "0" && "$FORCE" != "1" ]]; then continue; fi
+        url="${base}/${folder}/netcdf/${WOA_DECADE}/${WOA_RESOLUTION}/${fname}"
+        if [[ "$header_shown" == "0" ]]; then
+            echo -e "${BLUE}Downloading WOA23 ${WOA_RESOLUTION}° T/S grids (annual + 12 months)...${NC}"
+            header_shown=1
+        fi
+        # Fetch to .part and move into place only when the transfer completed
+        # and what it brought is a NetCDF grid: neither a truncated file nor
+        # an error page served with a 200 may take the name the guard above
+        # reads as cached.
+        if ! robust_curl "$url" "$staged"; then
+            why="unreachable"
+            rm -f "$staged"
+        elif promote_netcdf "$staged" "${dir}/${fname}"; then
+            got=1
+            continue
+        else
+            why="$NETCDF_REFUSAL"
+        fi
+        echo -e "${RED}  ✗ ${fname}${NC}"
+        # The first grid asked for in this run did not come: the others are
+        # not asked for — one request is enough to a server that is down, or
+        # that is serving something else.
+        if [[ "$got" == "0" ]]; then
+            echo -e "${YELLOW}  Not asking for the remaining grids in this run.${NC}"
+            break
+        fi
+    done
+    # What the cache holds of the set now, whatever this run fetched or left
+    # unasked.
+    for grid in $grids; do
+        fname="woa23_${WOA_DECADE}_${grid}_${WOA_CODE}.nc"
+        total=$((total + 1))
+        kind=0
+        netcdf_kind "${dir}/${fname}" || kind=$?
+        if [[ "$kind" == "0" ]]; then
+            present=$((present + 1))
+        elif [[ "$kind" == "2" ]] && { [ -e "${dir}/${fname}" ] || [ -L "${dir}/${fname}" ]; }; then
+            unverified=$((unverified + 1))
+        fi
+    done
+    missing=$((total - present - unverified))
+    if [[ "$missing" == "0" && "$unverified" == "0" ]]; then
         if [[ "$header_shown" == "0" ]]; then
             echo -e "${GREEN}✓ WOA23 grids already cached → ${dir}${NC}"
         else
@@ -1792,7 +2269,29 @@ download_woa23() {
         fi
         return 0
     fi
-    echo -e "${YELLOW}◐ WOA23 partially downloaded${NC}"; NOTE_DATA="${NOTE_DATA} woa23:partial"; return 1
+    if [[ "$why" == "not-netcdf" || "$why" == "unchecked" ]]; then
+        NOTE_DATA="${NOTE_DATA} woa23:${why}"
+    fi
+    # "Unreachable" is said of a server that gave nothing to a cache that
+    # holds nothing. With grids in the cache the set is partial, and the note
+    # counts the ones that are missing.
+    if [[ "$present" == "0" && "$unverified" == "0" ]]; then
+        if [[ "$why" == "unreachable" ]]; then
+            echo -e "${YELLOW}◐ WOA23: the first grid failed with none fetched and none cached — the server looks unreachable. Re-run --data woa23 when it answers.${NC}"
+            NOTE_DATA="${NOTE_DATA} woa23:unreachable"
+        else
+            echo -e "${YELLOW}◐ WOA23: none of the ${total} grids is in the cache.${NC}"
+        fi
+        return 1
+    fi
+    echo -e "${YELLOW}◐ WOA23: ${present} of ${total} grids are in the cache; ${missing} missing, ${unverified} that could not be checked.${NC}"
+    if [[ "$missing" != "0" ]]; then
+        NOTE_DATA="${NOTE_DATA} woa23:partial(${missing}/${total} missing)"
+    fi
+    if [[ "$unverified" != "0" ]]; then
+        NOTE_DATA="${NOTE_DATA} woa23:unverified(${unverified}/${total})"
+    fi
+    return 2
 }
 
 download_sediment() {
@@ -1871,7 +2370,12 @@ download_coastline() {
 
 download_globsed() {
     local dir="${DATA_CACHE_DIR}/globsed"; mkdir -p "$dir"
-    if [[ "$FORCE" != "1" && -s "${dir}/GlobSed-v3.nc" ]]; then
+    local final="${dir}/GlobSed-v3.nc" state=0
+    cached_netcdf "$final" || state=$?
+    if [[ "$state" == "2" ]]; then
+        NOTE_DATA="${NOTE_DATA} globsed:unverified"; return 2
+    fi
+    if [[ "$state" == "0" && "$FORCE" != "1" ]]; then
         echo -e "${GREEN}✓ GlobSed grid already cached → ${dir}${NC}"; return 0
     fi
     # curl, not python: NCEI throttles urllib to a trickle but serves curl fast.
@@ -1879,9 +2383,13 @@ download_globsed() {
     local tmp="${dir}/GlobSed-v3.nc.part"
     if ! robust_curl "$GLOBSED_NC_URL" "$tmp"; then
         echo -e "${RED}✗ GlobSed download failed${NC}"; rm -f "$tmp"
-        NOTE_DATA="${NOTE_DATA} globsed:failed"; return 1
+        NOTE_DATA="${NOTE_DATA} globsed:failed"
+        after_failed_fetch "$final" || return $?
     fi
-    mv -f "$tmp" "${dir}/GlobSed-v3.nc"
+    if ! promote_netcdf "$tmp" "$final"; then
+        NOTE_DATA="${NOTE_DATA} globsed:${NETCDF_REFUSAL}"
+        after_failed_fetch "$final" || return $?
+    fi
     echo -e "${GREEN}✓ GlobSed grid ready → ${dir}${NC}"; return 0
 }
 
@@ -2003,22 +2511,31 @@ download_wind() {
 download_graw() {
     local dir="${DATA_CACHE_DIR}/graw"; mkdir -p "$dir"
     local out="${dir}/Dataset_S2.nc"
-    if [[ "$FORCE" != "1" && -s "$out" ]]; then
+    local state=0
+    cached_netcdf "$out" || state=$?
+    if [[ "$state" == "2" ]]; then
+        NOTE_DATA="${NOTE_DATA} graw:unverified"; return 2
+    fi
+    if [[ "$state" == "0" && "$FORCE" != "1" ]]; then
         echo -e "${GREEN}✓ Graw density grid already cached → ${dir}${NC}"; return 0
     fi
     # Graw 2021 predicted global seabed bulk density (Zenodo, CC-BY 4.0, ~37 MB).
     echo -e "${BLUE}Downloading Graw 2021 seabed density grid (~37 MB)...${NC}"
-    # Staged .part + robust_curl (the shared download policy): a truncated
-    # final file would pass the -s guard above on every later run.
+    # Staged .part + robust_curl (the shared download policy), then the
+    # NetCDF check: neither a truncated file nor an error page served with a
+    # 200 may take the name the guard above reads as cached.
     if robust_curl "https://zenodo.org/records/3762390/files/Dataset_S2.nc" "${out}.part"; then
-        mv -f "${out}.part" "$out"
-        echo -e "${GREEN}✓ Graw density grid ready → ${dir}${NC}"; return 0
+        if promote_netcdf "${out}.part" "$out"; then
+            echo -e "${GREEN}✓ Graw density grid ready → ${dir}${NC}"; return 0
+        fi
+        NOTE_DATA="${NOTE_DATA} graw:${NETCDF_REFUSAL}"
+        after_failed_fetch "$out" || return $?
     fi
     rm -f "${out}.part"
     echo "    Fetch it from Python once uacpy is installed:"
     echo "      python -c \"from uacpy.data import graw_local; graw_local.download_graw_db()\""
     NOTE_DATA="${NOTE_DATA} graw:manual"
-    return 1
+    after_failed_fetch "$out" || return $?
 }
 
 case "$INSTALL_DATA" in
@@ -2034,20 +2551,36 @@ if [[ -n "$INSTALL_DATA_NORM" ]]; then
         STATUS_DATA="failed"; NOTE_DATA="curl not found"
     else
         mkdir -p "$DATA_CACHE_DIR"
+        # Each requested dataset in turn, in the order of $DATA_IDS, and the
+        # row by the rule of the model rows: ok when every one of them is in
+        # the cache, failed when none is, partial in between. A dataset
+        # function returns 0 when its files are all there and checked, 1 when
+        # the cache holds nothing of it, and 2 when it holds some of it, or
+        # all of it with a reservation: part of a set, a grid that could not
+        # be checked, an earlier grid a forced re-fetch failed to replace.
         DATA_OK=1
-        data_requested gebco     && { download_gebco     || DATA_OK=0; }
-        data_requested woa23     && { download_woa23     || DATA_OK=0; }
-        data_requested sediment  && { download_sediment  || DATA_OK=0; }
-        data_requested emodnet   && { download_emodnet   || DATA_OK=0; }
-        data_requested coastline && { download_coastline || DATA_OK=0; }
-        data_requested globsed   && { download_globsed   || DATA_OK=0; }
-        data_requested crust1    && { download_crust1    || DATA_OK=0; }
-        data_requested diesing   && { download_diesing   || DATA_OK=0; }
-        data_requested seaice    && { download_seaice    || DATA_OK=0; }
-        data_requested glodap    && { download_glodap    || DATA_OK=0; }
-        data_requested wind      && { download_wind      || DATA_OK=0; }
-        data_requested graw      && { download_graw      || DATA_OK=0; }
-        if [[ "$DATA_OK" == "1" ]]; then STATUS_DATA="ok"; else STATUS_DATA="partial"; fi
+        DATA_GOT=0
+        for dataset in $DATA_IDS; do
+            if data_requested "$dataset"; then
+                DATASET_RC=0
+                "download_${dataset}" || DATASET_RC=$?
+                if [[ "$DATASET_RC" == "0" ]]; then
+                    DATA_GOT=1
+                elif [[ "$DATASET_RC" == "2" ]]; then
+                    DATA_GOT=1
+                    DATA_OK=0
+                else
+                    DATA_OK=0
+                fi
+            fi
+        done
+        if [[ "$DATA_OK" == "1" ]]; then
+            STATUS_DATA="ok"
+        elif [[ "$DATA_GOT" == "1" ]]; then
+            STATUS_DATA="partial"
+        else
+            STATUS_DATA="failed"
+        fi
         echo -e "${BLUE}Data cache: ${DATA_CACHE_DIR}${NC}"
     fi
 fi
@@ -2060,6 +2593,25 @@ fi
 if [[ "$BUILD_MODELS" == "1" && "$BELLHOP_VERSION" == "fortran" ]]; then
     NOTE_BELLHOPCUDA="not selected (rerun with --bellhop cxx|cuda)"
 fi
+
+# Each note ends with what the row's bin directory holds apart from this run's
+# products (row_note): a failed build and an unselected component both leave
+# the binaries of an earlier run in place, and uacpy runs them.
+NOTE_OALIB="$(row_note "$NOTE_OALIB" "$STATUS_OALIB" "$BIN_DIR_OALIB" "$INSTALLED_NOW_OALIB" "${OALIB_REQUIRED_BASENAMES[@]}")"
+NOTE_MPIRAMS="$(row_note "$NOTE_MPIRAMS" "$STATUS_MPIRAMS" "$BIN_DIR_MPIRAMS" "$INSTALLED_NOW_MPIRAMS" s_mpiram)"
+NOTE_RAMSURF="$(row_note "$NOTE_RAMSURF" "$STATUS_RAMSURF" "$BIN_DIR_RAMSURF" "$INSTALLED_NOW_RAMSURF" rams0.5 ramsurf1.5)"
+NOTE_RAMGEO="$(row_note "$NOTE_RAMGEO" "$STATUS_RAMGEO" "$BIN_DIR_RAMGEO" "$INSTALLED_NOW_RAMGEO" ramgeo)"
+NOTE_OASES="$(row_note "$NOTE_OASES" "$STATUS_OASES" "$BIN_DIR_OASES" "$INSTALLED_NOW_OASES" "${POSSIBLE_OASES_BINS[@]}")"
+# The Bellhop row answers for the port that was asked for: a C++ build does
+# not make bellhopcuda, so its row does not report one as missing. A
+# bellhopcuda kept from an earlier build is named by the sentence that ends
+# the row — the backend uacpy runs by default.
+if [[ "$BELLHOP_VERSION" == "cxx" ]]; then
+    NOTE_BELLHOPCUDA="$(row_note "$NOTE_BELLHOPCUDA" "$STATUS_BELLHOPCUDA" "$BIN_DIR_BELLHOP" "$INSTALLED_NOW_BELLHOPCUDA" bellhopcxx)"
+else
+    NOTE_BELLHOPCUDA="$(row_note "$NOTE_BELLHOPCUDA" "$STATUS_BELLHOPCUDA" "$BIN_DIR_BELLHOP" "$INSTALLED_NOW_BELLHOPCUDA" bellhopcuda bellhopcxx)"
+fi
+NOTE_BELLHOPCUDA="${NOTE_BELLHOPCUDA:+${NOTE_BELLHOPCUDA}; }$(bellhop_default_note)"
 
 # Decide overall outcome: any "failed" row → failed, else any "partial" row →
 # partial, otherwise ok. A component that failed outright is not a warning.
@@ -2128,12 +2680,16 @@ write_build_record() {
         echo "make           : $(tool_version make)"
         echo "nvcc           : $(tool_version nvcc)"
         echo ""
+        # What the installed binaries were built with, from the note beside
+        # each one (built_with): this run's compiler and flags for what it
+        # installed, an earlier run's for what it kept. The arch line alone
+        # is this run's setting whatever was built.
         echo "[flags]"
-        echo "arch           : ${FORTRAN_ARCH_FLAGS:-<unset>}"
-        echo "OALIB FFLAGS   : ${OALIB_FFLAGS:-<not built>}"
-        echo "mpiramS FFLAGS : ${MPIRAMS_FFLAGS:-<not built>}"
-        echo "ramsurf FFLAGS : ${RAMSURF_FFLAGS:-<not built>}"
-        echo "ramgeo FFLAGS  : ${RAMGEO_FFLAGS:-<not built>}"
+        echo "arch, this run : ${FORTRAN_ARCH_FLAGS:-<unset>}"
+        echo "OALIB FFLAGS   : $(built_with "$BIN_DIR_OALIB" "${OALIB_REQUIRED_BASENAMES[@]}")"
+        echo "mpiramS FFLAGS : $(built_with "$BIN_DIR_MPIRAMS" s_mpiram)"
+        echo "ramsurf FFLAGS : $(built_with "$BIN_DIR_RAMSURF" rams0.5 ramsurf1.5)"
+        echo "ramgeo FFLAGS  : $(built_with "$BIN_DIR_RAMGEO" ramgeo)"
         echo ""
         echo "[components]"
         echo "OALIB          : ${STATUS_OALIB}"

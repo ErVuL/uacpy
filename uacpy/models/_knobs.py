@@ -9,11 +9,22 @@ import functools
 import inspect
 import numbers
 import typing
+from typing import Optional
 
 import numpy as np
 
 from uacpy.core.exceptions import ConfigurationError
 from uacpy.core._validate import real_scalar_or_none, require_real_scalar
+
+
+def _knob(name: str) -> Optional[str]:
+    """The knob a label such as ``'SPARC: rmax_factor'`` or
+    ``'OASP: freq_max (Hz)'`` names — what stands between the
+    ``'<engine>: '`` prefix and the ``' (<unit>)'`` suffix when that is one
+    identifier — else ``None`` (``'Kraken: each n_mesh count'``): the
+    ``parameter`` of a knob refusal."""
+    knob = name.rsplit(': ', 1)[-1].split(' (', 1)[0]
+    return knob if knob.isidentifier() else None
 
 
 def is_real_number(value) -> bool:
@@ -58,7 +69,7 @@ def read_numeric_knob(model_name: str, name: str, value):
         return None
     number = require_real_scalar(
         value, f"{model_name}: {name}",
-        why=f" Pass {name} as a number.")
+        why=f" Pass {name} as a number.", parameter=name)
     integral = (isinstance(value, numbers.Integral)
                 or np.asarray(value).dtype.kind in 'iu')
     return int(value) if integral else number
@@ -76,10 +87,19 @@ def positive_finite(name: str, value, *, optional: bool = False) -> None:
     knob is unset)."""
     if optional and value is None:
         return
-    if not is_positive_finite(value):
-        when = ' if set' if optional else ''
-        raise ConfigurationError(
-            f"{name} must be positive and finite{when}; got {value!r}.")
+    when = ' if set' if optional else ''
+    # One sentence for the three refusals; the code says which it is.
+    refusal = f"{name} must be positive and finite{when}; got {value!r}."
+    number = real_scalar_or_none(value)
+    if number is None:
+        raise ConfigurationError(refusal, code='knob.not_a_number',
+                                 parameter=_knob(name))
+    if not np.isfinite(number):
+        raise ConfigurationError(refusal, code='knob.not_finite',
+                                 parameter=_knob(name))
+    if number <= 0:
+        raise ConfigurationError(refusal, code='knob.not_positive',
+                                 parameter=_knob(name))
 
 
 def read_numeric_knobs(cls, args, kwargs):
@@ -116,7 +136,9 @@ def boolean_knob(name: str, value, *, optional: bool = False):
         read = f", which a switch read by truthiness would take as {bool(value)}"
     except (TypeError, ValueError):
         read = ""
-    raise ConfigurationError(f"{name} must be {allowed}; got {value!r}{read}.")
+    raise ConfigurationError(
+        f"{name} must be {allowed}; got {value!r}{read}.",
+        code='knob.not_boolean', parameter=_knob(name))
 
 
 def is_whole_number(value) -> bool:
@@ -133,7 +155,8 @@ def whole_count(name: str, value, minimum: int) -> None:
     of at least ``minimum``."""
     if not is_whole_number(value) or value < minimum:
         raise ConfigurationError(
-            f"{name} must be an integer >= {minimum}; got {value!r}.")
+            f"{name} must be an integer >= {minimum}; got {value!r}.",
+            code='knob.not_a_whole_count', parameter=_knob(name))
 
 
 def refuse_unknown_knob(model, name: str) -> None:
@@ -155,4 +178,5 @@ def refuse_unknown_knob(model, name: str) -> None:
         f"{type(model).__name__} has no knob {name!r}: assigning it "
         f"would change nothing a run reads.{hint}",
         remediation=(f"Set one of the knobs help({type(model).__name__}) "
-                     f"lists, or pass it to the constructor."))
+                     f"lists, or pass it to the constructor."),
+        code='knob.unknown', parameter=name)

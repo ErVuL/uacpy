@@ -461,8 +461,9 @@ class BoundaryProperties(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         :meth:`from_grain_size`). No propagation model reads it — they read
         the geoacoustic numbers — and it does not by itself define a bottom
         (see :meth:`from_grain_size`); the seabed-scattering parameters
-        :meth:`uacpy.sonar.BottomParameters.from_bottom` build from it first
-        when it is set.
+        :meth:`uacpy.sonar.BottomParameters.from_bottom` take their roughness
+        and volume-scattering terms from it when it is set, and the
+        geoacoustic ones from the numbers above.
     reflection_file : str, optional
         Path to a precomputed reflection-coefficient table, staged beside the
         ``.env`` under the name the solver expects: ``.brc`` for a bottom and

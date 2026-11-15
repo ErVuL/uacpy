@@ -1060,6 +1060,7 @@ class TestArrivalDictPhaseUnit:
         assert arr.received_amplitudes[0] == pytest.approx(-1.0 + 0j,
                                                            abs=1e-12)
 
+    @pytest.mark.style
     def test_class_docstring_names_the_radian_unit_for_phase(self):
         doc = Arrivals.__doc__
         segment = doc.split('``phase``', 1)[1].split('``n_top_bounces``')[0]

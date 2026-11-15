@@ -3,9 +3,10 @@
 An engine reads its output file as the file holds it, through a parser here;
 a user reads the record the public reader in :mod:`uacpy.io` builds from the
 same file (:func:`~uacpy.io.read_oast_tl`, :func:`~uacpy.io.read_oasp_trf`,
-:func:`~uacpy.io.read_tl_grid`, :func:`~uacpy.io.read_pcomplex_grid`). A
-package-internal module (``tests/_internal_modules.py``): its names are
-public across uacpy's packages and not part of the user API.
+:func:`~uacpy.io.read_tl_grid`, :func:`~uacpy.io.read_pcomplex_grid`,
+:func:`~uacpy.io.read_ray_file`). A package-internal module
+(``tests/_internal_modules.py``): its names are public across uacpy's
+packages and not part of the user API.
 """
 
 import struct
@@ -26,10 +27,11 @@ from uacpy.io._fortran_records import (
     _bound_counts, detect_endian, read_fortran_record as _read_fortran_record,
     require_model_output, typed_format_error,
 )
+from uacpy.io.oalib_reader import _ray_file_result
 
 __all__ = ['OastTlFields', 'parse_oast_tl', 'oast_depth_average_field',
            'parse_oasp_trf', 'oasp_trf_pressure', 'parse_tl_grid',
-           'parse_pcomplex_grid']
+           'parse_pcomplex_grid', 'parse_ray_file']
 
 
 def _decode_fortran_title(raw: bytes) -> str:
@@ -540,15 +542,21 @@ def _read_oasp_trf_binary(filepath: Path, receiver_depths: np.ndarray) -> Dict:
         r0, rspace, nplots = _read_fortran_record(f, 'ffi', endian=endian)
         cur = f.tell()
         f.seek(0, 2)
-        _file_size = f.tell()
+        file_size = f.tell()
         f.seek(cur)
-        _bound_counts(filepath, _file_size, 16, nplots=nplots)
+        _bound_counts(filepath, file_size, 16, nplots=nplots)
         # r0/rspace are on disk in km (OASES convention); convert to metres at
         # the reader boundary so the Field carries ranges in metres — matching
         # read_oast_tl and the package-wide ranges-in-metres invariant.
         ranges = km_to_m(r0 + np.arange(nplots) * rspace)
 
         nx, lx, mx, dt = _read_fortran_record(f, 'iiif', endian=endian)
+        # LX..MX is the bin range that sizes the frequency axis and the
+        # (nf, nplots, nrd) data block. Each data record holds 2*nout floats
+        # plus two 4-byte Fortran markers, so >= 16 bytes: hold the counts to
+        # the file size here, before either is built from them.
+        nf = max(1, mx - lx + 1)
+        _bound_counts(filepath, file_size, 16, nf=nf, nplots=nplots, nrd=nrd)
         # icdr record consumed but not used
         _read_fortran_record(f, 'i', endian=endian)
         (omegim,) = _read_fortran_record(f, 'f', endian=endian)
@@ -563,7 +571,6 @@ def _read_oasp_trf_binary(filepath: Path, receiver_depths: np.ndarray) -> Dict:
             _read_fortran_record(f, 'f', endian=endian)
 
         # --- Data records ---
-        nf = max(1, mx - lx + 1)
         # OASES bin indices are 1-based: OASP sets DLFREQ = 1/(DT*NX) and
         # LX = FR1/DLFREQ + 1 (unoasp22.f:237-241; the pulse post-processor
         # repeats it at oasiun22.f:1256-1261), so bin k carries frequency
@@ -620,15 +627,6 @@ def _read_oasp_trf_binary(filepath: Path, receiver_depths: np.ndarray) -> Dict:
                 f"a single component (normal stress / pressure). Use a "
                 f"single-output OASP option string."
             )
-
-        # Bound the (nf, nplots, nrd) allocation against the file size before
-        # sizing it off these header-derived counts. Each data record holds
-        # 2*nout floats plus two 4-byte Fortran markers, so ≥ 16 bytes.
-        cur = f.tell()
-        f.seek(0, 2)
-        file_size = f.tell()
-        f.seek(cur)
-        _bound_counts(filepath, file_size, 16, nf=nf, nplots=nplots, nrd=nrd)
 
         # The nout == 1 pin above fixes every data record at the same
         # ``[marker][re im][marker]`` frame, and CFFX writes them back to back
@@ -1136,7 +1134,7 @@ _SINGLE_PRECISION = {'f8': 'f4', 'c16': 'c8'}
 
 
 def _read_lz_records(
-    filepath: Union[str, Path], *, dtype: str
+    filepath: Union[str, Path], *, dtype: str, n_records: Optional[int] = None
 ) -> Tuple[int, np.ndarray]:
     """
     Read a Fortran-unformatted file whose record 1 is ``int32 lz`` and
@@ -1155,6 +1153,16 @@ def _read_lz_records(
     the file to ``'f4'``/``'c8'``, returned upcast to ``dtype``. Bytes left
     after the last whole record (a run cut short mid-write) warn with the
     count of records kept.
+
+    The header declares ``lz`` and no record count, so a file cut at a record
+    boundary is a well-formed shorter one. ``n_records`` is the count the run
+    that wrote the file is known to have written: a double-precision file
+    holding fewer whole records raises
+    :class:`~uacpy.core.exceptions.FileFormatError`. The count is the
+    double-precision build's: a stock build sums its range in single
+    precision, which over a long march ends it a record early or late, so a
+    single-precision file is read with the records it holds. ``None`` (a
+    caller told only the grid steps) reads the whole records there are.
     """
     path = Path(filepath)
     with path.open('rb') as f:
@@ -1201,6 +1209,15 @@ def _read_lz_records(
 
     if not columns:
         raise FileFormatError(f"{path}: no data records found.")
+    double = item_dtype.itemsize == np.dtype(base_dtype).itemsize
+    if n_records is not None and double and len(columns) < n_records:
+        raise FileFormatError(
+            f"{path}: holds {len(columns)} of the {n_records} range records "
+            f"its run marched; the file is truncated.",
+            remediation="Re-run the model. The binary was stopped while "
+                        "writing (disk full, a timeout or an external "
+                        "kill), or the file was copied incompletely.",
+        )
     if leftover:
         warnings.warn(
             f"{path.name}: {leftover} byte(s) after the last whole "
@@ -1221,11 +1238,14 @@ def _grid_axes(lz, n_ranges, dr, ndr, dz, ndz, depth_index_offset):
     return ranges, depths
 
 
-def _read_grid(filepath, reader, dtype, dr, ndr, dz, ndz, depth_index_offset):
+def _read_grid(filepath, reader, dtype, dr, ndr, dz, ndz, depth_index_offset,
+               n_ranges):
     """``(ranges, depths, field)`` of a ``tl.grid``-shaped file; the field is
-    native-endian ``dtype`` straight from :func:`_read_lz_records`."""
+    native-endian ``dtype`` straight from :func:`_read_lz_records`, which
+    refuses a double-precision file holding fewer than ``n_ranges`` range
+    records."""
     require_model_output(filepath, reader)
-    lz, field = _read_lz_records(filepath, dtype=dtype)
+    lz, field = _read_lz_records(filepath, dtype=dtype, n_records=n_ranges)
     ranges, depths = _grid_axes(lz, field.shape[1], dr, ndr, dz, ndz,
                                 depth_index_offset)
     return ranges, depths, field
@@ -1240,12 +1260,18 @@ def parse_tl_grid(
     dz: float,
     depth_decimation: int,
     depth_index_offset: int = 0,
+    n_ranges: Optional[int] = None,
 ):
     """A Collins ``tl.grid`` as ``(ranges, depths, tl)``: the range and
     depth axes (m) and the ``(n_depths, n_ranges)`` TL (dB); see
-    :func:`~uacpy.io.read_tl_grid` for the grid parameters."""
+    :func:`~uacpy.io.read_tl_grid` for the grid parameters. ``n_ranges`` is
+    the number of output ranges the run marched, which the engine knows and
+    the file does not record: a double-precision file (what uacpy's builds
+    write) holding fewer raises
+    :class:`~uacpy.core.exceptions.FileFormatError`; a single-precision one
+    and ``None`` read the ranges the file holds."""
     return _read_grid(filepath, 'read_tl_grid', 'f8', dr, range_decimation, dz, depth_decimation,
-                      depth_index_offset)
+                      depth_index_offset, n_ranges)
 
 
 @typed_format_error
@@ -1257,10 +1283,26 @@ def parse_pcomplex_grid(
     dz: float,
     depth_decimation: int,
     depth_index_offset: int = 0,
+    n_ranges: Optional[int] = None,
 ):
     """A uacpy-patched ``pcomplex.bin`` as ``(ranges, depths, p)``: the
     axes (m) and the complex PE envelope, ``(n_depths, n_ranges)``, before
     the carrier and the Hankel phase; see
-    :func:`~uacpy.io.read_pcomplex_grid`."""
+    :func:`~uacpy.io.read_pcomplex_grid`. ``n_ranges`` is as in
+    :func:`parse_tl_grid`."""
     return _read_grid(filepath, 'read_pcomplex_grid', 'c16', dr, range_decimation, dz,
-                      depth_decimation, depth_index_offset)
+                      depth_decimation, depth_index_offset, n_ranges)
+
+
+@typed_format_error
+def parse_ray_file(filepath: Union[str, Path], *, fan: bool = False,
+                   single_beam: bool = False):
+    """A Bellhop ``.ray`` file as :func:`~uacpy.io.read_ray_file` returns
+    it, read by the run that wrote it. The file does not record whether it
+    is a ray trace or an eigenray search, and the run does: ``fan=True`` (a
+    ray trace, RunType ``'R'``) holds the file to the one ray block per
+    source depth and beam such a run writes — per source depth alone with
+    ``single_beam`` — and a file holding fewer, or whose last row lacks the
+    newline an engine ends every record with, raises
+    :class:`~uacpy.core.exceptions.FileFormatError`."""
+    return _ray_file_result(filepath, fan=fan, single_beam=single_beam)

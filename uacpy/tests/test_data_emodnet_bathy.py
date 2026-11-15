@@ -167,3 +167,104 @@ def test_live_emodnet_point():
     except DataFetchError as exc:
         pytest.skip(f"EMODnet DTM unreachable: {exc.message}")
     assert 0.0 < d < 200.0
+
+
+def _transport_failure(url, *, timeout, verbose, source='data',
+                       user_agent='uacpy'):
+    from uacpy.data._http import ServiceUnreachableError
+    raise ServiceUnreachableError(f"Could not reach {url}: timed out.")
+
+
+@pytest.mark.parametrize('fetch', [
+    lambda: emo.point_depth((50.0, 0.0)),
+    lambda: emo.depths_along([50.0, 50.1], [0.0, 0.1]),
+    lambda: emo.region_grid((43.0, 43.5), (7.0, 7.5), 4, 4),
+], ids=['point', 'track', 'grid'])
+def test_a_dtm_no_tile_of_which_was_reached_is_an_unreachable_service(
+        monkeypatch, fetch):
+    """Every tile failing in transport says nothing about coverage: the
+    error keeps the transport class, so a source chain tells a DTM that is
+    down from a point outside its tiles."""
+    from uacpy.data._http import ServiceUnreachableError
+    monkeypatch.setattr(emo, 'http_get', _transport_failure)
+    with pytest.raises(ServiceUnreachableError, match='Could not reach'):
+        fetch()
+
+
+def test_a_dtm_tile_that_answered_makes_the_failure_one_about_the_data(
+        monkeypatch):
+    """One tile out of range and the other unreached: the service was
+    reached and gave an answer, so the error is the plain DataFetchError a
+    chain passes over quietly."""
+    def fake(url, **kwargs):
+        if emo.DATASETS[0] in url:
+            raise DataFetchError("HTTP 404: outside range")
+        _transport_failure(url, **kwargs)
+    monkeypatch.setattr(emo, 'http_get', fake)
+    with pytest.raises(DataFetchError, match='no coverage') as raised:
+        emo.point_depth((16.0, -61.0))
+    assert type(raised.value) is DataFetchError
+
+
+def test_a_chain_names_an_unreachable_dtm(monkeypatch):
+    """bathymetry_sources 'emodnet_dtm' then a literal-free second source:
+    the DTM being down is told, where a point outside its tiles is not."""
+    from uacpy.core.exceptions import FallbackWarning
+    from uacpy.data import gmrt_live
+    from uacpy.tests.conftest import recorded_warnings
+    monkeypatch.setattr(gmrt_live, 'http_get', lambda url, **kw: b'-1234')
+    monkeypatch.setattr(emo, 'http_get', _transport_failure)
+    with recorded_warnings() as rec:
+        depth = bathymetry.fetch_bathy((50.0, 0.0),
+                                       source=('emodnet_dtm', 'gmrt'))
+    assert depth == 1234.0
+    named = [w for w in rec if "'emodnet_dtm'" in str(w.message)]
+    assert len(named) == 1 and "'gmrt'" in str(named[0].message)
+    assert issubclass(named[0].category, FallbackWarning)
+
+    def out_of_range(url, **kwargs):
+        raise DataFetchError("HTTP 404: outside range")
+    monkeypatch.setattr(emo, 'http_get', out_of_range)
+    with recorded_warnings() as rec:
+        bathymetry.fetch_bathy((50.0, 0.0), source=('emodnet_dtm', 'gmrt'))
+    assert [w for w in rec if "'emodnet_dtm'" in str(w.message)] == []
+
+
+def test_a_dtm_unavailable_on_every_tile_keeps_the_status(monkeypatch):
+    """Every tile answering 503 through every retry is a service that is
+    down, not a point outside the tiles: the error carries the status, and
+    a chain that goes on to GMRT names the DTM. The transport is stubbed
+    below the real http_get."""
+    import urllib.error
+    from uacpy.core.exceptions import FallbackWarning
+    from uacpy.data import _http
+    from uacpy.tests.conftest import recorded_warnings
+
+    def urlopen(request, timeout=None):
+        if 'gmrt.org' in request.full_url:
+            class Reply:
+                headers = {}
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return False
+
+                def read(self, amount=-1):
+                    return b'-1234'
+            return Reply()
+        raise urllib.error.HTTPError(request.full_url, 503,
+                                     'Service Unavailable', {}, None)
+
+    monkeypatch.setattr(_http.urllib.request, 'urlopen', urlopen)
+    monkeypatch.setattr(_http.time, 'sleep', lambda seconds: None)
+    with pytest.raises(DataFetchError, match='HTTP 503') as raised:
+        emo.point_depth((50.0, 0.0))
+    assert _http.unavailable_status(raised.value) == 503
+    with recorded_warnings() as rec:
+        depth = bathymetry.fetch_bathy((50.0, 0.0),
+                                       source=('emodnet_dtm', 'gmrt'))
+    assert depth == 1234.0
+    named = [w for w in rec if "'emodnet_dtm'" in str(w.message)]
+    assert len(named) == 1 and issubclass(named[0].category, FallbackWarning)

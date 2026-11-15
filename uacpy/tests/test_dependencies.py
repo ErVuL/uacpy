@@ -1,6 +1,6 @@
 """The dependencies ``pyproject.toml`` declares: the Python versions CI
-names, the recorded version floors and their wheels on every advertised
-Python, and the optional extras imported only where they are used.
+names and runs, the recorded version floors and their wheels on every
+advertised Python, and the optional extras imported only where they are used.
 """
 import ast
 import re
@@ -38,6 +38,31 @@ def test_ci_header_names_only_python_versions_the_project_supports():
     assert named <= supported, (
         f"ci.yml names Python {sorted(named - supported)}, which pyproject "
         f"does not advertise (classifiers: {sorted(supported)})")
+
+
+def test_ci_runs_every_python_version_the_classifiers_advertise():
+    """A classifier is a claim that the package works on that Python, and the
+    workflow is what checks the claim: one matrix job per advertised version,
+    none cancelled because another failed."""
+    workflow = _REPO_ROOT / ".github" / "workflows" / "ci.yml"
+    if not workflow.is_file():
+        pytest.skip(f"{workflow} is not present (source checkout only)")
+    text = workflow.read_text(encoding="utf-8")
+    matrix = re.search(r"^ +python-version: *\[([^\]\n]*)\] *$", text, re.M)
+    assert matrix, "ci.yml declares no python-version matrix"
+    entries = [entry.strip() for entry in matrix.group(1).split(",")]
+    # Quoted, or YAML reads 3.10 as the float 3.1.
+    unquoted = [entry for entry in entries
+                if not re.fullmatch(r'"3\.\d+"', entry)]
+    assert not unquoted, f"matrix entries that are not quoted: {unquoted}"
+    advertised = {c.rsplit(" :: ", 1)[1]
+                  for c in _pyproject()["project"]["classifiers"]
+                  if c.startswith("Programming Language :: Python :: 3.")}
+    assert {entry.strip('"') for entry in entries} == advertised
+    assert "python-version: ${{ matrix.python-version }}" in text, (
+        "setup-python does not install the matrix's version")
+    assert re.search(r"^ +fail-fast: *false *$", text, re.M), (
+        "a failure on one Python cancels the job of the other")
 
 
 _PYPROJECT = _REPO_ROOT / "pyproject.toml"

@@ -5,11 +5,14 @@ so each data source (bathymetry, sound speed, …) parses bytes without
 re-implementing network error handling. No third-party HTTP dependency.
 """
 
+import contextlib
 import errno
 import http.client
+import io
 import os
 import shutil
 import socket
+import ssl
 import subprocess
 import tarfile
 import tempfile
@@ -18,6 +21,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 from pathlib import Path
 from typing import NamedTuple, Optional, Union
 
@@ -26,12 +30,15 @@ import numpy as np
 from uacpy.core.exceptions import DataFetchError
 from uacpy.data import _cache
 from uacpy.data._cache import staging_path
+from uacpy.data._netcdf import netcdf_lock, open_netcdf
 from uacpy._log import log_message
 
 __all__ = ['http_get', 'curl_download', 'fetch_file', 'download_grid_file',
            'download_member', 'extract_member', 'erddap_griddap_url',
            'ErddapPoint', 'erddap_point', 'checked_member_size',
-           'MAX_MEMBER_BYTES', 'ServiceUnreachableError', 'USER_AGENT']
+           'MAX_MEMBER_BYTES', 'ServiceUnreachableError', 'USER_AGENT',
+           'unavailable_status', 'unanswered_error', 'is_transport_failure',
+           'checked_format', 'reading_archive']
 
 #: The User-Agent the live services are asked with (one for every module).
 USER_AGENT = 'uacpy (+https://github.com/ErVuL/uacpy)'
@@ -79,42 +86,232 @@ class ServiceUnreachableError(DataFetchError):
     """
 
 
+#: What a body that is a page rather than data begins with: markup, or the
+#: JSON object or array an API reports an error in.
+_PAGE_STARTS = (b'<', b'{', b'[')
+
+#: What :mod:`tarfile`, :mod:`zipfile` and the decompressors under them raise
+#: on an archive that is cut short or is no archive past its first bytes.
+_ARCHIVE_ERRORS = (tarfile.TarError, zipfile.BadZipFile, EOFError,
+                   zlib.error, OSError)
+try:
+    import lzma
+    _ARCHIVE_ERRORS += (lzma.LZMAError,)
+except ImportError:                    # a Python built without liblzma
+    pass
+
+
+def _netcdf_fault(source, head, size):
+    """Why netCDF4 cannot read ``source`` as a dataset; ``None`` when it can.
+
+    The open is the test: netCDF4 lists the file's dimensions and variables
+    as it opens it, and an HDF5 file (NetCDF-4) that is cut short fails
+    there, the library holding the file's length to the one its superblock
+    records. A classic-format file records no length and opens whatever is
+    missing, the absent values reading as zeros, so the bytes its variables
+    declare are held to the bytes that arrived. Open and close are both
+    inside :data:`~uacpy.data._netcdf.netcdf_lock`.
+    """
+    with netcdf_lock:
+        try:
+            ds = (open_netcdf('download', memory=source)
+                  if isinstance(source, bytes) else open_netcdf(source))
+        except OSError as exc:
+            return f"netCDF4 cannot open it ({exc})"
+        try:
+            declared = (sum(int(variable.size) * variable.dtype.itemsize
+                            for variable in ds.variables.values())
+                        if ds.data_model.startswith('NETCDF3') else 0)
+        finally:
+            ds.close()
+    if declared > size:
+        return f"its variables declare {declared} bytes of values"
+    return None
+
+
+def _tiff_fault(source, head, size):
+    """Why Pillow, which reads the rasters, cannot read ``source`` as a TIFF
+    image; ``None`` when it can.
+
+    Pillow parses the header and the first image directory at the open and
+    decodes no pixel, so a file cut inside its pixel data opens all the
+    same: the strips or tiles the directory lists are held to the bytes
+    that arrived.
+    """
+    from PIL import Image
+    try:
+        with Image.open(io.BytesIO(source) if isinstance(source, bytes)
+                        else source) as image:
+            if image.format != 'TIFF':
+                return f"Pillow reads it as {image.format}"
+            tags = image.tag_v2
+            # StripOffsets and StripByteCounts, TileOffsets and
+            # TileByteCounts: where each piece of the image starts and how
+            # many bytes it takes.
+            extents = [
+                np.atleast_1d(tags[offsets]) + np.atleast_1d(tags[counts])
+                for offsets, counts in ((273, 279), (324, 325))
+                if offsets in tags and counts in tags]
+    except Warning:
+        raise
+    except Exception as exc:    # noqa: BLE001 — whatever Pillow raises
+        return f"Pillow cannot open it ({type(exc).__name__}: {exc})"
+    end = max((int(extent.max()) for extent in extents if extent.size),
+              default=0)
+    if end > size:
+        return f"its image data run to byte {end}"
+    return None
+
+
+def _archive_fault(source, head, size):
+    """Why neither :mod:`zipfile` nor :mod:`tarfile` opens ``source``;
+    ``None`` when one does.
+
+    A zip is opened by the directory at its end, so one cut short anywhere
+    does not open, and bytes standing before its first entry do not matter.
+    A tar is opened by its first header, through whichever decompressor its
+    stream needs; what lies further in is tested by the read of the member
+    wanted from it (:func:`reading_archive`).
+    """
+    held = isinstance(source, bytes)
+    try:
+        if zipfile.is_zipfile(io.BytesIO(source) if held else source):
+            with zipfile.ZipFile(io.BytesIO(source) if held else source):
+                return None
+        with (tarfile.open(fileobj=io.BytesIO(source), mode='r:*') if held
+              else tarfile.open(source, 'r:*')):
+            return None
+    except _ARCHIVE_ERRORS as exc:
+        return (f"neither zipfile nor tarfile opens it "
+                f"({type(exc).__name__}: {' '.join(str(exc).split())})")
+
+
+#: The formats a download is expected in: what an error calls a file of it,
+#: and what says why the library that reads the format cannot read a given
+#: one, called with the body or the staged path, its first 512 bytes and its
+#: size. NetCDF is every data model netCDF4 opens (classic, 64-bit offset
+#: and data, NetCDF-4); TIFF covers GeoTIFF and BigTIFF; an archive is a
+#: zip, or a tar in any compression :mod:`tarfile` reads.
+_FORMATS = {
+    'netcdf': ('a NetCDF file', _netcdf_fault),
+    'tiff': ('a TIFF image', _tiff_fault),
+    'archive': ('a zip or tar archive', _archive_fault),
+}
+
+
+def checked_format(data, kind: str, *, url: str,
+                   member: Optional[str] = None):
+    """``data`` once the library that reads the ``kind`` of file a download
+    is expected to be has opened it; ``kind`` is a key of :data:`_FORMATS`.
+
+    A server in maintenance, a CDN or a network login page answers status
+    200 with an HTML or JSON page in place of the file, and a transfer can
+    stop part-way with a length that agrees with what it sent: installed
+    under its final name, either is taken for the dataset by every later
+    read. So a download is installed only once the library that will read
+    it opens it. ``data`` is the body itself (``bytes``) or the path of
+    the staged file; ``url`` is where it came from, and ``member`` its name
+    inside the archive fetched there.
+
+    Raises ``DataFetchError`` naming the address, what was expected, the
+    size and first bytes of what arrived, and either that these begin a
+    page or what the library made of them.
+    """
+    expected, fault_of = _FORMATS[kind]
+    if isinstance(data, (bytes, bytearray)):
+        source = bytes(data)
+        size, head = len(source), source[:512]
+    else:
+        source, size = data, os.path.getsize(data)
+        with open(data, 'rb') as stream:
+            head = stream.read(512)
+    fault = fault_of(source, head, size)
+    if fault is None:
+        return data
+    what = (f"The download from {url}" if member is None
+            else f"The {member} member of the archive from {url}")
+    arrived = f"{size} bytes beginning {head[:16]!r}"
+    if head.lstrip(b'\xef\xbb\xbf \t\r\n').startswith(_PAGE_STARTS):
+        why = (" (the start of an HTML or JSON page, as a server in "
+               "maintenance or a network login page answers)")
+    else:
+        why = f"; {fault}"
+    raise DataFetchError(
+        f"{what} is not {expected}: {arrived}{why}.",
+        remediation="Nothing was installed. Retry later: a server may have "
+                    "answered with a page, or the transfer may have been "
+                    "cut short; if it repeats, pass the fetcher's address "
+                    "override (url=, or base_url=) for another copy of the "
+                    "file.")
+
+
+@contextlib.contextmanager
+def reading_archive(name: str, url: str):
+    """Re-raise what reading a damaged archive throws as ``DataFetchError``.
+
+    Opening an archive, walking its members and reading one raise
+    :mod:`tarfile`'s, :mod:`zipfile`'s or a decompressor's own exception
+    when the body is truncated or corrupt. ``name`` is the dataset and
+    ``url`` the address the archive came from; a ``DataFetchError`` raised
+    inside (a member that is missing) passes as it is.
+    """
+    try:
+        yield
+    except _ARCHIVE_ERRORS as exc:
+        raise DataFetchError(
+            f"The {name} archive from {url} cannot be read "
+            f"({type(exc).__name__}: {exc}).",
+            remediation="Nothing was installed. Retry: the transfer may "
+                        "have been cut short; if it repeats, pass the "
+                        "fetcher's address override for another copy.",
+        ) from exc
+
+
 def download_grid_file(name: str, url: str, filename: str, banner: str,
                        done: str, *, cache_dir=None, timeout: float = 300.0,
                        verbose=False):
-    """Fetch one self-contained grid file into a dataset's cache directory.
+    """Fetch one self-contained NetCDF grid into a dataset's cache directory.
 
     Returns the written path. Raises ``DataFetchError`` when neither transport
-    reaches the host. ``banner`` is logged before the fetch and ``done`` after
-    it, with the path appended — both the caller's own wording.
+    reaches the host, or when netCDF4 does not open what arrived
+    (:func:`checked_format`). ``banner`` is logged before the fetch and
+    ``done`` after it, with the path appended — both the caller's own
+    wording.
     """
     dest = _cache.prepare_download(name, banner, cache_dir=cache_dir,
                                    verbose=verbose)
     out = dest / filename
-    fetch_file(url, out, source=name, timeout=timeout, verbose=verbose)
+    fetch_file(url, out, source=name, kind='netcdf', timeout=timeout,
+               verbose=verbose)
     _cache.invalidate_grids()          # the next read picks up the new file
     log_message(name, f"{done} → {out}", verbose=verbose)
     return out
 
 
-def fetch_file(url: str, out, *, source: str, timeout: float = 300.0,
-               verbose=False) -> Path:
+def fetch_file(url: str, out, *, source: str, kind: str,
+               timeout: float = 300.0, verbose=False) -> Path:
     """Fetch ``url`` into the file ``out`` and return its path.
 
     curl first, because NCEI, Zenodo and PANGAEA throttle Python's urllib;
-    urllib where curl is absent or fails. Both stage beside ``out``, so an
-    interrupt leaves no truncated file there. ``source`` names the dataset
-    in the log and in a ``DataFetchError``.
+    urllib where curl is absent or fails. The body is staged beside ``out``
+    and opened as the format ``kind`` names (:func:`checked_format`) before
+    it takes the final name, so neither an interrupt, nor an error page
+    served with status 200, nor a file cut short leaves a file there, and a
+    file already installed is kept. ``source`` names the dataset in the log
+    and in a ``DataFetchError``.
     """
     out = Path(out)
-    if not curl_download(url, out, timeout=timeout, verbose=verbose):
-        with _cache.atomic_write(out) as part:
+    with _cache.atomic_write(out) as part:
+        if not curl_download(url, part, timeout=timeout, verbose=verbose):
             part.write_bytes(http_get(url, timeout=timeout, verbose=verbose,
                                       source=source))
+        checked_format(part, kind, url=url)
     return out
 
 
-def extract_member(archive, member: str, out, *, name: str) -> Path:
+def extract_member(archive, member: str, out, *, name: str,
+                   kind: Optional[str] = None,
+                   url: Optional[str] = None) -> Path:
     """Write the member of ``archive`` whose base name is ``member`` to
     ``out`` and return its path.
 
@@ -124,57 +321,71 @@ def extract_member(archive, member: str, out, *, name: str) -> Path:
     :func:`uacpy.data._cache.atomic_write`. ``name`` is the dataset the
     archive belongs to, named in the ``DataFetchError`` of an archive that
     lacks the member or holds it as something other than a regular file.
+    An archive that cannot be read is a ``DataFetchError`` too
+    (:func:`reading_archive`), and with ``kind`` the staged member is opened
+    as that format before it takes the name ``out``
+    (:func:`checked_format`). ``url`` is the address the archive came from,
+    for those two errors.
     """
+    source = str(archive) if url is None else url
     missing = DataFetchError(
         f"The {name} archive has no {member} member; its layout may have "
         f"changed.",
         remediation=(f"Retry, or pass url= for a copy of the archive that "
                      f"carries {member}."),
     )
-    if zipfile.is_zipfile(archive):
-        with zipfile.ZipFile(archive) as zf:
-            info = next((i for i in zf.infolist()
-                         if Path(i.filename).name == member
-                         and not i.is_dir()), None)
-            if info is None:
-                raise missing
-            checked_member_size(info.file_size, info.filename)
-            body = zf.read(info)
-    else:
-        with tarfile.open(archive, 'r:*') as tar:
-            info = next((m for m in tar if Path(m.name).name == member),
-                        None)
-            if info is None:
-                raise missing
-            checked_member_size(info.size, info.name)
-            src = tar.extractfile(info)
-            if src is None:
-                raise DataFetchError(
-                    f"The {name} archive member {info.name!r} is not a "
-                    f"regular file.",
-                    remediation=(f"Retry, or pass url= for a copy of the "
-                                 f"archive that carries {member}."),
-                )
-            body = src.read()
+    with reading_archive(name, source):
+        if zipfile.is_zipfile(archive):
+            with zipfile.ZipFile(archive) as zf:
+                info = next((i for i in zf.infolist()
+                             if Path(i.filename).name == member
+                             and not i.is_dir()), None)
+                if info is None:
+                    raise missing
+                checked_member_size(info.file_size, info.filename)
+                body = zf.read(info)
+        else:
+            with tarfile.open(archive, 'r:*') as tar:
+                info = next((m for m in tar if Path(m.name).name == member),
+                            None)
+                if info is None:
+                    raise missing
+                checked_member_size(info.size, info.name)
+                src = tar.extractfile(info)
+                if src is None:
+                    raise DataFetchError(
+                        f"The {name} archive member {info.name!r} is not a "
+                        f"regular file.",
+                        remediation=(f"Retry, or pass url= for a copy of the "
+                                     f"archive that carries {member}."),
+                    )
+                body = src.read()
     with _cache.atomic_write(out) as part:
         part.write_bytes(body)
+        if kind is not None:
+            checked_format(part, kind, url=source, member=member)
     return Path(out)
 
 
 def download_member(name: str, url: str, member: str, out, *,
-                    timeout: float = 300.0, verbose=False) -> Path:
+                    timeout: float = 300.0, verbose=False,
+                    member_kind: Optional[str] = None) -> Path:
     """Fetch the archive at ``url`` and write its member ``member`` to
     ``out`` (:func:`extract_member`); return ``out``.
 
     The archive goes through :func:`fetch_file` into a temporary directory
     beside ``out`` — a large one must not land in a tmpfs ``/tmp`` — and is
-    deleted with it. ``name`` is the dataset.
+    deleted with it. What arrives has to open as an archive, and with
+    ``member_kind`` the member as a file of that format
+    (:func:`checked_format`), before anything takes the name ``out``.
+    ``name`` is the dataset.
     """
     out = Path(out)
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         archive = fetch_file(url, Path(tmp) / 'archive', source=name,
-                             timeout=timeout, verbose=verbose)
-        return extract_member(archive, member, out, name=name)
+                             kind='archive', timeout=timeout, verbose=verbose)
+        return extract_member(archive, member, out, name=name,
+                              kind=member_kind, url=url)
 
 
 def _chain_any(exc, predicate) -> bool:
@@ -235,9 +446,19 @@ def _is_connect_timeout(exc) -> bool:
                                or getattr(e, 'errno', None) == errno.ETIMEDOUT))
 
 
-#: Longest wait (s) between retries of a transient transport failure, the cap
-#: of the exponential backoff (uacpy guidance).
+#: Longest wait (s) between retries of a transient failure, the cap of the
+#: exponential backoff (uacpy guidance).
 _MAX_BACKOFF_S = 8.0
+
+
+def _backoff(attempt: int) -> float:
+    """Seconds to wait after failed attempt number ``attempt`` (from 0) of a
+    transient failure that names no wait of its own: 1.5 s doubling to the
+    :data:`_MAX_BACKOFF_S` cap, so the :data:`_MAX_RETRIES` retries span
+    1.5 + 3 + 6 + 8 = 18.5 s."""
+    return min(_MAX_BACKOFF_S, 1.5 * (2 ** attempt))
+
+
 # Only network schemes — never ``file://`` / ``ftp://`` (which urlopen and curl
 # both honour), so a user-supplied ``url=`` / ``base_url=`` cannot turn into
 # local-file disclosure / SSRF. Where a redirect LANDS is checked too, because
@@ -293,9 +514,11 @@ def http_get(
     unbounded allocation before the bytes reach a parser.
 
     Retries a bounded number of times (``_MAX_RETRIES``) on **both** transient
-    HTTP responses (429 / 500 / 502 / 503 / 504 — honouring a ``Retry-After``
-    header) and transient **transport** failures (connection reset, socket
-    timeout, truncated body, remote disconnect — with exponential backoff). So a
+    HTTP responses (429 / 500 / 502 / 503 / 504) and transient **transport**
+    failures (connection reset, socket timeout, truncated body, remote
+    disconnect), each with exponential backoff (1.5 s doubling to 8 s, 18.5 s
+    over the retries); a transient response that carries a ``Retry-After``
+    header in seconds waits that instead. So a
     public host's rate limit (e.g. OpenTopoData ≤1 req/s) or a mid-stream network
     hiccup is ridden out rather than failing the whole fetch. Permanent failures
     (4xx other than 429, an over-size body, a blocked scheme, a host name the
@@ -340,7 +563,7 @@ def http_get(
                 return _read_capped(response, url, max_bytes)
         except urllib.error.HTTPError as exc:
             if exc.code in _RETRY_CODES and attempt < _MAX_RETRIES:
-                wait = _retry_after(exc)
+                wait = _retry_after(exc, attempt)
                 log_message(source, f"HTTP {exc.code}; retrying in {wait:.1f}s "
                             f"(attempt {attempt + 1}/{_MAX_RETRIES})",
                             verbose=verbose, level='warning')
@@ -380,8 +603,7 @@ def http_get(
                        else _CONNECT_TIMEOUT_RETRIES if _is_connect_timeout(exc)
                        else _MAX_RETRIES)
             if attempt < retries:
-                wait = (_QUICK_WAIT_S if quick
-                        else min(_MAX_BACKOFF_S, 1.5 * (2 ** attempt)))
+                wait = _QUICK_WAIT_S if quick else _backoff(attempt)
                 log_message(source, f"transport error ({reason}); retrying in "
                             f"{wait:.1f}s (attempt {attempt + 1}/{retries})",
                             verbose=verbose, level='warning')
@@ -587,20 +809,118 @@ def checked_member_size(
     return declared_size
 
 
-def _retry_after(exc: urllib.error.HTTPError) -> float:
-    """Seconds to wait before a retry, from the ``Retry-After`` header.
+def _retry_after(exc: urllib.error.HTTPError, attempt: int) -> float:
+    """Seconds to wait before retrying after failed attempt number
+    ``attempt`` (from 0) of a transient HTTP response.
 
-    A missing or non-numeric header (it may also be an HTTP-date) falls back to
-    1.5 s. The result is clamped into ``[1, _MAX_BACKOFF_S]``: the floor keeps a
-    ``Retry-After: 0`` from becoming a hot retry loop, and the ceiling keeps a
-    host's multi-hour cool-off from hanging the fetch.
+    The ``Retry-After`` header when it gives seconds, clamped into
+    ``[1, _MAX_BACKOFF_S]``: the floor keeps a ``Retry-After: 0`` from
+    becoming a hot retry loop, and the ceiling keeps a host's multi-hour
+    cool-off from hanging the fetch. A missing or non-numeric header (it may
+    also be an HTTP-date) takes the exponential ladder of the transport
+    failures (:func:`_backoff`), so a server that is unavailable for some
+    seconds and names no wait (a GeoServer 503) is outlasted.
     """
     header = exc.headers.get('Retry-After') if exc.headers else None
     try:
         wait = float(header)
     except (TypeError, ValueError):
-        wait = 1.5
+        return _backoff(attempt)
     return min(max(wait, 1.0), _MAX_BACKOFF_S)
+
+
+def unavailable_status(exc) -> Optional[int]:
+    """The HTTP status of a :func:`http_get` failure that says the service
+    could not serve the request now (429 / 5xx, through every retry), else
+    ``None``.
+
+    Such a request may succeed later as it stands, so a caller with more
+    patience than one retry ladder (a paged download) can ask again; any
+    other failure — a status that refuses the request itself, a transport
+    failure — gives ``None``.
+    """
+    cause = getattr(exc, '__cause__', None)
+    if (isinstance(exc, DataFetchError)
+            and isinstance(cause, urllib.error.HTTPError)
+            and cause.code in _RETRY_CODES):
+        return int(cause.code)
+    return None
+
+
+def unanswered_error(message: str, failures, requests: int, *,
+                     remediation: str) -> DataFetchError:
+    """The error of a fetch that made ``requests`` requests to one service
+    and got no value, from the ``failures`` (``DataFetchError``) of those
+    that raised.
+
+    A fetcher that asks a service several times for one value (a dataset per
+    tile, a variable under several names) reports one error naming what each
+    request answered. When none of them was answered about the data, the
+    error has to keep saying so, or a source chain reads a service that is
+    down as "no data at this point": with every request failed in transport
+    it is a :class:`ServiceUnreachableError`, and with every request failed
+    in transport or on an "unavailable" status (429 / 5xx through every
+    retry) it is raised from that status's reply, which
+    :func:`unavailable_status` reads. Once any request was answered — a
+    value that is no data, a request the service refused — it is the plain
+    ``DataFetchError``.
+    """
+    unanswered = len(failures) == requests and all(
+        isinstance(exc, ServiceUnreachableError)
+        or unavailable_status(exc) is not None for exc in failures)
+    replies = [exc.__cause__ for exc in failures
+               if unavailable_status(exc) is not None]
+    if unanswered and not replies:
+        return ServiceUnreachableError(message, remediation=remediation)
+    error = DataFetchError(message, remediation=remediation)
+    if unanswered:
+        error.__cause__ = replies[0]
+    return error
+
+
+#: What a failure to reach a host is, as the standard library types it:
+#: what :func:`http_get` retries and then raises as
+#: :class:`ServiceUnreachableError` (:data:`_TRANSIENT_EXC`), and what
+#: ``urlopen`` would have wrapped in a ``URLError`` for it — a name that
+#: does not resolve, a TLS session that cannot be set up. A client library's
+#: own connection error (``requests``, ``aiohttp``, ``urllib3``) carries one
+#: of these as its cause, its context, its ``reason`` or an argument.
+_TRANSPORT_FAILURES = _TRANSIENT_EXC + (socket.gaierror, socket.herror,
+                                        ssl.SSLError)
+#: ``OSError`` codes of a host with no way to the service, which have no
+#: exception class of their own: no route, or the network or the host down.
+_NO_ROUTE_ERRNOS = frozenset(
+    code for code in (getattr(errno, name, None) for name in (
+        'ENETUNREACH', 'EHOSTUNREACH', 'ENETDOWN', 'EHOSTDOWN'))
+    if code is not None)
+
+
+def is_transport_failure(exc) -> bool:
+    """Whether an exception raised by a client library uacpy does not own
+    (the Copernicus Marine toolbox) is a failure to reach the service, by
+    the rule :func:`http_get` applies to its own requests: a refused or
+    reset connection, a timeout, a host name that does not resolve, no
+    route to the host or a TLS session that cannot be set up stands
+    somewhere down its causes, contexts, ``reason`` and exception arguments.
+    A reply carrying an HTTP status is an answer, and a local file error
+    (credentials) is not the network.
+    """
+    pending, seen = [exc], set()
+    while pending:
+        link = pending.pop()
+        if link is None or id(link) in seen:
+            continue
+        seen.add(id(link))
+        if isinstance(link, urllib.error.HTTPError):
+            continue
+        if isinstance(link, _TRANSPORT_FAILURES) or (
+                isinstance(link, OSError) and link.errno in _NO_ROUTE_ERRNOS):
+            return True
+        pending += [link.__cause__, link.__context__]
+        pending += [part for part in (getattr(link, 'reason', None),
+                                      *getattr(link, 'args', ()))
+                    if isinstance(part, BaseException)]
+    return False
 
 
 def erddap_griddap_url(base_url: str, dataset: str, var: str, when,

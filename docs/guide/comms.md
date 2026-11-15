@@ -233,9 +233,32 @@ on the symbol grid. It is not instantaneous. Measured noise-free on 16-QAM at
 `sps=8`, `rolloff=0.25`, `span=8`, `loop_bw=0.005`, with lock taken as a timing
 residual under 5 % of a symbol: from a quarter-symbol offset the residual
 first drops under that at 91–160 symbols and stays under from 420–560; from
-half a symbol, 267–509 and 695–978. Size the preamble to the *settled* figure —
-about 560 symbols for a quarter-symbol offset, 980 for half a symbol — so the
-pull-in is over before the payload.
+half a symbol, 267–509 and 695–978. A receiver built on `symbol_sync` alone
+has to size its preamble to the *settled* figure — about 560 symbols for a
+quarter-symbol offset, 980 for half a symbol — so the pull-in is over before
+the payload.
+
+`CommsReceiver.from_passband` does not wait for that pull-in. It correlates
+the matched-filter output with the known preamble at sample resolution, which
+gives the frame's sampling phase to within half a sample, and starts the loop
+on the preamble's first symbol; the loop then only tracks. A frame can
+arrive at any sample offset and the default 64-symbol preamble is enough:
+QPSK and 16-QAM decode without error noise-free at each of the 8 arrival
+phases at `sps=8`, and QPSK at `Eb/N0 = 7 dB` stays within a factor of
+about 1.3 of the theoretical bit-error rate at each (96 000 bits a phase).
+The alignment is used only where the preamble scores as a detection
+(`PREAMBLE_THRESHOLD`, 0.5): a record in which none does is read by one loop
+from the matched filter's group delay, so noise is not searched at `sps`
+times as many alignments as its symbols offer. The sampling phase is taken
+once, from the earliest preamble arrival that clears the gate, and the loop is
+not started again: a later alignment may be an echo of the frame as well as
+another frame. Two things are therefore read on the first arrival's timing. A
+weaker path ahead of the main arrival sets it when its own copy of the
+preamble clears the gate — at 0.3 of the main arrival and 80.5 symbols ahead,
+half the bits are lost with the default preamble, with or without a DFE, and
+none with a preamble of 128 symbols or more, which the main arrival overlaps
+(measured). And a later frame of the same record on another sampling phase has
+only the loop's pull-in to bring it in, so give each frame its own record.
 
 ---
 
@@ -287,7 +310,7 @@ Before anything can be equalised, the frame has to be found.
 | `detect_frames(received, preamble, threshold, min_gap)` | `(list_of_starts, metric)` |
 | `schmidl_cox_preamble(n_subcarriers, cp_len, *, rng=None)` | an OFDM training symbol, two identical halves; `rng=None` draws one fixed PN sequence, so both ends of a link rebuild the same symbol |
 | `schmidl_cox_metric(received, n_subcarriers)` | the timing metric `M(d) = \|P(d)\|²/R(d)²` over the record; a window whose second half carries no energy, or under a quarter of its first half's, reads 0 (uacpy guidance), so a louder burst elsewhere in the capture does not hide the frame; a tone scores near 1 like the preamble |
-| `schmidl_cox_sync(received, n_subcarriers)` | `(start_or_None, cfo)` — the plateau start of `schmidl_cox_metric` |
+| `schmidl_cox_sync(received, n_subcarriers)` | `(start_or_None, cfo)` — the plateau start of `schmidl_cox_metric`, read on the stretch of the record whose two half-windows agree best, so a burst fading out elsewhere, which the metric reads above a plateau, does not take the start |
 
 ```python
 start, metric = comms.detect_preamble(received, preamble, threshold=0.4)
@@ -305,7 +328,7 @@ preamble's two identical halves against each other, so it decays over the
 samples wide at half maximum against a one-sample spike. Its top is flat right
 across the cyclic prefix on a clean channel — 33 samples for the 32-sample
 prefix here — and this channel's 22 taps eat most of that. Either way the
-detector is robust to timing error and imprecise about the exact start, 140
+detector is robust to timing error and imprecise about the exact start, 131
 against a true 137; a residual offset inside the cyclic prefix is absorbed by
 the pilot channel estimate downstream.
 
@@ -988,8 +1011,16 @@ a modelled 60 m channel with 15 arrivals within 4 dB of each other over
 through that channel cut to its first k arrivals, for k = 1, 2, 4, 6, 8, 10,
 12 and 15 (measured on the same waveforms).
 
-The receiver is ours to choose, and one choice departs from the reference on
-purpose. When nothing crosses the GO-CFAR threshold, the reference decodes
+The data chips are decoded on soft decisions, by the reference's metric: the
+Viterbi decoder is given each chip's two tone energies, as their difference
+over their sum, where a sliced bit would discard how clearly the chip was
+received. Measured over 200 packets from a known start, that takes
+packet success from 0.31 to 0.75 in white noise at −10 dB in-band SNR, and
+from 0.58 to 0.98 on a two-path channel with the paths half a chip apart at
+0 dB.
+
+The rest of the receiver is ours to choose, and one choice departs from the
+reference on purpose. When nothing crosses the GO-CFAR threshold, the reference decodes
 nothing; uacpy decodes the statistic's best candidate and lets the CRC judge.
 Near the decoding threshold that is the only way a packet is found: at -6 dB
 in-band SNR every correct decode came without a crossing. To see which way a
@@ -998,8 +1029,9 @@ the bits and `crc_ok` it carries `detected` (whether the threshold was
 crossed), the preamble `start`, the `doppler_scale` it compensated and the
 detection `statistic`. On noise alone the candidate is decoded too, and CRC-8
 passes a random frame once in 256. A frame that runs past the end of the
-recording is not decoded, because a cut-off frame scores as zeros and the
-all-zero packet has a valid CRC: its `JanusReception` holds `bits=None` and
+recording is not decoded, nor is one none of whose data chips favours either
+tone (a silent record), because chips without a vote decode to the all-zero
+packet, which has a valid CRC: its `JanusReception` holds `bits=None` and
 `crc_ok=False`, and `janus_receive` returns `None` for the packet. On a buffer
 of noise alone the best candidate often lands there: 6 of 12 white-noise
 records (seeds 0-5 at 2 s and 6 s, 48 kHz) do, the other 6 decode to bits with
@@ -1051,10 +1083,11 @@ matplotlib.
 applied inside, so coded and uncoded curves compare on the same axis without a
 shift; applying `-10·log₁₀(rate)` yourself counts it twice.
 
-**Decoding is hard-decision throughout.** The demodulator slices before the
-Viterbi decoder runs. Expect approximately 2 dB less coding gain on an AWGN
-channel than a soft-decision decoder would deliver (Proakis & Salehi 2008,
-§8.6).
+**`ConvCode` decoding is hard-decision.** In the single-carrier and OFDM
+receivers the demodulator slices before the Viterbi decoder runs. Expect
+approximately 2 dB less coding gain on an AWGN channel than a soft-decision
+decoder would deliver (Proakis & Salehi 2008, §8.6). The JANUS receiver is
+the exception: `janus_demodulate` decodes on each chip's two tone energies.
 
 **`ConvCode.decode` returns the payload plus the block padding unless you pass
 `info_len=`.** The codec holds no per-message state, so a loopback test compares

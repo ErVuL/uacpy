@@ -205,6 +205,7 @@ class TestTheOassReverberationCitationNamesTheRoutineOnOptionRsPath:
         k = next(n for n, ln in enumerate(driver) if 'CALL REVRAN(' in ln)
         assert not any('ICONTU' in ln for ln in driver[k - 5:k])
 
+    @pytest.mark.style
     def test_the_sentence_names_the_capital_letter_and_distinguishes_the_other(self):
         sentence = self._sentence()
         assert 'CCONTU' in sentence and 'ICONTU' in sentence
@@ -218,6 +219,7 @@ class TestTheOassReverberationCitationNamesTheRoutineOnOptionRsPath:
         assert 'log10' not in old.lower()
         assert 'INCLUDE' in old
 
+    @pytest.mark.style
     def test_the_sentence_carries_the_address_and_rejects_both_wrong_ones(self):
         sentence = self._sentence()
         assert 'oassun26.f:853-858' in sentence
@@ -229,6 +231,7 @@ class TestTheOassReverberationCitationNamesTheRoutineOnOptionRsPath:
         assert 'REVINT' in sentence and 'REVRAN' in sentence
         assert 'CFFs' in sentence
 
+    @pytest.mark.style
     def test_the_core_and_model_citations_agree(self):
         # Two homes for one fact; they were allowed to drift once already.
         from uacpy.models.oases import OASS

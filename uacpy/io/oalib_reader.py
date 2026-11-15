@@ -1316,10 +1316,30 @@ def read_ray_file(filepath: Union[str, Path]):
     -------
     :class:`Rays` or :class:`ResultStack`
     """
+    return _ray_file_result(filepath, fan=False, single_beam=False)
+
+
+def _ray_file_result(filepath: Union[str, Path], *, fan: bool,
+                     single_beam: bool):
+    """What :func:`read_ray_file` returns, read knowing what kind of run
+    wrote the file.
+
+    The header counts beams, not rays, and the body is laid out alike for a
+    ray trace and an eigenray search, so a file cut after a whole ray block
+    is a well-formed file of fewer rays. ``fan=True`` says the run was a ray
+    trace (RunType ``'R'``), which writes one block per source depth and
+    beam (``Bellhop/bellhop.f90:265``, ``:288-289``): ``NSz × Nalpha`` of
+    them, or ``NSz`` when ``single_beam`` cut the fan to one beam, and a
+    file holding fewer, or whose last row lacks its newline, raises
+    :class:`~uacpy.core.exceptions.FileFormatError`. ``fan=False`` (an
+    eigenray search, or a file whose run is not known) reads the blocks
+    there are.
+    """
     filepath = path_with_default_suffix(filepath, '.ray')
     require_model_output(filepath, 'read_ray_file')
 
     rays = []
+    n_blocks = 0
     n_sz = 1
     n_alpha = 0
 
@@ -1393,6 +1413,7 @@ def read_ray_file(filepath: Union[str, Path]):
             n_points = int(counts[0])
             n_top_bounces = int(counts[1]) if len(counts) > 1 else 0
             n_bot_bounces = int(counts[2]) if len(counts) > 2 else 0
+            n_blocks += 1
 
             if n_points == 0:
                 continue
@@ -1401,9 +1422,14 @@ def read_ray_file(filepath: Union[str, Path]):
             ray_z = []
 
             for _ in range(n_points):
-                line = f.readline().strip()
-                parts = list(expand_repeat_counts(line.split()))
-                if len(parts) < 2:
+                row = f.readline()
+                parts = list(expand_repeat_counts(row.split()))
+                # An engine ends every record with a newline (formatted
+                # WRITEs, Bellhop/WriteRay.f90:41-46), so in the file of a
+                # run a row without one was cut mid-record, and what is left
+                # of its last number parses as a number. A file from
+                # elsewhere may have lost its last newline to an editor.
+                if len(parts) < 2 or (fan and not row.endswith('\n')):
                     raise FileFormatError(
                         f"read_ray_file: {filepath} declares {n_points} "
                         f"points for the ray at {alpha:g} degrees but ends "
@@ -1428,6 +1454,16 @@ def read_ray_file(filepath: Union[str, Path]):
                     "n_bot_bounces": n_bot_bounces,
                 }
             )
+
+    n_fan = n_sz * (1 if single_beam else n_alpha)
+    if fan and n_blocks < n_fan:
+        raise FileFormatError(
+            f"read_ray_file: {filepath} holds {n_blocks} of the {n_fan} ray "
+            f"blocks a ray trace of {n_sz} source depth(s) and "
+            f"{n_fan // n_sz} beam(s) writes; the file is truncated (the "
+            f"Bellhop run did not finish writing).",
+            remediation="Re-run Bellhop.",
+        )
 
     if n_sz <= 1 or n_alpha == 0 or len(rays) != n_sz * n_alpha:
         # Single source, or EIGENRAYS (which writes a non-deterministic

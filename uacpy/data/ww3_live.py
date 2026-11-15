@@ -18,7 +18,7 @@ from uacpy.core.geo import as_coordinate
 from uacpy.data._geo import checked_offset
 from uacpy.data.sources import SOURCES, DataProvenance
 from uacpy.data._http import (USER_AGENT, erddap_griddap_url, erddap_point,
-                              http_get)
+                              http_get, unanswered_error)
 from uacpy.core.geo import parse_date
 
 __all__ = ['ERDDAP_URL', 'DATASET']
@@ -52,7 +52,7 @@ def _hs_at(point, *, date, timeout=60.0, verbose=False, max_distance_km=None,
     network failure reads differently from a miss.
     """
     lat, lon = as_coordinate(point)
-    outcomes = []
+    outcomes, failures = [], []
     for var in _HS_VARS:
         try:
             body = http_get(_griddap_url(var, date, lat, lon, base_url),
@@ -61,6 +61,7 @@ def _hs_at(point, *, date, timeout=60.0, verbose=False, max_distance_km=None,
                             user_agent=USER_AGENT).decode('utf-8', 'replace')
         except DataFetchError as exc:
             outcomes.append(f"{var}: {exc.message}")  # variable / range miss — next
+            failures.append(exc)
             continue
         node_lat, node_lon, step, hs = erddap_point(body)
         # A wave height cannot be negative: a negative number is a fill or a
@@ -77,9 +78,12 @@ def _hs_at(point, *, date, timeout=60.0, verbose=False, max_distance_km=None,
                 who=who, warn_km=float('inf'), max_distance_km=max_distance_km)
             return float(hs), prov
         outcomes.append(f"{var}: no value at the nearest cell")
-    raise DataFetchError(
+    # A service not reached, or "unavailable", on every variable said
+    # nothing about the point: the error keeps that for the source chains.
+    raise unanswered_error(
         f"WaveWatch III has no wave height at ({lat:.4f}, {lon:.4f}) on "
         f"{parse_date(date)} — {'; '.join(outcomes)}.",
+        failures, len(_HS_VARS),
         remediation="Land or a date outside the served window: use a recent "
                     "date / ocean point, or waves via Copernicus (fetch_waves "
                     "with the copernicusmarine login). A transport failure "

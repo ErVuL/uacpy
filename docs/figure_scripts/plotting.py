@@ -115,7 +115,7 @@ def heatmap_knobs():
 
     fig, axes = plt.subplots(2, 2, figsize=(11.5, 7.4))
     p.plot(env=env, ax=axes[0][0],
-           title='default — fixed 20-120 dB TL scale')
+           title='default — limits fitted to the map')
     p.plot(env=env, ax=axes[0][1], vmin=70.0, vmax=110.0, cmap='viridis',
            title="vmin=70, vmax=110, cmap='viridis'")
     p.plot(env=env, ax=axes[1][0], value='phase',
@@ -168,14 +168,14 @@ def overlays():
     fig.suptitle('A result carries no Environment — overlays are explicit',
                  fontweight='bold', fontsize=12)
     fig.tight_layout()
-    # All three panels are TL on the package's fixed scale and none of them
-    # drew a bar, so the figure had no colour key at all.
+    # None of the three TL panels drew a bar, so the figure had no colour
+    # key at all; the shared bar puts them on one scale.
     shared_colorbar(fig, axes, label='TL (dB)')
     return fig
 
 
 def tl_scale():
-    """Why the TL scale is fixed: the same two fields, two scalings."""
+    """One window against a window per map: the same two fields."""
     env_s, src_s, rcv_s = shallow_water()
     env_d, src_d, rcv_d = deep_water()
     shallow = Bellhop(n_beams=3000).run(env_s, src_s, rcv_s).to_dB()
@@ -185,15 +185,15 @@ def tl_scale():
     for col, (field, env, name) in enumerate(
             [(shallow, env_s, 'Shallow, 200 Hz, 5 km'),
              (deep, env_d, 'Deep (Munk), 50 Hz, 100 km')]):
-        field.plot(env=env, ax=axes[0][col],
-                   title=f'{name} — default scale')
-        lo, hi = np.nanpercentile(field.data, [2.0, 98.0])
-        field.plot(env=env, ax=axes[1][col], vmin=lo, vmax=hi,
-                   title=f'{name} — vmin/vmax per panel')
+        field.plot(env=env, ax=axes[0][col], vmin=20.0, vmax=120.0,
+                   title=f'{name} — one window, vmin=20, vmax=120')
+        field.plot(env=env, ax=axes[1][col],
+                   title=f'{name} — default, fitted to the map')
     for ax in axes.ravel():
         ax.title.set_fontsize(10)
-    fig.suptitle('Top: one fixed 20-120 dB scale, the panels are comparable.  '
-                 'Bottom: per-panel limits hide a ~28 dB level difference.',
+    fig.suptitle('Top: one window (vmin=20, vmax=120), the panels are '
+                 'comparable.  Bottom: the default fits each map and hides a '
+                 '~28 dB level difference.',
                  fontweight='bold', fontsize=12)
     fig.tight_layout()
     return fig

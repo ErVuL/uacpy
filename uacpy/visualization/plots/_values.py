@@ -1,10 +1,10 @@
 """The value a view of a Field draws, and its labels: the views (dB, level,
-magnitude, phase, envelope), their floors and fixed limits, the axis and
-colorbar labels, and the captions of pinned coordinates."""
+magnitude, phase, envelope), their floors and limits, the axis and colorbar
+labels, the captions of pinned coordinates and the title of a loss map."""
 
 from __future__ import annotations
 
-from typing import Tuple
+from typing import Optional, Tuple
 
 import numpy as np
 
@@ -380,13 +380,74 @@ def _no_energy_as_gap(levels_dB) -> np.ndarray:
     return levels
 
 
-# Fixed TL colour scale used everywhere TL is drawn: ``vmin = 20 dB`` →
-# ``vmax = 120 dB``. A fixed scale keeps TL panels directly comparable across
-# models / frequencies / runs. A real loss past it takes the end colour and
-# the colorbar an arrow at that end; a no-energy cell (the 600 dB marker, e.g.
-# a Bellhop cell no beam reached) takes ``style.NO_ENERGY_COLOR``; a NaN cell
-# (outside the modelled domain) renders as the axes background.
-_TL_LIMITS: Tuple[float, float] = (20.0, 120.0)
+#: The percentiles of the levels a loss map draws that its colour limits are
+#: fitted to (uacpy guidance). One cell in a hundred at each end is left to
+#: the end colour: a nearest-range column of a 250-range grid is 0.4 % of
+#: the map and a deep interference null a few cells, so neither sets the
+#: limits, while the loud 2 % a (2, 98) pair cuts is the whole near field of
+#: such a grid. On Bellhop's map of a 100 m Pekeris channel at 200 Hz
+#: (levels 29-103 dB) the pair gives 37-77 dB, on its 5000 m Munk section at
+#: 50 Hz (57-136 dB) 66-109 dB.
+_LOSS_LIMIT_PERCENTILES: Tuple[float, float] = (1.0, 99.0)
+
+#: The multiple (dB) the fitted limits of a loss map are rounded outward to,
+#: so a bar reads 30-80 dB and two maps of like fields land on one window.
+_LOSS_LIMIT_STEP_DB = 10.0
+
+
+def _loss_limits(datasets) -> Tuple[Optional[float], Optional[float]]:
+    """``(lo, hi)``: the colour limits of the loss maps drawing
+    ``datasets``, ``(None, None)`` when none of them holds a level.
+
+    Each map's levels — its finite cells, the no-energy marker
+    (:func:`no_energy_mask`) left out as on every dB view — are spanned by
+    their :data:`_LOSS_LIMIT_PERCENTILES`; the limits are the lowest lower
+    end and the highest upper end of those spans, rounded outward to a
+    multiple of :data:`_LOSS_LIMIT_STEP_DB`. Several maps drawn to be
+    compared therefore share the window that holds each one's own, whatever
+    their grids' sizes. A level past the limits takes the end colour and
+    the colorbar an arrow at that end; a no-energy cell takes
+    ``style.NO_ENERGY_COLOR``; a NaN cell (outside the modelled domain)
+    renders as the axes background."""
+    spans = []
+    for data in datasets:
+        levels = np.asarray(np.ma.filled(np.ma.asarray(data, dtype=float),
+                                         np.nan), dtype=float)
+        levels = levels[np.isfinite(levels) & ~no_energy_mask(levels)]
+        if levels.size:
+            spans.append(np.percentile(levels, _LOSS_LIMIT_PERCENTILES))
+    if not spans:
+        return None, None
+    step = _LOSS_LIMIT_STEP_DB
+    lo = float(np.floor(min(span[0] for span in spans) / step) * step)
+    hi = float(np.ceil(max(span[1] for span in spans) / step) * step)
+    if hi <= lo:                    # one level, on a multiple of the step
+        hi = lo + step
+    return lo, hi
+
+
+def _loss_limits_beside(vmin, vmax, datasets):
+    """``(vmin, vmax)`` of loss maps drawing ``datasets``: the caller's
+    limit at each end given, the fitted one (:func:`_loss_limits`) at each
+    end left ``None``.
+
+    The caller's limit is the end of the scale it was given as, and the
+    free end lies one step of :data:`_LOSS_LIMIT_STEP_DB` beyond it at
+    least. Where the levels would fit the free end closer, or on the wrong
+    side — ``vmin=90`` on a map of 33-77 dB fits an upper limit of 80, and
+    ``vmin=79.5`` would leave half a decibel of scale — it is put on the
+    first multiple of the step that far out instead (90-100 dB, 79.5-90
+    dB), so the scale is never drawn reversed, nor as a sliver. A free end
+    with nothing to fit and no limit beside it stays ``None``."""
+    lo, hi = _loss_limits(datasets)
+    step = _LOSS_LIMIT_STEP_DB
+    if vmin is None and vmax is not None and (lo is None
+                                              or lo > vmax - step):
+        lo = float(np.floor((vmax - step) / step) * step)
+    if vmax is None and vmin is not None and (hi is None
+                                              or hi < vmin + step):
+        hi = float(np.ceil((vmin + step) / step) * step)
+    return (lo if vmin is None else vmin, hi if vmax is None else vmax)
 
 
 # Which kinds are losses is asked of ``quantities.is_loss``, never restated
@@ -415,23 +476,81 @@ def _is_loss_view(field: Field, value: str) -> bool:
             and not _is_source_spectrum_product(field))
 
 
-def _coordinate_caption(name: str, value) -> str:
-    """``'Source depth = 20 m'``: one coordinate value named and in the unit
-    its axis is drawn in — a range in km, a frequency of 1 kHz or more in
-    kHz."""
-    label, unit = _AXIS_LABELS.get(name, (name, ''))
+def _three_figures(value: float) -> str:
+    """``value`` to three significant figures as a plain number: 47.37 is
+    ``'47.4'``, and a value that ``%.3g`` would print with an exponent
+    (999.6, a source at 1000 m: ``1e+03``) reads to the unit instead."""
+    text = f"{value:.3g}"
+    return f"{value:.0f}" if 'e+' in text else text
+
+
+def _coordinate_value(name: str, value) -> str:
+    """``'20 m'``: one value of the coordinate ``name`` in the unit its axis
+    is drawn in — a range in km, a frequency of 1 kHz or more in kHz."""
+    unit = _AXIS_LABELS.get(name, (name, ''))[1]
     value = float(value)
     if name == 'range':
         # Range axes are drawn in km everywhere (see _coord_axis), so a
         # range value reads in km too.
-        return f"{label} = {m_to_km(value):.3g} km"
+        return f"{_three_figures(m_to_km(value))} km"
     if unit == 'Hz' and abs(value) >= 1000:
-        return f"{label} = {value / 1000.0:.2f} kHz"
-    return f"{label} = {value:.3g} {unit}".strip()
+        return f"{value / 1000.0:.2f} kHz"
+    return f"{_three_figures(value)} {unit}".strip()
+
+
+def _coordinate_caption(name: str, value) -> str:
+    """``'Source depth = 20 m'``: one coordinate value named
+    (:func:`_coordinate_value`)."""
+    label = _AXIS_LABELS.get(name, (name, ''))[0]
+    return f"{label} = {_coordinate_value(name, value)}"
 
 
 #: Kinds of band-collapsed map that span their band rather than average it.
 _BAND_SPANNING_KINDS = ('sound_exposure', 'peak_pressure')
+
+
+def _band_span(band) -> str:
+    """``'150-250 Hz'``: the two edges of a frequency band, in kHz from
+    1 kHz."""
+    lo, hi = float(band[0]), float(band[1])
+    scale, tag = ((1000.0, 'kHz') if max(abs(lo), abs(hi)) >= 1000.0
+                  else (1.0, 'Hz'))
+    return f"{lo / scale:.3g}-{hi / scale:.3g} {tag}"
+
+
+def _loss_map_title(field: Field) -> str:
+    """The title a loss map takes when the caller gives none: what it is a
+    map of, from what the field carries, ``'200 Hz · source 25 m'``.
+
+    The frequency is the one drawn: the field's own when it has one, the
+    band a band-collapsed map averages (``'150-250 Hz average'``), none
+    when frequency is an axis of the map. The source is its depth, the
+    count of a superposed total (``'3 sources'``), none when source depth
+    is an axis. Every other pinned coordinate follows as
+    :func:`_pinned_subtitle` captions it (``'Depth = 50 m'``). A part the
+    field does not carry is left out; ``''`` when it carries none."""
+    parts = []
+    band = field.band
+    if 'frequency' not in field.coords:
+        frequencies = np.atleast_1d(
+            field.frequencies if field.frequencies is not None else [])
+        if band is not None and len(band) == 2:
+            parts.append(f"{_band_span(band)} average")
+        elif len(frequencies) == 1:
+            parts.append(_coordinate_value('frequency', frequencies[0]))
+    if 'source_depth' not in field.coords:
+        depths = np.atleast_1d(field.source_depths)
+        superposed = field.superposed_sources
+        if superposed is not None and len(superposed['depths']) > 1:
+            # A superposed total (:func:`_is_multi_source_total`).
+            parts.append(f"{len(superposed['depths'])} sources")
+        elif len(depths) == 1:
+            parts.append(
+                f"source {_coordinate_value('source_depth', depths[0])}")
+    parts += [_coordinate_caption(name, v)
+              for name, v in field.pinned.items()
+              if name not in ('frequency', 'source_depth')]
+    return " · ".join(parts)
 
 
 def _pinned_subtitle(field: Field) -> str:
@@ -451,10 +570,7 @@ def _pinned_subtitle(field: Field) -> str:
     for name, v in field.pinned.items():
         if name == 'frequency' and band is not None and len(band) == 2:
             label, _unit = _AXIS_LABELS.get(name, (name, ''))
-            lo, hi = float(band[0]), float(band[1])
-            scale, tag = ((1000.0, 'kHz') if max(abs(lo), abs(hi)) >= 1000.0
-                          else (1.0, 'Hz'))
-            span = f"{lo / scale:.3g}-{hi / scale:.3g} {tag}"
+            span = _band_span(band)
             if field.kind in _BAND_SPANNING_KINDS:
                 parts.append(f"{label} band {span}")
                 if getattr(field, 'weighting', None):

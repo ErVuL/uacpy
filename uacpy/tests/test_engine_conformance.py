@@ -81,25 +81,34 @@ def _numeric_knobs():
 _NUMERIC_KNOBS = _numeric_knobs()
 
 
-@pytest.mark.parametrize('value, what', [
-    (True, 'a number, not a bool'), (np.array(True), 'a number, not a bool'),
-    ('5', 'a number, not text'),
-    (np.complex128(5.0), 'a real number, not complex'),
-    (5.0 + 0j, 'a real number, not complex')],
+@pytest.mark.parametrize(
+    'value', [True, np.array(True), '5', np.complex128(5.0), 5.0 + 0j],
     ids=['bool', '0-d bool', 'text', 'numpy complex', 'complex'])
 @pytest.mark.parametrize('key, knob', _NUMERIC_KNOBS,
                          ids=[f'{k}-{n}' for k, n in _NUMERIC_KNOBS])
 def test_every_numeric_knob_refuses_what_is_not_one_real_number(key, knob,
-                                                                value, what):
+                                                                value):
     """Each numeric knob is read by the package's one rule before the
     engine's constructor runs, so before any cast of its own: read as a
     number, a bool would be 1, text what it spells, a complex value its
     real part."""
     entry = ENGINES[key]
     cls = entry.load()
-    with pytest.raises(uacpy.ConfigurationError,
-                       match=rf"^{cls.__name__}: {knob} must be {what}"):
+    with pytest.raises(uacpy.ConfigurationError) as excinfo:
         cls(**{**dict(entry.example_kwargs), knob: value})
+    assert excinfo.value.code == 'value.not_a_number'
+    assert excinfo.value.parameter == knob
+
+
+@pytest.mark.parametrize('value, what', [
+    (True, 'a number, not a bool'), ('5', 'a number, not text'),
+    (5.0 + 0j, 'a real number, not complex')])
+def test_a_numeric_knob_refusal_says_the_engine_the_knob_and_the_kind(value,
+                                                                      what):
+    from uacpy.models._knobs import read_numeric_knob
+    with pytest.raises(uacpy.ConfigurationError,
+                       match=rf"^RAM: dz must be {what}"):
+        read_numeric_knob('RAM', 'dz', value)
 
 
 @pytest.mark.parametrize('value, whole, real', [
@@ -130,10 +139,10 @@ def test_an_unset_numeric_knob_is_read_by_the_one_rule(cls_name, knob):
     entry = next(e for e in ENGINES.values() if e.class_name == cls_name)
     cls = entry.load()
     assert inspect.signature(cls.__init__).parameters[knob].default is None
-    with pytest.raises(uacpy.ConfigurationError,
-                       match=rf"^{cls_name}: {knob} must be a number, not a "
-                             rf"bool"):
+    with pytest.raises(uacpy.ConfigurationError) as excinfo:
         cls(**{**dict(entry.example_kwargs), knob: True})
+    assert excinfo.value.code == 'value.not_a_number'
+    assert excinfo.value.parameter == knob
 
 
 @pytest.mark.parametrize('key, knob', [
@@ -345,7 +354,9 @@ def test_an_installed_engine_runs_the_binary_in_the_package_bin_dir(key):
     sources, ``PATH``)."""
     exe = Path(_engine(key)._exe)
     if not any(_package_bin_dir().rglob(exe.name)):
-        pytest.skip(f"{exe.name} is not installed in uacpy/bin")
+        # Found further down the search, so uacpy/bin lacks it.
+        from uacpy.tests.conftest import skip_missing_binary
+        skip_missing_binary(exe.name)
     assert Path(os.path.realpath(exe.parent)).is_relative_to(
         _package_bin_dir()), exe
 
@@ -1252,12 +1263,13 @@ class TestAKnobAssignedAfterConstructionIsChecked:
     assigned (lead's finding 2026-09-28)."""
 
     @pytest.mark.parametrize('key', _KEYS)
-    def test_a_misspelt_knob_is_refused_with_the_closest_name(self, key):
+    def test_a_misspelt_knob_is_refused(self, key):
         from uacpy.core.exceptions import ConfigurationError
         model = _engine(key)
-        with pytest.raises(ConfigurationError,
-                           match="no knob 'verbos'.*Did you mean 'verbose'"):
+        with pytest.raises(ConfigurationError) as excinfo:
             model.verbos = False
+        assert excinfo.value.code == 'knob.unknown'
+        assert excinfo.value.parameter == 'verbos'
         assert 'verbos' not in vars(model)
 
     @pytest.mark.parametrize('key', _KEYS)
@@ -1266,12 +1278,12 @@ class TestAKnobAssignedAfterConstructionIsChecked:
         model.verbose = True
         assert model.verbose is True
 
-    def test_kraken_c_high_misspelt_is_refused(self):
+    def test_the_refusal_names_the_closest_knob(self):
         from uacpy.core.exceptions import ConfigurationError
         from uacpy.models import Kraken
         k = Kraken()
         with pytest.raises(ConfigurationError,
-                           match="Did you mean 'c_high'"):
+                           match="no knob 'c_hig'.*Did you mean 'c_high'"):
             k.c_hig = 5
         k.c_high = 1600.0
         assert k.c_high == 1600.0
@@ -1286,8 +1298,10 @@ class TestAKnobAssignedAfterConstructionIsChecked:
         from uacpy.core.exceptions import ConfigurationError
         from uacpy.models import Kraken
         clone = Kraken(c_high=1600.0).copy()
-        with pytest.raises(ConfigurationError, match='c_high'):
+        with pytest.raises(ConfigurationError) as excinfo:
             clone.c_hig = 5
+        assert excinfo.value.code == 'knob.unknown'
+        assert excinfo.value.parameter == 'c_hig'
 
 
 @pytest.mark.parametrize('pinned', [None, 'spline'])

@@ -43,8 +43,10 @@ def symbol_sync(samples, sps, loop_bw=0.005, damping=1.0, start=0):
     Commun. COM-34(5), 423-429, 1986) drives a PI loop filter that
     steers a linear interpolator. The integer stride is pinned at ``sps`` (only
     the fractional delay is adjusted, with anti-windup clamps), which avoids the
-    half-rate false lock that a free-running accumulator falls into. Returns the
-    symbol-rate complex output.
+    half-rate false lock that a free-running accumulator falls into. The
+    detector's mid-symbol sample is read half a symbol before the on-time
+    one, between two samples when ``sps`` is odd. Returns the symbol-rate
+    complex output.
 
     Parameters
     ----------
@@ -81,6 +83,15 @@ def symbol_sync(samples, sps, loop_bw=0.005, damping=1.0, start=0):
     when the loop starts exactly on the symbol grid — and it scales as a
     fraction of a symbol (~0.013-0.016 symbol at ``sps`` 4 and 16).
     """
+    return _symbol_sync(samples, sps, loop_bw, damping, start, None)
+
+
+def _symbol_sync(samples, sps, loop_bw, damping, start, stop):
+    """:func:`symbol_sync` over the stretch of ``samples`` from ``start`` up
+    to ``stop`` (``None``: the record's end): the symbols whose on-time
+    sample index lies in it. The detector's error is normalised by the mean
+    power of the WHOLE record whatever the stretch, so a loop run over the
+    stretch ahead of a frame has the gain of one run over all of it."""
     x = np.asarray(samples, dtype=complex).ravel()
     sps = _require_integer_sps("symbol_sync", sps)
     if sps < 2:
@@ -129,9 +140,18 @@ def symbol_sync(samples, sps, loop_bw=0.005, damping=1.0, start=0):
     vi = 0.0          # loop-filter integrator
     prev_on = 0j
     out = []
-    while idx < x.size - 2:
+    end = x.size - 2 if stop is None else min(int(stop), x.size - 2)
+    while idx < end:
         y_on = _interp(x, idx + mu)
-        y_mid = _interp(x, idx - sps // 2 + mu)
+        # Half a symbol back, which is a half-sample position when sps is
+        # odd: the interpolator reads it there. Read at the whole sample
+        # sps // 2 back instead, the two symbols either side weigh
+        # unequally in it and the detector's mean error gains a constant
+        # (0.42 at sps = 3 for a raised cosine of roll-off 0.25) larger than
+        # its timing-dependent part, so the loop has no rest point and
+        # slips symbols: measured over a 2064-symbol frame, 54 at sps = 3,
+        # 32 at 5, 20 at 7.
+        y_mid = _interp(x, idx - sps / 2 + mu)
         # Gardner TED (negative feedback for the positive-slope zero crossing)
         diff = y_on - prev_on
         e = -(diff.real * y_mid.real + diff.imag * y_mid.imag) / power
@@ -269,6 +289,56 @@ def detect_preamble(received, preamble, threshold=PREAMBLE_THRESHOLD):
     metric = matched_filter_metric(received, preamble)
     k = int(np.argmax(metric))
     return (k if metric[k] >= threshold else None), metric
+
+
+def _preamble_sample_start(samples, preamble, sps):
+    """Sample index in ``samples`` of the first symbol of the earliest frame
+    whose ``preamble`` is found there, or ``None`` when none is.
+
+    ``samples`` is matched-filtered baseband at ``sps`` samples per symbol,
+    where symbol ``n`` of a frame whose first symbol sits at sample ``k`` is
+    ``samples[k + n*sps]``. Each of the ``sps`` sampling phases is one
+    symbol-rate record, scored against the preamble with
+    :func:`matched_filter_metric`. That is the correlation of the unfiltered
+    baseband with the pulse-shaped preamble, read at sample resolution and
+    normalised by the energy at the candidate symbol instants, so a peak
+    names the sampling phase as well as the frame start: a frame arriving
+    half a symbol off the record's own grid scores highest on the phase
+    half a symbol along.
+
+    The frame is where the score first reaches :data:`PREAMBLE_THRESHOLD`,
+    at its largest value within the symbol that follows (the alignments a
+    few samples either side of the true one score nearly as well). Below
+    that score the best of the alignments is not evidence of a frame: a
+    record of noise offers ``sps`` times as many as its symbol-rate record
+    does, and a receiver that read the record on the best of them would
+    find a preamble in noise more often than :data:`PREAMBLE_THRESHOLD`
+    documents. Measured on 2000 noise records of 370 symbols at
+    ``sps = 8``: the best alignment scores 0.4 or more in 1.9 % of them,
+    where the record's own grid does in 0.4 %; none reaches 0.5 (largest
+    0.46), nor in 300 records of 3000 symbols (0.47).
+
+    The EARLIEST such alignment, not the strongest and not each one: a
+    later alignment that scores as well is another frame or an echo of this
+    one, and an echo can be the stronger arrival, so nothing in the score
+    tells them apart.
+    """
+    r = np.asarray(samples, dtype=complex)
+    p = np.asarray(preamble, dtype=complex)
+    if p.size == 0:
+        return None
+    score = np.zeros(r.size)
+    for phase in range(sps):
+        grid = r[phase::sps]
+        if grid.size < p.size:
+            break
+        metric = matched_filter_metric(grid, p)
+        score[phase:phase + metric.size * sps:sps] = metric
+    found = np.flatnonzero(score >= PREAMBLE_THRESHOLD)
+    if found.size == 0:
+        return None
+    first = int(found[0])
+    return first + int(np.argmax(score[first:first + sps]))
 
 
 def detect_frames(received, preamble, threshold=PREAMBLE_THRESHOLD,

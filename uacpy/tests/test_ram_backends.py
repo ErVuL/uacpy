@@ -4672,9 +4672,10 @@ class TestDiscardedDepthStepDoesNotWarn:
 
 
 @pytest.mark.requires_binary  # constructs RAM (resolves its binary)
-class TestShortCollinsOutputIsAudible:
-    """A Collins march that ends before the farthest receiver used to return a
-    partly-NaN Field with no exception and no warning.
+class TestShortCollinsOutputIsRefused:
+    """A Collins output grid holding fewer range records than the deck's
+    march writes is a truncated file, and the run raises instead of returning
+    a Field from it.
 
     ``_read_lz_records`` stops before a partial trailing record, so a short
     ``tl.grid`` decodes as a SHORTER RANGE AXIS, and
@@ -4682,12 +4683,14 @@ class TestShortCollinsOutputIsAudible:
     5 km ramgeo run truncated to 30% of its bytes: 80% of the Field NaN, and
     ``np.nanmean(-TL)`` reading 52.68 dB against 58.18 dB true — a plausible
     number 5.5 dB out. A non-zero exit already raises before the read, so the
-    silence needs short output AND exit 0; truncation is one way there, a
-    binary that ends its march early is another.
+    short Field needs short output AND exit 0; truncation is one way there, a
+    binary that ends its march early is another. The run knows the record
+    count its deck's ``rmax``, ``dr`` and ``ndr`` march writes
+    (``collins_output_records``) and hands it to the parsers.
 
-    The companion case is the two output files decoding to DIFFERENT lengths,
-    which used to surface as ``operands could not be broadcast together with
-    shapes (51,74) (51,137)`` — naming neither file.
+    The companion case is the two output files decoding to DIFFERENT shapes,
+    which would otherwise surface as ``operands could not be broadcast
+    together with shapes (51,250) (51,300)`` — naming neither file.
     """
 
     DR, DZ = 20.0, 2.0
@@ -4709,11 +4712,13 @@ class TestShortCollinsOutputIsAudible:
             out += framed(np.full(lz, fill, dtype=dtype).tobytes())
         return out
 
-    def _run(self, tmp_path, monkeypatch, n_tl, n_pcomplex):
+    def _run(self, tmp_path, monkeypatch, n_tl, n_pcomplex, single=False):
         """Run ramgeo with the binary replaced by a writer of synthetic output
-        grids ``n_tl`` and ``n_pcomplex`` range records long."""
-        tl_bytes = self._output_bytes(n_tl, 'f8', 60.0)
-        pc_bytes = self._output_bytes(n_pcomplex, 'c16', 1e-3 + 0j)
+        grids ``n_tl`` and ``n_pcomplex`` range records long, in the single
+        precision of a stock build when ``single``."""
+        tl_bytes = self._output_bytes(n_tl, 'f4' if single else 'f8', 60.0)
+        pc_bytes = self._output_bytes(n_pcomplex, 'c8' if single else 'c16',
+                                      1e-3 + 0j)
 
         def fake_run(model_self, cmd, cwd, **kwargs):
             Path(cwd, 'tl.grid').write_bytes(tl_bytes)
@@ -4728,31 +4733,146 @@ class TestShortCollinsOutputIsAudible:
                             Source(depths=50.0, frequencies=50.0), self.RCV)
         return field, [str(w.message) for w in caught]
 
-    def test_full_length_output_is_quiet_and_finite(self, tmp_path,
-                                                    monkeypatch):
-        field, messages = self._run(tmp_path, monkeypatch,
-                                    self.FULL_RECORDS, self.FULL_RECORDS)
-        assert np.isfinite(np.asarray(field.dB)).all()
-        assert not [m for m in messages if 'output grid stops' in m], messages
+    def test_the_run_expects_the_records_its_march_writes(self):
+        """``outpt`` runs at ``r = dr, 2·dr, …`` up to the first ``r >= rmax``
+        and writes every ``ndr``-th call."""
+        from uacpy.models.ram._collins import (collins_output_records,
+                                               collins_output_stride)
+        ndr, rmax_march = collins_output_stride(self.DR, 5000.0,
+                                                self.RCV.ranges)
+        assert collins_output_records(rmax_march, self.DR, ndr) == (
+            self.FULL_RECORDS)
+        assert collins_output_records(2999.25, 1.5, 2) == 1000
+        assert collins_output_records(1.5 * self.DR, self.DR, 1) == 2
 
-    def test_short_output_warns_naming_both_ranges(self, tmp_path,
-                                                   monkeypatch):
+    @pytest.mark.parametrize('dr, max_range, ranges', [
+        (7.3, 3.0, [3.0]), (7.3, 7.3, [7.3]), (5.0, 4.0, [0.0, 4.0])])
+    def test_the_march_takes_two_steps_at_least(self, dr, max_range, ranges):
+        """A farthest receiver within one range step asks for one step, and
+        the binaries take two whatever ``rmax`` says, reading the next
+        profile at ``2·rmax``: an ``rmax`` half a step short of the first
+        one put that read at ``r = dr``, past the end of the deck ("Read
+        past ENDFILE"). The deck asks for the two steps."""
+        from uacpy.models.ram._collins import (collins_output_records,
+                                               collins_output_stride)
+        ndr, rmax_march = collins_output_stride(dr, max_range, ranges)
+        assert (ndr, rmax_march) == (1, 1.5 * dr)
+        assert collins_output_records(rmax_march, dr, ndr) == 2
+
+    def test_full_length_output_is_finite(self, tmp_path, monkeypatch):
+        field, _ = self._run(tmp_path, monkeypatch,
+                             self.FULL_RECORDS, self.FULL_RECORDS)
+        assert np.isfinite(np.asarray(field.dB)).all()
+
+    @pytest.mark.parametrize('n_tl, n_pcomplex, short_file', [
+        (125, 125, 'tl.grid'), (249, 250, 'tl.grid'),
+        (250, 249, 'pcomplex.bin')])
+    def test_short_output_is_refused_naming_the_file_and_both_counts(
+            self, tmp_path, monkeypatch, n_tl, n_pcomplex, short_file):
+        held = min(n_tl, n_pcomplex)
+        with pytest.raises(
+                FileFormatError,
+                match=f'{held} of the {self.FULL_RECORDS} range records'
+        ) as excinfo:
+            self._run(tmp_path, monkeypatch, n_tl, n_pcomplex)
+        assert short_file in str(excinfo.value)
+
+    def test_a_single_precision_output_one_record_short_warns_and_reads(
+            self, tmp_path, monkeypatch):
+        """The record count is exact in double precision only: a stock
+        build's march can end a record early, so its short grid is read,
+        the receivers beyond it NaN, with a warning naming both ranges."""
         field, messages = self._run(tmp_path, monkeypatch,
-                                    self.FULL_RECORDS // 2, self.FULL_RECORDS // 2)
+                                    self.FULL_RECORDS - 1,
+                                    self.FULL_RECORDS - 1, single=True)
         short = [m for m in messages if 'output grid stops' in m]
         assert short, messages
-        assert '2500.0 m' in short[0] and '5000.0 m' in short[0], short[0]
-        assert not np.isfinite(np.asarray(field.dB)).all(), (
-            "the truncated march should still NaN-fill beyond its grid")
+        assert '4980.0 m' in short[0] and '5000.0 m' in short[0], short[0]
+        values = np.asarray(field.dB)
+        assert np.isnan(values[:, -1]).all()
+        assert np.isfinite(values[:, :-1]).all()
 
     def test_mismatched_grid_lengths_raise_naming_both_files(
             self, tmp_path, monkeypatch):
         with pytest.raises(FileFormatError,
                            match='decodes to a .* grid but') as excinfo:
-            self._run(tmp_path, monkeypatch, 74, 137)
+            self._run(tmp_path, monkeypatch, 250, 300)
         message = str(excinfo.value)
         assert 'tl.grid' in message and 'pcomplex.bin' in message, message
-        assert '(51, 74)' in message and '(51, 137)' in message, message
+        assert '(51, 250)' in message and '(51, 300)' in message, message
+
+
+@pytest.mark.requires_binary
+class TestTheCollinsMarchWritesTheRecordsTheRunExpects:
+    """``collins_output_records`` is the count the readers hold a run's
+    grids to, so it has to be the count the binaries write: measured here
+    on each backend, from the ``rmax``, ``dr`` and ``ndr`` its deck holds,
+    over grids with a range step that does not divide the range, an output
+    stride above one, a receiver within one step, and a sloping seafloor."""
+
+    SRC = Source(depths=50.0, frequencies=60.0)
+    GRIDS = [
+        (dict(), [300.0, 3000.0]),
+        (dict(dr=7.3), [1234.5]),
+        (dict(dr=1.3), [777.7, 4001.3]),
+        (dict(dr=0.7), [900.0, 6000.0]),
+        (dict(dr=7.3), [3.0]),
+    ]
+
+    @staticmethod
+    def _env(backend, sloping=False):
+        bathymetry = ([(0.0, 100.0), (1500.0, 140.0), (4000.0, 80.0),
+                       (7000.0, 120.0)] if sloping else 100.0)
+        if backend == 'rams':
+            return Environment(name='t', bathymetry=bathymetry, ssp=1500.0,
+                               bottom=_elastic_bottom())
+        return Environment(
+            name='t', bathymetry=bathymetry, ssp=1500.0,
+            bottom=_fluid_bottom(),
+            altimetry=_rough_altimetry() if backend == 'ramsurf' else None)
+
+    @staticmethod
+    def _records_expected_and_written(work_dir):
+        """``(ndr, expected, in tl.grid, in pcomplex.bin)`` of the run that
+        left ``work_dir``."""
+        from uacpy.io._parsers import _read_lz_records
+        from uacpy.models.ram._collins import collins_output_records
+        (deck,) = Path(work_dir).glob('*.in')
+        rmax, dr, ndr = deck.read_text().splitlines()[2].split()[:3]
+        expected = collins_output_records(float(rmax), float(dr), int(ndr))
+        written = [
+            _read_lz_records(Path(work_dir) / name, dtype=dtype)[1].shape[1]
+            for name, dtype in (('tl.grid', 'f8'), ('pcomplex.bin', 'c16'))]
+        return (int(ndr), expected, *written)
+
+    @pytest.mark.parametrize('backend', ['ramgeo', 'rams', 'ramsurf'])
+    def test_every_grid_holds_the_count(self, backend, tmp_path):
+        strides = set()
+        for i, (knobs, ranges) in enumerate(self.GRIDS):
+            work_dir = tmp_path / f'grid{i}'
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                RAM(verbose=False, backend=backend, work_dir=str(work_dir),
+                    cleanup=False, **knobs).run(
+                        self._env(backend), self.SRC,
+                        Receiver(depths=[30.0, 50.0], ranges=ranges))
+            ndr, expected, in_tl, in_pcomplex = (
+                self._records_expected_and_written(work_dir))
+            assert in_tl == in_pcomplex == expected, (knobs, ranges, ndr)
+            strides.add(ndr)
+        assert max(strides) > 1, strides
+
+    @pytest.mark.parametrize('backend', ['ramgeo', 'rams', 'ramsurf'])
+    def test_a_sloping_seafloor_holds_the_count(self, backend, tmp_path):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            RAM(verbose=False, backend=backend, work_dir=str(tmp_path),
+                cleanup=False, dr=3.7).run(
+                    self._env(backend, sloping=True), self.SRC,
+                    Receiver(depths=[30.0, 50.0], ranges=[777.7, 5123.4]))
+        _, expected, in_tl, in_pcomplex = (
+            self._records_expected_and_written(tmp_path))
+        assert in_tl == in_pcomplex == expected
 
 
 class TestWriteSspFileAcceptsListInput:
@@ -5350,6 +5470,7 @@ class TestRamsCarrierStatements:
             "march bakes it in")
         assert 'bakes the carrier' in block
 
+    @pytest.mark.style
     def test_pcomplex_reader_docstring_states_the_per_backend_carrier(self):
         from uacpy.io.ramsurf_reader import read_pcomplex_grid
         doc = read_pcomplex_grid.__doc__

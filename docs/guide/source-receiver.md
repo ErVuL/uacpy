@@ -640,10 +640,10 @@ domain it discretised. There is no answer to hand back, so it raises:
 
 ```python
 >>> Bellhop().run(env, uacpy.Source(depths=150.0, frequencies=200.0), receiver)
-InvalidDepthError: Source depth (150 m) exceeds resolvable depth (100 m), the deepest point the model's domain reaches: the seafloor, or the bottom of the modelled sediment for a solver that computes the field in the sediment
+InvalidDepthError: Source depth (150 m) exceeds resolvable depth (100 m), the deepest point the model's domain reaches: the seafloor, or the bottom of the modelled sediment for a solver that computes the field in the sediment.
 
 How to fix:
-Set source depth to ≤ 100 m
+Set source depth to ≤ 100 m, or check env.bathymetry (depths in metres). The seafloor of this environment is 100 m deep.
 ```
 
 "Resolvable depth" rather than "water depth" because the two differ:

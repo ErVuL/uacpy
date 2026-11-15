@@ -604,6 +604,7 @@ class TestTheTwoAbsorptionRoutesDivergeByTheDocumentedAmount:
         assert 100.0 * (python - deck) / deck == pytest.approx(expected,
                                                                abs=0.01)
 
+    @pytest.mark.style
     def test_with_attenuation_warns_the_reader_that_the_routes_differ(self):
         from uacpy.core.results.modes import Modes
         doc = ' '.join(Modes.with_attenuation.__doc__.split())
@@ -611,6 +612,7 @@ class TestTheTwoAbsorptionRoutesDivergeByTheDocumentedAmount:
         assert 'AttenMod.f90:73' in doc
         assert '±3.3 %' in doc
 
+    @pytest.mark.style
     def test_the_absorption_classes_state_where_the_routes_meet(self):
         from uacpy.core.absorption import ConstantAbsorption
         fg_doc = ' '.join(FrancoisGarrison.__doc__.split())

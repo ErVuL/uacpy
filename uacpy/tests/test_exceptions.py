@@ -399,6 +399,66 @@ def test_every_exception_pickle_roundtrips_with_its_state(exc):
     assert back.__dict__ == exc.__dict__
 
 
+class TestAMissingExecutableNamesARemedyThatFitsIt:
+    """A path that names no file is checked, not put on PATH; a bare name
+    is installed, or its directory put on PATH; a file that will not run is
+    replaced."""
+
+    def test_a_path_no_keyword_gave_gets_the_install_remedy_alone(self):
+        """A path uacpy resolved itself (a build removed before the launch)
+        names no keyword to check or to leave unset."""
+        error = ExecutableNotFoundError('Bellhop', '/nonexistent/bellhop.exe')
+        assert 'PATH' not in str(error)
+        assert 'executable=' not in str(error)
+        assert 'install.sh' in error.remediation
+
+    def test_a_binary_gone_before_its_launch_names_no_keyword(self, tmp_path):
+        from uacpy.models._launch import run_subprocess
+        with pytest.raises(ExecutableNotFoundError,
+                           match='not found') as info:
+            run_subprocess('Stub', [str(tmp_path / 'gone.exe')],
+                           cwd=tmp_path, timeout=5, verbose=False)
+        assert 'executable=' not in str(info.value)
+        assert 'install.sh' in info.value.remediation
+
+    def test_a_path_the_caller_gave_names_its_keyword(self, tmp_path):
+        import uacpy
+        with pytest.raises(ExecutableNotFoundError,
+                           match='not found') as info:
+            uacpy.Bellhop(executable=tmp_path / 'absent')
+        remedy = info.value.remediation
+        assert 'given as executable=' in remedy
+        assert 'PATH' not in remedy and 'install.sh' in remedy
+
+    @pytest.mark.requires_binary
+    def test_the_keyword_named_is_the_one_that_gave_the_path(self, tmp_path):
+        """Kraken's field binary has a knob of its own."""
+        import numpy as np
+        import uacpy
+        model = uacpy.Kraken(field_executable=tmp_path / 'field.exe',
+                             verbose=False)
+        with pytest.raises(ExecutableNotFoundError,
+                           match='not found') as info:
+            model.run(uacpy.Environment(bathymetry=100.0, ssp=1500.0),
+                      uacpy.Source(depths=50.0, frequencies=50.0),
+                      uacpy.Receiver(depths=np.array([50.0]),
+                                     ranges=np.array([1000.0])))
+        assert 'given as field_executable=' in info.value.remediation
+
+    def test_a_bare_name_is_installed_or_its_directory_put_on_the_path(self):
+        error = ExecutableNotFoundError('Kraken', 'kraken.exe', ['/a/bin'])
+        assert 'install.sh' in error.remediation
+        assert 'PATH' in error.remediation
+        assert 'kraken.exe to your PATH' not in error.remediation
+        assert '/a/bin' in error.remediation
+
+    def test_a_file_that_will_not_run_is_replaced(self):
+        error = ExecutableNotFoundError('Kraken', '/x/kraken.exe',
+                                        reason='Permission denied')
+        assert 'PATH' not in str(error)
+        assert 'install.sh' in error.remediation
+
+
 @pytest.mark.parametrize('return_code, head', [
     (0, 'Kraken exited with code 0 but its output is unusable'),
     (1, 'Kraken execution failed (exit code: 1)'),
@@ -926,6 +986,7 @@ class TestModelCapabilityLimitsNeedingAnInstance:
         assert 'Kraken' in exc.value.remediation
 
 
+@pytest.mark.style
 def test_data_fetch_error_docstring_covers_local_reads():
     doc = inspect.getdoc(DataFetchError).lower()
     assert 'data layer' in doc
@@ -977,6 +1038,7 @@ def test_unknown_altimetry_collapse_raises_when_the_private_dict_is_mutated():
         model._project_environment(env)
 
 
+@pytest.mark.style
 def test_the_unreachable_altimetry_branch_is_marked_defensive():
     """Without the comment the next reader finds an uncovered raise with no
     way to trigger it and deletes it — the branch is what makes adding a

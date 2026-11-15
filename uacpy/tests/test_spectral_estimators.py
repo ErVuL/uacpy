@@ -2128,6 +2128,7 @@ class TestTheLevelOfAnEstimate:
         finally:
             plt.close(fig)
 
+    @pytest.mark.style
     def test_the_method_wraps_the_array_function(self):
         import inspect
         from uacpy.acoustic_signal import SpectralEstimate

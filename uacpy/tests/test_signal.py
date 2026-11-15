@@ -1402,13 +1402,13 @@ class TestNyquistGuardsSplitGeneratorsFromAnalysers:
         fs = self.FS
         require_below_nyquist(fs / 2 - 1e-9, fs, 'probe', 'f', 'it aliases')
         require_at_most_nyquist(fs / 2, fs, 'probe', 'f', 'it aliases')
-        with pytest.raises(ConfigurationError,
-                           match='is at or above the Nyquist frequency'):
+        with pytest.raises(ConfigurationError) as strict:
             require_below_nyquist(fs / 2, fs, 'probe', 'f', 'it aliases')
-        with pytest.raises(ConfigurationError,
-                           match='is above the Nyquist frequency'):
+        assert strict.value.code == 'frequency.above_nyquist'
+        with pytest.raises(ConfigurationError) as inclusive:
             require_at_most_nyquist(fs / 2 + 1e-9, fs, 'probe', 'f',
                                     'it aliases')
+        assert inclusive.value.code == 'frequency.above_nyquist'
 
     def test_an_array_valued_guard_names_the_offending_frequencies(self):
         from uacpy.core._validate import require_below_nyquist
@@ -2286,15 +2286,17 @@ class TestTheRealSignalGuard:
     @pytest.mark.parametrize('ndim, shape', [(1, (2, 3)), (2, (6,))])
     def test_a_wrong_dimension_is_refused(self, ndim, shape):
         from uacpy.core._validate import require_real_signal
-        with pytest.raises(ConfigurationError,
-                           match=rf"must be {ndim}-D \(nt\); got shape"):
+        with pytest.raises(ConfigurationError) as excinfo:
             require_real_signal(np.ones(shape), "f", ndim=ndim,
                                 shape_hint=" (nt)")
+        assert excinfo.value.code == 'signal.wrong_dimension'
+        assert excinfo.value.parameter == 'data'
 
     def test_a_nan_is_refused_and_a_real_signal_returns_as_float(self):
         from uacpy.core._validate import require_real_signal
-        with pytest.raises(ConfigurationError, match="NaN or Inf"):
+        with pytest.raises(ConfigurationError) as excinfo:
             require_real_signal(np.array([1.0, np.nan]), "f")
+        assert excinfo.value.code == 'signal.not_finite'
         out = require_real_signal(np.array([1, 2, 3]), "f")
         assert out.dtype == float and out.tolist() == [1.0, 2.0, 3.0]
 
@@ -2311,10 +2313,9 @@ class TestTheAxisGuard:
     @pytest.mark.parametrize('axis', [-4, 3])
     def test_an_axis_past_either_end_is_refused(self, axis):
         from uacpy.core._validate import normalize_axis
-        with pytest.raises(ConfigurationError,
-                           match=rf"f: axis={axis} is not an axis of an array "
-                                 r"with shape \(2, 3, 4\)"):
+        with pytest.raises(ConfigurationError) as excinfo:
             normalize_axis(np.ones((2, 3, 4)), axis, "f")
+        assert excinfo.value.code == 'array_axis.out_of_range'
 
     def test_a_non_integer_axis_is_refused(self):
         from uacpy.core._validate import normalize_axis

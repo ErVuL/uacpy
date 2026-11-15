@@ -1200,8 +1200,22 @@ class Field(Result):
         return field
 
     def __repr__(self) -> str:
+        # What the values are, in the words an export names them by where
+        # the kind alone does not say it: a pressure field in dB holds
+        # transmission loss (``Quantity.export_names``).
+        quantity = _quantities.QUANTITIES.get(self.kind)
+        exported = (None if quantity is None
+                    else quantity.export_names.get(self.unit))
+        held = self.kind if exported is None else exported.replace('_', ' ')
+        summed = self.superposed_sources
+        if (exported == 'transmission_loss' and summed is not None
+                and len(summed['depths']) > 1):
+            # Several sources summed keep the one-source reference, so the
+            # loss is not the transmission loss of any of them: the name
+            # the plot's colourbar gives it.
+            held = 'total propagation loss'
         bits = [self.model or None,
-                ' '.join(str(v) for v in (self.kind, self.unit) if v)]
+                ' '.join(str(v) for v in (held, self.unit) if v)]
         # A .shd read back, not yet brought onto the package convention
         # (which sets a phase reference).
         if (self.backend == SHD_FILE_BACKEND
@@ -2888,8 +2902,9 @@ class Field(Result):
             Hann costs 0.8-7.7 dB on ordinary pulses).
         t_start : float, 'reduced' or None
             Where the record sits. ``None`` (default): placed from the
-            cell's range and the model's sound speeds, on absolute time. A
-            number: the time (s) of the first sample. ``'reduced'``: the
+            cell's distance from the source and the model's sound speeds,
+            on absolute time, as :meth:`synthesize_time_series` places it.
+            A number: the time (s) of the first sample. ``'reduced'``: the
             reduced time ``t − |r|/c`` of :meth:`impulse_response`.
 
         Raises
@@ -3423,15 +3438,26 @@ class Field(Result):
             ``t_start + n/sample_rate`` exactly.
         t_start : float, 'reduced' or None
             Where the records sit. ``None`` (default): one window every
-            cell shares, anchored on the range nearest the source, the
-            smallest ``|range|`` on the axis. A number: that shared start
+            cell shares, opening a lead before the earliest arrival the
+            geometry allows, at the cell nearest the source: its
+            straight-line distance from the source over the fastest stated
+            speed, where the Field states its source and receiver depths,
+            else the smallest ``|range|`` on the axis over that speed (as
+            for a Field built from arrivals, whose ``speeds.water_max`` is
+            a first arrival's ``r/τ`` and bounds the range). A number: that
+            shared start
             (s). ``'reduced'``: each range its own record, opening
             ``|r|/c`` less a lead (Jensen et al., *Computational Ocean
             Acoustics*, sect. 8.2.1.3, eq. 8.15), so a record need hold the
             dispersion only, not the travel time across the range span; the
             result's ``time`` axis is then the reduced time ``t − |r|/c``,
             the same for every range, and ``c`` is its
-            :attr:`reduction_speed`.
+            :attr:`reduction_speed`. The depths move no record, so a
+            Field and any slice of it share one axis; a warning says when
+            a cell's direct arrival, over its straight-line distance from
+            the source, falls past the end of its record (a receiver far
+            below the source at short range), which ``t_start=None``
+            places one record on instead.
         window : str
             Spectral window across the whole band of ``H(f)`` (``'hann'``,
             ``'hamming'``, ``'blackman'``, ``'tukey'``): it spans the band,
@@ -3525,7 +3551,7 @@ class Field(Result):
         t_start : 'reduced', float or None, default 'reduced'
             ``'reduced'``: each range its own record, as above. A number:
             one shared record starting there (s), on an absolute time axis.
-            ``None``: one shared record anchored on the range nearest the
+            ``None``: one shared record anchored on the cell nearest the
             source, as :meth:`synthesize_time_series` places it. A shared
             record holds every range only when it outlasts the travel time
             across the range span; a warning says when it does not (the far

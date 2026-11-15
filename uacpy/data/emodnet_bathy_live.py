@@ -25,7 +25,8 @@ import numpy as np
 from uacpy.core.exceptions import DataFetchError
 from uacpy.core.geo import as_coordinate, normalize_lon
 from uacpy.data._geo import depth_from_elevation, depth_mesh, plain_lon_box
-from uacpy.data._http import USER_AGENT, erddap_point, http_get
+from uacpy.data._http import (USER_AGENT, erddap_point, http_get,
+                              unanswered_error)
 
 __all__ = ['point_depth', 'depths_along', 'region_grid', 'ERDDAP_URL',
            'DATASETS']
@@ -70,13 +71,14 @@ def _elevation_any(lat, lon, *, timeout, verbose, base_url=None):
     land/unsurveyed cell (the service returns NaN there), an out-of-range
     rejection, and a transport failure are three different situations, and
     the caller's error reports which occurred."""
-    outcomes = []
+    outcomes, failures = [], []
     for dataset in DATASETS:
         try:
             reading = _elevation(lat, lon, dataset, timeout=timeout,
                                  verbose=verbose, base_url=base_url)
         except DataFetchError as exc:
             outcomes.append(f"{dataset}: {exc.message}")
+            failures.append(exc)
             continue
         if np.isfinite(reading.value):
             node = (None if reading.lat is None
@@ -84,9 +86,13 @@ def _elevation_any(lat, lon, *, timeout, verbose, base_url=None):
             return reading.value, node
         outcomes.append(
             f"{dataset}: no value at the nearest cell (land, or unsurveyed)")
-    raise DataFetchError(
+    # A DTM no tile of which was reached, or that answered "unavailable" on
+    # every tile, said nothing about coverage: the error keeps that, so a
+    # source chain tells a service that is down from a point outside it.
+    raise unanswered_error(
         f"EMODnet DTM has no depth for ({lat:.4f}, {lon:.4f}) — no coverage "
         f"or no value there ({'; '.join(outcomes)}).",
+        failures, len(DATASETS),
         remediation="Use bathymetry_sources='gmrt' or 'gebco' for global "
                     "coverage.",
     )
@@ -161,7 +167,7 @@ def _subset(constraint, *, timeout, verbose, base_url=None):
     When none does, the error names what each tile answered, so an
     out-of-coverage region and a network failure read differently.
     """
-    outcomes = []
+    outcomes, failures = [], []
     for dataset in DATASETS:
         url = _griddap_url(dataset, constraint, base_url)
         try:
@@ -169,11 +175,13 @@ def _subset(constraint, *, timeout, verbose, base_url=None):
                             source='bathymetry', user_agent=USER_AGENT)
         except DataFetchError as exc:
             outcomes.append(f"{dataset}: {exc.message}")
+            failures.append(exc)
             continue
         return _parse_grid_csv(body.decode('utf-8', 'replace'))
-    raise DataFetchError(
+    raise unanswered_error(
         f"EMODnet DTM returned no grid over the requested region (covered: "
         f"European seas + Caribbean) — {'; '.join(outcomes)}.",
+        failures, len(DATASETS),
         remediation="Outside that coverage, use bathymetry_sources='gmrt' or "
                     "'gebco'; a transport failure above is the network, not "
                     "the region.",

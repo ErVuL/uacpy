@@ -745,13 +745,18 @@ def read_collins_grid(inputs: StageInputs, *, knobs) -> dict:
     # rams0.5 writes its output grid from index 1+ndz, ramsurf1.5
     # from ndz (third_party/ramsurf/{rams0.5,ramsurf1.5}.f outpt).
     depth_index_offset = depth_index_base(kind)
+    # Neither file records how many ranges it should hold, so one cut at a
+    # record boundary decodes as a narrower grid. The deck's march fixes
+    # the count in double precision, and the parsers refuse a
+    # double-precision file holding fewer.
+    n_ranges = collins_output_records(grid.rmax_march, dr, ndr)
     ranges, depths, tl = parse_tl_grid(
         tlgrid, dr=dr, range_decimation=ndr, dz=dz, depth_decimation=ndz,
-        depth_index_offset=depth_index_offset
+        depth_index_offset=depth_index_offset, n_ranges=n_ranges
     )
     _, _, pcomplex = parse_pcomplex_grid(
         pcgrid, dr=dr, range_decimation=ndr, dz=dz, depth_decimation=ndz,
-        depth_index_offset=depth_index_offset
+        depth_index_offset=depth_index_offset, n_ranges=n_ranges
     )
     # The same ``outpt`` call writes both files on one (z, r) grid, so
     # unequal shapes mean one is truncated. Left to itself the
@@ -768,12 +773,12 @@ def read_collins_grid(inputs: StageInputs, *, knobs) -> dict:
                 "timeout, or an external kill)."
             ),
         )
-    # ``resample_depth_range`` NaN-fills out-of-grid ranges, so a
-    # march that ended short of the farthest receiver — a truncated
-    # tl.grid, or a binary that exited 0 without finishing — would
-    # otherwise return a partly-NaN Field that ``np.nanmean`` reduces
-    # to a plausible wrong number. Third sibling of the depth and
-    # near-range warnings of stage 3. Relative epsilon: the axis is
+    # ``resample_depth_range`` NaN-fills out-of-grid ranges, so a march
+    # that ended short of the farthest receiver would otherwise return a
+    # partly-NaN Field that ``np.nanmean`` reduces to a plausible wrong
+    # number. What reaches here short is a single-precision build's grid,
+    # whose range sum can end the march a record early (a double-precision
+    # one is refused by the parsers above). Relative epsilon: the axis is
     # rebuilt as ``k·dr·ndr``, which can miss an equal receiver range by
     # ulps.
     r_last = float(ranges[-1]) if ranges.size else 0.0
@@ -1069,9 +1074,11 @@ def raise_on_ram_stop(kind: str, binary, proc_result, *,
     if not quoted:
         return
     if any('Laguerre' in line for line in quoted):
-        # Measured on the order-8 stops seen (ramgeo 36.5 Hz at 0.5 m and
-        # 75 Hz at 1 m, mpiramS's 25-75 Hz band at 2 m): two fewer terms ran
-        # every one; half the step ran the ramgeo pair but not the band.
+        # Measured on the order-8 stops found (ramgeo near 100 Hz at
+        # dr = 1 m and c0 = 1700 m/s, on two builds, whose stopping
+        # frequencies differ; mpiramS bands at dr = 2 m): two fewer terms
+        # ran every one, and half the step ran the ramgeo cases but not an
+        # mpiramS band, so the order is the remedy named first.
         remediation = (
             f"The Padé root finder diverged at this (dr, n_pade) pair; "
             f"the run marched with dr={float(dr):.6g} m and "
@@ -2342,7 +2349,37 @@ def collins_output_stride(dr: float, max_range: float, rcv_ranges,
     # two divide exactly: ceil() on a value a few ulps above the integer
     # would buy a whole extra output block.
     n_blocks = max(1, int(np.ceil(max_range / block - 1e-9)))
+    # Two march steps at least. The binaries take two whatever ``rmax``
+    # says — ``setup`` writes at ``r = dr`` and the loop steps once before
+    # its test — and read the next profile once ``r >= rp``, which a deck
+    # of one profile leaves at ``2·rmax`` (``ramgeo1.5.f:193-194``,
+    # ``:359-360``): an ``rmax`` of half a step puts that read at
+    # ``r = dr``, past the end of the deck.
+    n_blocks = max(n_blocks, -(-2 // ndr))
     return ndr, float((n_blocks * ndr - 0.5) * dr)
+
+
+def collins_output_records(rmax_march: float, dr: float, ndr: int) -> int:
+    """The number of range records a Collins march to ``rmax_march`` writes
+    to ``tl.grid`` and to ``pcomplex.bin``.
+
+    ``outpt`` runs once in ``setup`` at ``r = dr`` (``ramgeo1.5.f:124``,
+    ``:172``) and once per march step, the loop testing ``r < rmax`` after it
+    (``ramgeo1.5.f:82-84``): at ``r = dr, 2·dr, …`` up to the first
+    ``r >= rmax``. Every ``ndr``-th call writes one record to each file
+    (``ramgeo1.5.f:424-426``, ``:438-439``). The march is the same in
+    ``rams0.5.f`` (``:78-80``, ``:256-258``) and ``ramsurf1.5.f``
+    (``:51-53``, ``:431-433``).
+
+    The count holds for the ``rmax_march`` of
+    :func:`collins_output_stride` — two steps at least, half a step short
+    of a written range — and for the double-precision builds uacpy ships,
+    where the binary's ``r = r + dr`` sum stays within that half step. A
+    stock single-precision build drifts past it on a long march and writes
+    a record fewer or more, which is why the readers hold only a
+    double-precision file to this count.
+    """
+    return int(np.ceil(rmax_march / dr)) // ndr
 
 
 def collins_mz_budget(kind: str, zmax: float):

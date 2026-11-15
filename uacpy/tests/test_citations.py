@@ -34,6 +34,7 @@ pytestmark = pytest.mark.convention
 _INTRA_PACKAGE_LINE_PIN = re.compile(r"\b([a-z_][a-z0-9_]*\.py):\d")
 
 
+@pytest.mark.style
 def test_no_comment_pins_a_line_number_in_another_python_file():
     """No comment or docstring cites ``some_module.py:NNN``.
 
@@ -683,6 +684,7 @@ def test_the_oases_citation_list_is_the_set_the_tree_resolves():
 # Python (DEV.md §10: name the symbol, not the line).
 
 
+@pytest.mark.style
 def test_no_comment_pins_a_line_number_in_the_projects_own_docs():
     """No comment or docstring addresses ``docs/models/kraken.md`` by line.
 

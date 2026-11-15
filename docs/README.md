@@ -156,6 +156,15 @@ python docs/check_links.py
 python docs/check_structure.py
 ```
 
+The capability and run-mode tables, the Default column of the parameter
+tables and the examples index are written from the code by
+`docs/generate_tables.py`; the same test run fails when one is stale.
+
+```bash
+python docs/generate_tables.py           # rewrite the stale tables
+python docs/generate_tables.py --check   # name them, write nothing
+```
+
 ---
 
 ## Conventions

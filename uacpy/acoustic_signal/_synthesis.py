@@ -822,8 +822,11 @@ def record_start(range: float, record_s: float, *, bandwidth: float,
                  c_max: float, c0: float, c_slow: float, who: str,
                  fold_report: Optional[dict] = None) -> float:
     """Start of a synthesis record ``record_s`` seconds long over a band
-    ``bandwidth`` Hz wide for a cell at ``range``: :func:`record_lead`
-    before the estimated first arrival, the rest of it after.
+    ``bandwidth`` Hz wide for a cell ``range`` metres from the source:
+    :func:`record_lead` before the estimated first arrival, the rest of it
+    after. ``range`` is the length of the direct path — the straight-line
+    source–receiver distance where both depths are known, which is the
+    horizontal range only for a receiver at the source depth.
 
     The estimate anchors on the faster of the stamped speeds ``c_max``
     (the fastest speed of the paths the producer models, or of the
@@ -923,7 +926,8 @@ def record_start(range: float, record_s: float, *, bandwidth: float,
 
 
 def reduced_record_starts(ranges, record_s: float, *, bandwidth: float,
-                          c_max: float, c0: float, c_slow: float, who: str
+                          c_max: float, c0: float, c_slow: float, who: str,
+                          distances=None
                           ) -> Tuple[np.ndarray, float, float]:
     """``(starts, reduction_speed, lead)`` of a running window over the
     range axis ``ranges`` (m).
@@ -943,7 +947,18 @@ def reduced_record_starts(ranges, record_s: float, *, bandwidth: float,
     speed and is not known here. What this checks instead is the arrival
     at the slowest stated water speed ``c_slow`` (0: none stated) at the
     farthest range: it warns when the record ends before
-    ``r_max·(1/c_slow − 1/c_red)``. A silent check therefore does not show
+    ``r_max·(1/c_slow − 1/c_red)``.
+
+    ``distances`` (m), shaped ``(..., len(ranges))``, are the straight-line
+    source–receiver distances of the cells that share these records, where
+    they are known. They move no record — the starts are the range's alone,
+    so a Field and any slice of it share one axis — but a direct path is
+    longer than its range, and with them the check is each cell's direct
+    arrival against the end of its record, ``distance/c_slow − |r|/c_red``
+    after reduced time 0 (at the reduction speed where no slow speed is
+    stated: the earliest it can come). A receiver 4000 m below the source
+    and 100 m away arrives 2.59 s after ``r/c``, and no record shorter than
+    that holds it. A silent check therefore does not show
     that an Airy-phase tail, or a steep bottom-bounce multiple slower than
     ``c_slow``, fits the record: the eq. 8.16 window "does not ensure
     inclusion of the steep-angle multiples. If these or other late arrivals
@@ -954,17 +969,38 @@ def reduced_record_starts(ranges, record_s: float, *, bandwidth: float,
     lead = record_lead(record_s, bandwidth)
     starts = distance / speed - lead
     farthest = float(distance.max()) if distance.size else 0.0
-    if c_slow > 0.0 and record_s - lead < farthest * (1.0 / c_slow
-                                                      - 1.0 / speed):
-        warnings.warn(
-            f"{who}: the {record_s:.3g}s record ends "
-            f"{record_s - lead:.4g} s after r/{speed:g} m/s, before the "
-            f"arrival at the slowest water speed ({c_slow:g} m/s) at "
-            f"{farthest:.0f} m, {farthest * (1.0 / c_slow - 1.0 / speed):.4g} "
-            f"s after it, so the later paths fold onto the record's start. "
-            f"Lengthen the record (a finer frequency grid; "
-            f"output_duration= on a TIME_SERIES run).",
-            NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
+    # Each cell's direct arrival on the reduced clock: over its range at the
+    # slowest stated water speed, or over its distance from the source
+    # where that is known — then at the reduction speed too when no slow
+    # speed is stated, the earliest the arrival can come.
+    path = distance if distances is None else np.asarray(distances,
+                                                         dtype=float)
+    arrival_speed = c_slow if c_slow > 0.0 else speed
+    arrival = (distance * (1.0 / arrival_speed - 1.0 / speed)
+               + (path - distance) / arrival_speed)
+    worst = (np.unravel_index(int(np.argmax(arrival)), arrival.shape)
+             if arrival.size else None)
+    if worst is not None and record_s - lead < arrival[worst]:
+        at_range = float(distance[worst[-1]])
+        ends = (f"{who}: the {record_s:.3g}s record ends "
+                f"{record_s - lead:.4g} s after r/{speed:g} m/s, before the ")
+        if path[worst] == at_range:
+            said = (f"arrival at the slowest water speed ({c_slow:g} m/s) "
+                    f"at {at_range:.0f} m, {arrival[worst]:.4g} s after it, "
+                    f"so the later paths fold onto the record's start. "
+                    f"Lengthen the record (a finer frequency grid; "
+                    f"output_duration= on a TIME_SERIES run).")
+        else:
+            said = (f"direct arrival over the {path[worst]:.0f} m from the "
+                    f"source to the receiver at range {at_range:.0f} m, "
+                    f"{arrival[worst]:.4g} s after it at {arrival_speed:g} "
+                    f"m/s, so that arrival folds into the record at the "
+                    f"wrong time. Lengthen the record to hold it (a finer "
+                    f"frequency grid; output_duration= on a TIME_SERIES "
+                    f"run), or pass t_start=None, or a time in seconds, for "
+                    f"one record placed on the arrival.")
+        warnings.warn(ends + said, NumericsWarning,
+                      skip_file_prefixes=USER_FRAME_SKIP)
     if not stamped and farthest > 0.0:
         warnings.warn(
             f"{who}: the response stamped no sound speed (a Field's speeds "

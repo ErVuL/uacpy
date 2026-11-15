@@ -494,6 +494,7 @@ def test_each_core_import_of_visualization_sits_in_a_function_body(
         f"scope")
 
 
+@pytest.mark.style
 @pytest.mark.parametrize(
     'relative_path,lineno,enclosing', _CORE_VISUALIZATION_IMPORTS,
     ids=[f'{p}:{n}' for p, n, _ in _CORE_VISUALIZATION_IMPORTS])
@@ -733,6 +734,7 @@ def _api_shaped(name):
     )]
 
 
+@pytest.mark.style
 def test_no_forbidden_spectral_name_appears_in_text():
     """A forbidden spectral name is absent from the prose as from the
     namespace: docstrings, comments, runtime error messages, guides and

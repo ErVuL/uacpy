@@ -94,7 +94,7 @@ def download_diesing_db(cache_dir=None, *, url: Optional[str] = None,
         cache_dir=cache_dir, verbose=verbose)
     out = download_member('diesing', url or DIESING_URL, RASTER_FILE,
                           dest / RASTER_FILE, timeout=timeout,
-                          verbose=verbose)
+                          verbose=verbose, member_kind='tiff')
     _cache.invalidate_grids()
     log_message('diesing', f"Diesing lithology map cached → {out}", verbose=verbose)
     return out

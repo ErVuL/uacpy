@@ -482,6 +482,81 @@ def _schmidl_cox_backoff(n_subcarriers):
                        * n_subcarriers / 2.0))
 
 
+def _own_window_sums(x, L, n):
+    """``x[d:d + L].sum()`` for ``d = 0 .. n - 1``, each window summed from
+    its own samples: :func:`_window_sums` for :func:`_plateau_peak`, which
+    compares the two half-windows' energies.
+
+    The record is cut into blocks of ``L`` samples; a window starting ``j``
+    samples into a block is the tail of that block from ``j`` on plus the
+    first ``j`` samples of the next, both of them running sums kept per
+    block (from the block's end backwards, and from its start forwards), so
+    no window is a difference of larger totals. :func:`_window_sums` takes
+    the tail as the block's total less its head, which carries the rounding
+    of the block's loudest samples into every window after them: measured
+    on a steady tone after a noise burst, the first-half energy of the
+    tone-only windows that share a block with the burst's end is wrong by
+    0.13 % of itself with the tone 120 dB below the burst and by 72 % at
+    160 dB. The timing metric divides by the second half's energy, which
+    such a block does not reach, and keeps its sums; a comparison of the
+    two halves needs both right."""
+    n_blocks = (n - 1) // L + 2
+    padded = np.zeros(n_blocks * L, dtype=x.dtype)
+    m = min(x.size, padded.size)
+    padded[:m] = x[:m]
+    blocks = padded.reshape(n_blocks, L)
+    head = np.zeros((n_blocks, L + 1), dtype=x.dtype)
+    np.cumsum(blocks, axis=1, out=head[:, 1:])
+    tail = np.zeros((n_blocks, L + 1), dtype=x.dtype)
+    tail[:, :L] = np.cumsum(blocks[:, ::-1], axis=1)[:, ::-1]
+    block, j = np.divmod(np.arange(n), L)
+    return tail[block, j] + head[block + 1, j]
+
+
+def _plateau_peak(r, nsc, metric):
+    """Index of the timing-metric maximum :func:`schmidl_cox_sync` reads the
+    frame from: the largest ``metric`` value within one symbol of the
+    stretch of ``r`` that ranks first.
+
+    The metric divides ``|P(d)|²`` by the second half's energy alone, so it
+    is at most the first half's energy over the second's (Cauchy-Schwarz,
+    ``|P|² <= E1·E2``) and passes the plateau of a preamble wherever the
+    level FALLS across the window: 1.9 on a tone burst ramping down beside
+    a frame at 20 dB, where its maximum over the whole record is on the
+    burst and the frame is lost. The stretches are ranked instead by
+    ``|P|² / max(E1, E2)²``, which the same inequality bounds by 1: where
+    the second half is the louder one it is the metric itself, so a level
+    that rises ranks exactly as the metric ranks it, and where the first
+    half is the louder one it is the metric of the record read backwards,
+    so a level that falls is ranked no higher than one that rises. (The
+    mean of the two energies in place of the larger would lift a rising
+    level above the metric: measured, a tone 6 dB above a frame at 10 dB
+    and ramping up took the start to 3280, true 600.) The metric is then
+    read as it stands, so on a record whose first stretch by either
+    measure is the same plateau — a frame in noise — the maximum, the frame
+    start walked from it and the carrier offset are those of the metric's
+    own maximum. A plateau is at most one symbol long (the cyclic prefix is
+    at most ``nsc``), which sets the reach either side. A steady tone as
+    loud as the frame ranks with a preamble under this as under the
+    metric: its two halves are identical too.
+    """
+    L = nsc // 2
+    n = metric.size
+    energy = np.abs(r) ** 2
+    p = _own_window_sums(np.conj(r[:-L]) * r[L:], L, n)
+    louder = np.maximum(_own_window_sums(energy, L, n),
+                        _own_window_sums(energy[L:], L, n))
+    rank = np.zeros(n)
+    # As for the metric, the division is done only where there is energy
+    # to divide by, so no absolute floor ties the result to the record's
+    # units.
+    held = louder > 0.0
+    rank[held] = np.abs(p[held]) ** 2 / louder[held] ** 2
+    centre = int(np.argmax(rank))
+    lo = max(0, centre - nsc)
+    return lo + int(np.argmax(metric[lo:centre + nsc + 1]))
+
+
 def schmidl_cox_sync(received, n_subcarriers, threshold=_SCHMIDL_COX_THRESHOLD):
     """Locate the Schmidl & Cox preamble and estimate the fractional CFO.
 
@@ -501,6 +576,17 @@ def schmidl_cox_sync(received, n_subcarriers, threshold=_SCHMIDL_COX_THRESHOLD):
     metric (:func:`schmidl_cox_metric`) is below ``threshold``. The metric
     depends only on the two identical ``n_subcarriers/2`` halves, so the
     cyclic-prefix length plays no part in the search.
+
+    The peak is the metric's maximum on the stretch of the record that
+    ranks first when the half-window correlation is taken over the LARGER
+    of the two halves' energies. The metric alone reads above a plateau
+    wherever the level falls across the window, so its maximum over a whole
+    record can sit on a burst fading out (1.9 on a tone ramping down,
+    against 0.98 on the plateau of a frame at 20 dB beside it); over the
+    larger energy the same stretch reads below a plateau, and a stretch
+    whose level rises reads as the metric reads it. On a record holding a
+    frame and noise both pick the same plateau, and the peak is the
+    metric's own maximum.
 
     Noise lowers the plateau: with per-sample SNR ``g`` each half carries
     signal power ``g/(1+g)`` of its total, so the plateau sits near
@@ -531,7 +617,7 @@ def schmidl_cox_sync(received, n_subcarriers, threshold=_SCHMIDL_COX_THRESHOLD):
     metric, p = _schmidl_cox_terms(r, nsc)
     if metric.size == 0 or not np.any(metric):
         return None, 0.0
-    peak = int(np.argmax(metric))
+    peak = _plateau_peak(r, nsc, metric)
     # Two exactly identical halves give |P| = R and hence M = 1; a peak below
     # `thr` is not taken as a preamble.
     if metric[peak] < thr:

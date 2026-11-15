@@ -14,7 +14,9 @@ the recording is resampled once to a canonical rate (integer samples/chip) so an
 statistic + Greatest-Of CFAR detector (``chips_alignment`` + ``go_cfar``); and
 wideband Doppler is removed by one resample at the scale a maximum-likelihood
 Doppler filter bank estimates from the known preamble, jointly with the start
-of the preamble (``_estimate_doppler``).
+of the preamble (``_estimate_doppler``). The data chips are decoded on soft
+decisions, each chip's two tone energies as the reference demodulator
+normalises them, not on sliced bits.
 
 Conformance
 -----------
@@ -56,7 +58,9 @@ import numpy as np
 
 from uacpy.acoustic_signal._results import PlottedResult, ResultTuple
 
-from uacpy.comms.coding import conv_encode, viterbi_decode
+from uacpy.comms.coding import (
+    conv_encode, viterbi_decode, viterbi_from_branch_metrics,
+)
 from numpy.lib.stride_tricks import sliding_window_view
 from scipy.signal import windows as _sig_windows
 
@@ -349,6 +353,48 @@ def janus_decode(symbols144):
     # packet), which is affordable because janus_decode runs once per packet,
     # not per candidate alignment.
     return viterbi_decode(conv, polys=(_G_HI, _G_LO), constraint_length=_CONV_K)[:_N_INFO]
+
+
+def _decode_soft(soft144):
+    """144 soft channel symbols -> 64 packet bits: :func:`janus_decode` for
+    symbols that carry their confidence.
+
+    ``soft144[i]`` lies in ``[-1, 1]``: its sign is the hard decision
+    (positive for a 1), its magnitude how far the chip favoured that tone,
+    and 0 is an erasure. The decoder minimises the correlation metric, the
+    cost of a branch being minus the agreement of its coded word (as +/-1)
+    with the two soft symbols of the step. That is the metric of the CMRE
+    reference's Viterbi decoder, which charges a hypothesised 1 the distance
+    of the soft symbol from full scale and a hypothesised 0 its distance
+    from zero (external:viterbi.c:113-116), here without the reference's
+    quantisation of the symbol to 8 bits (external:demodulator.c:175,
+    external:rx.c:311). On symbols that are all +/-1 it selects the path
+    :func:`janus_decode` does: the cost is then the Hamming distance,
+    scaled and shifted.
+    """
+    conv = np.empty(_N_CODED)
+    conv[_interleave_perm()] = soft144                 # de-interleave
+    pairs = conv.reshape(-1, 2)
+    n_states = 1 << (_CONV_K - 1)
+    # The trellis coding.viterbi_decode builds: state s is reached from 2s
+    # and 2s + 1 (mod n_states), on the input bit that is the top bit of s.
+    states = np.arange(n_states)
+    prev0 = (states << 1) & (n_states - 1)
+    prev1 = prev0 | 1
+    bit_in = states >> (_CONV_K - 2)
+
+    def cost(prev):
+        # The encoder register on the transition prev -> s, newest bit
+        # first; each generator's output bit is the parity of its taps.
+        register = (bit_in << (_CONV_K - 1)) | prev
+        word = np.stack([np.bitwise_count(register & g) & 1
+                         for g in (_G_HI, _G_LO)], axis=1)
+        return -pairs @ (2.0 * word - 1.0).T
+
+    bits = viterbi_from_branch_metrics(
+        cost(prev0), cost(prev1), prev0, prev1, n_states,
+        lambda state: (state >> (_CONV_K - 2)) & 1)
+    return bits[:_N_INFO]
 
 
 def _band_params(fc, bandwidth):
@@ -968,7 +1014,9 @@ class JanusReception(ResultTuple,
     ``crc_ok``, whether the CRC-8 over the first 56 bits matches the last 8.
     When the frame found runs past the end of the recording — on a buffer
     of noise alone the detector's best candidate often does — nothing is
-    decoded: ``bits`` is ``None`` and ``crc_ok`` is ``False``.
+    decoded: ``bits`` is ``None`` and ``crc_ok`` is ``False``. A frame none
+    of whose data chips favours either tone, the detector's candidate in a
+    silent record, is not decoded either and reads the same.
 
     The tuple is the decode, so ``bits, crc_ok = janus_demodulate(x, fs)``
     unpacks it. How the packet was found rides on attributes, which survive
@@ -1057,12 +1105,18 @@ def janus_demodulate(waveform, sample_rate, fc=FC_INITIAL, bandwidth=BW_INITIAL,
     resampling to the scale estimated from the preamble tones (disable with
     ``doppler_max_speed=0``). Passing ``start=`` skips the detector *and*
     the Doppler compensation — use it only for clean, Doppler-free
-    recordings. The 144 data chips are detected non-coherently
-    and decoded. Parse the 64 bits with :meth:`JanusPacket.from_bits`, or use
+    recordings. Each of the 144 data chips is measured non-coherently at its
+    two tones, and the Viterbi decoder runs on soft decisions — the
+    difference of the two tone energies over their sum, the metric of the
+    CMRE reference's demodulator — so a chip that barely favours a tone
+    counts for little and a chip holding no energy counts for nothing.
+    Parse the 64 bits with :meth:`JanusPacket.from_bits`, or use
     :func:`janus_receive`. A frame whose data chips run past the end of the
-    recording is not decoded: a cut-off chip scores as silence, and a frame
-    of such chips decodes to the all-zero packet, whose CRC-8 is valid. Its
-    :class:`JanusReception` holds ``bits=None`` and ``crc_ok=False``, with
+    recording is not decoded, nor is one none of whose data chips favours
+    either tone (a silent stretch): chips without a vote leave the decoder
+    with the all-zero packet, whose CRC-8 is valid. A chip holding a sample
+    that is not a finite number has no vote either. The
+    :class:`JanusReception` then holds ``bits=None`` and ``crc_ok=False``, with
     where the frame was found. On a recording of noise alone the detector's
     best candidate often lands there: 6 of 12 white-noise records (2 s and
     6 s at 48 kHz) did, and the other 6 decoded to bits with
@@ -1192,37 +1246,62 @@ def janus_demodulate(waveform, sample_rate, fc=FC_INITIAL, bandwidth=BW_INITIAL,
 
     bounds = start + _chip_bounds(_N_TOTAL_CHIPS, chip_duration, fs)
     # A data chip cut off by the end of the recording has nothing to decide;
-    # scored as silence it reads as a 0, and a frame of such chips decodes to
-    # the all-zero packet, whose CRC-8 is valid. The reference demodulates a
-    # chip only once all its samples have arrived
+    # it measures no energy, and a frame of such chips leaves the decoder its
+    # tie-break, the all-zero packet, whose CRC-8 is valid. The reference
+    # demodulates a chip only once all its samples have arrived
     # (external:demodulator.c:118-119). Half a chip is the tolerance: _detect
     # refines the start over two quarter-chip hops either side, so a frame
     # that ends with the recording can be placed up to half a chip late.
     data = bounds[_PREAMBLE_CHIPS:]
     held = np.clip(x.size - data[:-1], 0, np.diff(data))
     past = int(np.count_nonzero(held < np.diff(data) / 2.0))
+
+    def reception(bits, crc_ok):
+        return JanusReception(
+            bits, crc_ok, detected=detected,
+            start=given_start if given_start is not None else found_at,
+            doppler_scale=a, statistic=statistic)
+
     if past:
         # No complete frame: an outcome, as on a buffer holding no packet,
         # not an error in what was asked.
-        return JanusReception(
-            None, False, detected=detected,
-            start=given_start if given_start is not None else found_at,
-            doppler_scale=a, statistic=statistic)
-    sym = np.empty(_N_CODED, dtype=int)
+        return reception(None, False)
+    # The energy each data chip holds at its two tones, column 0 the tone
+    # of a 0 and column 1 the tone of a 1.
+    energy = np.empty((_N_CODED, 2))
     for i in range(_N_CODED):
         seg = x[bounds[_PREAMBLE_CHIPS + i]:bounds[_PREAMBLE_CHIPS + i + 1]]
-        f0 = _tone_freq(fh[_PREAMBLE_CHIPS + i], 0, freq_min, fsw)
-        f1 = _tone_freq(fh[_PREAMBLE_CHIPS + i], 1, freq_min, fsw)
-        sym[i] = 1 if _chip_energy(seg, f1, fs) > _chip_energy(seg, f0, fs) else 0
-    bits64 = janus_decode(sym)
+        for bit in (0, 1):
+            tone = _tone_freq(fh[_PREAMBLE_CHIPS + i], bit, freq_min, fsw)
+            energy[i, bit] = _chip_energy(seg, tone, fs) ** 2
+    # Soft decision per chip, as the reference demodulator forms it: the
+    # two tone energies' difference over their sum
+    # (external:demodulator.c:165-173), +1 when only the tone of a 1 was
+    # received and -1 when only the tone of a 0. Normalising each chip by
+    # its own energy keeps a hop that arrived faded from being outvoted by
+    # one that arrived loud. A chip with no energy at either tone is an
+    # erasure, 0, where the reference divides 0 by 0, and so is a chip
+    # holding a sample that is not a finite number: its energies are not
+    # numbers either, and a NaN among the decoder's costs would decide
+    # every comparison it enters.
+    with np.errstate(invalid='ignore', over='ignore'):
+        total = energy.sum(axis=1)
+        counted = np.isfinite(total) & (total > 0.0)
+        soft = np.divide(energy[:, 1] - energy[:, 0], total,
+                         out=np.zeros(_N_CODED), where=counted)
+    if not np.any(soft):
+        # No data chip casts a vote — silence, a click that puts the same
+        # energy on both tones of its chip, a record that holds no finite
+        # sample — so every path through the code costs the same and the
+        # decoder's tie-break would return the all-zero packet, whose CRC-8
+        # is valid: such a stretch holds no frame.
+        return reception(None, False)
+    bits64 = _decode_soft(soft)
     # CRC checked directly rather than via JanusPacket.from_bits: demodulate
     # returns bits + crc_ok only, and parsing the fields here would emit any
     # packet warning a second time when janus_receive parses the same bits.
     crc_ok = bool(np.array_equal(_crc8(bits64[:56]), bits64[56:64]))
-    return JanusReception(
-        bits64, crc_ok, detected=detected,
-        start=given_start if given_start is not None else found_at,
-        doppler_scale=a, statistic=statistic)
+    return reception(bits64, crc_ok)
 
 
 def janus_transmit(packet: JanusPacket, *, sample_rate, **kwargs):

@@ -4672,6 +4672,7 @@ class TestTheDispatchPremiseMatchesTheVendoredSource:
         assert elastic == 'cHigh = MIN( cHigh, DBLE( HSBot%cS ) )'
         assert acoustic == '! cHigh = MIN( cHigh, DBLE( HSBot%cP ) )'
 
+    @pytest.mark.style
     def test_the_docstring_cites_the_commented_out_line(self):
         doc = Kraken.__doc__
         assert 'kraken.f90:212' in doc
@@ -5505,9 +5506,10 @@ def test_an_inverse_iteration_warning_names_its_mode(tmp_path):
     assert len(said) == 2
     assert f"{msg} (mode = 3)" in said[0]
     assert f"{msg} (mode = 11)" in said[0]
-    # The note is Kraken's (spec.traits.prt_line_notes); an engine that
-    # declares none relays the line bare.
-    assert said[0].count("zeroes this mode's shape") == 2
+    # The note is Kraken's (spec.traits.prt_line_notes), stated once for
+    # the two lines of this one kind; an engine that declares none relays
+    # the lines bare.
+    assert said[0].count("zeroes this mode's shape") == 1
     assert "zeroes this mode's shape" not in said[1]
 
 
@@ -6429,12 +6431,16 @@ class TestTheNearFieldIsAnnounced:
     def test_the_notice_names_the_range_the_field_is_clear_from(self):
         # 125 m of surface-reflected depth span / tan(37.47 deg) = 163.07 m,
         # rounded up: at 163 m the path is still 37.48 deg, at 164 m 37.31.
+        # The longest path with one seabed reflection spans 2 x 100 m of
+        # water more: 325 m / tan(37.47 deg) = 423.98 m.
         env, src, rcv = self._geometry(100.0)
         with recorded_warnings() as caught:
             Kraken(verbose=False).run_settings(env, src, rcv)
         said = [str(w.message) for w in caught
                 if 'keeps modes carrying paths up to' in str(w.message)]
-        assert len(said) == 1 and 'from 164 m on no direct' in said[0], said
+        assert len(said) == 1, said
+        assert _near_range(said[0]) == 164
+        assert _one_reflection_reach(said[0]) == 424
 
     def test_validate_inputs_is_silent_and_a_pinned_window_is_said(self):
         """The same 1890 m/s window pinned: said as pinned, as Scooter says
@@ -6452,6 +6458,133 @@ class TestTheNearFieldIsAnnounced:
                 if 'keeps modes carrying paths' in str(w.message)]
         assert len(said) == 1
         assert said[0].startswith('Kraken: the pinned c_high = 1890.0 m/s')
+
+
+def _near_range(message):
+    """The range (m) a steep-path notice gives as the one the cut direct and
+    surface-reflected paths arrive within."""
+    return int(re.search(r'closer than (\d+) m', message)[1])
+
+
+def _one_reflection_reach(message):
+    """The range (m) a steep-path notice gives as the reach of the cut
+    paths reflected once off the seabed."""
+    return int(re.search(r'to (\d+) m after one reflection', message)[1])
+
+
+class TestTheSteepPathNoticeNamesTheSeabedReflectedPaths:
+    """The steep-path notice states two ranges: the one the cut direct and
+    surface-reflected paths arrive within, and the reach of the cut paths
+    reflected once off the seabed, which it says are missing farther out.
+    A path steeper than the window keeps does not turn in the water, and
+    the longest that meets the seabed once leaves the source upward and
+    reaches the receiver from the surface, a depth span of
+    ``2 D + z_s + z_r``."""
+
+    #: Munk profile, 5000 m, 50 Hz, source 1000 m: the derived window is
+    #: 1.05 x 1600 m/s over 1551.9 m/s water, a 22.5 deg cut.
+    _DEPTHS = np.array([100.0, 1000.0, 3000.0])
+
+    @staticmethod
+    def _munk():
+        from uacpy.core.ssp import SoundSpeedProfile
+        env = Environment(
+            bathymetry=5000.0, ssp=SoundSpeedProfile.from_munk(5000.0),
+            bottom=BoundaryProperties(sound_speed=1600.0, density=1.8,
+                                      attenuation=0.5))
+        return env, Source(depths=1000.0, frequencies=50.0)
+
+    def test_the_geometry_adds_the_seabed_to_the_span(self):
+        from uacpy.models._window import steep_path_clear_range
+        tan = np.tan(np.radians(22.5))
+        assert steep_path_clear_range(
+            [1000.0], self._DEPTHS, 22.5) == math.ceil(4000.0 / tan)
+        assert steep_path_clear_range(
+            [1000.0], self._DEPTHS, 22.5,
+            water_depth=5000.0) == math.ceil(14000.0 / tan)
+        # A receiver in the sediment sits at the seabed, for the paths in
+        # the water.
+        assert steep_path_clear_range(
+            [1000.0], [6000.0], 22.5,
+            water_depth=5000.0) == math.ceil(16000.0 / tan)
+
+    def test_the_munk_notice_states_both_ranges(self):
+        env, source = self._munk()
+        settings = Kraken(verbose=False).run_settings(
+            env, source, Receiver(depths=self._DEPTHS,
+                                  ranges=np.arange(1000.0, 60001.0, 250.0)))
+        (message,) = [n.message for n in settings.engine.notices
+                      if n.note and 'steeper than' in n.note]
+        cut = np.arccos(float(np.max(env.ssp.sound_speed)) / 1680.0)
+        assert _near_range(message) == math.ceil(4000.0 / np.tan(cut))
+        assert _one_reflection_reach(message) == math.ceil(
+            14000.0 / np.tan(cut))
+        assert 9_000 < _near_range(message) < 10_000
+        assert 33_000 < _one_reflection_reach(message) < 34_500
+
+    def test_the_default_window_agrees_with_leaky_modes_past_that_reach(
+            self):
+        """Kraken's default window against ``leaky_modes=True`` on the
+        Munk case: several dB apart between the range the direct and
+        surface-reflected paths arrive within (9.6 km) and the reach of
+        one seabed reflection, under 1 dB past it at every receiver
+        depth."""
+        env, source = self._munk()
+        receiver = Receiver(depths=self._DEPTHS,
+                            ranges=np.arange(1000.0, 60001.0, 250.0))
+        with recorded_warnings() as caught:
+            cut_off = Kraken(verbose=False).run(env, source, receiver)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            leaky = Kraken(verbose=False, leaky_modes=True).run(
+                env, source, receiver)
+        (message,) = [str(w.message) for w in caught
+                      if 'keeps modes carrying paths' in str(w.message)]
+        apart = cut_off.dB - leaky.dB
+        past = receiver.ranges >= _one_reflection_reach(message)
+        between = (receiver.ranges >= _near_range(message)) & ~past
+        assert np.all(np.abs(apart[:, past].mean(axis=1)) < 0.5)
+        assert np.all(np.abs(apart[:, past]).mean(axis=1) < 1.0)
+        assert apart[0, between].mean() > 3.0
+
+    def test_a_sloping_seabed_is_given_no_reach(self):
+        """Over a 50 to 400 m wedge the span of a path reflected once off
+        the seabed is not one number: the notice keeps the range of the
+        direct and surface-reflected paths, says the seabed-reflected ones
+        are missing farther out, and states no reach for them. The same
+        geometry over 50 m of flat seabed states it."""
+        def notice(bathymetry):
+            env = Environment(
+                bathymetry=bathymetry, ssp=1500.0,
+                bottom=BoundaryProperties(sound_speed=1700.0, density=1.8,
+                                          attenuation=0.5))
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                settings = Kraken(verbose=False).run_settings(
+                    env, Source(depths=25.0, frequencies=100.0),
+                    Receiver(depths=[40.0], ranges=[30.0, 4000.0]))
+            (message,) = [n.message for n in settings.engine.notices
+                          if n.note and 'steeper than' in n.note]
+            return message
+        flat, wedge = notice(50.0), notice([(0.0, 50.0), (5000.0, 400.0)])
+        assert _near_range(wedge) == _near_range(flat)
+        assert _one_reflection_reach(flat) > _near_range(flat)
+        assert 'after one reflection' not in wedge
+        assert 'reflected off the seabed' in wedge
+
+    def test_a_window_under_the_seabed_speed_is_given_no_range(self):
+        """A pinned ``c_high`` under the half-space speed cuts paths the
+        seabed reflects totally, which arrive at every range: the notice
+        names the seabed's critical angle and no range."""
+        settings = Kraken(verbose=False, c_high=1550.0).run_settings(
+            _pekeris(depth=100.0), Source(depths=50.0, frequencies=200.0),
+            Receiver(depths=[75.0], ranges=[30.0, 400.0]))
+        (message,) = [n.message for n in settings.engine.notices
+                      if n.note and 'steeper than' in n.note]
+        critical = np.degrees(np.arccos(1500.0 / 1800.0))
+        assert 'closer than' not in message
+        assert 'after one reflection' not in message
+        assert f"{critical:.1f}°" in message
 
 
 def test_a_thinned_automatic_decomposition_names_the_knob():

@@ -33,6 +33,7 @@ import matplotlib
 matplotlib.use("Agg")
 
 import contextlib  # noqa: E402
+import os  # noqa: E402
 import socket  # noqa: E402
 import tempfile  # noqa: E402
 import warnings  # noqa: E402
@@ -78,6 +79,113 @@ def pytest_collection_modifyitems(items):
             item.add_marker(pytest.mark.requires_binary)
         if offline and item.get_closest_marker('requires_network'):
             item.add_marker(offline_skip)
+
+
+# ── a run on an install that holds every engine binary ──────────────────
+#
+# A test that needs a binary the machine lacks skips, so a build that
+# silently produced fewer binaries leaves a green run with less coverage.
+# ``UACPY_REQUIRE_BINARIES`` set to ``1``, ``true`` or ``yes`` (in any case;
+# anything else leaves it off) declares the install complete: a test skipped
+# for want of an engine binary then fails, naming the binary.
+# ``UACPY_BINARIES_NOT_BUILT`` lists, comma-separated, the binaries that
+# install leaves out on purpose (``bellhopcuda`` on a machine with no CUDA
+# toolkit); a skip for want of one of those stays a skip, as does a skip for
+# any other reason and an expected failure (``xfail``).
+
+_REQUIRE_BINARIES = 'UACPY_REQUIRE_BINARIES'
+_BINARIES_NOT_BUILT = 'UACPY_BINARIES_NOT_BUILT'
+
+
+def _binaries_not_built() -> set:
+    """The names ``UACPY_BINARIES_NOT_BUILT`` lists, blanks and empty
+    entries dropped."""
+    return {name.strip() for name
+            in os.environ.get(_BINARIES_NOT_BUILT, '').split(',')
+            if name.strip()}
+
+
+def _engine_binaries() -> dict:
+    """``{engine class name: the file names its builds are looked up by}``,
+    read from each registered engine's declaration."""
+    from uacpy.models._registry import ENGINES
+    return {entry.class_name: [name for search
+                               in entry.load()._BINARIES.values()
+                               for name in search.names]
+            for entry in ENGINES.values()}
+
+
+def pytest_configure(config):
+    """Stop a session whose ``UACPY_BINARIES_NOT_BUILT`` names something no
+    engine launches: a misspelt name would exempt nothing."""
+    listed = _binaries_not_built()
+    if not listed:
+        return
+    known = {name for names in _engine_binaries().values() for name in names}
+    if listed - known:
+        raise pytest.UsageError(
+            f"{_BINARIES_NOT_BUILT} names {sorted(listed - known)}, which "
+            f"no engine launches; the engine binaries are "
+            f"{', '.join(sorted(known))}.")
+
+
+def skip_missing_binary(*binaries):
+    """Skip the running test for want of the engine binaries named, each by
+    its file name (``'bellhopcxx'``); several when any of them would do and
+    none is there. For a test that finds a binary absent by a check of its
+    own: one that catches :class:`uacpy.ExecutableNotFoundError` calls
+    ``pytest.skip`` as usual, and the error names the binary."""
+    __tracebackhide__ = True
+    try:
+        pytest.skip(f"{' / '.join(binaries)} not installed")
+    except pytest.skip.Exception as skip:
+        skip.missing_binaries = binaries
+        raise
+
+
+def _missing_binaries(skip) -> tuple:
+    """The engine binaries the skip is for want of: those
+    :func:`skip_missing_binary` named, or those the
+    ``ExecutableNotFoundError`` the skip was raised while handling looked
+    for; ``()`` for a skip with any other cause.
+
+    The error names the first binary of its search only, so the builds an
+    engine looked for (all three of Bellhop's when no backend is asked for)
+    are read off its search paths against the engine's declaration."""
+    named = getattr(skip, 'missing_binaries', None)
+    if named:
+        return tuple(named)
+    error = skip.__context__
+    if not isinstance(error, uacpy.ExecutableNotFoundError):
+        return ()
+    searched = {Path(path).name for path in error.search_paths or ()}
+    looked_for = [name for name
+                  in _engine_binaries().get(error.model_name, ())
+                  if {name, f'{name}.exe'} & searched]
+    return tuple(looked_for) or (Path(str(error.executable)).name,)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Under ``UACPY_REQUIRE_BINARIES``, report a test (or its setup)
+    skipped for want of an engine binary as failed."""
+    outcome = yield
+    report = outcome.get_result()
+    required = os.environ.get(_REQUIRE_BINARIES, '').strip().lower()
+    if (required not in ('1', 'true', 'yes') or not report.skipped
+            or hasattr(report, 'wasxfail') or call.excinfo is None
+            or not isinstance(call.excinfo.value, pytest.skip.Exception)):
+        return
+    not_built = _binaries_not_built()
+    owed = [name for name in _missing_binaries(call.excinfo.value)
+            if name not in not_built]
+    if owed:
+        report.outcome = 'failed'
+        report.longrepr = (
+            f"{item.nodeid} was skipped for want of {', '.join(owed)}, and "
+            f"{_REQUIRE_BINARIES} says this install holds every engine "
+            f"binary (but those {_BINARIES_NOT_BUILT} names): "
+            f"{call.excinfo.value}")
 
 
 @pytest.fixture(autouse=True)

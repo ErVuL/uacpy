@@ -2907,6 +2907,7 @@ def _offset_doc_targets():
             oases_writer.write_oasn_input, oases_writer.write_oasp_input]
 
 
+@pytest.mark.style
 @pytest.mark.parametrize('index', range(6))
 def test_integration_offset_zero_is_documented_as_oases_own_default(index):
     """Under 'J' (in every default option line) OASES takes an offset below

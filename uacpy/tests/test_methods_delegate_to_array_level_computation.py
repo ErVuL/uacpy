@@ -170,6 +170,7 @@ class TestThePowerDelayProfileStatisticsAreReachableWithoutArrivals:
         else:
             assert method() == pytest.approx(func(*args), rel=1e-15)
 
+    @pytest.mark.style
     @pytest.mark.parametrize('name', ['rms_delay_spread', 'energy_support',
                                       'coherence_bandwidth', 'channel_regime'])
     def test_the_method_carries_no_arithmetic_of_its_own(self, name):
@@ -335,6 +336,7 @@ class TestTheBroadbandLossIsReachableWithoutAField:
                 assert out[i, j] == pytest.approx(
                     broadband_loss(block[i, j]), rel=1e-13)
 
+    @pytest.mark.style
     def test_the_field_method_carries_no_arithmetic_of_its_own(self):
         body = _body(Field.broadband_loss)
         assert 'broadband_loss(' in body
@@ -399,6 +401,7 @@ class TestTheResponseGateIsReachableWithoutAField:
         with pytest.raises(ConfigurationError, match='no-op'):
             truncate_response(self._two_paths(), frequencies=self.F, duration=0.5)
 
+    @pytest.mark.style
     def test_the_field_method_carries_no_arithmetic_of_its_own(self):
         body = _body(Field.truncate_response)
         assert 'truncate_response(' in body
@@ -441,6 +444,7 @@ class TestTheLevelsAreReachableWithoutAField:
         assert np.abs(spl(x, axis=-1)
                       - np.array([spl(r) for r in x])).max() == 0.0
 
+    @pytest.mark.style
     @pytest.mark.parametrize('method,marker', [
         ('peak_sound_pressure_level', '_peak_level('),
         ('sound_exposure_level', '_sound_exposure_level('),
@@ -552,6 +556,7 @@ class TestTheModalComputationsAreReachableWithoutAModes:
             p = modal_field(k, psi_zs, psi_zr, r)
             assert np.abs(p[0, 1]) < np.abs(p[0, 0])
 
+    @pytest.mark.style
     @pytest.mark.parametrize('method,marker', [
         ('with_attenuation', 'modal_attenuation('),
         ('modal_pressure_field', 'modal_field('),
@@ -596,6 +601,7 @@ class TestThePulseShapedTapsAreReachableWithoutArrivals:
             pulse_shaped_taps(kw.pop('gains'), kw.pop('delays'),
                               kw.pop('symbol_rate'), **kw)
 
+    @pytest.mark.style
     def test_the_arrivals_branch_carries_no_placement_of_its_own(self):
         body = _body(Arrivals.channel_taps)
         assert 'pulse_shaped_taps(' in body
@@ -713,6 +719,7 @@ class TestTheGroupVelocityHasOneDifferenceQuotient:
         # and NOT the prescribed-step form, which needs a grid to decimate
         assert 'decimat' not in text
 
+    @pytest.mark.style
     def test_the_method_carries_no_difference_quotient_of_its_own(self):
         body = _body(Modes.group_speeds_between)
         assert 'modal_group_speeds(' in body
@@ -873,6 +880,7 @@ class TestTheTwoPublicTonesRoutesAgree:
         flat = (np.fft.rfft(pc)[k] / S[k]) / const
         assert abs(np.degrees(np.angle(flat))) < 1e-12
 
+    @pytest.mark.style
     def test_neither_public_route_carries_the_estimator(self):
         import inspect
         from uacpy.models.sparc import rts_to_pressure
@@ -1033,6 +1041,7 @@ class TestTheCrossGridAgreementNumberIsObtainable:
         b = self._field(np.linspace(8000.0, 9000.0, 5), 1e-3)
         assert np.isnan(tl_rmse_on_shared_ranges(a, b, depth=50.0))
 
+    @pytest.mark.style
     def test_the_table_is_the_metric_and_the_plotter_draws_it(self):
         import inspect
         from uacpy.core.results import metrics as M
@@ -1091,6 +1100,7 @@ class TestTheWavenumberTransformIsReachable:
         assert band[0] == 0.0 and band[-1] == 0.0
         assert band.max() == 1.0
 
+    @pytest.mark.style
     def test_no_user_facing_docstring_cites_a_private_path(self):
         """The finding was not that the code was private but that the
         documentation named it anyway."""
@@ -1278,6 +1288,7 @@ class TestTheCapabilitiesThatWereReachableOnlyThroughAModel:
                                         trace_frequency=1000.0, t_start=0.0,
                                         output_duration=0.1, who="delayandsum")
 
+    @pytest.mark.style
     def test_the_bellhop_wrapper_carries_no_synthesis_of_its_own(self):
         import inspect
         from uacpy.acoustic_signal import delayandsum
@@ -1320,6 +1331,7 @@ class TestTheTwoFunctionLevelDuplicates:
         assert not hasattr(sonar, 'total_reverberation')
         assert not hasattr(sonar.reverberation, 'total_reverberation')
 
+    @pytest.mark.style
     def test_the_signal_excess_carries_no_dB_sum_of_its_own(self):
         import inspect
         from uacpy.sonar import sonar_equation as SE

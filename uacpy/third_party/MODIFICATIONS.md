@@ -251,6 +251,16 @@ is needed: `install.sh` passes `FFLAGS=` as a *make command-line variable*
 Makefile-level `export FFLAGS=` assignment, including in the sub-makes.
 Building this tree outside uacpy requires passing `FFLAGS=` explicitly.
 
+What `install.sh` passes is `-O1 -ffast-math -fno-finite-math-only
+-funroll-loops -fomit-frame-pointer` after its architecture flags. `-O1` and
+`-ffast-math` are the root `Makefile`'s own. `-ffast-math` lets the compiler
+assume that no value is ever NaN or Inf and fold every NaN test to false,
+which compiles away the `ISNAN` checks on the boundary coordinates
+(`Bellhop/bdry3DMod.f90:147`, `:310`, `:477`, `:632`); `-fno-finite-math-only`
+withdraws that one assumption and leaves the rest of `-ffast-math` in force.
+It has to follow `-ffast-math` on the command line, and reaches the link as
+well as the compile, since the sub-makes pass `FFLAGS` to both.
+
 ---
 
 ## bellhopcuda (C++ / CUDA port of Bellhop)
@@ -772,6 +782,15 @@ builds only the two binaries uacpy dispatches to (`rams0.5`,
 `ramsurf1.5`). This replaces upstream's autotools setup (`configure.ac` /
 `Makefile.am`) which targets a wider set of executables uacpy doesn't use.
 
+`install.sh` passes its own `FFLAGS` on the make command line: the
+Makefile's options, its architecture flags (the build host's unless
+`UACPY_FORTRAN_ARCH_FLAGS` is set) and `-ffp-contract=off`. The last keeps
+gfortran from fusing a multiply and an add into one FMA instruction where
+the build host's CPU has it; the fused operation rounds once where the two
+round twice, so the field would depend on the machine that compiled the
+binary. A `make` run by hand uses the Makefile's defaults, which do not
+carry it.
+
 ### Dispatcher
 
 The RAM dispatcher (`uacpy.models.ram`) selects whichever binary matches
@@ -799,7 +818,9 @@ the vendored file is byte-for-byte that copy plus the three patches below.
   `tl.line` (text) and `tl.grid` (unformatted), the same output family as
   `rams0.5` / `ramsurf1.5`. Built by a plain top-level `Makefile`
   (mirrors `ramsurf/`: `gfortran -O2 -std=legacy -w`, single source →
-  `ramgeo` binary); `install.sh` installs it to `uacpy/bin/ramgeo/`.
+  `ramgeo` binary); `install.sh` builds it with the command-line `FFLAGS`
+  it gives `ramsurf/` (`-ffp-contract=off` included, see that Build system
+  note) and installs it to `uacpy/bin/ramgeo/`.
   `ramgeo.in` is the upstream sample, kept for a smoke test.
 
 Two patches give it parity with the other Collins backends (dimensions as
@@ -1067,6 +1088,12 @@ build works on any machine with gfortran installed.
 `?=` is used (rather than `=`) so install.sh's command-line `FFLAGS=` /
 `LDFLAGS=` injection always wins; users invoking `make` directly can set
 their own via environment.
+
+What install.sh injects, in both variables, is `-O2 -ffp-contract=off` in
+place of the Makefile's `-Ofast`: no fast-math reassociation, and no fusing
+of a multiply and an add into one FMA instruction — which rounds once where
+the two round twice, and exists only on some build hosts — in a march that
+accumulates phase over thousands of range steps.
 
 ### `src/kinds.f90` -- single to double precision
 

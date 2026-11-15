@@ -36,6 +36,7 @@ local data (see ``install.sh --data``).
 """
 
 import datetime as _dt
+import numbers
 import warnings
 from dataclasses import dataclass
 from functools import partial
@@ -76,7 +77,7 @@ from uacpy.data.seaice_local import SEA_ICE_EDGE_CONCENTRATION
 from uacpy.data.sound_speed import (
     DEFAULT_SOUND_SPEED_FORMULA, _DEFAULT_RESOLUTION, _SSP_CHAIN,
     _checked_optional_resolution, _fetch_ts_profile_backend,
-    extend_ssp_below_data, fetch_ssp, fetch_ts_profile,
+    extend_ssp_below_data, fetch_ts_profile,
 )
 from uacpy.data.sources import SOURCES, DataProvenance
 from uacpy.data._provenance_notice import (licence_notice_text,
@@ -261,7 +262,16 @@ def fetch_environment(
         installed Diesing raster is consulted before the live AusSeabed service,
         which then covers the Australian shelf Diesing's deep-sea map misses) or
         ``'local'`` (network-free: EMODnet-local → grain-size → Diesing →
-        pelagic, cached backends only). Per-source choices: ``'emodnet'``
+        pelagic, cached backends only). Those are the orders on the
+        continental shelf. Where the fetched seafloor is deeper than 200 m
+        (at each waypoint of a transect) the two presets are Diesing →
+        grain-size → MARS → EMODnet → pelagic: the deep-sea lithology map,
+        read at the point itself, leads, and EMODnet comes ahead of pelagic
+        only, since its Folk classes are shelf sediments (its "Mud to muddy
+        Sand" converts to a silt of speed ratio 1.06 where the deep-sea
+        sources give clay and ooze, 1.00 and below); sources named here,
+        alone or in a sequence, are tried as written.
+        Per-source choices: ``'emodnet'``
         (European seas + Caribbean, high-res, CC-BY), ``'mars'`` (AusSeabed MARS samples,
         Australian margin, CC-BY — live), ``'grainsize'`` (NCEI grain-size
         samples, worldwide, public-domain — cached), ``'diesing'`` (global
@@ -913,7 +923,7 @@ def _reconcile_ssp(fetched_ssp, seafloor, point, *, date, formula,
     depth_max = float(np.max(seafloor.depths))
     if fetched_ssp.source == 'argo':
         ssp = _deepen_cast_with_woa23(
-            ssp, depth_max, point, date=date, formula=formula,
+            ssp, seafloor, point, date=date, formula=formula,
             resolution=resolution, cache_only=fetched_ssp.cache_only,
             timeout=timeout, verbose=verbose)
     lat, _lon = as_coordinate(point)
@@ -947,8 +957,9 @@ def _fetch_bottom_axis(plan, bottom, bottom_sources, ssp, seafloor, point,
             "BoundaryProperties.",
             FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
         return None, None
-    order, cache_only = _bottom_order(
-        bottom_sources if bottom_sources is not None else 'auto')
+    spec = bottom_sources if bottom_sources is not None else 'auto'
+    order, cache_only = _bottom_order(spec)
+    preset = _is_bottom_preset(spec)
     # Scale grain-size geoacoustics to the in-situ sound speed at the
     # seafloor (the conversion is a velocity ratio; the nominal 1500 m/s
     # default can be ~100 m/s off on a warm shelf / cold deep site).
@@ -965,7 +976,7 @@ def _fetch_bottom_axis(plan, bottom, bottom_sources, ssp, seafloor, point,
                 model=model, hamilton_fit=hamilton_fit,
                 max_distance_km=max_distance_km,
                 n_points=n_points, max_points=max_points,
-                timeout=timeout, verbose=verbose,
+                timeout=timeout, verbose=verbose, preset=preset,
             )
         return _fetch_bottom(
             order, point, transect=False, cache_only=cache_only,
@@ -973,7 +984,7 @@ def _fetch_bottom_axis(plan, bottom, bottom_sources, ssp, seafloor, point,
             depth=float(seafloor.eval(range=0.0)),
             model=model, hamilton_fit=hamilton_fit,
             max_distance_km=max_distance_km,
-            timeout=timeout, verbose=verbose,
+            timeout=timeout, verbose=verbose, preset=preset,
         )
     except (DataFetchError, ConfigurationError) as exc:
         if bottom is None:
@@ -1537,7 +1548,7 @@ def _fetch_ph(point, *, date=None, ssp_source=None, cache_only=False,
     return (float(pairs[0, 1]) if len(pairs) == 1 else pairs), record
 
 
-def _deepen_cast_with_woa23(cast, depth_max, point, *, date, formula,
+def _deepen_cast_with_woa23(cast, seafloor, point, *, date, formula,
                             resolution, cache_only, timeout, verbose):
     """An Argo cast continued below its deepest level by the WOA23 column,
     blended as :func:`~uacpy.data.deepen_with_climatology` blends it.
@@ -1545,7 +1556,10 @@ def _deepen_cast_with_woa23(cast, depth_max, point, *, date, formula,
     A core Argo float profiles to about 2000 dbar. Below that the deep water
     keeps cooling, which the fixed-temperature extrapolation of
     :func:`~uacpy.data.extend_ssp_below_data` cannot follow; the WOA23 column
-    at the same point and month has the analysed deep water.
+    at the same point and month has the analysed deep water. It is the
+    column a WOA23 fetch of this environment gives, so one whose cell ends
+    above ``seafloor`` is continued from deeper cells before the cast joins
+    it.
 
     Returned unchanged when the cast already reaches the seafloor (to within
     the extension's own 50 m tolerance), when WOA23 cannot be read at the
@@ -1555,13 +1569,15 @@ def _deepen_cast_with_woa23(cast, depth_max, point, *, date, formula,
     from uacpy.data.sound_speed import (_EXTRAPOLATION_WARN_M,
                                         _blend_cast_onto_column)
     z_last = float(np.asarray(cast.depths, dtype=float)[-1])
-    if depth_max - z_last <= _EXTRAPOLATION_WARN_M:
+    if float(np.max(seafloor.depths)) - z_last <= _EXTRAPOLATION_WARN_M:
         return cast
     try:
-        woa = fetch_ssp(point, date=date, formula=formula,
-                        resolution=resolution,
-                        source='local' if cache_only else 'woa23',
-                        timeout=timeout, verbose=verbose)
+        woa, _answered = _resolve_cached(
+            _chain_call(_SSP_CHAIN, (point,), dict(
+                date=date, formula=formula, resolution=resolution,
+                seafloor=seafloor, timeout=timeout, verbose=verbose)),
+            _SSP_CHAIN.attempts(('woa23',), cache_only=cache_only),
+            axis=_SSP_CHAIN.axis)
     except (ConfigurationError, DataFetchError) as exc:
         log_message('sound_speed', f"Argo cast ends at {z_last:.0f} m and "
                     f"WOA23 is unavailable below it ({exc.message}); "
@@ -1593,13 +1609,18 @@ class _BottomProvider:
     provenance catalogue id. ``backends`` are its backend tokens, its cached
     twin (:data:`~uacpy.data._chain.CACHE_BACKEND`) first; ``'local'`` keeps
     the cached ones alone. ``in_auto`` puts it in the 'auto' fallback chain
-    (the network-free 'local' chain is that chain's cached backends)."""
+    (the network-free 'local' chain is that chain's cached backends).
+    ``leads_on_shelf_only`` says its place in that chain holds on the
+    continental shelf only, and ``leads_beyond_shelf`` that it heads the
+    chain beyond it (:func:`_order_at_depth`)."""
 
     id: str
     resolve: Callable                  # () -> (point_fn, transect_fn); takes
                                        # (cached: bool) iff has_cached_variant
     backends: Tuple[str, ...] = (CACHE_BACKEND,)
     in_auto: bool = False
+    leads_on_shelf_only: bool = False   # a shelf-sediment map (see the row)
+    leads_beyond_shelf: bool = False    # a deep-sea map (see the row)
     accepts_depth: bool = False         # depth-driven source: takes the fetched water depth
     accepts_grain_size_model: bool = False  # converts a grain size: takes model=
 
@@ -1665,8 +1686,18 @@ def _pelagic_pair(cached):
 
 
 _BOTTOM_PROVIDERS = (
+    # EMODnet's five Folk classes are shelf sediments. Its "Mud to muddy
+    # Sand" class is 73 % of the sea points it covers and 96 % of those below
+    # 1000 m (1500 random points of the installed 1:1M layer), and converts
+    # to a silt of ϕ = 5: a speed ratio of 1.06 and 0.74 dB/λ, where the
+    # deep-sea sources give clay and ooze at the same sites (ratio 0.99-1.01,
+    # 0.08-0.11 dB/λ: Biscay 4782 m, Ligurian Sea 2535 m, Ionian Sea 4071 m).
+    # Clay has a speed ratio of 1.00 (Jensen et al., Computational Ocean
+    # Acoustics, Table 1.3) and silty clay one below 1 (Katsnelson, Petnikov
+    # & Lynch, Fundamentals of Shallow Water Acoustics, §2.7, after Hamilton).
+    # So it leads the chain on the shelf only.
     _BottomProvider('emodnet', _emodnet_pair, (CACHE_BACKEND, 'live'),
-                    in_auto=True,
+                    in_auto=True, leads_on_shelf_only=True,
                     accepts_grain_size_model=True),
     # A measured sample beats a modelled or interpolated map, so the
     # grain-size database sits directly behind EMODnet's polygons in 'auto'
@@ -1676,7 +1707,15 @@ _BOTTOM_PROVIDERS = (
                     accepts_grain_size_model=True),
     _BottomProvider('crust1', _crust1_pair),
     _BottomProvider('graw', _graw_pair, accepts_grain_size_model=True),
+    # Diesing's map is of the deep sea and is read in the cell holding the
+    # point; the nearest grain-size sample can stand up to 250 km away, on
+    # the shelf. At 600 random EMODnet-covered points deeper than 200 m the
+    # samples, asked first, answer 51 % from a median 107 km and give 3 % of
+    # the points below 1000 m a shelf sand (speed ratio above 1.10); the map,
+    # asked first, answers every point below 1000 m with none above 1.10. So
+    # beyond the shelf the map is asked before the samples.
     _BottomProvider('diesing', _diesing_pair, in_auto=True,
+                    leads_beyond_shelf=True,
                     accepts_grain_size_model=True),
     # MARS is live-only, so it sits *after* the offline global Diesing map:
     # 'auto' consults the installed raster before any AusSeabed request, and
@@ -1690,6 +1729,48 @@ _BOTTOM_PROVIDERS = (
 )
 _BOTTOM_BY_ID = {p.id: p for p in _BOTTOM_PROVIDERS}
 _AUTO_BOTTOM_ORDER = tuple(p.id for p in _BOTTOM_PROVIDERS if p.in_auto)
+
+#: Water depth (m) the continental shelf is taken to end at: "typical
+#: shallow-water environments are found on the continental shelf for water
+#: depths down to 200 m" (Jensen et al., Computational Ocean Acoustics,
+#: §1.4.3); Etter (Underwater Acoustic Modeling and Simulation, §3.11) and
+#: Ainslie (Principles of Sonar Performance Modelling, §9.1.1.2) give the
+#: same 200 m.
+_SHELF_LIMIT_DEPTH = 200.0
+
+
+def _order_at_depth(order, depth):
+    """A preset chain's ``order`` as it is tried at a point under ``depth``
+    metres of water (``None``: not known to the chain).
+
+    On the shelf, and where the depth is not known, the order is the one the
+    rows of :data:`_BOTTOM_PROVIDERS` are written in. Beyond
+    :data:`_SHELF_LIMIT_DEPTH` a source that ``leads_beyond_shelf`` (the
+    Diesing deep-sea lithology map) is asked first, and one that
+    ``leads_on_shelf_only`` (the EMODnet substrate map) after every other
+    source, still ahead of the chain's last one, the depth and latitude rule
+    that never fails: ``'auto'`` becomes Diesing → grain-size → MARS →
+    EMODnet → pelagic. A source is moved, not dropped, so each answers
+    wherever those ahead of it have no data (Diesing's map starts at 500 m,
+    the samples are sparse). Only the presets are ordered this way; sources
+    the caller names are tried as given.
+    """
+    if (len(order) < 2 or not isinstance(depth, numbers.Real)
+            or not depth > _SHELF_LIMIT_DEPTH):
+        return order
+    *sources, last_resort = order
+    first = tuple(s for s in sources if _BOTTOM_BY_ID[s].leads_beyond_shelf)
+    late = tuple(s for s in sources if _BOTTOM_BY_ID[s].leads_on_shelf_only)
+    return (*first, *(s for s in sources if s not in first + late), *late,
+            last_resort)
+
+
+def _is_bottom_preset(bottom_source):
+    """Whether a bottom spec is one of the chain's presets (``'auto'``,
+    ``'local'``), whose order follows the water depth
+    (:func:`_order_at_depth`), rather than sources the caller named."""
+    return (isinstance(bottom_source, str)
+            and bottom_source.lower() in _BOTTOM_CHAIN.presets)
 
 
 def _bottom_fetch(source, transect, backend, *where, max_distance_km=None,
@@ -1743,7 +1824,9 @@ def _bottom_order(bottom_source, who='fetch_environment',
     flag. ``'auto'`` → the best-available chain (EMODnet → grain-size →
     Diesing → MARS → pelagic); ``'local'`` → the network-free chain (EMODnet
     local → grain-size → Diesing → pelagic, cached backends only); a
-    str/sequence of keywords is used as-is. An unknown keyword is refused
+    str/sequence of keywords is used as-is. The order of a preset is the one
+    it has on the shelf; :func:`_order_at_depth` gives the one a fetch tries
+    at a known water depth. An unknown keyword is refused
     in the name of ``who``, the public function the user called, and the
     ``keyword`` the spec was passed as."""
     sources, cache_only = _BOTTOM_CHAIN.resolve(bottom_source)
@@ -1805,8 +1888,13 @@ def _check_source_options(order, source_options, *, transect, who):
 def _fetch_bottom(order, *args, transect, cache_only=False,
                   max_distance_km=None, depth=None, model=None,
                   hamilton_fit=None, source_options=None,
-                  who='fetch_environment', **kwargs):
+                  who='fetch_environment', preset=False, **kwargs):
     """Fetch a bottom from the first source in ``order`` that yields data.
+
+    ``preset`` says ``order`` is one of the chain's own (``'auto'``,
+    ``'local'``) rather than sources the caller named: a point fetch then
+    tries it in the order :func:`_order_at_depth` gives for ``depth``, and a
+    transect does so at each waypoint with that waypoint's depth.
 
     ``transect`` selects the point (``False``) or transect (``True``) fetcher.
     Cache-first within each source (EMODnet tries its local polygons before the
@@ -1840,7 +1928,9 @@ def _fetch_bottom(order, *args, transect, cache_only=False,
             order, *args, cache_only=cache_only,
             max_distance_km=max_distance_km, depth=depth, model=model,
             hamilton_fit=hamilton_fit, source_options=source_options,
-            who=who, **kwargs)
+            who=who, preset=preset, **kwargs)
+    if preset and not transect:
+        order = _order_at_depth(order, depth)
 
     request = dict(kwargs, max_distance_km=max_distance_km, depth=depth,
                    model=model, hamilton_fit=hamilton_fit,
@@ -1877,13 +1967,16 @@ def _fetch_bottom_per_waypoint(order, start, end, *, cache_only,
                                water_sound_speed=None, water_density=None,
                                n_points=None, max_points=None,
                                source_options=None, who='fetch_environment',
-                               **kwargs):
+                               preset=False, **kwargs):
     """Range-dependent bottom from a source chain, resolved at each waypoint.
 
     Every waypoint asks the chain in order and takes the first source that
     covers that waypoint, so the seabed at each range is the chain's own
     answer there, and each column carries the provenance of the source that
     supplied it (the transect's ``data_sources`` names every source used).
+    A ``preset`` chain is ordered at each waypoint by the water depth there
+    (:func:`_order_at_depth`), so a track from the shelf into deep water
+    changes its leading source where it crosses the shelf limit.
     Only a waypoint that *no* source in the chain covers is filled from the
     nearest covered waypoint, with the warning
     :func:`~uacpy.data.sediment.range_dependent_bottom_along` gives. CRUST1.0
@@ -1907,7 +2000,7 @@ def _fetch_bottom_per_waypoint(order, start, end, *, cache_only,
                                                    lat, lon),
             water_density=(water_density(lat, lon) if callable(water_density)
                            else water_density),
-            source_options=source_options, who=who, **kwargs)
+            source_options=source_options, who=who, preset=preset, **kwargs)
         if name not in used:
             used.append(name)
         return bottom
@@ -1920,13 +2013,17 @@ def _fetch_bottom_per_waypoint(order, start, end, *, cache_only,
 
 
 def _bottom_request(source, who):
-    """``(order, cache_only)`` for a public bottom fetcher's ``source``."""
+    """``(order, cache_only, preset)`` for a public bottom fetcher's
+    ``source``: the sources it tries, whether cached backends only, and
+    whether it is a preset of the chain (:func:`_is_bottom_preset`)."""
     if not isinstance(source, str) and len(source_tuple(source)) == 0:
         raise ConfigurationError(
             f"{who}: source={source!r} selects no source.",
             remediation="Pass 'auto', 'local', a source id, or a non-empty "
                         "sequence of source ids.")
-    return _bottom_order(lower_source_spec(source), who, keyword='source=')
+    source = lower_source_spec(source)
+    return (*_bottom_order(source, who, keyword='source='),
+            _is_bottom_preset(source))
 
 
 @one_provenance_notice(subject="the seabed's data",
@@ -1959,7 +2056,10 @@ def fetch_bottom(
         one source id — ``'emodnet'``, ``'grainsize'``, ``'diesing'``,
         ``'mars'``, ``'graw'``, ``'crust1'``, ``'pelagic'`` — or a sequence of
         them tried in order. The same values ``fetch_environment``'s
-        ``bottom_sources=`` takes, resolved the same way.
+        ``bottom_sources=`` takes, resolved the same way: given a ``depth``
+        beyond the shelf (200 m), the two presets are Diesing → grain-size →
+        MARS → EMODnet → pelagic; with no ``depth`` they keep the order
+        above.
     model, hamilton_fit, water_sound_speed, water_density
         The grain-size relations (``None``: :data:`~uacpy.core.sediment.DEFAULT_GRAIN_SIZE_MODEL`,
         ``'hamilton'``), Hamilton & Bachman fit, and the in-situ water
@@ -1971,10 +2071,12 @@ def fetch_bottom(
         ``'crust1'`` carries measured layer properties, so any of the four
         set when it answers gives a ``FallbackWarning`` that it was not used.
     depth : float, optional
-        Water depth (m) for the depth-driven ``'pelagic'`` source; fetched
-        from GEBCO when ``None``. A given depth also stands in for the check
-        that the point is wet (no GEBCO lookup), whichever source answers;
-        set when another source answers, it gives a ``FallbackWarning``.
+        Water depth (m): the ``'auto'`` and ``'local'`` chains order their
+        sources by it (see ``source``), and the depth-driven ``'pelagic'``
+        source classifies by it, fetching it from GEBCO when ``None``. A
+        given depth also stands in for the check that the point is wet (no
+        GEBCO lookup), whichever source answers; set when neither a preset
+        nor ``'pelagic'`` reads it, it gives a ``FallbackWarning``.
     roughness : float, optional
         RMS seabed roughness (m). Default 0.
     max_distance_km : float, optional
@@ -2014,7 +2116,7 @@ def fetch_bottom(
     model, hamilton_fit = _canonical_grain_size_selection(
         DEFAULT_GRAIN_SIZE_MODEL if model is None else model, hamilton_fit,
         who='fetch_bottom')
-    order, cache_only = _bottom_request(source, 'fetch_bottom')
+    order, cache_only, preset = _bottom_request(source, 'fetch_bottom')
     max_distance_km = checked_max_distance(max_distance_km, 'fetch_bottom')
     if depth is None:
         _refuse_a_dry_point(point, who='fetch_bottom', cache_only=cache_only,
@@ -2024,11 +2126,12 @@ def fetch_bottom(
         max_distance_km=max_distance_km, depth=depth, model=model,
         hamilton_fit=hamilton_fit, water_sound_speed=water_sound_speed,
         water_density=water_density, roughness=roughness, timeout=timeout,
-        verbose=verbose, source_options=source_options, who='fetch_bottom')
+        verbose=verbose, source_options=source_options, who='fetch_bottom',
+        preset=preset)
     _unused_bottom_settings_notices(
         bottom, 'fetch_bottom', water_sound_speed=water_sound_speed,
         water_density=water_density, model=given_model,
-        hamilton_fit=hamilton_fit, depth=depth)
+        hamilton_fit=hamilton_fit, depth=depth, preset=preset)
     return bottom
 
 
@@ -2062,7 +2165,8 @@ def fetch_bottom_transect(
     waypoints and keep those bracketing each change of seabed.
     ``water_sound_speed``, ``water_density`` and ``depth`` also take
     ``(lat, lon) -> value`` callables, so each column scales to the water
-    over its own seafloor. The
+    over its own seafloor, and a preset chain is ordered at each waypoint by
+    the depth there. The
     remaining parameters are :func:`fetch_bottom`'s, ``**source_options``
     included.
 
@@ -2107,7 +2211,8 @@ def fetch_bottom_transect(
     model, hamilton_fit = _canonical_grain_size_selection(
         DEFAULT_GRAIN_SIZE_MODEL if model is None else model, hamilton_fit,
         who='fetch_bottom_transect')
-    order, cache_only = _bottom_request(source, 'fetch_bottom_transect')
+    order, cache_only, preset = _bottom_request(source,
+                                                'fetch_bottom_transect')
     max_distance_km = checked_max_distance(max_distance_km, 'fetch_bottom_transect')
     bottom, _source = _fetch_bottom(
         order, as_coordinate(start), as_coordinate(end), transect=True,
@@ -2116,11 +2221,11 @@ def fetch_bottom_transect(
         water_sound_speed=water_sound_speed, water_density=water_density,
         roughness=roughness, n_points=n_points, max_points=max_points,
         timeout=timeout, verbose=verbose, source_options=source_options,
-        who='fetch_bottom_transect')
+        who='fetch_bottom_transect', preset=preset)
     _unused_bottom_settings_notices(
         bottom, 'fetch_bottom_transect', water_sound_speed=water_sound_speed,
         water_density=water_density, model=given_model,
-        hamilton_fit=hamilton_fit, depth=depth)
+        hamilton_fit=hamilton_fit, depth=depth, preset=preset)
     return bottom
 
 
@@ -2146,13 +2251,14 @@ def _converts_a_grain_size(bottom):
 
 def _unused_bottom_settings_notices(bottom, who, *, water_sound_speed,
                                     water_density, model, hamilton_fit,
-                                    depth):
+                                    depth, preset=False):
     """A ``FallbackWarning`` for each setting the caller gave that the
     answering sources do not read: the grain-size conversion's
     ``water_sound_speed``, ``water_density``, ``model`` and
     ``hamilton_fit`` when none of them
     converts a grain size, ``depth`` when none is depth-driven (a given depth
-    still stands in for the dry-point lookup)."""
+    still stands in for the dry-point lookup). A ``preset`` chain reads the
+    depth to order its sources, whichever of them answers."""
     ids = _answering_ids(bottom)
     answered = ', '.join(repr(i) for i in ids)
     unused = []
@@ -2163,7 +2269,7 @@ def _unused_bottom_settings_notices(bottom, who, *, water_sound_speed,
         unused += [('water_sound_speed', water_sound_speed, why),
                    ('water_density', water_density, why),
                    ('model', model, why), ('hamilton_fit', hamilton_fit, why)]
-    if not any(_BOTTOM_BY_ID[i].accepts_depth for i in ids):
+    if not preset and not any(_BOTTOM_BY_ID[i].accepts_depth for i in ids):
         unused.append(('depth', depth,
                        f"source {answered} answered, and only the "
                        f"depth-driven 'pelagic' source reads a depth (a "

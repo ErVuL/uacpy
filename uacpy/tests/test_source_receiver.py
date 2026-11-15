@@ -433,6 +433,7 @@ class TestTheLineReceiverRecipeCoversATrack:
     track_depths = np.array([10.0, 50.0, 20.0, 60.0, 50.0])
     track_ranges = np.array([100.0, 200.0, 300.0, 400.0, 500.0])
 
+    @pytest.mark.style
     def test_the_docstring_names_the_unique_inverse_recipe(self):
         assert 'return_inverse' in uacpy.Receiver.__doc__
 
@@ -445,6 +446,7 @@ class TestTheLineReceiverRecipeCoversATrack:
         np.testing.assert_array_equal(
             paired, self.track_depths * 1000.0 + self.track_ranges)
 
+    @pytest.mark.style
     def test_the_class_docstring_describes_only_the_grid(self):
         summary = uacpy.Receiver.__doc__.split('Parameters')[0]
         assert 'line-type' not in summary
@@ -557,8 +559,11 @@ def test_a_source_below_the_domain_names_the_seafloor_in_metres():
         Kraken().validate_inputs(
             env, uacpy.Source(depths=25.0, frequencies=50.0),
             uacpy.Receiver(depths=np.array([0.05]), ranges=np.array([500.0])))
-    assert ('the seafloor of this environment is 0.1 m deep '
-            '(env.bathymetry, in metres)') in info.value.remediation
+    remedy = info.value.remediation
+    assert 'seafloor of this environment is 0.1 m deep' in remedy
+    assert 'metres' in remedy
+    # Whole sentences: no stop followed by a semicolon, a stop at the end.
+    assert '.;' not in remedy and remedy.endswith('.')
 
 
 @pytest.mark.requires_binary  # constructs a model (resolves its binary)

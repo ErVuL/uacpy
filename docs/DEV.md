@@ -37,6 +37,7 @@ plumbing, start here; the table below says which section to read.
 | Binary lookup and launch | `uacpy/models/_launch.py` (§6.4) |
 | Who may import whom | §12 |
 | Why a convention test failed | §8.1 |
+| A docs table that states a default, a run mode or a flag | written by `python docs/generate_tables.py` (§8) |
 | How to add an engine / knob / result / reader / warning | §3, §13 |
 
 ---
@@ -47,7 +48,9 @@ plumbing, start here; the table below says which section to read.
 uacpy/
 ├── docs/                    Guide pages (guide/, models/), figure_scripts/,
 │                            doc checkers (check_links.py, check_structure.py),
-│                            generate_model_figures.py, this file
+│                            generate_tables.py, generate_model_figures.py,
+│                            this file
+├── conftest.py              The `--style-gates` switch of the test suite (§8)
 ├── install.sh               Native-binary build script (Fortran/C/CUDA)
 ├── pyproject.toml           Package + pytest config (default `-n logical`)
 ├── DOCUMENTATION.md         Public API reference
@@ -163,9 +166,12 @@ forces BOUNCE on a bottom that is not layered, states its BOUNCE settings only
 in `result.run_settings.engine.bounce` after it runs (the method's docstring
 and docs/models/bellhop.md §3 say so).
 
-Model configuration is **constructor-only** — `RAM(dr=2.0, dz=0.5)`,
-`Bellhop(beam_type='B', n_beams=500)`. There is no
-`set_params()`; assigning an attribute the engine does not have raises. To
+Model configuration is the **constructor's knobs** — `RAM(dr=2.0, dz=0.5)`,
+`Bellhop(beam_type='B', n_beams=500)` — each stored as an attribute of the
+same name. A knob may be reassigned on the instance; stage 2 of the next run
+re-checks every knob, so the new value is validated there. There is no
+`set_params()`; assigning an attribute the engine does not have raises,
+naming the closest knob. To
 sweep, build one instance per parameter set; `model.copy(**overrides)`
 short-circuits the boilerplate. Run a batch of independent runs in parallel
 with `uacpy.run_parallel` over self-contained `Job`s (a process pool;
@@ -519,16 +525,17 @@ it is skipped.
    `tests/test_architecture.py` also refuses a vocabulary (a file suffix, a
    letter code) declared in two places, so a second engine reuses the first
    one's constant rather than restating it.
-7. **The docs.** A row in the `DOCUMENTATION.md` §7 capability matrix, a
-   column in `docs/models/README.md`'s run-mode matrix, and a model page
-   `docs/models/<engine>.md` whose Default column matches the constructor,
-   named in `_PAGE_CLASSES` in `tests/test_documentation.py` with the
-   classes it documents. `tests/test_documentation.py` holds all three
-   against the code, and fails while a page or an engine is missing from
-   `_PAGE_CLASSES`. `docs/models/README.md`'s capability matrix needs the
-   engine too (its column, or its share of the OASES column):
-   `test_readme_capability_matrix_matches_the_engine_records` holds each cell
-   to the engine's saved record (step 5).
+7. **The docs.** Run `python docs/generate_tables.py` (§8): it adds the
+   engine's row to the `DOCUMENTATION.md` §7 capability table and its column
+   to the two matrices of `docs/models/README.md`, from the `spec` and the
+   saved record of step 5. Then write what the code cannot say: a
+   `### <Engine> parameters` table in `DOCUMENTATION.md` §18 and a model
+   page `docs/models/<engine>.md`, each table of defaults opened by a
+   `<!-- generated: defaults <Engine> -->` line (`complete` after the name
+   in §18) and closed by `<!-- /generated -->`; run the generator again to
+   fill the Default cells and the rows the §18 table lacks.
+   `test_every_table_of_code_facts_is_a_generated_region` fails while an
+   engine has no such table.
 8. **The metadata keys.** Declare every key the engine writes into
    `result.metadata` as a `('<ModelName>', '<key>')` row of
    `_DOCUMENTED_METADATA` in `uacpy/core/results/_base.py`
@@ -611,6 +618,18 @@ writer imports them from there at its file boundary.
   programs' manuals listed in the model pages' References for AT, the
   source comments for RAM). The format
   doc is authoritative over the existing code.
+- **Counts come from the file, or from the run that wrote it.** A header
+  count is held to the file size before anything is sized off it
+  (`_bound_counts`). Where the file records no count — a `tl.grid` holds one
+  record per output range, a `.ray` one block per ray, and one cut at a
+  record boundary reads as a shorter result — the engine hands its parser in
+  `_parsers.py` what it marched or traced (`parse_tl_grid(n_ranges=)`,
+  `parse_ray_file(fan=)`), and the parser raises `FileFormatError` for a file
+  holding fewer. The Collins count (`collins_output_records`) is exact for the
+  double-precision builds uacpy ships, so a single-precision `tl.grid` is read
+  with the records it holds and the run warns when they stop short of the
+  farthest receiver. The public reader of such a file is told no count and
+  reads what the file holds.
 
 ---
 
@@ -840,7 +859,21 @@ the plain-type form, which is also the `.npz` route:
 `allow_pickle=True` unpickles, which runs whatever code the file carries: the
 npz route is for files the user wrote, and a file from elsewhere goes through
 `to_netcdf` / `from_netcdf` (JSON attributes, class paths checked by
-`_resolve_class`). The `_export` module docstring states this once; every
+`_resolve_class`), or, for a result, through `Result.save` / `uacpy.load`: the
+`.npz` they write is `to_dict` under its class path with every array a member
+of the archive and the rest one JSON record (`write_archive` /
+`read_archive`), read with `allow_pickle=False`. The archive's notation
+(`_to_archive` / `_from_archive`) writes only what reads back as the same
+type with the same value — a numpy scalar as a zero-dimensional member, a
+tuple, a date, a provenance record, a carrier by its own `to_dict` — and
+refuses the rest by key path (a non-text key, a masked array, a user's
+object), where the NetCDF attributes (`encode_attrs`) leave an entry out
+with a warning. A class path is looked up in the module it names, and the
+only modules `_resolve_class` imports for a file are the homes of the classes
+the package saves, `_SAVED_CLASS_HOMES` (the module `saved_class_path` gives
+for every carrier, record, result and engine-settings class); a path naming
+any other module of the package is refused unimported, so a file cannot run
+an example script. The `_export` module docstring states this once; every
 `allow_pickle=True` sentence points at it.
 xarray and pandas are an optional extra (`uacpy[xarray]`), imported where they
 are used, never at module level.
@@ -862,6 +895,10 @@ helpers in `core/_repr.py` rather than by hand:
 - The physics a user must not miss is in the line: the frequency, the
   seabed, the absorption (or `no absorption`) and the water density of an
   `Environment`, the ocean values of an `AbsorptionCoefficient`.
+- A `Field` names what its values are and their unit: its kind, or the
+  name an export gives that kind's numbers in that unit where the kind does
+  not say it (`Quantity.export_names`) — `pressure Pa`, and
+  `transmission loss dB` for a pressure field in dB.
 - A model or a configured tool shows only the constructor arguments that
   differ from their defaults (`Bellhop(beam_type='B')`); a record leaves
   out a field that is `None` or at its default. A `backend=` left `None`
@@ -980,6 +1017,17 @@ that writes `<base>.prt` (the Acoustics Toolbox, OASES), and
 it. `_run_subprocess` is reached only through the runner
 (`TestEveryLaunchPassesOneRunner`).
 
+What a binary printed reaches the user bounded
+(`tests/test_engine_output_volume.py`). A `ModelExecutionError` message
+quotes the last 30 lines of stdout, and the first 10 and last 20 of stderr (a
+Fortran runtime error states its reason first, a backtrace follows), with a
+line counting the ones left out; the whole text stays on `exc.stdout` /
+`exc.stderr`. An engine's own
+warnings — the `.prt` lines of the Acoustics Toolbox (`warn_on_prt_warnings`),
+the stdout lines of OASES — are relayed by `warn_by_kind`: one `IOWarning`
+per kind of line, lines that differ only in a number (KRAKENC's `mode = N`)
+being one kind, stating how many there are and quoting the first three.
+
 Threads follow one rule, `_launch_single_threaded()`: in a `run_parallel`
 worker Bellhop's C++ port gets `-1` and an OpenMP binary (RAM's mpiramS)
 `OMP_NUM_THREADS=1`, the pool supplying the parallelism; outside a pool both
@@ -1006,13 +1054,13 @@ neighbour).
 
 | Exception | Raised when |
 |---|---|
-| `UACPYError` | base of all of them (`except UACPYError` is the catch-all); takes a `remediation=` rendered as a "How to fix:" paragraph |
+| `UACPYError` | base of all of them (`except UACPYError` is the catch-all); takes a `remediation=` rendered as a "How to fix:" paragraph, and the `code=` / `parameter=` that identify the refusal (below) |
 | `ConfigurationError` | the user's input is wrong: a value, a combination, a malformed environment |
 | `MissingFileError` | a reader is handed a path that names no file (a deck the user wrote or an output a run should have left); a `ConfigurationError` and a `FileNotFoundError` |
 | `UnsupportedFeatureError` | a legal request this engine cannot satisfy; `alternatives` lists what can |
 | `InvalidDepthError` | a source or receiver depth outside what the engine resolves |
 | `ExecutableNotFoundError` | a binary is absent or present but not runnable (`reason=`) |
-| `ModelExecutionError` | a binary failed, timed out or never launched; keeps `stdout` / `stderr` / `return_code` |
+| `ModelExecutionError` | a binary failed, timed out or never launched; keeps `stdout` / `stderr` / `return_code`, its message quoting the end of each stream; a timeout's remedy names `timeout=` and the size of the run |
 | `FileFormatError` | a file is truncated or malformed |
 | `OutputContractError` | an engine's result is not what its `outputs` declaration states: a defect in the engine wrapper, never in the call |
 | `DataFetchError` | the data layer cannot supply a value at a location, whatever the cause |
@@ -1039,6 +1087,19 @@ argument: the caller's name travels down as `who`, and a public method that
 delegates reaches the function it wraps through that function's labelled
 twin, a private `_f(..., who)` (§12); a warning is attributed instead by
 `USER_FRAME_SKIP` (§6.2).
+
+A refusal has an identity apart from its wording. Every `UACPYError` carries
+`code`, a string literal `'<subject>.<problem>'` in lowercase words
+(`'knob.not_positive'`, `'axis.empty'`) written at the raise site, and
+`parameter`, the offending argument, knob or field (`'dz'`) or `None`; both
+are keyword-only after `remediation`, shown by `repr` and kept through
+pickling, and neither appears in `str()`. A code stays when the message is
+reworded and belongs to one exception class (`tests/test_refusal_codes.py`).
+`ExecutableNotFoundError`, `ModelExecutionError`, `InvalidDepthError`,
+`UnsupportedFeatureError`, `MissingFileError` and `OutputContractError` have
+a class-level code. The shared validators (`core/_validate.py`,
+`models/_knobs.py`, `models/_checks.py`) raise with codes; a new refusal
+carries one, and an existing raise site gains one when it is next edited.
 
 ---
 
@@ -1322,6 +1383,7 @@ pytest -n 0                    # single-process for debugging
 pytest -m "not slow and not requires_network"           # fast subset
 pytest -m "not requires_binary and not slow and not requires_network"   # pure-Python dev tier
 pytest uacpy/tests/test_bellhop.py::TestX::test_y -v
+pytest --style-gates           # the suite plus the style gates (before a release)
 ```
 
 Markers (registered in `pyproject.toml`):
@@ -1340,6 +1402,18 @@ Markers (registered in `pyproject.toml`):
 - `convention` — pins repo conventions rather than runtime behaviour
   (docstring prose, source-convention sweeps, repr snapshots); a failure
   signals doc/convention drift, not a runtime defect.
+- `style` — authoring-habit gates: a test that can fail with no change to
+  what the package computes, exports, documents as API or imports (a banned
+  word in a name, a full stop, a line-count ceiling, a sentence a page must
+  carry). Deselected unless `--style-gates` is given; a run that deselected
+  some says how many. The switch is the repository-root `conftest.py`, so
+  the flag is known whatever path the command names.
+
+**Contract and style.** The unmarked tests are the contract: behaviour,
+public API, layering, packaging, docs that agree with the code. They gate a
+change. The `style` gates are advice: run `pytest --style-gates` before a
+release, and a refactor may delete a style gate it disagrees with.
+`pytest --style-gates -m "style and not requires_network"` runs them alone.
 
 The composed dev tier `-m "not requires_binary and not slow and not requires_network"` is the fast
 pure-Python loop. The count moves every round, so it is not quoted here;
@@ -1360,14 +1434,42 @@ summary — a missing binary degrades marker-less guarded tests to skips,
 and only the `-rs` report makes that visible — and the 50 slowest tests
 are recorded for the next audit to measure against.
 
-**`match=` anchoring.** Tests that pin error or warning wording via
-`pytest.raises(..., match=...)` / `pytest.warns(..., match=...)` match
-the load-bearing fragment only — the clause that carries the contract
-(the offending name, the limit, the unit), never the full sentence.
-`match=` is an unanchored `re.search`, so a fragment pattern survives
-rewording around it, while a fully anchored pattern turns every wording
-change into edits across hundreds of tests. Escape any regex
-metacharacters inside the fragment (`re.escape` or `\(`-style escapes).
+**A complete install.** `UACPY_REQUIRE_BINARIES=1` (or `true` / `yes`, in
+any case; anything else is off) declares that the machine holds every engine
+binary: a test skipped for want of one then fails, naming the binary
+(`conftest.pytest_runtest_makereport`).
+`UACPY_BINARIES_NOT_BUILT=bellhopcuda` lists, comma-separated, what the
+install leaves out on purpose; a skip for want of one of those, or for any
+other reason, stays a skip, and so does an expected failure. A name there
+that no engine launches stops the session at its start. CI sets both on its
+full-suite step and neither on the pure-Python tier. A test says a binary is
+absent by skipping inside `except ExecutableNotFoundError:` — with the
+construction inside the `try` — or, when it checks another way, with
+`conftest.skip_missing_binary('<file name>')`; any other skip is not seen.
+
+**Pinning a refusal.** A `pytest.raises` names the refusal it expects
+(`test_every_refusal_pin_names_its_refusal`). Where the refusal carries a
+code (§6.5), bind it and assert on its identity, not its wording:
+
+```python
+with pytest.raises(ConfigurationError) as excinfo:
+    RAM(dz=-1.0)
+assert excinfo.value.code == 'knob.not_positive'
+assert excinfo.value.parameter == 'dz'
+```
+
+The gate counts an `assert` placed after the block that compares `.code` or
+`.parameter` with `==` or `in` against string literals (or the test's own
+parametrized argument). A code its exception class declares
+(`'engine.failed'`) names the type only and does not count, nor does
+`is None`, `!=` or a bare truth test.
+
+Otherwise, and for `pytest.warns`, `match=` covers the load-bearing fragment
+only — the clause that carries the contract (the offending name, the limit,
+the unit), never the full sentence. `match=` is an unanchored `re.search`,
+so a fragment survives rewording around it; escape regex metacharacters
+(`re.escape`). One test per refusal may still pin its wording where the
+wording is the point.
 
 Future maintenance: the mechanical sibling clusters — 139–185 test
 functions (2.7–3.5% of the suite, same-file siblings identical once
@@ -1379,18 +1481,37 @@ rather than runtime behaviour: `test_packaging.py`, `test_citations.py`,
 `test_install_script.py`, `test_dependencies.py`, `test_documentation.py`,
 `test_architecture.py` and `test_lazy_imports.py` each set it as
 `pytestmark`. The doc-prose, source-sweep and repr-snapshot pins scattered
-through the mixed test modules are unmarked, so deselecting `convention`
+through the mixed test modules do not carry it (the pure wording and
+source-shape pins found so far carry `style`), so deselecting `convention`
 removes those seven modules and not the whole category. Marking the rest
 class-by-class is the other standing maintenance item.
 
 `test_documentation.py` is the docs gate. It imports `docs/check_links.py` and
 `docs/check_structure.py` and runs them over `docs/` — dead link, dead section
 anchor, unbalanced fence, unparseable sample — and then holds the prose to the
-code: the §7 capability matrix and §18 defaults in `DOCUMENTATION.md`, the
-model pages' own `| Name | Default |` tables, the §17 examples index, the
-`models/README.md` run-mode matrix, worked-example ↔ figure-script
-containment, and every `uacpy.…` name and keyword argument used by a
-documented sample or an example script. Pure-Python, a few seconds, no marker.
+code: worked-example ↔ figure-script containment, every `uacpy.…` name and
+keyword argument used by a documented sample or an example script, and the
+generated regions below. Pure-Python, a few seconds, no marker.
+
+**Generated tables.** The cells that state a fact of the code are written by
+`docs/generate_tables.py`, never by hand: the §7 capability table, the §18
+Default columns and the §17 examples index of `DOCUMENTATION.md`, the two
+matrices of `docs/models/README.md` and the Default column of every table on
+a model page. A region sits between a `<!-- generated: KIND -->` line and
+`<!-- /generated -->`; the script's docstring lists the kinds.
+
+```bash
+python docs/generate_tables.py           # after changing a default, a mode, a flag, an example
+python docs/generate_tables.py --check   # what the docs gate runs; writes nothing
+```
+
+It rewrites only the value a cell opens with and keeps the note after it and
+every prose cell, adds a row or a column the code has and the table lacks,
+and reports — never deletes — a row whose parameter, engine or script is
+gone. A cell that opens with no value (`—`) is hand-written and left alone.
+Capability flags come from the saved engine records (§3, step 5), so the
+script needs no binary. `tests/test_docs_generated_tables.py` tests the
+script on synthetic pages.
 Figure regeneration (`python docs/generate_model_figures.py`) stays manual —
 it needs the native binaries and runs for minutes. Regenerating into a scratch
 directory and pixel-diffing against the committed PNGs is how figure staleness
@@ -1428,9 +1549,10 @@ flake8 uacpy/ --exclude=uacpy/third_party,uacpy/uacpy/third_party \
        --count --select=E9,F63,F7,F82,F401,F811 --show-source --statistics
 ```
 
-CI runs on Ubuntu + Python 3.12 + `--bellhop cxx --oases yes`. macOS,
-WSL, Python 3.13, the CUDA build, and the no-OASES partial install are
-advertised but not validated by CI — test locally before submitting
+CI runs on Ubuntu, once on Python 3.12 and once on 3.13, with
+`--bellhop cxx --oases yes`. macOS, WSL, the CUDA build, and the
+no-OASES partial install are advertised but not validated by CI — test
+locally before submitting
 patches that touch those paths. (`requires-python` is `>=3.12`; 3.10 and
 3.11 are not supported.)
 
@@ -1451,15 +1573,18 @@ names what to change; the table says where to look first.
 | `test_architecture.py::test_every_warning_names_its_cause` | a `warnings.warn` passes `UserWarning`, `UACPYWarning` or no category | pass the cause class (§6.5) |
 | `test_warning_attribution.py` | a warn site with neither `skip_file_prefixes=USER_FRAME_SKIP` nor `stacklevel`, or with both | §6.2 |
 | `test_architecture.py`, plotter declarations | a drawable class whose `_plotter` (or a name its `_plotter_name()` returns) is not a plotter of `uacpy.visualization.plots`; `_draws_env` disagreeing with the plotter's `env` parameter; a plotter that branches on a model name | declare `_plotter` / `_draws_env` on the class (§13.3) |
-| `test_architecture.py::test_every_refusal_pin_names_its_refusal` | a `pytest.raises` with no `match=` | match the load-bearing fragment (§8) |
+| `test_architecture.py::test_every_refusal_pin_names_its_refusal` | a `pytest.raises` with neither `match=` nor, after its block, an `assert excinfo.value.code == '<code>'` (or `.parameter`; a class-level code does not count) | assert on the code, or match the load-bearing fragment (§8) |
+| `test_refusal_codes.py` | a `code=` that is not a string literal `'<subject>.<problem>'`, one code raised by two exception classes, a shared validator raising another code or parameter | §6.5 |
 | `test_architecture.py::test_every_deck_writer_names_a_knob_as_its_model_does` | a writer parameter spelled as the deck spells it rather than as the knob | rename the parameter to the knob name |
 | `test_harmonisation_gates.py` | API spelling: `max_range` instead of `range_max`, two keywords for one argument, a dB reference not called `ref`, a writer default the model resolves, a refusal without a full stop, a user error that is not a `UACPYError`, package code reading a metadata key | rename or reword as the message says |
 | `test_packaging.py` | an unexpected or missing package (`_EXPECTED_PACKAGES`), the wheel's contents, the CI lint, the type contract `py.typed` promises, an unregistered marker | the message names the list to update |
 | `test_citations.py` | a comment pinning a line number in a uacpy file, a vendored citation that does not resolve or lands on a bare block-ender, an own-doc line pin or an anchor whose quote is not in its section, a `MODIFICATIONS.md` diff line the vendored source lacks | §9.1, §10 |
 | `test_architecture.py`, source shape and names | a private module or name crossing a package boundary undeclared, a module docstring behind an import, a try block holding a whole run, a name stating history (`still`, `previously`, ...) or a kind of code (`utils`, `helpers`, ...), a test file named after a session | §10; the message names the list to update |
 | `test_install_script.py`, `test_dependencies.py` | an `install.sh` function that misbehaves run alone, the bellhopcuda pin and its gitlink apart; a dependency floor no wheel serves on an advertised Python, an extra imported at module level | fix the script or the floor |
-| `test_documentation.py` | a dead link or anchor, a sample that does not parse or names something the package lacks, a capability matrix or a documented default that differs from the code, sections out of order | fix the page; the code is the reference |
-| `test_export_protocol.py` | a result that does not round-trip, a record with an array field outside `_ARRAY_FIELDS` | §5.1, §13.3 |
+| `test_documentation.py` | a dead link or anchor, a sample that does not parse or names something the package lacks, sections out of order | fix the page; the code is the reference |
+| `test_documentation.py::test_the_generated_regions_say_what_the_code_says` | a capability or run-mode cell, a documented default or the examples index differs from the code; a row names a parameter, an engine or a script the code lacks | `python docs/generate_tables.py`, then settle what it reports (§8) |
+| `test_documentation.py::test_every_table_of_code_facts_is_a_generated_region` | an engine with no table of defaults in a region, a table of defaults outside one | put the table between the markers (§3, step 7) |
+| `test_export_protocol.py` | a result that does not round-trip, a record with an array field outside `_ARRAY_FIELDS`, a saved class whose home `_SAVED_CLASS_HOMES` does not list (a new engine package, a record in a new module) | §5.1, §13.3; the message names the entry to add |
 | `test_methods_delegate_to_array_level_computation.py` | a method that computes something generic inline instead of wrapping an exported array-level function | move the arithmetic into a function and call it |
 
 The `convention` marker selects the seven modules that pin conventions
@@ -1467,6 +1592,15 @@ wholesale (`test_packaging.py`, `test_citations.py`, `test_install_script.py`,
 `test_dependencies.py`, `test_documentation.py`, `test_architecture.py`,
 `test_lazy_imports.py`); the other rows above are unmarked and run in every
 tier.
+
+Some rows hold style gates (§8), which run only with `--style-gates`: the
+full stop on a refusal, a line-number pin in a comment, the try-block
+ceiling, a name stating history or a kind of code, a test file named after a
+session, a decibel spelled `_db`, a message quoting a measurement against
+another model, the "method carries no arithmetic" source checks, and the
+tests that pin a sentence of a docstring or a page.
+`pytest --style-gates -m "style and not requires_network" --collect-only -q`
+lists them.
 
 ---
 
@@ -1529,19 +1663,64 @@ refactor.
 
 Worth knowing:
 
-- `-y` / `--yes` — non-interactive.
+- `-y` / `--yes` — non-interactive. Without it every choice no flag gives is
+  prompted for, and a prompt that reads end-of-file (a closed stdin,
+  `/dev/null`, a Dockerfile `RUN`) stops the run with exit 1 rather than
+  taking its default.
 - `--bellhop fortran|cxx|cuda` — Fortran always built; `cxx` adds the
   C++ port; `cuda` adds the CUDA build (hard-errors if `nvcc` is
   absent).
 - `--oases yes|no` — downloads from acoustics.mit.edu when `yes`.
+- A flag that names something to build — `--bellhop` with any value, or
+  `--oases yes` — also answers "Build propagation models?" with yes, so
+  `--bellhop … --oases … --data …` together leave no prompt and need neither
+  `-y` nor a stdin. `--oases no` and `--data` alone leave that question open.
+  `--no-models` beside a build flag wins: the run is data-only.
 - `--data LIST` — fills `./data_cache` for the offline `*_local.py` fetchers
   (§7.1); `LIST` is a comma list of dataset ids (`gebco`, `woa23`, `sediment`,
   `emodnet`, `coastline`, `globsed`, `crust1`, `diesing`, `seaice`, `glodap`,
   `wind`, `graw`) or `all`. Several fetchers' remediation messages name this
-  flag, so it is the one to know when a cached-grid test skips.
+  flag, so it is the one to know when a cached-grid test skips. The grids the
+  script fetches with curl itself (`gebco`, `woa23`, `globsed`, `graw`) enter
+  the cache only if their first bytes are NetCDF's (`CDF` and a version byte,
+  or the HDF5 signature of NetCDF-4): a server's error page served with a 200
+  is refused, and one an earlier run cached is removed and fetched again.
+  A cached file that cannot be read at all (no permission, as in a cache
+  shared between users) is neither removed nor fetched over: its dataset is
+  reported `unverified` and the row is `partial`. Redirects are followed to
+  https only.
 - `--no-models` (`--data-only`) — skip every native build; pure-Python
   install, no compilers needed.
 - `--force` — full clean rebuild of every selected component.
+- A Fortran component is also rebuilt from clean, without `--force`, when its
+  compiler or flags are not the ones its tree was built with: `make` tracks
+  sources, not flags, and would otherwise report nothing to do over objects
+  built with the old ones. What each tree (Acoustics Toolbox, mpiramS,
+  ramsurf, ramgeo) was built with is recorded in
+  `uacpy/bin/<component>/.build-flags/_tree` — under `uacpy/bin`, which is
+  gitignored and which no `make clean` reaches — and a tree with no record
+  is cleaned first. That clean removes build products only: the Toolbox's
+  own `make clean`, which also deletes `*.png`, `*.eps`, `*.grn`, `*.shd`
+  and `*.prt` files and its test outputs, runs under `--force` alone. The
+  same directory holds one note per installed
+  executable, which is where the `[flags]` section of `BUILD_INFO.txt` reads
+  what the installed binaries were built with (`unknown — built before flag
+  stamps` when there is none). OASES (fixed flags) and bellhopcuda (CMake
+  tracks its own) keep no such record.
+- The summary describes this run, and the bin directories outlive it. One rule
+  gives every row its status: `installed` when its build returned 0 and this
+  run installed every binary of the component; `partial` when it did not and
+  at least one binary is installed, by this run or an earlier one; `failed`
+  when none is. After a build that failed, the programs it did produce are
+  installed (the ones written since the build started), and the run goes on
+  to the data downloads, the summary and the build record; the exit status
+  is non-zero. No binary of an
+  earlier build is deleted — not after a failed build, not for a component
+  left unselected — so each row names the ones still in place (`kept from an
+  earlier build: …`) and, unless it is skipped, the ones `missing`. The
+  Bellhop row ends with the backend a run with no `backend=` gets (the first
+  installed of CUDA, C++, Fortran): `--bellhop fortran` over an earlier
+  `--bellhop cuda` install leaves bellhopcuda the default, and says so.
 - `UACPY_FORTRAN_ARCH_FLAGS` (environment variable) — the architecture flags
   for every Fortran build except OASES. Unset, they are `-march=native
   -mtune=native` (`-mcpu=native` on aarch64), so the OALIB, mpiramS, ramsurf
@@ -1549,8 +1728,21 @@ Worth knowing:
   a tree shared across machines, copied into a container image, or built on a
   newer CPU than it runs on stops with an illegal-instruction signal inside the
   binary. `UACPY_FORTRAN_ARCH_FLAGS="-march=x86-64-v3" ./install.sh --force`
-  builds for a CPU family instead. The flags used are written to
-  `uacpy/bin/BUILD_INFO.txt` (`arch` line).
+  builds for a CPU family instead. This run's value is the `arch` line of
+  `uacpy/bin/BUILD_INFO.txt`; the component lines below it carry the flags
+  the installed binaries were built with.
+- Floating-point flags (the `[flags]` lines of `BUILD_INFO.txt`). The
+  Acoustics Toolbox is built `-O1 -ffast-math -fno-finite-math-only`:
+  `-ffast-math` is upstream's choice, and `-fno-finite-math-only`, which has
+  to follow it, stops the compiler assuming that no value is NaN or Inf — an
+  assumption under which the `ISNAN` checks of `Bellhop/bdry3DMod.f90` are
+  compiled away. mpiramS, rams0.5 / ramsurf1.5 and ramgeo are built `-O2`
+  without `-ffast-math` and with `-ffp-contract=off`: no multiply and add are
+  fused into one FMA instruction, whose single rounding would make a PE field
+  depend on whether the build host's CPU has it. Both flags come after the
+  architecture flags, so `UACPY_FORTRAN_ARCH_FLAGS` does not undo them. A
+  `make` run by hand in a vendored directory uses that Makefile's own
+  defaults, which carry neither.
 
 ---
 
@@ -1563,7 +1755,8 @@ Worth knowing:
   names (DOCUMENTATION §15). `TestNoPublicNameCarriesAnSIUnitSuffix`
   (`tests/test_architecture.py`) refuses `_m`, `_s`, `_rad` and the other SI
   suffixes on a public name or constant (`EARTH_RADIUS`, `DEFAULT_RUN_TIMEOUT`).
-- Constructor-only model configuration — no `set_params()`.
+- Model configuration is constructor knobs (reassignable, re-checked at the
+  next run) — no `set_params()`.
 - Use the typed exception hierarchy (`core/exceptions.py`), not bare
   `ValueError`.
 - Promote any new "magic number" to a named constant in the module of its
@@ -1580,7 +1773,7 @@ Worth knowing:
   - A uacpy file moves every time anyone edits above the citation, so
     name the symbol (`write_ssp_section`, `Bellhop.run`) rather than
     the line. `test_no_comment_pins_a_line_number_in_another_python_file`
-    enforces this across the package **and** `uacpy/tests/`.
+    (a style gate, §8) checks this across the package **and** `uacpy/tests/`.
   - A line under `uacpy/third_party/` is a stable address only while
     the patch set above it is unchanged. That tree is **not** pristine:
     `third_party/MODIFICATIONS.md` documents patches uacpy applies
@@ -1640,6 +1833,10 @@ Worth knowing:
   when it changes (`python -m uacpy.tests._save_run_settings`, §3 step 5).
 - One PR = one logical change. Mention which physics regime / file
   format the change targets in the title.
+- The conventions on naming, wording, comment form and source shape in this
+  section are checked by `style` gates (§8): advice, run with
+  `pytest --style-gates` before a release. The contract tests gate a change;
+  a style gate a refactor disagrees with may be deleted.
 
 ---
 
@@ -1733,10 +1930,13 @@ step is skipped.
 2. Document it, with its default, in the engine's one Parameters section:
    the class docstring or the `__init__` docstring, whichever the engine
    uses (`test_every_model_constructor_parameter_is_documented` reads both).
-   Then add its row to the Default column of
-   `docs/models/<engine>.md`. `tests/test_documentation.py` checks every row
-   the page has against the constructor, and cannot see a row that is
-   absent.
+   Then run `python docs/generate_tables.py` (§8): it adds the knob's row to
+   the engine's `DOCUMENTATION.md` §18 table and restates every Default
+   cell. Write that row's unit and meaning, and add the knob's row to a
+   table of `docs/models/<engine>.md` by hand (name and meaning; the
+   generator fills its default): the model pages group knobs by topic, so
+   the generator cannot place a row there, and a row absent from them is
+   not reported.
 3. If the run derives it when it is `None`, resolve it in
    `_resolve_engine_settings` and add a field of the **same name** to the
    engine's Settings record: the record then states the derived value, and
@@ -1764,8 +1964,9 @@ step is skipped.
 
 Add the mode to `spec.modes` and an `OutputSpec` to `outputs`, handle it in
 the stage hooks, rewrite the engine's saved record
-(`python -m uacpy.tests._save_engine_specs <key>`, §3, step 5) and update
-the two run-mode matrices (§3, step 7). Then check the per-mode facts the
+(`python -m uacpy.tests._save_engine_specs <key>`, §3, step 5) and run
+`python docs/generate_tables.py`, which rewrites the run-mode cells of the
+capability table and the matrices (§8). Then check the per-mode facts the
 base reads: whether the mode stacks source depths in one launch
 (`traits.native_multi_depth_modes`), whether TIME_SERIES reads the frequency
 argument, and whether the mode returns a field (`_FIELD_MODES` in
@@ -1848,6 +2049,8 @@ and take the change of default as its own decision.
    (`test_every_warning_names_its_cause`) reads the classes from
    `core/exceptions.py` itself. For an exception, add an instance to the
    pickling list in `tests/test_exceptions.py`, so `run_parallel` returns it
-   intact.
+   intact; a class that names one situation sets a class-level `code` (§6.5),
+   and one with its own `__init__` forwards `code=` / `parameter=` to
+   `super().__init__` when its raise sites need them.
 4. Add its row to the tables in §6.5; for a warning,
    `test_dev_md_tabulates_every_warning_class` fails until the row is there.

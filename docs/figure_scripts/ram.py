@@ -15,6 +15,7 @@ from figure_scripts._common import WIDE, shallow_water, sloping_shelf
 
 import uacpy
 from uacpy.models import RAM, RunMode
+from uacpy.plot import shared_colorbar
 
 
 def tl_field():
@@ -87,8 +88,9 @@ def backend_dispatch():
         ax.set_xlabel('')
     for ax in axes[:, 1]:
         ax.set_ylabel('')
-    fig.colorbar(axes[0, 0].collections[0], ax=axes, label='TL (dB)',
-                 shrink=0.8)
+    # One bar for the four panels: it puts them on the scale that holds
+    # each one's own fitted limits.
+    shared_colorbar(fig, axes, label='TL (dB)', shrink=0.8)
     fig.suptitle('RAM — the dispatcher picks the binary from the environment',
                  fontweight='bold', fontsize=13)
     return fig

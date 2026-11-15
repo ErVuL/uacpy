@@ -481,6 +481,7 @@ class TestFieldValueAccessorsAreWriteGuarded:
         f.data *= 1e6
         assert f.p[0, 0] == (1 + 1j) * 1e6
 
+    @pytest.mark.style
     def test_the_docs_say_data_is_writeable_and_shares_the_buffer(self):
         # A caller who has internalised ``.p``'s read-only guarantee has no
         # way to learn from the code that ``field.data *= k`` defeats it.
@@ -529,6 +530,7 @@ class TestFieldValueAccessorsAreWriteGuarded:
         assert np.shares_memory(real.dB, real.data)
         assert real.dB.dtype == np.dtype('float32')
 
+    @pytest.mark.style
     def test_the_docstring_states_in_prose_that_dB_follows_the_fields_dtype(self):
         """The contract a caller reads before deciding whether to cast.
 
@@ -3238,7 +3240,7 @@ class TestTheTransformOfATraceKeepsItsTag:
         assert (p.kind, p.unit) == ('pressure', 'Pa')
         spectrum = p.to_transfer_function()
         assert (spectrum.kind, spectrum.unit) == ('pressure', 'Pa·s')
-        assert 'pressure Pa·s' in repr(spectrum)
+        assert 'received spectrum Pa·s' in repr(spectrum)
         from uacpy.core.results.quantities import label
         assert label('pressure', 'Pa·s') == 'Received spectrum (Pa·s)'
 
@@ -4020,3 +4022,43 @@ def test_a_windowed_trace_warns_on_inversion_and_an_unwindowed_one_does_not():
     with warnings.catch_warnings():
         warnings.simplefilter('error', uacpy.NumericsWarning)
         trace.replace(synthesis_window=None).to_transfer_function()
+
+
+@pytest.mark.parametrize('data, quantity, said', [
+    (np.full((2, 3), 60.0), {}, 'transmission loss dB'),
+    (np.full((2, 3), 1e-3 + 0j), {}, 'pressure Pa'),
+    (np.full((2, 3), 5.0), dict(kind='signal_excess', unit='dB'),
+     'signal_excess dB'),
+])
+def test_the_repr_names_what_the_values_are(data, quantity, said):
+    """A pressure field in dB holds transmission loss, and its one-line
+    repr says so, in the words its exports name those numbers by; the kind
+    and unit it is built from, and the other quantities, read as they
+    are."""
+    field = Field(data=data,
+                  coords={'depth': np.array([10.0, 20.0]),
+                          'range': np.array([100.0, 200.0, 300.0])},
+                  model='Synth', frequencies=50.0, **quantity)
+    assert f"Field(Synth, {said}, " in repr(field)
+    assert (field.kind, field.unit) == (quantity.get('kind', 'pressure'),
+                                        quantity.get('unit', field.unit))
+
+
+def test_the_repr_of_a_superposed_total_in_dB_names_it_as_its_plot_does():
+    """The dB view of several sources summed is a propagation loss re one
+    source, which its colourbar calls "Total propagation loss"; the repr
+    says the same, where one source's reads transmission loss."""
+    depths = np.array([10.0, 25.0, 60.0])
+    data = np.exp(1j * np.linspace(0.0, 9.0, 3 * 2 * 3)).reshape(3, 2, 3)
+    field = Field(data=data * 1e-3,
+                  coords={'source_depth': depths,
+                          'depth': np.array([10.0, 20.0]),
+                          'range': np.array([100.0, 200.0, 300.0])},
+                  model='Synth', frequencies=50.0, source_depths=depths)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        total = field.superpose()
+    assert 'Field(Synth, total propagation loss dB, ' in repr(total.to_dB())
+    assert 'Field(Synth, pressure Pa, ' in repr(total)
+    assert 'Field(Synth, transmission loss dB, ' in repr(
+        field.at(source_depth=10.0).to_dB())

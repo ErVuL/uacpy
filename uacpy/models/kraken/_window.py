@@ -262,16 +262,14 @@ def steep_path_notice(env, source, receiver, c_high: float, *,
     ``docs/models/kraken.md`` §6.4 holds a measured illustration. A pinned
     ``c_high`` and ``leaky_modes=True`` are refused together, so the
     remedy for a pinned one raises it or drops it first."""
-    remediation = ('Pass leaky_modes=True to solve the modes above the '
-                   'window on krakenc, or use Scooter for the near field.')
+    remediation = 'Pass leaky_modes=True to include them, or use Scooter.'
     if pinned:
-        remediation = ('Raise c_high, drop it and pass leaky_modes=True to '
-                       'solve the modes above the window on krakenc, or use '
-                       'Scooter for the near field.')
+        remediation = ('Raise c_high, or drop it and pass leaky_modes=True, '
+                       'to include them, or use Scooter.')
     return _steep_path_notice(
         env, source, receiver, c_high, model_name='Kraken',
         kept='modes carrying paths', summed_in='modal sum',
-        evidence='docs/models/kraken.md §6.4 shows a measured case',
+        evidence='docs/models/kraken.md §6.4',
         remediation=remediation, pinned=pinned)
 
 

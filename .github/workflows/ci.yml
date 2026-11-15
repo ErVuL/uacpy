@@ -1,13 +1,14 @@
 # uacpy CI — minimal smoke test.
 #
-# Scope: Linux (ubuntu-latest), Python 3.12, --bellhop cxx, --oases yes.
+# Scope: Linux (ubuntu-latest), Python 3.12 and 3.13 (one job each),
+# --bellhop cxx, --oases yes.
 # What this DOES test: native Fortran/C builds + the python package against
 # the standard test markers.
-# What this does NOT test: macOS, Windows/WSL, Python 3.13, the
-# CUDA build, the fortran-only Bellhop fallback, the no-OASES partial
-# install. Those configurations are advertised as supported but exercised
-# by users, not by this workflow. Expand this matrix if any of the above
-# becomes a recurring breakage source.
+# What this does NOT test: macOS, Windows/WSL, the CUDA build, the
+# fortran-only Bellhop fallback, the no-OASES partial install. Those
+# configurations are advertised as supported but exercised by users, not by
+# this workflow. Expand this matrix if any of the above becomes a recurring
+# breakage source.
 #
 # Network policy: the test step runs `-m "not requires_network"`, so merges
 # never depend on third-party ocean services (OpenTopoData/GMRT/NCEI/EMODnet).
@@ -36,15 +37,24 @@ on:
 permissions:
   contents: read
 
-# Cancel superseded runs on the same branch / PR.
+# Cancel superseded runs on the same branch / PR. The group is the
+# workflow's, so the matrix jobs of one run share it without cancelling each
+# other; a newer run on the same ref cancels all of them.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   test:
-    name: Build native binaries + run tests
+    name: Build native binaries + run tests (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    # One job per Python version the pyproject classifiers advertise.
+    # fail-fast is off: a failure on one version must not cancel the other
+    # and hide whether it passes there.
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
     # Per-job wall-clock cap so a hung Fortran process can't burn 6h of
     # CI minutes on a stuck build. Sized for the cold-cache worst case: an
     # OASES source download + full native build (~15 min) plus the test
@@ -67,7 +77,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
 
       - name: Install system build dependencies
         run: |
@@ -98,6 +108,10 @@ jobs:
       # and the build section), not the whole script: keying on all of
       # install.sh rotated the cache — and forced a fresh MIT download and
       # rebuild — for every unrelated edit, message wording included.
+      # The key is the same for every matrix job: the OASES sources and
+      # binaries do not depend on the Python version. Jobs that both miss
+      # both download and build; the one that finishes second finds the key
+      # already saved, which actions/cache reports without failing the job.
       - name: Compute OASES cache key
         id: oases-key
         run: |
@@ -139,6 +153,10 @@ jobs:
         env:
           # Avoid /dev/shm size limits on GH-hosted runners.
           TMPDIR: ${{ runner.temp }}
+          # The build above holds every engine binary but the CUDA Bellhop:
+          # a test skipped for want of any other one fails (docs/DEV.md §8).
+          UACPY_REQUIRE_BINARIES: "1"
+          UACPY_BINARIES_NOT_BUILT: bellhopcuda
         # Exclude live-service integration tests so CI is deterministic; the
         # cache/data layer is still covered via synthetic $UACPY_DATA_CACHE.
         # -rs names every skip's reason in the log: an anonymous skip count is

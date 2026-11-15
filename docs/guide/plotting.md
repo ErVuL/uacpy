@@ -313,7 +313,7 @@ probability), and to `'dB'` otherwise.
 
 | `value` | Draws | Auto colour treatment (heatmap) |
 |---|---|---|
-| `'dB'` | the dB view (TL for a pressure field) | depends on the quantity: fixed 20–120 dB (§4) for pressure, symmetric about 0 dB for signal excess, autoscaled for reverberation |
+| `'dB'` | the dB view (TL for a pressure field) | depends on the quantity: fitted to the map's levels (§4) for pressure, symmetric about 0 dB for signal excess, autoscaled for reverberation |
 | `'level'` | 20·log10\|H\| = −TL, dB | the TL colormap REVERSED (`jet`), autoscaled |
 | `'magnitude'` | \|p\|, linear (complex fields only) | the ordered map `'level'` takes (`jet` for pressure: quiet blue, loud red), anchored at zero |
 | `'phase'` | arg(p), radians (complex fields only) | `twilight`, fixed ±π |
@@ -330,7 +330,7 @@ incoherent = model.run(env, source, receiver,
                        run_mode=RunMode.INCOHERENT_TL)
 
 p.plot(env=env, ax=axes[0][0],
-       title='default — fixed 20-120 dB TL scale')
+       title='default — limits fitted to the map')
 p.plot(env=env, ax=axes[0][1], vmin=70.0, vmax=110.0, cmap='viridis',
        title="vmin=70, vmax=110, cmap='viridis'")
 p.plot(env=env, ax=axes[1][0], value='phase',
@@ -339,9 +339,9 @@ incoherent.plot(env=env, ax=axes[1][1], contours=(80.0, 90.0, 100.0),
                 title='contours=(80, 90, 100) — on the incoherent run')
 ```
 
-Two things worth reading off that figure. Narrowing `vmin`/`vmax` to the range
-the data actually occupies is how you see convergence-zone structure that the
-fixed scale compresses — it is the legitimate reason to override it. And
+Two things worth reading off that figure. The default limits are fitted to
+the map (§4); setting `vmin`/`vmax` yourself is how you zoom on
+convergence-zone structure inside them, or hold two figures to one window. And
 `contours=` is drawn on the **coherent** field only if you enjoy contouring
 speckle: interference nulls put a 90 dB level everywhere. Contours read on a
 smooth field, which in practice means an incoherent run, so that is the panel
@@ -468,13 +468,17 @@ geometry, with the array standing on the wrong part of the section — see
 
 ---
 
-## 4. The fixed TL colour scale
+## 4. The TL colour scale
 
-TL heatmaps default to **`vmin=20`, `vmax=120` dB** — a fixed scale, not one
-derived from the data. `plot_field(value='dB')` and `compare_models` read the
-same pair, so their panels share one scale.
+A TL heatmap's colour limits are **fitted to the levels it draws**: their 1st
+and 99th percentiles, rounded outward to a multiple of 10 dB. A shallow-water
+map over 29–103 dB takes 30–80 dB, a deep one 60–110 dB, and each uses the
+whole colormap; a few deep nulls or the cells beside the source do not set the
+limits, and the cells a seabed fill covers take no part. `vmin=` and `vmax=`
+(or `clim=(lo, hi)`) always win. With no `title=`, the map is titled by what
+the field carries — `200 Hz · source 25 m` — and `title=''` draws none.
 
-![Why the TL scale is fixed](figures/plot_tl_scale.png)
+![One window against a window per map](figures/plot_tl_scale.png)
 
 ```python
 env_s, src_s, rcv_s = shallow_water()
@@ -485,30 +489,33 @@ deep = Bellhop(n_beams=3000).run(env_d, src_d, rcv_d).to_dB()
 for col, (field, env, name) in enumerate(
         [(shallow, env_s, 'Shallow, 200 Hz, 5 km'),
          (deep, env_d, 'Deep (Munk), 50 Hz, 100 km')]):
-    field.plot(env=env, ax=axes[0][col],
-               title=f'{name} — default scale')
-    lo, hi = np.nanpercentile(field.data, [2.0, 98.0])
-    field.plot(env=env, ax=axes[1][col], vmin=lo, vmax=hi,
-               title=f'{name} — vmin/vmax per panel')
+    field.plot(env=env, ax=axes[0][col], vmin=20.0, vmax=120.0,
+               title=f'{name} — one window, vmin=20, vmax=120')
+    field.plot(env=env, ax=axes[1][col],
+               title=f'{name} — default, fitted to the map')
 ```
 
-The top row says something true: the deep-water field at 100 km is roughly
-28 dB quieter than the shallow-water field at 5 km, and you can read that
-straight off the colour. The bottom row autoscales each panel to its own 2nd–98th
-percentile. Both panels now look equally colourful, the level difference has
-vanished, and the two colourbars are the only warning — which nobody reads.
-A colour scale that changes per panel turns a comparison into a decoration.
+The bottom row is the default, each map fitted to its own levels: both panels
+show their structure, and the level difference between them has vanished — the
+two colourbars are the only sign of it. The top row holds both to one window
+and says something the bottom cannot: the deep-water field at 100 km is roughly
+28 dB quieter than the shallow-water field at 5 km, read straight off the
+colour. A scale fitted per panel shows one map well; it does not compare two.
 
 The corollaries:
 
-- **The default is comparable across models, frequencies and runs.** Two TL
-  images produced a week apart can be put side by side.
-- **`compare_models` shares one colourbar** across its grid, and warns if the
-  fields' depth or range axes do not match, because a shared scale over
-  different sample grids is misleading in a subtler way.
-- **Override for structure, not for prettiness.** Narrow the window when the
-  variation you are after occupies a fraction of the 100 dB range, as in §2.3 —
-  and then say so on the figure.
+- **Maps drawn to be compared share one scale.** `compare_models` puts its
+  grid on the window that holds each panel's own fitted limits, under one
+  colourbar, and warns if the fields' depth or range axes do not match, because
+  a shared scale over different sample grids is misleading in a subtler way.
+  `shared_colorbar` does the same for loss maps you drew one by one with no
+  limits, and a multi-depth field's panels share theirs.
+- **Two figures are comparable only on limits you set.** A TL image made a
+  week apart, or at another frequency, has its own fitted window: pass the
+  same `vmin`/`vmax` to both.
+- **Narrow for structure, and say so.** Set the window when the variation you
+  are after occupies a fraction of the fitted one, as in §2.3 — and then say
+  so on the figure.
 - **No-energy cells are grey, no-data cells blank, and a saturated colour
   carries an arrow.** A cell the model reported no energy for (the 600 dB
   no-energy marker, e.g. a Bellhop cell no beam reached) is drawn in a flat
@@ -516,7 +523,7 @@ The corollaries:
   scale, and takes no part in the colour limits or the contours. A `NaN` cell
   (outside the modelled domain) renders as the axes background. A real level
   past the window takes the window's end colour, and the colourbar then ends
-  in an arrow on that side, so 120 dB of colour reads as "120 dB or more".
+  in an arrow on that side, so the end colour reads as "this much or more".
   The dB line and bar plots (a 1-D cut of `plot_field`, `compare`, `plot_psd`,
   `plot_band_levels`, `plot_cumulative_exposure`)
   leave a no-energy sample out the same way: the line breaks there and the
@@ -742,7 +749,7 @@ existing figure) and the three `draw_*` overlays; every entry takes
 | `compare_models(fields, labels=None, *, env=None, seabed=None, ncols=None, contours=None, fig=None, **mpl_kw)` | — | side-by-side heatmap grid, one shared colourbar; `seabed='line'` draws each panel's seafloor as a line, as `plot_field` does; every field must be 2-D once its length-1 axes drop (1-D cuts go to `compare`); `fig=` draws into a `Figure`/`SubFigure` you lay out, `**mpl_kw` reaches every panel's `pcolormesh` |
 | `plot_field_difference(difference, ax=None, *, env=None, vmax=None, cmap=None)` | ✓ | the difference map `d = uacpy.metrics.tl_difference(field, reference)` (`field - reference` in dB; `d.plot()` is the same picture) on a diverging map (`RdBu_r` unless `cmap=` is given), symmetric about zero; positive where `field` reads higher (more loss for TL). The window is `[-vmax, +vmax]`, by default the data's span ±max\|Δ\| — the window `plot_field(d)` and `compare_models` give it too; `vmin=` is refused, as on `plot_signal_excess`; a cell with no difference (no energy, or no number, in either field: NaN) is drawn in the no-energy grey, not the neutral colour of agreement |
 | `plot_field_statistics(statistics, *, fig=None)` | — | the `FieldStatistics` `uacpy.metrics.field_statistics(fields, depth=…)` returns (`.plot()` is the same picture): two bars per field at one depth — its mean and, beside it, its standard deviation (separate bars, not error bars) — plus the pairwise RMS-difference matrix |
-| `shared_colorbar(fig, axes, *, label=None, **kw)` | — | one colorbar for a row or grid of panels drawn with `show_colorbar=False`, taken from their own mappable. Refuses panels that are not on one colour scale — a single bar over two scales describes one and mislabels the rest |
+| `shared_colorbar(fig, axes, *, label=None, **kw)` | — | one colorbar for a row or grid of panels drawn with `show_colorbar=False`, taken from their own mappable. Loss maps drawn with no limits are put on the window that holds them all; panels whose limits or colormaps you set are refused when they are not on one colour scale — a single bar over two scales describes one and mislabels the rest |
 | `plot_signal_excess(field, ax=None, *, env=None, source=None, receiver=None, contours=(0.0,), …)` | ✓ | diverging SE heatmap + labelled SE contours, by default the SE = 0 detection boundary; `plot_signal_excess(se, contours=(0.0, 10.0))` adds the SE = +10 dB line, `()` draws none → [sonar](sonar.md) |
 | `plot_detection_probability(field, ax=None, *, env=None, source=None, receiver=None, contours=(0.1, 0.5, 0.9), …)` | ✓ | `P_D` on a fixed [0, 1] scale with labelled contours → [sonar](sonar.md). Both sonar panels take `source=`/`receiver=` like `plot_field`: a detection map answers "would this array hear that target", so the two things it is about belong on it |
 | `draw_contours(ax, field, levels, *, value=None, label=None, color='black', ls='solid', lw=1.3)` | overlay | contour lines of a second `Field` over a map already drawn, read as `plot_field` reads it (its default view, range in km): `draw_contours(ax, pd, levels=[0.5], label='Pd = 0.5')` puts one budget's `P_D = 0.5` line over another's signal-excess map; `label=` makes the lines one legend entry, without it each line carries its level |

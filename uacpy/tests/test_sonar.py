@@ -3162,21 +3162,86 @@ class TestBottomParameters:
         assert p.spectral_strength == pytest.approx(ref.spectral_strength, rel=1e-3)
         assert p.volume_parameter == ref.volume_parameter
 
-    def test_a_fetched_seabed_takes_the_grain_size_route_by_default(self):
+    def test_a_grain_size_seabed_is_read_through_the_geoacoustics_it_carries(
+            self):
         """A seabed built from a grain size (what every grain-size source of
-        fetch_environment returns) carries grain_size_phi, and from_bottom
-        reads the handbook's own relations off it whatever conversion built
-        the geoacoustics — the same BottomParameters for the Hamilton and the
-        APL-UW seabed of the same Mz."""
+        fetch_environment returns) carries the geoacoustics that grain size
+        was converted to, and from_bottom reads rho, nu and delta off them —
+        the seabed the propagation engines read: the handbook's ratios when
+        'apl-uw' converted it (delta without the c1 factor of Eq. 4),
+        Hamilton & Bachman's when 'hamilton' did. The grain size supplies
+        sigma2 and w2 either way, and method='grain-size' gives the
+        handbook's six for both."""
         from uacpy.core.environment import BoundaryProperties
-        expected = BottomParameters.from_grain_size(1.5)
+        handbook = BottomParameters.from_grain_size(1.5)
+        water = dict(water_sound_speed=1500.0, water_density=1.027)
+        read = {}
         for model in ('hamilton', 'apl-uw'):
-            seabed = BoundaryProperties.from_grain_size(
-                1.5, model=model, water_sound_speed=1500.0)
+            seabed = BoundaryProperties.from_grain_size(1.5, model=model,
+                                                        **water)
+            p = read[model] = BottomParameters.from_bottom(seabed, **water)
+            assert p.speed_ratio == pytest.approx(seabed.sound_speed / 1500.0)
+            assert p.density_ratio == pytest.approx(seabed.density / 1.027)
+            assert p.loss_parameter == pytest.approx(
+                seabed.attenuation * np.log(10.0) / (40.0 * np.pi))
+            assert p.spectral_strength == handbook.spectral_strength
+            assert p.volume_parameter == handbook.volume_parameter
             assert BottomParameters.from_bottom(
-                seabed, water_sound_speed=1500.0) == expected
-            assert BottomParameters.from_bottom(
-                seabed, water_sound_speed=1500.0, method='grain-size') == expected
+                seabed, method='grain-size', **water) == handbook
+        apl, hamilton = read['apl-uw'], read['hamilton']
+        assert apl.speed_ratio == pytest.approx(handbook.speed_ratio)
+        assert apl.density_ratio == pytest.approx(handbook.density_ratio)
+        assert apl.loss_parameter == pytest.approx(
+            handbook.loss_parameter * 1500.0 / TABLE_WATER_SOUND_SPEED)
+        assert hamilton.speed_ratio == pytest.approx(1.1992, abs=5e-5)
+        assert hamilton.density_ratio == pytest.approx(2.0755, abs=5e-5)
+
+    @pytest.mark.parametrize('preset', ['clay', 'silt', 'sand', 'gravel'])
+    def test_a_preset_seabed_keeps_its_own_geoacoustics_by_default(
+            self, preset):
+        """A seabed preset carries its own cp, rho and attenuation beside a
+        grain size. Under 'auto' rho, nu and delta are the preset's own —
+        the seabed the propagation engines read — and the grain size
+        supplies only sigma2 and w2; 'grain-size' still takes all six from
+        the handbook's relations."""
+        from uacpy.core.environment import BoundaryProperties
+        seabed = BoundaryProperties.from_preset(preset)
+        water = dict(water_sound_speed=1500.0, water_density=1.027)
+        p = BottomParameters.from_bottom(seabed, **water)
+        assert p.speed_ratio == pytest.approx(seabed.sound_speed / 1500.0)
+        assert p.density_ratio == pytest.approx(seabed.density / 1.027)
+        assert p.loss_parameter == pytest.approx(
+            seabed.attenuation * np.log(10.0) / (40.0 * np.pi))
+        grain = BottomParameters.from_grain_size(seabed.grain_size_phi)
+        assert p.spectral_strength == grain.spectral_strength
+        assert p.volume_parameter == grain.volume_parameter
+        assert p.spectral_exponent == grain.spectral_exponent
+        assert p == BottomParameters.from_bottom(seabed, method='geoacoustics',
+                                                 **water)
+        assert BottomParameters.from_bottom(seabed, method='grain-size',
+                                            **water) == grain
+
+    def test_the_silt_preset_reflects_as_the_seabed_the_engines_read(self):
+        """The 'silt' preset is faster than the water (1575 against
+        1500 m/s), so it reflects below its 17.8 deg critical angle: 2.11 dB
+        at 10 deg grazing, the package's fluid reflection loss on the
+        preset's own cp, rho and attenuation. The grain-size relations make
+        the same grain size a slow seabed (ratio 0.989, no critical angle)
+        that reads 19.26 dB there."""
+        from uacpy.acoustics import reflection_coeff
+        from uacpy.core.environment import BoundaryProperties, Environment
+        env = Environment(bathymetry=100.0, ssp=1500.0, bottom='silt')
+        loss = float(apl_uw_bottom_loss(
+            10.0, BottomParameters.from_environment(env)))
+        silt = BoundaryProperties.from_preset('silt')
+        own = -20.0 * np.log10(abs(reflection_coeff(
+            10.0, sound_speed=silt.sound_speed, density=silt.density,
+            attenuation=silt.attenuation, water_sound_speed=1500.0,
+            water_density=float(env.water_density))))
+        assert loss == pytest.approx(float(own), abs=1e-9)
+        assert loss == pytest.approx(2.11, abs=0.01)
+        assert float(apl_uw_bottom_loss(10.0, BottomParameters.from_environment(
+            env, method='grain-size'))) == pytest.approx(19.26, abs=0.01)
 
     def test_the_geoacoustics_route_forms_the_ratios_against_the_given_water(self):
         """method='geoacoustics' is from_geoacoustics on the surficial cp,
@@ -3223,17 +3288,20 @@ class TestBottomParameters:
         top = BottomParameters.from_bottom(column, water_sound_speed=1500.0,
                                            water_density=1.0)
         assert top.speed_ratio == pytest.approx(1700.0 / 1500.0)
+        coarse, fine = (BoundaryProperties.from_grain_size(
+            phi, water_sound_speed=1500.0) for phi in (1.5, 6.0))
         bottom = Bottom.from_columns(
-            [SeabedColumn.from_halfspace(BoundaryProperties.from_grain_size(
-                1.5, water_sound_speed=1500.0)),
-             SeabedColumn.from_halfspace(BoundaryProperties.from_grain_size(
-                6.0, water_sound_speed=1500.0))],
+            [SeabedColumn.from_halfspace(coarse),
+             SeabedColumn.from_halfspace(fine)],
             ranges=[0.0, 1000.0])
         near = BottomParameters.from_bottom(bottom, water_sound_speed=1500.0)
         far = BottomParameters.from_bottom(bottom, water_sound_speed=1500.0,
                                            range=900.0)
-        assert near == BottomParameters.from_grain_size(1.5)
-        assert far == BottomParameters.from_grain_size(6.0)
+        assert near == BottomParameters.from_bottom(coarse,
+                                                    water_sound_speed=1500.0)
+        assert far == BottomParameters.from_bottom(fine,
+                                                   water_sound_speed=1500.0)
+        assert near.speed_ratio > far.speed_ratio
         with pytest.raises(ConfigurationError, match="'vacuum'"):
             BottomParameters.from_bottom(BoundaryProperties(),
                                          water_sound_speed=1500.0)

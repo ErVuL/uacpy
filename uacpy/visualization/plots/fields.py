@@ -10,6 +10,7 @@ import matplotlib.pyplot as plt
 from matplotlib.colors import ListedColormap
 from typing import Optional, Sequence, Tuple
 
+from uacpy.core.bathymetry import mask_below_seafloor
 from uacpy.core.environment import Environment
 from uacpy.core.exceptions import (
     ConfigurationError, NumericsWarning,
@@ -35,6 +36,7 @@ from uacpy.visualization.plots._figure import (_axes_colorbar, _axes_pair,
                                                fig_ax, _grid_colorbar,
                                                _grid_figure, invert_yaxis_once,
                                                _label_shared_x_outer,
+                                               _mark_keywords_not_taken,
                                                _plot_warn, _title_or,
                                                typed_plot_error)
 from uacpy.visualization.plots._grids import _cell_edges
@@ -48,9 +50,11 @@ from uacpy.visualization.plots._values import (_coord_axis, _coord_label,
                                                _ENVELOPE_VALUES,
                                                _envelope_view, _is_loss_view,
                                                _is_source_spectrum_product,
+                                               _loss_limits_beside,
+                                               _loss_map_title,
                                                _no_energy_as_gap,
                                                NULL_FLOOR_DB, _pinned_subtitle,
-                                               _time_trace_label, _TL_LIMITS,
+                                               _time_trace_label,
                                                _value_array, _value_label)
 
 
@@ -114,6 +118,11 @@ _SINGLETON_BAND_FRACTION = 0.02
 #: (:func:`_draw_no_energy_cells`), so a colorbar or a scale check reading a
 #: panel's value mesh passes over it.
 _NO_ENERGY_GID = 'uacpy-no-energy'
+
+#: ``gid`` of the value mesh of a loss map whose colour limits were fitted
+#: to its own levels (the caller gave neither), so :func:`shared_colorbar`
+#: knows the panels it may put on one scale from the ones a caller pinned.
+_FITTED_LIMITS_GID = 'uacpy-fitted-limits'
 
 
 @typed_plot_error
@@ -187,15 +196,21 @@ def plot_field(
         dB (a pressure snapshot in Pa, a detection probability in ``'1'``),
         ``'dB'`` otherwise.
     vmin, vmax : float, optional
-        Colour limits (2-D heatmap only). What an unset limit falls back to
-        depends on the quantity, since only some of them have a window that
-        means something: a **pressure** field's ``value='dB'`` view takes the
-        fixed 20–120 dB TL scale (``_TL_LIMITS``), so TL panels stay directly
-        comparable across models, frequencies and runs; **signal excess**
-        (and a ``kind='difference'`` residual) takes a window symmetric about
-        its 0 dB boundary; a **probability** takes a fixed [0, 1]; and
-        everything else, including reverberation and ``value='level'``,
-        autoscales. A level past the window takes the window's end colour
+        Colour limits (2-D heatmap only); matplotlib's ``clim=(lo, hi)``
+        sets the pair, and is refused beside either. What an unset limit
+        falls back to depends on the quantity: a **pressure** field's
+        ``value='dB'`` view, a transmission-loss map, is fitted to the
+        levels it shows — their 1st and 99th percentiles, rounded outward to
+        a multiple of 10 dB, so a few deep nulls or the cells beside the
+        source do not set the scale, and the cells a seabed fill covers
+        take no part; **signal excess** (and a ``kind='difference'``
+        residual) takes a window symmetric about its 0 dB boundary; a
+        **probability** takes a fixed [0, 1]; and everything else,
+        including reverberation and ``value='level'``, spans its levels.
+        Maps drawn to be compared need one scale: :func:`compare_models`
+        and :func:`shared_colorbar` give loss maps the window that holds
+        each one's own, or pass the same limits to each. A level past the
+        window takes the window's end colour
         and the colorbar ends in an arrow on that side. On a dB view a cell
         the model reported no energy for (the 600 dB marker,
         :func:`~uacpy.core.acoustics.levels.no_energy_mask`) is no level: it
@@ -204,7 +219,9 @@ def plot_field(
     cmap : str, optional
         Override the default colormap (2-D heatmap only).
     title : str, optional
-        Axes title. ``None`` draws the default caption — the pinned axes
+        Axes title. ``None`` draws the default caption — a loss map's
+        frequency and source depth as the field carries them
+        (``'200 Hz · source 25 m'``), the pinned axes of any other view
         (``'Depth = 50 m'``), or a signal-excess map's own caption — and
         ``''`` draws none.
     label : str, optional
@@ -244,7 +261,8 @@ def plot_field(
         show_colorbar=show_colorbar, contours=contours, **mpl_kw)
 
 
-@typed_plot_error(who=lambda *args, who, **kwargs: who)
+@typed_plot_error(who=lambda *args, who, **kwargs: who,
+                  keywords_of=(plot_field,))
 def _plot_field_as(field, env: Optional[Environment] = None, *, who: str,
                    **kwargs):
     """:func:`plot_field` as :func:`plot_result` draws a Field, each
@@ -353,6 +371,7 @@ def _draw_field(field, ax=None, *, who, env=None, source=None, receiver=None,
     if branch == 'heatmap' and axes_present != ['depth', 'range']:
         reject_branch = 'other_heatmap'
         unused += list(_CROSS_SECTION_ONLY)
+    not_taken = tuple(unused)
     unused = [k for k in unused if supplied[k] is not None]
     if unused:
         raise ConfigurationError(
@@ -384,26 +403,35 @@ def _draw_field(field, ax=None, *, who, env=None, source=None, receiver=None,
                 f"{list(_STACK_NORMALIZATIONS)}.",
                 remediation="normalize='trace' scales each trace to its own "
                             "peak; normalize='global' keeps true amplitudes.")
-        fig, ax_out = _plot_field_stacked(
-            field, arr, axes_present, ax=ax, title=title,
-            figsize=figsize, offset=stack_offset, normalize=normalize,
-            **mpl_kw,
-        )
-    elif branch == 'line':
-        fig, ax_out = _plot_field_1d(
-            field, arr, value_label, axes_present[0], value,
-            ax=ax, title=title, label=label, figsize=figsize,
-            level_floor_dB=level_floor_dB, **mpl_kw,
-        )
-    else:
-        fig, ax_out = _plot_field_2d(
-            field, arr, value_label, axes_present,
-            ax=ax, env=env, source=source, receiver=receiver, seabed=seabed,
-            vmin=vmin, vmax=vmax, cmap=cmap, value=value, title=title,
-            figsize=figsize,
-            show_colorbar=True if show_colorbar is None else show_colorbar,
-            contours=contours, who=who, **mpl_kw,
-        )
+    try:
+        if branch == 'stacked':
+            fig, ax_out = _plot_field_stacked(
+                field, arr, axes_present, ax=ax, title=title,
+                figsize=figsize, offset=stack_offset, normalize=normalize,
+                **mpl_kw,
+            )
+        elif branch == 'line':
+            fig, ax_out = _plot_field_1d(
+                field, arr, value_label, axes_present[0], value,
+                ax=ax, title=title, label=label, figsize=figsize,
+                level_floor_dB=level_floor_dB, **mpl_kw,
+            )
+        else:
+            vmin, vmax = _limits_with_clim(who, vmin, vmax, mpl_kw)
+            fig, ax_out = _plot_field_2d(
+                field, arr, value_label, axes_present,
+                ax=ax, env=env, source=source, receiver=receiver,
+                seabed=seabed,
+                vmin=vmin, vmax=vmax, cmap=cmap, value=value, title=title,
+                figsize=figsize,
+                show_colorbar=True if show_colorbar is None else show_colorbar,
+                contours=contours, who=who, **mpl_kw,
+            )
+    except AttributeError as exc:
+        # A keyword matplotlib refused is worded by the plotter the user
+        # called; it is told the ones this view refuses itself.
+        _mark_keywords_not_taken(exc, not_taken)
+        raise
     _label_shared_x_outer(ax_out)
     _draw_result_credit(fig, field, env=env)
     return fig, ax_out
@@ -834,6 +862,51 @@ def _is_time_domain(field) -> bool:
     return 'time' in field.coords and not field.is_complex
 
 
+def _is_loss_map(field, value) -> bool:
+    """Whether the 2-D ``value`` view of ``field`` is a transmission-loss
+    map — the dB view of a pressure field — whose colour limits are fitted
+    to the levels drawn (:func:`_loss_limits`) and whose title names its
+    frequency and source (:func:`_loss_map_title`)."""
+    return (value == 'dB' and field.kind == 'pressure'
+            and not _is_time_domain(field))
+
+
+def _levels_in_view(levels, field, env, seabed):
+    """``levels`` — the dB array a panel of ``field`` draws — with the cells
+    its seabed fill covers set to NaN: on a (depth, range) cross-section
+    drawn over ``env`` the sediment is filled over every value below the
+    seafloor (``seabed='line'`` leaves them in view), so the field an engine
+    computed in the seabed takes no part in the limits of a map that does
+    not show it."""
+    if (env is None or seabed == 'line'
+            or list(field.coords) != ['depth', 'range']):
+        return levels
+    return mask_below_seafloor(levels, field.coords['depth'],
+                               field.coords['range'], env.bathymetry)
+
+
+def _limits_with_clim(who, vmin, vmax, mpl_kw):
+    """``(vmin, vmax)`` with matplotlib's ``clim=(lo, hi)`` taken out of
+    ``mpl_kw`` as the pair it is. Left among the keywords forwarded to
+    ``pcolormesh`` it is applied and then replaced by the limits the plotter
+    passes, so the caller's window never shows; beside ``vmin=`` or
+    ``vmax=`` it says the same thing twice, and is refused."""
+    if 'clim' not in mpl_kw:
+        return vmin, vmax
+    clim = mpl_kw.pop('clim')
+    if vmin is not None or vmax is not None:
+        raise ConfigurationError(
+            f"{who}: clim= and vmin=/vmax= both set the colour limits.",
+            remediation="Pass one of them: clim=(lo, hi), or vmin=lo, "
+                        "vmax=hi.")
+    try:
+        lo, hi = clim
+    except (TypeError, ValueError) as exc:
+        raise ConfigurationError(
+            f"{who}: clim= takes the pair (lo, hi); got {clim!r}.") from exc
+    return lo, hi
+
+
 def _value_style(field, value):
     """``(cmap, vmin, vmax)`` — the colormap and any **fixed** colour limits the
     2-D view of ``value`` carries, ``None`` where the mode leaves the choice to
@@ -850,12 +923,9 @@ def _value_style(field, value):
         # come from the record's own RMS, so they are not fixed here.
         return LINEAR_VIEW_COLORMAP, None, None
     if value == 'dB':
-        # The fixed scale is a *transmission-loss* convention, so it applies
-        # only to a pressure field. Another dB quantity — signal excess spans
-        # roughly -20..+40 dB — renders as one flat block against 20..120.
-        if field.kind == 'pressure':
-            lo, hi = _TL_LIMITS
-        elif field.kind in ('signal_excess', 'difference'):
+        # A loss map (:func:`_is_loss_map`) and every dB quantity with no
+        # window of its own leave the limits to the levels drawn.
+        if field.kind in ('signal_excess', 'difference'):
             # A diverging colormap carries its meaning in the NEUTRAL colour,
             # and for signal excess that colour is the SE = 0 dB detection
             # boundary (style.py says so where 'RdBu_r' is chosen).
@@ -917,6 +987,7 @@ def _plot_field_2d(
 
     # Auto-defaults for value-specific styling.
     is_time_domain = _is_time_domain(field)
+    fitted = False
     style_cmap, style_vmin, style_vmax = _value_style(field, value)
     if cmap is None:
         cmap = style_cmap
@@ -938,6 +1009,15 @@ def _plot_field_2d(
             vmin = -peak if vmin is None else vmin
             vmax = peak if vmax is None else vmax
         value_label = _time_trace_label(field)
+    elif _is_loss_map(field, value) and (vmin is None or vmax is None):
+        # A loss map is fitted to the levels it shows, a few nulls and the
+        # cells beside the source aside (:func:`_loss_limits_beside`); the
+        # mesh is tagged below when both limits were fitted, which a map
+        # with no level has none of.
+        free = vmin is None and vmax is None
+        vmin, vmax = _loss_limits_beside(
+            vmin, vmax, [_levels_in_view(Z, field, env, seabed)])
+        fitted = free and vmin is not None
     elif value in _DB_VALUES and (vmin is None or vmax is None):
         # The limits span the levels the model computed. The no-energy marker
         # (600 dB on a loss view, -600 on a level view) is already out of
@@ -984,6 +1064,8 @@ def _plot_field_2d(
         ax, x_plot, x_name, y_plot, y_name, Z, env,
         vmin=vmin, vmax=vmax, cmap=cmap, **mpl_kw,
     )
+    if fitted:
+        im.set_gid(_FITTED_LIMITS_GID)
     if no_energy is not None:
         _draw_no_energy_cells(ax, x_plot, x_name, y_plot, y_name, no_energy,
                               env, **mpl_kw)
@@ -1005,9 +1087,20 @@ def _plot_field_2d(
     elif field.kind == 'signal_excess':
         ax.set_title(_signal_excess_title(field))      # as plot_signal_excess does
     else:
-        pin = _pinned_subtitle(field)
-        if pin:
-            ax.set_title(pin)
+        # A title already on the axes handed in is the caller's, unless it
+        # is the caption drawn here for an earlier view: that text is kept
+        # on the title artist, so a title the caller set over it since no
+        # longer matches. The caller's is left alone by a loss map; an
+        # earlier caption gives way to this view's, or to none.
+        earlier = getattr(ax.title, '_uacpy_caption', None)
+        free = not ax.get_title() or ax.get_title() == earlier
+        if _is_loss_map(field, value):
+            caption = _loss_map_title(field) if free else ''
+        else:
+            caption = _pinned_subtitle(field)
+        if caption or (free and ax.get_title()):
+            ax.set_title(caption)
+            ax.title._uacpy_caption = caption
     # env / source / receiver are rejected before the figure exists (see
     # _CROSS_SECTION_ONLY), so reaching here with them set means this really
     # is a (depth, range) cross-section.
@@ -1942,8 +2035,9 @@ def compare_models(
     value : str, optional
         The view (see above); ``None`` is :func:`plot_field`'s choice.
     vmin, vmax : float, optional
-        The shared colour limits; ``None`` takes the view's own, else the
-        fields'.
+        The shared colour limits (``clim=(lo, hi)`` sets the pair);
+        ``None`` takes the view's own, else the fields': loss maps share the
+        window that holds each panel's own fitted one (:func:`plot_field`).
     cmap : str, optional
         Colormap; ``None`` is the view's.
     figsize : tuple, optional
@@ -2031,12 +2125,22 @@ def compare_models(
         # asymmetric min/max would put the neutral wherever the data happen
         # to centre.
         style_vmin, style_vmax = _symmetric_span([f.data for f in fields])
+    vmin, vmax = _limits_with_clim('compare_models', vmin, vmax, mpl_kw)
     if cmap is None:
         cmap = style_cmap
     if vmin is None:
         vmin = style_vmin
     if vmax is None:
         vmax = style_vmax
+    if _is_loss_map(ref, value) and (vmin is None or vmax is None):
+        # Loss maps share the window that holds each panel's own fitted
+        # one (:func:`_loss_limits_beside`), read from the cells each panel
+        # shows.
+        panels = [_drop_singleton_axes(f, keep_cross_section=keep_cross_section)
+                  for f in fields]
+        vmin, vmax = _loss_limits_beside(vmin, vmax, [
+            _levels_in_view(_drawn_levels(f, value, who='compare_models'),
+                            f, env, seabed) for f in panels])
     if vmin is None or vmax is None:
         # A view with no fixed scale pools the panels: left to autoscale, each
         # ``plot_field`` would map its own panel's range and the single
@@ -2148,6 +2252,12 @@ def shared_colorbar(fig, axes, *, label=None, **colorbar_kw):
     colour scale**, because a single bar drawn over panels with different
     limits or colormaps describes one of them and mislabels the rest.
 
+    Loss maps drawn with no limits are each fitted to their own levels
+    (:func:`plot_field`); this puts them on the window that holds every one
+    of them — the lowest lower limit and the highest upper limit — and ends
+    the bar in an arrow where a level runs past it. Limits a caller gave
+    are never moved.
+
     Draw the panels with ``show_colorbar=False`` and call this once.
 
     Parameters
@@ -2172,8 +2282,8 @@ def shared_colorbar(fig, axes, *, label=None, **colorbar_kw):
     Raises
     ------
     ConfigurationError
-        No panel drew a heatmap, or the panels disagree on colour limits or
-        colormap.
+        No panel drew a heatmap, or the panels disagree on colormap or on
+        colour limits a caller set.
 
     Notes
     -----
@@ -2209,9 +2319,31 @@ def shared_colorbar(fig, axes, *, label=None, **colorbar_kw):
                         "for a bar over them; a 1-D line cut has no colour "
                         "scale to describe.")
 
-    reference = found[0]
+    # Loss maps drawn one by one are each fitted to their own levels; asked
+    # for one bar, they take the window that holds every one of them, as
+    # the panels of compare_models do. A panel whose limits the caller set
+    # keeps them, and is held to the others below.
+    fitted = [mesh for mesh in found if mesh.get_gid() == _FITTED_LIMITS_GID]
+    if fitted:
+        shared = (min(mesh.get_clim()[0] for mesh in fitted),
+                  max(mesh.get_clim()[1] for mesh in fitted))
+        for mesh in fitted:
+            mesh.set_clim(*shared)
+        colorbar_kw.setdefault('extend', _colorbar_extend(
+            np.concatenate([np.ma.filled(np.ma.asarray(mesh.get_array(),
+                                                       dtype=float),
+                                         np.nan).ravel() for mesh in fitted]),
+            shared))
+
+    # A panel that draws no level (all NaN, or all no-energy) has no scale
+    # a bar could mislabel, so it is held to nothing.
+    drawn = [mesh for mesh in found
+             if np.isfinite(np.ma.filled(np.ma.asarray(mesh.get_array(),
+                                                       dtype=float),
+                                         np.nan)).any()] or found
+    reference = drawn[0]
     ref_clim, ref_cmap = reference.get_clim(), reference.get_cmap().name
-    for other in found[1:]:
+    for other in drawn[1:]:
         clim, cmap = other.get_clim(), other.get_cmap().name
         if not np.allclose(clim, ref_clim, equal_nan=True) or cmap != ref_cmap:
             raise ConfigurationError(
@@ -2476,7 +2608,7 @@ def plot_field_statistics(
     return fig, axes
 
 
-@typed_plot_error
+@typed_plot_error(keywords_of=(plot_field,))
 def plot_source_depth_panels(field, *,
                              env: Optional[Environment] = None,
                              ncols: Optional[int] = None,
@@ -2523,7 +2655,8 @@ def plot_source_depth_panels(field, *,
         title=title, figsize=figsize, fig=fig, **kwargs)
 
 
-@typed_plot_error(who=lambda *args, who, **kwargs: who)
+@typed_plot_error(who=lambda *args, who, **kwargs: who,
+                  keywords_of=(plot_field,))
 def _plot_source_depth_panels(field, *, who: str,
                               env: Optional[Environment] = None,
                               ncols: Optional[int] = None,
@@ -2581,20 +2714,34 @@ def _plot_source_depth_panels(field, *, who: str,
     extras = [{'source': np.atleast_1d(plane.source_depths)}
               if per_panel_source and set(plane.coords) == {'depth', 'range'}
               else {} for plane in planes]
-    # Heatmaps on one fixed colour scale (the TL window, a probability, a
-    # phase, or the caller's vmin and vmax) share one bar beside the grid;
-    # autoscaled panels keep a bar each, since each has its own scale.
+    # Heatmaps on one colour scale (loss maps, which are fitted together; a
+    # probability, a phase, or the caller's limits) share one bar beside the
+    # grid; autoscaled panels keep a bar each, since each has its own scale.
     value = kwargs.get('value') or _default_value(planes[0])
     _style_cmap, style_lo, style_hi = _value_style(planes[0], value)
     overlay = (env is not None or kwargs.get('source') is not None
                or kwargs.get('receiver') is not None)
-    one_bar = (n > 1 and kwargs.get('show_colorbar') is None
-               and not kwargs.get('stacked')
+    drawn_planes = [
+        _drop_singleton_axes(plane, keep_cross_section=overlay or bool(extra))
+        for plane, extra in zip(planes, extras)]
+    heatmaps = (not kwargs.get('stacked')
+                and all(len(plane.coords) == 2 for plane in drawn_planes))
+    if heatmaps:
+        vmin, vmax = _limits_with_clim(who, kwargs.pop('vmin', None),
+                                       kwargs.pop('vmax', None), kwargs)
+        if _is_loss_map(planes[0], value) and (vmin is None or vmax is None):
+            # One window for the grid: the one that holds each panel's own
+            # fitted one (:func:`_loss_limits_beside`).
+            vmin, vmax = _loss_limits_beside(vmin, vmax, [
+                _levels_in_view(_drawn_levels(plane, value, who=who), plane,
+                                env, kwargs.get('seabed'))
+                for plane in drawn_planes])
+        kwargs.update({name: limit for name, limit
+                       in (('vmin', vmin), ('vmax', vmax))
+                       if limit is not None})
+    one_bar = (n > 1 and kwargs.get('show_colorbar') is None and heatmaps
                and kwargs.get('vmin', style_lo) is not None
-               and kwargs.get('vmax', style_hi) is not None
-               and all(len(_drop_singleton_axes(
-                   plane, keep_cross_section=overlay or bool(extra)).coords)
-                   == 2 for plane, extra in zip(planes, extras)))
+               and kwargs.get('vmax', style_hi) is not None)
     for i, (depth, plane, extra) in enumerate(
             zip(field.coords['source_depth'], planes, extras)):
         _draw_field(plane, flat[i], who=who, env=env, **extra,

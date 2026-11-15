@@ -37,25 +37,6 @@ from uacpy.io.oalib_reader import read_prt
 #: ``third_party/``.
 _PACKAGE_DIR = Path(str(files('uacpy')))
 
-#: How much of a captured child stream to quote back in an error. The
-#: binaries echo their whole deck and every progress block to stdout, so only
-#: the tail is useful; the abort reason is always last.
-_STREAM_TAIL = 2000
-
-
-def _tail(text: Optional[str], n_chars: int = _STREAM_TAIL) -> Optional[str]:
-    """Last ``n_chars`` of a captured child stream, or ``None`` if empty."""
-    if not text:
-        return None
-    return text if len(text) <= n_chars else '…' + text[-n_chars:]
-
-
-def _stream_block(label: str, text: Optional[str]) -> str:
-    """Render a captured child stream as a labelled block, or nothing."""
-    trimmed = _tail(text)
-    return f"\n\n{label}:\n{trimmed}" if trimmed else ''
-
-
 def _is_runnable(path: Path) -> bool:
     """Whether ``path`` is a file this process can actually exec.
 
@@ -142,6 +123,28 @@ def openmp_thread_env(env: Optional[dict] = None):
         env['OMP_NUM_THREADS'] = '1'
         return env, 'OMP_NUM_THREADS=1 (a run_parallel worker)'
     return env, 'OMP_NUM_THREADS unset (one thread per CPU)'
+
+
+def executable_not_found(model_name: str, path, *,
+                         keyword: Optional[str] = None,
+                         reason: Optional[str] = None
+                         ) -> ExecutableNotFoundError:
+    """The :class:`ExecutableNotFoundError` for the binary at ``path``.
+
+    ``keyword`` names the constructor keyword the path came from
+    (``'executable'``, Kraken's ``'field_executable'``), ``None`` for a
+    path uacpy resolved itself. A path the caller gave and no file is at
+    is theirs to check, so its remedy names that keyword; ``reason`` (the
+    file is there and will not run) keeps the class's own remedy."""
+    exc = ExecutableNotFoundError(model_name, str(path), reason=reason)
+    if keyword and not reason:
+        exc.remediation = (
+            f"1. Check the path: no file is there. A path given as "
+            f"{keyword}= is used as it is, never searched for.\n\n"
+            f"2. Or leave {keyword}= unset to run the build the "
+            f"installation script puts in the package:\n"
+            f"   ./install.sh")
+    return exc
 
 
 class BinarySearch(NamedTuple):
@@ -545,7 +548,8 @@ def require_output(model_name: str, candidates, *, what: str, process=None,
 
     * ``process`` — the binary's :class:`subprocess.CompletedProcess`;
       its stdout/stderr tails are quoted (OASES and the RAM family write
-      no print file, so the streams are the only record of the failure).
+      no print file, so the streams are the only record of the failure),
+      both streams kept whole on the exception.
     * ``prt_base`` + ``work_dir`` — appends the tail of
       ``<work_dir>/<prt_base>.prt`` (the Acoustics-Toolbox models log
       fatal errors there rather than on their streams).
@@ -555,17 +559,17 @@ def require_output(model_name: str, candidates, *, what: str, process=None,
         if path.exists() and path.stat().st_size > 0:
             return path
     checked = ', '.join(str(c) for c in candidates)
+    # The streams go to the exception as they are, which keeps them whole
+    # and quotes their last lines; the sentence naming the missing output
+    # is uacpy's own and leads the message, where no tail can cut it.
     exc = ModelExecutionError(
         model_name,
         return_code=getattr(process, 'returncode', 0),
-        stdout=_tail(getattr(process, 'stdout', None)),
-        stderr=(
-            f"{model_name} did not produce {what}. Checked: "
-            f"{checked}." + (f" {hint}" if hint else "")
-            + _stream_block('binary stderr',
-                            getattr(process, 'stderr', None))
-        ),
+        stdout=getattr(process, 'stdout', None),
+        stderr=getattr(process, 'stderr', None),
     )
+    _lead_with(exc, f"{model_name} did not produce {what}. Checked: "
+                    f"{checked}." + (f" {hint}" if hint else ""))
     if prt_base is not None and work_dir is not None:
         attach_prt_tail(exc, work_dir, prt_base)
     raise exc
@@ -588,31 +592,46 @@ def _read_prt_if_present(filepath, *, tail_bytes: Optional[int] = None
         return None
 
 
+def _lead_with(exc, statement: str) -> None:
+    """Put ``statement`` — what uacpy found wrong — right under the first
+    line of a ``ModelExecutionError`` already built, ahead of the streams it
+    quotes, in ``exc.message`` and ``exc.args`` (what ``str`` renders and a
+    pickle round-trip restores)."""
+    head, _, quoted = exc.message.partition("\n\n")
+    exc.message = f"{head}\n\n{statement}" + (f"\n\n{quoted}" if quoted
+                                               else "")
+    exc.args = (exc.message,) + exc.args[1:]
+
+
+def _append_block(exc, label: str, text: str) -> None:
+    """Append ``text`` under ``label`` to a ``ModelExecutionError`` already
+    built: to ``exc.message`` (what ``UACPYError.__str__`` renders), to
+    ``exc.stderr`` and to ``exc.args``, the three a pickle round-trip
+    through ``run_parallel`` restores. ``text`` is bounded by the caller;
+    the message carries it whole."""
+    block = f"\n\n{label}:\n{text}"
+    if getattr(exc, 'message', None) is not None:
+        exc.message += block
+    if hasattr(exc, 'stderr'):
+        exc.stderr = (exc.stderr + block) if exc.stderr else f"{label}:\n{text}"
+    head = getattr(exc, 'message', None) or (
+        f"{exc.args[0]}{block}" if exc.args else f"{exc}{block}")
+    exc.args = (head,) + exc.args[1:]
+
+
 def attach_prt_tail(exc, work_dir, base_name, tail_bytes: int = 2000):
     """Append the tail of the binary's ``<base>.prt`` log to ``exc``.
 
     Acoustics-Toolbox binaries dump fatal errors (``*** FATAL ERROR ***``)
     to ``.prt`` instead of stderr; surface that tail on the raised
     ``ModelExecutionError`` so the user sees the actual cause, not just a
-    "check the .prt file" pointer.
-
-    Updates ``exc.message`` (what ``UACPYError.__str__`` renders) **and**
-    ``exc.stderr`` (a constructor arg, so the tail survives the pickle
-    round-trip that ``run_parallel`` relies on — the rebuilt message is
-    re-derived from ``stderr``), keeping ``exc.args`` in sync.
+    "check the .prt file" pointer (:func:`_append_block`).
     """
     tail = _read_prt_if_present(Path(work_dir) / f"{base_name}.prt",
                                 tail_bytes=tail_bytes)
     if tail is None:
         return
-    block = f"\n\n.prt tail:\n{tail}"
-    if getattr(exc, 'message', None) is not None:
-        exc.message += block
-    if hasattr(exc, 'stderr'):
-        exc.stderr = (exc.stderr + block) if exc.stderr else f".prt tail:\n{tail}"
-    head = getattr(exc, 'message', None) or (
-        f"{exc.args[0]}{block}" if exc.args else f"{exc}{block}")
-    exc.args = (head,) + exc.args[1:]
+    _append_block(exc, '.prt tail', tail)
 
 
 def raise_on_fortran_fatal(model_name: str, result, work_dir, base_name, *,
@@ -700,6 +719,53 @@ AT_RECEIVER_MOVED_NOTE = (
     '(the deepest interface it carries), not the moved receiver\'s field]')
 
 
+#: A number standing alone in a relayed ``.prt`` line — a mode index, a
+#: range, a count — as opposed to a digit inside a routine's name
+#: (``Solve2``, ``TraceRay3D``). Lines equal once these are masked are one
+#: kind of warning.
+_STANDALONE_NUMBER = re.compile(
+    r'(?<![\w.])[-+]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][-+]?\d+)?(?![\w.])')
+
+#: How many lines of one kind a relayed warning quotes before it only counts.
+_PRT_LINES_SHOWN = 3
+
+
+def warn_by_kind(model_name: str, lines, where: str, *, notes=()) -> None:
+    """Relay an engine's own non-fatal warning ``lines`` as one
+    ``IOWarning`` per kind of line, ``where`` saying where the engine wrote
+    them (``'in its .prt log'``, ``'on stdout'``).
+
+    The lines that differ only in a number (:data:`_STANDALONE_NUMBER`) are
+    one kind: a solver warns once per mode, per range segment or per
+    sample, so one run writes the same sentence hundreds of times. Each
+    warning states how many lines of its kind there are and quotes the first
+    :data:`_PRT_LINES_SHOWN` distinct ones, then the note ``notes`` pairs
+    with the kind; a kind of one line is that line under its count.
+    """
+    # kind -> [its number of lines, its first distinct lines in order (one
+    # more than are shown, which says that some are left out)]
+    kinds: dict = {}
+    for line in lines:
+        kind = kinds.setdefault(_STANDALONE_NUMBER.sub('#', line), [0, []])
+        kind[0] += 1
+        if len(kind[1]) <= _PRT_LINES_SHOWN and line not in kind[1]:
+            kind[1].append(line)
+    for count, distinct in kinds.values():
+        note = next((note for key, note in notes if key in distinct[0]), '')
+        if count == 1:
+            of_one_kind, left_out, body = "", "", f"{distinct[0]}{note}"
+        else:
+            shown = distinct[:_PRT_LINES_SHOWN]
+            of_one_kind = " of one kind"
+            left_out = (f" (the first {len(shown)} shown)"
+                        if len(distinct) > len(shown) else "")
+            body = "\n  ".join(shown + ([note.strip()] if note else []))
+        warnings.warn(
+            f"{model_name} reported {count} non-fatal warning(s)"
+            f"{of_one_kind} {where}{left_out}:\n  {body}",
+            IOWarning, skip_file_prefixes=USER_FRAME_SKIP)
+
+
 def warn_on_prt_warnings(model_name: str, work_dir, base_name, *,
                          notes=()) -> None:
     """Surface the binary's own non-fatal ``Warning in ...`` lines.
@@ -716,30 +782,33 @@ def warn_on_prt_warnings(model_name: str, work_dir, base_name, *,
     and KRAKENC write just before a warning about one mode
     (``krakenc.f90:709-710``); a line uacpy's handling overrides, or one
     whose consequence the source states, carries the note ``notes`` (the
-    engine's ``spec.traits.prt_line_notes``) pairs with it.
+    engine's ``spec.traits.prt_line_notes``) pairs with it. One warning is
+    emitted per kind of line, with its count (:func:`warn_by_kind`).
     """
-    text = _read_prt_if_present(Path(work_dir) / f"{base_name}.prt", tail_bytes=200000)
-    if not text:
-        return
-    seen, lines = set(), []
+    warn_by_kind(model_name,
+                 _prt_warning_lines(Path(work_dir) / f"{base_name}.prt"),
+                 'in its .prt log', notes=notes)
+
+
+def _prt_warning_lines(path: Path):
+    """Yield the ``Warning in ...`` lines of the ``.prt`` at ``path``, each
+    with the ``mode = N`` line written just before it, reading the log line
+    by line: a coupled-mode run writes megabytes of them, and the count a
+    relayed warning states is of the whole log. Nothing for a log that is
+    absent or unreadable, as a binary may not have written one."""
     previous = ''
-    for raw in text.splitlines():
-        line = raw.strip()
-        if line.lower().startswith('warning in'):
-            if previous.lower().startswith('mode ='):
-                line = f"{line} ({' '.join(previous.split())})"
-            if line not in seen:
-                seen.add(line)
-                lines.append(line + next((note for key, note in notes
-                                          if key in line), ''))
-        if line:
-            previous = line
-    if lines:
-        joined = "\n  ".join(lines)
-        warnings.warn(
-            f"{model_name} reported {len(lines)} non-fatal "
-            f"warning(s) in its .prt log:\n  {joined}",
-            IOWarning, skip_file_prefixes=USER_FRAME_SKIP)
+    try:
+        with open(path, encoding='utf-8', errors='replace') as log:
+            for raw in log:
+                line = raw.strip()
+                if line.lower().startswith('warning in'):
+                    if previous.lower().startswith('mode ='):
+                        line = f"{line} ({' '.join(previous.split())})"
+                    yield line
+                if line:
+                    previous = line
+    except OSError:
+        return
 
 
 # ── the launch wrappers: child stack limit and parent-death signal ──────

@@ -262,8 +262,9 @@ class TestLayeredColumn:
 
     def test_the_scattering_parameters_of_a_top_layer_collapse_are_the_tops(
             self):
-        """``BottomParameters.from_bottom`` reads a grain size first: the
-        top-layer collapse gives the sand top's parameters, not gravel's."""
+        """``BottomParameters.from_bottom`` reads the surficial material:
+        the top-layer collapse gives the sand top's parameters, not
+        gravel's."""
         from uacpy.sonar import BottomParameters
         col = SeabedColumn.from_presets([('sand', 10.0)], halfspace='gravel')
         whole = BottomParameters.from_bottom(col, water_sound_speed=1500.0)

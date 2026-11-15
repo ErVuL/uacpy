@@ -76,7 +76,7 @@ def download_glodap_db(cache_dir=None, *, url: Optional[str] = None,
     # cache and discarded (download_member).
     out = download_member('glodap', url or GLODAP_URL, GLODAP_FILE,
                           dest / GLODAP_FILE, timeout=timeout,
-                          verbose=verbose)
+                          verbose=verbose, member_kind='netcdf')
     _cache.invalidate_grids()
     log_message('glodap', f"GLODAP pH grid cached → {out}", verbose=verbose)
     return out

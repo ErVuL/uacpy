@@ -1,15 +1,11 @@
 """The abstract base of the OASES programs."""
 
-import warnings
 import dataclasses
 from pathlib import Path
 
 from uacpy.models.base import PropagationModel
-from uacpy.core._warn_frames import USER_FRAME_SKIP
-from uacpy.models._launch import _tail, prt_launch, run_launch
-from uacpy.core.exceptions import (
-    ConfigurationError, IOWarning, ModelExecutionError,
-)
+from uacpy.models._launch import prt_launch, run_launch, warn_by_kind
+from uacpy.core.exceptions import ConfigurationError, ModelExecutionError
 from uacpy.models.oases._programs import _oases_subprocess_env
 from uacpy.io.oases_writer import refuse_boundaries_without_deck_spelling
 from uacpy.models._extract import stamp_result
@@ -145,7 +141,7 @@ class OASES(PropagationModel):
         if not hits:
             return
         raise ModelExecutionError(
-            self.model_name, return_code=0, stdout=_tail(text),
+            self.model_name, return_code=0, stdout=text,
             stderr=(f"{self.model_name} stopped with a fatal error (exit "
                     f"status 0): " + ' | '.join(dict.fromkeys(hits))),
         )
@@ -165,23 +161,15 @@ class OASES(PropagationModel):
         same ``>>>`` (``>>> Entering SOLDIS <<<``, ``>>> Done, CPU=``), so
         only a ``>``-prefixed line that also says *warning* is forwarded.
         These are the solver's words, passed through verbatim rather than
-        reinterpreted — the same contract as the ``.prt`` pass. Fatals are
+        reinterpreted, one warning per kind of line with its count — the
+        same contract as the ``.prt`` pass
+        (:func:`~uacpy.models._launch.warn_by_kind`). Fatals are
         already raised by ``raise_on_fortran_fatal`` and quoted by
         ``require_output``.
         """
         text = getattr(result, 'stdout', None)
         if not text:
             return
-        seen, lines = set(), []
-        for raw in text.splitlines():
-            line = raw.strip()
-            if (line.startswith('>') and 'warning' in line.lower()
-                    and line not in seen):
-                seen.add(line)
-                lines.append(line)
-        if lines:
-            joined = "\n  ".join(lines)
-            warnings.warn(
-                f"{self.model_name} reported {len(lines)} non-fatal "
-                f"warning(s) on stdout:\n  {joined}",
-                IOWarning, skip_file_prefixes=USER_FRAME_SKIP)
+        lines = [line for line in map(str.strip, text.splitlines())
+                 if line.startswith('>') and 'warning' in line.lower()]
+        warn_by_kind(self.model_name, lines, 'on stdout')

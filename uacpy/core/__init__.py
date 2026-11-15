@@ -28,7 +28,7 @@ _EXPORTS = {
         'Arrivals', 'Rays', 'Modes',
         'Covariance', 'Replicas',
         'ReflectionCoefficient', 'GreensFunction', 'stack_fields',
-        'SoundSpeeds', 'MediaTable',
+        'SoundSpeeds', 'MediaTable', 'load',
     )},
     **{name: 'uacpy.core.exceptions' for name in (
         'UACPYError', 'ExecutableNotFoundError', 'ModelExecutionError',
@@ -87,7 +87,7 @@ if _typing.TYPE_CHECKING:
     from uacpy.core.results import (  # noqa: F401
         Arrivals, Covariance, Field, GreensFunction, MediaTable, Modes,
         PhaseReference, Rays, ReflectionCoefficient, Replicas, Result,
-        ResultStack, SoundSpeeds, stack_fields,
+        ResultStack, SoundSpeeds, load, stack_fields,
     )
     from uacpy.core.source import Source  # noqa: F401
 

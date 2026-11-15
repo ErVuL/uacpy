@@ -1471,6 +1471,7 @@ class TestTheDocumentedNumbersAreTheComputedOnes:
         with pytest.warns(UserWarning):
             assert grain_size_from_density(floor - 0.01) == pytest.approx(9.0)
 
+    @pytest.mark.style
     def test_the_silty_sand_figure_carries_its_own_sample_count(self):
         doc = grain_size_to_geoacoustics.__doc__
         assert 'on 340 laboratory samples' not in doc

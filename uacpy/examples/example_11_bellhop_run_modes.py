@@ -69,7 +69,8 @@ print(f"  max |Incoherent − Semicoherent| = "
 
 fig, axes = plt.subplots(2, 2, figsize=(16, 12))
 for ax, (label, field) in zip(axes.flat, fields.items()):
-    # The default 20-120 dB TL scale, narrowed to where this deep field lives.
+    # One window for the four panels, where this deep field lives; left
+    # unset, each panel's limits are fitted to its own levels.
     uacpy.plot.plot_field(field, ax, env=munk, source=source, vmin=60, vmax=120,
                      title=f'{label} TL')
 cuts = {label: field.at(depth=1000) for label, field in fields.items()}

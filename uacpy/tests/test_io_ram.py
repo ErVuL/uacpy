@@ -108,6 +108,87 @@ class TestRamsurfReaderDepthAxis:
             read_tl_grid(p, dr=10.0, range_decimation=1, dz=2.0, depth_decimation=1)
 
 
+class TestCollinsGridHoldsTheRangesItsRunMarched:
+    """A ``tl.grid`` (and its ``pcomplex.bin`` twin) holds one record per
+    output range and its header only the depth count, so a file cut at a
+    record boundary is a well-formed narrower grid. The run that wrote it
+    knows how many ranges it marched: told that count (``n_ranges``), the
+    parser refuses a file that holds fewer. The count is exact for the
+    double-precision files uacpy's builds write; a single-precision file (a
+    stock build, whose range sum drifts) is read as it is."""
+
+    FULL = 6
+    GRID = dict(dr=10.0, range_decimation=1, dz=2.0, depth_decimation=1)
+    PARSERS = [('parse_tl_grid', '<f8'), ('parse_pcomplex_grid', '<c16')]
+
+    @classmethod
+    def _grid_bytes(cls, tmp_path, dtype):
+        """A ``FULL``-range grid of five depths and the byte offset at which
+        each of its range records starts."""
+        path = tmp_path / 'full.bin'
+        TestRamsurfReaderDepthAxis._write_grid(path, lz=5, n_records=cls.FULL,
+                                               dtype=dtype)
+        record = 8 + 5 * np.dtype(dtype).itemsize
+        return path.read_bytes(), [12 + k * record for k in range(cls.FULL)]
+
+    @pytest.mark.parametrize('parser, dtype', PARSERS)
+    def test_a_whole_file_reads_the_same_told_its_count(self, tmp_path, parser, dtype):
+        from uacpy.io import _parsers
+        data, _ = self._grid_bytes(tmp_path, dtype)
+        path = tmp_path / 'grid.bin'
+        path.write_bytes(data)
+        told = getattr(_parsers, parser)(path, n_ranges=self.FULL, **self.GRID)
+        untold = getattr(_parsers, parser)(path, **self.GRID)
+        assert told[2].shape == (5, self.FULL)
+        for a, b in zip(told, untold):
+            np.testing.assert_array_equal(a, b)
+
+    @pytest.mark.parametrize('parser, dtype', PARSERS)
+    @pytest.mark.parametrize('kept', [1, 2, 3, 5])
+    def test_a_file_cut_at_a_record_boundary_is_refused(
+            self, tmp_path, parser, dtype, kept):
+        from uacpy.core.exceptions import FileFormatError
+        from uacpy.io import _parsers
+        data, starts = self._grid_bytes(tmp_path, dtype)
+        path = tmp_path / 'cut.bin'
+        path.write_bytes(data[:starts[kept]])
+        with pytest.raises(FileFormatError,
+                           match=f'{kept} of the {self.FULL} range records'):
+            getattr(_parsers, parser)(path, n_ranges=self.FULL, **self.GRID)
+
+    @pytest.mark.parametrize('parser, dtype', PARSERS)
+    def test_a_file_cut_inside_a_record_is_refused_too(self, tmp_path, parser,
+                                                       dtype):
+        from uacpy.core.exceptions import FileFormatError
+        from uacpy.io import _parsers
+        data, starts = self._grid_bytes(tmp_path, dtype)
+        path = tmp_path / 'cut.bin'
+        path.write_bytes(data[:starts[4] + 9])
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            with pytest.raises(FileFormatError,
+                               match=f'4 of the {self.FULL} range records'):
+                getattr(_parsers, parser)(path, n_ranges=self.FULL,
+                                          **self.GRID)
+
+
+    @pytest.mark.parametrize('parser, dtype', [('parse_tl_grid', '<f4'),
+                                               ('parse_pcomplex_grid', '<c8')])
+    @pytest.mark.parametrize('held', [5, 3])
+    def test_a_single_precision_file_is_read_with_the_records_it_holds(
+            self, tmp_path, parser, dtype, held):
+        """A stock build sums its range in single precision, which over a
+        long march ends it a record early or late: a complete file can hold
+        one record fewer than the double-precision count."""
+        from uacpy.io import _parsers
+        path = tmp_path / 'single.bin'
+        TestRamsurfReaderDepthAxis._write_grid(path, lz=5, n_records=held,
+                                               dtype=dtype)
+        ranges, _, values = getattr(_parsers, parser)(
+            path, n_ranges=self.FULL, **self.GRID)
+        assert values.shape == (5, held) and ranges.size == held
+
+
 class TestRamWritersCheckShapeBeforeWriting:
     """The mpiramS table writers take one row per depth and refuse any
     other shape before the file is opened: a size-matching transpose

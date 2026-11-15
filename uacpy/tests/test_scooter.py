@@ -1556,6 +1556,7 @@ class TestTheSettingsRecordTheDeck:
         assert engine.c_high == 1890.0
         assert engine.c_high_origin == 'Scooter(c_high=…)'
 
+    @pytest.mark.style
     def test_the_docstrings_state_the_window_rules(self):
         """The unbounded c_high names every seabed it applies to, and the
         default c_low states how it meets the Scholte waves."""

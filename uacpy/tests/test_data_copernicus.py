@@ -214,6 +214,96 @@ def test_open_dataset_failure_wrapped(monkeypatch):
         copernicus.fetch_ssp_operational((0.0, 0.0), date='2020-01-01')
 
 
+def _install_failing_toolbox(monkeypatch, failure, *, wrapped=False):
+    """The toolbox is installed but opening a dataset raises ``failure``
+    (``wrapped``: as the cause of a library error of its own)."""
+    fake = types.ModuleType('copernicusmarine')
+
+    def open_dataset(**kwargs):
+        if not wrapped:
+            raise failure
+        try:
+            raise failure
+        except type(failure) as cause:
+            raise RuntimeError('Cannot connect to the catalogue') from cause
+    fake.open_dataset = open_dataset
+    monkeypatch.setitem(sys.modules, 'copernicusmarine', fake)
+
+
+def _transport_failures():
+    """What a host that cannot reach the service raises below a client
+    library: no name, no route, no network, no TLS session."""
+    import errno
+    import ssl
+    return {
+        'no-name': ConnectionError('Name or service not known'),
+        'network-unreachable': OSError(errno.ENETUNREACH,
+                                       'Network is unreachable'),
+        'no-route-to-host': OSError(errno.EHOSTUNREACH, 'No route to host'),
+        'tls': ssl.SSLError('TLS handshake failed'),
+    }
+
+
+@pytest.mark.parametrize('kind', list(_transport_failures()))
+@pytest.mark.parametrize('wrapped', [False, True], ids=['bare', 'wrapped'])
+def test_an_unreachable_service_is_told_from_a_refused_open(monkeypatch,
+                                                            kind, wrapped):
+    """A dataset that cannot be opened because the service was not reached
+    is a transport failure, typed as every other live source types it,
+    whichever way the host fails to reach it."""
+    from uacpy.data._http import ServiceUnreachableError
+    _install_failing_toolbox(monkeypatch, _transport_failures()[kind],
+                             wrapped=wrapped)
+    with pytest.raises(ServiceUnreachableError, match='open_dataset failed'):
+        copernicus.fetch_ssp_operational((0.0, 0.0), date='2020-01-01')
+
+
+@pytest.mark.parametrize('failure', [
+    PermissionError(13, 'Permission denied', '.copernicusmarine-credentials'),
+    FileNotFoundError(2, 'No such file', 'credentials'),
+    RuntimeError('Invalid username or password'),
+], ids=['unreadable-credentials', 'no-credentials', 'bad-login'])
+def test_an_open_that_fails_on_the_host_itself_is_not_a_transport_failure(
+        monkeypatch, failure):
+    """A login the toolbox cannot read or the service refuses is not the
+    network: it stays the plain error, which a chain passes over quietly."""
+    from uacpy.data._http import ServiceUnreachableError
+    _install_failing_toolbox(monkeypatch, failure)
+    with pytest.raises(DataFetchError, match='open_dataset failed') as raised:
+        copernicus.fetch_ssp_operational((0.0, 0.0), date='2020-01-01')
+    assert not isinstance(raised.value, ServiceUnreachableError)
+
+
+@pytest.mark.parametrize('kind', list(_transport_failures()))
+def test_a_chain_names_copernicus_when_its_service_is_unreachable(
+        monkeypatch, tmp_path, kind):
+    """ssp_sources=('copernicus', 'woa23') with the Copernicus service
+    down: WOA23 answers and the one notice says Copernicus was skipped."""
+    pytest.importorskip('netCDF4')
+    import uacpy.data as data
+    from uacpy.data import _cache, bathymetry, environment, woa23_local
+    from uacpy.tests._cache_builders import _write_woa
+    from uacpy.tests.conftest import recorded_warnings
+    noop = lambda point, **kw: None                            # noqa: E731
+    monkeypatch.setattr(bathymetry, '_refuse_a_dry_point', noop)
+    monkeypatch.setattr(environment, '_refuse_a_dry_point', noop)
+    monkeypatch.setenv('UACPY_DATA_CACHE', str(tmp_path / 'cache'))
+    _cache.invalidate_grids()
+    woa23_local.close()
+    _write_woa(tmp_path / 'cache', periods=('00', '06'))
+    _install_failing_toolbox(monkeypatch, _transport_failures()[kind],
+                             wrapped=True)
+    with recorded_warnings() as rec:
+        env = data.fetch_environment(
+            (30.5, -40.5), date='2020-06-15', bathymetry=1000.0,
+            ssp_sources=('copernicus', 'woa23'), bottom='sand')
+    woa23_local.close()
+    _cache.invalidate_grids()
+    assert [p.source.id for p in env.ssp.data_sources] == ['woa23']
+    named = [w for w in rec if "'copernicus'" in str(w.message)]
+    assert len(named) == 1 and "'woa23'" in str(named[0].message)
+
+
 def test_bad_formula_raises():
     with pytest.raises(ConfigurationError, match='formula'):
         copernicus.fetch_ssp_operational((0.0, 0.0), date='2020-01-01', formula='x')

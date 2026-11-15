@@ -456,6 +456,7 @@ def _inline_remediations(sources=None):
     return found, indirect
 
 
+@pytest.mark.style
 def test_no_inline_remediation_says_only_to_check_your_input():
     """A remediation that does not name an action is worse than none: it
     renders a "How to fix:" heading over advice the user cannot act on.
@@ -479,6 +480,7 @@ def test_no_inline_remediation_says_only_to_check_your_input():
     assert indirect <= 9, f'{indirect} remediations now built indirectly'
 
 
+@pytest.mark.style
 def test_a_shared_validators_pass_through_is_read_at_its_callers():
     """A listed validator that raises with its caller's ``remediation`` adds no
     indirect site, and each caller's text is read; the same pass-through in an
@@ -501,6 +503,7 @@ def test_a_shared_validators_pass_through_is_read_at_its_callers():
     assert indirect == 2
 
 
+@pytest.mark.style
 def test_no_remediation_offers_only_the_editable_install_command():
     """``pip install -e ".[copernicus]"`` needs a checkout to point ``.`` at.
 

@@ -23,8 +23,8 @@ from uacpy.comms.phy import (
     downconvert, pulse_shape, rrc_matched_filter, upconvert,
 )
 from uacpy.comms.sync import (
-    PREAMBLE_THRESHOLD, _doppler_scan_stretch, compensate_doppler,
-    detect_preamble,
+    PREAMBLE_THRESHOLD, _doppler_scan_stretch, _preamble_sample_start,
+    _symbol_sync, compensate_doppler, detect_preamble,
     estimate_doppler_scale, symbol_sync,
 )
 from uacpy.core._export import ExportRecord
@@ -240,11 +240,48 @@ class CommsReceiver(SettingsRepr):
 
     def from_passband(self, samples, sample_rate, fc, sps=8, rolloff=0.25, span=8,
                       loop_bw=0.005):
-        """Down-convert, matched-filter, and timing-recover to symbol-rate samples."""
+        """Down-convert, matched-filter, and timing-recover to symbol-rate samples.
+
+        The sampling phase comes from the preamble: the matched-filter
+        output is correlated with the known preamble at sample resolution,
+        and the timing loop (:func:`~uacpy.comms.symbol_sync`) is started
+        once, on the first symbol of the earliest alignment that scores as
+        a detection (:data:`~uacpy.comms.sync.PREAMBLE_THRESHOLD`, 0.5):
+        already on the frame's symbol instants to within half a sample, it
+        tracks from there to the end of the record. A frame may therefore
+        arrive at any sample offset. The stretch ahead of it is tracked
+        from the matched filter's group delay (``span*sps`` samples), and
+        so is the whole of a record in which no preamble scores as a
+        detection.
+
+        The sampling phase is taken once, from the earliest preamble arrival
+        that clears the gate, and the loop is not started again: a later
+        alignment may be an echo of the frame as well as another frame.
+        Whatever follows is read on that first arrival's timing. A weaker
+        path ahead of the main arrival sets it when its own copy of the
+        preamble clears the gate: at 0.3 of the main arrival and 80.5
+        symbols ahead of it, half the bits are lost with the default
+        64-symbol preamble, with or without a DFE, and none with a preamble
+        of 128 symbols or more, which the main arrival overlaps (measured).
+        And a later frame of the same record that arrives on another
+        sampling phase has only the loop's own pull-in to bring it in
+        (several hundred symbols, :func:`~uacpy.comms.symbol_sync` Notes).
+        """
         _require_passband_fits(sample_rate, fc, sps, rolloff, 'from_passband')
         bb = downconvert(np.asarray(samples, dtype=float), sample_rate, fc)
         mf = rrc_matched_filter(bb, sps, rolloff, span)
-        return symbol_sync(mf, sps, loop_bw=loop_bw, start=span * sps)
+        first = span * sps
+        frame = _preamble_sample_start(mf, self.preamble, sps)
+        if frame is None:
+            return symbol_sync(mf, sps, loop_bw=loop_bw, start=first)
+        # The loop pulls in from half a symbol over several hundred symbols
+        # (symbol_sync Notes), longer than the default preamble, so it is
+        # started on the frame rather than left to find it.
+        tracked = symbol_sync(mf, sps, loop_bw=loop_bw, start=frame)
+        if frame <= first:
+            return tracked
+        ahead = _symbol_sync(mf, sps, loop_bw, 1.0, first, frame)
+        return np.concatenate([ahead, tracked])
 
     def receive(self, symbols, threshold=PREAMBLE_THRESHOLD, *,
                 return_diagnostics=False):

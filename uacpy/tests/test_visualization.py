@@ -213,12 +213,12 @@ class TestPlotField:
     def test_2d_heatmap_real_dB(self, tl_field, env):
         fig, ax = plots.plot_field(tl_field, env=env)
         # Physical contract of the 2-D TL heatmap (not just "a fig came back"):
-        # depth increases downward, the y-label names depth, and the default TL
-        # colour scale is the fixed _TL_LIMITS so panels stay comparable.
+        # depth increases downward, the y-label names depth, and the colour
+        # limits are fitted to the 70-87 dB the map holds.
         assert ax.yaxis_inverted()
         assert ax.get_ylabel() == 'Depth (m)'
         mesh = ax.collections[0]
-        assert mesh.get_clim() == (20.0, 120.0)
+        assert mesh.get_clim() == (70.0, 90.0)
         plt.close(fig)
 
     def test_1d_range_cut_via_at(self, tl_field):
@@ -342,10 +342,14 @@ class TestValueModeDefaults:
     def test_non_time_field_defaults_to_dB(self, complex_field):
         fig, ax = plots.plot_field(complex_field)
         mesh = ax.collections[0]
-        # The drawn array is the dB view, on the fixed TL scale.
+        # The drawn array is the dB view, on limits fitted to it: multiples
+        # of 10 dB that hold its 1st to 99th percentiles.
         assert np.allclose(np.asarray(mesh.get_array()).ravel(),
                            complex_field.dB.ravel())
-        assert mesh.get_clim() == (20.0, 120.0)
+        lo, hi = mesh.get_clim()
+        p01, p99 = np.percentile(complex_field.dB, [1.0, 99.0])
+        assert lo % 10.0 == 0.0 and hi % 10.0 == 0.0
+        assert p01 - 10.0 < lo <= p01 and p99 <= hi < p99 + 10.0
         plt.close(fig)
 
 
@@ -651,10 +655,10 @@ class TestAFieldOverSourceDepthsPlotsOnePanelPerDepth:
         plt.close(fig)
 
     def test_panels_on_one_fixed_scale_share_one_bar(self):
-        """Three panels on the fixed 20-120 dB TL window drew three
-        identical bars, each narrowing its own panel; they share one bar
-        beside the grid, inside the canvas. Panels whose scales differ
-        (``value='level'`` autoscales each) keep a bar each."""
+        """Three panels of one TL window drew three identical bars, each
+        narrowing its own panel; they share one bar beside the grid, inside
+        the canvas. Panels whose scales differ (``value='level'`` autoscales
+        each) keep a bar each."""
         field = self._field()
         fig, axes = field.plot()
         try:
@@ -1980,11 +1984,16 @@ def _colorbars(fig):
 
 
 class TestTLLimits:
-    """The fixed TL colour scale used everywhere TL is drawn."""
+    """The rule a TL map's colour limits are fitted by, wherever TL is
+    drawn."""
 
-    def test_fixed_limits(self):
-        from uacpy.visualization.plots._values import _TL_LIMITS
-        assert _TL_LIMITS == (20.0, 120.0)
+    def test_the_fit_is_the_central_98_percent_on_a_10_dB_step(self):
+        from uacpy.visualization.plots import _values
+        assert _values._LOSS_LIMIT_PERCENTILES == (1.0, 99.0)
+        assert _values._LOSS_LIMIT_STEP_DB == 10.0
+        assert _values._loss_limits([np.linspace(33.0, 77.0, 500)]) == (
+            30.0, 80.0)
+        assert _values._loss_limits([np.full(4, np.nan)]) == (None, None)
 
 
 class TestNoiseSonarPlotterSignatures:
@@ -2801,15 +2810,16 @@ def test_a_difference_field_is_drawn_as_a_signed_residual_not_a_loss():
     Subtracting one TL field from another gives a signed residual whose ZERO is
     the meaningful value. Built untagged it inherits ``kind='pressure'``, and
     then three things are wrong at once: the colourbar says "TL (dB)", the
-    fixed 20-120 dB transmission-loss window swallows a residual that lives
-    near zero, and the loss predicate runs a 1-D cut's value axis downward.
+    window fitted to a transmission loss puts zero wherever the residual's
+    span happens to leave it, and the loss predicate runs a 1-D cut's value
+    axis downward.
     The registered ``difference`` quantity gives it the diverging map and the
     symmetric window instead, the same treatment signal excess gets.
     """
     from uacpy.core.results import quantities as _q
     from uacpy.core.results import Field
-    from uacpy.visualization.plots._values import _is_loss_view, _TL_LIMITS
-    from uacpy.visualization.plots.fields import _value_style
+    from uacpy.visualization.plots._values import _is_loss_view
+    from uacpy.visualization.plots.fields import _is_loss_map, _value_style
 
     depths = np.linspace(5, 95, 12)
     ranges = np.linspace(100, 5000, 40)
@@ -2821,13 +2831,15 @@ def test_a_difference_field_is_drawn_as_a_signed_residual_not_a_loss():
     # Untagged, it is claimed by the transmission-loss treatment.
     assert resid.kind == 'pressure'
     assert _is_loss_view(resid, 'dB') is True
+    assert _is_loss_map(resid, 'dB') is True
 
     resid = resid.replace(kind='difference')
     assert resid.kind == 'difference'
     assert _is_loss_view(resid, 'dB') is False, (
         "a signed residual must not be drawn with its value axis inverted")
+    assert _is_loss_map(resid, 'dB') is False, (
+        "a residual's window is not fitted as a transmission loss's is")
     cmap, lo, hi = _value_style(resid, 'dB')
-    assert (lo, hi) != _TL_LIMITS, "the fixed TL window swallows a residual"
     assert lo == -hi, f"a residual needs a window symmetric about 0, got {lo, hi}"
     assert 'TL' not in _q.label('difference', 'dB')
 
@@ -3828,7 +3840,7 @@ class TestOnlySomeViewsCarryAFixedColourWindow:
                      model='Synth', frequencies=100.0, **quantity)
 
     @pytest.mark.parametrize('kind, unit, value, expected', [
-        ('pressure', None, 'dB', ('jet_r', 20.0, 120.0)),
+        ('pressure', None, 'dB', ('jet_r', None, None)),
         ('signal_excess', 'dB', 'dB', ('RdBu_r', -40.0, 40.0)),
         ('reverberation', 'dB', 'dB', ('jet_r', None, None)),
         ('probability_of_detection', '1', 'real', ('RdYlGn', 0.0, 1.0)),
@@ -3870,7 +3882,10 @@ class TestTheSourceMarkerClearsTheAxisEdge:
         env = uacpy.Environment(bathymetry=100.0, ssp=1500.0, bottom=1650.0)
         rcv = uacpy.Receiver(depths=d, ranges=r)
         fig, ax = plt.subplots(figsize=(fig_width, 2.4))
-        tl.plot(env=env, receiver=rcv, ax=ax, show_colorbar=False)
+        # A window the map's 74-114 dB stay inside, so no cell of the map
+        # takes the red end of the colormap, the marker's own colour.
+        tl.plot(env=env, receiver=rcv, ax=ax, show_colorbar=False,
+                vmin=20.0, vmax=120.0)
         from uacpy.visualization.plots._overlays import _draw_geometry
         _draw_geometry(ax, uacpy.Source(depths=[30.0], frequencies=200.0),
                        source_range=source_marker_range)
@@ -5019,7 +5034,9 @@ class TestTheNoEnergyCellIsDrawnApart:
         R, _ = np.meshgrid(ranges, depths)
         p = (1.0 / R).astype(complex)
         p[3:8, 10:15] = 0.0             # no energy
-        p[3:6, 30:35] = 1e-8            # a real 160 dB loss
+        # A real 160 dB loss: nine cells, under one in a hundred of the map,
+        # so the fitted window (40-80 dB) leaves them past its end.
+        p[3:6, 30:33] = 1e-8
         return Field(data=p, coords={'depth': depths, 'range': ranges},
                      model='Synthetic', source_depths=np.array([50.0]),
                      frequencies=100.0)
@@ -5215,6 +5232,66 @@ def test_the_delay_axis_follows_the_energy_not_the_last_arrival():
     assert hi - lo < 2000.0, f"axis spans {hi - lo:.0f} ms"
     assert hi > 1496.0, "the second cluster must stay on the axis"
     plt.close(fig)
+
+
+def _arrivals_at(delays):
+    """One receiver's arrivals at ``delays`` (s), equally loud."""
+    n = len(delays)
+    cell = {
+        "delays": np.asarray(delays, dtype=float),
+        "amplitudes": np.full(n, 1.0e-4), "phases": np.zeros(n),
+        "n_top_bounces": np.arange(n), "n_bot_bounces": np.arange(n),
+        "source_angles_deg": np.zeros(n), "receiver_angles_deg": np.zeros(n),
+    }
+    return Arrivals(by_receiver=[[[cell]]],
+                    receiver_depths=np.array([100.0]),
+                    receiver_ranges=np.array([60000.0]),
+                    model='Bellhop', frequencies=100.0)
+
+
+@pytest.mark.parametrize('delays, unit', [
+    ([0.669, 0.700, 0.731], 'ms'),          # a 1 km link
+    ([40.0, 40.4, 41.0, 42.5], 's'),        # a 60 km one
+])
+def test_the_delay_axis_reads_in_the_unit_its_span_calls_for(delays, unit):
+    """Arrivals 40 s after the ping are read in seconds, not as
+    40000 ms; under a couple of seconds the axis stays in milliseconds. The
+    stems sit at the delays in the unit the axis names."""
+    fig, ax = _arrivals_at(delays).plot()
+    assert ax.get_xlabel() == f'Delay ({unit})'
+    per_second = 1000.0 if unit == 'ms' else 1.0
+    heads = sorted(ln.get_xdata()[0] for ln in ax.lines
+                   if ln.get_marker() == 'o')
+    np.testing.assert_allclose(heads, np.asarray(delays) * per_second)
+    lo, hi = ax.get_xlim()
+    assert lo < heads[0] and heads[-1] < hi
+
+
+@pytest.mark.parametrize('first, second, unit', [
+    ([1.70, 1.75, 1.80], [2.30, 2.35, 2.40], 'ms'),
+    ([2.30, 2.35, 2.40], [1.70, 1.75, 1.80], 's'),
+])
+@pytest.mark.parametrize('shared', ['one axes', 'sharex panels'])
+def test_arrivals_drawn_together_keep_one_delay_unit(first, second, unit,
+                                                     shared):
+    """Two results either side of the 2 s mark, on one axes or on panels
+    sharing their delay axis: the unit is the one the first drew, and the
+    second's stems are in it, on an axis that holds both."""
+    if shared == 'one axes':
+        fig, ax_a = plt.subplots()
+        ax_b = ax_a
+    else:
+        fig, (ax_a, ax_b) = plt.subplots(2, 1, sharex=True)
+    _arrivals_at(first).plot(ax=ax_a)
+    _arrivals_at(second).plot(ax=ax_b)
+    per_second = 1000.0 if unit == 'ms' else 1.0
+    assert ax_b.get_xlabel() == f'Delay ({unit})'
+    heads = sorted(ln.get_xdata()[0] for ax in {ax_a, ax_b}
+                   for ln in ax.lines if ln.get_marker() == 'o')
+    np.testing.assert_allclose(
+        heads, np.sort(np.asarray(first + second)) * per_second)
+    lo, hi = ax_b.get_xlim()
+    assert lo < heads[0] and heads[-1] < hi
 
 
 def test_arrivals_left_off_the_axis_are_declared():
@@ -7237,6 +7314,376 @@ def test_a_keyword_matplotlib_rejects_is_a_configuration_error():
 
     with pytest.raises(AttributeError, match="has no attribute 'missing'"):
         broken()
+
+
+class TestAnUnknownPlotKeywordNamesThePlottersOwn:
+    """A keyword neither the plotter nor matplotlib takes is refused with
+    the plotter's own keywords listed and, when one is close, named: the
+    matplotlib message alone (``QuadMesh.set() got an unexpected keyword
+    argument 'colorbar'``) says nothing of ``show_colorbar=``."""
+
+    @pytest.mark.parametrize('draw, who', [
+        (lambda field, **kw: field.plot(**kw), 'Field.plot'),
+        (lambda field, **kw: plot_field(field, **kw), 'plot_field'),
+    ])
+    def test_a_near_miss_names_the_keyword_meant(self, tl_field, draw, who):
+        with pytest.raises(ConfigurationError, match="'colorbar'") as info:
+            draw(tl_field, colorbar=False)
+        text = str(info.value)
+        assert text.startswith(f'{who}:')
+        assert "'show_colorbar'" in text
+        # Every keyword of plot_field the heatmap takes: all but the line
+        # cut's label= and the stacked view's two.
+        own = [name for name in inspect.signature(plot_field).parameters
+               if name not in ('field', 'mpl_kw', 'label', 'stack_offset',
+                               'normalize')]
+        assert [f'{name}=' in text for name in own] == [True] * len(own)
+        assert plt.get_fignums() == []
+
+    def test_a_keyword_near_none_of_them_gets_the_list_and_no_guess(
+            self, tl_field):
+        with pytest.raises(ConfigurationError, match="'xlim'") as info:
+            tl_field.plot(xlim=(0, 2))
+        assert 'show_colorbar=' in str(info.value)
+        assert 'Did you mean' not in str(info.value)
+
+    def test_the_line_cut_lists_them_too(self, tl_field):
+        with pytest.raises(ConfigurationError, match="'colour'") as info:
+            tl_field.at(depth=50.0).plot(colour='r')
+        assert 'label=' in str(info.value)
+
+    def test_the_keywords_named_are_the_ones_the_view_drawn_takes(
+            self, tl_field):
+        """A line cut refuses ``show_colorbar=``, so a near miss of it on a
+        cut is not answered with it, and the list holds the cut's keywords
+        alone; the heatmap's list leaves out the line's ``label=``."""
+        with pytest.raises(ConfigurationError, match="'colorbar'") as info:
+            tl_field.at(depth=50.0).plot(colorbar=False)
+        text = str(info.value)
+        assert 'show_colorbar' not in text and 'vmin=' not in text
+        assert 'label=' in text and 'title=' in text
+        with pytest.raises(ConfigurationError, match="'colorbar'") as info:
+            tl_field.plot(colorbar=False)
+        text = str(info.value)
+        assert "'show_colorbar'" in text and 'label=' not in text
+
+    def test_a_source_depth_grid_lists_the_keywords_of_its_panels(self):
+        depths, ranges = np.linspace(5, 95, 6), np.linspace(100, 5000, 8)
+        field = Field(
+            data=np.full((2, 6, 8), 60.0),
+            coords={'source_depth': np.array([10.0, 20.0]), 'depth': depths,
+                    'range': ranges},
+            model='Synth', frequencies=100.0)
+        with pytest.raises(ConfigurationError, match="'colorbar'") as info:
+            field.plot(colorbar=False)
+        text = str(info.value)
+        assert "'show_colorbar'" in text
+        assert 'ncols=' in text and 'contours=' in text
+
+    def test_a_keyword_matplotlib_takes_reaches_the_artist(self, tl_field):
+        fig, ax = tl_field.plot(alpha=0.5, rasterized=True)
+        mesh = next(c for c in ax.collections
+                    if isinstance(c, mcoll.QuadMesh))
+        assert mesh.get_alpha() == 0.5
+        assert mesh.get_rasterized()
+        fig, ax = tl_field.at(depth=50.0).plot(lw=3, show_colorbar=None)
+        assert ax.lines[0].get_linewidth() == 3
+
+
+def _loss_field(levels, *, depth_max=95.0, **kw):
+    """A synthetic TL map (real dB, kind pressure) over ``(depth, range)``
+    at 200 Hz from a source at 25 m, unless ``kw`` says otherwise."""
+    levels = np.asarray(levels, dtype=float)
+    kw.setdefault('frequencies', 200.0)
+    kw.setdefault('source_depths', np.array([25.0]))
+    return Field(data=levels,
+                 coords={'depth': np.linspace(5.0, depth_max, levels.shape[0]),
+                         'range': np.linspace(100.0, 5000.0, levels.shape[1])},
+                 model='Synth', **kw)
+
+
+def _spread(lo, hi, shape=(40, 50)):
+    """Levels spread evenly from ``lo`` to ``hi`` dB over a ``shape`` grid."""
+    return np.linspace(lo, hi, shape[0] * shape[1]).reshape(shape)
+
+
+def _value_clim(ax):
+    return _fields._value_mesh(ax).get_clim()
+
+
+class TestALossMapFitsItsColourLimitsToTheLevelsDrawn:
+    """A TL map's colour limits are the 1st and 99th percentiles of the
+    levels it draws, rounded outward to a multiple of 10 dB: a shallow-water
+    map over 33-77 dB takes 30-80, not half of a fixed 20-120 window."""
+
+    def test_the_limits_are_the_robust_span_rounded_outward(self):
+        fig, ax = _loss_field(_spread(33.0, 77.0)).plot()
+        assert _value_clim(ax) == (30.0, 80.0)
+        assert _fields._value_mesh(ax).get_cmap().name == 'jet_r'
+
+    def test_a_few_nulls_and_one_hot_cell_do_not_set_the_limits(self):
+        levels = _spread(33.0, 77.0)
+        levels[0, 0] = 2.0              # one cell beside the source
+        levels[-1, -5:] = 140.0         # five cells of one deep null
+        fig, ax = _loss_field(levels).plot()
+        assert _value_clim(ax) == (30.0, 80.0)
+        # Past the limits a level takes the end colour, the bar an arrow.
+        assert _colorbars(fig)[0].extend == 'both'
+
+    def test_no_energy_cells_take_no_part(self):
+        levels = _spread(33.0, 77.0)
+        levels[:8, :] = 600.0           # a fifth of the map no beam reached
+        fig, ax = _loss_field(levels).plot()
+        assert _value_clim(ax) == (40.0, 80.0)
+
+    def test_a_constant_map_gets_a_window_one_step_wide(self):
+        fig, ax = _loss_field(np.full((6, 8), 60.0)).plot()
+        lo, hi = _value_clim(ax)
+        assert lo <= 60.0 <= hi and hi - lo == 10.0
+
+    def test_cells_under_the_seabed_fill_take_no_part(self, env):
+        """Receivers to 150 m in 100 m of water: the levels in the sediment
+        are covered by the seabed fill, and counted only when it is drawn
+        as a line."""
+        levels = _spread(33.0, 77.0, (29, 50))
+        field = _loss_field(np.vstack([levels, np.full((16, 50), 150.0)]),
+                            depth_max=150.0)
+        assert field.coords['depth'][28] < 100.0 < field.coords['depth'][29]
+        fig, ax = field.plot(env=env)
+        assert _value_clim(ax) == (30.0, 80.0)
+        fig, ax = field.plot(env=env, seabed='line')
+        assert _value_clim(ax) == (30.0, 150.0)
+
+    @pytest.mark.parametrize('limits, expected', [
+        (dict(vmin=40.0, vmax=90.0), (40.0, 90.0)),
+        (dict(clim=(40.0, 90.0)), (40.0, 90.0)),
+        (dict(vmin=45.0), (45.0, 80.0)),
+        (dict(vmax=95.0), (30.0, 95.0)),
+    ])
+    def test_the_callers_limits_win(self, limits, expected):
+        fig, ax = _loss_field(_spread(33.0, 77.0)).plot(**limits)
+        assert _value_clim(ax) == expected
+
+    def test_clim_beside_vmin_is_refused(self):
+        with pytest.raises(ConfigurationError, match='clim='):
+            _loss_field(_spread(33.0, 77.0)).plot(clim=(40.0, 90.0),
+                                                  vmin=30.0)
+        assert plt.get_fignums() == []
+
+
+class TestAPinnedColourLimitStaysWhereTheCallerPutIt:
+    """With one limit given and the other fitted, the given one is the
+    caller's own, and the fitted end lies one 10 dB step beyond it at
+    least: the scale is never reversed, and never a sliver. The map spans
+    33-77 dB and fits 30-80 dB on its own."""
+
+    _PINS = [
+        (dict(vmin=45.0), (45.0, 80.0)),        # inside the levels
+        (dict(vmin=75.0), (75.0, 90.0)),        # half a step under the fit
+        (dict(vmin=79.5), (79.5, 90.0)),        # just under the fitted limit
+        (dict(vmin=80.0), (80.0, 90.0)),        # on the fitted upper limit
+        (dict(vmin=90.0), (90.0, 100.0)),       # past every level
+        (dict(vmax=60.0), (30.0, 60.0)),        # inside the levels
+        (dict(vmax=30.5), (20.0, 30.5)),        # just over the fitted limit
+        (dict(vmax=30.0), (20.0, 30.0)),        # on the fitted lower limit
+        (dict(vmax=20.0), (10.0, 20.0)),        # under every level
+        (dict(vmax=25.0), (10.0, 25.0)),        # between two steps
+    ]
+
+    @pytest.mark.parametrize('pin, expected', _PINS)
+    def test_on_one_map(self, pin, expected):
+        fig, ax = _loss_field(_spread(33.0, 77.0)).plot(**pin)
+        assert _value_clim(ax) == expected
+        fig.canvas.draw()
+        assert _value_clim(ax) == expected
+
+    @pytest.mark.parametrize('pin, expected', _PINS)
+    def test_on_a_comparison(self, pin, expected):
+        fig, axes = compare_models(
+            [_loss_field(_spread(33.0, 77.0)),
+             _loss_field(_spread(40.0, 70.0))], labels=['a', 'b'], **pin)
+        assert [_value_clim(ax) for ax in axes.ravel()] == [expected] * 2
+
+    @pytest.mark.parametrize('pin, expected', [
+        (dict(vmin=90.0), (90.0, 100.0)), (dict(vmax=20.0), (10.0, 20.0))])
+    def test_on_source_depth_panels(self, pin, expected):
+        data = np.stack([_spread(33.0, 77.0, (12, 20)),
+                         _spread(40.0, 70.0, (12, 20))])
+        field = Field(
+            data=data,
+            coords={'source_depth': np.array([10.0, 60.0]),
+                    'depth': np.linspace(5.0, 95.0, 12),
+                    'range': np.linspace(100.0, 5000.0, 20)},
+            model='Synth', frequencies=200.0)
+        fig, axes = field.plot(**pin)
+        assert [_value_clim(ax) for ax in axes.ravel()[:2]] == [expected] * 2
+
+
+class TestLossPanelsComparedShareOneScale:
+    """Panels drawn to be compared share the limits fitted to all of them:
+    the lowest lower limit and the highest upper limit of the panels."""
+
+    _QUIET = (58.0, 108.0)      # fits 50-110 on its own
+    _LOUD = (33.0, 77.0)        # fits 30-80 on its own
+
+    def test_compare_models_pools_the_panels(self):
+        fig, axes = compare_models(
+            [_loss_field(_spread(*self._LOUD)),
+             _loss_field(_spread(*self._QUIET))], labels=['a', 'b'])
+        assert [_value_clim(ax) for ax in axes.ravel()] == [(30.0, 110.0)] * 2
+        assert len(_colorbars(fig)) == 1
+
+    def test_compare_models_takes_the_callers_limits(self):
+        fields = [_loss_field(_spread(*self._LOUD)),
+                  _loss_field(_spread(*self._QUIET))]
+        fig, axes = compare_models(fields, labels=['a', 'b'],
+                                   clim=(20.0, 120.0))
+        assert [_value_clim(ax) for ax in axes.ravel()] == [(20.0, 120.0)] * 2
+
+    def test_source_depth_panels_share_one_scale_and_one_bar(self):
+        data = np.stack([_spread(*self._LOUD, (12, 20)),
+                         _spread(*self._QUIET, (12, 20))])
+        field = Field(
+            data=data,
+            coords={'source_depth': np.array([10.0, 60.0]),
+                    'depth': np.linspace(5.0, 95.0, 12),
+                    'range': np.linspace(100.0, 5000.0, 20)},
+            model='Synth', frequencies=200.0)
+        fig, axes = field.plot()
+        assert [_value_clim(ax) for ax in axes.ravel()[:2]] == [(30.0, 110.0)] * 2
+        assert len(_colorbars(fig)) == 1
+
+    def test_a_shared_colorbar_puts_fitted_panels_on_one_scale(self):
+        fig, axes = plt.subplots(1, 2)
+        for ax, span in zip(axes, (self._LOUD, self._QUIET)):
+            _loss_field(_spread(*span)).plot(ax=ax, show_colorbar=False)
+        assert [_value_clim(ax) for ax in axes] == [(30.0, 80.0), (50.0, 110.0)]
+        uacpy.plot.shared_colorbar(fig, axes, label='TL (dB)')
+        assert [_value_clim(ax) for ax in axes] == [(30.0, 110.0)] * 2
+
+    @pytest.mark.parametrize('nothing', [np.nan, 600.0])
+    def test_a_panel_with_no_level_does_not_set_the_shared_scale(
+            self, nothing):
+        """A panel that is all NaN, or all no-energy, has no limits of its
+        own: one bar over it and a map takes the map's."""
+        fig, axes = plt.subplots(1, 2)
+        _loss_field(np.full((40, 50), nothing)).plot(
+            ax=axes[0], show_colorbar=False)
+        _loss_field(_spread(*self._LOUD)).plot(ax=axes[1],
+                                               show_colorbar=False)
+        bar = uacpy.plot.shared_colorbar(fig, axes, label='TL (dB)')
+        assert _value_clim(axes[1]) == (30.0, 80.0)
+        assert bar.mappable.get_clim() == (30.0, 80.0)
+
+    def test_compare_models_passes_over_a_panel_with_no_level(self):
+        fig, axes = compare_models(
+            [_loss_field(np.full((40, 50), np.nan)),
+             _loss_field(_spread(*self._LOUD))], labels=['a', 'b'])
+        assert [_value_clim(ax) for ax in axes.ravel()] == [(30.0, 80.0)] * 2
+
+    def test_a_shared_colorbar_leaves_the_callers_limits_alone(self):
+        fig, axes = plt.subplots(1, 2)
+        _loss_field(_spread(*self._LOUD)).plot(
+            ax=axes[0], show_colorbar=False, vmin=30.0, vmax=80.0)
+        _loss_field(_spread(*self._QUIET)).plot(
+            ax=axes[1], show_colorbar=False, vmin=50.0, vmax=110.0)
+        with pytest.raises(ConfigurationError, match='one colour scale'):
+            uacpy.plot.shared_colorbar(fig, axes, label='TL (dB)')
+
+
+class TestALossMapTitlesItselfFromWhatTheFieldCarries:
+    """With no ``title=``, a TL map is titled by the frequency drawn and the
+    source depth, the parts the field carries."""
+
+    @pytest.mark.parametrize('carried, title', [
+        (dict(), '200 Hz · source 25 m'),
+        (dict(frequencies=1500.0), '1.50 kHz · source 25 m'),
+        (dict(source_depths=np.array([1000.0])), '200 Hz · source 1000 m'),
+        (dict(frequencies=999.6, source_depths=np.array([999.6])),
+         '1000 Hz · source 1000 m'),
+        (dict(source_depths=None), '200 Hz'),
+        (dict(frequencies=None), 'source 25 m'),
+        (dict(frequencies=None, source_depths=None), ''),
+    ])
+    def test_the_title_names_the_frequency_and_the_source(self, carried,
+                                                          title):
+        fig, ax = _loss_field(_spread(33.0, 77.0), **carried).plot()
+        assert ax.get_title() == title
+
+    def test_the_callers_title_wins_and_an_empty_one_draws_none(self):
+        field = _loss_field(_spread(33.0, 77.0))
+        assert field.plot(title='mine')[1].get_title() == 'mine'
+        assert field.plot(title='')[1].get_title() == ''
+
+    def test_a_title_already_on_the_axes_is_left_alone(self):
+        fig, ax = plt.subplots()
+        ax.set_title('Run A')
+        _loss_field(_spread(33.0, 77.0)).plot(ax=ax)
+        assert ax.get_title() == 'Run A'
+
+    def test_a_view_with_no_title_of_its_own_clears_the_automatic_one(self):
+        """A loss map's automatic title does not stay over a later view of
+        another field that has none (its phase); a caller's does."""
+        phase = Field(
+            data=np.exp(1j * _spread(0.0, 6.0, (6, 8))),
+            coords={'depth': np.linspace(5.0, 95.0, 6),
+                    'range': np.linspace(100.0, 5000.0, 8)},
+            model='Synth', frequencies=400.0,
+            source_depths=np.array([25.0]))
+        fig, ax = plt.subplots()
+        _loss_field(_spread(33.0, 77.0)).plot(ax=ax)
+        assert ax.get_title() == '200 Hz · source 25 m'
+        phase.plot(ax=ax, value='phase')
+        assert ax.get_title() == ''
+        ax.set_title('Run A')
+        phase.plot(ax=ax, value='phase')
+        assert ax.get_title() == 'Run A'
+
+    def test_a_second_map_on_the_axes_replaces_the_automatic_title(self):
+        """The title left alone is the caller's: one this plotter drew for
+        an earlier map gives way to the next map's, and one the caller set
+        over it afterwards does not."""
+        fig, ax = plt.subplots()
+        _loss_field(_spread(33.0, 77.0)).plot(ax=ax)
+        _loss_field(_spread(33.0, 77.0), frequencies=400.0).plot(ax=ax)
+        assert ax.get_title() == '400 Hz · source 25 m'
+        ax.set_title('Run A')
+        _loss_field(_spread(33.0, 77.0)).plot(ax=ax)
+        assert ax.get_title() == 'Run A'
+
+    def test_a_band_names_the_frequency_drawn(self):
+        """One frequency of a band is named by its own value; a map with
+        frequency on an axis names none, and keeps its other pins."""
+        freqs = np.array([150.0, 200.0, 250.0])
+        data = np.exp(1j * np.linspace(0.0, 9.0, 6 * 8 * 3)).reshape(6, 8, 3)
+        band = Field(
+            data=data * 1e-3,
+            coords={'depth': np.linspace(5.0, 95.0, 6),
+                    'range': np.linspace(100.0, 5000.0, 8),
+                    'frequency': freqs},
+            model='Synth', frequencies=freqs, source_depths=np.array([25.0]))
+        assert band.at(frequency=250.0).plot()[1].get_title() == (
+            '250 Hz · source 25 m')
+        assert band.isel(depth=0).plot()[1].get_title() == (
+            'source 25 m · Depth = 5 m')
+
+    def test_a_superposed_total_counts_its_sources(self):
+        data = np.exp(1j * np.linspace(0.0, 9.0, 3 * 6 * 8)).reshape(3, 6, 8)
+        depths = np.array([10.0, 25.0, 60.0])
+        field = Field(
+            data=data * 1e-3,
+            coords={'source_depth': depths,
+                    'depth': np.linspace(5.0, 95.0, 6),
+                    'range': np.linspace(100.0, 5000.0, 8)},
+            model='Synth', frequencies=200.0, source_depths=depths)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            total = field.superpose()
+        assert total.plot()[1].get_title() == '200 Hz · 3 sources'
+
+    def test_a_cut_keeps_its_pinned_caption(self):
+        fig, ax = _loss_field(_spread(33.0, 77.0)).isel(depth=0).plot()
+        assert ax.get_title() == 'Depth = 5 m'
 
 
 def test_a_spectrogram_pinned_off_its_own_band_says_the_panel_is_empty():
@@ -10844,7 +11291,7 @@ def _real_pa_snapshot():
 def test_a_real_pressure_field_in_pa_plots_as_pressure():
     """The view follows the stored unit: real data in Pa is drawn as the
     samples on a symmetric linear scale, captioned 'Pressure (Pa)', never as
-    a transmission loss on the fixed 20-120 dB window."""
+    a transmission loss on a window of tens of dB."""
     snap = _real_pa_snapshot()
     fig, ax = snap.plot()
     try:

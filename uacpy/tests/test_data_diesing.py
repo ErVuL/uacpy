@@ -84,15 +84,20 @@ def test_transect_classifies_each_waypoint_from_its_own_cell(monkeypatch):
 
 
 def test_download_extracts_raster(tmp_path, monkeypatch):
+    # A TIFF image Pillow opens: the download installs nothing else.
+    from PIL import Image
+    image = io.BytesIO()
+    Image.new('F', (4, 4)).save(image, format='TIFF')
+    raster = image.getvalue()
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, 'w') as zf:
-        zf.writestr('lithology_classes.tif', b'FAKE-GEOTIFF')
+        zf.writestr('lithology_classes.tif', raster)
         zf.writestr('README.txt', b'x')
     monkeypatch.setattr(_http, 'curl_download', lambda *a, **kw: False)
     monkeypatch.setattr(_http, 'http_get', lambda url, **kw: buf.getvalue())
     out = diesing_local.download_diesing_db(cache_dir=str(tmp_path))
     assert out.name == 'lithology_classes.tif'
-    assert out.read_bytes() == b'FAKE-GEOTIFF'
+    assert out.read_bytes() == raster
 
 
 def test_missing_cache_names_flag(tmp_path, monkeypatch):

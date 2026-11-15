@@ -86,7 +86,8 @@ def download_wind_db(cache_dir=None, *, url: Optional[str] = None,
     out = dest / WIND_FILE
     raw = dest / _NBS_RAW_FILE
     address = url or NBS_CLIMATOLOGY_URL
-    fetch_file(address, raw, source='wind', timeout=timeout, verbose=verbose)
+    fetch_file(address, raw, source='wind', kind='netcdf', timeout=timeout,
+               verbose=verbose)
     try:
         with netcdf_lock, contextlib.closing(open_netcdf(str(raw))) as ds:
             # ``ds.variables[name]``, the accessor every other netCDF reader

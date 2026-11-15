@@ -23,13 +23,17 @@ from __future__ import annotations
 import multiprocessing as mp
 import os
 import shutil
+import signal
+import time
 import warnings
 import sys
 import tempfile
+import threading
 from concurrent.futures import (CancelledError, ProcessPoolExecutor,
                                 TimeoutError as FuturesTimeoutError,
                                 as_completed)
 from concurrent.futures.process import BrokenProcessPool
+from contextlib import contextmanager
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -235,7 +239,46 @@ def _worker_crash_error(cause: BaseException) -> ModelExecutionError:
     return err
 
 
-def _job_worker(job: Job):
+#: Exit status of a worker stopped by SIGTERM, as a shell reports a process
+#: that signal ended.
+_STOPPED_WORKER_STATUS = 128 + signal.SIGTERM
+
+#: This worker's state, read by its SIGTERM handler: whether a job is
+#: running in it, and whether a SIGTERM has already asked it to stop.
+_job_running = False
+_stop_requested = False
+
+
+class _WorkerStop(BaseException):
+    """Raised in a worker's main thread by SIGTERM while a job runs there
+    (:func:`_stop_worker`), and caught by :func:`_job_worker`, which ends
+    the worker. Not an ``Exception``, so a model's own handlers let it
+    pass."""
+
+
+def _stop_worker(signum, frame):
+    """SIGTERM handler of a worker: end it, whoever sent the signal
+    (:func:`_stop_workers`, or a scheduler or a ``kill`` from outside).
+
+    While a job runs, raise :class:`_WorkerStop` where the job is: a launch
+    waiting on its binary reaps the binary's process group as the exception
+    passes through it (:func:`uacpy.models._launch.run_subprocess`), which
+    a worker killed outright leaves to the parent-death signal, where the
+    host has one. A second SIGTERM during that unwinding is ignored, so
+    the reaping is not cut short. Between two jobs — while the pool's loop
+    sends a result back or waits for the next job, where it would hand an
+    exception back as a job's failure and carry on — there is nothing to
+    reap, and the worker exits here, as SIGTERM's default action would end
+    it."""
+    global _stop_requested
+    if not _job_running:
+        os._exit(_STOPPED_WORKER_STATUS)
+    if not _stop_requested:
+        _stop_requested = True
+        raise _WorkerStop()
+
+
+def _job_worker(job: Job, caller_takes_interrupt: bool):
     """Execute one job and return ``(result, warnings)``. Runs in a worker
     process; the job (and its model) arrives by pickle, so the worker holds
     its own isolated copy.
@@ -243,14 +286,114 @@ def _job_worker(job: Job):
     A warning raised in a worker never reaches the parent's filters or the
     caller's notebook cell, and the package announces NaN cells,
     collapses and solver diagnoses by warning, so every warning the run
-    emits is recorded here as ``(category, message)`` and handed back."""
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter('always')
-        result = job.model.run(
-            job.env, job.source, job.receiver,
-            run_mode=job.run_mode, **job.run_kwargs,
-        )
+    emits is recorded here as ``(category, message)`` and handed back.
+
+    SIGTERM ends the job and the worker with it (:func:`_stop_worker`); a
+    worker already told to stop takes no further job. With
+    ``caller_takes_interrupt`` (the batch was called from its process's
+    main thread, where a ``KeyboardInterrupt`` arrives and stops the
+    workers) SIGINT is ignored here: a terminal's Ctrl-C reaches the
+    workers too, and a worker unwinding from its own at the moment the
+    caller's stop arrives would have the reaping of its binary cut short.
+    A batch called from another thread hears of a Ctrl-C only through its
+    workers, so they keep SIGINT: the job ends on ``KeyboardInterrupt``,
+    which the caller's thread raises in turn."""
+    global _job_running
+    if _stop_requested:
+        os._exit(_STOPPED_WORKER_STATUS)
+    signal.signal(signal.SIGTERM, _stop_worker)
+    if caller_takes_interrupt:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        # The flag is set and cleared inside the block that catches the
+        # stop, so the handler raises only where it is caught.
+        try:
+            _job_running = True
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter('always')
+                result = job.model.run(
+                    job.env, job.source, job.receiver,
+                    run_mode=job.run_mode, **job.run_kwargs,
+                )
+        finally:
+            _job_running = False
+    except _WorkerStop:
+        # The pool's worker loop would hand the exception back as this job's
+        # failure and take the next queued job; a stopped worker ends here.
+        os._exit(_STOPPED_WORKER_STATUS)
+    if _stop_requested:
+        # The model's own code caught the stop and returned.
+        os._exit(_STOPPED_WORKER_STATUS)
     return result, [(w.category, str(w.message)) for w in caught]
+
+
+#: Seconds :func:`_stop_workers` gives the workers to end on SIGTERM before
+#: it kills them: enough for a launch to reap a binary that ignores SIGTERM
+#: (``terminate_process_group`` escalates after 2 s). uacpy guidance.
+_WORKER_STOP_GRACE = 5.0
+
+
+def _stop_workers(executor) -> None:
+    """End ``executor``'s workers now: drop the jobs not started, SIGTERM
+    every worker (:func:`_stop_worker` ends its job, binary included, or
+    the worker between two jobs), and kill the ones still alive after
+    :data:`_WORKER_STOP_GRACE`. A second call finds nothing to stop."""
+    # The executor's own table of its workers (pid -> Process) and the queue
+    # they send results through, both of which it drops on shutdown; before
+    # Python 3.14 nothing public reads them. Read with a default, so an
+    # executor that names them otherwise is left to the shutdown alone.
+    workers = list((getattr(executor, '_processes', None) or {}).values())
+    results = getattr(executor, '_result_queue', None)
+    executor.shutdown(wait=False, cancel_futures=True)
+    for worker in workers:
+        worker.terminate()
+    deadline = time.monotonic() + _WORKER_STOP_GRACE
+    for worker in workers:
+        worker.join(max(0.0, deadline - time.monotonic()))
+    for worker in workers:
+        if worker.is_alive():
+            worker.kill()
+            worker.join()
+    # A worker ended while it wrote a result leaves half a message in the
+    # result pipe, and the executor's management thread waits in ``recv``
+    # for the other half for as long as a write end of the pipe is open.
+    # This process holds one, which nothing here writes to: closing it, the
+    # workers gone, gives the thread the end of the stream, and it ends
+    # instead of keeping the interpreter from exiting.
+    writer = getattr(results, '_writer', None)
+    if writer is not None:
+        writer.close()
+
+
+def _is_interrupt(exc: BaseException) -> bool:
+    """Whether ``exc`` ends the program rather than a job: a
+    ``KeyboardInterrupt``, a ``SystemExit``."""
+    return not isinstance(exc, Exception)
+
+
+@contextmanager
+def _stopped_on_interrupt(executor):
+    """``with executor``, except that an interrupt of this process stops the
+    workers (:func:`_stop_workers`) instead of waiting for them.
+
+    The executor's own exit waits for every job a worker runs or holds
+    queued, so a ``KeyboardInterrupt`` that reaches this process alone (a
+    notebook kernel's interrupt; a terminal's Ctrl-C goes to the workers
+    too) would surface only once the whole batch had run. The interrupt is
+    met where it arises: in the block, before the executor's exit can wait,
+    or in that exit's wait for the jobs still running after one failed."""
+    try:
+        with executor:
+            try:
+                yield executor
+            except BaseException as exc:
+                if _is_interrupt(exc):
+                    _stop_workers(executor)
+                raise
+    except BaseException as exc:
+        if _is_interrupt(exc):
+            _stop_workers(executor)
+        raise
 
 
 def _collect_finished_job(result_and_warnings, jobs, index: int, results,
@@ -615,7 +758,8 @@ def _salvage_after_crash(future_to_idx, jobs, results, errors, warned,
         try:
             _collect_finished_job(future.result(timeout=0), jobs, i, results,
                                   warned)
-        except (BrokenProcessPool, CancelledError, FuturesTimeoutError):
+        except (BrokenProcessPool, CancelledError, FuturesTimeoutError,
+                _WorkerStop):
             errors[i] = crash
         except Exception as job_exc:  # noqa: BLE001 — that job's own failure
             errors[i] = job_exc
@@ -684,6 +828,15 @@ def run_parallel(
     acts after the run: that job fails with the warning as its error
     (raised, or kept in ``errors`` under ``raise_on_error=False``), and its
     result is dropped rather than stacked.
+
+    An interrupt of the calling process (``KeyboardInterrupt``) ends the
+    batch: the jobs not started are dropped, the workers and the binaries
+    they launched are terminated, and the interrupt is raised. Python
+    raises it in the main thread, so a batch called from another thread
+    ends on a terminal's Ctrl-C through its workers, whose interrupted jobs
+    raise ``KeyboardInterrupt`` in that thread. A worker ended by SIGTERM
+    from outside the pool is a worker that died: a
+    :class:`ModelExecutionError`, as for a crash.
     """
     jobs = _check_jobs(jobs)
 
@@ -703,18 +856,28 @@ def run_parallel(
     scratch_root = tempfile.mkdtemp(prefix='uacpy_parallel_')
     future_to_idx = {}
     try:
-        with ProcessPoolExecutor(
+        with _stopped_on_interrupt(ProcessPoolExecutor(
             max_workers=n_workers, mp_context=ctx,
             initializer=_worker_init, initargs=(started, scratch_root),
-        ) as executor:
+        )) as executor:
+            # KeyboardInterrupt is raised in the main thread alone: only a
+            # batch called there stops its workers on one.
+            caller_takes_interrupt = (threading.current_thread()
+                                      is threading.main_thread())
             future_to_idx = {
-                executor.submit(_job_worker, job): i for i, job in enumerate(jobs)
+                executor.submit(_job_worker, job, caller_takes_interrupt): i
+                for i, job in enumerate(jobs)
             }
             for future in as_completed(future_to_idx):
                 i = future_to_idx[future]
                 try:
                     _collect_finished_job(future.result(), jobs, i, results,
                                           warned)
+                except _WorkerStop as stop:
+                    # A worker handed its stop back as a job's failure: it
+                    # was terminated, which is a worker that died.
+                    raise BrokenProcessPool(
+                        "a worker was terminated (SIGTERM).") from stop
                 except BrokenProcessPool:
                     # A worker died hard (native segfault / OOM-kill) — the pool
                     # is now broken and every outstanding job is unrecoverable.

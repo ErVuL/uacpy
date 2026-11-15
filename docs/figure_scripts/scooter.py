@@ -283,9 +283,9 @@ def range_collapse():
     fig.suptitle('Scooter — range dependence is collapsed, not modelled, '
                  '100 Hz', fontweight='bold', fontsize=13)
     fig.tight_layout()
-    # Both panels are TL on the package's fixed scale, and the pair exists to
-    # be read against each other -- a bar inside the top one alone made it
-    # narrower and put the same range at two x positions.
+    # Both panels are TL and the pair exists to be read against each other:
+    # the shared bar puts them on one scale -- a bar inside the top one alone
+    # made it narrower and put the same range at two x positions.
     shared_colorbar(fig, axes, label='TL (dB)')
     return fig
 

@@ -131,6 +131,7 @@ asked for.
 | You need the modes | No modal decomposition | [Kraken](kraken.md) |
 | Reference-grade accuracy check | The PE is an approximation; a wavenumber integral is not | [Scooter](scooter.md), [OASES](oases.md) |
 | Fast shear seabed (rock) | `rams` needs `dz ≤ λ_s/14` (the automatic grid refines to it) and diverges on a coarser pinned grid — see [Gotchas](#9-gotchas) | [OASES](oases.md), [Scooter](scooter.md) |
+| Sharp jump in shear stiffness between two solid layers (e.g. 10 m of sand over limestone) | `rams` treats the seabed's elastic properties as varying continuously with depth and applies explicit interface conditions only at the water–seabed boundary, so the jump is not resolved: measured 6 dB median, up to 16 dB too little loss at 50 Hz against OASES, Scooter and KrakenC, unchanged by `dz`, `dr`, `n_pade` or `rams_rotation_angle_deg` (the scheme: Jensen, Kuperman, Porter & Schmidt, *Computational Ocean Acoustics*, §6.3, "finite-difference depth discretization that is valid for piecewise-continuous depth variations") | [Kraken](kraken.md) (`backend='krakenc'`), [Scooter](scooter.md) or [OASES](oases.md) for a range-independent layered elastic seabed |
 | Stepped bathymetry over a dense seabed | Measured +4.4 to +5.8 dB too quiet past a corrugation over a density-2.5 seabed against a two-way reference (`mpirams` +4.41 to +5.31 dB over its grids, `ramgeo` +5.82; `mpirams` +0.69 dB at density 1.5); no source attributes the offset to a cause — see [Gotchas](#9-gotchas) | No uacpy model is clean here; [Kraken](kraken.md) `mode_coupling='coupled'` lands +2.83 dB on that case (+4.02 dB with `n_segments=209`) |
 | Several source depths in one deck | One `(zs, f)` per march; `run()` loops the depths and stacks them | [Bellhop](bellhop.md) marches all depths in one call |
 
@@ -325,11 +326,15 @@ for accuracy too, a hard rock basement put the branch point `ξ = −1` inside t
 interval and every grid was refused. It needs three things from you, and all
 three have defaults:
 
+<!-- generated: defaults RAM -->
+
 | Knob | Default | What it means |
 |---|---|---|
 | `accuracy` | `None` | budget on the single-step Padé error accumulated over the march. Unset → the default chooser's target `1e-3` (Lytaev 2023 §5.1: "In all the examples, target accuracy ε is set to 10⁻³"), relaxed, floored and capped as below, each a log line; pinned → met as given (no relaxation, floor or cap), or refused when no grid on the ladders meets it |
 | `angle_max_deg` | `None` | the widest propagation angle the spectrum must represent. Unset → Lytaev §5.5's `max(θ_src, θ_bottom)`: 30° (the aperture of Lytaev's §5.1 example) widened to the bathymetry's steepest slope; pinned → used as given, never narrowed (a notice citing §5.5 when it is below the slope). It sets `c0`, the `(dr, dz)` grid and the `zmax` pad: with all four pinned it reaches only the band the grid notices score against, and a notice says it is not used in the march |
 | `c0` | `None` | the PE reference speed; `None` → Lytaev **Eq. (15)** on the accuracy band |
+
+<!-- /generated -->
 
 `c0` deserves a note: it is the *algorithmic* expansion point — the speed
 factored out as `exp(i k₀ r)` — not a physical input. Eq. (15) chooses the `c0`
@@ -788,6 +793,8 @@ override one the selected backend cannot read.
 
 **Grid and accuracy**
 
+<!-- generated: defaults RAM -->
+
 | Name | Default | Meaning |
 |---|---|---|
 | `dr` | `None` | Range step (m). `None` → Lytaev optimiser: the coarsest `(Δr, Δz)` whose accumulated Padé error stays under the accuracy target (Lytaev 2023 §4.1). The RAM guide itself asks for convergence tests rather than a value (`ram.pdf` p.8). |
@@ -796,9 +803,13 @@ override one the selected backend cannot read.
 | `c0` | `None` | PE reference speed (m/s). `None` → Lytaev Eq. (15); Collins' own sample uses 1600 m/s "to obtain an accurate rational approximation for phase speeds between 1500 and 1700 m/s" (`ram.pdf` p.8). |
 | `accuracy` | `None` | Optimiser error budget. Unset → the default chooser's `1e-3` target (relaxed / floored / capped, logged); pinned → met as given, or refused (§6). |
 | `angle_max_deg` | `None` | Widest propagation angle, degrees. Unset → 30° widened to the steepest bathymetry slope (Lytaev §5.5); pinned → used as given, never narrowed. |
-| `n_pade` | `8` | Number of Padé terms, 2–10. 8 is Collins' sample deck (ram.pdf p.12), Lytaev's `[7/8]` and the Acoustics Toolbox RAM writer's order. The binaries find the Padé roots with a Laguerre iteration that stops when it does not converge; at order 8 it did on a few small `k₀·dr` steps a pinned `dr` marched (36.5 Hz at 0.5 m and 75 Hz at 1 m on ramgeo, a 25–75 Hz band at 2 m on mpiramS) — the run raises naming the order and the step, and order 6 ran every one of them (half the step ran the ramgeo pair, not the band). |
+| `n_pade` | `8` | Number of Padé terms, 2–10. 8 is Collins' sample deck (ram.pdf p.12), Lytaev's `[7/8]` and the Acoustics Toolbox RAM writer's order. The binaries find the Padé roots with a Laguerre iteration that stops when it does not converge; at order 8 it occasionally does not on the small `k₀·dr` steps a pinned `dr` marches, and an mpiramS band stops when one of its bins does. Which frequencies do so is decided by the last digits of the build's arithmetic and differs between builds: as a measured illustration, on ramgeo at `dr = 1 m` with `c0=1700`, about one in six of the frequencies within 0.5 Hz of 100 Hz stops, on the binaries `install.sh` builds and on a build with other floating-point flags alike, and no frequency stops on both. The run raises naming the order and the step, and order 6 has run every case found. |
+
+<!-- /generated -->
 
 **Stability**
+
+<!-- generated: defaults RAM -->
 
 | Name | Default | Meaning |
 |---|---|---|
@@ -808,7 +819,11 @@ override one the selected backend cannot read.
 | `rams_rotation` | `None` | Padé branch-cut rotation. `None` = on, uacpy guidance: no source prefers the rotated coefficients; the 45° tuning and the stability rule were measured with rotation on. A set value (`True` included) on another backend gets the not-used notice. **[rams]** |
 | `rams_dr_factor` | `None` | Divisor of the optimised `dr` (≥ 1), beside the `λ/5` cap and the stability rule; the tightest wins. `None` → 5.0 (uacpy guidance); a set value is used as given, `1.0` leaving the cap and the rule alone. It divides the automatic `dr` only: beside a pinned `dr`, or on another backend, it gives a notice that it is not used. **[rams]** |
 
+<!-- /generated -->
+
 **Environment handling**
+
+<!-- generated: defaults RAM -->
 
 | Name | Default | Meaning |
 |---|---|---|
@@ -818,14 +833,22 @@ override one the selected backend cannot read.
 | `earth_curvature` | `False` | Earth-curvature correction of the water column (depths and speeds), bathymetry, altimetry and source depth (`peramx.f90:268-281`). Off by default so RAM models the flat Earth every other engine does (uacpy guidance; the vendored mpiramS sample deck also runs flat, `mpiramS/in.pe`); turn it on beyond about 56 km, where it moves the first convergence zone about 1 % closer and agrees better with data (Etter §5.5.2). mpiramS applies it inside the binary; the Collins decks get the same formulas from uacpy and their output depth axis is mapped back. **[all backends]** |
 | `collapse` | `None` | Per-feature collapse policy. |
 
+<!-- /generated -->
+
 **Broadband**
+
+<!-- generated: defaults RAM -->
 
 | Name | Default | Meaning |
 |---|---|---|
 | `q_factor` | `None` | `fc / half-bandwidth` (the band spans `2·fc/q_factor`; `q_factor = 4` for the full-width 0.5 default band of the other engines). Broadband only: `COHERENT_TL` always marches one bin (a pinned value gives a notice there). Beside a frequency array you pass it must describe the array's own sweep, else the run is refused (§5); it replaces a pulse-derived TIME_SERIES grid's half-width. Unset it is resolved from what the source carries: a Source with a single frequency and neither `Q` nor `T` pinned → the default band (`DEFAULT_BROADBAND_N_FREQUENCIES` = 128 bins over `fc·(1 ± DEFAULT_BROADBAND_BANDWIDTH_FACTOR/2)`, as Bellhop, Kraken and Scooter), then derived from that array; `run(frequencies=[fc])` → `1e6` (one bin); a single frequency with `T` pinned → `4.0`, the default band's half-width; a multi-frequency source → the array's own half-width, `fc / ((n//2 + ½)·Δf)`. |
 | `record_duration` | `None` | Time-window width (s), `Δf = 1/record_duration`. Unset, resolved alongside `q_factor`: a single frequency with `Q` also unset → the default band's own spacing (`1.0` for an explicit `run(frequencies=[fc])`, the single-bin band); a single frequency with `Q` pinned → the default band's spacing, `(DEFAULT_BROADBAND_N_FREQUENCIES − 1)/(fc·DEFAULT_BROADBAND_BANDWIDTH_FACTOR)`; a multi-frequency source → `1/Δf` from the array's spacing. |
 
+<!-- /generated -->
+
 **Execution**
+
+<!-- generated: defaults RAM -->
 
 | Name | Default | Meaning |
 |---|---|---|
@@ -837,6 +860,8 @@ override one the selected backend cannot read.
 | `timeout` | `600.0` | Subprocess timeout (s), positive and finite, or `None` for no limit (anything else is refused at construction). uacpy guidance: a wall-clock guard on the host; no engine reads a time limit. |
 | `use_tmpfs` | `False` | Stage I/O on a RAM filesystem. |
 | `verbose` | `False` | `True` / `'info'` / `'debug'`. `'info'` logs the resolved grid. |
+
+<!-- /generated -->
 
 ---
 

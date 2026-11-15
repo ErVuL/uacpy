@@ -56,13 +56,38 @@ def _did_you_mean(name, names) -> str:
     return f" Did you mean {lowered[close[0]]!r}?" if close else ""
 
 
+#: The field a constructor keyword under another common name stands for, by
+#: carrier class: names the spelling distance of :func:`_did_you_mean` cannot
+#: reach (``depth`` for ``bathymetry``, ``c`` for ``ssp``) or answers with
+#: another field (``water_depth`` is nearest ``water_density``). Read for the
+#: unknown-keyword message of that carrier's constructor, and nowhere else.
+_OTHER_NAMES = {
+    'Environment': {'depth': 'bathymetry', 'water_depth': 'bathymetry',
+                    'sound_speed': 'ssp', 'c': 'ssp', 'seabed': 'bottom'},
+    'Source': {'freq': 'frequencies'},
+}
+
+
+def _keyword_meant(cls, name, names) -> str:
+    """`` Did you mean 'x'?`` for the unknown constructor keyword ``name`` of
+    the carrier class ``cls``: the field :data:`_OTHER_NAMES` gives that
+    name on ``cls`` or a class it derives from, else the field spelt
+    closest to it (:func:`_did_you_mean`), else ``''``."""
+    for klass in cls.__mro__:
+        meant = _OTHER_NAMES.get(klass.__name__, {}).get(name)
+        if meant in names:
+            return f" Did you mean {meant!r}?"
+    return _did_you_mean(name, names)
+
+
 def _carrier_init(cls):
     """The ``__init__`` of the carrier class ``cls``: the dataclass fields
     bound from the call as the generated ``__init__`` binds them (positional
     in field order, keyword-only fields by keyword, defaults and default
     factories for the rest), stored, then ``__post_init__`` run. A call the
     generated ``__init__`` would refuse raises the same ``TypeError`` with
-    the same message, an unknown keyword's naming the closest field."""
+    the same message, an unknown keyword's naming the field it meant
+    (:func:`_keyword_meant`)."""
     fields = [f for f in dataclasses.fields(cls) if f.init]
     positional = [f for f in fields if not f.kw_only]
     names = {f.name for f in fields}
@@ -94,7 +119,7 @@ def _carrier_init(cls):
             if name not in names:
                 raise TypeError(
                     f"{qualname}() got an unexpected keyword argument "
-                    f"{name!r}.{_did_you_mean(name, names)}")
+                    f"{name!r}.{_keyword_meant(cls, name, names)}")
             values[name] = value
         for kind, group in (('positional', positional),
                             ('keyword-only',

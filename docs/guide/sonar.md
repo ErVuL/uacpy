@@ -879,7 +879,7 @@ reverberation, so a `DT` used with it must not credit it again.
 | `apl_uw_bottom_loss(grazing_deg, params)` | TR 9407 forward reflection loss, a lossy Rayleigh coefficient; no frequency dependence |
 | `apl_uw_surface_backscatter(*, frequency, grazing_deg, wind_speed_kn)` | TR 9407 sea-surface model, 10–100 kHz: bubble layer + Bragg ripples + specular facets, with bubble-layer extinction; wind in **knots** (converted to the report's m/s), warns above the 17 m/s (33 kn) of the strongest wind the report compared with data |
 | `BottomParameters.from_sediment(name)` / `.from_grain_size(Mz)` / `.from_geoacoustics(...)` | the six seabed inputs (ρ, ν, δ, σ₂, γ, w₂) from TR 9407 Table 2, its grain-size relations, or measured cp / ρ / attenuation |
-| `BottomParameters.from_environment(env, *, range=0.0, method='auto')` / `.from_bottom(seabed, *, water_sound_speed, ...)` | the same six inputs from a uacpy seabed — a fetched `Environment`, a `Bottom` at a range, a `SeabedColumn` or a `BoundaryProperties` — off its grain size when it has one, else its geoacoustics against the water at the seafloor |
+| `BottomParameters.from_environment(env, *, range=0.0, method='auto')` / `.from_bottom(seabed, *, water_sound_speed, ...)` | the same six inputs from a uacpy seabed — a fetched `Environment`, a `Bottom` at a range, a `SeabedColumn` or a `BoundaryProperties` — its own cp, ρ and attenuation against the water at the seafloor, its grain size supplying only σ₂ and w₂ (`method='grain-size'`: all six from the grain-size relations) |
 
 `LAMBERT_MU_DB` is exported if you want the constant itself. Any substitute is
 bounded above by **−4.97 dB** — `µ = 1/π`, the diffuse-scattering ceiling that
@@ -1004,10 +1004,20 @@ the geoacoustics cannot give. A seabed you already hold goes in directly:
 layer of a layered column) against the water sound speed the environment has
 at that seafloor and its `water_density`, and `from_bottom(seabed,
 water_sound_speed=...)` does the same for a bare `Bottom`, `SeabedColumn` or
-`BoundaryProperties`. Both take the grain-size route when the seabed carries a
-`grain_size_phi` — every seabed `fetch_environment` builds from a grain size
-does, whichever `bottom_model=` converted it — and the geoacoustics route
-otherwise; `method='grain-size'` or `'geoacoustics'` forces one. Fetching the
+`BoundaryProperties`. Both read ρ, ν and δ off the seabed's own cp, ρ and
+attenuation — the numbers the propagation models read, a preset's table values
+or the ones `fetch_environment` converted a grain size to — and take only σ₂
+and w₂ from its `grain_size_phi` (from the grain size its sound-speed ratio
+implies when it carries none). `method='grain-size'` takes all six from the
+handbook's grain-size relations instead, and the two differ wherever the
+seabed's geoacoustics are not those relations: the `'silt'` preset (ν = 1.050,
+ρ = 1.70) loses 2.1 dB at 10° grazing, where the relations make its grain size
+a slow seabed (ν = 0.989, ρ = 1.149) that loses 19.3 dB. The handbook's ρ(Mz)
+and ν(Mz) are effective values tuned to reflection and backscattering data
+rather than predictors of geoacoustic properties (Jackson & Richardson, 2007,
+*High-Frequency Seafloor Acoustics*, §11.2.1), which is why
+`method='grain-size'` stays available for work that follows the handbook model
+as published. Fetching the
 site under `bottom_model='apl-uw'` makes the propagation model's seabed and
 the scattering model's the same handbook relations:
 

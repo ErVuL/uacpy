@@ -97,10 +97,11 @@ one-line summaries above show: the pressure re a unit source, 1 Pa at 1 m
 ```python
 >>> tl_dB = result.to_dB()
 >>> tl_dB
-Field(Bellhop, pressure dB, frequency 200 Hz, 100 depths 1–99 m × 250 ranges 50–5000 m)
+Field(Bellhop, transmission loss dB, frequency 200 Hz, 100 depths 1–99 m × 250 ranges 50–5000 m)
 ```
 
-`.kind` is `'pressure'` unless a model tags something else — OASS
+The summary names what the numbers now are, transmission loss; `.kind` has
+not moved. It is `'pressure'` unless a model tags something else — OASS
 reverberation loss, for instance. Transmission loss is deliberately **not** its own kind:
 `-20·log10|p|` is the same pressure field written in dB, and that difference
 is the `.unit` axis's job. The **domain** is not an axis either; it is already
@@ -281,7 +282,7 @@ and they are the honest answer to "what did I actually get?":
 ```python
 >>> cut = tl.at(depth=60.0)
 >>> cut
-Field(Bellhop, pressure dB, frequency 200 Hz, 250 ranges 50–5000 m, at depth=60.3939 m)
+Field(Bellhop, transmission loss dB, frequency 200 Hz, 250 ranges 50–5000 m, at depth=60.3939 m)
 >>> cut.coords.keys()
 dict_keys(['range'])
 >>> cut.pinned
@@ -363,7 +364,7 @@ composes, and `pinned` accumulates:
 ```python
 >>> cell = tl.at(depth=60.0).at(range=3000.0)
 >>> cell
-Field(Bellhop, pressure dB, frequency 200 Hz, scalar, at depth=60.3939 m, range=2992.17 m)
+Field(Bellhop, transmission loss dB, frequency 200 Hz, scalar, at depth=60.3939 m, range=2992.17 m)
 >>> cell.pinned
 {'depth': 60.3939393939394, 'range': 2992.169}
 >>> cell.data                    # 0-D array — a single number
@@ -647,7 +648,12 @@ On a range grid each range's record opens at `r/c` less a lead, `c` the
 fastest speed the model stamped (Jensen et al., *Computational Ocean
 Acoustics*, sect. 8.2.1.3, eq. 8.15, the "running" window), so it holds the
 dispersion, not the travel time across the section; `ir.times` is then the
-reduced time `t − r/c` and `ir.reduction_speed` is `c`. A single cell applied
+reduced time `t − r/c` and `ir.reduction_speed` is `c`. The depths move no
+record, so a field and any slice of it share one axis; but the direct path is
+the straight line from the source, longer than the range, and a receiver
+4000 m below the source and 100 m away arrives 2.59 s after `r/c`. When a
+cell's arrival cannot fall inside its record a warning says so, and
+`t_start=None` places one shared record on the arrival instead. A single cell applied
 lands on absolute time. `synthesize_time_series(..., t_start='reduced')` puts
 a waveform's records on the same reduced axis. `to_transfer_function` and
 `extract_tone` read a reduced axis on the absolute clock (`time + |r|/c` per
@@ -977,7 +983,11 @@ The window opens on what the Field states about its medium. `Field.speeds` is a
 on a Field from `Arrivals.transfer_function`, `water_max` is the first
 arrival's `r/τ`, a lower bound of the fastest water speed), `water_min` (mpiramS), and `waveguide_min` / `waveguide_max` from the run
 settings. The record opens before the estimated first arrival `r / c` on the
-fastest of `water_max` (else `waveguide_max`) and `surface`, by a tenth of its
+fastest of `water_max` (else `waveguide_max`) and `surface` — `r` the distance
+from the source to the nearest cell, the straight line where the Field states
+its source and receiver depths, and the horizontal range where it does not or
+where its `water_max` is a first arrival's `r/τ` (a field built from
+arrivals, which states no `surface` speed) — by a tenth of its
 length or by four inverse bandwidths (`4/B`, room for the band-limited onset of
 the first path), whichever is longer and at most half; the rest of the record
 holds the paths behind it. It warns
@@ -1285,8 +1295,14 @@ on a ragged `vertex` dimension.
 
 Every result type answers the same calls, derived from the arrays it holds:
 
+```python
+path = result.save('tl_200Hz.npz')    # any result; a '.nc' suffix writes NetCDF
+result = uacpy.load(path)             # the same class, components included
+```
+
 | Call | |
 |---|---|
+| `.save(path)` / `uacpy.load(path)` | one file per result, read back as a result of the class that was saved, with its identity, metadata, run settings and components. The suffix names the format: `.npz` is a NumPy archive (each array a member, the rest one JSON record) that needs no optional package and holds no pickle; `.nc` is the NetCDF of `to_netcdf`; another suffix is refused. An `.npz` gives back what was saved as the same type, dtype and value (a numpy scalar, a tuple, a date, a carrier kept in `metadata`), and `save` refuses, naming the entry, what it could not give back so (a dict key that is not text, a masked array, an object of your own) — where `to_netcdf` leaves a `metadata` entry no attribute holds out with a warning. The file names the class to rebuild, and only a uacpy result class is accepted, so `save` refuses a subclass of your own |
 | `.values(name=None)` | a payload array (the primary one by default) as a read-only view |
 | `.to_dict()` / `Type.from_dict(d)` | plain arrays and the identity; `np.savez(path, **x.to_dict())` saves it and `Type.from_dict(dict(np.load(path, allow_pickle=True)))` reads it back |
 | `.to_xarray()` / `Type.from_xarray(obj)` | labelled: every array on its named dimensions, every coordinate on its axis, each with its CF `units` (a `depth` axis also `positive='down'`, `axis='Z'` and a `long_name`; `range` and `frequency` a `long_name`) |

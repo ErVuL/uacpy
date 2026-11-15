@@ -367,6 +367,8 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 
 **The mode search**
 
+<!-- generated: defaults Kraken -->
+
 | Name | Default | Meaning |
 |---|---|---|
 | `c_low` | `None` | Lower phase-speed bound (m/s). `None` → `0.0` for a fluid environment, which hands the floor to KRAKEN; → the slowest compressional speed when the bottom **or the surface** carries shear (an elastic ice canopy drags KRAKEN's automatic floor down exactly as an elastic seabed does). `0` is the manual's own automatic floor (`doc/kraken.htm`, phase speed limits: "CLOW will be computed automatically if you set it to zero"); the slowest compressional speed is the manual's remedy for interfacial modes — "The simplest solution is to exclude interfacial modes by setting the lower phase-speed limit to the minimum p-wave speed in the problem" (`doc/kraken.htm`, FAILURE TO CONVERGE IN SECANT) — and making it the default over shear is uacpy's choice (the manual's default is 0, automatic). A field run whose source or receivers lie within one wavelength of a Scholte wave below the floor (Brekhovskikh & Lysanov eq. 3.4.29) gives a `NumericsWarning`: the manual calls those modes negligible only "when the source and receiver are sufficiently far from the interface". |
@@ -378,21 +380,33 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 | `interp_ssp` | `None` | SSP connection scheme: `'linear'` (the default), `'n2linear'`, `'pchip'`, `'spline'` (cubic spline). `'quad'` (Bellhop-only) is refused with `UnsupportedFeatureError` — a capability limit, not a bad argument — and `'analytic'` (the Acoustics-Toolbox hard-coded Munk curve, which would ignore `env.ssp`) and any other name with `ConfigurationError`, when the run writes its deck. `'linear'` (AT `'C'`) is the manual's choice when unsure (`doc/EnvironmentalFile.htm`: "If your not sure which option to take, I'd suggest you use 'C'."). |
 | `rmax` | `None` | `RMax` written into the deck (m, converted to km) — the range at which the eigenvalues must be accurate. Kraken solves on successively doubled meshes (multipliers 1, 2, 4, 8, 16), Richardson-extrapolates, and stops once `Error × 1000 × RMax[km] < 1`, i.e. `Error × RMax[m] < 1` (`kraken.f90:80`). `None` → the farthest receiver range, narrowband or band, the manual's value: "the largest range for which a field calculation will be desired" (`doc/kraken.htm` (8)); 100 km when no receiver range is positive (`compute_modes`), uacpy guidance, measured: the manual's 0 ("If you set it to zero, then no mesh doublings will be performed") gave 0.27 dB median and 3.7 dB max \|ΔTL\| to 10 km on a 100 m Pekeris guide at 100 Hz, and a 1.09 rad mode phase error at 10 km, against a converged run. A set value is written as given; 0 runs with a `NumericsWarning` that no mesh doubling follows, and a negative value is refused. |
 
+<!-- /generated -->
+
 **How the modes are sampled**
+
+<!-- generated: defaults Kraken -->
 
 | Name | Default | Meaning |
 |---|---|---|
 | `mode_points_per_meter` | `None` (derived: 10 pts/wavelength, floor 1.5) | Density of the depth grid `ψ_m(z)` is returned on, spanning water plus sediment. The caller's receiver depths join that grid, so a range-independent or adiabatic **field** does not interpolate between tabulated points and this knob does not move it (measured 2.9e-7 relative between 2 and 20 pts/m). It sets the accuracy of `compute_modes`' own output, and of a **coupled** run, whose coupling integrals `EvaluateCMMod` forms from the tabulated shapes (2.6e-2 dB across the same pair). The 10 points per wavelength are the manual's coupled-mode sampling (`doc/kraken.htm`: "Fine sampling (about 10 points/wavelength) is needed to calculate the coupling integrals accurately"; `doc/field.htm`); the 1.5 points/m floor is uacpy guidance (unmeasured), and so is reading an elastic layer's shear speed as the slowest medium: no mode is sampled inside an elastic medium (`kraken.f90:266`, `:560-565`), so the term only densifies the grid in the water column (measured on a 20 m `c_s` = 400 m/s layer at 200 Hz: 5.0 pts/m instead of 1.5, TL 0.033 dB mean apart). A `MODES` run with a receiver (tabulated on the receiver depths) or a pinned `mode_depths` does not use it, and says so. |
 | `mode_depths` | `None` | Pin the grid of a `MODES` run with no receiver (`compute_modes`) explicitly instead. Any other run does not use it, and says so. |
 
+<!-- /generated -->
+
 **Range dependence**
+
+<!-- generated: defaults Kraken -->
 
 | Name | Default | Meaning |
 |---|---|---|
 | `mode_coupling` | `None` | `'adiabatic'` or `'coupled'` — see §6.6. `None` is `'adiabatic'`, `field.exe`'s own default (`doc/field.htm`: "'A' Adiabatic mode theory (default)."). A range-independent run has one profile, which `field.exe` evaluates whatever the option (`field.f90:214-215`; the deck writes `'A'`), and a `MODES` run sums no field: a value set there is not used, and the run says so in a `FallbackWarning`. |
 | `n_segments` | `None` | `None` puts segment edges at the bathymetry / SSP / bottom change points and inserts intermediates so that no segment exceeds 2 km, spans a seafloor depth change of more than a quarter of the shortest water wavelength, or (on a range-dependent SSP) a sound-speed change of more than `0.5·c/f`, both at the run's highest frequency. The automatic count is capped at 200 profiles, thinned evenly with a `NumericsWarning` naming the depth step reached when the criteria ask for more. An int (at least 2) forces a uniform split. uacpy guidance (the manuals name no segment spacing): the quarter-wavelength and `0.5·c/f` criteria are measured (`kraken/_segments.py`); the 2 km spacing and the 200-profile cap are unmeasured choices. A range-independent or `MODES` run does not use it, and says so. |
 
+<!-- /generated -->
+
 **Boundaries and execution**
+
+<!-- generated: defaults Kraken -->
 
 | Name | Default | Meaning |
 |---|---|---|
@@ -404,6 +418,8 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 | `timeout` | `600.0` | Subprocess timeout (s), positive and finite, or `None` for no limit (anything else is refused at construction). uacpy guidance: a wall-clock guard on the host; no engine reads a time limit. |
 | `verbose` | `False` | `True` / `'info'` / `'debug'`. With `'info'` the resolved `c_low` / `c_high` are logged. |
 | `collapse` | `None` | Per-feature collapse overrides; Kraken declares no default of its own (§3). |
+
+<!-- /generated -->
 
 ---
 
@@ -559,7 +575,29 @@ tightening `c_high` there does cost you.
 A mode of phase speed `c_p` carries energy up to grazing angle
 `arccos(c/c_p)`, so `c_high` also bounds the steepest path the modal sum
 holds; a run whose receivers see a steeper direct or surface-reflected path
-says so in a notice. *Illustration (measured, not a rule):* on a 100 m
+says so in a notice. The notice gives two ranges. Within the first,
+`(z_s + z_r) / tan(arccos(c/c_high))` for the deepest source and receiver,
+the cut direct and surface-reflected paths arrive and the field is
+unreliable. Past it a cut path arrives only off the seabed — it is too steep
+to turn in the water — and above the seabed's critical angle, so it is
+weakened at each reflection: these are the paths of the leaky modes, weakly
+reflected (Jensen et al., §5.6, on the Munk profile), and they count where
+the rest of the field is weak, in a shadow zone or at low frequency
+(`doc/kraken.htm`: in the near-field, low-frequency case "CHIGH should be
+chosen to include such ray paths"). The second range,
+`(2D + z_s + z_r) / tan(arccos(c/c_high))` for water of depth `D`, is the
+reach of one seabed reflection; more reflections reach farther, each weaker,
+and the notice claims no range clear of them all. Over a seabed that varies
+along the track that span depends on where the path meets it, so the notice
+states no reach there. On the Munk case of §6.7
+with a 0.5 dB/λ seabed (receivers at 100, 1000 and 3000 m) the two ranges
+are 9.6 and 33.8 km: the default window read 11.8, 5.4 and 2.8 dB from
+`leaky_modes=True` (mean absolute difference) over 9.6–21.5 km — the trapped
+field is weak at the 100 m receiver there, a median TL of 104 dB against
+89 dB with the leaky modes — then 1.6, 2.1 and 0.9 dB over 21.5–33.8 km, and
+0.7, 0.5 and 0.7 dB from there to 60 km. A `c_high` pinned under the seabed
+speed cuts paths the seabed reflects totally; the notice then gives no
+range. *Illustration (measured, not a rule):* on a 100 m
 Pekeris guide (1500 m/s water, seabed `c_b` 1650 m/s, ρ 1.5 g/cm³,
 0.5 dB/λ; 200 Hz, source at 50 m, receiver at 75 m) the default window read a
 TL 11.9 dB higher — a quieter field — than Scooter's (`c_high=1e9`,

@@ -1060,6 +1060,7 @@ class TestOASRZeroValuedReflectionTypes:
             warnings.simplefilter('error', ValidityWarning)
             uacpy.OASR(**kwargs)
 
+    @pytest.mark.style
     def test_the_docstrings_say_what_each_zero_valued_type_does(self):
         # help(OASR) and the §18 table name the warning for 'P-SV' and the
         # refusal for 'P-Slow'.

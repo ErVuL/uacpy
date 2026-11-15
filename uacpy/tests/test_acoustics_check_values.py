@@ -691,9 +691,11 @@ class TestASilentRecordIsTheNoEnergyMarker:
         silent = spl(np.zeros(16))
         assert sum_levels_dB(silent, silent) == pytest.approx(-600.0)
 
+    @pytest.mark.style
     def test_spl_docstring_states_the_floor_level(self):
         assert '-600 dB' in spl.__doc__
 
+    @pytest.mark.style
     def test_power_to_dB_docstring_states_its_own_floor_level(self):
         assert '-600' in power_to_dB.__doc__
 
@@ -2576,6 +2578,7 @@ class TestSouthallAuditoryWeighting:
                 table['XX']
             assert table.get(nmfs) is None
 
+    @pytest.mark.style
     def test_the_module_states_the_nmfs_label_mapping(self):
         from uacpy.core.acoustics import weighting
         doc = ' '.join(weighting.__doc__.split())

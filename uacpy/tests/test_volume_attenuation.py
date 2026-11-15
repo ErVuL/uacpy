@@ -204,7 +204,8 @@ class TestVolumeAttenuation:
                 f"Bellhop {backend} {law} increment {inc:.3f} dB vs Fortran "
                 f"{ref:.3f} dB")
         if len(missing) == 2:
-            pytest.skip("neither the cxx nor the cuda Bellhop port is built")
+            from uacpy.tests.conftest import skip_missing_binary
+            skip_missing_binary('bellhopcxx', 'bellhopcuda')
 
     @pytest.mark.requires_binary
     def test_frequency_dependent_attenuation(self, shallow_env_thorp,

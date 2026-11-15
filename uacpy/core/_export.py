@@ -42,7 +42,8 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 import numpy as np
 
-from uacpy.core.exceptions import ConfigurationError, FallbackWarning
+from uacpy.core.exceptions import (ConfigurationError, FallbackWarning,
+                                   FileFormatError, UACPYError)
 from uacpy.core.provenance import DataProvenance
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core._repr import FieldsRepr, unit_of
@@ -983,18 +984,53 @@ def saved_class_path(cls) -> str:
     return f"{cls.__module__}.{cls.__qualname__}"
 
 
+#: The homes of the classes a saved file names: every module
+#: :func:`saved_class_path` gives for a carrier or a record
+#: (:class:`CarrierExport`), a result or an engine's settings of this
+#: package. They are the only modules :func:`_resolve_class` imports on a
+#: file's word, and importing one only defines its classes; a path naming
+#: any other module of the package (an example script, which runs when
+#: imported) is refused unimported. ``tests/test_export_protocol.py`` holds
+#: the table to the classes the package defines.
+_SAVED_CLASS_HOMES = frozenset({
+    'uacpy.acoustic_signal',
+    'uacpy.comms',
+    'uacpy.core',
+    'uacpy.core._export',
+    'uacpy.core._grid',
+    'uacpy.core._water',
+    'uacpy.core.absorption',
+    'uacpy.core.acoustics',
+    'uacpy.core.results',
+    'uacpy.core.results.metrics',
+    'uacpy.core.run_settings',
+    'uacpy.data',
+    'uacpy.io',
+    'uacpy.models',
+    'uacpy.models.bellhop',
+    'uacpy.models.bounce',
+    'uacpy.models.kraken',
+    'uacpy.models.oases',
+    'uacpy.models.ram',
+    'uacpy.models.scooter',
+    'uacpy.models.sparc',
+    'uacpy.sonar',
+})
+
+
 def _resolve_class(path: str, base: type, *,
                    already_imported: bool = False) -> type:
     """The class a saved ``__class__`` path names, refused unless it is a
-    uacpy class and a ``base``: a file names what to rebuild, and a path
-    outside the package would import arbitrary code.
+    ``base`` found in one of :data:`_SAVED_CLASS_HOMES`: a file names what
+    to rebuild, and importing the module a file chose would run that
+    module's code.
 
-    ``already_imported=True`` also accepts a class from a module outside the
-    package that this program has already imported (an engine a user
-    defined): looking it up imports nothing, so the file runs no code."""
+    ``already_imported=True`` also accepts a class from any other module
+    that this program has already imported (an engine a user defined):
+    looking it up imports nothing, so the file runs no code."""
     import importlib
     module, _, name = str(path).rpartition('.')
-    if module.startswith('uacpy.'):
+    if module in _SAVED_CLASS_HOMES:
         try:
             klass = getattr(importlib.import_module(module), name, None)
         except ImportError:
@@ -1123,6 +1159,200 @@ def _from_json(value):
     if isinstance(value, list):
         return [_from_json(v) for v in value]
     return value
+
+
+#: The member of a saved ``.npz`` archive that holds its record: the JSON of
+#: what a ``to_dict`` returned, in the notation of :func:`_to_archive`.
+ARCHIVE_RECORD = 'uacpy_record'
+
+#: The keys of the archive's notation, each alone in its mapping or, for a
+#: date and a provenance record, as :func:`_encode` writes them: an array
+#: (the name of the member that holds it), a numpy scalar (its
+#: zero-dimensional member), a tuple, a complex number, a date, a date and
+#: time, a provenance record, a carrier (its ``to_dict``), and a mapping of
+#: the saved data that itself holds one of these keys, kept as that mapping.
+_ARCHIVE_NOTATION = frozenset({
+    '__member__', '__scalar__', '__tuple__', '__complex__', '__date__',
+    '__datetime__', '__provenance__', '__carrier__', '__mapping__'})
+
+
+def _to_archive(value, members: Dict[str, np.ndarray], who: str, where: str):
+    """``value``, the entry ``where`` of the mapping ``who`` saves, as the
+    JSON an archive record holds, its arrays and numpy scalars added to
+    ``members``. Only what :func:`_from_archive` gives back as the same
+    type with the same value is written: ``None``, a bool, an int, a float,
+    text, a complex, a list, a tuple, a dict with text keys, an array or a
+    numpy scalar of no Python objects, a date, a date and time, a
+    provenance record, and a carrier of a class :func:`_resolve_class`
+    finds. Anything else — a subclass of one of them included, which would
+    come back as the plain type — is refused naming ``where``."""
+    import datetime
+    import reprlib
+
+    def refuse(what):
+        raise ConfigurationError(
+            f"{who}: {where} {what}, which an .npz file cannot give back "
+            f"as it is.",
+            remediation="A file holds numbers, text, dates, arrays and "
+                        "numpy scalars of numbers, text or dates, carriers "
+                        "of uacpy, and lists, tuples and text-keyed dicts "
+                        "of them. Take the entry out of what is saved (a "
+                        "result's metadata, most likely) or store it as "
+                        "one of those.")
+
+    def entry(item, key):
+        return _to_archive(item, members, who, f'{where}[{key!r}]')
+
+    kind = type(value)
+    if value is None or kind in (bool, int, float, str):
+        return value
+    if kind is complex:
+        return {'__complex__': [value.real, value.imag]}
+    if kind is np.ndarray or isinstance(value, np.generic):
+        if value.dtype.hasobject:
+            refuse(f"is an array of Python objects ({reprlib.repr(value)})")
+        name = f'array_{len(members)}'
+        members[name] = np.asarray(value)
+        return {'__member__' if kind is np.ndarray else '__scalar__': name}
+    if kind is list:
+        return [entry(item, i) for i, item in enumerate(value)]
+    if kind is tuple:
+        return {'__tuple__': [entry(item, i) for i, item in enumerate(value)]}
+    if kind is dict:
+        for key in value:
+            if type(key) is not str:
+                refuse(f"has the key {key!r} "
+                       f"({_with_article(type(key).__name__)}), not text")
+        entries = {key: entry(item, key) for key, item in value.items()}
+        return ({'__mapping__': entries}
+                if _ARCHIVE_NOTATION & entries.keys() else entries)
+    if kind in (datetime.date, datetime.datetime, DataProvenance):
+        return {key: entry(item, key)
+                for key, item in _encode(value).items()}
+    if isinstance(value, CarrierExport):
+        try:
+            found = _resolve_class(saved_class_path(kind), CarrierExport)
+        except ConfigurationError:
+            found = None
+        if found is kind:
+            return {'__carrier__': _to_archive(value.to_dict(), members,
+                                               who, where)}
+        refuse(f"is {_with_article(kind.__name__)} of {kind.__module__}, "
+               f"a carrier class no file can name")
+    refuse(f"is {_with_article(kind.__name__)} ({reprlib.repr(value)})")
+
+
+def _from_archive(value, members):
+    """The inverse of :func:`_to_archive`; ``members`` is the open archive
+    an array and a numpy scalar are read from. A carrier is rebuilt by its
+    class's ``from_dict``, the class found by :func:`_resolve_class`."""
+    if type(value) is list:
+        return [_from_archive(item, members) for item in value]
+    if type(value) is not dict:
+        return value
+    if len(value) == 1:
+        (key, held), = value.items()
+        if key == '__member__':
+            return members[held]
+        if key == '__scalar__':
+            return members[held][()]
+        if key == '__tuple__':
+            return tuple(_from_archive(item, members) for item in held)
+        if key == '__complex__':
+            return complex(*held)
+        if key == '__mapping__':
+            return {name: _from_archive(item, members)
+                    for name, item in held.items()}
+        if key == '__carrier__':
+            saved = _from_archive(held, members)
+            return _resolve_class(saved['__class__'],
+                                  CarrierExport).from_dict(saved)
+    entries = {name: _from_archive(item, members)
+               for name, item in value.items()}
+    if entries.keys() & {'__date__', '__datetime__', '__provenance__'}:
+        return _decode(entries)
+    return entries
+
+
+def write_archive(saved: Mapping[str, Any], path, who: str) -> None:
+    """Write ``saved`` (what a ``to_dict`` returned, under the
+    ``'__class__'`` that reads it back) to a NumPy ``.npz`` archive at
+    ``path`` that holds no pickle: every array is a member of the archive,
+    with its dtype and shape, and the rest is one JSON record, the member
+    :data:`ARCHIVE_RECORD` (:func:`_to_archive`). A value the archive
+    cannot give back as it is is refused naming ``who`` and where the value
+    sits, before anything is written. The archive is written beside the
+    file ``path`` names (the target of a symbolic link) and moved over it
+    once whole, with the permissions of the file it replaces, so a write
+    that fails leaves the file that was there. A file there that this
+    process may not write is refused, as opening it for writing would be:
+    moving a file over it needs the directory's permission alone."""
+    import os
+    import shutil
+    import uuid
+    members: Dict[str, np.ndarray] = {}
+    record = json.dumps({key: _to_archive(value, members, who, key)
+                         for key, value in saved.items()})
+    target = os.path.realpath(path)
+    if os.path.exists(target) and not os.access(target, os.W_OK):
+        raise ConfigurationError(
+            f"{who}: {target!r} exists and is write-protected, so it is "
+            f"not replaced.",
+            remediation="Save under another name, or make the file "
+                        "writable (chmod u+w) to replace it.")
+    folder, name = os.path.split(target)
+    beside = os.path.join(folder, f'.{name}.{uuid.uuid4().hex}.part')
+    try:
+        with open(beside, 'xb') as file:
+            np.savez(file, **{ARCHIVE_RECORD: np.array(record)}, **members)
+        if os.path.exists(target):
+            shutil.copymode(target, beside)
+        os.replace(beside, target)
+    except BaseException:
+        if os.path.exists(beside):
+            os.unlink(beside)
+        raise
+
+
+def read_archive(path, who: str) -> Dict[str, Any]:
+    """The mapping :func:`write_archive` wrote to ``path``
+    (:func:`_from_archive` of its record). The archive is opened with
+    ``allow_pickle=False``, so a member holding a pickle is refused unread;
+    a file that is no such archive, or whose record is damaged, is a
+    :class:`~uacpy.core.exceptions.FileFormatError` naming ``who``."""
+    import zipfile
+
+    def not_saved(why, remediation=None):
+        return FileFormatError(f"{who}: {str(path)!r} {why}",
+                               remediation=remediation)
+
+    try:
+        archive = np.load(path, allow_pickle=False)
+        if not hasattr(archive, 'files'):
+            raise not_saved("holds one array, not an archive uacpy saved.")
+        with archive:
+            if ARCHIVE_RECORD not in archive.files:
+                raise not_saved(
+                    f"holds no {ARCHIVE_RECORD!r} member, so it is not an "
+                    f"archive uacpy saved.",
+                    remediation="A file np.savez(path, **x.to_dict()) wrote "
+                                "is read by its class's from_dict(dict("
+                                "np.load(path, allow_pickle=True))), for a "
+                                "file you wrote yourself.")
+            saved = _from_archive(json.loads(str(archive[ARCHIVE_RECORD])),
+                                  archive)
+    except UACPYError:
+        raise
+    # The record is a file's data: an entry of the wrong kind (a number
+    # where a mapping or a member's name belongs) or nested past the
+    # interpreter's recursion limit fails as any of these.
+    except (OSError, ValueError, TypeError, KeyError, AttributeError,
+            RecursionError, EOFError, zipfile.BadZipFile) as error:
+        raise not_saved(f"is not an archive uacpy saved, or is damaged "
+                        f"({type(error).__name__}: {error}).") from error
+    if not (isinstance(saved, dict) and '__class__' in saved):
+        raise not_saved("holds a record that names no class to rebuild.")
+    return saved
 
 
 #: ``to_xarray`` names of the constructor fields ``depths`` and ``ranges``:

@@ -24,6 +24,19 @@ is spliced on (uacpy guidance: the installed grids hold the months and the
 annual mean only), giving a full-depth, season-aware profile. For true
 date-specific conditions use the Copernicus Marine source
 (:mod:`uacpy.data.copernicus`).
+
+Below the cell
+--------------
+A column ends at its own cell's seafloor, which on a continental slope can
+sit kilometres above the seafloor at the point (a 1° shelf cell over 2000 m
+of water). A fetch that knows the seafloor (``fetch_environment``, a
+transect given ``seafloor=``) continues such a column with the levels of the
+nearby cells that hold deeper ones in the same water, blended in at the join
+(:func:`_continued_from_deeper_cells`); only below the deepest level any
+nearby cell has is it extended along the pressure term
+(:func:`extend_ssp_below_data`). A transect column is continued to the
+deepest seafloor between its neighbouring columns, the stretch of the track
+it is interpolated over (:func:`_span_reaches`).
 """
 
 import datetime as _dt
@@ -60,11 +73,13 @@ from uacpy.core.exceptions import ConfigurationError, DataFetchError
 from uacpy.data._chain import (CACHE_BACKEND, MissingPrerequisiteError,
                                SourceChain, SourceProvider, first_answer,
                                lower_source_spec, unused_setting_notices)
-from uacpy.data._http import http_get
+from uacpy.data._http import (ServiceUnreachableError, http_get,
+                              unavailable_status)
 from uacpy.data.sources import SOURCES, DataProvenance
 from uacpy._log import log_message
 from uacpy.data._provenance_notice import (one_provenance_notice,
-                                           provenance_fallback)
+                                           provenance_fallback,
+                                           provenance_notice)
 
 __all__ = ['fetch_ssp', 'fetch_ssp_transect', 'ssp_transect_sampling',
            'fetch_ts_profile', 'TSProfile',
@@ -102,10 +117,16 @@ def _fetch_ssp_backend(
     verbose: Union[bool, str] = False,
     max_distance_km: Optional[float] = None,
     who: str = 'fetch_ssp',
+    reach: Optional[float] = None,
+    reach_of: str = 'seafloor',
 ) -> SoundSpeedProfile:
     """Backend of :func:`fetch_ssp`: ``backend`` is a backend token, as
     ``fetch_environment`` resolves them; ``who`` is the public function the
-    offset notice names."""
+    offset notice names. ``reach`` is the seafloor depth (m) the profile is
+    wanted down to, ``reach_of`` what the notice calls it: a column that ends
+    above it is continued from the nearby cells holding deeper levels
+    (:func:`_continued_from_deeper_cells`); ``None`` returns the cell's own
+    column."""
     formula = canonical_formula(formula, 'fetch_ssp')
     lat, lon = as_coordinate(point)
     depths, temp, sal, lat_idx, lon_idx = _ts_profile_with_cell(
@@ -130,8 +151,15 @@ def _fetch_ssp_backend(
     prov = _woa_provenance(lat, lon, lat_idx, lon_idx, resolution, date,
                            month, deepest_m=float(np.max(depths)), who=who,
                            max_distance_km=max_distance_km)
-    return SoundSpeedProfile(depths=depths, sound_speed=c, kind='measured',
-                             data_sources=(prov,), formula=formula)
+    profile = SoundSpeedProfile(depths=depths, sound_speed=c, kind='measured',
+                                data_sources=(prov,), formula=formula)
+    if reach is None:
+        return profile
+    return _continued_from_deeper_cells(
+        profile, reach, point=(lat, lon), cell=(lat_idx, lon_idx), date=date,
+        month=month, resolution=resolution, backend=backend, decade=decade,
+        base_url=base_url, timeout=timeout, verbose=verbose, who=who,
+        max_distance_km=max_distance_km, reach_of=reach_of)
 
 
 @one_provenance_notice(subject="the profile's data",
@@ -345,22 +373,30 @@ def _fetch_ssp_transect_backend(
                                   max_points=max_points, resolution=resolution,
                                   who=who)
     lats, lons, ranges = plan['lats'], plan['lons'], plan['ranges']
+    # A column is interpolated with its neighbours over the whole stretch
+    # between them, so it is wanted down to the deepest seafloor of that
+    # stretch, not of its own waypoint: a shelf column next to a slope one
+    # is continued from deeper cells to the slope's depth.
+    reaches = ([None] * len(ranges) if seafloor is None
+               else _span_reaches(seafloor, ranges))
     columns = [
         _fetch_ssp_backend((la, lo), date=date, month=month, formula=formula,
                   resolution=resolution, backend=backend, decade=decade,
                   base_url=base_url, timeout=timeout, verbose=verbose,
-                  max_distance_km=max_distance_km, who=who)
-        for la, lo in zip(lats, lons)
+                  max_distance_km=max_distance_km, who=who, reach=reach,
+                  reach_of='seafloor the track reaches between its '
+                           'neighbouring columns')
+        for la, lo, reach in zip(lats, lons, reaches)
     ]
-    # Extend each column to its own local seafloor BEFORE stacking: the
-    # common-axis assembly flat-holds a shallower column below its deepest
-    # analysed level, and a single post-assembly extension repairs only the
-    # segment below the common axis — measured -24 to -68 m/s inside the
-    # used water column on a 3-column transect.
+    # Extend each column to that depth BEFORE stacking: the common-axis
+    # assembly flat-holds a shallower column below its deepest level, and a
+    # single post-assembly extension repairs only the segment below the
+    # common axis — measured -24 to -68 m/s inside the used water column on
+    # a 3-column transect. A column that reaches past it is left whole.
     if seafloor is not None:
         columns = [
-            extend_column_to_seafloor(col, seafloor, r, latitude=la)
-            for col, r, la in zip(columns, ranges, lats)
+            _extended_to(col, reach, latitude=la)
+            for col, reach, la in zip(columns, reaches, lats)
         ]
     log_message(
         'sound_speed',
@@ -395,13 +431,24 @@ def fetch_ssp_transect(
     """Range-dependent sound-speed profile along ``start`` → ``end``.
 
     ``seafloor`` (a :class:`~uacpy.core.environment.Bathymetry`, optional)
-    supplies the local seafloor along the transect: a column that stops short
-    of *its own* seafloor is extended down to it (deep-gradient
-    extrapolation, :func:`extend_column_to_seafloor`) before the columns are
-    stacked, so a shallower column is never flat-held inside its used water
-    column. A column that already reaches past its seafloor is left whole —
-    the transect's own reconciliation to the bathymetry happens once, on the
-    assembled profile, in :func:`uacpy.data.fetch_environment`.
+    supplies the seafloor along the transect. The profile between two
+    columns is interpolated from both, so a WOA23 column is continued, before
+    the columns are stacked, down to the deepest seafloor between its
+    neighbouring columns (to the ends of the track for the first and last):
+    no column is held flat inside water the track crosses. A column whose
+    cell ends more than 50 m above that depth (a shelf cell beside a slope)
+    takes the levels of nearby cells, within two cells of its own, that hold
+    deeper ones in the same water: they are blended in over the column's
+    deepest :data:`CAST_BLEND` metres, and each such cell is cited in the
+    profile's ``data_sources`` and named in the ``ProvenanceWarning``. Below
+    the deepest level any of them has the column is extended along the
+    pressure term. A column that already reaches past that depth is left
+    whole — the transect's own reconciliation to the bathymetry happens
+    once, on the assembled profile, in :func:`uacpy.data.fetch_environment`.
+    A Copernicus column is extended along the pressure term to the seafloor
+    under its own waypoint only
+    (:func:`extend_column_to_seafloor`), and is held at its deepest value
+    below that.
 
     With ``n_points='auto'`` (default) the transect is sampled at the
     **distinct WOA23 cells** the great-circle crosses: the grid cell is the
@@ -462,8 +509,8 @@ def fetch_ssp_transect(
     verbose : bool or str, optional
         Logging gate passed through to ``log_message``.
     seafloor : Bathymetry, optional
-        The transect's bathymetry; a column short of its own seafloor is
-        extended to it (see above).
+        The transect's bathymetry; a column short of the seafloor it serves
+        is continued to it (see above).
     max_days : int, optional
         Staleness guard (whole days) of the time-specific sources, as on
         :func:`fetch_ssp`.
@@ -565,11 +612,27 @@ def _woa_provenance(lat, lon, lat_idx, lon_idx, resolution, date, month, *,
     monthly fields stop at (``deepest_m``, the column's deepest level) was
     continued by the annual mean, and the record says so: ``split_depth``
     and ``period_below``."""
+    prov = _woa_record(lat, lon, lat_idx, lon_idx, resolution, date, month,
+                       deepest_m=deepest_m)
+    step = _GRIDS[resolution][4]
+    return checked_offset(
+        prov, who=who,
+        warn_km=cell_half_diagonal_km(prov.data_point[0], step, step),
+        max_distance_km=max_distance_km)
+
+
+def _woa_record(lat, lon, lat_idx, lon_idx, resolution, date, month, *,
+                deepest_m=None):
+    """The ``'woa23'`` record of a column read from cell ``(lat_idx,
+    lon_idx)`` for the point ``(lat, lon)``, before the offset rule judges
+    it: the period, the cell's centre as the data point, whether the cell is
+    the point's own, and the annual mean below 1500 m of a monthly column
+    whose deepest level ``deepest_m`` lies below it."""
     period = _resolve_period(date, month)
     lat_c, lon_c = _cell_center(lat_idx, lon_idx, resolution)
     step = _GRIDS[resolution][4]
     own_cell = _grid_index(lat, lon, resolution)[:2]
-    prov = DataProvenance(
+    return DataProvenance(
         source=SOURCES['woa23'],
         data_date=(f"month {period:02d} (climatology)" if period
                    else "annual mean (climatology)"),
@@ -582,9 +645,6 @@ def _woa_provenance(lat, lon, lat_idx, lon_idx, resolution, date, month, *,
            if period and deepest_m is not None
            and deepest_m > _MONTHLY_MAX_DEPTH else {}),
     )
-    return checked_offset(prov, who=who,
-                          warn_km=cell_half_diagonal_km(lat_c, step, step),
-                          max_distance_km=max_distance_km)
 
 
 @dataclass(frozen=True, eq=False)
@@ -773,28 +833,39 @@ def _ts_profile_with_cell(
     # A wet-cell hop is reported once, by the offset rule on the provenance
     # (_woa_provenance): its ProvenanceWarning names the cell and the km.
 
-    # Monthly fields cap at 1500 m (this module reads monthly and annual
-    # fields only). If this column reached that cap
-    # (deeper water exists below it), splice the annual mean on underneath; if
-    # it stopped shallower it already hit the seafloor, so leave it be. The
-    # annual mean is uacpy guidance: no source chooses it over the season,
-    # and the installed grids hold the months and the annual mean only.
-    if period != 0 and depths[-1] >= _MONTHLY_MAX_DEPTH:
-        z_a, t_a, s_a = _get_column(
+    depths, temp, sal = _with_annual_below(
+        depths, temp, sal, period, lambda: _get_column(
             source, 0, lat_idx, lon_idx, resolution=resolution, decade=decade,
-            base_url=base_url, timeout=timeout, verbose=verbose,
-        )
-        below = z_a > depths[-1]
-        depths = np.concatenate([depths, z_a[below]])
-        temp = np.concatenate([temp, t_a[below]])
-        sal = np.concatenate([sal, s_a[below]])
-
+            base_url=base_url, timeout=timeout, verbose=verbose))
     return depths, temp, sal, lat_idx, lon_idx
 
 
 # Deepest level of the WOA23 monthly fields (57 standard levels to 1500 m,
 # against the annual fields' 102 to 5500 m, read off the installed files).
 _MONTHLY_MAX_DEPTH = 1500.0
+# Deepest level of the annual fields, so of any column this module builds.
+_ANNUAL_MAX_DEPTH = 5500.0
+
+
+def _with_annual_below(depths, temp, sal, period, annual_column):
+    """A cell's ``(depths, temp, sal)`` of ``period``, continued below the
+    monthly fields' deepest level by the annual mean of the same cell,
+    ``annual_column()``.
+
+    Monthly fields cap at 1500 m (this module reads monthly and annual
+    fields only). A column that reached that cap has deeper water below it,
+    so the annual mean is spliced on underneath; one that stopped shallower
+    already hit its cell's seafloor and is returned as it is. The annual
+    mean is uacpy guidance: no source chooses it over the season, and the
+    installed grids hold the months and the annual mean only.
+    """
+    if period != 0 and depths.size and depths[-1] >= _MONTHLY_MAX_DEPTH:
+        z_a, t_a, s_a = annual_column()
+        below = z_a > depths[-1]
+        depths = np.concatenate([depths, z_a[below]])
+        temp = np.concatenate([temp, t_a[below]])
+        sal = np.concatenate([sal, s_a[below]])
+    return depths, temp, sal
 
 
 def _resolve_period(date, month) -> int:
@@ -830,26 +901,45 @@ def _nearest_wet_column(fetch, lat_idx, lon_idx, resolution, lat=None, lon=None)
     request falls (a meridional neighbour is 111 km away, a zonal one 80 km at
     44°N). Longitude wraps; a row past either pole is skipped.
     """
-    n_lat, n_lon, _code, _first, _step = _GRIDS[resolution]
     depths, temp, sal = fetch(lat_idx, lon_idx)
     if depths.size:
         return depths, temp, sal, lat_idx, lon_idx
     if lat is None or lon is None:
         lat, lon = _cell_center(lat_idx, lon_idx, resolution)
-    candidates = []
+    for _km, i, j in _neighbour_cells(lat_idx, lon_idx, resolution, lat, lon):
+        depths, temp, sal = fetch(i, j)
+        if depths.size:
+            return depths, temp, sal, i, j
+    return depths, temp, sal, lat_idx, lon_idx
+
+
+def _neighbour_cells(lat_idx, lon_idx, resolution, lat, lon):
+    """``(km, lat_idx, lon_idx)`` of the cells within
+    :data:`_WET_CELL_SEARCH_RINGS` rings of cell ``(lat_idx, lon_idx)``,
+    nearest first by the great-circle distance of their centres from the
+    point ``(lat, lon)``. Longitude wraps; a row past either pole is
+    skipped."""
+    return sorted(candidate for ring in _neighbour_rings(
+        lat_idx, lon_idx, resolution, lat, lon) for candidate in ring)
+
+
+def _neighbour_rings(lat_idx, lon_idx, resolution, lat, lon):
+    """The cells of :func:`_neighbour_cells` ring by ring, the adjacent ring
+    first: one list of ``(km, lat_idx, lon_idx)`` per ring, each nearest
+    first."""
+    n_lat, n_lon, _code, _first, _step = _GRIDS[resolution]
+    rings = []
     for radius in range(1, _WET_CELL_SEARCH_RINGS + 1):
+        ring = []
         for d_lat, d_lon in ring_offsets(radius):
             i = lat_idx + d_lat
             if not 0 <= i < n_lat:
                 continue
             j = (lon_idx + d_lon) % n_lon          # longitude wraps
             c_lat, c_lon = _cell_center(i, j, resolution)
-            candidates.append((float(great_circle_km(lat, lon, c_lat, c_lon)), i, j))
-    for _km, i, j in sorted(candidates):
-        depths, temp, sal = fetch(i, j)
-        if depths.size:
-            return depths, temp, sal, i, j
-    return depths, temp, sal, lat_idx, lon_idx
+            ring.append((float(great_circle_km(lat, lon, c_lat, c_lon)), i, j))
+        rings.append(sorted(ring))
+    return rings
 
 
 def _cell_center(lat_idx, lon_idx, resolution) -> Tuple[float, float]:
@@ -884,7 +974,10 @@ def _fetch_column(
     t_file = _file_url('temperature', 't', period, code, resolution, decade, base_url)
     s_file = _file_url('salinity', 's', period, code, resolution, decade, base_url)
 
-    z = _fetch_axis(t_file, 'depth', timeout=timeout, verbose=verbose)
+    z = _AXIS_MEMO.get(t_file)
+    if z is None:
+        z = _AXIS_MEMO[t_file] = _fetch_axis(t_file, 'depth', timeout=timeout,
+                                             verbose=verbose)
     last = z.size - 1
     t = _fetch_data(t_file, 't_an', last, lat_idx, lon_idx,
                     timeout=timeout, verbose=verbose)
@@ -962,12 +1055,17 @@ def _woa_cache_first(source, call):
 
 def _woa23_point(backend, point, *, date, formula, resolution, timeout,
                  verbose, max_distance_km=None, who='fetch_environment',
-                 **_request):
-    """A ``fetch_environment`` SSP point fetch from one WOA23 backend."""
+                 seafloor=None, **_request):
+    """A ``fetch_environment`` SSP point fetch from one WOA23 backend; the
+    column is wanted down to the deepest point of ``seafloor`` (the one
+    profile serves the whole track), so one whose cell ends above it is
+    continued from deeper cells."""
     return _fetch_ssp_backend(
         point, date=date, formula=formula, resolution=resolution,
         backend=backend, timeout=timeout, verbose=verbose,
-        max_distance_km=max_distance_km, who=who)
+        max_distance_km=max_distance_km, who=who,
+        reach=(None if seafloor is None
+               else float(np.max(seafloor.depths))))
 
 
 def _woa23_transect(backend, start, end, *, n_points, max_points, date,
@@ -975,7 +1073,8 @@ def _woa23_transect(backend, start, end, *, n_points, max_points, date,
                     max_distance_km=None, who='fetch_environment',
                     **_request):
     """A ``fetch_environment`` SSP transect from one WOA23 backend; each
-    column extends to its own local ``seafloor`` before stacking."""
+    column is continued to the deepest ``seafloor`` between its neighbouring
+    columns before stacking."""
     return _fetch_ssp_transect_backend(
         start, end, n_points=n_points, max_points=max_points, date=date,
         formula=formula, resolution=resolution, backend=backend,
@@ -1128,6 +1227,13 @@ def _checked_optional_resolution(resolution, who):
 _COLUMN_MEMO: dict = {}
 _COLUMN_MEMO_MAX = 64
 _cache.register_cache(_COLUMN_MEMO.clear)
+#: The depth axis of each WOA23 file read from the server in this process,
+#: keyed on the file's address. Every column of a file shares it, and
+#: ranking the cells around a short column reads up to 24 columns of one
+#: file, so it is asked for once per file (a period's temperature and
+#: salinity files share one axis).
+_AXIS_MEMO: dict = {}
+_cache.register_cache(_AXIS_MEMO.clear)
 
 
 def _get_column(source, period, lat_idx, lon_idx, *, resolution, decade,
@@ -1299,7 +1405,11 @@ def extend_ssp_below_data(ssp, depth_max: float,
     July the WOA23 column cut at 1000 m and extended to the 4782 m seafloor
     reaches 1571.9 m/s, against 1541.9 m/s for the analysed column and
     1507.4 m/s for the constant hold. Continue such a cast with a measured or
-    climatology column below its last level instead.
+    climatology column below its last level instead. A WOA23 column that
+    ``fetch_environment`` reads is continued that way before it gets here,
+    from the nearest cells that hold deeper levels
+    (:func:`_continued_from_deeper_cells`), so this extension covers only
+    what lies below the deepest of them.
 
     Parameters
     ----------
@@ -1331,11 +1441,13 @@ def extend_ssp_below_data(ssp, depth_max: float,
     if span > _EXTRAPOLATION_WARN_M:
         provenance_fallback(
             f"sound-speed profile ends at {last:.0f} m but the seafloor is at "
-            f"{depth_max:.0f} m; extrapolated the last {span:.0f} m along the "
-            f"profile's deep gradient to {new_row[0]:.1f} m/s — supply a "
-            f"measured profile (ssp=) or a nearby point if the deep column "
-            f"matters. Analysed T/S products are shallower than bathymetry "
-            f"over much of the deep ocean.")
+            f"{depth_max:.0f} m; extrapolated the last {span:.0f} m under "
+            f"the pressure term alone, at the temperature of its deepest "
+            f"level, to {new_row[0]:.1f} m/s (right from the deep "
+            f"isothermal layer down, fast above it) — supply a measured "
+            f"profile (ssp=) or a nearby point if the deep column matters. "
+            f"Analysed T/S products are shallower than bathymetry over much "
+            f"of the deep ocean.")
 
     return type(ssp)(
         depths=np.append(depths, depth_max),
@@ -1373,6 +1485,10 @@ def extend_column_to_seafloor(column, seafloor, range: float,
     reconciles the assembled profile to the bathymetry afterwards, and each
     solver masks below its own local seafloor.
 
+    This is the per-waypoint form. A WOA23 transect column is continued
+    further, to the deepest seafloor between its neighbouring columns
+    (:func:`_span_reaches`), since the profile there is interpolated from it.
+
     Parameters
     ----------
     column : SoundSpeedProfile
@@ -1384,7 +1500,40 @@ def extend_column_to_seafloor(column, seafloor, range: float,
     latitude : float, optional
         Latitude (deg) of the depth-to-pressure conversion. Default 45.
     """
-    depth = float(np.asarray(seafloor.eval(range=range)).flat[0])
+    return _extended_to(column, _seafloor_depth(seafloor, range), latitude)
+
+
+def _seafloor_depth(seafloor, range: float) -> float:
+    """The depth (m) of the ``seafloor`` carrier under ``range`` (m)."""
+    return float(np.asarray(seafloor.eval(range=range)).flat[0])
+
+
+def _span_reaches(seafloor, ranges):
+    """For each transect column, the deepest seafloor (m) over the stretch
+    of the track it is interpolated over.
+
+    The profile at a range between two columns is interpolated from both,
+    and held at the end column beyond the first and the last. Column ``k``
+    at ``ranges[k]`` therefore serves the track from ``ranges[k - 1]`` to
+    ``ranges[k + 1]`` (from the start of ``seafloor`` for the first column,
+    to its end for the last), and has to hold water down to the deepest
+    seafloor there: the samples of ``seafloor`` inside the stretch and its
+    depth at both ends.
+    """
+    ranges = np.asarray(ranges, dtype=float)
+    nodes = np.asarray(seafloor.ranges, dtype=float)
+    depths = np.asarray(seafloor.depths, dtype=float)
+    starts = np.concatenate([[min(nodes[0], ranges[0])], ranges[:-1]])
+    ends = np.concatenate([ranges[1:], [max(nodes[-1], ranges[-1])]])
+    return [float(max(_seafloor_depth(seafloor, a), _seafloor_depth(seafloor, b),
+                      *depths[(nodes > a) & (nodes < b)]))
+            for a, b in zip(starts, ends)]
+
+
+def _extended_to(column, depth: float, latitude: float):
+    """``column`` extended along the pressure term down to ``depth`` (m)
+    (:func:`extend_ssp_below_data`); one that already reaches it is returned
+    whole, never cut."""
     if depth <= float(np.asarray(column.depths)[-1]):
         return column
     return extend_ssp_below_data(column, depth, latitude=latitude)
@@ -1400,41 +1549,297 @@ def extend_column_to_seafloor(column, seafloor, range: float,
 CAST_BLEND = 500.0
 
 
-def _blend_cast_onto_column(cast, column, *, verbose=False):
-    """``cast`` continued below its deepest level by ``column``.
+def _blend_below(z_upper, c_upper, z_lower, c_lower, floor=None):
+    """``(depths, speeds, top)`` of one column continued below its deepest
+    level by another that reaches deeper.
 
-    Over the cast's deepest :data:`CAST_BLEND` the profile blends from the
-    cast to the column with a raised-cosine weight, at the union of both
-    profiles' levels there; above that it is the cast and below the cast it
-    is the column. The result cites both, and keeps the cast's ``formula``.
-    ``cast`` itself is returned when the column ends no deeper than it.
+    Over the upper column's deepest :data:`CAST_BLEND` metres, from ``top``
+    down (all of a shorter column), the profile blends from the upper to the
+    lower column with a raised-cosine weight, at the union of both columns'
+    levels there; above ``top`` it is the upper column and below the upper
+    column's deepest level it is the lower one. The join therefore carries
+    no step, and the weight's zero slope at both ends no gradient kink.
+    ``floor`` (m) is a depth the blend may not start above: the depth of an
+    earlier join of the same profile, whose own blend the levels above it
+    already carry.
     """
-    z_cast = np.asarray(cast.depths, dtype=float)
-    c_cast = np.asarray(cast.sound_speed, dtype=float)[:, 0]
-    z_last = float(z_cast[-1])
-    z_col = np.asarray(column.depths, dtype=float)
-    c_col = np.asarray(column.sound_speed, dtype=float)[:, 0]
-    if z_col[-1] <= z_last:
-        return cast
-    top = max(float(z_cast[0]), z_last - CAST_BLEND)
-    above = z_cast < top
-    blend_z = np.union1d(z_cast[(z_cast >= top) & (z_cast <= z_last)],
-                         z_col[(z_col >= top) & (z_col <= z_last)])
+    z_last = float(z_upper[-1])
+    top = max(float(z_upper[0]), z_last - CAST_BLEND,
+              -np.inf if floor is None else float(floor))
+    above = z_upper < top
+    blend_z = np.union1d(z_upper[(z_upper >= top) & (z_upper <= z_last)],
+                         z_lower[(z_lower >= top) & (z_lower <= z_last)])
     span = z_last - top
     weight = (0.5 * (1.0 - np.cos(np.pi * (blend_z - top) / span))
               if span > 0.0 else np.ones_like(blend_z))
-    blend_c = ((1.0 - weight) * np.interp(blend_z, z_cast, c_cast)
-               + weight * np.interp(blend_z, z_col, c_col))
-    below = z_col > z_last
+    blend_c = ((1.0 - weight) * np.interp(blend_z, z_upper, c_upper)
+               + weight * np.interp(blend_z, z_lower, c_lower))
+    below = z_lower > z_last
+    return (np.concatenate([z_upper[above], blend_z, z_lower[below]]),
+            np.concatenate([c_upper[above], blend_c, c_lower[below]]), top)
+
+
+def _blend_cast_onto_column(cast, column, *, verbose=False):
+    """``cast`` continued below its deepest level by ``column``, joined by
+    :func:`_blend_below`. The result cites both, and keeps the cast's
+    ``formula``. ``cast`` itself is returned when the column ends no deeper
+    than it.
+    """
+    z_cast = np.asarray(cast.depths, dtype=float)
+    z_last = float(z_cast[-1])
+    z_col = np.asarray(column.depths, dtype=float)
+    if z_col[-1] <= z_last:
+        return cast
+    depths, speeds, top = _blend_below(
+        z_cast, np.asarray(cast.sound_speed, dtype=float)[:, 0],
+        z_col, np.asarray(column.sound_speed, dtype=float)[:, 0])
     log_message('sound_speed', f"the cast ends at {z_last:.0f} m; the "
                 f"climatology continues it to {z_col[-1]:.0f} m (blended over "
                 f"{top:.0f}-{z_last:.0f} m)", verbose=verbose)
     return SoundSpeedProfile(
-        depths=np.concatenate([z_cast[above], blend_z, z_col[below]]),
-        sound_speed=np.concatenate([c_cast[above], blend_c, c_col[below]]),
-        kind='measured',
+        depths=depths, sound_speed=speeds, kind='measured',
         data_sources=tuple(cast.data_sources) + tuple(column.data_sources),
         formula=cast.formula)
+
+
+#: Depth span (m), ending at a profile's deepest level, over which a cell is
+#: compared with it to tell whether both hold the same water: the levels the
+#: join is made at, below the surface layer where neighbouring cells differ
+#: for local reasons. uacpy guidance.
+_SAME_WATER_SPAN = 100.0
+#: How far (m/s, by :func:`_water_mismatch`) a cell may stand from a profile's
+#: deepest levels and still hold the same water, so that the search ends at
+#: it: neighbouring cells of one basin differ by 0.1-1.9 m/s by this measure
+#: and cells across a sill or a front by 5-13 (Bay of Biscay, the Celebes
+#: against the Sulu Sea, the Gulf of Cadiz against the Alboran Sea, the
+#: slope water against the Gulf Stream off Cape Hatteras). uacpy guidance.
+_SAME_WATER_TOLERANCE = 2.0
+
+
+def _water_mismatch(tail, candidate, z_last, formula, latitude):
+    """How far (m/s) the water of the ``candidate`` cell is from that of the
+    ``tail`` cell at the tail's deepest levels, both ``(z, t, s)`` columns.
+
+    A water mass is a body of water with its own temperature-salinity
+    relation (Etter, Underwater Acoustic Modeling and Simulation, App. B),
+    so the two are compared in temperature and in salinity separately: the
+    mean, over the tail's levels in the :data:`_SAME_WATER_SPAN` ending at
+    ``z_last``, of the sound-speed effect of the temperature difference plus
+    that of the salinity difference. Taken apart, a warmer and fresher
+    column cannot pass for the same water because the two effects cancel in
+    the sound speed (the Atlantic and Mediterranean sides of the Strait of
+    Gibraltar at 200 m).
+    """
+    z_tail, t_tail, s_tail = tail
+    z_cand, t_cand, s_cand = candidate
+    z_end = min(z_last, float(z_tail[-1]), float(z_cand[-1]))
+    window = (z_tail <= z_end) & (z_tail >= z_end - _SAME_WATER_SPAN)
+    z, t, s = z_tail[window], t_tail[window], s_tail[window]
+
+    def speed(temperature, salinity):
+        return np.asarray(sound_speed_at_depth(
+            temperature, salinity, z, formula=formula,
+            latitude=None if formula == 'mackenzie' else latitude),
+            dtype=float)
+
+    own = speed(t, s)
+    return float(np.mean(
+        np.abs(speed(np.interp(z, z_cand, t_cand), s) - own)
+        + np.abs(speed(t, np.interp(z, z_cand, s_cand)) - own)))
+
+
+def _continued_from_deeper_cells(profile, reach, *, point, cell, date, month,
+                                 resolution, backend, decade, base_url,
+                                 timeout, verbose, who, max_distance_km,
+                                 reach_of='seafloor'):
+    """``profile``, the WOA23 column read from grid cell ``cell`` for
+    ``point``, continued towards the depth ``reach`` (m, the ``reach_of``
+    the notice names) by nearby cells that hold deeper levels.
+
+    A column ends at its own cell's seafloor. Where the seafloor at the
+    point lies deeper — a 1° shelf cell over a continental slope: at
+    (47.1, -6.2) the July column ends at 175 m over 2084 m of water — the
+    water below is still in the thermocline and keeps cooling, which the
+    fixed-temperature extension of :func:`extend_ssp_below_data` cannot
+    follow: there it runs 21 m/s fast at 1500 m and 31 m/s at the seafloor,
+    and the deep sound channel is gone. The analysed water of a neighbouring
+    cell is the estimate to take instead.
+
+    Which cell. The candidates are the cells within
+    :data:`_WET_CELL_SEARCH_RINGS` rings of the point's own
+    (:func:`_neighbour_cells`), no farther than ``max_distance_km``, that
+    reach below the profile built so far. The nearest is not always the
+    same water: the distribution of sound speed follows the water-mass
+    structure (Etter, Underwater Acoustic Modeling and Simulation, §2.2.3),
+    and a sill, "the low part of a ridge or rise separating ocean basins"
+    (Etter, App. B), keeps the deep water of two basins apart — the
+    Mediterranean profile against the Atlantic one across the Strait of
+    Gibraltar (Jensen et al., Computational Ocean Acoustics, §1.4.2.2). At
+    (5.5, 121.0), on the Celebes side of the Sulu ridge, the Sulu Sea cell
+    and a Celebes Sea one stand equally far (124 km) and differ by 19 m/s
+    at the 849 m seafloor. So a candidate is judged by how well its water
+    agrees with the profile's deepest levels (:func:`_water_mismatch`, on
+    the annual mean, which every cell holds down to its own seafloor). The
+    cells are read nearest first, the adjacent ring before the outer one,
+    and the search ends at the first that agrees within
+    :data:`_SAME_WATER_TOLERANCE`; the outer ring is read only when no
+    adjacent cell agrees, and when none does anywhere the one that differs
+    least is taken. Reading stops there, so a column is seldom continued at
+    the cost of more than two or three others (each is three requests to
+    the server), where ranking every neighbour would read twenty-four.
+
+    A cell whose column cannot be read is passed over and named in a
+    provenance notice; the fetch fails only when a whole ring was tried, no
+    cell could be read and the service was down — not reached at all, or
+    answering "unavailable" through every retry — with that error, which a
+    source chain names.
+
+    The cell supplies the levels under the profile, down to the first one at
+    or below ``reach``, and the search repeats below it until ``reach`` is
+    covered or no candidate goes deeper. A cell's column is what a fetch at
+    that cell reads (a month continued by the annual mean below 1500 m), its
+    sound speed computed with the profile's own ``formula`` at the point's
+    latitude. Each join is the blend a cast gets (:func:`_blend_below`), and
+    starts no higher than the join before it, so a cell blends into the
+    levels of the one before it and not into those above. Each cell used
+    adds its record to the profile's ``data_sources`` and one provenance
+    notice naming it, its distance and the depth it takes over at.
+
+    Nothing is read when the profile already ends within
+    :data:`_EXTRAPOLATION_WARN_M` of ``reach`` (the gap the extension covers
+    unannounced) or on the deepest level WOA23 has. A cell farther than
+    ``max_distance_km`` is not read: the limit says where data may come
+    from, and the profile is the cell's own without it. What still lies
+    below the result is left to :func:`extend_ssp_below_data`.
+    """
+    lat, lon = point
+    period = _resolve_period(date, month)
+    formula = profile.formula
+    grid = dict(resolution=resolution, decade=decade, base_url=base_url,
+                timeout=timeout, verbose=verbose)
+
+    def short():
+        z_last = float(profile.depths[-1])
+        return (reach - z_last > _EXTRAPOLATION_WARN_M
+                and z_last < _ANNUAL_MAX_DEPTH)
+
+    if not short():
+        return profile
+    own_cell = _grid_index(lat, lon, resolution)[:2]
+    rings = [[(i, j) for km, i, j in ring
+              if (i, j) != tuple(cell)
+              and (max_distance_km is None or km <= max_distance_km)]
+             for ring in _neighbour_rings(*own_cell, resolution, lat, lon)]
+    annual, unread = {}, {}             # columns read; cells that failed
+
+    def annual_of(key):
+        """The annual column of cell ``key``, read once; ``None`` when the
+        read failed (the cell is then named in ``unread``). The annual field
+        reaches each cell's own seafloor, so it says how deep a cell goes
+        and what water it holds before its month is read."""
+        if key not in annual:
+            try:
+                annual[key] = _get_column(backend, 0, *key, **grid)
+            except (DataFetchError, ConfigurationError) as exc:
+                annual[key], unread[key] = None, exc
+        return annual[key]
+
+    def agreeing_cell(z_last):
+        """The cell that continues the profile below ``z_last``: the first,
+        nearest ring first, that reaches deeper and agrees with ``tail``;
+        else the one that differs least; ``None`` when none reaches
+        deeper."""
+        closest = None
+        for ring in rings:
+            for key in ring:
+                column = annual_of(key)
+                if (column is None or not column[0].size
+                        or column[0][-1] <= z_last):
+                    continue
+                mismatch = (0.0 if tail is None or not tail[0].size
+                            else _water_mismatch(tail, column, z_last,
+                                                 formula, lat))
+                if mismatch <= _SAME_WATER_TOLERANCE:
+                    return key
+                if closest is None or mismatch < closest[0]:
+                    closest = (mismatch, key)
+            # A ring tried with nothing read from a service that is down —
+            # not reached, or answering "unavailable" (429 / 5xx) through
+            # every retry: the next ring would fail the same way, 18.5 s of
+            # retries a cell, and extending the column as if no deeper cell
+            # existed would hide the outage.
+            down = [exc for exc in unread.values()
+                    if isinstance(exc, ServiceUnreachableError)
+                    or unavailable_status(exc) is not None]
+            if down and all(column is None for column in annual.values()):
+                raise down[0]
+        return None if closest is None else closest[1]
+
+    try:
+        tail = _get_column(backend, 0, *cell, **grid)
+    except (DataFetchError, ConfigurationError):
+        tail = None                     # nothing to compare with: nearest
+    join = None                         # depth of the join before this one
+    while short():
+        z_last = float(profile.depths[-1])
+        key = agreeing_cell(z_last)
+        if key is None:
+            break
+        rings = [[other for other in ring if other != key] for ring in rings]
+        column = annual[key]
+        try:
+            depths, temp, sal = column if period == 0 else _with_annual_below(
+                *_get_column(backend, period, *key, **grid), period,
+                lambda: column)
+        except (DataFetchError, ConfigurationError) as exc:
+            unread[key] = exc
+            continue
+        if not depths.size or depths[-1] <= z_last:
+            continue
+        closing = int(np.searchsorted(depths, reach)) + 1
+        depths, temp, sal = depths[:closing], temp[:closing], sal[:closing]
+        speed = np.asarray(sound_speed_at_depth(
+            temp, sal, depths, formula=formula,
+            latitude=None if formula == 'mackenzie' else lat), dtype=float)
+        record = _woa_record(lat, lon, *key, resolution, date, month,
+                             deepest_m=float(depths[-1]))
+        joined_z, joined_c, top = _blend_below(
+            np.asarray(profile.depths, dtype=float),
+            np.asarray(profile.sound_speed, dtype=float)[:, 0], depths, speed,
+            floor=join)
+        provenance_notice(
+            f"{who}: {record.source.name}: the column ends at "
+            f"{z_last:.0f} m, above the {reach:.0f} m {reach_of}: below "
+            f"{z_last:.0f} m the profile is the column of the "
+            f"{record.describe_point()}, {record.offset_km:.1f} km from the "
+            f"requested point, blended in over {top:.0f}-{z_last:.0f} m.")
+        profile = SoundSpeedProfile(
+            depths=joined_z, sound_speed=joined_c, kind='measured',
+            data_sources=tuple(profile.data_sources) + (record,),
+            formula=formula)
+        tail, join = column, z_last
+    if unread:
+        _unread_cells_notice(unread, resolution, who)
+    return profile
+
+
+def _unread_cells_notice(unread, resolution, who):
+    """Name the cells a search for deeper levels could not read and passed
+    over (``unread``: cell → the error of its read), so a profile continued
+    from a farther cell, or extended for want of one, says why."""
+    centres = [DataProvenance(source=SOURCES['woa23'],
+                              data_point=_cell_center(i, j, resolution)
+                              ).describe_point() for i, j in unread]
+    listed = ' and '.join(centres[:3]) + (
+        f" and {len(centres) - 3} more" if len(centres) > 3 else '')
+    kinds = ', '.join(dict.fromkeys(type(exc).__name__
+                                    for exc in unread.values()))
+    several = len(centres) > 1
+    provenance_notice(
+        f"{who}: {SOURCES['woa23'].name}: {len(centres)} neighbouring "
+        f"cell{'s' if several else ''} could not be read ({kinds}) and "
+        f"{'were' if several else 'was'} passed over in the search for "
+        f"levels below the column: centred {listed}.")
 
 
 @one_provenance_notice(subject="the profile's data",

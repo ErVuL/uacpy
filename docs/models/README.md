@@ -49,6 +49,8 @@ subdirectory of a pinned `work_dir` — and returns one `Field` over
 `source_depth`; in any other mode a multi-depth `Source` raises
 `ConfigurationError`.
 
+<!-- generated: features -->
+
 | | Bellhop | Kraken | Scooter | SPARC | RAM | Bounce | OASES |
 |---|:--:|:--:|:--:|:--:|:--:|:--:|:--:|
 | Range-dep. bathymetry | ✅ | ✅ | ✗ | ✗ | ✅ | ✗ | ✗ |
@@ -60,6 +62,8 @@ subdirectory of a pinned `work_dir` — and returns one `Field` over
 | Elastic media (shear) | ✅¹ | ✅² | ✅ | ✗ | ✅³ | ✅ | ✅ |
 | Multiple source depths | ✅ | ✅⁷ | ✅⁷ | ✗ | ✗ | ✗ | ✗ |
 | Water-column absorption (`env.absorption`) | ✅ | ✅ | ✅ | ✗⁸ | ✅⁵ | ✗ | ✅⁶ |
+
+<!-- /generated -->
 
 ¹ an elastic *half-space* is native (bellhop.f90 applies its exact
 acousto-elastic `R(θ)`); a layered bottom goes via the auto-BOUNCE reflection
@@ -107,6 +111,8 @@ the union across the six.
 
 ## Run modes
 
+<!-- generated: run-modes -->
+
 | | Bellhop | Kraken | Scooter | SPARC | RAM | Bounce | OASES |
 |---|:--:|:--:|:--:|:--:|:--:|:--:|:--:|
 | `COHERENT_TL` | ✅ | ✅ | ✅ | ✗ | ✅ | ✗ | ✅ |
@@ -121,7 +127,10 @@ the union across the six.
 | `COVARIANCE` / `REPLICA` | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✅ |
 | `REVERBERATION` | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✅ |
 
-Generated from `model.supported_modes` — see each page for the authoritative list.
+<!-- /generated -->
+
+Both matrices are written by `python docs/generate_tables.py` from the
+engines' own declarations — see each page for the authoritative list.
 
 ---
 

@@ -701,6 +701,7 @@ class TestFieldToTransferFunctionDelegates:
     into the density convention ``impulse_response`` produces. What it must
     NOT be is a second implementation of the transform."""
 
+    @pytest.mark.style
     def test_the_method_carries_no_fft_of_its_own(self):
         import inspect
         from uacpy.core.results.field import Field

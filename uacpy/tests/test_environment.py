@@ -1506,6 +1506,7 @@ class TestTheEnvironmentKeepsItsOwnCarriers:
         assert env.ssp is ssp
 
 
+@pytest.mark.style
 class TestRoutedDocstringsStateTheCurrentContract:
     """Docstring contracts: the reflection table's producers, the SPARC
     snapshot-bin description and the default seabed."""
@@ -1917,6 +1918,33 @@ def test_a_mistyped_constructor_keyword_names_the_field_meant(build, meant):
         build()
 
 
+@pytest.mark.parametrize('build, wrong, right', [
+    (lambda: Environment(depth=100.0), 'depth', 'bathymetry'),
+    (lambda: Environment(water_depth=100.0), 'water_depth', 'bathymetry'),
+    (lambda: Environment(bathymetry=100.0, sound_speed=1500.0),
+     'sound_speed', 'ssp'),
+    (lambda: Environment(bathymetry=100.0, c=1500.0), 'c', 'ssp'),
+    (lambda: Environment(bathymetry=100.0, seabed='sand'), 'seabed',
+     'bottom'),
+    (lambda: uacpy.Source(depths=10.0, freq=100.0), 'freq', 'frequencies'),
+    (lambda: uacpy.Source(depths=10.0, frequency=100.0), 'frequency',
+     'frequencies'),
+    (lambda: uacpy.Receiver(depth=10.0, ranges=[1000.0]), 'depth', 'depths'),
+    (lambda: uacpy.Receiver(depths=10.0, range=1000.0), 'range', 'ranges'),
+])
+def test_a_keyword_under_another_common_name_names_the_field_meant(
+        build, wrong, right):
+    """A name nothing like the field's (``depth`` for ``bathymetry``,
+    ``c`` for ``ssp``) is answered from the carrier's table of them, a near
+    spelling by its distance as before; the error stays the ``TypeError`` a
+    constructor raises for an unknown keyword."""
+    with pytest.raises(TypeError,
+                       match=f"unexpected keyword argument '{wrong}'") as info:
+        build()
+    assert type(info.value) is TypeError
+    assert f"Did you mean '{right}'?" in str(info.value)
+
+
 def test_a_declared_delegated_or_private_name_assigns():
     """The refusal leaves alone what a carrier declares: the half-space
     names a seabed forwards to its nodes, the CRUST1.0 fetcher's
@@ -2135,8 +2163,9 @@ class TestValidatorMessagesStayBounded:
         from uacpy.core._validate import require_finite
         big = np.arange(50000.0)
         big[123] = np.nan
-        with pytest.raises(ConfigurationError, match="must be finite") as exc:
+        with pytest.raises(ConfigurationError) as exc:
             require_finite(big, "X")
+        assert exc.value.code == 'value.not_finite'
         msg = str(exc.value)
         assert len(msg) < 500
         assert "index 123" in msg
@@ -2146,38 +2175,48 @@ class TestValidatorMessagesStayBounded:
         from uacpy.core._validate import require_positive
         vals = np.ones(10000)
         vals[7] = -2.0
-        with pytest.raises(ConfigurationError, match="must be positive") as exc:
+        with pytest.raises(ConfigurationError) as exc:
             require_positive(vals, "X")
+        assert exc.value.code == 'value.not_positive'
         msg = str(exc.value)
         assert len(msg) < 500
         assert "-2" in msg and "index 7" in msg
 
     @pytest.mark.parametrize('guard', ['require_positive',
                                        'require_non_negative'])
-    @pytest.mark.parametrize('values, said', [
-        ('1.0', r'X must be a number, not text \(got \'1\.0\'\)\.'),
-        (b'1', r'X must be a number, not text'),
-        (True, r'X must be a number, not a bool \(got True\)\.'),
-        (np.array(True), r'X must be a number, not a bool'),
-        (np.complex128(1.0), r'X must be a real number, not complex'),
-        (None, r'X must be a scalar number \(got None\)\.'),
-        (Decimal('1.5'), r'X must be a scalar number'),
-        (np.array(['1.0', '2.0']), r'X must be real numbers; got text in'),
-        (np.array([True, True]), r'X must be real numbers; got a bool in'),
-        ([True, 2.0], r'X must be real numbers; got a bool in'),
-        ([2.0, np.True_], r'X must be real numbers; got a bool in'),
-        ([1.0, None], r'X must be real numbers; got a value that is not a '
-                      r'number in'),
-        (np.array([1.0 + 0j]), r'X must be real numbers')])
+    @pytest.mark.parametrize('values, code', [
+        ('1.0', 'value.not_a_number'),
+        (b'1', 'value.not_a_number'),
+        (True, 'value.not_a_number'),
+        (np.array(True), 'value.not_a_number'),
+        (np.complex128(1.0), 'value.not_a_number'),
+        (None, 'value.not_a_number'),
+        (Decimal('1.5'), 'value.not_a_number'),
+        (np.array(['1.0', '2.0']), 'value.not_a_number'),
+        (np.array([True, True]), 'value.not_a_number'),
+        ([True, 2.0], 'value.not_a_number'),
+        ([2.0, np.True_], 'value.not_a_number'),
+        ([1.0, None], 'value.not_a_number'),
+        (np.array([1.0 + 0j]), 'value.complex')])
     def test_a_carrier_guard_reads_only_real_numbers(self, guard, values,
-                                                     said):
+                                                     code):
         """The carrier guards read values by the package's one rule, element
         by element: cast to float, text would pass as what it spells, a
         bool as 1 or 0 — also among numbers, which NumPy reads as numbers —
         and a complex value as its real part."""
         from uacpy.core import _validate
-        with pytest.raises(ConfigurationError, match=f'^{said}'):
+        with pytest.raises(ConfigurationError) as excinfo:
             getattr(_validate, guard)(values, "X")
+        assert excinfo.value.code == code
+
+    @pytest.mark.parametrize('values, said', [
+        (True, r'X must be a number, not a bool \(got True\)\.'),
+        (np.array(['1.0', '2.0']), r'X must be real numbers; got text in'),
+        (np.array([1.0 + 0j]), r'X must be real numbers; got complex')])
+    def test_the_refusal_says_what_kind_of_value_it_got(self, values, said):
+        from uacpy.core._validate import require_positive
+        with pytest.raises(ConfigurationError, match=f'^{said}'):
+            require_positive(values, "X")
 
     @pytest.mark.parametrize('values', [2, np.int64(2), np.float32(2.0),
                                         np.array(2.0), [1.0, 2], (1, 2),
@@ -2192,9 +2231,9 @@ class TestValidatorMessagesStayBounded:
         from uacpy.core._validate import require_non_negative
         vals = np.zeros(10000)
         vals[42] = -1.5
-        with pytest.raises(ConfigurationError,
-                           match="must be non-negative") as exc:
+        with pytest.raises(ConfigurationError) as exc:
             require_non_negative(vals, "X")
+        assert exc.value.code == 'value.negative'
         msg = str(exc.value)
         assert len(msg) < 500
         assert "-1.5" in msg and "index 42" in msg
@@ -2203,9 +2242,9 @@ class TestValidatorMessagesStayBounded:
         from uacpy.core._validate import require_strictly_increasing
         axis = np.arange(10000.0)
         axis[500] = 0.0
-        with pytest.raises(ConfigurationError,
-                           match="strictly increasing") as exc:
+        with pytest.raises(ConfigurationError) as exc:
             require_strictly_increasing(axis, "X")
+        assert exc.value.code == 'axis.not_increasing'
         msg = str(exc.value)
         assert len(msg) < 500
         assert "axis length 10000" in msg
@@ -2220,9 +2259,9 @@ class TestAnEmptyAxisIsRefused:
 
     def test_zero_samples_are_refused_and_one_sample_is_accepted(self):
         from uacpy.core._validate import require_strictly_increasing
-        with pytest.raises(ConfigurationError,
-                           match="at least one value") as exc:
+        with pytest.raises(ConfigurationError) as exc:
             require_strictly_increasing(np.array([]), "X.ranges")
+        assert exc.value.code == 'axis.empty'
         assert "X.ranges" in exc.value.remediation
         require_strictly_increasing(np.array([7.0]), "X.ranges")
 

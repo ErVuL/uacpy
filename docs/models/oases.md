@@ -612,6 +612,8 @@ noticed as unused.
 
 **`OAST`**
 
+<!-- generated: defaults OAST -->
+
 | Name | Default | Meaning |
 |---|---|---|
 | `complex_contour` | `None` | The `'J'` option — complex integration contour; unset → `True`, giving the option line `K T J`: the manual's worked OAST deck `N I T J Z` (`oast.tex:476`) with the bulk pressure `K` in place of the normal stress (§4 "Receivers inside an elastic layer") and without its plot-only letters. |
@@ -625,7 +627,11 @@ noticed as unused.
 | `vrec` | `0.0` | Source/receiver velocity (m/s) of the dynamics option `'d'` (Block III `V`, `oast.tex:37`: source and receiver move at the same speed, `V` its projection on the line joining them, `oast.tex:215-222`); read only under a raw `options` carrying `'d'`, refused non-zero otherwise. `0` is uacpy guidance: a stationary source and receiver (the manual gives no value). |
 | `dip_angle_deg` | `None` | Fault dip angle (degrees) of the dip-slip source option `'4'`; refused without it. |
 
+<!-- /generated -->
+
 **`OASP`**
+
+<!-- generated: defaults OASP -->
 
 | Name | Default | Meaning |
 |---|---|---|
@@ -638,16 +644,22 @@ noticed as unused.
 | `c_low`, `c_high` | `None`, `None` | As OAST: the derived `c_high` is `1e8`, the CMAX every worked OASP deck in the manual writes (`oasp.tex:581`, `:695`, `:771`). |
 | `dip_angle_deg` | `None` | As OAST. |
 
+<!-- /generated -->
+
 **`OASR`**
+
+<!-- generated: defaults OASR -->
 
 | Name | Default | Meaning |
 |---|---|---|
-| `angles_deg` | `linspace(0, 90, 181)` | Angle grid, degrees: the grid of the manual's worked OASR deck (`0 90 181 0`, `oasr.tex:373`). |
+| `angles_deg` | `None` | Angle grid, degrees; `None` → `linspace(0, 90, 181)`, the grid of the manual's worked OASR deck (`0 90 181 0`, `oasr.tex:373`). |
 | `angle_type` | `'grazing'` | `'grazing'` (native, OASR's default axis: `oasr.tex:151-152`) or `'incidence'`. |
 | `reflection_type` | `None` | `'P-P'` (unset → this, OASR's default: `oasr.tex:138-140`), `'transmission'` (P-P, letter `'t'`), `'P-SV transmission'` (letters `'S t'`) or `'P-SV'` (letter `'S'`, a column of zeros at the seabed, with a notice); `'P-Slow'` (Biot) is refused — see below. |
 | `plot_angle_step` | `None` | Decimation of the angle axis of OASR's **plot** (the `.rco` / `.trc` tables carry every angle); `None` → `max(1, n_angles // 10)` (uacpy guidance: plot only, `unoasr21.f:160-168`); a whole number ≥ 0, `0` leaving the plot out. |
 | `plot_frequency_step` | `None` | `NFOU` (`unoasr21.f:116`), the same decimation for OASR's reflection-vs-frequency **plot**; `None` → `max(1, n_frequencies // 10)` (uacpy guidance); a whole number ≥ 0, `0` leaving the plot out. |
 | `interface_roughness` | `None` | Per-interface roughness, top → bottom (entry 0 is the water half-space record, whose RG INENVI discards, `oaseun31.f:377`; entry 1 the reflecting water/seabed interface): an RMS roughness (m), an `(RG, CL)` or `(RG, CL, M)` tuple or `{'RG', 'CL', 'M'}` dict for a finite correlation length `CL` (m), or a `{index: entry}` mapping naming only the interfaces it overrides; an entry left out takes the environment's own roughness. OASR's roughness spectrum is OASES' Gaussian, which reads `CL` alone (`oaseun31.f:3689-3692`): OASR never sets the Goff-Jordan switch (`goff = .false.`, `unoasr21.f:69`; its option line has no `'g'`), so a given `M` is written — the record must carry one, "Insignificant for Gaussian spectrum … but a value must be given" (`oasr.tex:213-215`) — and is not used, with a `FallbackWarning`; an entry without `M` writes 2.5, OASES' own Goff-Jordan exponent (the `M` INENVI gives an RMS-only record under `goff`, `oaseun31.f:103-104`). |
+
+<!-- /generated -->
 
 `reflection_type='P-Slow'` raises `UnsupportedFeatureError` at
 construction: option `'B'` gives the P-Slow wave coefficient, "Only allowed
@@ -673,6 +685,8 @@ is written from: the phase-speed window with `c_low_origin` / `c_high_origin`,
 the deep sheet's depth and, on a `REPLICA` run, the replica grid's bounds and
 counts.
 
+<!-- generated: defaults OASN -->
+
 | Name | Default | Meaning |
 |---|---|---|
 | `surface_noise_level_dB` | `0.0` | Surface-generated noise (dB re 1 µPa²/Hz), written exactly as given; a magnitude below 0.01 (OASN's single-precision gate, `oasnun22.f:183`) disables it, so 0.03 dB is on. A negative level at or beyond −0.01 is refused: OASN reads it as a spectrum-file unit (`oasnun22.f:191-193`). |
@@ -687,6 +701,8 @@ counts.
 | `integration_offset` | `0.0` | Wavenumber-contour offset (dB/wavelength); a value below 1e-10 asks OASES for its own default ("Option J and COFF = 0 will invoke the default integartion offset", `oasn.tex:212-213`). |
 | `n_wavenumbers` | `None` | `None` lets OASES choose (AUTSMN: the step set by the replica grid's far edge, the kernel tapered at the phase-speed bounds). A pinned count is placed equidistantly over the whole window between the wavenumbers of `c_high` and `c_low` and integrated in full (`doc/oast.tex:522-526`), with an info-level note (`verbose='info'`), as on the three other programs: the manual leaves such a sampling to the usual convergence test — increase it until the replica and covariance levels stop changing (`doc/oast.tex:543-546`). The surface- and deep-noise blocks have no automatic sampling: each reads three counts, for its continuous, discrete and evanescent bands. `None` writes 1600 / 63836 / 100 for surface noise (uacpy guidance, measured; table below) and the manual's worked-deck 400 / 400 / 100 for deep noise (`oasn.tex:480`). A pinned `n` writes `n`, `n` and `max(1, n // 4)` to the three bands of either block, as given, with a `NumericsWarning` below 10 discrete samples (uacpy guidance, not an OASES rule: under `'J'` with no offset given, the count divides OASES' default contour offset, `unoasn22.f:283-291`, which JKPS §4.5.5 says must stay small against the integration span; a count of 1 runs the block as one equidistant band, `oasnun22.f:305-310`); in the deep block the middle band has zero width, so the trapped modes take the `n // 4`. |
 | `integration_window` | `None` | `(IC1, IC2)` of the discrete-source and replica integrations (`oasn.tex:103-105`; the noise blocks read band counts instead, `oasnun22.f:278`, `:327`), as on OAST; "insignificant" under automatic sampling (`oasn.tex:357-358`, `:374-375`) and on a run with neither integration, which the run says. |
+
+<!-- /generated -->
 
 Surface-noise sampling, measured (surface noise 50 dB; the worst covariance
 element in dB against the integral taken on the real axis with
@@ -710,6 +726,8 @@ takes 0.01-0.05 s per frequency.
 
 **`OASS`**
 
+<!-- generated: defaults OASS -->
+
 | Name | Default | Meaning |
 |---|---|---|
 | `correlation_length` | `None` | `CL` (m) of the scattering interface's roughness. Required: the roughness statistics "must be specified. These are not adopted from OASR or OAST" (`oass.tex:182-183`). A positive finite length: zero, NaN and infinity raise `ConfigurationError` (OASSP forms `r_l = |CLEN|` for its spectrum, `unoassp30.f:606-614`), a negative value is OASES' volume-scattering switch and raises `UnsupportedFeatureError`. |
@@ -723,7 +741,11 @@ takes 0.01-0.05 s per frequency.
 | `receiver_gains_dB` | `None` | Per-element gain (dB), one value or one per element. Every element is a hydrophone (receiver type 1): OASS and OASN expose no geophone type (`oasn.tex:225-246`). |
 | — | — | OASS takes no `n_wavenumbers`, `integration_offset` or `integration_window`: its reverberation sampling and offset are the mean field's (`unoass21.f:209-215`), "NW, IC1, IC2 are only used for kernel computations" (`oass.tex:238-243`); set them on `mean_field=`. |
 
+<!-- /generated -->
+
 **`OASSP`**
+
+<!-- generated: defaults OASSP -->
 
 | Name | Default | Meaning |
 |---|---|---|
@@ -739,6 +761,8 @@ takes 0.01-0.05 s per frequency.
 | `integration_offset`, `n_wavenumbers` | `0.0`, `None` | As OASP, on both decks of the chain. |
 | `integration_window` | `None` | As OASP, on the OASSP deck alone (`oassp.tex:490-500`); a mean field takes its own through `mean_field=OASP(integration_window=…)`. |
 | `c_low`, `c_high` | `None`, `None` | As OASP, on both decks; `c_high` is inert in cylindrical geometry (a point Source): OASSP replaces `CMAX` with 1e12 (`unoassp30.f:205-217`), which `run_settings.engine.c_high_origin` states, and a `c_high` you set there — the 1e8 an unset one writes included — is warned as unused (`FallbackWarning`) when `run` writes the deck, once; `write_oassp_input` warns on any `c_high` it is given without `'P'`. When the derived `c_low` makes `oassp2` integrate on more than the 4096 wavenumbers its roughness branch holds (see Gotchas), the unpinned value is the lowest whole m/s whose count fits, at most 0.90 × the slowest compressional speed, on both decks; a `NumericsWarning` names the bound and where the window stops: `oassp2` fixes it in wavenumber at the band's top frequency, `WKMAX = 2π·FREQM/CMIN` (`unoassp30.f:351-352`), so it reaches down to `CMIN` at FREQM and to `CMIN·f/FREQM` at a lower frequency `f`, and each solved Scholte wave (Brekhovskikh & Lysanov eq. 3.4.29) slower than `CMIN` is named with the frequency below which it is inside the window. Over a seabed without shear that ceiling is the derived value itself, so nothing is fitted. A pinned `c_low` or `n_wavenumbers` is written as given. |
+
+<!-- /generated -->
 
 ---
 

@@ -40,7 +40,9 @@ from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.data import _cache
 from uacpy.core.geo import as_coordinate, normalize_lon, EARTH_RADIUS_KM
 from uacpy.data._geo import checked_max_distance, checked_offset
-from uacpy.data._http import http_get, checked_member_size
+from uacpy.data._http import (
+    http_get, checked_format, checked_member_size, reading_archive,
+)
 from uacpy.data.sources import SOURCES, DataProvenance
 from uacpy.core.environment import BoundaryProperties
 from uacpy.core.sediment import (DEFAULT_GRAIN_SIZE_ENVIRONMENT,
@@ -227,19 +229,25 @@ def download_sediment_db(cache_dir=None, *, url: Optional[str] = None,
     dest = _cache.prepare_download(
         'sediment', "downloading NCEI grain-size DB (G00127, ~3 MB)",
         cache_dir=cache_dir, verbose=verbose)
-    blob = http_get(url or GRAINSIZE_TARBALL_URL, timeout=timeout,
-                    verbose=verbose, source='sediment')
-    tf = tarfile.open(fileobj=io.BytesIO(blob))
+    address = url or GRAINSIZE_TARBALL_URL
+    blob = checked_format(
+        http_get(address, timeout=timeout, verbose=verbose,
+                 source='sediment'),
+        'archive', url=address)
+    with reading_archive('NCEI grain-size', address):
+        tf = tarfile.open(fileobj=io.BytesIO(blob))
+        samples = _tar_rows(tf, 'sample.txt')
+        distributions = _tar_rows(tf, 'phi.txt')
 
     loc = {}
-    for r in _tar_rows(tf, 'sample.txt'):
+    for r in samples:
         try:
             loc[_sample_key(r)] = (float(r['lat']), float(r['lon']))
         except (KeyError, ValueError):
             continue
 
     surficial = {}     # sample key -> [(interval, subcore, replicate), classes]
-    for r in _tar_rows(tf, 'phi.txt'):
+    for r in distributions:
         try:
             key = _sample_key(r)
             # Blank interval / subcore / replicate numbers mean "not split".
@@ -431,6 +439,12 @@ def _build_samples():
     """Read both sample files into their nearest-neighbour indices."""
     _cache.require('sediment')                       # raises if not installed
     dataset = _cache.dataset_root('sediment')
+    # The directory alone is no installed dataset: a download that failed
+    # after creating it leaves it empty, and that is "not installed" to the
+    # source chains, as an absent directory is.
+    if not any((dataset / name).exists()
+               for name in ('grainsize.csv', 'deck41.csv')):
+        _cache.require('sediment', 'grainsize.csv')
     result = (_index(dataset / 'grainsize.csv', _PHI_COLS, _phi_from_float),
               _index(dataset / 'deck41.csv', _LITH_COLS, _phi_from_lithology))
     if not any(result):

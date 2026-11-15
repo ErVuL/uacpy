@@ -4,7 +4,7 @@ A package split by result kind. All public names are re-exported here, so
 ``from uacpy.core.results import Field`` resolves regardless of submodule.
 """
 
-from uacpy.core.results._base import Result, PhaseReference
+from uacpy.core.results._base import Result, PhaseReference, load
 from uacpy.core.results.field import Field
 from uacpy.core.results.stack import ResultStack
 from uacpy.core.results.rays import Arrivals, Rays
@@ -23,5 +23,5 @@ __all__ = [
     'Arrivals', 'Rays', 'Modes',
     'Covariance', 'Replicas', 'ReflectionCoefficient', 'GreensFunction',
     'ambiguity_field', 'SoundSpeeds', 'MediaTable', 'stack_fields',
-    'ModeDispersion', 'ExcitationPattern',
+    'ModeDispersion', 'ExcitationPattern', 'load',
 ]

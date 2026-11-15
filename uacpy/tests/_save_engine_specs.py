@@ -18,16 +18,16 @@ one, and exits 0. The instance half constructs each engine, so its binary
 must be installed.
 """
 import json
-import re
 import sys
 import warnings
 from pathlib import Path
 
 SAVED_SPECS = Path(__file__).parent / 'data' / 'engine_specs.json'
 
-#: The ``ConfigurationError`` a mode with no per-source sum raises for a
-#: multi-depth ``Source`` (``PropagationModel._validate_geometry``).
-_SINGLE_DEPTH_REFUSAL = re.compile('single source depth per .* run')
+#: The code of the ``ConfigurationError`` a mode with no per-source sum
+#: raises for a multi-depth ``Source``
+#: (``PropagationModel._validate_geometry``).
+_SINGLE_DEPTH_REFUSAL = 'source.multiple_depths'
 
 
 def _plain(value):
@@ -97,7 +97,7 @@ def multi_depth_source_in_default_mode(key, model) -> str:
             warnings.simplefilter('ignore')
             model.validate_inputs(*_two_depth_call(key))
     except ConfigurationError as exc:
-        if not _SINGLE_DEPTH_REFUSAL.search(str(exc)):
+        if exc.code != _SINGLE_DEPTH_REFUSAL:
             raise
         return 'refused'
     return ('field' if model._default_run_mode() in model._FIELD_MODES

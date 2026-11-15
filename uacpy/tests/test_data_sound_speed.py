@@ -693,13 +693,16 @@ def test_column_extends_under_a_deeper_seafloor():
 
 
 def test_transect_holds_no_cut_value_inside_the_water_column(monkeypatch):
-    """On a ridge whose crest falls between two SSP waypoints, the assembled
-    field must still carry the analysed deep sample there.
+    """Where the seafloor dips between two SSP waypoints, the assembled
+    field carries the analysed deep sample there and goes on to the dip's
+    own depth.
 
     The waypoint seafloors (3000 m) sit above the columns' deepest analysed
     level (4500 m) while the seafloor between them reaches 5200 m. Cutting
     each column at its waypoint leaves 1497 m/s flat-held from 3000 m down;
-    the analysed value at 4500 m is 1530 m/s.
+    the analysed value at 4500 m is 1530 m/s, and each column serves the
+    stretch to the other, so it is extended to that stretch's 5200 m rather
+    than held at 1530 m/s over its last 700 m.
     """
     deep_z = np.array([0.0, 1000.0, 3000.0, 4500.0])
     deep_c = np.array([1540.0, 1484.0, 1497.0, 1530.0])
@@ -707,14 +710,18 @@ def test_transect_holds_no_cut_value_inside_the_water_column(monkeypatch):
                         lambda point, **kw: _column(deep_z, deep_c))
     length = 111_195.0                       # 1 degree of latitude
     seafloor = _bathy([[0.0, 3000.0], [length / 2, 5200.0], [length, 3000.0]])
-    prof = ss.fetch_ssp_transect((0.0, 0.0), (1.0, 0.0), n_points=2,
-                                 seafloor=seafloor)
-    assert float(prof.depths[-1]) == pytest.approx(4500.0)
+    with recorded_warnings():
+        prof = ss.fetch_ssp_transect((0.0, 0.0), (1.0, 0.0), n_points=2,
+                                     seafloor=seafloor)
+    assert float(prof.depths[-1]) == pytest.approx(5200.0)
     mid = prof.eval(range=length / 2)
     c_4500 = float(np.interp(4500.0, mid.depths, mid.sound_speed[:, 0]))
     assert c_4500 == pytest.approx(1530.0, abs=1e-6), (
         f"{c_4500:.1f} m/s at 4500 m over a 5200 m seafloor — the analysed "
         f"1530.0 was cut and 1497.0 held in its place")
+    # Each column is extended at its own latitude (0 and 1 degree).
+    assert float(mid.sound_speed[-1, 0]) == pytest.approx(
+        1530.0 + ss._deep_increment(1530.0, 4500.0, 5200.0, 0.5), abs=1e-3)
 
 
 def test_operational_transect_keeps_its_levels_too(monkeypatch):

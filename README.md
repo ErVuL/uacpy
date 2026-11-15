@@ -242,7 +242,10 @@ pip install -e .
 ./install.sh
 ```
 
-`./install.sh` runs interactively by default. Useful flags:
+`./install.sh` runs interactively by default; where nothing can answer its
+prompts (a Dockerfile `RUN`, a CI step) pass `-y`, or a flag for every choice
+(`--bellhop … --oases … --data …`), as a prompt that finds no input stops the
+run. Useful flags:
 
 | Flag                      | Effect                                                      |
 |---------------------------|-------------------------------------------------------------|
@@ -251,6 +254,7 @@ pip install -e .
 | `--bellhop cxx`           | Also build C++ Bellhop (CPU)                                |
 | `--bellhop cuda`          | Also build CUDA Bellhop (GPU, requires `nvcc`)              |
 | `--oases yes` / `no`      | Download + build OASES (or skip the prompt)                 |
+| any `--bellhop`, `--oases yes` | Also answer "Build propagation models?" with yes — the question is not asked (`--no-models` beside them still wins) |
 | `--data LIST`             | Download public datasets for the `uacpy.data` offline backend into `./data_cache` (gitignored). `LIST` is a comma list (`gebco`, `woa23`, `sediment`, `emodnet`, `coastline`, `globsed`, `crust1`, `diesing`, `seaice`, `glodap`, `wind`, `graw`) or `all`. See `./install.sh --help` for sizes/licences. |
 | `--no-models` / `--data-only` | Skip **all** native model builds (no compilers needed) — pure-Python install; pair with `--data` for an offline data-only setup |
 | `--force`                 | Skip incremental builds; do a full clean rebuild of every selected component |
@@ -260,6 +264,11 @@ or `-mcpu=native` on ARM).
 To use one build on several machines — a shared filesystem, a container image,
 a cluster — build for a CPU family instead:
 `UACPY_FORTRAN_ARCH_FLAGS="-march=x86-64-v3" ./install.sh --force`.
+The RAM models are compiled with `-ffp-contract=off`: the compiler does not
+fuse a multiply and an add into one instruction on the CPUs that have it, a
+difference in rounding that would make a result depend on the build machine.
+The Acoustics Toolbox keeps its own `-ffast-math`, followed by
+`-fno-finite-math-only` so that a NaN or Inf is still detected.
 
 ---
 
@@ -488,6 +497,9 @@ Tests use custom markers to allow selective execution:
 - `convention` -- Tests that pin repo conventions rather than runtime
   behaviour (docstring prose, source-convention sweeps, repr snapshots);
   a failure signals doc/convention drift, not a runtime defect
+- `style` -- Authoring-habit gates (naming, wording, punctuation, source
+  shape); **deselected unless `--style-gates` is given**. They are advice, not
+  part of the contract a change has to keep
 
 ``` bash
 
@@ -505,6 +517,12 @@ pytest uacpy/tests/ -m "not requires_oases and not requires_network"
 
 # Run the live-service tests (deselected by default)
 pytest uacpy/tests/ -m requires_network
+
+# Also run the style gates (deselected by default); before a release
+pytest uacpy/tests/ --style-gates
+
+# Every engine binary installed: fail, not skip, a test that finds one missing
+UACPY_REQUIRE_BINARIES=1 pytest uacpy/tests/
 
 ```
 

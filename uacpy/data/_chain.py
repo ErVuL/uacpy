@@ -5,7 +5,11 @@ source the cached twin comes first; a cached twin that *read* an answer ("no
 coverage", "on land") ends that source, since its live twin serves the same
 dataset, and only an absent or unreadable cache
 (:func:`uacpy.data._cache.is_cache_miss`) falls through to the live backend.
-When no attempt answers, the most substantive error is raised.
+When no attempt answers, the most substantive error is raised. When a later
+source answers for one that could not be asked at all — its installed copy
+missing or unreadable, its live service not reached or unavailable — the
+chain says so (:func:`first_answer`), since the answer then depends on the
+install and the network rather than on the data.
 """
 
 import warnings
@@ -16,7 +20,8 @@ from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.exceptions import (ConfigurationError, DataFetchError,
                                    FallbackWarning)
 from uacpy.data import _cache
-from uacpy.data._http import ServiceUnreachableError
+from uacpy.data._http import ServiceUnreachableError, unavailable_status
+from uacpy.data._provenance_notice import provenance_fallback
 
 __all__ = ['CACHE_BACKEND', 'MissingPrerequisiteError', 'SourceProvider',
            'SourceChain', 'first_answer', 'lower_source_spec',
@@ -90,19 +95,78 @@ def first_answer(attempts, call, *, cached=lambda backend:
     source's cached twin: when that twin fails with anything but a cache miss
     the rest of that source is skipped. When no attempt answers,
     :func:`raise_substantive` raises the most substantive error collected.
+
+    A source passed over on the way to the answer is named in one notice
+    (:func:`_skipped_sources_notice`) when none of its backends said
+    anything about the data: "no data at this point" is an answer and stays
+    quiet, a missing installed copy or a service that is down is not.
     """
     errors = []
+    failures = {}                     # source -> the errors of its attempts
     answered = set()                  # sources whose cached twin read an answer
     for source, backend in attempts:
         if source in answered:
             continue
         try:
-            return call(source, backend), (source, backend)
+            answer = call(source, backend)
         except (ConfigurationError, DataFetchError) as exc:
             errors.append(exc)
+            failures.setdefault(source, []).append(exc)
             if cached(backend) and not _cache.is_cache_miss(exc):
                 answered.add(source)
+            continue
+        failures.pop(source, None)    # one backend answering is its source
+        _skipped_sources_notice(failures, source)
+        return answer, (source, backend)
     raise_substantive(errors)
+
+
+#: Why an attempt said nothing about the data, by the error it raised.
+_UNASKED = (
+    (_cache.MissingCacheError, "not installed"),
+    (_cache.UnreadableCacheError, "installed copy unreadable"),
+    (ServiceUnreachableError, "service not reached"),
+)
+
+
+def _unasked_reason(exc) -> Optional[str]:
+    """Why one attempt's error says nothing about the data: its
+    :data:`_UNASKED` reason, or a service that answered "unavailable" (HTTP
+    429 / 5xx) through every retry. ``None`` for any other error, which is
+    an answer about the data or about the request (no coverage, on land, a
+    missing ``date=``, no transect fetch)."""
+    if unavailable_status(exc) is not None:
+        return "service unavailable"
+    return next((reason for kind, reason in _UNASKED
+                 if isinstance(exc, kind)), None)
+
+
+def _skipped_sources_notice(failures, answered):
+    """Say which sources ``answered`` stands in for without their data
+    having been asked.
+
+    ``failures`` maps each source tried before ``answered`` to the errors of
+    its attempts. A source is named when every one of them is an
+    :data:`_UNASKED` failure: with an installed copy missing but the live
+    twin answering "no coverage", the source was asked. The notice is one
+    sentence naming each such source and why, given through
+    :func:`~uacpy.data._provenance_notice.provenance_fallback`: one item of
+    the calling fetch's provenance summary (identical items of a transect's
+    waypoints fold into one), else a ``FallbackWarning`` at once.
+    """
+    skipped = []
+    for source, errors in failures.items():
+        reasons = [_unasked_reason(exc) for exc in errors]
+        if all(reasons):
+            skipped.append(f"{source!r} ({', '.join(dict.fromkeys(reasons))})")
+    if not skipped:
+        return
+    listed = (skipped[0] if len(skipped) == 1
+              else f"{', '.join(skipped[:-1])} and {skipped[-1]}")
+    provenance_fallback(
+        f"source{'s' if len(skipped) > 1 else ''} {listed} "
+        f"{'were' if len(skipped) > 1 else 'was'} skipped, so {answered!r} "
+        f"answered.")
 
 
 def unused_setting_notices(who, unused):

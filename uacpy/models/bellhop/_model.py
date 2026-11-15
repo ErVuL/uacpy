@@ -1187,7 +1187,8 @@ class Bellhop(PropagationModel):
         return read_bellhop_output(
             inputs.work_dir, deck.stem, inputs.settings.engine.run_type,
             model_name=self.model_name, grid_type=self.grid_type,
-            backend=self._resolved_backend, exe=self._exe)
+            backend=self._resolved_backend, exe=self._exe,
+            single_beam=self.single_beam is not None)
 
     # ── stage 5 ─────────────────────────────────────────────────────────
 

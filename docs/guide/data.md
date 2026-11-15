@@ -41,7 +41,7 @@ def fetch_env():
         name='Celtic shelf break → Biscay abyssal plain',
         bathymetry_sources='local',      # cached GEBCO grid
         ssp_sources='local',             # cached WOA23 climatology
-        bottom_sources='local',          # cached EMODnet substrate
+        bottom_sources='local',          # cached seabed sources
         n_points=140, ssp_n_points='auto', bottom_n_points=10,
     )
 
@@ -54,9 +54,11 @@ env.plot()
 A 320 km transect off north-west France: 181 m of Celtic shelf, the continental
 slope from 50 to 125 km, then the Biscay abyssal plain at 4.8 km. The seafloor is GEBCO,
 the water column is the July WOA23 climatology sampled at each grid cell the
-track crosses, the three seabed bands are EMODnet Folk classes, and the grey
-footnote under the axes is the licence-required attribution for all three —
-drawn automatically, because the environment knows what it is made of.
+track crosses, the seabed is the `'local'` chain's answer at each waypoint —
+EMODnet's Folk classes on the shelf and the upper slope, the Diesing
+lithology map from 500 m down (§2) — and the grey footnote under the axes is
+the licence-required attribution for all four — drawn automatically, because
+the environment knows what it is made of.
 
 What comes back is an ordinary `Environment`. It has no special type, no
 deferred fetching and no hidden state; it drops straight into any model:
@@ -199,6 +201,24 @@ falls through to WOA23 by itself. For the bottom it means measured before
 modelled: EMODnet's mapped polygons, then the nearest NCEI grain-size sample,
 then the Diesing lithology map, then MARS, and only then the pelagic model.
 
+**Beyond the shelf the bottom presets start from the deep-sea map.** The order
+in the table is the one on the continental shelf. EMODnet's Folk classes are
+shelf sediments: its "Mud to muddy Sand" class is 96 % of what it maps below
+1000 m, and converts to a silt (ϕ = 5, speed ratio 1.06, 0.74 dB/λ) where the
+deep-sea sources give clay and ooze (ratio 0.99–1.01, 0.08–0.11 dB/λ). So where
+the water depth at the point is known and exceeds 200 m — the depth the shelf
+is taken to end at (Jensen et al., *Computational Ocean Acoustics*, §1.4.3) —
+`'auto'` is `diesing` → `grainsize` → `mars` → `emodnet` → `pelagic`, and
+`'local'` the same without `mars`. The Diesing map leads because it is read in
+the cell holding the point, where the nearest grain-size sample can stand up
+to 250 km away on the shelf; a sample answers where the map has no value,
+which is most of the upper slope (the map starts at 500 m), and EMODnet where
+neither has. `env.data_sources` names the source that did. `fetch_environment` knows the
+depth from its bathymetry, at each waypoint of a transect; `fetch_bottom` and
+`fetch_bottom_transect` know it only when given `depth=`, and keep the shelf
+order without it. A source you name, alone or in a sequence, is tried as you
+wrote it: `bottom_sources='emodnet'` is EMODnet at any depth.
+
 **Fetching is cache-first.** Within each source, an installed local dataset is
 sampled before any network call. `'local'` keeps *only* the cached backends —
 no network at all — so a source with no cached twin contributes nothing to the
@@ -216,6 +236,18 @@ raises `DataFetchError` (no coverage, on land, service down) or
 `ConfigurationError` (cache not installed), the next is tried, and only if
 every attempt fails does the most substantive error surface — a coverage
 failure in preference to a missing-cache one.
+
+**A source that could not be asked is named.** "No data at this point" is an
+answer, and a chain passes over it quietly. A source whose installed copy is
+missing or unreadable, or whose live service was not reached or answered
+"unavailable" (HTTP 429 / 5xx) through every retry, has said nothing about
+the data: when a later source answers in its place, the fetch gives one
+note naming each such source and why — `source 'gmrt' (service not reached)
+was skipped, so 'gebco' answered` — as an item of its `ProvenanceWarning` (§8).
+An installed copy that is missing while the same source's live service answers
+gives none, since the data are the same. So with nothing installed and no
+network, `bottom_sources='auto'` still ends on the pelagic rule, and says
+which sources it could not ask on the way.
 
 ---
 
@@ -300,13 +332,52 @@ A fetched profile stops where its source stops, which is rarely the seafloor:
 WOA23's deepest standard level is 5500 m, and a shelf cast can end hundreds of
 metres above the bottom. Three public helpers close that gap, and they are
 what `fetch_environment` uses itself (the third on a fetched Argo cast), so
-driving them by hand gives the same column:
+driving them by hand gives the same column, a WOA23 column that ends well
+above the seafloor apart (below the table):
 
 | Call | What it does |
 |---|---|
 | `extend_ssp_below_data(ssp, depth_max)` | Extend one profile down to `depth_max` along its own deep gradient, rather than holding the last value flat |
 | `extend_column_to_seafloor(...)` | The transect form: one column extended to the seafloor under a given range |
 | `deepen_with_climatology(ssp, point, *, date, month, source, max_distance_km)` | A cast of your own continued below its last level by the WOA23 column at that point and month, blended over its deepest 500 m (§7) |
+
+A WOA23 column gets one step before them, which they do not make. A column
+ends at its own cell's seafloor, and on a continental slope a 1° shelf cell
+can stand over two kilometres of water: at (47.1, −6.2) the July column ends
+at 175 m and the seafloor is at 2084 m, where the pressure-term extension of
+the 175 m water runs 31 m/s fast and removes the deep sound channel. So a
+column that ends more than 50 m above the seafloor (`fetch_environment`, or
+`fetch_ssp_transect` given `seafloor=`) first takes the levels below it from
+nearby cells, within two cells of the point's own, that hold deeper ones,
+blended in over the column's deepest 500 m as a cast is, and is extended along
+the pressure term only below the deepest level any of them has. Each cell used
+is cited in `ssp.data_sources` and named in the `ProvenanceWarning` with its
+distance and the depth it takes over at; a cell farther than `max_distance_km`
+is not read. `fetch_ssp`, which knows no seafloor, returns the cell's own
+column.
+
+The nearest deeper cell is not always the same water: a sill keeps the deep
+water of two basins apart, and a front does the same near the surface. At
+(5.5, 121.0), on the Celebes side of the Sulu ridge, a Sulu Sea cell and a
+Celebes Sea one stand equally far and differ by 19 m/s at the 849 m seafloor.
+So a cell is judged by how well its water agrees with the column's deepest
+100 m — the sound-speed effect of the temperature difference plus that of the
+salinity difference, on the annual mean. The cells are read nearest first, the
+adjacent ones before those two cells away, and the first that agrees within
+2 m/s is taken; the outer ring is read only when no adjacent cell agrees, and
+when none agrees anywhere the one that differs least is taken. A cell whose
+column cannot be read is passed over and named in the `ProvenanceWarning`;
+when no adjacent cell can be read because the service is down, the fetch
+fails with that error rather than extend the column.
+When a second cell continues the first, its blend starts no higher than the
+first join.
+
+On a transect each column is continued to the deepest seafloor between its
+neighbouring columns, not to the one under its own waypoint: the profile over
+a slope is interpolated from the shelf column and the deep one, and a shelf
+column held at its last value would put 10–20 m/s into it. A Copernicus
+column is the exception: it is extended along the pressure term to its own
+waypoint's seafloor only, and held below that.
 
 A model needs sound speed *at* the seabed — an SSP that stops short leaves the
 bottom boundary interpolating over a gap it cannot see.
@@ -616,9 +687,11 @@ seabed is fluid (the grain-size relations give no shear speed);
 seabed keeps its `grain_size_phi` either way, which is what the
 high-frequency scattering model in `uacpy.sonar` reads back:
 `BottomParameters.from_environment(env)` (see the
-[sonar guide](sonar.md#the-high-frequency-boundary-models)) takes the
-handbook's own relations off that grain size, with the geoacoustics as its
-fallback for a seabed that has none.
+[sonar guide](sonar.md#the-high-frequency-boundary-models)) takes its
+roughness and volume terms off that grain size and ρ, ν and δ off the seabed's
+geoacoustics — the handbook's own relations when `bottom_model='apl-uw'`
+converted the grain size; `method='grain-size'` takes all six from them
+whichever model did.
 
 ### Deep structure — thickness, layers and shear
 
@@ -1191,6 +1264,17 @@ before failing, and verifies all four grids against their md5 before writing
 any, so what decides whether a download is CRUST1.0 is the data rather than the
 host it came from.
 
+Whatever the address, a download is installed only once the library that
+will read it has opened it — netCDF4 for a NetCDF grid, Pillow for the TIFF
+raster, `zipfile` or `tarfile` for an archive, and a WFS page has to be a JSON
+feature collection — so an error page that a server answers with status 200,
+or a file cut short, raises `DataFetchError` instead of becoming a file in the
+cache (`download_seaice_db` decodes each monthly grid and skips, with a
+warning, one that does not decode). A file already in the cache is not checked
+again: one that cannot be read is a `DataFetchError` where it is read, which a
+source chain names before going on to its next source, and the next download
+that succeeds replaces it.
+
 The live fetchers take the same keyword: `base_url=` is the address of the
 service the call reads, and left at its default it reads that service's
 exported module constant. On the bathymetry fetchers it is the root of
@@ -1270,7 +1354,8 @@ the conditions on your date.
 
 **A chain resolves each waypoint; a single source fills its gaps.** Under
 `bottom_sources='auto'`, `'local'` or a sequence, every transect waypoint takes
-the first source in the chain that covers it, and each seabed column cites the
+the first source in the chain that covers it (a preset in the order its own
+water depth gives, §2), and each seabed column cites the
 source that supplied it, so a track leaving EMODnet's footprint continues on the
 next source rather than on a European shelf class. A single named source has no
 next source: it gives each uncovered waypoint the value of the nearest covered

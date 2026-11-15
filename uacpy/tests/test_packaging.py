@@ -812,6 +812,9 @@ class TestConventionMarkerIsRegistered:
         assert {"slow", "requires_binary", "requires_oases",
                 "requires_network", "benchmark"} <= _registered_marker_names()
 
+    def test_style_is_a_registered_marker(self):
+        assert "style" in _registered_marker_names()
+
 
 class TestRequiresOasesImpliesRequiresBinary:
     """The conftest collection hook attaches ``requires_binary`` to every
@@ -829,6 +832,7 @@ class TestRequiresOasesImpliesRequiresBinary:
         assert item.marker_names == set()
 
 
+@pytest.mark.style
 class TestTheComposedDevTierIsDocumented:
     """README.md and docs/DEV.md both name the composed pure-Python tier
     command, and DEV.md names the gate reporting flags that keep skips
@@ -847,6 +851,7 @@ class TestTheComposedDevTierIsDocumented:
         assert "-rs --durations=50" in text
 
 
+@pytest.mark.style
 class TestDevMdStatesTheMatchAnchoringRule:
     """docs/DEV.md states the ``match=`` convention: patterns cover the
     load-bearing fragment of a message, not the full sentence."""

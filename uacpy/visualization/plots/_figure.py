@@ -4,8 +4,10 @@ figure of a grid and its colorbar, titles."""
 
 from __future__ import annotations
 
+import difflib
 import functools
 import inspect
+import re
 import warnings
 
 import numpy as np
@@ -24,7 +26,34 @@ def _close_figures_since(before) -> None:
         plt.close(num)
 
 
-def typed_plot_error(plotter=None, *, who=None):
+#: How alike a refused keyword and one of the plotter's own must be
+#: (``difflib``'s ratio) before the refusal offers it. Above the 0.6 the
+#: carriers use for an unknown field: a refused keyword is as often a
+#: matplotlib property misspelt (``colour=``) as one of the plotter's dozen,
+#: and a loose match would then name the wrong one (``contours=``).
+_KEYWORD_HINT_CUTOFF = 0.75
+
+
+def _keyword_names(function) -> list:
+    """The keywords ``function`` names, as a refusal lists them: every named
+    parameter after the drawn object, but the internal ``who``."""
+    return [name for name, param
+            in list(inspect.signature(function).parameters.items())[1:]
+            if name != 'who' and param.kind in (param.POSITIONAL_OR_KEYWORD,
+                                                param.KEYWORD_ONLY)]
+
+
+def _mark_keywords_not_taken(exc, keywords) -> None:
+    """Record on ``exc`` — matplotlib's error for a keyword no artist takes,
+    on its way out of a plotter — the plotter keywords the view being drawn
+    does not take (a line cut takes no ``show_colorbar=``), so the refusal
+    :func:`typed_plot_error` words lists and suggests none of them."""
+    exc._keywords_not_taken = (frozenset(keywords)
+                               | getattr(exc, '_keywords_not_taken',
+                                         frozenset()))
+
+
+def typed_plot_error(plotter=None, *, who=None, keywords_of=()):
     """Decorator: surface a plotter's raw degenerate-input exceptions as a typed
     :class:`~uacpy.core.exceptions.ConfigurationError`, leaving no figure behind.
 
@@ -56,12 +85,23 @@ def typed_plot_error(plotter=None, *, who=None):
     but names ``who`` and lists the keywords the view takes, instead of the
     private function Python's own message names.
 
+    A keyword that neither the plotter nor the matplotlib call it forwards
+    to takes is refused with the plotter's own keywords listed, the one
+    close to it named: matplotlib's message names its artist
+    (``QuadMesh.set()``), not ``show_colorbar=``. ``keywords_of`` names the
+    plotters whose keywords this one hands on through its ``**kwargs``
+    (:func:`plot_field` for a Field's ``.plot()``), which its own signature
+    does not list; the ones the view drawn does not take
+    (:func:`_mark_keywords_not_taken`) are left out, so the refusal never
+    answers with a keyword that view would refuse in turn.
+
     Several plotters build their figure before the operation that can raise, so
     any figure opened during a failed call is closed before the exception
     propagates — a rejected call leaves pyplot's registry exactly as it found
     it."""
     if plotter is None:
-        return functools.partial(typed_plot_error, who=who)
+        return functools.partial(typed_plot_error, who=who,
+                                 keywords_of=keywords_of)
 
     def _name(args, kwargs):
         if who is None:
@@ -69,12 +109,12 @@ def typed_plot_error(plotter=None, *, who=None):
         return who(*args, **kwargs) if callable(who) else who
 
     signature = inspect.signature(plotter)
-    # The keywords a view takes, as its refusal lists them: every named
-    # parameter after the drawn object, but the internal ``who``.
-    taken = ', '.join(
-        f'{name}=' for name, param in list(signature.parameters.items())[1:]
-        if name != 'who' and param.kind in (param.POSITIONAL_OR_KEYWORD,
-                                            param.KEYWORD_ONLY))
+    # The keywords a view takes, as its refusal lists them: its own, then
+    # those of the plotters it hands its ``**kwargs`` to.
+    own = list(dict.fromkeys(
+        name for function in (plotter, *keywords_of)
+        for name in _keyword_names(function)))
+    taken = ', '.join(f'{name}=' for name in own)
 
     @functools.wraps(plotter)
     def wrapper(*args, **kwargs):
@@ -106,12 +146,25 @@ def typed_plot_error(plotter=None, *, who=None):
             # matplotlib reports a keyword no artist takes as
             # "Artist.set() got an unexpected keyword argument 'x'"; that is
             # a keyword the plotter forwarded, so name it as the caller's.
-            if 'unexpected keyword argument' not in str(exc):
+            refused = re.search(r"unexpected keyword argument '(\w+)'",
+                                str(exc))
+            if refused is None:
                 raise
+            not_taken = getattr(exc, '_keywords_not_taken', ())
+            here = [name for name in own if name not in not_taken]
+            close = difflib.get_close_matches(
+                refused[1], here, n=1, cutoff=_KEYWORD_HINT_CUTOFF)
+            listed = ', '.join(f'{name}=' for name in here)
             raise ConfigurationError(
                 f"{_name(args, kwargs)}: a keyword was passed that neither this "
                 f"plotter nor the matplotlib call it forwards to takes "
-                f"({exc})."
+                f"({exc}).",
+                remediation=(
+                    (f"Did you mean {close[0]!r}? " if close else "")
+                    + (f"This plotter's own keywords are {listed}; any "
+                       f"other is handed to matplotlib." if here else
+                       "Every keyword of this plotter is handed to "
+                       "matplotlib."))
             ) from exc
         except Exception:
             _close_figures_since(before)

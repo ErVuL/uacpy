@@ -345,22 +345,39 @@ class BottomParameters(FieldsRepr, CarrierExport):
 
         ``method`` picks the route to the six parameters:
 
-        - ``'grain-size'`` — the handbook's own relations (Eqs. 2-10) from the
-          boundary's ``grain_size_phi``, which every seabed that
-          ``fetch_environment`` builds from a grain size carries. Raises
-          ``ConfigurationError`` when the boundary has none.
         - ``'geoacoustics'`` — :meth:`from_geoacoustics` on the boundary's
           ``sound_speed``, ``density`` and ``attenuation`` (dB/wavelength)
-          against the given water values; ``grain_size_phi`` still supplies
-          ``sigma2`` and ``w2`` when present. Shear is not part of the
+          against the given water values: ``rho``, ``nu`` and ``delta`` are
+          the seabed's own, the ones the propagation engines read. The two
+          parameters geoacoustics cannot give, ``sigma2`` and ``w2``, come
+          from the boundary's ``grain_size_phi`` when it carries one, else
+          from the grain size that inverts Eq. 3. Shear is not part of the
           handbook's fluid model and is ignored.
-        - ``'auto'`` (default) — ``'grain-size'`` when the boundary carries a
-          grain size, else ``'geoacoustics'``. With the seabed fetched under
-          ``bottom_model='apl-uw'`` the two routes give the same ``rho`` and
-          ``nu``, and ``delta`` differing by the ``c1`` factor
-          :meth:`from_geoacoustics` describes; under the default
-          ``'hamilton'`` they differ by the two relations, and the grain-size
-          route keeps the handbook's own seabed.
+        - ``'grain-size'`` — all six from the handbook's own relations
+          (Eqs. 2-10) on the boundary's ``grain_size_phi``, whatever
+          geoacoustics the boundary carries. Raises ``ConfigurationError``
+          when the boundary has none.
+        - ``'auto'`` (default) — ``'geoacoustics'``. Every half-space
+          carries the three geoacoustic numbers — a preset its table's, a
+          seabed built from a grain size the ones that grain size was
+          converted to — so the scattering model reads the seabed the
+          propagation engines read.
+
+        The two routes differ wherever the boundary's geoacoustics are not
+        the handbook's relations on its grain size. A seabed built under
+        ``bottom_model='apl-uw'`` carries the handbook's ``rho`` and ``nu``,
+        so they agree on those and differ in ``delta`` by the ``c1`` factor
+        :meth:`from_geoacoustics` describes. A preset, or a seabed converted
+        by the default ``'hamilton'`` relations, does not: the ``'silt'``
+        preset is ``nu = 1.050``, ``rho = 1.70`` where Eqs. 2-3 give its
+        grain size ``nu = 0.989``, ``rho = 1.149`` — 2.1 dB against 19.3 dB
+        of bottom loss at 10 degrees grazing. The handbook's ``rho(Mz)`` and
+        ``nu(Mz)`` were fitted to reflection and backscattering data, not to
+        measured geoacoustics (Jackson & Richardson, 2007, *High-Frequency
+        Seafloor Acoustics*, Sect. 11.2.1: "ad hoc relations" that give
+        lower sound-speed and density ratios than the geoacoustic
+        regressions on fine-grained sediments), so ``'grain-size'`` is the
+        route that reproduces the handbook's own curves.
 
         ``water_sound_speed`` (m/s) and ``water_density`` (g/cm³) are the water
         at the seafloor the ratios are formed against;
@@ -390,19 +407,16 @@ class BottomParameters(FieldsRepr, CarrierExport):
                             "sediment class or explicit cp / rho / "
                             "attenuation), or use from_sediment(name).")
         mz = top.grain_size_phi
-        if method == 'grain-size' and mz is None:
-            raise ConfigurationError(
-                "BottomParameters.from_bottom: method='grain-size' needs a "
-                "boundary with grain_size_phi, and this one has none.",
-                remediation="Use method='geoacoustics' (or 'auto'), or build "
-                            "the seabed from a grain size.")
-        # method='grain-size' with no Mz already raised above, so the two
-        # routes here are "there is an Mz and we are allowed to use it" and
-        # "fall through to the geoacoustics" -- written that way round so the
-        # non-None Mz is visible at the call rather than inferred from the
-        # earlier raise.
-        if mz is not None and method in ('grain-size', 'auto'):
+        if method == 'grain-size':
+            if mz is None:
+                raise ConfigurationError(
+                    "BottomParameters.from_bottom: method='grain-size' needs "
+                    "a boundary with grain_size_phi, and this one has none.",
+                    remediation="Use method='geoacoustics' (or 'auto'), or "
+                                "build the seabed from a grain size.")
             return cls.from_grain_size(mz)
+        # 'auto' and 'geoacoustics': rho, nu and delta from the boundary's
+        # own numbers, the grain size (when there is one) for sigma2 and w2.
         # A resolved half-space or sediment layer always carries the three
         # (BoundaryProperties fills unset ones with its defaults);
         # BoundaryProperties declares them Optional (None means "unset" at

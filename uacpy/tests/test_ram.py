@@ -5949,8 +5949,9 @@ class TestMpiramsRootFinderStopIsATypedError:
     a uacpy patch: "Laguerre method not converging. Try a different
     combination of dr and np.") and writes no ``psif.dat``; the run raises
     naming the root finder, the order and the step it marched, not the
-    missing file. Measured at the default order 8: a 25-37.5 Hz band at a
-    pinned dr = 2 m stopped at 36.5 Hz where order 6 runs."""
+    missing file. Measured at the default order 8: a band at a pinned
+    dr = 2 m stops when the root finder fails on one of its bins (which
+    bins is a matter of the build's arithmetic), and order 6 runs it."""
 
     def test_a_laguerre_stop_names_dr_and_n_pade(self, monkeypatch):
         def fake_run(self, cmd, cwd=None, timeout=None, env=None):
@@ -5975,32 +5976,66 @@ class TestMpiramsRootFinderStopIsATypedError:
 
 
 class TestAnOrder8RootFinderStopRunsAtItsRemedy:
-    """Both sides of the root finder's stop on the real binary: ramgeo at
-    75 Hz on a pinned dr = 1 m (c0 1600 m/s) stops at the default order 8
-    and the remedy it names, two fewer terms, runs."""
+    """Both sides of the root finder's stop on the real binary: at the
+    default order 8 the run raises naming the remedy, and the remedy, two
+    fewer terms, runs.
+
+    Which ``k0·dr`` the Laguerre iteration fails on is decided by the last
+    digits of the build's arithmetic: of 41 frequencies within 0.5 Hz of
+    100 Hz at dr = 1 m (c0 1700 m/s), ramgeo stopped on 6 built without
+    fused multiply-add and on 7 built with it, none in common. So no one
+    frequency is pinned: those 41 are scanned on the installed binary for
+    the first that stops, and that case is held to the contract. A build
+    on which none of them stops skips."""
 
     ENV = Environment(bathymetry=100.0, ssp=1500.0,
                       bottom=BoundaryProperties(acoustic_type='half-space',
                                                 sound_speed=1700.0,
                                                 density=1.7,
                                                 attenuation=0.5))
+    FREQUENCIES = np.linspace(99.5, 100.5, 41)
+    STOP = 'Laguerre method not converging'
 
-    def _run(self, n_pade):
+    @classmethod
+    def _run(cls, n_pade, frequency, executable=None):
         return RAM(backend='ramgeo', n_pade=n_pade, dr=1.0, dz=0.25,
-                   c0=1600.0, verbose=False).run(
-            self.ENV, Source(depths=30.0, frequencies=75.0),
-            Receiver(depths=[30.0], ranges=[500.0, 1000.0]))
+                   c0=1700.0, verbose=False, executable=executable).run(
+            cls.ENV, Source(depths=30.0, frequencies=frequency),
+            Receiver(depths=[30.0], ranges=[50.0, 100.0]))
 
-    def test_the_default_order_stops_naming_the_remedy(self):
-        with pytest.raises(ModelExecutionError,
-                           match='Laguerre method not converging') as ei:
-            self._run(8)
+    @classmethod
+    def _first_frequency_that_stops(cls, executable=None):
+        """The first of :attr:`FREQUENCIES` at which order 8 stops on the
+        root finder, or ``None`` when this binary runs them all."""
+        for frequency in cls.FREQUENCIES:
+            try:
+                cls._run(8, float(frequency), executable)
+            except ModelExecutionError as error:
+                if cls.STOP not in str(error):
+                    raise
+                return float(frequency)
+        return None
+
+    @pytest.fixture(scope='class')
+    def frequency(self):
+        found = self._first_frequency_that_stops()
+        if found is None:
+            pytest.skip(
+                f"the root finder of this ramgeo build converges at order 8 "
+                f"on all {self.FREQUENCIES.size} frequencies scanned "
+                f"({self.FREQUENCIES[0]:g}-{self.FREQUENCIES[-1]:g} Hz, "
+                f"dr = 1 m, c0 = 1700 m/s), so there is no stop to check.")
+        return found
+
+    def test_the_default_order_stops_naming_the_remedy(self, frequency):
+        with pytest.raises(ModelExecutionError, match=self.STOP) as ei:
+            self._run(8, frequency)
         assert 'RAM(dr=1, n_pade=6)' in str(ei.value)
 
-    def test_the_remedy_order_runs(self):
+    def test_the_remedy_order_runs(self, frequency):
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            field = self._run(6)
+            field = self._run(6, frequency)
         assert np.all(np.isfinite(np.asarray(field.dB)))
 
 
@@ -7228,7 +7263,7 @@ class TestNearRangePathsSteeperThanTheBand:
     def test_a_receiver_inside_the_clear_range_warns_and_names_it(self):
         (message,) = self._notices('sand', 147.0)
         assert 'band reaches 30.0° (angle_max_deg=30°)' in message
-        assert 'from 148 m on' in message
+        assert 'closer than 148 m' in message
         # atan(85 / 147) = 30.04°, named rounded up so the value clears it.
         assert 'angle_max_deg= at or above 30.1° widens the band' in message
         # Scooter's default c_high is already the unbounded one.
@@ -7688,3 +7723,39 @@ def test_a_profile_above_the_surface_is_written_from_0_m_and_said(
              for row in water[:water.index('-1 -1')]]
     assert water[0] == (0.0, surface_speed)
     assert water[1:] == [(1.0, 1500.0), (100.0, 1490.0)]
+
+
+@pytest.mark.parametrize('zs, step_named', [(0.0, False), (0.4, True)])
+def test_a_source_in_the_first_depth_cell_gets_a_remedy_it_can_act_on(
+        zs, step_named):
+    """A source 0.4 m down may be reached by a finer step (dz <= 0.4 m) or
+    moved below the first cell; one at the surface has no step that reaches
+    it, so its remedy names the move alone."""
+    from uacpy.models.ram._domain import check_source_row_is_solved
+    with pytest.raises(ConfigurationError,
+                       match='shallower than one depth') as info:
+        check_source_row_is_solved(zs, 1.0)
+    remedy = info.value.remediation
+    assert ('dz <=' in remedy) is step_named
+    assert 'dz <= 0 m' not in remedy
+    assert '1 m' in remedy
+
+
+@pytest.mark.parametrize('zs, dz', [(0.0, 1.0 / 3.0), (0.33337, 0.5),
+                                    (0.2, 1.0 / 3.0)])
+def test_the_remedy_of_a_source_in_the_first_cell_works_when_followed(zs,
+                                                                      dz):
+    """The depth and the step the remedy quotes are rounded the way that
+    keeps them valid: a third of a metre is quoted as 0.3334 m to move the
+    source below, and a step to reach a source as no more than its depth."""
+    import re
+    from uacpy.models.ram._domain import check_source_row_is_solved
+    with pytest.raises(ConfigurationError,
+                       match='shallower than one depth') as info:
+        check_source_row_is_solved(zs, dz)
+    remedy = info.value.remediation
+    moved = float(re.search(r'([\d.]+) m\.$', remedy)[1])
+    check_source_row_is_solved(moved, dz)
+    finer = re.search(r'dz <= ([\d.]+) m', remedy)
+    if finer:
+        check_source_row_is_solved(zs, float(finer[1]))

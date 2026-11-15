@@ -298,10 +298,14 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 
 **Pulse and band**
 
+<!-- generated: defaults SPARC -->
+
 | Name | Default | Meaning |
 |---|---|---|
 | `pulse_type` | `None` | 4-character AT pulse code — shape, post-process, sign, filter. See below. `None` marches the waveform a run is handed (`'FN+B'`, staged as `STSFIL`) and the canned `'PN+B'` wavelet when none is given. |
 | `freq_min`, `freq_max` | `None` | Pulse band (Hz). `None` ⇒ the span of `run(frequencies=)`; else, for a marched waveform, the band every synthesising engine resolves from it; else, for a canned pulse on `f = source.frequencies[0]`, the spectral support `tslib/cans.f90` states for its shape: `0 … 3f` for the default `'P'` ("(peak at 0, support [0, 3F]", :27), `0 … 2f` `'R'`, `0 … 2.5f` `'A'`, `0 … 3f` `'N'` ("[0,3F] OK"), and `0 … 3f` for a shape stated "support [0, infinity]" (`'S'`, `'H'`, `'M'`, `'G'`: uacpy guidance, the band of the toolbox's decks — `doc/sparc.htm`'s `0.0 15.0` for 5 Hz, `tests/iso.env`'s `0.0 300.0` for 100 Hz). This is what sets `Nk`; the march costs about `freq_max³`. |
+
+<!-- /generated -->
 
 `pulse_type` position by position:
 
@@ -317,6 +321,8 @@ The position-4 filter is applied **per wavenumber** at `k·c_low/2π` and
 
 **Output grid and geometry**
 
+<!-- generated: defaults SPARC -->
+
 | Name | Default | Meaning |
 |---|---|---|
 | `output_mode` | `'R'` | `'R'` horizontal array, `'D'` vertical array, `'S'` snapshot. uacpy guidance: `doc/sparc.htm` lists the three and names no default. |
@@ -328,7 +334,11 @@ The position-4 filter is applied **per wavenumber** at `k·c_low/2π` and
 | `convection_velocity` | `None` | The deck's `V`, the "Convection velocity" (m/s, `doc/sparc.htm`); `sparc.f90` enters it in the element stiffness and damping matrices (`:437-451`) and as the source phase `exp(−i·k·V·t)` (`:529`). `None` ⇒ `0.0`, as the sample decks. |
 | `max_launches` | `None` | Cap on the looped axis: depths for `'R'`, ranges for `'D'`; a grid past it is refused (`UnsupportedFeatureError`). `None` runs every element. `'S'` runs once, so a cap set there is not used and a notice says so. |
 
+<!-- /generated -->
+
 **Numerics and environment**
+
+<!-- generated: defaults SPARC -->
 
 | Name | Default | Meaning |
 |---|---|---|
@@ -338,9 +348,13 @@ The position-4 filter is applied **per wavenumber** at `k·c_low/2π` and
 | `rmax_factor` | `None` | `RMax = receiver.ranges.max() × this`. `None` ⇒ `RMax = r + 1.2 · c_fast · time_max` (`r` the farthest receiver range, `c_fast` the fastest speed in any medium): Jensen et al.'s criterion (*Computational Ocean Acoustics*, Sect. 8.3.2: "Δk r = 2π/r max and r max is the maximum range to which the pulse will propagate before the calculation is terminated") that no range replica reach the record, applied to SPARC's mirrored fold (`sparc.f90:595`, `:622`); `1.2` is uacpy's measured margin. Their rule read literally, `RMax = c_fast · time_max`, puts the replica inside the record here (see §7). On a window of 2.5 travel times it is `4 × r` for a uniform speed (the case measured in §7), and it lengthens with the window. |
 | `window_sound_speed` | `None` | Reference speed for the auto `time_max` window; `None` ⇒ the slowest speed in `env.ssp` (uacpy guidance), or 1500 m/s only when the profile carries no usable speed. Set beside `run(output_duration=)`, it is not used and a notice says so. |
 
+<!-- /generated -->
+
 The record end `time_max` (s) is `run(..., output_duration=)` when given, as on every TIME_SERIES engine, else the record every TIME_SERIES engine estimates from its inputs: `ARRIVALS_RECORD_FACTOR` (3, uacpy guidance, measured on the IFFT engines) × the record from emission to the travel time to the farthest receiver at `window_sound_speed`, plus the pulse (the run's `source_waveform`; a canned wavelet's length is not counted). SPARC's record opens at emission, where its march starts, while an IFFT engine's opens just before the first arrival, so SPARC's window ends later by about twice the first-arrival time: for a 0.5 s pulse, 2.10 s against 1.70 s at 300 m and 21.5 s against 8.2 s at 10 km. `RMax`'s wavenumber margin is *not* folded in. The manual gives no window; Jensen et al. §8.2.1.3 size it from the slowest modal group speed, `T ≥ r_max·(1/u_min − 1/c_max)`. `run_settings(...).engine.time_max` records it, with `time_max_origin` and `window_sound_speed`, the speed it was sized at (`None` when `output_duration=` sets the record).
 
 **Execution**
+
+<!-- generated: defaults SPARC -->
 
 | Name | Default | Meaning |
 |---|---|---|
@@ -351,6 +365,8 @@ The record end `time_max` (s) is `run(..., output_duration=)` when given, as on 
 | `use_tmpfs` | `False` | Stage scratch files in RAM. |
 | `verbose` | `False` | `True` / `'info'` / `'debug'`. |
 | `collapse` | `None` | Override the per-feature collapse methods. |
+
+<!-- /generated -->
 
 ---
 

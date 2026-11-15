@@ -73,6 +73,7 @@ from uacpy.data.sound_speed import (
     _assemble_range_dependent,
     extend_column_to_seafloor,
 )
+from uacpy.data._http import ServiceUnreachableError, is_transport_failure
 from uacpy.data.sources import SOURCES, DataProvenance
 from uacpy.data.waves import SeaStateRecord
 from uacpy._log import log_message
@@ -313,7 +314,10 @@ def fetch_ssp_transect_operational(
     ``seafloor`` (a :class:`~uacpy.core.environment.Bathymetry`, optional)
     supplies the local seafloor: a column stopping short of its own local
     depth is extended down to it before stacking, and one already reaching
-    past it is left whole (see :func:`uacpy.data.fetch_ssp_transect`).
+    past it is left whole (see :func:`uacpy.data.fetch_ssp_transect`). Below
+    its own waypoint's seafloor a column holds its deepest value: it is not
+    continued to the deeper seafloor between its neighbouring columns, as a
+    WOA23 column is.
 
     The Copernicus counterpart of :func:`uacpy.data.fetch_ssp_transect`: opens
     the dataset once, samples ``n_points`` columns along the great-circle path,
@@ -914,11 +918,17 @@ _LOGIN_HINT = ("Run `copernicusmarine login` (free account) and check "
 
 def _open_dataset(marine, dataset_id, *, remediation=_LOGIN_HINT):
     """Open a Copernicus Marine dataset, wrapping the toolbox's assorted
-    auth/network failure modes in one typed :class:`DataFetchError`."""
+    auth/network failure modes in one typed :class:`DataFetchError`: a
+    :class:`~uacpy.data._http.ServiceUnreachableError` when the service was
+    not reached (:func:`~uacpy.data._http.is_transport_failure`), which a
+    source chain tells from an open the service answered and refused (a
+    login, a dataset id)."""
     try:
         return marine.open_dataset(dataset_id=dataset_id)
     except Exception as exc:
-        raise DataFetchError(
+        kind = (ServiceUnreachableError if is_transport_failure(exc)
+                else DataFetchError)
+        raise kind(
             f"Copernicus Marine open_dataset failed: {exc}.",
             remediation=remediation,
         ) from exc

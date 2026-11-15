@@ -110,7 +110,8 @@ def test_all_oases_models_available():
         except Exception:
             pass
     if not available:
-        pytest.skip("No OASES models compiled")
+        from uacpy.tests.conftest import skip_missing_binary
+        skip_missing_binary('oast', 'oasn2_bin', 'oasr', 'oasp')
     assert len(available) > 0, "At least one OASES model should be available"
 
 
@@ -464,8 +465,10 @@ class TestOasesForwardsItsOwnStdoutWarnings:
         """cs/cp = 1650/1800 gives (cs/cp)^2 = 0.840, above the 0.75 the
         binary refuses to call physical."""
         field, said = self._run(self._env(1650.0))
-        assert len(said) == 1
-        assert 'UNPHYSICAL SPEED RATIO' in said[0]
+        # That ratio trips the binary's attenuation check as well: two kinds
+        # of line, each relayed as its own warning.
+        assert len(said) == 2
+        assert sum('UNPHYSICAL SPEED RATIO' in line for line in said) == 1
         assert np.isfinite(np.asarray(field.dB)).all(), (
             "the run must still return a field — this warning is the only "
             "sign anything was wrong, so a failed run would not test it")
@@ -499,7 +502,8 @@ class TestOasesForwardsItsOwnStdoutWarnings:
         assert not caught
 
     def test_a_warning_line_in_the_same_stream_is_forwarded(self):
-        """...and one that does is, deduplicated."""
+        """...and one that does is: counted each time it is written, quoted
+        once."""
         model = OAST(verbose=False)
         import types
         stream = types.SimpleNamespace(stdout=(
@@ -508,7 +512,8 @@ class TestOasesForwardsItsOwnStdoutWarnings:
             " >>> WARNING: ARRAY OVERFLOW IN RINTPL, ARG=  2.0\n"))
         with pytest.warns(UserWarning, match='ARRAY OVERFLOW') as caught:
             model._warn_on_stdout_warnings(stream)
-        assert 'reported 1 non-fatal' in str(caught[0].message)
+        assert 'reported 2 non-fatal' in str(caught[0].message)
+        assert str(caught[0].message).count('ARRAY OVERFLOW') == 1
 
 
 def _quiet_run(call, *args, **kwargs):

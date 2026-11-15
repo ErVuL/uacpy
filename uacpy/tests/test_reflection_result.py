@@ -251,6 +251,7 @@ class TestReflectionEvalInterpolatesPhaseAsAtDoesAndSaysSo:
             in (3.0, -3.0)
         assert float(np.ravel(rc.at(angle_deg=25.0).phase)[0]) in (3.0, -3.0)
 
+    @pytest.mark.style
     def test_eval_documents_the_precondition_and_cites_the_toolbox_line(self):
         doc = ' '.join(ReflectionCoefficient.eval.__doc__.split())
         assert 'unwrapped' in doc

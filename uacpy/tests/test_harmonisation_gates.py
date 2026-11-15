@@ -14,6 +14,8 @@ import re
 import warnings
 from pathlib import Path
 
+import pytest
+
 import uacpy
 from uacpy.core import constants
 
@@ -794,7 +796,6 @@ _SENTENCE_TAILS = frozenset({
     'core/_validate.py _nyquist_check: ...{}: {} ({} Hz) is {} {}',
     'core/_validate.py _nyquist_check: ...{}: {} {} Hz are {} {}',
     'core/_validate.py require_finite_signal: ...umpy holds as dtype=object. {}',
-    'core/_validate.py require_positive_finite_scalar: ...e > 0{} and finite (got {}).{}',
     'core/_validate.py require_real_scalar: ...{} must be {}{} (got {}).{}',
     'core/_validate.py require_real_signal: ... be real (got complex input){}',
     'core/boundary.py _delegate_write: ...{}.{} = {}: {}',
@@ -852,6 +853,7 @@ def _unstopped_messages():
     return out
 
 
+@pytest.mark.style
 def test_the_stop_rule_reads_only_the_message_argument():
     """The rule reads the message an error is built from, never another
     argument: a composed error's feature name and a ModelExecutionError's
@@ -872,6 +874,7 @@ def test_the_stop_rule_reads_only_the_message_argument():
                      'm.py k: ...no stop here'}, found
 
 
+@pytest.mark.style
 def test_every_refusal_ends_with_a_stop():
     """A literal refusal message ends as a sentence does; a message whose last
     character is an interpolation has no stop."""

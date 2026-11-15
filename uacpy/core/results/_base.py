@@ -6,13 +6,15 @@ from __future__ import annotations
 import contextvars
 from enum import Enum
 import operator
+from pathlib import Path
 import warnings
 from types import MappingProxyType
 
 import numpy as np
 from typing import Optional, Dict, Any, Mapping, Tuple, Union
 
-from uacpy.core.exceptions import ConfigurationError, FallbackWarning
+from uacpy.core.exceptions import (ConfigurationError, FallbackWarning,
+                                   FileFormatError, MissingFileError)
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core._plotting import plotter
 from uacpy.core._carrier import DeepCopyMixin
@@ -24,7 +26,8 @@ from uacpy.core._export import (ACDD_ATTRS, ACDD_CONVENTION,
                                 acdd_attrs, checked_global_attrs,
                                 decode_attrs, take_global_attrs,
                                 write_netcdf_groups, _from_json, _to_json,
-                                encode_attrs, saved_class_path)
+                                encode_attrs, read_archive, saved_class_path,
+                                write_archive)
 from uacpy.core._provenance import coerce_data_sources, dedupe_records
 from uacpy.core._validate import checked_location, checked_transect
 from uacpy.core.geo import parse_date
@@ -89,6 +92,64 @@ _SAID_COMPONENTS_LEFT_OUT: set = set()
 #: warn that one xarray object leaves them out.
 _WRITING_GROUPS = contextvars.ContextVar('uacpy_writing_netcdf_groups',
                                          default=False)
+
+#: Set while :meth:`Result.save` gathers ``to_dict`` for an archive: the
+#: engine record does not travel through a file, so
+#: :meth:`Result._identity_dict` writes the engine as its id, as
+#: :meth:`Result._identity_attrs` does for NetCDF.
+_SAVING_AN_ARCHIVE = contextvars.ContextVar('uacpy_saving_an_archive',
+                                            default=False)
+
+#: The file formats :meth:`Result.save` writes and :func:`load` reads, by
+#: the suffix that names each.
+_SAVE_SUFFIXES = ('.npz', '.nc')
+
+
+def _named_by_a_file(klass) -> bool:
+    """Whether a file can name ``klass``: :func:`load` and
+    :meth:`Result.from_netcdf` rebuild the result classes
+    :func:`~uacpy.core._export._resolve_class` finds, uacpy's own."""
+    try:
+        return _resolve_class(saved_class_path(klass), Result) is klass
+    except ConfigurationError:
+        return False
+
+
+def _refuse_a_class_no_file_names(result, who: str) -> None:
+    """Refuse to save ``result`` when it, one of its components or one of
+    its slabs is of a class no file can name (a subclass defined outside
+    uacpy): the file would be written and then refused by every reader."""
+    parts = [result]
+    while parts:
+        part = parts.pop()
+        klass = type(part)
+        if not _named_by_a_file(klass):
+            base = next(k for k in klass.__mro__ if _named_by_a_file(k))
+            raise ConfigurationError(
+                f"{who}: {klass.__name__} ({klass.__module__}) is not a "
+                f"result class of uacpy, and a file names the class that "
+                f"reads it back: nothing could load what this would write.",
+                remediation=f"Save the {base.__name__} it extends — "
+                            f"{base.__name__}.from_dict(x.to_dict()).save("
+                            f"path), for a subclass that adds nothing to "
+                            f"to_dict — or keep to_dict() and rebuild your "
+                            f"class from it.")
+        parts.extend(part.components.values())
+        parts.extend(getattr(part, 'slabs', ()))
+
+
+def _save_format(path: Path, who: str) -> str:
+    """The suffix of ``path`` when it names a format of
+    :data:`_SAVE_SUFFIXES`; any other is refused naming ``who``."""
+    suffix = path.suffix.lower()
+    if suffix not in _SAVE_SUFFIXES:
+        raise ConfigurationError(
+            f"{who}: {str(path)!r} ends in {suffix!r}, and the suffix names "
+            f"the file format: '.npz' or '.nc'.",
+            remediation="Name the file '<name>.npz' (a NumPy archive, "
+                        "which needs no optional package) or '<name>.nc' "
+                        "(NetCDF: pip install 'uacpy[xarray]').")
+    return suffix
 
 
 class PhaseReference(str, Enum):
@@ -925,7 +986,8 @@ class Result(DeepCopyMixin, Exportable):
         fills it from ``str(member)``, so a member would be stored as
         ``'PhaseReference.'``. The components, when there are any, are
         nested under ``'components'``, each its own ``to_dict`` under its
-        public class path."""
+        public class path. For the archive :meth:`save` writes, the engine
+        is its id (``model_source_id``) and ``model_source`` is ``None``."""
         out = {
             'model': self.model,
             'backend': self.backend,
@@ -934,8 +996,11 @@ class Result(DeepCopyMixin, Exportable):
                             else self.frequencies.copy()),
             'phase_reference': (None if self.phase_reference is None
                                 else PhaseReference(self.phase_reference).value),
-            'model_source': self.model_source,
-            'model_source_id': getattr(self, '_model_source_id', None),
+            **({'model_source': None,
+                'model_source_id': self.model_source_id}
+               if _SAVING_AN_ARCHIVE.get() else
+               {'model_source': self.model_source,
+                'model_source_id': getattr(self, '_model_source_id', None)}),
             'run_mode': (None if self.run_mode is None
                          else str(getattr(self.run_mode, 'value',
                                           self.run_mode))),
@@ -956,6 +1021,79 @@ class Result(DeepCopyMixin, Exportable):
                        **component.to_dict()}
                 for name, component in self.components.items()}
         return out
+
+    def save(self, path) -> Path:
+        """Write this result to one file at ``path``, which
+        :func:`uacpy.load` reads back as a result of this class.
+
+        The suffix of ``path`` names the format:
+
+        ``.npz``
+            A NumPy archive of what :meth:`to_dict` holds: each array a
+            member of the archive, with its dtype and shape, and
+            everything else (the identity, the metadata, the run settings,
+            the components) one JSON record. It needs no optional package
+            and holds no pickle. What it holds reads back as the same type
+            with the same dtype and value — a numpy scalar, a tuple, a
+            date, a carrier kept in ``metadata`` — and a value it could
+            not give back so is refused here, naming where it sits: a
+            dict key that is not text, a masked array, an array of Python
+            objects, an object of your own. The one substitution is the
+            engine's catalogue record (:attr:`model_source`), which is not
+            data: the file keeps its id, as a NetCDF file does.
+        ``.nc``
+            NetCDF, as :meth:`to_netcdf` writes it: the labelled file other
+            tools open. Needs ``pip install 'uacpy[xarray]'``. Its
+            attributes hold less than an archive does: a ``metadata``
+            entry no attribute holds (a nested dict, an array of more than
+            one dimension) is left out with a warning.
+
+        Parameters
+        ----------
+        path : str or path-like
+            The file to write (replaced if it exists), ending in ``.npz``
+            or ``.nc``. An archive replaces the file there once it is
+            wholly written, keeping that file's permissions, and is
+            written to the target of a symbolic link.
+
+        Returns
+        -------
+        pathlib.Path
+            ``path``.
+
+        Raises
+        ------
+        ConfigurationError
+            Another suffix; a value an ``.npz`` file cannot give back as
+            it is, in which case nothing is written and a file already at
+            ``path`` is left as it was; an ``.npz`` path that names a
+            write-protected file; a result, a component or a slab of a
+            class defined outside uacpy, which no file can name; ``.nc``
+            without the ``xarray`` extra.
+
+        Examples
+        --------
+        The file is written beside the script, so the lines are shown
+        and not run here::
+
+            result.save('tl_200Hz.npz')
+            result = uacpy.load('tl_200Hz.npz')
+        """
+        who = f"{type(self).__name__}.save"
+        path = Path(path)
+        suffix = _save_format(path, who)
+        _refuse_a_class_no_file_names(self, who)
+        if suffix == '.nc':
+            self.to_netcdf(path)
+            return path
+        token = _SAVING_AN_ARCHIVE.set(True)
+        try:
+            saved = {'__class__': saved_class_path(type(self)),
+                     **self.to_dict()}
+        finally:
+            _SAVING_AN_ARCHIVE.reset(token)
+        write_archive(saved, path, who)
+        return path
 
     #: The identity block :meth:`_identity_dict` writes, which every
     #: result's ``to_dict`` carries and its ``from_dict`` therefore requires.
@@ -1568,3 +1706,71 @@ class Result(DeepCopyMixin, Exportable):
                 'description': description,
             }
         return out
+
+
+def load(path) -> Result:
+    """The result :meth:`Result.save` wrote to ``path``, of the class that
+    saved it (a :class:`Field`, an ``Arrivals``, a ``ResultStack`` ...),
+    its components included.
+
+    The suffix names the format, as it did for ``save``: an ``.npz`` archive
+    is read with no optional package and without unpickling anything, and
+    an ``.nc`` file by :meth:`Result.from_netcdf` (``pip install
+    'uacpy[xarray]'``). Either way the file names the class to rebuild, and
+    only a result class of uacpy is accepted: no module is imported, and no
+    code run, on the file's word.
+
+    Parameters
+    ----------
+    path : str or path-like
+        The file ``save`` wrote, ending in ``.npz`` or ``.nc``.
+
+    Returns
+    -------
+    Result
+        The result, equal to the one saved. Its engine is named by
+        :attr:`Result.model_source_id`; the engine's catalogue record
+        (``model_source``) does not travel through a file.
+
+    Raises
+    ------
+    ConfigurationError
+        Another suffix; a file naming a class that is not a uacpy result;
+        ``.nc`` without the ``xarray`` extra.
+    MissingFileError
+        ``path`` names no file.
+    FileFormatError
+        An ``.npz`` file that is not an archive ``save`` wrote (one
+        ``np.savez(path, **x.to_dict())`` wrote is read by its class's
+        ``from_dict``), or one that is damaged or holds a pickle.
+
+    Examples
+    --------
+    The file is the one ``save`` left beside the script, so the lines are
+    shown and not run here::
+
+        result.save('tl_200Hz.npz')
+        result = uacpy.load('tl_200Hz.npz')
+    """
+    who = 'uacpy.load'
+    path = Path(path)
+    suffix = _save_format(path, who)
+    if not path.is_file():
+        raise MissingFileError(
+            f"{who}: no file at {str(path)!r}.",
+            remediation="Pass the path result.save(path) returned.")
+    if suffix == '.nc':
+        return Result.from_netcdf(path)
+    saved = read_archive(path, who)
+    klass = _resolve_class(saved.pop('__class__'), Result)
+    # The record is a file's data: an entry of the wrong kind (text where
+    # an array belongs, a number where a mapping does) fails in from_dict
+    # as any of these.
+    try:
+        return klass.from_dict(saved)
+    except (TypeError, ValueError, KeyError, IndexError,
+            AttributeError) as error:
+        raise FileFormatError(
+            f"{who}: {str(path)!r} holds a record {klass.__name__}.from_dict "
+            f"cannot rebuild; the file is damaged "
+            f"({type(error).__name__}: {error}).") from error

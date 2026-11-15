@@ -51,8 +51,8 @@ import numpy as np
 from uacpy._log import _log_enabled, log_message
 from uacpy.core.environment import Environment
 from uacpy.core.exceptions import (
-    ConfigurationError, ExecutableNotFoundError, FallbackWarning,
-    ProvenanceWarning, UnsupportedFeatureError,
+    ConfigurationError, FallbackWarning, ProvenanceWarning,
+    UnsupportedFeatureError,
 )
 from uacpy.core.receiver import Receiver
 from uacpy.core.results import (
@@ -93,7 +93,8 @@ from uacpy.models._introspect import (
     _collect_init_params, model_copy, model_repr,
 )
 from uacpy.models._launch import (
-    BinarySearch, LaunchContext, _is_runnable, run_subprocess,
+    BinarySearch, LaunchContext, _is_runnable, executable_not_found,
+    run_subprocess,
 )
 from uacpy.models._notices import (
     _INSIDE_RUN, _WARNED_MODEL_PROVENANCE, _warn_if_volume_absorption_is_missing,
@@ -679,10 +680,11 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
     def copy(self, **overrides) -> Self:
         """Return a new instance with the same configuration plus ``overrides``.
 
-        Model configuration is constructor-only by design, which means
-        every parameter sweep boils down to "instantiate the model again
-        with one knob changed." This helper does that without forcing
-        the caller to re-type every other argument::
+        A model's knobs are its constructor arguments, so a parameter
+        sweep boils down to "instantiate the model again with one knob
+        changed." This helper does that without forcing the caller to
+        re-type every other argument, and leaves this instance as it is
+        (reassigning a knob, ``model.dr = 1.0``, changes this one)::
 
             base = RAM(dr=2.0, dz=0.5, n_pade=8)
             for dr in (1.0, 2.0, 4.0):
@@ -735,11 +737,14 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         order: the common ``Environment`` / ``Source`` / ``Receiver``
         triple, followed by the optional ``run_mode``.
 
-        Model configuration is **constructor-only** — every model knob
-        (e.g. ``RAM(dr=2.0, dz=0.5, n_pade=8)``,
-        ``Bellhop(beam_type='B', n_beams=500)``) is set when the model
-        instance is created. To sweep parameters, instantiate one model
-        per parameter set.
+        Model configuration is the **constructor's knobs** — every model
+        knob (e.g. ``RAM(dr=2.0, dz=0.5, n_pade=8)``,
+        ``Bellhop(beam_type='B', n_beams=500)``) is a constructor argument
+        kept as an attribute of the same name, and none is a ``run()``
+        argument. A knob may be reassigned on the instance; this call
+        checks every knob again, so the new value is validated here. To
+        sweep parameters, instantiate one model per parameter set
+        (:meth:`copy`).
 
         ``run()`` accepts a fixed keyword-only set: ``frequencies``,
         ``source_waveform``, ``sample_rate``, ``output_duration``,
@@ -2493,8 +2498,9 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         exe = (self.executable.expanduser().resolve()
                if self.executable is not None else find())
         if not _is_runnable(exe):
-            raise ExecutableNotFoundError(
-                label or self.model_name, str(exe),
+            raise executable_not_found(
+                label or self.model_name, exe,
+                keyword='executable' if self.executable is not None else None,
                 reason=(None if not exe.exists() else
                         'not an executable file' if not exe.is_file() else
                         'the execute permission is not set'),

@@ -676,9 +676,12 @@ def test_pelagic_never_refetches_the_bathymetry(tmp_path, monkeypatch,
 
 def test_range_dependent_bottom(monkeypatch, stub_fetchers):
     # range_dependent_bottom=True alone resolves the 'auto' chain at every
-    # waypoint, and 'auto' is cache-first: EMODnet's local polygons answer
-    # each waypoint they cover.
+    # waypoint, and 'auto' is cache-first: on the shelf (80-120 m of water
+    # here) EMODnet's local polygons answer each waypoint they cover.
     import uacpy.data.emodnet_local as emodnet_mod
+    monkeypatch.setattr(
+        bathy_mod, '_fetch_bathy_transect_backend',
+        lambda a, b, **kw: np.array([[0.0, 80.0], [5000.0, 120.0]]))
     seabeds = iter([1650.0, 1640.0, 1630.0, 1620.0, 1610.0, 1600.0])
     monkeypatch.setattr(
         emodnet_mod, 'fetch_bottom_emodnet_local',
@@ -1221,7 +1224,9 @@ def test_a_source_option_no_fetcher_takes_is_refused_before_any_fetch(
 
 def _argo_cast_and_woa23(monkeypatch, *, woa_available=True):
     """An Argo cast to 2000 m at 1490 m/s, and a WOA23 column to 5000 m at
-    1500 m/s, each stamped with its own provenance; returns the WOA calls."""
+    1500 m/s, each stamped with its own provenance; returns the WOA calls.
+    The column is what the WOA23 backend of the SSP chain gives, the one a
+    WOA23 fetch of the same environment reads."""
     from uacpy.data.sources import SOURCES, DataProvenance
     from uacpy.core.exceptions import DataFetchError
     cast = SoundSpeedProfile(
@@ -1241,7 +1246,7 @@ def _argo_cast_and_woa23(monkeypatch, *, woa_available=True):
         return woa
 
     monkeypatch.setattr(argo, 'fetch_ssp_argo', lambda point, **kw: cast)
-    monkeypatch.setattr(env_mod, 'fetch_ssp', fake_woa)
+    monkeypatch.setattr(ssp_mod, '_fetch_ssp_backend', fake_woa)
     return calls
 
 

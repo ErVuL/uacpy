@@ -382,11 +382,14 @@ class RAM(PropagationModel):
             ``np = 8``). Every binary finds the Padé roots with a Laguerre
             iteration that stops when it does not converge
             (``ramgeo1.5.f:767-771``, ``mpiramS/src/epade.f90:296-301``);
-            at order 8 that happened on a few small ``k0·dr`` steps a pinned
-            ``dr`` marched (36.5 Hz at 0.5 m and 75 Hz at 1 m on ramgeo, a
-            36.5 Hz bin at 2 m on mpiramS, where order 6 ran), and the run
-            raises naming the order and the step; two fewer terms ran every
-            such stop measured. **[all backends]**
+            at order 8 that occasionally happens on the small ``k0·dr``
+            steps a pinned ``dr`` marches, at frequencies the last digits
+            of the build's arithmetic decide (as a measured illustration,
+            about one in six of the frequencies within 0.5 Hz of 100 Hz on
+            ramgeo at ``dr = 1`` m, ``c0 = 1700``, and other ones on a
+            build with other floating-point flags), and the run raises
+            naming the order and the step; two fewer terms ran every such
+            stop found. **[all backends]**
         n_stability : int, optional
             Number of stability terms, written as given (``0`` turns the
             constraints off). Default ``None``: 1 — Collins' guide, "We

@@ -123,6 +123,7 @@ class TestEveryRestoredNameIsPublic:
         assert doc and len(doc.splitlines()) > 3, (
             f"uacpy.io.{name} lost its docstring.")
 
+    @pytest.mark.style
     @pytest.mark.parametrize('name', THREE_D_NAMES)
     def test_the_three_d_docstring_says_it_is_retained_on_purpose(self, name):
         """The reason lives beside the code, not only in this test.

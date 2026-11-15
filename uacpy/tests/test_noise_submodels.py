@@ -483,6 +483,7 @@ def test_the_wind_pair_separates_most_near_4_khz():
     assert f[delta < 0].max() == pytest.approx(66.0, rel=0.02)
 
 
+@pytest.mark.style
 def test_the_drdc_report_is_cited_by_its_own_year():
     """The module header and the report itself say DRDC-RDDC-2022-D051, May
     2022; three sites cited it as 2018."""

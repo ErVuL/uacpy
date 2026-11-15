@@ -391,7 +391,9 @@ def test_concurrent_wind_climatology_reads_never_enter_netcdf_together(
         return ds
 
     def curl_stub(url, out, *, timeout, verbose):
-        pathlib.Path(out).write_bytes(b'not a real grid')
+        # A NetCDF classic header: the download is held to its format before
+        # the stubbed reader is handed the file.
+        pathlib.Path(out).write_bytes(b'CDF\x01' + bytes(60))
         return True
 
     monkeypatch.setattr(_http, 'curl_download', curl_stub)

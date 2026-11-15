@@ -66,6 +66,12 @@ def _hint(hint: str) -> str:
     return f" ({hint})" if hint else ""
 
 
+def _parameter(name) -> Optional[str]:
+    """``name`` when it is one identifier — an argument, knob or field a
+    caller can look up — else ``None``: the ``parameter`` of a refusal."""
+    return name if isinstance(name, str) and name.isidentifier() else None
+
+
 def _sign_hint(hint: str, sign_hint: str) -> str:
     """``hint`` with ``sign_hint`` after it: the note of a refusal of a
     negative value, whose remedy (a z-up axis read as depths) means nothing
@@ -109,7 +115,7 @@ def reject_complex(values, label: str) -> None:
         f"{label} must be real numbers; got complex value(s): {detail}.",
         remediation=f"Pass real {label}, taking .real explicitly if the "
                     f"imaginary part is a known computation artefact.",
-    )
+        code='value.complex')
 
 
 def require_finite(values, label: str, *, hint: str = "") -> None:
@@ -125,7 +131,8 @@ def require_finite(values, label: str, *, hint: str = "") -> None:
         bad = int(np.flatnonzero(~np.isfinite(flat))[0])
         raise ConfigurationError(
             f"{label} must be finite (no NaN/inf){_hint(hint)}; "
-            f"got {flat[bad]} at flat index {bad} of {flat.size} value(s)")
+            f"got {flat[bad]} at flat index {bad} of {flat.size} value(s)",
+            code='value.not_finite')
 
 
 def real_scalar_or_none(value) -> Optional[float]:
@@ -189,7 +196,8 @@ def require_whole_index(value, who: str, name: str):
     raise ConfigurationError(
         f"{who}: {name} must be a whole index (an integer); got {value!r}.",
         remediation="Pass the integer position, or read at a coordinate "
-                    "with .at(...).")
+                    "with .at(...).",
+        code='index.not_whole', parameter=_parameter(name))
 
 
 def require_whole_count(value, who: str, name: str, unit: str) -> int:
@@ -200,7 +208,8 @@ def require_whole_count(value, who: str, name: str, unit: str) -> int:
     if number is None or number < 1:
         raise ConfigurationError(
             f"{who}: {name} must be a whole number of {unit}, at least 1; "
-            f"got {value!r}.")
+            f"got {value!r}.",
+            code='count.not_whole', parameter=_parameter(name))
     return number
 
 
@@ -272,18 +281,21 @@ def _not_real_numbers(values) -> str:
 
 
 def require_real_scalar(value, label: str, *, why: str = "",
-                        hint: str = "") -> float:
+                        hint: str = "",
+                        parameter: Optional[str] = None) -> float:
     """``value`` as a ``float`` when it is one real number
     (:func:`real_scalar_or_none`), finite or not; otherwise a
     ``ConfigurationError`` "``label`` must be a number, not a bool" (or not
     complex, not text, or a scalar number) naming the value, with ``hint``
     (a unit) as :func:`require_positive` gives it. ``why``, when given,
-    follows the refusal with what to pass."""
+    follows the refusal with what to pass; ``parameter`` is the argument
+    the refusal carries as its ``parameter``."""
     number = real_scalar_or_none(value)
     if number is None:
         raise ConfigurationError(
             f"{label} must be {_not_one_real_number(value)}{_hint(hint)} "
-            f"(got {value!r}).{why}")
+            f"(got {value!r}).{why}",
+            code='value.not_a_number', parameter=parameter)
     return number
 
 
@@ -309,7 +321,8 @@ def require_real_array(values, label: str, *, hint: str = "") -> np.ndarray:
     if array is None:
         raise ConfigurationError(
             f"{label} must be real numbers{_hint(hint)}; got "
-            f"{_not_real_numbers(values)} in {values!r}.")
+            f"{_not_real_numbers(values)} in {values!r}.",
+            code='value.not_a_number')
     return array
 
 
@@ -326,7 +339,8 @@ def scalar_or_none(value, describe_bool) -> Optional[float]:
     except (TypeError, ValueError):
         zero_d_bool = False
     if zero_d_bool:
-        raise ConfigurationError(describe_bool(value))
+        raise ConfigurationError(describe_bool(value),
+                                 code='value.not_a_number')
     return real_scalar_or_none(value)
 
 
@@ -361,7 +375,8 @@ def require_positive(values, label: str, *, hint: str = "",
         raise ConfigurationError(
             f"{label} must be positive, > 0"
             f"{_sign_hint(hint, sign_hint if flat[bad] < 0 else '')}; "
-            f"got {flat[bad]} at flat index {bad} of {flat.size} value(s)")
+            f"got {flat[bad]} at flat index {bad} of {flat.size} value(s)",
+            code='value.not_positive')
 
 
 def require_frequency_bins(values, label: str, *, who: str) -> None:
@@ -381,7 +396,8 @@ def require_frequency_bins(values, label: str, *, who: str) -> None:
             f"{who} lists {unique[counts > 1].tolist()} Hz more than once; "
             f"each frequency is one result bin.",
             remediation="Pass each frequency once "
-                        "(np.unique(frequencies) keeps them sorted).")
+                        "(np.unique(frequencies) keeps them sorted).",
+            code='frequencies.duplicated')
 
 
 #: m/s below which a sound speed reads as km/s: the slowest medium a model
@@ -422,7 +438,8 @@ def require_non_negative(values, label: str, *, hint: str = "",
         raise ConfigurationError(
             f"{label} must be non-negative, >= 0"
             f"{_sign_hint(hint, sign_hint)}; "
-            f"got {flat[bad]} at flat index {bad} of {flat.size} value(s)")
+            f"got {flat[bad]} at flat index {bad} of {flat.size} value(s)",
+            code='value.negative')
 
 
 def refuse_depth_above_the_surface(depth, label: str) -> None:
@@ -451,7 +468,8 @@ def refuse_depth_above_the_surface(depth, label: str) -> None:
             f"surface); got {flat[above[0]]:g} at flat index {above[0]} of "
             f"{flat.size} value(s).",
             remediation=f"Depths are positive down, as Source, Receiver and "
-                        f"Bathymetry take them: {remedy}.")
+                        f"Bathymetry take them: {remedy}.",
+            code='depth.above_surface')
 
 
 #: dB/wavelength above which a seabed attenuation reads as another unit: ten
@@ -551,7 +569,7 @@ def require_attenuation_in_range(value, label: str) -> None:
                             "is not. To model a strongly absorbing bottom use "
                             "a reflection-coefficient table "
                             "(acoustic_type='file') instead.",
-            )
+                code='attenuation.above_ceiling')
         raise ConfigurationError(
             message,
             remediation="Real seabeds are well under 2 dB/wavelength "
@@ -559,7 +577,7 @@ def require_attenuation_in_range(value, label: str) -> None:
                         "a strongly absorbing bottom use a "
                         "reflection-coefficient table (acoustic_type='file') "
                         "instead.",
-        )
+            code='attenuation.above_ceiling')
 
 
 def require_strictly_increasing(values: np.ndarray, label: str, *,
@@ -602,7 +620,7 @@ def require_strictly_increasing(values: np.ndarray, label: str, *,
                 f"carrier makes the axis optional (a range axis of None is "
                 f"the range-independent form)."
             ),
-        )
+            code='axis.empty')
     if arr.size == 1:
         return
     diffs = np.diff(arr)
@@ -611,8 +629,8 @@ def require_strictly_increasing(values: np.ndarray, label: str, *,
         raise ConfigurationError(
             f"{label} must be strictly increasing; "
             f"got {arr[bad]} >= {arr[bad + 1]} at index {bad + 1} "
-            f"(axis length {arr.size})"
-        )
+            f"(axis length {arr.size})",
+            code='axis.not_increasing')
     if min_step > 0.0 and not np.all(diffs > min_step):
         bad = int(np.argmin(diffs))
         raise ConfigurationError(
@@ -620,8 +638,8 @@ def require_strictly_increasing(values: np.ndarray, label: str, *,
             f"got {arr[bad]} and {arr[bad + 1]} at index {bad + 1} "
             f"({float(diffs[bad]):g} {unit} apart). "
             "The solver decks print this axis at that resolution, so the "
-            "two samples collapse to one value in the file."
-        )
+            "two samples collapse to one value in the file.",
+            code='axis.step_too_small')
 
 
 def require_positive_finite_scalar(value, who: str, name: str,
@@ -644,11 +662,18 @@ def require_positive_finite_scalar(value, who: str, name: str,
     :func:`uacpy.core._validate.require_positive`, the array guard, carries
     the note on why both exist and what they must agree on.
     """
-    v = require_real_scalar(value, f"{who}: {name}", why=why)
-    if not np.isfinite(v) or v <= 0:
-        raise ConfigurationError(
-            f"{who}: {name} must be > 0{unit} and finite "
-            f"(got {value!r}).{why}")
+    v = require_real_scalar(value, f"{who}: {name}", why=why,
+                            parameter=_parameter(name))
+    # One sentence for both refusals; the code says which it is, as the
+    # array guard's two do (require_finite, then require_positive).
+    refusal = (f"{who}: {name} must be > 0{unit} and finite "
+               f"(got {value!r}).{why}")
+    if not np.isfinite(v):
+        raise ConfigurationError(refusal, code='value.not_finite',
+                                 parameter=_parameter(name))
+    if v <= 0:
+        raise ConfigurationError(refusal, code='value.not_positive',
+                                 parameter=_parameter(name))
     return v
 
 
@@ -664,7 +689,8 @@ def require_generator(rng, who: str):
             f"{who}: rng must be a numpy.random.Generator or None; got "
             f"{type(rng).__name__}.",
             remediation="Pass rng=np.random.default_rng(seed) for a "
-                        "reproducible draw.")
+                        "reproducible draw.",
+            code='rng.not_a_generator', parameter='rng')
     return rng
 
 
@@ -690,7 +716,8 @@ def refuse_non_finite_samples(rows, who, *, start=0, first_channel=0,
         f"{who}: the record holds NaN or inf, the first at {where}; a level "
         f"of a record with a missing sample is undefined.",
         remediation="Remove or fill the non-finite samples, or cut the "
-                    "record before that one.")
+                    "record before that one.",
+        code='signal.not_finite')
 
 
 def require_finite_signal(data, who: str, name: str = "data"):
@@ -720,17 +747,20 @@ def require_finite_signal(data, who: str, name: str = "data"):
                   else "Pass a numeric array.")
         raise ConfigurationError(
             f"{who}: {name} must be a numeric array; got {what}, which numpy "
-            f"holds as dtype=object. {bridge}")
+            f"holds as dtype=object. {bridge}",
+            code='signal.not_an_array', parameter=_parameter(name))
     if arr.size == 0:
         raise ConfigurationError(
-            f"{who}: {name} is empty; provide a non-empty signal.")
+            f"{who}: {name} is empty; provide a non-empty signal.",
+            code='signal.empty', parameter=_parameter(name))
     if not np.all(np.isfinite(arr)):
         raise ConfigurationError(
             f"{who}: {name} contains NaN or Inf, which would silently "
             "contaminate the estimate; clean the signal first. Got "
             f"{int(np.count_nonzero(~np.isfinite(arr)))} non-finite value(s) "
             f"of {arr.size}, first at flat index "
-            f"{int(np.argmax(~np.isfinite(arr)))}.")
+            f"{int(np.argmax(~np.isfinite(arr)))}.",
+            code='signal.not_finite', parameter=_parameter(name))
     return arr
 
 
@@ -751,12 +781,14 @@ def require_real_signal(data, who: str, *, ndim: int = 1,
     if np.iscomplexobj(arr):
         raise ConfigurationError(
             f"{who}: {name} must be real (got complex input){why}",
-            remediation=remediation)
+            remediation=remediation,
+            code='signal.complex', parameter=_parameter(name))
     x = arr.astype(float)
     if x.ndim != ndim:
         raise ConfigurationError(
             f"{who}: {name} must be {ndim}-D{shape_hint}; "
-            f"got shape {x.shape}.")
+            f"got shape {x.shape}.",
+            code='signal.wrong_dimension', parameter=_parameter(name))
     require_finite_signal(x, who, name)
     return x
 
@@ -778,11 +810,13 @@ def normalize_axis(data, axis, who: str) -> int:
         requested = int(axis)
     except (TypeError, ValueError) as exc:
         raise ConfigurationError(
-            f"{who}: axis must be an integer; got {axis!r}.") from exc
+            f"{who}: axis must be an integer; got {axis!r}.",
+            code='array_axis.not_an_integer', parameter='axis') from exc
     if not -data.ndim <= requested < data.ndim:
         raise ConfigurationError(
             f"{who}: axis={requested} is not an axis of an array with "
-            f"shape {data.shape}.")
+            f"shape {data.shape}.",
+            code='array_axis.out_of_range', parameter='axis')
     return requested % data.ndim
 
 
@@ -802,10 +836,12 @@ def _nyquist_check(frequency, sample_rate, who, what, consequence,
             f"{consequence}.")
     if f.ndim == 0:
         raise ConfigurationError(
-            f"{who}: {what} ({float(f):g} Hz) is {relation} {tail}")
+            f"{who}: {what} ({float(f):g} Hz) is {relation} {tail}",
+            code='frequency.above_nyquist')
     offenders = np.unique(f[bad])
     raise ConfigurationError(
-        f"{who}: {what} {offenders} Hz are {relation} {tail}")
+        f"{who}: {what} {offenders} Hz are {relation} {tail}",
+        code='frequency.above_nyquist')
 
 
 def require_below_nyquist(frequency, sample_rate, who, what, consequence):
@@ -873,7 +909,8 @@ def checked_transect(value, owner: str):
     except (TypeError, ValueError):
         raise ConfigurationError(
             f"{owner}: transect must be a ((lat, lon) start, "
-            f"(lat, lon) end) pair; got {value!r}.")
+            f"(lat, lon) end) pair; got {value!r}.",
+            code='transect.not_a_pair', parameter='transect')
     return (as_coordinate(start, label=f"{owner}: transect start"),
             as_coordinate(end, label=f"{owner}: transect end"))
 
@@ -988,7 +1025,8 @@ def canonical_choice(value, choices, who: str, name: str) -> str:
     except KeyError:
         raise ConfigurationError(
             f"{who}: unknown {name} {value!r}.",
-            remediation=f"Use one of {tuple(choices)} (in any case).") from None
+            remediation=f"Use one of {tuple(choices)} (in any case).",
+            code='choice.unknown', parameter=_parameter(name)) from None
 
 
 def refuse_two_columns(value, *, who: str, name: str, columns: str,
@@ -1023,7 +1061,8 @@ def refuse_two_columns(value, *, who: str, name: str, columns: str,
             remediation=remediation + (
                 f" Two 1-D arrays, or a tuple of two lists, are read as "
                 f"columns at any length; write two ({pair}) pairs as "
-                f"[({pair}), ({pair})]." if two_columns else ""))
+                f"[({pair}), ({pair})]." if two_columns else ""),
+            code='table.two_columns', parameter=_parameter(name))
 
 
 def water_pairs(value, *, name: str, who: str):
@@ -1041,7 +1080,8 @@ def water_pairs(value, *, name: str, who: str):
             f"{who}: {name} pairs have shape {table.shape}; (depth, value) "
             f"pairs have shape (M, 2), M >= 1.",
             remediation="Pass [(depth, value), ...], or "
-                        "np.column_stack([depths, values]).")
+                        "np.column_stack([depths, values]).",
+            code='water_profile.wrong_shape', parameter=_parameter(name))
     require_finite(table, f"{who}: {name} pairs")
     depths = table[:, 0]
     if np.any(depths < 0):
@@ -1049,7 +1089,8 @@ def water_pairs(value, *, name: str, who: str):
             f"{who}: the depths of the {name} pairs must be non-negative (m, "
             f"positive down); got {depths.tolist()}.",
             remediation="Give each pair as (depth in metres below the "
-                        "surface, value).")
+                        "surface, value).",
+            code='water_profile.negative_depth', parameter=_parameter(name))
     require_strictly_increasing(depths, f"{who}: the depths of the {name} "
                                 f"pairs")
     return WaterProfile(depths, table[:, 1])
@@ -1073,6 +1114,7 @@ def water_shape(value, *, name: str, who: str) -> tuple:
             f"(depth, value) pairs.",
             remediation="Give every pair two entries, (depth, value), or "
                         "build them with np.column_stack([depths, values]).",
+            code='water_property.ragged', parameter=_parameter(name),
         ) from exc
     if (not isinstance(value, WaterProfile)
             and real_array_or_none(value) is None):
@@ -1080,7 +1122,8 @@ def water_shape(value, *, name: str, who: str) -> tuple:
             f"{who}: {name} must be real numbers; got "
             f"{_not_real_numbers(value)} in {value!r}.",
             remediation=f"Pass {name} as a number, one per point, or "
-                        f"(depth, value) pairs.")
+                        f"(depth, value) pairs.",
+            code='value.not_a_number', parameter=_parameter(name))
     return shape
 
 
@@ -1140,14 +1183,16 @@ def water_property(value, at, *, name: str, who: str,
             f"broadcast against the {at_name}.",
             remediation=f"Pass {grid}, np.column_stack([depths, values]) "
                         f"pairs for a profile, or a single value for "
-                        f"constant water.")
+                        f"constant water.",
+            code='water_property.wrong_shape', parameter=_parameter(name))
     if at is None or at_name != 'depth':
         raise ConfigurationError(
             f"{who}: {name} is a profile on depths of its own{desc}, which "
             f"is interpolated onto the depth evaluated; pass depth=.",
             remediation=(f"Pass depth= (m); an array of {name} values of "
                          f"the coordinate's shape is read point by point "
-                         f"instead."))
+                         f"instead."),
+            code='water_property.needs_depth', parameter=_parameter(name))
     if not isinstance(profile, WaterProfile):
         profile = water_pairs(profile, name=name, who=who)
     return profile(at)
@@ -1169,7 +1214,9 @@ def water_point_values(*, who: str, **values) -> dict:
                 f"{who}: {name} is a profile on depths, and {who} has no "
                 f"depth to evaluate it at.",
                 remediation=f"Pass the {name} values at the water points, "
-                            f"or a single value.")
+                            f"or a single value.",
+                code='water_property.profile_without_depth',
+                parameter=_parameter(name))
         shapes[name] = water_shape(value, name=name, who=who)
     arrays = {name: shape for name, shape in shapes.items() if shape != ()}
     if len(set(arrays.values())) > 1:
@@ -1179,6 +1226,7 @@ def water_point_values(*, who: str, **values) -> dict:
             f"array holds one value per water point, and arrays are never "
             f"broadcast against each other.",
             remediation="Pass the arrays at one shape, or a single value for "
-                        "a property that is the same at every point.")
+                        "a property that is the same at every point.",
+            code='water_property.shapes_differ')
     return {name: np.asarray(value, dtype=float)
             for name, value in values.items()}

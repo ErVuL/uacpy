@@ -14,20 +14,13 @@ What these catch that the rest of the suite does not: a renamed page leaving a
 dead cross-reference, and the wreckage of an interrupted or twice-applied edit
 — duplicated blocks, unbalanced fences, code samples that fail to parse.
 
-The second half of this module gates ``DOCUMENTATION.md`` against the *code*:
-the §7 capability matrix is parsed and compared against each model's
-``ModelSpec`` / ``_supports_*`` flags, and every §18 parameter-reference
-default is compared against the live constructor / ``run()`` signature via
-``inspect.signature``. Parsing is structural (tables found by heading, cells
-read by column name, mode names and yes/no tokens extracted — never exact
-prose), so wording polish does not break it; renaming a model, dropping a
-column, or drifting a default does.
-
-Three further gates hold the doc tree to its own promises: the §17 examples
-index must list exactly the ``uacpy/examples/example_NN_*.py`` scripts on
-disk, the ``models/README.md`` run-mode matrix must agree with every model's
-``ModelSpec.modes``, and each model page's worked-example code must be
-verbatim figure-script code (the pages claim "the code below is that code").
+The second half of this module holds the pages to the *code*. The cells
+that state a fact of the code — the capability and run-mode matrices, the
+Default column of every parameter table, the examples index — are written
+by ``docs/generate_tables.py`` between ``generated`` markers, and one test
+here runs its check. Each model page's worked-example code must be verbatim
+figure-script code (the pages claim "the code below is that code"), and the
+samples of every page must name what the package has.
 """
 
 from __future__ import annotations
@@ -224,382 +217,94 @@ def _documentation_text() -> str:
 
 
 def _model_classes() -> dict:
-    """The models the DOCUMENTATION.md tables describe, by name.
-
-    Read from the engine registry. The gates below compare the documented
-    rows against *this* set, so a hand-written list here would let a
-    newly-added wrapper ship with no matrix row and a green suite — it would
-    simply never enter the comparison."""
+    """The registered engine classes, by name."""
     from uacpy.models._registry import engine_classes
     return {cls.__name__: cls for cls in engine_classes().values()}
 
 
-# ── structural markdown-table extraction ──────────────────────────────────
+# ── the generated regions ─────────────────────────────────────────────────
+#
+# The cells that state a fact of the code — the capability and run-mode
+# matrices, the Default column of every parameter table, the examples index —
+# sit between ``generated`` markers and are written by
+# ``docs/generate_tables.py``; ``test_docs_generated_tables.py`` tests the
+# generator itself.
 
 
-def _split_row(row: str) -> list:
-    """Cells of one ``| a | b |`` line, splitting on *unescaped* pipes only
-    (Meaning cells legitimately carry ``\\|`` inside math like ``\\|RG\\|``)."""
-    cells = [c.strip() for c in re.split(r"(?<!\\)\|", row)]
-    if cells and cells[0] == "":
-        cells = cells[1:]
-    if cells and cells[-1] == "":
-        cells = cells[:-1]
-    return cells
+def _region_specs(path: Path) -> list:
+    """The ``KIND [ARGUMENTS]`` of each generated region of a page."""
+    return _load("generate_tables").region_specs(
+        path.read_text(encoding="utf-8"))
 
 
-def _iter_heading_tables(text: str, level: str = "###"):
-    """Yield ``(heading, header_cells, row_cells)`` for the first table under
-    each ``level`` heading. Fenced code blocks are ignored, so a ``#``-comment
-    inside an example can never masquerade as a heading."""
-    lines = text.splitlines()
-    heading = None
-    table: list = []
-    in_fence = False
+#: The header of a table that states constructor defaults.
+_DEFAULTS_HEADER = re.compile(
+    r"^\| *(?:Name|Knob|Parameter|Argument) *\|.*\bDefault\b", re.I)
 
-    def emit():
-        if heading is not None and len(table) >= 2:
-            return (heading, _split_row(table[0]),
-                    [_split_row(r) for r in table[2:]])
-        return None
-
-    for line in lines:
-        if line.lstrip().startswith("```"):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
-        if re.match(rf"{re.escape(level)} ", line):
-            out = emit()
-            if out:
-                yield out
-            heading, table = line[len(level) + 1:].strip(), []
-            continue
-        if heading is None:
-            continue
-        if line.lstrip().startswith("|"):
-            table.append(line.strip())
-        elif table:
-            # first non-table line after the table: the section's table is done
-            out = emit()
-            if out:
-                yield out
-            heading = None
-            table = []
-    out = emit()
-    if out:
-        yield out
+#: The pages under ``docs/models/`` that document no one engine: the index
+#: and the benchmark page.
+_MODEL_PAGES_WITHOUT_AN_ENGINE = {"README.md", "validation.md"}
 
 
-def _column(header: list, keyword: str) -> int:
-    for i, cell in enumerate(header):
-        if keyword in cell.lower():
-            return i
-    pytest.fail(
-        f"DOCUMENTATION.md table header {header} lost its {keyword!r} column "
-        f"— the structural contract this test parses by has changed."
-    )
+@requires_docs
+def test_the_generated_regions_say_what_the_code_says(capsys) -> None:
+    """``python docs/generate_tables.py --check`` passes: every generated
+    region states the run modes, capability flags, defaults and example
+    scripts the code has, and none names an engine, a parameter or a script
+    the code lacks."""
+    status = _load("generate_tables").main(["--check"])
+    assert status == 0, (
+        "generated documentation regions are stale or need a decision; run "
+        "`python docs/generate_tables.py`:\n" + capsys.readouterr().out)
 
 
-# ── §7 capability matrix ──────────────────────────────────────────────────
+@requires_docs
+def test_every_table_of_code_facts_is_a_generated_region() -> None:
+    """The check holds only what is marked, so the marks are held here:
+    ``DOCUMENTATION.md`` carries the capability table, the examples index and
+    its count, the engines', ``run`` and Source/Receiver tables and one
+    complete table per registered engine; ``docs/models/README.md`` the two
+    matrices; every engine page states its engines' defaults in regions; and
+    no table of defaults on those pages stands outside one."""
+    from uacpy.models._registry import ENGINES
+    engines = {entry.class_name for entry in ENGINES.values()}
 
+    reference = _region_specs(DOCUMENTATION_MD)
+    wanted = {"capabilities", "examples", "example-count",
+              "defaults engines complete", "defaults run complete",
+              "defaults Source Receiver"}
+    wanted |= {f"defaults {name} complete" for name in engines}
+    assert wanted <= set(reference), sorted(wanted - set(reference))
 
-def _capability_matrix():
-    """(header, rows) of the ``### Capability matrix`` table."""
-    for heading, header, rows in _iter_heading_tables(_documentation_text()):
-        if "capability matrix" in heading.lower():
-            return header, rows
-    pytest.fail("DOCUMENTATION.md has no 'Capability matrix' section")
+    index = DOCS_DIR / "models" / "README.md"
+    assert {"features", "run-modes"} <= set(_region_specs(index))
 
+    documented = set()
+    pages = [p for p in sorted((DOCS_DIR / "models").glob("*.md"))
+             if p.name not in _MODEL_PAGES_WITHOUT_AN_ENGINE]
+    for page in pages:
+        targets = {target for spec in _region_specs(page)
+                   if spec.startswith("defaults ")
+                   for target in spec.split()[1:]}
+        assert targets, f"{page.name} states no defaults in a region"
+        documented |= targets
+    assert documented == engines, (
+        f"engines with no defaults region on a model page: "
+        f"{sorted(engines - documented)}; regions naming no engine: "
+        f"{sorted(documented - engines)} (docs/DEV.md section 3, step 7)")
 
-def _matrix_model_name(cell: str) -> str:
-    return re.sub(r"[*`]", "", cell).strip()
+    unmarked = []
+    for page in [DOCUMENTATION_MD, *pages]:
+        above = ""                      # the last non-blank line read
+        for i, line in enumerate(
+                page.read_text(encoding="utf-8").splitlines(), 1):
+            if (_DEFAULTS_HEADER.match(line)
+                    and not above.startswith("<!-- generated: ")):
+                unmarked.append(f"{page.name}:{i}")
+            above = line if line.strip() else above
+    assert not unmarked, (
+        f"table(s) of defaults outside a generated region: {unmarked}")
 
-
-def _documented_modes(cell: str) -> set:
-    """RunMode names a matrix cell claims: literal enum-name tokens, plus the
-    ``TL (coh/incoh/semicoh)`` shorthand."""
-    from uacpy.models import RunMode
-    out = {m.name for m in RunMode if re.search(rf"\b{m.name}\b", cell)}
-    low = cell.lower()
-    if re.search(r"\bTL\b", cell) and "coh" in low:
-        if re.search(r"(?<!in)(?<!semi)coh", low):
-            out.add("COHERENT_TL")
-        if "incoh" in low:
-            out.add("INCOHERENT_TL")
-        if "semicoh" in low:
-            out.add("SEMICOHERENT_TL")
-    return out
-
-
-def _yes_no(cell: str):
-    """True/False for a plain yes/no cell; None for a qualified cell like
-    ``(multi-freq sweep)`` — those carry nuance the flags cannot express, so
-    they are deliberately not compared."""
-    c = cell.strip().lower()
-    if c.startswith("yes"):
-        return True
-    if c == "no" or c.startswith("no "):
-        return False
-    return None
-
-
-def test_capability_matrix_run_modes_match_model_specs() -> None:
-    """Every capability-matrix row lists exactly the ``RunMode``s the model's
-    ``ModelSpec.modes`` declares — no documented mode a model lacks, no
-    supported mode the docs hide."""
-    classes = _model_classes()
-    header, rows = _capability_matrix()
-    ci_model, ci_modes = _column(header, "model"), _column(header, "run modes")
-
-    problems = []
-    seen = set()
-    for row in rows:
-        name = _matrix_model_name(row[ci_model])
-        cls = classes.get(name)
-        if cls is None:
-            problems.append(f"{name}: matrix row has no model class")
-            continue
-        seen.add(name)
-        doc = _documented_modes(row[ci_modes])
-        spec = {m.name for m in cls.spec.modes}
-        if doc != spec:
-            problems.append(
-                f"{name}: documented modes {sorted(doc)} != spec.modes "
-                f"{sorted(spec)} (cell: {row[ci_modes]!r})"
-            )
-    missing = set(classes) - seen
-    if missing:
-        problems.append(f"models absent from the matrix: {sorted(missing)}")
-    assert not problems, "capability-matrix mode drift:\n" + "\n".join(problems)
-
-
-def test_capability_matrix_broadband_column_matches_specs() -> None:
-    """A plain yes/no in the Broadband column must agree with ``BROADBAND``
-    membership in ``spec.modes``; qualified cells (e.g. a multi-frequency
-    sweep that is not a BROADBAND run mode) are skipped by design."""
-    classes = _model_classes()
-    header, rows = _capability_matrix()
-    ci_model, ci_bb = _column(header, "model"), _column(header, "broadband")
-
-    problems = []
-    for row in rows:
-        cls = classes.get(_matrix_model_name(row[ci_model]))
-        if cls is None:
-            continue  # reported by the run-modes test
-        documented = _yes_no(row[ci_bb])
-        if documented is None:
-            continue
-        actual = any(m.name == "BROADBAND" for m in cls.spec.modes)
-        if documented != actual:
-            problems.append(
-                f"{cls.__name__}: Broadband column says {documented}, "
-                f"spec.modes says {actual}"
-            )
-    assert not problems, "Broadband-column drift:\n" + "\n".join(problems)
-
-
-@pytest.mark.requires_binary
-def test_capability_matrix_feature_flags_match_models() -> None:
-    """Range-dep./Elastic/Altimetry columns match ``supports_feature`` of
-    a default-constructed instance (instances, not the class spec, because
-    Bellhop reads ``range_dependent_ssp`` per instance off ``interp_ssp``).
-    Needs binaries: constructors
-    resolve their executable."""
-    from uacpy.core.exceptions import ExecutableNotFoundError
-
-    classes = _model_classes()
-    header, rows = _capability_matrix()
-    ci_model = _column(header, "model")
-    ci_rd = _column(header, "range")
-    ci_el = _column(header, "elastic")
-    ci_alt = _column(header, "altimetry")
-
-    problems = []
-    for row in rows:
-        name = _matrix_model_name(row[ci_model])
-        cls = classes.get(name)
-        if cls is None:
-            continue  # reported by the run-modes test
-        kwargs = {"verbose": False}
-        # OASS/OASSP refuse construction without the roughness statistics;
-        # any other constructor failure propagates as the defect it is.
-        if "correlation_length" in inspect.signature(cls).parameters:
-            kwargs["correlation_length"] = 10.0
-        try:
-            model = cls(**kwargs)
-        except ExecutableNotFoundError:
-            pytest.skip(f"{name} binary not installed")
-
-        rd_cell = row[ci_rd].lower()
-        for token, flag in (("bathy", "range_dependent_bathymetry"),
-                            ("ssp", "range_dependent_ssp"),
-                            ("bottom", "range_dependent_bottom")):
-            documented = token in rd_cell
-            actual = model.supports_feature(flag)
-            if documented != actual:
-                problems.append(
-                    f"{name}: Range-dep. cell {row[ci_rd]!r} implies "
-                    f"{flag}={documented}, instance says {actual}"
-                )
-        for ci, flag in ((ci_el, "elastic_media"), (ci_alt, "altimetry")):
-            documented = _yes_no(row[ci])
-            if documented is None:
-                continue
-            actual = model.supports_feature(flag)
-            if documented != actual:
-                problems.append(
-                    f"{name}: {flag}: documented {documented}, "
-                    f"instance says {actual}"
-                )
-    assert not problems, "feature-flag drift:\n" + "\n".join(problems)
-
-
-# ── §18 parameter reference ───────────────────────────────────────────────
-
-
-# (owner, parameter) pairs the generic default-comparison must not flag:
-#   - SPARC.timeout: the common-plumbing row itself documents the exception
-#     ("SPARC default 180.0") in its Meaning cell — prose this parser
-#     deliberately does not read.
-_KNOWN_DEFAULT_EXCEPTIONS = {
-    ("SPARC", "timeout"),
-}
-
-
-def _section_18_tables():
-    """``(heading, header, rows)`` for every table in §18."""
-    text = _documentation_text()
-    match = re.search(r"^## 18\..*$", text, re.M) or re.search(
-        r"^##.*Parameter Reference.*$", text, re.M)
-    if match is None:
-        pytest.fail("DOCUMENTATION.md has no §18 / Parameter Reference section")
-    section = text[match.end():]
-    nxt = re.search(r"^## ", section, re.M)
-    if nxt:
-        section = section[: nxt.start()]
-    return list(_iter_heading_tables(section))
-
-
-def _doc_default(cell: str):
-    """``(kind, value)`` for a Default cell: ``('literal', v)`` for a
-    backticked Python literal, ``('required', None)`` for *required*,
-    ``('opaque', None)`` for anything else (``—``, prose)."""
-    tokens = re.findall(r"`([^`]+)`", cell)
-    if not tokens:
-        return ("required" if "required" in cell.lower() else "opaque"), None
-    try:
-        return "literal", ast.literal_eval(tokens[0])
-    except (ValueError, SyntaxError):
-        try:
-            return "literal", float(tokens[0])
-        except ValueError:
-            return "opaque", None
-
-
-def _check_documented_default(owner: str, sig, param: str, cell: str) -> list:
-    """Problems for one (signature, parameter, Default-cell) triple."""
-    if (owner.split(".")[0], param) in _KNOWN_DEFAULT_EXCEPTIONS:
-        return []
-    if param not in sig.parameters:
-        return [f"{owner}: documented parameter {param!r} is not in the "
-                f"signature"]
-    actual = sig.parameters[param].default
-    kind, documented = _doc_default(cell)
-    if kind == "opaque":
-        return []
-    if kind == "required":
-        if actual is not inspect.Parameter.empty:
-            return [f"{owner}.{param}: documented *required* but the "
-                    f"signature default is {actual!r}"]
-        return []
-    if actual is inspect.Parameter.empty:
-        return [f"{owner}.{param}: documented default {documented!r} but the "
-                f"signature has no default (required)"]
-    matches = (actual == documented
-               or (isinstance(actual, tuple)
-                   and tuple(actual) == tuple(documented)))
-    if not matches:
-        return [f"{owner}.{param}: documented default {documented!r} != "
-                f"signature default {actual!r}"]
-    return []
-
-
-def _section_18_targets(heading: str, classes: dict):
-    """Signatures a §18 table documents: ``[(owner_name, signature), ...]``,
-    ``'dotted'`` for the Source/Receiver table, or None for an unmapped
-    section (ignored — new prose sections must not break the parser)."""
-    low = heading.lower()
-    if "common plumbing" in low:
-        return [(n, inspect.signature(c.__init__)) for n, c in classes.items()]
-    if "run()" in low:
-        # One template method, so one signature shared by every wrapper.
-        return [(f"{n}.run", inspect.signature(c.run))
-                for n, c in classes.items()]
-    if "source" in low and "receiver" in low:
-        return "dotted"
-    oases = re.match(r"OASES\s*[—–-]+\s*(\w+)", heading)
-    name = oases.group(1) if oases else heading.split()[0]
-    cls = classes.get(name)
-    if cls is None:
-        return None
-    return [(name, inspect.signature(cls.__init__))]
-
-
-def test_parameter_reference_defaults_match_signatures() -> None:
-    """Every backticked literal in a §18 Default column equals the live
-    default of that parameter in the documented signature, and every
-    documented parameter exists there. Opaque cells (``—``, prose) and the
-    two annotated exceptions are skipped; *required* rows must have no
-    default."""
-    classes = _model_classes()
-    tables = _section_18_tables()
-    assert tables, "§18 contains no parsable tables"
-
-    problems = []
-    checked = 0
-    for heading, header, rows in tables:
-        targets = _section_18_targets(heading, classes)
-        if targets is None:
-            continue
-        ci_param = 0
-        for key in ("param", "argument"):
-            if any(key in c.lower() for c in header):
-                ci_param = _column(header, key)
-                break
-        ci_default = _column(header, "default")
-        for row in rows:
-            if len(row) <= max(ci_param, ci_default):
-                continue
-            for param in re.findall(r"`([^`]+)`", row[ci_param]):
-                param = param.strip()
-                if targets == "dotted":
-                    if "." not in param:
-                        continue
-                    owner, attr = param.split(".", 1)
-                    cls = getattr(uacpy, owner, None)
-                    if cls is None:
-                        problems.append(f"[{heading}] {param}: uacpy has no "
-                                        f"{owner!r}")
-                        continue
-                    problems += _check_documented_default(
-                        param, inspect.signature(cls.__init__), attr,
-                        row[ci_default])
-                    checked += 1
-                else:
-                    for owner_name, sig in targets:
-                        problems += _check_documented_default(
-                            owner_name, sig, param, row[ci_default])
-                        checked += 1
-    # Structural self-check: silence here must mean "everything agreed",
-    # never "the parser matched nothing".
-    assert checked > 100, (
-        f"§18 parser only checked {checked} (owner, parameter) pairs — the "
-        f"section structure has changed and the test needs updating"
-    )
-    assert not problems, (
-        "§18 default drift:\n" + "\n".join(problems)
-    )
 
 
 def test_oasn_white_noise_level_default_is_none_sentinel() -> None:
@@ -611,287 +316,6 @@ def test_oasn_white_noise_level_default_is_none_sentinel() -> None:
     classes = _model_classes()
     sig = inspect.signature(classes["OASN"].__init__)
     assert sig.parameters["white_noise_level_dB"].default is None
-
-
-# ── §17 examples index ────────────────────────────────────────────────────
-
-EXAMPLES_DIR = Path(uacpy.__file__).resolve().parent / "examples"
-
-
-def _section_17_rows():
-    """``(number_cell, topic_cell)`` per data row of the §17 table."""
-    text = _documentation_text()
-    match = re.search(r"^## .*Examples Index.*$", text, re.M)
-    if not match:
-        pytest.fail("DOCUMENTATION.md has no §17 / Examples Index section")
-    section = text[match.end():]
-    nxt = re.search(r"^## ", section, re.M)
-    if nxt:
-        section = section[: nxt.start()]
-    rows = [_split_row(line) for line in section.splitlines()
-            if line.lstrip().startswith("|")]
-    # Header + separator lead the table; data rows have a numeric first cell.
-    return section, [(r[0], r[1]) for r in rows
-                     if len(r) >= 2 and re.fullmatch(r"\d+", r[0])]
-
-
-def test_examples_index_lists_exactly_the_scripts_on_disk() -> None:
-    """§17 has one row per ``uacpy/examples/example_NN_*.py`` and no orphan
-    rows, and its "All N runnable scripts" claim states the real count."""
-    if not EXAMPLES_DIR.is_dir():
-        pytest.skip("uacpy/examples/ is not present")
-    section, rows = _section_17_rows()
-    assert rows, "§17 contains no parsable table rows"
-
-    on_disk = {}
-    for path in sorted(EXAMPLES_DIR.glob("example_*.py")):
-        m = re.match(r"example_(\d+)_", path.name)
-        if m:
-            on_disk[int(m.group(1))] = path.name
-    assert on_disk, f"no example_NN_*.py scripts found under {EXAMPLES_DIR}"
-
-    documented = [int(num) for num, _ in rows]
-    problems = []
-    dupes = {n for n in documented if documented.count(n) > 1}
-    if dupes:
-        problems.append(f"§17 lists example number(s) more than once: "
-                        f"{sorted(dupes)}")
-    for n in sorted(set(documented) - set(on_disk)):
-        problems.append(f"§17 row {n:02d} has no matching script on disk")
-    for n in sorted(set(on_disk) - set(documented)):
-        problems.append(f"{on_disk[n]} has no §17 row")
-
-    claim = re.search(r"All (\d+) runnable scripts", section)
-    if claim and int(claim.group(1)) != len(on_disk):
-        problems.append(
-            f"§17 claims 'All {claim.group(1)} runnable scripts' but "
-            f"{len(on_disk)} example_NN_*.py scripts exist"
-        )
-    assert not problems, "§17 examples-index drift:\n" + "\n".join(problems)
-
-
-# ── models/README.md run-mode matrix ──────────────────────────────────────
-
-MODELS_README = DOCS_DIR / "models" / "README.md"
-
-
-def _readme_table(heading: str):
-    """(header, rows) of the table under the ``## <heading>`` section of
-    models/README.md: the ``Run modes`` matrix, which the page says is
-    generated from ``model.supported_modes``, or the ``Capability matrix``."""
-    if not MODELS_README.is_file():
-        pytest.skip("docs/models/README.md is not present")
-    text = MODELS_README.read_text(encoding="utf-8")
-    match = re.search(rf"^## {re.escape(heading)}\s*$", text, re.M)
-    if not match:
-        pytest.fail(f"models/README.md has no '## {heading}' section")
-    section = text[match.end():]
-    nxt = re.search(r"^## ", section, re.M)
-    if nxt:
-        section = section[: nxt.start()]
-    table = [line for line in section.splitlines()
-             if line.lstrip().startswith("|")]
-    if len(table) < 3:
-        pytest.fail(f"the '## {heading}' section has no parsable table")
-    return _split_row(table[0]), [_split_row(r) for r in table[2:]]
-
-
-def _readme_matrix_supported_modes() -> dict:
-    """Mode-name sets per README column. The OASES column documents the
-    union across its instantiable sub-models, as the page states.
-
-    Built from :func:`_model_classes`, so a wrapper added to
-    ``uacpy.models.__all__`` and left out of the README fails
-    ``test_readme_run_mode_matrix_matches_model_specs`` below rather than
-    passing unnoticed."""
-    from uacpy.models.oases import OASES
-    out = {}
-    oases_modes = set()
-    for name, cls in _model_classes().items():
-        modes = {m.name for m in cls.spec.modes}
-        if issubclass(cls, OASES):
-            oases_modes |= modes
-        else:
-            out[name] = modes
-    out["OASES"] = oases_modes
-    return out
-
-
-@requires_docs
-def test_readme_run_mode_matrix_matches_model_specs() -> None:
-    """Every ✅/✗ in the README run-mode matrix agrees with the models'
-    ``ModelSpec.modes`` (the source ``supported_modes`` is built from): a ✅
-    cell's mode(s) are all supported, a ✗ cell's are all absent — and every
-    ``RunMode`` member appears in some row, so a new mode cannot ship
-    undocumented."""
-    from uacpy.models import RunMode
-
-    header, rows = _readme_table("Run modes")
-    supported = _readme_matrix_supported_modes()
-    columns = [(_matrix_model_name(cell), i)
-               for i, cell in enumerate(header) if _matrix_model_name(cell)]
-    for name, _ in columns:
-        if name not in supported:
-            pytest.fail(f"README run-mode matrix has an unknown model "
-                        f"column {name!r}")
-    # Both directions: a column naming a model that no longer exists fails
-    # above, and a model with no column fails here. Without the second half a
-    # newly-added wrapper ships with no README row and a green suite, because
-    # it simply never enters the comparison.
-    uncolumned = sorted(set(supported) - {name for name, _ in columns})
-    if uncolumned:
-        pytest.fail(f"model(s) {uncolumned} have no column in the README "
-                    f"run-mode matrix (docs/DEV.md section 3, step 7)")
-
-    problems = []
-    covered = set()
-    for row in rows:
-        modes = {m.name for m in RunMode
-                 if re.search(rf"\b{m.name}\b", row[0])}
-        if not modes:
-            problems.append(f"row {row[0]!r} names no RunMode member")
-            continue
-        covered |= modes
-        for name, ci in columns:
-            cell = row[ci].strip()
-            if cell.startswith("✅"):
-                missing = modes - supported[name]
-                if missing:
-                    problems.append(
-                        f"{row[0]!r} × {name}: ✅ but spec lacks "
-                        f"{sorted(missing)}")
-            elif cell.startswith("✗"):
-                extra = modes & supported[name]
-                if extra:
-                    problems.append(
-                        f"{row[0]!r} × {name}: ✗ but spec supports "
-                        f"{sorted(extra)}")
-            else:
-                problems.append(f"{row[0]!r} × {name}: unreadable cell "
-                                f"{cell!r}")
-    undocumented = {m.name for m in RunMode} - covered
-    if undocumented:
-        problems.append(f"RunMode member(s) absent from the matrix: "
-                        f"{sorted(undocumented)}")
-    assert not problems, ("README run-mode matrix drift:\n"
-                          + "\n".join(problems))
-
-
-# ── models/README.md capability matrix ────────────────────────────────────
-
-#: Each row of the ``## Capability matrix`` table in models/README.md, by its
-#: label, and the capability flags it reports: a ✅ cell says the model carries
-#: one of them, a ✗ cell that it carries none.
-_README_FEATURE_FLAGS = {
-    "Range-dep. bathymetry": ("range_dependent_bathymetry",),
-    "Range-dep. SSP": ("range_dependent_ssp",),
-    "Range-dep. bottom": ("range_dependent_bottom",),
-    "Sea-surface altimetry": ("altimetry",),
-    "Layered bottom": ("layered_bottom",),
-    "Rough surface/bottom (`sigma`)": ("rough_surface", "rough_bottom"),
-    "Elastic media (shear)": ("elastic_media",),
-    "Multiple source depths": ("multi_source_depth",),
-    "Water-column absorption (`env.absorption`)": ("volume_attenuation",),
-}
-
-
-def _readme_matrix_features() -> dict:
-    """The capability flags each README column carries, as the saved engine
-    records state them for a default instance (``tests/data/engine_specs.json``,
-    held to the live engines by ``test_capability_flags.py``, so this gate
-    needs no binary). The OASES column is the union across its instantiable
-    sub-models, as the page states."""
-    import json
-    from uacpy.models._registry import ENGINES
-    from uacpy.models.oases import OASES
-    records = json.loads((Path(__file__).parent / "data" / "engine_specs.json")
-                         .read_text(encoding="utf-8"))
-    out = {"OASES": set()}
-    for key, entry in ENGINES.items():
-        carried = {name for name, on in
-                   records[key]["instance"]["features"].items() if on}
-        if issubclass(entry.load(), OASES):
-            out["OASES"] |= carried
-        else:
-            out[entry.class_name] = carried
-    return out
-
-
-def _bellhop_keeps_a_layered_bottom_through_bounce() -> bool:
-    """Whether a default Bellhop takes the BOUNCE route the README's
-    footnote 1 states, which keeps a layered bottom as given while the
-    ``layered_bottom`` flag reads False: a default instance reads
-    ``auto_bounce`` as True (unset resolves to True;
-    ``Bellhop._project_environment``; the route's tests are Bellhop's)."""
-    from uacpy.models.bellhop import Bellhop
-    return Bellhop()._auto_bounce is True
-
-
-#: The cells marked ✅ whose flag reads False because the model carries the
-#: feature by another route, which the page's footnote states, each with the
-#: check that the route still holds.
-_README_FEATURE_ROUTES = {
-    ("Layered bottom", "Bellhop"):
-        _bellhop_keeps_a_layered_bottom_through_bounce,
-}
-
-
-@requires_docs
-def test_readme_capability_matrix_matches_the_engine_records() -> None:
-    """Every ✅/✗ cell of the README capability matrix agrees with the
-    capability flags of a default instance of that model (the OASES column
-    with any of its sub-models): ✅ where the model carries one of the row's
-    flags or reaches the feature by a route ``_README_FEATURE_ROUTES`` names
-    and checks, ✗ where it carries none. Every row is one of
-    ``_README_FEATURE_FLAGS`` and every model has a column, so a new row, a
-    renamed one or a new engine fails here."""
-    header, rows = _readme_table("Capability matrix")
-    carried = _readme_matrix_features()
-    columns = [(_matrix_model_name(cell), i)
-               for i, cell in enumerate(header) if _matrix_model_name(cell)]
-    problems = [f"unknown model column {name!r}" for name, _ in columns
-                if name not in carried]
-    uncolumned = sorted(set(carried) - {name for name, _ in columns})
-    if uncolumned:
-        problems.append(f"model(s) {uncolumned} have no column "
-                        f"(docs/DEV.md section 3, step 7)")
-    labels = [row[0] for row in rows]
-    problems += [f"row {label!r} names no capability flag "
-                 f"(_README_FEATURE_FLAGS)" for label in labels
-                 if label not in _README_FEATURE_FLAGS]
-    problems += [f"row {label!r} is missing from the matrix"
-                 for label in _README_FEATURE_FLAGS if label not in labels]
-    for row in rows:
-        flags = _README_FEATURE_FLAGS.get(row[0])
-        if flags is None:
-            continue
-        for name, ci in columns:
-            if name not in carried:
-                continue
-            cell = row[ci].strip()
-            has = bool(carried[name] & set(flags))
-            route = _README_FEATURE_ROUTES.get((row[0], name))
-            if cell.startswith("✅"):
-                if has:
-                    if route is not None:
-                        problems.append(
-                            f"{row[0]!r} × {name}: the flag now reads True; "
-                            f"drop its _README_FEATURE_ROUTES entry")
-                elif route is None:
-                    problems.append(f"{row[0]!r} × {name}: ✅ but the engine "
-                                    f"carries none of {list(flags)}")
-                elif not route():
-                    problems.append(f"{row[0]!r} × {name}: ✅ by a route "
-                                    f"that no longer holds ({route.__name__})")
-            elif cell.startswith("✗"):
-                if has:
-                    problems.append(f"{row[0]!r} × {name}: ✗ but the engine "
-                                    f"carries {sorted(carried[name] & set(flags))}")
-            else:
-                problems.append(f"{row[0]!r} × {name}: unreadable cell "
-                                f"{cell!r}")
-    assert not problems, ("README capability matrix drift:\n"
-                          + "\n".join(problems))
 
 
 # ── worked example ↔ figure script containment ────────────────────────────
@@ -1093,157 +517,6 @@ def test_guide_pages_state_containment_only_when_gated() -> None:
                 f"claim")
     assert not problems, ("guide containment-claim drift:\n"
                           + "\n".join(problems))
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# Per-page constructor tables ↔ signatures
-# ═══════════════════════════════════════════════════════════════════════════
-
-#: Model page -> the classes its ``| Name | Default | … |`` tables document.
-#: ``oases.md`` walks six sub-models, each table introduced by a ``**`OAST`**``
-#: marker; the scope marker narrows a table to one of them.
-_PAGE_CLASSES = {
-    "bellhop.md": ("Bellhop",),
-    "bounce.md": ("Bounce",),
-    "kraken.md": ("Kraken",),
-    "ram.md": ("RAM",),
-    "scooter.md": ("Scooter",),
-    "sparc.md": ("SPARC",),
-    "oases.md": ("OAST", "OASN", "OASR", "OASP", "OASS", "OASSP"),
-}
-
-
-
-#: The pages under ``docs/models/`` that document no one engine: the index
-#: and the benchmark page.
-_MODEL_PAGES_WITHOUT_AN_ENGINE = {"README.md", "validation.md"}
-
-
-@requires_docs
-def test_every_engine_page_is_held_to_its_constructor():
-    """``_PAGE_CLASSES`` decides which pages the defaults gate reads: a
-    model page or a registered engine missing from it is a page nothing
-    checks."""
-    from uacpy.models._registry import ENGINES
-    pages = {p.name for p in (DOCS_DIR / "models").glob("*.md")
-             if p.name not in _MODEL_PAGES_WITHOUT_AN_ENGINE}
-    engines = {entry.class_name for entry in ENGINES.values()}
-    named = [n for names in _PAGE_CLASSES.values() for n in names]
-    assert set(_PAGE_CLASSES) == pages and sorted(named) == sorted(engines), (
-        f"_PAGE_CLASSES pages {sorted(_PAGE_CLASSES)} vs docs/models pages "
-        f"{sorted(pages)}; classes {sorted(named)} vs registered engines "
-        f"{sorted(engines)} (docs/DEV.md section 3, step 7)")
-
-
-_SCOPE_MARKER = re.compile(r"^\*\*`(\w+)`\*\*$")
-_TABLE_RULE = re.compile(r"^\s*\|[\s:|-]+\|\s*$")
-
-
-def _pipe_tables(text: str):
-    """``(line_no, scope, header, rows)`` for each pipe table in ``text``.
-
-    ``scope`` is the class named by the nearest preceding ``**`Name`**`` line,
-    or None.
-    """
-    known = {n for names in _PAGE_CLASSES.values() for n in names}
-    lines = text.splitlines()
-    scope = None
-    i = 0
-    while i < len(lines):
-        marker = _SCOPE_MARKER.match(lines[i].strip())
-        if marker and marker.group(1) in known:
-            scope = marker.group(1)
-        if (lines[i].lstrip().startswith("|") and i + 1 < len(lines)
-                and _TABLE_RULE.match(lines[i + 1])):
-            header = _split_row(lines[i])
-            rows = []
-            j = i + 2
-            while j < len(lines) and lines[j].lstrip().startswith("|"):
-                rows.append(_split_row(lines[j]))
-                j += 1
-            yield i + 1, scope, header, rows
-            i = j
-        else:
-            i += 1
-
-
-@requires_docs
-def test_model_page_constructor_defaults_match_signatures() -> None:
-    """Every backticked literal in a model page's Default column equals the
-    live constructor default, and every documented name is a real parameter.
-
-    The same claim §18 makes, on the pages a reader actually lands on. Two
-    shapes §18 never had to parse appear here: a table scoped to one class by
-    a preceding ``**`OAST`**`` marker, and a row naming several parameters
-    against a matching list of defaults (```freq_min`, `freq_max``` |
-    ```0.0`, `None```).
-
-    Cells that are prose rather than a literal are skipped, as in §18. A cell
-    that states the *effective* value where the signature default is a ``None``
-    sentinel fails: on OAST/OASR passing the effective value explicitly
-    conflicts with ``options=``, and on RAM naming ``accuracy`` promotes a log
-    line to a warning — so the two are not interchangeable.
-    """
-    problems = []
-    checked = 0
-    for page, page_classes in _PAGE_CLASSES.items():
-        path = DOCS_DIR / "models" / page
-        if not path.is_file():
-            problems.append(f"{page} is missing")
-            continue
-        for line, scope, header, rows in _pipe_tables(
-                path.read_text(encoding="utf-8")):
-            low = [h.lower() for h in header]
-            if not low or low[0] not in ("name", "knob", "parameter",
-                                         "argument"):
-                continue
-            if "default" not in low:
-                continue
-            ci_default = low.index("default")
-            targets = (scope,) if scope else page_classes
-            for row in rows:
-                if len(row) <= ci_default:
-                    continue
-                names = [n.strip() for n in re.findall(r"`([^`]+)`", row[0])]
-                cells = re.findall(r"`([^`]+)`", row[ci_default])
-                if not names or not cells:
-                    continue
-                if len(cells) == 1:
-                    pairs = [(n, cells[0]) for n in names]
-                elif len(cells) == len(names):
-                    pairs = list(zip(names, cells))
-                else:
-                    continue
-                for param, token in pairs:
-                    kind, documented = _doc_default(f"`{token}`")
-                    if kind != "literal":
-                        continue
-                    owners = [
-                        (name, inspect.signature(
-                            getattr(uacpy.models, name).__init__))
-                        for name in targets
-                    ]
-                    present = [(n, s) for n, s in owners
-                               if param in s.parameters]
-                    if not present:
-                        problems.append(
-                            f"{page}:{line}: `{param}` is documented but is "
-                            f"not a constructor parameter of "
-                            f"{list(targets)}")
-                        continue
-                    for name, sig in present:
-                        checked += 1
-                        problems += [
-                            f"{page}:{line}: {p}" for p in
-                            _check_documented_default(
-                                name, sig, param, f"`{token}`")
-                        ]
-    # Structural self-check, as for §18.
-    assert checked > 100, (
-        f"the model-page parser only checked {checked} (class, parameter) "
-        f"pairs — the page structure has changed and the gate needs updating"
-    )
-    assert not problems, ("model-page default drift:\n" + "\n".join(problems))
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -2030,6 +1303,7 @@ def test_c_high_factor_records_which_models_use_the_pad():
     assert 'C_HIGH_FACTOR' not in inspect.getsource(_window.resolve_window)
 
 
+@pytest.mark.style
 def test_thorp_docstring_points_at_its_frequency_band():
     """``help(absorption_thorp)`` gave T/S/pH/depth at length and said nothing
     about frequency, while the guide has it —
@@ -2044,6 +1318,7 @@ def test_thorp_docstring_points_at_its_frequency_band():
 _COLLAPSE_GUIDE_LINK = 'docs/guide/environment.md#7-collapse-policy'
 
 
+@pytest.mark.style
 @requires_docs
 def test_documentation_collapse_section_points_at_the_guide():
     documentation = REPO_ROOT / 'DOCUMENTATION.md'
@@ -2076,6 +1351,7 @@ def _normalised(path: Path) -> str:
     return " ".join(path.read_text(encoding="utf-8").split())
 
 
+@pytest.mark.style
 @requires_docs
 @_needs_docs
 def test_the_bellhop_page_denies_that_arrivals_match_across_backends() -> None:
@@ -2110,6 +1386,7 @@ def test_the_bellhop_page_denies_that_arrivals_match_across_backends() -> None:
         )
 
 
+@pytest.mark.style
 @requires_docs
 @_needs_docs
 def test_the_bellhop_page_quotes_one_arrival_count_for_one_run() -> None:
@@ -2140,6 +1417,7 @@ def test_the_bellhop_page_quotes_one_arrival_count_for_one_run() -> None:
         f" but the run has {caveat.group(1)} records")
 
 
+@pytest.mark.style
 @requires_docs
 @_needs_docs
 def test_the_bellhop_page_states_the_default_backend_is_not_reproducible() -> None:
@@ -2209,6 +1487,7 @@ def test_the_reference_states_what_run_with_bounce_derives_c_low_from() -> None:
     )
 
 
+@pytest.mark.style
 @requires_docs
 @_needs_docs
 def test_the_arrays_page_states_the_blas_threading_caveat() -> None:
@@ -2398,6 +1677,7 @@ class TestDocAnchorPattern:
 _SAMPLE_DOC = 'round26-sample' + '.md'
 
 
+@pytest.mark.style
 class TestOwnDocLinePinPattern:
 
     @pytest.mark.parametrize('address', ['313', '316-318', '998'])
@@ -2514,6 +1794,7 @@ class TestRepoMarkdownIsDocumentationOnly:
         assert not any('.pytest_cache' in p.parts for p in readmes)
 
 
+@pytest.mark.style
 class TestLinePinVerdict:
     """A line pin is forbidden on its own terms, not on whether it resolves."""
 
@@ -3253,6 +2534,7 @@ def test_the_plotter_count_the_guide_advertises_matches_the_package():
         f"plotters; uacpy.plot exports {len(plotters)}")
 
 
+@pytest.mark.style
 def test_the_data_package_scopes_its_cache_first_claim_to_one_source():
     """``uacpy.data``'s docstring promised "cache-first (a locally installed
     dataset is sampled before any network call)", which ``fetch_environment``'s
@@ -3271,6 +2553,7 @@ def test_the_data_package_scopes_its_cache_first_claim_to_one_source():
     assert 'cache' in env_doc.lower()
 
 
+@pytest.mark.style
 def test_the_reference_says_every_engine_returns_the_callers_rate():
     """The §18 ``sample_rate`` row says the trace comes back at the rate the
     waveform was passed at, on the delay-and-sum engine and the IFFT ones
@@ -3337,6 +2620,7 @@ def test_the_ram_parameter_reference_states_how_q_and_t_resolve():
     assert "SEAFLOOR_CELL_OFFSET" in dz_row
 
 
+@pytest.mark.style
 def test_the_bellhop_c_low_paragraph_states_the_rule_without_its_history():
     """The ``run_with_bounce`` paragraph states what ``c_low=None`` resolves
     to; it compared the rule with "the earlier rule" the code no longer has,
@@ -3501,6 +2785,7 @@ def test_the_overlay_paragraph_names_every_plotter_taking_the_overlay():
             assert f"`{name}`" in geo_part, f"source=/receiver= omits {name}"
 
 
+@pytest.mark.style
 @requires_docs
 def test_plot_field_statistics_is_described_as_two_bars_not_error_bars():
     """``plot_field_statistics`` draws a Mean bar and a Std bar per field;
@@ -3529,6 +2814,7 @@ def test_the_environment_guide_builds_its_ice_canopy_from_sea_ice():
         seaice_local.SEA_ICE_SHEAR_SPEED, seaice_local.SEA_ICE_DENSITY)
 
 
+@pytest.mark.style
 @requires_docs
 def test_the_metrics_section_counts_its_table():
     """``utilities.md`` §2 opened "Three functions" above a four-row table,
@@ -3571,16 +2857,21 @@ def test_the_source_table_lists_every_constructor_argument():
     assert listed == params, (params - listed, listed - params)
 
 
-def test_the_default_seabed_is_not_called_sand():
-    """DOCUMENTATION §5 called the default seabed "sand-like"; it is
-    1600 / 1.5 / 0.5 and matches no preset (``sand`` is 1650 / 1.95 / 0.8).
-    The quoted numbers are the live defaults."""
+def test_the_reference_quotes_the_live_default_seabed():
+    """The default seabed DOCUMENTATION §5 quotes (1600 / 1.5 / 0.5) is the
+    one ``BoundaryProperties`` builds."""
     from uacpy.core.boundary import BoundaryProperties
     d = BoundaryProperties._ACOUSTIC_DEFAULTS
     text = " ".join(_documentation_text().split())
-    assert "sand-like" not in text
     assert (f"generic fluid half-space ({d['sound_speed']:g} m/s, "
             f"{d['density']:g} g/cm³, {d['attenuation']:g} dB/λ") in text
+
+
+@pytest.mark.style
+def test_the_default_seabed_is_not_called_sand():
+    """DOCUMENTATION §5 called the default seabed "sand-like"; it matches no
+    preset (``sand`` is 1650 / 1.95 / 0.8)."""
+    assert "sand-like" not in " ".join(_documentation_text().split())
 
 
 #: The guide pages that document ``uacpy.acoustic_signal``.
@@ -3708,6 +2999,7 @@ def test_the_guide_states_the_absolute_noise_level_it_measured():
     assert "absolute in-band density" in _documentation_text()
 
 
+@pytest.mark.style
 def test_the_reference_ties_plot_matched_field_to_the_sonar_surfaces_too():
     """``plot_matched_field`` draws a ``sonar.bartlett``/``sonar.mvdr``
     surface as it is, but DOCUMENTATION §9 tied it to ``Covariance`` alone,

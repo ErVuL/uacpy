@@ -39,7 +39,7 @@ def fetch_env():
         name='Celtic shelf break → Biscay abyssal plain',
         bathymetry_sources='local',      # cached GEBCO grid
         ssp_sources='local',             # cached WOA23 climatology
-        bottom_sources='local',          # cached EMODnet substrate
+        bottom_sources='local',          # cached seabed sources
         n_points=140, ssp_n_points='auto', bottom_n_points=10,
     )
 

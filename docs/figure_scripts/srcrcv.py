@@ -47,7 +47,7 @@ def geometry_to_grid():
     # width (environment.py), while the TL bar is taken out of its panel --
     # which left the lower panel narrower than the one it is being compared
     # with. The invisible bar takes the identical slice out of the top.
-    fig.colorbar(im, ax=axes[1], fraction=0.046, pad=0.02, label='TL (dB)')
+    shared_colorbar(fig, axes[1], label='TL (dB)', fraction=0.046, pad=0.02)
     fig.colorbar(im, ax=axes[0], fraction=0.046, pad=0.02).ax.set_visible(False)
     return fig
 

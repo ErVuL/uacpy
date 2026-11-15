@@ -50,7 +50,7 @@ def check_carrier_types(model_name: str, env, source, receiver, *,
     (``spec.traits.none_receiver_modes``).
     """
     wrong = [
-        f"{name}={type(value).__name__}"
+        (name, type(value).__name__)
         for name, expected, value in (
             ('env', Environment, env),
             ('source', Source, source),
@@ -63,9 +63,9 @@ def check_carrier_types(model_name: str, env, source, receiver, *,
     if wrong:
         raise ConfigurationError(
             f"{model_name}.run takes (env: Environment, "
-            f"source: Source, receiver: Receiver, ...) in that "
-            f"order; got {', '.join(wrong)}."
-        )
+            f"source: Source, receiver: Receiver, ...) in that order; got "
+            f"{', '.join(f'{name}={kind}' for name, kind in wrong)}.",
+            code='carriers.wrong_type', parameter=wrong[0][0])
 
 
 def warn_receiver_below_resolvable(
@@ -413,7 +413,7 @@ def reject_malformed_irc_bottom(model_name: str, env: 'Environment') -> None:
                     "reflection_file=, or use acoustic_type='file' for "
                     "a theta/|R|/phase angle table (.brc/.trc)."
                 ),
-            )
+                code='reflection_file.not_irc', parameter='reflection_file')
 
 
 def check_run_signature(cls, name: str, body) -> None:
@@ -497,8 +497,8 @@ def validate_geometry(model, env, source, receiver, run_mode) -> None:
         raise ConfigurationError(
             f"{model.model_name} does not read a source beam pattern; "
             f"drop Source(beam_pattern=...) or use one of "
-            f"{', '.join(engines_supporting('source_beam_pattern'))}."
-        )
+            f"{', '.join(engines_supporting('source_beam_pattern'))}.",
+            code='beam_pattern.unsupported', parameter='source')
 
     # Whether a multi-depth Source is legal is a question about the
     # MODE, not about the model: ``multi_source_depth`` says
@@ -515,8 +515,8 @@ def validate_geometry(model, env, source, receiver, run_mode) -> None:
                 f"Source stacks "
                 f"only in the field modes (COHERENT_TL / INCOHERENT_TL "
                 f"/ SEMICOHERENT_TL / BROADBAND / TIME_SERIES); for "
-                f"{run_mode.name} loop over single-depth Sources externally."
-            )
+                f"{run_mode.name} loop over single-depth Sources externally.",
+                code='source.multiple_depths', parameter='source')
 
     resolvable_depth = model._check_source_depths(env, source)
 
@@ -549,7 +549,8 @@ def validate_geometry(model, env, source, receiver, run_mode) -> None:
             f"Receiver depths must be non-negative; the shallowest is "
             f"{float(receiver.depth_min):g} m.",
             remediation="Give every receiver a depth at or below the sea "
-                        "surface (z >= 0, positive down).")
+                        "surface (z >= 0, positive down).",
+            code='receiver.above_surface', parameter='receiver')
 
     # A point source's field carries a 1/sqrt(r) factor that is singular
     # on the source axis, so a grid whose largest range is 0 m has no
@@ -565,7 +566,7 @@ def validate_geometry(model, env, source, receiver, run_mode) -> None:
             f"give at least one positive receiver range (a field at "
             f"r = 0 is undefined for a point source).",
             remediation="Receiver(depths=<your depths>, ranges=[1000.0])",
-        )
+            code='receiver.no_positive_range', parameter='receiver')
 
     warn_receiver_below_resolvable(model.model_name, env, receiver,
                                    resolvable_depth)
@@ -586,25 +587,26 @@ def check_source_depths(model, env, source) -> float:
         exc = InvalidDepthError(
             float(source.depths.max()), resolvable_depth, "Source",
         )
-        # The seafloor depth beside it, in its unit: a bathymetry typed in
-        # kilometres reads as a guide a few metres deep.
-        exc.remediation = (f"{exc.remediation}; the seafloor of this "
-                           f"environment is {float(env.depth):g} m deep "
-                           f"(env.bathymetry, in metres)")
+        # The seafloor depth beside it, in the unit the remedy has just
+        # named: a bathymetry typed in kilometres reads as a guide a few
+        # metres deep.
+        exc.remediation = (f"{exc.remediation} The seafloor of this "
+                           f"environment is {float(env.depth):g} m deep.")
         note = model._source_below_domain_note(env, resolvable_depth)
         if note:
             # Message enrichment only. ``InvalidDepthError.__reduce__``
             # rebuilds from the three constructor arguments, so a copy
             # that crosses a process boundary (``run_parallel``) carries
             # the base remediation.
-            exc.remediation = f"{exc.remediation}.\n\n{note}"
+            exc.remediation = f"{exc.remediation}\n\n{note}"
         raise exc
     if np.any(source.depths < 0):
         raise ConfigurationError(
             f"Source depths must be non-negative; the shallowest is "
             f"{float(np.min(source.depths)):g} m.",
             remediation="Give every source a depth at or below the sea "
-                        "surface (z >= 0, positive down).")
+                        "surface (z >= 0, positive down).",
+            code='source.above_surface', parameter='source')
     return resolvable_depth
 
 
@@ -629,7 +631,7 @@ def reject_unsupported_run_kwargs(model_name: str, **kwargs) -> None:
             model_name,
             f"run parameter(s): {', '.join(supplied)}",
             alternatives_label='run parameters',
-        )
+            code='run_keyword.unsupported', parameter=supplied[0])
 
 
 def warn_ignored_run_kwargs(model_name: str, run_mode, reason=None,
@@ -687,8 +689,10 @@ def require_timeseries_signal(model_name: str, run_mode: 'RunMode',
         raise ConfigurationError(
             f"{model_name}.run(run_mode=TIME_SERIES) requires "
             f"source_waveform and sample_rate. For the broadband "
-            f"transfer function H(f), use run_mode=RunMode.BROADBAND."
-        )
+            f"transfer function H(f), use run_mode=RunMode.BROADBAND.",
+            code='time_series.signal_missing',
+            parameter=('source_waveform' if source_waveform is None
+                       else 'sample_rate'))
     if run_mode == RunMode.TIME_SERIES and sample_rate is not None:
         # Refuse a sample rate that is not a positive finite number. The
         # test is NaN-closed (``not (sr > 0)`` rather than ``sr <= 0``)
@@ -699,21 +703,30 @@ def require_timeseries_signal(model_name: str, run_mode: 'RunMode',
         # the delay-and-sum, a raw ValueError from the deep guard in
         # acoustic_signal/_synthesis.py (``waveform_synthesis_setup``),
         # or a trace on a descending time axis.
+        # One sentence for the three refusals; the code says which it is.
+        refusal = (f"{model_name}.run(run_mode=TIME_SERIES): "
+                   f"sample_rate must be a positive finite number of Hz; "
+                   f"got {sample_rate!r}.")
         try:
             sr = float(sample_rate)
         except (TypeError, ValueError):
-            sr = float('nan')
-        if not np.isfinite(sr) or not (sr > 0.0):
-            raise ConfigurationError(
-                f"{model_name}.run(run_mode=TIME_SERIES): "
-                f"sample_rate must be a positive finite number of Hz; "
-                f"got {sample_rate!r}."
-            )
+            sr = None
+        if sr is None:
+            raise ConfigurationError(refusal, code='value.not_a_number',
+                                     parameter='sample_rate')
+        if not np.isfinite(sr):
+            raise ConfigurationError(refusal, code='value.not_finite',
+                                     parameter='sample_rate')
+        if not (sr > 0.0):
+            raise ConfigurationError(refusal, code='value.not_positive',
+                                     parameter='sample_rate')
     if run_mode == RunMode.TIME_SERIES and source_waveform is not None:
         _, problem = _real_pulse(source_waveform)
         if problem is not None:
             raise ConfigurationError(
-                f"{model_name}.run(run_mode=TIME_SERIES): {problem}")
+                f"{model_name}.run(run_mode=TIME_SERIES): {problem}",
+                code='source_waveform.not_a_real_pulse',
+                parameter='source_waveform')
 
 
 def reject_precalc_surface(env, *, model_name) -> None:
@@ -736,7 +749,7 @@ def reject_precalc_surface(env, *, model_name) -> None:
                 "writes",
                 'Bellhop',
             ],
-        )
+            code='surface.precalc_unsupported')
 
 
 def evaluate_absorption_over_the_band(env, frequencies) -> None:

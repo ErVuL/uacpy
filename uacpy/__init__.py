@@ -111,7 +111,7 @@ if _TYPE_CHECKING:
         Surface, Thorp, UACPYError, UACPYWarning, NumericsWarning,
         ValidityWarning, FallbackWarning, ProvenanceWarning, IOWarning,
         UnsupportedFeatureError, generate_sea_surface, get_material,
-        list_materials, materials_table, stack_fields,
+        list_materials, load, materials_table, stack_fields,
     )
     from uacpy.models import (  # noqa: F401
         Bellhop, Bounce, Kraken, OASES, OASN, OASP, OASR, OASS,

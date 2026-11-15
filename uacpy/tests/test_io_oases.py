@@ -147,6 +147,63 @@ class TestOaspTrfFrequencyAxis:
         np.testing.assert_allclose(np.diff(axis), 1.0 / (dt * nx), rtol=1e-12)
 
 
+class TestOaspTrfBinRangeIsHeldToTheFileSize:
+    """The header's bin range ``LX..MX`` sizes the frequency axis and the
+    data block. A stomped ``LX`` or ``MX`` in a file of a few hundred bytes
+    is refused from the file size alone, before anything is built from it:
+    the axis of ``MX = 2·10⁸`` is 2·10⁸ Python floats."""
+
+    N_RANGES = N_DEPTHS = 2
+
+    @classmethod
+    def _trf_with_bins(cls, path, lx, mx):
+        """A three-bin ``.trf`` whose header record ``NX, LX, MX, DT`` is
+        rewritten to declare bins ``lx..mx``."""
+        import struct
+        from uacpy.tests.test_reader_block_reads import _write_trf
+        _write_trf(path, np.ones((3, cls.N_RANGES, cls.N_DEPTHS, 2),
+                                 dtype=np.float32),
+                   cls.N_RANGES, cls.N_DEPTHS)
+        raw = bytearray(path.read_bytes())
+        at = 0
+        while struct.unpack_from('<i', raw, at)[0] != 16:   # the 'iiif' record
+            at += 8 + struct.unpack_from('<i', raw, at)[0]
+        nx, _, _, dt = struct.unpack_from('<iiif', raw, at + 4)
+        struct.pack_into('<iiif', raw, at + 4, nx, lx, mx, dt)
+        path.write_bytes(bytes(raw))
+        return path
+
+    def test_the_declared_bins_read_when_the_file_holds_them(self, tmp_path):
+        from uacpy.io._parsers import parse_oasp_trf
+        raw = parse_oasp_trf(self._trf_with_bins(tmp_path / 'a.trf', 1, 3),
+                             np.arange(self.N_DEPTHS, dtype=float))
+        assert raw['freq'].size == 3
+        assert raw['transfer_function'].shape == (3, self.N_RANGES,
+                                                  self.N_DEPTHS)
+
+    @pytest.mark.parametrize('lx, mx', [
+        (1, 3_000_000), (1, 200_000_000), (1, 2**31 - 1), (-2**31, 3)])
+    def test_a_bin_range_past_the_file_is_refused_before_it_is_built(
+            self, tmp_path, lx, mx):
+        import time
+        import tracemalloc
+        from uacpy.core.exceptions import FileFormatError
+        from uacpy.io._parsers import parse_oasp_trf
+        path = self._trf_with_bins(tmp_path / 'a.trf', lx, mx)
+        assert path.stat().st_size < 1000
+        tracemalloc.start()
+        try:
+            begin = time.perf_counter()
+            with pytest.raises(FileFormatError, match='nf=.*implausible'):
+                parse_oasp_trf(path, np.arange(self.N_DEPTHS, dtype=float))
+            elapsed = time.perf_counter() - begin
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert elapsed < 1.0, f"{elapsed:.1f} s to refuse a {mx - lx + 1}-bin header"
+        assert peak < 4 * 2**20, f"{peak / 2**20:.0f} MiB allocated"
+
+
 class TestOaspRangeStepTilesTheReceiverSpan:
     """``range_step`` spaces OASP's ``R0 + i*RSPACE`` axis across the
     receiver's span: NPLOTS comes from the span, a step that does not

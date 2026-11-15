@@ -69,6 +69,11 @@ _RECEIVER_EDGE_MARGIN = 1.03
 #: scale for every arrival that does.
 _ARRIVALS_DYNAMIC_RANGE_DB = 60.0
 
+#: Where the end of an arrival plot's delay axis lies (s) from which the axis
+#: reads in seconds; under it, in milliseconds, the unit multipath spreads
+#: of a short link are quoted in (uacpy guidance).
+_DELAY_AXIS_SECONDS_FROM = 2.0
+
 
 @typed_plot_error
 def plot_rays(
@@ -314,9 +319,13 @@ def plot_arrivals(
     axis they leave no sign of themselves, where an outlier on a colour
     scale at least still paints a pixel.
 
+    The axis reads in milliseconds while it ends under
+    :data:`_DELAY_AXIS_SECONDS_FROM` seconds, in seconds from there: the
+    arrivals of a 60 km link come 40 s after the ping, not 40000 ms.
+
     The per-class counts are every arrival the model returned, drawn or
     not, so a qualifier entry reads ``N of M`` and is a **subset** of them:
-    with ``bottom (27)`` and ``both (255)``, ``41 of 282 beyond 3583 ms``
+    with ``bottom (27)`` and ``both (255)``, ``41 of 282 beyond 3.58 s``
     leaves 241 on screen, not 323.
 
     ``value='dB'`` draws ``20·log10`` of that same received level instead —
@@ -424,6 +433,8 @@ def _plot_arrivals(
     floor = 0.0
     under = 0
     drawn_ms = []
+    # The stems, drawn once the axis has its unit: (delay ms, level, colour).
+    stems = []
     if dB and levels is not None:
         # Convert to 20·log10 and put the floor ``range_dB`` under the peak.
         # A level is the negative of a transmission loss, so this is the
@@ -453,10 +464,7 @@ def _plot_arrivals(
             under += 1
             continue
         drawn_ms.append(d_ms)
-        ax.vlines(d_ms, floor, level,
-                  **{'colors': col, 'lw': 1.5, 'alpha': 0.85, **mpl_kw})
-        ax.plot(d_ms, level, 'o', color=col, markersize=4,
-                markeredgecolor='black', markeredgewidth=0.4)
+        stems.append((d_ms, level, col))
     if delays_ms:
         # The axis follows the ENERGY, not the last ray. A peak-to-peak span
         # is an extremum: one faint straggler stretches it without bound —
@@ -487,12 +495,37 @@ def _plot_arrivals(
             span = max(span, max(drawn_ms) - first)
         lo = first - 0.05 * (span or 1)
         hi = first + span + 0.05 * (span or 1)
-        ax.set_xlim(lo, hi)
         # Over the DRAWN stems: in the dB view the axis reaches the last one
         # drawn, so an arrival past the end is one the floor hid, and it is
         # counted with those below rather than a second time here.
         beyond = [d for d in drawn_ms if d > hi]
-    ax.set_xlabel('Delay (ms)')
+    # The unit follows the end of the axis, and the stems, the limits and
+    # the legend's delays are all in it. An axis this plotter has drawn on
+    # already — these axes, or ones sharing their x — keeps its unit, and
+    # these arrivals are drawn in it: two results either side of the mark
+    # would otherwise stand at 1800 and at 2.3 on one axis.
+    earlier = next(
+        (unit for unit in (getattr(other, '_uacpy_delay_unit', None)
+                           for other
+                           in ax.get_shared_x_axes().get_siblings(ax))
+         if unit), None)
+    in_seconds = (earlier == 's' if earlier
+                  else hi >= 1000.0 * _DELAY_AXIS_SECONDS_FROM)
+    unit, per_ms = ('s', 1.0e-3) if in_seconds else ('ms', 1.0)
+    for d_ms, level, col in stems:
+        ax.vlines(d_ms * per_ms, floor, level,
+                  **{'colors': col, 'lw': 1.5, 'alpha': 0.85, **mpl_kw})
+        ax.plot(d_ms * per_ms, level, 'o', color=col, markersize=4,
+                markeredgecolor='black', markeredgewidth=0.4)
+    if delays_ms:
+        limits = (lo * per_ms, hi * per_ms)
+        if earlier:
+            # The axis holds the arrivals already on it too.
+            limits = (min(limits[0], ax.get_xlim()[0]),
+                      max(limits[1], ax.get_xlim()[1]))
+        ax.set_xlim(*limits)
+        ax._uacpy_delay_unit = unit
+    ax.set_xlabel(f'Delay ({unit})')
     ax.set_ylabel('Received level (dB re unit source)' if dB
                   else 'Received amplitude (re unit source)')
     if dB and levels is not None:
@@ -515,16 +548,18 @@ def _plot_arrivals(
         # "N of M", not "+N": the class counts above are every arrival the
         # model returned, drawn or not, so these are a SUBSET of them. A
         # leading + read as an addition, inviting 282 + 41 where the answer
-        # is 282 - 41 = 241 on screen. In ms, the unit of the delay axis the
+        # is 282 - 41 = 241 on screen. In the unit of the delay axis the
         # entry refers to.
+        digits = 2 if in_seconds else 0
         handles.append(mlines.Line2D(
             [], [], linestyle='none', marker='',
-            label=f"{len(beyond)} of {counted} beyond {hi:.0f} ms "
-                  f"(to {max(beyond):.0f} ms)"))
+            label=f"{len(beyond)} of {counted} beyond "
+                  f"{hi * per_ms:.{digits}f} {unit} "
+                  f"(to {max(beyond) * per_ms:.{digits}f} {unit})"))
     if under:
         # In dB, the unit of the level axis it refers to, as the delay entry
-        # above is in the milliseconds of the delay axis. A hidden arrival
-        # past the end of the axis is named here, once.
+        # above is in the unit of the delay axis. A hidden arrival past the
+        # end of the axis is named here, once.
         hidden_beyond = sum(1 for d in delays_ms if d > hi)
         label = f"{under} of {counted} below {floor:.0f} dB"
         if hidden_beyond:

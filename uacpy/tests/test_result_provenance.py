@@ -266,9 +266,12 @@ class TestBellhopCreditsTheBinaryThatRan:
     ])
     def test_each_engine_is_credited_to_its_own_catalogue_entry(
             self, version, expected_id):
-        model = uacpy.Bellhop(verbose=False, backend=version)
-        if model._resolved_backend != version:
+        from uacpy.core.exceptions import ExecutableNotFoundError
+        try:
+            model = uacpy.Bellhop(verbose=False, backend=version)
+        except ExecutableNotFoundError:
             pytest.skip(f"the {version} binary is not built on this machine")
+        assert model._resolved_backend == version
         assert model.model_source.id == expected_id
 
     @pytest.mark.parametrize('model,backend,credit', [
@@ -334,6 +337,7 @@ class TestTheQuantityIsAttributesNotMetadata:
         described = field.list_metadata()
         assert not set(described) & {'kind', 'unit', 'coherent'}
 
+    @pytest.mark.style
     def test_the_oass_sign_convention_is_on_the_quantity_registry(self):
         from uacpy.core.results import quantities
         assert 'oassun26.f:853-858' in quantities.__doc__

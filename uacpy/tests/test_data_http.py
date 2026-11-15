@@ -1,6 +1,7 @@
 """Tests for the shared HTTP layer retry/backoff (uacpy.data._http)."""
 
 import errno
+import functools
 import http.client
 import pathlib
 import socket
@@ -106,11 +107,58 @@ def test_non_retry_code_fails_fast(monkeypatch):
 
 def test_retry_after_parsing():
     err = urllib.error.HTTPError('http://x', 429, 'x', {'Retry-After': '3'}, None)
-    assert _http._retry_after(err) == 3.0
-    err2 = urllib.error.HTTPError('http://x', 429, 'x', {}, None)
-    assert _http._retry_after(err2) == 1.5                     # default
+    assert _http._retry_after(err, 0) == 3.0
     err3 = urllib.error.HTTPError('http://x', 429, 'x', {'Retry-After': '999'}, None)
-    assert _http._retry_after(err3) == _http._MAX_BACKOFF_S    # capped
+    assert _http._retry_after(err3, 0) == _http._MAX_BACKOFF_S    # capped
+    err0 = urllib.error.HTTPError('http://x', 429, 'x', {'Retry-After': '0'}, None)
+    assert _http._retry_after(err0, 3) == 1.0                  # floored
+
+
+@pytest.mark.parametrize('headers, sleeps', [
+    ({}, [1.5, 3.0, 6.0, 8.0]),
+    ({'Retry-After': 'Wed, 21 Oct 2026 07:28:00 GMT'}, [1.5, 3.0, 6.0, 8.0]),
+    ({'Retry-After': '2'}, [2.0, 2.0, 2.0, 2.0]),
+], ids=['no-header', 'http-date-header', 'seconds-header'])
+def test_an_unavailable_status_backs_off_as_a_transport_failure_does(
+        monkeypatch, headers, sleeps):
+    """A 503 that names no wait in seconds is retried on the exponential
+    ladder of the transport branch, 18.5 s over the four retries, so an
+    outage of several seconds is outlasted; a Retry-After in seconds is the
+    server's own wait and is kept."""
+    waits = []
+
+    def urlopen(request, timeout=None):
+        raise urllib.error.HTTPError(request.full_url, 503,
+                                     'Service Unavailable', headers, None)
+
+    monkeypatch.setattr(_http.urllib.request, 'urlopen', urlopen)
+    monkeypatch.setattr(_http.time, 'sleep', waits.append)
+    with pytest.raises(DataFetchError, match='HTTP 503'):
+        _http.http_get('http://x')
+    assert waits == sleeps
+
+
+@pytest.mark.parametrize('status, unavailable', [
+    (503, True), (429, True), (500, True), (404, False)])
+def test_a_given_up_request_says_whether_the_server_was_unavailable(
+        monkeypatch, status, unavailable):
+    """``unavailable_status`` tells a request the service could not serve
+    now (429 / 5xx through every retry) from one it refused for good, so a
+    paged download knows which page is worth asking for again."""
+    def urlopen(request, timeout=None):
+        raise urllib.error.HTTPError(request.full_url, status, 'x', {}, None)
+
+    monkeypatch.setattr(_http.urllib.request, 'urlopen', urlopen)
+    monkeypatch.setattr(_http.time, 'sleep', lambda s: None)
+    with pytest.raises(DataFetchError, match=f'HTTP {status}') as raised:
+        _http.http_get('http://x')
+    assert _http.unavailable_status(raised.value) == (status if unavailable
+                                                      else None)
+
+
+def test_a_transport_failure_is_not_an_unavailable_status():
+    assert _http.unavailable_status(
+        _http.ServiceUnreachableError('Could not reach http://x.')) is None
 
 
 @pytest.mark.parametrize('url', ['file:///etc/passwd', 'ftp://h/x', '/etc/passwd'])
@@ -716,7 +764,7 @@ def test_a_download_drops_the_memos_of_every_backend(tmp_path, monkeypatch):
     """Filling one dataset drops what every other backend holds too: the
     diesing download empties the sediment and EMODnet memos."""
     from uacpy.data import diesing_local, emodnet_local, sediment_db
-    blob = _archive('zip', diesing_local.RASTER_FILE, b'FAKE')
+    blob = _archive('zip', diesing_local.RASTER_FILE, _tiff())
     monkeypatch.setattr(_http, 'curl_download', lambda *a, **kw: False)
     monkeypatch.setattr(_http, 'http_get', lambda url, **kw: blob)
     memos = [diesing_local._model.memo, sediment_db._samples.memo,
@@ -729,6 +777,414 @@ def test_a_download_drops_the_memos_of_every_backend(tmp_path, monkeypatch):
     finally:
         for memo in memos:
             memo.pop('sentinel-root', None)
+
+
+# ── a download is checked for its format before it is installed ───────────
+
+#: What a server in maintenance, a CDN or a network login page serves with
+#: status 200 in place of the file.
+_ERROR_PAGE = (b"<html><body><h1>Service temporarily unavailable</h1>"
+               b"</body></html>\n")
+_URL = 'https://x.invalid/f'
+
+
+@functools.lru_cache(maxsize=None)
+def _netcdf(data_model='NETCDF4'):
+    """The bytes of a NetCDF file of that data model holding one 64 x 64
+    variable."""
+    import tempfile
+    import netCDF4
+    import numpy as np
+    with tempfile.TemporaryDirectory() as folder:
+        path = pathlib.Path(folder) / 'grid.nc'
+        ds = netCDF4.Dataset(path, 'w', format=data_model)
+        ds.createDimension('y', 64)
+        ds.createDimension('x', 64)
+        ds.createVariable('z', 'f4', ('y', 'x'))[:] = np.arange(
+            4096.0).reshape(64, 64)
+        ds.close()
+        return path.read_bytes()
+
+
+@functools.lru_cache(maxsize=None)
+def _tiff():
+    """The bytes of a TIFF image of 64 x 64 pixels."""
+    import io
+    from PIL import Image
+    buffer = io.BytesIO()
+    Image.new('F', (64, 64)).save(buffer, format='TIFF')
+    return buffer.getvalue()
+
+
+def _noise(size=40000):
+    """Bytes no compressor shortens, so a cut lands inside them."""
+    import numpy as np
+    return np.random.default_rng(0).bytes(size)
+
+
+def _plain_tar(member, body):
+    import io
+    import tarfile
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode='w') as tf:
+        info = tarfile.TarInfo(member)
+        info.size = len(body)
+        tf.addfile(info, io.BytesIO(body))
+    return buffer.getvalue()
+
+
+def _first_half(body):
+    return body[:len(body) // 2]
+
+
+class _Body:
+    """A ``urlopen`` reply carrying ``body`` with status 200."""
+
+    def __init__(self, body):
+        self._body = body
+        self.headers = {'Content-Length': str(len(body))}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self, amount=-1):
+        return self._body
+
+
+def _serve(monkeypatch, body, *, curl=False):
+    """Every request is answered 200 with ``body`` and its own length:
+    through urllib (no curl on the host), or through a curl that writes it
+    and exits 0."""
+    monkeypatch.setattr(_http.urllib.request, 'urlopen',
+                        lambda request, timeout=None: _Body(body))
+    monkeypatch.setattr(_http.time, 'sleep', lambda seconds: None)
+    if not curl:
+        monkeypatch.setattr(_http.shutil, 'which', lambda name: None)
+        return
+
+    def run(command, **kwargs):
+        pathlib.Path(command[command.index('-o') + 1]).write_bytes(body)
+
+    monkeypatch.setattr(_http.shutil, 'which', lambda name: '/usr/bin/curl')
+    monkeypatch.setattr(_http.subprocess, 'run', run)
+
+
+def _files_under(root):
+    return sorted(str(p.relative_to(root)) for p in pathlib.Path(root).rglob('*')
+                  if p.is_file())
+
+
+#: Files the library that reads their format opens, by a short name: the
+#: format asked for, and what builds the body.
+_GENUINE = {
+    'netcdf4': ('netcdf', _netcdf),
+    'netcdf-classic': ('netcdf', lambda: _netcdf('NETCDF3_CLASSIC')),
+    'netcdf-64bit-offset': ('netcdf',
+                            lambda: _netcdf('NETCDF3_64BIT_OFFSET')),
+    'netcdf-64bit-data': ('netcdf', lambda: _netcdf('NETCDF3_64BIT_DATA')),
+    # HDF5 lets a file begin with a block of the user's own bytes, 512 or a
+    # power of two above it, before the superblock.
+    'netcdf4-behind-a-user-block': ('netcdf', lambda: bytes(512) + _netcdf()),
+    'netcdf4-behind-a-text-user-block': (
+        'netcdf', lambda: b'{"title": "x"}'.ljust(512) + _netcdf()),
+    'tiff': ('tiff', _tiff),
+    'zip': ('archive', lambda: _archive('zip', 'grid.nc', _netcdf())),
+    'zip-behind-leading-bytes': (
+        'archive',
+        lambda: b'#!/bin/sh\n' + _archive('zip', 'grid.nc', _netcdf())),
+    'tar-gz': ('archive', lambda: _archive('tar', 'grid.nc', _netcdf())),
+    'tar': ('archive', lambda: _plain_tar('grid.nc', _netcdf())),
+}
+
+
+@pytest.mark.parametrize('name', list(_GENUINE))
+def test_a_file_the_library_that_reads_it_opens_passes(name, tmp_path):
+    """As the body, and as the staged file a download checks."""
+    kind, build = _GENUINE[name]
+    body = build()
+    assert _http.checked_format(body, kind, url=_URL) is body
+    staged = tmp_path / 'staged'
+    staged.write_bytes(body)
+    assert _http.checked_format(staged, kind, url=_URL) == staged
+
+
+#: Bodies that are no file of any binary format, by a short name.
+_NOT_DATA = {'html': _ERROR_PAGE, 'doctype': b'<!DOCTYPE html><html></html>',
+             'json-error': b'{"error": "rate limit exceeded"}', 'empty': b'',
+             'two-bytes': b'CD'}
+
+
+@pytest.mark.parametrize('kind', ['netcdf', 'tiff', 'archive'])
+@pytest.mark.parametrize('arrived', list(_NOT_DATA))
+def test_a_body_of_another_kind_is_refused_naming_what_arrived(kind, arrived):
+    """The error names the address, the size and the first bytes, so an
+    error page served with status 200 is recognisable from the message."""
+    body = _NOT_DATA[arrived]
+    with pytest.raises(DataFetchError, match='x.invalid/f') as raised:
+        _http.checked_format(body, kind, url=_URL)
+    assert f'{len(body)} bytes' in raised.value.message
+    assert repr(body[:16]) in raised.value.message
+
+
+#: Files that begin as their format does and stop short, by a short name.
+_CUT_SHORT = {
+    'netcdf4-first-half': ('netcdf', lambda: _first_half(_netcdf())),
+    'netcdf4-first-64-bytes': ('netcdf', lambda: _netcdf()[:64]),
+    'netcdf-classic-first-half': (
+        'netcdf', lambda: _first_half(_netcdf('NETCDF3_CLASSIC'))),
+    'netcdf-classic-first-64-bytes': (
+        'netcdf', lambda: _netcdf('NETCDF3_CLASSIC')[:64]),
+    'tiff-first-half': ('tiff', lambda: _first_half(_tiff())),
+    'tiff-first-64-bytes': ('tiff', lambda: _tiff()[:64]),
+    'zip-first-half': (
+        'archive', lambda: _first_half(_archive('zip', 'grid.nc', _noise()))),
+    'zip-less-its-last-bytes': (
+        'archive', lambda: _archive('zip', 'grid.nc', _noise())[:-10]),
+    'tar-gz-first-40-bytes': (
+        'archive', lambda: _archive('tar', 'grid.nc', _noise())[:40]),
+}
+
+
+@pytest.mark.parametrize('name', list(_CUT_SHORT))
+def test_a_file_cut_short_is_refused(name, tmp_path):
+    """The right first bytes are not the file: one the library that reads
+    the format cannot open is refused, as the body and as the staged
+    file."""
+    kind, build = _CUT_SHORT[name]
+    body = build()
+    staged = tmp_path / 'staged'
+    staged.write_bytes(body)
+    for data in (body, staged):
+        with pytest.raises(DataFetchError, match='x.invalid/f') as raised:
+            _http.checked_format(data, kind, url=_URL)
+        assert f'{len(body)} bytes' in raised.value.message
+        assert repr(body[:16]) in raised.value.message
+
+
+@pytest.mark.parametrize('curl', [False, True], ids=['urllib', 'curl'])
+def test_fetch_file_installs_nothing_it_did_not_ask_for(tmp_path,
+                                                        monkeypatch, curl):
+    """An error page arriving with status 200 is refused before it reaches
+    the final name, by either transport: no file, no staging file, and a
+    file already installed there is kept."""
+    out = tmp_path / 'grid.nc'
+    out.write_bytes(_netcdf())
+    _serve(monkeypatch, _ERROR_PAGE, curl=curl)
+    with pytest.raises(DataFetchError, match='not a NetCDF file'):
+        _http.fetch_file('https://x.invalid/grid.nc', out, source='demo',
+                         kind='netcdf')
+    assert _files_under(tmp_path) == ['grid.nc']
+    assert out.read_bytes() == _netcdf()
+
+
+@pytest.mark.parametrize('curl', [False, True], ids=['urllib', 'curl'])
+def test_fetch_file_installs_a_file_of_the_expected_format(tmp_path,
+                                                           monkeypatch, curl):
+    _serve(monkeypatch, _netcdf(), curl=curl)
+    out = _http.fetch_file('https://x.invalid/grid.nc', tmp_path / 'grid.nc',
+                           source='demo', kind='netcdf')
+    assert out.read_bytes() == _netcdf()
+    assert _files_under(tmp_path) == ['grid.nc']
+
+
+@pytest.mark.parametrize('cut', [_first_half, lambda body: body[:64]],
+                         ids=['first-half', 'first-64-bytes'])
+@pytest.mark.parametrize('curl', [False, True], ids=['urllib', 'curl'])
+def test_a_grid_cut_short_is_not_installed(cut, curl, tmp_path, monkeypatch):
+    """The first part of a NetCDF-4 grid, served with status 200 and a
+    length that agrees with it: no transport notices, the library does, and
+    the cache keeps the grid it held."""
+    from uacpy.data import globsed_local
+    cache = tmp_path / 'globsed'
+    cache.mkdir()
+    held = cache / globsed_local.GLOBSED_FILE
+    held.write_bytes(_netcdf())
+    _serve(monkeypatch, cut(_netcdf()), curl=curl)
+    with pytest.raises(DataFetchError, match='not a NetCDF file'):
+        globsed_local.download_globsed_db(cache_dir=str(cache))
+    assert _files_under(cache) == [globsed_local.GLOBSED_FILE]
+    assert held.read_bytes() == _netcdf()
+
+
+def test_a_grid_behind_a_user_block_is_installed(tmp_path, monkeypatch):
+    """A NetCDF-4 file may begin with a block of other bytes: netCDF4 opens
+    it, so the download does."""
+    from uacpy.data import globsed_local
+    body = bytes(512) + _netcdf()
+    _serve(monkeypatch, body)
+    out = globsed_local.download_globsed_db(cache_dir=str(tmp_path))
+    assert out.read_bytes() == body
+
+
+def test_an_archive_that_is_an_error_page_is_a_data_fetch_error(tmp_path,
+                                                                monkeypatch):
+    _serve(monkeypatch, _ERROR_PAGE)
+    with pytest.raises(DataFetchError, match='not a zip or tar archive'):
+        _http.download_member('demo', 'https://x.invalid/a.tar.gz',
+                              'grid.nc', tmp_path / 'grid.nc')
+    assert _files_under(tmp_path) == []
+
+
+@pytest.mark.parametrize('kind, cut, fragment', [
+    # A zip is opened by the directory at its end: one cut anywhere has none.
+    ('zip', _first_half, 'not a zip or tar archive'),
+    ('zip', lambda body: body[:-10], 'not a zip or tar archive'),
+    # A tar is read from its start: one cut before its first header does
+    # not open, one cut inside the member stops the read of the member.
+    ('tar', lambda body: body[:40], 'not a zip or tar archive'),
+    ('tar', _first_half, 'cannot be read'),
+], ids=['zip-first-half', 'zip-less-its-last-bytes', 'tar-first-40-bytes',
+        'tar-first-half'])
+def test_an_archive_cut_short_installs_no_member(kind, cut, fragment,
+                                                 tmp_path, monkeypatch):
+    _serve(monkeypatch, cut(_archive(kind, 'grid.nc', _noise())))
+    with pytest.raises(DataFetchError, match=fragment):
+        _http.download_member('demo', 'https://x.invalid/a', 'grid.nc',
+                              tmp_path / 'grid.nc')
+    assert _files_under(tmp_path) == []
+
+
+@pytest.mark.parametrize('kind', ['zip', 'tar'])
+def test_a_member_of_another_format_is_not_installed(kind, tmp_path,
+                                                     monkeypatch):
+    """The archive is genuine and the member it carries is not the grid:
+    nothing is written under the final name."""
+    _serve(monkeypatch, _archive(kind, 'grid.nc', _ERROR_PAGE))
+    with pytest.raises(DataFetchError, match='not a NetCDF file'):
+        _http.download_member('demo', 'https://x.invalid/a', 'grid.nc',
+                              tmp_path / 'grid.nc', member_kind='netcdf')
+    assert _files_under(tmp_path) == []
+
+
+@pytest.mark.parametrize('cut', [_first_half, lambda body: body[:64]],
+                         ids=['first-half', 'first-64-bytes'])
+def test_a_member_cut_short_is_not_installed(cut, tmp_path, monkeypatch):
+    """The GLODAP tarball is whole and the pH grid inside it is the first
+    part of one: the cache keeps the grid it held."""
+    from uacpy.data import glodap_local
+    cache = tmp_path / 'glodap'
+    cache.mkdir()
+    held = cache / glodap_local.GLODAP_FILE
+    held.write_bytes(_netcdf())
+    _serve(monkeypatch,
+           _archive('tar', glodap_local.GLODAP_FILE, cut(_netcdf())))
+    with pytest.raises(DataFetchError, match='not a NetCDF file'):
+        glodap_local.download_glodap_db(cache_dir=str(cache))
+    assert _files_under(cache) == [glodap_local.GLODAP_FILE]
+    assert held.read_bytes() == _netcdf()
+
+
+def _each_downloader():
+    """``(id, call(cache_dir), fragment of its error)`` for every cache
+    filler of ``uacpy.data``."""
+    from uacpy.data import (crust1_local, diesing_local, emodnet_local,
+                            globsed_local, glodap_local, graw_local,
+                            seaice_local, sediment_db, wind_local)
+    return [
+        ('graw', graw_local.download_graw_db, 'not a NetCDF file'),
+        ('globsed', globsed_local.download_globsed_db, 'not a NetCDF file'),
+        ('wind', wind_local.download_wind_db, 'not a NetCDF file'),
+        ('glodap', glodap_local.download_glodap_db,
+         'not a zip or tar archive'),
+        ('diesing', diesing_local.download_diesing_db,
+         'not a zip or tar archive'),
+        ('crust1', crust1_local.download_crust1_db,
+         'not a zip or tar archive'),
+        ('sediment', sediment_db.download_sediment_db,
+         'not a zip or tar archive'),
+        ('emodnet', emodnet_local.download_emodnet_db,
+         'does not parse as JSON'),
+        ('seaice', lambda cache_dir: seaice_local.download_seaice_db(
+            cache_dir=cache_dir, years=[2023]), 'No NSIDC sea-ice grids'),
+    ]
+
+
+@pytest.mark.parametrize('dataset', [
+    'graw', 'globsed', 'wind', 'glodap', 'diesing', 'crust1', 'sediment',
+    'emodnet', 'seaice'])
+def test_no_downloader_installs_an_error_page(dataset, tmp_path, monkeypatch):
+    """Every address answers 200 with an HTML page. Each downloader raises
+    the typed error and leaves nothing in its cache directory: no file a
+    later read would take for the dataset."""
+    if dataset == 'emodnet':
+        pytest.importorskip('shapely')
+    if dataset == 'seaice':
+        pytest.importorskip('tifffile')
+    _id, download, fragment = next(row for row in _each_downloader()
+                                   if row[0] == dataset)
+    _serve(monkeypatch, _ERROR_PAGE)
+    cache = tmp_path / dataset
+    with pytest.raises(DataFetchError, match=fragment):
+        download(cache_dir=str(cache))
+    assert _files_under(cache) == []
+
+
+@pytest.mark.parametrize('cut, fragment', [
+    (lambda body: body[:40], 'not a zip or tar archive'),
+    (_first_half, 'cannot be read'),
+], ids=['first-40-bytes', 'first-half'])
+@pytest.mark.parametrize('dataset', ['crust1', 'sediment'])
+def test_a_cut_short_archive_is_refused_by_the_downloaders_that_read_it(
+        dataset, cut, fragment, tmp_path, monkeypatch):
+    """CRUST1.0 and the grain-size database open their tarball themselves:
+    one that stops before its first header, or between its members, is the
+    typed error there too."""
+    _id, download, _fragment = next(row for row in _each_downloader()
+                                    if row[0] == dataset)
+    _serve(monkeypatch, cut(_archive('tar', 'grid.nc', _noise())))
+    cache = tmp_path / dataset
+    with pytest.raises(DataFetchError, match=fragment):
+        download(cache_dir=str(cache))
+    assert _files_under(cache) == []
+
+
+def test_crust1_asks_the_mirror_when_the_publisher_serves_a_page(
+        tmp_path, monkeypatch):
+    """A page served with status 200 is an address that did not answer:
+    the next one is asked, and its archive installed."""
+    import hashlib
+    import io
+    import tarfile
+    from uacpy.data import crust1_local
+    bodies = {name: b'1.0\n' for name in crust1_local.CRUST1_MD5}
+    monkeypatch.setattr(crust1_local, 'CRUST1_MD5',
+                        {name: hashlib.md5(body).hexdigest()
+                         for name, body in bodies.items()})
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode='w:gz') as archive:
+        for name, body in bodies.items():
+            info = tarfile.TarInfo(f'crust1.0/{name}')
+            info.size = len(body)
+            archive.addfile(info, io.BytesIO(body))
+    asked = []
+
+    def http_get(url, **kwargs):
+        asked.append(url)
+        return (_ERROR_PAGE if url == crust1_local.CRUST1_URL
+                else buffer.getvalue())
+
+    monkeypatch.setattr(crust1_local, 'http_get', http_get)
+    out = crust1_local.download_crust1_db(cache_dir=str(tmp_path / 'c'))
+    assert asked == [crust1_local.CRUST1_URL,
+                     crust1_local.CRUST1_MIRROR_URLS[0]]
+    assert sorted(p.name for p in out.iterdir()) == sorted(bodies)
+
+
+def test_a_genuine_archive_member_is_installed(tmp_path, monkeypatch):
+    """The GLODAP tarball with a NetCDF pH grid inside, and the Diesing zip
+    with a TIFF raster — the zip behind leading bytes, as a self-extracting
+    one is: both pass and install the member."""
+    from uacpy.data import diesing_local, glodap_local
+    _serve(monkeypatch, _archive('tar', glodap_local.GLODAP_FILE, _netcdf()))
+    grid = glodap_local.download_glodap_db(cache_dir=str(tmp_path / 'g'))
+    assert grid.read_bytes() == _netcdf()
+    _serve(monkeypatch, b'#!/bin/sh\n' + _archive(
+        'zip', diesing_local.RASTER_FILE, _tiff()))
+    raster = diesing_local.download_diesing_db(cache_dir=str(tmp_path / 'd'))
+    assert raster.read_bytes() == _tiff()
 
 
 # ── the suite's outbound-connection guard (conftest) ────────────────────────

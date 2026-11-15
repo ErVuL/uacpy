@@ -16,12 +16,25 @@ Adding a scenario:
 
 Tests are parametrised over ``(scenario, comparison)`` so the failure
 report tells you exactly which model disagreed on which scenario.
+
+Every tolerance is set from a measurement, quoted beside it as RMSE (median /
+90th percentile / maximum of the absolute difference) over the scenario's
+window: about 2-3 times the measured RMSE where the engines solve the same
+problem, with a floor of a few tenths of a dB except where deterministic
+engines agree to hundredths. Where the measured figure is a limit of one
+engine rather than its noise, the comment says which, and the tolerance is
+placed between that figure and the figure a named fault produces. Measured on
+2026-11-15 with the binaries of ``uacpy/bin/BUILD_INFO.txt``: gfortran 14.2.0,
+``-march=native``; the Acoustics Toolbox at ``-O1 -ffast-math
+-fno-finite-math-only``; mpiramS, ramsurf and ramgeo at ``-O2
+-ffp-contract=off``; bellhopcuda / bellhopcxx and OASES as built on
+2026-11-14. Every figure repeated to the digits quoted over three runs.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable, List, Tuple
+from typing import Callable, List, Optional, Tuple
 
 import numpy as np
 import pytest
@@ -33,7 +46,7 @@ from uacpy.core.environment import (
 from uacpy.core.receiver import Receiver
 from uacpy.core.source import Source
 from uacpy.models import (
-    Bellhop, Kraken, RAM, RunMode, Scooter,
+    Bellhop, Kraken, OAST, RAM, RunMode, Scooter,
 )
 from uacpy.tests.conftest import make_pekeris
 
@@ -70,6 +83,11 @@ class Scenario:
     ``tolerance_dB`` for that one comparison — useful when ray-vs-mode or
     PE-vs-mode physics disagree more than mode-vs-mode but you still want
     to track the agreement.
+
+    ``median_tolerance_dB`` adds a bound on the median absolute difference,
+    for a scenario whose RMSE is carried by a few interference nulls while
+    the fault it guards against moves every sample. ``marks`` are the pytest
+    markers its comparisons carry beside the module's ``requires_binary``.
     """
     name: str
     env: Environment
@@ -81,6 +99,8 @@ class Scenario:
     tolerance_dB: float = 3.0
     range_window_m: Tuple[float, float] = (1000.0, 8000.0)
     slow: bool = False         # adds ``@pytest.mark.slow`` to the generated params
+    median_tolerance_dB: Optional[float] = None
+    marks: Tuple = ()
 
 
 # ─── Reference / comparison runners ───────────────────────────────────────
@@ -131,15 +151,29 @@ def _pekeris_fluid() -> Scenario:
         reference_label='Kraken',
         reference=_kraken_field_tl,
         comparisons=[
-            # Mode-vs-mode and PE-vs-mode agreement is tight on Pekeris.
-            ('Scooter', _scooter_tl, 3.0),
-            # mpiramS dz floor caps RMSE ~3.8 dB; pin dr/dz in _ram_tl if tighter.
-            ('RAM(mpiramS)', _ram_tl, 4.0),
-            # Bellhop rays vs Kraken modes is naturally looser at low
-            # frequency / few modes — empirically ~5 dB RMSE on this case.
+            # Wavenumber integration against the modal sum: RMSE 0.19 dB
+            # (0.05 / 0.21 / 0.94). krakenc against kraken reads 0.12 dB
+            # here, so the figure is the two formulations' own difference.
+            ('Scooter', _scooter_tl, 0.5),
+            # RMSE 1.03 dB (0.31 / 1.74 / 3.78), and it is RAM's default
+            # grid, not the engines' physics: pinned to dr=5 m, dz=0.25 m it
+            # reads 0.66 dB and at dr=2 m, dz=0.1 m 0.34 dB. ramgeo, an
+            # independent PE on the same grid rule, reads 1.12 dB.
+            ('RAM(mpiramS)', _ram_tl, 2.5),
+            # Ray theory out of its range, kept as a tracked comparison and
+            # not as an agreement: at 50 Hz the 100 m guide is 3.3
+            # wavelengths deep and traps three modes, so the ray sum places
+            # the interference nulls elsewhere. RMSE 5.25 dB
+            # (1.20 / 8.58 / 18.6), the same to 0.001 dB on the CUDA, C++
+            # and Fortran builds of Bellhop. The bound sits under the 6.30 dB
+            # (median 3.59) of the same rays summed without phase, the one
+            # fault this comparison tells apart. It is too coarse to tell a
+            # factor of two in the seabed's attenuation: doubled, Bellhop
+            # reads 3.15 dB from Kraken and halved 4.52 dB, both under the
+            # correct seabed's own figure.
             ('Bellhop', _bellhop_tl, 6.0),
         ],
-        tolerance_dB=3.0,
+        tolerance_dB=0.5,
     )
 
 
@@ -151,7 +185,10 @@ def _pekeris_elastic() -> Scenario:
     uacpy/models/ram/_stability.py:theta_for_freq). On
     this scenario the dispatcher routes to rams0.5; with those values the
     RMSE against Kraken (which auto-routes to the krakenc backend for elastic)
-    is ~1.5 dB over the 1-8 km window and TL @ 5 km matches within 0.1 dB.
+    is 0.16 dB over the 1-8 km window (median 0.11, 90th percentile 0.22,
+    maximum 0.42 dB). One elastic medium below the seafloor is what rams0.5
+    resolves; a sharp jump between two solid layers it does not
+    (``_sand_over_rock``).
     """
     elastic_layered = SeabedColumn(
         layers=[SedimentLayer(
@@ -190,8 +227,8 @@ def _pekeris_elastic() -> Scenario:
         return _kraken_field_tl(env_halfspace, src, rcv)
 
     # RAMS is sensitive to (dr, dz, n_pade, theta); the values below
-    # were tuned against the krakenc-backend reference (RMSE ≈ 1.5 dB over
-    # 1-8 km, TL@5km within 0.1 dB). The README of the upstream code
+    # were tuned against the krakenc-backend reference (RMSE 0.16 dB over
+    # 1-8 km). The README of the upstream code
     # explicitly notes that RAMS needs hand-tuning per problem; uacpy's
     # default ``rams_rotation_angle_deg=45`` comes from this scenario (at
     # n_pade=6; the RAM default order is 8, Collins' sample deck).
@@ -205,8 +242,9 @@ def _pekeris_elastic() -> Scenario:
         env=env_layered, source=src, receiver=rcv,
         reference_label='Kraken (auto-krakenc)',
         reference=reference,
-        comparisons=[('RAM(rams0.5)', rams, 3.0)],
-        tolerance_dB=3.0,
+        # RMSE 0.16 dB (0.11 / 0.22 / 0.42).
+        comparisons=[('RAM(rams0.5)', rams, 0.45)],
+        tolerance_dB=0.45,
     )
 
 
@@ -216,17 +254,25 @@ def _altimetry_consistency() -> Scenario:
     convention; the RAM dispatcher converts to ramsurf's "depth below z=0"
     convention internally. This scenario guards against any sign drift.
 
-    ``dz=0.25`` is what lets that guard bite. The keel is 1.5 m deep, so a
-    PE depth step coarser than the keel leaves it off the depth grid
-    entirely: at ``dz=2.0`` the ramsurf field is bit-identical to a
-    flat-surface run (max|dTL| = 0.000000 dB), and the sign of the
-    conversion then makes no difference to anything. Measured RMSE against
-    Bellhop in this window: dz=0.25 → 3.45 dB (keel resolved), dz=1.0 →
-    5.85, dz=2.0 → 5.10. The sibling ``_altimetry_broadband_at_fc`` runs
-    the same 0.25 on the same surface.
+    ``dz=0.0625`` puts 24 depth steps on the 1.5 m keel, which is what
+    makes the comparison one of the surface and not of the PE's staircase:
+    against ramsurf at ``dr=2, dz=0.03125`` the field at ``dz=0.25`` (six
+    steps) stands 3.5-4.6 dB RMSE away, at ``dz=0.125`` 1.7-2.0 dB, at
+    ``dr=5, dz=0.0625`` 0.39 dB. The sibling ``_altimetry_broadband_at_fc``
+    runs the same grid on the same surface.
 
-    Range window kept short to stay in the regime where rays converge
-    without too much surface-loss accumulation.
+    What is left, 2.29 dB RMSE over 1-5 km (median 0.80, 90th percentile
+    3.66, maximum 7.88 dB), is ray theory against the PE at 200 Hz, in the
+    interference nulls: the two read 2.3 dB apart over a flat surface too
+    (sampled every 50 m), and the grid-converged ramsurf is 2.1 dB from
+    Bellhop. It does not go
+    to zero with either engine's settings (16 000 beams move Bellhop by
+    0.8 dB), so the bounds are placed against the fault instead: with the
+    sign of the conversion flipped ramsurf marches a surface raised above
+    z = 0, which it reads as flat (0.03 dB from its flat-surface run), and
+    the comparison measures 6.31 dB RMSE and 4.66 dB median. The RMSE bound
+    sits at 1.75 times the measurement and the median bound at 2.5 times;
+    the fault is 1.6 and 2.3 times past them.
     """
     surface = [
         (0.0, 0.0),
@@ -254,29 +300,24 @@ def _altimetry_consistency() -> Scenario:
         reference=lambda env, s, r: Bellhop(verbose=False).run(
             env, s, r, run_mode=RunMode.COHERENT_TL),
         comparisons=[
-            # Ray-vs-PE on a rough Pekeris surface naturally diverges past
-            # ~3 km as surface multipaths accumulate: measured RMSE 3.45 dB
-            # (max|err| 9.34) in 1-5 km, so 4.5 dB is 1.3x the measurement.
-            # Sized to bite on the sign drift this scenario exists for:
-            # flipping the conversion hands ramsurf a negative zsrf, which it
-            # clamps back to a flat surface and measures 6.64 dB — 1.5x the
-            # gate. Losing the keel off the depth grid (dz=2.0 → 5.10 dB,
-            # dz=1.0 → 5.85 dB) fails here too. The max|err| tripwire does
-            # NOT catch the flip (14.91 dB, under 6x4.5 = 27 dB); the RMSE
-            # gate is what guards this scenario.
-            ('RAM(ramsurf1.5)', lambda env, s, r: RAM(verbose=False, dr=20.0, dz=0.25).run(
-                env, s, r, run_mode=RunMode.COHERENT_TL), 4.5),
+            # RMSE 2.29 dB (0.80 / 3.66 / 7.88); the flipped sign reads
+            # 6.31 dB (4.66 / 9.28 / 14.1). The max|err| tripwire does not
+            # catch the flip (14.1 dB, under 6 x 4.0 = 24 dB): the RMSE and
+            # median bounds are what guard this scenario.
+            ('RAM(ramsurf1.5)', lambda env, s, r: RAM(verbose=False, dr=5.0, dz=0.0625).run(
+                env, s, r, run_mode=RunMode.COHERENT_TL), 4.0),
         ],
-        tolerance_dB=4.5,
+        tolerance_dB=4.0,
+        median_tolerance_dB=2.0,
         range_window_m=(1000.0, 5000.0),
     )
 
 
 def _pekeris_fluid_hf() -> Scenario:
-    """Higher-frequency Pekeris (250 Hz). With ~20 modes the ray-mode
-    agreement tightens — Bellhop, Scooter, and RAM(mpiramS) should all
-    track Kraken within a few dB. A second test point above the
-    50 Hz scenario gives the framework a frequency-dependence handle.
+    """Higher-frequency Pekeris (250 Hz). With 16 trapped modes the
+    ray-mode agreement tightens to 1.1 dB, and Scooter and RAM(mpiramS)
+    track Kraken to 0.1 dB. A second test point above the 50 Hz scenario
+    gives the framework a frequency-dependence handle.
     """
     env = Environment(
         name='pekeris-fluid-hf', bathymetry=100.0, ssp=1500.0,
@@ -296,11 +337,18 @@ def _pekeris_fluid_hf() -> Scenario:
         reference_label='Kraken',
         reference=_kraken_field_tl,
         comparisons=[
-            ('Scooter', _scooter_tl, 4.0),
-            ('RAM(mpiramS)', _ram_tl, 4.0),
-            ('Bellhop', _bellhop_tl, 6.0),
+            # RMSE 0.11 dB (0.08 / 0.18 / 0.39).
+            ('Scooter', _scooter_tl, 0.35),
+            # RMSE 0.13 dB (0.06 / 0.20 / 0.38); ramgeo reads 0.16 dB.
+            ('RAM(mpiramS)', _ram_tl, 0.4),
+            # RMSE 1.10 dB (0.61 / 1.74 / 3.72) on all three Bellhop builds:
+            # the Gaussian-beam sum against the modal sum. The bound is 1.55
+            # times that, placed under what a wrong seabed reads: 2.07 dB
+            # with the attenuation doubled and 1.99 dB with it halved (the
+            # same rays summed without phase: 4.55 dB).
+            ('Bellhop', _bellhop_tl, 1.7),
         ],
-        tolerance_dB=4.0,
+        tolerance_dB=0.35,
     )
 
 
@@ -315,7 +363,9 @@ def _pekeris_elastic_broadband_at_fc() -> Scenario:
     and where Kraken's modal sum is best resolved. Per-frequency
     RMSE across the full band is naturally looser (~5 dB) due to RAMS'
     theta sensitivity vs. frequency; the centre-frequency agreement is
-    the meaningful regression anchor.
+    the meaningful regression anchor: RMSE 0.16 dB over 1-7 km (median
+    0.11, 90th percentile 0.25, maximum 0.41 dB), the narrowband
+    scenario's figure.
     """
     elastic_layered = SeabedColumn(
         layers=[SedimentLayer(
@@ -368,8 +418,9 @@ def _pekeris_elastic_broadband_at_fc() -> Scenario:
         env=env_layered, source=src, receiver=rcv,
         reference_label='Kraken broadband (fc slice)',
         reference=reference,
-        comparisons=[('RAM(rams0.5) broadband', rams_bb, 4.0)],
-        tolerance_dB=4.0,
+        # RMSE 0.16 dB (0.11 / 0.25 / 0.41).
+        comparisons=[('RAM(rams0.5) broadband', rams_bb, 0.45)],
+        tolerance_dB=0.45,
         range_window_m=(1000.0, 7000.0),
         slow=True,                    # rams0.5 broadband Python freq-loop
     )
@@ -384,7 +435,12 @@ def _altimetry_broadband_at_fc() -> Scenario:
     yielding an engineering travelling-wave H(f). The agreement is
     checked on the centre-frequency TL slice; full broadband ray-vs-PE
     on a rough surface drifts more across the band so the fc slice is
-    the meaningful regression anchor.
+    the meaningful regression anchor. On the grid that resolves the keel
+    (``_altimetry_consistency``) the slice is the narrowband field: 2.28 dB
+    RMSE against Bellhop over 1-5 km (median 0.80, 90th percentile 3.67,
+    maximum 7.86 dB), where a flat-surface sweep reads 6.29 dB (median
+    4.59), so it takes the narrowband scenario's bounds for the same
+    reasons.
     """
     fluid = BoundaryProperties(
         acoustic_type='half-space',
@@ -414,10 +470,12 @@ def _altimetry_broadband_at_fc() -> Scenario:
 
     def ramsurf_bb(env_, src_, rcv_):
         # Only the fc=200 Hz slice is asserted; sample the band coarsely
-        # (Δf=1/T=5 Hz) while keeping fc on the grid (offset = fc·T/Q = 20).
-        # 401 → 41 PE marches (~10× faster); the fc-slice TL is unchanged.
-        ram = RAM(verbose=False, n_pade=6, dr=2.0, dz=0.25, zmax=400.0,
-                  q_factor=2.0, record_duration=0.2)
+        # (Δf=1/T=5 Hz) and narrowly (Q=8: 175-225 Hz) while keeping fc on
+        # the grid (offset = fc·T/Q = 5). 11 PE marches on the dz that
+        # resolves the keel; the fc-slice statistics are those of the Q=4
+        # sweep to 0.001 dB.
+        ram = RAM(verbose=False, n_pade=6, dr=5.0, dz=0.0625, zmax=400.0,
+                  q_factor=8.0, record_duration=0.2)
         hf = ram.run(env_, src_, rcv_, run_mode=RunMode.BROADBAND)
         return hf.at(frequency=200.0).to_dB()
 
@@ -426,18 +484,114 @@ def _altimetry_broadband_at_fc() -> Scenario:
         env=env, source=src, receiver=rcv,
         reference_label='Bellhop',
         reference=reference,
-        # Rough-surface ray/PE phase drift dominates: measured RMSE 4.46 dB
-        # (max|err| 11.27) in this 1-5 km window, so 9.0 dB is 2.0x the
-        # measurement. The extra headroom over the 1.3x its narrowband
-        # sibling runs on is deliberate: the drift is concentrated rather
-        # than uniform — per-km RMSE runs 0.88, 0.97, 4.44, 6.82, 3.55 dB
-        # over 0-5 km — so a gate near 6-7 dB would sit inside the swing a
-        # retuned range window produces, while 9.0 still clears the worst
-        # single kilometre by 1.3x.
-        comparisons=[('RAM(ramsurf1.5) broadband', ramsurf_bb, 9.0)],
-        tolerance_dB=9.0,
+        # RMSE 2.28 dB (0.80 / 3.67 / 7.86).
+        comparisons=[('RAM(ramsurf1.5) broadband', ramsurf_bb, 4.0)],
+        tolerance_dB=4.0,
+        median_tolerance_dB=2.0,
         range_window_m=(1000.0, 5000.0),
         slow=True,                    # ramsurf1.5 broadband Python freq-loop
+    )
+
+
+def _oast_tl(env, src, rcv):
+    return OAST(verbose=False).run(env, src, rcv, run_mode=RunMode.COHERENT_TL)
+
+
+def _krakenc_dense_mesh_tl(n_modes: int):
+    """A runner of KRAKENC on a 2000-point mesh that first holds the mode
+    search to ``n_modes``, the count of the converged solution.
+
+    The count is read from a MODES run of the same model, whose launch
+    carries the mode solve of the TL run: the same mesh, phase-speed window
+    and ``rmax``. A count short of ``n_modes`` fails here, naming it, before
+    any field is compared."""
+    def run(env, src, rcv):
+        model = Kraken(verbose=False, backend='krakenc', n_mesh=2000)
+        modes = model.run(env, src, rcv, run_mode=RunMode.MODES)
+        field = model.run(env, src, rcv, run_mode=RunMode.COHERENT_TL)
+        solved, summed = (result.run_settings.engine.launches[0]
+                          for result in (modes, field))
+        assert (solved.n_mesh, solved.c_low, solved.c_high, solved.rmax) == (
+            summed.n_mesh, summed.c_low, summed.c_high, summed.rmax)
+        assert modes.n_modes == n_modes, (
+            f"KRAKENC kept {modes.n_modes} modes on the {solved.n_mesh}-point "
+            f"mesh where the converged solution has {n_modes}: the field it "
+            f"sums is short of modes, whatever its distance from OAST")
+        return field
+    return run
+
+
+def _scooter_dense_mesh_tl(env, src, rcv):
+    return Scooter(verbose=False, n_mesh=2000).run(
+        env, src, rcv, run_mode=RunMode.COHERENT_TL)
+
+
+def _sand_over_rock(basement: str, krakenc_tolerance_dB: float,
+                    krakenc_modes: int) -> Scenario:
+    """Ten metres of the ``'sand'`` preset (shear 110 m/s) over a
+    ``basement`` preset half-space, under 100 m of water at 50 Hz: a sharp
+    jump in shear stiffness between two solids, solved by three independent
+    formulations that agree to hundredths of a dB in the median — OAST's
+    wavenumber integration (the reference), KRAKENC's complex modes and
+    Scooter's finite-element wavenumber integration, the last two on an
+    explicit 2000-point mesh. Both receiver depths (30 and 60 m) are
+    compared, 1-8 km every 50 m.
+
+    The meshes are part of the consensus. At its default mesh KRAKENC sits
+    0.10 dB RMSE from OAST over limestone and 0.67 dB over chalk, where one
+    92 dB null reads 9.4 dB off (median 0.08 dB); Scooter at its default
+    sits 0.27 and 0.85 dB RMSE
+    (``test_scooter_converges_with_its_mesh_in_elastic_sediment_layers``
+    measures that gap on another seabed).
+
+    KRAKENC's leg holds at the mesh pinned here, not at every mesh. On this
+    seabed its root search loses modes at some meshes and says nothing
+    (docs/models/kraken.md §7 "Over a hard elastic seabed krakenc can lose").
+    Measured on 37 meshes, every hundred points from 1000 to 4000 and 1950,
+    1990, 1995, 2005, 2010 and 2050: over limestone it keeps the seven
+    modes of the converged solution at 23 of them and two to six at the
+    other 14, and the field fails this scenario's bound at 10; over chalk it
+    keeps all six at 28 and three to five at the other 9, every one of which
+    fails. At ``n_mesh=1990`` over limestone it returns five modes, the
+    1633 and 2966 m/s ones missing, and the field stands 1.16 dB RMSE and
+    7.8 dB at worst from OAST; at 1995, 2000, 2005 and 2010 it returns all
+    seven and 0.10 dB. A mesh short of modes can pass on the field alone
+    (1200, 2050, 2300 and 2400 over limestone, the lost modes being the
+    most damped), so the comparison first holds the mode count to
+    ``krakenc_modes``, read from a MODES run of the same solve
+    (``_krakenc_dense_mesh_tl``): 2000 is a mesh verified to keep them all,
+    and a build or a default that moved the search would be named as a loss
+    of modes and not as a disagreement of a few tenths.
+
+    RAM is deliberately not in this consensus. Its elastic backend, rams0.5,
+    takes the seabed's elastic properties as continuous in depth and
+    applies interface conditions at the water-seabed boundary only, so the
+    jump is not resolved: 7.8 dB RMSE (median 6.2) from OAST over limestone
+    and 6.6 dB (median 5.6) over chalk, with the grid it chooses. That
+    limit is documented, not guarded: ``docs/models/ram.md``, "Reach for
+    something else when", the row on a sharp jump in shear stiffness
+    between two solid layers.
+    """
+    column = SeabedColumn(
+        layers=[SedimentLayer.from_preset('sand', thickness=10.0)],
+        halfspace=BoundaryProperties.from_preset(basement))
+    env = Environment(name=f'sand-over-{basement}', bathymetry=100.0,
+                      ssp=1500.0, bottom=column)
+    return Scenario(
+        name=f'sand-over-{basement}-50Hz',
+        env=env,
+        source=Source(depths=25.0, frequencies=50.0),
+        receiver=Receiver(depths=np.array([30.0, 60.0]),
+                          ranges=np.arange(1000.0, 8001.0, 50.0)),
+        reference_label='OAST',
+        reference=_oast_tl,
+        comparisons=[
+            ('KrakenC(n_mesh=2000)', _krakenc_dense_mesh_tl(krakenc_modes),
+             krakenc_tolerance_dB),
+            ('Scooter(n_mesh=2000)', _scooter_dense_mesh_tl, 0.1),
+        ],
+        tolerance_dB=0.1,
+        marks=(pytest.mark.requires_oases,),
     )
 
 
@@ -446,6 +600,13 @@ SCENARIOS: List[Scenario] = [
     _pekeris_fluid_hf(),
     _pekeris_elastic(),
     _pekeris_elastic_broadband_at_fc(),
+    # KrakenC, seven modes, RMSE 0.097 dB (0.032 / 0.106 / 0.78); Scooter
+    # 0.027 dB (0.018 / 0.044 / 0.12), unchanged to 0.0005 dB at n_mesh=4000.
+    _sand_over_rock('limestone', 0.3, krakenc_modes=7),
+    # KrakenC, six modes, RMSE 0.155 dB (0.020 / 0.138 / 1.60, the maximum
+    # at a 92 dB null); Scooter 0.020 dB (0.007 / 0.019 / 0.24), unchanged
+    # to 0.0013 dB at n_mesh=4000.
+    _sand_over_rock('chalk', 0.4, krakenc_modes=6),
 ]
 if _has_ramsurf():
     SCENARIOS.append(_altimetry_broadband_at_fc())
@@ -468,7 +629,7 @@ def _comparison_pairs():
                     f"Scenario {s.name!r}: comparison entry must be "
                     f"(label, fn) or (label, fn, tolerance_dB); got {entry!r}"
                 )
-            marks = (pytest.mark.slow,) if s.slow else ()
+            marks = ((pytest.mark.slow,) if s.slow else ()) + tuple(s.marks)
             out.append(pytest.param(
                 s, label, fn, tol,
                 id=f"{s.name}::{label}",
@@ -480,20 +641,26 @@ def _comparison_pairs():
 # ─── The agreement check ──────────────────────────────────────────────────
 
 # Peak-error gate as a multiple of the per-scenario RMSE tolerance. Calibrated
-# above legitimate deep-modal-null misalignment (~4.3x observed at 50 Hz) so it
-# only trips on gross divergence, not physics.
+# above legitimate deep-null misalignment: the largest measured ratio of
+# max|err| to its tolerance is 4.0 (KrakenC at a 92 dB null over chalk), then
+# 3.1 (Bellhop at 50 Hz), so it only trips on gross divergence, not physics.
 MAX_ERR_TOLERANCE_FACTOR = 6.0
 
 
-def _rmse_in_window(tl_a: np.ndarray, tl_b: np.ndarray, ranges: np.ndarray,
-                    window: Tuple[float, float]) -> Tuple[float, float]:
+def _agreement_in_window(tl_a: np.ndarray, tl_b: np.ndarray,
+                         ranges: np.ndarray,
+                         window: Tuple[float, float]) -> dict:
+    """``rmse``, ``max``, ``median`` and ``p90`` (dB) of ``|tl_a - tl_b|``
+    over the finite samples of every receiver depth whose range lies in
+    ``window``; the arrays are ``(n_depths, n_ranges)``."""
     rmin, rmax = window
-    mask = (
-        (ranges >= rmin) & (ranges <= rmax)
-        & np.isfinite(tl_a) & np.isfinite(tl_b)
-    )
-    diff = tl_a[mask] - tl_b[mask]
-    return float(np.sqrt(np.mean(diff ** 2))), float(np.max(np.abs(diff)))
+    in_window = (ranges >= rmin) & (ranges <= rmax)
+    mask = in_window[None, :] & np.isfinite(tl_a) & np.isfinite(tl_b)
+    diff = np.abs(tl_a[mask] - tl_b[mask])
+    return dict(rmse=float(np.sqrt(np.mean(diff ** 2))),
+                max=float(np.max(diff)),
+                median=float(np.median(diff)),
+                p90=float(np.percentile(diff, 90)))
 
 
 @pytest.mark.parametrize("scenario,label,callable_,tolerance", _comparison_pairs())
@@ -501,40 +668,127 @@ def test_cross_model_agreement(scenario: Scenario, label: str, callable_,
                                tolerance: float):
     """For each (scenario, comparison) pair, assert RMSE within tolerance.
 
-    Reports both RMSE and max|err| even on success so the test output
-    builds up an empirical agreement table over time.
+    Every receiver depth of the scenario is compared. A failure reports
+    RMSE, median, 90th percentile and maximum of the absolute difference,
+    the figures each tolerance was set from.
     """
     ref_field = scenario.reference(scenario.env, scenario.source, scenario.receiver)
     cmp_field = callable_(scenario.env, scenario.source, scenario.receiver)
 
-    # Pick the receiver-depth and ranges shared by both (single-depth
-    # scenarios are the simple case; for multi-depth, take depth 0).
-    ref_tl = np.asarray(ref_field.dB)
-    cmp_tl = np.asarray(cmp_field.dB)
-    if ref_tl.ndim == 2:
-        ref_tl = ref_tl[0]
-    if cmp_tl.ndim == 2:
-        cmp_tl = cmp_tl[0]
+    ref_tl = np.atleast_2d(np.asarray(ref_field.dB, dtype=float))
+    cmp_tl = np.atleast_2d(np.asarray(cmp_field.dB, dtype=float))
+    assert ref_tl.shape == cmp_tl.shape == (
+        len(scenario.receiver.depths), len(scenario.receiver.ranges))
 
     ranges = np.asarray(scenario.receiver.ranges)
-    rmse, mxe = _rmse_in_window(cmp_tl, ref_tl, ranges, scenario.range_window_m)
+    found = _agreement_in_window(cmp_tl, ref_tl, ranges,
+                                 scenario.range_window_m)
+    measured = (f"RMSE={found['rmse']:.3f} dB, median={found['median']:.3f}, "
+                f"p90={found['p90']:.3f}, max|err|={found['max']:.2f} dB in "
+                f"window {scenario.range_window_m}")
 
-    assert rmse <= tolerance, (
+    assert found['rmse'] <= tolerance, (
         f"{scenario.name} :: {label} disagrees with "
-        f"{scenario.reference_label}: RMSE={rmse:.2f} dB > {tolerance} dB "
-        f"(max|err|={mxe:.2f} dB) in window {scenario.range_window_m}"
+        f"{scenario.reference_label}: RMSE over the {tolerance} dB bound "
+        f"({measured})"
     )
+    if scenario.median_tolerance_dB is not None:
+        assert found['median'] <= scenario.median_tolerance_dB, (
+            f"{scenario.name} :: {label} disagrees with "
+            f"{scenario.reference_label}: median |err| over the "
+            f"{scenario.median_tolerance_dB} dB bound ({measured})"
+        )
     # Max-error tripwire: RMSE averages over the window and so dilutes a single
     # catastrophic local discrepancy (a near-field spike, a sentinel-filled
     # cell, a gross divergence). Gate the peak too. The factor is calibrated
-    # ABOVE legitimate deep-modal-null misalignment, which reaches ~4.3x the
-    # RMSE tolerance at low frequency (e.g. 50 Hz Pekeris); 6x stays a true
-    # catastrophe catch (a sign flip or sentinel is tens of dB) without
-    # flagging physics.
+    # ABOVE legitimate deep-null misalignment, which reaches 4.0x the RMSE
+    # tolerance (MAX_ERR_TOLERANCE_FACTOR); 6x stays a true catastrophe catch
+    # (a sentinel is tens of dB over a sub-dB tolerance) without flagging
+    # physics.
     max_err_limit = MAX_ERR_TOLERANCE_FACTOR * tolerance
-    assert mxe <= max_err_limit, (
+    assert found['max'] <= max_err_limit, (
         f"{scenario.name} :: {label} has a local outlier vs "
-        f"{scenario.reference_label}: max|err|={mxe:.2f} dB > "
-        f"{max_err_limit:.1f} dB ({MAX_ERR_TOLERANCE_FACTOR}x tol={tolerance}) "
-        f"in window {scenario.range_window_m} (RMSE={rmse:.2f} dB passed)"
+        f"{scenario.reference_label}: max|err| over {max_err_limit:.2f} dB "
+        f"({MAX_ERR_TOLERANCE_FACTOR}x tol={tolerance}) ({measured})"
     )
+
+
+# ─── Scooter's mesh in elastic sediment layers ────────────────────────────
+
+
+def _median_and_p90(tl_a: np.ndarray, tl_b: np.ndarray) -> Tuple[float, float]:
+    """Median and 90th percentile (dB) of ``|tl_a - tl_b|`` over the finite
+    samples."""
+    diff = np.abs(tl_a - tl_b)
+    diff = diff[np.isfinite(diff)]
+    return float(np.median(diff)), float(np.percentile(diff, 90))
+
+
+@pytest.mark.slow
+@pytest.mark.requires_oases
+def test_scooter_converges_with_its_mesh_in_elastic_sediment_layers():
+    """On a three-medium elastic seabed Scooter's field converges with
+    ``n_mesh`` onto OAST's, and the field of its default mesh stays within
+    a stated distance of the converged one.
+
+    Case: 100 m of water (1510 / 1500 / 1490 m/s at 0 / 40 / 100 m) over
+    20 m of sediment with shear at 200 m/s, 30 m at 400 m/s and a half-space
+    at 1100 m/s; source at 25 m, 150 Hz; receivers every 10 m from 10 to
+    90 m, 0.5-5 km every 50 m.
+
+    Measured on 2026-11-15 (the build the module docstring names), median /
+    90th percentile of the absolute TL difference:
+
+    - ``n_mesh=4000`` against ``n_mesh=2000``: 0.015 / 0.062 dB;
+    - ``n_mesh=4000`` against OAST: 0.013 / 0.050 dB;
+    - ``n_mesh=2000`` against OAST: 0.025 / 0.089 dB (``n_mesh=1000``:
+      0.078 / 0.32 dB; ``n_mesh=500``: 0.30 / 1.17 dB);
+    - the default mesh against ``n_mesh=4000``: 0.68 / 2.56 dB, and against
+      OAST 0.69 / 2.55 dB, with a maximum of 17.5 dB.
+
+    The default (``n_mesh=None``) leaves the count to the toolbox, 20 points
+    per wavelength of the slowest speed in each medium
+    (``misc/ReadEnvironmentMod.f90:103``), and that field is not converged
+    here: its bounds below are twice the measured gap, there to catch a
+    change that widens it, not to call it small. The dense-mesh bounds are
+    three times their measurements.
+    """
+    column = SeabedColumn(
+        layers=[
+            SedimentLayer(thickness=20.0, sound_speed=1600.0, density=1.7,
+                          attenuation=0.3, shear_speed=200.0,
+                          shear_attenuation=1.5),
+            SedimentLayer(thickness=30.0, sound_speed=1750.0, density=1.9,
+                          attenuation=0.2, shear_speed=400.0,
+                          shear_attenuation=1.0),
+        ],
+        halfspace=BoundaryProperties(
+            sound_speed=2500.0, density=2.3, attenuation=0.1,
+            shear_speed=1100.0, shear_attenuation=0.25))
+    env = Environment(
+        name='three-medium-elastic', bathymetry=100.0,
+        ssp=[(0.0, 1510.0), (40.0, 1500.0), (100.0, 1490.0)], bottom=column)
+    src = Source(depths=25.0, frequencies=150.0)
+    rcv = Receiver(depths=np.arange(10.0, 100.0, 10.0),
+                   ranges=np.arange(500.0, 5001.0, 50.0))
+
+    def tl(model):
+        field = model.run(env, src, rcv, run_mode=RunMode.COHERENT_TL)
+        return np.asarray(field.dB, dtype=float)
+
+    oast = tl(OAST(verbose=False))
+    default = tl(Scooter(verbose=False))
+    dense = tl(Scooter(verbose=False, n_mesh=2000))
+    denser = tl(Scooter(verbose=False, n_mesh=4000))
+
+    median, p90 = _median_and_p90(denser, dense)
+    assert median < 0.05 and p90 < 0.19, (median, p90)
+    median_2000, p90_2000 = _median_and_p90(dense, oast)
+    assert median_2000 < 0.075 and p90_2000 < 0.27, (median_2000, p90_2000)
+    median_4000, p90_4000 = _median_and_p90(denser, oast)
+    assert median_4000 < 0.04 and p90_4000 < 0.15, (median_4000, p90_4000)
+    # The denser mesh is the closer one to the independent solution.
+    assert median_4000 < median_2000 and p90_4000 < p90_2000
+
+    median, p90 = _median_and_p90(default, denser)
+    assert median < 1.4 and p90 < 5.1, (median, p90)

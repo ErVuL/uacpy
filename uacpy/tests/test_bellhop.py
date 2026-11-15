@@ -47,7 +47,8 @@ from uacpy.core import (
     Environment, Source, Receiver, BoundaryProperties,
 )
 from uacpy.core.exceptions import (
-    ConfigurationError, ExecutableNotFoundError, UnsupportedFeatureError,
+    ConfigurationError, ExecutableNotFoundError, FileFormatError,
+    UnsupportedFeatureError,
 )
 
 pytestmark = pytest.mark.requires_binary
@@ -3638,9 +3639,12 @@ class TestArrivalsAreMergedExactlyOnce:
         for backend in ('fortran', 'cxx'):
             with warnings.catch_warnings():
                 warnings.simplefilter('ignore')
-                model = Bellhop(verbose=False, backend=backend, n_beams=300)
-            if model._resolved_backend != backend:
-                pytest.skip(f"{backend} binary not installed")
+                try:
+                    model = Bellhop(verbose=False, backend=backend,
+                                    n_beams=300)
+                except ExecutableNotFoundError:
+                    pytest.skip(f"{backend} binary not installed")
+            assert model._resolved_backend == backend
             results[backend] = model.run(env, source, receiver,
                                          run_mode=RunMode.ARRIVALS)
         f, c = results['fortran'], results['cxx']
@@ -4386,6 +4390,66 @@ def test_an_accented_environment_name_reads_back_its_ray_file(backend):
     assert isinstance(rays, Rays)
 
 
+class TestARayTraceReadsTheWholeFanItAskedFor:
+    """A ``.ray`` file cut after a whole ray is a well-formed file of fewer
+    rays, which an eigenray file also is; the file does not say which it
+    is. A RAYS run does: it traced one ray per source depth and beam, and
+    refuses a file holding fewer."""
+
+    ENV = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
+    RCV = uacpy.Receiver(depths=[50.0], ranges=[1000.0])
+
+    @staticmethod
+    def _source(n_depths=1):
+        return uacpy.Source(depths=np.linspace(30.0, 60.0, n_depths),
+                            frequencies=200.0)
+
+    @pytest.mark.parametrize('kept', [1, 5, 10])
+    def test_a_ray_file_cut_after_a_whole_ray_is_refused(self, kept,
+                                                         launch_spy,
+                                                         tmp_path):
+        from pathlib import Path
+        model = Bellhop(verbose=False, backend='fortran', n_beams=11,
+                        work_dir=tmp_path, cleanup=False)
+        launch = type(model)._run_subprocess
+
+        def trace_then_cut(cmd, cwd, **kwargs):
+            done = launch(model, cmd, cwd=cwd, **kwargs)
+            ray_file = next(Path(cwd).glob('*.ray'))
+            lines = ray_file.read_text().splitlines(keepends=True)
+            end = 7                                  # the header records
+            for _ in range(kept):                    # angle, counts, points
+                end += 2 + int(lines[end + 1].split()[0])
+            ray_file.write_text(''.join(lines[:end]))
+            return done
+
+        launch_spy(model, then=trace_then_cut)
+        with pytest.raises(FileFormatError, match=f'{kept} of the 11 ray'):
+            model.run(self.ENV, self._source(), self.RCV,
+                      run_mode=RunMode.RAYS)
+
+    @pytest.mark.parametrize('backend', ['fortran', 'cxx'])
+    @pytest.mark.parametrize('knobs, n_depths, n_rays', [
+        (dict(n_beams=11), 1, 11),
+        (dict(n_beams=11), 2, 22),
+        (dict(n_beams=11, single_beam=4), 2, 2),
+        # angleMod.f90:66-68 drops the duplicate beam of a full sweep.
+        (dict(n_beams=13, launch_angles_deg=(-180.0, 180.0)), 1, 12),
+    ])
+    def test_a_whole_trace_reads_every_ray(self, backend, knobs, n_depths,
+                                           n_rays):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            try:
+                model = Bellhop(verbose=False, backend=backend, **knobs)
+            except ExecutableNotFoundError:
+                pytest.skip(f"no {backend} Bellhop binary on this host")
+            result = model.run(self.ENV, self._source(n_depths), self.RCV,
+                               run_mode=RunMode.RAYS)
+        slabs = result.slabs if isinstance(result, ResultStack) else [result]
+        assert sum(len(slab.rays) for slab in slabs) == n_rays
+
+
 class TestPortsArrivalsMemoryBudget:
     """bellhopcxx / bellhopcuda size and zero-fill the ARRIVALS table from
     their whole memory budget (``src/mode/arr.hpp:83-105``), 4 GiB by
@@ -4540,6 +4604,11 @@ class TestAutoSelectedCudaWithoutADevice:
         except ExecutableNotFoundError:
             pytest.skip("no Bellhop binary on this host")
         if model._resolved_backend != 'cuda':
+            try:
+                Bellhop(backend='cuda', verbose=False)
+            except ExecutableNotFoundError:
+                pytest.skip("no bellhopcuda binary on this host")
+            # The build is there and an earlier run found no CUDA device.
             pytest.skip("auto selection does not pick bellhopcuda here")
         return model
 
@@ -5077,6 +5146,7 @@ class TestTheBackendDocstringsStateTheRefusal:
     """An explicit backend that is not installed raises; nothing falls back
     to the Fortran binary."""
 
+    @pytest.mark.style
     def test_the_backend_entry_names_the_error(self):
         # Each engine documents its constructor once (class or __init__).
         docs = [d for d in (Bellhop.__doc__, Bellhop.__init__.__doc__)

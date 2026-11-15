@@ -764,6 +764,7 @@ class TestBottomLossCurveReadsTheSeabedCarriers:
         with pytest.raises(ConfigurationError, match='bottom_loss_curve'):
             bottom_loss_curve(object())
 
+    @pytest.mark.style
     def test_the_module_docstring_describes_one_water(self):
         import uacpy.core.acoustics.boundaries as B
         assert '27 °C' not in B.__doc__ and '4 dB' not in B.__doc__

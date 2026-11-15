@@ -204,6 +204,8 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 
 **Geometry and beams**
 
+<!-- generated: defaults Bellhop -->
+
 | Name | Default | Meaning |
 |---|---|---|
 | `n_beams` | `0` | Number of rays. `0` lets Bellhop choose, as `doc/bellhop.htm` advises: "use 0 to have the program calculate a value automatically, but conservatively" (`angleMod.f90:38-51`): 50 for a ray trace, otherwise the larger of `max(0.3·r·freq/c0, 300)` and `π/atan(Depth/(10·r))`, with `r` the **farthest** receiver range (`angleMod.f90:44-49`) — so one receiver can be computed with different counts in two receiver grids. The count it chose, read from its `.prt`, is in `result.run_settings.notes`. |
@@ -213,7 +215,11 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 | `ray_step` | `None` | Ray step (m), written to the deck as given. `None` → `env.depth / 50` (uacpy guidance: BELLHOP's own `depth/10` under-resolves a near-horizontal refracted ray), or `2 × r_box / MaxN` when that is coarser (the factor 2 is uacpy guidance): each build stores at most `MaxN` steps per ray — 100 000 on bellhopcuda / cxx (`bhc/structs.hpp:66`), 1 000 000 on the Fortran build (`bellhopMod.f90:4`) — and cuts a longer ray short, and the manual ties the step to the "range of receivers" (`doc/bellhop.htm`, STEP). Measured: 50 m of water to 150 km at 125 Hz, depth/50 (1 m) left bellhopcuda reading the 600 dB no-energy marker from 100 km on; the derived 3.6 m reads the Fortran build's 75.7 / 80.5 / 81.8 / 83.4 dB at 50 / 100 / 120 / 150 km. A pinned step whose rays run out of storage gets the engine's `BHC_WARN_ONERAY_OUTOFMEMORY` as an `IOWarning`, followed by the step that fits and `backend='fortran'`. `0` asks BELLHOP for its `depth/10` (`bellhop.f90:170-174`). |
 | `z_box`, `r_box` | `None` | Ray-trace bounding box (m); BELLHOP drops a ray once it leaves it (`bellhop.f90:571-572`). `None` → `1.2 × env.depth` and `1.2 ×` the farthest receiver range (10 km when that is 0), uacpy guidance, measured: paths that turn back from beyond the farthest receiver need room to turn (on the ASA ideal wedge at 25 Hz, receivers to 3 km, 0.57 dB median from the analytic field against 3.06 dB with the manual's "say 1%" margin). A pinned box that stops short of the seafloor or of the farthest receiver runs as given, with a `ValidityWarning` naming the paths it drops, on every mode but `RAYS`, where the box sets the extent of the trace. |
 
+<!-- /generated -->
+
 **Numerics and environment**
+
+<!-- generated: defaults Bellhop -->
 
 | Name | Default | Meaning |
 |---|---|---|
@@ -223,6 +229,8 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 | `interp_altimetry` | `None` | as above, for the sea surface's `.ati`, written only for an `env.altimetry`. |
 | `auto_bounce` | `None` | `None` → `True`: route *layered* bottoms through BOUNCE (elastic half-spaces run natively) — the manual's route: "elastic boundaries can be treated using BOUNCE to generate an equivalent reflection coefficient" (`doc/bellhop.htm`). A value set beside a bottom that is not layered, or on a `run_with_bounce` call, gives a notice that the run does not use it. |
 | `beam_shift` | `False` | BELLHOP's beam-displacement correction on boundary reflections (RunType position 7 `'S'`). Off is BELLHOP's own default (`ReadEnvironmentBell.f90:159-165`). |
+
+<!-- /generated -->
 
 **Červený beams only** (`beam_type='C'` or `'R'`)
 
@@ -256,6 +264,8 @@ per-frequency 1 m convention as Kraken's and Scooter's `√k0` (JKPS §5.2.2;
 see [Kraken §4](kraken.md#4-run-modes) for JKPS's warning on broadband
 synthesis with it).
 
+<!-- generated: defaults Bellhop -->
+
 | Name | Default | Meaning |
 |---|---|---|
 | `beam_width_type` | `None` | Beam-width law (`ReadEnvironmentBell.f90:178-181`): `'F'` space-filling, `'M'` minimum width, `'W'` WKB. `None` is `'F'`, uacpy guidance measured against KRAKENC: BELLHOP has no built-in width, and the toolbox's Cerveny decks write `'M'`, which with `r_loop` 1 km reads twice the error on a Pekeris guide. |
@@ -265,6 +275,8 @@ synthesis with it).
 | `n_image` | `None` | Number of images; a whole number ≥ 0 (`ReadEnvironmentBell.f90:217` reads it as an INTEGER), anything else refused. `None` is `1`, BELLHOP's built-in (`bellhopMod.f90:22`). |
 | `ib_win` | `None` | Beam-windowing parameter; a whole number ≥ 0 (read as an INTEGER, `ReadEnvironmentBell.f90:217`), anything else refused. `None` is `5`, BELLHOP's built-in (`bellhopMod.f90:22`). These six are Cerveny knobs (`beam_type` `'C'` / `'R'`): set on any other beam type, one is not used, and the constructor says so. |
 | `component` | `'P'` | BELLHOP's built-in value (`bellhopMod.f90:24`). Reserved: only `'P'` (pressure) returns a field. `'V'`/`'H'` select particle velocity in the ray-centred routine (`influence.f90:120-130`), which a `Field` cannot carry, so they raise `UnsupportedFeatureError` on `beam_type='R'` and are ignored with a warning on every other beam type. |
+
+<!-- /generated -->
 
 **Broadband synthesis**
 
@@ -304,6 +316,8 @@ starts — no second trace — and `result.run_settings.notes` says so.
 
 **Execution**
 
+<!-- generated: defaults Bellhop -->
+
 | Name | Default | Meaning |
 |---|---|---|
 | `backend` | `None` | `'fortran'`, `'cxx'`, `'cuda'`; `None` auto-picks in the order cuda → cxx → fortran, silently (uacpy guidance: fastest first, after the speed-ups `bellhopcuda/README.md` reports under "Speed"). The auto-pick's usual winner, `cuda`, is not run-to-run reproducible — §7. |
@@ -315,6 +329,8 @@ starts — no second trace — and `result.run_settings.notes` says so.
 | `timeout` | `600.0` | Subprocess timeout (s), positive and finite, or `None` for no limit (anything else is refused at construction). uacpy guidance: a wall-clock guard on the host; no engine reads a time limit. |
 | `verbose` | `False` | `True` / `'info'` / `'debug'`. |
 | `collapse` | `None` | Per-feature collapse overrides, forwarded to an auto-BOUNCE run. |
+
+<!-- /generated -->
 
 ---
 

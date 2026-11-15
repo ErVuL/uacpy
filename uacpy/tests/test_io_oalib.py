@@ -1124,7 +1124,8 @@ class TestBinaryArrivalsReadAsTheAsciiOnes:
         from uacpy.io.oalib_reader import read_arr_file
         exe = Path(uacpy.__file__).parent / 'bin' / 'oalib' / 'bellhop.exe'
         if not exe.is_file():
-            pytest.skip('bellhop.exe is not built')
+            from uacpy.tests.conftest import skip_missing_binary
+            skip_missing_binary('bellhop')
         env = Environment(bathymetry=100.0, ssp=[(0, 1500), (100, 1490)],
                           bottom='sand')
         src = Source(depths=[20.0, 50.0], frequencies=200.0)
@@ -1750,6 +1751,7 @@ class TestScooterDeckHasNoReceiverRanges:
     """``scooter.f90:158-176`` (GetPar) stops at ReadfreqVec — it never calls
     ReadRcvrRanges, so the deck must end after the receiver depths."""
 
+    @pytest.mark.style
     def test_docstring_does_not_promise_a_receiver_range_block(self):
         from uacpy.io.oalib_writer import write_scooter_env_file
         assert 'receiver-range block' not in write_scooter_env_file.__doc__
@@ -2419,6 +2421,106 @@ class TestRayFileIsAsciiOnly:
         with warnings.catch_warnings():
             warnings.simplefilter('error', uacpy.IOWarning)
             read_ray_file(path)
+
+
+class TestRayFanHoldsEveryBeamOfItsHeader:
+    """A ``.ray`` file is laid out alike for a ray fan and an eigenray
+    search, and its header counts beams, not rays: a fan cut after a whole
+    ray is a well-formed file of fewer rays, as an eigenray file is. The
+    run knows which it wrote. Told the file is a fan, the reader holds it to
+    ``NSz × Nalpha`` ray blocks (``NSz`` for a single-beam trace) and
+    refuses one holding fewer, or one whose last row lacks its newline."""
+
+    @staticmethod
+    def _fan(n_sz, n_alpha, n_blocks=None):
+        """A ``.ray`` text of ``n_sz`` sources and ``n_alpha`` beams with
+        its first ``n_blocks`` ray blocks (all of them by default)."""
+        n_blocks = n_sz * n_alpha if n_blocks is None else n_blocks
+        blocks = ''.join(
+            f" {-20.0 + i % n_alpha:.1f}\n 2 0 0\n 0.0 50.0\n 100.0 60.0\n"
+            for i in range(n_blocks))
+        return (f" 'probe'\n 50.0\n 1 1 {n_sz}\n {n_alpha} 1\n 0.0\n"
+                f" 200.0\n 'rz'\n{blocks}")
+
+    def test_a_whole_fan_reads_as_the_public_reader_reads_it(self, tmp_path):
+        from uacpy.io._parsers import parse_ray_file
+        from uacpy.io.oalib_reader import read_ray_file
+        path = tmp_path / 'r.ray'
+        path.write_text(self._fan(1, 5))
+        told, untold = parse_ray_file(path, fan=True), read_ray_file(path)
+        assert len(told.rays) == len(untold.rays) == 5
+        for a, b in zip(told.rays, untold.rays):
+            assert a['launch_angle_deg'] == b['launch_angle_deg']
+            np.testing.assert_array_equal(a['r'], b['r'])
+            np.testing.assert_array_equal(a['z'], b['z'])
+
+    @pytest.mark.parametrize('n_sz, n_alpha, kept', [
+        (1, 5, 0), (1, 5, 1), (1, 5, 4), (2, 3, 3), (2, 3, 5)])
+    def test_a_fan_cut_after_a_whole_ray_is_refused(self, tmp_path, n_sz,
+                                                    n_alpha, kept):
+        from uacpy.core.exceptions import FileFormatError
+        from uacpy.io._parsers import parse_ray_file
+        path = tmp_path / 'r.ray'
+        path.write_text(self._fan(n_sz, n_alpha, kept))
+        with pytest.raises(FileFormatError,
+                           match=f'{kept} of the {n_sz * n_alpha} ray'):
+            parse_ray_file(path, fan=True)
+
+    def test_a_single_beam_fan_holds_one_ray_per_source(self, tmp_path):
+        from uacpy.core.exceptions import FileFormatError
+        from uacpy.io._parsers import parse_ray_file
+        path = tmp_path / 'r.ray'
+        path.write_text(self._fan(2, 5, 2))
+        assert len(parse_ray_file(path, fan=True, single_beam=True).rays) == 2
+        path.write_text(self._fan(2, 5, 1))
+        with pytest.raises(FileFormatError, match='1 of the 2 ray'):
+            parse_ray_file(path, fan=True, single_beam=True)
+
+    def test_a_ray_block_without_points_counts_as_a_block(self, tmp_path):
+        """The count is of the blocks the engine wrote, not of the rays
+        kept: a block of zero points is dropped from the result."""
+        from uacpy.io._parsers import parse_ray_file
+        path = tmp_path / 'r.ray'
+        path.write_text(self._fan(1, 3, 2) + " 5.0\n 0 0 0\n")
+        assert len(parse_ray_file(path, fan=True).rays) == 2
+
+    @pytest.mark.parametrize('n_rays', [1, 4, 7])
+    def test_a_file_of_unknown_run_type_is_read_as_it_is(self, tmp_path,
+                                                         n_rays):
+        """An eigenray search writes the rays that reach a receiver, fewer
+        or more than the fan has beams, so the public reader cannot hold a
+        file to its header's count."""
+        from uacpy.io.oalib_reader import read_ray_file
+        path = tmp_path / 'e.ray'
+        path.write_text(self._fan(1, 5, n_rays))
+        assert len(read_ray_file(path).rays) == n_rays
+
+    def test_a_complete_file_without_its_last_newline_reads_whole(
+            self, tmp_path):
+        """A file someone copied or edited may have lost its last newline;
+        the public reader takes its rows as they are."""
+        from uacpy.io.oalib_reader import read_ray_file
+        whole, stripped = tmp_path / 'a.ray', tmp_path / 'b.ray'
+        whole.write_text(self._fan(1, 2))
+        stripped.write_text(self._fan(1, 2).rstrip('\n'))
+        a, b = read_ray_file(whole).rays, read_ray_file(stripped).rays
+        assert len(a) == len(b) == 2
+        for x, y in zip(a, b):
+            np.testing.assert_array_equal(x['r'], y['r'])
+            np.testing.assert_array_equal(x['z'], y['z'])
+
+    @pytest.mark.parametrize('cut', [1, 4, 9])
+    def test_a_runs_own_file_with_its_last_row_cut_is_refused(self, tmp_path,
+                                                              cut):
+        """Every record an engine writes ends with a newline, so in the
+        file of a run a last row without one was cut short, and what is
+        left of it parses as another number."""
+        from uacpy.core.exceptions import FileFormatError
+        from uacpy.io._parsers import parse_ray_file
+        path = tmp_path / 'r.ray'
+        path.write_text(self._fan(1, 2)[:-cut])
+        with pytest.raises(FileFormatError, match='truncated'):
+            parse_ray_file(path, fan=True)
 
 
 class TestInterfaceRoughnessGoesToItsOwnInterface:

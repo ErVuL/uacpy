@@ -672,18 +672,24 @@ class TestRunRejectsSwappedCarriers:
     ``AttributeError`` from deep inside the writer."""
 
     @pytest.mark.parametrize('cls', _wrapper_params(ALL_WRAPPERS))
-    def test_source_passed_in_the_env_slot_raises_naming_the_order(self, cls):
-        with pytest.raises(ConfigurationError, match='in that order'):
+    def test_source_passed_in_the_env_slot_is_refused(self, cls):
+        with pytest.raises(ConfigurationError) as excinfo:
             _model(cls).run(_source(), _env(), _receiver())
+        assert excinfo.value.code == 'carriers.wrong_type'
+        assert excinfo.value.parameter == 'env'
 
     @pytest.mark.parametrize('cls', _wrapper_params(ALL_WRAPPERS))
-    def test_receiver_and_source_swapped_raises_naming_the_order(self, cls):
-        with pytest.raises(ConfigurationError, match='in that order'):
+    def test_receiver_and_source_swapped_is_refused(self, cls):
+        with pytest.raises(ConfigurationError) as excinfo:
             _model(cls).run(_env(), _receiver(), _source())
+        assert excinfo.value.code == 'carriers.wrong_type'
+        assert excinfo.value.parameter == 'source'
 
-    def test_the_error_names_each_wrong_slot_with_the_received_type(self):
+    def test_the_error_names_the_order_and_each_wrong_slot_with_its_type(
+            self):
         with pytest.raises(ConfigurationError,
-                           match='env=Source, source=Environment'):
+                           match='in that order; got env=Source, '
+                                 'source=Environment'):
             _model(Bellhop).run(_source(), _env(), _receiver())
 
     def test_a_correct_triple_passes_the_validator(self):
@@ -729,27 +735,35 @@ class TestTimeSeriesRequiresAPositiveFiniteSampleRate:
     @pytest.mark.parametrize('cls', _wrapper_params(TIMESERIES_WRAPPERS))
     @pytest.mark.parametrize('rate', BAD_SAMPLE_RATES)
     def test_every_timeseries_wrapper_names_the_bad_rate(self, cls, rate):
-        with pytest.raises(ConfigurationError, match='sample_rate'):
+        with pytest.raises(ConfigurationError) as excinfo:
             self._check(_model(cls), _waveform(), rate)
+        assert excinfo.value.code in ('value.not_positive',
+                                      'value.not_finite')
+        assert excinfo.value.parameter == 'sample_rate'
 
     def test_a_positive_finite_rate_is_accepted(self):
         self._check(_model(Bellhop), _waveform(), 1000.0)
 
     def test_a_non_numeric_rate_raises_the_typed_error(self):
-        with pytest.raises(ConfigurationError, match='sample_rate'):
+        with pytest.raises(ConfigurationError,
+                           match="sample_rate must be a positive finite "
+                                 "number of Hz; got 'fast'"):
             self._check(_model(Bellhop), _waveform(), 'fast')
 
     @pytest.mark.parametrize('rate', BAD_SAMPLE_RATES)
     def test_bellhop_run_refuses_the_rate_before_it_traces_rays(self, rate):
         # ``run()`` reaches the guard in stage 2, so no deck is
         # written and no binary is spawned.
-        with pytest.raises(ConfigurationError, match='sample_rate'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _model(Bellhop).run(
                 Environment(name='flat', bathymetry=100.0, ssp=1500.0),
                 Source(depths=25.0, frequencies=200.0),
                 Receiver(depths=np.array([50.0]), ranges=np.array([1000.0])),
                 run_mode=RunMode.TIME_SERIES,
                 source_waveform=_waveform(), sample_rate=rate)
+        assert excinfo.value.code in ('value.not_positive',
+                                      'value.not_finite')
+        assert excinfo.value.parameter == 'sample_rate'
 
 
 class TestSynthesizeTimeSeriesRequiresAPositiveFiniteSampleRate:
@@ -950,7 +964,7 @@ def _functions_calling(builds):
 _RESULT_STACK_BUILDERS = {
     'uacpy/core/results/_superposition.py': [
         '_merged_components', 'components_at_source_depths'],
-    'uacpy/io/oalib_reader.py': ['_read_arrivals_body', 'read_ray_file'],
+    'uacpy/io/oalib_reader.py': ['_ray_file_result', '_read_arrivals_body'],
     'uacpy/models/_stacking.py': ['run_per_source_depth'],
     'uacpy/parallel.py': ['stack'],
 }
@@ -2818,10 +2832,11 @@ def test_multi_depth_source_refused_in_a_non_field_mode(model_cls, mode):
     excluded; a REFLECTION run reads no source geometry
     (:func:`test_a_reflection_run_checks_no_geometry`)."""
     src = uacpy.Source(depths=[10.0, 20.0], frequencies=100.0)
-    with pytest.raises(ConfigurationError,
-                       match=f'single source depth per {mode.name} run'):
+    with pytest.raises(ConfigurationError) as excinfo:
         model_cls().validate_inputs(_guard_env(), src, _guard_rcv(),
                                     run_mode=mode)
+    assert excinfo.value.code == 'source.multiple_depths'
+    assert mode.name in str(excinfo.value)
 
 
 @pytest.mark.requires_binary  # constructs the reflection engines

@@ -53,7 +53,9 @@ from uacpy.data._geo import (
 from uacpy.data.globsed_local import globsed_node
 from uacpy.data._provenance_notice import (licence_notice_text,
                                            provenance_notice)
-from uacpy.data._http import http_get, checked_member_size
+from uacpy.data._http import (
+    http_get, checked_format, checked_member_size, reading_archive,
+)
 from uacpy.data.sediment import (DEFAULT_BOTTOM_TRANSECT_POINTS,
                                   _fill_gaps_from_nearest,
                                   _records_at_waypoint, _warn_filled_gaps)
@@ -182,8 +184,12 @@ def download_crust1_db(cache_dir=None, *, url: Optional[str] = None,
     blob, failures = None, []
     for address in addresses:
         try:
-            blob = http_get(address, timeout=timeout, verbose=verbose,
-                            source='crust1')
+            # A page served in place of the archive counts as that address
+            # not answering: the next one is asked.
+            blob = checked_format(
+                http_get(address, timeout=timeout, verbose=verbose,
+                         source='crust1'),
+                'archive', url=address)
             break                       # ``address`` is the one that answered
         except DataFetchError as exc:
             failures.append(f"{address}: {exc}")
@@ -199,16 +205,17 @@ def download_crust1_db(cache_dir=None, *, url: Optional[str] = None,
                         ".rho) into this cache; the reader does not care "
                         "where the files came from.",
         )
-    tf = tarfile.open(fileobj=io.BytesIO(blob))
     # Digest every grid BEFORE any of them is written: a half-written cache of
     # verified files beside unverified ones is the state that would be hardest
     # to notice later.
     bodies = {}
-    for member in tf.getmembers():
-        name = Path(member.name).name
-        if name in _FILES and not name.startswith('._'):
-            checked_member_size(member.size, name)
-            bodies[name] = tf.extractfile(member).read()
+    with reading_archive('CRUST1.0', address):
+        tf = tarfile.open(fileobj=io.BytesIO(blob))
+        for member in tf.getmembers():
+            name = Path(member.name).name
+            if name in _FILES and not name.startswith('._'):
+                checked_member_size(member.size, name)
+                bodies[name] = tf.extractfile(member).read()
     missing = [name for name in _FILES if name not in bodies]
     if missing:
         raise DataFetchError(

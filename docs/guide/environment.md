@@ -1120,8 +1120,8 @@ its numbers come from: `'top_layer'` carries the top layer's `name` and no
 `grain_size_phi` (as `column.at(depth=0)` does), `'volume_average'` neither, and
 `'mean'` / `'median'` over the range axis keep a `name` or `grain_size_phi`
 only when every column carries the same one — the seabed-scattering parameters
-(`sonar.BottomParameters.from_bottom`) read a grain size first, so a borrowed
-one would model another sediment.
+(`sonar.BottomParameters.from_bottom`) take their roughness and volume terms
+from a grain size, so a borrowed one would model another sediment.
 
 Set them on the constructor:
 

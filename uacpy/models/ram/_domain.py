@@ -1101,6 +1101,19 @@ def cut_water_ssp_at_zmax(pairs, zmax: float) -> list:
     return kept + [(zmax, c_at_zmax)]
 
 
+def _four_figures(value: float, *, up: bool) -> str:
+    """``value`` (positive) to four significant figures as a remedy quotes
+    it, rounded the way that keeps the remedy true: ``up`` for a depth to
+    move a source below, down for a step to stay under. ``%.4g`` rounds to
+    nearest, and a third of a metre quoted as 0.3333 m lies above the depth
+    it is meant to clear."""
+    text = f"{value:.4g}"
+    if (float(text) >= value) if up else (float(text) <= value):
+        return text
+    step = 10.0 ** (np.floor(np.log10(value)) - 3)
+    return f"{(np.ceil if up else np.floor)(value / step) * step:.4g}"
+
+
 def check_source_row_is_solved(zs: float, dz: float) -> None:
     """Reject a source shallower than one ``dz``.
 
@@ -1127,6 +1140,10 @@ def check_source_row_is_solved(zs: float, dz: float) -> None:
     """
     if float(dz) <= 0.0 or float(zs) >= float(dz):
         return
+    # A finer step reaches a source inside the first cell; none reaches one
+    # at the surface itself, the pressure-release boundary, where the
+    # pressure of any source is zero.
+    below = _four_figures(float(dz), up=True)
     raise ConfigurationError(
         f"RAM: source at {float(zs):.4g} m is shallower than one depth "
         f"cell (dz={float(dz):.4g} m), so selfs plants it at index 1 "
@@ -1134,9 +1151,14 @@ def check_source_row_is_solved(zs: float, dz: float) -> None:
         f"starts at 2 — so the amplitude is frozen there for the whole "
         f"march and acts as a permanent source on the pressure-release "
         f"surface.",
-        remediation=(f"Set dz <= {float(zs):.4g} m so the source lands at "
-                     f"index 2 or deeper, or move the source below "
-                     f"{float(dz):.4g} m."),
+        remediation=(
+            f"Set dz <= {_four_figures(float(zs), up=False)} m so the "
+            f"source lands at index 2 or deeper, or move the source below "
+            f"{below} m."
+            if float(zs) > 0.0 else
+            f"A source at the surface is on the pressure-release boundary: "
+            f"move it below the surface by one depth step at least, "
+            f"{below} m."),
     )
 
 

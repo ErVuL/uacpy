@@ -12,7 +12,7 @@ from uacpy.models.base import (
 )
 from uacpy.models._launch import (
     AT_RECEIVER_MOVED_NOTE, BinarySearch, Launch, _read_prt_if_present,
-    run_launch, run_prt_binary, warn_on_prt_warnings,
+    executable_not_found, run_launch, run_prt_binary, warn_on_prt_warnings,
 )
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.models._band import BAND_MODES
@@ -29,8 +29,8 @@ from uacpy.core.results._superposition import (restack_source_depths,
                                                split_source_depths)
 from uacpy.core.constants import NO_ENERGY_DB
 from uacpy.core.exceptions import (
-    ConfigurationError, ExecutableNotFoundError, FallbackWarning,
-    ModelExecutionError, NumericsWarning, ValidityWarning,
+    ConfigurationError, FallbackWarning, ModelExecutionError,
+    NumericsWarning, ValidityWarning,
 )
 from uacpy.io.oalib_writer import (
     reject_unsupported_ssp_interp,
@@ -884,9 +884,10 @@ class Kraken(PropagationModel):
         else:
             fx = self._find_binary('field')
         if not fx.exists():
-            raise ExecutableNotFoundError(
-                f"{self.model_name} (field.exe)", str(fx),
-            )
+            raise executable_not_found(
+                f"{self.model_name} (field.exe)", fx,
+                keyword=(None if self._field_exe_pinned is None
+                         else 'field_executable'))
         self._field_exe = fx
         return fx
 

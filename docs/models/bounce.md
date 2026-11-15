@@ -160,6 +160,8 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 
 **The angular grid**
 
+<!-- generated: defaults Bounce -->
+
 | Name | Default | Meaning |
 |---|---|---|
 | `c_low` | `None` | Lowest phase velocity tabulated (m/s). Must be `> 0`. `None` derives `min(1400, min(env.ssp))` at `run()` time — AT `bounce.htm` asks for "the lowest speed in the problem (say 1400.0)", and the 1400 there is the example, not the rule, so cold or brackish water needs the lower value or the table loses its grazing wedge. A value above the water sound speed at the seafloor (BOUNCE's reference speed, `bounce.f90:186-190`) runs as given: the table starts above 0° grazing (`bounce.f90:198-210`), a consumer reads `R = 0` below that angle (`misc/RefCoef.f90:137-141`), and a `ValidityWarning` names the angle. |
@@ -167,7 +169,11 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 | `rmax` | `None` | Range (m) the table is sized for — it sets how many angles you get. `None` auto-derives from `receiver.range_max` (10 km when that is 0); with `receiver=None`, pin it or `n_angles`. Refused beside `n_angles`, which sets it. |
 | `n_angles` | `None` | The number of angles the deck tabulates (the `NkTab` rows), exactly: `rmax` is set half an angle above the count, so the `INT` of `bounce.f90:49` gives `n_angles`. The returned table holds fewer: the rows below the water speed are evanescent (θ = 0, R = 1, byte-identical, `bounce.f90:198-210`) and are read back as one row, about `1 − c_low/c_w` of the sweep (`Bounce(n_angles=50)` over 1500 m/s water with `c_low` 1400 m/s returns 47 angles); a count the deck's six-decimal km RMax cannot give is refused, naming the one it gives. A whole number ≥ 2; refused beside `rmax`. |
 
+<!-- /generated -->
+
 **Everything else**
+
+<!-- generated: defaults Bounce -->
 
 | Name | Default | Meaning |
 |---|---|---|
@@ -180,6 +186,8 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 | `cleanup` | `None` | Defaults to *keep* when `work_dir` is pinned. |
 | `timeout` | `600.0` | Subprocess timeout (s), positive and finite, or `None` for no limit (anything else is refused at construction). uacpy guidance: a wall-clock guard on the host; no engine reads a time limit. |
 | `verbose` | `False` | `True` / `'info'` / `'debug'`. |
+
+<!-- /generated -->
 
 ---
 

@@ -10,7 +10,8 @@ reflection-table ``c_high``, BOUNCE's ``min(SSP)``) stay in that engine, and
 OASES' integration edges in ``models/oases/_sampling.py``; what is here is
 what more than one engine reads. The steep-path geometry
 (:func:`steep_path_cut`, :func:`steep_path_clear_range`) also checks RAM's
-PE angular band (``models/ram/_grid.py``).
+PE angular band (``models/ram/_grid.py``), on the direct and
+surface-reflected paths.
 """
 
 from typing import NamedTuple, Optional, Tuple
@@ -238,16 +239,47 @@ def steep_path_cut(c_water: float, c_high: float, source_depths,
     return cut, steepest
 
 
-def steep_path_clear_range(source_depths, receiver_depths,
-                           cut: float) -> int:
-    """The range (m, rounded up to a whole metre) from which no direct or
-    surface-reflected path between ``source_depths`` and
-    ``receiver_depths`` is steeper than ``cut`` degrees: the deepest
-    surface-reflected span over ``tan(cut)``."""
+def steep_path_clear_range(source_depths, receiver_depths, cut: float,
+                           water_depth: Optional[float] = None) -> int:
+    """The range (m, rounded up to a whole metre) from which no path
+    between ``source_depths`` and ``receiver_depths`` is steeper than
+    ``cut`` degrees: among the direct and surface-reflected paths, and with
+    ``water_depth`` (m) among those with one seabed reflection too.
+
+    A path steeper than the cut of a phase-speed window has a phase speed
+    above every water speed, so it does not turn in the water: it runs
+    from boundary to boundary, and reaches the range of its depth span over
+    ``tan(cut)``. In refracting water it is steeper than ``cut`` everywhere
+    but at the fastest depth, so that range is an upper bound. The deepest
+    span that misses the seabed is the surface-reflected one,
+    ``z_s + z_r``; with one seabed reflection it is that of the path
+    leaving the source upward and reaching the receiver from the surface,
+    ``2 * water_depth + z_s + z_r``. A receiver below the seabed counts at
+    the seabed.
+    """
     zs = np.atleast_1d(np.asarray(source_depths, dtype=float))
     zr = np.atleast_1d(np.asarray(receiver_depths, dtype=float))
-    span = float(np.max(zr[:, None] + zs[None, :]))
+    if water_depth is None:
+        span = float(zr.max() + zs.max())
+    else:
+        span = float(2.0 * water_depth
+                     + np.minimum(zr, water_depth).max() + zs.max())
     return int(np.ceil(span / np.tan(np.radians(cut))))
+
+
+def _seabed_critical_angle(env, c_water: float) -> Optional[float]:
+    """The grazing angle (degrees) up to which the seabed half-space under
+    the source reflects a path totally: ``arccos(c_water / c_seabed)`` at
+    its compressional speed, 0 for a half-space slower than the water (it
+    has no critical angle), ``None`` for a floor with no speed to read
+    (rigid, vacuum, a reflection table)."""
+    halfspace = env.bottom.halfspace_at(range=0.0)
+    if not BoundaryType.from_string(halfspace.acoustic_type).is_geoacoustic:
+        return None
+    c_seabed = float(halfspace.sound_speed)
+    if c_seabed <= c_water:
+        return 0.0
+    return float(np.degrees(np.arccos(c_water / c_seabed)))
 
 
 def steep_path_notice(env, source, receiver, c_high: float, *,
@@ -263,26 +295,70 @@ def steep_path_notice(env, source, receiver, c_high: float, *,
     (``summed_in``), where the claim is shown (``evidence``: a measurement,
     or the docs that hold one) and its remediation, and whether the user
     pinned ``c_high`` (``pinned``: Scooter's notice concerns a pinned bound
-    only, Kraken's its derived one); the message adds the range from
-    which no direct or surface-reflected path is steeper than the cut
-    (RAM's notice states the same for its band)."""
+    only, Kraken's its derived one).
+
+    The message states two ranges (:func:`steep_path_clear_range`). Within
+    the first the cut direct and surface-reflected paths arrive, and the
+    field is unreliable. Past it the cut paths arrive only off the seabed:
+    the modes above the limit are the leaky ones, whose paths meet the
+    bottom above its critical angle and are weakly reflected (Jensen,
+    Kuperman, Porter & Schmidt, *Computational Ocean Acoustics*, §5.6, on
+    the Munk profile), and kraken.htm (CHIGH) leaves it to experience
+    whether the rays that enter the bottom "may contribute significantly to
+    the field". So the message says they are missing, weak, and where they
+    count — a shadow zone or a low frequency, where the rest of the field
+    is weak — with the reach of one seabed reflection as the second range;
+    more reflections reach farther, each weaker, and no range clear of all
+    of them is claimed. The reach is stated over a flat seabed only: over
+    one that varies along the track the span of a reflected path depends on
+    where it meets the seabed, and the sentence stands without a number. On
+    a 5000 m Munk profile at 50 Hz (source 1000 m,
+    seabed 1600 m/s, a derived cut of 22.5°, receivers at 100, 1000 and
+    3000 m) the two ranges are 9.6 and 33.8 km; Kraken's TL against
+    ``leaky_modes=True`` differed by 11.8, 5.4 and 2.8 dB (mean absolute
+    difference) over 9.6-21.5 km, by 1.6, 2.1 and 0.9 dB over 21.5-33.8 km,
+    and by 0.7, 0.5 and 0.7 dB from there to 60 km.
+
+    That reading holds for a cut at or above the seabed's critical angle
+    (what a derived ``c_high``, above the half-space speed, gives). A cut
+    below it (a pinned ``c_high`` under the seabed speed) leaves out paths
+    the seabed reflects totally, its absorption aside, and a floor with no
+    half-space (rigid, vacuum, a reflection table) is taken to reflect
+    every path: those reach every range, so the message states none."""
     c_water = float(np.nanmax(np.asarray(env.ssp.sound_speed, dtype=float)))
     reach = steep_path_cut(c_water, c_high, source.depths,
                            receiver.depths, receiver.ranges)
     if reach is None:
         return None
     cut, steepest = reach
-    clear = steep_path_clear_range(source.depths, receiver.depths, cut)
+    critical = _seabed_critical_angle(env, c_water)
+    if critical is not None and cut >= critical:
+        near = steep_path_clear_range(source.depths, receiver.depths, cut)
+        once = "" if env.bathymetry.varies_with_range else (
+            " (to %d m after one reflection)" % steep_path_clear_range(
+                source.depths, receiver.depths, cut,
+                water_depth=float(env.depth)))
+        above = " above its critical angle" if critical > 0.0 else ""
+        missing = (f"Steeper direct and surface-reflected paths are missing "
+                   f"from the {summed_in} closer than {near} m, where the "
+                   f"field is unreliable; steeper ones reflected off the "
+                   f"seabed{above} are missing farther out{once} and, "
+                   f"being weak, count in a shadow zone or at low frequency")
+    else:
+        reflected = ("The seabed is taken to reflect every path"
+                     if critical is None else
+                     f"The seabed reflects paths up to {critical:.1f}° "
+                     f"totally")
+        missing = (f"{reflected}, so steeper ones than the window keeps "
+                   f"reach the receivers at every range and are missing "
+                   f"from the {summed_in}")
     return Notice(
         f"c_high {c_high:.1f} m/s drops paths steeper than {cut:.1f}° "
         f"that the receiver geometry needs (up to {steepest:.1f}°)",
         f"{model_name}: the {'pinned' if pinned else 'auto-derived'} "
         f"c_high = {c_high:.1f} m/s keeps "
-        f"{kept} up to {cut:.1f}° grazing, but the closest receiver sees a "
-        f"direct or surface-reflected path at {steepest:.1f}°; that energy "
-        f"is not in the {summed_in}, so the near-range field is wrong "
-        f"({evidence}); from {clear} m on no direct or surface-reflected "
-        f"path is steeper than {cut:.1f}°. {remediation}", NumericsWarning,
+        f"{kept} up to {cut:.1f}° grazing. {missing} ({evidence}). "
+        f"{remediation}", NumericsWarning,
     )
 
 

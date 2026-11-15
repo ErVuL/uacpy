@@ -826,13 +826,14 @@ class TestATSSPPointLimit:
         rows = [ln for ln in buf.getvalue().splitlines() if ln.endswith('/')]
         assert len(rows) == 20001
 
-    def test_bellhop_is_untouched(self):
-        # Bellhop has its own reader and its own 100001 limit, so the guard
-        # must not reach its writer.
-        from uacpy.io.bellhop_writer import write_bellhop_env_file
-        import inspect
-        assert 'reject_oversized_at_ssp' not in inspect.getsource(
-            write_bellhop_env_file)
+    def test_the_bellhop_writer_takes_a_profile_over_the_at_limit(self,
+                                                                  tmp_path):
+        # Bellhop has its own reader and its own 100001 limit
+        # (Bellhop/sspMod.f90:16), so the refusal does not reach its writer.
+        path = _write(tmp_path, self._env(20002))
+        rows = [ln for ln in path.read_text().splitlines()
+                if ln.rstrip().endswith('/')]
+        assert len(rows) >= 20002
 
 
 class TestBiologicalEdgesReachBothBellhopProfiles:

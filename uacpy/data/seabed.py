@@ -16,7 +16,12 @@ or sediment class (see
 
 The Folk 5-class (EUNIS) categories are mapped to representative grain sizes /
 materials, then converted with the grain-size relations of
-:func:`uacpy.core.sediment.grain_size_to_geoacoustics`.
+:func:`uacpy.core.sediment.grain_size_to_geoacoustics`. The classes describe
+shelf sediments, so the ``'auto'`` and ``'local'`` seabed chains ask this
+source first on the continental shelf only: where the water is known to be
+deeper than 200 m they ask the Diesing deep-sea map first and this source
+after their other ones (``uacpy.data.environment._order_at_depth``). A fetch
+that names ``'emodnet'`` reads it at any depth.
 """
 
 import dataclasses

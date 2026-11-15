@@ -225,6 +225,7 @@ def test_no_vocabulary_is_declared_twice():
             f'{list(k)} in {sorted(v)}' for k, v in sorted(duplicated.items())))
 
 
+@pytest.mark.style
 def test_a_decibel_is_never_spelled_db():
     """``db`` is a database; ``dB`` is a decibel. No exception for the kind of
     identifier — a parameter, a variable and an attribute all read the same
@@ -316,6 +317,7 @@ def _flat_text(node, constants, depth=0):
     return '{}'
 
 
+@pytest.mark.style
 def test_no_message_quotes_a_measurement_against_another_model():
     """A warning, refusal, notice or remedy states what the code or the
     engine does and the theory a result is read by; a number measured
@@ -2011,12 +2013,80 @@ def _raised_names(node):
     return []
 
 
-def _type_only_raises(tree, error_names):
+#: The codes the exception classes declare for themselves: asserting one
+#: pins the type, which ``pytest.raises`` already does.
+_CLASS_CODES = frozenset(
+    cls.code for cls in vars(_exceptions).values()
+    if isinstance(cls, type) and issubclass(cls, _exceptions.UACPYError)
+    and vars(cls).get('code'))
+
+
+def _names_a_refusal(test, name, arguments, class_codes):
+    """Whether ``test``, the condition of an ``assert``, compares
+    ``name.value.code`` or ``name.value.parameter`` with ``==`` or ``in``
+    against string constants, none of them in ``class_codes``, or against one
+    of ``arguments`` (the test's own parameters, a parametrized case); a term
+    of an ``and`` counts, one of an ``or`` does not."""
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+        return any(_names_a_refusal(term, name, arguments, class_codes)
+                   for term in test.values)
+    if not (isinstance(test, ast.Compare) and len(test.ops) == 1
+            and isinstance(test.ops[0], (ast.Eq, ast.In))):
+        return False
+    read, against = test.left, test.comparators[0]
+    if not (isinstance(read, ast.Attribute)
+            and read.attr in ('code', 'parameter')
+            and isinstance(read.value, ast.Attribute)
+            and read.value.attr == 'value'
+            and isinstance(read.value.value, ast.Name)
+            and read.value.value.id == name):
+        return False
+    if isinstance(against, ast.Name):
+        return against.id in arguments
+    values = (against.elts if isinstance(test.ops[0], ast.In)
+              and isinstance(against, (ast.Tuple, ast.List, ast.Set))
+              else [against])
+    return bool(values) and all(
+        isinstance(value, ast.Constant) and isinstance(value.value, str)
+        and value.value not in class_codes for value in values)
+
+
+def _identified_raises(func, class_codes):
+    """The ``pytest.raises`` calls of test function ``func`` bound to a name
+    (``with pytest.raises(...) as excinfo``) whose refusal an ``assert``
+    names (:func:`_names_a_refusal`) after the block and before the name is
+    bound again."""
+    arguments = {a.arg for a in (func.args.posonlyargs + func.args.args
+                                 + func.args.kwonlyargs)}
+    bindings = [(block, item.optional_vars.id, item.context_expr)
+                for block in ast.walk(func) if isinstance(block, ast.With)
+                for item in block.items
+                if isinstance(item.optional_vars, ast.Name)]
+    asserts = [node for node in ast.walk(func)
+               if isinstance(node, ast.Assert)]
+    identified = set()
+    for block, name, call in bindings:
+        rebound = min((other.lineno for other, bound, _ in bindings
+                       if bound == name and other.lineno > block.lineno),
+                      default=float('inf'))
+        if any(block.end_lineno < check.lineno < rebound
+               and _names_a_refusal(check.test, name, arguments, class_codes)
+               for check in asserts):
+            identified.add(id(call))
+    return identified
+
+
+def _type_only_raises(tree, error_names, class_codes=_CLASS_CODES):
     """``(qualname, line)`` of each ``pytest.raises`` on a package or builtin
-    error that carries no ``match=``. A class the test module defines itself
-    (a sentinel a stub raises) is the test's own and needs no message."""
+    error that names no refusal: it carries no ``match=`` and no ``assert``
+    names the refusal it raised (:func:`_identified_raises`). A class the
+    test module defines itself (a sentinel a stub raises) is the test's own
+    and needs no message."""
     local = {node.name for node in ast.walk(tree)
              if isinstance(node, ast.ClassDef)}
+    identified = {call for func in ast.walk(tree)
+                  if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef))
+                  for call in _identified_raises(func, class_codes)}
     found = []
 
     def visit(node, qual):
@@ -2027,6 +2097,7 @@ def _type_only_raises(tree, error_names):
                 visit(child, f'{qual}.{name}' if qual else name)
                 continue
             if (isinstance(child, ast.Call)
+                    and id(child) not in identified
                     and isinstance(child.func, ast.Attribute)
                     and child.func.attr == 'raises'
                     and isinstance(child.func.value, ast.Name)
@@ -2044,9 +2115,13 @@ def _type_only_raises(tree, error_names):
 
 
 def test_every_refusal_pin_names_its_refusal():
-    """Every ``pytest.raises`` on a uacpy or builtin error in the suite
-    carries ``match=``, except the listed tests, and every listed test still
-    has the type-only pin its entry excuses."""
+    """Every ``pytest.raises`` on a uacpy or builtin error in the suite names
+    the refusal it expects: it carries ``match=``, or it is bound (``as
+    excinfo``) and an ``assert`` after its block compares
+    ``excinfo.value.code`` or ``.parameter`` with ``==`` or ``in`` against
+    string constants or the test's own parameters (a code an exception class
+    declares for itself names the type only). The listed tests are excepted,
+    and every listed test still has the type-only pin its entry excuses."""
     error_names = _package_error_names()
     offenders, allowed_seen = [], set()
     for path in sorted((_PACKAGE / 'tests').glob('test_*.py')):
@@ -2058,34 +2133,88 @@ def test_every_refusal_pin_names_its_refusal():
             else:
                 offenders.append(f'{path.name}:{line} ({qual})')
     assert not offenders, (
-        'pytest.raises on a uacpy or builtin error without match= passes for '
-        'any refusal of that type; add match= naming the knob or value the '
-        'refusal is about:\n  ' + '\n  '.join(offenders))
+        'pytest.raises on a uacpy or builtin error that names no refusal '
+        'passes for any refusal of that type; bind it (as excinfo) and, '
+        'after the block, assert excinfo.value.code == \'<its code>\' (or '
+        '.parameter; a code its class declares does not count), or add '
+        'match= on the fragment the refusal is about:\n  '
+        + '\n  '.join(offenders))
     assert allowed_seen == set(_TYPE_ONLY_RAISES_ALLOWED), (
         'allow-list entries with no type-only pin left: '
         f'{sorted(set(_TYPE_ONLY_RAISES_ALLOWED) - allowed_seen)}')
 
 
+#: One ``pytest.raises`` per case, each bound to the same name where it is
+#: bound: (the call, the statement after its block, whether the pair names
+#: its refusal).
+_REFUSAL_PIN_CASES = [
+    # the call forms the suite uses: a bare name, a dotted name, a tuple
+    ('pytest.raises(ConfigurationError)', 'pass', False),
+    ('pytest.raises(uacpy.ConfigurationError) as e', 'assert str(e.value)',
+     False),
+    ('pytest.raises((TypeError, ValueError))', 'pass', False),
+    # what names a refusal
+    ('pytest.raises(ConfigurationError, match="x")', 'pass', True),
+    ('pytest.raises(_Stop)', 'pass', True),         # the test's own sentinel
+    ('pytest.raises(ConfigurationError) as e',
+     'assert e.value.code == "knob.unknown"', True),
+    ('pytest.raises(ConfigurationError) as e',
+     'assert e.value.parameter in ("dz", "dr")', True),
+    ('pytest.raises(ConfigurationError) as e',
+     'assert e.value.code == code', True),          # the test's parameter
+    ('pytest.raises(ConfigurationError) as e',
+     'assert e.value.code == "a.b" and e.value.parameter is None', True),
+    # what does not: a name bound again before any assert of it
+    ('pytest.raises(ConfigurationError) as e', 'pass', False),
+    ('pytest.raises(ConfigurationError) as e',
+     'assert e.value.code is None', False),
+    ('pytest.raises(ConfigurationError) as e', 'assert e.value.code', False),
+    ('pytest.raises(ConfigurationError) as e',
+     'assert e.value.parameter is None', False),
+    ('pytest.raises(ConfigurationError) as e',
+     'assert e.value.code != "knob.unknown"', False),
+    ('pytest.raises(ConfigurationError) as e',
+     'assert e.value, e.value.code == "knob.unknown"', False),
+    ('pytest.raises(ConfigurationError) as e',
+     'assert e.value.code == local', False),
+    ('pytest.raises(ConfigurationError) as e',
+     'assert e.value.code == "a.b" or e.value.parameter == "dz"', False),
+    ('pytest.raises(ConfigurationError) as e',
+     'print(e.value.code == "knob.unknown")', False),
+    # a code the class declares pins the type only
+    ('pytest.raises(ModelExecutionError) as e',
+     'assert e.value.code == "engine.failed"', False),
+    ('pytest.raises(ModelExecutionError) as e',
+     'assert e.value.code in ("engine.failed", "a.b")', False),
+]
+
+
 def test_the_refusal_pin_gate_sees_each_spelling():
-    """The gate reads the call forms the suite uses: a bare name, a dotted
-    name, a tuple; and leaves a pinned call and the test's own sentinel alone."""
+    """The gate reads each form of ``_REFUSAL_PIN_CASES``: a call names its
+    refusal by ``match=``, or by an ``assert`` after its block that compares
+    the bound name's ``code`` or ``parameter`` with ``==`` or ``in`` against
+    string constants (not a class's own code) or an argument of the test."""
+    source = ('import pytest, uacpy\n'
+              'class _Stop(Exception):\n'
+              '    pass\n'
+              'def test_a(code):\n')
+    for call, after, _ in _REFUSAL_PIN_CASES:
+        source += f'    with {call}:\n        pass\n    {after}\n'
+    flagged = _type_only_raises(
+        ast.parse(source), {'ConfigurationError', 'ModelExecutionError'},
+        class_codes={'engine.failed'})
+    assert flagged == [('test_a', 5 + 3 * n) for n, (_, _, names)
+                       in enumerate(_REFUSAL_PIN_CASES) if not names]
+
+
+def test_a_refusal_assert_before_its_block_names_nothing():
     tree = ast.parse(
-        'import pytest, uacpy\n'
-        'class _Stop(Exception):\n'
-        '    pass\n'
         'def test_a():\n'
-        '    with pytest.raises(ConfigurationError):\n'
-        '        pass\n'
-        '    with pytest.raises(uacpy.ConfigurationError) as info:\n'
-        '        pass\n'
-        '    with pytest.raises((TypeError, ValueError)):\n'
-        '        pass\n'
-        '    with pytest.raises(ConfigurationError, match="x"):\n'
-        '        pass\n'
-        '    with pytest.raises(_Stop):\n'
-        '        pass\n')
-    assert _type_only_raises(tree, {'ConfigurationError'}) == [
-        ('test_a', 5), ('test_a', 7), ('test_a', 9)]
+        '    assert e.value.code == "knob.unknown"\n'
+        '    with pytest.raises(ConfigurationError) as e:\n'
+        '        assert e.value.code == "knob.unknown"\n')
+    assert _type_only_raises(tree, {'ConfigurationError'},
+                             class_codes=set()) == [('test_a', 3)]
 
 
 #: The public modules the unit-suffix sweep reads: the top level and every
@@ -2844,6 +2973,7 @@ def test_no_undocumented_private_name_crosses_a_package_boundary():
         f"dependencies that no longer exist: {dropped}. Drop them.")
 
 
+@pytest.mark.style
 def test_dev_md_points_at_the_list_rather_than_restating_it():
     """``docs/DEV.md``'s underscore convention sends the reader to the list
     above instead of summarising it.
@@ -2924,6 +3054,7 @@ def _try_block_spans():
     return sorted(spans, reverse=True)
 
 
+@pytest.mark.style
 def test_no_try_block_in_models_swallows_a_whole_run():
     """A ``try`` that spans the deck write, the launch, the read and the
     assembly puts a hundred lines of array algebra inside the scope whose
@@ -2943,6 +3074,7 @@ def test_no_try_block_in_models_swallows_a_whole_run():
         f"a staged engine's _to_result / Bellhop's assemble do.")
 
 
+@pytest.mark.style
 def test_the_try_span_sweep_reads_real_blocks():
     """A walk that found nothing would pass the ceiling silently."""
     spans = _try_block_spans()
@@ -3029,6 +3161,7 @@ def _defined_names():
 _DEFINED_NAMES = _defined_names()
 
 
+@pytest.mark.style
 def test_the_name_sweep_reads_the_whole_package():
     """A walk that found nothing would pass the gate below silently."""
     assert len(_DEFINED_NAMES) >= 5000, (
@@ -3038,6 +3171,7 @@ def test_the_name_sweep_reads_the_whole_package():
     assert len(files) >= 200, f"only {len(files)} files walked"
 
 
+@pytest.mark.style
 def test_no_name_places_itself_in_time_instead_of_stating_the_behaviour():
     """``still`` / ``as before`` / ``no longer`` / ``used to`` / ``previously``
     / ``anymore`` / ``again`` in a ``def`` or ``class`` name.
@@ -3080,6 +3214,7 @@ def test_no_name_places_itself_in_time_instead_of_stating_the_behaviour():
         f"instead of the behaviour they pin:\n" + "\n".join(offenders))
 
 
+@pytest.mark.style
 @pytest.mark.parametrize('name,expected', [
     # The substring traps. Each of these is a real shape in the tree, and a
     # naive ``'again' in name`` would flag every one of them.
@@ -3112,6 +3247,7 @@ def test_the_matcher_reads_whole_words_not_substrings(name, expected):
     assert _historical_words(name) == expected
 
 
+@pytest.mark.style
 def test_every_physical_state_exemption_names_a_live_definition():
     """A renamed or deleted test must not leave its exemption behind widening
     the gate for whatever takes the name next."""
@@ -3179,6 +3315,7 @@ def _searchable_module_names():
     return out
 
 
+@pytest.mark.style
 def test_no_searchable_name_says_a_kind_of_code_instead_of_a_subject():
     """A module, public or private, or a test file is named for what it
     holds, never ``utils`` / ``helpers`` / ``functions`` / ``comprehensive``
@@ -3203,6 +3340,7 @@ def test_no_searchable_name_says_a_kind_of_code_instead_of_a_subject():
         f"they hold:\n" + "\n".join(offenders))
 
 
+@pytest.mark.style
 @pytest.mark.parametrize('stem,expected', [
     # the substring traps: a naive ``'common' in stem`` flags both of these
     ('test_uncommon_grid_spacings', []),
@@ -3219,6 +3357,7 @@ def test_the_kind_matcher_reads_whole_words_not_substrings(stem, expected):
     assert _content_free_words(stem) == expected
 
 
+@pytest.mark.style
 def test_the_kind_sweep_reaches_both_test_files_and_public_modules():
     """The gate above passes trivially if its sweep reaches nothing, and a
     filter written for ``rglob`` is exactly the kind that can stop matching
@@ -3233,6 +3372,7 @@ def test_the_kind_sweep_reaches_both_test_files_and_public_modules():
     assert len(seen) > 200, len(seen)
 
 
+@pytest.mark.style
 def test_no_test_file_is_named_after_the_work_session_that_produced_it():
     """Test files are named by the module or behaviour they pin, never by
     the audit, date, round, or batch that produced them: an event name says

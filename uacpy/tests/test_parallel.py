@@ -629,6 +629,371 @@ def test_pool_death_before_any_job_names_the_main_guard(monkeypatch):
         par.run_parallel([job], n_workers=1)
 
 
+class _SlowToPickle:
+    """A result that takes two seconds to pickle, as a large Field takes
+    time: it logs ``pickling <pid>`` when the worker starts sending it."""
+
+    def __init__(self, log):
+        self.log = str(log)
+
+    def __reduce__(self):
+        import os
+        import time
+        with open(self.log, 'a') as fh:
+            fh.write(f'pickling {os.getpid()}\n')
+        time.sleep(2.0)
+        return (_SlowToPickle, (self.log,))
+
+
+class _WaitsOnABinary:
+    """A picklable stand-in model: ``run`` logs ``start <pid>``, waits on a
+    ``sleep`` launched as the engines launch their binaries, and logs
+    ``end <pid>``. With ``env == 'fail'`` it logs ``failed`` and raises
+    instead; with ``env == 'slow_result'`` it logs ``quick`` and returns a
+    :class:`_SlowToPickle`. ``parent_death_signal=False`` launches the
+    binary as a host without ``setpriv`` does, with nothing to end it when
+    its worker is killed."""
+
+    def __init__(self, log, seconds, parent_death_signal=True):
+        self.log, self.seconds = str(log), str(seconds)
+        self.parent_death_signal = parent_death_signal
+
+    def _note(self, word):
+        import os
+        with open(self.log, 'a') as fh:
+            fh.write(f'{word} {os.getpid()}\n')
+
+    def run(self, env, source, receiver, run_mode=None, **kw):
+        import os
+        import shutil
+        from uacpy.models import _launch
+        if env == 'fail':
+            self._note('failed')
+            raise uacpy.ConfigurationError('this job fails.')
+        if env == 'slow_result':
+            self._note('quick')
+            return _SlowToPickle(self.log)
+        if not self.parent_death_signal:
+            _launch.parent_death_prefix = list
+        self._note('start')
+        _launch.run_subprocess(
+            'stand-in', [shutil.which('sleep'), self.seconds],
+            os.path.dirname(self.log), timeout=60, verbose=False)
+        self._note('end')
+        return env
+
+
+#: A program that runs a batch of :class:`_WaitsOnABinary` jobs and signals
+#: it 0.3 s after its log holds the lines the plan waits for, then prints
+#: what it saw as JSON. The plan (``argv[1]``, JSON): ``log``, ``seconds``
+#: (the sleep duration, which marks the binaries), ``jobs`` (their envs),
+#: ``n_workers``, ``raise_on_error``, ``parent_death_signal``, ``wait``
+#: (``{word: count}``), ``in_a_thread`` (the batch runs off the main
+#: thread) and ``to``: ``'process'`` (SIGINT to this process alone, as a
+#: notebook kernel's interrupt), ``'group'`` (SIGINT to its process group,
+#: as a terminal's Ctrl-C) or ``'worker'`` (SIGTERM, from outside the pool,
+#: to the worker the log's last line names).
+_SIGNALLED_BATCH = """
+import json, os, signal, subprocess, sys, threading, time
+from uacpy.parallel import Job, run_parallel
+from uacpy.tests.test_parallel import _WaitsOnABinary
+
+plan = json.loads(sys.argv[1])
+log, seconds = plan['log'], plan['seconds']
+jobs = [Job(model=_WaitsOnABinary(log, seconds, plan['parent_death_signal']),
+            env=env, source=None, receiver=None) for env in plan['jobs']]
+seen, ran = {}, {}
+
+def entries():
+    return [line.split() for line in open(log).read().splitlines()]
+
+def count(word):
+    return sum(entry[0] == word for entry in entries())
+
+def signal_once_the_batch_is_under_way():
+    while any(count(word) < n for word, n in plan['wait'].items()):
+        time.sleep(0.02)
+    time.sleep(0.3)
+    seen.update(started=count('start'), at=time.monotonic())
+    if plan['to'] == 'group':
+        os.killpg(os.getpgid(0), signal.SIGINT)
+    elif plan['to'] == 'process':
+        os.kill(os.getpid(), signal.SIGINT)
+    else:
+        os.kill(int(entries()[-1][1]), signal.SIGTERM)
+
+def batch():
+    try:
+        result = run_parallel(jobs, n_workers=plan['n_workers'],
+                              raise_on_error=plan['raise_on_error'])
+        ran.update(outcome='returned', errors=sorted(
+            type(error).__name__ for error in result.errors.values()))
+    except KeyboardInterrupt:
+        ran['outcome'] = 'interrupted'
+    except BaseException as exc:
+        ran['outcome'] = type(exc).__name__
+    ran['after'] = time.monotonic() - seen['at']
+
+threading.Thread(target=signal_once_the_batch_is_under_way,
+                 daemon=True).start()
+if plan['in_a_thread']:
+    runner = threading.Thread(target=batch)
+    runner.start()
+    while True:
+        try:
+            if not runner.is_alive():
+                break
+            runner.join(0.1)
+        except KeyboardInterrupt:
+            ran['main_thread'] = 'interrupted'
+else:
+    batch()
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+workers = sorted({int(entry[1]) for entry in entries()})
+binaries = subprocess.run(['pgrep', '-f', 'sleep ' + seconds],
+                          capture_output=True, text=True).stdout.split()
+print(json.dumps({
+    **ran, 'started_at_signal': seen['started'], 'started': count('start'),
+    'ended': count('end'), 'workers': len(workers),
+    'workers_left': [pid for pid in workers if alive(pid)],
+    'binaries_left': binaries}))
+"""
+
+
+def _signalled_batch(tmp_path, *, jobs, n_workers, wait, to,
+                     raise_on_error=True, parent_death_signal=True,
+                     in_a_thread=False):
+    """Run :data:`_SIGNALLED_BATCH` on this plan, in a process group of its
+    own, and return what it printed. Each job waits three seconds on its
+    binary."""
+    import json
+    import os
+    import subprocess
+    import sys
+    log = tmp_path / 'jobs.log'
+    log.write_text('')
+    plan = dict(log=str(log), seconds=f'{3 + os.getpid() % 997 / 1000:.3f}',
+                jobs=jobs, n_workers=n_workers, wait=wait, to=to,
+                raise_on_error=raise_on_error,
+                parent_death_signal=parent_death_signal,
+                in_a_thread=in_a_thread)
+    done = subprocess.run(
+        [sys.executable, '-c', _SIGNALLED_BATCH, json.dumps(plan)],
+        capture_output=True, text=True, timeout=120, start_new_session=True)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout.splitlines()[-1])
+
+
+@pytest.mark.parametrize('first_job, to', [
+    (0, 'process'), ('fail', 'process'), (0, 'group')],
+    ids=['while-collecting', 'while-a-failure-waits', 'from-the-terminal'])
+def test_an_interrupt_of_the_calling_process_stops_the_batch(
+        tmp_path, first_job, to):
+    """A ``KeyboardInterrupt`` raised in the calling process alone ends the
+    batch there: it surfaces at once instead of after every queued job has
+    run, no job starts after it, and neither a worker nor a binary one
+    launched is left running. So does one that arrives while the pool waits
+    for the running jobs after a job failed (``raise_on_error=True``), and
+    one a terminal sends to the workers too."""
+    saw = _signalled_batch(
+        tmp_path, jobs=[first_job, 1, 2, 3, 4, 5], n_workers=2, to=to,
+        wait={'start': 2, 'failed': int(first_job == 'fail')})
+    assert saw['outcome'] == 'interrupted'
+    # A job lasts 3 s: an interrupt that waited for the pool would surface
+    # after all six had run, three rounds later.
+    assert saw['after'] < 2.0
+    assert saw['workers'] == 2
+    assert saw['started'] == saw['started_at_signal'] == 2
+    assert saw['ended'] == 0
+    assert saw['workers_left'] == [] and saw['binaries_left'] == []
+
+
+@pytest.mark.parametrize('parent_death_signal', [True, False],
+                         ids=['with-setpriv', 'without-setpriv'])
+def test_an_interrupt_while_a_worker_sends_its_result_stops_the_batch(
+        tmp_path, parent_death_signal):
+    """A worker told to stop between two jobs — while it pickles the result
+    of one, which takes time for a large Field — ends there: it takes no
+    further job, so no binary is launched after the interrupt, on a host
+    whose binaries would outlive a killed worker included."""
+    saw = _signalled_batch(
+        tmp_path, jobs=['slow_result', 1, 2, 3], n_workers=1,
+        wait={'pickling': 1}, to='process',
+        parent_death_signal=parent_death_signal)
+    assert saw['outcome'] == 'interrupted'
+    assert saw['after'] < 1.5
+    assert saw['started'] == saw['started_at_signal'] == 0
+    assert saw['workers_left'] == [] and saw['binaries_left'] == []
+
+
+@pytest.mark.parametrize('jobs, wait', [
+    (['slow_result', 1, 2], {'pickling': 1}), ([1, 2, 3], {'start': 1})],
+    ids=['between-two-jobs', 'while-its-binary-runs'])
+def test_a_worker_terminated_from_outside_is_a_crashed_worker(
+        tmp_path, jobs, wait):
+    """SIGTERM sent to one worker by something other than the pool (a
+    scheduler, ``kill``) is a worker that died: the jobs it cut off carry
+    the crash as a ``ModelExecutionError`` under ``raise_on_error=False``,
+    the worker takes no further job, and its binary ends with it."""
+    saw = _signalled_batch(tmp_path, jobs=jobs, n_workers=1, wait=wait,
+                           to='worker', raise_on_error=False)
+    assert saw['outcome'] == 'returned'
+    assert saw['errors'] == ['ModelExecutionError'] * 3
+    assert saw['started'] == saw['started_at_signal']
+    assert saw['ended'] == 0
+    assert saw['workers_left'] == [] and saw['binaries_left'] == []
+
+
+class _InterruptsItsCallerOnceInThePipe:
+    """The last item of a large result: its ``__reduce__`` runs as the
+    worker finishes pickling the result, and starts a thread that sends
+    SIGINT to the calling process as soon as the worker's main thread is
+    in the pipe's ``send_bytes``, writing the result."""
+
+    def __init__(self, caller):
+        self.caller = caller
+
+    def __reduce__(self):
+        import threading
+        threading.Thread(target=self._interrupt_once_writing,
+                         daemon=True).start()
+        return (_InterruptsItsCallerOnceInThePipe, (self.caller,))
+
+    def _interrupt_once_writing(self):
+        import os
+        import signal
+        import sys
+        import threading
+        import time
+        main = threading.main_thread().ident
+        while True:
+            frame = sys._current_frames().get(main)
+            while frame is not None and frame.f_code.co_name != 'send_bytes':
+                frame = frame.f_back
+            if frame is not None:
+                os.kill(self.caller, signal.SIGINT)
+                return
+            time.sleep(0.0005)
+
+
+class _ReturnsALargeResult:
+    """A picklable stand-in model whose result takes the pool's pipe a
+    while to carry: ``megabytes`` of array, then the item that interrupts
+    the process ``caller`` once the result is being written."""
+
+    def __init__(self, megabytes, caller):
+        self.megabytes, self.caller = megabytes, caller
+
+    def run(self, env, source, receiver, run_mode=None, **kw):
+        return [np.ones(self.megabytes * 2**20 // 8),
+                _InterruptsItsCallerOnceInThePipe(self.caller)]
+
+
+def test_an_interrupt_while_a_result_is_in_the_pipe_lets_the_program_exit():
+    """A worker stopped while it writes a large result leaves half a
+    message in the pool's pipe. The call raises ``KeyboardInterrupt`` all
+    the same, and nothing of the pool waits for the other half: the
+    program ends by itself."""
+    import json
+    import subprocess
+    import sys
+    program = (
+        "import json, os\n"
+        "from uacpy.parallel import Job, run_parallel\n"
+        "from uacpy.tests.test_parallel import _ReturnsALargeResult\n"
+        "job = Job(model=_ReturnsALargeResult(64, os.getpid()), env=0,\n"
+        "          source=None, receiver=None)\n"
+        "try:\n"
+        "    run_parallel([job], n_workers=1)\n"
+        "    outcome = 'returned'\n"
+        "except KeyboardInterrupt:\n"
+        "    outcome = 'interrupted'\n"
+        "print(json.dumps({'outcome': outcome}), flush=True)\n")
+    done = subprocess.run([sys.executable, '-c', program],
+                          capture_output=True, text=True, timeout=30,
+                          start_new_session=True)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout.splitlines()[-1]) == {
+        'outcome': 'interrupted'}
+
+
+def test_stopping_a_pool_reads_its_internals_with_a_default():
+    """The stop reads two attributes the executor does not document (its
+    worker table and its result queue). An executor that names them
+    otherwise is shut down the documented way, not met with an
+    ``AttributeError``."""
+    from uacpy.parallel import _stop_workers
+    shut = []
+
+    class _Executor:
+        def shutdown(self, wait=True, *, cancel_futures=False):
+            shut.append((wait, cancel_futures))
+
+    _stop_workers(_Executor())
+    assert shut == [(False, True)]
+
+
+def test_a_stop_handed_back_as_a_jobs_failure_is_a_crashed_worker(
+        monkeypatch):
+    """Should a worker's stop ever reach the caller as the failure of a
+    job, it is what a dead worker is: a ``ModelExecutionError`` for the
+    jobs cut off, never the stop itself raised out of the call."""
+    import uacpy.parallel as P
+
+    class _Future:
+        def __init__(self, stopped): self._stopped = stopped
+        def cancel(self): return True
+
+        def result(self, *a, **k):
+            if self._stopped:
+                raise P._WorkerStop()
+            return 'result-object', []
+
+    class _Pool:
+        def __init__(self, *a, **k): self._submitted = 0
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+        def submit(self, fn, *a, **k):
+            self._submitted += 1
+            return _Future(self._submitted == 2)
+
+    monkeypatch.setattr(P, 'ProcessPoolExecutor', _Pool)
+    monkeypatch.setattr(P, 'as_completed', lambda m: list(m))
+    jobs = [Job(model=object(), env='e', source='s', receiver='r'),
+            Job(model=object(), env='e', source='s', receiver='r')]
+    out = P.run_parallel(jobs, start_method='fork', raise_on_error=False)
+    assert out.results == ['result-object', None]
+    assert isinstance(out.errors[1], uacpy.ModelExecutionError)
+    with pytest.raises(uacpy.ModelExecutionError, match='died mid-run'):
+        P.run_parallel(jobs, start_method='fork')
+
+
+def test_a_terminals_interrupt_stops_a_batch_called_off_the_main_thread(
+        tmp_path):
+    """``KeyboardInterrupt`` is raised in the main thread alone, so a batch
+    another thread called hears of a Ctrl-C only through its workers: they
+    take the terminal's SIGINT there, their jobs end (binaries reaped), and
+    the call raises ``KeyboardInterrupt`` in its own thread. A worker that
+    handed back an interrupted job may take one more before the call's
+    stop reaches it; none runs to its end."""
+    saw = _signalled_batch(tmp_path, jobs=[0, 1, 2, 3, 4, 5], n_workers=2,
+                           wait={'start': 2}, to='group', in_a_thread=True)
+    assert saw['outcome'] == 'interrupted'
+    assert saw['main_thread'] == 'interrupted'
+    assert saw['after'] < 2.0
+    assert saw['started'] <= saw['started_at_signal'] + 2
+    assert saw['ended'] == 0
+    assert saw['workers_left'] == [] and saw['binaries_left'] == []
+
+
 class TestScratchRootIsReaped:
     """``run_parallel`` points every worker's ``tempfile`` at one parent-owned
     scratch root so a SIGKILLed worker's model tempdirs are reaped instead of

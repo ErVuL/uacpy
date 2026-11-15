@@ -173,6 +173,8 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 
 **The wavenumber integral**
 
+<!-- generated: defaults Scooter -->
+
 | Name | Default | Meaning |
 |---|---|---|
 | `c_low` | `None` | Lower phase-speed bound. Sets `k_max = ω/c_low`. `None` ⇒ 0.90 × the slowest wave of the problem: the water, each sediment layer's `cP`, every shear speed, the half-spaces, and every Scholte wave, solved from Brekhovskikh & Lysanov eq. 3.4.29 for each liquid–solid interface — "phase speed must be some 10% below slowest acoustic speed" (`scooter.f90:258`; the `cMin` of `scooter.f90:193-259`, which the binary computes and does not apply, writes 0.85 × the slowest speed over an elastic half-space instead, "a bit less than Scholte/Stoneley wave speed", :256, an estimate of the wave uacpy solves). Stoneley waves, between two solids, are not solved. Jensen et al. (*Computational Ocean Acoustics*, ch. 4 App. 1) tie `k_max ≈ 1.1 ω/c_min` to "the lowest wave speed in the problem". Over an elastic seabed it costs wavenumbers (*Layered and elastic seabeds* below). |
@@ -182,14 +184,22 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 | `stabilizing_attenuation_off` | `False` | Zero Scooter's contour offset. Leave it alone unless you know why. `False` keeps SCOOTER's own default, `Atten = Deltak` unless TOPOPT(7:7) is `'0'` (`scooter.f90:129-130`; `doc/EnvironmentalFile.htm`). |
 | `taper` | `None` | Hanning roll-off of the wavenumber kernel over this fraction of the spectral span at **each** edge, applied before the transform. `None` is `0`, off, matching `fieldsco.m`, which disables it and calls it *"user play (at your own risk)"*. A rectangular edge's sidelobes fall at 6 dB/octave, a Hann edge's at 18 (Abraham, *Underwater Acoustic Signal Processing*, Sect. 4.10). A Green's function of fewer than four phase speeds has no room for a roll-off at each edge, and a run that returns one refuses a positive taper (`ConfigurationError`: `taper=0` or more wavenumbers). See the gotcha below before raising it. |
 
+<!-- /generated -->
+
 **The depth mesh**
+
+<!-- generated: defaults Scooter -->
 
 | Name | Default | Meaning |
 |---|---|---|
 | `n_mesh` | `None` | Finite-element points **per medium** (a total count, not a density): one count for every medium, or one per medium, water first (`n_mesh=[400, 1200]` refines the sediment alone), each a whole number ≥ 0 written as given (a fraction, a negative count, or a list whose length is not the deck's number of media is refused). `None` ⇒ `0`, Scooter picks from frequency: the manual's automatic mesh (`doc/EnvironmentalFile.htm`: "If you type 0 for the number of mesh points, the code will calculate NMESH automatically"), which `scooter.f90:106-110` scales with frequency and floors at 100 points. |
 | `interp_ssp` | `None` | SSP connection scheme, written as given (an isovelocity profile included). Unset → `'linear'` (AT `'C'`), the manual's choice when unsure (`doc/EnvironmentalFile.htm`: "If your not sure which option to take, I'd suggest you use 'C'."). `run_settings(...).engine.interp_ssp` records the scheme the deck carries. |
 
+<!-- /generated -->
+
 **Execution**
+
+<!-- generated: defaults Scooter -->
 
 | Name | Default | Meaning |
 |---|---|---|
@@ -200,6 +210,8 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 | `timeout` | `600.0` | Subprocess timeout (s), positive and finite, or `None` for no limit (anything else is refused at construction). uacpy guidance: a wall-clock guard on the host; no engine reads a time limit. |
 | `collapse` | `None` | Per-feature collapse overrides. |
 | `verbose` | `False` | `True` / `'info'` / `'debug'`; `'info'` logs the resolved `c_low`/`c_high`. |
+
+<!-- /generated -->
 
 ---
 
@@ -445,8 +457,9 @@ metres) — its truncated mode sum is an excellent approximation in this duct.
 Closer in it departs by up to 36 dB at 100 m: its default window keeps paths
 up to 30° grazing, the receivers there see steeper direct and
 surface-reflected paths, and Kraken's steep-path notice says so (from 130 m
-on none is steeper), while Scooter's unbounded default window integrates
-them. Bellhop is
+on none of those is steeper; out to 476 m the notice names the weaker paths
+reflected once off the seabed), while Scooter's unbounded default window
+integrates them. Bellhop is
 consistently several dB out and misplaces nulls outright: 100 m at 200 Hz is
 `D/λ ≈ 13`, the low end of where rays are trustworthy, and the plot shows what
 that costs.

@@ -1300,21 +1300,16 @@ def warn_if_receivers_see_paths_steeper_than_the_band(
     # Scooter solves one profile, so it is the remedy only where the
     # environment is one.
     scooter = ("" if env.is_range_dependent else
-               " For the closer receivers run Scooter, whose default c_high "
-               "integrates from k = 0.")
+               "; for those receivers run Scooter, whose default c_high "
+               "integrates from k = 0")
     give_notice(
         notices,
-        f"RAM: the PE's angular band reaches {cut:.1f}° ({origin}), but "
-        f"the closest receiver sees a direct or surface-reflected path at "
-        f"{steepest:.1f}°. A component steeper than the band is damped or "
-        f"garbled at the marched range step rather than propagated (Lytaev "
-        f"2022, §5.2: a stable scheme suppresses the waves outside the "
-        f"desired segment), so the "
-        f"near-range field can be wrong; from {clear} m on no direct or "
-        f"surface-reflected "
-        f"path is steeper than the band. angle_max_deg= at or above "
+        f"RAM: the PE's angular band reaches {cut:.1f}° ({origin}), so the "
+        f"field is unreliable closer than {clear} m, where a direct or "
+        f"surface-reflected path is steeper (up to {steepest:.1f}°; "
+        f"docs/models/ram.md §6). angle_max_deg= at or above "
         f"{np.ceil(steepest * 10.0) / 10.0:.1f}° widens the band to that "
-        f"path.{scooter}",
+        f"path{scooter}.",
         NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
 

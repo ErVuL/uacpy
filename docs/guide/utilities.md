@@ -648,8 +648,8 @@ batch.ok                    # True if every job succeeded
 for result in batch: ...    # aligned to jobs; None where one failed
 ```
 
-To sweep one model's knobs, use `model.copy(**overrides)` — configuration is
-constructor-only, so a sweep is "build it again with one thing changed":
+To sweep one model's knobs, use `model.copy(**overrides)` — a knob is a
+constructor argument, so a sweep is "build it again with one thing changed":
 
 ```python
 base = RAM(dr=2.0, dz=0.5)

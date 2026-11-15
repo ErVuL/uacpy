@@ -465,7 +465,7 @@ def plot_overview(
     tl_kwargs : dict, optional
         Extra keyword arguments forwarded to :func:`plot_field` for the TL
         panel — e.g. ``dict(vmin=40, vmax=110, cmap='turbo')`` to override
-        the default TL colour scale (20–120 dB). ``show_colorbar=False``
+        the TL colour scale fitted to the map. ``show_colorbar=False``
         drops the TL panel's inset colour bar.
     figsize : tuple, optional
         Size of the new figure, ``(15.5, 5.2)`` by default.

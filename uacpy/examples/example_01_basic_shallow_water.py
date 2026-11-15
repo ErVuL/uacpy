@@ -43,9 +43,9 @@ receiver = uacpy.Receiver(depths=np.linspace(5, 95, 50),
 field = uacpy.Bellhop(backend='fortran', n_beams=300).run(env, source, receiver)
 
 fig, axes = plt.subplots(2, 2, figsize=(14, 10))
-# The field is complex pressure; it draws itself as TL on the fixed 20–120 dB
-# scale every uacpy figure shares, with the jet_r colormap of the Acoustics
-# Toolbox: red is loud, blue is quiet.
+# The field is complex pressure; it draws itself as TL on colour limits fitted
+# to the levels of the map (rounded outward to 10 dB), with the jet_r colormap
+# of the Acoustics Toolbox: red is loud, blue is quiet.
 field.plot(env=env, ax=axes[0, 0])
 # A Field sliced to one axis plots itself as a line cut.
 field.at(depth=50.0).plot(ax=axes[0, 1], color='b',
