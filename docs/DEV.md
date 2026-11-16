@@ -1440,8 +1440,9 @@ binary: a test skipped for want of one then fails, naming the binary
 (`conftest.pytest_runtest_makereport`).
 `UACPY_BINARIES_NOT_BUILT=bellhopcuda` lists, comma-separated, what the
 install leaves out on purpose; a skip for want of one of those, or for any
-other reason, stays a skip, and so does an expected failure. A name there
-that no engine launches stops the session at its start. CI sets both on its
+other reason, stays a skip, and so does an expected failure. With the
+switch on, a name there that no engine launches stops the session at its
+start; with it off the list is not read. CI sets both on its
 full-suite step and neither on the pure-Python tier. A test says a binary is
 absent by skipping inside `except ExecutableNotFoundError:` — with the
 construction inside the `try` — or, when it checks another way, with

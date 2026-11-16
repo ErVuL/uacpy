@@ -198,16 +198,29 @@ def test_a_binary_the_install_leaves_out_stays_a_skip(run_pytest, not_built):
     assert 'skipped for want of bellhopcxx, bellhop, and' in out
 
 
-@pytest.mark.parametrize('required', ['1', ''])
-def test_a_name_no_engine_launches_stops_the_session(run_pytest, required):
-    """A typo in ``UACPY_BINARIES_NOT_BUILT`` would exempt nothing, so the
-    session does not start with one, whether the switch is on or off."""
-    status, out = run_pytest('-n', '0', UACPY_REQUIRE_BINARIES=required,
+def test_a_name_no_engine_launches_stops_the_session(run_pytest):
+    """A typo in ``UACPY_BINARIES_NOT_BUILT`` would exempt nothing, so with
+    the switch on the session does not start with one."""
+    status, out = run_pytest('-n', '0', UACPY_REQUIRE_BINARIES='1',
                              UACPY_BINARIES_NOT_BUILT='bellhopcudda,ramgeo')
     assert status == 4, out
     assert ("UACPY_BINARIES_NOT_BUILT names ['bellhopcudda'], which no "
             "engine launches") in out
     assert 'bellhopcuda' in out                 # the names that would do
+
+
+@pytest.mark.parametrize('required', [None, '', '0', 'false'])
+def test_with_the_switch_off_the_list_is_not_read(run_pytest, required):
+    variables = {'UACPY_BINARIES_NOT_BUILT': 'bellhopcudda,ramgeo'}
+    if required is not None:
+        variables['UACPY_REQUIRE_BINARIES'] = required
+    status, out = run_pytest('-n', '0', **variables)
+    assert status == 0, out
+    outcomes = _outcomes(out)
+    assert outcomes.pop('test_passes') == 'PASSED'
+    assert outcomes.pop(
+        'test_expected_to_fail_while_handling_the_error') == 'XFAIL'
+    assert outcomes == dict.fromkeys(_SKIPS_UNSET, 'SKIPPED')
 
 
 _ABSENT_SCOOTER = '''\

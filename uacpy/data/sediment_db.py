@@ -41,7 +41,8 @@ from uacpy.data import _cache
 from uacpy.core.geo import as_coordinate, normalize_lon, EARTH_RADIUS_KM
 from uacpy.data._geo import checked_max_distance, checked_offset
 from uacpy.data._http import (
-    http_get, checked_format, checked_member_size, reading_archive,
+    http_get, checked_format, checked_member_size, open_member,
+    reading_archive,
 )
 from uacpy.data.sources import SOURCES, DataProvenance
 from uacpy.core.environment import BoundaryProperties
@@ -117,8 +118,9 @@ _PHI_COLS = ('phi', 'mean_phi', 'mean', 'mean_grain_size', 'grain_size_phi')
 _LITH_COLS = ('lithology', 'dominant_lithology', 'dominant', 'description')
 
 
-def _tar_rows(tf, suffix):
-    """All TSV rows from the member of ``tf`` whose name ends with ``suffix``."""
+def _tar_rows(tf, suffix, url):
+    """All TSV rows from the member of ``tf`` whose name ends with
+    ``suffix``; ``url`` is the address the archive came from."""
     try:
         member = next(m for m in tf.getmembers()
                       if Path(m.name).name.endswith(suffix))
@@ -128,7 +130,9 @@ def _tar_rows(tf, suffix):
             remediation="Retry; the upstream archive layout may have changed.",
         ) from exc
     checked_member_size(member.size, member.name)
-    stream = io.TextIOWrapper(tf.extractfile(member), encoding='latin-1')
+    stream = io.TextIOWrapper(
+        open_member(tf, member, name='NCEI grain-size', url=url),
+        encoding='latin-1')
     return list(csv.DictReader(stream, delimiter='\t'))
 
 
@@ -236,8 +240,8 @@ def download_sediment_db(cache_dir=None, *, url: Optional[str] = None,
         'archive', url=address)
     with reading_archive('NCEI grain-size', address):
         tf = tarfile.open(fileobj=io.BytesIO(blob))
-        samples = _tar_rows(tf, 'sample.txt')
-        distributions = _tar_rows(tf, 'phi.txt')
+        samples = _tar_rows(tf, 'sample.txt', address)
+        distributions = _tar_rows(tf, 'phi.txt', address)
 
     loc = {}
     for r in samples:

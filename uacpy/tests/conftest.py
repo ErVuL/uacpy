@@ -97,6 +97,12 @@ _REQUIRE_BINARIES = 'UACPY_REQUIRE_BINARIES'
 _BINARIES_NOT_BUILT = 'UACPY_BINARIES_NOT_BUILT'
 
 
+def _binaries_required() -> bool:
+    """Whether ``UACPY_REQUIRE_BINARIES`` switches the check on."""
+    return os.environ.get(_REQUIRE_BINARIES, '').strip().lower() in (
+        '1', 'true', 'yes')
+
+
 def _binaries_not_built() -> set:
     """The names ``UACPY_BINARIES_NOT_BUILT`` lists, blanks and empty
     entries dropped."""
@@ -117,8 +123,9 @@ def _engine_binaries() -> dict:
 
 def pytest_configure(config):
     """Stop a session whose ``UACPY_BINARIES_NOT_BUILT`` names something no
-    engine launches: a misspelt name would exempt nothing."""
-    listed = _binaries_not_built()
+    engine launches: a misspelt name would exempt nothing. With the switch
+    off the list is not read."""
+    listed = _binaries_not_built() if _binaries_required() else ()
     if not listed:
         return
     known = {name for names in _engine_binaries().values() for name in names}
@@ -171,8 +178,7 @@ def pytest_runtest_makereport(item, call):
     skipped for want of an engine binary as failed."""
     outcome = yield
     report = outcome.get_result()
-    required = os.environ.get(_REQUIRE_BINARIES, '').strip().lower()
-    if (required not in ('1', 'true', 'yes') or not report.skipped
+    if (not _binaries_required() or not report.skipped
             or hasattr(report, 'wasxfail') or call.excinfo is None
             or not isinstance(call.excinfo.value, pytest.skip.Exception)):
         return

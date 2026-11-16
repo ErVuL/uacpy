@@ -2136,9 +2136,11 @@ download_gebco() {
     # name it was put there. A *.nc that is not NetCDF does not; the one this
     # function installs is removed when it is known not to be (cached_netcdf).
     # A *.nc that could not be checked is left alone, and nothing is fetched
-    # over it or beside it: it may be 7.5 GB of someone's good grid.
-    local final="${dir}/GEBCO_2025.nc" grid kind found=0 unverified=0
-    cached_netcdf "$final" || true
+    # over it or beside it: it may be 7.5 GB of someone's good grid. That
+    # holds under --force and beside another grid that reads fine: the
+    # download would land on GEBCO_2025.nc whatever else the directory holds.
+    local final="${dir}/GEBCO_2025.nc" grid kind found=0 unverified=0 state=0
+    cached_netcdf "$final" || state=$?
     for grid in "$dir"/*.nc; do
         if [ ! -e "$grid" ] && [ ! -L "$grid" ]; then
             continue
@@ -2150,7 +2152,7 @@ download_gebco() {
             2) unverified=1 ;;
         esac
     done
-    if [[ "$found" != "1" && "$unverified" == "1" ]]; then
+    if [[ "$state" == "2" && "$FORCE" == "1" ]] || [[ "$found" != "1" && "$unverified" == "1" ]]; then
         echo -e "${YELLOW}◐ GEBCO: a grid in ${dir} could not be checked; not downloading another.${NC}"
         NOTE_DATA="${NOTE_DATA} gebco:unverified"; return 2
     fi
@@ -2206,7 +2208,7 @@ download_woa23() {
     local dir="${DATA_CACHE_DIR}/woa23"; mkdir -p "$dir"
     local base="https://www.ncei.noaa.gov/data/oceans/woa/WOA23/DATA"
     local grids="" grid var folder p fname staged url header_shown=0 got=0 why="" state kind
-    local total=0 present=0 unverified=0 missing
+    local total=0 present=0 unverified=0 missing fetched=0 stale=0
     for var in t s; do
         for p in 00 01 02 03 04 05 06 07 08 09 10 11 12; do
             grids="${grids} ${var}${p}"
@@ -2234,6 +2236,7 @@ download_woa23() {
             rm -f "$staged"
         elif promote_netcdf "$staged" "${dir}/${fname}"; then
             got=1
+            fetched=$((fetched + 1))
             continue
         else
             why="$NETCDF_REFUSAL"
@@ -2261,7 +2264,13 @@ download_woa23() {
         fi
     done
     missing=$((total - present - unverified))
-    if [[ "$missing" == "0" && "$unverified" == "0" ]]; then
+    # A forced re-fetch asks for every grid again. One that did not come, or
+    # was not asked for after the first that did not, keeps its cached copy:
+    # the set is complete and it is not the refreshed set that was asked for.
+    if [[ "$FORCE" == "1" && -n "$why" ]]; then
+        stale=$((present - fetched))
+    fi
+    if [[ "$missing" == "0" && "$unverified" == "0" && "$stale" == "0" ]]; then
         if [[ "$header_shown" == "0" ]]; then
             echo -e "${GREEN}✓ WOA23 grids already cached → ${dir}${NC}"
         else
@@ -2284,9 +2293,12 @@ download_woa23() {
         fi
         return 1
     fi
-    echo -e "${YELLOW}◐ WOA23: ${present} of ${total} grids are in the cache; ${missing} missing, ${unverified} that could not be checked.${NC}"
+    echo -e "${YELLOW}◐ WOA23: ${present} of ${total} grids are in the cache; ${missing} missing, ${unverified} that could not be checked, ${stale} not refreshed (their cached copies are kept).${NC}"
     if [[ "$missing" != "0" ]]; then
         NOTE_DATA="${NOTE_DATA} woa23:partial(${missing}/${total} missing)"
+    fi
+    if [[ "$stale" != "0" ]]; then
+        NOTE_DATA="${NOTE_DATA} woa23:not-refreshed(${stale}/${total})"
     fi
     if [[ "$unverified" != "0" ]]; then
         NOTE_DATA="${NOTE_DATA} woa23:unverified(${unverified}/${total})"

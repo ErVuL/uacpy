@@ -11,8 +11,9 @@ from uacpy.models.base import (
     DEFAULT_RUN_TIMEOUT, PropagationModel, _host_options,
 )
 from uacpy.models._launch import (
-    AT_RECEIVER_MOVED_NOTE, BinarySearch, Launch, _read_prt_if_present,
-    executable_not_found, run_launch, run_prt_binary, warn_on_prt_warnings,
+    AT_RECEIVER_MOVED_NOTE, BinarySearch, Launch, _is_runnable,
+    _read_prt_if_present, executable_not_found, run_launch, run_prt_binary,
+    warn_on_prt_warnings,
 )
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.models._band import BAND_MODES
@@ -883,11 +884,17 @@ class Kraken(PropagationModel):
             fx = self._field_exe_pinned
         else:
             fx = self._find_binary('field')
-        if not fx.exists():
+        # A directory or a file without the execute bit is refused here,
+        # as the field binary and by its keyword; at the launch it is a
+        # permission error on an executable nothing names.
+        if not _is_runnable(fx):
             raise executable_not_found(
                 f"{self.model_name} (field.exe)", fx,
                 keyword=(None if self._field_exe_pinned is None
-                         else 'field_executable'))
+                         else 'field_executable'),
+                reason=(None if not fx.exists() else
+                        'not an executable file' if not fx.is_file() else
+                        'the execute permission is not set'))
         self._field_exe = fx
         return fx
 

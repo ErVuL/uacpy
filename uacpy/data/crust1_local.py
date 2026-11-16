@@ -54,7 +54,8 @@ from uacpy.data.globsed_local import globsed_node
 from uacpy.data._provenance_notice import (licence_notice_text,
                                            provenance_notice)
 from uacpy.data._http import (
-    http_get, checked_format, checked_member_size, reading_archive,
+    http_get, checked_format, checked_member_size, open_member,
+    reading_archive,
 )
 from uacpy.data.sediment import (DEFAULT_BOTTOM_TRANSECT_POINTS,
                                   _fill_gaps_from_nearest,
@@ -215,7 +216,8 @@ def download_crust1_db(cache_dir=None, *, url: Optional[str] = None,
             name = Path(member.name).name
             if name in _FILES and not name.startswith('._'):
                 checked_member_size(member.size, name)
-                bodies[name] = tf.extractfile(member).read()
+                bodies[name] = open_member(tf, member, name='CRUST1.0',
+                                           url=address).read()
     missing = [name for name in _FILES if name not in bodies]
     if missing:
         raise DataFetchError(

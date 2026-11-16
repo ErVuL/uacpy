@@ -96,7 +96,8 @@ def _scooter_bb(env, src, rcv):
 
 def _ram_bb(env, src, rcv):
     # Padé order 6 on this pinned 2 m step: at the default 8 mpiramS's root
-    # finder stops at the 36.5 Hz bin (epade.f90:296-301, a typed error).
+    # finder can fail to converge on a bin of the band (epade.f90:296-301, a
+    # typed error), and which bin, if any, follows the build's arithmetic.
     return RAM(verbose=False, q_factor=2.0, record_duration=4.0, dr=2.0, dz=0.25,
                n_pade=6).run(
         env, src, rcv, run_mode=RunMode.BROADBAND,

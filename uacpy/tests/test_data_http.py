@@ -900,15 +900,19 @@ _GENUINE = {
 }
 
 
-@pytest.mark.parametrize('name', list(_GENUINE))
-def test_a_file_the_library_that_reads_it_opens_passes(name, tmp_path):
-    """As the body, and as the staged file a download checks."""
-    kind, build = _GENUINE[name]
-    body = build()
-    assert _http.checked_format(body, kind, url=_URL) is body
+def _as_checked(tmp_path, kind, body):
+    """What a download hands the check: the staged file, and for an archive
+    the body a downloader holds in memory as well."""
     staged = tmp_path / 'staged'
     staged.write_bytes(body)
-    assert _http.checked_format(staged, kind, url=_URL) == staged
+    return [staged, body] if kind == 'archive' else [staged]
+
+
+@pytest.mark.parametrize('name', list(_GENUINE))
+def test_a_file_the_library_that_reads_it_opens_passes(name, tmp_path):
+    kind, build = _GENUINE[name]
+    for data in _as_checked(tmp_path, kind, build()):
+        assert _http.checked_format(data, kind, url=_URL) is data
 
 
 #: Bodies that are no file of any binary format, by a short name.
@@ -919,14 +923,16 @@ _NOT_DATA = {'html': _ERROR_PAGE, 'doctype': b'<!DOCTYPE html><html></html>',
 
 @pytest.mark.parametrize('kind', ['netcdf', 'tiff', 'archive'])
 @pytest.mark.parametrize('arrived', list(_NOT_DATA))
-def test_a_body_of_another_kind_is_refused_naming_what_arrived(kind, arrived):
+def test_a_body_of_another_kind_is_refused_naming_what_arrived(
+        kind, arrived, tmp_path):
     """The error names the address, the size and the first bytes, so an
     error page served with status 200 is recognisable from the message."""
     body = _NOT_DATA[arrived]
-    with pytest.raises(DataFetchError, match='x.invalid/f') as raised:
-        _http.checked_format(body, kind, url=_URL)
-    assert f'{len(body)} bytes' in raised.value.message
-    assert repr(body[:16]) in raised.value.message
+    for data in _as_checked(tmp_path, kind, body):
+        with pytest.raises(DataFetchError, match='x.invalid/f') as raised:
+            _http.checked_format(data, kind, url=_URL)
+        assert f'{len(body)} bytes' in raised.value.message
+        assert repr(body[:16]) in raised.value.message
 
 
 #: Files that begin as their format does and stop short, by a short name.
@@ -951,13 +957,10 @@ _CUT_SHORT = {
 @pytest.mark.parametrize('name', list(_CUT_SHORT))
 def test_a_file_cut_short_is_refused(name, tmp_path):
     """The right first bytes are not the file: one the library that reads
-    the format cannot open is refused, as the body and as the staged
-    file."""
+    the format cannot open is refused."""
     kind, build = _CUT_SHORT[name]
     body = build()
-    staged = tmp_path / 'staged'
-    staged.write_bytes(body)
-    for data in (body, staged):
+    for data in _as_checked(tmp_path, kind, body):
         with pytest.raises(DataFetchError, match='x.invalid/f') as raised:
             _http.checked_format(data, kind, url=_URL)
         assert f'{len(body)} bytes' in raised.value.message
@@ -1007,6 +1010,88 @@ def test_a_grid_cut_short_is_not_installed(cut, curl, tmp_path, monkeypatch):
         globsed_local.download_globsed_db(cache_dir=str(cache))
     assert _files_under(cache) == [globsed_local.GLOBSED_FILE]
     assert held.read_bytes() == _netcdf()
+
+
+_CLASSIC_MODELS = ['NETCDF3_CLASSIC', 'NETCDF3_64BIT_OFFSET',
+                   'NETCDF3_64BIT_DATA']
+
+
+@functools.lru_cache(maxsize=None)
+def _classic(data_model, layout):
+    """The bytes of a classic-format NetCDF file whose last value is
+    followed by no padding: ``'fixed'`` holds one variable of fixed shape,
+    ``'records'`` one more beside two record variables of seven records,
+    ``'one-record-variable'`` a single record variable of six 6-byte
+    records (the layout the format leaves unpadded between records), and
+    ``'no-record-yet'`` a record variable of no record beside a fixed
+    one."""
+    import tempfile
+    import netCDF4
+    import numpy as np
+    with tempfile.TemporaryDirectory() as folder:
+        path = pathlib.Path(folder) / 'grid.nc'
+        ds = netCDF4.Dataset(path, 'w', format=data_model)
+        ds.title = 'a header attribute of odd length.'
+        ds.createDimension('x', 3)
+        if layout != 'fixed':
+            ds.createDimension('t', None)
+        if layout != 'one-record-variable':
+            fixed = ds.createVariable('z', 'f4', ('x',))
+            fixed.units = 'm'
+            fixed[:] = np.arange(3.0)
+        if layout == 'records':
+            ds.createVariable('a', 'f4', ('t', 'x'))[:] = np.ones((7, 3))
+            ds.createVariable('b', 'f8', ('t',))[:] = np.arange(7.0)
+        elif layout == 'one-record-variable':
+            ds.createVariable('s', 'i2', ('t', 'x'))[:] = np.ones((6, 3))
+        elif layout == 'no-record-yet':
+            ds.createVariable('a', 'f4', ('t', 'x'))
+        ds.close()
+        return path.read_bytes()
+
+
+_CLASSIC_LAYOUTS = ['fixed', 'records', 'one-record-variable',
+                    'no-record-yet']
+
+
+@pytest.mark.parametrize('layout', _CLASSIC_LAYOUTS)
+@pytest.mark.parametrize('data_model', _CLASSIC_MODELS)
+def test_a_classic_file_holding_all_its_values_passes(data_model, layout,
+                                                      tmp_path):
+    staged = tmp_path / 'staged'
+    staged.write_bytes(_classic(data_model, layout))
+    assert _http.checked_format(staged, 'netcdf', url=_URL) == staged
+
+
+@pytest.mark.parametrize('missing', [1, 100])
+@pytest.mark.parametrize('layout', _CLASSIC_LAYOUTS)
+@pytest.mark.parametrize('data_model', _CLASSIC_MODELS)
+def test_a_classic_file_short_of_its_last_values_is_refused(
+        data_model, layout, missing, tmp_path):
+    """A classic-format file records no length and netCDF4 opens it
+    however much is missing, the absent values reading as zeros: where its
+    header says the values end is what the file is held to, to the byte."""
+    staged = tmp_path / 'staged'
+    staged.write_bytes(_classic(data_model, layout)[:-missing])
+    with pytest.raises(DataFetchError, match='not a NetCDF file'):
+        _http.checked_format(staged, 'netcdf', url=_URL)
+
+
+def test_the_padding_after_the_last_value_is_not_required(tmp_path):
+    """The format pads each variable to four bytes, and a writer may leave
+    the padding off the end of the file: five characters are five bytes."""
+    import netCDF4
+    path = tmp_path / 'text.nc'
+    ds = netCDF4.Dataset(path, 'w', format='NETCDF3_CLASSIC')
+    ds.createDimension('n', 5)
+    ds.createVariable('c', 'S1', ('n',))[:] = list('abcde')
+    ds.close()
+    body = path.read_bytes()
+    path.write_bytes(body[:-3])
+    assert _http.checked_format(path, 'netcdf', url=_URL) == path
+    path.write_bytes(body[:-4])
+    with pytest.raises(DataFetchError, match='not a NetCDF file'):
+        _http.checked_format(path, 'netcdf', url=_URL)
 
 
 def test_a_grid_behind_a_user_block_is_installed(tmp_path, monkeypatch):
@@ -1075,6 +1160,72 @@ def test_a_member_cut_short_is_not_installed(cut, tmp_path, monkeypatch):
         glodap_local.download_glodap_db(cache_dir=str(cache))
     assert _files_under(cache) == [glodap_local.GLODAP_FILE]
     assert held.read_bytes() == _netcdf()
+
+
+def _tar_with_link(member, target, *, kind='symlink', holding=None):
+    """The bytes of a tar.gz whose ``member`` is a link to ``target``;
+    ``holding`` maps the names of the regular files beside it to their
+    bodies."""
+    import io
+    import tarfile
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode='w:gz') as tf:
+        for name, body in (holding or {}).items():
+            info = tarfile.TarInfo(name)
+            info.size = len(body)
+            tf.addfile(info, io.BytesIO(body))
+        link = tarfile.TarInfo(member)
+        link.type = tarfile.SYMTYPE if kind == 'symlink' else tarfile.LNKTYPE
+        link.linkname = target
+        tf.addfile(link)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize('kind', ['symlink', 'hard-link'])
+@pytest.mark.parametrize('target', ['/etc/hostname', '../outside.nc'])
+def test_a_member_that_links_out_of_the_archive_is_a_data_fetch_error(
+        kind, target, tmp_path, monkeypatch):
+    """The wanted member is a link whose target the archive does not hold:
+    the typed error names the dataset and the member, and nothing outside
+    the archive is read."""
+    (tmp_path / 'outside.nc').write_bytes(_netcdf())
+    cache = tmp_path / 'cache'
+    cache.mkdir()
+    _serve(monkeypatch, _tar_with_link('nested/grid.nc', target, kind=kind))
+    with pytest.raises(DataFetchError, match='demo archive') as raised:
+        _http.download_member('demo', 'https://x.invalid/a', 'grid.nc',
+                              cache / 'grid.nc', member_kind='netcdf')
+    assert 'nested/grid.nc' in raised.value.message
+    assert target in raised.value.message
+    assert _files_under(cache) == []
+
+
+def test_a_member_that_links_inside_the_archive_is_read_there(
+        tmp_path, monkeypatch):
+    """A tar stores a file it holds twice as a link to the first copy: the
+    member is read from the archive itself."""
+    _serve(monkeypatch, _tar_with_link(
+        'nested/grid.nc', 'data/grid-v2.nc', kind='hard-link',
+        holding={'data/grid-v2.nc': _netcdf()}))
+    out = _http.download_member('demo', 'https://x.invalid/a', 'grid.nc',
+                                tmp_path / 'grid.nc', member_kind='netcdf')
+    assert out.read_bytes() == _netcdf()
+
+
+@pytest.mark.parametrize('dataset, member', [
+    ('crust1', 'crust1.0/crust1.vp'), ('sediment', 'g00127sample.txt')])
+def test_a_link_out_of_the_archive_is_refused_by_the_downloaders_that_read_it(
+        dataset, member, tmp_path, monkeypatch):
+    """CRUST1.0 and the grain-size database read their tarball's members
+    themselves: a member that is a link to a file outside it is the typed
+    error there too, and nothing is installed."""
+    _id, download, _fragment = next(row for row in _each_downloader()
+                                    if row[0] == dataset)
+    _serve(monkeypatch, _tar_with_link(member, '/etc/hostname'))
+    cache = tmp_path / dataset
+    with pytest.raises(DataFetchError, match='/etc/hostname'):
+        download(cache_dir=str(cache))
+    assert _files_under(cache) == []
 
 
 def _each_downloader():

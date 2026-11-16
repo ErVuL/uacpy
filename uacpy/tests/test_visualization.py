@@ -5234,12 +5234,15 @@ def test_the_delay_axis_follows_the_energy_not_the_last_arrival():
     plt.close(fig)
 
 
-def _arrivals_at(delays):
-    """One receiver's arrivals at ``delays`` (s), equally loud."""
+def _arrivals_at(delays, amplitudes=None):
+    """One receiver's arrivals at ``delays`` (s), equally loud unless
+    ``amplitudes`` says otherwise."""
     n = len(delays)
     cell = {
         "delays": np.asarray(delays, dtype=float),
-        "amplitudes": np.full(n, 1.0e-4), "phases": np.zeros(n),
+        "amplitudes": (np.full(n, 1.0e-4) if amplitudes is None
+                       else np.asarray(amplitudes, dtype=float)),
+        "phases": np.zeros(n),
         "n_top_bounces": np.arange(n), "n_bot_bounces": np.arange(n),
         "source_angles_deg": np.zeros(n), "receiver_angles_deg": np.zeros(n),
     }
@@ -5292,6 +5295,41 @@ def test_arrivals_drawn_together_keep_one_delay_unit(first, second, unit,
         heads, np.sort(np.asarray(first + second)) * per_second)
     lo, hi = ax_b.get_xlim()
     assert lo < heads[0] and heads[-1] < hi
+
+
+@pytest.mark.parametrize('clear', ['Axes.clear', 'pyplot.cla'])
+def test_a_cleared_axes_chooses_its_delay_unit_afresh(clear):
+    """The unit kept is that of the stems on the axes: once they are
+    cleared, a 40 s result reads in seconds as on new axes."""
+    fig, ax = plt.subplots()
+    _arrivals_at([1.70, 1.75, 1.80]).plot(ax=ax)
+    assert ax.get_xlabel() == 'Delay (ms)'
+    if clear == 'Axes.clear':
+        ax.clear()
+    else:
+        plt.sca(ax)
+        plt.cla()
+    _arrivals_at([40.0, 40.4, 41.0]).plot(ax=ax)
+    assert ax.get_xlabel() == 'Delay (s)'
+    assert max(ax.get_xlim()) < 100.0
+
+
+def test_an_arrival_a_wider_axis_shows_is_not_declared_beyond_it():
+    """A faint straggler past the end of its own result's axis is named in
+    the legend; drawn on axes an earlier result already widened past it,
+    it is on screen and is not."""
+    def legend_of(ax):
+        return ' '.join(t.get_text() for t in ax.get_legend().get_texts())
+    late = _arrivals_at([2.30, 2.35, 2.40, 3.00], [1e-4, 1e-4, 1e-4, 1e-9])
+    wide = _arrivals_at([2.30, 2.80, 3.40])
+    fig, ax = plt.subplots()
+    late.plot(ax=ax)
+    assert '1 of 4 beyond' in legend_of(ax)
+    fig, ax = plt.subplots()
+    wide.plot(ax=ax)
+    late.plot(ax=ax)
+    assert max(ax.get_xlim()) > 3.0
+    assert 'beyond' not in legend_of(ax)
 
 
 def test_arrivals_left_off_the_axis_are_declared():

@@ -38,7 +38,7 @@ __all__ = ['http_get', 'curl_download', 'fetch_file', 'download_grid_file',
            'ErddapPoint', 'erddap_point', 'checked_member_size',
            'MAX_MEMBER_BYTES', 'ServiceUnreachableError', 'USER_AGENT',
            'unavailable_status', 'unanswered_error', 'is_transport_failure',
-           'checked_format', 'reading_archive']
+           'checked_format', 'reading_archive', 'open_member']
 
 #: The User-Agent the live services are asked with (one for every module).
 USER_AGENT = 'uacpy (+https://github.com/ErVuL/uacpy)'
@@ -101,37 +101,120 @@ except ImportError:                    # a Python built without liblzma
     pass
 
 
+#: Bytes one value of each classic-format type takes: byte, char, short,
+#: int, float and double, then the unsigned and 64-bit types CDF-5 adds.
+_CLASSIC_TYPE_BYTES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 4, 6: 8,
+                       7: 1, 8: 2, 9: 4, 10: 8, 11: 8}
+
+
+def _classic_netcdf_end(path):
+    """The offset at which the header and the values of the classic-format
+    NetCDF file ``path`` end, as its header places them.
+
+    The header (the NetCDF classic format specification: CDF-1, CDF-2
+    "64-bit offset" and CDF-5 "64-bit data") gives each variable its type,
+    its dimensions and ``begin``, the offset of its first value. A variable
+    of fixed shape ends its size past ``begin``. The record variables are
+    interleaved record by record from the lowest ``begin`` among them, a
+    record being their sizes each padded to four bytes — unpadded when
+    there is one record variable only. The padding after the value that
+    ends the file is not counted: a writer may leave it off. A header that
+    leaves the record count open (a file written as a stream) places the
+    fixed variables only.
+
+    Raises ``EOFError`` when the file stops inside the header: netCDF4
+    reads what lies past the end of a classic file as zeros, so it opens
+    such a file as one with fewer variables.
+    """
+    with open(path, 'rb') as stream:
+        def number(width):
+            field = stream.read(width)
+            if len(field) < width:
+                raise EOFError
+            return int.from_bytes(field, 'big')
+
+        version = number(4) & 0xff
+        wide = 8 if version == 5 else 4       # bytes of a count or a size
+
+        def skip_name():
+            length = number(wide)
+            stream.seek(length + -length % 4, 1)
+
+        def skip_attributes():
+            number(4)                          # the list's tag
+            for _ in range(number(wide)):
+                skip_name()
+                held = _CLASSIC_TYPE_BYTES[number(4)] * number(wide)
+                stream.seek(held + -held % 4, 1)
+
+        records = number(wide)
+        if records == (1 << 8 * wide) - 1:     # the count is left open
+            records = 0
+        number(4)                              # the dimension list's tag
+        lengths = []
+        for _ in range(number(wide)):
+            skip_name()
+            lengths.append(number(wide))       # 0 marks the record dimension
+        skip_attributes()
+        number(4)                              # the variable list's tag
+        fixed, recorded = [], []
+        for _ in range(number(wide)):
+            skip_name()
+            dimensions = [number(wide) for _ in range(number(wide))]
+            skip_attributes()
+            held = _CLASSIC_TYPE_BYTES[number(4)]
+            number(wide)                       # vsize; it saturates at 4 GiB
+            begin = number(4 if version == 1 else 8)
+            by_record = bool(dimensions) and lengths[dimensions[0]] == 0
+            for dimension in dimensions[1:] if by_record else dimensions:
+                held *= lengths[dimension]
+            (recorded if by_record else fixed).append((begin, held))
+        end = stream.tell()                    # where the header ends
+    end = max([end] + [begin + held for begin, held in fixed])
+    if records and recorded:
+        record = (recorded[0][1] if len(recorded) == 1
+                  else sum(held + -held % 4 for _, held in recorded))
+        # ``begin`` is where a variable's values start in the first record;
+        # the last record lies ``records - 1`` records further on.
+        end = max(end, (records - 1) * record
+                  + max(begin + held for begin, held in recorded))
+    return end
+
+
 def _netcdf_fault(source, head, size):
-    """Why netCDF4 cannot read ``source`` as a dataset; ``None`` when it can.
+    """Why netCDF4 cannot read the staged file ``source`` as a dataset;
+    ``None`` when it can.
 
     The open is the test: netCDF4 lists the file's dimensions and variables
     as it opens it, and an HDF5 file (NetCDF-4) that is cut short fails
     there, the library holding the file's length to the one its superblock
     records. A classic-format file records no length and opens whatever is
-    missing, the absent values reading as zeros, so the bytes its variables
-    declare are held to the bytes that arrived. Open and close are both
-    inside :data:`~uacpy.data._netcdf.netcdf_lock`.
+    missing, the absent values reading as zeros, so it is held to where its
+    header places its last value (:func:`_classic_netcdf_end`). Open and
+    close are both inside :data:`~uacpy.data._netcdf.netcdf_lock`.
     """
     with netcdf_lock:
         try:
-            ds = (open_netcdf('download', memory=source)
-                  if isinstance(source, bytes) else open_netcdf(source))
+            open_netcdf(source).close()
         except OSError as exc:
             return f"netCDF4 cannot open it ({exc})"
+    if head.startswith(b'CDF'):
         try:
-            declared = (sum(int(variable.size) * variable.dtype.itemsize
-                            for variable in ds.variables.values())
-                        if ds.data_model.startswith('NETCDF3') else 0)
-        finally:
-            ds.close()
-    if declared > size:
-        return f"its variables declare {declared} bytes of values"
+            end = _classic_netcdf_end(source)
+        except EOFError:
+            return "it stops inside its header"
+        except (KeyError, IndexError):
+            # A header netCDF4 opened and this reading cannot follow: the
+            # library's verdict stands.
+            return None
+        if end > size:
+            return f"its header places its last value at byte {end}"
     return None
 
 
 def _tiff_fault(source, head, size):
-    """Why Pillow, which reads the rasters, cannot read ``source`` as a TIFF
-    image; ``None`` when it can.
+    """Why Pillow, which reads the rasters, cannot read the staged file
+    ``source`` as a TIFF image; ``None`` when it can.
 
     Pillow parses the header and the first image directory at the open and
     decodes no pixel, so a file cut inside its pixel data opens all the
@@ -140,8 +223,7 @@ def _tiff_fault(source, head, size):
     """
     from PIL import Image
     try:
-        with Image.open(io.BytesIO(source) if isinstance(source, bytes)
-                        else source) as image:
+        with Image.open(source) as image:
             if image.format != 'TIFF':
                 return f"Pillow reads it as {image.format}"
             tags = image.tag_v2
@@ -164,8 +246,8 @@ def _tiff_fault(source, head, size):
 
 
 def _archive_fault(source, head, size):
-    """Why neither :mod:`zipfile` nor :mod:`tarfile` opens ``source``;
-    ``None`` when one does.
+    """Why neither :mod:`zipfile` nor :mod:`tarfile` opens ``source``, the
+    staged file or the body a downloader holds; ``None`` when one does.
 
     A zip is opened by the directory at its end, so one cut short anywhere
     does not open, and bytes standing before its first entry do not matter.
@@ -188,10 +270,10 @@ def _archive_fault(source, head, size):
 
 #: The formats a download is expected in: what an error calls a file of it,
 #: and what says why the library that reads the format cannot read a given
-#: one, called with the body or the staged path, its first 512 bytes and its
-#: size. NetCDF is every data model netCDF4 opens (classic, 64-bit offset
-#: and data, NetCDF-4); TIFF covers GeoTIFF and BigTIFF; an archive is a
-#: zip, or a tar in any compression :mod:`tarfile` reads.
+#: one, called with the staged path (or an archive's body), its first 512
+#: bytes and its size. NetCDF is every data model netCDF4 opens (classic,
+#: 64-bit offset and data, NetCDF-4); TIFF covers GeoTIFF and BigTIFF; an
+#: archive is a zip, or a tar in any compression :mod:`tarfile` reads.
 _FORMATS = {
     'netcdf': ('a NetCDF file', _netcdf_fault),
     'tiff': ('a TIFF image', _tiff_fault),
@@ -209,9 +291,10 @@ def checked_format(data, kind: str, *, url: str,
     stop part-way with a length that agrees with what it sent: installed
     under its final name, either is taken for the dataset by every later
     read. So a download is installed only once the library that will read
-    it opens it. ``data`` is the body itself (``bytes``) or the path of
-    the staged file; ``url`` is where it came from, and ``member`` its name
-    inside the archive fetched there.
+    it opens it. ``data`` is the path of the staged file, or the body
+    itself (``bytes``) of an archive a downloader holds in memory; ``url``
+    is where it came from, and ``member`` its name inside the archive
+    fetched there.
 
     Raises ``DataFetchError`` naming the address, what was expected, the
     size and first bytes of what arrived, and either that these begin a
@@ -267,6 +350,38 @@ def reading_archive(name: str, url: str):
         ) from exc
 
 
+def open_member(tar, info, *, name: str, url: str):
+    """The readable stream of the member ``info`` of the open tar ``tar``.
+
+    :mod:`tarfile` reads a regular file, and follows a link to the member
+    it names inside the same archive (a tar stores a file it holds twice as
+    a link to the first copy). A link whose target the archive does not
+    hold, and a member that is a directory or a device, are a
+    ``DataFetchError`` naming the dataset ``name`` and the member — and,
+    for the link, the address ``url`` and the target: nothing outside the
+    archive is read.
+    """
+    wanted = Path(info.name).name
+    try:
+        stream = tar.extractfile(info)
+    except KeyError:
+        # tarfile's own answer to a link whose target it does not hold.
+        raise DataFetchError(
+            f"The {name} archive from {url} holds {info.name!r} as a link "
+            f"to {info.linkname!r}, which is not in the archive.",
+            remediation=(f"Retry, or pass the fetcher's address override "
+                         f"for a copy of the archive that carries {wanted}."),
+        ) from None
+    if stream is None:
+        raise DataFetchError(
+            f"The {name} archive member {info.name!r} is not a regular "
+            f"file.",
+            remediation=(f"Retry, or pass the fetcher's address override "
+                         f"for a copy of the archive that carries {wanted}."),
+        )
+    return stream
+
+
 def download_grid_file(name: str, url: str, filename: str, banner: str,
                        done: str, *, cache_dir=None, timeout: float = 300.0,
                        verbose=False):
@@ -320,7 +435,8 @@ def extract_member(archive, member: str, out, *, name: str,
     of its bytes is read (a tar is walked lazily), and it is written through
     :func:`uacpy.data._cache.atomic_write`. ``name`` is the dataset the
     archive belongs to, named in the ``DataFetchError`` of an archive that
-    lacks the member or holds it as something other than a regular file.
+    lacks the member or holds it as something other than a file of its own
+    (:func:`open_member`).
     An archive that cannot be read is a ``DataFetchError`` too
     (:func:`reading_archive`), and with ``kind`` the staged member is opened
     as that format before it takes the name ``out``
@@ -351,15 +467,7 @@ def extract_member(archive, member: str, out, *, name: str,
                 if info is None:
                     raise missing
                 checked_member_size(info.size, info.name)
-                src = tar.extractfile(info)
-                if src is None:
-                    raise DataFetchError(
-                        f"The {name} archive member {info.name!r} is not a "
-                        f"regular file.",
-                        remediation=(f"Retry, or pass url= for a copy of the "
-                                     f"archive that carries {member}."),
-                    )
-                body = src.read()
+                body = open_member(tar, info, name=name, url=source).read()
     with _cache.atomic_write(out) as part:
         part.write_bytes(body)
         if kind is not None:

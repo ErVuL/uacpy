@@ -546,6 +546,51 @@ class TestAResultSavesToAFileAndLoadsBack:
         assert stat.S_IMODE(path.stat().st_mode) == 0o444
         assert [q.name for q in tmp_path.iterdir()] == ['kept.npz']
 
+    def test_a_directory_that_does_not_exist_is_refused_naming_the_path(
+            self, tmp_path):
+        """The refusal names the path given and the directory that is
+        missing, not the temporary file the archive is first written to."""
+        with pytest.raises(ConfigurationError, match='x.npz') as refusal:
+            _field().save(tmp_path / 'absent' / 'x.npz')
+        assert 'absent' in str(refusal.value)
+        assert '.part' not in str(refusal.value)
+
+    def test_a_new_file_in_a_read_only_directory_is_refused_naming_the_path(
+            self, tmp_path):
+        import os
+        if os.geteuid() == 0:
+            pytest.skip('root writes any directory')
+        folder = tmp_path / 'kept'
+        folder.mkdir()
+        os.chmod(folder, 0o555)
+        try:
+            with pytest.raises(ConfigurationError, match='x.npz') as refusal:
+                _field().save(folder / 'x.npz')
+            assert '.part' not in str(refusal.value)
+            assert list(folder.iterdir()) == []
+        finally:
+            os.chmod(folder, 0o755)
+
+    def test_a_writable_file_in_a_read_only_directory_is_written_in_place(
+            self, tmp_path):
+        """No file can be created beside it to move over it, and the file
+        itself may be written, as opening it for writing shows: the
+        archive goes into the file."""
+        import os
+        if os.geteuid() == 0:
+            pytest.skip('root writes any directory')
+        folder = tmp_path / 'kept'
+        folder.mkdir()
+        path = _field().save(folder / 'x.npz')
+        os.chmod(folder, 0o555)
+        try:
+            saved = _field_with_everything()
+            assert saved.save(path) == path
+            _same_values(saved.to_dict(), uacpy.load(path).to_dict())
+            assert [q.name for q in folder.iterdir()] == ['x.npz']
+        finally:
+            os.chmod(folder, 0o755)
+
     def test_saving_through_a_symlink_writes_its_target(self, tmp_path):
         target = _field().save(tmp_path / 'target.npz')
         link = tmp_path / 'link.npz'

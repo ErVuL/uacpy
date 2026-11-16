@@ -1286,7 +1286,12 @@ def write_archive(saved: Mapping[str, Any], path, who: str) -> None:
     once whole, with the permissions of the file it replaces, so a write
     that fails leaves the file that was there. A file there that this
     process may not write is refused, as opening it for writing would be:
-    moving a file over it needs the directory's permission alone."""
+    moving a file over it needs the directory's permission alone. Where
+    the directory takes no new file and the file there may be written, the
+    archive is written into that file in place, which a write that fails
+    then leaves damaged. A directory that does not exist, or one that
+    takes no new file for a path that names none, is refused naming
+    ``path``."""
     import os
     import shutil
     import uuid
@@ -1302,9 +1307,28 @@ def write_archive(saved: Mapping[str, Any], path, who: str) -> None:
                         "writable (chmod u+w) to replace it.")
     folder, name = os.path.split(target)
     beside = os.path.join(folder, f'.{name}.{uuid.uuid4().hex}.part')
+    archive = {ARCHIVE_RECORD: np.array(record), **members}
     try:
-        with open(beside, 'xb') as file:
-            np.savez(file, **{ARCHIVE_RECORD: np.array(record)}, **members)
+        file = open(beside, 'xb')
+    except FileNotFoundError as error:
+        raise ConfigurationError(
+            f"{who}: {str(path)!r} cannot be written: the directory "
+            f"{folder!r} does not exist.",
+            remediation="Create the directory first, or save "
+                        "elsewhere.") from error
+    except PermissionError as error:
+        if not os.path.exists(target):
+            raise ConfigurationError(
+                f"{who}: {str(path)!r} cannot be written: the directory "
+                f"{folder!r} does not allow creating a file.",
+                remediation="Save elsewhere, or make the directory "
+                            "writable.") from error
+        with open(target, 'wb') as file:
+            np.savez(file, **archive)
+        return
+    try:
+        with file:
+            np.savez(file, **archive)
         if os.path.exists(target):
             shutil.copymode(target, beside)
         os.replace(beside, target)

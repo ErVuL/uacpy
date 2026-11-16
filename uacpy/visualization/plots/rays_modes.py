@@ -69,6 +69,12 @@ _RECEIVER_EDGE_MARGIN = 1.03
 #: scale for every arrival that does.
 _ARRIVALS_DYNAMIC_RANGE_DB = 60.0
 
+#: ``gid`` prefix of an arrival stem's head marker; the unit its delay is
+#: drawn in follows (``'uacpy-arrival-delay-ms'``). The stems on an axes are
+#: what says which unit its delay axis is in, so a later result drawn there
+#: is put in the same one, and cleared axes carry none.
+_ARRIVAL_HEAD_GID = 'uacpy-arrival-delay-'
+
 #: Where the end of an arrival plot's delay axis lies (s) from which the axis
 #: reads in seconds; under it, in milliseconds, the unit multipath spreads
 #: of a short link are quoted in (uacpy guidance).
@@ -495,20 +501,18 @@ def _plot_arrivals(
             span = max(span, max(drawn_ms) - first)
         lo = first - 0.05 * (span or 1)
         hi = first + span + 0.05 * (span or 1)
-        # Over the DRAWN stems: in the dB view the axis reaches the last one
-        # drawn, so an arrival past the end is one the floor hid, and it is
-        # counted with those below rather than a second time here.
-        beyond = [d for d in drawn_ms if d > hi]
     # The unit follows the end of the axis, and the stems, the limits and
-    # the legend's delays are all in it. An axis this plotter has drawn on
-    # already — these axes, or ones sharing their x — keeps its unit, and
-    # these arrivals are drawn in it: two results either side of the mark
-    # would otherwise stand at 1800 and at 2.3 on one axis.
+    # the legend's delays are all in it. An axis that holds stems of this
+    # plotter already — these axes, or ones sharing their x — keeps their
+    # unit, and these arrivals are drawn in it: two results either side of
+    # the mark would otherwise stand at 1800 and at 2.3 on one axis. The
+    # stems say it (:data:`_ARRIVAL_HEAD_GID`), so axes cleared since have
+    # no unit to keep.
     earlier = next(
-        (unit for unit in (getattr(other, '_uacpy_delay_unit', None)
-                           for other
-                           in ax.get_shared_x_axes().get_siblings(ax))
-         if unit), None)
+        (str(line.get_gid())[len(_ARRIVAL_HEAD_GID):]
+         for other in ax.get_shared_x_axes().get_siblings(ax)
+         for line in other.lines
+         if str(line.get_gid()).startswith(_ARRIVAL_HEAD_GID)), None)
     in_seconds = (earlier == 's' if earlier
                   else hi >= 1000.0 * _DELAY_AXIS_SECONDS_FROM)
     unit, per_ms = ('s', 1.0e-3) if in_seconds else ('ms', 1.0)
@@ -516,7 +520,8 @@ def _plot_arrivals(
         ax.vlines(d_ms * per_ms, floor, level,
                   **{'colors': col, 'lw': 1.5, 'alpha': 0.85, **mpl_kw})
         ax.plot(d_ms * per_ms, level, 'o', color=col, markersize=4,
-                markeredgecolor='black', markeredgewidth=0.4)
+                markeredgecolor='black', markeredgewidth=0.4,
+                gid=f"{_ARRIVAL_HEAD_GID}{unit}")
     if delays_ms:
         limits = (lo * per_ms, hi * per_ms)
         if earlier:
@@ -524,7 +529,14 @@ def _plot_arrivals(
             limits = (min(limits[0], ax.get_xlim()[0]),
                       max(limits[1], ax.get_xlim()[1]))
         ax.set_xlim(*limits)
-        ax._uacpy_delay_unit = unit
+        # The end of the axis as drawn, in ms: an arrival past the end of
+        # its own result's span is on screen where an earlier result
+        # widened the axis, and is not named as beyond it.
+        hi = limits[1] / per_ms
+        # Over the DRAWN stems: in the dB view the axis reaches the last one
+        # drawn, so an arrival past the end is one the floor hid, and it is
+        # counted with those below rather than a second time here.
+        beyond = [d for d in drawn_ms if d > hi]
     ax.set_xlabel(f'Delay ({unit})')
     ax.set_ylabel('Received level (dB re unit source)' if dB
                   else 'Received amplitude (re unit source)')

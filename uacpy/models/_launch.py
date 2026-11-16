@@ -133,13 +133,16 @@ def executable_not_found(model_name: str, path, *,
 
     ``keyword`` names the constructor keyword the path came from
     (``'executable'``, Kraken's ``'field_executable'``), ``None`` for a
-    path uacpy resolved itself. A path the caller gave and no file is at
-    is theirs to check, so its remedy names that keyword; ``reason`` (the
-    file is there and will not run) keeps the class's own remedy."""
+    path uacpy resolved itself, which keeps the class's own remedy. A path
+    the caller gave is theirs to check, so its remedy names that keyword
+    and what is wrong there: no file, or with ``reason`` something that
+    cannot be run (a directory, a file without the execute bit)."""
     exc = ExecutableNotFoundError(model_name, str(path), reason=reason)
-    if keyword and not reason:
+    if keyword:
+        wrong = (f"what is there cannot be run ({reason})" if reason
+                 else "no file is there")
         exc.remediation = (
-            f"1. Check the path: no file is there. A path given as "
+            f"1. Check the path: {wrong}. A path given as "
             f"{keyword}= is used as it is, never searched for.\n\n"
             f"2. Or leave {keyword}= unset to run the build the "
             f"installation script puts in the package:\n"

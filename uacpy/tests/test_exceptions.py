@@ -445,6 +445,27 @@ class TestAMissingExecutableNamesARemedyThatFitsIt:
                                      ranges=np.array([1000.0])))
         assert 'given as field_executable=' in info.value.remediation
 
+    @pytest.mark.requires_binary
+    def test_a_path_that_cannot_be_run_names_its_keyword_too(self, tmp_path):
+        """A directory given as Kraken's field binary is refused when the
+        binary is resolved, as the field binary and by its keyword, not at
+        the launch as a permission error on a nameless executable."""
+        import numpy as np
+        import uacpy
+        model = uacpy.Kraken(field_executable=tmp_path, verbose=False)
+        with pytest.raises(ExecutableNotFoundError,
+                           match='cannot be run') as info:
+            model.run(uacpy.Environment(bathymetry=100.0, ssp=1500.0),
+                      uacpy.Source(depths=50.0, frequencies=50.0),
+                      uacpy.Receiver(depths=np.array([50.0]),
+                                     ranges=np.array([1000.0])))
+        assert 'field.exe' in str(info.value)
+        assert 'field_executable=' in info.value.remediation
+        with pytest.raises(ExecutableNotFoundError,
+                           match='cannot be run') as info:
+            uacpy.Bellhop(executable=tmp_path)
+        assert 'given as executable=' in info.value.remediation
+
     def test_a_bare_name_is_installed_or_its_directory_put_on_the_path(self):
         error = ExecutableNotFoundError('Kraken', 'kraken.exe', ['/a/bin'])
         assert 'install.sh' in error.remediation

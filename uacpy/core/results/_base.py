@@ -1054,7 +1054,8 @@ class Result(DeepCopyMixin, Exportable):
             The file to write (replaced if it exists), ending in ``.npz``
             or ``.nc``. An archive replaces the file there once it is
             wholly written, keeping that file's permissions, and is
-            written to the target of a symbolic link.
+            written to the target of a symbolic link; in a directory that
+            takes no new file, a writable file is written in place.
 
         Returns
         -------
@@ -1067,7 +1068,8 @@ class Result(DeepCopyMixin, Exportable):
             Another suffix; a value an ``.npz`` file cannot give back as
             it is, in which case nothing is written and a file already at
             ``path`` is left as it was; an ``.npz`` path that names a
-            write-protected file; a result, a component or a slab of a
+            write-protected file, or one in a directory that does not
+            exist or takes no new file; a result, a component or a slab of a
             class defined outside uacpy, which no file can name; ``.nc``
             without the ``xarray`` extra.
 

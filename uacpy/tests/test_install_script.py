@@ -2430,7 +2430,7 @@ def _unreadable(path):
 
 
 def _check_of_cached(tmp_path, cached, setup=""):
-    """``cached_netcdf`` on one file; returns ``(its status, what it said)``."""
+    """``cached_netcdf`` on one file; returns ``(status, what it said)``."""
     result = _run_bash(_data_script(
         setup, "status=0", f'cached_netcdf "{cached}" || status=$?',
         'echo "STATUS=$status"'))
@@ -2616,6 +2616,73 @@ def test_woa23_is_unreachable_only_with_nothing_fetched_and_nothing_cached(
     assert fetch.status == "partial"
     assert "woa23:partial(21/26 missing)" in fetch.note
     assert "unreachable" not in fetch.note
+
+
+@pytest.mark.parametrize("serves, refuses, kept, why", [
+    (_HDF5, _WOA23_GRIDS, 26, None),
+    (_HDF5, ("woa23_decav_s07_01.nc",), 1, None),
+    (_HTML, (), 26, "woa23:not-netcdf"),
+], ids=["server-down", "one-404", "error-pages"])
+def test_a_forced_woa23_refetch_that_fails_is_not_reported_ready(
+        tmp_path, serves, refuses, kept, why):
+    """``--force`` over a full cache, and the server down, or missing one
+    grid, or answering with pages: each grid that did not come keeps its
+    cached copy, so the count of what the cache holds was complete and the
+    run printed the failures and then "grids ready", with an ok row. The row
+    is partial and counts the grids that were not refreshed."""
+    fetch = _Fetch(tmp_path)
+    _woa23_cache(fetch, _WOA23_GRIDS)
+    old = {name: (b"an earlier download of " + name.encode()).ljust(64)
+           for name in _WOA23_GRIDS}
+    for name, content in old.items():
+        fetch.path("woa23", name).write_bytes(_HDF5[:8] + content)
+    before = fetch.cached("woa23")
+    fetch.run("woa23", serves=serves, force=1, refuses=refuses)
+    after = fetch.cached("woa23")
+    assert sorted(after) == sorted(_WOA23_GRIDS)
+    unchanged = [name for name in after if after[name] == before[name]]
+    assert len(unchanged) == kept, "a cached copy was lost or replaced"
+    assert fetch.status == "partial"
+    assert f"woa23:not-refreshed({kept}/26)" in fetch.note
+    if why:
+        assert why in fetch.note
+    said = fetch.result.stdout
+    assert "grids ready" not in said and "already cached" not in said
+    assert "unreachable" not in said + fetch.note
+
+
+def test_a_forced_woa23_refetch_that_succeeds_is_ready(tmp_path):
+    fetch = _Fetch(tmp_path)
+    _woa23_cache(fetch, _WOA23_GRIDS)
+    fetch.run("woa23", serves=_HDF5, force=1)
+    assert len(fetch.fetched) == 26
+    assert (fetch.status, fetch.note.strip()) == ("ok", "")
+    assert "grids ready" in fetch.result.stdout
+
+
+def test_gebco_is_not_fetched_over_a_grid_nobody_could_read(tmp_path):
+    """An unreadable ``GEBCO_2025.nc`` beside another grid that reads fine:
+    the other grid makes the dataset present, and ``--force`` then fetched a
+    new ``GEBCO_2025.nc`` over the one that could not be checked."""
+    fetch = _Fetch(tmp_path)
+    own = fetch.path("gebco", "GEBCO_2025.nc")
+    other = fetch.path("gebco", "GEBCO_2024_sub_ice.nc")
+    own.parent.mkdir()
+    own.write_bytes(_HDF5 + b"someone's grid")
+    other.write_bytes(_HDF5)
+    try:
+        _unreadable(own)
+        fetch.run("gebco", serves=_HDF5, force=1)
+        assert fetch.fetched == [], "a download was started over it"
+        assert fetch.status == "partial"
+        assert "gebco:unverified" in fetch.note
+
+        fetch.run("gebco", serves=_HDF5)
+        assert fetch.fetched == []
+        assert fetch.status == "ok", "the readable grid is the cached one"
+    finally:
+        own.chmod(0o644)
+    assert own.read_bytes() == _HDF5 + b"someone's grid"
 
 
 def test_the_data_row_follows_the_rule_of_the_other_rows(tmp_path):
