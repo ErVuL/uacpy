@@ -319,8 +319,9 @@ class TestRcoTableFollowsTheManual:
         """The carrier is indexed by grazing angle; a slowness table has no
         sound speed to convert with, so it is refused by name."""
         from uacpy.core.exceptions import UnsupportedFeatureError
-        with pytest.raises(UnsupportedFeatureError, match='slowness'):
+        with pytest.raises(UnsupportedFeatureError) as excinfo:
             read_oasr_reflection_coefficients(self._table(tmp_path, 1))
+        assert excinfo.value.code == 'reflection_table.slowness_sampled'
 
     def test_a_disagreeing_extension_warns_and_follows_the_header(
             self, tmp_path):
@@ -650,8 +651,9 @@ class TestReplicaGridCapIsRefusedBeforeLaunch:
     @pytest.mark.parametrize('axis', ['z', 'x', 'y'])
     def test_202_on_any_axis_raises_before_any_deck_reaches_the_binary(
             self, tmp_path, axis):
-        with pytest.raises(ConfigurationError, match='NSMAX = 201'):
+        with pytest.raises(ConfigurationError, match='NSMAX = 201') as excinfo:
             self._write(tmp_path, OasnReplicaGrid(**{axis: (None, None, 202)}))
+        assert excinfo.value.code == 'replica_grid.too_many_points'
 
     def test_201_per_axis_is_the_densest_legal_grid(self, tmp_path):
         self._write(tmp_path, OasnReplicaGrid(z=(None, None, 201),
@@ -678,12 +680,14 @@ class TestOastLogFrequencyLadderIsRefused:
             options='N J T o')
 
     def test_multi_frequency_sweep_would_be_mislabeled(self, tmp_path):
-        with pytest.raises(ConfigurationError, match='log-spaced'):
+        with pytest.raises(ConfigurationError) as excinfo:
             self._write(tmp_path, [50.0, 100.0, 150.0])
+        assert excinfo.value.code == 'options.log_frequency_labels'
 
     def test_single_frequency_hits_the_contour_stop_guard(self, tmp_path):
-        with pytest.raises(ConfigurationError, match='REQUIRE NRFR'):
+        with pytest.raises(ConfigurationError) as excinfo:
             self._write(tmp_path, 100.0)
+        assert excinfo.value.code == 'options.contours_need_band'
 
 
 @pytest.mark.requires_oases

@@ -1362,6 +1362,53 @@ def _grid():
                     ranges=np.array([1000.0, 3000.0]))
 
 
+class TestAOneBinBandIsSolvedAtItsBin:
+    """BROADBAND solves the band ``frequencies=`` names
+    (``models._band.resolve_band``); a band of one bin is solved at that
+    bin, as Kraken's one-bin route is, not at ``source.frequencies[0]``."""
+
+    def test_the_bin_is_the_frequency_solved_and_recorded(self):
+        env, rcv = _pekeris(), _grid()
+        band = Scooter(verbose=False).run(
+            env, _near_source(), rcv, RunMode.BROADBAND, frequencies=[200.0])
+        narrow = Scooter(verbose=False).run(
+            env, Source(depths=25.0, frequencies=200.0), rcv,
+            RunMode.COHERENT_TL)
+        np.testing.assert_array_equal(band.frequencies, [200.0])
+        np.testing.assert_array_equal(np.squeeze(band.data),
+                                      np.squeeze(narrow.data))
+        engine = band.run_settings.engine
+        assert (engine.mesh_reference_frequency,
+                engine.deck_max_frequency) == (200.0, 200.0)
+
+
+class TestABandInAnyOrderIsSolvedAsTheAscendingOne:
+    """``scooter.f90:67-69`` sizes the wavenumber grid at the deck's last
+    frequency. A band is accepted in any order and indexes the result in
+    that order (``core._validate.require_frequency_bins``), so the deck
+    carries it ascending and each bin is the ascending band's."""
+
+    def test_a_descending_band_returns_the_ascending_bins_in_its_order(self):
+        env, rcv = _pekeris(), _grid()
+        down = Scooter(verbose=False).run(
+            env, _near_source(), rcv, RunMode.BROADBAND,
+            frequencies=[300.0, 150.0])
+        up = Scooter(verbose=False).run(
+            env, _near_source(), rcv, RunMode.BROADBAND,
+            frequencies=[150.0, 300.0])
+        np.testing.assert_array_equal(down.frequencies, [300.0, 150.0])
+        for f in (300.0, 150.0):
+            np.testing.assert_array_equal(down.at(frequency=f).data,
+                                          up.at(frequency=f).data)
+        engine = down.run_settings.engine
+        assert (engine.deck_max_frequency, engine.n_wavenumbers) == (
+            300.0, up.run_settings.engine.n_wavenumbers)
+        # The record names the bins the deck reached, so no bin of the
+        # field reads as one the run never produced.
+        engine._derivative_limits(env, rcv.depths, rcv.ranges,
+                                  down.frequencies)
+
+
 class TestAFluidLayerBelowAnElasticOneIsRefused:
     """scooter.f90:206-207 spans FirstAcoustic..LastAcoustic over every
     acoustic medium, so an elastic layer above a fluid one is assembled with

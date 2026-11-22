@@ -253,10 +253,11 @@ class TestPlotField:
     def test_three_axis_field_raises_slice_first(self, broadband_field):
         # No axis of broadband_field is singleton, so nothing auto-squeezes:
         # three surviving axes have no picture and the error says to slice.
-        with pytest.raises(ConfigurationError,
-                           match=r"cannot plot a 3-axis field .*slice it "
-                                 r"first"):
+        with pytest.raises(ConfigurationError) as excinfo:
             broadband_field.plot()
+        assert excinfo.value.code == 'plot.too_many_axes'
+        assert excinfo.value.parameter == 'field'
+        assert 'slice it first' in excinfo.value.message
 
     def test_a_refusal_names_the_call_the_user_made(self, broadband_field):
         """The same refusal names Field.plot, plot_result or plot_field,
@@ -270,9 +271,11 @@ class TestPlotField:
                            'plot_result'),
                           (lambda: plot_field(broadband_field),
                            'plot_field')):
-            with pytest.raises(ConfigurationError,
-                               match=rf"^{who}: cannot plot a 3-axis"):
+            with pytest.raises(
+                    ConfigurationError,
+                    match=rf"^{who}: cannot plot a 3-axis") as excinfo:
                 call()
+            assert excinfo.value.code == 'plot.too_many_axes'
         assert plt.get_fignums() == before
         stack = ResultStack([Rays(rays=[], model='T', frequencies=100.0,
                                   source_depths=[z]) for z in (10.0, 20.0)],
@@ -294,8 +297,10 @@ class TestPlotField:
         with pytest.raises(ConfigurationError,
                            match=r"(?s)^Field\.plot: a field over "
                                  r"\['source_depth', 'depth', 'range', "
-                                 r"'frequency'\].*field\.at\(frequency="):
+                                 r"'frequency'\].*field\.at\(frequency="
+                           ) as excinfo:
             pair.plot()
+        assert excinfo.value.code == 'plot.too_many_axes'
         assert plt.get_fignums() == before
         fig, _ = pair.at(frequency=50.0).plot()
         plt.close(fig)
@@ -5534,6 +5539,9 @@ _PRIVATE_RENDERERS = (
     ("rays_modes", "_plot_reflection_coefficient"),
     ("rays_modes", "_plot_covariance"),
     ("rays_modes", "_plot_replicas"),
+    ("vectors", "_plot_vector_field"),
+    ("vectors", "_plot_intensity"),
+    ("vector_traces", "_plot_vector_traces"),
 )
 
 
@@ -6808,6 +6816,72 @@ def test_the_magnitude_of_a_received_spectrum_is_captioned_as_one():
         value='magnitude')
     assert ax.get_ylabel() == '|p| (Pa)'
     plt.close(fig)
+
+
+def test_the_dB_view_of_a_real_intensity_is_its_level():
+    """An active intensity is real, in W/m², its sign the direction of the
+    flow; its dB view is its level re 1 pW/m² (the registry's reference),
+    as ``.dB`` and ``to_dB()`` give it, drawn as a level that reads up. Its
+    default view stays the signed values."""
+    coords = {'depth': np.array([10.0, 20.0]),
+              'range': np.array([100.0, 200.0, 300.0])}
+    flow = Field(data=np.array([[1e-12, -1e-10, 1e-11],
+                                [1e-9, 1e-12, 1e-12]]),
+                 coords=coords, kind='intensity_radial')
+    np.testing.assert_allclose(flow.view('dB'), [[0.0, 20.0, 10.0],
+                                                 [30.0, 0.0, 0.0]],
+                               atol=1e-9)
+    np.testing.assert_array_equal(flow.view('dB'), flow.dB)
+    want = 'Radial intensity level (dB re 1 pW/m²)'
+    fig, ax = flow.plot(value='dB')
+    try:
+        assert _colorbar_labels(fig) == [want]
+        np.testing.assert_allclose(
+            np.ravel(ax.collections[0].get_array()), np.ravel(flow.dB))
+    finally:
+        plt.close(fig)
+    fig, ax = flow.at(depth=20.0).plot(value='dB')
+    try:
+        assert ax.get_ylabel() == want and not ax.yaxis_inverted()
+    finally:
+        plt.close(fig)
+    fig, ax = flow.plot()
+    try:
+        assert _colorbar_labels(fig) == ['Radial intensity (W/m²)']
+    finally:
+        plt.close(fig)
+    snapshot = Field(data=np.array([[1e-9, -1e-8, 1e-7], [1e-6, 1e-9, 1e-9]]),
+                     coords=coords, kind='velocity_z')
+    np.testing.assert_allclose(snapshot.view('dB'), [[0.0, 20.0, 40.0],
+                                                     [60.0, 0.0, 0.0]],
+                               atol=1e-9)
+
+
+def _colorbar_labels(fig):
+    """The labels of ``fig``'s colorbars."""
+    return [im.colorbar.ax.get_ylabel() for a in fig.axes
+            for im in a.get_children()
+            if getattr(im, 'colorbar', None) is not None]
+
+
+@pytest.mark.parametrize('kind, unit, value, want', [
+    ('velocity_radial', 'm/s', 'magnitude', '|$v_r$| (m/s)'),
+    ('velocity_vertical', 'm/s', 'real', 'Re($v_z$) (m/s)'),
+    ('velocity_y', 'm/s', 'imag', 'Im($v_y$) (m/s)'),
+    ('pressure', 'Pa', 'magnitude', '|p| (Pa)'),
+    ('pressure', 'Pa', 'real', 'Re(p) (Pa)'),
+])
+def test_a_linear_view_names_the_component_it_draws(kind, unit, value, want):
+    """The modulus and parts of a complex particle velocity name its
+    component (``v_r``, ``v_z`` positive down), not the pressure ``p``."""
+    field = Field(data=np.array([1.0 + 1j, 2.0, 3.0 - 1j]) * 1e-6,
+                  coords={'range': np.array([100.0, 200.0, 300.0])},
+                  kind=kind, unit=unit)
+    fig, ax = field.plot(value=value)
+    try:
+        assert ax.get_ylabel() == want
+    finally:
+        plt.close(fig)
 
 
 def test_the_shared_colorbar_names_the_quantity_not_transmission_loss():

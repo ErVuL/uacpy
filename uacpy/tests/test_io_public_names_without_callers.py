@@ -948,11 +948,26 @@ class TestWrittenTokenCollisionGuardsShareOneDetector:
             source_depths=[25.0], profile_ranges=np.array([0.0, 5000.0]))
         assert out.exists()
 
-    def test_oases_receiver_depth_tokens_that_collide_are_refused(self):
-        from uacpy.io.oases_writer import _check_receiver_depth_tokens
-        with pytest.raises(ConfigurationError, match='0.01 m resolution'):
-            _check_receiver_depth_tokens(
-                [50.0, 50.001], ['50.00', '50.00'], what='receiver depths')
+    def test_oases_receiver_depths_one_token_holds_are_refused(self):
+        """The refusal names the deck column that loses the pair, not the
+        single precision OASES reads it in. Receiver's own 1e-6 m step floor
+        refuses this pair, so a bare namespace stands in for the carrier."""
+        from uacpy.io.oases_writer import _receiver_block_lines
+        carrier = SimpleNamespace(depths=np.array([5.0, 5.0000004, 7.0]))
+        with pytest.raises(ConfigurationError,
+                           match="both write as 5.000000 m at the deck's "
+                                 "1e-06 m resolution") as excinfo:
+            _receiver_block_lines(carrier)
+        assert excinfo.value.code == 'receiver.depths_merge'
+
+    def test_oases_receiver_depths_distinct_in_single_precision_are_kept(
+            self):
+        """1 mm apart at 50 m is hundreds of single-precision steps: both
+        depths reach OASES as written."""
+        from uacpy.io.oases_writer import _receiver_block_lines
+        lines = _receiver_block_lines(uacpy.Receiver(
+            depths=[50.0, 50.001, 60.0], ranges=[1000.0]))
+        assert lines[1].split() == ['50.000000', '50.001000', '60.000000']
 
     def test_distinct_brc_angles_that_collide_when_rounded_are_refused(
             self, tmp_path):

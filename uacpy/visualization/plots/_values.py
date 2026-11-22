@@ -12,7 +12,9 @@ from uacpy.core.acoustics.levels import no_energy_mask
 from uacpy.core.constants import REFERENCE_PRESSURE_WATER
 from uacpy.core.exceptions import ConfigurationError
 from uacpy.core.results import Field
-from uacpy.core.results.quantities import is_loss, label as quantity_label
+from uacpy.core.results.quantities import (
+    INTENSITY_KINDS, REACTIVE_INTENSITY_KINDS, VELOCITY_KINDS, is_loss,
+    label as quantity_label, quantity)
 from uacpy.core.units import m_to_km
 from uacpy.visualization.plots._inputs import _checked_dynamic_range_dB
 
@@ -46,16 +48,48 @@ def _frame_wrapped_phase(ax) -> None:
     ax.set_ylim((-np.pi, np.pi))
 
 
-# Axis / colorbar label per ``value`` view, for the views whose label is fixed.
-# ``'dB'`` is missing on purpose: its label comes from the field (see
-# :func:`_value_label`), because the dB view of a signal-excess grid is not TL.
+#: The label of each linear view of a complex value, a template of the
+#: symbol of what the field holds (:func:`_value_symbol`): ``|p|`` for a
+#: pressure, ``Re(v_z)`` for the real part of a vertical particle velocity.
+_LINEAR_VIEW_LABELS = {'magnitude': '|{}|', 'real': 'Re({})', 'imag': 'Im({})'}
+
+
+# Axis / colorbar label per ``value`` view, for the views whose label is fixed,
+# the linear views a pressure's (:func:`_value_label` names the symbol of
+# any other quantity). ``'dB'`` is missing on purpose: its label comes from the
+# field (see :func:`_value_label`), because the dB view of a signal-excess grid
+# is not TL.
 _VALUE_LABELS = {
     'level': '|H| (dB)',
-    'magnitude': '|p|',
     'phase': 'Phase (rad)',
-    'real': 'Re(p)',
-    'imag': 'Im(p)',
+    **{view: label.format('p') for view, label in _LINEAR_VIEW_LABELS.items()},
 }
+
+
+def _value_symbol(field) -> str:
+    """The symbol a label names what ``field`` holds by: ``'p'`` for a
+    pressure and every other kind, and for a component of a vector quantity
+    the letter of that quantity subscripted by the component's axis, as
+    mathtext: ``'$v_r$'`` (radial particle velocity), ``'$v_z$'`` (vertical,
+    positive down, or a sensor's z), ``'$I_x$'`` (active intensity),
+    ``'$J_y$'`` (reactive intensity; Fahy, *Sound Intensity*, §4.5, names
+    the imaginary part of the complex intensity ``J``)."""
+    kind = getattr(field, 'kind', 'pressure')
+    letter = ('v' if kind in VELOCITY_KINDS
+              else 'I' if kind in INTENSITY_KINDS
+              else 'J' if kind in REACTIVE_INTENSITY_KINDS else None)
+    if letter is None:
+        return 'p'
+    axis = kind.rsplit('_', 1)[1]
+    return f"${letter}_{'z' if axis == 'vertical' else axis[0]}$"
+
+
+def _has_level(field) -> bool:
+    """Whether ``field``'s dB view is a level its kind's registry entry
+    declares (a particle velocity re 1 nm/s, an intensity re 1 pW/m²) and
+    that its data, not yet in dB, are converted to, real or complex alike
+    (:attr:`~uacpy.core.results.Field.dB`)."""
+    return field.unit != 'dB' and quantity(field.kind).level is not None
 
 
 #: The envelope views of a time trace: ``plot_waveform``'s ``value=`` and a
@@ -161,9 +195,10 @@ def _floored_dB(x, *, power=False, dynamic_range_dB=None, who='plot'):
 def _default_value(field: Field) -> str:
     """The ``value`` view rendered when the caller names none.
 
-    A time trace is linear pressure, not a level, so it defaults to the raw
-    samples; so does every other real-valued field whose stored ``unit`` is
-    not dB (a pressure snapshot in Pa, a detection probability in '1'), since
+    A time trace holds the samples of its signal, not a level, so it
+    defaults to the raw samples; so does every other real-valued field
+    whose stored ``unit`` is not dB (a pressure snapshot in Pa, a detection
+    probability in '1'), since
     real data has a dB view only when it already is one. Complex data and a
     real dB grid default to the dB view. The unit is read from the field,
     never inferred here. Shared so a panel drawn inside a composite figure
@@ -245,7 +280,8 @@ def _value_label(field: Field, value: str, *, who: str = 'plot_field',
         # The reference names a non-default one on the levels that carry it
         # (an SEL or peak map at ref=20 µPa); every other kind ignores it.
         label = quantity_label(field.kind,
-                               'dB' if field.is_complex else field.unit,
+                               'dB' if field.is_complex or _has_level(field)
+                               else field.unit,
                                reference=getattr(field, 'reference', None))
         if field.kind == 'sound_exposure':
             # A track sum adds every event's exposure, and a weighting
@@ -286,11 +322,11 @@ def _value_label(field: Field, value: str, *, who: str = 'plot_field',
         # Its modulus is the received spectrum's, not a pressure's |p|: the
         # registry's caption.
         return quantity_label('pressure', _SPECTRUM_PRODUCT_UNIT)
-    if value in ('magnitude', 'real', 'imag') and field.unit \
-            and field.unit != 'dB':
+    if value in _LINEAR_VIEW_LABELS and field.unit and field.unit != 'dB':
         # A linear view is in the field's own unit, as a time trace's p(t)
-        # (Pa) is.
-        return f"{_VALUE_LABELS[value]} ({field.unit})"
+        # (Pa) is, and names what the field holds (|p|, Re(v_z)).
+        return (f"{_LINEAR_VIEW_LABELS[value].format(_value_symbol(field))} "
+                f"({field.unit})")
     try:
         return _VALUE_LABELS[value]
     except KeyError:
@@ -311,11 +347,14 @@ def _value_array(field: Field, value: str, *,
     if value in ('dB', 'level') and 'time' in field.coords:
         raise ConfigurationError(
             f"{who}: value={value!r} has no meaning on a time-domain "
-            f"field — a trace is linear pressure, not a level. Use "
+            f"field — a trace holds the samples of its signal, not a "
+            f"level. Use "
             f"value='real' (the samples), or .extract_tone(f) for a complex "
             f"narrowband field with a dB view.")
-    if value == 'dB' and not field.is_complex and field.unit != 'dB':
-        # Real data is a level only when its stored unit says so.
+    if (value == 'dB' and not field.is_complex and field.unit != 'dB'
+            and not _has_level(field)):
+        # Real data is a level when its stored unit says so, or converts to
+        # one when its kind registers a level (a real intensity in W/m²).
         raise ConfigurationError(
             f"{who}: value='dB' has no meaning on this field — its data "
             f"are real and in {field.unit!r}, not a level. Use value='real' "

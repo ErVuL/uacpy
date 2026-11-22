@@ -10,7 +10,8 @@ import uacpy
 from uacpy.core.exceptions import ConfigurationError
 from uacpy.data.sources import SOURCES, DataProvenance
 from uacpy.core.results import (Arrivals, Covariance, Field, GreensFunction,
-                                Modes, Rays, ReflectionCoefficient, Replicas)
+                                Modes, Rays, ReflectionCoefficient, Replicas,
+                                VectorField)
 
 #: The source identity every fixture carries beside its arrays, complex
 #: weights included, so a round trip that loses a scalar fails.
@@ -62,6 +63,19 @@ def _field():
                  run_mode='coherent_tl', **_SOURCE, **_ENVIRONMENT)
 
 
+def _vector_field():
+    """A particle velocity beside its pressure: the fixture Field and two
+    scaled copies of it tagged as the radial and vertical components."""
+    p = _field()
+    return VectorField(
+        {'pressure': p,
+         'radial': p.replace(data=p.data * 1e-3, kind='velocity_radial',
+                             unit='m/s'),
+         'vertical': p.replace(data=p.data * -2e-4, kind='velocity_vertical',
+                               unit='m/s')},
+        frame='cylindrical')
+
+
 def _greens_function(snapshot):
     if snapshot:
         return GreensFunction(
@@ -108,13 +122,15 @@ MAKERS = {
         **_ENVIRONMENT),
     'GreensFunction': lambda: _greens_function(False),
     'GreensFunction snapshot': lambda: _greens_function(True),
+    'VectorField': _vector_field,
 }
 
 
 def _same(a, b):
     """Two results hold the same arrays and identity: their ``to_dict``s
-    agree entry for entry, arrays by value, shape and dtype, mappings by
-    key and every other entry (``None`` included) by value."""
+    agree entry for entry, arrays by value, shape and dtype, a mapping
+    entry for entry by :func:`_same_values` (a VectorField's parts are one
+    such mapping) and every other entry (``None`` included) by value."""
     da, db = a.to_dict(), b.to_dict()
     assert da.keys() == db.keys()
     for key in da:
@@ -122,7 +138,7 @@ def _same(a, b):
         if isinstance(x, np.ndarray):
             np.testing.assert_array_equal(x, y, err_msg=key, strict=True)
         elif isinstance(x, dict):
-            assert x.keys() == y.keys(), key
+            _same_values(x, y, key)
         else:
             assert x == y, (key, x, y)
 

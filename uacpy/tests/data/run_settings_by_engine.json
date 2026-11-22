@@ -176,6 +176,7 @@
       1785.0
      ],
      "c_low": 0.0,
+     "check_depths": null,
      "deck_frequency": 100.0,
      "field_option": "RA C",
      "marched_frequencies": null,
@@ -1535,6 +1536,7 @@
     "dr": null,
     "dz": null,
     "earth_curvature": false,
+    "max_output_ranges": 20000,
     "n_pade": 8,
     "n_sediment_points": null,
     "n_stability": null,
@@ -1551,6 +1553,10 @@
    ],
    "notices": [],
    "q_factor": 1000000.0,
+   "receiver_ranges": [
+    200.0,
+    400.0
+   ],
    "record_duration": 1.0,
    "requested_frequencies": null,
    "stability_range": 400.0,

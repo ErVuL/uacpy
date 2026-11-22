@@ -12,7 +12,7 @@ from uacpy.models.base import DEFAULT_RUN_TIMEOUT, _host_options
 from uacpy.models._knobs import boolean_knob, whole_count
 from uacpy.models._spec import ModelSpec
 from uacpy.models._window import (
-    check_pinned_window, refuse_inverted_window,
+    c_low_floor_notice, check_pinned_window, refuse_inverted_window,
 )
 from uacpy.core.run_settings import (
     EngineSettings, OutputSpec, RunMode, RunSettings,
@@ -191,8 +191,8 @@ def _check_oass_knobs(*, correlation_length, spectral_exponent,
             f"OASS implements; valid are "
             f"{sorted(_OASS_SPECTRA)} — GETOPT's only spectrum letter is "
             f"'g'/'G' (goff, unoass21.f:674) and its absence means "
-            f"Gaussian."
-        )
+            f"Gaussian.",
+            code='choice.unknown', parameter='roughness_spectrum')
     if isinstance(mean_field, OASR):
         raise ConfigurationError(
             "OASS(mean_field=OASR(...)) divides by zero inside oass2. "
@@ -283,7 +283,7 @@ def _reject_unreadable_oass_options(options: str,
             f"CONDRW/CONDRB pair on units 28/29 (unoass21.f:277-278) and "
             f"uacpy has no reader for that format. 'D' computes the same "
             f"REVINT quantity RunMode.REVERBERATION already returns",
-        )
+            code='options.contours', parameter='options')
     kernels = sorted({'I', 'S', 'c'} & chars)
     if kernels:
         raise UnsupportedFeatureError(
@@ -300,7 +300,7 @@ def _reject_unreadable_oass_options(options: str,
             "records after Block IX (unoass21.f:319-320) that "
             "write_oass_input does not emit, so the deck ends early and "
             "OASS reads past it",
-        )
+            code='options.unwritten_block', parameter='options')
     letter = _OASS_PRODUCT_LETTER[run_mode]
     if letter not in chars:
         raise ConfigurationError(
@@ -377,7 +377,7 @@ def _oass_interface(env: Environment, interface) -> int:
                              "to the first water record or a bottom layer "
                              "record; an interior water interface has no "
                              "RG column INENVI would re-read as CL and M."),
-            )
+                code='interface.not_in_deck', parameter='interface')
         rg = abs(float(roughness[index]))
         named = (f"the seafloor (deck layer {interface})" if index == 0
                  else f"the top of seabed layer {index + 1} "
@@ -393,7 +393,7 @@ def _oass_interface(env: Environment, interface) -> int:
             f"wavenumber step to integrate on.",
             remediation=(fix + "OASS(rms_roughness=…) overrides only the "
                          "OASS deck, not the mean field's."),
-        )
+            code='interface.smooth', parameter='env')
     return interface
 
 
@@ -427,7 +427,7 @@ def _reject_unusable_mean_field_options(mean_field) -> None:
             f"writes (OAST's FOR020 .plt) and refuses a line without it.",
             remediation=(f"e.g. OASS(mean_field=OAST(options="
                          f"{_OASS_MEAN_FIELD_OPTIONS!r}))."),
-        )
+            code='options.no_table_letter', parameter='mean_field')
 
 
 def _c_low_mismatch_notice(c_low: float,
@@ -459,13 +459,17 @@ def _oass_settings(name: str, mean_settings, projection_notices, *,
                    options, interface, c_low_pinned, c_high,
                    correlation_length, spectral_exponent,
                    rms_roughness, receiver_gains_dB, env,
-                   source) -> OASSSettings:
+                   source, receiver, run_mode) -> OASSSettings:
     """The OASS deck's option line (``options`` resolved for the run
     mode), interface and Block VII window, over ``mean_settings``, the
     mean field's own settings (its COHERENT_TL run on the same
     environment and receiver). ``c_low_pinned`` unset takes the mean
     field's ``CMIN``; one that differs from it is noted (see
-    :func:`_c_low_mismatch_notice`). The resolved window is refused when
+    :func:`_c_low_mismatch_notice`), and one above the propagation floor
+    of the source and receivers of the ``run_mode`` run is noticed
+    (:func:`~uacpy.models._window.c_low_floor_notice`); an inherited one is
+    the mean field's, whose own settings notice it. The resolved window is
+    refused when
     ``c_low`` is not below the ``CMAX`` the deck carries (``c_high``, else
     :func:`oases_wavenumber_bounds`'s "no upper limit"): ``WK0 = ω/CMAX``
     then lies above ``WKMAX = ω/CMIN`` and the scattered field is zero
@@ -480,6 +484,12 @@ def _oass_settings(name: str, mean_settings, projection_notices, *,
         notice = _c_low_mismatch_notice(c_low_pinned, mean_c_low)
         if notice is not None:
             notices.append(message_notice(notice, ValidityWarning))
+        notices.append(c_low_floor_notice(
+            env, source, receiver, float(c_low), run_mode=run_mode,
+            model_name=name, spectrum='wavenumbers',
+            edge_text=("the top of the scattering integral, WKMAX = "
+                      "2πf/c_low (unoass21.f:190-191)"),
+            unset_text=" to inherit the mean field's CMIN"))
     if c_high is None:
         cmax = oases_wavenumber_bounds(env)[1]
         c_high_origin = DERIVED_C_HIGH_ORIGIN
@@ -628,6 +638,18 @@ class OASS(_ScatteringPostProcessor):
         field's wavenumber buffer (``oassun26.f:744-748``, ``:958-962``).
         ``None`` takes the mean field's own bound, and a value that differs
         from it warns.
+        The window is held to c_ref, the larger of the slowest sound speed at
+        the source depths and the slowest at the receivers (each the
+        compressional speed of the medium holding the depth): a field run that
+        cuts or weakens a wavenumber propagating at a source and a receiver
+        gives a ``ValidityWarning`` naming the pair that sets it
+        (:func:`~uacpy.models._window.c_low_floor_notice`, which states the
+        rule and its physics). A pinned ``c_low`` stops the scattering integral
+        at ``WKMAX = 2πf/c_low`` (``unoass21.f:190-191``) and warns when it is
+        above c_ref; an inherited one is the mean field's, whose own run states
+        it. At or below c_ref the run is silent, the window approximately safe,
+        with a margin kept under it for a source and a receiver at nearly the
+        same depth (Jensen et al., *Computational Ocean Acoustics*, §4.5.2).
     receiver_gains_dB : ndarray, optional
         Per-element gain (dB), Block VI column 5. Scalar or one per element.
         OASS applies it in its covariance routine alone (REVCOV,
@@ -859,7 +881,8 @@ class OASS(_ScatteringPostProcessor):
             correlation_length=self.correlation_length,
             spectral_exponent=self.spectral_exponent,
             rms_roughness=self.rms_roughness,
-            receiver_gains_dB=self.receiver_gains_dB, env=env, source=source)
+            receiver_gains_dB=self.receiver_gains_dB, env=env, source=source,
+            receiver=receiver, run_mode=settings.run_mode)
         check_oass_deck_inputs(
             engine.options, env, receiver, interface=engine.interface,
             correlation_length=engine.correlation_length,
@@ -931,7 +954,7 @@ class OASS(_ScatteringPostProcessor):
                 remediation="Raise c_low (WKMAX = 2π·f/c_low sets "
                             "the count), lower the frequency, or "
                             "shorten receiver.ranges.",
-            )
+                code='wavenumbers.above_bound')
 
     def _read_scattering_output(self, inputs, deck: Path):
         """Stage 4, launch 1: the product the run mode asks for, as the io

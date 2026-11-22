@@ -18,9 +18,10 @@ from uacpy.models._band import (
     BAND_MODES, FREQUENCY_ARRAY_FIELDS, BandResolution,
     refuse_a_record_stated_twice)
 from uacpy.models._spec import ModelSpec
-from uacpy.models._knobs import is_real_number, positive_finite, whole_count
+from uacpy.models._knobs import (non_negative_finite, positive_finite,
+                                 whole_count)
 from uacpy.models._window import (
-    check_pinned_window, scholte_wave_notice,
+    c_low_floor_notice, check_pinned_window, scholte_wave_notice,
 )
 from uacpy.core.run_settings import EngineSettings, OutputSpec, RunMode
 from uacpy.core.results import Field, PhaseReference
@@ -281,12 +282,7 @@ def _check_oasp_knobs(freq_min, freq_max, n_time_samples) -> None:
     band top only, never against freq_min, so this is the one place the
     ordering is tested. ``n_time_samples`` is the FFT length NX, which a
     fraction would reach truncated."""
-    if freq_min is not None and not (
-            is_real_number(freq_min) and np.isfinite(freq_min)
-            and freq_min >= 0.0):
-        raise ConfigurationError(
-            f"OASP: freq_min={freq_min!r} must be a finite frequency of at "
-            f"least 0 Hz (FR1 of Block VIII).")
+    non_negative_finite('OASP: freq_min (Hz)', freq_min, optional=True)
     positive_finite('OASP: freq_max (Hz)', freq_max, optional=True)
     if n_time_samples is not None:
         check_power_of_two_time_samples('OASP: n_time_samples',
@@ -303,7 +299,7 @@ def _check_oasp_knobs(freq_min, freq_max, n_time_samples) -> None:
             f"the frequency loop runs zero times.",
             remediation="Pass the low edge as freq_min and the high edge "
                         "as freq_max.",
-        )
+            code='freq_min.not_below_freq_max', parameter='freq_min')
 
 
 def _nearest_bin(ladder, frequency: float) -> int:
@@ -531,7 +527,8 @@ def _oasp_settings(mode, requested, *, options, c_low_pinned,
                    knob_fc, knob_freq_min,
                    knob_freq_max, knob_n_time_samples, env,
                    source, receiver, band_named=False,
-                   offset_notice=True, scholte_notice=True) -> OASPSettings:
+                   offset_notice=True, scholte_notice=True,
+                   floor_notice=True) -> OASPSettings:
     """Every value the OASP deck is written from, resolved once on the
     projected ``env`` for a call in ``mode`` asking for ``requested``:
     the option line (with ``'P'`` for a line Source), the sweep
@@ -539,7 +536,11 @@ def _oasp_settings(mode, requested, *, options, c_low_pinned,
     wavenumber count. A window whose edge
     (:func:`_oasp_scholte_notice`) leaves out a Scholte wave the geometry
     can see is noticed, unless the run is the mean field OASSP builds
-    (``scholte_notice`` False), whose own fitted-``c_low`` rule speaks.
+    (``scholte_notice`` False), whose own fitted-``c_low`` rule speaks; a
+    ``c_low`` above the propagation floor of the source and receivers is
+    noticed (:func:`_oasp_floor_notice`), unless the run is that mean field
+    (``floor_notice`` False), whose ``c_low`` is OASSP's and is noticed
+    there.
     What the writer refuses on the option line, the range axis and the
     receiver depths is refused here
     (:func:`~uacpy.io.oases_writer.check_oasp_deck_inputs`), so
@@ -573,6 +574,12 @@ def _oasp_settings(mode, requested, *, options, c_low_pinned,
             c_high=float(c_high), n_wavenumbers=n_wavenumbers,
             n_time_samples=sweep.n_time_samples, freq_min=sweep.freq_min,
             freq_max=sweep.freq_max))
+    if floor_notice:
+        notices.append(_oasp_floor_notice(
+            env, source, receiver, mode, options=options, c_low=float(c_low),
+            c_high=float(c_high), n_wavenumbers=n_wavenumbers,
+            n_time_samples=sweep.n_time_samples, freq_min=sweep.freq_min,
+            freq_max=sweep.freq_max))
     return OASPSettings(
         options=options,
         requested_frequencies=sweep.requested,
@@ -598,21 +605,19 @@ def _oasp_settings(mode, requested, *, options, c_low_pinned,
     )
 
 
-def _oasp_scholte_notice(env, source, receiver, *, options, c_low, c_high,
-                         n_wavenumbers, n_time_samples, freq_min,
-                         freq_max):
-    """The Scholte-wave notice of one OASP run
-    (:func:`~uacpy.models._window.scholte_wave_notice`), on the edge its
-    deck reaches at the band's top frequency FREQM
-    (:func:`~uacpy.models.oases._sampling._oasp_wavenumber_top`), one deck
-    per source depth; ``None`` when no deck leaves a wave out."""
+def _oasp_deck_tops(env, source, receiver, *, options, c_low, c_high,
+                    n_wavenumbers, n_time_samples, freq_min, freq_max):
+    """``(one, top)`` for each source depth of an OASP run: the one-depth
+    Source its deck carries, and where that deck's wavenumber integral
+    stops at the band's top frequency FREQM
+    (:func:`~uacpy.models.oases._sampling._oasp_wavenumber_top`)."""
     grid = _oasp_fft_grid(n_time_samples, freq_min, freq_max,
                           1.0 / (2.0 * freq_max))
     freq_top = (grid.last_bin - 1) / (grid.time_step * grid.n_time_samples)
     layers = oases_layer_records(env)
     for i in range(np.atleast_1d(source.depths).size):
         one = source.at_depth(i)
-        top = _oasp_wavenumber_top(
+        yield one, _oasp_wavenumber_top(
             layer_speeds=layers, c_low=c_low, c_high=c_high,
             source_depth=float(np.atleast_1d(one.depths)[0]),
             receiver_depths=receiver.depths,
@@ -620,10 +625,80 @@ def _oasp_scholte_notice(env, source, receiver, *, options, c_low, c_high,
             n_time=grid.n_time_samples, dt=grid.time_step,
             freq_top=freq_top, options=options,
             n_wavenumbers=n_wavenumbers)
+
+
+def _oasp_floor_notice(env, source, receiver, run_mode, *, options, c_low,
+                       c_high, n_wavenumbers, n_time_samples, freq_min,
+                       freq_max):
+    """The notice of an OASP run whose integral reaches a phase speed above
+    the propagation floor of a deck's source and the receivers
+    (:func:`~uacpy.models._window.c_low_floor_notice`), on the edge that
+    deck reaches at FREQM (:func:`_oasp_deck_tops`), one deck per source
+    depth; ``None`` when no deck does. A pinned count stops at ``WKMAX =
+    2π·FREQM/c_low`` (``unoasp22.f:394``); automatic sampling runs past it
+    by AUTSAM's taper interval (``wnmax = WN2 + taperk``,
+    ``unoasp22.f:1125``) under a Hann taper to zero (CALIN3,
+    ``oaseun31.f:2157-2158``), which weakens what lies in it
+    (:func:`~uacpy.models._window.taper_weight`), the taper starting at
+    AUTSAM's ``WN2``, 1.2 times ``2π·FREQM/c_low`` under option ``'A'``
+    (``unoasp22.f:1114-1115``; ``_OaspWavenumberTop.taper_start``):
+    measured on the 100 m Pekeris guide at 100 Hz, a source at 50 m and
+    receivers at 10 and 90 m over a 1500 m/s floor, 0.24 dB at ``c_low =
+    1550``, 0.89 dB at 1580, 4.5 dB at 1650 and 22.5 dB at 2000 m/s.
+    In wavenumber integration the
+    window is fixed for the whole band, so the cut holds above a
+    frequency, which the notice states; slowness integration (option
+    ``'A'`` or ``'B'``) takes the edge at each frequency."""
+    for one, top in _oasp_deck_tops(
+            env, source, receiver, options=options, c_low=c_low,
+            c_high=c_high, n_wavenumbers=n_wavenumbers,
+            n_time_samples=n_time_samples, freq_min=freq_min,
+            freq_max=freq_max):
+        if n_wavenumbers is None:
+            taper_end, edge_text = top.edge, (
+                f"AUTSAM's CMIN at FREQM = {top.freq_top:.2f} Hz: "
+                f"unoasp22.f:1125, :1136; CALIN3, oaseun31.f:2157-2158")
+        else:
+            taper_end, edge_text = None, (
+                f"the top of the wavenumber integral under a pinned "
+                f"n_wavenumbers, WKMAX = 2π·FREQM/c_low at FREQM = "
+                f"{top.freq_top:.2f} Hz (unoasp22.f:394)" if top.fixed else
+                "the slowest phase speed of the slowness integral at every "
+                "frequency (option 'A' or 'B')")
+        notice = c_low_floor_notice(
+            env, one, receiver, c_low, run_mode=run_mode, model_name='OASP',
+            spectrum='wavenumbers', taper_end=taper_end,
+            taper_start=top.taper_start, edge_text=edge_text,
+            wavenumber_edge=top.k_max if top.fixed else None,
+            unset_text=" (0.90 × the slowest wave of the problem)")
+        if notice is not None:
+            return notice
+    return None
+
+
+def _oasp_scholte_notice(env, source, receiver, *, options, c_low, c_high,
+                         n_wavenumbers, n_time_samples, freq_min,
+                         freq_max):
+    """The Scholte-wave notice of one OASP run
+    (:func:`~uacpy.models._window.scholte_wave_notice`), on the edge its
+    deck reaches at the band's top frequency FREQM
+    (:func:`~uacpy.models.oases._sampling._oasp_wavenumber_top`), one deck
+    per source depth, its taper starting at AUTSAM's ``WN2`` under
+    automatic sampling (``_OaspWavenumberTop.taper_start``); ``None`` when
+    no deck leaves a wave out or tapers it under
+    :data:`~uacpy.models._window.TAPER_WEIGHT_FLOOR`."""
+    for one, top in _oasp_deck_tops(
+            env, source, receiver, options=options, c_low=c_low,
+            c_high=c_high, n_wavenumbers=n_wavenumbers,
+            n_time_samples=n_time_samples, freq_min=freq_min,
+            freq_max=freq_max):
+        start = ("2π·FREQM/c_low" if top.taper_start is None
+                 or top.taper_start == c_low else
+                 "2π·1.2·FREQM/c_low under option 'A' (unoasp22.f:1114-1115)")
         how = (f"c_low = {c_low:.1f} m/s with a pinned n_wavenumbers "
                f"(unoasp22.f:394)" if n_wavenumbers is not None else
                f"AUTSAM's CMIN for c_low = {c_low:.1f} m/s, the window "
-               f"2π·FREQM/c_low plus its taper (unoasp22.f:1125, :1136)")
+               f"{start} plus its taper (unoasp22.f:1125, :1136)")
         notice = scholte_wave_notice(
             env, one, receiver, top.edge, top.freq_top, model_name='OASP',
             edge_text=(f"{top.edge:.1f} m/s at the {top.freq_top:.2f} Hz "
@@ -631,7 +706,8 @@ def _oasp_scholte_notice(env, source, receiver, *, options, c_low, c_high,
             remediation="Leave c_low unset (its derived value sits under "
                         "every Scholte wave) or pass c_low below the wave "
                         "speed to include it.",
-            wavenumber_edge=top.k_max if top.fixed else None)
+            wavenumber_edge=top.k_max if top.fixed else None,
+            taper_start=top.taper_start)
         if notice is not None:
             return notice
     return None
@@ -733,6 +809,9 @@ class OASP(OASES):
     #: the window its mean field carries, so this run gives no Scholte-wave
     #: notice of its own.
     _scholte_said_by_owner = False
+    #: True on that producer too: its ``c_low`` is OASSP's, whose own
+    #: settings give the propagation-floor notice, so this run does not.
+    _floor_said_by_owner = False
     #: True on the BROADBAND mean field of an OASSP TIME_SERIES run
     #: (:meth:`OASSP._producer_for`): its ladder is the one OASSP's trace
     #: is synthesised from, so its band notice speaks of the trace.
@@ -889,6 +968,27 @@ class OASP(OASES):
             the band top (:func:`_oasp_scholte_notice`) lies above a
             Scholte wave the source or a receiver is within one
             wavelength of is noticed.
+            The window is held to c_ref, the larger of the slowest sound speed
+            at the source depths and the slowest at the receivers (each the
+            compressional speed of the medium holding the depth): a field run
+            that cuts or weakens a wavenumber propagating at a source and a
+            receiver gives a ``ValidityWarning`` naming the pair that sets it
+            (:func:`~uacpy.models._window.c_low_floor_notice`, which states the
+            rule and its physics). A pinned count stops at ``WKMAX =
+            2π·FREQM/c_low`` at the band top (``unoasp22.f:394``) and warns
+            when ``c_low`` is above c_ref. Automatic sampling runs on by
+            AUTSAM's ``taperk`` under a Hann taper to zero
+            (``unoasp22.f:1125``; CALIN3, ``oaseun31.f:2157-2158``), which
+            weakens what lies in it, and is held to the taper's weight at
+            c_ref, which warns under 0.9, about 1 dB
+            (:func:`~uacpy.models._window.taper_weight`): receivers at 10 and
+            90 m under a 50 m source on the Pekeris guide, 0.9 dB at
+            ``c_low=1580``, silent, 4.5 and 22.5 dB at 1650 and 2000 m/s, told.
+            In wavenumber integration the window is fixed for the band, so the
+            warning holds above a frequency, which it states. At or below c_ref
+            the run is silent, the window approximately safe, with a margin
+            kept under it for a source and a receiver at nearly the same depth
+            (Jensen et al., *Computational Ocean Acoustics*, §4.5.2).
         dip_angle_deg : float, optional
             Fault dip angle (degrees) for the dip-slip moment source that
             option ``'4'`` selects (``unoasp22.f:993-995``). INSRC reads it
@@ -1042,7 +1142,8 @@ class OASP(OASES):
             env=env, source=source, receiver=receiver,
             band_named=_band_named(settings.run_mode, source, request),
             offset_notice=not self._offset_said_by_owner,
-            scholte_notice=not self._scholte_said_by_owner)
+            scholte_notice=not self._scholte_said_by_owner,
+            floor_notice=not self._floor_said_by_owner)
 
     def _write_input(self, inputs) -> Path:
         """Stage 4: the OASP deck (:func:`_write_oasp_deck`)."""

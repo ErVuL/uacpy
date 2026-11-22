@@ -11,7 +11,7 @@ import numpy as np
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.models._spec import ModelSpec
 from uacpy.models._window import (
-    check_pinned_window, scholte_wave_notice,
+    c_low_floor_notice, check_pinned_window, scholte_wave_notice,
     scholte_waves_within_reach,
 )
 from uacpy.models.oases._sampling import oases_integration_edge
@@ -217,7 +217,8 @@ def _check_oast_knobs(options, complex_contour, compute_contour,
             f"unoast31.f:1036-1038, :629).",
             remediation=f"Add 'T' to the option line (e.g. "
                         f"options={option_line + ' T'!r}), or pass "
-                        f"options=None for the default 'K T J'.")
+                        f"options=None for the default 'K T J'.",
+            code='options.no_table_letter', parameter='options')
     _reject_unreadable_oast_options(option_line)
     if vrec and 'd' not in oases_option_letters(option_line):
         raise ConfigurationError(
@@ -229,7 +230,7 @@ def _check_oast_knobs(options, complex_contour, compute_contour,
             remediation=("Pass a raw options string with 'd' (e.g. "
                          "options='K J T d') alongside vrec, or drop "
                          "vrec."),
-        )
+            code='vrec.without_dynamics_option', parameter='vrec')
 
 
 def _oast_multi_frequency_refusal(source) -> Exception:
@@ -297,14 +298,22 @@ def _oast_settings(option_line, *, c_low_pinned, c_high_pinned,
                    n_wavenumbers, integration_window, integration_offset,
                    range_min,
                    range_max, vrec, dip_angle_deg, env, source,
-                   receiver) -> OASTSettings:
+                   receiver, run_mode) -> OASTSettings:
     """Every value the OAST deck is written from, resolved once on the
     projected ``env``: the option line (with ``'P'`` for a line
     Source), Block III's frequency line, Block VII's phase-speed window
-    and wavenumber count, and Block VIII's range window. A window whose
-    lower edge (:func:`~uacpy.models.oases._sampling.oases_integration_edge`)
-    leaves out a Scholte wave the geometry can see is noticed
-    (:func:`~uacpy.models._window.scholte_wave_notice`). What the writer
+    and wavenumber count, and Block VIII's range window. A window
+    (:func:`~uacpy.models.oases._sampling.oases_integration_edge`) that
+    leaves out or tapers away a Scholte wave the geometry can see is
+    noticed (:func:`~uacpy.models._window.scholte_wave_notice`), and so is
+    one that cuts or tapers away a wavenumber propagating at the source and
+    receivers of the ``run_mode`` run
+    (:func:`~uacpy.models._window.c_low_floor_notice`): under automatic
+    sampling the integral runs past ``2πf/c_low`` under a Hann taper, held
+    to its weight at the propagation floor (measured on the 100 m Pekeris
+    guide at 100 Hz, a 1500 m/s floor: 0.06 dB at ``c_low = 1550`` and
+    0.15 dB at 1600, silent; 21-56 dB at 1620-3000 m/s, told; with a pinned
+    4096 wavenumbers, 28 dB at 1505). What the writer
     refuses on the option line, the frequency count and the receiver depths
     is refused here (:func:`~uacpy.io.oases_writer.check_oast_deck_inputs`),
     so ``run_settings()`` and ``validate_inputs()`` refuse it too."""
@@ -324,12 +333,27 @@ def _oast_settings(option_line, *, c_low_pinned, c_high_pinned,
         c_low=c_low, c_high=c_high, n_wavenumbers=n_wavenumbers,
         frequency=frequency_sweep[0], range_min=range_min,
         range_max=range_max, options=options, env=env, source=source)
+    # Under automatic sampling the kernel keeps full weight to 2πf/c_low
+    # (ICW2) and is tapered to zero at AUTSAM's CMIN, the edge
+    # (unoast31.f:430, :440-442; CALIN3, oaseun31.f:2157-2158).
+    automatic = n_wavenumbers is None
     notices = tuple(n for n in [scholte_wave_notice(
         env, source, receiver, edge, frequency_sweep[0], model_name='OAST',
         edge_text=edge_text,
+        taper_start=float(c_low) if automatic else None,
         remediation="Leave c_low unset (its derived value sits under "
                     "every Scholte wave) or pass c_low below the wave "
-                    "speed to include it.")] if n is not None)
+                    "speed to include it."), c_low_floor_notice(
+        env, source, receiver, float(c_low), run_mode=run_mode,
+        model_name='OAST', spectrum='wavenumbers',
+        taper_end=edge if automatic else None,
+        edge_text=(
+            "AUTSAM's CMIN: unoast31.f:1202-1224, :440-442; CALIN3, "
+            "oaseun31.f:2157-2158" if automatic else
+            "the top of the wavenumber integral under a pinned "
+            "n_wavenumbers, WKMAX = 2πf/c_low (unoast31.f:462)"),
+        unset_text=" (0.90 × the slowest wave of the problem)")]
+        if n is not None)
     return OASTSettings(
         options=options,
         frequency_sweep=frequency_sweep,
@@ -588,6 +612,24 @@ class OAST(OASES):
         noticed when the source or a receiver lies within one of its
         wavelengths of that interface
         (:func:`~uacpy.models._window.scholte_wave_notice`).
+        The window is held to c_ref, the larger of the slowest sound speed at
+        the source depths and the slowest at the receivers (each the
+        compressional speed of the medium holding the depth): a field run that
+        cuts or weakens a wavenumber propagating at a source and a receiver
+        gives a ``ValidityWarning`` naming the pair that sets it
+        (:func:`~uacpy.models._window.c_low_floor_notice`, which states the
+        rule and its physics). A pinned count stops at ``WKMAX = 2πf/c_low``
+        (``unoast31.f:462``) and warns when ``c_low`` is above c_ref. Automatic
+        sampling (``n_wavenumbers`` unset) runs on under a Hann taper to zero
+        at AUTSAM's ``CMIN`` (``unoast31.f:1202-1224``; CALIN3,
+        ``oaseun31.f:2157-2158``), which weakens what lies in it, and is held
+        to the taper's weight at c_ref, which warns under 0.9, about 1 dB
+        (:func:`~uacpy.models._window.taper_weight`): on the Pekeris guide at
+        100 Hz over 1500 m/s water, ``c_low=1600`` moves the TL 0.15 dB and is
+        silent, 1620-3000 m/s move it 21-56 dB and are told. At or below c_ref
+        the run is silent, the window approximately safe, with a margin kept
+        under it for a source and a receiver at nearly the same depth (Jensen
+        et al., *Computational Ocean Acoustics*, §4.5.2).
     range_min, range_max : float, optional
         First and last range (m) of OAST's native TL grid, ``XLEFT`` /
         ``XRIGHT`` (unoast31.f:482-490); ``None`` → 0, the manual's worked
@@ -812,7 +854,8 @@ class OAST(OASES):
             integration_offset=self.integration_offset,
             range_min=self.range_min, range_max=self.range_max,
             vrec=self.vrec, dip_angle_deg=self.dip_angle_deg,
-            env=env, source=source, receiver=receiver)
+            env=env, source=source, receiver=receiver,
+            run_mode=settings.run_mode)
 
     def _write_input(self, inputs) -> Path:
         """Stage 4: the OAST deck (:func:`_write_oast_deck`)."""

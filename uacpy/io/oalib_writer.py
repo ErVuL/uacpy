@@ -53,6 +53,7 @@ Adoption across uacpy model wrappers:
   wrappers including Bellhop.
 """
 
+import dataclasses
 import warnings
 
 import numpy as np
@@ -235,13 +236,42 @@ def writable_layers(bottom):
     return list(col.layers)
 
 
+def at_mesh_count(thickness: float, speed: float, frequency: float) -> int:
+    """``Nneeded``, the mesh count AT sizes one medium at: ``thickness`` (m)
+    at ``speed`` (m/s) on the deck frequency ``frequency`` (Hz), computed
+    as the reader computes it, in double precision:
+    ``deltaz = c / freq0 / 20``, ``Nneeded = MAX( INT( thickness / deltaz ),
+    10 )`` (``misc/ReadEnvironmentMod.f90:101-105``) — 20 points per
+    wavelength, rounded down, at least 10. A medium with ``NG = 0`` is
+    meshed on it. The order of the operations matters: 100 m at 2000 m/s
+    and 150 Hz is 149.99999999999997 ``deltaz``, so 149 points, where
+    ``20 * thickness * frequency / speed`` is exactly 150.
+
+    Parameters
+    ----------
+    thickness : float
+        The medium's thickness (m), ``SSP%Depth( m+1 ) - SSP%Depth( m )``.
+    speed : float
+        The speed the medium is sized at (m/s): its shear speed where it
+        has one, else its last compressional sample.
+    frequency : float
+        The deck's frequency line ``freq0`` (Hz).
+
+    Returns
+    -------
+    int
+        ``Nneeded``, at least 10.
+    """
+    return max(int(thickness / (speed / frequency / 20.0)), 10)
+
+
 def at_mesh_floor(media, frequency: float) -> int:
     """Smallest ``NG`` the coarsest of ``media`` will be accepted at.
 
     ``misc/ReadEnvironmentMod.f90:101-112`` sizes **each medium separately** at
     ``deltaz = c / freq0 / 20`` — with ``c`` that medium's shear speed wherever
     ``betaR > 0``, else its last compressional sample — takes
-    ``Nneeded = MAX( INT( thickness / deltaz ), 10 )`` from its own
+    ``Nneeded`` (:func:`at_mesh_count`) from its own
     ``SSP%Depth( m+1 ) - SSP%Depth( m )``, and stops with *Mesh is too coarse*
     whenever the deck asks for ``NG < Nneeded / 2`` (Fortran integer division).
     ``NG = 0`` means auto and is never checked, so this bound only constrains a
@@ -250,9 +280,21 @@ def at_mesh_floor(media, frequency: float) -> int:
     Per medium is the whole point: lumping a stack into one span at the slowest
     speed in it overstates ``Nneeded`` and rejects decks the reader accepts.
 
-    ``media`` is an iterable of ``(thickness, speed_m_s)``.
+    Parameters
+    ----------
+    media : iterable of (float, float)
+        ``(thickness, speed)`` per medium (m, m/s), as :func:`at_env_media`
+        gives them.
+    frequency : float
+        The deck's frequency line ``freq0`` (Hz).
+
+    Returns
+    -------
+    int
+        Half the largest ``Nneeded`` of ``media``, rounded down; 5 for no
+        media.
     """
-    needed = [max(int(20.0 * thickness * frequency / c), 10)
+    needed = [at_mesh_count(thickness, c, frequency)
               for thickness, c in media]
     # ``NG >= Nneeded / 2`` passes, so the floor is the truncated half of the
     # most demanding medium. With no media at all the ``MAX( …, 10 )`` inside
@@ -261,7 +303,21 @@ def at_mesh_floor(media, frequency: float) -> int:
 
 
 def at_env_media(env):
-    """``(thickness, speed)`` per medium of a range-independent AT deck."""
+    """``(thickness, speed)`` per medium of a range-independent AT deck.
+
+    Parameters
+    ----------
+    env : Environment
+        The environment the deck states.
+
+    Returns
+    -------
+    list of (float, float)
+        The water column first, at its last sound-speed sample, then each
+        sediment layer the deck writes at its shear speed where it has one,
+        else its compressional speed: thickness (m) at the deck's depths,
+        speed (m/s).
+    """
     seafloor = deck_depth(env.depth)
     # ``write_ssp_section`` anchors medium 1 at z = 0 and at ``seafloor``;
     # ``c`` is its last sample, the one ``alphaR`` holds after EvaluateSSP.
@@ -2470,9 +2526,18 @@ def _write_kraken_family_env_file(
 ) -> None:
     """The KRAKEN ENV deck Kraken and Scooter share: header, SSP, sediment
     layers, bottom, cLow/cHigh/RMax, source and receiver depths, and the
-    broadband frequency vector when there is more than one frequency.
+    broadband frequency vector when there is more than one frequency. A
+    ``frequencies`` of one entry is written as the deck's frequency line in
+    place of ``source.frequencies[0]``.
     ``topopt_extra`` is the extra TopOpt character only Scooter reads.
     """
+    if frequencies is not None and np.size(frequencies) == 1:
+        # One entry gets no 'B' vector, so it is the deck's frequency line:
+        # under a blank TopOpt(6) ReadfreqVec solves freq0 alone
+        # (misc/SourceReceiverPositions.f90:71), and the source's own
+        # frequency is not the one the band asks for.
+        source = dataclasses.replace(source, frequencies=np.atleast_1d(
+            np.asarray(frequencies, dtype=float)))
     if frequencies is None:
         warn_first_frequency_only(
             who, source,
@@ -2559,7 +2624,8 @@ def write_kraken_env_file(
         ``'linear'``. A range-dependent ``env.ssp`` is refused: the deck
         holds one profile.
     frequencies : array_like, optional
-        A broadband frequency vector (Hz), written after the depth blocks.
+        A broadband frequency vector (Hz), written after the depth blocks;
+        one entry is written as the deck's frequency line instead.
     n_mesh : int or sequence of int, optional
         Mesh points per medium; ``0`` lets the engine size each one. A
         sequence gives one count per medium, the water column first (the
@@ -2613,7 +2679,8 @@ def write_scooter_env_file(
         ``'linear'``. A range-dependent ``env.ssp`` is refused: the deck
         holds one profile.
     frequencies : array_like, optional
-        A broadband frequency vector (Hz), written after the depth blocks.
+        A broadband frequency vector (Hz), written after the depth blocks;
+        one entry is written as the deck's frequency line instead.
     topopt_extra : str, optional
         ``'0'`` turns off the stabilising attenuation (TopOpt(7)).
     n_mesh : int or sequence of int, optional

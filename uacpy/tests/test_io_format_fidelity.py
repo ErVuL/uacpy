@@ -596,8 +596,10 @@ class TestOastTlIsAlwaysAListOfFieldsPerFrequency:
         from uacpy.io import read_oast_tl
         plp = _plp_tl_pair(tmp_path, [(None, None, 1.0, 0.5)] * 2)
         with pytest.warns(UserWarning, match='by position'), \
-                pytest.raises(ConfigurationError, match='1 plotted'):
+                pytest.raises(ConfigurationError,
+                              match='1 plotted') as excinfo:
             read_oast_tl(plp, [10.0, 20.0], frequencies=[250.0, 500.0])
+        assert excinfo.value.code == 'frequencies.wrong_count'
 
     def test_an_agreeing_frequency_keeps_its_precision_and_a_far_one_is_refused(
             self, tmp_path):
@@ -612,8 +614,9 @@ class TestOastTlIsAlwaysAListOfFieldsPerFrequency:
         assert float(stack[0].frequencies[0]) == 400.04
         assert float(read_oast_tl(plp, [10.0, 20.0])[0].frequencies[0]) \
             == 400.0
-        with pytest.raises(ConfigurationError, match="'Freq:' labels"):
+        with pytest.raises(ConfigurationError) as excinfo:
             read_oast_tl(plp, [10.0, 20.0], frequencies=[400.06])
+        assert excinfo.value.code == 'frequencies.disagree_with_file'
 
 
 class TestOastCurvesAreKeyedByTheirLabels:
@@ -786,9 +789,9 @@ class TestOasnWhiteNoiseContract:
         assert '70.0 0.0 0.0 0' in text
 
     def test_noise_band_total_is_bounded_preflight(self, tmp_path):
-        with pytest.raises(ConfigurationError,
-                           match='TOO MANY SAMPLING POINTS'):
+        with pytest.raises(ConfigurationError) as excinfo:
             self._deck(tmp_path, n_wavenumbers=40000)
+        assert excinfo.value.code == 'wavenumbers.above_bound'
 
 
 class TestOasesInterfaceIndexSpaces:

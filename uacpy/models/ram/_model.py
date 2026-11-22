@@ -68,6 +68,7 @@ from uacpy.models.ram._mpirams import (
     write_mpirams_deck,
 )
 from uacpy.models.ram._collins import (
+    DEFAULT_MAX_OUTPUT_RANGES,
     assemble_collins_band_field,
     assemble_collins_tl_field,
     collins_deck_base,
@@ -299,6 +300,7 @@ class RAM(PropagationModel):
         q_factor: Optional[float] = None,
         record_duration: Optional[float] = None,
         depth_decimation: int = 1,
+        max_output_ranges: int = DEFAULT_MAX_OUTPUT_RANGES,
         earth_curvature: bool = False,
         absorber_width_wavelengths: float = 20.0,
         absorber_attenuation: Optional[float] = None,
@@ -475,6 +477,27 @@ class RAM(PropagationModel):
             marched as given, with a ``NumericsWarning`` naming the largest
             that keeps them under it.
             **[all backends]**
+        max_output_ranges : int, optional
+            The most range records a Collins run writes. The binaries write
+            the field every ``dr × ndr``, and the stride ``ndr`` is chosen
+            down to one record per ``dr`` to put the first record at the
+            nearest receiver, sample the modal beat and write receivers on a
+            ``dr`` lattice exactly; this ceiling raises ``ndr`` until the
+            march to the farthest receiver writes at most this many records
+            (:func:`_collins.collins_output_stride`). Each record holds the
+            whole column down to the deepest receiver, in ``tl.grid`` (8
+            bytes a depth) and in ``pcomplex.bin`` (16 bytes), both read
+            back in double precision: about records × output depths × 24
+            bytes on disk per frequency, and as much in memory when the two
+            are read. Default: 20000
+            (:data:`_collins.DEFAULT_MAX_OUTPUT_RANGES`, uacpy guidance on
+            output size, not accuracy). Raise it for a range-aligned
+            gradient stencil over a long range (``RAM(dr=h)`` with the
+            receivers on multiples of ``h``, which writes every receiver at
+            ``ndr = 1`` while the farthest is within this many ``h``); a
+            positive integer. **[ramgeo1.5, rams0.5, ramsurf1.5]** —
+            mpiramS marches to each requested range and writes no stride,
+            so a set value there gives a notice that it is not used.
         earth_curvature : bool, optional
             Apply the flat-earth transformation (Earth-curvature correction of
             the water column's depths and speeds, the bathymetry, altimetry and
@@ -658,6 +681,7 @@ class RAM(PropagationModel):
         self.q_factor = q_factor
         self.record_duration = record_duration
         self.depth_decimation = depth_decimation
+        self.max_output_ranges = max_output_ranges
         self.earth_curvature = earth_curvature
         self.absorber_width_wavelengths = absorber_width_wavelengths
         self.absorber_attenuation = absorber_attenuation
@@ -687,7 +711,7 @@ class RAM(PropagationModel):
         # A NumPy integer passes the checks; the decks and the run record
         # carry the Python int.
         for name in ('n_pade', 'n_stability', 'depth_decimation',
-                     'n_sediment_points'):
+                     'n_sediment_points', 'max_output_ranges'):
             if getattr(self, name) is not None:
                 setattr(self, name, int(getattr(self, name)))
 
@@ -714,8 +738,9 @@ class RAM(PropagationModel):
         non-finite grid step, window, timeout, absorbing layer or
         ``accuracy``, an ``angle_max_deg`` outside (0, 90) degrees, a sediment
         grid too small to lay out, a ``rams_rotation_angle_deg`` outside [0, 90] degrees,
-        a ``rams_rotation`` or an ``earth_curvature`` that is not a bool
-        and a ``rams_dr_factor`` below 1. A count may be a Python or a NumPy integer.
+        a ``rams_rotation`` or an ``earth_curvature`` that is not a bool,
+        a ``rams_dr_factor`` below 1 and a ``max_output_ranges`` that is no
+        positive integer. A count may be a Python or a NumPy integer.
 
         Run at construction and again by every run (stage 2,
         :meth:`_check_carriers`), since the attributes can be reassigned in
@@ -763,6 +788,7 @@ class RAM(PropagationModel):
         if self.n_sediment_points is not None:
             whole_count('n_sediment_points', self.n_sediment_points, 4)
         whole_count('depth_decimation', self.depth_decimation, 1)
+        whole_count('max_output_ranges', self.max_output_ranges, 1)
         if self.n_stability is not None:
             whole_count('n_stability', self.n_stability, 0)
         rams_rotation_angle_deg = self.rams_rotation_angle_deg
@@ -827,6 +853,7 @@ class RAM(PropagationModel):
             n_pade=self.n_pade,
             n_sediment_points=self.n_sediment_points,
             n_stability=self.n_stability,
+            max_output_ranges=self.max_output_ranges,
             rams_dr_factor=self.rams_dr_factor,
             rams_rotation=(DEFAULT_RAMS_ROTATION
                            if self.rams_rotation is None
@@ -1092,6 +1119,7 @@ class RAM(PropagationModel):
             c0=resolve_c0(env, knobs=knobs),
             c0_origin=('RAM(c0=…)' if self.c0 is not None
                        else 'Lytaev (2023) Eq. (15)'),
+            receiver_ranges=np.asarray(receiver.ranges, dtype=float),
             notices=tuple(notices),
             **parts,
         )
@@ -1420,6 +1448,12 @@ class RAM(PropagationModel):
         ('n_sediment_points', None),
     )
 
+    # The Collins binaries write the field on a stride whose record count
+    # this bounds; mpiramS marches to each requested range and writes none.
+    _COLLINS_ONLY_SETTINGS = (
+        ('max_output_ranges', DEFAULT_MAX_OUTPUT_RANGES),
+    )
+
     # rams0.5's row 5 is ``c0 np irot theta`` (rams0.5.f:109) where the fluid
     # codes read ``c0 np ns rs`` (ramgeo1.5.f:108, ramsurf1.5.f:80), so the
     # two stability pairs are mutually exclusive at the Fortran level and
@@ -1441,15 +1475,18 @@ class RAM(PropagationModel):
         """One notice per group of set knobs the selected backend cannot
         read.
 
-        Three disjoint groups: mpiramS-only options the Collins writers
-        have no field for, and the two mutually exclusive row-5 stability
-        pairs (``ns/rs`` on the fluid codes, ``irot/theta`` on rams0.5).
+        Four groups: mpiramS-only options the Collins writers have no field
+        for, the Collins-only ceiling on written ranges mpiramS has no
+        stride for, and the two mutually exclusive row-5 stability pairs
+        (``ns/rs`` on the fluid codes, ``irot/theta`` on rams0.5).
         A ``stability_range`` beside ``n_stability=0`` gets its own notice:
         the range only switches the stability terms off.
         """
         groups = []
         if backend != 'mpirams':
             groups.append(('mpiramS-only', self._MPIRAMS_ONLY_SETTINGS))
+        else:
+            groups.append(('Collins-only', self._COLLINS_ONLY_SETTINGS))
         if backend == 'rams':
             groups.append(("mpiramS/ramgeo/ramsurf-only", self._NOT_RAMS_SETTINGS))
         else:

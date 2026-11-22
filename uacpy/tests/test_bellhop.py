@@ -2908,7 +2908,9 @@ class TestBellhopComponentIsRayCentredOnly:
     inside ``InfluenceCervenyRayCen`` (``beam_type='R'``).
     ``InfluenceCervenyCart`` (``'C'``) never reads it, while the writer still
     emits the letter and the .prt echoes it back. Where it *is* honoured the
-    .shd holds particle velocity, which a Field can only report as pressure."""
+    .shd holds the vertical or horizontal component of the pressure gradient
+    (Pa/m), assembled beam by beam from each ray's derivatives, which is
+    neither a pressure nor a Field's radial or vertical particle velocity."""
 
     @pytest.mark.parametrize('beam_type', ['C', 'G', 'B'])
     @pytest.mark.parametrize('component', ['V', 'H'])
@@ -2918,8 +2920,11 @@ class TestBellhopComponentIsRayCentredOnly:
 
     @pytest.mark.parametrize('component', ['V', 'H'])
     def test_a_honoured_velocity_component_is_refused(self, component):
-        with pytest.raises(UnsupportedFeatureError, match='particle velocity'):
+        with pytest.raises(UnsupportedFeatureError,
+                           match='component of the pressure gradient') as excinfo:
             Bellhop(beam_type='R', component=component, verbose=False)
+        assert excinfo.value.code == 'feature.unsupported'
+        assert 'Field.particle_velocity(env)' in str(excinfo.value)
 
     @pytest.mark.parametrize('beam_type', ['C', 'R', 'G'])
     def test_pressure_is_silent_everywhere(self, beam_type):

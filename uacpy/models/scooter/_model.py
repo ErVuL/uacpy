@@ -42,11 +42,12 @@ from uacpy.io.oalib_writer import (
 )
 from uacpy.models.scooter._extract import assemble_field_from_grn
 from uacpy.models._window import (
-    DEFAULT_C_MAX_UNBOUNDED, scholte_wave_notice, resolve_window,
+    DEFAULT_C_MAX_UNBOUNDED, c_low_floor_notice, scholte_wave_notice,
+    resolve_window,
 )
 from uacpy.models.scooter._plan import (
     _deck_nk,
-    _nk_consequence, check_knobs, deck_max_frequency,
+    _nk_consequence, check_knobs, deck_frequency, deck_max_frequency,
     green_cube_axes, launch_cost_line, mesh_floor_notice,
     refuse_nonpositive_range, solve_work_notice,
     refuse_taper_on_too_few_wavenumbers, refuse_too_few_wavenumbers,
@@ -215,7 +216,25 @@ class Scooter(PropagationModel):
             (``docs/models/scooter.md``, "Layered and elastic seabeds"). A
             pinned ``c_low`` above a Scholte wave warns when the
             geometry reaches within one of its wavelengths of that
-            interface.
+            interface. A pinned ``c_low`` integrates up to ``k_max =
+            ω/c_low`` (``scooter.f90:123-124``) and leaves every slower
+            phase speed out. That is safe up to c_ref, the larger of the
+            slowest sound speed at the source depths and the slowest at
+            the receivers, each the compressional speed of the medium
+            holding the depth: a slower phase speed is evanescent at the
+            source or the receiver of every pair (Jensen et al.,
+            *Computational Ocean Acoustics*, §2.5.2, §2.4.4.3), so a floor
+            just under the speeds at near-surface sources and receivers in
+            deep water skips the channel's axis-trapped spectrum. Near
+            c_ref the bound is approximate: the evanescent spectrum past
+            ``ω/c_ref`` still counts for a source and a receiver at nearly
+            the same depth (§4.5.2), which the derived floor's 10 % margin
+            keeps (ch. 4 App. 1), so keep a margin under it. A ``c_low``
+            above c_ref gives a ``ValidityWarning`` naming the pair that
+            sets it (:func:`~uacpy.models._window.c_low_floor_notice`): it
+            cuts any wavenumber that propagates at a source and a
+            receiver, and the field can be wrong unless a study of a
+            subset of modes is intended.
         n_mesh : int or sequence of int, optional
             Total number of mesh points PER MEDIUM used by the finite-element
             spectral solver (AT's ``NG`` column on each medium line): one
@@ -440,8 +459,8 @@ class Scooter(PropagationModel):
                     remediation="Pass frequencies= to set the grid, or a "
                                 "source_waveform of two samples or more.")
             self._log(f"Broadband: {len(deck_frequencies)} frequencies, "
-                      f"{deck_frequencies[0]:.1f}-"
-                      f"{deck_frequencies[-1]:.1f} Hz")
+                      f"{np.min(deck_frequencies):.1f}-"
+                      f"{np.max(deck_frequencies):.1f} Hz")
 
         # A pinned n_mesh is checked at the deck's freq0 — the frequency AT
         # applies its own floor at. misc/ReadEnvironmentMod.f90:103-112 sizes
@@ -450,8 +469,7 @@ class Scooter(PropagationModel):
         # that clears the floor at freq0 stays proportionally as fine across
         # the whole sweep. Testing max(freq) instead rejected meshes the
         # binary would have run.
-        freq0 = float(np.atleast_1d(
-            np.asarray(source.frequencies, dtype=float))[0])
+        freq0 = deck_frequency(source, deck_frequencies)
         n_mesh = SCOOTER_N_MESH if self.n_mesh is None else self.n_mesh
         reject_coarse_at_mesh('Scooter', n_mesh, env, freq0)
 
@@ -512,6 +530,12 @@ class Scooter(PropagationModel):
                              "under every Scholte wave) or pass c_low "
                              "below the wave speed to include it, at the "
                              "cost of more wavenumbers.")),
+            c_low_floor_notice(
+                env, source, receiver, cl, run_mode=settings.run_mode,
+                model_name='Scooter', spectrum='wavenumbers',
+                edge_text=("the top of the wavenumber integral, k_max = "
+                          "ω/c_low (scooter.f90:123-124)"),
+                unset_text=" (0.90 × the slowest wave of the problem)"),
             headroom,
             solve_work_notice(nk, green_cube_axes(source, receiver,
                                                   settings)[0], peak),
@@ -559,7 +583,10 @@ class Scooter(PropagationModel):
         write_scooter_env_file(
             deck, inputs.env, inputs.source, inputs.receiver,
             interp_ssp=self.interp_ssp,
-            frequencies=(np.array(settings.frequencies)
+            # The band ascending: scooter.f90:67-69 sizes the wavenumber
+            # grid at the deck's last frequency, which must be its highest;
+            # _to_result puts the bins back in the order of the run.
+            frequencies=(np.sort(settings.frequencies)
                          if settings.run_mode in BAND_MODES else None),
             # TopOpt position 7: '0' zeroes out Scooter's stabilising
             # attenuation (scooter.f90:81,129-130). Left blank otherwise —
@@ -638,6 +665,10 @@ class Scooter(PropagationModel):
             taper=settings.engine.taper,
             spectrum=self.wavenumber_spectrum, model_name=self.model_name,
             log=self._log)
+        if broadband:
+            # The deck carries the band ascending (_write_input); the field
+            # indexes it in the order the run was given.
+            result = result.reindex(frequency=settings.frequencies)
         # Each source depth of the deck on its own (a one-depth field is its
         # own one), joined on the source_depth axis again below.
         slabs = split_source_depths(result)

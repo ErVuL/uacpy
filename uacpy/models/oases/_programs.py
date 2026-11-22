@@ -137,7 +137,8 @@ def _check_n_wavenumbers_knob(n_wavenumbers) -> None:
             f"array bound NP = {_OASES_MAX_WAVENUMBERS} (oases/src/compar.f:37-38 "
             f"`NPEXP = 16, NP = 2**NPEXP`).",
             remediation=(f"Pass n_wavenumbers <= {_OASES_MAX_WAVENUMBERS}, "
-                         f"or None for OASES' automatic sampling."))
+                         f"or None for OASES' automatic sampling."),
+            code='wavenumbers.above_bound', parameter='n_wavenumbers')
 
 
 #: Each program's manual on a pinned wavenumber count: where ``NW`` places
@@ -635,7 +636,7 @@ def _reject_wavenumber_overrun(name: str, process, scale: int) -> None:
             "Shorten receiver.ranges, lower freq_max / the source "
             "frequency, or pin n_wavenumbers <= "
             f"{_OASES_MAX_WAVENUMBERS} to integrate on a bounded grid."),
-    )
+        code='wavenumbers.above_bound')
 
 
 def _reject_plane_geometry_letter_on_a_point_source(

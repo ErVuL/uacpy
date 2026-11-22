@@ -4,15 +4,17 @@ An engine reads its output file as the file holds it, through a parser here;
 a user reads the record the public reader in :mod:`uacpy.io` builds from the
 same file (:func:`~uacpy.io.read_oast_tl`, :func:`~uacpy.io.read_oasp_trf`,
 :func:`~uacpy.io.read_tl_grid`, :func:`~uacpy.io.read_pcomplex_grid`,
-:func:`~uacpy.io.read_ray_file`). A package-internal module
-(``tests/_internal_modules.py``): its names are public across uacpy's
-packages and not part of the user API.
+:func:`~uacpy.io.read_ray_file`, :func:`~uacpy.io.read_modes`). A
+package-internal module (``tests/_internal_modules.py``): its names are
+public across uacpy's packages and not part of the user API.
 """
 
 import struct
 import warnings
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple, TypedDict, Union
+from typing import (
+    Any, Dict, Iterator, NamedTuple, Optional, Tuple, TypedDict, Union,
+)
 
 import numpy as np
 
@@ -24,14 +26,17 @@ from uacpy.core.exceptions import (
 from uacpy.core.results import Field
 from uacpy.core.units import km_to_m
 from uacpy.io._fortran_records import (
-    _bound_counts, detect_endian, read_fortran_record as _read_fortran_record,
-    require_model_output, typed_format_error,
+    _bound_counts, detect_endian, path_with_default_suffix,
+    read_fortran_record as _read_fortran_record, require_model_output,
+    typed_format_error,
 )
+from uacpy.io.modes_reader import _ModFile
 from uacpy.io.oalib_reader import _ray_file_result
 
 __all__ = ['OastTlFields', 'parse_oast_tl', 'oast_depth_average_field',
            'parse_oasp_trf', 'oasp_trf_pressure', 'parse_tl_grid',
-           'parse_pcomplex_grid', 'parse_ray_file']
+           'parse_pcomplex_grid', 'parse_ray_file', 'ModeBlock',
+           'parse_mode_blocks']
 
 
 def _decode_fortran_title(raw: bytes) -> str:
@@ -1306,3 +1311,76 @@ def parse_ray_file(filepath: Union[str, Path], *, fan: bool = False,
     newline an engine ends every record with, raises
     :class:`~uacpy.core.exceptions.FileFormatError`."""
     return _ray_file_result(filepath, fan=fan, single_beam=single_beam)
+
+
+class ModeBlock(NamedTuple):
+    """One mode set of a ``.mod``, as :func:`parse_mode_blocks` reads it:
+    ``profile`` (1-based) and ``frequency`` (Hz, its ``freqVec`` entry),
+    the tabulation ``depths`` (m, the profile's ``zTab``), the wavenumbers
+    ``k`` (rad/m, complex) and the shapes ``phi`` ``(n_depths, M)``, as
+    the file holds them (KRAKEN's normalisation kept)."""
+
+    profile: int
+    frequency: float
+    depths: np.ndarray
+    k: np.ndarray
+    phi: np.ndarray
+
+
+def parse_mode_blocks(filepath: Union[str, Path], *,
+                      n_profiles: int) -> Iterator[ModeBlock]:
+    """Every mode set of the first ``n_profiles`` profiles of a binary
+    ``.mod`` in file order — each profile's frequency blocks in turn — read
+    in one pass, a :class:`ModeBlock` each (no half-space record, no media
+    table); a block of ``M = 0`` yields empty ``k`` and ``phi``. The user
+    reads one block as a :class:`~uacpy.core.results.Modes` through
+    :func:`~uacpy.io.read_modes`, which walks the file from its start to
+    find it, so reading every block of a long band that way costs the
+    square of the band.
+
+    The layout is :class:`~uacpy.io.modes_reader._ModFile`'s: per profile
+    five header records, then per frequency a mode-count record, a
+    halfspace record, ``M`` eigenfunction records and the folded eigenvalue
+    records (``KrakenField/ReadModes.f90:19-25``,
+    ``Kraken/kraken.f90:106-117``). The file holds no profile count, and it
+    does not end after its last profile's last block: krakenc writes the
+    eigenvectors of every root its first mesh finds
+    (``Kraken/krakenc.f90:263``; ``REC = iRecProfile + 1 + mode``, ``:720``)
+    and moves its record pointer on by the count its last mesh keeps
+    (``:122``), so a profile whose first mesh held more roots leaves records
+    past its block, which the profiles after it overwrite only as far as
+    they reach. Measured: a two-profile deck over 90 m of the 'sand' preset
+    at 120 Hz, whose first mesh found hundreds of roots, ends its last
+    profile at record 39 of 539. The count is therefore the deck's
+    (``n_profiles``), as ``field.exe`` takes it from its own ``.flp``.
+
+    Raises
+    ------
+    ~uacpy.core.exceptions.MissingFileError
+        No file at ``filepath`` (``.mod`` appended to a path with no
+        suffix).
+    ~uacpy.core.exceptions.FileFormatError
+        A header or a block the file is too short for, or a header that
+        holds no frequency.
+    """
+    filename = str(path_with_default_suffix(filepath, '.mod'))
+    require_model_output(filename, 'parse_mode_blocks')
+    with open(filename, "rb") as fid:
+        mod = _ModFile(fid, filename)
+        hdr = 0
+        for profile in range(1, int(n_profiles) + 1):
+            header = mod.profile_header(hdr)
+            rec = hdr + 5
+            for frequency in header["freqVec"]:
+                M = mod.mode_count(rec)
+                if M:
+                    k = mod.wavenumbers(rec, M)
+                    phi = mod.shapes(rec, np.arange(1, M + 1),
+                                     header["NMat"])
+                else:
+                    k = np.zeros(0, dtype=np.complex64)
+                    phi = np.zeros((header["NMat"], 0), dtype=np.complex64)
+                yield ModeBlock(profile, float(frequency), header["z"], k,
+                                phi)
+                rec = mod.next_block(rec, M)
+            hdr = rec

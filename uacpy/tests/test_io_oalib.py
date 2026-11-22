@@ -1792,6 +1792,31 @@ class TestBroadbandFlagHandlesScalarFrequencies:
         assert buf.getvalue().splitlines()[3][6] == expected
 
 
+class TestAOneEntryBandIsTheDecksFrequency:
+    """A band of one entry gets no ``'B'`` vector, so the KRAKEN and SCOOTER
+    decks state it on their frequency line, ``freq0``, which ReadfreqVec
+    copies into ``freqVec(1)`` when TopOpt(6) is blank
+    (``misc/SourceReceiverPositions.f90:71``). The source's own frequency is
+    not the one the band asks for."""
+
+    @pytest.mark.parametrize('writer', ['write_kraken_env_file',
+                                        'write_scooter_env_file'])
+    def test_the_frequency_line_is_the_band_entry(self, writer, tmp_path):
+        from uacpy.io import oalib_writer
+        env = _top_block_env(
+            surface=BoundaryProperties(acoustic_type='vacuum'))
+        getattr(oalib_writer, writer)(
+            tmp_path / 'd.env', env, Source(depths=25.0, frequencies=150.0),
+            uacpy.Receiver(depths=[50.0], ranges=[1000.0]),
+            frequencies=np.array([200.0]), n_mesh=0, rmax=5000.0,
+            c_low=1400.0, c_high=2000.0)
+        lines = [ln for ln in (tmp_path / 'd.env').read_text().splitlines()
+                 if ln.strip()]
+        assert lines[1].split()[0] == '200.000000'
+        assert lines[3][6] == ' '
+        assert _floats(lines[-1]) == [50.0]
+
+
 class TestAMultiFrequencySourceOnAOneFrequencyDeck:
     """A deck's frequency record holds one value. KRAKEN and SCOOTER decks
     carry a band only through ``frequencies=`` (TopOpt(6) 'B'), so a
@@ -4076,6 +4101,25 @@ class TestARowLawIsWrittenIntoEachWaterRow:
                                      **kw)[1]
         assert 'z_bar = 300 m' in msg and 'up to 0.055' in msg
         assert 'sediment layers and half-spaces' in msg
+
+
+class TestATsMeshCountIsComputedInItsOrder:
+    """``misc/ReadEnvironmentMod.f90:101-105`` sizes a medium on
+    ``INT(thickness / deltaz)`` points, ``deltaz = c / freq0 / 20``, in
+    double precision: 100 m at 2000 m/s and 150 Hz is
+    149.99999999999997 ``deltaz``, so 149 points, where
+    ``20 * 100 * 150 / 2000`` is exactly 150."""
+
+    def test_the_count_is_ats(self):
+        from uacpy.io.oalib_writer import at_mesh_count
+        assert 20.0 * 100.0 * 150.0 / 2000.0 == 150.0
+        assert at_mesh_count(100.0, 2000.0, 150.0) == 149
+        assert at_mesh_count(1.0, 1500.0, 50.0) == 10
+
+    def test_the_floor_is_half_of_ats_count(self):
+        # NG = 74 passes AT's NG < Nneeded / 2 test at Nneeded = 149.
+        from uacpy.io.oalib_writer import at_mesh_floor
+        assert at_mesh_floor([(100.0, 2000.0)], 150.0) == 74
 
 
 class TestAMeshCountSequenceIsOnePerMedium:

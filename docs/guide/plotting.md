@@ -1,6 +1,6 @@
 # Plotting — one convention, one workhorse
 
-> `uacpy.plot` · 80 public plotters · every result and every drawable carrier
+> `uacpy.plot` · 83 public plotters · every result and every drawable carrier
 > renders itself with `.plot()`
 
 There are two halves to the plotting surface. Anything that is a uacpy object
@@ -134,6 +134,7 @@ and forwards the rest of your keywords to the plotter it picked:
 | `Modes` | the depth eigenfunctions ψ(z) | `plot_mode_shapes` |
 | `ReflectionCoefficient` | \|R(θ)\| (and phase in radians with `show_phase=True`; `label=`/`color=`/line keywords overlay several tables, `mark_critical=True` rules a carried critical angle); `value='loss'` draws the decibel loss `-20·log10 \|R\|` instead (`rc.dB`, cut at 120 dB), `value='phase'` the phase (rad) as the line; broadband draws \|R(θ,f)\| as a heatmap, with `angle_on_x=True` to share an angle axis with a narrowband panel, `frequency_unit='Hz'`, `vmin`/`vmax`, `cmap` and `show_colorbar`. A knob of the other branch is refused, not ignored | `plot_reflection_coefficient` |
 | `Covariance` | the CSDM as an image; `cmap`, `vmin`/`vmax` and `show_colorbar` style it | `plot_covariance` |
+| `VectorField` (a particle velocity or an intensity) | by what it holds: a velocity on a (depth, range) section at one frequency or time sample as its arrows at phase 0 over its level, an intensity section as its vectors over its level, a record over `time` at four cells or fewer as stacked traces, anything else as one level panel per part | `plot_vector_field`, `plot_intensity`, `plot_vector_traces` |
 | `Replicas` | one element's \|R\| over the candidate `(depth, range)` or `(depth, x)` grid, range in km and depth in m as `plot_matched_field` draws the surface; `frequency_index=`, `sensor_index=`, `y_index=` (all 0 by default) pick the frequency, element and, on an OASN grid, the y plane the title names; `cmap`, `vmin`/`vmax` and `show_colorbar` style it | `plot_replicas` |
 
 Every plotter in that list is public, so `help(uacpy.plot.plot_rays)` lists
@@ -244,7 +245,10 @@ panel.plot(stacked=True, ax=axes[2],
            title="stacked=True  →  offset traces")
 ```
 
-A field with **three or more** surviving axes has no picture, and says so:
+A field with **three or more** surviving axes has no picture, and says so
+(code `plot.too_many_axes`; a multi-source-depth field with two more axes of
+several values each, drawn as one panel per source depth, is refused with the
+same code):
 
 ```
 ConfigurationError: Field.plot: cannot plot a 3-axis field (coords
@@ -432,9 +436,10 @@ plain:
 All three apply to a `(depth, range)` cross-section only (§2.2). `env=` is
 accepted by every view that has one — `plot_field`, `plot_signal_excess`,
 `plot_detection_probability`, `compare_models`, `plot_field_difference`,
-`plot_source_depth_panels`, `plot_overview`, `animate_field`,
-`plot_time_snapshots`, `plot_matched_field`, `plot_rays` (behind
-`rays.plot()`), and `plot_result`, which forwards it. `source=` /
+`plot_source_depth_panels`, `plot_vector_field`, `plot_intensity`,
+`plot_overview`, `animate_field`, `plot_time_snapshots`,
+`plot_matched_field`, `plot_rays` (behind `rays.plot()`), and `plot_result`,
+which forwards it. `source=` /
 `receiver=` are `plot_field`'s, `plot_signal_excess`'s,
 `plot_detection_probability`'s, `plot_environment`'s (`env.plot()`),
 `compare_models`'s and
@@ -446,6 +451,15 @@ both by default instead, and turns them off with `show_source=False` /
 `show_receivers=False`. Ask for an overlay anywhere else —
 `arrivals.plot(env=env)`, a `(range, time)` heatmap — and you get a
 `ConfigurationError` saying so rather than a silently ignored keyword.
+
+`env=` draws the environment it is given. An engine that cannot read part of
+an environment runs on a collapsed copy of it (a `FallbackWarning` says
+which part), and the field it returns fills that copy: Scooter handed a
+sloping seafloor fills a flat one. To draw the seafloor the engine used, pass
+`env=model.projected_environment(env, source, receiver)`, with the arguments
+of the run; its own `.plot()` shows that environment alone
+([environment §7](environment.md#7-collapse-policy)). Passing the environment
+you described is still the right picture of the question you asked.
 
 ### Drawing the source somewhere other than the origin
 
@@ -644,6 +658,133 @@ function forms (§7).
 
 ---
 
+## 5a. Vector fields: particle velocity, intensity and a vector sensor
+
+A `VectorField` (the particle velocity `Field.particle_velocity` derives,
+its pressure beside it, or the intensity of that velocity;
+[results §6c](results.md#6c-particle-velocity-vector-sensor-output-and-intensity))
+draws itself with three plotters, `vf.plot()` choosing among them by what the
+vector holds: arrows on a (depth, range) section, a level map per part
+otherwise, stacked traces for a record at four cells or fewer. The figures
+below share one section, a 50 Hz tone in the 100 m channel, a quarter
+wavelength between display cells in range and 3 m in depth, each cell on a
+λ/50 stencil; a coarse single-frequency grid draws as noise, since the arrows
+turn by a wavelength's worth of phase between cells.
+
+```python
+def _velocity_section():
+    env, _, _ = shallow_water()
+    source = uacpy.Source(depths=25.0, frequencies=50.0)
+    wavelength = 1490.0 / 50.0                 # at the slowest water speed
+    display = uacpy.Receiver(depths=np.arange(3.0, 98.0, 3.0),
+                             ranges=np.arange(300.0, 2100.0, wavelength / 4))
+    grid = display.with_gradient_stencil(depth_spacing=wavelength / 50,
+                                         range_spacing=wavelength / 50)
+    kraken = Kraken()
+    p = kraken.run(env, source, grid)
+    env_run = kraken.projected_environment(env, source, grid)
+    return p.particle_velocity(env_run, receiver=display), env_run
+```
+
+**Levels.** `style='levels'` draws one `plot_field` panel per part, the
+pressure first: the coordinate axes are shared and the value axis never, so
+the TL runs down and the velocity levels (dB re 1 nm/s) up.
+
+![The pressure and both velocity components](figures/plot_velocity_levels.png)
+
+```python
+vf, env_run = _velocity_section()
+fig, _ = uacpy.plot.plot_vector_field(vf, style='levels', env=env_run)
+```
+
+**Arrows.** A velocity on a section draws as the instantaneous vectors
+`Re(V·exp(iφ))` at `phase_deg=φ` over its level; a sequence of phases draws
+one panel each, on one arrow and colour scale. Over a cycle each cell's arrow
+turns along an ellipse (Fahy, *Sound Intensity*, §3.7.3), so the four
+instants below are not one picture shifted. Arrow length grows as the
+fourth root of the magnitude (`arrow_scale='fourth_root'`), and the depth
+axis runs down, so a `v_z` positive down is drawn down.
+
+![The particle velocity at four instants](figures/plot_velocity_arrows.png)
+
+```python
+near = vf.window(range=(300.0, 900.0))
+fig, _ = uacpy.plot.plot_vector_field(near, phase_deg=(0, 45, 90, 135),
+                                      env=env_run)
+```
+
+**Intensity.** `plot_intensity` draws the active intensity, the mean power
+flow, as arrows over its level, or over the TL of the velocity's pressure
+with `background='tl'`. Handed a velocity it draws `vf.intensity()`; it takes
+`ax=`, so the two views share one figure.
+
+![Active intensity over its level and over TL](figures/plot_intensity_maps.png)
+
+```python
+fig, axes = plt.subplots(1, 2, figsize=(14.0, 4.8), layout='constrained')
+uacpy.plot.plot_intensity(vf, ax=axes[0], env=env_run,
+                          title="background='level' (default)")
+uacpy.plot.plot_intensity(vf, ax=axes[1], background='tl', env=env_run,
+                          title="background='tl'")
+```
+
+**Streamlines over a band.** One frequency's intensity in a waveguide turns
+in loops where the modes interfere. Averaged over a band
+(`intensity(average='band')`, every bin weighing the same) it settles into an
+outward flow, bending down into the seabed near the source, which
+`style='streamlines'` draws as power-flux lines. A band needs a fine bin
+spacing (1 Hz here) and a stencil at λ/50 of its top frequency; the mesh at
+the band's foot then has to hold that stencil, and the `n_mesh` is the one
+the derivation names when the default mesh is too coarse.
+
+![Band-averaged intensity as streamlines](figures/plot_intensity_streamlines.png)
+
+```python
+band = np.arange(100.0, 301.0, 1.0)                    # 1 Hz bins
+source = uacpy.Source(depths=25.0, frequencies=band)
+display = uacpy.Receiver(depths=np.arange(5.0, 96.0, 5.0),
+                         ranges=np.arange(250.0, 6001.0, 250.0))
+h = 1490.0 / band[-1] / 50                             # λ/50 at the top
+grid = display.with_gradient_stencil(depth_spacing=h, range_spacing=h)
+kraken = Kraken(n_mesh=1131)
+H = kraken.run(env, source, grid, RunMode.BROADBAND, frequencies=band)
+env_run = kraken.projected_environment(env, source, grid,
+                                       RunMode.BROADBAND, frequencies=band)
+iv = H.particle_velocity(env_run, receiver=display).intensity(
+    average='band')
+fig, _ = uacpy.plot.plot_intensity(iv, style='streamlines', env=env_run)
+```
+
+**A vector sensor's record.** Synthesised from a source waveform and turned
+to the sensor's axes (`to_sensor_axes`, here at a bearing of 30°), the record
+draws as stacked traces, the pressure first; `show_hodograph=True` adds the
+particle motion in the top, side and front planes. The top view is a line:
+in this axisymmetric geometry the horizontal motion is along the bearing.
+
+![A vector sensor's channels and hodographs](figures/plot_vector_traces.png)
+
+```python
+band = np.arange(100.0, 200.5, 0.5)
+source = uacpy.Source(depths=25.0, frequencies=band)
+sensor = uacpy.Receiver(depths=50.0, ranges=2000.0)
+grid = sensor.with_gradient_stencil(depth_spacing=0.15,
+                                    range_spacing=0.15)
+kraken = Kraken(n_mesh=753)              # the count the derivation names
+H = kraken.run(env, source, grid, RunMode.BROADBAND, frequencies=band)
+env_run = kraken.projected_environment(env, source, grid,
+                                       RunMode.BROADBAND, frequencies=band)
+vs = H.particle_velocity(env_run, receiver=sensor)
+_, chirp = lfm_chirp(110.0, 190.0, 0.08, sample_rate=2000.0)
+traces = vs.synthesize_time_series(
+    source_waveform=chirp * np.hanning(chirp.size), sample_rate=2000.0)
+xyz = traces.to_sensor_axes(bearing_deg=30.0)
+fig, _ = uacpy.plot.plot_vector_traces(xyz.window(time=(1.30, 1.55)),
+                                       show_hodograph=True,
+                                       figsize=(14.0, 7.0))
+```
+
+---
+
 ## 6. Free plotters: arrays in, no object
 
 Most DSP, comms and noise routines return small named results that plot
@@ -724,7 +865,7 @@ detection probability and the ROC.
 
 ## 7. Reference — every public plotter
 
-All 80 plotters in `uacpy.plot.__all__`, plus the two coastline calls they
+All 83 plotters in `uacpy.plot.__all__`, plus the two coastline calls they
 draw land with — `__all__` holds plotters and nothing else, so
 `from uacpy.plot import *` binds no submodule name such as `signal` or
 `noise`. **ax** marks a single-axes plotter you can
@@ -745,6 +886,9 @@ existing figure) and the three `draw_*` overlays; every entry takes
 | `plot_impulse_response(field, ax=None, *, title=None, figsize=(8, 4))` | ✓ | an impulse response `h(t)` (1/s) at one receiver cell, as `H.to_time_trace(depth=…, range=…, sample_rate=fs)` returns it (an `H(f)` is refused); `field.plot_impulse_response()` is the object form |
 | `plot_field(field, ax=None, …)` | ✓ | the workhorse — §2 |
 | `plot_source_depth_panels(field, *, env=None, ncols=None, title=None, figsize=None, fig=None, **kwargs)` | — | what `field.plot()` draws for a field over `source_depth` (a multi-depth run): one `plot_field` panel per source depth, titled by its depth, the source marked on each (depth, range) panel; `ncols` panels per row (up to 3 unset); `fig=` draws the grid into a subfigure; `**kwargs` go to `plot_field` for every panel |
+| `plot_vector_field(vf, ax=None, *, style=None, phase_deg=0.0, arrow_scale='fourth_root', dynamic_range_dB=20.0, env=None, title=None, figsize=None)` | — | what `vf.plot()` draws of a `VectorField` that is no intensity section and no record of traces, so the two calls draw one picture. `style=None` chooses the view by what `vf` holds: the arrows at phase 0 of a velocity on a (depth, range) section of several depths and ranges (its length-1 axes aside: one frequency, `vf.at(frequency=…)`, or one time sample, `vf.at(time=…)`; cylindrical frame, linear components), the levels of any other vector, a single receiver depth or range included; `'levels'` or `'arrows'` forces one, `'arrows'` refused where it cannot be drawn. Levels: one `plot_field` panel per part (the pressure, then the components), side by side, the coordinate axes shared and the value axis never (a loss runs down, a level up), each titled by what it holds (`Radial particle velocity`); `ax=` takes one Axes per part. Arrows: the vectors `Re(V·exp(iφ))` at `phase_deg=φ` over the level of the amplitude (dB re 1 nm/s); a sequence of phases draws a panel each on one arrow and colour scale, `(0, 45, …, 315)` Fahy's eight snapshots (*Sound Intensity*, Fig. 3.11); a time sample takes no phase; at most 25 arrows per axis, none closer than 0.3 in, the lattice inset half a pitch so no arrow is cut by the frame and none drawn below the `env=` seafloor; the longest arrow is 0.9 of the arrow spacing on the page; each points along the vector in the drawn coordinates (depth down, so `v_z` positive down is drawn down); length ∝ \|v\|^¼ (`'fourth_root'`), ^½ (`'sqrt'`), `'linear'`, or `'dB'`, linear in level over `dynamic_range_dB` below the longest; the scale and the longest arrow named in the colorbar. A keyword the view drawn does not read is refused at any value but its default, the refusal naming what reads it; `env=` draws the seabed; a new figure is 3.5 in a panel across (10 at least, one more for the colour scale) and 4 in a row unless `figsize=` is given (15 × 8 for eight phases) |
+| `plot_intensity(iv, ax=None, *, style='arrows', arrow_scale='fourth_root', dynamic_range_dB=20.0, background='level', env=None, title=None, figsize=(8, 5))` | ✓ | what `iv.plot()` draws of an active or reactive intensity `VectorField` on a (depth, range) section (a velocity with its pressure is drawn as `vf.intensity()`): its vectors, arrows as in `plot_vector_field`, or `style='streamlines'`, the power-flux streamlines (Fahy, *Sound Intensity*, Figs 4.13-4.16 and 10.15), over `background='level'` (dB re 1 pW/m²), `'tl'` (the TL of a velocity's pressure part; an intensity, holding none, is refused, `vector.no_pressure`) or `None` (the arrow scale in a legend); a band average (`vf.intensity(average='band')`) reads better than one frequency |
+| `plot_vector_traces(vf, ax=None, *, show_hodograph=False, impedance=None, title=None, figsize=(10, 6))` | — | what `vf.plot()` draws of a `VectorField` over `time` at four cells or fewer: every part stacked on one time axis, the pressure first (one line per cell, a legend for several); `show_hodograph=True` adds the particle motion over the record, three views in the sensor frame — top (x across, y down), side (x across, z down), front (y across, z down), the layout of Akal & Berkson, *Ocean Seismo-Acoustics*, p.630, Fig. 2 — and the radial–vertical side view in the cylindrical frame, on one scale at equal aspect; `impedance=ρc` (Pa·s/m) draws the velocity channels in Pa on the pressure's scale; `ax=` takes one Axes per part, then per view; `env=` is refused |
 | `compare(fields, labels=None, ax=None, *, value=None)` | ✓ | overlay several 1-D sliced fields on one axes; `fields` is a list or a `{label: field}` dict, as for `compare_models` and `uacpy.metrics.field_statistics`, and all three drop `None` entries (a model that did not run); each cut is `plot_field`'s line view (a one-sample cut's marker, a time trace's envelope views, a signal-excess cut's SE = 0 dB line, drawn once; the detected ranges are shaded for one cut only); untitled, it is captioned with the coordinate its cuts share (`Depth = 49 m` for `at(depth=50.0)` on a 49 m grid row), as `plot_field` captions one cut |
 | `compare_models(fields, labels=None, *, env=None, seabed=None, ncols=None, contours=None, fig=None, **mpl_kw)` | — | side-by-side heatmap grid, one shared colourbar; `seabed='line'` draws each panel's seafloor as a line, as `plot_field` does; every field must be 2-D once its length-1 axes drop (1-D cuts go to `compare`); `fig=` draws into a `Figure`/`SubFigure` you lay out, `**mpl_kw` reaches every panel's `pcolormesh` |
 | `plot_field_difference(difference, ax=None, *, env=None, vmax=None, cmap=None)` | ✓ | the difference map `d = uacpy.metrics.tl_difference(field, reference)` (`field - reference` in dB; `d.plot()` is the same picture) on a diverging map (`RdBu_r` unless `cmap=` is given), symmetric about zero; positive where `field` reads higher (more loss for TL). The window is `[-vmax, +vmax]`, by default the data's span ±max\|Δ\| — the window `plot_field(d)` and `compare_models` give it too; `vmin=` is refused, as on `plot_signal_excess`; a cell with no difference (no energy, or no number, in either field: NaN) is drawn in the no-energy grey, not the neutral colour of agreement |

@@ -1225,6 +1225,52 @@ Neither is a bug, and neither is the model being unhelpful. They are two
 different approximations of the same ocean, and the warnings tell you which
 parts of your description survived into each.
 
+### The environment a run used: `projected_environment`
+
+The panels above are built by hand to show the reductions. The model builds
+the same copy for every run, and a result does not keep it, so every model
+also returns it on request: `model.projected_environment(env, source,
+receiver, run_mode=None, *, frequencies=None, ...)` takes exactly the
+arguments of `run()`, runs the same projection with the same
+`FallbackWarning`s, launches nothing, and returns the environment the engine
+would run on for that call. When nothing is collapsed it is a copy of `env`
+with the same content, never `env` itself, so editing it never reaches
+yours.
+
+```python
+from uacpy.models import Scooter
+
+model = Scooter()
+env_run = model.projected_environment(env, source, receiver)  # flat at 380 m
+env_run.plot()                                 # the water Scooter solves
+tl = model.run(env, source, receiver)
+tl.plot(env=env_run)                           # the TL over that seafloor
+tl.plot(env=env)                               # the same TL over the slope asked for
+```
+
+Read it beside a result wherever the engine's own view of the water matters:
+
+- **A plot.** `tl.plot(env=env_run)` draws the flat seafloor Scooter's
+  field fills; `tl.plot(env=env)` draws the slope you described over that
+  field, whose water runs on below the slope (`seabed='line'` shows it). Both
+  are honest; they answer different questions.
+- **A quantity derived from the field.** `Field.particle_velocity` reads the
+  seafloor, the boundaries between the seabed's media and their densities
+  from the environment it is given; on the original environment it would
+  take its one-sided differences and its seabed density where the engine's
+  field is still water ([results §6c](results.md#6c-particle-velocity-vector-sensor-output-and-intensity)).
+
+The projection can depend on the call, which is why the method takes all of
+it: Kraken's `RunMode.MODES` reduces a range-dependent environment to one
+profile where its field modes keep the segments. Three cases differ from the
+copy the engine finally reads. On Bellhop's default BOUNCE route the layered
+seabed is kept as given, since BOUNCE tabulates it in its place, and the
+reductions of that table (one column of a range-dependent seabed) are made
+and reported later in the run; `Bellhop.run_with_bounce` has no preview here.
+Kraken's range segments and RAM's profile updates step the range dependence
+this environment keeps, so near a step the seafloor the engine used can
+differ from it by up to one segment.
+
 ### Why the design exists
 
 **You can hand the same `Environment` to every model.** That is the whole

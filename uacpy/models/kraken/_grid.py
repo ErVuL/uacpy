@@ -14,7 +14,7 @@ from uacpy.core.constants import DEFAULT_SOUND_SPEED
 from uacpy.core.exceptions import (ConfigurationError, FallbackWarning,
                                    NumericsWarning)
 from uacpy.io.oalib_writer import (
-    plan_multi_profile_media, at_mesh_floor, at_env_media,
+    plan_multi_profile_media, at_mesh_count, at_mesh_floor, at_env_media,
     reject_coarse_at_mesh, deck_depth, SOURCE_TYPE_CODE as _SOURCE_TYPE_CODE,
 )
 from uacpy.models.kraken._settings import KrakenLaunch
@@ -346,12 +346,15 @@ def resolve_rmax(receiver, *, pinned_rmax) -> Tuple[float, str]:
 
 
 def resolve_modes_launch(env, source, receiver, *, tabulation_depths,
-                         backend, collapse, leaky_modes, log, pinned_c_high,
-                         pinned_c_low, pinned_n_mesh, pinned_rmax):
+                         check_depths, backend, collapse, leaky_modes, log,
+                         pinned_c_high, pinned_c_low, pinned_n_mesh,
+                         pinned_rmax):
     """The one launch of a MODES run, or of a single-frequency mode
     count: the modes deck tabulating the modes at ``tabulation_depths``,
-    with ``RMax`` from ``receiver.ranges`` (100 km with no receiver).
-    Returns ``(launch, c_low_origin, c_high_origin, rmax_origin)``."""
+    which hold the lost-mode check's ``check_depths`` (``None`` when no
+    check runs), with ``RMax`` from ``receiver.ranges`` (100 km with no
+    receiver). Returns ``(launch, c_low_origin, c_high_origin,
+    rmax_origin)``."""
     # A pinned n_mesh is checked at the deck's freq0, which is where AT
     # applies its own floor: misc/ReadEnvironmentMod.f90:103-112 sizes
     # Nneeded from freq0 alone, during the environment read, and
@@ -380,6 +383,7 @@ def resolve_modes_launch(env, source, receiver, *, tabulation_depths,
         rmax=rmax,
         n_mesh=n_mesh,
         field_option=None,
+        check_depths=check_depths,
     )
     return launch, c_low_origin, c_high_origin, rmax_origin
 
@@ -475,7 +479,8 @@ def band_n_mesh(env, *, deck_frequency, lowest_frequency
 
     AT sizes each medium once, at the deck's frequency line ``freq0``:
     ``Nneeded = MAX( INT( thickness / ( c / freq0 / 20 ) ), 10 )``
-    (``misc/ReadEnvironmentMod.f90:101-108``), and solves every frequency of
+    (``misc/ReadEnvironmentMod.f90:101-108``, :func:`~uacpy.io.oalib_writer.
+    at_mesh_count`), and solves every frequency of
     the band on ``INT( NG * NV * freq / freq0 )`` points
     (``Kraken/kraken.f90:75``, ``Kraken/krakenc.f90:77``), so a frequency
     below ``freq0`` gets fewer points than the 10 the reader requires. A
@@ -490,8 +495,7 @@ def band_n_mesh(env, *, deck_frequency, lowest_frequency
     while int(count * lowest / freq0) < _AT_MESH_MIN_POINTS:
         count += 1
     counts = tuple(
-        count if count > max(int(20.0 * thickness * freq0 / c),
-                             _AT_MESH_MIN_POINTS) else 0
+        count if count > at_mesh_count(thickness, c, freq0) else 0
         for thickness, c in at_env_media(env))
     return counts if any(counts) else 0
 

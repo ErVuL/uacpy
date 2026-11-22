@@ -85,11 +85,16 @@ with closed forms and the published benchmarks, and where it falls short.
 
 ### Working with what comes back
 - **[Results](guide/results.md)** — `Field`, `Rays`, `Modes` and friends; how
-  `Field.kind` / `.unit` / `.data.dtype` describe one container, and how `.at` /
-  `.isel` / `.max` slice an axis into `.pinned`.
+  `Field.kind` / `.unit` / `.data.dtype` describe one container, how `.at` /
+  `.isel` / `.max` slice an axis into `.pinned`, and the particle velocity,
+  vector-sensor output and intensity a `VectorField` holds.
 - **[Broadband products](theory/broadband_products.md)** — why `truncate_response`,
   `sound_exposure_level`, `broadband_loss` and the arrival transforms are defined as they are: the
   literature and the measured tables behind their rules.
+- **[Particle velocity and intensity](theory/particle_velocity_and_intensity.md)** —
+  Euler's equation in uacpy's time convention, the complex intensity, the
+  level references, and the error budget of the finite differences and of each
+  engine's interpolation behind `Field.particle_velocity`'s warnings.
 - **[Plotting](guide/plotting.md)** — the `.plot()` convention, `plot_field`'s
   three render branches, overlays and composition.
 

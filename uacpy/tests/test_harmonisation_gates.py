@@ -160,7 +160,7 @@ def test_a_carrier_word_names_its_carrier():
 #: a quantity.
 _CAPS = frozenset({'max_points', 'max_order', 'max_distance_km', 'max_days',
                    'min_gap', 'max_depths', 'max_deg', 'min_deg',
-                   'max_miss', 'max_launches'})
+                   'max_miss', 'max_launches', 'max_output_ranges'})
 
 
 def _prefix_bounds():

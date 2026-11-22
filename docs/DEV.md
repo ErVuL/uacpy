@@ -26,6 +26,7 @@ plumbing, start here; the table below says which section to read.
 | Collapse methods and defaults | `uacpy/models/_projection.py` (§2.6) |
 | Carriers (`Environment`, `Source`, ...) | `uacpy/core/` (§5) |
 | Results (`Field`, `Arrivals`, ...) | `uacpy/core/results/` (§5) |
+| Particle velocity, vector sensors, intensity | the derivation `Field.particle_velocity` in `uacpy/core/results/_velocity_derivation.py`, its array form and the intensity products in `uacpy/core/acoustics/velocity.py`, `VectorField` in `uacpy/core/results/vector.py`, the stencil `Receiver.with_gradient_stencil` in `uacpy/core/receiver.py`, the engine limits `EngineSettings._derivative_limits` (§2.3), the plotters in `uacpy/visualization/plots/vectors.py` (the vector-sensor traces and hodographs in `vector_traces.py`); the physics in `docs/theory/particle_velocity_and_intensity.md` |
 | Save / load / xarray / NetCDF | the export protocol, `uacpy/core/_export.py` (§5.1) |
 | A file format | `uacpy/io/` (§4) |
 | Plotters | `uacpy/visualization/plots/`; each drawable class names its plotter in `_plotter` (§7) |
@@ -46,7 +47,7 @@ plumbing, start here; the table below says which section to read.
 
 ```
 uacpy/
-├── docs/                    Guide pages (guide/, models/), figure_scripts/,
+├── docs/                    Guide pages (guide/, models/, theory/), figure_scripts/,
 │                            doc checkers (check_links.py, check_structure.py),
 │                            generate_tables.py, generate_model_figures.py,
 │                            this file
@@ -110,7 +111,18 @@ engine has only the modules it needs:
 Kraken's `_model.py` holds more than the table says: its band orchestration
 (sub-band and per-bin launches, the failed-bin recovery, the stacking by
 frequency) and the `field.exe` launch resolution sit in the class beside its
-hooks.
+hooks. Kraken also has `_mode_check.py`, the lost-mode check of a krakenc
+solve (the zero counts and the mode count of Jensen et al. §5.8): stage 3
+adds its depth grid to the modes deck's tabulation
+(`KrakenLaunch.check_depths`) — except on a coupled deck, whose coupling
+integrals are formed on the tabulation, so it keeps its own (an empty
+`check_depths`); stage 4 reads every mode set of the `.mod` after each solve
+(`io._parsers.parse_mode_blocks`, over the deck's profile count), and reads
+the zero counts of a profile only where its tabulation resolves the shapes;
+stage 5 warns of each solve that lost modes, takes the grid out of a
+`MODES` result and notes in `run_settings.notes` what the check read in
+part or not at all. The check never stops a run: whatever it cannot read
+or interpret it leaves out, with a note.
 
 OASES differs: `oases/_base.py` holds the abstract `OASES` base, and each
 program is one public module (`oast.py`, `oasn.py`, `oasp.py`, `oasr.py`,
@@ -125,7 +137,11 @@ helpers in `_programs.py`, `_sampling.py` and `_mean_field.py`.
 `run`, the run keywords a mode does not read, the carrier and geometry
 checks, the TIME_SERIES pulse pair), `_band.py` (the frequency grid and the
 time request of a BROADBAND / TIME_SERIES run), `_window.py` (the
-Acoustics-Toolbox phase-speed window), `_budget.py` (the memory a run will
+Acoustics-Toolbox phase-speed window, and what a window leaves out: the
+notices of every engine with a `c_low` / `c_high`, among them the floor
+notice `c_low_floor_notice` that Kraken, Scooter, SPARC and the OASES
+programs give on a field run whose `c_low` is above the propagation floor of
+its source and receivers), `_budget.py` (the memory a run will
 hold), `_workspace.py` (`FileManager`, §6.1, and the per-depth scratch
 redirect), `_launch.py` (§6.4),
 `_stacking.py` (the source-depth loop), `_status.py` (`engine_status`, the
@@ -160,11 +176,12 @@ engine takes exactly these parameters; a keyword a run mode does not read is
 refused or warned about by the base, not silently dropped. The one sanctioned
 extension is the keyword-only `c_low`/`c_high`/`rmax` of
 `Bellhop.run_with_bounce` — a *different method*, which tabulates the BOUNCE
-reflection table a single call consumes. It has no preview: `run_settings` /
-`validate_inputs` take none of the three knobs, so a call that pins them, or
-forces BOUNCE on a bottom that is not layered, states its BOUNCE settings only
-in `result.run_settings.engine.bounce` after it runs (the method's docstring
-and docs/models/bellhop.md §3 say so).
+reflection table a single call consumes. It has no preview: `run_settings`,
+`validate_inputs` and `projected_environment` take none of the three knobs,
+so a call that pins them, or forces BOUNCE on a bottom that is not layered or
+on `Bellhop(auto_bounce=False)`, states its BOUNCE settings only in
+`result.run_settings.engine.bounce` after it runs (the method's docstring and
+docs/models/bellhop.md §3 say so).
 
 Model configuration is the **constructor's knobs** — `RAM(dr=2.0, dz=0.5)`,
 `Bellhop(beam_type='B', n_beams=500)` — each stored as an attribute of the
@@ -237,17 +254,26 @@ code (a hook added, removed or newly overridden fails it).
 | **`_to_result`** | 5 | abstract | every engine |
 
 The four **bold** hooks are abstract: an engine class that lacks one cannot be
-instantiated. Stages 1-3 never launch anything, so two public methods stop
-there: `run_settings()` returns the `RunSettings` a `run()` with the same
-arguments would use (and emits the warnings `run()` emits before launching;
-what only writing the deck or running the engine finds — an absorption law's
-validity notice given while a deck writer evaluates it, a refusal a writer
-raises on its own inputs outside the OASES programs' stage-3 checks, the fold
-of a TIME_SERIES record — comes from `run()` alone), and `validate_inputs()`
-runs the same refusals and gives none of the stage-3 notices (the resolved
-settings', the band's); the warnings of stages 1-2 — an environment collapsed
-to what the engine can run, a geometry warning — fire as in `run()`. A
-refusal of stages 1-3 therefore reads the same from all three entry points.
+instantiated. Stages 1-3 never launch anything, so three public methods stop
+before launching: `run_settings()` returns the `RunSettings` a `run()` with
+the same arguments would use (and emits the warnings `run()` emits before
+launching; what only writing the deck or running the engine finds — an
+absorption law's validity notice given while a deck writer evaluates it, a
+refusal a writer raises on its own inputs outside the OASES programs' stage-3
+checks, the fold of a TIME_SERIES record — comes from `run()` alone),
+`validate_inputs()` runs the same refusals and gives none of the stage-3
+notices (the resolved settings', the band's), and `projected_environment()`
+stops after stage 2 and returns the environment the engine runs on — the
+caller's after `_normalise_env` and `_project_environment`, a copy with the
+same content when nothing is collapsed — for a TL map drawn over it or a
+quantity derived from the field to read. The warnings of stages 1-2 — an
+environment collapsed to what the engine can run, a geometry warning — fire
+from all three as in `run()`, except stage 1's lossless-water notice, which
+says how the run will go and so comes from `run()` and `run_settings()`
+alone. A refusal of stages 1-3 therefore reads the same from `run()`,
+`run_settings()` and `validate_inputs()`, and one of stages 1-2 from
+`projected_environment()` too. It is a method of the base, not a hook: no
+engine overrides it, so the table above leaves it out.
 
 An engine that another engine runs first (BOUNCE for Bellhop's seabed, the
 OASES mean field for OASS / OASSP) is reached through the producer's
@@ -308,6 +334,69 @@ an explicit knob. Two kinds of value are not pinned:
 
 `EngineSettings.to_dataframe()` tabulates the per-launch records of an engine
 that has them.
+
+A record also says what limits a derivative of the field its run produced,
+for `Field.particle_velocity`, through two private hooks of `EngineSettings`
+(`core/run_settings.py`) that an engine's record overrides in its own
+`_settings.py`:
+
+- `_derivative_limits(env, depths, ranges, frequencies)` returns a
+  `_DerivativeLimits` record, built on demand and never saved, or `None`
+  (the base): the field is the engine's own value at every labelled
+  position (OASES, SPARC, Bounce). Its fields:
+  - `interpolation`, one `(axis, lower, upper, cell_sizes, knob)` per
+    interval the engine interpolated the complex field across linearly, one
+    cell size per frequency passed (0 where that frequency's deck has no
+    such interval, `inf` for a medium the binary meshed on no point) and
+    the knob a remedy names;
+  - `resampled`, `axis -> (steps, how)`: along that axis the engine
+    computed the field at the whole multiples of `steps[i]` at the `i`-th
+    frequency and resampled it between them in a way no bound covers, `how`
+    saying how; a stencil on those positions (within `_ON_SAMPLE`, a
+    millionth of a step, defined beside the record) reads the engine's own
+    samples, any other is flagged with no figure, and an axis listed here
+    has no `interpolation` interval;
+  - `position_error`, `axis -> (δ_max, cause)`: the field computed up to
+    `δ_max` short of its labels, never past them;
+  - `delay_precision`: the unit roundoff of stored delays the field was
+    synthesised from, or `None`;
+  - `unreliable`, `axis -> why`: along that axis the engine's field holds a
+    structure of its own construction, so the velocity component along it
+    is unreliable whatever the stencil; the derivation warns once per call
+    (`NumericsWarning`, no cell count) with the sentence `why`, which
+    states the reason, the measured figure and what to use instead.
+- `_derivative_remedy(limit, axis, knob, need, *, frequency, cell=None,
+  unmeshed=None, frequencies=None)` returns the clause, in the engine's own
+  knobs, that the derivation appends to its statement of what meets the
+  target (`limit` is `'interpolation'`, `'resampled'`, `'position'` or
+  `'precision'`); the base returns `''`. For `'interpolation'` it is given
+  the field's bins, so a mesh scaled with frequency names the value to pass
+  (`_mesh_count_meeting` in `core/run_settings.py`).
+
+Four records override them: `KrakenSettings` and `ScooterSettings` (the
+depth mesh per medium and per bin, from the resolved `n_mesh`; Kraken's
+first, coarsest mesh, which the eigenvectors come from; the remedy names
+`n_mesh`), `RamSettings` (`dz` × `depth_decimation` in depth on every
+backend; mpiramS's position error, replayed from the recorded
+`receiver_ranges`; a Collins backend's range axis `resampled` on its
+written lattice `dr × ndr`, whose remedy leads with `backend='mpirams'` and
+offers `RAM(dr=h)` with the receivers on multiples of `h` while that fits
+the run's cap on written ranges, the knob `max_output_ranges` read from
+`knobs`, and past it the `RAM(dr=h, max_output_ranges=N)` whose `N` holds
+every spacing) and `BellhopSettings` (on every run the depth
+axis `unreliable`: the beams interpolate the field across the ray fan, so
+`v_z` reads an interpolant, and the sentence names Kraken, Scooter or OASP
+for it; the delay precision of a `BROADBAND` field built from arrivals,
+whose remedy names `COHERENT_TL`).
+`env` is the environment the engine ran on; a record that cannot be read
+against it raises `velocity.environment_mismatch`, and a frequency its run
+did not solve `velocity.frequency_mismatch`. The derivation
+(`core/results/_velocity_derivation.py`) calls both on
+`field.run_settings.engine` by duck typing, so `core.results` imports
+nothing from `models` (§12), and it names no engine, backend or knob itself
+(`test_the_velocity_derivation_names_no_engine_backend_or_knob`). The
+methods save nothing; what they read is the record's own fields,
+`RamSettings.receiver_ranges` (the ranges the run was given) among them.
 
 ### 2.4 RunMode enum
 
@@ -541,7 +630,13 @@ it is skipped.
    `_DOCUMENTED_METADATA` in `uacpy/core/results/_base.py`
    (`test_metadata_keys_are_all_documented`; a row nothing writes fails
    `test_documented_metadata_has_no_dead_rows`).
-9. **The tests.** Add a test file under `uacpy/tests/` with the marker that
+9. **Particle velocity.** Nothing: `Field.particle_velocity` derives it from
+   any complex pressure field the engine returns, held to the stencil's own
+   error. To have the derivation also check what the engine's own grid
+   limits, override `_derivative_limits` and `_derivative_remedy` in the
+   engine's `<Engine>Settings` (`_settings.py`, §2.3); the core names no
+   engine (`test_the_velocity_derivation_names_no_engine_backend_or_knob`).
+10. **The tests.** Add a test file under `uacpy/tests/` with the marker that
    fits (`slow`, `requires_binary`, `requires_oases`, §8). Name it for the
    subject it pins, never for a session, a date or a kind of code
    (`tests/test_architecture.py` gates test file names).
@@ -662,8 +757,15 @@ These are the physics-agnostic primitives every model consumes:
   holds their `FrozenRecord` base.
 - `results/` — `Result` base (`_base.py`) + `Field`, `Arrivals`, `Rays`, `Modes`,
   `GreensFunction`, `Covariance`, `Replicas`, `ReflectionCoefficient`, plus
-  `ResultStack` (sparse results over a coordinate) and `_superposition.py`
-  (the field of several sources). Defines `PhaseReference` enum (`'travelling_wave'` /
+  `ResultStack` (sparse results over a coordinate), `_superposition.py`
+  (the field of several sources), `VectorField` (`vector.py`: the components
+  of a particle velocity or an intensity, one `Field` each on one grid, with
+  the pressure beside a velocity; extraction passed through to every part,
+  sensor axes, intensity, export) and `_velocity_derivation.py` (the
+  derivation behind `Field.particle_velocity`: the media and densities of
+  each cell from the environment, the stencil of
+  `core/acoustics/velocity.py`'s labelled twin, and the checks, the engine
+  ones read from `EngineSettings._derivative_limits`, §2.3). Defines `PhaseReference` enum (`'travelling_wave'` /
   `'time_domain_native'`). `results/metrics.py` holds the cross-model TL
   agreement helpers over `(field, reference)`, two `Field`s on one
   depth/range grid or two plain dB arrays: `tl_rmse`, `tl_max_error`,
@@ -722,7 +824,10 @@ These are the physics-agnostic primitives every model consumes:
   alias period), `modal.py` (mode shapes at depths, modal sum),
   `arrays.py` (free-field line-array physics), `attenuation.py` (seawater
   volume attenuation formulas), `ray_geometry.py` (how close a ray polyline
-  comes to a point) and `weighting.py` (frequency weighting of a level). Every
+  comes to a point), `velocity.py` (the particle velocity of a complex
+  pressure grid by finite differences that never span two media, and the
+  complex and instantaneous intensity) and `weighting.py` (frequency
+  weighting of a level). Every
   public name is re-exported from the package (and by the root
   `uacpy/acoustics.py` module), so callers write
   `uacpy.acoustics.sound_speed_mackenzie` and never name a sub-module. Two
@@ -898,7 +1003,9 @@ helpers in `core/_repr.py` rather than by hand:
 - A `Field` names what its values are and their unit: its kind, or the
   name an export gives that kind's numbers in that unit where the kind does
   not say it (`Quantity.export_names`) — `pressure Pa`, and
-  `transmission loss dB` for a pressure field in dB.
+  `transmission loss dB` for a pressure field in dB. A `VectorField` reads
+  that and the rest of the line (band, axes, pinned coordinates, ...) off
+  its parts through `Field._repr_bits`, so the two say them alike.
 - A model or a configured tool shows only the constructor arguments that
   differ from their defaults (`Bellhop(beam_type='B')`); a record leaves
   out a field that is `None` or at its default. A `backend=` left `None`
@@ -970,6 +1077,27 @@ by construction. **Never pass both** — the skip walk starts from the frame
 `stacklevel` already selected, and the two compose into a frame further out
 than either intends. A bare `warnings.warn(msg)` blames this package.
 `tests/test_warning_attribution.py` gates all three rules.
+
+A caller that runs one computation several times and must say each notice
+once collects the notices instead of catching them: a
+`warnings.catch_warnings` window edits the process-global filter list, so
+while held it would collect every thread's warnings, and leaving it resets
+every module's once-per-location record. The time-series synthesis has that
+seam. `Field._synthesized(..., notices=)` takes a list, and every warning of
+the synthesis (band edges, unsolved and no-mode bins, record placement, range
+span) is appended to it as a `(category, message)` pair instead of warned;
+with none, `Field.synthesize_time_series` warns each itself. `VectorField` synthesises each part
+with its own list and warns through `_say_once` (`core/results/vector.py`):
+a notice every part gave, or the lead part alone (whose placement checks
+speak for the shared record), is said once in the vector's name, and one
+only some parts gave names them; each keeps its class and `USER_FRAME_SKIP`.
+The extraction has the same seam: `Field._at(kwargs, who, notices)` and
+`Field._eval(kwargs, who, notices)` take a list for their label and
+sampling warnings, and `VectorField.at` / `.eval` call them through
+`_each_said_once`, naming `VectorField.<call>`.
+`_say_once` is one of the documented warning forwarders that
+`test_architecture.py` lets pass a category held in a variable
+(`_WARNING_FORWARDERS`).
 
 ### 6.3 Stack limit for the binaries — `uacpy/models/_launch.py`
 
@@ -1999,7 +2127,9 @@ and take the change of default as its own decision.
    function in the `visualization/plots/` module of its subject,
    `_plot_<name>(result, ax=None, *, figsize=..., title=None)` returning
    `(fig, ax)`, imported into `plots/__init__.py`. A type whose view depends
-   on what it holds picks it in `_plotter_name()`, as `Field` does by kind.
+   on what it holds picks it in `_plotter_name()`, as `Field` does by kind
+   and `VectorField` by its axes and quantity, whose `_draws_env` is then a
+   property of the view picked.
 4. Add a maker to `MAKERS` in `tests/test_export_protocol.py`. Nothing fails
    if this step is skipped: the round-trip test covers only the classes that
    table names.

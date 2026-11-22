@@ -37,8 +37,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Mapping
+from typing import Mapping, Optional, Tuple
 
+import numpy as np
+
+from uacpy.core.constants import NO_ENERGY_DB
 from uacpy.core.exceptions import ConfigurationError
 
 
@@ -48,12 +51,20 @@ class Quantity:
 
     ``units`` maps a unit symbol to the axis / colorbar label for that
     pairing. A quantity with a single entry has no representational choice —
-    reverberation is always a loss in dB — while ``pressure`` carries two,
-    because ``-20·log10|p|`` is the same field written differently.
+    reverberation is always a loss in dB — while ``pressure`` carries three:
+    Pa, dB, because ``-20·log10|p|`` is the same field written differently,
+    and Pa·s, a received spectrum.
     ``long_names`` maps the same symbols to the plain name an export writes
     as the CF ``long_name`` attribute, and ``export_names`` to the variable
     name an export gives the numbers in that unit where :attr:`name` would
     not say what they are (:meth:`export_name`).
+
+    ``level`` is ``(reference, factor)`` for a quantity whose dB view is a
+    level of its linear unit, ``factor·log10(|x| / reference)``
+    (:func:`level_dB`): ``(1e-9, 20.0)`` for a particle velocity, dB re
+    1 nm/s, and ``(1e-12, 10.0)`` for an intensity, dB re 1 pW/m². ``None``
+    for every other quantity, pressure included, whose complex data's dB
+    view stays the transmission loss ``-20·log10|p|``.
 
     Labels are domain vocabulary, so they live here. The **colormap** does
     not: that is a rendering choice and belongs to
@@ -64,6 +75,7 @@ class Quantity:
     units: Mapping[str, str]
     long_names: Mapping[str, str] = field(default_factory=dict)
     export_names: Mapping[str, str] = field(default_factory=dict)
+    level: Optional[Tuple[float, float]] = None
 
     def export_name(self, unit: str) -> str:
         """The variable name an export gives this quantity in ``unit``:
@@ -71,12 +83,77 @@ class Quantity:
         return self.export_names.get(unit, self.name)
 
 
+#: The components a vector quantity is registered for, in the order each
+#: tuple of its kinds runs, with the word its labels open on. ``vertical``
+#: and ``z`` are positive DOWN, as depth is, and the label says so; ``x``
+#: and ``y`` are the horizontal axes of a sensor frame.
+_COMPONENT_WORDS: Mapping[str, str] = MappingProxyType({
+    'radial': 'Radial', 'vertical': 'Vertical (down)',
+    'x': 'x', 'y': 'y', 'z': 'z (down)',
+})
+
+
+def _component_quantities(family: str, name: str, level_name: str,
+                          unit: str, reference_unit: str,
+                          level: Tuple[float, float]) -> Tuple[Quantity, ...]:
+    """One :class:`Quantity` per vector component of ``family``, kind
+    ``f'{family}_{component}'``: linear in ``unit``, labelled ``name``, and
+    in dB its ``level_name`` re 1 ``reference_unit`` (``level``, as
+    :class:`Quantity` reads it). Each long name is its label without the
+    unit, opening in lower case like every other CF ``long_name`` of the
+    registry (``'acoustic pressure'``); a title capitalises it."""
+    def lower(text):
+        return text[:1].lower() + text[1:]
+
+    quantities = []
+    for component, word in _COMPONENT_WORDS.items():
+        linear, in_dB = f'{word} {name}', f'{word} {level_name}'
+        quantities.append(Quantity(
+            f'{family}_{component}',
+            {unit: f'{linear} ({unit})',
+             'dB': f'{in_dB} (dB re 1 {reference_unit})'},
+            {unit: lower(linear), 'dB': lower(in_dB)}, level=level))
+    return tuple(quantities)
+
+
+# One quantity per component, so a component taken out of its vector keeps
+# its label, CF long_name and export name. Each is a LEVEL in dB, not a
+# loss: a velocity re 1 nm/s (Jacobsen & Juhl, *Fundamentals of General
+# Linear Acoustics*, §4.3) and an intensity, active or reactive, re 1 pW/m²
+# (Kim, *Sound Propagation*, Table 2.5, after ANSI S1.8 / ISO 1683).
+# A 1.5 mPa RMS plane wave carries 1 nm/s and 1.5 pW/m² (Ainslie,
+# *Principles of Sonar Performance Modelling*, §10.2.2.1).
+_VELOCITY = _component_quantities('velocity', 'particle velocity',
+                                  'velocity level', 'm/s', 'nm/s',
+                                  (1e-9, 20.0))
+_INTENSITY = _component_quantities('intensity', 'intensity',
+                                   'intensity level', 'W/m²', 'pW/m²',
+                                   (1e-12, 10.0))
+_REACTIVE_INTENSITY = _component_quantities(
+    'reactive_intensity', 'reactive intensity', 'reactive intensity level',
+    'W/m²', 'pW/m²', (1e-12, 10.0))
+
+#: The particle-velocity kinds, one per component (radial, vertical, x, y,
+#: z), in m/s.
+VELOCITY_KINDS = tuple(q.name for q in _VELOCITY)
+#: The active-intensity kinds, ``Re(½·p·conj(v))`` per component, in W/m².
+INTENSITY_KINDS = tuple(q.name for q in _INTENSITY)
+#: The reactive-intensity kinds, ``Im(½·p·conj(v))`` per component, in W/m².
+REACTIVE_INTENSITY_KINDS = tuple(q.name for q in _REACTIVE_INTENSITY)
+#: Every kind of a vector quantity's component: the three tuples above, in
+#: that order. None of them is a pressure, so the pressure-only Field
+#: methods refuse each.
+COMPONENT_KINDS = VELOCITY_KINDS + INTENSITY_KINDS + REACTIVE_INTENSITY_KINDS
+
+
 #: Every quantity a Field may carry. The first unit listed is the default.
 QUANTITIES: Mapping[str, Quantity] = {
     q.name: q for q in (
-        # Pressure is the only quantity with several units: linear Pa
-        # (complex narrowband, H(f), or a real time trace) and dB, which
-        # *is* transmission loss. They are one quantity, which is why a RAM
+        # Pressure carries three units: linear Pa (complex narrowband, H(f),
+        # or a real time trace), dB, which *is* transmission loss, and Pa·s
+        # (see below). It is the one quantity whose dB is a loss of its linear
+        # values; a vector component's (registered after it) is a level re
+        # 1 nm/s or 1 pW/m². Pa and dB are one quantity, which is why a RAM
         # TL field and a Kraken complex field share a colour scale. Pa·s is
         # the received spectrum, the transform of a received pressure trace
         # (Field.to_transfer_function of p(t)): source spectrum × channel
@@ -151,6 +228,7 @@ QUANTITIES: Mapping[str, Quantity] = {
         # a loss nor a dB quantity.
         Quantity('impulse_response', {'1/s': 'h(t) (1/s)'},
                  {'1/s': 'impulse response'}),
+        *_VELOCITY, *_INTENSITY, *_REACTIVE_INTENSITY,
     )
 }
 
@@ -194,6 +272,44 @@ def quantity(kind: str) -> Quantity:
             f"uacpy/core/results/quantities.py. Known kinds: "
             f"{', '.join(sorted(QUANTITIES))}."
         ) from None
+
+
+def level_dB(kind: str, values) -> Optional[np.ndarray]:
+    """``values`` as a level in dB re ``kind``'s registered reference, or
+    ``None`` for a kind with no :attr:`Quantity.level`.
+
+    ``factor·log10(|values| / reference)``: ``20·log10(|v| / 1 nm/s)`` for
+    a particle velocity, ``10·log10(|I| / 1 pW/m²)`` for an intensity,
+    active or reactive, whose sign (the direction of the flow) the
+    magnitude drops. The level of ``pressure`` is not defined here, since
+    the dB view of a complex pressure field is its transmission loss
+    (:func:`~uacpy.core.acoustics.transmission_loss_dB`).
+
+    A cell no energy reached is an exact zero; it is held at the no-energy
+    marker ``-NO_ENERGY_DB`` (:func:`~uacpy.core.acoustics.no_energy_mask`)
+    rather than ``-inf``, as a transmission loss holds it at
+    ``+NO_ENERGY_DB``. A ``NaN`` no-data cell stays ``NaN``.
+
+    Parameters
+    ----------
+    kind : str
+        A registered Field kind (:data:`QUANTITIES`).
+    values : array_like
+        The linear values, real or complex, in the kind's first unit.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        The level, same shape as ``values``; ``None`` when ``kind`` has no
+        registered level.
+    """
+    level = quantity(kind).level
+    if level is None:
+        return None
+    reference, factor = level
+    with np.errstate(divide='ignore'):
+        levels = factor * np.log10(np.abs(np.asarray(values)) / reference)
+    return np.maximum(levels, -NO_ENERGY_DB)
 
 
 #: The dB quantities whose reference pressure the caller chooses

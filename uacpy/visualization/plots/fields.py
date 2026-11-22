@@ -358,8 +358,8 @@ def _draw_field(field, ax=None, *, who, env=None, source=None, receiver=None,
         raise ConfigurationError(
             f"{who}: cannot plot a {n_axes}-axis field (coords "
             f"{axes_present}); slice it first with .at(...) / .isel(...) "
-            "so 1 or 2 axes remain."
-        )
+            "so 1 or 2 axes remain.",
+            code='plot.too_many_axes', parameter='field')
 
     supplied = {'vmin': vmin, 'vmax': vmax, 'cmap': cmap, 'label': label,
                 'show_colorbar': show_colorbar, 'contours': contours,
@@ -2695,7 +2695,8 @@ def _plot_source_depth_panels(field, *, who: str,
             remediation="Select one value of "
                         + ', '.join(beyond) + " first, e.g. field.at("
                         + ', '.join(f'{a}=...' for a in beyond)
-                        + ").plot().")
+                        + ").plot().",
+            code='plot.too_many_axes', parameter='field')
     field._warn_if_weights_unapplied('plot')
     planes = split_source_depths(field)
     n = len(planes)

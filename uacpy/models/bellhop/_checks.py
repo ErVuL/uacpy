@@ -143,13 +143,18 @@ def check_component(*, component, beam_type) -> None:
     echoes it back, so the run looks configured and returns pressure; on
     the other beam types the deck does not carry it.
 
-    Where the letter *is* honoured the ``.shd`` holds particle velocity
-    (m/s), which the :class:`~uacpy.core.results.Field` contract has no
-    ``kind`` for — its pressure conventions (the point/line ``_shd_phase``
-    correction, ``phase_reference='travelling_wave'``, ``unit='Pa'``,
-    ``.dB`` as transmission loss) would all be applied to it and every
-    one of them would be wrong. So that pairing is refused rather than
-    mislabelled.
+    Where the letter *is* honoured the ``.shd`` holds the vertical ('V') or
+    horizontal ('H') component of the pressure gradient (Pa/m), assembled
+    beam by beam from each ray's normal and tangential derivatives
+    (``influence.f90:120-130``): not the
+    ``velocity_radial`` / ``velocity_vertical`` kinds a
+    :class:`~uacpy.core.results.Field` carries, which are Euler's
+    ``v = (i/(ωρ))·∇p`` on the range and depth axes, in m/s. Read as either
+    kind, or as the pressure the run would otherwise report (the point/line
+    ``_shd_phase`` correction, ``unit='Pa'``, ``.dB`` as transmission
+    loss), it would be mislabelled, so that pairing is refused; the
+    velocity is derived from the pressure field instead
+    (:meth:`Field.particle_velocity <uacpy.core.results.Field.particle_velocity>`).
     """
     component = str(component).upper()
     if component == 'P':
@@ -170,15 +175,16 @@ def check_component(*, component, beam_type) -> None:
         model_name='Bellhop',
         feature=(
             f"component={component!r} on beam_type='R' — the .shd "
-            f"would then hold particle velocity (m/s), and uacpy's Field "
-            f"carries no such kind: the result would report unit 'Pa', "
-            f"apply the pressure point/line phase correction and read its "
-            f".dB as transmission loss"
+            f"would then hold the vertical or horizontal component of the "
+            f"pressure gradient (Pa/m), assembled beam by beam from each "
+            f"ray's normal and tangential derivatives (influence.f90:120-130), "
+            f"which is neither a pressure nor the radial or vertical "
+            f"particle velocity (m/s) a Field's velocity kinds hold"
         ),
         alternatives=[
             "Bellhop(component='P') for the pressure field",
-            "Derive the particle velocity from the pressure field "
-            "(v = -grad(p) / (i·omega·rho))",
+            "Field.particle_velocity(env) on that pressure field for v_r "
+            "and v_z",
         ],
     )
 

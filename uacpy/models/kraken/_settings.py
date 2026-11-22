@@ -3,12 +3,89 @@ launch of the modes binary and, on a field run, field.exe) and
 :class:`KrakenSettings` (every launch of a run and how their outputs make
 the result)."""
 
+import math
 from dataclasses import dataclass
 import numpy as np
 from typing import Optional, Tuple, Union
 from uacpy.core._records import FrozenRecord
 from uacpy.core.exceptions import ConfigurationError
-from uacpy.core.run_settings import EngineSettings
+from uacpy.core.run_settings import (
+    EngineSettings, _DerivativeLimits, _mesh_count_meeting,
+)
+from uacpy.io.oalib_writer import at_mesh_count
+
+
+def _mesh_points(count, frequency, deck_frequency) -> int:
+    """The points a launch meshes a medium on at ``frequency`` (Hz) from its
+    ``count`` at the deck frequency ``deck_frequency``: ``N =
+    INT(NG·f/freq0)`` (``Kraken/kraken.f90:75``, ``Kraken/krakenc.f90:77``;
+    no floor), in that order of operations."""
+    return int(count * frequency / deck_frequency)
+
+
+def _media_count(n) -> str:
+    """``'1 medium'``, ``'3 media'``."""
+    return f"{n} {'medium' if n == 1 else 'media'}"
+
+
+def _launch_solving(launches, frequency):
+    """The launch of ``launches`` that solved ``frequency`` (Hz): the one
+    whose deck frequency it is, or whose band holds it.
+
+    Raises
+    ------
+    ConfigurationError
+        ``code='velocity.frequency_mismatch'`` when none did.
+    """
+    for launch in launches:
+        solved = (launch.marched_frequencies
+                  if launch.marched_frequencies is not None
+                  else np.array([launch.deck_frequency]))
+        if np.isclose(solved, frequency, rtol=1e-9, atol=0.0).any():
+            return launch
+    raise ConfigurationError(
+        f"KrakenSettings: no launch of this run solved {frequency:g} Hz; the "
+        f"field is not the one the run produced.",
+        remediation="Pass the frequencies of the field the run returned "
+                    "(field.frequencies).",
+        code='velocity.frequency_mismatch', parameter='frequencies')
+
+
+def _deck_media(env, profile_ranges):
+    """``(top, bottom, thickness, speed)`` (m, m, m, m/s) of every medium of
+    every profile of the modes deck a launch wrote on ``env``, one list per
+    profile, water first; ``thickness`` is the difference of the two deck
+    depths, as AT's reader takes it, and ``speed`` the one AT sizes the
+    medium's mesh at, its last compressional sample or its shear speed
+    where it has one.
+
+    A single-profile deck carries :func:`~uacpy.io.oalib_writer.at_env_media`.
+    A multi-profile deck carries the profiles at ``profile_ranges``
+    (:func:`~uacpy.models.kraken._segments.segments_at_ranges`), each with
+    the sub-bottom media
+    :func:`~uacpy.io.oalib_writer.plan_multi_profile_media` lays out,
+    pads onto the common bottom included."""
+    from uacpy.io.oalib_writer import at_env_media, plan_multi_profile_media
+    if profile_ranges is None:
+        media, top = [], 0.0
+        for thickness, speed in at_env_media(env):
+            media.append((top, top + thickness, thickness, speed))
+            top += thickness
+        return [media]
+    from uacpy.models.kraken._segments import segments_at_ranges
+    segments = segments_at_ranges(env, profile_ranges)
+    _n_media, _bottom, plans = plan_multi_profile_media(segments)
+    profiles = []
+    for (_range, segment), plan in zip(segments, plans):
+        seafloor, water_speed = at_env_media(segment)[0]
+        media = [(0.0, seafloor, seafloor, water_speed)]
+        for top, bottom, cp, cs, *_rest in plan:
+            shear = float(cs or 0.0)
+            media.append((float(top), float(bottom),
+                          float(bottom) - float(top),
+                          shear if shear > 0.0 else float(cp)))
+        profiles.append(media)
+    return profiles
 
 
 #: How a Kraken run turns its launches into a result
@@ -59,11 +136,18 @@ class KrakenLaunch(FrozenRecord):
     field_option : str or None
         ``field.exe``'s four-letter option (source geometry, coupling, beam
         pattern, coherence); ``None`` when no field is summed.
+    check_depths : ndarray or None
+        The depths (m) of the lost-mode check's grid that
+        ``tabulation_depths`` holds beside the run's own depths
+        (:mod:`~uacpy.models.kraken._mode_check`): empty when the run's own
+        depths already sample the acoustic column finely enough. ``None``
+        on kraken.exe, which runs no check. A MODES result leaves them
+        out.
     """
 
     _REPR_UNITS = {'deck_frequency': 'Hz', 'marched_frequencies': 'Hz',
                    'tabulation_depths': 'm', 'profile_ranges': 'm', 'rmax': 'm',
-                   'c_low': 'm/s', 'c_high': 'm/s'}
+                   'c_low': 'm/s', 'c_high': 'm/s', 'check_depths': 'm'}
 
     deck_frequency: float
     marched_frequencies: Optional[np.ndarray]
@@ -74,8 +158,10 @@ class KrakenLaunch(FrozenRecord):
     rmax: float
     n_mesh: Union[int, Tuple[int, ...]]
     field_option: Optional[str] = None
+    check_depths: Optional[np.ndarray] = None
 
-    _ARRAY_FIELDS = ('marched_frequencies', 'tabulation_depths', 'profile_ranges')
+    _ARRAY_FIELDS = ('marched_frequencies', 'tabulation_depths', 'profile_ranges',
+                     'check_depths')
 
     def __post_init__(self):
         # A list (the to_dict form) is stored as the tuple a frozen record
@@ -194,6 +280,127 @@ class KrakenSettings(EngineSettings):
             object.__setattr__(self, 'receiver_keep',
                                tuple(bool(k) for k in self.receiver_keep))
         super().__post_init__()
+
+    def _derivative_limits(self, env, depths, ranges, frequencies
+                           ) -> Optional[_DerivativeLimits]:
+        """The finite-difference mesh of every medium, in depth, at each of
+        ``frequencies``: the mode shapes come from the first, coarsest mesh
+        of the Richardson sequence (``Kraken/kraken.f90:269``,
+        ``Kraken/krakenc.f90:263``) and are interpolated linearly onto the
+        tabulation depths (``misc/calculateweights.f90:49``), so a depth
+        derivative inside one mesh cell is a chord slope. The modal sum is
+        evaluated at every range, which has no such limit.
+
+        Each frequency is read off the launch that solved it: the one whose
+        deck frequency it is, or whose band (``TopOpt(6)='B'``) holds it.
+        That launch meshes a medium on
+        ``N = INT(NG·f/freq0)`` points (``Kraken/kraken.f90:75``,
+        ``Kraken/krakenc.f90:77``; no floor), ``freq0`` its deck frequency
+        and ``NG`` its ``n_mesh`` count, pinned or, for 0, AT's own count at
+        ``freq0`` (:func:`~uacpy.io.oalib_writer.at_mesh_count`); the cell
+        is the medium's
+        thickness over ``N``. A multi-profile deck gives one interval per
+        medium of each profile, each the coarsest of the profiles holding
+        it.
+
+        Parameters
+        ----------
+        env : Environment
+            The environment the run used, whose media the decks meshed.
+        depths : array_like
+            Depths (m) of the field (unused).
+        ranges : array_like
+            Range axis (m) of the field (unused).
+        frequencies : array_like
+            The field's frequencies (Hz), each one a launch of this run
+            solved.
+
+        Returns
+        -------
+        _DerivativeLimits
+            The depth interval of every medium, with its cell at each
+            frequency, named for ``n_mesh``.
+
+        Raises
+        ------
+        ConfigurationError
+            ``code='velocity.frequency_mismatch'`` for a frequency no launch
+            of this run solved; ``code='velocity.environment_mismatch'``
+            when a launch recorded one count per medium for a deck of other
+            media than ``env`` gives. Either way the field or the
+            environment is not the run's.
+        """
+        freqs = np.atleast_1d(np.asarray(frequencies, dtype=float)).ravel()
+        cells, decks = {}, {}
+        for i, frequency in enumerate(freqs):
+            launch = _launch_solving(self.launches, frequency)
+            counts = launch.n_mesh
+            # The launches of a band solved bin by bin share a few
+            # segmentations, each laid out once.
+            key = (None if launch.profile_ranges is None
+                   else tuple(launch.profile_ranges.tolist()))
+            if key not in decks:
+                decks[key] = _deck_media(env, launch.profile_ranges)
+            for media in decks[key]:
+                if isinstance(counts, tuple) and len(counts) != len(media):
+                    raise ConfigurationError(
+                        f"KrakenSettings: the run wrote n_mesh={counts}, one "
+                        f"count per medium, but this environment gives the "
+                        f"deck {_media_count(len(media))}; it is not the "
+                        f"environment the run used.",
+                        remediation="Pass the environment the engine ran "
+                                    "on: model.projected_environment(...) "
+                                    "with the call the run was given.",
+                        code='velocity.environment_mismatch',
+                        parameter='env')
+                for m, (top, bottom, thickness, speed) in enumerate(media):
+                    count = counts[m] if isinstance(counts, tuple) else counts
+                    if count == 0:
+                        count = at_mesh_count(
+                            thickness, speed, launch.deck_frequency)
+                    n = _mesh_points(count, frequency, launch.deck_frequency)
+                    cell = thickness / n if n > 0 else math.inf
+                    row = cells.setdefault((top, bottom), [0.0] * freqs.size)
+                    row[i] = max(row[i], cell)
+        return _DerivativeLimits(interpolation=tuple(
+            ('depth', top, bottom, tuple(row), 'n_mesh')
+            for (top, bottom), row in sorted(cells.items())))
+
+    def _derivative_remedy(self, limit, axis, knob, need, *, frequency,
+                           cell=None, unmeshed=None,
+                           frequencies=None) -> str:
+        """The ``n_mesh`` count each medium that warned needs, the value to
+        pass: the least count that meshes the medium, at every bin of
+        ``frequencies`` on the launch that solved it
+        (``N = INT(n_mesh·f/f0)``, :func:`_mesh_points`), finely enough for
+        that bin (:func:`~uacpy.core.run_settings._mesh_count_meeting`);
+        ``''`` for any other limit. A medium the deck meshed on no point is
+        covered, since every bin needs at least one. See
+        :meth:`EngineSettings._derivative_remedy`."""
+        if limit != 'interpolation' or knob != 'n_mesh':
+            return ''
+        bins = np.atleast_1d(np.asarray(
+            frequency if frequencies is None else frequencies,
+            dtype=float)).ravel()
+        lines = [(float(f), _launch_solving(self.launches, f).deck_frequency)
+                 for f in bins]
+        counts = ' and '.join(
+            f"the medium at {lower:g}-{upper:g} m needs n_mesh={count} "
+            f"({upper - lower:g} m at {speed:.6g} m/s)"
+            for lower, upper, meets, speed in need
+            for count in [_mesh_count_meeting(
+                upper - lower, meets, frequency, lines, _mesh_points)])
+        low, high = float(bins.min()), float(bins.max())
+        covered = (f"every bin from {low:g} to {high:g} Hz" if high > low
+                   else f"{high:g} Hz")
+        decks = sorted({f0 for _f, f0 in lines})
+        line = (f"f0 = {decks[0]:g} Hz" if len(decks) == 1 else
+                "f0, each launch's own")
+        return (f"{counts}; n_mesh is one count for every medium or one per "
+                f"medium, water first, at the deck's frequency line ({line}), "
+                f"from which a band deck meshes bin f on INT(n_mesh·f/f0) "
+                f"points, and the count named is the one to pass for "
+                f"{covered}")
 
     def summary_lines(self):
         """One ``(name, text)`` pair per field, one line per launch (a band

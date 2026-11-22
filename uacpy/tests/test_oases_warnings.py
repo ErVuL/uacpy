@@ -625,12 +625,14 @@ class TestOASRWriterRefusesAnOptionLineItCannotRead:
 
     def test_an_unknown_letter_is_refused(self, tmp_path):
         with pytest.raises(ConfigurationError,
-                           match=r"\['x'\] are not option letters"):
+                           match=r"\['x'\] are not option letters") as excinfo:
             self._write(tmp_path, 'N T x')
+        assert excinfo.value.code == 'options.unknown_letter'
 
     def test_a_line_without_the_table_letter_is_refused(self, tmp_path):
-        with pytest.raises(ConfigurationError, match="has no 'T'"):
+        with pytest.raises(ConfigurationError) as excinfo:
             self._write(tmp_path, 'N L')
+        assert excinfo.value.code == 'options.no_table_letter'
 
     def test_the_letters_oasr_tests_are_written(self, tmp_path):
         self._write(tmp_path, 'N T L P')
@@ -698,8 +700,9 @@ class TestOASNSweepAndLevels:
             with recorded_warnings() as caught:
                 with pytest.raises(ConfigurationError,
                                    match=r'source\.frequencies vector is '
-                                         r'not equispaced'):
+                                         r'not equispaced') as excinfo:
                     call()
+                assert excinfo.value.code == 'frequencies.not_equispaced'
             assert not [w for w in caught if 'resampled' in str(w.message)]
 
     def test_the_covariance_keeps_the_noise_levels_it_is_referenced_to(

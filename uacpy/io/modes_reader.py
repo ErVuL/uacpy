@@ -559,6 +559,62 @@ class _ModFile(DirectAccessFile):
             )
         return M
 
+    def shapes(self, rec: int, mode_numbers, n_rows: int) -> np.ndarray:
+        """The eigenfunctions ``mode_numbers`` (1-based) of the frequency
+        block whose mode-count record is ``rec``, ``(n_rows, len)``
+        complex64: mode ``m`` sits one record past the halfspace record,
+        ``ReadModes.f90:243`` reading REC = IRecProfile + 1 + Mode as
+        ``n_rows`` COMPLEX*8 values, 2·n_rows interleaved re/im float32."""
+        phi = np.zeros((n_rows, len(mode_numbers)), dtype=np.complex64)
+        for ii, mode_idx in enumerate(mode_numbers):
+            phi_data = self.vector(
+                rec + 1 + int(mode_idx), self.f4, 2 * n_rows
+            ).reshape((2, n_rows), order="F")
+            phi[:, ii] = phi_data[0, :] + 1j * phi_data[1, :]
+        return phi
+
+    def wavenumbers(self, rec: int, M: int) -> np.ndarray:
+        """The ``M`` eigenvalues of the frequency block whose mode-count
+        record is ``rec``, complex64.
+
+        They are folded across records: kraken.f90:108-113 writes
+        LRecordLength/2 complex values per record, each starting on a
+        record boundary, and KrakenField/ReadModes.f90:212-219 reads them
+        back the same way. An odd LRecordLength leaves one unwritten word at
+        the end of every eigenvalue record, which a single contiguous read
+        would absorb as data. ``irec`` counts from 0 where the Fortran IREC
+        counts from 1, hence ``+ 2`` here against kraken.f90:111's ``+ 1``.
+        """
+        lrecl_words = self.record_words
+        k_all = np.zeros(M, dtype=np.complex64)
+        per_record = lrecl_words // 2
+        ifirst = 0
+        for irec in range(self.n_wavenumber_records(M)):
+            ilast = min(M, ifirst + per_record)
+            vals = self.vector(rec + 2 + M + irec, self.f4,
+                               2 * (ilast - ifirst))
+            k_all[ifirst:ilast] = vals[0::2] + 1j * vals[1::2]
+            ifirst = ilast
+        if ifirst < M:
+            # kraken.f90:109 sizes the loop as 1 + (2M-1)/LRecordLength
+            # while :110 fills only LRecordLength/2 values per record; for
+            # an odd LRecordLength those disagree and the trailing
+            # eigenvalues are never written.
+            raise FileFormatError(
+                f"Mode file {self.filename} declares M={M} modes but its "
+                f"eigenvalue records hold only {ifirst}: LRecordLength="
+                f"{lrecl_words} is odd, so the writer's record count "
+                f"(kraken.f90:109) undershoots its own per-record payload "
+                f"of {per_record} values (kraken.f90:110).",
+                remediation="Re-run the solver with an even "
+                            "LRecordLength: it is MAX(2*Nfreq, 2*NzTab, "
+                            "32, 3*NAcoustic) (kraken.f90:587), so an "
+                            "extra mode-tabulation depth or an even "
+                            "number of acoustic media removes the fold "
+                            "mismatch.",
+            )
+        return k_all
+
     def halfspace(self) -> Dict[str, Any]:
         """One halfspace description from the current position: the
         boundary-condition letter, ``cp``, ``cs``, ``rho`` and ``depth``
@@ -792,53 +848,8 @@ def _read_modes_payload(
             phi = np.zeros((NMat, 0), dtype=np.complex64)
             k = np.zeros(0, dtype=np.complex64)
         else:
-            phi = np.zeros((NMat, len(modes)), dtype=np.complex64)
-
-            # Mode ``m`` (1-based) sits one record past the halfspace record:
-            # ReadModes.f90:243 reads REC = IRecProfile + 1 + Mode as NMat
-            # COMPLEX*8 values, i.e. 2*NMat interleaved re/im float32.
-            for ii, mode_idx in enumerate(modes):
-                phi_data = mod.vector(
-                    iRecProfile + 1 + int(mode_idx), mod.f4, 2 * NMat
-                ).reshape((2, NMat), order="F")
-                phi[:, ii] = phi_data[0, :] + 1j * phi_data[1, :]
-            # The eigenvalues are folded across records: kraken.f90:108-113
-            # writes LRecordLength/2 complex values per record, each starting
-            # on a record boundary, and KrakenField/ReadModes.f90:212-219
-            # reads them back the same way. An odd LRecordLength leaves one
-            # unwritten word at the end of every eigenvalue record, which a
-            # single contiguous read would absorb as data. ``irec`` counts
-            # from 0 where the Fortran IREC counts from 1, hence ``+ 2`` here
-            # against kraken.f90:111's ``+ 1``.
-            lrecl_words = mod.record_words
-            k_all = np.zeros(M, dtype=np.complex64)
-            per_record = lrecl_words // 2
-            ifirst = 0
-            for irec in range(mod.n_wavenumber_records(M)):
-                ilast = min(M, ifirst + per_record)
-                vals = mod.vector(iRecProfile + 2 + M + irec, mod.f4,
-                                  2 * (ilast - ifirst))
-                k_all[ifirst:ilast] = vals[0::2] + 1j * vals[1::2]
-                ifirst = ilast
-            if ifirst < M:
-                # kraken.f90:109 sizes the loop as 1 + (2M-1)/LRecordLength
-                # while :110 fills only LRecordLength/2 values per record; for
-                # an odd LRecordLength those disagree and the trailing
-                # eigenvalues are never written.
-                raise FileFormatError(
-                    f"Mode file {filename} declares M={M} modes but its "
-                    f"eigenvalue records hold only {ifirst}: LRecordLength="
-                    f"{lrecl_words} is odd, so the writer's record count "
-                    f"(kraken.f90:109) undershoots its own per-record payload "
-                    f"of {per_record} values (kraken.f90:110).",
-                    remediation="Re-run the solver with an even "
-                                "LRecordLength: it is MAX(2*Nfreq, 2*NzTab, "
-                                "32, 3*NAcoustic) (kraken.f90:587), so an "
-                                "extra mode-tabulation depth or an even "
-                                "number of acoustic media removes the fold "
-                                "mismatch.",
-                )
-            k = k_all[modes - 1]  # 0-indexed; select the requested modes
+            phi = mod.shapes(iRecProfile, modes, NMat)
+            k = mod.wavenumbers(iRecProfile, M)[modes - 1]  # 0-indexed
 
     return {
         "title": title,

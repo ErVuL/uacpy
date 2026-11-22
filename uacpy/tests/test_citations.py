@@ -143,11 +143,11 @@ _MIN_MARKDOWN_CITATIONS_CHECKED = 40
 # to exactly the OASES files the package cites.
 _OASES_TREE = _REPO_ROOT / "uacpy" / "third_party" / "oases"
 _OASES_CITED_FILES = frozenset({
-    "comdat.f", "compar.f", "comvol.f", "noiprm.f", "trford.f",
+    "comdat.f", "comnrd.f", "compar.f", "comvol.f", "noiprm.f", "trford.f",
     "oasaun31.f", "oascun31.f", "oaseun31.f", "oasfun22.f", "oasgun21.f",
     "oashun21.f",
     "oasiun22.f", "oasiun23.f", "oasjun21.f", "oaskun21.f", "oasmun21_bin.f",
-    "oasnun22.f", "oassun26.f", "oasvun31.f",
+    "oasnun22.f", "oassun26.f", "oasvun31.f", "recarr.f",
     "unoasn22.f", "unoasp22.f", "unoasr21.f", "unoass21.f", "unoassp30.f",
     "unoast31.f",
     "oases.tex", "oases_gen.tex", "oases_graph.tex", "oases_install.tex",

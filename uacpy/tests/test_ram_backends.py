@@ -1793,32 +1793,50 @@ class TestDivergedSamplesDoNotContaminateNeighbours:
     """A PE sample the march failed to solve is no data, and interpolating
     it as a zero is worse than dropping it: the zero is a real pressure,
     so every receiver cell whose stencil touches one comes back finite and
-    credible. ``resample_depth_range``, the regrid every RAM backend uses,
-    therefore lets NaN propagate."""
+    credible. ``ram._interp.interp_envelope_to_receiver_grid``, the regrid
+    of the Collins backends, therefore lets NaN through wherever a NaN
+    sample carries weight; a receiver on a sample reads that sample alone,
+    whatever its neighbours hold."""
 
     @staticmethod
     def _grid_with_a_diverged_patch():
         depths = np.linspace(0.0, 100.0, 5)
         ranges = np.linspace(100.0, 500.0, 5)
-        field = np.full((5, 5), 1e-3)
+        field = np.full((5, 5), 1e-3 + 0.0j)
         field[2, 2] = np.nan          # the march failed here
         return depths, ranges, field
 
+    @staticmethod
+    def _read(depth, rng):
+        from uacpy.models.ram._interp import interp_envelope_to_receiver_grid
+        depths, ranges, field = (
+            TestDivergedSamplesDoNotContaminateNeighbours
+            ._grid_with_a_diverged_patch())
+        return interp_envelope_to_receiver_grid(
+            depths, ranges, field, np.array([depth]), np.array([rng]),
+            carrier_rate=0.01).ravel()[0]
+
     def test_a_diverged_sample_marks_its_neighbours_no_data(self):
-        from uacpy.acoustics import resample_depth_range
-        depths, ranges, field = self._grid_with_a_diverged_patch()
-        out = resample_depth_range(
-            field, depths, ranges, np.array([50.0]), np.array([300.0]))
-        assert np.isnan(out).all(), (
-            "a receiver reading the failed sample came back finite")
+        # On it, between it and a neighbour in depth, in range, and both.
+        for depth, rng in ((50.0, 300.0), (37.5, 300.0), (50.0, 250.0),
+                           (37.5, 250.0)):
+            assert np.isnan(self._read(depth, rng)), (
+                f"a receiver reading the failed sample at {depth} m, "
+                f"{rng} m came back finite")
 
     def test_cells_away_from_the_failure_keep_their_value(self):
-        from uacpy.acoustics import resample_depth_range
-        depths, ranges, field = self._grid_with_a_diverged_patch()
-        out = resample_depth_range(
-            field, depths, ranges, np.array([0.0]), np.array([100.0]))
-        assert np.isfinite(out).all()
-        assert out.ravel()[0] == pytest.approx(1e-3)
+        assert self._read(0.0, 100.0) == pytest.approx(1e-3)
+        assert self._read(87.5, 450.0) == pytest.approx(1e-3)
+
+    def test_a_receiver_on_a_sample_next_to_the_failure_reads_the_sample(self):
+        # On the sample a row above the failed one, and on the one a column
+        # before it: the failed sample carries no weight there.
+        assert self._read(25.0, 300.0) == pytest.approx(1e-3)
+        assert self._read(50.0, 200.0) == pytest.approx(1e-3)
+
+    def test_outside_the_written_grid_is_no_data(self):
+        assert np.isnan(self._read(-1.0, 300.0))
+        assert np.isnan(self._read(50.0, 501.0))
 
 
 @pytest.mark.requires_binary
@@ -1828,9 +1846,11 @@ class TestCollinsBroadbandLevel:
     The Collins output grid is ``dr·ndr``-spaced, sized for Padé accuracy
     and unrelated to the envelope's range Nyquist. With the default
     ``c0`` (Lytaev Eq. 15, ~1687 m/s against a 1500 m/s water column) ψ
-    turns >90° between adjacent output samples, so interpolating the
-    complex field averages across opposite-phase lobes and raises the
-    median TL by ~1.5-2.3 dB on this reference.
+    turns >90° between adjacent output samples, so the carrier is divided
+    out and the envelope's modulus and phase are interpolated apart in
+    range; interpolating the complex field there instead averages across
+    opposite-phase lobes and roughly doubles the median TL error at the
+    output steps (measured 0.29 against 0.14 dB at 250 Hz over 10 m).
     """
 
     _ENV = dict(

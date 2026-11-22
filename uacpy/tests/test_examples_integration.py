@@ -52,6 +52,9 @@ _LONG_TIMEOUT_STEMS = {
     # 58 s standalone with two worker threads busy elsewhere, so a loaded
     # session overruns the 120 s tier.
     "example_47_moving_source_exposure",
+    # Four OASES programs on one elastic seabed: measured 93 s run alone
+    # (2026-11-22), and over the 120 s tier in two full-suite runs.
+    "example_13_oases_suite",
 }
 
 # The heaviest examples: GIF encoding across five solvers, and a broadband
@@ -1014,8 +1017,10 @@ FIGURE_MODULES = sorted(
 # replica banks take 246 s and the SPARC page's six transients 300 s; the
 # README's figure, a 374 km Fortran Bellhop run at 800 Hz, 126 s (measured
 # 2026-10-18); the validation page's eleven benchmark reruns 91 s, and 388 s in
-# another run the same day (2026-10-21); every other page takes under 60 s.
-_LONG_FIGURE_MODULES = {"sonar", "sparc", "readme", "validation"}
+# another run the same day (2026-10-21); the OASES page went over 300 s in two
+# full-suite runs (2026-11-22) and builds within it alone; every other page
+# takes under 60 s.
+_LONG_FIGURE_MODULES = {"sonar", "sparc", "readme", "validation", "oases"}
 
 # The datasets the data page reads from the install-time cache. Each of its
 # figures pins source='local', so the network cannot stand in for them. The
@@ -1070,6 +1075,17 @@ def test_every_documentation_figure_builds(module, tmp_path):
         f"{module.name}: FIGURES names {sorted(stems)}, the driver wrote "
         f"{sorted(written)}")
     _check_pngs_well_formed(tmp_path)
+
+
+def test_every_long_timeout_tier_names_a_real_example_or_page():
+    """A misspelled stem in a tier would leave its example on the default
+    timeout without a word; the OASES suite and its doc page sit near
+    their default limits and are in the long tiers."""
+    stems = {p.stem for p in ALL_EXAMPLES}
+    assert _LONG_TIMEOUT_STEMS | _EXTRA_LONG_TIMEOUT_STEMS <= stems
+    assert _LONG_FIGURE_MODULES <= {p.stem for p in FIGURE_MODULES}
+    assert "example_13_oases_suite" in _LONG_TIMEOUT_STEMS
+    assert "oases" in _LONG_FIGURE_MODULES
 
 
 def _figure_stems(module: Path) -> set:

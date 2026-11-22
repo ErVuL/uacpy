@@ -353,6 +353,51 @@ broadside (Balanis, *Antenna Theory*, Table 6.2), wider than the 2.1–2.4°
 between neighbouring modes of example 41's 100 m duct at 200 Hz, so that array
 shows the fan, not the modes.
 
+### An array of vector sensors
+
+A vector sensor adds the particle velocity to the pressure, and its velocity
+channels carry the direction of the sound at a single element: a plane wave
+moves the water along its propagation at `p/(ρc)`. uacpy models such an array
+as the pressure it models everywhere else, derives the velocity at each
+element ([results §6c](results.md#6c-particle-velocity-vector-sensor-output-and-intensity),
+on the environment the engine ran on), and projects it onto each element's
+own axes. The snippet is an illustration; no figure on this page is drawn
+from it:
+
+```python
+elements = uacpy.Receiver(depths=np.arange(40.0, 48.0, 0.5), ranges=3000.0)
+grid = elements.with_gradient_stencil(depth_spacing=0.02, range_spacing=0.02)
+model = Kraken(n_mesh=n_mesh)   # the count the derivative's warning names for f
+H = model.run(env, source, grid, RunMode.BROADBAND, frequencies=f)
+env_run = model.projected_environment(env, source, grid, RunMode.BROADBAND,
+                                      frequencies=f)
+vs = H.particle_velocity(env_run, receiver=elements)  # p, v_r, v_z per element
+traces = vs.synthesize_time_series(source_waveform=w, sample_rate=fs)
+xyz = traces.to_sensor_axes(bearing_deg=35.0)          # each element's x, y, z
+phasors = vs.at(frequency=1500.0).to_sensor_axes(bearing_deg=35.0)
+```
+
+Every element of this 16-element λ/2 array at 1500 Hz gets its five-point
+stencil, `0.02` m being λ/50; the element spacing must stay above `4h`, here
+0.08 m, or the stencils would overlap and the helper refuses. One bearing
+serves the whole array: in uacpy's axisymmetric geometry each element sees
+the source along the same vertical plane, so `bearing_deg`, the direction of
+horizontal propagation from the sensor's x axis toward its y axis, is the
+array's heading against that plane. `v_z` is positive down on every element,
+like the depth axis the array is laid on.
+
+What comes back is the input of a vector-sensor processor, not a processor:
+uacpy has no vector beamformer. `xyz.x.data` and its siblings are
+`(depth, range, time)` records, the depth axis the elements, and `phasors.pressure.data`, `phasors.x.data`,
+`phasors.y.data`, `phasors.z.data` the narrowband snapshots, one row per
+element, ready for the pressure-only functions of this page
+(`beamform_field`, `bartlett`, `mvdr` over rows of element weights) or a
+vector-sensor manifold of your own. Jensen et al. pre-weight the velocity
+channels by `ρ0·c` so that they share the pressure's units (*Computational
+Ocean Acoustics*, §10.8, eq. 10.65); `plot_vector_traces(xyz.at(depth=44.0),
+impedance=ρc)` draws one element's channels so, and the same factor scales
+the arrays above.
+
 ## 3a. Beamforming a whole field
 
 A coverage map asks "what does this array hear at **every** point of a

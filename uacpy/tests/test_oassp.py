@@ -196,9 +196,9 @@ class TestWriterGuards:
     def test_unknown_option_letter_raises(self, tmp_path):
         # OASSP's GETOPT closes with an empty ELSE (unoassp30.f:1050-1051),
         # so a typo'd letter produces no diagnostic anywhere.
-        with pytest.raises(ConfigurationError,
-                           match="are not option letters this binary tests"):
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, options='N J s W')
+        assert excinfo.value.code == 'options.unknown_letter'
 
     def test_option_letters_needing_unwritten_blocks_raise(self, tmp_path):
         # The letter is valid OASES; what is missing is a deck block this
@@ -206,9 +206,9 @@ class TestWriterGuards:
         # than an illegal argument — unlike the unknown letter above, which
         # stays a ConfigurationError.
         for letter in ('d', 'G', 'T', 'Z', 'l', 'v', 'b'):
-            with pytest.raises(UnsupportedFeatureError,
-                               match="produces no such input"):
+            with pytest.raises(UnsupportedFeatureError) as excinfo:
                 _write(tmp_path, options=f'N J s {letter}')
+            assert excinfo.value.code == 'options.unwritten_block'
 
     @pytest.mark.parametrize('letter', ['t', 'U', 'V', 'H', 'R', 'S', 'N'])
     def test_a_valid_letter_the_trf_reader_cannot_read_is_written_and_the_model_refuses_it(
@@ -245,9 +245,9 @@ class TestWriterGuards:
     def test_volume_scattering_is_refused_by_name(self, tmp_path):
         # A negative CL is OASES' switch to the twelve-token record
         # (oaseun31.f:76-90); SKW / M / RMS / GAM have no carrier field.
-        with pytest.raises(UnsupportedFeatureError,
-                           match='does not support: volume scattering') as exc:
+        with pytest.raises(UnsupportedFeatureError) as exc:
             _write(tmp_path, correlation_length=-5.0)
+        assert exc.value.code == 'correlation_length.volume_scattering'
         for name in ('SKW', 'M', 'RMS', 'GAM'):
             assert name in str(exc.value)
 
@@ -256,42 +256,48 @@ class TestWriterGuards:
                                                           length):
         # OASSP forms r_l = |CLEN(INTFCE)| for PV (unoassp30.f:606-614): zero
         # is degenerate, and nan/inf would be written into the layer record.
-        with pytest.raises(ConfigurationError,
-                           match='must be a positive length'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, correlation_length=length)
+        assert excinfo.value.code == 'correlation_length.not_positive'
 
     @pytest.mark.parametrize('exponent', [1.2, 1.5, float('inf')])
     def test_spectral_exponent_below_the_integrability_bound_raises(
             self, tmp_path, exponent):
         # oassp.tex:356-362: the power spectrum is not integrable; an
         # infinite exponent is no exponent the deck can carry.
-        with pytest.raises(ConfigurationError, match="spectral_exponent"):
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, spectral_exponent=exponent)
+        assert excinfo.value.code == 'spectral_exponent.not_integrable'
 
     def test_smooth_interface_raises(self, tmp_path):
         # pow = |ROUGH(INTFCE)| comes from this deck (unoassp30.f:601,
         # :613), and SCTRHS skips ROUGH2 < 1e-10 in the producer
         # (oaseun31.f:2310), so the whole chain returns zero.
-        with pytest.raises(ConfigurationError, match="nothing to scatter"):
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, env=_env(roughness=0.0))
+        assert excinfo.value.code == 'interface.smooth'
 
     def test_interface_outside_the_bottom_stack_raises(self, tmp_path):
         # The sea surface is deck layer 2 here: _emit_water_layers cannot emit
         # the nine-token form, so pointing at it must not be silently accepted.
-        with pytest.raises(ConfigurationError, match="not a bottom interface"):
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, interface=2)
-        with pytest.raises(ConfigurationError, match="not a bottom interface"):
+        assert excinfo.value.code == 'interface.not_bottom'
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, interface=_SEABED_LAYER + 1)
+        assert excinfo.value.code == 'interface.not_bottom'
 
     def test_negative_realization_raises(self, tmp_path):
-        with pytest.raises(ConfigurationError, match="realization"):
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, realization=-1)
+        assert excinfo.value.code == 'realization.negative'
 
     def test_non_uniform_ranges_raise(self, tmp_path):
         rcv = uacpy.Receiver(depths=[60.0, 100.0],
                              ranges=np.array([500.0, 1000.0, 3000.0]))
-        with pytest.raises(ConfigurationError, match="uniformly spaced"):
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, receiver=rcv)
+        assert excinfo.value.code == 'receiver.ranges_not_uniform'
 
     def test_c_high_without_plane_geometry_warns(self, tmp_path):
         # unoassp30.f:205-217 forces CMAXIN = 1e12 in cylindrical
@@ -480,18 +486,18 @@ class TestModelConfiguration:
         # OASES reads a negative CL as the volume-scattering record switch,
         # whose extra fields no uacpy carrier holds; fail at construction
         # like every other constructor knob, not at deck-write time.
-        with pytest.raises(UnsupportedFeatureError,
-                           match="correlation_length"):
+        with pytest.raises(UnsupportedFeatureError) as excinfo:
             uacpy.OASSP(correlation_length=-5.0)
+        assert excinfo.value.code == 'correlation_length.volume_scattering'
 
     @pytest.mark.parametrize('length', [0.0, float('nan'), float('inf')])
     def test_a_correlation_length_that_is_no_length_raises_at_construction(
             self, length):
         # Refused before the mean-field OASP runs: a nan/inf CL used to run
         # both binaries and return an all-NaN Field.
-        with pytest.raises(ConfigurationError,
-                           match='must be a positive length'):
+        with pytest.raises(ConfigurationError) as excinfo:
             uacpy.OASSP(correlation_length=length)
+        assert excinfo.value.code == 'correlation_length.not_positive'
 
     def test_a_small_positive_correlation_length_is_taken(self):
         assert uacpy.OASSP(correlation_length=1e-3).correlation_length == 1e-3
@@ -681,8 +687,9 @@ class TestScatteringInterfacePreflight:
         m = uacpy.OASSP(correlation_length=5.0, spectral_exponent=2.5,
                         n_time_samples=256, freq_min=400.0, freq_max=600.0,
                         work_dir=tmp_path, cleanup=False)
-        with pytest.raises(ConfigurationError, match='smooth'):
+        with pytest.raises(ConfigurationError) as excinfo:
             self._run(m, _env(roughness=0.0))
+        assert excinfo.value.code == 'interface.smooth'
         assert not any(tmp_path.iterdir())
 
     def test_rms_roughness_does_not_rescue_a_smooth_environment(self):
@@ -691,8 +698,10 @@ class TestScatteringInterfacePreflight:
         m = uacpy.OASSP(correlation_length=5.0, spectral_exponent=2.5,
                         rms_roughness=0.5,
                         n_time_samples=256, freq_min=400.0, freq_max=600.0)
-        with pytest.raises(ConfigurationError, match='rms_roughness'):
+        with pytest.raises(ConfigurationError,
+                           match='rms_roughness') as excinfo:
             self._run(m, _env(roughness=0.0))
+        assert excinfo.value.code == 'interface.smooth'
 
     @pytest.mark.parametrize('freq_max, expected', [
         (600.0, 600.0),   # the mean field's band top above the source
@@ -1052,10 +1061,12 @@ class TestPlaneGeometryDoublesTheWavenumberCount:
         assert _oassp_wavenumber_echo_scale(settings.engine.options) == 2
 
     def test_plane_geometry_is_caught_at_half_the_echoed_bound(self):
-        with pytest.raises(ConfigurationError, match='80000 wavenumbers'):
+        with pytest.raises(ConfigurationError,
+                           match='80000 wavenumbers') as excinfo:
             _reject_wavenumber_overrun(
                 self._model().model_name, self._Proc(),
                 _oassp_wavenumber_echo_scale('N J s P'))
+        assert excinfo.value.code == 'wavenumbers.above_bound'
 
     def test_cylindrical_geometry_under_np_is_accepted_silently(self):
         # 40000 is under NP, and in cylindrical geometry that is the real
@@ -1101,9 +1112,10 @@ class TestScatteringSpectralExponent:
     @pytest.mark.parametrize('exponent', [1.5, 1.0, 0.0, -1.0,
                                           float('inf'), float('nan')])
     def test_an_unintegrable_exponent_is_refused(self, model_cls, exponent):
-        with pytest.raises(ConfigurationError, match='spectral_exponent'):
+        with pytest.raises(ConfigurationError) as excinfo:
             model_cls(correlation_length=10.0, spectral_exponent=exponent,
                       verbose=False)
+        assert excinfo.value.code == 'spectral_exponent.not_integrable'
 
     @pytest.mark.requires_oases
     @pytest.mark.parametrize('model_cls', [OASS, OASSP])
@@ -1242,6 +1254,7 @@ class TestRoughnessBranchWavenumberBound:
         with pytest.raises(ConfigurationError, match='4216') as err:
             _reject_roughness_wavenumber_overflow(
                 text, rcv, shorter_record='fewer n_time_samples')
+        assert err.value.code == 'wavenumbers.above_bound'
         assert 'n_wavenumbers=4096' in str(err.value.remediation)
 
     @pytest.mark.requires_oases

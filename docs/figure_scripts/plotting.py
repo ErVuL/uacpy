@@ -310,6 +310,108 @@ def beam_pattern_views():
     return fig
 
 
+def _velocity_section():
+    """The particle velocity of a 50 Hz tone on a (depth, range) section,
+    a quarter wavelength between display cells in range and 3 m in depth,
+    each cell on a λ/50 stencil, with the environment Kraken ran on."""
+    env, _, _ = shallow_water()
+    source = uacpy.Source(depths=25.0, frequencies=50.0)
+    wavelength = 1490.0 / 50.0                 # at the slowest water speed
+    display = uacpy.Receiver(depths=np.arange(3.0, 98.0, 3.0),
+                             ranges=np.arange(300.0, 2100.0, wavelength / 4))
+    grid = display.with_gradient_stencil(depth_spacing=wavelength / 50,
+                                         range_spacing=wavelength / 50)
+    kraken = Kraken()
+    p = kraken.run(env, source, grid)
+    env_run = kraken.projected_environment(env, source, grid)
+    return p.particle_velocity(env_run, receiver=display), env_run
+
+
+def velocity_levels():
+    """Every part of a velocity as a level map, side by side."""
+    vf, env_run = _velocity_section()
+    fig, _ = uacpy.plot.plot_vector_field(vf, style='levels', env=env_run)
+    fig.suptitle("plot_vector_field(vf, style='levels') — the pressure and "
+                 "both velocity components", fontweight='bold', fontsize=12)
+    return fig
+
+
+def velocity_arrows():
+    """The particle velocity at four instants of its cycle."""
+    vf, env_run = _velocity_section()
+    near = vf.window(range=(300.0, 900.0))
+    fig, _ = uacpy.plot.plot_vector_field(near, phase_deg=(0, 45, 90, 135),
+                                          env=env_run)
+    fig.suptitle('plot_vector_field(vf, phase_deg=(0, 45, 90, 135)) — '
+                 'the motion of the water at four instants',
+                 fontweight='bold', fontsize=12)
+    return fig
+
+
+def intensity_maps():
+    """Active intensity over its level, and over the TL of its pressure."""
+    vf, env_run = _velocity_section()
+    fig, axes = plt.subplots(1, 2, figsize=(14.0, 4.8), layout='constrained')
+    uacpy.plot.plot_intensity(vf, ax=axes[0], env=env_run,
+                              title="background='level' (default)")
+    uacpy.plot.plot_intensity(vf, ax=axes[1], background='tl', env=env_run,
+                              title="background='tl'")
+    for ax in axes:
+        ax.title.set_fontsize(10)
+    fig.suptitle('plot_intensity(vf) — where the power flows, 50 Hz',
+                 fontweight='bold', fontsize=12)
+    return fig
+
+
+def intensity_streamlines():
+    """The intensity averaged over a band, as power-flux streamlines."""
+    env, _, _ = shallow_water()
+    band = np.arange(100.0, 301.0, 1.0)                    # 1 Hz bins
+    source = uacpy.Source(depths=25.0, frequencies=band)
+    display = uacpy.Receiver(depths=np.arange(5.0, 96.0, 5.0),
+                             ranges=np.arange(250.0, 6001.0, 250.0))
+    h = 1490.0 / band[-1] / 50                             # λ/50 at the top
+    grid = display.with_gradient_stencil(depth_spacing=h, range_spacing=h)
+    # The mesh at the band's foot, 100 Hz, holds a 300 Hz stencil: the count
+    # particle_velocity names when the default mesh is too coarse for it.
+    kraken = Kraken(n_mesh=1131)
+    H = kraken.run(env, source, grid, RunMode.BROADBAND, frequencies=band)
+    env_run = kraken.projected_environment(env, source, grid,
+                                           RunMode.BROADBAND, frequencies=band)
+    iv = H.particle_velocity(env_run, receiver=display).intensity(
+        average='band')
+    fig, _ = uacpy.plot.plot_intensity(iv, style='streamlines', env=env_run)
+    fig.suptitle("plot_intensity(iv, style='streamlines') — "
+                 "iv = vf.intensity(average='band'), 100-300 Hz",
+                 fontweight='bold', fontsize=12)
+    return fig
+
+
+def vector_traces():
+    """A vector sensor's record: its four channels and the particle motion."""
+    env, _, _ = shallow_water()
+    band = np.arange(100.0, 200.5, 0.5)
+    source = uacpy.Source(depths=25.0, frequencies=band)
+    sensor = uacpy.Receiver(depths=50.0, ranges=2000.0)
+    grid = sensor.with_gradient_stencil(depth_spacing=0.15,
+                                        range_spacing=0.15)
+    kraken = Kraken(n_mesh=753)              # the count the derivation names
+    H = kraken.run(env, source, grid, RunMode.BROADBAND, frequencies=band)
+    env_run = kraken.projected_environment(env, source, grid,
+                                           RunMode.BROADBAND, frequencies=band)
+    vs = H.particle_velocity(env_run, receiver=sensor)
+    _, chirp = lfm_chirp(110.0, 190.0, 0.08, sample_rate=2000.0)
+    traces = vs.synthesize_time_series(
+        source_waveform=chirp * np.hanning(chirp.size), sample_rate=2000.0)
+    xyz = traces.to_sensor_axes(bearing_deg=30.0)
+    fig, _ = uacpy.plot.plot_vector_traces(xyz.window(time=(1.30, 1.55)),
+                                           show_hodograph=True,
+                                           figsize=(14.0, 7.0))
+    fig.suptitle('plot_vector_traces(xyz, show_hodograph=True) — '
+                 'p, v_x, v_y, v_z at 2 km', fontweight='bold', fontsize=12)
+    return fig
+
+
 FIGURES = {
     'plot_dispatch': dispatch,
     'plot_branches': render_branches,
@@ -319,4 +421,9 @@ FIGURES = {
     'plot_composition': composition,
     'plot_dsp': dsp_plotters,
     'plot_beam_pattern': beam_pattern_views,
+    'plot_velocity_levels': velocity_levels,
+    'plot_velocity_arrows': velocity_arrows,
+    'plot_intensity_maps': intensity_maps,
+    'plot_intensity_streamlines': intensity_streamlines,
+    'plot_vector_traces': vector_traces,
 }

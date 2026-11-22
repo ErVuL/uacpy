@@ -154,6 +154,15 @@ keys on the `frequencies=` run argument, never on the `Source`: like every
 model, Scooter's default mode rejects a multi-frequency `Source`, raising a
 `ConfigurationError` naming the two modes that do take a band.
 
+**A band is taken in any order, and one bin is solved at that bin.** The
+binary sizes its wavenumber grid from the deck's last frequency
+(`Scooter/scooter.f90:67-69`), so the deck always lists the band in
+ascending order, and the result holds the bins in the order `frequencies=`
+gave them: a descending band reads the same numbers as the ascending one. A
+one-entry `frequencies=` is written as the deck's frequency line and solved
+there, in place of the `Source`'s own frequency, so the `Field` holds the
+bin it is labelled with.
+
 **A line source is normalised per frequency.** With
 `Source(source_type='line')` each bin of `H(f)` is scaled to unit amplitude at
 1 m in free space by its own `√k0`, `k0 = 2πf/c(z_s)` (JKPS §5.2.2's
@@ -177,7 +186,7 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 
 | Name | Default | Meaning |
 |---|---|---|
-| `c_low` | `None` | Lower phase-speed bound. Sets `k_max = ω/c_low`. `None` ⇒ 0.90 × the slowest wave of the problem: the water, each sediment layer's `cP`, every shear speed, the half-spaces, and every Scholte wave, solved from Brekhovskikh & Lysanov eq. 3.4.29 for each liquid–solid interface — "phase speed must be some 10% below slowest acoustic speed" (`scooter.f90:258`; the `cMin` of `scooter.f90:193-259`, which the binary computes and does not apply, writes 0.85 × the slowest speed over an elastic half-space instead, "a bit less than Scholte/Stoneley wave speed", :256, an estimate of the wave uacpy solves). Stoneley waves, between two solids, are not solved. Jensen et al. (*Computational Ocean Acoustics*, ch. 4 App. 1) tie `k_max ≈ 1.1 ω/c_min` to "the lowest wave speed in the problem". Over an elastic seabed it costs wavenumbers (*Layered and elastic seabeds* below). |
+| `c_low` | `None` | Lower phase-speed bound. Sets `k_max = ω/c_low`. `None` ⇒ 0.90 × the slowest wave of the problem: the water, each sediment layer's `cP`, every shear speed, the half-spaces, and every Scholte wave, solved from Brekhovskikh & Lysanov eq. 3.4.29 for each liquid–solid interface — "phase speed must be some 10% below slowest acoustic speed" (`scooter.f90:258`; the `cMin` of `scooter.f90:193-259`, which the binary computes and does not apply, writes 0.85 × the slowest speed over an elastic half-space instead, "a bit less than Scholte/Stoneley wave speed", :256, an estimate of the wave uacpy solves). Stoneley waves, between two solids, are not solved. Jensen et al. (*Computational Ocean Acoustics*, ch. 4 App. 1) tie `k_max ≈ 1.1 ω/c_min` to "the lowest wave speed in the problem". Over an elastic seabed it costs wavenumbers (*Layered and elastic seabeds* below). A field run whose `c_low` is above `c_ref`, the larger of the slowest sound speed at the source depths and the slowest at the receivers (each the compressional speed of the medium holding the depth), cuts wavenumbers that propagate at a source and a receiver and gives a `ValidityWarning` naming the pair ([DOCUMENTATION §7](../../DOCUMENTATION.md#7-propagation-models)). |
 | `c_high` | `None` | Upper phase-speed bound. Sets `k_min = ω/c_high`. `None` ⇒ the toolbox's unbounded value `1e9` (`doc/bounce.htm`: "CMax to 1.0E9") over every bottom, so the integral runs from `k_min ≈ 0`: Jensen et al. (*Computational Ocean Acoustics*, ch. 4 App. 1 step 1), "it is recommended to initially include these components by choosing k min = 0. If k min is chosen larger, as will often be done by experienced modelers to reduce computation time, one must be careful to avoid numerical artifacts". It costs wavenumbers: `Nk ∝ 1/c_low − 1/c_high`, 4.4× a window capped at `1.05 ×` the fastest speed in the channel of §6 ("The phase-speed window"), and the run time 5-6.6× (measured: 5× on a near-field Lloyd case, 6.6× — 0.24 to 1.58 s — on a 50 Hz Munk run to 50 km), with the Green's-function memory growing as `Nk` too. A set value is written as given; one that drops a direct or surface-reflected path the receivers see warns. |
 | `rmax_factor` | `None` | Spectral `RMax = receiver.ranges.max() × this`, positive and finite. `None` ⇒ `2.0` in every run mode, the ratio of the toolbox's own Scooter decks, narrowband and broadband (`tests/Munk/MunkS.env`, `tests/BroadBand/MunkS.env`: RMax 200 km for receivers to 100 km); `doc/scooter.htm` asks only that RMax reach the farthest receiver — "You can get increased accuracy by making Rmax larger than the largest receiver range; however, run time will increase in direct proportion". |
 | `wavenumber_spectrum` | `'positive'` | Which wavenumber branch the transform integrates: `'positive'`, `'negative'`, `'both'`. `'positive'` is the manual's recommendation (`doc/fields.htm`: "'P' Positive (recommended)"). |
@@ -325,7 +334,16 @@ Cutting at `c_high = 1600 m/s` removes the near-cutoff poles and the leaky
 continuum — energy that is heavily attenuated anyway, so the TL barely moves
 past 1 km. Cutting at `c_low = 1520 m/s` removes the best-trapped, lowest-order
 poles, which are the ones that survive to long range: that curve is visibly
-wrong everywhere. The default runs from 0.9 × the slowest speed (this fluid
+wrong everywhere, and the run says so with a `ValidityWarning`: 1520 m/s is
+above `c_ref` = 1495.8 m/s, the larger of the slowest sound speed at the
+source (25 m) and at the receivers (1493.6 m/s at 50 m), so it cuts
+wavenumbers that propagate at both. At or below `c_ref` a slower phase speed
+is evanescent at the source or the receiver of every pair (Jensen et al.,
+§2.5.2, §2.4.4.3), which is what makes a raised floor useful in deep water,
+skipping the axis-trapped spectrum under near-surface sources and receivers;
+near `c_ref` the evanescent spectrum still counts for a source and a
+receiver at nearly the same depth (§4.5.2), so keep a margin under it, as the
+derived floor's 10 % does. The default runs from 0.9 × the slowest speed (this fluid
 channel's water) to an unbounded
 `c_high` — `k_min ≈ 0`, which COA Ch. 4 Appendix 1 (step 1) recommends: include
 the steep-angle continuum, and leave raising `k_min` to save time to
@@ -674,6 +692,35 @@ Pekeris guide (1500 m/s water over 1700 m/s, 1.8 g/cm³, 0.5 dB/λ; 100 Hz;
 source and receiver at 50 m) the run without it read a median 1.4 dB from
 Kraken over 4.5–5.5 km, against 0.06 dB with it; over the same seabed without
 loss, 7.7 dB against 0.03 dB.
+
+**Particle velocity: the finite-element mesh limits `∂/∂z`, and `n_mesh` sets
+it.** The Hankel transform is evaluated at any range, so the radial
+derivative is the receiver grid's own. The Green's function is not computed
+at the receiver depths: Scooter interpolates it linearly to them between the
+nodes of its mesh (`Scooter/scooter.f90:667`), so inside one mesh cell every
+stencil reads the cell's chord slope. On the automatic mesh (20 points per
+wavelength, at least 100 per medium, `Scooter/scooter.f90:106-111`), a
+stencil of λ/50 at the bin's own frequency (`Receiver.with_gradient_stencil`)
+is within the derivation's 0.5 dB target, an error against the local velocity
+scale about `|p|/(ρc)`, and silent for a sensor clear of the boundaries (in a
+band, a stencil sized at the top bin is finer than λ/50 at the bins below
+about 0.8·f_max, where the default mesh warns and the warning names the
+`n_mesh` to pass, scaled to the deck's frequency line); against the analytic
+Pekeris velocity at 5 km `v_z` was within 0.2 dB even of its own size. Within two
+stencil steps of the sea surface, the seafloor or a layer interface the
+difference is one-sided, its bound inside a cell about twice the centred
+one's, so a sensor there, a seabed vector sensor among them, needs about
+twice the mesh (some 112 points per wavelength rather than 56); the warning
+names the `n_mesh` that meets the target for the formula that warned. A
+stencil much finer than the mesh reads the mesh: at 1 cm (λ/375) at 400 Hz
+the derivation warns 1.31 dB and names `n_mesh=1498`, a count that meets
+the target for any centred stencil, and the run at that count is silent. A
+one-profile solver, Scooter runs a sloping or range-dependent environment
+collapsed; derive on `model.projected_environment(env, source, receiver,
+...)`, the environment it ran on, so the seafloor and the seabed density are
+where its field has them.
+[Results §6c](../guide/results.md#6c-particle-velocity-vector-sensor-output-and-intensity)
+has the measured margins.
 
 Scooter's measured agreement with closed forms and the published benchmarks, and its known limits there, are on the [validation page](validation.md).
 

@@ -57,7 +57,8 @@ PACKAGE_INTERNAL_MODULES = {
         "the one (depth, range) regrid, resample_depth_range, and the "
         "one-axis resampler, resample_along_axis, defined in the grid "
         "library Field.resample_to and Field.eval wrap: uacpy.acoustics "
-        "exposes both and RAM's receiver regrid runs the first",
+        "exposes both, and RAM sizes its depth decimation with the "
+        "quarter-wavelength rule beside them",
     'uacpy.core._host_memory':
         "the host's available memory the engines size their allocations "
         "against",
@@ -145,6 +146,20 @@ PRIVATE_NAMES_ACROSS_BOUNDARIES = frozenset({
      '_modal_attenuation'),
     ('uacpy.core.results.modes', 'uacpy.core.acoustics.modal',
      '_modal_grazing_angles_deg'),
+    # labelled twin of particle_velocity: returns its stencil record
+    # instead of warning
+    ('uacpy.core.results._velocity_derivation',
+     'uacpy.core.acoustics.velocity', '_particle_velocity'),
+    # the formula codes of that stencil record, one definition for the
+    # record and the checks that read it
+    ('uacpy.core.results._velocity_derivation',
+     'uacpy.core.acoustics.velocity', '_NO_FORMULA'),
+    ('uacpy.core.results._velocity_derivation',
+     'uacpy.core.acoustics.velocity', '_TWO_POINT'),
+    ('uacpy.core.results._velocity_derivation',
+     'uacpy.core.acoustics.velocity', '_CENTRAL'),
+    ('uacpy.core.results._velocity_derivation',
+     'uacpy.core.acoustics.velocity', '_ONE_SIDED'),
     # labelled twin of grain_size_to_geoacoustics: returns its report
     # instead of warning
     ('uacpy.data.sediment_db', 'uacpy.core.sediment',
@@ -176,17 +191,49 @@ PRIVATE_NAMES_ACROSS_BOUNDARIES = frozenset({
      '_tone_phasor'),
     ('uacpy.visualization.plots.rays_modes', 'uacpy.acoustic_signal.delay_profile',
      '_energy_support'),
+    # a vector's quantity in words, one wording for its refusals and the
+    # vector plotters'
+    ('uacpy.visualization.plots.vectors', 'uacpy.core.results.vector',
+     '_quantity_words'),
+    ('uacpy.visualization.plots.vector_traces', 'uacpy.core.results.vector',
+     '_quantity_words'),
     ('uacpy.core.results.modes', 'uacpy.core.acoustics.modal',
      '_mode_shapes_at'),
     ('uacpy.core.results.greens_function', 'uacpy.core.acoustics.wavenumber',
      '_warn_zero_ranges'),
     ('uacpy.core.results.greens_function', 'uacpy.core.acoustics.wavenumber',
      '_hankel_sum'),
+    # The record an engine's run settings return from _derivative_limits:
+    # built on demand for the particle-velocity derivation, never saved and
+    # not a user type.
+    ('uacpy.models.bellhop._settings', 'uacpy.core.run_settings',
+     '_DerivativeLimits'),
+    ('uacpy.models.kraken._settings', 'uacpy.core.run_settings',
+     '_DerivativeLimits'),
+    ('uacpy.models.ram._settings', 'uacpy.core.run_settings',
+     '_DerivativeLimits'),
+    ('uacpy.models.scooter._settings', 'uacpy.core.run_settings',
+     '_DerivativeLimits'),
+    # The mesh count meeting the derivation's target at every bin of a
+    # band, which the two engines whose mesh scales with frequency name
+    # as the n_mesh to pass, each with its own scaling rule.
+    ('uacpy.models.kraken._settings', 'uacpy.core.run_settings',
+     '_mesh_count_meeting'),
+    ('uacpy.models.scooter._settings', 'uacpy.core.run_settings',
+     '_mesh_count_meeting'),
+    # The one tolerance at which a position is on a resampled axis's
+    # lattice: RAM's Collins stride puts its receivers on it, and the
+    # derivation reads a position there as the engine's own sample.
+    ('uacpy.models.ram._collins', 'uacpy.core.run_settings', '_ON_SAMPLE'),
+    ('uacpy.core.results._velocity_derivation', 'uacpy.core.run_settings',
+     '_ON_SAMPLE'),
     ('uacpy.models.bounce._model', 'uacpy.io.refl_io', '_scale_irc_impedance'),
     ('uacpy.models.oases._programs', 'uacpy.io.oases_writer',
      '_OASES_MAX_WAVENUMBERS'),
     ('uacpy.models.oases._sampling', 'uacpy.io.oases_writer',
      '_OASES_MAX_WAVENUMBERS'),
+    ('uacpy.models.oases._sampling', 'uacpy.io.oases_writer',
+     '_OASES_MAX_TIME_SAMPLES'),
     ('uacpy.models.oases.oasn', 'uacpy.io.oases_writer',
      '_check_oasn_discrete_sources'),
     ('uacpy.models.oases.oasn', 'uacpy.io.oases_writer',

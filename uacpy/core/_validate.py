@@ -1,7 +1,9 @@
 """Input guards shared by every layer: the carriers, the results, io and the
 signal estimators; the uniform-axis test (:func:`equally_spaced`) the io
 deck writers and the Bellhop range check share; and the one uniform-step
-decider (:func:`steps_are_uniform`) the transforms ask before an FFT.
+decider (:func:`steps_are_uniform`) the transforms ask before an FFT; and
+the rounding of a bound a refusal prints (:func:`rounded_down`,
+:func:`rounded_up`).
 
 The two axis tests answer different questions, so their tolerances differ
 on purpose. :func:`equally_spaced` asks whether a deck may write the axis
@@ -1011,6 +1013,24 @@ def steps_are_uniform(steps, step: float) -> bool:
     decider of whether an axis is uniform enough to transform as one."""
     return bool(np.allclose(np.asarray(steps, dtype=float), float(step),
                             rtol=UNIFORM_STEP_RTOL, atol=0.0))
+
+
+def rounded_down(value: float, digits: int) -> float:
+    """``value`` (> 0) rounded down to ``digits`` significant figures: a
+    largest value a refusal or warning prints, which must not round up past
+    the bound it stands for. The 1e-9 guard keeps a value that is already
+    on the grid (0.0125 m, whose quotient float division leaves at
+    124.99999999999999) from dropping one figure."""
+    scale = 10.0 ** (np.floor(np.log10(value)) - (digits - 1))
+    return float(np.floor(value / scale + 1e-9) * scale)
+
+
+def rounded_up(value: float, digits: int) -> float:
+    """``value`` (> 0) rounded up to ``digits`` significant figures: a
+    smallest value a refusal or warning prints, which must still meet what
+    ``value`` does."""
+    scale = 10.0 ** (np.floor(np.log10(value)) - (digits - 1))
+    return float(np.ceil(value / scale - 1e-9) * scale)
 
 
 def canonical_choice(value, choices, who: str, name: str) -> str:

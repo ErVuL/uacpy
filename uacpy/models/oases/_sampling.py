@@ -4,13 +4,14 @@ OASSP's roughness branch, and the slowest phase speed OAST's and OASN's
 automatic sampling reach (AUTSAM, AUTSMN). The frequency sweep a deck
 carries is :func:`~uacpy.io.oases_writer.oases_frequency_sweep`."""
 
-from typing import NamedTuple, Tuple
+from typing import NamedTuple, Optional, Tuple
 
 import numpy as np
 
 from uacpy.models._knobs import whole_count
 from uacpy.core.exceptions import ConfigurationError
-from uacpy.io.oases_writer import _OASES_MAX_WAVENUMBERS
+from uacpy.io.oases_writer import (_OASES_MAX_TIME_SAMPLES,
+                                    _OASES_MAX_WAVENUMBERS)
 
 
 # OASES' wavenumber-array bound ``_OASES_MAX_WAVENUMBERS`` (imported from the
@@ -102,10 +103,14 @@ def oases_integration_edge(c_low: float, c_high: float, *,
     speed of the source's layer (``source_speed``, ``:1203``); RFAC 6
     under option ``'f'`` (``full_hankel``), else 3.
 
-    The kernel past ``2πf/c_low`` is integrated under a cosine taper that
-    falls to zero at WNMAX (CALIN3, ``oaseun31.f:2157-2159``): a wave
-    between ``c_low`` and the edge is in the field, attenuated by the
-    taper, not left out; a wave slower than the edge has no sample.
+    The kernel past ``2πf/c_low`` is integrated under a Hann taper,
+    ``0.5·(1 + cos πx)`` from full weight at ``2πf/c_low`` (``ICW2``) to
+    zero at WNMAX (CALIN3, ``oaseun31.f:2157-2158``): a wave between
+    ``c_low`` and the edge is in the field, attenuated by the taper's weight
+    (:func:`~uacpy.models._window.taper_weight`), not kept whole; a wave
+    slower than the edge has no sample. The window notices hold a wave to
+    that weight, not to the edge
+    (:data:`~uacpy.models._window.TAPER_WEIGHT_FLOOR`).
     """
     if not automatic:
         return float(c_low), (f"c_low = {c_low:.1f} m/s with a pinned "
@@ -203,6 +208,15 @@ def _source_layer_speed(layer_speeds, source_depth) -> float:
     return in_layer[-1] if in_layer else layer_speeds[1][1]
 
 
+def _autsam_taper_start(*, freq, c_low, ibody) -> float:
+    """``WN2`` (rad/m) of AUTSAM at the band's top frequency ``freq`` (Hz):
+    the wavenumber where the window's taper starts (``IC2``), ``2πf/C1``,
+    and under option ``'A'`` (``ibody`` 2) ``2π(FREQ + 0.2·FREQM)/C1``,
+    1.2 times that at FREQM (``unoasp22.f:1114-1115``,
+    ``unoassp30.f:1110``)."""
+    return 2.0 * np.pi * (1.2 if ibody == 2 else 1.0) * freq / c_low
+
+
 def _autsam(*, freq, c_low, c_high, rmi, ranref, zsep, source_speed, ibody,
             inttyp) -> tuple:
     """``(NW, WNMIN, DK)`` of OASES' automatic wavenumber sampling AUTSAM at
@@ -227,8 +241,7 @@ def _autsam(*, freq, c_low, c_high, rmi, ranref, zsep, source_speed, ibody,
     taperk = 2.0 * np.pi * 10.0 / rref
     dk = 2.0 * np.pi / ((1.0 if inttyp == 1 else 1.5) * ranref)
     wn1 = 2.0 * np.pi * freq / c_high
-    wn2 = (2.0 * np.pi * 1.2 * freq / c_low if ibody == 2
-           else 2.0 * np.pi * freq / c_low)
+    wn2 = _autsam_taper_start(freq=freq, c_low=c_low, ibody=ibody)
     wnmax = wn2 + taperk
     wnmin = max(wn1 - taperk, dk * 1e-3)
     dk = min(dk, (wnmax - wnmin) / 199.0)
@@ -319,11 +332,16 @@ class _OaspWavenumberTop(NamedTuple):
     ``k_max`` (rad/m) at the band's top frequency ``freq_top`` (Hz, FREQM),
     the phase speed ``edge`` = ``2π·freq_top/k_max`` (m/s) the run reaches
     there, and whether the window is ``fixed`` in wavenumber over the band
-    (then at a frequency ``f`` it reaches ``2πf/k_max``)."""
+    (then at a frequency ``f`` it reaches ``2πf/k_max``). Under automatic
+    sampling the kernel is tapered from ``taper_start``, the phase speed
+    (m/s) of AUTSAM's ``WN2`` at FREQM (:func:`_autsam_taper_start`), down
+    to ``edge``; with a pinned count the window is cut at ``c_low`` and
+    ``taper_start`` is ``None``."""
     freq_top: float
     k_max: float
     edge: float
     fixed: bool
+    taper_start: Optional[float] = None
 
 
 def _oasp_wavenumber_top(*, layer_speeds, c_low, c_high, source_depth,
@@ -388,8 +406,10 @@ def _oasp_wavenumber_top(*, layer_speeds, c_low, c_high, source_depth,
         source_speed=_source_layer_speed(layer_speeds, source_depth),
         ibody=ibody, inttyp=inttyp)
     k_max = wnmin + (nw - 1) * dk
-    return _OaspWavenumberTop(freq_top=freq, k_max=k_max,
-                              edge=2.0 * np.pi * freq / k_max, fixed=fixed)
+    return _OaspWavenumberTop(
+        freq_top=freq, k_max=k_max, edge=2.0 * np.pi * freq / k_max,
+        fixed=fixed, taper_start=2.0 * np.pi * freq / _autsam_taper_start(
+            freq=freq, c_low=float(c_low), ibody=ibody))
 
 
 def _oassp_fitting_c_low(*, c_low, c_low_max, **sampling):
@@ -488,15 +508,29 @@ def _oasp_marched_frequencies(n_time_samples: int, freq_min: float,
 
 def check_power_of_two_time_samples(name: str, n_time_samples) -> None:
     """Refuse an ``n_time_samples`` the deck cannot carry as given: not a
-    whole number of at least 2, or not a power of two. oasp.tex:129 states
-    ``NT = 2^M``, and OASP changes any other count to the next power of
-    two (unoasp22.f:222-232)."""
+    whole number of at least 2, not a power of two, or past the transform
+    bound ``2*NP``. oasp.tex:129 states ``NT = 2^M``, and OASP changes any
+    other count to the next power of two (unoasp22.f:222-232) and clamps it
+    to ``2*NP`` (unoasp22.f:234), the writer's checks
+    (:func:`~uacpy.io.oases_writer._check_n_time_samples`), made here
+    before the deck is written."""
     whole_count(name, n_time_samples, 2)
     n = int(n_time_samples)
+    if n > _OASES_MAX_TIME_SAMPLES:
+        raise ConfigurationError(
+            f"{name}={n} exceeds OASES' transform bound 2*NP = "
+            f"{_OASES_MAX_TIME_SAMPLES} (oases/src/compar.f:37-38); the "
+            f"binary clamps NX to it silently (unoasp22.f:234), so every bin "
+            f"would sit at another spacing than {n} implies.",
+            remediation=(f"Pass n_time_samples <= {_OASES_MAX_TIME_SAMPLES}, "
+                         f"or lengthen time_step to cover the same "
+                         f"duration."),
+            code='time_samples.above_bound', parameter='n_time_samples')
     if n & (n - 1):
         up = 1 << (n - 1).bit_length()
         raise ConfigurationError(
             f"{name}={n} is not a power of two: oasp.tex:129 states "
             f"NT = 2^M, and OASP changes any other count to the next one "
             f"(unoasp22.f:222-232).",
-            remediation=f"Pass n_time_samples={up} or {up // 2}.")
+            remediation=f"Pass n_time_samples={up} or {up // 2}.",
+            code='time_samples.not_power_of_two', parameter='n_time_samples')

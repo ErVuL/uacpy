@@ -24,7 +24,7 @@ _EXPORTS = {
     )},
     'Receiver': 'uacpy.core.receiver',
     **{name: 'uacpy.core.results' for name in (
-        'Result', 'PhaseReference', 'Field', 'ResultStack',
+        'Result', 'PhaseReference', 'Field', 'ResultStack', 'VectorField',
         'Arrivals', 'Rays', 'Modes',
         'Covariance', 'Replicas',
         'ReflectionCoefficient', 'GreensFunction', 'stack_fields',
@@ -87,7 +87,7 @@ if _typing.TYPE_CHECKING:
     from uacpy.core.results import (  # noqa: F401
         Arrivals, Covariance, Field, GreensFunction, MediaTable, Modes,
         PhaseReference, Rays, ReflectionCoefficient, Replicas, Result,
-        ResultStack, SoundSpeeds, load, stack_fields,
+        ResultStack, SoundSpeeds, VectorField, load, stack_fields,
     )
     from uacpy.core.source import Source  # noqa: F401
 

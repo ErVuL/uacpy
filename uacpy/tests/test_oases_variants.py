@@ -756,9 +756,9 @@ class TestOASESFrequencySweep:
     def test_helper_non_equispaced_is_refused_naming_the_grid(self):
         from uacpy.io.oases_writer import oases_frequency_sweep
         freqs = np.array([10.0, 15.0, 30.0, 100.0])
-        with pytest.raises(ConfigurationError,
-                           match='vector is not equispaced') as exc:
+        with pytest.raises(ConfigurationError) as exc:
             oases_frequency_sweep(freqs, 'OASR')
+        assert exc.value.code == 'frequencies.not_equispaced'
         # The remedy names an argument run() accepts: run() takes
         # frequencies= only, so freq_min/n_frequencies advice cannot be
         # followed.
@@ -767,12 +767,14 @@ class TestOASESFrequencySweep:
 
     def test_oasp_refuses_a_non_equispaced_request(self):
         env = Environment(bathymetry=100.0, ssp=1500.0)
-        with pytest.raises(ConfigurationError,
-                           match='frequencies= vector is not equispaced'):
+        with pytest.raises(
+                ConfigurationError,
+                match='frequencies= vector is not equispaced') as excinfo:
             OASP(verbose=False).run_settings(
                 env, Source(depths=50.0, frequencies=50.0),
                 Receiver(depths=[50.0], ranges=[1000.0]),
                 RunMode.BROADBAND, frequencies=[10.0, 15.0, 30.0, 100.0])
+        assert excinfo.value.code == 'frequencies.not_equispaced'
 
     def test_oasp_runs_an_equispaced_request_without_a_notice(self):
         env = Environment(bathymetry=100.0, ssp=1500.0)
@@ -791,11 +793,12 @@ class TestOASESFrequencySweep:
         from uacpy.io.oases_writer import write_oasr_input
         with pytest.raises(ConfigurationError,
                            match='source.frequencies vector is not '
-                                 'equispaced'):
+                                 'equispaced') as excinfo:
             write_oasr_input(
                 tmp_path / 'r.dat', Environment(bathymetry=100.0, ssp=1500.0),
                 Source(depths=10.0, frequencies=[100.0, 110.0, 130.0]),
                 Receiver(depths=[10.0], ranges=[100.0]))
+        assert excinfo.value.code == 'frequencies.not_equispaced'
         write_oasr_input(
             tmp_path / 'ok.dat', Environment(bathymetry=100.0, ssp=1500.0),
             Source(depths=10.0, frequencies=[100.0, 115.0, 130.0]),
@@ -848,8 +851,9 @@ class TestOASESFrequencySweep:
         oasr = OASR(verbose=False, angles_deg=np.linspace(0.0, 90.0, 19))
         with pytest.raises(ConfigurationError,
                            match='source.frequencies vector is not '
-                                 'equispaced'):
+                                 'equispaced') as excinfo:
             oasr.run_settings(env=env, source=src, receiver=rcv)
+        assert excinfo.value.code == 'frequencies.not_equispaced'
 
 
 # =====================================================================
@@ -947,8 +951,10 @@ class TestOastCurveSelection:
         (unoast31.f:629), so the ``.plp`` carries no ``*TLRAN`` record (under
         ``'I'``) or there is no ``.plt`` (no plot letter). OAST refuses the
         line naming the letter, before any binary runs."""
-        with pytest.raises(ConfigurationError, match="carries no 'T'"):
+        with pytest.raises(ConfigurationError,
+                           match="carries no 'T'") as excinfo:
             OAST(verbose=False, options=options)
+        assert excinfo.value.code == 'options.no_table_letter'
 
     def test_the_reader_names_the_missing_T(self, tmp_path):
         """A ``.plp`` holding only an integrand curve (a run without
@@ -1115,15 +1121,17 @@ class TestOasnNoiseBlockGates:
         """A surface level at or below -0.01 is minus the unit number of a
         source-spectrum file (oasnun22.f:191-193), not a level in dB, and no
         writer here emits that file."""
-        with pytest.raises(ConfigurationError, match='unit number'):
+        with pytest.raises(ConfigurationError) as excinfo:
             self._deck_tail(tmp_path, noise=OasnNoise(surface_noise_level_dB=-21.0))
+        assert excinfo.value.code == 'noise_level.negative'
 
     def test_negative_discrete_source_level_is_rejected(self, tmp_path):
         """Same overload on each discrete source, with no dead band
         (oasnun22.f:381-385)."""
-        with pytest.raises(ConfigurationError, match='unit number'):
+        with pytest.raises(ConfigurationError) as excinfo:
             self._deck_tail(tmp_path, noise=OasnNoise(discrete_sources=[
                 {'depth': 40.0, 'x': 2000.0, 'y': 0.0, 'level_dB': -3.0}]))
+        assert excinfo.value.code == 'noise_level.negative'
 
     @pytest.mark.requires_binary
     def test_replica_run_with_negative_deep_level(self, tmp_path):
@@ -1228,21 +1236,23 @@ class TestOasrAngleGrid:
         """Writing [0, 5, 45, 90] as an ANGLE1/ANGLE2/NANG triple would run
         OASR on [0, 30, 60, 90] and label it with the request."""
         from uacpy.io.oases_writer import write_oasr_input
-        with pytest.raises(ConfigurationError, match='uniform angle axis'):
+        with pytest.raises(ConfigurationError) as excinfo:
             write_oasr_input(
                 tmp_path / 'oasr.dat', self.ENV(),
                 Source(depths=50.0, frequencies=100.0),
                 Receiver(depths=[50.0], ranges=[1000.0]),
                 angles_deg=np.array([0.0, 5.0, 45.0, 90.0]),
             )
+        assert excinfo.value.code == 'angles.not_uniform'
 
     @pytest.mark.requires_binary
     def test_non_uniform_angles_raise_through_the_model(self, tmp_path):
-        with pytest.raises(ConfigurationError, match='uniform angle axis'):
+        with pytest.raises(ConfigurationError) as excinfo:
             OASR(verbose=False, angles_deg=np.array([0.0, 5.0, 45.0, 90.0]),
                  work_dir=tmp_path).run(
                 self.ENV(), Source(depths=50.0, frequencies=100.0),
                 Receiver(depths=[50.0], ranges=[1000.0]))
+        assert excinfo.value.code == 'angles.not_uniform'
 
     @pytest.mark.requires_binary
     def test_uniform_angles_are_returned_verbatim(self, tmp_path):
@@ -1284,36 +1294,47 @@ class TestOasnRefusesItsRecordKnobsByName:
             Receiver(depths=[20.0, 40.0], ranges=[0.0]),
             run_mode=RunMode.COVARIANCE)
 
-    @pytest.mark.parametrize('kw, said', [
-        (dict(surface_noise_level_dB=-5.0), 'surface_noise_level_dB=-5 is negative'),
+    @pytest.mark.parametrize('kw, said, code', [
+        (dict(surface_noise_level_dB=-5.0),
+         'surface_noise_level_dB=-5 is negative', 'noise_level.negative'),
         (dict(surface_noise_level_dB=-0.05),
-         'surface_noise_level_dB=-0.05 is negative'),
+         'surface_noise_level_dB=-0.05 is negative', 'noise_level.negative'),
         (dict(surface_noise_level_dB=-0.01),
-         'surface_noise_level_dB=-0.01 is negative'),
+         'surface_noise_level_dB=-0.01 is negative', 'noise_level.negative'),
         (dict(discrete_sources=[
             {'depth': 40.0, 'x': 0.0, 'y': 0.0, 'level_dB': -3.0}]),
-         "discrete_sources[0]['level_dB']=-3 is negative"),
+         "discrete_sources[0]['level_dB']=-3 is negative",
+         'noise_level.negative'),
         (dict(discrete_sources=[{'depth': 40.0, 'bogus': 1.0}]),
-         "discrete_sources[0] carries key(s) ['bogus']"),
+         "discrete_sources[0] carries key(s) ['bogus']",
+         'discrete_sources.unknown_key'),
         (dict(discrete_sources=[{'depth': 40.0}] * 202),
-         'discrete_sources carries 202 sources'),
-        (dict(replica_nz=202), 'replica grid replica_nz=202 exceeds'),
-        (dict(replica_nx=202), 'replica grid replica_nx=202 exceeds'),
-        (dict(replica_ny=202), 'replica grid replica_ny=202 exceeds'),
+         'discrete_sources carries 202 sources', 'discrete_sources.too_many'),
+        (dict(replica_nz=202), 'replica grid replica_nz=202 exceeds',
+         'replica_grid.too_many_points'),
+        (dict(replica_nx=202), 'replica grid replica_nx=202 exceeds',
+         'replica_grid.too_many_points'),
+        (dict(replica_ny=202), 'replica grid replica_ny=202 exceeds',
+         'replica_grid.too_many_points'),
     ])
-    def test_the_constructor_refuses_the_knob_by_its_name(self, kw, said):
+    def test_the_constructor_refuses_the_knob_by_its_name(self, kw, said,
+                                                          code):
         with pytest.raises(ConfigurationError,
-                           match=re.escape(f'OASN: {said}')):
+                           match=re.escape(f'OASN: {said}')) as excinfo:
             OASN(verbose=False, **kw)
+        assert excinfo.value.code == code
+        assert excinfo.value.parameter == next(iter(kw))
 
     @pytest.mark.parametrize('method', ['validate_inputs', 'run_settings'])
     def test_a_knob_set_after_construction_is_refused_at_stage_two(
             self, method):
         model = OASN(verbose=False, surface_noise_level_dB=40.0)
         model.surface_noise_level_dB = -5.0
-        with pytest.raises(ConfigurationError,
-                           match=re.escape('OASN: surface_noise_level_dB=-5')):
+        with pytest.raises(
+                ConfigurationError,
+                match=re.escape('OASN: surface_noise_level_dB=-5')) as excinfo:
             self._call(model, method)
+        assert excinfo.value.code == 'noise_level.negative'
 
     def test_the_edges_the_deck_can_carry_are_accepted(self):
         model = OASN(verbose=False, surface_noise_level_dB=-0.005,
@@ -1339,9 +1360,10 @@ class TestOasnDiscreteSourceKeys:
         )
 
     def test_phase_key_is_rejected(self, tmp_path):
-        with pytest.raises(ConfigurationError, match="'phase'"):
+        with pytest.raises(ConfigurationError, match="'phase'") as excinfo:
             self._write(tmp_path, [{'depth': 30.0, 'x': 1000.0, 'y': 0.0,
                                     'level_dB': 180.0, 'phase': 0.3}])
+        assert excinfo.value.code == 'discrete_sources.unknown_key'
 
     def test_accepted_keys_pass(self, tmp_path):
         self._write(tmp_path, [{'depth': 30.0, 'x': 1000.0, 'y': 0.0,
@@ -1357,12 +1379,14 @@ class TestOasnDiscreteSourceKeys:
         del source[dropped]
         with pytest.raises(ConfigurationError,
                            match=rf"discrete_sources\[0\] has no "
-                                 rf"\['{dropped}'\]"):
+                                 rf"\['{dropped}'\]") as excinfo:
             self._write(tmp_path, [source])
+        assert excinfo.value.code == 'discrete_sources.missing_key'
         with pytest.raises(ConfigurationError,
                            match=rf"OASN: discrete_sources\[0\] has no "
-                                 rf"\['{dropped}'\]"):
+                                 rf"\['{dropped}'\]") as excinfo:
             OASN(verbose=False, discrete_sources=[source])
+        assert excinfo.value.code == 'discrete_sources.missing_key'
 
     def test_a_source_without_y_sits_on_the_x_axis(self, tmp_path):
         self._write(tmp_path, [{'depth': 30.0, 'x': 1500.0, 'level_dB': 180.0}])
@@ -1373,12 +1397,14 @@ class TestOasnDiscreteSourceKeys:
 
     @pytest.mark.requires_binary
     def test_phase_key_is_refused_by_the_model_at_construction(self, tmp_path):
-        with pytest.raises(ConfigurationError,
-                           match=r"OASN: discrete_sources\[0\] .*'phase'"):
+        with pytest.raises(
+                ConfigurationError,
+                match=r"OASN: discrete_sources\[0\] .*'phase'") as excinfo:
             OASN(verbose=False, surface_noise_level_dB=70.0,
                  discrete_sources=[{'depth': 30.0, 'x': 1000.0, 'y': 0.0,
                                     'level_dB': 180.0, 'phase': 0.3}],
                  work_dir=tmp_path)
+        assert excinfo.value.code == 'discrete_sources.unknown_key'
 
 
 class TestOasnUpperHalfspace:
@@ -1401,8 +1427,9 @@ class TestOasnUpperHalfspace:
         density=0.9, attenuation=0.1, shear_attenuation=0.2)
 
     def test_elastic_surface_with_surface_noise_raises(self, tmp_path):
-        with pytest.raises(ConfigurationError, match='vacuum or air'):
+        with pytest.raises(ConfigurationError) as excinfo:
             self._write(tmp_path, self.ICE, 70.0)
+        assert excinfo.value.code == 'surface_noise.needs_vacuum_or_air'
 
     @pytest.mark.parametrize('level', [70.0, 0.0])
     def test_a_rigid_surface_is_refused(self, tmp_path, level):
@@ -1412,9 +1439,10 @@ class TestOasnUpperHalfspace:
         with pytest.raises(UnsupportedFeatureError,
                            match=r"(?s)'rigid' sea surface.*no rigid "
                                  r"boundary.*vacuum surface.*Kraken, "
-                                 r"Scooter or Bellhop"):
+                                 r"Scooter or Bellhop") as excinfo:
             self._write(tmp_path,
                         BoundaryProperties(acoustic_type='rigid'), level)
+        assert excinfo.value.code == 'surface.no_deck_spelling'
 
     def test_elastic_surface_without_surface_noise_is_fine(self, tmp_path):
         """The STOP is inside the surface-noise branch only."""
@@ -1429,11 +1457,12 @@ class TestOasnUpperHalfspace:
     def test_model_path_raises_before_the_binary_stops(self, tmp_path):
         oasn = OASN(verbose=False, surface_noise_level_dB=70.0,
                     work_dir=tmp_path)
-        with pytest.raises(ConfigurationError, match='vacuum or air'):
+        with pytest.raises(ConfigurationError) as excinfo:
             oasn.run(_pekeris(surface=self.ICE),
                      Source(depths=50.0, frequencies=100.0),
                      Receiver(depths=np.linspace(40, 60, 5), ranges=[0.0]),
                      run_mode=RunMode.COVARIANCE)
+        assert excinfo.value.code == 'surface_noise.needs_vacuum_or_air'
 
 
 class TestOasesDocDefects:
@@ -1554,9 +1583,10 @@ class TestOasesUnwrittenOptionBlocks:
     def test_oast_rejects_patch_scattering(self, tmp_path, options, pattern):
         from uacpy.io.oases_writer import write_oast_input
         env, source, receiver = self._rig()
-        with pytest.raises(UnsupportedFeatureError, match=pattern):
+        with pytest.raises(UnsupportedFeatureError, match=pattern) as excinfo:
             write_oast_input(tmp_path / 'e.dat', env, source, receiver,
                              options=options)
+        assert excinfo.value.code == 'options.unwritten_block'
 
     @pytest.mark.parametrize('options,pattern', [
         ('N J d', r'unoasp22\.f:127'),      # Doppler line wants ISTYP VSOU VREC
@@ -1570,9 +1600,10 @@ class TestOasesUnwrittenOptionBlocks:
         letters reads past the end of the deck."""
         from uacpy.io.oases_writer import write_oasp_input
         env, source, receiver = self._rig()
-        with pytest.raises(UnsupportedFeatureError, match=pattern):
+        with pytest.raises(UnsupportedFeatureError, match=pattern) as excinfo:
             write_oasp_input(tmp_path / 'p.dat', env, source, receiver,
                              options=options)
+        assert excinfo.value.code == 'options.unwritten_block'
 
     @pytest.mark.parametrize('options', ['N J Z', 'N J z'])
     def test_oasn_rejects_the_profile_plot(self, tmp_path, options):
@@ -1583,9 +1614,10 @@ class TestOasesUnwrittenOptionBlocks:
         from uacpy.io.oases_writer import write_oasn_input
         env, source, receiver = self._rig()
         with pytest.raises(UnsupportedFeatureError,
-                           match=r'unoasn22\.f:322-323'):
+                           match=r'unoasn22\.f:322-323') as excinfo:
             write_oasn_input(tmp_path / 'n.dat', env, source, receiver,
                              options=options)
+        assert excinfo.value.code == 'options.unwritten_block'
 
     @pytest.mark.parametrize('writer,options', [
         ('write_oast_input', 'N J T'),
@@ -1636,9 +1668,10 @@ class TestOasesUnwrittenOptionBlocks:
         from uacpy.io.oases_writer import write_oasr_input
         env, _source, receiver = self._rig()
         source = Source(depths=50.0, frequencies=np.array([100.0, 200.0]))
-        with pytest.raises(ConfigurationError, match=r"\['c'\]"):
+        with pytest.raises(ConfigurationError, match=r"\['c'\]") as excinfo:
             write_oasr_input(tmp_path / 'r.dat', env, source, receiver,
                              options='N T c')
+        assert excinfo.value.code == 'options.unknown_letter'
 
     @pytest.mark.requires_binary
     @pytest.mark.filterwarnings(_OAST_INTERP_FILTER)
@@ -1684,23 +1717,25 @@ class TestOaspTiltedArray:
     def test_writer_rejects_the_tilt_letter(self, tmp_path):
         from uacpy.io.oases_writer import write_oasp_input
         with pytest.raises(UnsupportedFeatureError,
-                           match=r'oaseun31\.f:1157-1158'):
+                           match=r'oaseun31\.f:1157-1158') as excinfo:
             write_oasp_input(
                 tmp_path / 'p.dat', _pekeris(),
                 Source(depths=25.0, frequencies=100.0),
                 Receiver(depths=np.linspace(10, 90, 5),
                          ranges=np.linspace(100, 5000, 20)),
                 options='N J T')
+        assert excinfo.value.code == 'options.unwritten_block'
 
     def test_model_rejects_the_tilt_letter(self, tmp_path):
         with pytest.raises(UnsupportedFeatureError,
-                           match=r'oaseun31\.f:1157-1158'):
+                           match=r'oaseun31\.f:1157-1158') as excinfo:
             OASP(verbose=False, options='N J T',
                  work_dir=tmp_path).run(
                 _pekeris(), Source(depths=25.0, frequencies=100.0),
                 Receiver(depths=np.linspace(10, 90, 5),
                          ranges=np.linspace(100, 5000, 20)),
                 run_mode=RunMode.BROADBAND)
+        assert excinfo.value.code == 'options.unwritten_block'
 
     @pytest.mark.requires_binary
     def test_binary_dies_on_the_letter_the_guard_blocks(self, tmp_path):
@@ -1770,7 +1805,8 @@ class TestOaspReceiverDepthAxis:
         deck = (tmp_path / f'{base}.dat').read_text().splitlines()
         rcv = _source_line(deck) + 1
         assert deck[rcv].split()[-1] == '-4', deck[rcv]   # NRD < 0 form
-        assert deck[rcv + 1].split() == ['10.00', '20.00', '50.00', '90.00']
+        assert deck[rcv + 1].split() == ['10.000000', '20.000000',
+                                         '50.000000', '90.000000']
 
         subprocess.run(
             [str(OASP(verbose=False)._exe)], cwd=tmp_path,
@@ -1850,8 +1886,9 @@ class TestOaspWavenumberBudget:
                                       '    NO. OF WAVENUMBERS:       83608\n')
         under = SimpleNamespace(stdout='    NO. OF WAVENUMBERS:       32768\n')
         from uacpy.models.oases._programs import _reject_wavenumber_overrun
-        with pytest.raises(ConfigurationError, match='83608'):
+        with pytest.raises(ConfigurationError, match='83608') as excinfo:
             _reject_wavenumber_overrun(oasp.model_name, over, 1)
+        assert excinfo.value.code == 'wavenumbers.above_bound'
         _reject_wavenumber_overrun(oasp.model_name, under, 1)
         _reject_wavenumber_overrun(oasp.model_name,
                                    SimpleNamespace(stdout=''), 1)
@@ -1879,12 +1916,14 @@ class TestOasesDipSlipSource:
         assert deck[_source_line(deck)].split() == ['25.00', '35']
 
     def test_the_array_letter_is_refused_beside_the_dip_letter(self, tmp_path):
-        with pytest.raises(UnsupportedFeatureError, match="'L'"):
+        with pytest.raises(UnsupportedFeatureError, match="'L'") as excinfo:
             self._deck(tmp_path, 'b.dat', options='N J T 4 L', dip_angle_deg=35.0)
+        assert excinfo.value.code == 'options.source_array'
 
     def test_dip_angle_without_the_letter_is_rejected(self, tmp_path):
-        with pytest.raises(ConfigurationError, match='dip-slip'):
+        with pytest.raises(ConfigurationError) as excinfo:
             self._deck(tmp_path, 'c.dat', options='N J T', dip_angle_deg=35.0)
+        assert excinfo.value.code == 'dip_angle.without_dip_source'
 
     @pytest.mark.requires_binary
     @pytest.mark.parametrize('options', ['N J T 4'])
@@ -1920,8 +1959,10 @@ class TestOasesReceiverDepthBudget:
                                         'write_oasp_input',
                                         'write_oasn_input'])
     def test_over_the_limit_is_rejected(self, tmp_path, writer):
-        with pytest.raises(ConfigurationError, match=r'compar\.f:35'):
+        with pytest.raises(ConfigurationError,
+                           match=r'compar\.f:35') as excinfo:
             self._write(writer, tmp_path, 600)
+        assert excinfo.value.code == 'receiver.too_many_depths'
 
     @pytest.mark.parametrize('writer', ['write_oast_input',
                                         'write_oasp_input',
@@ -1948,8 +1989,9 @@ class TestOasesWavenumberSampleCount:
     @pytest.mark.parametrize('writer', ['write_oast_input',
                                         'write_oasp_input'])
     def test_above_np_is_rejected(self, tmp_path, writer):
-        with pytest.raises(ConfigurationError, match='NP = 65536'):
+        with pytest.raises(ConfigurationError, match='NP = 65536') as excinfo:
             self._write(writer, tmp_path, n_wavenumbers=200000)
+        assert excinfo.value.code == 'wavenumbers.above_bound'
 
     @pytest.mark.parametrize('nw, powers', [(3000, '4096 or 2048'),
                                             (5000, '8192 or 4096')])
@@ -1964,15 +2006,18 @@ class TestOasesWavenumberSampleCount:
         nw=5000 from the nw=4096 answer on a 100 m Pekeris guide at 100 Hz).
         The writer and the model refuse such a count, naming the two
         neighbouring powers, rather than change it."""
-        with pytest.raises(ConfigurationError,
-                           match=rf"write_oast_input: n_wavenumbers={nw} is "
-                                 rf"not a power of two.*oast\.tex:73"):
+        with pytest.raises(
+                ConfigurationError,
+                match=rf"write_oast_input: n_wavenumbers={nw} is not a "
+                      rf"power of two.*oast\.tex:73") as excinfo:
             self._write('write_oast_input', tmp_path, n_wavenumbers=nw)
+        assert excinfo.value.code == 'wavenumbers.not_power_of_two'
         assert not (tmp_path / 'w.dat').exists()
         with pytest.raises(ConfigurationError,
                            match=rf"OAST: n_wavenumbers={nw} is not a power "
                                  rf"of two") as info:
             OAST(n_wavenumbers=nw)
+        assert info.value.code == 'wavenumbers.not_power_of_two'
         assert info.value.remediation == f"Pass n_wavenumbers={powers}."
 
     def test_oast_takes_a_power_of_two_as_given(self, tmp_path):
@@ -2011,12 +2056,13 @@ class TestOASRIncidenceAngleAxis:
 
     def test_unknown_angle_type_is_rejected(self, tmp_path):
         from uacpy.io.oases_writer import write_oasr_input
-        with pytest.raises(ConfigurationError, match='angle_type'):
+        with pytest.raises(ConfigurationError, match='angle_type') as excinfo:
             write_oasr_input(tmp_path / 'r.dat', _pekeris(),
                              Source(depths=50.0, frequencies=100.0),
                              Receiver(depths=[50.0], ranges=[1000.0]),
                              angles_deg=np.linspace(10.0, 30.0, 21),
                              angle_type='vertical')
+        assert excinfo.value.code == 'choice.unknown'
 
     def test_unknown_angle_type_is_refused_at_construction(self):
         """As SPARC(output_mode=) and Bellhop(grid_type=) are: the model
@@ -2025,14 +2071,16 @@ class TestOASRIncidenceAngleAxis:
         from uacpy.models import OASR
         with pytest.raises(ConfigurationError,
                            match="angle_type must be 'grazing' or "
-                                 "'incidence', got 'bogus'"):
+                                 "'incidence', got 'bogus'") as excinfo:
             OASR(verbose=False, angle_type='bogus')
+        assert excinfo.value.code == 'choice.unknown'
         model = OASR(verbose=False)
         model.angle_type = 'vertical'
-        with pytest.raises(ConfigurationError, match='angle_type'):
+        with pytest.raises(ConfigurationError, match='angle_type') as excinfo:
             model.run_settings(_pekeris(),
                                Source(depths=50.0, frequencies=100.0),
                                Receiver(depths=[50.0], ranges=[1000.0]))
+        assert excinfo.value.code == 'choice.unknown'
 
     @pytest.mark.requires_binary
     def test_incidence_run_equals_the_mirrored_grazing_run(self):
@@ -2116,13 +2164,16 @@ class TestOasnNoiseBlockGating:
                            ).read_text().splitlines()
         # Block V ends with the deepest receiver row — depth, range, transverse
         # range, type, gain (oasnun22.f:36) — and the replica grid follows.
-        idx = max(i for i, ln in enumerate(lines) if ln.startswith('90.00 0 0 1'))
+        idx = max(i for i, ln in enumerate(lines)
+                  if ln.startswith('90.000000 0 0 1'))
         assert lines[idx + 1].split() == ['10.00', '90.00', '3']
 
     def test_noise_arguments_without_the_letter_are_rejected(self, tmp_path):
-        with pytest.raises(ConfigurationError, match=r'unoasn22\.f:173-174'):
+        with pytest.raises(ConfigurationError,
+                           match=r'unoasn22\.f:173-174') as excinfo:
             self._deck(tmp_path, options='R J',
                        noise=OasnNoise(surface_noise_level_dB=70.0))
+        assert excinfo.value.code == 'noise.without_noise_option'
 
     @pytest.mark.requires_binary
     def test_binary_runs_a_replica_only_deck(self, tmp_path):
@@ -2357,9 +2408,10 @@ class TestOasesUnservableOptionLetters:
                                                       options, pattern):
         from uacpy.io import oases_writer
         env, source, receiver = self._rig()
-        with pytest.raises(UnsupportedFeatureError, match=pattern):
+        with pytest.raises(UnsupportedFeatureError, match=pattern) as excinfo:
             getattr(oases_writer, writer)(
                 tmp_path / 'x.dat', env, source, receiver, options=options)
+        assert excinfo.value.code == 'options.unwritten_block'
 
 
 class TestOasnOutputUnits:
@@ -2775,14 +2827,16 @@ class TestOasesRefusesWhatItCannotWriteAsAsked:
         with pytest.raises(UnsupportedFeatureError,
                            match=r"'L'.*oaseun31\.f:1089-1112") as caught:
             self._oast(tmp_path, options='N J T L')
+        assert caught.value.code == 'options.source_array'
         # the advised route, measured against OASES's own 3-element array
         # (2026-10-03): OASP + weights 1/n + superpose() within 0.1 dB
         assert 'weights=[1/n]*n' in str(caught.value)
         assert 'OASP' in str(caught.value)
 
     def test_oasp_refuses_the_array_letter(self, tmp_path):
-        with pytest.raises(UnsupportedFeatureError, match="'L'"):
+        with pytest.raises(UnsupportedFeatureError, match="'L'") as excinfo:
             self._oasp(tmp_path, options='N J L')
+        assert excinfo.value.code == 'options.source_array'
 
     def test_the_same_options_without_it_write_one_plain_source(self, tmp_path):
         deck = self._oast(tmp_path, options='N J T')
@@ -2790,9 +2844,12 @@ class TestOasesRefusesWhatItCannotWriteAsAsked:
 
     @pytest.mark.parametrize('nw', [-2, -8])
     def test_oast_refuses_a_pade_request(self, tmp_path, nw):
-        with pytest.raises(UnsupportedFeatureError,
-                           match=rf"n_wavenumbers={nw}.*Pade.*unoast31\.f:418-423"):
+        with pytest.raises(
+                UnsupportedFeatureError,
+                match=rf"n_wavenumbers={nw}.*Pade.*unoast31\.f:418-423"
+        ) as excinfo:
             self._oast(tmp_path, n_wavenumbers=nw)
+        assert excinfo.value.code == 'wavenumbers.pade_order'
 
     @pytest.mark.parametrize('cls', [OAST, OASN, OASP, OASSP])
     @pytest.mark.parametrize('nw', [-1, 0, 2.5])

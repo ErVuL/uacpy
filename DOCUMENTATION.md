@@ -184,6 +184,8 @@ returns, and the left column is the one to reach for first.
 | A pulse at every receiver | `H.synthesize_time_series(source_waveform=w, sample_rate=fs)` on a `Field`; `arr.synthesize_time_series(source_waveform=w, sample_rate=fs)` on `Arrivals` — both return a `Field` at `fs` | `H.synthesize_time_series(..., t_start='reduced')`, each range on its own record, for a section whose travel times outspan `1/Δf` |
 | An impulse response | `H.impulse_response(sample_rate=fs)` on a `Field`; `arr.impulse_response(sample_rate=fs)` on `Arrivals` (the received amplitudes, absorption at every frequency) — every cell's `h(t)` at `fs`, each range on its reduced-time record | `H.to_time_trace(depth=z, range=r, sample_rate=fs)` with no waveform, one cell of it on absolute time; `arr.amplitudes`, the geometric column, which carries no volume absorption |
 | A long signal (a recording) through a modelled channel | `ir = H.impulse_response(sample_rate=fs)` (or `arr.impulse_response(sample_rate=fs)`), then `ir.at(depth=z, range=r).apply(source_waveform=x, sample_rate=fs)`; blocks too long to hold: `cell.apply_blocks(blocks, sample_rate=fs)` on that cell, whose output starts at `cell.stream_start` | `synthesize_time_series`, whose `1/Δf` record must hold the whole signal (refused otherwise) |
+| A vector sensor's output (pressure and particle velocity) | run the model on `sensors.with_gradient_stencil(depth_spacing=h, range_spacing=h)` (`h` about λ/50), then `vs = H.particle_velocity(model.projected_environment(env, source, grid, run_mode, frequencies=f), receiver=sensors)`; `vs.synthesize_time_series(source_waveform=w, sample_rate=fs).to_sensor_axes(bearing_deg)` gives the `p`, `v_x`, `v_y`, `v_z` traces ([§8](#particle-velocity-vector-sensors-and-intensity)) | `uacpy.acoustics.particle_velocity`, the same gradient on plain arrays, with none of the checks a run record allows |
+| Which way the acoustic power flows | `vs.intensity()` (active, `Re(½·p·v*)`; `average='band'` for the mean over a band), `vs.reactive_intensity()`, then `.plot()`: arrows over the intensity level | `field.dB`, the transmission loss, which says how much arrives, not which way it flows |
 | A modem channel from arrivals | `arr.channel_taps(symbol_rate, fc=fc)` | — |
 | SEL over a grid | `H.sound_exposure_level(source_waveform=w, sample_rate=fs)`, in dB | `acoustic_signal.sound_exposure`, which is per band and linear (Pa²·s) |
 | Weighted SEL and the range a criterion is reached | `sel = H.sound_exposure_level(source_waveform=w, sample_rate=fs, weighting='VHF')`, then `sonar.detection_ranges(sel.ranges, signal_excess_dB=sel.at(depth=z).data - EXPOSURE_THRESHOLDS['VHF']['impulsive']['TTS']['SEL'])`: the outermost range the map reaches the criterion (`inf` past the grid, `nan` never); the whole recipe is [noise guide §8](docs/guide/noise.md#a-noise-impact-assessment-end-to-end) | the unweighted map, which goes with the peak criterion (`H.peak_sound_pressure_level`), not the SEL one |
@@ -334,6 +336,26 @@ does, on the environment the engine projects from `env`, so the refusals that
 need the computational grid (RAM's depth-cell and domain limits, for example)
 come from it too; only the solver itself does not run.
 
+A third method that launches nothing answers what a run will be handed rather
+than whether it runs: `m.projected_environment(env, source, receiver,
+run_mode=None, *, frequencies=None, ...)` takes exactly the arguments of
+`run()` and returns the environment the engine runs on for that call (as
+`run_settings(...)` returns its settings): `env` after the collapse
+onto what the engine reads (§7, *Environment feature support and collapse*),
+with the `FallbackWarning`s `run()` gives for it, launching nothing and
+resolving no settings. A result keeps no record of that collapse, so this is
+what to read beside it: `tl.plot(env=env_run)` draws the flat seafloor
+Scooter solved rather than the slope it was handed, and
+`Field.particle_velocity(env_run)` (§8) puts the seafloor, its one-sided
+differences and the seabed density where the engine's field has them. When
+nothing is collapsed it returns a copy with the same content, never `env`
+itself. Three cases read differently: on Bellhop's BOUNCE route the layered
+seabed is kept as given, since BOUNCE tabulates it in place and the
+reductions of that table are made in stage 3; `Bellhop.run_with_bounce` has
+no preview here; and Kraken's range segments and RAM's profile updates step
+the range dependence this environment keeps, so near a step the engine's
+seafloor can differ from it by up to one segment.
+
 The catalogue flags drive policy, mirroring the `uacpy.data` source catalogue:
 constructing an engine whose licence forbids commercial use — only
 **OASES** (academic, non-redistributable) — emits a one-time `ProvenanceWarning`, so
@@ -386,10 +408,10 @@ model returned another result than its settings declare: a uacpy defect
 to report). `supports_feature` on a name that is not a capability flag
 raises `ConfigurationError` too; `UACPYError` does not derive from
 `ValueError`, so catch it as `ConfigurationError`. Every uacpy check raises a
-uacpy error — apart from the Pythonic container
-protocols: `.p`, `.magnitude` and `.phase` raise `AttributeError` on a real
-field, `.dB` and `.tl` raise it on a time trace (§8), and an out-of-range
-`.isel` raises `IndexError`.
+uacpy error — apart from the Pythonic container protocols: `.p`,
+`.magnitude` and `.phase` raise `AttributeError` on a real field (`.p` and
+`.tl` on a kind other than `'pressure'` too), `.dB` and `.tl` raise it on a
+time trace (§8), and an out-of-range `.isel` raises `IndexError`.
 
 To tell refusals apart without reading the message, use `exc.code`, a stable
 `'<subject>.<problem>'` string such as `'knob.not_positive'`, and
@@ -404,7 +426,7 @@ Every warning uacpy emits is a subclass of `UACPYWarning`, itself a
 
 | Class | Means |
 |---|---|
-| `NumericsWarning` | the discretisation or the numerical solution limits the answer: a grid, step, window or record that cannot resolve what is asked (aliasing, wrap-around, truncation, an under-resolved axis), a solve that did not converge, a run sized past its budget |
+| `NumericsWarning` | the discretisation or the numerical solution limits the answer: a grid, step, window or record that cannot resolve what is asked (aliasing, wrap-around, truncation, an under-resolved axis), a solve that did not converge or lost part of its answer (a `krakenc` mode set with modes missing, [Kraken](#kraken)), a run sized past its budget |
 | `ValidityWarning` | the problem lies outside where the physics, formula, fit or approximation holds, or the quantity is undefined there |
 | `FallbackWarning` | uacpy used something other than what was asked: an input ignored, clamped, rounded or replaced, a default or the nearest value taken, a feature the model cannot carry collapsed |
 | `ProvenanceWarning` | where fetched data come from (source, distance, age, a value a data fetch substituted from a neighbour) and a licence, attribution or calibration status you must know |
@@ -1032,6 +1054,37 @@ tl = model.run(env, src, Receiver(depths=zu, ranges=ru)).dB
 paired = tl[iz, ir]      # (track_depths[k], track_ranges[k]) for each k
 ```
 
+`receiver.with_gradient_stencil(*, depth_spacing, range_spacing)` returns a
+new `Receiver` for a particle-velocity derivation at sparse sensors (§8,
+*Particle velocity, vector sensors and intensity*): each axis becomes the
+sorted union of `{x − 2h, x − h, x, x + h, x + 2h}` over its positions `x`,
+so the derivation has the samples a centred difference needs at each sensor
+and the two a second-order one-sided difference needs at the sea surface, the
+seafloor or a layer interface, without knowing where those are. Run the model
+on it and derive with `receiver=` the original receiver, whose positions stay
+on the axes exactly. Both spacings (m) are required keywords, and `None`
+leaves that axis as given: OASP's deck takes only a uniform range axis, so
+there the depths are stencilled and the range axis is a uniform one you give.
+Points above the surface (depth < 0) and at range ≤ 1 mm are not added. A
+sensor costs 25 cells (5 × 5), far fewer than a λ/20 grid over the same span;
+about λ/50 at the highest frequency and the slowest sound speed leaves the
+0.5 dB target of the derivation to the engine's own error.
+
+```python
+sensors = Receiver(depths=[40, 50, 60], ranges=3000)
+grid = sensors.with_gradient_stencil(depth_spacing=0.03, range_spacing=0.03)
+grid.n_depths, grid.n_ranges                      # (15, 5)
+sensors.with_gradient_stencil(depth_spacing=0.03, range_spacing=None)  # OASP
+```
+
+It refuses a spacing that is not one real number (`value.not_a_number`), not
+positive or not finite (`value.not_positive`, `value.not_finite`), or not
+above the resolution the decks write that axis at, 1 µm in depth and 1 mm in
+range (`stencil.below_resolution`), and two positions on an axis closer than
+`4h`, whose stencils would overlap (`stencil.overlap`). It checks no engine
+limit; the engine refuses those or the derivation warns about them, as each
+model page says (mpiramS refuses ranges closer than 0.1 m).
+
 ## 7. Propagation Models
 
 A propagation model takes the `Environment` / `Source` / `Receiver` triple and
@@ -1055,6 +1108,52 @@ shares one contract:
   `compute_transfer_function`, `compute_covariance`, `compute_replicas`,
   `compute_reverberation`. Each capability-checks first, then forwards its mode's kwargs.
 - **Units:** metres, Hz, m/s, g/cm³, dB-per-wavelength. Depth is positive down.
+- **A `c_low` above the propagation floor warns.** Kraken, Scooter, SPARC and
+  the OASES programs leave out every mode or wavenumber slower than `c_low`.
+  On a range-independent run that is safe up to `c_ref`, the larger of the
+  slowest sound speed at the source depths and the slowest at the
+  receivers, each the compressional speed of the medium holding the depth:
+  a slower phase speed is evanescent at the source or at the receiver of
+  every pair, past its WKB turning point (Jensen et al., *Computational
+  Ocean Acoustics*, §2.5.2), and a mode's term scales with its amplitude at
+  both (§2.4.4.3). In deep water a `c_low` just under the speeds at
+  near-surface sources and receivers therefore skips the modes trapped round
+  the channel axis, at less cost — on a range-independent or a coupled-mode
+  run only. Near `c_ref` the bound is approximate — a mode that turns just
+  past the source keeps an evanescent tail there and is partly excited, and
+  a wavenumber integral's evanescent spectrum counts for a source and a
+  receiver at nearly the same depth (§4.5.2) — so keep a margin under it;
+  every derived `c_low` sits at or below the slowest speed of the problem.
+  A field run (every run mode but `MODES`, which asks for the modes of a
+  band) whose window cuts or weakens a phase speed above `c_ref` gives one
+  `ValidityWarning` naming the pair that sets it: any mode in that band
+  propagates at both a source and a receiver, and the field can be wrong
+  unless a study of a subset of modes is intended. `run()` and
+  `run_settings()` give it alike.
+  - *Range-dependent Kraken.* KRAKEN applies `c_low` on every profile of the
+    deck and a mode's phase speed changes along range, so `c_ref` is the
+    least of that bound over the profiles, range 0 and the receiver ranges,
+    the source and receiver depths both read on each; the warning names the
+    range. An adiabatic track (`mode_coupling='adiabatic'`, the default)
+    also pairs its modes by index from profile to profile
+    (`EvaluateADMod.f90:78`, `:106`), so a `c_low` above the slowest water or
+    fluid-sediment speed of any profile, which can drop modes on one
+    profile and not another, warns on its own: on a 200 m channel whose
+    axis warms from 1480 to 1505 m/s over 10 km, `c_low` 1490-1512 m/s,
+    under the 1517.5 m/s `c_ref`, moved the adiabatic TL by 11-23 dB and the
+    coupled one by under 0.9 dB. Leave `c_low` unset there, or run
+    `mode_coupling='coupled'`.
+  - *Tapered windows.* Under the automatic sampling of OAST, OASP, OASSP and
+    OASN's discrete sources (`n_wavenumbers` unset) the integral runs past
+    `2πf/c_low` under a Hann taper, `0.5·(1 + cos πx)`, to zero at the
+    sampling's own edge (CALIN3, `oaseun31.f:2157-2158`), which weakens every
+    wavenumber in it. Such a run is held to the taper's weight at `c_ref`
+    and warns under 0.9, a change of about 1 dB to that wavenumber's term:
+    OAST on the Pekeris guide at 100 Hz over 1500 m/s water moves the TL by
+    0.06 dB at `c_low` 1550 m/s and 0.15 dB at 1600 m/s, both silent, and by
+    21-56 dB at 1620-3000 m/s, where the taper ends at 1465.6 m/s, all told.
+    With a pinned count the window stops at `c_low` itself (28 dB at
+    1505 m/s with 4096 wavenumbers, told).
 
 The sections below are usage-oriented. For the **complete per-parameter tables**
 (every constructor knob with *unit · default · meaning*) see
@@ -1185,6 +1284,11 @@ order the seabed's two axes collapse in, and why the design is a reduction
 rather than a refusal — is the environment guide's
 [§7 Collapse policy](docs/guide/environment.md#7-collapse-policy).
 
+The collapsed copy is what the engine ran on, and the result does not keep
+it: `model.projected_environment(env, source, receiver, ...)` (§4) returns
+it for the same call, for a plot's seabed or a quantity derived from the
+field.
+
 ---
 
 ### Bellhop
@@ -1307,6 +1411,35 @@ bottom natively (each profile carries the seabed column at its own range,
 layers included; `compute_modes` reduces to one profile by the collapse policy — deepest bathymetry, median seabed, the SSP by its track mean, the surface at r = 0 — unless `collapse=` sets the quantity);
 altimetry is not supported (Bellhop and RAM's `ramsurf` backend support it).
 
+**`krakenc` lost modes are reported.** KRAKENC takes its mode shapes from the
+first mesh of its mesh sequence and its wavenumbers from every mesh, and ends
+a mesh's root search at the first root it misses (`krakenc.f90:263`, `:284`,
+`:429`), so a run can sum a mode set with a hole in it and say nothing.
+Every krakenc solve (each frequency, each profile) is checked on the binary's
+own output by two tests of Jensen et al. §5.8: the zero counts of the mode
+shapes, which rise by one per mode (R1), and the roots in the window against
+the count under its edge, estimated from the WKB phase index
+`(1/π)∫|Re k_z| dz` over the acoustic column (R5, §2.5.2; empirical over an
+elastic seabed). A solve that fails either gives one `NumericsWarning` naming
+the test, the modes and the remedy: rerun at the two `n_mesh` values it
+names, and if the warning repeats use Scooter or OAST (RAM on a track), which
+compute the field without a mode search
+([Kraken §7](docs/models/kraken.md#7-gotchas), *krakenc can lose modes*). The
+field is off by an amount the check cannot tell, measured from under 0.1 dB to
+tens of dB. The modes deck tabulates the shapes on a uniform grid over the
+water and fluid sediment, 16 points per wavelength at the top frequency,
+beside the run's own depths (`run_settings(...).engine.launches[i].check_depths`):
+field.exe's receivers are unchanged and sit on the table, so the field moves
+only by float rounding (measured under 1e-5 dB), and a `MODES`
+result keeps only its own depths. A `mode_coupling='coupled'` deck, whose
+coupling integrals are formed on the table, keeps its own grid
+(`mode_points_per_meter`), and its field is the one a run without the check
+computes. The check never stops a run: what it cannot read, or a test it
+cannot run (the mode count with a `c_low` pinned above the water speed), is
+left out and named in `run_settings.notes`. It costs 2-4 ms a solve.
+kraken.exe isolates its roots with Sturm sequences (`kraken.f90:914`) and
+runs no check.
+
 ### Scooter
 
 Finite-element FFP (wavenumber integration), range-independent. Computes the
@@ -1375,6 +1508,19 @@ ramsurf read an optional water-column attenuation block per range section and
 mpiramS a depth × frequency table (`uacpy/third_party/MODIFICATIONS.md`,
 *water-column attenuation*). A stock build misreads a deck carrying the block,
 so rebuild with `install.sh` after updating; see `docs/models/ram.md` §9.
+
+mpiramS marches to every requested range and keeps every `depth_decimation`-th
+depth of its grid. The Collins binaries write the field every `dr × ndr` in
+range, and uacpy resamples their output onto the receivers: the complex field
+linearly in depth, and in range the modulus and the phase of the envelope left
+once the carrier is divided out, so a TL map does not average across lobes of
+opposite phase. When every receiver range is a whole number of `dr`, the
+stride `ndr` divides their common step, so each receiver is a written range
+and reads the binary's own value; when the record ceiling forces a stride
+past its caps, the least divisor of that step at or above the ceiling's
+floor is taken (`max_output_ranges`, 20 000 records by default), and the
+floor itself only where no divisor reaches it. For a particle velocity (§8)
+`mpirams` is the backend to use: it resamples nothing in range.
 
 ### SPARC
 
@@ -1582,6 +1728,12 @@ produces, plus the slicing and convenience methods that make sense for it.
 | `REFLECTION` | `ReflectionCoefficient` | R(θ[, f]) |
 | `REVERBERATION` | `Field` | OASS reverberation loss (`kind='reverberation'`, dB) |
 
+One more result is derived from a run's rather than returned by one: a
+`VectorField`, the particle velocity `Field.particle_velocity(env)` takes of
+a complex pressure field (with that pressure beside it), or the active or
+reactive intensity of such a velocity, one `Field` per component (*Particle
+velocity, vector sensors and intensity* below).
+
 All of them subclass `Result`, so every result carries the same identification
 fields: `result.model`, `result.backend`, `result.source_depths`,
 `result.frequencies` (1-D, length-1 for narrowband; `result.f0` is the scalar
@@ -1651,6 +1803,10 @@ boolean `.is_complex`.
 | real | `{time}` or `{…, time}` | `pressure` | `Pa` | p(t) |
 | real | `{time}` or `{…, time}` | `impulse_response` | `1/s` | band-limited impulse response h(t) (no source waveform) |
 | any of the above | `{source_depth, …}` | `pressure` | as above | a multi-depth run: one plane per source depth, summed by `.superpose()` |
+| complex | `{depth, range}` or `{depth, range, frequency}` | `velocity_radial`, `velocity_vertical` (`velocity_x`, `_y`, `_z` along a sensor's axes) | `m/s` | a particle-velocity component `v` or `H_v(f)`, a part of a `VectorField` |
+| real | `{…, time}` | `velocity_*` | `m/s` | a vector sensor's velocity channel `v(t)` |
+| real | any of the above | `intensity_radial`, … (the same five components) | `W/m²` | active intensity: `Re(½·p·v*)` per bin, or `p(t)·v(t)` on a time axis |
+| real | `{depth, range}` or `{depth, range, frequency}` | `reactive_intensity_radial`, … | `W/m²` | reactive intensity `Im(½·p·v*)` |
 
 Transmission loss is not a separate kind: `-20·log10|p|` is the same pressure
 field written in dB, which is what `.unit` records. That is why a RAM TL field
@@ -1665,12 +1821,30 @@ louder. Signal excess and an ambiguity surface share their dB unit but are
 `quantities.LOSS_KINDS` (read through `is_loss(kind)`), which is why `.max()`
 consults the kind as well as the unit, never the unit alone.
 
+The fifteen kinds of a vector's components — three families (`velocity_*`,
+`intensity_*`, `reactive_intensity_*`) of five components (`radial`,
+`vertical`, `x`, `y`, `z`; `vertical` and `z` positive down) — are levels in
+dB, not losses: `.dB` and `.to_dB()` give `20·log10(|v| / 1 nm/s)` for a
+velocity and `10·log10(|I| / 1 pW/m²)` for an intensity, active or reactive,
+the reference and the factor each kind's registry entry declares
+(`quantities.level_dB`), so a 1-D cut reads upward and `.max()` picks the
+largest magnitude. A component taken out of its vector keeps its label and
+export name (`Radial particle velocity (m/s)`). None of them is a pressure: `.tl`,
+`.p` (a component's complex values are `.data`) and `at_source_level()`
+refuse them, and so do the pressure-only methods —
+`broadband_loss`, `sound_exposure_level`, `peak_sound_pressure_level`,
+`impulse_response`, `to_time_trace` with no waveform and
+`to_transfer_function` (code `field.not_pressure`) — whose result would read
+their values as pressure. The extraction, `eval`, `remove_delay` and
+`synthesize_time_series` work on them as on a pressure (a velocity trace is
+in m/s).
+
 `.data.shape` matches the insertion order of `.coords` (canonical order
 `source_depth → depth → range → frequency|time`).
 
 ```python
 field.dB          # dB; -20·log10(|data|) for complex (+20·log10 for a 'Pa·s' received spectrum, a level), data as-is if already real (raises AttributeError on a time trace)
-field.p           # complex pressure / H(f) (raises if data is real — phase gone)
+field.p           # complex pressure / H(f) (pressure kind only, else .data; raises if data is real — phase gone)
 field.magnitude   # |data|;  field.phase  → angle in rad  (complex only)
 field.data        # raw ndarray
 field.coords['range']           # axis vectors, always 1-D, metres / Hz / s
@@ -1793,7 +1967,11 @@ emission to `t=0`, then cut every trace to the same window. `.remove_delay(delay
 by a delay you name, or by `r/c` taken from the field's own range (per range if
 the axis survives). There is no default — a `Field` carries `r` but not `c`. The
 magnitude is untouched. `.removed_delay` records the delay, and every synthesis
-from the advanced `H` puts it back first, so its traces sit on the true time.
+from the advanced `H` puts it back first, so its traces sit on the true time;
+`Field.particle_velocity` restores it too, before its gradient. A record a
+synthesis cannot put back is refused by it: a per-range `r/c` on a field with
+no range, on an axis or pinned (`removed_delay.no_range`), and any removed
+delay on a field with no frequency (`removed_delay.no_frequency`).
 
 `at` / `isel` is the **grid-library convention** shared across the whole API
 (`at` = nearest, `isel` = positional): `Field` (a multi-depth run's field
@@ -2123,6 +2301,253 @@ absolute level and so carries no such ambiguity. This is also why
 different quantities: the engine sums the intensities of one source's own
 paths (Bellhop's ray arrivals, Kraken's modes), this sums *sources*.
 
+### Particle velocity, vector sensors and intensity
+
+`field.particle_velocity(env, *, receiver=None)` derives the particle
+velocity of a complex pressure `Field` by Euler's equation,
+`v = (i/(ωρ))·∇p` in uacpy's `exp(+iωt)` convention (§15, *Particle velocity
+and intensity conventions*), with no engine-specific computation, and returns
+a `VectorField` of the pressure and the radial and vertical velocity in m/s:
+`v_r` positive away from the source, `v_z` positive down. It takes any
+complex `kind='pressure'` field in Pa on `depth` and `range` axes,
+narrowband or an `H(f)` on a `frequency` axis (each bin with its own `ω`),
+any leading `source_depth` axis included, from every engine that returns one:
+Bellhop, Kraken, Scooter, RAM and OASP. OAST's TL holds no phase and SPARC
+returns traces, so neither gives a velocity. A vector sensor's record is then
+synthesised from the velocity's `H_v(f)`, as a pressure trace is from `H(f)`.
+
+```python
+import numpy as np
+import uacpy
+from uacpy import Receiver, RunMode
+
+f = np.linspace(150.0, 250.0, 101)                 # a band at 200 Hz
+sensors = Receiver(depths=[40.0, 50.0, 60.0], ranges=[3000.0])
+grid = sensors.with_gradient_stencil(depth_spacing=0.12,
+                                     range_spacing=0.12)   # λ/50 at 250 Hz
+# n_mesh: the count the band's check names over 100 m of water with the
+# deck at 200 Hz; the default mesh misses the target below 0.8·f_max
+model = uacpy.Kraken(n_mesh=750)
+H = model.run(env, source, grid, RunMode.BROADBAND, frequencies=f)
+env_run = model.projected_environment(env, source, grid, RunMode.BROADBAND,
+                                      frequencies=f)
+vs = H.particle_velocity(env_run, receiver=sensors)   # on the sensors alone
+traces = vs.synthesize_time_series(source_waveform=w, sample_rate=fs)
+xyz = traces.to_sensor_axes(bearing_deg=35.0)         # p, v_x, v_y, v_z
+xyz.plot(show_hodograph=True)                         # stacked traces
+```
+
+**The environment.** `env` is required: a result carries no environment, and
+the derivation reads the densities (`env.water_density` in the water, the
+seabed's below `env.bathymetry` at each range, both g/cm³) and where the
+media meet. Pass the environment the engine ran on,
+`model.projected_environment(...)` (§4), whenever the run gave a
+`FallbackWarning`: given the original, the derivation puts the seafloor, the
+one-sided differences and the seabed density where the engine's field is
+still water.
+
+**The gradient** is a finite difference on the field's own grid that never
+spans two media: central, three-point and second order (any spacing) where
+both neighbours are in the cell's medium; one-sided second order on the next
+two samples at the sea surface, the seafloor, a layer interface or the grid's
+edge; two-point first order where only one neighbour is left; NaN where none
+is. A cell on an interface belongs to the upper medium, so the water's `v_z`
+is the one reported at the seafloor: `v_z` is continuous there while `∂p/∂z`
+jumps with `ρ`. A cell in no medium holds NaN whatever the pressure array
+holds there: below a vacuum, rigid or reflection-table basement, and above
+the sea surface (`depth < −η(r)` under `env.altimetry`, `depth < 0` under a
+flat surface). Each slice of the leading axes (a bin, a source depth) is
+differentiated around its own missing samples, the slices missing the same
+ones grouped, so a bin with no value anywhere (a normal-mode run's no-mode
+bin) leaves the others as they are. A delay `remove_delay` took out is put
+back before the gradient and taken out of the velocity after it.
+
+**`receiver=`** returns the velocity at that receiver's depths × ranges
+alone, each a sample of the field's axes (to a millionth of the axis span),
+the derivative still taken on the whole grid around them: a stencil run
+(§6) collapsed back to its sensors. `None` returns every cell.
+
+**Warnings.** Every check holds the velocity to one target: a worst-case
+error of 0.5 dB either way against the local velocity scale, the magnitude of
+the velocity vector, about `|p|/(ρc)`. A component much weaker than the
+vector (`v_z` in near-horizontal propagation) has a larger error relative to
+its own size, which no check reports. Each finding gives one
+`NumericsWarning` per call, naming the error, the cells and the remedy:
+
+| Finding | The remedy it names |
+|---|---|
+| the formula's own error at the spacing used: a central difference reads `sin(kh)/(kh)` of the gradient (0.5 dB low at `kh` = 0.584), a one-sided one twice that error | the spacing that meets the target, as a `with_gradient_stencil(...)` call |
+| a cell took the two-point first-order difference (an error of about `kh/2`) | a finer grid; the stencil helper always lays the samples a one-sided difference needs |
+| a cell holding a pressure has no finite sample of its own medium beside it on an axis, and gets NaN there | more samples in that medium |
+| the engine interpolated the complex field linearly between samples it computed (Kraken's and Scooter's depth mesh, RAM's `dz` × `depth_decimation`): inside one such cell any stencil reads the chord slope | the knob value that meets the target: `n_mesh=N`, `RAM(dz=…, depth_decimation=…)` |
+| a RAM Collins backend (`ramgeo`, `rams`, `ramsurf`) wrote the field every `dr × ndr` in range and resampled it onto the receivers with modulus and phase apart, which no bound covers near a pressure minimum: no figure is given for the pressure and `v_z` of a cell off the written ranges, nor for the `v_r` of a cell whose range stencil reads off them; a stencil on them is exact | `backend='mpirams'`, which marches to every requested range (a range spacing of at least 0.1 m; it runs neither an elastic seabed nor a rough sea surface); and, while the farthest receiver is within `max_output_ranges` (20 000 by default) stencil spacings, `RAM(dr=h)` with every receiver range on whole multiples of `h` (past it, `RAM(dr=h, max_output_ranges=N)` with the `N` the warning names) |
+| mpiramS's march stops short of a range it labels its field with, by less than `MPIRAMS_RANGE_TOL` (0.1 m) and never past it | the smallest range spacing that meets the target |
+| a Bellhop `BROADBAND` field is synthesised from arrival delays stored in single precision, a phase error growing with range, so a spacing has a floor | the smallest spacing that meets the target at the farthest range, or `RunMode.COHERENT_TL` per frequency |
+| a Bellhop field, any run mode: its beams interpolate the field across the ray fan, so `v_z` is unreliable whatever the stencil (2.5–4.5 dB off against the velocity scale in the Pekeris benchmark at 5 km, `v_r` within the target); warned once, with no cell count | take `v_z` from Kraken, Scooter or OASP |
+
+The last five read the field's run record (`field.run_settings.engine`); a
+field with none (built by hand, from `uacpy.analytic`, read from a file) is
+held to the first three alone. A field `resample_to` moved off the run's
+grid records it (`field.resampled` holds the interpolation method, carried
+by every cut and saved file) and is refused (code
+`velocity.resampled_field`): its samples are uacpy's own interpolant, whose
+derivative no check bounds. Derive on the run's own grid, before any
+`resample_to`, then resample the vector's parts
+(`vf.radial.resample_to(depths=…, ranges=…)`; `VectorField` has no
+`resample_to`); cutting a field with `at`, `isel` or `window` keeps the run's
+samples and is accepted. On the default 20-points-per-wavelength mode mesh a
+stencil of λ/50 at the bin's own frequency is within the target and silent
+for a sensor clear of the boundaries, and a much finer one is not: the
+engine's cell, not the stencil, then sets the error. In a band the stencil
+is sized at the top bin, so it is finer than λ/50 at the lower ones, and
+there the default mesh warns (bins below about 0.8·f_max); the warning
+names the `n_mesh` to pass, already scaled to the deck's frequency line.
+Within two stencil steps of the surface, the seafloor or an interface the
+difference is one-sided, and a sensor there (a seabed vector sensor) needs
+about twice the mesh; the warning names the `n_mesh` that meets the target
+for the formula used.
+
+**Refusals** (`ConfigurationError`, by `code`):
+
+| Code | Refused |
+|---|---|
+| `velocity.time_domain` | a time trace (derive on a `BROADBAND` `H(f)`, then synthesise) |
+| `velocity.received_spectrum` | a received spectrum (`'Pa·s'`) |
+| `velocity.no_phase` | a field that is not a complex pressure: a TL map, OAST's output, another kind |
+| `velocity.resampled_field` | a field `resample_to` put on its grid (`field.resampled` set): derive on the run's own grid first |
+| `velocity.paired_grid` | an irregular receiver line, with no depth axis |
+| `velocity.axis_too_short` | fewer than two samples along depth or range |
+| `axis.not_increasing` | a depth or range axis out of increasing order (`reindex` puts it in order) |
+| `velocity.no_frequency` | no `frequency` axis and not one frequency |
+| `velocity.frequency_not_positive` | a bin at 0 Hz or below |
+| `velocity.not_an_environment`, `velocity.not_a_receiver` | an argument of another type |
+| `velocity.elastic_medium` | an output cell holding a pressure in a medium with a shear speed, where the fluid relation does not hold (`window(depth=…)` to the fluid part) |
+| `velocity.receiver_off_grid` | a `receiver=` position that is not a sample of the axes |
+| `velocity.environment_mismatch` | a run record whose media the environment does not have (pass `projected_environment`) |
+| `velocity.frequency_mismatch` | a frequency the record's run did not solve |
+
+**`VectorField`** (`uacpy.VectorField`). `VectorField(parts, *, frame,
+average=None)` holds one ordinary `Field` per part: `frame='cylindrical'`
+the `'radial'` and `'vertical'` components, `frame='sensor'` the `'x'`, `'y'`
+and `'z'` ones (x and y horizontal, z down); a velocity may add
+`'pressure'`, an intensity holds none. Every part is on one grid (the same
+axes, labels, pinned coordinates and auxiliary labels), stored one way (all
+complex or all real, all linear or all in dB), taken from one result (one
+identity and derivation record), and of the kind its name says. `parts` is
+the read-only mapping (the pressure first), `.pressure`, `.radial`,
+`.vertical`, `.x`, `.y`, `.z` the parts, `quantity` `'velocity'`,
+`'intensity'` or `'reactive_intensity'`, `average` what an intensity was
+averaged over (`'band'`, `'time'` or `None`), and `coords` / `axes` the
+grid. The identity is the one the parts share. The constructor takes
+`average='band'` only for parts that carry the band they span, pinned at its
+centre, and refuses `average='time'` for parts pinned at a frequency (the
+values of one frequency, or a band's mean), which no mean of traces is: it
+takes the parts `intensity(average=...)` returns.
+
+```python
+vs.radial                                # a Field, kind velocity_radial, m/s
+vs.at(frequency=200.0)                   # every Field extraction, part by part
+vs.window(depth=(45.0, 55.0)).isel(range=0)
+vs.to_sensor_axes(bearing_deg=35.0)      # x = v_r·cos β, y = v_r·sin β, z = v_z
+vs.synthesize_time_series(source_waveform=w, sample_rate=fs)   # one record
+vs.to_time_trace(depth=50.0, range=3000.0, source_waveform=w, sample_rate=fs)
+vs.intensity()                           # Re(½·p·v*) per bin, W/m²
+vs.intensity(average='band')             # the mean over the bins
+traces.intensity(average='time')         # the mean of p(t)·v(t) over the record
+vs.reactive_intensity()                  # Im(½·p·v*), frequency domain only
+vs.save('vs.npz')                        # uacpy.load reads it back; .nc too
+vs.to_xarray()                           # a Dataset, one variable per part
+```
+
+- **Extraction.** `at`, `isel`, `window`, `eval`, `reindex`, `shift`,
+  `remove_delay` and `mask_below_seafloor` run on every part and return the
+  vector of the results; a part's refusal names the `VectorField` call, and
+  the warnings of `at` and `eval` (a label past the axis, a grid too coarse
+  to interpolate) are said once, as `VectorField.at` / `VectorField.eval`.
+  `superpose(weights=None)` sums the sources of a `source_depth` axis
+  coherently.
+- **Traces.** `synthesize_time_series(*, source_waveform, sample_rate,
+  t_start=None, window='boxcar')` gives every part's signal on one time
+  axis, the pressure `p(t)` in Pa and each component `v(t)` in m/s for a
+  source waveform in Pa at 1 m: the pressure (else the first part) places the
+  record as `Field.synthesize_time_series` does, every component is
+  synthesised on it, so the channels stay aligned sample for sample, and each
+  notice is said once (a notice some parts alone give names them).
+  `to_time_trace(*, sample_rate, source_waveform, depth=None, range=None,
+  window='boxcar', t_start=None)` is one cell's channels, the waveform
+  required.
+- **Sensor axes.** `to_sensor_axes(bearing_deg)` turns a cylindrical vector,
+  spectra or traces, into a sensor's frame: `bearing_deg` is the direction of
+  horizontal propagation (source to sensor) measured from the sensor's x
+  axis toward its y axis, so with x north and y east the compass bearing from
+  the source to the sensor.
+- **Intensity.** `intensity(*, average=None)` is the active intensity of a
+  velocity beside its pressure, a real vector in W/m² in the same frame with
+  no pressure part: `Re(½·p·v*)` per bin of a spectrum (its mean over a
+  cycle), the instantaneous `p(t)·v(t)` of traces. `average='band'` takes the
+  mean over the `frequency` axis, every bin weighing the same (a source with
+  equal amplitude in every bin), the axis pinned at the band's centre and the
+  band recorded (`Field.band`), a no-mode bin counted as zero; narrow it first
+  with `window(frequency=…)`. `average='time'` takes the mean over a record
+  of traces; narrow it first with `window(time=…)`.
+  `reactive_intensity(*, average=None)` is `Im(½·p·v*)`, frequency domain
+  only (`None` or `'band'`).
+- **Export.** `to_dict` / `from_dict`, `save` / `uacpy.load` (`.npz` or `.nc`),
+  `to_xarray` / `from_xarray` (a Dataset with one variable per part and the
+  `frame` and `average` as attributes) and `to_netcdf` / `from_netcdf`, as
+  every result; the repr is one line, for a narrowband velocity on three
+  sensors `VectorField(Kraken, pressure Pa + velocity radial/vertical m/s,
+  frequency 200 Hz, depths [40, 50, 60] m × range 3000 m)`.
+- **Plotting.** `.plot()` draws a vector by what it holds (§9): a velocity on
+  a (depth, range) section as its arrows over its level, an intensity section
+  as its vectors over its level, a record at four cells or fewer as stacked
+  traces, anything else as one level map per part.
+
+| Code | Refused |
+|---|---|
+| `vector.unnamed_parts` | parts that are not a mapping of name to `Field` |
+| `vector.unknown_part` | a part name the frame has no place for |
+| `vector.missing_part` | a component the frame holds, not given |
+| `vector.mismatched_parts` | a part that is not a `Field`, is not on the others' grid, storage or identity, is not the kind its name says, or is a pressure beside an intensity |
+| `vector.incoherent_superpose` | `superpose(coherent=False)`: the components are signed amplitudes, not powers |
+| `intensity.not_additive` | `superpose` of an intensity, whose sum leaves out the sources' cross terms (superpose the velocity, then take its intensity) |
+| `vector.already_sensor_frame` | `to_sensor_axes` of a sensor-frame vector |
+| `vector.level_not_rotated` | `to_sensor_axes` of components in dB, which carry no sign |
+| `value.not_finite` | a `bearing_deg` that is not finite |
+| `vector.no_pressure` | the intensity of a vector with no pressure part (an intensity among them) |
+| `intensity.average_mismatch` | an `average` whose axis the vector does not have, or, to the constructor, one given to a velocity or to parts that still hold that axis |
+| `intensity.not_a_band_average` | the constructor's `average='band'` on parts that carry no band pinned at its centre (one frequency, a time average) |
+| `intensity.not_a_time_average` | the constructor's `average='time'` on parts pinned at a frequency (one frequency, a band average), which no mean of traces is |
+| `intensity.no_phase` | parts in dB, or real values off a time axis |
+| `intensity.complex_trace` | complex values on a time axis |
+| `intensity.reactive_time_domain` | the reactive intensity of traces |
+| `vector.not_a_vector` | `from_xarray` of an object with no `frame` attribute |
+| `choice.unknown` | a `frame` or `average` that is not one of the names above |
+
+**Engine accuracy.** The derivation checks what the record says; it cannot
+check the engine's vertical field structure, which `v_z`, the small part of
+the velocity in a waveguide, depends on. Against the analytic Pekeris field
+(100 and 400 Hz, an array at 5 km, a λ/50 stencil), every engine's two
+components were within 0.5 dB of the velocity scale past its own pressure
+error. Against their own size, the `v_z` of Kraken, Scooter and OASP were
+within 0.2 dB and RAM's 1.3–2.5 dB in complex terms, and Bellhop's 4.7–9 dB
+in level (9.6–10.3 dB in complex terms at 400 Hz), with hat and Gaussian
+beams alike and whatever the spacing: Bellhop's beams
+interpolate the field across the ray fan (Jensen et al., *Computational Ocean
+Acoustics*, §3.3.5.5), so its depth derivative reads an interpolant, and
+`particle_velocity` on a Bellhop field warns once (`NumericsWarning`) that
+`v_z` is unreliable, 2.5–4.5 dB off against the velocity scale in that
+benchmark, `v_r` within the target. Take `v_z` from a
+normal-mode or wavenumber engine, and RAM's velocity from `backend='mpirams'`,
+which resamples nothing in range. The per-engine limits, the
+measured margins and the plotting recipes are in the
+[results guide §6c](docs/guide/results.md#6c-particle-velocity-vector-sensor-output-and-intensity);
+each model page says which knob sets its limit.
+
+The same gradient and products on plain arrays are
+`uacpy.acoustics.particle_velocity`, `complex_intensity` and
+`instantaneous_intensity` (§10).
+
 ### File I/O (`uacpy.io`)
 
 The models talk to their binaries through `uacpy.io`, and the same
@@ -2190,6 +2615,9 @@ helpers, geographic maps, animation, and the raw-array DSP/comms plotters.
 | `plot_carrier(carrier)` | type-dispatch — the function a carrier's `.plot()` calls |
 | `plot_rays(rays)` / `plot_arrivals(arrivals)` / `plot_mode_shapes(modes)` / `plot_reflection_coefficient(rc)` / `plot_covariance(covariance)` / `plot_replicas(replicas)` / `plot_source_depth_panels(field)` | the view each result's `.plot()` draws, public so `help()` lists its keywords; `plot_source_depth_panels` is a multi-depth run's field, one panel per source depth |
 | `plot_field(field, env=…, source=…, receiver=…)` | auto-shape a (sliced) Field: 1 surviving axis → line, 2 → heatmap; `source=`/`receiver=` mark the geometry on a (depth, range) cross-section |
+| `vf.plot()` / `plot_vector_field(vf, style=…, env=…)` | a `VectorField` (a particle velocity or an intensity, one `Field` per component, with the pressure beside a velocity); the two calls draw one picture. `style=None` (the default) chooses the view by what `vf` holds: the arrows of a velocity on a (depth, range) section of several depths and ranges at one frequency or one time sample, the levels of any other vector (a single receiver depth or range included); `'levels'` or `'arrows'` forces one. Levels: one `plot_field` panel per part, side by side, the coordinate axes shared and the value axis never, each titled by what it holds; slice it to two axes first (`vf.at(frequency=…)`). Arrows: the vectors `Re(V·exp(iφ))` at `phase_deg=φ` over the velocity level, one panel per phase (`(0, 45, …, 315)` is Fahy's eight snapshots); `arrow_scale='fourth_root'`, `'sqrt'`, `'linear'` or `'dB'` (over `dynamic_range_dB`). `vf.plot()` draws an intensity section with `plot_intensity` and a record at four cells or fewer with `plot_vector_traces` |
+| `iv.plot()` / `plot_intensity(iv, style=…, background=…, env=…)` | an active or reactive intensity on a (depth, range) section (or a velocity, drawn as `vf.intensity()`): its vectors (`style='arrows'`) or power-flux streamlines (`'streamlines'`) over its level (`background='level'`), the TL of a velocity's pressure (`'tl'`) or nothing (`None`) |
+| `vf.plot()` / `plot_vector_traces(vf, show_hodograph=…, impedance=…)` | a vector sensor's record: every part over `time` stacked on one axis, the pressure first; `show_hodograph=True` adds the particle motion (top, side and front views in the sensor frame, the radial–vertical view in the cylindrical frame); `impedance=ρc` draws the velocity in Pa |
 | `H.plot_transfer_function()` / `plot_transfer_function(H)` | stacked modulus-in-dB + phase at one receiver cell (reduce with `.at(depth=, range=)` first; a single receiver plots directly) |
 | `ir.plot_impulse_response()` / `plot_impulse_response(ir)` | an impulse response `h(t)` (1/s) at one cell, as `H.to_time_trace(depth=…, range=…, sample_rate=fs)` or `H.impulse_response(sample_rate=fs).at(depth=…, range=…)` returns it; an `H(f)` is refused |
 | `plot.compare(fields, labels)` | overlay several 1-D sliced fields on one axes (`uacpy.plot.compare`) |
@@ -2360,6 +2788,7 @@ modules.
 | System ID / channel | `frf_welch`, `etfe`, `periodic_etfe`, `lsfir` (→ `FRFResult`), `FRF` (one of them configured), `impulse_response`, `channel_response` (a `ChannelResponse`, `.plot()`), `impulse_response_from_transfer_function`, `transfer_function_from_impulse_response`, `synthesize_time_series` (a waveform through `H(f)` on its `1/Δf` record at exactly `sample_rate`, density convention; `t_start` required), `simulate_reception`, `apply_impulse_response` (a waveform through sampled taps, linear FFT overlap-add), `apply_impulse_response_blocks` (the same over a signal in blocks, `O(block + M)` memory), `fractional_delay_taps` |
 | Channel statistics (arrays) | `arrival_transfer_function`, `received_amplitudes`, `remove_delay`, `spectral_centroid`, `synthesis_band`, `broadband_loss`, `truncate_response`, `rms_delay_spread`, `energy_support`, `coherence_bandwidth`, `COHERENCE_BANDWIDTH_FACTORS`, `channel_regime`, `ChannelRegime`, `uniform_frequency_step`, `tone_phasor`, `waveform_spectrum_at`, `simulate_arrival_reception`, `simulate_arrival_grid`, `arrival_grid_transfer_function`, `arrival_impulse_response`, `arrival_grid_impulse_response`, `delayandsum` |
 | Modal acoustics (arrays) | `acoustics.modal_attenuation`, `acoustics.mode_shapes_at`, `acoustics.modal_field`, `acoustics.modal_phase_speeds`, `acoustics.modal_grazing_angles_deg`, `acoustics.modal_excitation`, `acoustics.medium_density_at` |
+| Particle velocity and intensity (arrays) | `acoustics.particle_velocity(pressure, *, depths, ranges, frequency, density, medium=None)` (`(v_r, v_z)` in m/s of a complex `(…, depth, range)` pressure, `v = (i/(ωρ))∇p` by finite differences that never cross a `medium` label or a non-finite sample — central, one-sided second order, or two-point first order where only one neighbour is usable, which one `NumericsWarning` per call counts; NaN where none is; density in g/cm³, one value or one per cell, a value above 20 refused as kg/m³, `velocity.density_units`; `medium` one integer label per cell, anything else refused, `velocity.medium_labels`; an axis, `density`, `medium` or `frequency` that does not fit the pressure's shape refused, `velocity.shape_mismatch`, and a frequency ≤ 0, `velocity.frequency_not_positive`; `Field.particle_velocity` (§8) wraps it with the media, the densities and the checks), `acoustics.complex_intensity` (`½·p·conj(v)`: active intensity its real part, reactive its imaginary part), `acoustics.instantaneous_intensity` (`p(t)·v(t)` of real traces; complex input refused, `intensity.complex_trace`) |
 | Ray geometry (arrays) | `acoustics.polyline_miss_distance` |
 | Seafloor mask (arrays) | `acoustics.mask_below_seafloor` (`Field.mask_below_seafloor` wraps it) |
 | Resampling (arrays) | `acoustics.resample_along_axis` (one axis; `Field.eval` wraps it), `acoustics.resample_depth_range` (a `(depth, range)` grid; `Field.resample_to` wraps it) |
@@ -2766,6 +3195,8 @@ metadata keys the method reads, a coupling that arithmetic needs none of.
 | Pressure | Pa (µPa for levels) | a recording enters through `uacpy.acoustics.pressure_from_recording`, which turns volts (or ADC counts) into Pa given the hydrophone sensitivity in dB re 1 V/µPa; `uacpy.acoustics.spl` takes the waveform from there to dB re 1 µPa² |
 | Pressure level / SPL | dB re 1 µPa² (rms, peak and received levels alike) | air would be dB re (20 µPa)² |
 | Noise spectral level | dB re 1 µPa²/Hz | |
+| Particle velocity | m/s | its level is dB re 1 nm/s, `20·log10(\|v\| / 1e-9)` (*Particle velocity and intensity conventions* below) |
+| Acoustic intensity, active or reactive | W/m² | its level is dB re 1 pW/m², `10·log10(\|I\| / 1e-12)` |
 
 ### Geometry & coordinate system
 
@@ -2847,6 +3278,52 @@ metadata keys the method reads, a coupling that arithmetic needs none of.
   `Source.frequencies` — means the same band on every engine. OASP computes it on its own
   `1/(DT·NX)` bin ladder spanning that band, so its bins need not be the ones listed (it warns
   when they differ).
+
+### Particle velocity and intensity conventions
+
+- **One time convention.** The package's `exp(+iωt)`, outgoing waves
+  `exp(−ikr)` (above), turns the linearised momentum equation
+  `ρ ∂v/∂t = −∇p` into `v = (i/(ωρ))·∇p`, the form Fahy writes for that
+  convention (*Sound Intensity*, §4.4); Jensen et al. write its complex
+  conjugate, `iωv = (1/ρ0)∇p`, for `exp(−iωt)` (*Computational Ocean
+  Acoustics*, eq. 10.63). A plane wave moves the water at `p/(ρc)`
+  along its propagation, and a unit point source `exp(−ikR)/R` at
+  `v_R = (p/(ρc))·(1 + 1/(ikR))`. Nothing in the package uses the other
+  convention.
+- **Signs and axes.** `v_r` is positive away from the source and `v_z`
+  positive **down**, as depth is; the labels say "Vertical (down)". A
+  sensor's frame has x and y horizontal and z down (x north and y east make
+  it right-handed); `to_sensor_axes(bearing_deg)` takes β from the sensor's x
+  axis toward its y axis to the direction of horizontal propagation, source
+  to sensor: `v_x = v_r·cos β`, `v_y = v_r·sin β`, `v_z` unchanged.
+- **Density** is g/cm³ here as everywhere (`env.water_density`, the seabed
+  `density`, and `uacpy.acoustics.particle_velocity(density=)`, which refuses
+  a value above 20 as kg/m³); the equation takes it ×1000, in kg/m³.
+- **Intensity.** The complex intensity of a component is `C = ½·p·v*`, its
+  real part the active intensity `I` and its imaginary part the reactive
+  intensity `J` (Bruneau, *Fundamentals of Acoustics*, §1.4.3; Fahy, §4.5
+  and §4.6.1).
+  The ½ reads the phasors as peak amplitudes, so a unit source is 1 Pa
+  *amplitude* at 1 m, and the time average of the synthesised traces of a
+  unit cosine tone, `p(t)·v(t)`, equals `Re(½·p·v*)`. The sign of `J` is the
+  convention's: in `exp(−iωt)` the same field reads the opposite sign.
+- **Levels.** A velocity's dB view is `20·log10(|v| / 1 nm/s)` and an
+  intensity's, active or reactive, `10·log10(|I| / 1 pW/m²)`; a plane wave of
+  1.5 mPa RMS carries 1 nm/s and 1.5 pW/m² (Ainslie, *Principles of Sonar
+  Performance Modelling*, §10.2.2.1). Both are levels, not losses. On a field per
+  unit source, a velocity level is the level a 1 Pa source at 1 m drives;
+  velocity is linear in the pressure, so that holds for an RMS or a peak
+  pascal, and intensity is quadratic, which is why the amplitude convention
+  above is fixed.
+- **One accuracy target.** Every warning of the derivation holds the
+  velocity to a worst-case error of 0.5 dB either way against the local
+  velocity scale, the magnitude of the velocity vector, about `|p|/(ρc)`:
+  `max(20·log10(1 + e), −20·log10(1 − e)) ≤ 0.5`, a relative error `e` of
+  5.6 % of that scale. A component much weaker than the vector (`v_z` in
+  near-horizontal propagation) has a larger error relative to its own size,
+  which the checks do not report. The equations, their sources and the error
+  budget are set out in the
+  [particle velocity and intensity theory page](docs/theory/particle_velocity_and_intensity.md).
 
 ### Boundaries & angles
 
@@ -2986,7 +3463,7 @@ have their own measurements —
 
 ## 17. Examples Index
 
-All <!-- generated: example-count -->50<!-- /generated --> runnable scripts live in `uacpy/examples/`. Run them **by script
+All <!-- generated: example-count -->51<!-- /generated --> runnable scripts live in `uacpy/examples/`. Run them **by script
 path** from the repo root — `python uacpy/examples/example_01_basic_shallow_water.py`
 — the form `run_all_examples.py` and the test suite use. The module form
 (`python -m uacpy.examples.example_01_…`) also works, from a source checkout;
@@ -3054,6 +3531,7 @@ figures; in your own work `Bellhop()` takes the fastest build installed.
 | 48 | Model files in, labelled data out — Bellhop's `.shd` and `.arr` read back with `uacpy.io.read_shd_file` / `read_arr_file`, and the results exported with `to_netcdf` / `from_netcdf`, `to_xarray` and `to_dataframe` (the export calls need `pip install "uacpy[xarray]"`) |
 | 49 | Three engines against closed-form fields — Bellhop against `analytic.lloyd_mirror` (hat and Gaussian beams), Kraken and Scooter against `analytic.ideal_waveguide`, the agreement measured with `uacpy.metrics` |
 | 50 | A frequency sweep in parallel, with the PE grid each frequency needs — `models.optimize_grid` before the runs, `run_parallel` with one `Job` per frequency, and `grid_error` on the grid RAM marched |
+| 51 | Vector sensors and acoustic intensity in a shallow-water waveguide. |
 
 <!-- /generated -->
 
@@ -3152,7 +3630,7 @@ with a warning naming the value it dropped.
 | `r_loop` | m | `None` | Range at which the beam width is chosen, read only by the `'M'` width (`bellhop.f90:378-380`); `None` is 1000 m, uacpy guidance (BELLHOP has no built-in value; the toolbox's calib decks write 1 km, its 100 km decks 25-100 km). |
 | `n_image` | count | `None` | Number of images; a whole number ≥ 0 (read as an INTEGER, `ReadEnvironmentBell.f90:217`). `None` is `1`, BELLHOP's built-in (`bellhopMod.f90:22`). |
 | `ib_win` | — | `None` | Beam-windowing parameter; a whole number ≥ 0 (read as an INTEGER, `ReadEnvironmentBell.f90:217`). `None` is `5`, BELLHOP's built-in (`bellhopMod.f90:22`). The six Cerveny knobs set on another beam type are not used, with a notice. |
-| `component` | — | `'P'` | **Reserved: only `'P'` (pressure) returns a field.** The Cerveny ray-centred field component: `'P'` pressure, `'V'` vertical, `'H'` horizontal particle velocity (`influence.f90:120-130`); any other letter raises `ConfigurationError` (`validate_beam_shape` in `io/bellhop_writer.py`). Only `beam_type='R'` reads it — `InfluenceCervenyRayCen` is the sole `Beam%Component` site — and there `'V'`/`'H'` raise `UnsupportedFeatureError`, since a particle-velocity `.shd` has no `Field` kind; every other beam type ignores the letter with a warning. `'P'` is BELLHOP's built-in value (`bellhopMod.f90:24`). |
+| `component` | — | `'P'` | **Reserved: only `'P'` (pressure) returns a field.** The Cerveny ray-centred field component: `'P'` pressure, `'V'`/`'H'` the vertical/horizontal component of the pressure gradient (`influence.f90:120-130`); any other letter raises `ConfigurationError` (`validate_beam_shape` in `io/bellhop_writer.py`). Only `beam_type='R'` reads it — `InfluenceCervenyRayCen` is the sole `Beam%Component` site — and there `'V'`/`'H'` raise `UnsupportedFeatureError`: the `.shd` would hold that pressure-gradient component (Pa/m), assembled beam by beam from each ray's normal and tangential derivatives, not the radial or vertical particle velocity (m/s) of a `Field`'s `velocity_*` kinds, which `Field.particle_velocity(env)` derives from the pressure field. Every other beam type ignores the letter with a warning. `'P'` is BELLHOP's built-in value (`bellhopMod.f90:24`). |
 | `beam_shift` | — | `False` | Enable beam-shift on boundary reflections; off is BELLHOP's own default (`ReadEnvironmentBell.f90:159-165`). |
 | `auto_bounce` | — | `None` | `None` → `True`: auto-route *layered* bottoms through BOUNCE (elastic half-spaces run natively); `False` collapses the stack to a half-space (one warning). BOUNCE is the manual's route for elastic boundaries (`doc/bellhop.htm`). |
 
@@ -3164,20 +3642,20 @@ with a warning naming the value it dropped.
 
 | Parameter | Unit | Default | Meaning |
 |---|---|---|---|
-| `backend` | — | `None` | Modes binary: `'kraken'`/`'krakenc'`; `None` auto-picks `krakenc` for elastic/leaky media and a reflection table, `kraken` otherwise. Over a fluid seabed `kraken`'s real arithmetic solves the seabed above its speed as rigid (`BCImpedanceMod.f90:83-88`), where `krakenc` computes leaky modes (`doc/kraken.htm`); a default run says nothing of it, and `'kraken'` or a `c_high` above the seabed speed gives one `ValidityWarning`. `run_settings(...).engine.backend` records the program that ran. |
-| `mode_coupling` | — | `None` | RD mode transitions: `'adiabatic'` or `'coupled'`; `None` = `'adiabatic'`, `field.exe`'s own default (`doc/field.htm`). A set value a range-independent or `MODES` run does not use gives a `FallbackWarning`. |
+| `backend` | — | `None` | Modes binary: `'kraken'`/`'krakenc'`; `None` auto-picks `krakenc` for elastic/leaky media and a reflection table, `kraken` otherwise. Over a fluid seabed `kraken`'s real arithmetic solves the seabed above its speed as rigid (`BCImpedanceMod.f90:83-88`), where `krakenc` computes leaky modes (`doc/kraken.htm`); a default run says nothing of it, and `'kraken'` or a `c_high` above the seabed speed gives one `ValidityWarning`. `run_settings(...).engine.backend` records the program that ran. On `krakenc` each solve is checked for lost modes (*`krakenc` lost modes are reported*, above): 2-4 ms a solve, and a `.mod` up to 2.5 times larger on a field run (26 times on a 400 Hz `MODES` run at two receiver depths). |
+| `mode_coupling` | — | `None` | RD mode transitions: `'adiabatic'` or `'coupled'`; `None` = `'adiabatic'`, `field.exe`'s own default (`doc/field.htm`). A set value a range-independent or `MODES` run does not use gives a `FallbackWarning`. On `krakenc` a `'coupled'` deck takes no lost-mode check depth, so its field is the one a run without the check computes. |
 | `n_segments` | count | `None` | Range segments for RD. `None` puts edges at the bathymetry / SSP / bottom change points and splits so no segment exceeds 2 km, a seafloor depth change of a quarter of the shortest water wavelength, or (range-dependent SSP) a sound-speed change of `0.5·c/f`, at the run's highest frequency; the automatic count is capped at 200 profiles, thinned evenly with a `NumericsWarning`. An int (≥ 2) forces a uniform split. uacpy guidance (the manuals name no segment spacing). |
-| `mode_points_per_meter` | pts/m | `None` (derived) | Mode-depth grid density; `None` → 10 points per wavelength, the manual's coupled-mode sampling (`doc/kraken.htm`), floor 1.5 pts/m (uacpy guidance). |
+| `mode_points_per_meter` | pts/m | `None` (derived) | Mode-depth grid density; `None` → 10 points per wavelength, the manual's coupled-mode sampling (`doc/kraken.htm`), floor 1.5 pts/m (uacpy guidance). On `krakenc` the lost-mode check's grid joins it on a range-independent or adiabatic deck (the field moves only by float rounding, under 1e-5 dB); a coupled deck keeps it alone. |
 | `field_executable` | path | `None` | `field.exe` path; auto-detected if `None`. |
-| `c_low` | m/s | `None` | Lower phase-speed limit of the modal solver; `None` → `0` for a fluid environment, KRAKEN's automatic floor (`doc/kraken.htm`), or the slowest compressional speed when the bottom or the surface carries shear (uacpy guidance). |
+| `c_low` | m/s | `None` | Lower phase-speed limit of the modal solver; `None` → `0` for a fluid environment, KRAKEN's automatic floor (`doc/kraken.htm`), or the slowest compressional speed when the bottom or the surface carries shear (uacpy guidance). A field run whose `c_low` lies above the propagation floor of its source and receivers warns ([§7](#7-propagation-models)). |
 | `c_high` | m/s | `None` | Upper phase-speed limit; `None` = 1.05 × max(SSP, bottom) over a fluid or elastic half-space; 10 × the fastest water speed over a `'file'`/`'precalc'` reflection-table seabed (and on `krakenc` over a rigid or vacuum floor); unbounded (`1e9`) over a rigid or vacuum floor on `kraken`; with `leaky_modes=True`, 10 × the fastest speed in the profile, water or seabed. `1e9` is the toolbox's "no upper limit" (`doc/bounce.htm`); the `1.05 ×` and `10 ×` factors are uacpy guidance (`doc/kraken.htm` leaves CHIGH to experience). |
-| `n_mesh` | count | `None` | Mesh points per medium (one count, or one per medium on a range-independent run), at the deck's frequency line; `0` = KRAKEN's automatic mesh (`doc/EnvironmentalFile.htm`), 20 points per wavelength, the shear wavelength where a shear speed is set (`ReadEnvironmentMod.f90:101-104`). `None` = `0`, except that a band deck writes, on a medium that would otherwise fall under AT's 10 points at the band's lowest frequency, the least count that keeps them. |
+| `n_mesh` | count | `None` | Mesh points per medium (one count, or one per medium on a range-independent run), at the deck's frequency line; `0` = KRAKEN's automatic mesh (`doc/EnvironmentalFile.htm`), 20 points per wavelength, the shear wavelength where a shear speed is set (`ReadEnvironmentMod.f90:101-104`). `None` = `0`, except that a band deck writes, on a medium that would otherwise fall under AT's 10 points at the band's lowest frequency, the least count that keeps them. On `krakenc` a mesh can lose modes, which the run warns of; another count recovers them only where the loss depends on the mesh. |
 | `interp_ssp` | — | `None` | `TopOpt(1)` sample-connection scheme; unset → `'linear'` (AT `'C'`, the manual's choice when unsure, `doc/EnvironmentalFile.htm`); `'quad'` is Bellhop-only and raises. |
 | `n_modes` | count | `None` | Cap on the modes `field.exe` propagates (FLP `MLimit`), and the truncation applied to a `Modes` result; `None` uses every mode found, as `doc/field.htm` does with a large count. |
 | `range_offsets` | m | `None` | Receiver range offsets, one per receiver depth (FLP `Rro`): the receiver at depth `z_i` reads the field at `r + ro_i`, a tilted or distorted array (`doc/field.htm`). `None` = zeros, a vertical array. Must not decrease with depth (`field.exe` sorts them, `SourceReceiverPositions.f90:267-268`); read by the range-independent sum only (notice otherwise). |
 | `leaky_modes` | — | `False` | Include leaky modes: `c_high` → 10 × the fastest speed in each profile (uacpy guidance, measured), and forces `krakenc`. |
 | `rmax` | m | `None` | The Acoustics Toolbox's `RMax`: set it to the farthest range you will compute the field at. KRAKEN doubles its mesh until the eigenvalues are accurate at that range (`kraken.f90:80`, `Error*1000*RMax < 1`), so a **larger** value is a **tighter** mesh tolerance; `field.exe` never reads it. `None` = the farthest receiver range, the manual's value (`doc/kraken.htm`); 100 km without a positive receiver range (`compute_modes`), uacpy guidance, measured against the manual's `0`. A set `0` runs (no mesh doubling, with a `NumericsWarning`); a negative value is refused. |
-| `mode_depths` | array | `None` | Explicit mode-depth output grid. |
+| `mode_depths` | array | `None` | Explicit mode-depth output grid. On `krakenc` the lost-mode check's grid joins it in the deck and leaves the result. |
 
 <!-- /generated -->
 
@@ -3187,7 +3665,7 @@ with a warning naming the value it dropped.
 
 | Parameter | Unit | Default | Meaning |
 |---|---|---|---|
-| `c_low` | m/s | `None` | Lower phase-speed limit; `None` = 0.90 × the slowest wave of the problem: every medium's speed (shear speeds and half-spaces included) and every Scholte wave (Brekhovskikh & Lysanov eq. 3.4.29) — `scooter.f90:258`'s margin. |
+| `c_low` | m/s | `None` | Lower phase-speed limit; `None` = 0.90 × the slowest wave of the problem: every medium's speed (shear speeds and half-spaces included) and every Scholte wave (Brekhovskikh & Lysanov eq. 3.4.29) — `scooter.f90:258`'s margin. A field run whose `c_low` lies above the propagation floor of its source and receivers warns ([§7](#7-propagation-models)). |
 | `c_high` | m/s | `None` | Upper phase-speed limit; `None` = the toolbox's unbounded `1e9` (`doc/bounce.htm`) over every bottom, so the integral starts at `k_min ≈ 0` — Jensen et al. (*Computational Ocean Acoustics*, ch. 4 App. 1): "it is recommended to initially include these components by choosing k min = 0". A set value is written as given; one that drops a direct or surface-reflected path the receivers see warns. |
 | `n_mesh` | count | `None` | Total FE mesh points **per medium** (AT `NG`): one count, or one per medium (water first), each a whole number ≥ 0 written as given; `None` = `0`, the manual's automatic mesh, scaled with frequency and floored at 100 points (`scooter.f90:106-110`). Not points-per-wavelength. |
 | `rmax_factor` | factor | `None` | Wavenumber-resolution range multiplier; `None` → 2.0 in every run mode, the ratio of the toolbox's own Scooter decks, narrowband and broadband (`tests/Munk/MunkS.env`, `tests/BroadBand/MunkS.env`: RMax 200 km for receivers to 100 km); `doc/scooter.htm` asks only that RMax reach the farthest receiver. |
@@ -3204,7 +3682,7 @@ with a warning naming the value it dropped.
 
 | Parameter | Unit | Default | Meaning |
 |---|---|---|---|
-| `c_low` | m/s | `None` | Lower phase-speed limit; `None` = 0.90 × the slowest speed of every medium (shear collapsed to fluid first), Scooter's rule. |
+| `c_low` | m/s | `None` | Lower phase-speed limit; `None` = 0.90 × the slowest speed of every medium (shear collapsed to fluid first), Scooter's rule. A field run whose `c_low` lies above the propagation floor of its source and receivers warns ([§7](#7-propagation-models)). |
 | `c_high` | m/s | `None` | Upper phase-speed limit; `None` = `1e7`, the "no upper limit" every toolbox SPARC deck writes (`tests/iso.env:9`), so `k_min = 0` (Jensen et al., ch. 4 App. 1). Not `1e9`: the per-wavenumber band-pass index (`sparc.f90:398`, `tslib/bandpassc.f90:16`) overflows there on a long source series and silences the source; a deck whose index would overflow is refused. |
 | `n_mesh` | count | `None` | Total mesh points **per medium** (AT `NG`): one count, or one per medium (water first); `None` = 20 points per wavelength at the band top `freq_max`; a set `0` is the toolbox's automatic mesh at the deck frequency (`ReadEnvironmentMod.f90:101-106`). Not points-per-wavelength. |
 | `interp_ssp` | — | `None` | `TopOpt(1)` sample-connection scheme. `'quad'` is Bellhop's external `.ssp` scheme, which the shared AT `EvaluateSSP` cannot read, so it raises. Unset → `'linear'` (AT `'C'`, the manual's choice when unsure, `doc/EnvironmentalFile.htm`). |
@@ -3239,7 +3717,7 @@ with a warning naming the value it dropped.
 | `stability_range` | m | `None` | Range past which the stability terms are switched off; `None` keeps them at every range (mpiramS writes the max output range, the Collins codes 0 → `2 × rmax`), the RAM guide's default (`ram.pdf` p.7). |
 | `q_factor` | — | `None` | `fc / half-bandwidth`: the sweep spans `fc ± fc/q_factor`. `None` is resolved from the source: a single frequency with `record_duration` also unset → the default band (128 bins over `fc·(1 ± 0.25)`, as every broadband engine), `1e6` (one bin) for an explicit `run(frequencies=[fc])`; a single frequency with `T` pinned → `4.0`, the default band's half-width; a multi-frequency source → the array's own half-width, `fc / ((n//2 + ½)·Δf)`. |
 | `record_duration` | s | `None` | Time-window width, `Δf = 1/record_duration`. `None` is resolved alongside `q_factor`: a single frequency with `Q` also unset → the default band's spacing (`1.0` for an explicit `run(frequencies=[fc])`); a single frequency with `Q` pinned → `127/(fc·0.5)`, the default band's spacing; a multi-frequency source → `1/Δf` from the array's spacing. |
-| `depth_decimation` | factor | `1` | Output depth-decimation factor; `1` = none, as Collins' sample deck (`ram.pdf` p.12-13). The receivers are interpolated between the kept depths: past a quarter wavelength apart at the band's top (the rule `Field.resample_to` checks, uacpy guidance) a `NumericsWarning` names the largest faithful factor. |
+| `depth_decimation` | factor | `1` | Output depth-decimation factor; `1` = none, as Collins' sample deck (`ram.pdf` p.12-13). The receivers are interpolated, as the complex field, between the kept depths: past a quarter wavelength apart at the band's top (the rule `Field.resample_to` checks, uacpy guidance) a `NumericsWarning` names the largest faithful factor. |
 | `earth_curvature` | — | `False` | Apply the flat-earth (Earth-curvature) transformation; off so RAM matches the other engines' flat Earth, on for long-range work (beyond ~56 km, Etter §5.5.2); uacpy guidance. |
 | `absorber_width_wavelengths` | λ | `20.0` | Absorbing-layer width below the seafloor (in wavelengths); uacpy guidance, measured on lossless seabeds — far thicker than the RAM guide's "lower few wavelengths" (`ram.pdf` p.7). |
 | `absorber_attenuation` | dB/λ | `None` | Attenuation at the absorbing-layer floor (ramped from the sediment's). `None` = 10, the floor of Collins' sample ramp (`ram.pdf` p.12), raised to the seabed's own where higher so the ramp never decreases (`ram.pdf` p.7); a set value is written as given, with a notice when it is below the seabed half-space's. |
@@ -3250,6 +3728,7 @@ with a warning naming the value it dropped.
 | `rams_rotation_angle_deg` | deg | `None` | `rams` backend rotated-Padé angle (Milinazzo-Zala-Brooke): `None` is 45° unless the stability rule needs less, then the widest stable angle per frequency (warned); a float pins it, marched as given (warned when the rule finds it unstable). 45° is uacpy's measured tuning, in line with Milinazzo, Zala & Brooke (1997) Fig. 11. |
 | `rams_rotation` | — | `None` | `rams` Padé branch-cut rotation; `None` = on, uacpy guidance (the 45° tuning and the stability rule were measured with rotation on); a set value on another backend gets the not-used notice. |
 | `rams_dr_factor` | factor | `None` | Divisor of the Lytaev `dr` for the `rams` backend, used as given; `None` → 5.0 (uacpy guidance), and 1.0 leaves the λ/5 cap and the stability rule alone. It divides the automatic `dr` only: beside a pinned `dr`, or on another backend, it gives a notice that it is not used. The automatic `rams` step is also held under a stability rule — the rotated Crank-Nicolson step's growth on the steepest propagating components against the seabed's leak of them — which binds above a few kHz and in deep water; a pinned `dr` the rule predicts to diverge warns before the march. |
+| `max_output_ranges` | count | `20000` | Most range records a Collins run (`ramgeo`, `rams`, `ramsurf`) writes: the stride `ndr` is raised until the march to the farthest receiver writes at most this many (uacpy guidance on output size, not accuracy). Each record holds the column down to the deepest receiver in `tl.grid` (8 bytes a depth) and `pcomplex.bin` (16 bytes): about records × output depths × 24 bytes on disk per frequency, and as much in memory when the two are read. Raise it for a range-aligned gradient stencil over a long range (`RAM(dr=h)`, receivers on multiples of `h`, written at `ndr = 1` while the farthest is within this many `h`). A positive integer; mpiramS writes no stride and gives a notice for a set value. |
 
 <!-- /generated -->
 
@@ -3281,7 +3760,7 @@ with a warning naming the value it dropped.
 | `integration_offset` | dB/λ | `0.0` | Wavenumber-integration contour offset; `0` asks OASES for its own, the manual's recommended default (`oast.tex:293-303`). |
 | `n_wavenumbers` | count | `None` | Number of wavenumber samples; `None` = OASES's automatic sampling (`NW = -1`, `oast.tex:543-550`). A value set must be a power of two (`oast.tex:73`), else it is refused naming the two neighbouring powers. |
 | `integration_window` | samples | `None` | `(IC1, IC2)`: the first and last wavenumber samples integrated (`oast.tex:528-538`), with a pinned `n_wavenumbers`; `None` = the whole window. Under automatic sampling it has no effect, which the run says. |
-| `c_low` / `c_high` | m/s | `None` | `CMIN`/`CMAX`, Block VII's phase-speed window (`unoast31.f:213`); `None` derives `c_low` as every wavenumber-integration engine does — 0.90 × the slowest wave of the problem, every medium's speed (shear speeds and half-spaces included) and every Scholte wave (Brekhovskikh & Lysanov eq. 3.4.29) (`scooter.f90:258`; Jensen et al., ch. 4 App. 1), so an elastic seabed's shear and interface branches are integrated — and `c_high` as `1e8`, the CMAX of the manual's worked decks (`oast.tex:487`). |
+| `c_low` / `c_high` | m/s | `None` | `CMIN`/`CMAX`, Block VII's phase-speed window (`unoast31.f:213`); `None` derives `c_low` as every wavenumber-integration engine does — 0.90 × the slowest wave of the problem, every medium's speed (shear speeds and half-spaces included) and every Scholte wave (Brekhovskikh & Lysanov eq. 3.4.29) (`scooter.f90:258`; Jensen et al., ch. 4 App. 1), so an elastic seabed's shear and interface branches are integrated — and `c_high` as `1e8`, the CMAX of the manual's worked decks (`oast.tex:487`). A field run whose `c_low` lies above the propagation floor of its source and receivers warns ([§7](#7-propagation-models)). |
 | `range_min` | m | `None` | First range of OAST's native TL grid (`XLEFT`); `None` → 0, the manual's worked deck (`oast.tex:489`). |
 | `range_max` | m | `None` | Last range of OAST's native TL grid (`XRIGHT`); `None` → `receiver.range_max`, the range OAST's automatic sampling sizes its wavenumber step against (`unoast31.f:427-430`). |
 | `vrec` | m/s | `0.0` | Source/receiver velocity `V` of option `'d'` (Block III, `oast.tex:37`): source and receiver move at the same speed, `V` its projection on the line joining them, so there is no Doppler shift (`oast.tex:215-222`); read only under a raw `options` carrying `'d'`, refused non-zero otherwise. `0` is uacpy guidance (stationary). |
@@ -3304,7 +3783,7 @@ with a warning naming the value it dropped.
 | `integration_offset` | dB/λ | `0.0` | Wavenumber-contour offset; `0` asks OASES for its own, the manual's recommended default (`oast.tex:293-303`). |
 | `n_wavenumbers` | count | `None` | Wavenumber sample count; `None` = auto. |
 | `integration_window` | samples | `None` | As OAST (`oasp.tex:652-660`). |
-| `c_low` / `c_high` | m/s | `None` | `CMIN`/`CMAX`, Block VII's phase-speed window; `None` derives the pair as OAST does (0.90 × the slowest wave of the problem, Scholte waves included); the derived `c_high` is `1e8`, as the manual's worked OASP decks write (`oasp.tex:581`). |
+| `c_low` / `c_high` | m/s | `None` | `CMIN`/`CMAX`, Block VII's phase-speed window; `None` derives the pair as OAST does (0.90 × the slowest wave of the problem, Scholte waves included); the derived `c_high` is `1e8`, as the manual's worked OASP decks write (`oasp.tex:581`). A field run whose `c_low` lies above the propagation floor of its source and receivers warns ([§7](#7-propagation-models)). |
 | `dip_angle_deg` | deg | `None` | Fault dip angle of the dip-slip moment source that option `'4'` selects, as OAST. |
 
 <!-- /generated -->
@@ -3344,7 +3823,7 @@ with a warning naming the value it dropped.
 | `replica_ny` | count | `None` | Replica grid points in y; `None` → 1, as the manual's worked deck (`oasn.tex:491`). |
 | `replica_zmin` / `replica_zmax` | m | `None` | Replica grid depth-bounds; `None` → 10 / `env.depth − 10` (uacpy guidance). |
 | `replica_nz` | count | `None` | Replica grid points in depth; `None` → 20 (uacpy guidance). |
-| `c_low` / `c_high` | m/s | `None` | Phase-speed bounds for the wavenumber integrations; `None` → 0.90 × the slowest wave of the problem, Scholte waves included (`scooter.f90:258`) / 1e8, which the manual asks for surface noise (`oasn.tex:283-285`). |
+| `c_low` / `c_high` | m/s | `None` | Phase-speed bounds for the wavenumber integrations; `None` → 0.90 × the slowest wave of the problem, Scholte waves included (`scooter.f90:258`) / 1e8, which the manual asks for surface noise (`oasn.tex:283-285`). A field run whose `c_low` lies above the propagation floor of its source and receivers warns ([§7](#7-propagation-models)). |
 | `integration_offset` | dB/λ | `0.0` | Wavenumber-integration contour offset; `0` asks OASES for its own default (`oasn.tex:212-213`). |
 | `n_wavenumbers` | count | `None` | Wavenumber sample count. `None`: OASES's automatic sampling for the replicas; the surface- and deep-noise blocks have none, so `None` writes 1600 / 63836 / 100 (continuous / discrete / evanescent) for surface noise (uacpy guidance, measured) and the manual's worked-deck 400 / 400 / 100 for deep noise (`oasn.tex:480`); a pinned `n` writes `n`, `n`, `max(1, n // 4)`, with a notice below 10 discrete samples (uacpy guidance). |
 | `integration_window` | samples | `None` | As OAST, on the discrete-source and replica integrations (`oasn.tex:103-105`). |
@@ -3369,7 +3848,7 @@ decks share one work dir, and the producer's `Result` comes back as
 | `interface` | count | `None` | `INTFC`, the deck-layer index of the scattering interface (a whole number ≥ 1); `None` → the seafloor. Must be rough in the environment, or the mean field writes an empty `.rhs`. |
 | `multiple_scattering` | — | `False` | Option `'p'`: perturbed boundary operator, a lower bound on the reverberation level. |
 | `mean_field` | — | `None` | The producer model; `None` → `OAST(options='K J T s')`. A supplied one keeps its own `verbose` and `timeout`; only `work_dir`, `cleanup` and `use_tmpfs` follow this run. Only OAST qualifies, and the option line must carry `'s'`. An OASR producer is refused: it stamps every `.rhs` record with interface 2 and samples the wavenumber axis in `cos θ`, so OASS cannot recover a uniform `DLWVNO` from it. |
-| `c_low` / `c_high` | m/s | `None` | `CMIN`/`CMAX`. `c_low` is physically significant, not a tuning knob: raising it above the mean field's truncates the scattering integral (measured 30 dB), lowering it is inert. `None` → the mean field's own bound; a different value warns. |
+| `c_low` / `c_high` | m/s | `None` | `CMIN`/`CMAX`. `c_low` is physically significant, not a tuning knob: raising it above the mean field's truncates the scattering integral (measured 30 dB), lowering it is inert. `None` → the mean field's own bound; a different value warns. A field run whose `c_low` lies above the propagation floor of its source and receivers warns ([§7](#7-propagation-models)). |
 | `receiver_gains_dB` | dB | `None` | Per-element gain, Block VI column 5. |
 | `options` | — | `None` | Raw OASES options string; `None` → the run mode's product letter (`'r'` / `'a'`) plus the flags above. Mutually exclusive with them. |
 
@@ -3411,7 +3890,7 @@ in OASSP's integration path, so option `'p'` would be parsed and do nothing.
 | `scattered_only` | — | `True` | Option `'s'`: zero the source arrays so the `.trf` holds the scattered field alone (`unoassp30.f:628-635`), as both of the manual's worked OASSP decks (`oassp.tex:592`, `:653`); the program's own default is the total field (`oassp.tex:231-233`). |
 | `mean_field` | — | `None` | The producer model; `None` → an `OASP` built from the FFT-grid knobs below; a supplied one keeps its own `verbose` and `timeout`. Mutually exclusive with them, since the mean field owns the grid. Its option line must carry `'s'` (e.g. `OASP(options='K J s')`) — without it OASP writes no `.rhs` at all — or it is refused. |
 | `n_time_samples`, `freq_min`, `freq_max`, `fc` | — | `None` | Passed to the mean-field `OASP`. **Not** OASSP's own Block VIII — see below. |
-| `c_low` / `c_high` | m/s | `None` | `CMIN`/`CMAX`. `c_high` needs plane geometry, i.e. `Source(source_type='line')`: a point Source runs cylindrical, where OASSP forces `CMAX = 1e12` and a full Hankel transform (`unoassp30.f:205-217`). |
+| `c_low` / `c_high` | m/s | `None` | `CMIN`/`CMAX`. `c_high` needs plane geometry, i.e. `Source(source_type='line')`: a point Source runs cylindrical, where OASSP forces `CMAX = 1e12` and a full Hankel transform (`unoassp30.f:205-217`). A field run whose `c_low` lies above the propagation floor of its source and receivers warns ([§7](#7-propagation-models)). |
 | `n_wavenumbers`, `integration_offset` | — | — | As for `OASP`. |
 | `integration_window` | samples | `None` | As for `OASP`, on the OASSP deck. |
 | `options` | — | `None` | Raw OASES options string; `None` → `'K J s'` plus the flags above. Mutually exclusive with them. Validated by the wrapper, because OASSP's `GETOPT` closes with an empty `ELSE` (`unoassp30.f:1050`) and discards an unknown letter with no diagnostic. |

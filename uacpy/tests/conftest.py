@@ -33,6 +33,7 @@ import matplotlib
 matplotlib.use("Agg")
 
 import contextlib  # noqa: E402
+import inspect  # noqa: E402
 import os  # noqa: E402
 import socket  # noqa: E402
 import tempfile  # noqa: E402
@@ -452,15 +453,20 @@ def stop_at(monkeypatch):
 @pytest.fixture
 def stage_spy(monkeypatch):
     """``stage_spy(target, stage) -> list``: wrap the hook of ``stage`` on
-    ``target`` (a class) so each call appends its keyword arguments to the
-    returned list, then runs the hook."""
+    ``target`` (a class) so each call appends the arguments it was passed,
+    positional or keyword, as a dict by parameter name (the instance left
+    out) to the returned list, then runs the hook."""
     def install(target, stage):
         name = _STAGE_HOOKS[stage]
         hook = getattr(target, name)
+        signature = inspect.signature(hook)
+        instance = next(iter(signature.parameters))
         calls = []
 
         def spy(self, *args, **kwargs):
-            calls.append(kwargs)
+            arguments = dict(signature.bind(self, *args, **kwargs).arguments)
+            del arguments[instance]
+            calls.append(arguments)
             return hook(self, *args, **kwargs)
 
         monkeypatch.setattr(target, name, spy)

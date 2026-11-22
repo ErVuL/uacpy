@@ -232,7 +232,8 @@ as `'linear'`, refuse `'quad'` (Bellhop's `.ssp` file, which
 deck's frequency record holds one value: the Bellhop, BOUNCE and multi-profile
 KRAKEN writers refuse a `Source` carrying several frequencies, the KRAKEN
 and SCOOTER writers write its first with a `FallbackWarning` unless
-`frequencies=` gives the band (TopOpt(6) `'B'`), and the SPARC writer writes
+`frequencies=` gives the band (TopOpt(6) `'B'`; a one-entry `frequencies=` is
+written as the frequency record instead, in place of the Source's), and the SPARC writer writes
 its first with a `FallbackWarning` (SPARC's band is the pulse's,
 `freq_min`/`freq_max`); the models run a band themselves. Their solver options default:
 `n_mesh=None` writes 0, which lets the engine size each medium

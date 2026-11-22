@@ -24,7 +24,7 @@ from uacpy.io.oalib_writer import (
 )
 from uacpy.models._band import BandResolution
 from uacpy.models._spec import EngineTraits, ModelSpec
-from uacpy.models._window import resolve_window
+from uacpy.models._window import c_low_floor_notice, resolve_window
 from uacpy.models._launch import (
     AT_RECEIVER_MOVED_NOTE, BinarySearch, require_output, run_prt_binary,
 )
@@ -260,7 +260,19 @@ class SPARC(PropagationModel):
             ``k·c_high/2π`` (``sparc.f90:398``), and
             ``tslib/bandpassc.f90:16`` indexes that edge as an INTEGER that
             overflows at 1e9 on a long source series, silencing the source; a
-            deck whose index overflows is refused.
+            deck whose index overflows is refused. The grid stops at
+            ``k_max = 2π·f_max/c_low`` for the whole band
+            (``sparc.f90:112``), so a pinned ``c_low`` above c_ref, the
+            larger of the slowest sound speed at the source depths and the
+            slowest at the receivers (each the compressional speed of the
+            medium holding the depth), cuts wavenumbers that propagate at a
+            source and a receiver above ``c_ref·k_max/2π`` Hz, and gives a
+            ``ValidityWarning`` that says so
+            (:func:`~uacpy.models._window.c_low_floor_notice`, which states
+            the rule and its physics); at or below c_ref it is silent,
+            approximately safe, with a margin under it kept for a source
+            and a receiver at nearly the same depth (Jensen et al.,
+            *Computational Ocean Acoustics*, §4.5.2).
         n_mesh : int or sequence of int, optional
             Total mesh points per medium (not per wavelength), written as
             given: one count for every medium, or one per medium, water
@@ -833,6 +845,13 @@ class SPARC(PropagationModel):
         nk = int(rmax * (freq_max / c_low_res - freq_min / c_high_res))
         refuse_too_few_wavenumbers(nk, rmax, freq_min, freq_max, c_low_res,
                                    c_high_res)
+        notices.append(c_low_floor_notice(
+            env, source, receiver, c_low_res, run_mode=settings.run_mode,
+            model_name='SPARC', spectrum='wavenumbers',
+            edge_text=("the top of its wavenumber grid, k_max = "
+                      "2π·f_max/c_low for the whole band (sparc.f90:112)"),
+            wavenumber_edge=2.0 * np.pi * freq_max / c_low_res,
+            unset_text=" (0.90 × the slowest speed of the problem)"))
         notices.append(reject_oversized_snapshot(
             receiver, nk, n_time_samples, output_mode=self.output_mode))
         notices.append(band_limit_notice(band))

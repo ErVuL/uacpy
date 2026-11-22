@@ -128,7 +128,8 @@ def read_oast_tl(
                 f"read_oast_tl: {filepath} holds {n_freq} plotted frequency "
                 f"block(s); frequencies= gives {frequencies.size}.",
                 remediation="Pass one frequency (Hz) per plotted block, in "
-                            "the order of the OAST deck's frequencies.")
+                            "the order of the OAST deck's frequencies.",
+                code='frequencies.wrong_count', parameter='frequencies')
     if labels is None:
         if frequencies is None:
             raise FileFormatError(
@@ -143,7 +144,8 @@ def read_oast_tl(
                 f"disagrees with the 'Freq:' labels {labels.tolist()} Hz "
                 f"of {filepath}.",
                 remediation="Omit frequencies= to use the labels, or pass "
-                            "the deck the file came from.")
+                            "the deck the file came from.",
+                code='frequencies.disagree_with_file', parameter='frequencies')
         # The labels are F7.1 print roundings: frequencies= that agrees
         # with them is kept at its own precision, as receiver depths are
         # matched back to the caller's axis (_match_label_depths).
@@ -1153,7 +1155,8 @@ def read_oasr_reflection_coefficients(
             f"to convert with",
             alternatives=["the grazing-angle .trc OASR writes beside it "
                           "under option 'T'"],
-            alternatives_label='files')
+            alternatives_label='files',
+            code='reflection_table.slowness_sampled', parameter='filepath')
     theta, R, phi, freqs = _stack_oasr_blocks(data)
     return ReflectionCoefficient(
         angles_deg=theta, magnitude=R, phase=phi,

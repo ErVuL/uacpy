@@ -929,10 +929,9 @@ class TestCapabilityLimitsAreUnsupportedFeatureErrors:
     def test_an_unwritten_option_block_is_refused_by_capability(
             self, writer, options, cite):
         from uacpy.io.oases_writer import _reject_unwritten_option_blocks
-        with pytest.raises(
-                UnsupportedFeatureError,
-                match=r'does not support: option letter\(s\)') as exc:
+        with pytest.raises(UnsupportedFeatureError) as exc:
             _reject_unwritten_option_blocks(writer, options)
+        assert exc.value.code == 'options.unwritten_block'
         assert cite in str(exc.value)
         # The offered alternative is the caller's own string with the letters
         # taken out — GETOPT reads the record character by character, so that

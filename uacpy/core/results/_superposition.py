@@ -385,40 +385,55 @@ def _check_labels(slabs, coordinate, coordinate_name: str, who: str, *,
                             f"in {noun}s].")
 
 
+def _same_axes(field, other) -> bool:
+    """Whether ``other`` is sampled at ``field``'s points: the same axes, in
+    the same order, with equal labels, and so the same data shape. The one
+    rule :func:`_check_one_grid` and a
+    :class:`~uacpy.core.results.VectorField`'s parts are held to."""
+    return (list(other.coords) == list(field.coords)
+            and all(np.array_equal(other.coords[k], field.coords[k])
+                    for k in field.coords)
+            and other.data.shape == field.data.shape)
+
+
+def _same_aux_coords(field, other) -> bool:
+    """Whether ``other`` labels its axes as ``field`` does: the same
+    auxiliary coordinates, each along the same axis with equal labels (NaN,
+    a label not known, equal to NaN)."""
+    return (other.aux_coords.keys() == field.aux_coords.keys()
+            and all(other.aux_coords[k][0] == field.aux_coords[k][0]
+                    and np.array_equal(other.aux_coords[k][1],
+                                       field.aux_coords[k][1], equal_nan=True)
+                    for k in field.aux_coords))
+
+
+def _grid_difference(field, other) -> str:
+    """How ``other``'s axes differ from ``field``'s, for a refusal: their
+    names, else the lengths that differ, else their labels."""
+    if list(other.coords) != list(field.coords):
+        return f"axes {list(field.coords)} vs {list(other.coords)}"
+    sizes = {k: (field.coords[k].size, other.coords[k].size)
+             for k in field.coords
+             if field.coords[k].size != other.coords[k].size}
+    return (f"shape {field.data.shape} vs {other.data.shape}"
+            + (f", axis lengths {sizes}" if sizes else
+               "; same lengths, different coordinate values"))
+
+
 def _check_one_grid(slabs, who: str) -> None:
     """Refuse fields that are not sampled at the same points: one Field
     holds them on one set of axes."""
     first = slabs[0]
     for i, slab in enumerate(slabs[1:], start=1):
-        same_axes = list(slab.coords) == list(first.coords) and all(
-            np.array_equal(slab.coords[k], first.coords[k])
-            for k in first.coords)
-        if not same_axes or slab.data.shape != first.data.shape:
-            sizes = {k: (first.coords[k].size, slab.coords[k].size)
-                     for k in first.coords
-                     if k in slab.coords
-                     and first.coords[k].size != slab.coords[k].size}
-            detail = (
-                f"axes {list(first.coords)} vs {list(slab.coords)}"
-                if list(slab.coords) != list(first.coords) else
-                f"shape {first.data.shape} vs {slab.data.shape}"
-                + (f", axis lengths {sizes}" if sizes else
-                   "; same lengths, different coordinate values")
-            )
+        if not _same_axes(first, slab):
             raise ConfigurationError(
                 f"{who}: fields[{i}] is on a different grid from fields[0] "
-                f"({detail}); one Field holds every field on the same "
-                f"points.",
+                f"({_grid_difference(first, slab)}); one Field holds every "
+                f"field on the same points.",
                 remediation="Give every source the same receiver grid; a "
                             "TIME_SERIES run gets one time axis from "
                             "run(t_start=..., output_duration=...).")
-        same_aux = (slab.aux_coords.keys() == first.aux_coords.keys()
-                    and all(slab.aux_coords[k][0] == first.aux_coords[k][0]
-                            and np.array_equal(slab.aux_coords[k][1],
-                                               first.aux_coords[k][1],
-                                               equal_nan=True)
-                            for k in first.aux_coords))
-        if not same_aux:
+        if not _same_aux_coords(first, slab):
             raise ConfigurationError(
                 f"{who}: fields[{i}] labels its axes differently from "
                 f"fields[0] (aux_coords {sorted(slab.aux_coords)} vs "

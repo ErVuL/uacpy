@@ -378,16 +378,19 @@ rm -rf uacpy
 
 Three entry points, depending on what you need:
 
-- **[`docs/`](./docs/README.md) — the guided documentation.** 22 pages (24
-  counting the two index READMEs) with 138
+- **[`docs/`](./docs/README.md) — the guided documentation.** 23 pages (25
+  counting the two index READMEs) with 144
   generated figures: one per model (Bellhop, Kraken, RAM, Scooter, SPARC,
   Bounce, OASES), a [validation page](./docs/models/validation.md) with each
   engine's measured agreement with the published benchmarks, plus guides to
   environments, sources and receivers, results,
   plotting, signal processing, arrays, communications, noise, sonar, external
-  data, I/O, utilities and reproducibility, and a
-  [broadband-products theory page](./docs/theory/broadband_products.md) with the
-  literature and measurements behind the time-domain methods. Each page covers the physics, when
+  data, I/O, utilities and reproducibility, and two theory pages: the
+  [broadband products](./docs/theory/broadband_products.md), with the
+  literature and measurements behind the time-domain methods, and
+  [particle velocity and intensity](./docs/theory/particle_velocity_and_intensity.md),
+  with the equations, sources and error budget behind the vector-sensor
+  derivation. Each page covers the physics, when
   to reach for the model, its limits, and a worked example whose code is the
   code that generates the page's figures.
 - **[`DOCUMENTATION.md`](./DOCUMENTATION.md) — the API reference.** Every
@@ -570,6 +573,17 @@ contributions are welcome.
 - **🎯 Geoacoustic inversion & uncertainty** — fit seabed parameters to measured array
   data with the matched‑field tools already in uacpy, and run ensembles over the
   uncertainty of the environment to give TL and detection ranges with percentile bands.
+- **🎚️ Vector-sensor noise** — a 3‑D ambient-noise model for vector sensors: each Wenz
+  term (thermal, wind, rain, shipping) with its own directionality, a flow and self-noise
+  term for the velocity channels, cross-spectral matrices between array elements and
+  noise time series to add to synthesized signals; optionally surface noise propagated
+  through the environment with OASN.
+- **📡 Vector-sensor beamforming** — conventional and adaptive beamformers over the
+  pressure and velocity channels of vector-sensor arrays, to compare them with
+  hydrophone arrays on the same scenario.
+- **📏 Exact receiver ranges for RAM's elastic and rough-surface backends** — make `rams`
+  and `ramsurf` march to each requested range, as mpiramS does, so the radial particle
+  velocity no longer comes from interpolated output.
 - **🛰️ Scenario "digital twin"** — from a ship track and a date: fetched environment →
   propagation → detection, communication and noise‑exposure maps (most pieces exist).
 - **🖥️ GUI** — scenario‑based simulations, interactive TL / modes / noise level,

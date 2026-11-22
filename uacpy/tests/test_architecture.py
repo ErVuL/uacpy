@@ -845,16 +845,39 @@ class TestEveryDrawableTypeNamesItsPlotter:
                          f'plotter that accepts it')
 
     def test_draws_env_iff_the_plotter_takes_env(self):
-        from uacpy.core.results import Field
+        """A type whose ``_draws_env`` is a class attribute is checked
+        against ``_plotter`` and every other view its ``_plotter_name`` can
+        pick, since the one flag answers for each. A type that computes it
+        (a property, as ``Field`` and ``VectorField`` do, whose view depends
+        on what they hold) is checked per view, on one sample per view it
+        can pick (:meth:`_views`): read on the class, the property is a
+        truthy object whatever it returns, so the class-level check would
+        pass it whatever its views take."""
+        import inspect
+        views = self._views()
         wrong = []
         for name, cls in sorted(self._result_types().items()):
-            if cls is Field:
+            if not isinstance(inspect.getattr_static(cls, '_draws_env'),
+                              property):
+                for plotter in sorted(self._returned_names(cls)
+                                      | {cls._plotter}):
+                    self._check_env(name, plotter, cls._draws_env, wrong)
                 continue
-            self._check_env(name, cls._plotter, cls._draws_env, wrong)
-        for label, field in self._field_views().items():
-            self._check_env(f'Field ({label})', field._plotter_name(),
-                            field._draws_env, wrong)
+            if cls not in views:
+                wrong.append(f'{name}: _draws_env is computed per view, and '
+                             f'no sample of its views is built to check it '
+                             f'on')
+                continue
+            for label, result in views[cls].items():
+                self._check_env(f'{name} ({label})', result._plotter_name(),
+                                result._draws_env, wrong)
         assert not wrong, '\n  '.join([''] + wrong)
+
+    def _views(self):
+        """One sample per view, for each type that picks its view by what
+        it holds."""
+        from uacpy.core.results import Field, VectorField
+        return {Field: self._field_views(), VectorField: self._vector_views()}
 
     @staticmethod
     def _field_views():
@@ -895,6 +918,39 @@ class TestEveryDrawableTypeNamesItsPlotter:
         from uacpy.core.results import Field
         picked = [f._plotter_name() for f in self._field_views().values()]
         assert sorted(picked) == sorted(self._returned_names(Field)), picked
+
+    @staticmethod
+    def _vector_views():
+        """One vector per view ``VectorField._plotter_name`` picks."""
+        from uacpy.core.results import Field, VectorField
+        plane = {'depth': np.array([10.0, 20.0]),
+                 'range': np.array([100.0, 200.0, 300.0])}
+
+        def velocity(coords, data, frame='cylindrical'):
+            names = ('radial', 'vertical') if frame == 'cylindrical' else (
+                'x', 'y', 'z')
+            parts = {'pressure': Field(data=data, coords=coords,
+                                       kind='pressure', unit='Pa')}
+            for name in names:
+                parts[name] = Field(data=data * 1e-6, coords=coords,
+                                    kind=f'velocity_{name}', unit='m/s')
+            return VectorField(parts, frame=frame)
+
+        time = {'time': np.linspace(0.0, 0.1, 50)}
+        return {
+            'velocity map': velocity(plane, np.ones((2, 3)) + 1j),
+            'intensity map': velocity(plane, np.ones((2, 3)) + 1j).intensity(),
+            'sensor traces': velocity(time, np.sin(time['time'] * 60.0),
+                                      frame='sensor'),
+        }
+
+    def test_the_vector_samples_cover_every_view(self):
+        """Each view ``VectorField._plotter_name`` can return is picked by
+        one sample above, so the env check covers every vector view."""
+        from uacpy.core.results import VectorField
+        picked = [v._plotter_name() for v in self._vector_views().values()]
+        assert sorted(picked) == sorted(
+            self._returned_names(VectorField)), picked
 
 
 class TestEveryResultCarrierCanDrawItself:
@@ -1708,8 +1764,10 @@ _WARNING_CAUSES = frozenset(
 #: ``warnings.warn`` passes it on, and every call of the helper is held to
 #: the rule instead (``_plot_warn``'s second argument, ``give_notice``'s
 #: third, a ``Notice``'s ``category``). ``_reemit_job_warnings`` re-raises a
-#: worker's warning under the category the worker recorded, and
-#: ``_announce_engine_settings`` a notice under the class it carries.
+#: worker's warning under the category the worker recorded,
+#: ``_announce_engine_settings`` a notice under the class it carries, and
+#: ``_say_once`` a vector part's notice under the class its synthesis or
+#: its extraction (``Field._at``, ``Field._eval``) gave.
 _WARNING_FORWARDERS = {
     ('visualization/plots/_figure.py', '_plot_warn'),
     ('models/_notices.py', 'give_notice'),
@@ -1717,6 +1775,7 @@ _WARNING_FORWARDERS = {
     ('core/run_settings.py', '_saved_notice'),
     ('parallel.py', '_reemit_job_warnings'),
     ('models/base.py', '_announce_engine_settings'),
+    ('core/results/vector.py', '_say_once'),
 }
 
 
@@ -3389,3 +3448,56 @@ def test_no_test_file_is_named_after_the_work_session_that_produced_it():
         f"test file(s) named after a work session rather than what they "
         f"pin: {offenders}. Move each test into the per-module file that "
         f"covers the same code.")
+
+
+#: The modules that must stay engine-neutral: the particle-velocity
+#: derivation reads what limits an engine's field through its run record
+#: (``EngineSettings._derivative_limits``), and the record words each remedy
+#: in the engine's own knobs (``EngineSettings._derivative_remedy``).
+_ENGINE_NEUTRAL = ('core/results/_velocity_derivation.py',)
+
+#: Words that are an engine's backend or knob and also plain English the
+#: derivation needs: Kraken's ``field`` backend (field.exe), RAM's
+#: ``accuracy`` knob, OASES's ``interface`` knob and Bellhop's
+#: ``component`` knob (a velocity component).
+_PLAIN_ENGINE_WORDS = frozenset({'field', 'accuracy', 'interface',
+                                 'component'})
+
+
+def _engine_vocabulary():
+    """Every registered engine's class name and registry key, the backends
+    it launches (``_BINARIES``) and its constructor knobs beyond the base
+    model's, less :data:`_PLAIN_ENGINE_WORDS`."""
+    import inspect
+    from uacpy.models._registry import ENGINES
+    from uacpy.models.base import PropagationModel
+    base = set(inspect.signature(PropagationModel.__init__).parameters)
+    words = set()
+    for key, entry in ENGINES.items():
+        cls = entry.load()
+        words |= {cls.__name__, key}
+        words |= set(getattr(cls, '_BINARIES', None) or {})
+        words |= set(inspect.signature(cls.__init__).parameters) - base
+    return ({str(word) for word in words} - {'self', 'kwargs'}
+            - _PLAIN_ENGINE_WORDS)
+
+
+def test_the_velocity_derivation_names_no_engine_backend_or_knob():
+    """The particle-velocity derivation is engine-neutral: what limits an
+    engine's field, and how that engine's knobs meet a need, come from its
+    run record, so adding an engine or changing its knobs touches that
+    engine alone. The module names no engine, backend or engine knob
+    anywhere, docstrings and comments included (whole words, any case)."""
+    words = _engine_vocabulary()
+    # A sweep that lost the registry would pass on nothing.
+    assert {'Kraken', 'RAM', 'mpirams', 'n_mesh', 'dz', 'grid_type'} <= words
+    pattern = re.compile(
+        r'(?<![A-Za-z0-9_])('
+        + '|'.join(sorted(map(re.escape, words), key=len, reverse=True))
+        + r')(?![A-Za-z0-9_])', re.IGNORECASE)
+    found = [f"{rel}:{lineno}: {match.group(0)}"
+             for rel in _ENGINE_NEUTRAL
+             for lineno, line in enumerate(
+                 (_PACKAGE / rel).read_text(encoding='utf-8').splitlines(), 1)
+             for match in pattern.finditer(line)]
+    assert not found, '\n'.join(found)

@@ -199,6 +199,34 @@ class TestField:
             with pytest.raises(ConfigurationError, match="method='slinear'"):
                 call()
 
+    @pytest.mark.parametrize('method', ['linear', 'nearest', 'cubic'])
+    def test_resample_to_records_its_method_and_a_cut_carries_it(
+            self, method, tmp_path):
+        """A resampled field's samples are uacpy's interpolant, not its
+        producer's, and the record says so wherever the field goes: a cut, a
+        replace and the saved files keep it. A field on its producer's grid
+        records nothing."""
+        ranges = np.linspace(0.0, 1000.0, 5)
+        depths = np.linspace(0.0, 100.0, 5)
+        field = self._tl_field(np.ones((5, 5)), ranges, depths)
+        assert field.resampled is None
+        out = field.resample_to(depths=[25.0, 50.0, 75.0],
+                                ranges=[250.0, 500.0, 750.0], method=method)
+        assert out.resampled == method
+        for cut in (out.at(depth=50.0), out.isel(range=1),
+                    out.window(range=(200.0, 600.0)),
+                    out.replace(data=out.data * 2)):
+            assert cut.resampled == method
+        for suffix in ('.npz', '.nc'):
+            if suffix == '.nc':
+                pytest.importorskip('xarray')
+            back = uacpy.load(out.save(tmp_path / f'field{suffix}'))
+            assert back.resampled == method
+        # Cutting is no resampling: the samples stay the producer's.
+        for cut in (field.at(depth=50.0), field.isel(range=1),
+                    field.window(range=(200.0, 600.0))):
+            assert cut.resampled is None
+
     def test_resample_to_carries_every_other_axis(self):
         """A field over frequency (or source depth) regrids as each of its
         planes would: the method is ``resample_depth_range`` with the depth
@@ -229,6 +257,32 @@ class TestField:
         with pytest.raises(ConfigurationError, match="no 'range'"):
             Field(data=np.ones(3), coords={'depth': depths}).resample_to(
                 depths=[25.0], ranges=[250.0])
+
+    @staticmethod
+    def _grid_with_a_nan_sample():
+        depths = np.linspace(0.0, 100.0, 5)
+        ranges = np.linspace(100.0, 500.0, 5)
+        values = np.full((5, 5), 1e-3)
+        values[2, 2] = np.nan          # a sample nothing computed
+        return depths, ranges, values
+
+    def test_a_nan_sample_marks_the_cells_that_read_it_no_data(self):
+        """A sample nothing computed is no data, not a value to average: a
+        point whose stencil touches it is NaN (interpolated as a zero it
+        would come back finite and credible)."""
+        from uacpy.acoustics import resample_depth_range
+        depths, ranges, values = self._grid_with_a_nan_sample()
+        out = resample_depth_range(values, depths, ranges, np.array([50.0]),
+                                   np.array([300.0]))
+        assert np.isnan(out).all()
+
+    def test_cells_away_from_a_nan_sample_keep_their_value(self):
+        from uacpy.acoustics import resample_depth_range
+        depths, ranges, values = self._grid_with_a_nan_sample()
+        out = resample_depth_range(values, depths, ranges, np.array([0.0]),
+                                   np.array([100.0]))
+        assert np.isfinite(out).all()
+        assert out.ravel()[0] == pytest.approx(1e-3)
 
     def test_a_dB_field_is_interpolated_in_energy_next_to_a_no_energy_cell(
             self):
@@ -2489,6 +2543,52 @@ class TestFieldRemoveDelay:
             raw, "the two grids alias alike here, so this pins nothing")
         assert all(abs(tau - residual) < 1e-6 for tau in fixed), fixed
 
+    @pytest.mark.parametrize('layout', [
+        lambda H: H,
+        lambda H: H.at(frequency=100.0),
+        lambda H: H.at(range=5000.0),
+        lambda H: H.at(range=5000.0, frequency=100.0),
+        lambda H: Field.from_xarray(
+            H.to_xarray().transpose('frequency', 'range', 'depth')),
+        lambda H: Field.from_xarray(
+            H.to_xarray().transpose('range', 'frequency', 'depth')),
+    ], ids=['grid', 'pinned_frequency', 'pinned_range', 'both_pinned',
+            'frequency_first', 'frequency_between'])
+    def test_the_delay_is_put_back_on_any_layout(self, layout):
+        """The delay ``remove_delay`` recorded, ``τ0 + r/c`` per range, is
+        put back whether the frequency and the range are axes, in any
+        position, or pinned."""
+        rng = np.random.default_rng(7)
+        H = Field(data=(rng.standard_normal((2, 2, 101))
+                        + 1j * rng.standard_normal((2, 2, 101))),
+                  coords={'depth': np.array([20.0, 50.0]),
+                          'range': self.RANGES,
+                          'frequency': self.FREQUENCIES})
+        advanced = H.remove_delay(0.01).remove_delay(sound_speed=self.SPEED)
+        restored = layout(advanced)._with_removed_delay_restored()
+        assert restored.removed_delay is None
+        assert restored.axes == layout(H).axes
+        np.testing.assert_allclose(restored.data, layout(H).data,
+                                   rtol=0, atol=1e-12)
+
+    @pytest.mark.parametrize('coords, record, code', [
+        ({'depth': np.array([5.0]), 'frequency': np.arange(1.0, 4.0)},
+         {'delay': 0.0, 'sound_speed': 1500.0}, 'removed_delay.no_range'),
+        ({'depth': np.array([5.0]), 'range': np.arange(1.0, 4.0)},
+         {'delay': 0.01, 'sound_speed': None},
+         'removed_delay.no_frequency'),
+    ], ids=['r_over_c_without_a_range', 'without_a_frequency'])
+    def test_a_record_with_nowhere_to_be_put_back_is_refused(
+            self, coords, record, code):
+        """A record built by hand on a field that has no range (for its
+        ``r/c``) or no frequency, on an axis or pinned, cannot be put
+        back."""
+        field = Field(data=np.ones((1, 3), dtype=complex), coords=coords,
+                      removed_delay=record)
+        with pytest.raises(ConfigurationError) as excinfo:
+            field._with_removed_delay_restored()
+        assert excinfo.value.code == code
+
 
 class TestFrequencyAccessorsAgreeOnAnEmptyIdentityList:
     """``f0`` and ``n_frequencies`` read one source, the ``'frequency'`` axis
@@ -3888,6 +3988,7 @@ _DERIVATION_RECORD = {
     'reduction_speed': (1490.0, 'reduction_speed'),
     'removed_delay': ({'delay': 0.25, 'sound_speed': 1500.0},
                       'removed_delay'),
+    'resampled': ('linear', 'resampled'),
 }
 
 

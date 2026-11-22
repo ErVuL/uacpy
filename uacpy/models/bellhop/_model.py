@@ -605,12 +605,14 @@ class Bellhop(PropagationModel):
             Reserved: only 'P' (pressure, the default) returns a field.
             The letter selects the component the Cerveny **ray-centred**
             influence routine computes (influence.f90:120-130): 'P'
-            pressure, 'V' vertical particle velocity, 'H' horizontal
-            particle velocity. That routine is ``beam_type='R'`` alone —
-            every other beam type ignores the letter (with a warning), and
-            'V'/'H' on 'R' is refused, since the resulting .shd holds
-            particle velocity in m/s and a :class:`Field` can only report it
-            as pressure.
+            pressure, 'V' and 'H' the vertical and horizontal components of
+            the pressure gradient (Pa/m), assembled beam by beam from each
+            ray's normal and tangential derivatives. That routine is
+            ``beam_type='R'`` alone — every other beam type ignores the
+            letter (with a warning), and 'V'/'H' on 'R' is refused: a
+            pressure gradient is not the radial or vertical particle
+            velocity (m/s) a :class:`Field` holds. Derive those from the
+            pressure field with :meth:`Field.particle_velocity`.
         beam_shift : bool, optional
             When True, sets RunType position 7 to 'S' enabling beam-shift
             on boundary reflections. Default: False, BELLHOP's own
@@ -1280,14 +1282,20 @@ class Bellhop(PropagationModel):
         ``result.run_settings``, whose ``engine.bounce`` holds the settings
         BOUNCE ran with. Both launches share the run's work directory.
 
-        This route has no preview: :meth:`run_settings` and
-        :meth:`validate_inputs` take no ``c_low`` / ``c_high`` / ``rmax`` and
-        route a seabed through BOUNCE only when it is layered, so the
-        settings a call with pinned BOUNCE knobs, or on a bottom that is not
-        layered, resolves are read from ``result.run_settings.engine.bounce``
-        after it runs. On a layered bottom with the three knobs unset,
+        This route has no preview: :meth:`run_settings`,
+        :meth:`validate_inputs` and :meth:`projected_environment` take no
+        ``c_low`` / ``c_high`` / ``rmax`` and route a seabed through BOUNCE
+        only when it is layered and ``auto_bounce`` is on. The BOUNCE
+        settings of a call with pinned BOUNCE knobs, on a bottom that is not
+        layered, or on ``Bellhop(auto_bounce=False)`` are therefore read from
+        ``result.run_settings.engine.bounce`` after it runs, and on
+        ``Bellhop(auto_bounce=False)`` the projected environment has the
+        layered seabed flattened to a half-space where this call keeps the
+        layers. On a layered bottom with the three knobs unset and
+        ``auto_bounce`` on (the default),
         ``run_settings(env, source, receiver).engine.bounce`` is the record
-        this call writes.
+        this call writes; with ``auto_bounce=False`` ``run_settings`` routes
+        nothing through BOUNCE and holds no such record.
 
         Parameters
         ----------

@@ -143,6 +143,65 @@ shaped `Field`s. Which render branch each takes, and what `.isel` records in
 `.pinned`, belongs to [results](results.md) and [plotting](plotting.md); the
 part that is *yours* is the shape going in.
 
+### A gradient stencil around sparse sensors
+
+The particle velocity a vector sensor records is the gradient of the pressure
+(Euler's equation, [results §6c](results.md#6c-particle-velocity-vector-sensor-output-and-intensity)),
+and a gradient is a finite difference: it needs samples a short distance
+either side of each sensor. A fine grid over the whole section would give
+them at a cost of thousands of cells per sensor; `with_gradient_stencil` gives
+each sensor its own five points per axis instead:
+
+```python
+sensors = uacpy.Receiver(depths=[40.0, 50.0, 60.0], ranges=[3000.0])
+grid = sensors.with_gradient_stencil(depth_spacing=0.12, range_spacing=0.12)
+grid                         # Receiver(15 depths 39.76–60.24 m, 5 ranges 2999.76–3000.24 m)
+H = model.run(env, source, grid)
+vs = H.particle_velocity(env, receiver=sensors)   # back on the three sensors
+```
+
+(`env` is the environment the engine ran on; after a collapse, pass
+`model.projected_environment(env, source, grid)` instead.)
+
+Each axis becomes the sorted union of `{x − 2h, x − h, x, x + h, x + 2h}`
+over its positions `x`, so a sensor costs 25 cells (5 × 5). Five points
+rather than three hold the two samples a second-order one-sided difference
+needs where a sensor sits at the sea surface, on the seafloor or on a layer
+interface, so the helper needs no environment: it does not have to know where
+those boundaries are. The sensors stay on the axes exactly, which is how
+`receiver=sensors` finds them again.
+
+| `with_gradient_stencil(*, depth_spacing, range_spacing)` | Meaning |
+|---|---|
+| `depth_spacing` | **required**, the step `h` in depth (m); `None` keeps the depth axis as given |
+| `range_spacing` | **required**, the step `h` in range (m); `None` keeps the range axis as given, the form OASP needs |
+
+- **Choosing `h`.** About λ/50, λ at the highest frequency of the run and
+  the slowest sound speed: 0.12 m in 1500 m/s water at 250 Hz. The centred
+  difference then reads the gradient 0.02 dB low and the one-sided one
+  0.05 dB, leaving the derivation's 0.5 dB target to the engine.
+- **Boundaries.** A point above the surface (depth < 0) is not added, nor one
+  at or before the source axis (range ≤ 1 mm, which the decks print as 0);
+  the sensors themselves are kept as given.
+- **Refusals.** A spacing that is not one positive finite number
+  (`value.not_a_number`, `value.not_positive`, `value.not_finite`); one not
+  above the resolution the decks write that axis at, 1 µm in depth and 1 mm
+  in range (`stencil.below_resolution`); two sensors on an axis closer than
+  `4h`, whose stencils would overlap (`stencil.overlap`). Two exactly `4h`
+  apart share their outer point.
+- **Engine limits are not checked here**; the engine refuses them or the
+  derivation warns about them. RAM's mpiramS refuses ranges closer than
+  0.1 m, so its `range_spacing` is at least that; OASP's deck takes only a
+  uniform range axis, so pass `range_spacing=None` and give the receiver a
+  uniform range axis at the spacing you want; Kraken's and Scooter's depth
+  derivative is limited by their mode mesh (`n_mesh`), Bellhop's `BROADBAND`
+  by the single precision of its arrival delays, which sets a minimum
+  spacing (about 1.6 cm at 15 km). Each [model page](../models/README.md) says
+  which knob to set.
+
+The same helper on a coarse display grid gives an intensity map at about 25
+times the display's cells.
+
 ---
 
 ## 3. Source depth — one, or several

@@ -545,8 +545,9 @@ def _sand_over_rock(basement: str, krakenc_tolerance_dB: float,
     measures that gap on another seabed).
 
     KRAKENC's leg holds at the mesh pinned here, not at every mesh. On this
-    seabed its root search loses modes at some meshes and says nothing
-    (docs/models/kraken.md §7 "Over a hard elastic seabed krakenc can lose").
+    seabed its root search loses modes at some meshes, which the binary does
+    not say and the run's lost-mode check warns of (docs/models/kraken.md §7
+    "krakenc can lose modes").
     Measured on 37 meshes, every hundred points from 1000 to 4000 and 1950,
     1990, 1995, 2005, 2010 and 2050: over limestone it keeps the seven
     modes of the converged solution at 23 of them and two to six at the

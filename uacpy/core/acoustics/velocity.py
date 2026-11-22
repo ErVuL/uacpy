@@ -1,0 +1,479 @@
+"""Particle velocity and acoustic intensity from a complex pressure grid.
+
+The linearised momentum equation ``ρ ∂v/∂t = −∇p`` in uacpy's ``exp(+iωt)``
+convention (outgoing waves ``exp(−ikr)``) gives
+
+    ``v = (i / (ωρ)) ∇p``
+
+(Fahy, *Sound Intensity*, §4.4; Jensen et al., *Computational Ocean
+Acoustics*, eq. 10.63 writes the conjugate form for ``exp(−iωt)``).
+A plane wave ``exp(−ikx)`` then moves the water at ``v_x = p/(ρc)``, along
+its propagation. :func:`particle_velocity` takes the gradient of a complex
+pressure on a ``(depth, range)`` grid by finite differences: ``v_r`` is
+positive away from the source and ``v_z`` positive **down**, like the depth
+axis. It takes the density in g/cm³, as every density input of the package,
+and converts it to kg/m³ for the equation.
+
+The stencil, per cell and per axis, uses only *usable* samples: in the
+cell's medium (the ``medium`` labels) and finite. ``∂p/∂z`` jumps with ``ρ``
+across a fluid–fluid interface while ``p`` and the normal velocity do not
+(Jensen et al., §5.12.2, eq. 5.290), so a difference never spans two media.
+
+* **central**, where both adjacent samples are usable: the three-point
+  second-order difference on uneven spacing ``h1``, ``h2``, with error
+  ``h1·h2·p'''/6`` (``h²·p'''/6`` on even spacing, where on ``exp(ikx)`` it
+  reads ``sin(kh)/(kh)`` of the true gradient; Sauer, *Numerical Analysis*,
+  §5.1, gives the even formula, and the uneven error follows from the same
+  Taylor expansion);
+* **one-sided second order**, otherwise, on the next two adjacent usable
+  samples on one side (``(−3, 4, −1)/(2h)`` on even spacing, Sauer, §5.1,
+  Exercise 8; the Taylor expansion gives its error term, ``h²·p'''/3``,
+  twice the central one);
+* **two-point first order**, where only one adjacent sample is usable;
+* NaN, where none is.
+
+:func:`complex_intensity` is ``½·p·conj(v)`` of complex amplitudes (active
+intensity its real part, reactive its imaginary part) and
+:func:`instantaneous_intensity` is ``p(t)·v(t)`` of real traces.
+"""
+
+import warnings
+
+import numpy as np
+
+from uacpy.core.exceptions import ConfigurationError, NumericsWarning
+from uacpy.core._validate import (
+    DENSITY_UNITS_SUSPECT, require_finite, require_positive,
+    require_real_array, require_strictly_increasing)
+from uacpy.core._warn_frames import USER_FRAME_SKIP
+
+__all__ = ['particle_velocity', 'complex_intensity',
+           'instantaneous_intensity']
+
+#: The ``formula`` codes of a stencil record (:func:`_particle_velocity`),
+#: which the derivation's accuracy checks read: no formula (NaN), two-point
+#: first order, central and one-sided second order.
+_NO_FORMULA, _TWO_POINT, _CENTRAL, _ONE_SIDED = 0, 1, 2, 3
+
+
+def particle_velocity(pressure, *, depths, ranges, frequency, density,
+                      medium=None) -> tuple[np.ndarray, np.ndarray]:
+    """Particle velocity ``(v_r, v_z)`` (m/s) of a complex pressure on a
+    ``(depth, range)`` grid: ``v = (i/(2πfρ))·∇p``, the gradient by finite
+    differences that never cross a medium label or a non-finite sample
+    (the stencil rule of :mod:`uacpy.core.acoustics.velocity`).
+
+    ``v_r`` is positive away from the source and ``v_z`` positive down.
+    A cell with no usable neighbour along an axis gets NaN on that axis
+    (a single depth leaves ``v_z`` NaN everywhere). With leading axes, a
+    sample counts as finite only where it is finite in every leading slice,
+    so one stencil serves the whole stack. A cell with a single usable
+    neighbour takes the two-point first-order difference, whose error is
+    about ``k·h/2`` of the gradient rather than the second order of the
+    others; one :class:`~uacpy.core.exceptions.NumericsWarning` per call
+    says how many cells did, along which axis.
+
+    Parameters
+    ----------
+    pressure : array_like
+        Complex pressure (Pa) of shape ``(..., n_depths, n_ranges)``.
+        NaN marks a sample to leave out of every difference; its own cell
+        gets NaN.
+    depths : array_like
+        The ``n_depths`` depths (m, positive down), strictly increasing;
+        any spacing.
+    ranges : array_like
+        The ``n_ranges`` ranges (m), strictly increasing; any spacing.
+    frequency : float or array_like
+        Frequency (Hz), > 0: one value, or an array broadcasting against
+        ``pressure``'s leading axes, of shape ``(..., 1, 1)``.
+    density : float or array_like
+        Density (g/cm³), > 0: one value, or one per cell,
+        ``(n_depths, n_ranges)``. A value above
+        :data:`~uacpy.core._validate.DENSITY_UNITS_SUSPECT` reads as kg/m³
+        and is refused.
+    medium : array_like of int, optional
+        Medium label of each cell, ``(n_depths, n_ranges)``; a difference
+        uses only samples carrying the cell's label. Integers, or floats
+        holding whole numbers (read as those integers). ``None`` means one
+        medium.
+
+    Returns
+    -------
+    v_r, v_z : ndarray of complex128
+        Radial and vertical velocity (m/s), the shape of ``pressure``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``code='velocity.shape_mismatch'`` when an axis, ``density``,
+        ``medium`` or ``frequency`` does not fit ``pressure``'s shape;
+        ``code='velocity.frequency_not_positive'`` for a frequency ≤ 0;
+        ``code='velocity.density_units'`` for a density above
+        :data:`~uacpy.core._validate.DENSITY_UNITS_SUSPECT` (kg/m³ typed
+        for g/cm³); ``code='velocity.medium_labels'`` for a label that is
+        not a whole number (a fraction, NaN, a bool, text).
+    """
+    who = 'uacpy.acoustics.particle_velocity'
+    v_r, v_z, stencil = _particle_velocity(
+        pressure, depths=depths, ranges=ranges, frequency=frequency,
+        density=density, medium=medium, who=who, with_weights=False)
+    _warn_two_point(stencil, who)
+    return v_r, v_z
+
+
+def _warn_two_point(stencil, who):
+    """One ``NumericsWarning`` when a cell of ``stencil`` took the two-point
+    first-order difference, naming how many did along each axis and the
+    largest spacing among them."""
+    counts, spacing = [], 0.0
+    for axis in ('range', 'depth'):
+        two = stencil[axis]['formula'] == _TWO_POINT
+        n = int(np.count_nonzero(two))
+        if n:
+            counts.append(f"{n} cell(s) along {axis}")
+            spacing = max(spacing,
+                          float(np.max(stencil[axis]['spacing_max'][two])))
+    if counts:
+        warnings.warn(
+            f"{who}: {' and '.join(counts)} have a single usable neighbour "
+            f"on that axis and take the two-point first-order difference. "
+            f"Its error is about k·h/2 of the gradient (k the wavenumber "
+            f"along the axis, h the spacing, up to {spacing:g} m here), "
+            f"first order where the other cells are second order. Give "
+            f"those cells a second sample on their own side (same medium, "
+            f"finite), or leave them out.",
+            NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
+
+
+def _particle_velocity(pressure, *, depths, ranges, frequency, density,
+                       medium, who, with_weights=True):
+    """:func:`particle_velocity` reporting its refusals as ``who``, and the
+    stencil it used: ``(v_r, v_z, stencil)``. It warns of nothing: the
+    caller judges the stencil from the record.
+
+    ``stencil`` is ``{'range': record, 'depth': record}``, each record a dict
+    of per-cell arrays over ``(n_depths, n_ranges)``:
+
+    * ``spacing_max`` — the largest distance (m) between the cell and a
+      sample its formula uses; NaN where there is no formula;
+    * ``formula`` — int8: 0 none (NaN), 1 two-point first order, 2 central
+      second order, 3 one-sided second order;
+    * ``weights`` — ``(n_depths, n_ranges, 3)``, the formula's three weights
+      (1/m), 0 for an unused slot;
+    * ``offsets`` — ``(n_depths, n_ranges, 3)``, each sample's signed distance
+      from the cell (m), 0 for an unused slot.
+
+    The slots hold the used samples in increasing order of offset, the
+    unused ones last, so ``∂p ≈ Σ weights·p(cell + offsets)``.
+    ``with_weights=False`` drops ``weights`` and ``offsets`` once each
+    axis's difference is taken, keeping the two per-cell arrays a warning
+    reads, about a sixth of the record's memory.
+    """
+    p = _pressure_grid(pressure, who)
+    n_depths, n_ranges = p.shape[-2:]
+    z = _grid_axis(depths, 'depths', n_depths, p.shape, who)
+    r = _grid_axis(ranges, 'ranges', n_ranges, p.shape, who)
+    f = _frequency(frequency, p.shape, who)
+    rho = _density(density, (n_depths, n_ranges), who)
+    labels = _medium_labels(medium, (n_depths, n_ranges), who)
+
+    # One stencil for the whole stack: a sample left out of one leading
+    # slice is left out of all of them.
+    finite = np.all(np.isfinite(p), axis=tuple(range(p.ndim - 2)))
+    # Non-finite samples carry weight 0 or sit in a cell set to NaN; zeroing
+    # them (in the copy _pressure_grid made) keeps 0·inf out of the sums.
+    p[~np.isfinite(p)] = 0.0
+    factor = 1j / (2.0 * np.pi * f * rho)
+
+    velocity, stencil = {}, {}
+    for axis, x in (('range', r), ('depth', z)):
+        along_depth = axis == 'depth'
+        record, steps = _axis_stencil(x, finite, labels,
+                                      along_depth=along_depth)
+        dp = _apply(p, steps, record, along_depth=along_depth)
+        dp *= factor
+        velocity[axis] = dp
+        if not with_weights:
+            del record['weights'], record['offsets']
+        stencil[axis] = record
+    return velocity['range'], velocity['depth'], stencil
+
+
+def _apply(p, steps, record, *, along_depth):
+    """``Σ weights·p`` over the three slots, slot ``k`` reading the sample
+    ``steps[..., k]`` away from the cell along depth (``along_depth``) or
+    range: the difference at each cell, NaN where the record has no
+    formula. One slot at a time, so the temporaries are the size of ``p``."""
+    rows = np.arange(steps.shape[0])[:, None]
+    cols = np.arange(steps.shape[1])
+    dp = np.zeros(p.shape, dtype=np.complex128)
+    for k in range(3):
+        if along_depth:
+            sample = p[..., rows + steps[..., k], cols]
+        else:
+            sample = p[..., rows, cols + steps[..., k]]
+        sample *= record['weights'][..., k]
+        dp += sample
+    dp[..., record['formula'] == _NO_FORMULA] = np.nan
+    return dp
+
+
+def _axis_stencil(x, usable, labels, *, along_depth):
+    """The stencil record along one axis of ``(n_depths, n_ranges)`` grids
+    (depth when ``along_depth``, else range), and the ``(n_depths,
+    n_ranges, 3)`` int8 step from the cell to each slot's sample along it.
+
+    ``usable`` marks the finite samples and ``labels`` their medium
+    (``None``: one medium); a neighbour is usable for a cell when it is
+    finite and carries the cell's label, and only a usable cell takes a
+    formula."""
+    if along_depth:
+        record, steps = _axis_stencil(
+            x, usable.T, None if labels is None else labels.T,
+            along_depth=False)
+        return ({key: np.swapaxes(value, 0, 1)
+                 for key, value in record.items()},
+                np.swapaxes(steps, 0, 1))
+    n_other, n = usable.shape
+
+    def neighbour(step):
+        # Sample j + step usable for cell j: on the grid, finite, same medium.
+        ok = np.zeros((n_other, n), dtype=bool)
+        if abs(step) < n:
+            cell = slice(max(-step, 0), n - max(step, 0))
+            other = slice(max(step, 0), n + min(step, 0))
+            ok[:, cell] = usable[:, other]
+            if labels is not None:
+                ok[:, cell] &= labels[:, other] == labels[:, cell]
+        return ok & usable
+
+    left1, right1 = neighbour(-1), neighbour(1)
+    left2, right2 = neighbour(-2), neighbour(2)
+    central = left1 & right1
+    # Not central, so at most one side has an adjacent usable sample.
+    forward = ~central & right1 & right2
+    backward = ~central & left1 & left2
+    two_forward = ~central & right1 & ~right2
+    two_backward = ~central & left1 & ~left2
+
+    steps = np.zeros((n_other, n, 3), dtype=np.int8)
+    steps[central] = (-1, 0, 1)
+    steps[forward] = (0, 1, 2)
+    steps[backward] = (-2, -1, 0)
+    steps[two_forward] = (0, 1, 0)
+    steps[two_backward] = (-1, 0, 0)
+    cells = np.arange(n)
+    offsets = np.empty((n_other, n, 3))
+    for k in range(3):
+        offsets[..., k] = x[cells + steps[..., k]] - x
+
+    formula = np.full((n_other, n), _NO_FORMULA, dtype=np.int8)
+    formula[two_forward | two_backward] = _TWO_POINT
+    formula[central] = _CENTRAL
+    formula[forward | backward] = _ONE_SIDED
+
+    weights = np.zeros((n_other, n, 3))
+    three = (formula == _CENTRAL) | (formula == _ONE_SIDED)
+    slopes = _lagrange_slopes(*(offsets[..., k][three] for k in range(3)))
+    for k, slope in enumerate(slopes):
+        weights[..., k][three] = slope
+    two = formula == _TWO_POINT
+    h = offsets[..., 1][two] - offsets[..., 0][two]
+    weights[..., 0][two] = -1.0 / h
+    weights[..., 1][two] = 1.0 / h
+
+    spacing_max = np.abs(offsets).max(axis=-1)
+    spacing_max[formula == _NO_FORMULA] = np.nan
+    record = {'spacing_max': spacing_max, 'formula': formula,
+              'weights': weights, 'offsets': offsets}
+    return record, steps
+
+
+def _lagrange_slopes(o0, o1, o2):
+    """Weights ``w_k = L_k'(0)`` of the quadratic through three samples at
+    offsets ``o0 < o1 < o2`` (one of them 0, the cell): ``Σ w_k·p_k`` is the
+    slope of that quadratic at the cell, the central formula when the
+    offsets straddle 0 and the one-sided one when they do not."""
+    return (-(o1 + o2) / ((o0 - o1) * (o0 - o2)),
+            -(o0 + o2) / ((o1 - o0) * (o1 - o2)),
+            -(o0 + o1) / ((o2 - o0) * (o2 - o1)))
+
+
+def _shape_mismatch(message, parameter):
+    return ConfigurationError(message, code='velocity.shape_mismatch',
+                              parameter=parameter)
+
+
+def _pressure_grid(pressure, who):
+    """``pressure`` as a new complex128 array of at least two axes."""
+    p = np.asarray(pressure)
+    if not np.issubdtype(p.dtype, np.number):
+        raise ConfigurationError(
+            f"{who}: pressure must be complex numbers (Pa); got an array of "
+            f"dtype {p.dtype}.", code='value.not_a_number',
+            parameter='pressure')
+    if p.ndim < 2:
+        raise _shape_mismatch(
+            f"{who}: pressure must have shape (..., n_depths, n_ranges); got "
+            f"shape {p.shape}.", 'pressure')
+    return p.astype(np.complex128)
+
+
+def _grid_axis(values, name, n, shape, who):
+    """``values`` as the ``n`` strictly increasing coordinates (m) of one
+    grid axis of a pressure of ``shape``."""
+    label = f"{who}: {name}"
+    x = require_real_array(values, label, hint='m')
+    require_finite(x, label, hint='m')
+    if x.ndim != 1 or x.size != n:
+        axis = 'depth' if name == 'depths' else 'range'
+        raise _shape_mismatch(
+            f"{who}: {name} must hold one value per {axis} of pressure "
+            f"({n}, from pressure shape {shape}); got shape {x.shape}.",
+            name)
+    require_strictly_increasing(x, label)
+    return x
+
+
+def _frequency(frequency, shape, who):
+    """``frequency`` (Hz) as an array broadcasting against a pressure of
+    ``shape`` while staying constant over its last two axes."""
+    label = f"{who}: frequency"
+    f = require_real_array(frequency, label, hint='Hz')
+    if f.ndim:
+        padded = (1,) * (len(shape) - f.ndim) + f.shape
+        fits = (f.ndim <= len(shape) and padded[-2:] == (1, 1)
+                and all(a in (1, b) for a, b in zip(padded, shape)))
+        if not fits:
+            raise _shape_mismatch(
+                f"{who}: frequency of shape {f.shape} does not fit pressure "
+                f"of shape {shape}: it must be one value, or one per slice "
+                f"of pressure's leading axes, shape (..., 1, 1).",
+                'frequency')
+    require_finite(f, label, hint='Hz')
+    if np.any(f <= 0.0):
+        raise ConfigurationError(
+            f"{who}: frequency must be > 0 Hz; got "
+            f"{float(f.ravel()[np.argmax(f.ravel() <= 0.0)])} Hz.",
+            code='velocity.frequency_not_positive', parameter='frequency')
+    return f
+
+
+def _density(density, grid, who):
+    """``density`` (g/cm³), one value or one per cell of ``grid``, in kg/m³.
+
+    A value above :data:`~uacpy.core._validate.DENSITY_UNITS_SUSPECT` is a
+    kg/m³ number in a g/cm³ slot and is refused, as every other density
+    input of the package refuses it."""
+    label = f"{who}: density"
+    rho = require_real_array(density, label, hint='g/cm³')
+    if rho.ndim and rho.shape != grid:
+        raise _shape_mismatch(
+            f"{who}: density must be one value or one per cell, shape "
+            f"(n_depths, n_ranges) = {grid}; got shape {rho.shape}.",
+            'density')
+    require_positive(rho, label, hint='g/cm³')
+    if np.any(rho > DENSITY_UNITS_SUSPECT):
+        largest = float(np.max(rho))
+        raise ConfigurationError(
+            f"{who}: density={largest:g} reads as kg/m³; the argument is "
+            f"g/cm³.",
+            remediation=(f"Pass density={largest / 1000.0:g}." if rho.ndim == 0
+                         else "Pass density / 1000, the array in g/cm³."),
+            code='velocity.density_units', parameter='density')
+    return rho * 1000.0                                   # g/cm³ → kg/m³
+
+
+def _medium_labels(medium, grid, who):
+    """``medium`` as one integer label per cell of ``grid``, ``None`` (one
+    medium) kept as ``None``.
+
+    Floats holding whole numbers are read as those integers. A fraction,
+    NaN or inf, a bool, complex or text is refused: compared by value, a NaN
+    label matches no sample, which would leave its cell without a stencil
+    and NaN with no word."""
+    if medium is None:
+        return None
+    labels = np.asarray(medium)
+    if labels.shape != grid:
+        raise _shape_mismatch(
+            f"{who}: medium must hold one label per cell, shape "
+            f"(n_depths, n_ranges) = {grid}; got shape {labels.shape}.",
+            'medium')
+    if np.issubdtype(labels.dtype, np.integer):
+        return labels
+    if np.issubdtype(labels.dtype, np.floating):
+        whole = np.isfinite(labels) & (labels == np.trunc(labels))
+        if np.all(whole):
+            return labels.astype(np.int64)
+        bad = int(np.argmin(whole.ravel()))
+        got = f"{labels.ravel()[bad]} at flat index {bad}"
+    else:
+        got = f"an array of dtype {labels.dtype}"
+    raise ConfigurationError(
+        f"{who}: medium must hold one integer label per cell; got {got}.",
+        remediation="Label each cell with the integer of its medium (0 for "
+                    "the water, 1, 2, … below it), as an int array.",
+        code='velocity.medium_labels', parameter='medium')
+
+
+def complex_intensity(pressure, velocity) -> np.ndarray:
+    """Complex intensity ``C = ½·p·conj(v)`` (W/m²) of complex amplitudes:
+    the active intensity is ``C.real``, the time-averaged power flow, and
+    the reactive intensity ``C.imag``.
+
+    A plane wave ``p = A·exp(−ikx)``, ``v = p/(ρc)`` gives the purely
+    active ``|A|²/(2ρc)``.
+
+    Parameters
+    ----------
+    pressure : array_like
+        Complex pressure amplitude (Pa).
+    velocity : array_like
+        Complex particle-velocity amplitude (m/s) of one component,
+        broadcast against ``pressure``.
+
+    Returns
+    -------
+    ndarray
+        The complex intensity of that component (W/m²).
+    """
+    return 0.5 * np.asarray(pressure) * np.conj(np.asarray(velocity))
+
+
+def instantaneous_intensity(pressure, velocity) -> np.ndarray:
+    """Instantaneous intensity ``p(t)·v(t)`` (W/m²) of real traces.
+
+    A complex record would multiply two analytic or baseband signals, whose
+    product is not the power flow, so complex input is refused; for complex
+    amplitudes use :func:`complex_intensity`.
+
+    Parameters
+    ----------
+    pressure : array_like
+        Real pressure trace (Pa).
+    velocity : array_like
+        Real particle-velocity trace (m/s) of one component, broadcast
+        against ``pressure``.
+
+    Returns
+    -------
+    ndarray
+        The instantaneous intensity of that component (W/m²).
+
+    Raises
+    ------
+    ConfigurationError
+        ``code='intensity.complex_trace'`` when either trace is complex.
+    """
+    who = 'uacpy.acoustics.instantaneous_intensity'
+    for name, values in (('pressure', pressure), ('velocity', velocity)):
+        if np.iscomplexobj(values):
+            raise ConfigurationError(
+                f"{who}: {name} must be a real trace; got complex values.",
+                remediation="Pass the real time series (.real of an "
+                            "analytic signal), or use complex_intensity "
+                            "for complex amplitudes.",
+                code='intensity.complex_trace', parameter=name)
+    return np.asarray(pressure) * np.asarray(velocity)

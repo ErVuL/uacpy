@@ -326,17 +326,36 @@ Standalone functions, all pure NumPy, no solver involved. They are
 what the rest of the package calls when it needs a number rather than a field,
 and each names the standard or paper it implements. Formulas compute numbers; objects are what models take, plot, save and cite; the object calls the formula.
 
-They are grouped by subject in ten sub-modules of `uacpy.core.acoustics` —
+They are grouped by subject in eleven sub-modules of `uacpy.core.acoustics` —
 `seawater` (sound speed, density, Doppler), `attenuation` (the volume
 absorption formulas, pH scales, attenuation units), `boundaries` (reflection,
 bottom loss, the Pekeris branch), `bubbles`, `levels` (volts → Pa → dB, SEL,
 track exposure), `weighting` (auditory and SEL frequency weighting, the
 exposure thresholds), `wavenumber` (the Hankel transform and its alias
-period), `modal` (a normal-mode sum on arrays), `arrays` (free-field line-array
-steering and directivity) and `ray_geometry` (a ray's miss distance) — but
-every one of them is re-exported from the package, so you reach them all as
+period), `modal` (a normal-mode sum on arrays), `velocity` (the particle
+velocity and intensity below), `arrays` (free-field line-array steering and
+directivity) and `ray_geometry` (a ray's miss distance) — but every one of
+them is re-exported from the package, so you reach them all as
 `uacpy.acoustics.<name>` (or `from uacpy.acoustics import <name>`) and never
 name a sub-module.
+
+`velocity` holds three functions on plain arrays. `particle_velocity(pressure,
+*, depths, ranges, frequency, density, medium=None)` returns `(v_r, v_z)` in
+m/s of a complex pressure on a `(…, depth, range)` grid, `v = (i/(ωρ))·∇p`,
+`v_r` positive away from the source and `v_z` positive down: the gradient is a
+finite difference that never spans two `medium` labels or a non-finite
+sample, central where it can be, one-sided second order at a boundary, and
+two-point first order where a cell has one usable neighbour, which one
+`NumericsWarning` per call counts. `density` is g/cm³, one value or one per
+cell, as every density of the package; a value above 20 reads as kg/m³ and
+is refused (`velocity.density_units`), and a `medium` label that is not a
+whole number is refused too (`velocity.medium_labels`).
+`complex_intensity(pressure, velocity)` is `½·p·conj(v)`, the active
+intensity its real part and the reactive its imaginary part, and
+`instantaneous_intensity(pressure, velocity)` is `p(t)·v(t)` of real traces.
+`Field.particle_velocity` wraps the first with the media, the densities and
+the engine checks a model's field allows
+([results §6c](results.md#6c-particle-velocity-vector-sensor-output-and-intensity)).
 
 ### Sound speed
 

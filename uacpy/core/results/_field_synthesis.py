@@ -145,7 +145,8 @@ def _path_lengths(tf: "Field") -> Optional[np.ndarray]:
 
 def _record_placement(tf: "Field", ranges: np.ndarray, record_s: float,
                       bandwidth: float, t_start, who: str,
-                      fold_report: Optional[dict] = None):
+                      fold_report: Optional[dict] = None,
+                      notices: Optional[list] = None):
     """Where a synthesis's records sit on the range axis ``ranges``:
     ``(starts, origin, reduction_speed)``, ``starts`` one per range (s),
     ``origin`` what the result's time axis adds to ``n/fs`` and
@@ -162,7 +163,9 @@ def _record_placement(tf: "Field", ranges: np.ndarray, record_s: float,
     only say which cells' arrivals they cannot hold. ``fold_report``
     collects the shared
     start's late-arrival finding instead of warning it
-    (:func:`~uacpy.acoustic_signal._synthesis.record_start`)."""
+    (:func:`~uacpy.acoustic_signal._synthesis.record_start`), and
+    ``notices`` the placement's warnings, as ``(category, message)``
+    pairs (:mod:`uacpy.acoustic_signal._synthesis`)."""
     c_max, c0 = _stamped_speeds(tf)
     paths = _path_lengths(tf)
     if isinstance(t_start, str):
@@ -174,7 +177,8 @@ def _record_placement(tf: "Field", ranges: np.ndarray, record_s: float,
                 f"{t_start!r}.")
         starts, speed, lead = reduced_record_starts(
             ranges, record_s, bandwidth=bandwidth, c_max=c_max, c0=c0,
-            c_slow=_stamped_slow_speed(tf), who=who, distances=paths)
+            c_slow=_stamped_slow_speed(tf), who=who, distances=paths,
+            notices=notices)
         return starts, -lead, speed
     if t_start is None:
         # One window for every cell, anchored on the cell nearest the
@@ -187,7 +191,7 @@ def _record_placement(tf: "Field", ranges: np.ndarray, record_s: float,
         t_start = record_start(float(np.min(nearest)), record_s,
                                bandwidth=bandwidth, c_max=c_max, c0=c0,
                                c_slow=_stamped_slow_speed(tf), who=who,
-                               fold_report=fold_report)
+                               fold_report=fold_report, notices=notices)
     t_start = float(t_start)
     if not np.isfinite(t_start):
         raise ConfigurationError(
@@ -197,7 +201,8 @@ def _record_placement(tf: "Field", ranges: np.ndarray, record_s: float,
 
 def _check_range_span(tf: "Field", ranges: np.ndarray, record: float,
                       who: str, *, reduced_call: str,
-                      fold_report: Optional[dict] = None) -> None:
+                      fold_report: Optional[dict] = None,
+                      notices: Optional[list] = None) -> None:
     """Warn when one shared record — ``record`` (s), one period ``1/Δf`` of
     the inverse FFT — is shorter than the travel time across the receiver
     range span, or across the cells' distances from the source.
@@ -211,7 +216,8 @@ def _check_range_span(tf: "Field", ranges: np.ndarray, record: float,
     in depth at short range. ``reduced_call`` is the caller's own call that
     gives each range its own record; ``fold_report`` collects the finding
     (``'range_span'``: the span in m and s, the record in s) instead of
-    warning it."""
+    warning it, and ``notices`` the warning as a ``(category, message)``
+    pair (:mod:`uacpy.acoustic_signal._synthesis`)."""
     # The water speed the producer stated (Bellhop's surface speed), else
     # the slowest speed of the waveguide the run resolved, which spreads the
     # arrivals over the span the most; the default without either.
@@ -251,8 +257,11 @@ def _check_range_span(tf: "Field", ranges: np.ndarray, record: float,
                 f"cells' arrivals wrap back into early bins. {widen} Or "
                 f"synthesise the depths apart (.at(depth=…)), each on its "
                 f"own record.")
-    warnings.warn(f"{who}: {said}", NumericsWarning,
-                  skip_file_prefixes=USER_FRAME_SKIP)
+    if notices is None:
+        warnings.warn(f"{who}: {said}", NumericsWarning,
+                      skip_file_prefixes=USER_FRAME_SKIP)
+    else:
+        notices.append((NumericsWarning, f"{who}: {said}"))
 
 
 def _synthesize_time_series(
@@ -267,6 +276,7 @@ def _synthesize_time_series(
     exposure: bool = False,
     weighting=None,
     fold_report: Optional[dict] = None,
+    notices: Optional[list] = None,
 ) -> "Field":
     """Convolve every grid cell of a broadband Field with a source waveform.
 
@@ -287,7 +297,9 @@ def _synthesize_time_series(
     s, the record in s) and energy at an auto-placed record's edge
     (``'record_edge'``: its level in dB re the trace maximum, ``'end'`` or
     ``'start'``, the record's first and last time) — instead of warning
-    them.
+    them. ``notices`` takes every warning of the synthesis instead, as
+    ``(category, message)`` pairs, for a caller that says them itself
+    (:mod:`uacpy.acoustic_signal._synthesis`).
     """
     wf = np.asarray(source_waveform, dtype=float).ravel()
     n_src = len(wf)
@@ -297,20 +309,21 @@ def _synthesize_time_series(
     _refuse_time_domain_native(tf, who)
     source_spectrum, plan = waveform_synthesis_setup(
         np.asarray(tf.coords['frequency'], dtype=float), wf, sample_rate,
-        window=window, who=who, exposure=exposure, weighting=weighting)
+        window=window, who=who, exposure=exposure, weighting=weighting,
+        notices=notices)
     df = plan.df
     bandwidth = float(np.ptp(plan.freqs)) if len(plan.freqs) > 1 else 0.0
     t_start_estimated = t_start is None or isinstance(t_start, str)
     starts, origin, reduction_speed = _record_placement(
         tf, ranges, 1.0 / df, bandwidth, t_start, who,
-        fold_report=fold_report)
+        fold_report=fold_report, notices=notices)
 
     n_cells = int(np.prod(lead))
     spectra = zero_no_mode_bins(
         tf.data.reshape(n_cells, n_f), tf.no_mode_bins,
-        who=who, frequencies=plan.freqs)
+        who=who, frequencies=plan.freqs, notices=notices)
     warn_unsolved_bins(spectra, who=who, cell_label=_cell_labels(tf),
-                       frequencies=plan.freqs)
+                       frequencies=plan.freqs, notices=notices)
     out, elapsed, head_dB, tail_dB = synthesize_cells(
         spectra, source_spectrum, plan, np.tile(starts, n_cells // n_r))
     time_vec = origin + elapsed
@@ -325,7 +338,7 @@ def _synthesize_time_series(
                 record_lead(1.0 / df, bandwidth))):
         if fold_report is None:
             warn_record_edge_energy(head_dB, tail_dB, time=time_vec, df=df,
-                                    who=who)
+                                    who=who, notices=notices)
         else:
             edge = record_edge_finding(head_dB, tail_dB)
             if edge is not None:
@@ -334,10 +347,12 @@ def _synthesize_time_series(
                     float(time_vec[-1]))
 
     if placement_checks and reduction_speed is None:
+        # The remedy names the method the user called (who), which takes
+        # t_start='reduced' as this synthesis does.
         _check_range_span(
             tf, ranges, 1.0 / df, who, fold_report=fold_report,
-            reduced_call="Field.synthesize_time_series(..., "
-                         "t_start='reduced') on a BROADBAND result")
+            reduced_call=f"{who}(..., t_start='reduced') on a BROADBAND "
+                         f"result", notices=notices)
 
     # The source Field's identity, metadata and run settings carry forward
     # (output paths attached under a pinned work_dir, the run settings), as

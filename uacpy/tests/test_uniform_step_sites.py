@@ -52,12 +52,12 @@ def _angles(tmp_path):
 SITES = {'frequency sweep': _freq_sweep, 'range axis': _range_axis,
          'linear sweep': _linear_sweep,
          'log sweep': _log_sweep, 'OASR angles': _angles}
-#: What each site's refusal or notice says about the axis.
-REFUSAL = {'frequency sweep': 'source.frequencies vector is not equispaced',
-           'range axis': 'ranges is not uniformly spaced',
-           'linear sweep': 'vector is not equispaced',
-           'log sweep': 'not log-spaced',
-           'OASR angles': 'angles_deg`` is not uniformly spaced'}
+#: Each site's refusal code.
+REFUSAL = {'frequency sweep': 'frequencies.not_equispaced',
+           'range axis': 'receiver.ranges_not_uniform',
+           'linear sweep': 'frequencies.not_equispaced',
+           'log sweep': 'frequencies.not_log_spaced',
+           'OASR angles': 'angles.not_uniform'}
 
 
 def _call(site, tmp_path):
@@ -71,10 +71,12 @@ def test_the_tolerance_is_one_part_in_a_million():
     assert _validate.UNIFORM_STEP_RTOL == 1e-6
 
 
-@pytest.mark.parametrize('site', sorted(SITES))
-def test_each_site_follows_the_one_tolerance(site, tmp_path, monkeypatch):
-    with pytest.raises(ConfigurationError, match=REFUSAL[site]):
+@pytest.mark.parametrize('site, code', sorted(REFUSAL.items()))
+def test_each_site_follows_the_one_tolerance(site, code, tmp_path,
+                                             monkeypatch):
+    with pytest.raises(ConfigurationError) as excinfo:
         _call(site, tmp_path)
+    assert excinfo.value.code == code
     monkeypatch.setattr(_validate, 'UNIFORM_STEP_RTOL', 1e-3)
     _call(site, tmp_path)
 

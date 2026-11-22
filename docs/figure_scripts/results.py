@@ -203,6 +203,34 @@ def modes_and_reflection():
     return fig
 
 
+def velocity_and_intensity():
+    """A tone's particle velocity on a section, and the intensity it carries:
+    the velocity derived on a λ/50 stencil about each display cell, at the
+    environment Kraken ran on."""
+    env, _, _ = shallow_water()
+    source = uacpy.Source(depths=25.0, frequencies=50.0)
+    wavelength = 1490.0 / 50.0                 # at the slowest water speed
+    display = uacpy.Receiver(depths=np.arange(3.0, 98.0, 3.0),
+                             ranges=np.arange(300.0, 1500.0, wavelength / 4))
+    grid = display.with_gradient_stencil(depth_spacing=wavelength / 50,
+                                         range_spacing=wavelength / 50)
+    kraken = Kraken()
+    p = kraken.run(env, source, grid)
+    env_run = kraken.projected_environment(env, source, grid)
+    vf = p.particle_velocity(env_run, receiver=display)
+
+    fig, axes = plt.subplots(1, 2, figsize=(13.0, 4.6), layout='constrained')
+    vf.plot(ax=axes[0], env=env_run)            # the arrows at phase 0
+    vf.intensity().plot(ax=axes[1], env=env_run,
+                        title='vf.intensity().plot() — the active intensity')
+    for ax in axes:
+        ax.title.set_fontsize(10)
+    fig.suptitle('A 50 Hz tone: vf.plot(), its particle velocity at phase 0 '
+                 '(left), and the power it carries (right)',
+                 fontweight='bold', fontsize=12)
+    return fig
+
+
 FIGURES = {
     'results_field_kinds': field_kinds,
     'results_slicing': field_slicing,
@@ -210,4 +238,5 @@ FIGURES = {
     'results_time_synthesis': time_synthesis,
     'results_rays_arrivals': rays_and_arrivals,
     'results_modes_reflection': modes_and_reflection,
+    'results_velocity_intensity': velocity_and_intensity,
 }

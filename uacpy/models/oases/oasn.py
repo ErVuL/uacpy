@@ -13,7 +13,7 @@ from uacpy.core.constants import REFERENCE_PRESSURE_WATER
 from uacpy.models._knobs import whole_count
 from uacpy.models._spec import ModelSpec
 from uacpy.models._window import (
-    check_pinned_window, scholte_wave_notice,
+    c_low_floor_notice, check_pinned_window, scholte_wave_notice,
 )
 from uacpy.models.oases._sampling import oasn_discrete_integration_edge
 from uacpy.core.run_settings import EngineSettings, OutputSpec, RunMode
@@ -381,23 +381,28 @@ def _oasn_settings(mode, *, options, integration_offset, n_wavenumbers,
         noise=writer_kwargs['noise'] or OasnNoise(),
         n_wavenumbers=writer_kwargs['n_wavenumbers'],
         receiver_gains_dB=writer_kwargs['receiver_gains_dB'])
-    scholte = _oasn_scholte_notice(settings, env, receiver)
-    if scholte is None:
+    window = tuple(n for n in (
+        _oasn_scholte_notice(settings, env, receiver),
+        _oasn_floor_notice(settings, env, receiver, mode)) if n is not None)
+    if not window:
         return settings
-    return dataclasses.replace(settings,
-                               notices=settings.notices + (scholte,))
+    return dataclasses.replace(settings, notices=settings.notices + window)
 
 
-def _oasn_scholte_notice(engine, env, receiver):
-    """The Scholte-wave notice of one OASN run
-    (:func:`~uacpy.models._window.scholte_wave_notice`), on the edge of each
-    wavenumber integration its deck carries, in deck order, the first that
-    leaves a wave out; ``None`` when none does.
+def _oasn_source_blocks(engine, env):
+    """``(kind, depths, edge, text)`` of each source block the OASN deck of
+    ``engine`` integrates, in deck order: under a noise letter (``'N'``,
+    ``'n'``, ``'T'``) the ``'surface'`` sheet when its level is past the
+    dead band (``λ/30`` under the surface, ``oasnun22.f:513-515``, at depth
+    0 here), the ``'deep'`` sheet when its level is past it too (at the
+    sheet's depth), the ``'discrete'`` sources (at theirs); under ``'R'`` or
+    ``'r'`` the ``'replica'`` points (the replica grid's depths). ``edge``
+    is the slowest phase speed (m/s) the block's integral reaches and
+    ``text`` its statement:
 
     * The surface- and deep-noise blocks integrate in slowness up to
       ``1/CMINN`` (``oasnun22.f:284``, ``:333``; a single band, ``:310``,
-      ``:355``): their edge is ``c_low`` at every frequency. Their sources
-      are the receivers' reach and, for the deep block, its sheet.
+      ``:355``): their edge is ``c_low`` at every frequency.
     * The discrete-source block's edge is AUTSMN's or a pinned ``c_low``
       (:func:`~uacpy.models.oases._sampling.oasn_discrete_integration_edge`), on
       the first record, the farthest source
@@ -405,27 +410,21 @@ def _oasn_scholte_notice(engine, env, receiver):
     * The replica block's edge is ``c_low`` under a pinned count
       (``unoasn22.f:243-244``). Under automatic sampling AUTSMN reads a
       range minimum, ``rmins``, the program never sets before its ``MIN``
-      (``unoasn22.f:233-234``), so its edge is not known and nothing is
-      said.
-
-    The frequency is the band's lowest, FREQ1, the longest wavelength."""
-    freq1 = engine.frequency_sweep[0]
-    remediation = ("Leave c_low unset (its derived value sits under every "
-                   "Scholte wave) or pass c_low below the wave speed to "
-                   "include it.")
+      (``unoasn22.f:233-234``), so its edge is not known: ``None``."""
     letters = set(engine.options)
     blocks = []
+    noise = (f"c_low = {engine.c_low:.1f} m/s, the slowness edge of the "
+             f"{{}}-noise integration (oasnun22.f:{{}})")
     if letters & {'N', 'n', 'T'}:
         dead_band = float(np.float32(OASN_LEVEL_DEAD_BAND_DB))
         surface, _white, deep = _oasn_writer_kwargs(engine)['noise'] \
             .deck_levels()
-        pinned = (f"c_low = {engine.c_low:.1f} m/s, the slowness edge of "
-                  f"the {{}}-noise integration (oasnun22.f:{{}})")
         if abs(surface) >= dead_band:
-            blocks.append((engine.c_low, pinned.format('surface', 284), []))
+            blocks.append(('surface', [0.0], engine.c_low,
+                           noise.format('surface', 284)))
         if deep >= dead_band:
-            blocks.append((engine.c_low, pinned.format('deep', 333),
-                           [engine.deep_source_depth]))
+            blocks.append(('deep', [engine.deep_source_depth], engine.c_low,
+                           noise.format('deep', 333)))
         if engine.discrete_sources:
             sources = [dict(ds) for ds in engine.discrete_sources]
             first = max(sources, key=lambda ds: float(np.hypot(
@@ -437,25 +436,99 @@ def _oasn_scholte_notice(engine, env, receiver):
                                  + engine.frequency_sweep[1]),
                 first_range=float(np.hypot(float(first['x']),
                                            float(first.get('y', 0.0)))))
-            blocks.append((edge, text,
-                           [float(ds['depth']) for ds in sources]))
-    if letters & {'R', 'r'} and engine.n_wavenumbers is not None:
+            blocks.append(('discrete', [float(ds['depth']) for ds in sources],
+                           edge, text))
+    if letters & {'R', 'r'}:
         (zmin, zmax), _x, _y, _thin = oasn_replica_ends(
             env.depth, (engine.replica_zmin, engine.replica_zmax),
             (engine.replica_xmin, engine.replica_xmax),
             (engine.replica_ymin, engine.replica_ymax), who='OASN')
         nz = (OasnReplicaGrid.z[2] if engine.replica_nz is None
               else engine.replica_nz)
-        blocks.append((engine.c_low,
-                       f"c_low = {engine.c_low:.1f} m/s with a pinned "
-                       f"n_wavenumbers, the replica integration "
-                       f"(unoasn22.f:243-244)",
-                       list(np.linspace(zmin, zmax, int(nz)))))
-    for edge, text, depths in blocks:
-        notice = scholte_wave_notice(
+        pinned = engine.n_wavenumbers is not None
+        blocks.append((
+            'replica', list(np.linspace(zmin, zmax, int(nz))),
+            engine.c_low if pinned else None,
+            f"c_low = {engine.c_low:.1f} m/s with a pinned n_wavenumbers, "
+            f"the replica integration (unoasn22.f:243-244)" if pinned
+            else None))
+    return blocks
+
+
+#: How the propagation-floor notice names a source of each OASN block, and
+#: states the block's edge when it is ``c_low`` itself.
+_OASN_SOURCE_NAMES = {'surface': 'the surface-noise sheet',
+                      'deep': 'the deep-noise sheet',
+                      'discrete': 'a discrete source',
+                      'replica': 'a replica point'}
+_OASN_C_LOW_EDGES = {
+    'surface': "the slowness edge of the surface-noise integration "
+               "(oasnun22.f:284)",
+    'deep': "the slowness edge of the deep-noise integration "
+            "(oasnun22.f:333)",
+    'discrete': "the floor of the discrete-source integration under a "
+                "pinned n_wavenumbers (oasnun22.f:436-437)",
+    'replica': "the floor of the replica integration under a pinned "
+               "n_wavenumbers (unoasn22.f:243-244)"}
+
+
+def _oasn_floor_notice(engine, env, receiver, run_mode):
+    """The notice of an OASN run with a source block whose integral reaches
+    a phase speed above the propagation floor of the block's sources and
+    the receivers (:func:`~uacpy.models._window.c_low_floor_notice`), on
+    the edge of each block (:func:`_oasn_source_blocks`), in deck order,
+    the first that does; ``None`` when none does, and for a deck with no
+    source, whose covariance is the white noise alone. The discrete-source
+    block's automatic sampling runs past ``2πf/c_low`` to AUTSMN's ``CMIND``
+    under a Hann taper to zero (its ``IC2`` the taper's start, ``ICW2``,
+    ``oasnun22.f:767-768``; CALIN3, ``oaseun31.f:2157-2158``), as OAST's
+    does, and the notice reads that taper's weight
+    (:func:`~uacpy.models._window.taper_weight`); a replica block under
+    automatic sampling, whose edge is not known, is not read."""
+    for kind, depths, edge, _text in _oasn_source_blocks(engine, env):
+        if edge is None:
+            continue
+        extended = not edge == engine.c_low
+        notice = c_low_floor_notice(
             env, SimpleNamespace(depths=np.asarray(depths, dtype=float)),
+            receiver, engine.c_low, run_mode=run_mode, model_name='OASN',
+            spectrum='wavenumbers',
+            source_names=[_OASN_SOURCE_NAMES[kind]] * len(depths),
+            taper_end=edge if extended else None,
+            edge_text=(
+                "AUTSMN's CMIND: oasnun22.f:422-447, :767-768; CALIN3, "
+                "oaseun31.f:2157-2158" if extended
+                else _OASN_C_LOW_EDGES[kind]),
+            unset_text=" (0.90 × the slowest wave of the problem)")
+        if notice is not None:
+            return notice
+    return None
+
+
+def _oasn_scholte_notice(engine, env, receiver):
+    """The Scholte-wave notice of one OASN run
+    (:func:`~uacpy.models._window.scholte_wave_notice`), on the edge of each
+    wavenumber integration its deck carries (:func:`_oasn_source_blocks`),
+    in deck order, the first that leaves a wave out or tapers it under
+    :data:`~uacpy.models._window.TAPER_WEIGHT_FLOOR`; ``None`` when none
+    does. The noise blocks' sources are the receivers' reach and, for the
+    deep block, its sheet; a replica block under automatic sampling, whose
+    edge is not known, says nothing. The frequency is the band's lowest,
+    FREQ1, the longest wavelength."""
+    freq1 = engine.frequency_sweep[0]
+    remediation = ("Leave c_low unset (its derived value sits under every "
+                   "Scholte wave) or pass c_low below the wave speed to "
+                   "include it.")
+    for kind, depths, edge, text in _oasn_source_blocks(engine, env):
+        if edge is None:
+            continue
+        notice = scholte_wave_notice(
+            env, SimpleNamespace(depths=np.asarray(
+                [] if kind == 'surface' else depths, dtype=float)),
             receiver, edge, freq1, model_name='OASN', edge_text=text,
-            remediation=remediation)
+            remediation=remediation,
+            taper_start=(engine.c_low if not edge == engine.c_low
+                         else None))
         if notice is not None:
             return notice
     return None
@@ -658,6 +731,24 @@ class OASN(OASES):
         An integration whose edge (:func:`_oasn_scholte_notice`) lies above
         a Scholte wave its sources or a receiver are within one wavelength
         of is noticed.
+        The window is held to c_ref, the larger of the slowest sound speed at
+        the source depths and the slowest at the receivers (each the
+        compressional speed of the medium holding the depth): a field run that
+        cuts or weakens a wavenumber propagating at a source and a receiver
+        gives a ``ValidityWarning`` naming the pair that sets it
+        (:func:`~uacpy.models._window.c_low_floor_notice`, which states the
+        rule and its physics). Each source block is held to its own window
+        (:func:`_oasn_source_blocks`): the noise sheets' slowness edge
+        ``c_low`` (``oasnun22.f:284``, ``:333``) and a pinned count's, which
+        warn when ``c_low`` is above c_ref; the discrete sources' automatic
+        sampling, a Hann taper to zero at AUTSMN's ``CMIND``
+        (``oasnun22.f:422-447``, ``:767-768``), held to the taper's weight at
+        c_ref, which warns under 0.9, about 1 dB
+        (:func:`~uacpy.models._window.taper_weight`); the replica points'
+        automatic edge is not known and not read. At or below c_ref the run is
+        silent, the window approximately safe, with a margin kept under it for
+        a source and a receiver at nearly the same depth (Jensen et al.,
+        *Computational Ocean Acoustics*, §4.5.2).
     integration_offset : float
         Wavenumber-integration contour offset (dB/wavelength). Default 0, which
         under the 'J' option of the default option line is not "no offset":
@@ -949,7 +1040,8 @@ class OASN(OASES):
         _check_oasn_discrete_sources(self.discrete_sources or (), who='OASN')
         _check_oasn_replica_counts(
             {'z': self.replica_nz, 'x': self.replica_nx, 'y': self.replica_ny},
-            who='OASN', label='replica_n{axis}={n}')
+            who='OASN', label='replica_n{axis}={n}',
+            parameter='replica_n{axis}')
 
     def _resolve_engine_settings(self, env, source, receiver, settings, *,
                                  given_env, request=None) -> 'OASNSettings':

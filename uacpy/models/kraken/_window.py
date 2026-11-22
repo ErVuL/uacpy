@@ -1,14 +1,16 @@
 """The phase-speed window a Kraken deck integrates: ``c_low`` / ``c_high``
 resolved from the knobs and the profile, and the notices of what the window
-cuts (steep paths, leaky modes)."""
+cuts (steep paths, leaky modes, a Scholte wave, the modes a floor above the
+propagation floor of the geometry skips)."""
 
 import numpy as np
 from typing import Optional, Tuple
 from uacpy.core.run_settings import Notice
 from uacpy.core.boundary import BoundaryType
-from uacpy.core.exceptions import ConfigurationError
+from uacpy.core.exceptions import ConfigurationError, ValidityWarning
 from uacpy.models._window import (
     C_HIGH_FACTOR, resolve_phase_speed_bounds,
+    c_low_floor_notice as _c_low_floor_notice,
     scholte_wave_notice as _scholte_wave_notice,
     steep_path_notice as _steep_path_notice,
 )
@@ -298,3 +300,76 @@ def scholte_wave_notice(env, source, receiver, c_low: float,
                      "slow on interfacial modes, and FAILURE TO CONVERGE IN "
                      "SECANT can follow), or run Scooter or OAST, whose "
                      "derived window includes it."))
+
+
+def c_low_floor_notice(env, source, receiver, c_low: float, run_mode,
+                       profile_ranges=None) -> Optional[Notice]:
+    """A notice when a field run's search floor ``c_low`` lies above the
+    propagation floor of its source and receivers
+    (:func:`~uacpy.models._window.c_low_floor_notice`), else ``None``: the
+    search then skips modes that carry energy from the one to the other.
+    The floor applies to every profile of a multi-profile deck, so a
+    range-dependent run is read on each of its ``profile_ranges`` (m) too
+    (:func:`~uacpy.models._window.propagation_floor`). A floor of 0 hands
+    the search to KRAKEN and is not checked, and the floor
+    :func:`c_low_for` derives over shear, the slowest compressional speed
+    of every profile, sits at or under every speed the geometry reaches."""
+    return _c_low_floor_notice(
+        env, source, receiver, c_low, run_mode=run_mode,
+        model_name='Kraken', spectrum='modes',
+        profile_ranges=profile_ranges,
+        edge_text=("the floor of the mode search on every profile "
+                   "(kraken.htm: a nonzero CLOW skips the slower modes)"),
+        unset_text=(" (KRAKEN then sets its own floor, or over shear the "
+                    "slowest compressional speed is taken)"))
+
+
+def adiabatic_floor_notice(c_low: float, profiles) -> Optional[Notice]:
+    """A notice when an adiabatic range-dependent field run's search floor
+    ``c_low`` (m/s) lies above the slowest speed of the water and fluid
+    sediment of any of its ``profiles`` — ``(range, column)`` pairs, the
+    range (m) and the
+    :class:`~uacpy.models.kraken._mode_check.AcousticColumn` of each deck
+    profile the field is formed from — else ``None``.
+
+    Under it a floor cuts nothing on that profile — "all the eigenvalues
+    are less than ω/c_min" (Porter, *The KRAKEN Normal Mode Program*, §2,
+    after eq. 2.7), interface waves over shear aside — and above it a floor
+    can drop modes on one profile that another keeps. field.exe's adiabatic sum
+    pairs the modes of neighbouring profiles by index and keeps as many as
+    the fewest profile holds (``EvaluateADMod.f90:48``, ``:52``, ``:159``;
+    the wavenumbers and shapes interpolated index by index, ``:78``,
+    ``:106``), so once the counts differ it joins modes that do not
+    correspond, and the field can be wrong even where ``c_low`` is under
+    the propagation floor of the source and receivers
+    (:func:`c_low_floor_notice`). Measured on a 200 m channel whose axis
+    warms from 1480 to 1505 m/s over 10 km (source at 10 m, receivers at 10
+    and 20 m from 6 to 10 km, 150 Hz, a 1517.5 m/s propagation floor):
+    ``c_low`` 1490-1512 m/s moved the adiabatic TL by 11-23 dB and the
+    coupled one by under 0.9 dB. A floor of 0 hands the search to KRAKEN
+    and is not checked, and the floor :func:`c_low_for` derives over shear
+    sits under every profile's slowest compressional speed."""
+    if not c_low > 0.0 or len(profiles) < 2:
+        return None
+    at, column = min(profiles, key=lambda pair: pair[1].c_min)
+    slowest = float(column.c_min)
+    if not c_low > slowest * (1.0 + 1e-9):
+        return None
+    return Notice(
+        f"c_low {c_low:.1f} m/s is above the slowest speed of the profile "
+        f"at {at:g} m ({slowest:.1f} m/s) on an adiabatic track",
+        f"Kraken: c_low = {c_low:.1f} m/s is above {slowest:.1f} m/s, the "
+        f"slowest speed of {column.describe()} on the profile at {at:g} m, "
+        f"so the mode search can drop modes there that it keeps on other "
+        f"profiles. An adiabatic run (mode_coupling='adiabatic') pairs the "
+        f"modes of neighbouring profiles by their index and sums as many as "
+        f"the fewest profile holds (EvaluateADMod.f90:48, :52, :78, :106, "
+        f":159): once the counts differ it joins modes that do not "
+        f"correspond, and the field can be wrong even where c_low is under "
+        f"the propagation floor of the source and receivers (measured on a "
+        f"200 m channel whose axis warms from 1480 to 1505 m/s over 10 km: "
+        f"c_low 1490-1512 m/s moved the TL by 11-23 dB adiabatic, under "
+        f"0.9 dB coupled). Leave c_low unset, or run "
+        f"mode_coupling='coupled', which projects the field onto each "
+        f"profile's own modes.",
+        ValidityWarning)

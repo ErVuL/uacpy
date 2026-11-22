@@ -156,6 +156,29 @@ def test_every_code_is_a_literal_of_the_format_and_belongs_to_one_class():
     assert not problems, '\n'.join(problems)
 
 
+#: Modules whose every refusal of a caller's input carries its code: the
+#: OASES deck writer and the OASES reader (a file's own defects there are
+#: FileFormatError, the file family, not a caller's input).
+_CODED_MODULES = ('io/oases_writer.py', 'io/oases_reader.py')
+
+
+def test_every_oases_deck_refusal_carries_a_code():
+    missing = []
+    for rel in _CODED_MODULES:
+        tree = ast.parse((_PACKAGE / rel).read_text(encoding='utf-8'))
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Raise)
+                    and isinstance(node.exc, ast.Call)):
+                continue
+            name = getattr(node.exc.func, 'id',
+                           getattr(node.exc.func, 'attr', None))
+            if (name in ('ConfigurationError', 'UnsupportedFeatureError')
+                    and not any(kw.arg == 'code'
+                                for kw in node.exc.keywords)):
+                missing.append(f'{rel}:{node.lineno}')
+    assert not missing, 'a refusal without code=:\n  ' + '\n  '.join(missing)
+
+
 def test_the_code_sweep_reads_a_call_and_a_class_default():
     tree = ast.parse(
         "class AError(Exception):\n"
@@ -302,6 +325,13 @@ _KNOB_REFUSALS = [
      'knob.not_a_number', 'rmax_factor'),
     (lambda: _knobs.positive_finite('SPARC: rmax_factor', True),
      'knob.not_a_number', 'rmax_factor'),
+    (lambda: _knobs.non_negative_finite('OASP: freq_min (Hz)', -10.0,
+                                        optional=True),
+     'knob.negative', 'freq_min'),
+    (lambda: _knobs.non_negative_finite('OASP: freq_min (Hz)', np.inf),
+     'knob.not_finite', 'freq_min'),
+    (lambda: _knobs.non_negative_finite('OASP: freq_min (Hz)', 'x'),
+     'knob.not_a_number', 'freq_min'),
     (lambda: _knobs.boolean_knob('Kraken: leaky_modes', 'no'),
      'knob.not_boolean', 'leaky_modes'),
     (lambda: _knobs.whole_count('n_stability', 2.5, 1),

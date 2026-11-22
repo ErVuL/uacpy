@@ -549,15 +549,25 @@ error model does not know about them:
 4. a **100 000-point cap** on the depth grid, to keep runtimes sane (sized so
    10 kHz over 100 m of water converges inside it — the table below);
 5. on the **Collins backends, an output-stride cap**: those binaries write the
-   field only every `ndr·dr` and the receiver modulus is interpolated between
-   writes, so both the automatic `dr` and `ndr` are held so that stride
+   field only every `ndr·dr`, and a receiver between writes is resampled in
+   range by the modulus and phase of the envelope (*Resampling a PE envelope*
+   below), so both the automatic `dr` and `ndr` are held so that stride
    samples the modal beat `2π/Δk` (`Δk = 2πf (1/c_min − 1/c_max)` over the
    medium) six times per period — 20 m on sand at 200 Hz, 1.7 m on hard rock; a
    pinned `dr` is yours. Measured on ramgeo at 200 Hz over 5 km of the sand
    channel (beat 120 m, receivers beyond 1 km, against the same backend at
    `dr = 1 m`): 3.7 / 1.9 / 0.6 / 1.0 / 0.5 / 0.2 % relative field error at
    `stride/beat` = 0.33 / 0.25 / 0.22 / 0.17 / 0.12 / 0.08, and 0.0 % on
-   mpiramS, which marches onto every receiver range.
+   mpiramS, which marches onto every receiver range. When every receiver
+   range is a whole number of `dr`, the stride is the largest within these
+   caps that divides their common step, so every receiver is a written range
+   and reads the binary's own value, with no resampling in range. The
+   ceiling on the written ranges (`max_output_ranges`, 20 000 by default)
+   still wins: when the caps sit below its
+   floor, the stride is the least divisor of that step at or above the floor
+   (a 12 m receiver lattice at `dr = 1` over 100 km under a 3.5 m beat cap
+   takes 6, not the floor's 5), and only where no divisor reaches the floor
+   does the floor stand, off the lattice.
 
 One thing that is *not* on that list: a cap on `dr` at the output-range
 spacing. mpiramS marches onto each requested range rather than writing on a
@@ -853,7 +863,8 @@ override one the selected backend cannot read.
 | Name | Default | Meaning |
 |---|---|---|
 | `backend` | `None` | Force `'mpirams'`, `'ramgeo'`, `'rams'` or `'ramsurf'`. `None` routes by what each code can represent (uacpy guidance; `ramgeo1.5.f:3-4`, `ramsurf1.5.f:3-11`). |
-| `depth_decimation` | `1` | Output depth decimation. `1` = none, as Collins' sample deck ("ndz depth decimation factor for tl.grid (1=no decimation)", `ram.pdf` p.12-13). The receiver depths are interpolated between the kept depths, faithful while they stay under a quarter wavelength apart at the band's top (the rule `Field.resample_to` checks, uacpy guidance); a larger factor is marched as given with a `NumericsWarning` naming the largest that keeps them under it. |
+| `max_output_ranges` | `20000` | The most range records a Collins run (`ramgeo`, `rams`, `ramsurf`) writes; the stride `ndr` is raised until the march to the farthest receiver writes at most this many (uacpy guidance on output size, not accuracy). Each record holds the column down to the deepest receiver in `tl.grid` (8 bytes a depth) and `pcomplex.bin` (16 bytes): about records × output depths × 24 bytes on disk per frequency, and as much in memory when the two are read. Raise it for a range-aligned gradient stencil over a long range (`RAM(dr=h)` with the receivers on multiples of `h`, written at `ndr = 1` while the farthest is within this many `h`). A positive integer; on mpiramS, which marches to each requested range and writes no stride, a set value gives a notice that it is not used. |
+| `depth_decimation` | `1` | Output depth decimation. `1` = none, as Collins' sample deck ("ndz depth decimation factor for tl.grid (1=no decimation)", `ram.pdf` p.12-13). The receiver depths are interpolated, as the complex field, between the kept depths, faithful while they stay under a quarter wavelength apart at the band's top (the rule `Field.resample_to` checks, uacpy guidance); a larger factor is marched as given with a `NumericsWarning` naming the largest that keeps them under it. |
 | `executable` | `None` | Path to the binary of the backend named by `backend` (`s_mpiram` when `backend=None`); auto-detected. A relative path resolves against the working directory at construction. With `backend=None`, a run that dispatches to a Collins backend raises `ConfigurationError` — pin `backend` together with a Collins build. |
 | `work_dir` | `None` | Pin the scratch dir to keep the input decks and outputs. `uacpy.models.ram.envelope_to_pressure` applies the run's conversion (`_pe_phase.psi_to_travelling_wave`) to the complex file a run leaves: an mpiramS `psif.dat` (`uacpy.io.read_psif`) as is, a ramgeo / ramsurf `pcomplex.bin` (`uacpy.io.read_pcomplex_grid`) with `backend=`, `frequency=` and `c0=` (`run_settings.engine.c0`). A rams0.5 `pcomplex.bin` is refused: it holds the dilatation, which the run rescales by `λ(z, r)/λ(z_s, 0)` from its deck's profile sections. |
 | `cleanup` | `None` | Defaults to *keep* when `work_dir` is pinned. |
@@ -1108,13 +1119,25 @@ relation is simply `TL = −20·log10|tl.data|` — exactly, on every backend. D
 the wrapper has already undone RAM's internal `ψ` scaling for you, and putting
 either back costs you about 22 dB plus the spreading.
 
-**Resampling a PE envelope is not ordinary interpolation.** The binary's output
-grid is spaced for march accuracy, with nothing tying it to the envelope's
-range Nyquist. uacpy therefore interpolates **modulus and unit phasor
-separately** onto your receiver grid. Interpolating the raw complex field
-instead averages across opposite-phase lobes and biases the level upward — 1.5
-to 2.3 dB in median TL on the Pekeris reference case. If you post-process
-`tl.data` onto a different grid yourself, do the same.
+**Resampling a PE envelope is not ordinary interpolation.** A Collins
+binary's output grid is spaced for march accuracy, with nothing tying it to
+the envelope's range Nyquist, so uacpy resamples it onto your receivers in
+two steps. **In depth** it interpolates the complex field linearly: there is
+no carrier in depth, and it is the interpolation mpiramS makes. **In range**
+it divides out the carrier, interpolates the envelope's **modulus and unit
+phasor separately**, and restores the carrier; interpolating the complex field
+in range instead averages across opposite-phase lobes and roughly doubles the
+median TL error (0.29 against 0.14 dB at 250 Hz over 10 m output steps, 0.67
+against 0.33 dB at 400 Hz over 10 m, 1.75 against 0.99 dB at 400 Hz over
+20 m). Measured against the binary's own samples (a 100 m Pekeris channel,
+ramgeo, every second or fourth depth kept and the ones between interpolated),
+the complex depth interpolation leaves the median TL error as the
+modulus-and-phasor one had it (within 0.002 dB), halves the 95th percentile,
+and brings the worst cell, at a pressure null, from 7–27 dB down to
+0.3–2.6 dB. A receiver whose range the binary wrote is not resampled in range
+at all, which every receiver is when their ranges all lie on a `dr` lattice
+(§6, the output-stride cap). If you post-process `tl.data` onto a
+different grid yourself, resample it the same way.
 
 **Water-column absorption needs the patched binaries.** Collins' codes assume
 a lossless water column (RAM guide: *"In the water column, the density is
@@ -1255,6 +1278,54 @@ downrange — runs, and the automatic `zmax` keeps a pad of real seabed below
 it. Only a source past the last row the binary marches,
 `floor(zmax/dz − 0.5)`, is refused (a pinned `zmax` above it). Receivers
 below the seafloor get the PE field there, down to the absorbing layer.
+
+**Particle velocity: use mpiramS, and mind the depth grid.** In depth every
+backend interpolates the complex field linearly between the depths it keeps,
+`dz` × `depth_decimation` apart, so inside one such cell a stencil reads the
+chord slope; the derivation warns where that exceeds its 0.5 dB target (an
+error against the local velocity scale, about `|p|/(ρc)`) and
+names both knobs, e.g. `RAM(dz=0.26, depth_decimation=1)`. In range the
+backends differ:
+
+- **mpiramS**, the backend to use for a velocity, marches to each requested
+  range and resamples nothing in range. It stops short of a range when less
+  than 0.1 m of the way is left and refuses two ranges closer than 0.1 m
+  (`MPIRAMS_RANGE_TOL`), so a range stencil needs `range_spacing` of at least
+  0.1 m (`Receiver.with_gradient_stencil`): above about 300 Hz that is
+  coarser than λ/50, and up to about 0.35 m still meets the target at 400 Hz.
+  The run records the ranges it was given, and the derivation replays the
+  march to find where each sample really is, warning with the smallest
+  spacing that meets the target. It runs neither an elastic seabed nor a
+  rough sea surface.
+- **The Collins backends** (`ramgeo`, `rams`, `ramsurf`) write the field
+  every `dr × ndr` in range and resample it onto the receivers with the
+  modulus and the phase apart, which no bound covers near a pressure
+  minimum. A range stencil whose points all lie on the written ranges reads
+  the binary's own samples and is exact. Any other gets one warning with no
+  figure: for the pressure and `v_z` of a cell off the written ranges, and for
+  the `v_r` of a cell whose range stencil reads off them. The warning leads
+  with `backend='mpirams'`, then offers the alignment: `RAM(dr=h)`, or a `dr`
+  that divides `h`, with every receiver range of the run on whole multiples
+  of `h`, makes every receiver a written range (§6, the output-stride cap),
+  while the farthest receiver is within `max_output_ranges` (20 000 by
+  default) stencil spacings `h`; past that, it names the
+  `RAM(dr=h, max_output_ranges=N)` that holds them, each record the column
+  down to the deepest receiver. One receiver off that lattice turns the
+  alignment off for the whole run.
+
+Against the analytic Pekeris velocity at 5 km (100 and 400 Hz, a λ/50 depth
+stencil), both components of mpiramS and of ramgeo were within the 0.5 dB
+target of the velocity scale past RAM's own pressure error, which was
+1.1–1.2 dB there; against its own size, RAM's `v_z` was 1.3–2.5 dB off, so
+take a vertical velocity that matters from [Kraken](kraken.md),
+[Scooter](scooter.md) or [OASP](oases.md). On its written ranges (100 Hz,
+`RAM(dr=0.3, dz=0.26)`, sensors at 1500 m on a 0.3 m stencil) ramgeo was
+silent and within the target of Kraken's velocity. RAM's profile updates step
+a range-dependent environment, so the seafloor of
+`model.projected_environment(...)` can differ from the one it marched by up to
+one update near a step.
+[Results §6c](../guide/results.md#6c-particle-velocity-vector-sensor-output-and-intensity)
+has the measured margins.
 
 RAM's measured agreement with closed forms and the published benchmarks, and its known limits there, are on the [validation page](validation.md).
 

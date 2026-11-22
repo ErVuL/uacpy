@@ -2800,6 +2800,16 @@ class TestMpiramsOutputRangeSpacing:
     def _receiver(ranges):
         return Receiver(depths=[20.0, 40.0], ranges=ranges)
 
+    @pytest.mark.style
+    def test_the_docstring_names_the_labels_the_assembly_gives(self):
+        """Both assemblies label the Field with ``receiver.ranges``
+        (``_psif_on_receiver_ranges``), never with ``rout``."""
+        from uacpy.models.ram._mpirams import (
+            check_mpirams_output_range_spacing)
+        doc = ' '.join(check_mpirams_output_range_spacing.__doc__.split())
+        assert 'Field with ``rout``' not in doc
+        assert 'label the Field with ``receiver.ranges``' in doc
+
     @staticmethod
     def _march(ranges):
         """Return the ``rout`` the binary writes for ``ranges``."""
@@ -4626,6 +4636,164 @@ class TestOutputStrideResolvesTheModalBeat:
             env, 1000.0) == 0.0
         assert ram_collins.collins_output_stride(
             self.DR, self.RMAX, self.RANGES, beat_wavenumber=0.0)[0] == 2
+
+
+class TestOutputStrideDividesTheReceiversLattice:
+    """When every positive receiver range is a whole number of ``dr``, the
+    stride is the largest within its caps that divides their common step,
+    so every receiver lies on a written range; the record-count ceiling
+    still wins."""
+
+    def test_receivers_on_the_dr_lattice_take_a_dividing_stride(self):
+        # 1000, 1500, ..., 5000 m at dr = 1: a common step of 500 dr. The
+        # record target alone would take ndr 5; 5 divides 500, kept. At
+        # dr = 1.25 (a step of 400 dr), the target's 4 divides it too.
+        ranges = np.arange(1000.0, 5001.0, 500.0)
+        assert ram_collins.collins_receiver_lattice(ranges, 1.0) == 500
+        assert ram_collins.collins_output_stride(1.0, 5000.0, ranges)[0] == 5
+        assert ram_collins.collins_receiver_lattice(ranges, 1.25) == 400
+        assert ram_collins.collins_output_stride(1.25, 5000.0,
+                                                 ranges)[0] == 4
+        # A stencil about 1500 m at dr = h = 0.3: steps 4999, 5000, 5001,
+        # common step 1, so ndr 1 where the target would take 5.
+        stencil = 1500.0 + 0.3 * np.array([-1.0, 0.0, 1.0])
+        assert ram_collins.collins_receiver_lattice(stencil, 0.3) == 1
+        ndr, rmax = ram_collins.collins_output_stride(0.3, stencil.max(),
+                                                      stencil)
+        assert ndr == 1
+        assert rmax == pytest.approx((5001 - 0.5) * 0.3)
+        # 600, 1200, ... at dr = 1: a common step of 600; the target's 6
+        # for 6000 m divides it, but at 7200 m the target's 7 does not,
+        # and the largest divisor of 600 under it, 6, is taken.
+        lattice = np.arange(600.0, 7201.0, 600.0)
+        assert ram_collins.collins_output_stride(1.0, 7200.0, lattice)[0] == 6
+
+    def test_receivers_off_the_lattice_keep_the_target_stride(self):
+        ranges = [1000.3, 5000.0]
+        assert ram_collins.collins_receiver_lattice(ranges, 1.0) is None
+        assert ram_collins.collins_output_stride(1.0, 5000.0, ranges)[0] == 5
+        assert ram_collins.collins_output_stride(
+            0.3, 1500.3, 1500.0 + 0.3 * np.array([-1.0, 0.0, 1.0]) + 0.01
+        )[0] == 5
+
+    def test_the_lattice_moves_the_stride_near_the_ceiling(self):
+        # 100 002 m at dr = 1 needs ndr 6 at least (20000 records); a beat
+        # spacing of 9.5 m caps the stride at 9. Receivers every 14 m: 9
+        # divides no 14, so the stride is 7, the divisor of 14 between the
+        # ceiling's 6 and the cap, and every receiver is a written range.
+        # With one receiver off the lattice the stride is the cap, 9.
+        from uacpy.models.ram._domain import COLLINS_SAMPLES_PER_BEAT
+        beat = 2.0 * np.pi / (COLLINS_SAMPLES_PER_BEAT * 9.5)
+        ranges = 14.0 * np.arange(1, 7144)
+        top = float(ranges.max())
+        ndr, _ = ram_collins.collins_output_stride(1.0, top, ranges,
+                                                   beat_wavenumber=beat)
+        assert ndr == 7
+        assert top / ndr <= 20_000
+        assert np.all(ranges % (1.0 * ndr) == 0.0)
+        assert ram_collins.collins_output_stride(
+            1.0, top, np.append(ranges, 50_000.5),
+            beat_wavenumber=beat)[0] == 9
+
+    def test_a_beat_cap_below_the_ceiling_takes_the_lattice_divisor_above(
+            self):
+        # 99 996 m at dr = 1 needs ndr 5 at least (20000 records), and a
+        # beat spacing of 3.5 m caps the stride at 3, under that floor.
+        # Receivers every 12 m: the divisor of 12 at or above the floor, 6,
+        # keeps every receiver on a written range, where the floor's 5
+        # would move every one but each 60 m off it. With one receiver off
+        # the lattice the floor stands.
+        from uacpy.models.ram._domain import COLLINS_SAMPLES_PER_BEAT
+        beat = 2.0 * np.pi / (COLLINS_SAMPLES_PER_BEAT * 3.5)
+        ranges = 12.0 * np.arange(1, 8334)
+        top = float(ranges.max())
+        ndr, _ = ram_collins.collins_output_stride(1.0, top, ranges,
+                                                   beat_wavenumber=beat)
+        assert ndr == 6
+        assert top / ndr <= 20_000
+        assert np.all(ranges % (1.0 * ndr) == 0.0)
+        assert ram_collins.collins_output_stride(
+            1.0, top, np.append(ranges, 50_000.5),
+            beat_wavenumber=beat)[0] == 5
+
+    def test_the_record_ceiling_wins_over_the_lattice(self):
+        # 100 km at dr = 1 needs ndr 5 at least (20000 records). A common
+        # step of 7 dr has no divisor from 5 to 100 but 7: ndr 7. One of
+        # 3 dr has none at all: the ceiling's 5 stands, off the lattice.
+        sevens = 7.0 * np.arange(1, 14286)
+        assert ram_collins.collins_output_stride(
+            1.0, float(sevens.max()), sevens)[0] == 7
+        threes = np.array([3.0, 99999.0])
+        assert ram_collins.collins_receiver_lattice(threes, 1.0) == 3
+        ndr, _ = ram_collins.collins_output_stride(1.0, 99999.0, threes)
+        assert ndr == 5
+
+
+class TestTheOutputRangeCeilingIsAKnob:
+    """``max_output_ranges`` bounds the range records a Collins march
+    writes: 20000 by default, as the stride has always been bounded, and
+    raised, it lets a long range-aligned stencil be written at ndr = 1."""
+
+    #: A stencil about 7 km at dr = 0.25 m: 28 002 steps out, a common step
+    #: of 1 dr, so writing every receiver needs ndr = 1 and 28 002 records.
+    DR = 0.25
+    STENCIL = 7000.0 + DR * np.arange(-2.0, 3.0)
+
+    def test_the_default_is_twenty_thousand_and_bounds_the_stride(self):
+        assert RAM(verbose=False).max_output_ranges == 20000
+        top = float(self.STENCIL.max())
+        # 28 002 steps need ndr 2 at least under 20000 records: the lattice
+        # step of 1 has no divisor there, so the record target's 28 stands.
+        assert ram_collins.collins_output_stride(
+            self.DR, top, self.STENCIL)[0] == 28
+        assert ram_collins.collins_output_stride(
+            self.DR, top, self.STENCIL, max_output_ranges=20000)[0] == 28
+
+    def test_a_raised_ceiling_lets_the_stride_reach_one(self):
+        top = float(self.STENCIL.max())
+        ndr, rmax = ram_collins.collins_output_stride(
+            self.DR, top, self.STENCIL, max_output_ranges=30000)
+        assert ndr == 1
+        assert ram_collins.collins_output_records(rmax, self.DR, ndr) <= 30000
+        env = _halfspace_env(100.0, 1500.0)
+        source = Source(depths=50.0, frequencies=100.0)
+        receiver = Receiver(depths=[30.0], ranges=self.STENCIL)
+        raised = RAM(verbose=False, backend='ramgeo', dr=self.DR,
+                     max_output_ranges=30000).run_settings(
+            env, source, receiver).engine
+        assert raised.grids[0].ndr == 1
+        assert raised.knobs['max_output_ranges'] == 30000
+        default = RAM(verbose=False, backend='ramgeo',
+                      dr=self.DR).run_settings(env, source, receiver).engine
+        assert default.grids[0].ndr > 1
+
+    @pytest.mark.parametrize('bad, code', [
+        (0, 'knob.not_a_whole_count'), (-5, 'knob.not_a_whole_count'),
+        (1.5, 'knob.not_a_whole_count'), (2e4, 'knob.not_a_whole_count'),
+        ('100', 'value.not_a_number'), (True, 'value.not_a_number')])
+    def test_a_ceiling_that_is_no_positive_count_is_refused(self, bad, code):
+        with pytest.raises(ConfigurationError) as excinfo:
+            RAM(verbose=False, max_output_ranges=bad)
+        assert excinfo.value.code == code
+        assert excinfo.value.parameter == 'max_output_ranges'
+
+    def test_mpirams_gives_a_notice_that_it_does_not_use_a_set_ceiling(self):
+        env = _halfspace_env(100.0, 1500.0)
+        source = Source(depths=50.0, frequencies=100.0)
+        receiver = Receiver(depths=[30.0], ranges=[1000.0])
+
+        def notices(**knobs):
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                return [n.message for n in RAM(
+                    verbose=False, backend='mpirams', **knobs).run_settings(
+                    env, source, receiver).engine.notices
+                        if 'max_output_ranges' in n.message]
+
+        said, = notices(max_output_ranges=30000)
+        assert said.startswith('RAM:mpirams ignores these Collins-only '
+                               'settings')
+        assert notices() == []
 
 
 # ─── The automatic dz is capped at the source depth ───────────────────────

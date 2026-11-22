@@ -26,6 +26,10 @@ One module per subject, each answering a different question:
 * ``modal``      — *how do modes become a field*: modal attenuation, mode
                    shapes at given depths and the normal-mode sum on arrays
                    (asymptotic, or the exact Hankel sum)
+* ``velocity``   — *how does a pressure field move the water*: particle
+                   velocity from a complex pressure grid by finite
+                   differences that never cross a medium, and the complex
+                   and instantaneous intensity it carries
 * ``arrays``     — *what does a line array radiate*: the free-field array
                    factor and a tabulated element's directivity
 * ``ray_geometry`` — *how close does a ray pass*: the miss distance of a ray
@@ -115,6 +119,11 @@ from uacpy.core.acoustics.modal import (
     modal_phase_speeds,
     mode_shapes_at,
 )
+from uacpy.core.acoustics.velocity import (
+    complex_intensity,
+    instantaneous_intensity,
+    particle_velocity,
+)
 from uacpy.core.acoustics.weighting import (auditory_weighting,
                                             frequency_weighting,
                                             weighted_pressure)
@@ -180,6 +189,9 @@ __all__ = [
     'modal_grazing_angles_deg',
     'modal_phase_speeds',
     'mode_shapes_at',
+    'particle_velocity',
+    'complex_intensity',
+    'instantaneous_intensity',
     'sound_exposure_level',
     'cumulative_sound_exposure_level',
     'CumulativeExposure',

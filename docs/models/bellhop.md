@@ -143,11 +143,16 @@ stack's interference structure).
 
 `bellhop.run_with_bounce(env, source, receiver, c_low=, c_high=, rmax=)` forces
 the route with BOUNCE knobs of your own, on any bottom. It has no preview:
-`run_settings` / `validate_inputs` take none of the three and route only a
-layered bottom, so such a call's BOUNCE settings are read from
-`result.run_settings.engine.bounce` after it runs. On a layered bottom with
-the three unset, `run_settings(env, source, receiver).engine.bounce` is the
-record the call writes.
+`run_settings`, `validate_inputs` and `projected_environment` take none of
+the three and route a seabed through BOUNCE only when it is layered and
+`auto_bounce` is on, so the BOUNCE settings of a call that pins a knob, of
+one on a bottom that is not layered, or of one on `Bellhop(auto_bounce=False)`
+are read from `result.run_settings.engine.bounce` after it runs; and on
+`Bellhop(auto_bounce=False)` the projected environment has the layered
+seabed flattened to a half-space where this call keeps the layers. On a
+layered bottom with the three unset and `auto_bounce` on (the default),
+`run_settings(env, source, receiver).engine.bounce` is the record the call
+writes.
 
 ---
 
@@ -274,7 +279,7 @@ synthesis with it).
 | `r_loop` | `None` | Range (m) at which the beam width is chosen; read only by the `'M'` width (`bellhop.f90:378-380`). `None` is 1 km, uacpy guidance: BELLHOP has no built-in value (the toolbox's calib decks write 1 km, its 100 km decks 25-100 km). |
 | `n_image` | `None` | Number of images; a whole number ≥ 0 (`ReadEnvironmentBell.f90:217` reads it as an INTEGER), anything else refused. `None` is `1`, BELLHOP's built-in (`bellhopMod.f90:22`). |
 | `ib_win` | `None` | Beam-windowing parameter; a whole number ≥ 0 (read as an INTEGER, `ReadEnvironmentBell.f90:217`), anything else refused. `None` is `5`, BELLHOP's built-in (`bellhopMod.f90:22`). These six are Cerveny knobs (`beam_type` `'C'` / `'R'`): set on any other beam type, one is not used, and the constructor says so. |
-| `component` | `'P'` | BELLHOP's built-in value (`bellhopMod.f90:24`). Reserved: only `'P'` (pressure) returns a field. `'V'`/`'H'` select particle velocity in the ray-centred routine (`influence.f90:120-130`), which a `Field` cannot carry, so they raise `UnsupportedFeatureError` on `beam_type='R'` and are ignored with a warning on every other beam type. |
+| `component` | `'P'` | BELLHOP's built-in value (`bellhopMod.f90:24`). Reserved: only `'P'` (pressure) returns a field. `'V'`/`'H'` make the ray-centred routine (`influence.f90:120-130`) write the vertical or horizontal component of the pressure gradient (Pa/m), assembled beam by beam from each ray's normal and tangential derivatives, which is not the radial or vertical particle velocity (m/s) of a `Field`'s `velocity_*` kinds. They raise `UnsupportedFeatureError` on `beam_type='R'` and are ignored with a warning on every other beam type; derive `v_r` and `v_z` from the pressure field with `Field.particle_velocity(env)`. |
 
 <!-- /generated -->
 
@@ -626,6 +631,44 @@ places, so pin the file you actually depend on: the fortran `.prt` is **not**
 byte-identical, because it carries a `CPU Time = …` stamp. The examples pass
 `backend='fortran'` for this reason, so their figures and printed numbers are
 the same on every run.
+
+**Particle velocity: take `v_r` from Bellhop, `v_z` from a mode or
+wavenumber model.** `Field.particle_velocity` differentiates the coherent
+field on the receiver grid, so on Bellhop the output grid itself limits the
+derivative: stencil the sensors at about λ/50
+(`Receiver.with_gradient_stencil`) and the derivation's own error stays
+small. The derivation's 0.5 dB target is measured against the local
+velocity scale, about `|p|/(ρc)`. Against the analytic Pekeris velocity at
+5 km (100 and 400 Hz), both components met it past Bellhop's own pressure
+error, but that error was itself 4 to 6 dB in complex terms: the radial
+velocity is as good as Bellhop's pressure, its level within 0.5 dB of the
+pressure's level error, and no better. The vertical velocity was 2.5 to
+4.5 dB off against the local velocity scale, and against its own size 4.7 to
+9 dB in level (9.6 to 10.3 dB in complex terms at 400 Hz), with hat
+(`beam_type='G'`) and Gaussian (`'B'`) beams alike, with 5000 beams, and for
+every spacing from λ/10 to λ/200. The field is smooth and the derivative
+converged; the error is in the beam sum's vertical structure. The beams
+interpolate the field across the ray fan: a hat beam is a piecewise-linear
+interpolation between neighbouring rays, and a Gaussian beam a smoothing
+whose width the ray spacing sets, not the physics (Jensen et al.,
+*Computational Ocean Acoustics*, §3.3.5.5). The field's structure across
+the rays, mostly vertical in near-horizontal propagation, is therefore an
+interpolant's, and its depth derivative inherits it; along a ray the phase
+comes from the travel time, so `v_r` inherits only the pressure's own error.
+`v_z`, the small part of the velocity in a waveguide, weighs that most. No
+knob removes it, and `particle_velocity` on a Bellhop field warns once, a
+`NumericsWarning` stating it (the record's `unreliable` depth axis,
+`BellhopSettings._derivative_limits`); take the vertical velocity from
+[Kraken](kraken.md), [Scooter](scooter.md) or [OASP](oases.md), whose `v_z`
+was within 0.2 dB of its own size. A `BROADBAND` field adds one limit the derivation
+does warn about: it is synthesised from the `.arr` delays, stored in single
+precision (`Bellhop/ArrMod.f90:54,64`), whose rounding is a phase error
+growing with range, so a centred spacing has a **floor**, about 1.6 cm at
+15 km and 5 cm at 50 km for the 0.5 dB target. Under it the warning names the
+spacing that meets the target at the farthest range, or `RunMode.COHERENT_TL`
+one frequency at a time, whose `.shd` field carries no such rounding.
+[Results §6c](../guide/results.md#6c-particle-velocity-vector-sensor-output-and-intensity)
+has the measured margins.
 
 Bellhop's measured agreement with closed forms and the published benchmarks, and its known limits there, are on the [validation page](validation.md).
 

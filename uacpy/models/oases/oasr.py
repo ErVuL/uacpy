@@ -177,7 +177,8 @@ def _reject_biot_reflection_type(reflection_type) -> None:
             f"reflection_type='P-Slow' — {_zero_reflection_reason('P-Slow')}. "
             f"Use reflection_type='P-P' (the default), 'transmission', "
             f"'P-SV transmission' or 'P-SV'",
-        )
+            code='reflection_type.biot_unsupported',
+            parameter='reflection_type')
 
 
 def _warn_zero_reflection(options, reflection_type) -> None:

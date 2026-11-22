@@ -28,6 +28,7 @@ from typing import (Callable, List, Mapping, NamedTuple, Optional, TextIO,
                     Tuple, Union)
 import numpy as np
 
+from uacpy.core.deck_limits import DECK_DEPTH_FMT, DECK_DEPTH_RESOLUTION
 from uacpy.core.absorption import (_BAND_ABSORPTION_CHECK_DEPTHS,
                                    _absorption_law, minimax_anchor_frequency)
 from uacpy.core.environment import BoundaryProperties, Environment
@@ -41,7 +42,7 @@ from uacpy.core.exceptions import (
 from uacpy.core._export import CarrierExport
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core._validate import (
-    equally_spaced, real_scalar_or_none, steps_are_uniform,
+    equally_spaced, real_scalar_or_none, rounded_up, steps_are_uniform,
 )
 from uacpy.io.input_checks import _collapsed_pair_index
 from uacpy.core.units import m_to_km
@@ -319,7 +320,7 @@ def _refuse_bottom_without_deck_spelling(bottom: BoundaryProperties) -> None:
             alternatives=['a geoacoustic half-space bottom',
                           'Scooter / Kraken / Bellhop, which take '
                           "'rigid'/'file' natively"],
-        )
+            code='bottom.no_deck_spelling', parameter='env')
 
 
 def refuse_boundaries_without_deck_spelling(env: Environment, *,
@@ -422,7 +423,7 @@ def _check_water_layer_thickness(ssp_rows) -> None:
             remediation="Separate the two SSP depths by more than 0.01 m, or "
                         "drop one of them — at 0.01 m apart they are the same "
                         "sample to every OASES deck.",
-        )
+            code='ssp.depths_merge', parameter='env')
 
 
 def _emit_water_layers(
@@ -563,7 +564,7 @@ def _check_roughness_sign(label: str, rg: float) -> float:
         f"eight, so the read would run into the record below and shift the rest "
         f"of the deck.",
         remediation="Pass an RMS roughness >= 0 m (0 is smooth).",
-    )
+        code='roughness.negative', parameter='env')
 
 
 def _surface_roughness(env: Environment) -> float:
@@ -875,7 +876,7 @@ def _make_roughness_tail(
                 remediation=("Use a roughness of at least 1e-4 m, or model a "
                              "smooth interface by not requesting a roughness "
                              "spectrum at all."),
-            )
+                code='roughness.below_resolution', parameter='env')
         # CL rides the SAME "%.4f" as RG, and its failure is worse than a
         # lost flag: INENVI reads 0.0 and then promotes it to an INFINITE
         # correlation length (oaseun31.f:111-113 `IF (CLEN(M).EQ.0.0) …
@@ -892,7 +893,8 @@ def _make_roughness_tail(
                 f"correlation length of 1e6 m (oaseun31.f:111-113) — the "
                 f"opposite of the request, with no error.",
                 remediation="Use a correlation length of at least 1e-4 m.",
-            )
+                code='correlation_length.below_resolution',
+                parameter='correlation_length')
         # A NEGATIVE CL selects INENVI's twelve-token VOLUME-scattering read
         # (oaseun31.f:77-79) from a record that carries nine. The
         # list-directed read runs on into the following record and the whole
@@ -907,7 +909,8 @@ def _make_roughness_tail(
                 f"nine-token record written here would be over-read and the "
                 f"rest of the deck consumed with it.",
                 remediation="Pass a positive correlation length.",
-            )
+                code='correlation_length.negative',
+                parameter='correlation_length')
         return f" {-abs(float(rg)):.4f} {float(cl):.4f} {float(m):.4f}"
 
     return _roughness_tail
@@ -961,8 +964,9 @@ def oases_frequency_sweep(
                 f"logarithmic (unoasr21.f:123-125), which needs every "
                 f"frequency strictly positive; the {argument} vector "
                 f"starts at {freq_min}. Raise the lower bound above 0 Hz, or "
-                f"drop 'C' for a linear sweep."
-            )
+                f"drop 'C' for a linear sweep.",
+                code='frequencies.log_sweep_not_positive',
+                parameter='frequencies')
         with np.errstate(divide='ignore', invalid='ignore'):
             ratios = freqs[1:] / freqs[:-1]
         target = (freq_max / freq_min) ** (1.0 / (n - 1))
@@ -975,7 +979,8 @@ def oases_frequency_sweep(
                 f"carry it.",
                 remediation=(
                     f"Pass np.geomspace({freq_min:g}, {freq_max:g}, {n}), "
-                    f"or drop 'C' for a linear sweep."))
+                    f"or drop 'C' for a linear sweep."),
+                code='frequencies.not_log_spaced', parameter='frequencies')
         return freq_min, freq_max, n
     if n > 1:
         target = (freq_max - freq_min) / (n - 1)
@@ -991,7 +996,8 @@ def oases_frequency_sweep(
                 remediation=(
                     f"Pass an equispaced vector, e.g. "
                     f"np.linspace({freq_min:g}, {freq_max:g}, {n}), or run "
-                    f"the bins one at a time."))
+                    f"the bins one at a time."),
+                code='frequencies.not_equispaced', parameter='frequencies')
     return freq_min, freq_max, n
 
 
@@ -1104,46 +1110,125 @@ def _check_receiver_depth_count(n_depths: int) -> None:
         remediation=(f"Decimate receiver.depths to at most "
                      f"{_OASES_MAX_RECEIVER_DEPTHS} entries, or split the "
                      f"array across several runs."),
-    )
+        code='receiver.too_many_depths', parameter='receiver')
 
 
-#: Decimals in every receiver-depth column these decks write, and the
-#: resolution that implies. OASES reads them list-directed, so no width is
-#: imposed; two decimals is what the manuals' worked decks carry.
-_OASES_RECEIVER_DEPTH_DECIMALS = 2
-_OASES_RECEIVER_DEPTH_RESOLUTION_M = 10.0 ** -_OASES_RECEIVER_DEPTH_DECIMALS
+#: The format of every receiver-depth column these decks write: the
+#: package's deck resolution, as on the Acoustics-Toolbox decks. OASES reads
+#: the columns list-directed (``oaseun31.f:1165``, ``:1186``), so any number
+#: of digits reaches it, and a depth is computed where it is labelled rather
+#: than on a coarser token (a 0.01 m token, half a centimetre off a lambda/50
+#: stencil's depths, cost 0.57 dB on a vertical velocity at 400 Hz).
+_OASES_RECEIVER_DEPTH_FMT = DECK_DEPTH_FMT
+
+#: INPRCV, which reads the OASN and OASS array records, computes two element
+#: depths no more than this far apart (m, in single precision) as one depth:
+#: ``ABS(DEP(J)-DEP(I)).LE.1E-6`` sets ``IDEP(I)=IDEP(J)``
+#: (oasnun22.f:67-68), and the covariance takes each element's field from
+#: ``IDEP`` (oasnun22.f:1130). INREC, which reads the OAST, OASP and OASSP
+#: receiver block, has no such test (oaseun31.f:1186).
+_INPRCV_DEPTH_MERGE = float(np.float32(1e-6))
 
 
-def _check_receiver_depth_tokens(depths, tokens, *, what: str) -> None:
-    """Raise when two receiver depths write the same 0.01 m token.
+def _oases_receiver_depth(token: str) -> float:
+    """The depth (m) OASES holds for a written ``token``: INREC's ``RDC``
+    and INPRCV's ``DEP`` are default, single-precision REALs
+    (``comnrd.f:13``, ``recarr.f:1``)."""
+    return float(np.float32(float(token)))
+
+
+def _oases_rebuilt_depths(low: str, high: str, n: int) -> np.ndarray:
+    """The ``n`` depths (m) INREC computes from a compact record's end
+    tokens ``low`` and ``high``, in single precision as it does:
+    ``RDSTEP=(RDLOW-RD)/FLOAT(IR-1)`` and ``(JJ-1)*RDSTEP+RD``
+    (oaseun31.f:1168, :1178). The zero tilt uacpy writes leaves them
+    unchanged (:1179)."""
+    rd, rdlow = (np.float32(float(t)) for t in (low, high))
+    step = np.float32((rdlow - rd) / np.float32(n - 1))
+    return (np.arange(n, dtype=np.float32) * step + rd).astype(float)
+
+
+def _depth_separation(deepest: float, *, merge: float = 0.0,
+                      rebuilt: bool = False) -> float:
+    """A spacing (m) every pair of receiver depths near ``deepest`` m keeps
+    apart through the deck and OASES's single precision, rounded up for
+    printing: the remedy each refusal below names.
+
+    Each written token is within half the column resolution of its depth
+    (one resolution for a pair), and each value OASES holds within half a
+    single-precision step of its token (one step for a pair). A compact
+    axis's rebuilt interior adds two steps of its own (the product and the
+    sum of ``(JJ-1)*RDSTEP+RD``) and RDSTEP carries the ends' rounding,
+    so ``rebuilt`` allows four. The step is taken at twice the depth, the
+    most it reaches when the deeper depth is moved down across a power of
+    two. INPRCV must further find the two held values more than ``merge``
+    apart."""
+    step = float(np.spacing(np.float32(2.0 * deepest)))
+    need = DECK_DEPTH_RESOLUTION + merge + (4.0 if rebuilt else 1.0) * step
+    return rounded_up(need, 2)
+
+
+def _receiver_depth_tokens(depths, *, what: str,
+                           merge: float = 0.0) -> List[str]:
+    """The tokens an explicit receiver-depth list is written as, refused
+    when two depths reach OASES as one.
 
     ``Receiver.depths`` need only be ``DECK_DEPTH_RESOLUTION`` = 1e-6 m
-    apart (core/receiver.py), so an array spaced under a centimetre reaches
-    OASES as one repeated depth: INREC reads the explicit list with a single
-    ``READ(1,*) (RDC(JJ),jj=1,ir)`` and applies no duplicate test
-    (oaseun31.f:1186), and INPRCV's array records are read the same way
-    (oasnun22.f:36). OASES then evaluates the field at one depth several
-    times over while ``read_oasp_trf`` / ``read_oasn_*`` hand the caller back
-    the distinct depths it asked for, so the axis and the field stop
-    describing the same array.
+    apart (core/receiver.py), and a pair can still meet in the file: on one
+    token of the 1e-6 m column, or, at more than about 8 m, on one value of
+    the single precision OASES holds a depth in
+    (:func:`_oases_receiver_depth`). INREC reads the explicit list with a
+    single ``READ(1,*) (RDC(JJ),jj=1,ir)`` and applies no duplicate test
+    (oaseun31.f:1186); INPRCV's array records are read the same way
+    (oasnun22.f:36) and then merged within ``merge``
+    (:data:`_INPRCV_DEPTH_MERGE`, which its callers pass). OASES then
+    evaluates the field at one depth several times over while
+    ``read_oasp_trf`` / ``read_oasn_*`` hand the caller back the distinct
+    depths it asked for, so the axis and the field stop describing the
+    same array.
 
-    The test is on the WRITTEN tokens rather than on the carrier's floats,
-    for the reason ``oalib_writer.write_receiver_ranges`` gives for the AT
-    decks: OASES reads the file, not the array.
+    The tokens are formed here, at the one format the decks write, and the
+    test is on the values OASES holds for them rather than on the
+    carrier's floats, for the reason ``oalib_writer.write_receiver_ranges``
+    gives for the AT decks: OASES reads the file, not the array.
     """
-    bad = _collapsed_pair_index(tokens)
+    tokens = [f"{z:{_OASES_RECEIVER_DEPTH_FMT}}" for z in depths]
+    held = np.array([_oases_receiver_depth(t) for t in tokens])
+    bad = (_collapsed_pair_index(held, min_step=np.nextafter(merge, np.inf))
+           if merge > 0.0 else _collapsed_pair_index(held))
     if bad is None:
-        return
+        return tokens
+    reader = (f"INPRCV computes element depths no more than {merge:.2g} m "
+              f"apart as one (oasnun22.f:67-68)" if merge > 0.0 else
+              "INREC reads the depth list with no duplicate test "
+              "(oaseun31.f:1186)")
     raise ConfigurationError(
-        f"{what} {float(depths[bad]):g} m and {float(depths[bad + 1]):g} m "
-        f"both write as {tokens[bad]} m at the deck's "
-        f"{_OASES_RECEIVER_DEPTH_RESOLUTION_M:g} m resolution. OASES reads "
-        f"the depth list with no duplicate test (oaseun31.f:1186), so it "
+        f"{what} {float(depths[bad]):.12g} m and "
+        f"{float(depths[bad + 1]):.12g} m reach OASES as one depth: "
+        f"{_held_as(tokens, held, bad, merge=merge)}, and {reader}, so it "
         f"would compute one depth twice while uacpy's readers return the two "
         f"distinct depths that were asked for.",
         remediation=(f"Separate the receiver depths by more than "
-                     f"{_OASES_RECEIVER_DEPTH_RESOLUTION_M:g} m."),
-    )
+                     f"{_depth_separation(held[bad + 1], merge=merge):g} m "
+                     f"there."),
+        code='receiver.depths_merge', parameter='receiver')
+
+
+def _held_as(tokens, held, i: int, *, merge: float = 0.0) -> str:
+    """How depths ``i`` and ``i + 1`` reach OASES: on one written token, on
+    one single-precision value, or (INPRCV, ``merge`` > 0) on two values no
+    more than ``merge`` apart."""
+    low, high = tokens[i], tokens[i + 1]
+    if low == high:
+        return (f"both write as {low} m at the deck's "
+                f"{DECK_DEPTH_RESOLUTION:g} m resolution")
+    where = "recarr.f:1" if merge > 0.0 else "comnrd.f:13"
+    if held[i] == held[i + 1]:
+        return (f"they write as {low} m and {high} m, which OASES holds as "
+                f"one single-precision value, {held[i]:.9g} m ({where})")
+    return (f"they write as {low} m and {high} m, which OASES holds in "
+            f"single precision as {held[i]:.9g} m and {held[i + 1]:.9g} m "
+            f"({where})")
 
 
 #: NWSC NWSD NWSE, the surface-noise block's (Block VII) continuous / discrete /
@@ -1292,7 +1377,7 @@ def _check_noise_wavenumber_total(nw) -> None:
                          f"{int(_OASES_MAX_WAVENUMBERS / 2.25)} so the "
                          f"2.25x band total stays within NP, or leave it "
                          f"unset for each noise block's default counts."),
-        )
+            code='wavenumbers.above_bound', parameter='n_wavenumbers')
 
 
 def _emit_receiver_array(
@@ -1336,14 +1421,14 @@ def _receiver_array_records(receiver: Receiver, *, receiver_types=None,
                             writer: str = 'write_oases_input'):
     """The depth tokens, ``ITYP`` and ``GAIN`` columns of
     :func:`_emit_receiver_array`'s records, one entry per element, refused
-    when the array overruns NRD, two depths write one token, or the types or
-    gains do not fit the array (see :func:`_emit_receiver_array`)."""
+    when the array overruns NRD, two depths reach INPRCV as one
+    (:func:`_receiver_depth_tokens`), or the types or gains do not fit the
+    array (see :func:`_emit_receiver_array`)."""
     depths = np.atleast_1d(np.asarray(receiver.depths, dtype=float))
     n = len(depths)
     _check_receiver_depth_count(n)
-    depth_tokens = [f"{z:.2f}" for z in depths]
-    _check_receiver_depth_tokens(depths, depth_tokens,
-                                 what=f"{writer}: receiver depths")
+    depth_tokens = _receiver_depth_tokens(
+        depths, what=f"{writer}: receiver depths", merge=_INPRCV_DEPTH_MERGE)
 
     if receiver_types is None:
         types = [1] * n
@@ -1355,23 +1440,23 @@ def _receiver_array_records(receiver: Receiver, *, receiver_types=None,
             raise ConfigurationError(
                 f"{writer}: receiver_types has {len(types)} entries but the "
                 f"array has {n} elements; pass one per element or a single "
-                f"value for all."
-            )
+                f"value for all.",
+                code='receiver_types.wrong_count', parameter='receiver_types')
     unknown = sorted({t for t in types if t not in (1, 2, 3, 4)})
     if unknown:
         raise ConfigurationError(
             f"{writer}: receiver_types {unknown} are not OASES receiver "
             f"types; valid are 1 (hydrophone), 2 (x-geophone), "
-            f"3 (y-geophone), 4 (z-geophone) — oasnun22.f:18."
-        )
+            f"3 (y-geophone), 4 (z-geophone) — oasnun22.f:18.",
+            code='receiver_types.unknown', parameter='receiver_types')
     if len(set(types)) > 1:
         raise ConfigurationError(
             f"{writer}: receiver_types mixes {sorted(set(types))}, but the "
             f"array must be all one type — the receiver type selects the "
             f"field parameter (oasnun22.f:97-118) and a mixed array trips "
             f"'INTEGRATION ONLY ALLOWED FOR ONE FIELD PARAMETER' "
-            f"(unoass21.f:165-169), which stops the binary with no output."
-        )
+            f"(unoass21.f:165-169), which stops the binary with no output.",
+            code='receiver_types.mixed', parameter='receiver_types')
 
     if receiver_gains_dB is None:
         gains = [0.0] * n
@@ -1383,8 +1468,9 @@ def _receiver_array_records(receiver: Receiver, *, receiver_types=None,
             raise ConfigurationError(
                 f"{writer}: receiver_gains_dB has {len(gains)} entries but the "
                 f"array has {n} elements; pass one per element or a single "
-                f"value for all."
-            )
+                f"value for all.",
+                code='receiver_gains.wrong_count',
+                parameter='receiver_gains_dB')
     return depth_tokens, types, gains
 
 
@@ -1440,7 +1526,9 @@ def refuse_unusable_integration_window(who: str, window, n_wavenumbers):
         f"OASES would clamp anything else without a word "
         f"(unoast31.f:436-437).",
         remediation="Pass sample numbers inside the wavenumber count, or "
-                    "None for the whole window.")
+                    "None for the whole window.",
+        code='integration_window.out_of_bounds',
+        parameter='integration_window')
 
 
 #: Keys a ``discrete_sources`` entry may carry — the four fields NOIPAR reads
@@ -1480,7 +1568,7 @@ def _check_oasn_noise_level(name: str, level, *, dead_band: float = 0.0,
         f"(oasnun22.f:383-385) rather than a level in dB; it stops with "
         f"'>>>> ERROR: NO FILE NO. …' because this writer emits no such file.",
         remediation="Pass a non-negative level in dB (0 disables the source).",
-    )
+        code='noise_level.negative', parameter=name.partition('[')[0])
 
 
 def _check_oasn_discrete_sources(discrete_sources, *,
@@ -1502,7 +1590,7 @@ def _check_oasn_discrete_sources(discrete_sources, *,
             remediation=f"Pass at most "
                         f"{_OASES_MAX_DISCRETE_NOISE_SOURCES} discrete "
                         f"sources, or run the field in batches.",
-        )
+            code='discrete_sources.too_many', parameter='discrete_sources')
     for i, ds in enumerate(discrete_sources):
         unknown = sorted(set(ds) - _OASN_DISCRETE_SOURCE_KEYS)
         if unknown:
@@ -1512,7 +1600,8 @@ def _check_oasn_discrete_sources(discrete_sources, *,
                 f"ZDN, XDN, YDN, DNLEVDB (oasnun22.f:380).",
                 remediation=f"Drop them; the accepted keys are "
                             f"{sorted(_OASN_DISCRETE_SOURCE_KEYS)}.",
-            )
+                code='discrete_sources.unknown_key',
+                parameter='discrete_sources')
         missing = [key for key in _OASN_DISCRETE_SOURCE_REQUIRED_KEYS
                    if key not in ds]
         if missing:
@@ -1524,17 +1613,20 @@ def _check_oasn_discrete_sources(discrete_sources, *,
                             f"'level_dB' (dB); 'y' (m) is 0 when left out, "
                             f"e.g. {{'depth': 40.0, 'x': 3000.0, "
                             f"'level_dB': 100.0}}.",
-            )
+                code='discrete_sources.missing_key',
+                parameter='discrete_sources')
         _check_oasn_noise_level(f"discrete_sources[{i}]['level_dB']",
                                 ds['level_dB'], who=who)
 
 
 def _check_oasn_replica_counts(counts, *, who: str = 'write_oasn_input',
-                               label: str = '{axis} count {n}') -> None:
+                               label: str = '{axis} count {n}',
+                               parameter: str = 'replica') -> None:
     """Raise when a replica-grid axis count (``counts``: axis -> count, in
     z, x, y order; ``None`` is a count left to the default) passes OASN's
     compiled bound NSMAX; ``label`` spells each offending axis as ``who``
-    names it."""
+    names it, and ``parameter`` (formatted with the first such axis) names
+    the argument the refusal carries."""
     over = {axis: int(n) for axis, n in counts.items()
             if n is not None and int(n) > _OASES_MAX_REPLICA_POINTS}
     if over:
@@ -1549,7 +1641,8 @@ def _check_oasn_replica_counts(counts, *, who: str = 'write_oasn_input',
             remediation="Coarsen the replica grid to at most "
                         f"{_OASES_MAX_REPLICA_POINTS} points per "
                         f"axis.",
-        )
+            code='replica_grid.too_many_points',
+            parameter=parameter.format(axis=next(iter(over))))
 
 
 #: Option letters each ``GETOPT`` actually tests. Extracted from the
@@ -1659,7 +1752,8 @@ def _refuse_range_dependent(writer: str, env: Environment) -> None:
             remediation="Build a range-independent Environment (a scalar "
                         "bathymetry, one profile, one seabed column), or run "
                         "an OASES model, which collapses the environment "
-                        "before writing and reports how (collapse=).")
+                        "before writing and reports how (collapse=).",
+            code='environment.range_dependent', parameter='env')
 
 
 def _check_options(writer: str, options: str) -> None:
@@ -1679,7 +1773,8 @@ def _check_options(writer: str, options: str) -> None:
             f"'UNKNOWN OPTION' diagnostic.",
             remediation="Drop options, or remove the spaces between letters "
                         "(the record is 40 single characters, so whitespace "
-                        "in it is insignificant).")
+                        "in it is insignificant).",
+            code='options.too_long', parameter='options')
     _reject_unwritten_option_blocks(writer, options)
     grammar = _OASES_PROGRAMS[writer]
     unknown = sorted(oases_option_letters(options) - grammar.letters)
@@ -1689,7 +1784,7 @@ def _check_options(writer: str, options: str) -> None:
             f"— GETOPT ({grammar.getopt}) recognises only "
             f"{''.join(sorted(grammar.letters))}. {grammar.unknown_letter}.",
             remediation=f"Drop the letter(s) from options=.{grammar.note}",
-        )
+            code='options.unknown_letter', parameter='options')
 
 
 #: Option letters whose GETOPT flag makes the program read input none of these
@@ -1780,7 +1875,7 @@ def _reject_unwritten_option_blocks(writer: str, options: str) -> None:
         alternatives=[repr(''.join(c for c in str(options)
                                    if c not in used).strip())],
         alternatives_label='option strings',
-    )
+        code='options.unwritten_block', parameter='options')
 
 
 def _check_frequency_contours(writer: str, options: str, letter: str,
@@ -1800,7 +1895,7 @@ def _check_frequency_contours(writer: str, options: str, letter: str,
         f"The binary would stop with '*** CONTOURS REQUIRE NRFR>1 … ***'.",
         remediation=f"Give the Source a frequency array, or drop {letter!r} "
                     f"from options=.",
-    )
+        code='options.contours_need_band', parameter='options')
 
 
 def _reject_log_marched_frequencies(options: str, nfreq: int) -> None:
@@ -1826,7 +1921,7 @@ def _reject_log_marched_frequencies(options: str, nfreq: int) -> None:
         f"a log ladder can print the same label and the reader falls back "
         f"to the deck's linear grid — a mislabeled frequency axis.",
         remediation="Drop 'o' from options=, or run one frequency per deck.",
-    )
+        code='options.log_frequency_labels', parameter='options')
 
 
 # OAST Block VIII trailing pair. XAXIS is the plot axis length in cm, consumed
@@ -1906,7 +2001,7 @@ def _check_ssp_layer_count(
             f"`parameter (NLA = {_OASES_MAX_LAYERS})`), leaving no room for "
             f"the water column.",
             remediation="Merge sediment layers so the seabed stack fits.",
-        )
+            code='seabed.too_many_layers', parameter='env')
 
     n_rows = len(ssp_data)
     if n_rows <= max_rows:
@@ -1970,7 +2065,7 @@ def _refuse_surface_without_deck_spelling(surface) -> None:
           else 'Bellhop or Kraken, which read a tabulated top reflection '
                'coefficient')],
         alternatives_label='surfaces',
-    )
+        code='surface.no_deck_spelling', parameter='env')
 
 
 def _upper_halfspace_sound_speed(env: Environment) -> float:
@@ -2053,8 +2148,9 @@ def _receiver_block_lines(
     z_min = float(depths.min())
     z_max = float(depths.max())
 
+    fmt = _OASES_RECEIVER_DEPTH_FMT
     if n <= 1:
-        return [f"{z_min:.2f} {z_max:.2f} {n}{trailing}"]
+        return [f"{z_min:{fmt}} {z_max:{fmt}} {n}{trailing}"]
 
     # The compact (z_min, z_max, n) form makes OASES build its own equidistant
     # grid, discarding the requested depths, so it may only be used for an axis
@@ -2064,29 +2160,46 @@ def _receiver_block_lines(
     # it measures against the ideal uniform grid, so a deviation cannot
     # accumulate with the receiver count the way a per-interval comparison does.
     if equally_spaced(depths):
-        # Only the endpoints reach OASES here — it rebuilds the interior from
-        # RDSTEP=(RDLOW-RD)/(IR-1) (oaseun31.f:1167-1168) — so this form
-        # survives interior spacings finer than the depth column resolves,
-        # and it is the SPAN that has to be distinguishable: two endpoints on
-        # one token give RDSTEP = 0 and put all n receivers at one depth.
-        if f"{z_min:.2f}" == f"{z_max:.2f}":
+        # Only the ends reach the file in this form, and INREC rebuilds the
+        # interior from them in single precision
+        # (:func:`_oases_rebuilt_depths`), so it is the rebuilt axis that has
+        # to stay distinct: two ends OASES holds as one depth give RDSTEP = 0
+        # and put all n receivers at it, and an interior step under about one
+        # single-precision step puts neighbours on one value.
+        low, high = (f"{z:{fmt}}" for z in (z_min, z_max))
+        rebuilt = _oases_rebuilt_depths(low, high, n)
+        bad = _collapsed_pair_index(rebuilt)
+        if bad is not None:
+            ends = _oases_rebuilt_depths(low, high, 2)
+            if ends[0] == ends[1]:
+                why = (f"whose ends reach OASES as one depth: "
+                       f"{_held_as([low, high], ends, 0)}. OASES builds the "
+                       f"array from the two ends, RDSTEP=(RDLOW-RD)/(IR-1) "
+                       f"(oaseun31.f:1167-1168), so it would place every "
+                       f"receiver at that one depth")
+            else:
+                why = (f"of which receivers {bad + 1} and {bad + 2}, "
+                       f"{float(depths[bad]):.12g} m and "
+                       f"{float(depths[bad + 1]):.12g} m, reach OASES as one "
+                       f"depth, {rebuilt[bad]:.9g} m: the deck sends only the "
+                       f"ends, {low} m and {high} m, and INREC rebuilds the "
+                       f"interior in single precision, (JJ-1)*RDSTEP+RD with "
+                       f"RDSTEP=(RDLOW-RD)/FLOAT(IR-1) (oaseun31.f:1168, "
+                       f":1178), so it would compute one depth twice")
+            apart = _depth_separation(rebuilt[-1], rebuilt=True)
             raise ConfigurationError(
-                f"the {n} receiver depths span {z_min:g} m to {z_max:g} m, "
-                f"which both write as {z_min:.2f} m at the deck's "
-                f"{_OASES_RECEIVER_DEPTH_RESOLUTION_M:g} m resolution. OASES "
-                f"builds the array from the two endpoints, "
-                f"RDSTEP=(RDLOW-RD)/(IR-1) (oaseun31.f:1167-1168), so it "
-                f"would place every receiver at that one depth while uacpy's "
-                f"readers return the {n} distinct depths that were asked for.",
-                remediation=(f"Span the receiver depths by more than "
-                             f"{_OASES_RECEIVER_DEPTH_RESOLUTION_M:g} m."),
-            )
-        return [f"{z_min:.2f} {z_max:.2f} {n}{trailing}"]
+                f"the {n} equally spaced receiver depths span "
+                f"{z_min:.12g} m to {z_max:.12g} m, {why}, while uacpy's "
+                f"readers return the {n} distinct depths that were asked "
+                f"for.",
+                remediation=(f"Space the receiver depths more than "
+                             f"{apart:g} m apart."),
+                code='receiver.depths_merge', parameter='receiver')
+        return [f"{low} {high} {n}{trailing}"]
 
     # Non-uniform: emit NR = -n, then individual depths on the next line.
-    tokens = [f"{d:.2f}" for d in depths]
-    _check_receiver_depth_tokens(depths, tokens, what="receiver depths")
-    header = f"{z_min:.2f} {z_max:.2f} {-n}{trailing}"
+    tokens = _receiver_depth_tokens(depths, what="receiver depths")
+    header = f"{z_min:{fmt}} {z_max:{fmt}} {-n}{trailing}"
     return [header, ' '.join(tokens)]
 
 
@@ -2149,7 +2262,7 @@ def _resolve_source_record(
                 "summed coherently. No steering (THETA) or LTYP shading",
             ],
             alternatives_label='option strings or sources',
-        )
+            code='options.source_array', parameter='options')
     dip_on = _OASES_DIP_SOURCE_CHAR in opt_chars
     if dip_angle_deg is not None and not dip_on:
         raise ConfigurationError(
@@ -2158,7 +2271,7 @@ def _resolve_source_record(
             f"source record solely under dip_sou (oaseun31.f:1089, :1114).",
             remediation=f"Add {_OASES_DIP_SOURCE_CHAR!r} to options=, or drop "
                         f"dip_angle_deg.",
-        )
+            code='dip_angle.without_dip_source', parameter='dip_angle_deg')
     if not dip_on:
         return {}
     return {'dip_angle_deg': 0.0 if dip_angle_deg is None else float(dip_angle_deg)}
@@ -2189,7 +2302,8 @@ def _check_n_wavenumbers(writer: str, n_wavenumbers, *, power_of_two: bool):
             f"{writer}: n_wavenumbers={nw} is not a wavenumber count; pin a "
             f"whole number >= 1.",
             remediation="Pass n_wavenumbers=None for OASES' automatic "
-                        "sampling.")
+                        "sampling.",
+            code='wavenumbers.not_a_count', parameter='n_wavenumbers')
     if nw > _OASES_MAX_WAVENUMBERS:
         raise ConfigurationError(
             f"{writer}: n_wavenumbers={nw} exceeds OASES' wavenumber array bound "
@@ -2199,7 +2313,7 @@ def _check_n_wavenumbers(writer: str, n_wavenumbers, *, power_of_two: bool):
             f"grid than requested.",
             remediation=(f"Pass n_wavenumbers <= {_OASES_MAX_WAVENUMBERS}, or "
                          f"None for OASES' automatic sampling."),
-        )
+            code='wavenumbers.above_bound', parameter='n_wavenumbers')
     if power_of_two:
         refuse_non_power_of_two_wavenumbers(writer, nw)
     return n_wavenumbers
@@ -2219,7 +2333,8 @@ def refuse_non_power_of_two_wavenumbers(who: str, n_wavenumbers) -> None:
             f"deck's count (unoast31.f:441-442) before rounding the grid up "
             f"to {up} (:447-458), so it would integrate only the first {nw} "
             f"of {up} wavenumbers and stop short of c_low.",
-            remediation=f"Pass n_wavenumbers={up} or {up // 2}.")
+            remediation=f"Pass n_wavenumbers={up} or {up // 2}.",
+            code='wavenumbers.not_power_of_two', parameter='n_wavenumbers')
 
 
 def refuse_unusable_correlation_length(who: str, correlation_length) -> None:
@@ -2249,7 +2364,8 @@ def refuse_unusable_correlation_length(who: str, correlation_length) -> None:
             alternatives=["interface roughness scattering "
                           "(correlation_length > 0)"],
             alternatives_label='configurations',
-        )
+            code='correlation_length.volume_scattering',
+            parameter='correlation_length')
     if value is None or not np.isfinite(value) or value == 0.0:
         raise ConfigurationError(
             f"{who}(correlation_length={correlation_length!r}) must be a "
@@ -2257,7 +2373,9 @@ def refuse_unusable_correlation_length(who: str, correlation_length) -> None:
             f"and hands it to PV (unoassp30.f:606-614), so zero is a "
             f"degenerate roughness power spectrum and a non-finite value "
             f"would reach the deck as nan or inf.",
-            remediation="Pass correlation_length > 0 (metres).")
+            remediation="Pass correlation_length > 0 (metres).",
+            code='correlation_length.not_positive',
+            parameter='correlation_length')
 
 
 def _refuse_oast_pade(n_wavenumbers) -> None:
@@ -2281,7 +2399,7 @@ def _refuse_oast_pade(n_wavenumbers) -> None:
                       'n_wavenumbers=<n> > 0 (a pinned count, written as a power '
                       'of two)'],
         alternatives_label='settings',
-    )
+        code='wavenumbers.pade_order', parameter='n_wavenumbers')
 
 
 def _single_source_depth(writer: str, source: Source) -> float:
@@ -2300,7 +2418,7 @@ def _single_source_depth(writer: str, source: Source) -> float:
             f"Block-V source record holds one SD (oaseun31.f:1089-1119).",
             remediation="Pass a single-depth Source, or write one deck per "
                         "source depth.",
-        )
+            code='source.multiple_depths', parameter='source')
     return float(depths[0])
 
 
@@ -2359,8 +2477,9 @@ def _check_n_time_samples(writer: str, n_time) -> None:
     (unoasp22.f:222-234, unoassp30.f:190-202, oases/src/compar.f:37-38). The
     round-up is announced on stdout only, and the clamp not at all, while
     ``DLFREQ = 1/(DT*NX)`` (unoasp22.f:237) moves with it — so either would
-    silently relabel every bin of the ``.trf``; both are refused, as
-    ``OASP`` / ``OASSP`` refuse them.
+    silently relabel every bin of the ``.trf``; both are refused, and
+    ``OASP`` / ``OASSP`` refuse both before the deck is written
+    (:func:`~uacpy.models.oases._sampling.check_power_of_two_time_samples`).
     """
     if n_time is None:
         return
@@ -2374,7 +2493,7 @@ def _check_n_time_samples(writer: str, n_time) -> None:
             f"take.",
             remediation="Pass a positive power of two (NT = 2^M, oasp.tex "
                         "Block VIII).",
-        )
+            code='time_samples.not_positive', parameter='n_time_samples')
     if nt > _OASES_MAX_TIME_SAMPLES:
         raise ConfigurationError(
             f"{writer}: n_time_samples={nt} exceeds OASES' transform bound "
@@ -2385,7 +2504,7 @@ def _check_n_time_samples(writer: str, n_time) -> None:
             f"{nt} implies.",
             remediation=(f"Pass n_time_samples <= {_OASES_MAX_TIME_SAMPLES}, "
                          f"or lengthen time_step to cover the same duration."),
-        )
+            code='time_samples.above_bound', parameter='n_time_samples')
     if nt & (nt - 1):
         rounded = 1 << (nt - 1).bit_length()
         raise ConfigurationError(
@@ -2394,7 +2513,7 @@ def _check_n_time_samples(writer: str, n_time) -> None:
             f"{rounded} (unoasp22.f:222-232), so the .trf bin spacing "
             f"DLFREQ = 1/(DT*{rounded}) would not be the one {nt} implies.",
             remediation=f"Pass n_time_samples={rounded} or {rounded // 2}.",
-        )
+            code='time_samples.not_power_of_two', parameter='n_time_samples')
 
 
 def check_oast_deck_inputs(options: str, receiver: Receiver, *,
@@ -2900,7 +3019,9 @@ def refuse_unintegrable_spectral_exponent(who: str,
         f"reaches amod(m)=fac(3+…) at oaseun31.f:99).",
         remediation=f"Pass spectral_exponent > {MIN_SPECTRAL_EXPONENT:g}; "
                     f"OASES' own Goff-Jordan exponent is "
-                    f"{OASSP_SPECTRAL_EXPONENT:g} (oaseun31.f:103-104).")
+                    f"{OASSP_SPECTRAL_EXPONENT:g} (oaseun31.f:103-104).",
+        code='spectral_exponent.not_integrable',
+        parameter='spectral_exponent')
 
 
 def _oasn_discrete_sources_farthest_first(discrete_sources) -> list:
@@ -3106,7 +3227,7 @@ def check_oasn_deck_inputs(options: str, env: Environment,
                          "or deep noise instead (surface_noise_level_dB, "
                          "discrete_sources, deep_noise_level_dB, on OASN "
                          "and OasnNoise alike)."),
-        )
+            code='surface_noise.needs_vacuum_or_air', parameter='env')
 
     # Written without the noise block's letter, Block VI would be consumed by
     # whatever READ comes next — the replica grid under 'R' — and every
@@ -3126,7 +3247,7 @@ def check_oasn_deck_inputs(options: str, env: Environment,
                 f"'N', 'n' or 'T' (unoasn22.f:173-174); options={options!r} "
                 f"carries none of them.",
                 remediation="Add 'N' to options=, or drop noise=.",
-            )
+                code='noise.without_noise_option', parameter='noise')
     elif (abs(surface_noise_level_dB) >= _OASN_DEAD_BAND_AS_READ
           or deep_noise_level_dB >= _OASN_DEAD_BAND_AS_READ):
         # The gates of Blocks VII and VIII (_write_oasn_noise_blocks).
@@ -3544,7 +3665,8 @@ def _check_oasp_range_arrays(writer: str, options: str, n_ranges: int,
             f"integration holds at most {_OASP_MAX_RANGES} (oasiun23.f:503 "
             f"NPLOTS*MBMAXI <= NPHALF, oases/src/compar.f:45).",
             remediation=("Decimate receiver.ranges, or split the range span "
-                         "across several runs."))
+                         "across several runs."),
+            code='receiver.too_many_ranges', parameter='receiver')
     total = n_out * n_depths * n_ranges
     if total > _OASP_MAX_RANGE_DEPTH_OUTPUTS:
         raise ConfigurationError(
@@ -3554,7 +3676,8 @@ def _check_oasp_range_arrays(writer: str, options: str, n_ranges: int,
             f"{_OASP_MAX_RANGE_DEPTH_OUTPUTS} (oasiun23.f:507 "
             f"NOUT*IR*NPLOTS <= NP3, oases/src/compar.f:41).",
             remediation=("Use fewer receiver depths or ranges per run, or "
-                         "one output letter."))
+                         "one output letter."),
+            code='receiver.too_many_outputs', parameter='receiver')
 
 
 def _oasp_range_axis(writer: str, receiver: Receiver,
@@ -3582,7 +3705,8 @@ def _oasp_range_axis(writer: str, receiver: Receiver,
         if not (np.isfinite(step) and step > 0.0):
             raise ConfigurationError(
                 f"{writer}: range_step must be a positive finite step (m); "
-                f"got {range_step!r}.")
+                f"got {range_step!r}.",
+                code='range_step.not_positive', parameter='range_step')
         span = r_max_m - r_min_m
         n_steps = int(round(span / step))
         if not np.isclose(n_steps * step, span, rtol=1e-6, atol=1e-6):
@@ -3593,7 +3717,8 @@ def _oasp_range_axis(writer: str, receiver: Receiver,
                 f"{r_max_m:g} m.",
                 remediation="Pass a range_step that divides the span, or "
                             "give the Receiver the ranges themselves "
-                            "(np.linspace) and leave range_step=None.")
+                            "(np.linspace) and leave range_step=None.",
+                code='range_step.does_not_tile', parameter='range_step')
         return r1_km, float(m_to_km(step)), n_steps + 1
 
     n_ranges = len(ranges)
@@ -3609,7 +3734,7 @@ def _oasp_range_axis(writer: str, receiver: Receiver,
                 "Pass uniformly spaced ranges (np.linspace), or run "
                 "on a uniform grid and interpolate the Field "
                 "afterwards."),
-        )
+            code='receiver.ranges_not_uniform', parameter='receiver')
     return r1_km, float(m_to_km((r_max_m - r_min_m) / (n_ranges - 1))), n_ranges
 
 
@@ -3942,7 +4067,8 @@ range_step
             f"write_oassp_input: realization must be >= 0; it is written as "
             f"Block VII's fourth token and OASSP forms ISEED = -123 - "
             f"realization from it (unoassp30.f:170, :535), so a negative "
-            f"value walks the seed towards 0. Got {realization}.")
+            f"value walks the seed towards 0. Got {realization}.",
+            code='realization.negative', parameter='realization')
     _check_n_wavenumbers('write_oassp_input', n_wavenumbers, power_of_two=False)
     integration_window = refuse_unusable_integration_window(
         'write_oassp_input', integration_window, n_wavenumbers)
@@ -3988,7 +4114,7 @@ range_step
             remediation=("The roughness spectrum can only be attached to a "
                          "bottom layer record; a water interface has no RG "
                          "column INENVI would re-read as CL and M."),
-        )
+            code='interface.not_bottom', parameter='interface')
 
     env_rgs = bottom_interface_roughness(env)
     if rms_roughness is None:
@@ -4007,7 +4133,7 @@ range_step
             remediation=("Set the roughness on the environment "
                          "(BoundaryProperties(roughness=…) or the sediment "
                          "layer), or pass rms_roughness=."),
-        )
+            code='interface.smooth', parameter='interface')
 
     _write_oasp_family_deck(
         filepath, env, source, receiver, options,
@@ -4059,8 +4185,8 @@ def check_oasr_reflection_type(reflection_type, *, refused=()) -> None:
         taken = [name for name in REFL_TYPE_TO_OPTION if name not in refused]
         raise ConfigurationError(
             f"OASR: reflection_type must be one of {taken}, "
-            f"got {reflection_type!r}."
-        )
+            f"got {reflection_type!r}.",
+            code='choice.unknown', parameter='reflection_type')
 
 
 def check_oasr_angle_type(angle_type) -> None:
@@ -4070,7 +4196,8 @@ def check_oasr_angle_type(angle_type) -> None:
     if angle_type not in ('grazing', 'incidence'):
         raise ConfigurationError(
             f"OASR: angle_type must be 'grazing' or 'incidence', got "
-            f"{angle_type!r}.")
+            f"{angle_type!r}.",
+            code='choice.unknown', parameter='angle_type')
 
 
 def _oasr_angle_axis(angles_deg, angle_type, angle_min_deg, angle_max_deg,
@@ -4099,7 +4226,7 @@ def _oasr_angle_axis(angles_deg, angle_type, angle_min_deg, angle_max_deg,
                         "Pass uniformly spaced angles (np.linspace), or run "
                         "on a uniform grid and interpolate the "
                         "ReflectionCoefficient afterwards."),
-                )
+                    code='angles.not_uniform', parameter='angles_deg')
         if angle_type == 'incidence':
             angles_arr = 90.0 - angles_arr
         return (float(angles_arr.min()), float(angles_arr.max()),
@@ -4136,7 +4263,7 @@ def check_oasr_deck_inputs(options: str, env: Environment, *,
             f"and .trc) only under that letter (unoasr21.f:201-205, "
             f":415-418); the run would leave nothing to read back.",
             remediation="Add 'T' to options=.",
-        )
+            code='options.no_table_letter', parameter='options')
     field_params = sorted(
         oases_option_letters(options) & _OASR_FIELD_PARAMETER_OPTIONS)
     if len(field_params) > 1:
@@ -4150,7 +4277,7 @@ def check_oasr_deck_inputs(options: str, env: Environment, *,
                         "and run a second deck for the other, or pass "
                         "reflection_type= and let the writer choose the "
                         "letter.",
-        )
+            code='options.several_field_parameters', parameter='options')
     _check_frequency_contours('write_oasr_input', options, 'C', n_frequencies)
     _oasr_angle_axis(angles_deg, angle_type, *OASR_DEFAULT_ANGLES_DEG)
     roughness_tail = _make_roughness_tail(env, interface_roughness)
@@ -4543,7 +4670,8 @@ def _check_oass_range_count(nr: int) -> None:
         raise ConfigurationError(
             f"write_oass_input: n_ranges must be >= 2 — OASS forms "
             f"RSTEP=(RMAX-RMIN)/(LF-1) with LF=NR (unoass21.f:269), so "
-            f"NR=1 divides by zero; got {nr}.")
+            f"NR=1 divides by zero; got {nr}.",
+            code='receiver.too_few_ranges', parameter='receiver')
 
 
 def refuse_non_equispaced_oass_ranges(who: str, ranges) -> None:
@@ -4566,7 +4694,7 @@ def refuse_non_equispaced_oass_ranges(who: str, ranges) -> None:
             remediation=(
                 "Pass uniformly spaced ranges (np.linspace), or run on a "
                 "uniform grid and interpolate the Field afterwards."),
-        )
+            code='receiver.ranges_not_uniform', parameter='receiver')
 
 
 class _OassDeckLayout(NamedTuple):
@@ -4603,7 +4731,7 @@ def _oass_deck_layout(env: Environment, receiver: Receiver, options: str, *,
             "uninitialised LOGICAL in the main program (:35).",
             remediation="Drop 'k'; the roughness power spectrum is not "
                         "readable through uacpy.",
-        )
+            code='options.uninitialised_letter', parameter='options')
     _check_options('write_oass_input', options)
     # oass.tex:141, :151, :160 each state that I, S and c "cannot be applied
     # together with the reverb options C,D,R,a,r", and :146 that R "cancels
@@ -4621,7 +4749,7 @@ def _oass_deck_layout(env: Environment, receiver: Receiver, options: str, *,
             f"the plot never appears.",
             remediation=("Run the kernel plots and the reverberation product "
                          "as separate runs (oass.tex:141, :146, :151, :160)."),
-        )
+            code='options.kernel_with_reverberation', parameter='options')
 
     products = sorted(chars & _OASS_PRODUCT_OPTIONS)
     if len(products) > 1:
@@ -4632,12 +4760,13 @@ def _oass_deck_layout(env: Environment, receiver: Receiver, options: str, *,
             f"returns a SILENTLY ZERO covariance (oassun26.f:683-688 vs "
             f":899-904).",
             remediation="Run once per product.",
-        )
+            code='options.several_products', parameter='options')
 
     if int(interface) < 2:
         raise ConfigurationError(
             f"write_oass_input: interface must be >= 2 (INTFC indexes the "
-            f"scattering interface, unoass21.f:151); got {interface}.")
+            f"scattering interface, unoass21.f:151); got {interface}.",
+            code='interface.out_of_range', parameter='interface')
     refuse_unintegrable_spectral_exponent('write_oass_input',
                                           spectral_exponent)
     refuse_unusable_correlation_length('write_oass_input',
@@ -4662,7 +4791,7 @@ def _oass_deck_layout(env: Environment, receiver: Receiver, options: str, *,
             remediation=("Set phase_speed to the trace speed the kernel is "
                          "wanted at (oass.tex:194-197), or request a "
                          "reverberation product instead."),
-        )
+            code='phase_speed.not_positive', parameter='phase_speed')
     if needs_range_block:
         r = np.atleast_1d(np.asarray(receiver.ranges, dtype=float))
         if range_min is None and range_max is None and n_ranges is None:
@@ -4708,7 +4837,7 @@ def _oass_deck_layout(env: Environment, receiver: Receiver, options: str, *,
             remediation=("Interior water records carry no RG column INENVI "
                          "would re-read as CL and M; only the first water "
                          "record and the bottom records do."),
-        )
+            code='interface.not_in_deck', parameter='interface')
 
     _roughness_tail = _make_roughness_tail(
         env,
@@ -4888,7 +5017,8 @@ def write_oass_input(
             "contour goes to the CONDRW/CONDRB pair on units 28/29 "
             "(unoass21.f:277-278), which uacpy has no reader for",
             alternatives=["an OASS option line without 'C'"],
-            alternatives_label='decks')
+            alternatives_label='decks',
+            code='options.contours', parameter='options')
 
     frequency = float(np.atleast_1d(source.frequencies)[0])
 

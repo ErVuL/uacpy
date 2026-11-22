@@ -280,6 +280,147 @@ def _block(name: str, lines) -> str:
     return f"{name}(\n{body}\n)"
 
 
+#: How near (in steps) a position must be to a whole multiple of the step
+#: of a ``_DerivativeLimits.resampled`` axis to be on it, the one tolerance
+#: of both sides: an engine putting its output on its receivers' lattice
+#: (RAM's Collins stride, ``collins_receiver_lattice``) and the
+#: derivation reading a position as the engine's own sample. A millionth
+#: of a step leaves an interpolation error a millionth of the field's
+#: change over a step.
+_ON_SAMPLE = 1e-6
+
+
+@dataclass(frozen=True, eq=False)
+class _DerivativeLimits(FrozenRecord):
+    """What limits a finite-difference derivative of the pressure field one
+    engine run produced, beyond the stencil's own error: what
+    :meth:`EngineSettings._derivative_limits` returns. Built on demand from
+    a run record and never saved with it.
+
+    Attributes
+    ----------
+    interpolation : tuple of (str, float, float, tuple of float, str)
+        ``(axis, lower, upper, cell_sizes, knob)``: along ``axis``
+        (``'depth'`` or ``'range'``), over ``[lower, upper]`` (m), the
+        engine interpolated the field between samples ``cell_sizes[i]``
+        (m) apart at the ``i``-th of the frequencies
+        :meth:`EngineSettings._derivative_limits` was given (one entry per
+        frequency, equal entries where the cell does not depend on it);
+        ``knob`` names what sets the cell, as a remedy names it. The
+        interpolation is linear in the complex field. Inside one such cell
+        a centred difference reads the chord slope, a first-order error of
+        up to ``k·cell_size/2`` of the local velocity scale, and a
+        one-sided one up to ``k·cell_size``, whatever their spacing.
+        Intervals may overlap (one per medium of every profile of a
+        multi-profile deck): a position several cover is limited by the
+        largest cell among them at that frequency. A cell of 0 is an
+        interval the deck of that frequency does not hold (a profile of
+        another bin's segmentation); an infinite one, a medium the binary
+        meshed on no point.
+    resampled : mapping of str to (tuple of float, str)
+        ``axis -> (steps, how)``: along ``axis`` the engine computed the
+        field at the whole multiples of ``steps[i]`` (m) at the ``i``-th of
+        the frequencies (one entry per frequency) and resampled it between
+        them in a way no bound of the derivation covers; ``how`` says how,
+        as a warning states it. A stencil whose points all lie on those
+        positions reads the engine's own samples, with no error from the
+        resampling; any other stencil along ``axis`` is flagged, with no
+        figure. A position within :data:`_ON_SAMPLE` of a step from one is
+        on it. An axis listed here has no ``interpolation`` interval.
+    position_error : mapping of str to (float, str)
+        ``axis -> (δ_max, cause)``: the field at a labelled position was
+        computed up to ``δ_max`` (m) short of it along ``axis``, never past
+        it; ``cause`` names what sets it. ``δ_max`` 0 states that the grid
+        has none.
+    delay_precision : float or None
+        The relative precision (unit roundoff) of the stored travel times
+        the field was synthesised from, whose rounding is a phase error
+        growing with range; ``None`` when the field was not synthesised from
+        stored delays.
+    unreliable : mapping of str to str
+        ``axis -> why``: along ``axis`` the engine's field holds a structure
+        of its own construction rather than the wave's, so the velocity
+        component along it is unreliable whatever the stencil, by an amount
+        no bound of the derivation states; ``why`` says why, what was
+        measured and what to use instead, as the warning states it. Warned
+        once per derivation.
+    """
+
+    interpolation: Tuple[
+        Tuple[str, float, float, Tuple[float, ...], str], ...] = ()
+    resampled: Mapping[str, Tuple[Tuple[float, ...], str]] = (
+        dataclasses.field(default_factory=FrozenMapping))
+    position_error: Mapping[str, Tuple[float, str]] = dataclasses.field(
+        default_factory=FrozenMapping)
+    delay_precision: Optional[float] = None
+    unreliable: Mapping[str, str] = dataclasses.field(
+        default_factory=FrozenMapping)
+
+    def __post_init__(self):
+        # Plain numbers in tuples, whatever sequence or numpy scalar the
+        # engine built them from, so the record compares and prints as the
+        # engines' facts.
+        object.__setattr__(self, 'interpolation', tuple(
+            (str(axis), float(lower), float(upper),
+             tuple(float(cell) for cell in cells), str(knob))
+            for axis, lower, upper, cells, knob in self.interpolation))
+        object.__setattr__(self, 'resampled', FrozenMapping(
+            {str(axis): (tuple(float(step) for step in steps), str(how))
+             for axis, (steps, how) in self.resampled.items()}))
+        object.__setattr__(self, 'position_error', FrozenMapping(
+            {str(axis): (float(delta), str(cause))
+             for axis, (delta, cause) in self.position_error.items()}))
+        if self.delay_precision is not None:
+            object.__setattr__(self, 'delay_precision',
+                               float(self.delay_precision))
+        object.__setattr__(self, 'unreliable', FrozenMapping(
+            {str(axis): str(why) for axis, why in self.unreliable.items()}))
+
+    def __repr__(self) -> str:
+        bits = [f"{axis} {lower:g}-{upper:g} m: cell "
+                f"{extent(cells, 'm') if cells else 'none'} ({knob})"
+                for axis, lower, upper, cells, knob in self.interpolation]
+        bits += [f"{axis} resampled off multiples of "
+                 f"{extent(steps, 'm') if steps else 'none'}"
+                 for axis, (steps, _how) in self.resampled.items()]
+        bits += [f"{axis} position error {delta:g} m ({cause})"
+                 for axis, (delta, cause) in self.position_error.items()]
+        if self.delay_precision is not None:
+            bits.append(f"delay precision {self.delay_precision:.3g}")
+        bits += [f"{axis} derivative unreliable" for axis in self.unreliable]
+        return build('_DerivativeLimits', bits)
+
+
+def _mesh_count_meeting(thickness: float, cell: float, frequency: float,
+                        lines, points) -> int:
+    """The least mesh count an engine is given (its ``n_mesh``) whose cells
+    over a ``thickness`` m medium meet the derivation's target at every
+    bin, for the ``'interpolation'`` remedy of
+    :meth:`EngineSettings._derivative_remedy`: ``cell`` (m) meets it at
+    ``frequency`` (Hz), so at bin ``f`` a cell of ``cell·frequency/f``
+    does, a mesh of ``thickness·f/(cell·frequency)`` points or more.
+
+    ``lines`` holds one ``(f, f0)`` pair per bin, ``f0`` the frequency line
+    the deck of that bin scales its mesh from, and ``points(count, f,
+    f0)`` is the number of points the engine meshes the medium on at ``f``
+    from ``count``, its own rounding included; it must not fall as
+    ``count`` grows."""
+    least = 1
+    for f, f0 in lines:
+        need = max(1, int(np.ceil(thickness * f / (cell * frequency) - 1e-9)))
+        low, high = 1, max(1, int(np.ceil(need * f0 / f))) + 1
+        while points(high, f, f0) < need:
+            high *= 2
+        while low < high:
+            middle = (low + high) // 2
+            if points(middle, f, f0) >= need:
+                high = middle
+            else:
+                low = middle + 1
+        least = max(least, low)
+    return least
+
+
 @dataclass(frozen=True, eq=False)
 class EngineSettings(FrozenRecord):
     """Base of the per-engine part of :class:`RunSettings`.
@@ -358,6 +499,100 @@ class EngineSettings(FrozenRecord):
     def from_dict(cls, d: Dict[str, Any]) -> 'EngineSettings':
         """Rebuild the record from :meth:`to_dict` output."""
         return cls(**dict(d))
+
+    def _derivative_limits(self, env, depths, ranges, frequencies
+                           ) -> Optional[_DerivativeLimits]:
+        """What limits a finite-difference derivative of the pressure field
+        the run of this record produced on the grid ``depths`` × ``ranges``
+        at ``frequencies``, beyond the stencil's own error: the cells the
+        engine interpolated the field across at each frequency, the error
+        of the positions it labels its samples with, the precision of the
+        stored delays it synthesised the field from, and the axes along
+        which its field's structure is its own construction, whose velocity
+        component is unreliable.
+
+        The base returns ``None``: the field is the engine's own value at
+        every position it is labelled with. An engine whose field is not
+        overrides it; the particle-velocity derivation reads it through
+        ``field.run_settings.engine``, so ``core.results`` imports nothing
+        from ``models``.
+
+        Parameters
+        ----------
+        env : Environment
+            The environment the engine ran on
+            (:meth:`~uacpy.models.base.PropagationModel.projected_environment`),
+            whose media bound an engine's mesh.
+        depths : array_like
+            Depths (m) of the field the derivative is taken from.
+        ranges : array_like
+            The range axis (m) of the field the derivative is taken from:
+            the run's receiver ranges, or a part of them for a field cut in
+            range, whose limits a record that holds the run's whole axis
+            reads off that axis.
+        frequencies : array_like
+            The field's frequencies (Hz), 1-D; every interpolation interval
+            gives one cell per entry, in this order.
+
+        Returns
+        -------
+        _DerivativeLimits or None
+            The limits, or ``None`` when nothing but the stencil limits the
+            derivative.
+        """
+        return None
+
+    def _derivative_remedy(self, limit, axis, knob, need, *, frequency,
+                           cell=None, unmeshed=None,
+                           frequencies=None) -> str:
+        """How to reach, in this engine's own knobs, what the
+        particle-velocity derivation found its field needs to meet its
+        target: a clause the derivation appends to its own statement of the
+        need, so the derivation names no engine and no knob. The base adds
+        nothing (``''``); an engine whose :meth:`_derivative_limits` names a
+        knob overrides it.
+
+        Parameters
+        ----------
+        limit : {'interpolation', 'resampled', 'position', 'precision'}
+            Which limit of :meth:`_derivative_limits` is over the target,
+            or, for ``'resampled'``, which stencils read off the positions
+            the engine computed the field at.
+        axis : {'depth', 'range'}
+            The axis it was found along.
+        knob : str
+            What the limit is named for in the record: an interpolation
+            interval's knob, a position error's cause; ``''`` for the
+            precision of stored delays and for a resampled axis.
+        need : tuple or float
+            For ``'interpolation'``, one ``(lower, upper, cell, speed)`` per
+            interval that warned: the largest cell (m) meeting the target
+            over ``[lower, upper]`` (m) and the slowest speed (m/s) of its
+            cells; for ``'position'`` and ``'precision'``, the least spacing
+            (m) meeting it; for ``'resampled'``, ``(step, spacing)``: the
+            step (m) whose whole multiples the engine computed the field at,
+            and the largest stencil spacing (m) along ``axis`` read off
+            them.
+        frequency : float
+            The field's highest frequency (Hz), at which ``need`` holds.
+        cell : float, optional
+            For ``'interpolation'``, the cell the derivation states (m):
+            the least of ``need``'s, rounded down.
+        unmeshed : float, optional
+            The lowest frequency (Hz) at which an interval had no point.
+        frequencies : array_like, optional
+            For ``'interpolation'``, the field's frequencies (Hz), every
+            one of which the derivation checks. A cell meeting the target
+            at bin ``f`` is ``need``'s cell times ``frequency / f``, so an
+            engine whose mesh scales with frequency names the count that
+            meets it at every bin, the value the user passes.
+
+        Returns
+        -------
+        str
+            The clause, without a closing stop, or ``''``.
+        """
+        return ''
 
     def summary_lines(self):
         """One ``(name, text)`` pair per field, for the multi-line repr,

@@ -193,20 +193,30 @@ def resolve_rmax_factor(*, rmax_factor) -> Tuple[float, str]:
             f"tests/BroadBand/MunkS.env)")
 
 
+def deck_frequency(source, frequencies):
+    """``freq0``, the frequency line of the deck ``Scooter._write_input``
+    writes for the band ``frequencies`` (``None`` off a band): the one
+    entry of a one-entry band, which
+    :func:`~uacpy.io.oalib_writer.write_scooter_env_file` writes there,
+    else ``source.frequencies[0]``."""
+    if frequencies is not None and np.size(frequencies) == 1:
+        return float(np.atleast_1d(frequencies)[0])
+    return float(np.atleast_1d(np.asarray(source.frequencies,
+                                          dtype=float))[0])
+
+
 def deck_max_frequency(source, frequencies):
     """``freqVec( Nfreq )`` for the deck ``Scooter._write_input`` writes.
 
     ``scooter.f90:67-68`` sizes the wavenumber grid from the *last* entry
-    of the frequency vector, so this mirrors the writer's own branch:
-    ``write_broadband_freqs`` emits the vector only when it holds more
-    than one entry, and otherwise the deck carries the single header
-    frequency ``write_header`` takes from ``source.frequencies[0]``.
+    of the frequency vector: the band's highest, the deck carrying the
+    band ascending (a one-entry band is the deck's frequency line,
+    :func:`deck_frequency`), else the deck's frequency line
+    ``source.frequencies[0]``.
     """
     if frequencies is not None:
-        freqs = np.atleast_1d(frequencies)
-        if len(freqs) > 1:
-            return float(freqs[-1])
-    return float(source.frequencies[0])
+        return float(np.max(frequencies))
+    return deck_frequency(source, None)
 
 
 def refuse_too_few_wavenumbers(nk: int, rmax: float, f_deck: float,
@@ -259,11 +269,11 @@ def green_cube_axes(source, receiver,
     the Green's-function cube and transform kernel ONE launch of this
     call holds.
 
-    The deck writes the frequency vector only when it holds more than
-    one entry (``write_broadband_freqs``); otherwise the ``.grn``
-    carries the single header frequency — the same branch
-    :func:`deck_max_frequency` mirrors. A per-depth loop launches one
-    source depth at a time.
+    The ``.grn`` holds every frequency of a band of two or more entries,
+    the deck's ``'B'`` vector (``write_broadband_freqs``), and otherwise
+    one: the deck's frequency line, which is a one-entry band's own
+    entry (:func:`deck_frequency`). A per-depth loop launches one source
+    depth at a time.
     """
     n_frequencies = 1
     if settings.run_mode in BAND_MODES and settings.frequencies.size > 1:

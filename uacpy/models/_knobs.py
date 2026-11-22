@@ -102,6 +102,28 @@ def positive_finite(name: str, value, *, optional: bool = False) -> None:
                                  parameter=_knob(name))
 
 
+def non_negative_finite(name: str, value, *, optional: bool = False) -> None:
+    """Refuse ``value`` unless it is a finite real number of at least 0;
+    ``None`` passes when ``optional`` (the knob is unset). The sibling of
+    :func:`positive_finite` for a knob whose zero is a value (a band's low
+    edge)."""
+    if optional and value is None:
+        return
+    when = ' if set' if optional else ''
+    # One sentence for the three refusals; the code says which it is.
+    refusal = f"{name} must be non-negative and finite{when}; got {value!r}."
+    number = real_scalar_or_none(value)
+    if number is None:
+        raise ConfigurationError(refusal, code='knob.not_a_number',
+                                 parameter=_knob(name))
+    if not np.isfinite(number):
+        raise ConfigurationError(refusal, code='knob.not_finite',
+                                 parameter=_knob(name))
+    if number < 0:
+        raise ConfigurationError(refusal, code='knob.negative',
+                                 parameter=_knob(name))
+
+
 def read_numeric_knobs(cls, args, kwargs):
     """``(args, kwargs)`` of a constructor call of engine ``cls`` with each
     numeric knob it passes (:func:`numeric_knob_names`) read by

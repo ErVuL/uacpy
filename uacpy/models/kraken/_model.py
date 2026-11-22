@@ -33,6 +33,7 @@ from uacpy.core.exceptions import (
     ConfigurationError, FallbackWarning, ModelExecutionError,
     NumericsWarning, ValidityWarning,
 )
+from uacpy.io._parsers import parse_mode_blocks
 from uacpy.io.oalib_writer import (
     reject_unsupported_ssp_interp,
     reject_biological_edges_under_neighbour_interp,
@@ -60,6 +61,8 @@ from uacpy.models._checks import (
 )
 from uacpy.models.kraken._window import (
     _LEAKY_C_HIGH_FACTOR,
+    adiabatic_floor_notice,
+    c_low_floor_notice,
     scholte_wave_notice,
     phase_speed_window,
     steep_path_notice,
@@ -71,6 +74,7 @@ from uacpy.core._validate import (
 from uacpy.core.deck_limits import DECK_DEPTH_RESOLUTION
 from uacpy.models._budget import work_dir_is_memory_backed
 from uacpy.models.kraken._grid import (
+    _FIELD_MAX_TABULATION_DEPTHS,
     band_mesh_floor_notice,
     band_n_mesh,
     build_field_option,
@@ -106,6 +110,20 @@ from uacpy.models.kraken._modes import (
     trapped_phase_speeds,
     zero_mode_stop,
 )
+from uacpy.models._window import profiles_in_reach
+from uacpy.models.kraken._mode_check import (
+    MAX_NAMED_SOLVES,
+    acoustic_columns,
+    largest_mesh_count,
+    lost_mode_check_notes,
+    lost_modes,
+    lost_modes_message,
+    more_lost_modes_message,
+    profile_checks,
+    resolves_shapes,
+    tabulation_with_check,
+    without_check_rows,
+)
 from uacpy.models.kraken._extract import (
     assemble_field_from_shd,
     deck_source,
@@ -126,7 +144,7 @@ from uacpy.models.kraken._launch import (
     write_decks,
 )
 from uacpy.models._extract import (
-    attach_output_paths, finish_broadband, mask_source_axis,
+    add_run_note, attach_output_paths, finish_broadband, mask_source_axis,
     result_kwargs,
 )
 
@@ -292,6 +310,13 @@ class Kraken(PropagationModel):
         it sits 7.4 dB above a refined RAM run in the upper 100 m past
         15 km, where the adiabatic run sits 0.15 dB below it; check either
         option against :class:`~uacpy.models.RAM` on a slope.
+        A ``'coupled'`` deck forms its coupling integrals on the mode
+        tabulation, so on krakenc the lost-mode check adds no depth to it
+        (the field is the one a run without the check computes) and reads
+        the zero counts of a profile only where that tabulation holds
+        ``R1_MIN_SAMPLES_PER_HALF_WAVELENGTH`` (4) points per half
+        wavelength of the column's slowest speed, the run's notes naming
+        the profiles it left out; its mode count is read on every profile.
     n_segments : int, optional
         Range segments for RD scenarios. Default ``None`` lets
         :func:`_segments.segment_environment_by_range` pick segment
@@ -310,7 +335,12 @@ class Kraken(PropagationModel):
         the run as ``10 * freq_max / c_min`` — the ~10 points/wavelength the
         KRAKEN and FIELD manuals require of the mode tabulation grid — with a
         1.5 pts/m floor. An explicit value (positive) is used verbatim and
-        warns if it falls under that.
+        warns if it falls under that. On krakenc the lost-mode check's grid
+        (16 points per wavelength over the water and fluid sediment) joins
+        this grid on a range-independent or adiabatic deck, where the
+        receivers sit on the table and the field moves only by float
+        rounding (measured under 1e-5 dB); a coupled deck
+        keeps this grid alone (``mode_coupling``).
     backend : str, optional
         Force the modes binary: ``'kraken'`` or ``'krakenc'``. ``None``
         (default) auto-selects — ``krakenc.exe`` for elastic media / leaky
@@ -345,21 +375,72 @@ class Kraken(PropagationModel):
         offered and the deck is written with it off: each restart starts
         from ``RANDOM_NUMBER`` draws (``krakenc.f90:393-395``) and the
         toolbox sets no seed.
+
+        On krakenc every solve (each frequency, each profile) is checked for
+        modes the binary lost, on its own output: the zero counts of the
+        mode shapes and the mode count at the window edge (Jensen et al.
+        §5.8; :mod:`~uacpy.models.kraken._mode_check`), one
+        ``NumericsWarning`` per solve that fails. The modes deck tabulates
+        the shapes on a uniform grid over the water and fluid sediment, 16
+        points per wavelength at the top frequency, beside the run's own
+        depths (``launches[i].check_depths``; a coupled deck keeps its own,
+        ``mode_coupling``). Measured: 2-4 ms a solve, and a ``.mod`` up to
+        2.5 times larger on a field run and 26 times on a 400 Hz MODES run
+        at two receiver depths. kraken.exe isolates its roots with Sturm
+        sequences (``kraken.f90:914``) and runs no check.
     c_low : float, optional
         Lower phase speed limit (m/s). None ⇒ 0.0 when no medium carries
         shear, which makes KRAKEN compute cLow automatically — the
         modal-solver default; when any medium is elastic, None ⇒ the
         minimum compressional speed in the problem (SSP and bottom), which
         keeps the search off the interfacial branch (``_window.c_low_for``).
-        A positive c_low skips slower modes and excludes interfacial
-        (Scholte / Stoneley) modes; set it to the minimum p-wave speed if KRAKEN
-        fails to converge on those. (``default_c_low`` in
+        A positive c_low skips every slower mode. That is safe up to c_ref,
+        the larger of the slowest sound speed at the source depths and the
+        slowest at the receivers, each the compressional speed of the
+        medium holding the depth: a slower mode is evanescent at the source
+        or at the receiver of every pair, past its WKB turning point
+        (Jensen et al., *Computational Ocean Acoustics*, §2.5.2), and its
+        term scales with its amplitude at both (§2.4.4.3). On a
+        range-dependent run the floor applies to every profile of the deck
+        and a mode's phase speed changes along range, so c_ref is the least
+        of that bound over the profiles, range 0 and the receiver ranges,
+        the source and receiver depths both read on each (measured on a
+        100 m guide whose water warms from 1490 to 1520 m/s over 10 km:
+        the source and receivers read at their own ranges gave 1517 m/s,
+        yet c_low = 1515 moved the TL by 8.3 dB 9-10 km out). An adiabatic
+        track (``mode_coupling='adiabatic'``) also pairs its modes by index
+        from profile to profile (``EvaluateADMod.f90:78``, ``:106``), so
+        there no floor above the slowest water or fluid-sediment speed of
+        any profile is safe: it can drop modes on one profile and not
+        another, and gives its own ``ValidityWarning``
+        (``_window.adiabatic_floor_notice``; measured on a 200 m channel
+        whose axis warms from 1480 to 1505 m/s: c_low 1490-1512 m/s, under
+        the 1517.5 m/s c_ref, moved the adiabatic TL by 11-23 dB and the
+        coupled one by under 0.9 dB). On a range-independent or a
+        coupled-mode run, a floor just under the speeds at near-surface
+        sources and receivers in deep water skips the modes trapped round
+        the channel axis, at less cost;
+        the minimum p-wave speed excludes the interfacial (Scholte /
+        Stoneley) modes — set it there if KRAKEN fails to converge on
+        those. Near c_ref the bound is approximate (a mode that turns just
+        past the source keeps an evanescent tail there and is partly
+        excited), so keep a margin under it. A field run whose c_low is
+        above c_ref gives a ``ValidityWarning`` naming the pair that sets
+        it (``_window.c_low_floor_notice``), and the range on a
+        range-dependent run: it skips any mode that propagates at a source
+        and a receiver, and the field can be wrong unless a study of a
+        subset of modes is intended. A MODES run returns the modes of its
+        band and is not warned. (``default_c_low`` in
         ``core/engine_defaults.py`` is the Scooter/SPARC wavenumber-integration
         default, not Kraken's.) A positive floor above a Scholte wave — the
         derived one over shear always is — warns on a
         field run whose source or receivers lie within one wavelength of
         that interface (``_window.scholte_wave_notice``). Must be
-        non-negative and strictly less than ``c_high``.
+        non-negative and strictly less than ``c_high``. On krakenc a floor
+        above the slowest speed of the water and fluid sediment opens the
+        window past the first modes, so the lost-mode check reads only the
+        steps of the zero counts there, and ``run_settings.notes`` says its
+        mode count did not run.
     c_high : float, optional
         Upper phase speed limit (m/s). None = auto, per profile of the deck:
         1.05 x the fastest speed among the SSP and the seabed half-space;
@@ -397,8 +478,12 @@ class Kraken(PropagationModel):
         median at 0 (auto), 0.24 at 250, 0.10 at 500, 0.055 at 1500, 0.050
         at 3000, but 2.9 dB at 200, 400, 1000, 2000 and 4000, where KRAKENC
         lost modes refining its mesh (fluid seabeds sit at 0.01-0.07 dB with
-        the default). Comparing a result across ``n_mesh`` values is how to
-        judge it (``docs/models/kraken.md`` §7).
+        the default). A krakenc run checks every solve for lost modes and
+        warns of each one that lost some (``NumericsWarning``,
+        :mod:`~uacpy.models.kraken._mode_check`, ``docs/models/kraken.md``
+        §7); another count recovers them only where the loss depends on the
+        mesh, and a loss that repeats on every mesh needs a model with no
+        mode search (Scooter, OAST).
     interp_ssp : str, optional
         SSP connection scheme written into ``TopOpt(1)``. ``None``
         (default) resolves to ``'linear'`` (C-linear). Explicit values:
@@ -488,7 +573,9 @@ class Kraken(PropagationModel):
         Explicit depth grid (m) the ``.mod`` eigenfunctions are sampled
         on by ``compute_modes``. ``None`` (default) builds
         ``max(100, total_media_depth × mode_points_per_meter)`` points
-        spanning water + sediment.
+        spanning water + sediment. On krakenc the lost-mode check's grid
+        joins it in the deck and leaves the result, which holds this grid
+        (and the source depths) alone.
     use_tmpfs, verbose, work_dir, cleanup, timeout, collapse : optional
         Standard plumbing (see :class:`PropagationModel`).
 
@@ -1192,9 +1279,17 @@ class Kraken(PropagationModel):
                 notices.append(ppm_notice)
             else:
                 tabulation = receiver.depths
+            check = None
+            if backend == 'krakenc':
+                # The lost-mode check's grid joins the deck's tabulation;
+                # the result leaves it out (_read_mode_set).
+                tabulation, check = self._tabulation_with_check(
+                    env, None, source.frequencies, tabulation,
+                    keep=source.depths)
             launch, c_low_origin, c_high_origin, rmax_origin = \
                 resolve_modes_launch(env, source, receiver,
                                      tabulation_depths=tabulation,
+                                     check_depths=check,
                                      backend=backend,
                                      collapse=self._collapse,
                                      leaky_modes=self.leaky_modes,
@@ -1337,6 +1432,17 @@ class Kraken(PropagationModel):
             env, source, rcv, float(launches[0].c_low),
             float(np.min(settings.frequencies if mode in BAND_MODES
                          else source.frequencies))))
+        deck_c_low = max(float(launch.c_low) for launch in launches)
+        deck_profiles = [r for launch in launches
+                         if launch.profile_ranges is not None
+                         for r in launch.profile_ranges]
+        notices.append(c_low_floor_notice(
+            env, source, rcv, deck_c_low, mode,
+            profile_ranges=deck_profiles))
+        if deck_profiles and self._coupling == 'adiabatic':
+            reached = profiles_in_reach(deck_profiles, rcv.ranges)
+            notices.append(adiabatic_floor_notice(deck_c_low, list(zip(
+                reached, acoustic_columns(env, reached)))))
         notices = [n for n in notices if n is not None]
         return KrakenSettings(
             backend=backend,
@@ -1395,6 +1501,21 @@ class Kraken(PropagationModel):
         mode_depths = np.linspace(0, max_total_depth, n_mode_depths)
         mode_depths = merge_depths(mode_depths, receiver.depths,
                                    max_total_depth)
+        check = None
+        if backend == 'krakenc' and segments is not None and \
+                self._coupling == 'coupled':
+            # A coupled sum forms its coupling integrals on the tabulation
+            # (EvaluateCMMod.f90 PLeft / PRight), so the lost-mode check adds
+            # no depth to it and reads the run's own (_check_lost_modes).
+            check = np.empty(0)
+        elif backend == 'krakenc':
+            # The lost-mode check's grid joins the modes deck's tabulation
+            # (its RD line); field.exe's receivers are the .flp's, unchanged,
+            # and they sit on the tabulation, so the field moves only by
+            # float rounding (measured under 1e-5 dB).
+            mode_depths, check = self._tabulation_with_check(
+                env, profile_ranges, freqs, mode_depths, keep=source.depths,
+                limit=_FIELD_MAX_TABULATION_DEPTHS)
         check_field_tabulation_size(mode_depths, source)
         # The largest .mod file one deck writes: a band longer than field.exe
         # reads whole runs as blocks, each its own file in turn, and the
@@ -1454,8 +1575,22 @@ class Kraken(PropagationModel):
             field_option=build_field_option(
                 env.is_range_dependent, source, run_mode,
                 mode_coupling=self._coupling),
+            check_depths=check,
         )
         return launch, c_low_origin, c_high_origin, rmax_origin, ppm
+
+    @staticmethod
+    def _tabulation_with_check(env, profile_ranges, frequencies, tabulation,
+                               *, keep, limit=None):
+        """The deck's tabulation with the lost-mode check's grid
+        (:func:`._mode_check.tabulation_with_check`); the run's own, the
+        check then reading it, where the grid cannot be laid out — the check
+        never stops a run, and stage 4 notes what it could not read."""
+        try:
+            return tabulation_with_check(env, profile_ranges, frequencies,
+                                         tabulation, keep=keep, limit=limit)
+        except Exception:   # the check never stops a run
+            return np.asarray(tabulation, dtype=float), np.empty(0)
 
     # ── stage 4: decks, launches, outputs ─────────────────────────────────
 
@@ -1696,6 +1831,122 @@ class Kraken(PropagationModel):
             + ") or, on a track, RAM holds the continuous spectrum.",
             ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
+    def _check_lost_modes(self, inputs, launch, base: Path) -> None:
+        """Record, for :meth:`_warn_lost_modes`, every mode set of the
+        ``.mod`` at ``base`` (the deck's path without a suffix) that the
+        lost-mode check finds a hole in (:mod:`._mode_check`): its zero
+        counts (R1) and its mode count (R5), each profile against its own
+        acoustic column and window. A profile whose tabulation does not
+        resolve the shapes (a coupled track's own grid,
+        :func:`._mode_check.resolves_shapes`) is read by R5 alone, and one
+        whose window opens above the column's slowest speed by R1's steps
+        alone; both are recorded for the run's notes
+        (:meth:`_note_lost_mode_check`). Only a krakenc ``launch`` carries
+        the check's depths; kraken.exe isolates its roots with Sturm
+        sequences (``kraken.f90:914``) and runs none.
+
+        The check never stops a run: a profile it cannot read or interpret
+        is left out with a note naming why, and the run's result does not
+        depend on it."""
+        if launch.check_depths is None:
+            return
+        prepared = inputs.prepared
+        reached = 0
+        try:
+            checks = profile_checks(inputs.env, launch,
+                                    leaky_modes=self.leaky_modes)
+            cap = inputs.settings.engine.n_modes
+            for block in parse_mode_blocks(base.with_suffix('.mod'),
+                                           n_profiles=launch.n_profiles):
+                reached = block.profile
+                try:
+                    self._check_mode_block(inputs, launch, block,
+                                           checks[block.profile - 1], cap)
+                except Exception as exc:   # the check never stops a run
+                    prepared['check_skipped'].append(
+                        (block.frequency, block.profile - 1, launch,
+                         f"{type(exc).__name__}: {exc}", False))
+        except Exception as exc:   # the check never stops a run
+            prepared['check_skipped'].append(
+                (float(deck_source(inputs, launch).frequencies[0]), reached,
+                 launch, f"{type(exc).__name__}: {exc}", True))
+
+    def _check_mode_block(self, inputs, launch, block, check, cap) -> None:
+        """R1 and R5 on one mode set of the ``.mod``
+        (:meth:`_check_lost_modes`)."""
+        prepared = inputs.prepared
+        where = (block.frequency, block.profile - 1, launch)
+        read_shapes = resolves_shapes(block.depths, check.column,
+                                      block.frequency)
+        if not read_shapes:
+            prepared['r1_skipped'].append(where)
+        if check.c_low > check.column.c_min * (1.0 + 1e-9):
+            prepared['r5_skipped'].append(where + (check,))
+        found = lost_modes(block.k, block.phi, block.depths, check.column,
+                           block.frequency, check.c_high,
+                           derived=check.derived, c_low=check.c_low,
+                           cap=cap, read_shapes=read_shapes)
+        if found is not None:
+            prepared['lost_modes'].append(
+                (block.frequency, block.profile - 1, launch, check, found))
+
+    def _note_lost_mode_check(self, inputs, result) -> None:
+        """The notes in ``result``'s run settings of the solves the check
+        read in part or not at all (:meth:`_check_lost_modes`): those whose
+        tabulation was too coarse for R1, those whose window opens above
+        the column's slowest speed (R5 not run), and those it could not
+        read, with why."""
+        prepared = inputs.prepared
+        notes = lost_mode_check_notes(
+            r1_skipped=prepared.get('r1_skipped') or [],
+            r5_skipped=prepared.get('r5_skipped') or [],
+            unread=prepared.get('check_skipped') or [])
+        for note in notes:
+            add_run_note(result, note)
+
+    def _warn_lost_modes(self, inputs) -> None:
+        """One NumericsWarning per solve krakenc lost modes in
+        (:meth:`_check_lost_modes`), naming the test that fired and the
+        modes; past :data:`~._mode_check.MAX_NAMED_SOLVES` solves, one more
+        names the rest."""
+        found = inputs.prepared.get('lost_modes') or []
+        if not found:
+            return
+        exe = self._modes_exe(inputs.settings.engine.backend).name
+        env = inputs.env
+        named = found[:MAX_NAMED_SOLVES]
+        for frequency, profile, launch, check, lost in named:
+            where = ''
+            if launch.n_profiles > 1:
+                where = (f" in profile {profile + 1} of {launch.n_profiles} "
+                         f"(r = {float(launch.profile_ranges[profile]):g} m)")
+            warnings.warn(
+                lost_modes_message(
+                    lost, check, model_name=self.model_name, exe_name=exe,
+                    frequency=frequency, where=where,
+                    range_dependent=env.is_range_dependent,
+                    elastic=bool(env.bottom.is_elastic),
+                    mesh=self._mesh_count_used(env, launch)),
+                NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
+        rest = found[MAX_NAMED_SOLVES:]
+        if rest:
+            warnings.warn(
+                more_lost_modes_message(
+                    [entry[0] for entry in rest], model_name=self.model_name,
+                    exe_name=exe),
+                NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
+
+    @staticmethod
+    def _mesh_count_used(env, launch):
+        """``(count, automatic)``: the largest per-medium mesh count the
+        launch's deck solved its first mesh on, and whether AT sized it
+        (:func:`._mode_check.largest_mesh_count`); ``None`` where it cannot
+        be told, the warning then naming no count."""
+        try:
+            return largest_mesh_count(env, launch)
+        except Exception:   # the check never stops a run
+            return None
+
     def _prepare_launches(self, env, settings):
         """What the launches of a run leave for its read and result steps:
         each launch's outcome, by launch index (:meth:`_run_launch`,
@@ -1703,8 +1954,11 @@ class Kraken(PropagationModel):
         which every mode the binary kept is faster than the half-space
         (:meth:`_note_leaky`); a band whose decks drop bins adds the bins
         dropped and the band's deck without them
-        (:meth:`_band_without_dropped`)."""
-        return {'outcomes': {}, 'leaky': []}
+        (:meth:`_band_without_dropped`); the solves krakenc lost modes in,
+        and those the lost-mode check read in part or not at all
+        (:meth:`_check_lost_modes`)."""
+        return {'outcomes': {}, 'leaky': [], 'lost_modes': [],
+                'r1_skipped': [], 'r5_skipped': [], 'check_skipped': []}
 
     def _modes_exe(self, backend: str) -> Path:
         """The modes binary of ``backend``: the resolved ``kraken.exe``, or
@@ -1802,6 +2056,8 @@ class Kraken(PropagationModel):
                     for j, record, cp in leaky:
                         self._note_leaky(inputs, frequencies[kept[j]], record,
                                          cp=cp)
+                    self._check_lost_modes(inputs, launch,
+                                           inputs.work_dir / deck.stem)
                     return launch, deck, np.array(kept, dtype=int), dropped
                 reason = _EMPTY_TABLE
             else:
@@ -1915,6 +2171,7 @@ class Kraken(PropagationModel):
         modes = read_mode_record(base, frequency, model_name=self.model_name)
         if modes is None:
             return _Unsummed(frequency, 0, _EMPTY_TABLE)
+        self._check_lost_modes(inputs, launch, base)
         if launch.field_option is None:
             return None
         for profile in range(launch.n_profiles):
@@ -1946,6 +2203,9 @@ class Kraken(PropagationModel):
         self._log(f"Reading mode file: {work_dir / base}.mod")
         modes = read_mode_record(work_dir / base, frequency,
                                  model_name=self.model_name)
+        # The lost-mode check's depths leave the result: it is tabulated
+        # where the run asked.
+        without_check_rows(modes, launch_of(inputs).check_depths)
         log_non_trapped_modes(modes.k, inputs.env, frequency,
                               leaky_modes=self.leaky_modes, log=self._log)
         # Read before the work directory is let go. Only krakenc fills
@@ -2007,6 +2267,7 @@ class Kraken(PropagationModel):
         engine = inputs.settings.engine
         exe = self._modes_exe(engine.backend)
         modes = raw[0]['modes']
+        self._warn_lost_modes(inputs)
         mask_elastic_mode_depths(modes, inputs.env,
                                  model_name=self.model_name)
         result = build_modes_field(
@@ -2020,6 +2281,7 @@ class Kraken(PropagationModel):
             primary_files=(('mod_file', '.mod'),),
             cleanup=self.cleanup,
         )
+        self._note_lost_mode_check(inputs, result)
         return result
 
     @staticmethod
@@ -2040,8 +2302,11 @@ class Kraken(PropagationModel):
             inputs, engine.launches[0], raw[0], exe,
             run_mode=settings.run_mode)
         self._warn_leaky(inputs)
-        return reinsert_nan_depths(field, inputs.receiver,
-                                   self._receiver_keep(engine))
+        self._warn_lost_modes(inputs)
+        result = reinsert_nan_depths(field, inputs.receiver,
+                                     self._receiver_keep(engine))
+        self._note_lost_mode_check(inputs, result)
+        return result
 
     def _band_deck_result(self, inputs, deck, raw):
         """Route step (band): the band on one deck, or its blocks' fields
@@ -2178,8 +2443,10 @@ class Kraken(PropagationModel):
         at receiver depths in an elastic sub-bottom, the no-mode bins of a
         TIME_SERIES run zeroed before its synthesis, then the base's
         broadband finish; a bin whose modes are all faster than the
-        half-space warns (:meth:`_warn_leaky`)."""
+        half-space warns (:meth:`_warn_leaky`), as does a solve krakenc
+        lost modes in (:meth:`_warn_lost_modes`)."""
         self._warn_leaky(inputs)
+        self._warn_lost_modes(inputs)
         settings = inputs.settings
         tf = reinsert_nan_depths(tf, inputs.receiver,
                                  self._receiver_keep(settings.engine))
@@ -2192,7 +2459,9 @@ class Kraken(PropagationModel):
             data = np.array(tf.data, copy=True)
             data[:, :, no_mode] = 0.0
             tf.data = data
-        return finish_broadband(self.model_name, tf, settings)
+        result = finish_broadband(self.model_name, tf, settings)
+        self._note_lost_mode_check(inputs, result)
+        return result
 
     def _band_field(self, inputs, launch, raw, exe, frequencies):
         """``H(f)`` of one band launch: the native ``(n_d, n_r, n_f)``

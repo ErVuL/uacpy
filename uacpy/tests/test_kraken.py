@@ -7253,6 +7253,18 @@ class TestABandDeckKeepsATsMeshFloor:
         # does not.
         assert self._launch([20.0, 30.0], env=self._layered()).n_mesh == (0, 15)
 
+    def test_the_binarys_own_count_is_the_one_it_computes(self):
+        # 100 m at 2000 m/s on a 150 Hz deck is 149.99999999999997 deltaz:
+        # AT sizes the layer at 149 points and would solve 10 Hz on
+        # INT(149 * 10 / 150) = 9, so it gets the least count that keeps
+        # 10, 150. The water's own 200 points keep 13.
+        env = make_pekeris(bottom=SeabedColumn(
+            layers=[SedimentLayer(thickness=100.0, sound_speed=2000.0,
+                                  density=1.9, attenuation=0.2)],
+            halfspace=make_halfspace(2200.0)))
+        assert self._launch([10.0, 150.0], env=env,
+                            freq0=150.0).n_mesh == (0, 150)
+
     def test_a_pinned_n_mesh_is_written_as_given(self):
         assert self._launch([7.4, 30.0], n_mesh=45).n_mesh == 45
 

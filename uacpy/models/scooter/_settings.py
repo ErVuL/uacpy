@@ -2,9 +2,26 @@
 resolves before it launches."""
 
 from dataclasses import dataclass
-from typing import Tuple, Union
+from typing import Optional, Tuple, Union
 
-from uacpy.core.run_settings import EngineSettings
+import numpy as np
+
+from uacpy.core.exceptions import ConfigurationError
+from uacpy.core.run_settings import (
+    EngineSettings, _DerivativeLimits, _mesh_count_meeting,
+)
+
+#: The fewest points ``scooter.f90:106-111`` meshes a medium on, whatever
+#: count the deck asks for.
+_SCOOTER_MIN_MESH_POINTS = 100
+
+
+def _mesh_points(count, frequency, freq0) -> int:
+    """The points the deck meshes a medium on at ``frequency`` (Hz) from its
+    ``count`` at the reference ``freq0``: ``N = MAX(INT(f/freq0 · NG),
+    100)`` (``Scooter/scooter.f90:106-111``), in that order of
+    operations."""
+    return max(int(frequency / freq0 * count), _SCOOTER_MIN_MESH_POINTS)
 
 
 @dataclass(frozen=True, eq=False)
@@ -87,3 +104,119 @@ class ScooterSettings(EngineSettings):
             object.__setattr__(self, 'n_mesh',
                                tuple(int(n) for n in self.n_mesh))
         super().__post_init__()
+
+    def _derivative_limits(self, env, depths, ranges, frequencies
+                           ) -> Optional[_DerivativeLimits]:
+        """The finite-difference mesh of every medium, in depth, at each of
+        ``frequencies``: the Green's function is solved on it and
+        interpolated linearly onto the receiver depths
+        (``Scooter/scooter.f90:667``), so a depth derivative inside one mesh
+        cell is a chord slope. The Hankel transform is evaluated at every
+        range, which has no such limit.
+
+        At frequency ``f`` the binary meshes a medium on
+        ``N = MAX(INT(f/freq0 · NG), 100)`` points
+        (``Scooter/scooter.f90:106-111``), ``freq0`` being
+        ``mesh_reference_frequency`` and ``NG`` the ``n_mesh`` count,
+        pinned or, for 0, AT's own count at ``freq0``: 20 points per
+        wavelength at the medium's last compressional speed (its shear
+        speed where it has one), rounded down, and at least 10
+        (``misc/ReadEnvironmentMod.f90:101-108``). The cell is the medium's
+        thickness over ``N``.
+
+        Parameters
+        ----------
+        env : Environment
+            The environment the run used, whose media the deck meshed
+            (:func:`~uacpy.io.oalib_writer.at_env_media`).
+        depths : array_like
+            Depths (m) of the field (unused).
+        ranges : array_like
+            Range axis (m) of the field (unused).
+        frequencies : array_like
+            The field's frequencies (Hz), none above ``deck_max_frequency``.
+
+        Returns
+        -------
+        _DerivativeLimits
+            The depth interval of every medium, with its cell at each
+            frequency, named for ``n_mesh``.
+
+        Raises
+        ------
+        ConfigurationError
+            ``code='velocity.environment_mismatch'`` when ``n_mesh`` holds
+            one count per medium for a deck of other media than ``env``
+            gives: it is not the environment the run used;
+            ``code='velocity.frequency_mismatch'`` for a frequency above
+            ``deck_max_frequency``, which the deck never reached.
+        """
+        from uacpy.io.oalib_writer import at_env_media, at_mesh_count
+        media = at_env_media(env)
+        counts = self.n_mesh
+        if isinstance(counts, tuple) and len(counts) != len(media):
+            n = len(media)
+            raise ConfigurationError(
+                f"ScooterSettings: the run wrote n_mesh={counts}, one count "
+                f"per medium, but this environment gives the deck {n} "
+                f"{'medium' if n == 1 else 'media'}; it is not the "
+                f"environment the run used.",
+                remediation="Pass the environment the engine ran on: "
+                            "model.projected_environment(...) with the call "
+                            "the run was given.",
+                code='velocity.environment_mismatch', parameter='env')
+        freq0 = self.mesh_reference_frequency
+        freqs = np.atleast_1d(np.asarray(frequencies, dtype=float)).ravel()
+        above = freqs[freqs > self.deck_max_frequency * (1.0 + 1e-9)]
+        if above.size:
+            raise ConfigurationError(
+                f"ScooterSettings: the deck of this run reached "
+                f"{self.deck_max_frequency:g} Hz, but the field is asked "
+                f"for at {above[0]:g} Hz; the field is not the one the run "
+                f"produced.",
+                remediation="Pass the frequencies of the field the run "
+                            "returned (field.frequencies).",
+                code='velocity.frequency_mismatch', parameter='frequencies')
+        interpolation, top = [], 0.0
+        for m, (thickness, speed) in enumerate(media):
+            count = counts[m] if isinstance(counts, tuple) else counts
+            if count == 0:
+                count = at_mesh_count(thickness, speed, freq0)
+            cells = tuple(thickness / _mesh_points(count, f, freq0)
+                          for f in freqs)
+            interpolation.append(('depth', top, top + thickness, cells,
+                                  'n_mesh'))
+            top += thickness
+        return _DerivativeLimits(interpolation=tuple(interpolation))
+
+    def _derivative_remedy(self, limit, axis, knob, need, *, frequency,
+                           cell=None, unmeshed=None,
+                           frequencies=None) -> str:
+        """The ``n_mesh`` count each medium that warned needs, the value to
+        pass: the least count that meshes the medium, at every bin of
+        ``frequencies`` (:func:`_mesh_points`, from
+        ``mesh_reference_frequency``), finely enough for that bin
+        (:func:`~uacpy.core.run_settings._mesh_count_meeting`); ``''`` for
+        any other limit. See :meth:`EngineSettings._derivative_remedy`."""
+        if limit != 'interpolation' or knob != 'n_mesh':
+            return ''
+        bins = np.atleast_1d(np.asarray(
+            frequency if frequencies is None else frequencies,
+            dtype=float)).ravel()
+        lines = [(float(f), self.mesh_reference_frequency) for f in bins]
+        counts = ' and '.join(
+            f"the medium at {lower:g}-{upper:g} m needs n_mesh={count} "
+            f"({upper - lower:g} m at {speed:.6g} m/s)"
+            for lower, upper, meets, speed in need
+            for count in [_mesh_count_meeting(
+                upper - lower, meets, frequency, lines, _mesh_points)])
+        low, high = float(bins.min()), float(bins.max())
+        covered = (f"every bin from {low:g} to {high:g} Hz" if high > low
+                   else f"{high:g} Hz")
+        return (f"{counts}; n_mesh is one count for every medium or one per "
+                f"medium, water first, at the deck's frequency line (f0 = "
+                f"{self.mesh_reference_frequency:g} Hz), from which the deck "
+                f"meshes "
+                f"frequency f on MAX(INT(f/f0·n_mesh), "
+                f"{_SCOOTER_MIN_MESH_POINTS}) points, and the count named is "
+                f"the one to pass for {covered}")

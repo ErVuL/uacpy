@@ -19,7 +19,7 @@ import pytest
 
 import uacpy
 from uacpy.core import BoundaryProperties, Environment, Receiver, Source
-from uacpy.core.exceptions import ConfigurationError
+from uacpy.core.exceptions import ConfigurationError, ValidityWarning
 from uacpy.io.oases_writer import write_oass_input
 from uacpy.tests.conftest import make_pekeris
 from uacpy.tests.conftest import recorded_warnings
@@ -113,8 +113,9 @@ class TestInterfaceIndexMapsToTheRightRecord:
         assert len(rec) == 9 and float(rec[6]) < 0.0
 
     def test_an_out_of_range_interface_is_refused(self, tmp_path):
-        with pytest.raises(ConfigurationError, match='no interface'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, interface=5)
+        assert excinfo.value.code == 'interface.not_in_deck'
 
     def test_no_record_carries_a_positive_rg_at_the_named_interface(self, tmp_path):
         # The property that matters, stated directly: whatever INTFC names
@@ -158,8 +159,9 @@ class TestBlockIXIsNeverWritten:
     consumed by whatever READ follows."""
 
     def test_a_contour_deck_is_refused(self, tmp_path):
-        with pytest.raises(UnsupportedFeatureError, match="option 'C'"):
+        with pytest.raises(UnsupportedFeatureError) as excinfo:
             _write(tmp_path, options='C')
+        assert excinfo.value.code == 'options.contours'
 
     @pytest.mark.parametrize('option', ['r', 'a', 'D', 'R'])
     def test_every_other_reverb_deck_ends_with_the_range_block(
@@ -172,8 +174,9 @@ class TestGuards:
     def test_two_products_refused(self, tmp_path):
         # oassun26.f:683-688 vs :899-904 — 'a' with 'r' returns a silently
         # ZERO covariance, which no downstream check would catch.
-        with pytest.raises(ConfigurationError, match='more than one'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, options='r a')
+        assert excinfo.value.code == 'options.several_products'
 
     @pytest.mark.parametrize('letter', ['N', 'J'])
     def test_oast_option_habits_refused(self, tmp_path, letter):
@@ -181,52 +184,59 @@ class TestGuards:
         # IOUT(1)=1 / NOUT=1 (:694-696) and the parameter comes from the
         # receiver ITYP column. The manual's own example (oass.tex:305) is
         # wrong about this.
-        with pytest.raises(ConfigurationError,
-                           match='are not option letters this binary tests'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, options=f'r {letter}')
+        assert excinfo.value.code == 'options.unknown_letter'
 
     def test_option_k_refused_with_its_own_reason(self, tmp_path):
         # 'k' IS a real GETOPT letter (:664), so it must not fall through to
         # the generic unknown-letter message: it is refused because PLPOWER
         # is never initialised in GETOPT (:577-590).
-        with pytest.raises(ConfigurationError, match='PLPOWER'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, options='r k')
+        assert excinfo.value.code == 'options.uninitialised_letter'
 
     def test_single_range_refused(self, tmp_path):
         # RSTEP=(RMAX-RMIN)/(LF-1) with LF=NR (unoass21.f:269).
-        with pytest.raises(ConfigurationError, match='n_ranges must be >= 2'):
+        with pytest.raises(ConfigurationError,
+                           match='n_ranges must be >= 2') as excinfo:
             _write(tmp_path, n_ranges=1)
+        assert excinfo.value.code == 'receiver.too_few_ranges'
 
     def test_mixed_receiver_types_refused(self, tmp_path):
         # unoass21.f:165-169 STOPs with no output; refuse before writing.
-        with pytest.raises(ConfigurationError, match='one type'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, receiver_types=[1, 1, 4, 1, 1])
+        assert excinfo.value.code == 'receiver_types.mixed'
 
     @pytest.mark.parametrize('exponent', [1.5, float('inf')])
     def test_non_integrable_spectral_exponent_refused(self, tmp_path,
                                                       exponent):
-        with pytest.raises(ConfigurationError, match='1.5'):
+        with pytest.raises(ConfigurationError, match='1.5') as excinfo:
             _write(tmp_path, spectral_exponent=exponent)
+        assert excinfo.value.code == 'spectral_exponent.not_integrable'
 
     def test_interface_must_be_at_least_two(self, tmp_path):
-        with pytest.raises(ConfigurationError, match='interface must be'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, interface=1)
+        assert excinfo.value.code == 'interface.out_of_range'
 
     @pytest.mark.parametrize('length', [0.0, float('nan'), float('inf')])
     def test_a_correlation_length_that_is_no_length_is_refused(
             self, tmp_path, length):
         # OASSP's twin forms r_l = |CLEN(INTFCE)| for PV
         # (unoassp30.f:606-614): zero is degenerate, nan/inf no length.
-        with pytest.raises(ConfigurationError,
-                           match='must be a positive length'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, correlation_length=length)
+        assert excinfo.value.code == 'correlation_length.not_positive'
 
     def test_a_kernel_deck_needs_a_positive_phase_speed(self, tmp_path):
         # unoass21.f:342-344 takes the `IF (.not.REVERB)` branch and forms
         # ETA=DSQ/CPHASE; gfortran does not trap the division, so CALSIN runs
         # on Inf rather than failing.
-        with pytest.raises(ConfigurationError, match='divides by zero'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, options='I', phase_speed=0.0)
+        assert excinfo.value.code == 'phase_speed.not_positive'
 
 
 class TestWavenumberRecordIsExplicit:
@@ -491,9 +501,10 @@ class TestOptionLine:
                             lambda *a, **k: launched.append(a))
         rcv = uacpy.Receiver(depths=[30.0, 70.0], ranges=[1000.0])
         for call in ('validate_inputs', 'run_settings', 'run'):
-            with pytest.raises(ConfigurationError, match='n_ranges must be'):
+            with pytest.raises(ConfigurationError) as excinfo:
                 getattr(model, call)(_env(), _CLASS_SRC, rcv,
                                      run_mode=run_mode)
+            assert excinfo.value.code == 'receiver.too_few_ranges'
         assert launched == []
 
     def test_a_raw_P_on_a_point_source_is_refused(self):
@@ -514,8 +525,9 @@ class TestOptionLine:
 
     @pytest.mark.parametrize('letters', ['r C', 'r D'])
     def test_contour_options_are_refused(self, letters):
-        with pytest.raises(UnsupportedFeatureError, match='CONDRW|contour'):
+        with pytest.raises(UnsupportedFeatureError) as excinfo:
             _oass(options=letters).run(_env(), _CLASS_SRC, _CLASS_RCV)
+        assert excinfo.value.code == 'options.contours'
 
     @pytest.mark.parametrize('letters', ['r I', 'r S', 'r c'])
     def test_kernel_options_are_refused(self, letters):
@@ -527,8 +539,9 @@ class TestOptionLine:
     def test_svp_plot_option_is_refused(self):
         # 'Z' makes the binary read two more records (unoass21.f:319-320)
         # that write_oass_input does not emit.
-        with pytest.raises(UnsupportedFeatureError, match="'Z'"):
+        with pytest.raises(UnsupportedFeatureError, match="'Z'") as excinfo:
             _oass(options='r Z').run(_env(), _CLASS_SRC, _CLASS_RCV)
+        assert excinfo.value.code == 'options.unwritten_block'
 
     def test_raw_line_must_carry_the_run_modes_product(self):
         with pytest.raises(ConfigurationError, match='product letter'):
@@ -555,15 +568,17 @@ class TestGuardsThatFireBeforeAnyBinaryRuns:
         # OASS has no wavenumber step at all.
         with pytest.raises(ConfigurationError, match=r'oaseun31\.f:2310') as err:
             _oass().run(_env(roughness=0.0), _CLASS_SRC, _CLASS_RCV)
+        assert err.value.code == 'interface.smooth'
         # Named in words, with the deck index the user never chose second.
         assert 'the seafloor (deck layer 3)' in str(err.value)
 
     def test_smooth_interface_is_judged_on_the_environment_not_the_override(self):
         # rms_roughness overrides the OASS deck only; the mean-field deck
         # always carries the environment's value (oass.tex:184-186).
-        with pytest.raises(ConfigurationError, match='mean-field'):
+        with pytest.raises(ConfigurationError, match='mean-field') as excinfo:
             _oass(rms_roughness=0.5).run(_env(roughness=0.0), _CLASS_SRC,
                                          _CLASS_RCV)
+        assert excinfo.value.code == 'interface.smooth'
 
     def test_interface_defaults_to_the_seafloor(self):
         # Deck layers: 1 upper halfspace, 2 water, 3 bottom halfspace.
@@ -616,9 +631,9 @@ class TestGuardsThatFireBeforeAnyBinaryRuns:
         assert float(record[6]) < 0.0
 
     def test_out_of_range_interface_is_refused(self):
-        with pytest.raises(ConfigurationError,
-                           match='not a scattering interface'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _oass(interface=7).run(_env(), _CLASS_SRC, _CLASS_RCV)
+        assert excinfo.value.code == 'interface.not_in_deck'
 
     @pytest.mark.parametrize('interface,record_index', [(3, 6), (4, 7)])
     def test_a_layered_column_can_scatter_off_either_interface(
@@ -893,8 +908,9 @@ class TestTwoBinaryRoundTrip:
     def test_asking_for_two_products_in_one_deck_is_refused(self):
         # The other half: the wrapper never emits 'r a', and a raw
         # option line that does is refused before the deck is written.
-        with pytest.raises(ConfigurationError, match='more than one'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _oass(options='r a').run(_env(), _CLASS_SRC, _CLASS_RCV)
+        assert excinfo.value.code == 'options.several_products'
 
     def test_covariance_title_carries_no_nul_bytes(self, tmp_path):
         # PUTXSM writes TITLE from a COMMON OASS never fills (unoass21.f:34
@@ -1048,7 +1064,10 @@ class TestCLowDirectionOfHarm:
             self._settings(_oass(c_low=900.0))
 
     def test_higher_c_low_warns_it_truncates(self):
-        with pytest.warns(UserWarning, match='truncates'):
+        """2000 m/s is also above the 1500 m/s water at the source and the
+        receivers, so the propagation-floor warning comes with it."""
+        with pytest.warns(ValidityWarning, match='propagate at both'), \
+                pytest.warns(UserWarning, match='truncates'):
             self._settings(_oass(c_low=2000.0))
 
     def test_unset_c_low_inherits_the_mean_fields_bound_silently(self):
@@ -1099,7 +1118,10 @@ class TestPhysics:
             self, tmp_path):
         # Measured on one .rhs, option 'r', only CMIN changed: 1350 →
         # 2000 m/s moved the field 30.15 dB; 1350 → 900 moved it 1e-4 dB.
-        with pytest.warns(UserWarning, match='physically significant'):
+        # 2000 m/s is also above the 1500 m/s water at the source and the
+        # receivers, which the propagation-floor warning says.
+        with pytest.warns(ValidityWarning, match='propagate at both'), \
+                pytest.warns(UserWarning, match='physically significant'):
             _oass(c_low=2000.0, work_dir=tmp_path).run(
                 _env(), _CLASS_SRC, _CLASS_RCV)
 
@@ -1144,15 +1166,18 @@ class TestReceiverRangeAxis:
                              ranges=np.array([200.0, 400.0, 900.0, 2000.0]))
         with pytest.raises(ConfigurationError,
                            match=r"(?s)OASS: OASS evaluates the equispaced "
-                                 r"range axis.*np\.linspace"):
+                                 r"range axis.*np\.linspace") as excinfo:
             _oass(work_dir=tmp_path).run(_env(), _CLASS_SRC, rcv)
+        assert excinfo.value.code == 'receiver.ranges_not_uniform'
         assert not list(tmp_path.glob('*.dat'))
         from uacpy.io.oases_writer import write_oass_input
-        with pytest.raises(ConfigurationError,
-                           match='write_oass_input: OASS evaluates'):
+        with pytest.raises(
+                ConfigurationError,
+                match='write_oass_input: OASS evaluates') as excinfo:
             write_oass_input(tmp_path / 'oass.dat', _env(), _CLASS_SRC, rcv,
                              'R', interface=3, correlation_length=10.0,
                              spectral_exponent=2.0)
+        assert excinfo.value.code == 'receiver.ranges_not_uniform'
 
     def test_equispaced_ranges_are_kept_verbatim(self, tmp_path, recwarn):
         result = _oass(work_dir=tmp_path).run(_env(), _CLASS_SRC, _CLASS_RCV)
@@ -1199,8 +1224,10 @@ class TestRoughnessMustSurviveTheRecordFormat:
 
     @pytest.mark.parametrize('rg', [0.0, 1e-6, 1e-5, 2e-5, 4.9e-5])
     def test_a_roughness_the_format_cannot_carry_is_refused(self, rg):
-        with pytest.raises(ConfigurationError, match='-0.0000|smallest'):
+        with pytest.raises(ConfigurationError,
+                           match='-0.0000|smallest') as excinfo:
             self._tail(rg)
+        assert excinfo.value.code == 'roughness.below_resolution'
 
     @pytest.mark.parametrize('rg', [5e-5, 1e-4, 0.5])
     def test_a_representable_roughness_keeps_its_negative_flag(self, rg):
@@ -1270,10 +1297,11 @@ class TestTheSeaSurfaceIsAScatteringInterface:
     def test_an_interior_water_record_is_refused(self, tmp_path):
         # Only the FIRST water record carries an RG column INENVI re-reads;
         # an interior one does not, so naming it must still fail.
-        with pytest.raises(ConfigurationError, match='no interface'):
+        with pytest.raises(ConfigurationError) as excinfo:
             write_oass_input(tmp_path / 'x.dat', self._env(False), _SRC, _RCV,
                              'r', interface=3, correlation_length=10.0,
                              spectral_exponent=2.0)
+        assert excinfo.value.code == 'interface.not_in_deck'
 
     def test_the_surface_roughness_reaches_both_water_branches(self, tmp_path):
         # ROUGH(M) is the roughness at the TOP of layer M (oaseun31.f:381-383)
@@ -1332,12 +1360,15 @@ class TestCorrelationLengthMustSurviveTheRecordFormat:
 
     @pytest.mark.parametrize('cl', [0.0, 1e-6, 1e-5, 4.9e-5])
     def test_a_cl_the_format_cannot_carry_is_refused(self, cl):
-        with pytest.raises(ConfigurationError, match='1e6|INFINITE|smallest'):
+        with pytest.raises(ConfigurationError,
+                           match='1e6|INFINITE|smallest') as excinfo:
             self._tail(cl)
+        assert excinfo.value.code == 'correlation_length.below_resolution'
 
     def test_a_negative_cl_is_refused_before_it_shifts_the_deck(self):
-        with pytest.raises(ConfigurationError, match='volume-scattering'):
+        with pytest.raises(ConfigurationError) as excinfo:
             self._tail(-10.0)
+        assert excinfo.value.code == 'correlation_length.negative'
 
     @pytest.mark.parametrize('cl', [5e-5, 1e-4, 0.01, 10.0])
     def test_a_representable_cl_is_written(self, cl):
@@ -1349,9 +1380,9 @@ class TestCorrelationLengthMustSurviveTheRecordFormat:
     def test_oasr_inherits_the_guard_through_its_public_knob(self):
         # OASR exposes interface_roughness=[(RG, CL, M)] and had no CL check
         # of its own; the funnel is what gives it one.
-        with pytest.raises(ConfigurationError,
-                           match='correlation_length = .* is below'):
+        with pytest.raises(ConfigurationError) as excinfo:
             self._tail(1e-5)
+        assert excinfo.value.code == 'correlation_length.below_resolution'
 
 
 class TestKernelPlotsCannotRideAReverbRun:
@@ -1366,8 +1397,9 @@ class TestKernelPlotsCannotRideAReverbRun:
     @pytest.mark.parametrize('kernel', ['I', 'S', 'c'])
     @pytest.mark.parametrize('reverb', ['r', 'R', 'a', 'C', 'D'])
     def test_the_combination_is_refused(self, tmp_path, kernel, reverb):
-        with pytest.raises(ConfigurationError, match='CALSIN|cannot be combined'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, options=f'{kernel} {reverb}', phase_speed=1500.0)
+        assert excinfo.value.code == 'options.kernel_with_reverberation'
 
     @pytest.mark.parametrize('options', ['r', 'a', 'I', 'S c'])
     def test_either_alone_is_fine(self, tmp_path, options):
@@ -1609,6 +1641,7 @@ class TestOassMeanFieldOptionLine:
         with pytest.raises(ConfigurationError,
                            match="option line must also contain 'T'") as excinfo:
             self._validate(tmp_path, 'N J s')
+        assert excinfo.value.code == 'options.no_table_letter'
         assert "'K J T s'" in str(excinfo.value)
 
     def test_the_default_producer_carries_both_letters(self):

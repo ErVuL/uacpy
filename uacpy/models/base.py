@@ -961,6 +961,98 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         call = self._check_carriers_of_call(env, source, receiver, call)
         return self._resolve_settings(env, source, receiver, call)
 
+    def projected_environment(
+        self,
+        env: Environment,
+        source: Source,
+        receiver: Receiver,
+        run_mode: Optional[RunMode] = None,
+        *,
+        frequencies: Optional[np.ndarray] = None,
+        source_waveform: Optional[np.ndarray] = None,
+        sample_rate: Optional[float] = None,
+        output_duration: Optional[float] = None,
+        t_start: Optional[float] = None,
+    ) -> Environment:
+        """The environment :meth:`run` would run the engine on for this
+        call, without running.
+
+        An engine that cannot read a feature of ``env`` (range-dependent
+        bathymetry on Scooter, say) runs on a copy with that feature
+        collapsed, after a ``FallbackWarning``; the result keeps no record
+        of it. This method returns that copy, so whatever is read beside
+        the result afterwards — a seafloor drawn under a TL map, the
+        seafloor and seabed density a quantity derived from the field
+        reads — is the environment the engine used, not the one it was
+        given.
+
+        Takes exactly the arguments of :meth:`run`, because the projection
+        may depend on the call (its run mode: Kraken's ``MODES`` reduces a
+        range-dependent environment to one profile), and runs ``run``'s own
+        stages 1 and 2: the argument checks, the run
+        mode, the engine's reduction of the environment for that mode, the
+        projection onto what the engine reads, and the carriers checked
+        against it. It launches nothing and resolves no settings, and gives
+        the warnings and raises the refusals ``run`` gives in those stages:
+        one ``FallbackWarning`` per feature collapsed, in the same order. A
+        refusal only the settings find (stage 3) comes from ``run``,
+        :meth:`run_settings` and :meth:`validate_inputs`, and the
+        lossless-water notice, which states how a run will go, from ``run``
+        and ``run_settings`` alone.
+
+        When nothing is collapsed it returns a copy of ``env`` with the same
+        content, never ``env`` itself. On Bellhop's BOUNCE route the layered
+        seabed is kept as given: BOUNCE tabulates it in its place, and the
+        reductions of that table (one column of a range-dependent seabed,
+        say) are made and reported in stage 3, by ``run`` and
+        :meth:`run_settings`, not by this method. ``Bellhop.run_with_bounce``
+        has no preview here (see its docstring). Kraken's range segments
+        and RAM's profile updates step the range dependence this
+        environment keeps inside the run, so near a step the seafloor the
+        engine used can differ from this one's by up to one segment.
+
+        Parameters
+        ----------
+        env : Environment
+            The environment.
+        source : Source
+            The source.
+        receiver : Receiver
+            The receiver grid.
+        run_mode : RunMode, optional
+            Output type; ``None`` is the model's natural default, as
+            :meth:`run` resolves it (``BROADBAND`` for a multi-element
+            ``frequencies=`` on a model with that mode).
+        frequencies : array_like, optional
+            The synthesis frequency grid (Hz), in place of the derived one.
+        source_waveform : ndarray, optional
+            Source time series, sampled at ``sample_rate``.
+        sample_rate : float, optional
+            Sample rate (Hz) of ``source_waveform``.
+        output_duration : float, optional
+            Record length (s).
+        t_start : float, optional
+            Time (s after emission) of the first sample; ``None`` opens the
+            record just before the earliest arrival.
+
+        Returns
+        -------
+        Environment
+            A new environment, the one ``run`` hands the engine; editing it
+            never reaches ``env``.
+
+        Examples
+        --------
+        >>> env_run = model.projected_environment(env, source, receiver)
+        >>> tl = model.run(env, source, receiver)
+        >>> tl.plot(env=env_run)      # the seafloor the engine ran on
+        """
+        call = self._check_call(
+            env, source, receiver, run_mode, frequencies=frequencies,
+            source_waveform=source_waveform, sample_rate=sample_rate,
+            output_duration=output_duration, t_start=t_start, announce=False)
+        return self._check_carriers_of_call(env, source, receiver, call).env
+
     # ── a producer another engine runs ──────────────────────────────────
 
     def _producer_settings(self, env, source, receiver, mode, *,
@@ -1019,7 +1111,8 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
     def _check_carriers_of_call(self, env, source, receiver,
                                 call: _RunCall) -> _RunCall:
         """Stages 1-2 after :meth:`_check_call`, for :meth:`run`,
-        :meth:`run_settings` and :meth:`validate_inputs`: the engine's own
+        :meth:`run_settings`, :meth:`validate_inputs` and
+        :meth:`projected_environment`: the engine's own
         reduction of the environment for the mode (:meth:`_normalise_env`),
         the TIME_SERIES keywords (:meth:`_check_time_series_keywords`), then
         the projection of the environment and the carriers checked against
@@ -1094,10 +1187,11 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         frequencies), the run mode (resolved here and nowhere else in the
         call), and the
         one keyword rule (see :meth:`run`). Shared by :meth:`run`,
-        :meth:`run_settings` and :meth:`validate_inputs`, so all three refuse
-        the same calls with the same exceptions. ``announce=False`` (the
-        :meth:`validate_inputs` path, and the producers an engine runs
-        itself) skips
+        :meth:`run_settings`, :meth:`validate_inputs` and
+        :meth:`projected_environment`, so all of them refuse the same calls
+        with the same exceptions. ``announce=False`` (the
+        :meth:`validate_inputs` and :meth:`projected_environment` paths, and
+        the producers an engine runs itself) skips
         the lossless-water notice, which states how a run will go rather than
         refusing it.
         """

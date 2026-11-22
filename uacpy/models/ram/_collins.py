@@ -19,6 +19,7 @@ from uacpy.core.source import Source
 from uacpy.core.receiver import Receiver
 from uacpy.core.results import Field, PhaseReference
 from uacpy.core.constants import NO_ENERGY_DB
+from uacpy.core.run_settings import _ON_SAMPLE
 from uacpy.core.exceptions import (
     ConfigurationError, FallbackWarning, FileFormatError, ModelExecutionError,
     NumericsWarning, ValidityWarning,
@@ -128,11 +129,12 @@ _ZREAD_LINES = {'ramsurf': 'ramsurf1.5.f:207-219',
                 'rams': 'rams0.5.f:225-237'}
 
 
-# Ceiling on the number of range records a Collins binary writes. The stride
-# ``ndr`` is otherwise lowered until the first written range reaches the
-# nearest receiver, which for a near-field receiver on a long run would write
-# one record per ``dr``. uacpy guidance (output size, not accuracy).
-_COLLINS_MAX_OUTPUT_RANGES = 20000
+#: The default of ``RAM(max_output_ranges=)``: the ceiling on the number of
+#: range records a Collins binary writes. The stride ``ndr`` is otherwise
+#: lowered until the first written range reaches the nearest receiver, which
+#: for a near-field receiver on a long run would write one record per
+#: ``dr``. uacpy guidance (output size, not accuracy).
+DEFAULT_MAX_OUTPUT_RANGES = 20000
 
 # Range records a Collins march writes before the caps of
 # ``collins_output_stride`` lower its stride: max_range / dr over this.
@@ -410,7 +412,8 @@ def resolve_collins_launch(
         bathymetry_ranges=bathy_r, altimetry_ranges=alti_r, log=log)
     beat_k = modal_beat_wavenumber(env, fc)
     ndr, rmax_march = collins_output_stride(
-        dr, max_range, receiver.ranges, beat_wavenumber=beat_k)
+        dr, max_range, receiver.ranges, beat_wavenumber=beat_k,
+        max_output_ranges=knobs.max_output_ranges)
     log(
         f"{kind}: output stride ndr={ndr} (dr·ndr={dr * ndr:.4g} m; "
         f"cap {collins_output_spacing(beat_k):.4g} m = modal beat / "
@@ -429,8 +432,8 @@ def resolve_collins_launch(
         dz, zmax_deck, ndz, kind)
     z_deepest = collins_deepest_output(zmplt, dz, ndz, kind)
     # Receivers below the deepest stored output sample come back NaN from
-    # ``resample_depth_range`` (fill_value=nan); warn so the empty
-    # rows are attributable. Reachable only when ``zmax`` clamps ``zmplt``.
+    # ``interp_envelope_to_receiver_grid``; warn so the empty rows are
+    # attributable. Reachable only when ``zmax`` clamps ``zmplt``.
     if target_depth > z_deepest:
         give_notice(notices,
             f"RAM:{kind}: receiver depths up to {target_depth:.1f} m "
@@ -773,9 +776,9 @@ def read_collins_grid(inputs: StageInputs, *, knobs) -> dict:
                 "timeout, or an external kill)."
             ),
         )
-    # ``resample_depth_range`` NaN-fills out-of-grid ranges, so a march
-    # that ended short of the farthest receiver would otherwise return a
-    # partly-NaN Field that ``np.nanmean`` reduces to a plausible wrong
+    # ``interp_envelope_to_receiver_grid`` NaN-fills out-of-grid ranges, so a
+    # march that ended short of the farthest receiver would otherwise return
+    # a partly-NaN Field that ``np.nanmean`` reduces to a plausible wrong
     # number. What reaches here short is a single-precision build's grid,
     # whose range sum can end the march a record early (a double-precision
     # one is refused by the parsers above). Relative epsilon: the axis is
@@ -2311,7 +2314,8 @@ def check_rams_seafloor_index_floor(kind: str, dz: float,
 
 
 def collins_output_stride(dr: float, max_range: float, rcv_ranges,
-                           beat_wavenumber: float = 0.0):
+                           beat_wavenumber: float = 0.0, *,
+                           max_output_ranges: int = DEFAULT_MAX_OUTPUT_RANGES):
     """``(ndr, rmax_march)`` — the Collins range-output stride and the
     ``rmax`` to write into the input deck.
 
@@ -2333,7 +2337,18 @@ def collins_output_stride(dr: float, max_range: float, rcv_ranges,
     :func:`interp_envelope_to_receiver_grid` reads the modulus between
     written ranges (0.7 dB at 1 kHz / 20 km between ``ndr`` 1 and 2 on
     one march). Both caps yield to the ceiling on the number of output
-    ranges.
+    ranges, ``max_output_ranges`` (the ``RAM`` knob of that name).
+
+    When every positive receiver range is a whole number of ``dr``
+    (:func:`collins_receiver_lattice`), the stride is the largest within
+    those caps that divides their common step: every receiver then lies
+    on a written range and reads the binary's own sample, with no
+    resampling in range (and a range derivative across them is exact). The
+    ceiling still wins: when the caps sit below its floor, the stride is
+    the smallest divisor of that step at or above the floor, the one
+    nearest the caps that keeps the receivers on written ranges; when no
+    divisor reaches the floor, the floor stands and the receivers are
+    resampled as any others.
     """
     ndr = max(1, int((max_range / dr) / _COLLINS_OUTPUT_RANGES_TARGET))
     rr = np.atleast_1d(np.asarray(rcv_ranges, dtype=float))
@@ -2343,7 +2358,22 @@ def collins_output_stride(dr: float, max_range: float, rcv_ranges,
     spacing = collins_output_spacing(beat_wavenumber)
     if np.isfinite(spacing):
         ndr = min(ndr, max(1, int(np.floor(spacing / dr))))
-    ndr = max(ndr, int(np.ceil(max_range / dr / _COLLINS_MAX_OUTPUT_RANGES)))
+    least = int(np.ceil(max_range / dr / max_output_ranges))
+    lattice = collins_receiver_lattice(near, dr)
+    if lattice is not None:
+        dividing = [d for d in range(min(ndr, lattice), least - 1, -1)
+                    if d >= 1 and lattice % d == 0]
+        if not dividing and ndr < least:
+            # The caps sit below the ceiling's floor, which moves the
+            # stride past them anyway: the least divisor of the lattice at
+            # or above the floor still writes every receiver, where the
+            # floor itself may not.
+            above = next((d for d in range(least, lattice + 1)
+                          if lattice % d == 0), None)
+            dividing = [] if above is None else [above]
+        if dividing:
+            ndr = dividing[0]
+    ndr = max(ndr, least)
     block = dr * ndr
     # The epsilon absorbs the rounding of ``max_range / block`` when the
     # two divide exactly: ceil() on a value a few ulps above the integer
@@ -2357,6 +2387,24 @@ def collins_output_stride(dr: float, max_range: float, rcv_ranges,
     # ``r = dr``, past the end of the deck.
     n_blocks = max(n_blocks, -(-2 // ndr))
     return ndr, float((n_blocks * ndr - 0.5) * dr)
+
+
+def collins_receiver_lattice(ranges, dr: float) -> Optional[int]:
+    """The common step, in range steps ``dr``, of ``ranges`` (m, positive)
+    when each is a whole number of ``dr`` to ``_ON_SAMPLE`` (of
+    :mod:`uacpy.core.run_settings`, the tolerance at which the
+    particle-velocity derivation reads a written range as the binary's
+    own): the
+    greatest common divisor of those numbers. ``None`` when one is not, or
+    when there are none."""
+    ranges = np.atleast_1d(np.asarray(ranges, dtype=float))
+    if ranges.size == 0 or not dr > 0.0:
+        return None
+    steps = ranges / float(dr)
+    whole = np.round(steps)
+    if np.any(np.abs(steps - whole) > _ON_SAMPLE) or np.any(whole < 1):
+        return None
+    return int(np.gcd.reduce(whole.astype(np.int64)))
 
 
 def collins_output_records(rmax_march: float, dr: float, ndr: int) -> int:

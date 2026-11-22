@@ -107,7 +107,7 @@ if _TYPE_CHECKING:
         REFERENCE_DEPTH, REFERENCE_PH, REFERENCE_SALINITY,
         REFERENCE_TEMPERATURE, ReflectionCoefficient, Replicas, Result,
         ResultStack, SeabedColumn, SedimentLayer, SoundSpeedProfile,
-        SoundSpeeds, Source,
+        SoundSpeeds, Source, VectorField,
         Surface, Thorp, UACPYError, UACPYWarning, NumericsWarning,
         ValidityWarning, FallbackWarning, ProvenanceWarning, IOWarning,
         UnsupportedFeatureError, generate_sea_surface, get_material,

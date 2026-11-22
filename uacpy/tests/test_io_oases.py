@@ -224,14 +224,16 @@ class TestOaspRangeStepTilesTheReceiverSpan:
     @pytest.mark.parametrize('step', [600.0, 700.0, 2000.5])
     def test_a_step_that_does_not_divide_the_span_is_refused(self, step):
         from uacpy.io.oases_writer import _oasp_range_axis
-        with pytest.raises(ConfigurationError, match='does not tile'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _oasp_range_axis('write_oasp_input', self.RX, step)
+        assert excinfo.value.code == 'range_step.does_not_tile'
 
     @pytest.mark.parametrize('step', [0.0, -500.0, float('nan')])
     def test_a_step_that_is_not_positive_is_refused(self, step):
         from uacpy.io.oases_writer import _oasp_range_axis
-        with pytest.raises(ConfigurationError, match='positive finite'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _oasp_range_axis('write_oasp_input', self.RX, step)
+        assert excinfo.value.code == 'range_step.not_positive'
 
     def test_without_a_step_the_receivers_own_axis_is_written(self):
         from uacpy.io.oases_writer import _oasp_range_axis
@@ -318,10 +320,12 @@ class TestTheIntegrationWindowReachesTheDeck:
     @pytest.mark.parametrize('window', [(0, 5), (6, 5), (1.0, 5), (1, 2048),
                                         (3,)])
     def test_a_pair_outside_the_bounds_is_refused(self, tmp_path, window):
-        with pytest.raises(ConfigurationError,
-                           match=r'write_oast_input\(integration_window='):
+        with pytest.raises(
+                ConfigurationError,
+                match=r'write_oast_input\(integration_window=') as excinfo:
             self._lines(tmp_path, 'write_oast_input', n_wavenumbers=1024,
                         integration_window=window)
+        assert excinfo.value.code == 'integration_window.out_of_bounds'
 
 
 class TestOASESWriterKnobsReachTheDeck:
@@ -765,20 +769,26 @@ class TestOasesNegativeRoughnessRejected:
     def test_negative_surface_roughness(self, tmp_path):
         env = self._env()
         object.__setattr__(env.surface.nodes[0], 'roughness', -1.0)
-        with pytest.raises(ConfigurationError, match='oaseun31.f:72-93'):
+        with pytest.raises(ConfigurationError,
+                           match='oaseun31.f:72-93') as excinfo:
             self._write(env, tmp_path)
+        assert excinfo.value.code == 'roughness.negative'
 
     def test_negative_layer_roughness(self, tmp_path):
         env = self._env()
         object.__setattr__(env.bottom.columns[0].layers[0], 'roughness', -1.0)
-        with pytest.raises(ConfigurationError, match='oaseun31.f:72-93'):
+        with pytest.raises(ConfigurationError,
+                           match='oaseun31.f:72-93') as excinfo:
             self._write(env, tmp_path)
+        assert excinfo.value.code == 'roughness.negative'
 
     def test_negative_halfspace_roughness(self, tmp_path):
         env = self._env()
         object.__setattr__(env.bottom.columns[0].halfspace, 'roughness', -1.0)
-        with pytest.raises(ConfigurationError, match='oaseun31.f:72-93'):
+        with pytest.raises(ConfigurationError,
+                           match='oaseun31.f:72-93') as excinfo:
             self._write(env, tmp_path)
+        assert excinfo.value.code == 'roughness.negative'
 
     def test_zero_roughness_writes_normally(self, tmp_path):
         self._write(self._env(), tmp_path)
@@ -923,9 +933,10 @@ class TestOasesWritersRefuseARangeDependentEnvironment:
         src = uacpy.Source(depths=50.0, frequencies=100.0)
         rcv = uacpy.Receiver(depths=[50.0],
                              ranges=np.linspace(100.0, 2000.0, 10))
-        with pytest.raises(ConfigurationError, match='range-dependent'):
+        with pytest.raises(ConfigurationError) as excinfo:
             getattr(oases_writer, writer)(tmp_path / 'deck.dat', env, src,
                                           rcv)
+        assert excinfo.value.code == 'environment.range_dependent'
         assert not (tmp_path / 'deck.dat').exists()
 
     def test_a_range_dependent_profile_is_refused(self, tmp_path):
@@ -937,5 +948,6 @@ class TestOasesWritersRefuseARangeDependentEnvironment:
         env = Environment(bathymetry=100.0, ssp=ssp)
         src = uacpy.Source(depths=50.0, frequencies=100.0)
         rcv = uacpy.Receiver(depths=[50.0], ranges=[1000.0])
-        with pytest.raises(ConfigurationError, match='range-dependent'):
+        with pytest.raises(ConfigurationError) as excinfo:
             write_oast_input(tmp_path / 'deck.dat', env, src, rcv)
+        assert excinfo.value.code == 'environment.range_dependent'

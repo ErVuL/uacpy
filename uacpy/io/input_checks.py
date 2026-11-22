@@ -68,8 +68,10 @@ def _collapsed_pair_index(written, *, raw=None, min_step=None):
       is not a collision. The first such pair comes back.
     * ``min_step=`` — steps of ``written`` below ``min_step`` fail even
       where the tokens stay distinct; the index of the smallest step comes
-      back. Callers pass the unrounded axis here: the rule bounds spacing,
-      not token identity.
+      back. The rule bounds spacing, not token identity, so callers pass
+      the axis the bound is on: the unrounded one where it is the column's
+      resolution, the values a reader holds where it is the reader's own
+      merge tolerance (OASES's INPRCV).
 
     Callers raise their own :class:`ConfigurationError` naming the pair,
     the column's resolution and the engine consequence — the six deck

@@ -13,7 +13,8 @@ from uacpy.core.deck_limits import (
     DECK_DEPTH_RESOLUTION, DECK_RANGE_RESOLUTION,
 )
 from uacpy.core._validate import (
-    require_non_negative, require_real_array, require_strictly_increasing,
+    require_non_negative, require_positive_finite_scalar, require_real_array,
+    require_strictly_increasing, rounded_down,
 )
 from uacpy.core._carrier import (
     DeepCopyMixin, RevalidateOnAssignMixin, carrier,
@@ -223,6 +224,186 @@ class Receiver(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         ``R[i, j]`` are where ``field.data[i, j]`` was computed."""
         return np.meshgrid(self.depths, self.ranges, indexing='ij')
 
+    def with_gradient_stencil(self, *, depth_spacing,
+                              range_spacing) -> 'Receiver':
+        """A new Receiver that surrounds each of this receiver's positions
+        with a five-point finite-difference stencil, one axis at a time.
+
+        Each axis becomes the sorted union of
+        ``{x - 2h, x - h, x, x + h, x + 2h}`` over its positions ``x``, with
+        ``h`` that axis's spacing. A run on the result gives a derivation of
+        particle velocity from the modelled pressure (Euler's equation) the
+        samples a centred difference needs at each sensor, and the two on one
+        side a second-order one-sided difference needs at the sea surface,
+        at the seafloor or a layer interface, and near the source axis. No
+        environment is needed: the stencil does not have to know where the
+        boundaries are. The positions themselves stay on the axes exactly,
+        so the derivation collapses the run back to this receiver by value.
+        Stencilling both axes costs 25 cells per sensor cell (5 × 5), far
+        fewer than a λ/20 grid over the same span.
+
+        Parameters
+        ----------
+        depth_spacing : float or None
+            Stencil step in depth (m). ``None`` keeps the depth axis as
+            given.
+        range_spacing : float or None
+            Stencil step in range (m). ``None`` keeps the range axis as
+            given: the form OASP needs (see Notes).
+
+        Returns
+        -------
+        Receiver
+            A new receiver; this one is unchanged.
+
+        Raises
+        ------
+        ConfigurationError
+            ``value.not_a_number`` for a spacing that is not one real
+            number (a bool, text, a sequence); ``value.not_positive`` or
+            ``value.not_finite`` for one that is not positive or not
+            finite; ``stencil.below_resolution`` for a spacing not above
+            the resolution the solver decks write that axis at
+            (``DECK_DEPTH_RESOLUTION``, 1 µm, in depth;
+            ``DECK_RANGE_RESOLUTION``, 1 mm, in range);
+            ``stencil.overlap`` for two positions on an axis closer than
+            ``4h``, whose stencils would overlap, or farther apart than
+            ``4h`` by no more than that resolution, whose outer points the
+            decks could not tell apart. Each names its argument
+            (``parameter``). The result is built by the constructor, whose
+            ``axis.step_too_small`` can still refuse what these tests let
+            through by rounding: a spacing within rounding of the
+            resolution, or two positions whose gap lies within a few ulps
+            of ``4h`` or of ``4h`` plus the resolution.
+
+        Notes
+        -----
+        **Choosing h.** About λ/50, with λ at the highest frequency and the
+        slowest sound speed of the run. The centred difference's own error
+        is then about 0.02 dB and the one-sided one's about 0.05 dB, well
+        under the 0.5 dB the derivation holds the velocity to (against the
+        local velocity scale, about ``|p|/(ρc)``), which leaves that margin
+        to the engine's own interpolation.
+
+        **Boundaries.** Points at negative depth (above the sea surface)
+        are not added, nor points at range ≤ 0 (at or before the source
+        axis, where the field is singular) or within the 1 mm range
+        resolution of it, which the decks print as 0. The positions
+        themselves are kept as given, a depth or range of 0 included. Two
+        positions exactly ``4h`` apart share their outer point.
+
+        **Engine limits.** They are not checked here: the engine refuses
+        them or the derivation warns about them.
+
+        - RAM: the mpiramS backend, the one to use for a velocity, marches
+          to each requested range but refuses ranges closer than 0.1 m
+          (``MPIRAMS_RANGE_TOL``), so its ``range_spacing`` must be at
+          least 0.1 m. The three Collins backends (``ramgeo``, ``rams``,
+          ``ramsurf``) write the field every ``dr × ndr`` in range and
+          resample it onto the receiver ranges with its modulus and phase
+          apart: a range stencil on the ranges they wrote is exact, any
+          other is flagged with no figure. Their stride puts every receiver
+          on a written range when all the receiver ranges are whole
+          multiples of ``dr``, so ``RAM(dr=h)`` with the sensor ranges on
+          multiples of ``h`` aligns the stencil, while the farthest receiver
+          is within 20 000 spacings. In depth every backend interpolates
+          the complex field between the depths it keeps (``dz`` ×
+          ``depth_decimation``).
+        - OASP: its deck takes only a uniform range axis. Pass
+          ``range_spacing=None`` and give this receiver a dense uniform
+          range axis; the depths can still be stencilled.
+        - Kraken and Scooter: the depth derivative is limited by the
+          finite-difference mesh (``n_mesh``), whose solution is linearly
+          interpolated to the receiver depths, not by this spacing.
+        - Bellhop ``BROADBAND``: the arrival delays are stored in single
+          precision, which sets a minimum spacing (about 1.6 cm at 15 km).
+
+        Examples
+        --------
+        >>> sensors = Receiver(depths=[40, 50, 60], ranges=[3000])
+        >>> grid = sensors.with_gradient_stencil(depth_spacing=0.03,
+        ...                                      range_spacing=0.03)
+        >>> grid.n_depths, grid.n_ranges
+        (15, 5)
+        """
+        return Receiver(
+            # The surface is a depth the field has. Range 0 is the source
+            # axis, where it is singular, and a range within the deck
+            # resolution of it is printed as 0.
+            depths=_stencil_axis(self.depths, depth_spacing, 'depth_spacing',
+                                 'depths', DECK_DEPTH_RESOLUTION,
+                                 keep=lambda z: z >= 0.0),
+            ranges=_stencil_axis(self.ranges, range_spacing, 'range_spacing',
+                                 'ranges', DECK_RANGE_RESOLUTION,
+                                 keep=lambda r: r > DECK_RANGE_RESOLUTION),
+        )
+
     def __repr__(self) -> str:
         return build('Receiver', [axis(self.depths, 'depths', 'm'),
                                   axis(self.ranges, 'ranges', 'm')])
+
+
+def _stencil_axis(positions: np.ndarray, spacing, name: str, noun: str,
+                  resolution: float, *, keep) -> np.ndarray:
+    """One axis of :meth:`Receiver.with_gradient_stencil`: ``positions``
+    with ``x ± h`` and ``x ± 2h`` added around each, ``h`` being
+    ``spacing``, or a copy of ``positions`` when ``spacing`` is ``None``.
+    An added point is kept where ``keep`` (a mask of an array) holds.
+    ``name`` is the argument the refusals name, ``noun`` what the axis
+    holds (``'depths'``), and ``resolution`` the step the decks write this
+    axis at."""
+    if spacing is None:
+        return positions.copy()
+    who = "Receiver.with_gradient_stencil"
+    h = require_positive_finite_scalar(spacing, who, name, " m")
+    if h <= resolution:
+        raise ConfigurationError(
+            f"{who}: {name} must be more than {resolution:g} m (got "
+            f"{h:g} m): receiver {noun} must step by more than the "
+            f"resolution the solver decks print them at.",
+            remediation=f"Pass a {name} above {resolution:g} m.",
+            code='stencil.below_resolution', parameter=name)
+    # Two stencils that meet (positions exactly 4h apart) share their outer
+    # point, which rounding can compute as two values a few ulps apart. A
+    # tolerance far below any step of the stencil, and above the rounding
+    # of the largest value on the axis, tells that shared point from two
+    # distinct ones: the clash test lets such a gap through and the union
+    # keeps the point once.
+    tol = max(1e-6 * h, 8.0 * float(np.spacing(positions[-1] + 2.0 * h)))
+    gaps = np.diff(positions)
+    four_h = 4.0 * h
+    # Closer than 4h, the stencils overlap; farther by no more than the
+    # resolution, their outer points are distinct but the decks print them
+    # as one value.
+    clash = np.flatnonzero(
+        (gaps < four_h - tol)
+        | ((gaps > four_h + tol) & (gaps <= four_h + resolution)))
+    if clash.size:
+        i = int(clash[0])
+        gap = float(gaps[i])
+        if gap < four_h:
+            why = (f"closer than 4 × {name} = {four_h:g} m, so their "
+                   f"five-point stencils would overlap")
+        else:
+            why = (f"{gap - four_h:g} m more than 4 × {name} = {four_h:g} "
+                   f"m, so the outer points of their five-point stencils "
+                   f"would be no more than the {resolution:g} m the decks "
+                   f"resolve apart")
+        # The spacing to suggest: every gap on the axis passes at it and at
+        # any smaller one. It leaves each gap two resolutions beyond 4h, not
+        # the one the clash test asks, so the value printed (rounded down)
+        # still passes when read back.
+        largest = (float(gaps.min()) - 2.0 * resolution) / 4.0
+        largest = rounded_down(largest, 3) if largest > 0.0 else 0.0
+        raise ConfigurationError(
+            f"{who}: receiver {noun} {float(positions[i])} m and "
+            f"{float(positions[i + 1])} m are {gap:g} m apart, {why}.",
+            remediation=(f"Pass a {name} of at most {largest:g} m, or "
+                         f"stencil the two positions in separate runs."
+                         if largest > resolution else
+                         "Stencil the two positions in separate runs."),
+            code='stencil.overlap', parameter=name)
+    added = (positions[:, None] + h * np.array([-2.0, -1.0, 1.0, 2.0])).ravel()
+    points = np.union1d(positions, added[keep(added)])
+    return points[np.concatenate(([True], np.diff(points) > tol))]
+

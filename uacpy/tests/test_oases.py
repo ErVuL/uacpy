@@ -151,8 +151,9 @@ class TestOaspRangeAxisFidelity:
 
     def test_non_uniform_ranges_are_rejected(self, tmp_path):
         from uacpy.core.exceptions import ConfigurationError
-        with pytest.raises(ConfigurationError, match="uniformly spaced"):
+        with pytest.raises(ConfigurationError) as excinfo:
             self._write(tmp_path, np.geomspace(500.0, 10000.0, 8))
+        assert excinfo.value.code == 'receiver.ranges_not_uniform'
 
     def test_uniform_ranges_round_trip_to_the_last_range(self, tmp_path):
         ranges = np.linspace(500.0, 15000.0, 60)
@@ -343,9 +344,10 @@ def test_a_single_frequency_contour_option_is_refused_before_the_run():
                                         attenuation=0.5))
     model = uacpy.OAST()
     model.options = 'N J T o'
-    with pytest.raises(ConfigurationError, match='CONTOURS REQUIRE'):
+    with pytest.raises(ConfigurationError) as excinfo:
         model.run(env, uacpy.Source(depths=50.0, frequencies=500.0),
                   uacpy.Receiver(depths=[100.0], ranges=[1000.0, 2000.0]))
+    assert excinfo.value.code == 'options.contours_need_band'
 
 
 @pytest.mark.requires_oases
@@ -686,8 +688,9 @@ class TestTheIntegrationWindowKnob:
     @pytest.mark.parametrize('cls', [uacpy.OAST, OASP, OASN])
     def test_a_pair_past_the_count_is_refused(self, cls):
         with pytest.raises(ConfigurationError,
-                           match=r'integration_window=\(1, 2048\)'):
+                           match=r'integration_window=\(1, 2048\)') as excinfo:
             cls(n_wavenumbers=1024, integration_window=(1, 2048))
+        assert excinfo.value.code == 'integration_window.out_of_bounds'
 
 
 @pytest.mark.requires_oases
@@ -719,7 +722,7 @@ class TestOasnReceiverGains:
         np.testing.assert_array_equal(engine.receiver_gains_dB,
                                       [0.0, -6.0, 0.0])
         records = (tmp_path / 'gained' / 'oasn_run.dat').read_text()
-        assert '50.00 0 0 1 -6\n' in records
+        assert '50.000000 0 0 1 -6\n' in records
         ratio = np.abs(gained) / np.abs(plain)
         g = 10.0 ** (-6.0 / 20.0)
         np.testing.assert_allclose(ratio[1, 1], g * g, rtol=1e-4)
@@ -1046,6 +1049,7 @@ class TestOASRZeroValuedReflectionTypes:
         with pytest.raises(ConfigurationError,
                            match='reflection_type must be one of') as err:
             uacpy.OASR(reflection_type='P-Q')
+        assert err.value.code == 'choice.unknown'
         assert "'P-SV transmission'" in str(err.value)
         assert 'P-Slow' not in str(err.value)
 
@@ -1208,9 +1212,9 @@ class TestOASRContourOptionIsLogSwept:
             run_mode=uacpy.RunMode.REFLECTION)
 
     def test_contour_option_with_a_linear_request_is_refused(self):
-        with pytest.raises(ConfigurationError,
-                           match='makes the frequency sweep logarithmic'):
+        with pytest.raises(ConfigurationError) as excinfo:
             self._run('N T C', np.linspace(10.0, 10000.0, 5))
+        assert excinfo.value.code == 'frequencies.not_log_spaced'
 
     def test_contour_option_with_a_log_request_is_silent(self):
         # The correct half: 'C' with a log request is what the option is for,
@@ -1264,8 +1268,9 @@ class TestOptionLineFitsGETOPT:
                          options=options)
 
     def test_an_over_length_option_line_is_refused(self, tmp_path):
-        with pytest.raises(ConfigurationError, match='40'):
+        with pytest.raises(ConfigurationError, match='40') as excinfo:
             self._write('N J T ' + 'Q ' * 25, tmp_path)
+        assert excinfo.value.code == 'options.too_long'
 
     @pytest.mark.parametrize('options', ['N J T', 'N', 'A' * 40])
     def test_a_fitting_option_line_writes(self, options, tmp_path):
@@ -1410,10 +1415,11 @@ class TestReflectionTypeProvenance:
         # such a line: the preview refuses it, as run() does.
         for options in ('N S T', 'S N T'):
             with pytest.raises(ConfigurationError,
-                               match='2 field parameters'):
+                               match='2 field parameters') as excinfo:
                 uacpy.OASR(options=options).validate_inputs(
                     _oast_pekeris_env(), _oast_source(), _oast_receiver(),
                     RunMode.REFLECTION)
+            assert excinfo.value.code == 'options.several_field_parameters'
 
     def test_no_parameter_letter_falls_back_to_the_oases_default(self):
         assert self._rt(options='T') == 'P-P'
@@ -1494,30 +1500,37 @@ class TestAReassignedKnobIsCheckedByEveryRun:
     constructor's checks in stage 2 (``_check_knobs``), with the
     constructor's message, before any deck is written."""
 
-    @pytest.mark.parametrize('key,ctor,name,bad,match', [
-        ('oast', {}, 'vrec', 5.0, "cannot reach the binary"),
-        ('oasr', {}, 'reflection_type', 'P-Slow', 'Only allowed for Biot'),
-        ('oasp', {'freq_max': 200.0}, 'freq_min', 300.0, 'is not below'),
-        ('oassp', {}, 'correlation_length', 0.0, 'degenerate'),
+    @pytest.mark.parametrize('key,ctor,name,bad,match,code', [
+        ('oast', {}, 'vrec', 5.0, "cannot reach the binary",
+         'vrec.without_dynamics_option'),
+        ('oasr', {}, 'reflection_type', 'P-Slow', 'Only allowed for Biot',
+         'reflection_type.biot_unsupported'),
+        ('oasp', {'freq_max': 200.0}, 'freq_min', 300.0, 'is not below',
+         'freq_min.not_below_freq_max'),
+        ('oassp', {}, 'correlation_length', 0.0, 'degenerate',
+         'correlation_length.not_positive'),
         ('oassp', {}, 'roughness_spectrum', 'Pink',
-         r"OASSP\(roughness_spectrum='Pink'\)"),
+         r"OASSP\(roughness_spectrum='Pink'\)", 'choice.unknown'),
         ('oass', {}, 'roughness_spectrum', 'Pink',
-         r"OASS\(roughness_spectrum='Pink'\)"),
+         r"OASS\(roughness_spectrum='Pink'\)", 'choice.unknown'),
     ])
     def test_the_run_refuses_what_the_constructor_refuses(
-            self, key, ctor, name, bad, match):
+            self, key, ctor, name, bad, match, code):
         env, src, rcv = _registered_carriers(key)
         model = _registered_engine(key, **ctor)
         setattr(model, name, bad)
         with pytest.raises((ConfigurationError, UnsupportedFeatureError),
-                           match=match):
+                           match=match) as excinfo:
             model.validate_inputs(env, src, rcv)
+        assert excinfo.value.code == code
         with pytest.raises((ConfigurationError, UnsupportedFeatureError),
-                           match=match):
+                           match=match) as excinfo:
             model.run(env, src, rcv)
+        assert excinfo.value.code == code
         with pytest.raises((ConfigurationError, UnsupportedFeatureError),
-                           match=match):
+                           match=match) as excinfo:
             _registered_engine(key, **{**ctor, name: bad})
+        assert excinfo.value.code == code
 
     @pytest.mark.parametrize('key', ['oast', 'oasp', 'oasn', 'oass',
                                      'oassp'])
@@ -1536,53 +1549,89 @@ class TestAReassignedKnobIsCheckedByEveryRun:
         with pytest.raises(ConfigurationError, match=match):
             _registered_engine(key, **kw)
 
-    @pytest.mark.parametrize('key, kw, match', [
-        ('oass', dict(correlation_length=0.0), 'must be a positive length'),
-        ('oasp', dict(n_time_samples=-4), 'n_time_samples must be an integer'),
-        ('oasp', dict(n_time_samples=2.5), 'n_time_samples must be an integer'),
+    def test_an_fft_length_past_the_transform_bound_is_refused_before_run(
+            self):
+        """Stages 1-3 give run()'s refusals: the writer's 2*NP bound on
+        NT, which run() met only in the deck writer, is the model's too."""
+        env, src, rcv = _registered_carriers('oasp')
+        model = _registered_engine('oasp')
+        model.n_time_samples = 262144
+        for call in (model.run_settings, model.validate_inputs):
+            with pytest.raises(ConfigurationError) as excinfo:
+                call(env, src, rcv)
+            assert excinfo.value.code == 'time_samples.above_bound'
+            assert excinfo.value.parameter == 'n_time_samples'
+
+    _WHOLE = 'knob.not_a_whole_count'
+
+    @pytest.mark.parametrize('key, kw, match, code', [
+        ('oass', dict(correlation_length=0.0), 'must be a positive length',
+         'correlation_length.not_positive'),
+        ('oasp', dict(n_time_samples=-4), 'n_time_samples must be an integer',
+         _WHOLE),
+        ('oasp', dict(n_time_samples=2.5), 'n_time_samples must be an integer',
+         _WHOLE),
         ('oasp', dict(n_time_samples=100),
-         'n_time_samples=100 is not a power of two'),
+         'n_time_samples=100 is not a power of two',
+         'time_samples.not_power_of_two'),
         ('oassp', dict(n_time_samples=500),
-         'n_time_samples=500 is not a power of two'),
-        ('oasp', dict(freq_min=-10.0), 'freq_min=-10.0 must be a finite'),
-        ('oasp', dict(freq_max=0.0), 'freq_max'),
+         'n_time_samples=500 is not a power of two',
+         'time_samples.not_power_of_two'),
+        ('oasp', dict(freq_min=-10.0),
+         r'freq_min \(Hz\) must be non-negative', 'knob.negative'),
+        ('oasp', dict(freq_min=float('nan')),
+         r'freq_min \(Hz\) must be non-negative', 'knob.not_finite'),
+        ('oasp', dict(n_time_samples=262144), 'exceeds OASES',
+         'time_samples.above_bound'),
+        ('oasp', dict(freq_max=0.0), 'freq_max', 'knob.not_positive'),
         ('oasr', dict(plot_angle_step=2.5),
-         'OASR: plot_angle_step must be an integer >= 0'),
+         'OASR: plot_angle_step must be an integer >= 0', _WHOLE),
         ('oasr', dict(plot_frequency_step=-1),
-         'OASR: plot_frequency_step must be an integer >= 0'),
-        ('oasn', dict(replica_nx=2.5), 'OASN: replica_nx must be an integer'),
-        ('oasn', dict(replica_ny=0), 'OASN: replica_ny must be an integer'),
-        ('oasn', dict(replica_nz=3.7), 'OASN: replica_nz must be an integer'),
-        ('oass', dict(interface=2.5), 'OASS: interface must be an integer'),
-        ('oassp', dict(interface=2.5), 'OASSP: interface must be an integer'),
+         'OASR: plot_frequency_step must be an integer >= 0', _WHOLE),
+        ('oasn', dict(replica_nx=2.5), 'OASN: replica_nx must be an integer',
+         _WHOLE),
+        ('oasn', dict(replica_ny=0), 'OASN: replica_ny must be an integer',
+         _WHOLE),
+        ('oasn', dict(replica_nz=3.7), 'OASN: replica_nz must be an integer',
+         _WHOLE),
+        ('oass', dict(interface=2.5), 'OASS: interface must be an integer',
+         _WHOLE),
+        ('oassp', dict(interface=2.5), 'OASSP: interface must be an integer',
+         _WHOLE),
         ('oassp', dict(realization=1.5),
-         'OASSP: realization must be an integer'),
+         'OASSP: realization must be an integer', _WHOLE),
         ('oassp', dict(realization=-1),
-         'OASSP: realization must be an integer'),
+         'OASSP: realization must be an integer', _WHOLE),
         ('oassp', dict(n_time_samples=512.5),
-         'OASSP: n_time_samples must be an integer'),
+         'OASSP: n_time_samples must be an integer', _WHOLE),
         ('oasp', dict(integrand_plot_step=2.7),
-         'OASP: integrand_plot_step must be an integer >= 0'),
+         'OASP: integrand_plot_step must be an integer >= 0', _WHOLE),
         ('oasp', dict(integrand_plot_step=-3),
-         'OASP: integrand_plot_step must be an integer >= 0'),
-        ('oast', dict(n_wavenumbers=70000), 'exceeds OASES'),
-        ('oasp', dict(n_wavenumbers=70000), 'exceeds OASES'),
+         'OASP: integrand_plot_step must be an integer >= 0', _WHOLE),
+        ('oast', dict(n_wavenumbers=70000), 'exceeds OASES',
+         'wavenumbers.above_bound'),
+        ('oasp', dict(n_wavenumbers=70000), 'exceeds OASES',
+         'wavenumbers.above_bound'),
     ])
     def test_a_length_band_or_fft_size_no_run_can_use_is_refused(
-            self, key, kw, match):
+            self, key, kw, match, code):
         """OASS took the correlation lengths OASSP refuses; OASP truncated
-        a fractional FFT length and wrote a negative band edge as given."""
-        with pytest.raises(ConfigurationError, match=match):
+        a fractional FFT length and wrote a negative band edge as given.
+        The models raise the deck writers' codes for the writers' checks
+        (a power of two, the wavenumber bound)."""
+        with pytest.raises(ConfigurationError, match=match) as excinfo:
             _registered_engine(key, **kw)
+        assert excinfo.value.code == code
+        assert excinfo.value.parameter == next(iter(kw))
 
     @pytest.mark.parametrize('key', ['oass', 'oassp'])
     def test_a_negative_correlation_length_is_volume_scattering_refused_alike(
             self, key):
         """OASES reads a negative CL as the volume-scattering record
         (oaseun31.f:76-90); OASS and OASSP refuse it with one type."""
-        with pytest.raises(UnsupportedFeatureError,
-                           match='volume scattering'):
+        with pytest.raises(UnsupportedFeatureError) as excinfo:
             _registered_engine(key, correlation_length=-5.0)
+        assert excinfo.value.code == 'correlation_length.volume_scattering'
 
     @pytest.mark.parametrize('key, kw', [
         ('oasp', dict(integrand_plot_step=0)),
@@ -2075,19 +2124,21 @@ class TestOasesFrequencySweepMustBeUniform:
 
     def test_a_geometric_ladder_is_refused(self, tmp_path):
         from uacpy.io.oases_writer import write_oast_input
-        with pytest.raises(ConfigurationError, match='uniform frequency'):
+        with pytest.raises(ConfigurationError) as excinfo:
             write_oast_input(tmp_path / 'oast_run.dat', _pekeris(),
                              uacpy.Source(depths=50.0,
                                           frequencies=[100, 200, 400, 800]),
                              _flat_receiver())
+        assert excinfo.value.code == 'frequencies.not_equispaced'
 
     def test_the_error_names_the_grid_that_would_have_run(self, tmp_path):
         from uacpy.io.oases_writer import write_oast_input
-        with pytest.raises(ConfigurationError, match=r'333\.3'):
+        with pytest.raises(ConfigurationError, match=r'333\.3') as excinfo:
             write_oast_input(tmp_path / 'oast_run.dat', _pekeris(),
                              uacpy.Source(depths=50.0,
                                           frequencies=[100, 200, 400, 800]),
                              _flat_receiver())
+        assert excinfo.value.code == 'frequencies.not_equispaced'
 
     def test_a_linear_sweep_writes_its_bounds_and_count(self, tmp_path):
         from uacpy.io.oases_writer import write_oast_input
@@ -2101,13 +2152,14 @@ class TestOasesFrequencySweepMustBeUniform:
 
     def test_oasn_holds_the_same_rule(self, tmp_path):
         from uacpy.io.oases_writer import write_oasn_input
-        with pytest.raises(ConfigurationError, match='uniform frequency'):
+        with pytest.raises(ConfigurationError) as excinfo:
             write_oasn_input(tmp_path / 'oasn_run.dat', _pekeris(),
                              uacpy.Source(depths=50.0,
                                           frequencies=[100, 200, 400]),
                              uacpy.Receiver(depths=np.linspace(40, 60, 5),
                                             ranges=[1000.0]),
                              options='R J')
+        assert excinfo.value.code == 'frequencies.not_equispaced'
 
 
 class TestOasesArrayBoundsArePreflighted:
@@ -2118,7 +2170,7 @@ class TestOasesArrayBoundsArePreflighted:
     def test_more_discrete_noise_sources_than_nsmax(self, tmp_path):
         from uacpy.io.oases_writer import write_oasn_input
         sources = [{'depth': 10.0, 'x': 0.0, 'y': 0.0, 'level_dB': 100.0}] * 202
-        with pytest.raises(ConfigurationError, match='NSMAX = 201'):
+        with pytest.raises(ConfigurationError, match='NSMAX = 201') as excinfo:
             write_oasn_input(tmp_path / 'oasn_run.dat', _pekeris(),
                              uacpy.Source(depths=50.0, frequencies=100.0),
                              uacpy.Receiver(depths=np.linspace(40, 60, 5),
@@ -2126,6 +2178,7 @@ class TestOasesArrayBoundsArePreflighted:
                              options='N J', noise=OasnNoise(
                                  surface_noise_level_dB=70.0,
                                  discrete_sources=sources))
+        assert excinfo.value.code == 'discrete_sources.too_many'
 
     def test_exactly_nsmax_discrete_sources_is_accepted(self, tmp_path):
         from uacpy.io.oases_writer import write_oasn_input
@@ -2141,20 +2194,23 @@ class TestOasesArrayBoundsArePreflighted:
 
     def test_n_time_samples_above_the_transform_bound(self, tmp_path):
         from uacpy.io.oases_writer import write_oasp_input
-        with pytest.raises(ConfigurationError, match='131072'):
+        with pytest.raises(ConfigurationError, match='131072') as excinfo:
             write_oasp_input(tmp_path / 'oasp_run.dat', _pekeris(),
                              uacpy.Source(depths=50.0, frequencies=100.0),
                              _flat_receiver(), n_time_samples=200000)
+        assert excinfo.value.code == 'time_samples.above_bound'
 
     def test_a_non_power_of_two_transform_length_is_refused_with_the_rounding(
             self, tmp_path):
         # As OASP refuses it: OASES would round 3000 up to 4096.
         from uacpy.io.oases_writer import write_oasp_input
-        with pytest.raises(ConfigurationError,
-                           match='rounds any other count up to 4096'):
+        with pytest.raises(
+                ConfigurationError,
+                match='rounds any other count up to 4096') as excinfo:
             write_oasp_input(tmp_path / 'oasp_run.dat', _pekeris(),
                              uacpy.Source(depths=50.0, frequencies=100.0),
                              _flat_receiver(), n_time_samples=3000)
+        assert excinfo.value.code == 'time_samples.not_power_of_two'
 
     def test_the_range_axis_starts_at_the_first_receiver_range(
             self, tmp_path):
@@ -2202,8 +2258,9 @@ class TestOasrTakesOneFieldParameter:
 
     @pytest.mark.parametrize('options', ['N S T', 'N B T', 'S B T', 'N S B T'])
     def test_two_field_parameters_are_refused(self, tmp_path, options):
-        with pytest.raises(ConfigurationError, match='ONLY ONE FIELD'):
+        with pytest.raises(ConfigurationError) as excinfo:
             self._write(tmp_path, options)
+        assert excinfo.value.code == 'options.several_field_parameters'
 
     @pytest.mark.parametrize('options', ['N T', 'S T', 'B T', 'N t T'])
     def test_one_field_parameter_is_accepted(self, tmp_path, options):
@@ -2221,10 +2278,11 @@ class TestOasesSourceRecordHoldsOneDepth:
     def test_a_multi_depth_source_is_refused(self, tmp_path, writer_name):
         import uacpy.io.oases_writer as ow
         writer = getattr(ow, writer_name)
-        with pytest.raises(ConfigurationError, match='2 depths'):
+        with pytest.raises(ConfigurationError, match='2 depths') as excinfo:
             writer(tmp_path / 'run.dat', _pekeris(),
                    uacpy.Source(depths=[30.0, 50.0], frequencies=100.0),
                    _flat_receiver())
+        assert excinfo.value.code == 'source.multiple_depths'
 
     def test_a_single_depth_source_writes(self, tmp_path):
         from uacpy.io.oases_writer import write_oast_input
@@ -2365,17 +2423,18 @@ class TestWaterLayersNeverCollapseToZeroThickness:
         the guard covers OASSP and OASS (whose extra required arguments keep
         them out of this parametrisation) by construction."""
         import uacpy.io.oases_writer as ow
-        with pytest.raises(ConfigurationError, match='30.00 m'):
+        with pytest.raises(ConfigurationError, match='30.00 m') as excinfo:
             getattr(ow, writer)(str(tmp_path / 'a.dat'), _env(*self.COLLIDING),
                                 _source(), _receiver())
+        assert excinfo.value.code == 'ssp.depths_merge'
 
     def test_the_error_names_both_samples_at_their_own_precision(self,
                                                                  tmp_path):
         from uacpy.io.oases_writer import write_oast_input
-        with pytest.raises(ConfigurationError,
-                           match='in the OASES layer record') as exc:
+        with pytest.raises(ConfigurationError) as exc:
             write_oast_input(str(tmp_path / 'c.dat'), _env(*self.COLLIDING),
                              _source(), _receiver())
+        assert exc.value.code == 'ssp.depths_merge'
         # The whole point is telling the caller WHICH pair to separate, so
         # the 4 mm apart depths must not both print as the deck's 30.00.
         assert '30.004' in str(exc.value)
@@ -2415,10 +2474,10 @@ class TestWaterLayersNeverCollapseToZeroThickness:
         integrate."""
         from uacpy.io.oases_writer import write_oast_input
         out = tmp_path / 'f.dat'
-        with pytest.raises(ConfigurationError,
-                           match='in the OASES layer record'):
+        with pytest.raises(ConfigurationError) as excinfo:
             write_oast_input(str(out), _env(*self.COLLIDING),
                              _source(), _receiver())
+        assert excinfo.value.code == 'ssp.depths_merge'
         assert '30.00 1480.000000' not in out.read_text()
 
 
@@ -2501,39 +2560,140 @@ class TestCmaxReachesOasesAtFullPrecision:
 
 
 class TestReceiverDepthsSurviveTheDeckAtFullCount:
-    """``Receiver.depths`` need only be 1e-6 m apart while every OASES depth
-    column is ``%.2f``. INREC reads the explicit list with one
+    """``Receiver.depths`` need only be 1e-6 m apart while OASES holds a
+    receiver depth in single precision (``RDC``, comnrd.f:13), one step of
+    which is 7.6e-6 m at 64 m. INREC reads the explicit list with one
     ``READ(1,*) (RDC(JJ),jj=1,ir)`` and applies no duplicate test
-    (oaseun31.f:1186), so a sub-centimetre array reaches OASES as one
-    repeated depth while ``read_oasp_trf`` / ``read_oasn_*`` return the
-    distinct depths the caller asked for."""
+    (oaseun31.f:1186), so two depths one single-precision value holds reach
+    OASES as one repeated depth while ``read_oasp_trf`` / ``read_oasn_*``
+    return the distinct depths the caller asked for. INREC rebuilds a
+    compact axis's interior in single precision, and INPRCV (OASN, OASS)
+    also merges element depths within 1E-6 (oasnun22.f:67-68)."""
 
     def test_an_explicit_depth_list_may_not_repeat_a_token(self, tmp_path):
         from uacpy.io.oases_writer import write_oast_input
-        rec = uacpy.Receiver(depths=[50.0, 50.001, 50.002, 50.0035, 50.006],
+        rec = uacpy.Receiver(depths=[64.0, 64.0000015, 64.00002, 64.00006],
                              ranges=[1000.0])
-        with pytest.raises(ConfigurationError, match='50.00 m'):
+        with pytest.raises(
+                ConfigurationError,
+                match='one single-precision value, 64 m') as excinfo:
             write_oast_input(str(tmp_path / 'a.dat'), _env(), _source(), rec)
+        assert excinfo.value.code == 'receiver.depths_merge'
 
     def test_an_equidistant_array_may_not_collapse_its_span(self, tmp_path):
         """The compact form sends only the endpoints, and OASES rebuilds the
         interior from ``RDSTEP=(RDLOW-RD)/(IR-1)`` (oaseun31.f:1167-1168):
-        one token for both endpoints makes RDSTEP 0 and puts every receiver
-        at one depth."""
+        endpoints OASES holds as one depth make RDSTEP 0 and put every
+        receiver at it."""
         from uacpy.io.oases_writer import write_oast_input
-        rec = uacpy.Receiver(depths=[50.0, 50.002, 50.004], ranges=[1000.0])
-        with pytest.raises(ConfigurationError, match='RDSTEP'):
-            write_oast_input(str(tmp_path / 'b.dat'), _env(), _source(), rec)
-
-    def test_a_fine_interior_under_a_resolvable_span_stays_compact(self,
-                                                                   tmp_path):
-        """The interior never reaches the file in this form, so an interior
-        spacing below 0.01 m is not a collapse — refusing it would reject a
-        501-element array over a 1 m aperture, which OASES resolves exactly."""
-        from uacpy.io.oases_writer import _receiver_block_lines
-        rec = uacpy.Receiver(depths=np.linspace(50.0, 51.0, 501),
+        rec = uacpy.Receiver(depths=[64.0, 64.0000015, 64.000003],
                              ranges=[1000.0])
-        assert _receiver_block_lines(rec, trailing=' 1') == ['50.00 51.00 501 1']
+        with pytest.raises(ConfigurationError) as excinfo:
+            write_oast_input(str(tmp_path / 'b.dat'), _env(), _source(), rec)
+        assert excinfo.value.code == 'receiver.depths_merge'
+
+    def test_a_fine_interior_oases_rebuilds_distinctly_stays_compact(self):
+        """Only the ends reach the file in this form, and INREC rebuilds the
+        interior in single precision, ``(JJ-1)*RDSTEP+RD``
+        (oaseun31.f:1178): 20 µm steps at 64 m, about 2.6 single-precision
+        steps each, come back as 101 distinct depths (an OASP run on this
+        axis returns no two equal rows)."""
+        from uacpy.io.oases_writer import _receiver_block_lines
+        rec = uacpy.Receiver(depths=np.linspace(64.0, 64.002, 101),
+                             ranges=[1000.0])
+        assert _receiver_block_lines(rec, trailing=' 1') == [
+            '64.000000 64.002000 101 1']
+
+    def test_an_interior_the_single_precision_rebuild_merges_is_refused(
+            self):
+        """5 µm steps at 64 m are under one single-precision step (7.6 µm):
+        INREC's rebuild holds 101 such depths as 67 values, and an OASP run
+        on this axis returns 34 pairs of equal rows."""
+        from uacpy.io.oases_writer import _receiver_block_lines
+        rec = uacpy.Receiver(depths=np.linspace(64.0, 64.0005, 101),
+                             ranges=[1000.0])
+        with pytest.raises(ConfigurationError) as excinfo:
+            _receiver_block_lines(rec, trailing=' 1')
+        assert excinfo.value.code == 'receiver.depths_merge'
+
+    def test_oasn_merges_element_depths_within_a_micrometre(self):
+        """INPRCV computes element depths no more than 1E-6 apart in single
+        precision as one, ``IDEP(I)=IDEP(J)`` (oasnun22.f:67-68): 5 m and
+        5.0000011 m hold as values 0.95 µm apart, and an OASN run returns
+        equal covariance rows for them. INREC has no such test, so OAST and
+        OASP keep the pair."""
+        import io
+        from uacpy.io.oases_writer import (_emit_receiver_array,
+                                           _receiver_block_lines)
+        rec = uacpy.Receiver(depths=[5.0, 5.0000011, 7.0], ranges=[1000.0])
+        with pytest.raises(ConfigurationError,
+                           match=r'INPRCV computes element depths no more '
+                                 r'than 1e-06 m apart as one') as excinfo:
+            _emit_receiver_array(io.StringIO(), rec, writer='write_oasn_input')
+        assert excinfo.value.code == 'receiver.depths_merge'
+        assert _receiver_block_lines(rec)[1].split() == [
+            '5.000000', '5.000001', '7.000000']
+
+    def test_a_refusal_names_a_separation_the_pair_does_not_have(self):
+        """50.0000015001 m and 3.9 µm deeper write as 50.000002 m and
+        50.000005 m, which single precision holds as one value: the pair is
+        farther apart than one single-precision step (3.8 µm), so the
+        separation the refusal names must also cover the 1e-6 m column."""
+        from uacpy.io.oases_writer import _receiver_block_lines
+        a = 50.0000015001
+        with pytest.raises(ConfigurationError) as excinfo:
+            _receiver_block_lines(uacpy.Receiver(
+                depths=[a, a + 3.9e-6, 60.0], ranges=[1000.0]))
+        assert excinfo.value.code == 'receiver.depths_merge'
+        need = self._named_separation(excinfo.value)
+        assert need > 3.9e-6
+        _receiver_block_lines(uacpy.Receiver(
+            depths=[a, a + 1.0001 * need, 60.0], ranges=[1000.0]))
+
+    @staticmethod
+    def _named_separation(exc):
+        found = re.search(r'more than ([0-9.e+-]+) m', exc.remediation)
+        assert found, exc.remediation
+        return float(found.group(1))
+
+    @pytest.mark.parametrize('depth', [0.5, 5.0, 7.9999995, 12.0, 15.999999,
+                                       50.0, 63.99999, 1000.0, 4096.0])
+    def test_the_named_separation_keeps_every_pair_at_that_depth(self,
+                                                                 depth):
+        """The separation a refusal names, followed from any starting depth
+        near the refused pair, is kept by the deck column and by each
+        reader's single precision: INREC's list, INREC's rebuilt compact
+        axis, and INPRCV's 1E-6 merge."""
+        import io
+        from types import SimpleNamespace
+        from uacpy.io.oases_writer import (_emit_receiver_array,
+                                           _receiver_block_lines)
+
+        # A bare namespace stands in for the carrier so that a repeated
+        # depth, which Receiver refuses, can trigger each refusal.
+        def inrec(z):
+            _receiver_block_lines(SimpleNamespace(depths=np.asarray(z)))
+
+        def inprcv(z):
+            _emit_receiver_array(io.StringIO(),
+                                 SimpleNamespace(depths=np.asarray(z)),
+                                 writer='write_oasn_input')
+
+        step = float(np.spacing(np.float32(depth)))
+        starts = depth + np.linspace(0.0, 3.0 * step + 2e-6, 41)
+        for check in (inrec, inprcv):
+            with pytest.raises(ConfigurationError) as excinfo:
+                check([depth, depth, depth + 1.0])
+            assert excinfo.value.code == 'receiver.depths_merge'
+            need = self._named_separation(excinfo.value) * 1.0001
+            for a in starts:
+                check([a, a + need, a + 1.0])
+        with pytest.raises(ConfigurationError) as excinfo:
+            inrec(np.full(3, depth))
+        assert excinfo.value.code == 'receiver.depths_merge'
+        need = self._named_separation(excinfo.value) * 1.0001
+        for a in starts:
+            inrec(a + need * np.arange(101))
 
     def test_the_oasn_element_array_is_guarded_too(self):
         """INPRCV reads its ``Z X Y ITYP GAIN`` records with a single
@@ -2541,9 +2701,13 @@ class TestReceiverDepthsSurviveTheDeckAtFullCount:
         nothing either."""
         import io
         from uacpy.io.oases_writer import _emit_receiver_array
-        rec = uacpy.Receiver(depths=[50.0, 50.001, 50.002], ranges=[1000.0])
-        with pytest.raises(ConfigurationError, match='50.00 m'):
+        rec = uacpy.Receiver(depths=[64.0, 64.0000015, 64.00006],
+                             ranges=[1000.0])
+        with pytest.raises(
+                ConfigurationError,
+                match='one single-precision value, 64 m') as excinfo:
             _emit_receiver_array(io.StringIO(), rec, writer='write_oasn_input')
+        assert excinfo.value.code == 'receiver.depths_merge'
 
     def test_a_normally_spaced_array_is_untouched(self):
         import io
@@ -2553,7 +2717,8 @@ class TestReceiverDepthsSurviveTheDeckAtFullCount:
                                                  ranges=[1000.0]),
                              writer='write_oasn_input')
         assert buf.getvalue().splitlines() == [
-            '3', '50.00 0 0 1 0', '60.00 0 0 1 0', '70.00 0 0 1 0']
+            '3', '50.000000 0 0 1 0', '60.000000 0 0 1 0',
+            '70.000000 0 0 1 0']
 
 
 class TestEveryDiscreteNoiseSourceReachesTheDeck:
@@ -2853,10 +3018,11 @@ class TestOastOasnOaspRefuseUnknownOptionLetters:
         from uacpy.core.exceptions import ConfigurationError
         from uacpy.io import oases_writer
         env = _oast_pekeris_env()
-        with pytest.raises(ConfigurationError, match='not.*option letters'):
+        with pytest.raises(ConfigurationError) as excinfo:
             getattr(oases_writer, writer)(
                 tmp_path / 'deck.dat', env,
                 _oast_source(), _oast_receiver(), options=options)
+        assert excinfo.value.code == 'options.unknown_letter'
 
     @pytest.mark.parametrize('writer,options,cite', [
         ('write_oast_input', 'N J T E', r'unoast31\.f:299'),
@@ -2871,10 +3037,11 @@ class TestOastOasnOaspRefuseUnknownOptionLetters:
         # ConfigurationError fails this on type before it fails on message.
         from uacpy.core.exceptions import UnsupportedFeatureError
         from uacpy.io import oases_writer
-        with pytest.raises(UnsupportedFeatureError, match=cite):
+        with pytest.raises(UnsupportedFeatureError, match=cite) as excinfo:
             getattr(oases_writer, writer)(
                 tmp_path / 'deck.dat', _oast_pekeris_env(),
                 _oast_source(), _oast_receiver(), options=options)
+        assert excinfo.value.code == 'options.unwritten_block'
 
 
 class TestOasnDiscreteBandCount:
@@ -3182,9 +3349,10 @@ class TestLogSweptFrequenciesRequireAPositiveLowerBound:
 
     @pytest.mark.parametrize('freq_min', [0.0, -50.0, float('nan')])
     def test_a_non_positive_lower_bound_is_refused(self, freq_min):
-        with pytest.raises(ConfigurationError, match='strictly positive'):
+        with pytest.raises(ConfigurationError) as excinfo:
             oases_frequency_sweep(
                 np.array([freq_min, 100.0, 200.0]), 'OASR', log_spaced=True)
+        assert excinfo.value.code == 'frequencies.log_sweep_not_positive'
 
     def test_a_log_spaced_vector_passes(self):
         freqs = np.geomspace(50.0, 400.0, 8)
@@ -3195,10 +3363,10 @@ class TestLogSweptFrequenciesRequireAPositiveLowerBound:
         assert (freq_min, freq_max, n) == (50.0, 400.0, 8)
 
     def test_a_linear_vector_is_refused_naming_the_log_grid(self):
-        with pytest.raises(ConfigurationError,
-                           match='not log-spaced') as exc:
+        with pytest.raises(ConfigurationError) as exc:
             oases_frequency_sweep(
                 np.linspace(50.0, 400.0, 8), 'OASR', log_spaced=True)
+        assert exc.value.code == 'frequencies.not_log_spaced'
         assert 'np.geomspace(50, 400, 8)' in exc.value.remediation
 
     def test_a_zero_lower_bound_survives_a_linear_sweep(self):
@@ -3591,15 +3759,17 @@ class TestOaspRangeAxisFitsIntgr3:
         self._write(tmp_path, 1, 16384)
 
     def test_one_range_more_is_refused(self, tmp_path):
-        with pytest.raises(ConfigurationError, match='NPHALF'):
+        with pytest.raises(ConfigurationError) as excinfo:
             self._write(tmp_path, 1, 16385)
+        assert excinfo.value.code == 'receiver.too_many_ranges'
 
     def test_the_largest_depth_range_product_is_written(self, tmp_path):
         self._write(tmp_path, 28, 16384)
 
     def test_one_depth_more_is_refused(self, tmp_path):
-        with pytest.raises(ConfigurationError, match='NP3'):
+        with pytest.raises(ConfigurationError, match='NP3') as excinfo:
             self._write(tmp_path, 29, 16384)
+        assert excinfo.value.code == 'receiver.too_many_outputs'
 
 
 @pytest.mark.requires_oases
@@ -3763,26 +3933,45 @@ class TestOasesAnnouncesTheScholteWaveItsWindowLeavesOut:
         said = self._said(OAST(c_low=520.0), 25.0, [10.0, 49.5], ranges=far)
         assert len(said) == 1, said
         assert said[0].startswith(
-            "OAST: the slowest phase speed the run reaches is 469.0 m/s at "
-            "20 Hz: OAST's automatic sampling (AUTSAM, "
+            "OAST: the window tapers to zero from 520.0 m/s down "
+            "to 469.0 m/s at 20 Hz: OAST's automatic sampling (AUTSAM, "
             "unoast31.f:1202-1224) integrates 1024 wavenumbers up to it on "
             "this deck, c_low = 520.0 m/s over a 0-8000 m range axis, "
-            "above the Scholte wave between the water and a "
+            "and the Scholte wave between the water and a "
             "sediment layer, 265.8 m/s"), said[0]
-        assert self._said(OAST(c_low=300.0), 25.0, [10.0, 49.5],
+        assert 'lies past its end, so the field leaves it out' in said[0]
+        # c_low 300 m/s puts the wave inside the Hann taper (CALIN3,
+        # oaseun31.f:2157-2158) to 234.4 m/s, weighed 0.563; 270 m/s keeps
+        # it above the 0.9 the notices hold a taper to.
+        tapered = self._said(OAST(c_low=300.0), 25.0, [10.0, 49.5],
+                             ranges=far)
+        assert len(tapered) == 1 and ('lies inside it, so the taper weighs '
+                                      'it by 0.563 (-5.0 dB), under 0.9'
+                                      in tapered[0]), tapered
+        assert self._said(OAST(c_low=270.0), 25.0, [10.0, 49.5],
                           ranges=far) == []
         pinned = self._said(OAST(c_low=270.0, n_wavenumbers=4096), 25.0,
                             [10.0, 49.5])
         assert len(pinned) == 1 and 'c_low = 270.0 m/s with a pinned ' \
             'n_wavenumbers (unoast31.f:432-433)' in pinned[0], pinned
 
-    @pytest.mark.parametrize('c_low', [300.0, 600.0])
-    def test_a_short_range_axis_integrates_past_the_wave(self, c_low):
+    @pytest.mark.parametrize('c_low, weight', [(300.0, None),
+                                               (600.0, '0.872')])
+    def test_a_short_range_axis_integrates_past_the_wave(self, c_low,
+                                                          weight):
         """On 0-2 km at 20 Hz AUTSAM's 2π/DR term alone reaches past
         0.94 rad/m, a phase speed of 134 m/s: the wave is in the integral
-        for either pinned c_low."""
+        for either pinned c_low, under the Hann taper from c_low (CALIN3,
+        oaseun31.f:2157-2158). From 300 m/s the taper weighs it over 0.9
+        and nothing is said; from 600 m/s, to 93.8 m/s, by 0.872, which
+        is told."""
         from uacpy.models import OAST
-        assert self._said(OAST(c_low=c_low), 25.0, [10.0, 49.5]) == []
+        said = self._said(OAST(c_low=c_low), 25.0, [10.0, 49.5])
+        if weight is None:
+            assert said == []
+        else:
+            assert len(said) == 1 and (f'so the taper weighs it by {weight}'
+                                       in said[0]), said
 
     def test_a_pinned_c_low_over_limestone_reaches_its_wave(self):
         """30 m of water over the limestone preset at 30 Hz, ranges to
@@ -3877,12 +4066,18 @@ class TestOasesAnnouncesTheScholteWaveItsWindowLeavesOut:
         said = self._oasp_said(c_low=600.0)
         assert len(said) == 1, said
         assert said[0].startswith(
-            "OASP: the slowest phase speed the run reaches is 323.2 m/s at "
-            "the 20.00 Hz band top: AUTSAM's CMIN for c_low = 600.0 m/s, the "
-            "window 2π·FREQM/c_low plus its taper (unoasp22.f:1125, :1136), "
-            "above the Scholte wave between the water and a sediment layer, "
-            "265.8 m/s"), said[0]
-        assert self._oasp_said(c_low=300.0) == []
+            "OASP: the window tapers to zero from 600.0 m/s down to "
+            "323.2 m/s at the 20.00 Hz band top: AUTSAM's CMIN for c_low = "
+            "600.0 m/s, the window 2π·FREQM/c_low plus its taper "
+            "(unoasp22.f:1125, :1136), and the Scholte wave between the "
+            "water and a sediment layer, 265.8 m/s"), said[0]
+        assert 'lies past its end, so the field leaves it out' in said[0]
+        # From 300 m/s the taper, to 210.0 m/s, weighs the wave 0.794; from
+        # 285 m/s over 0.9.
+        tapered = self._oasp_said(c_low=300.0)
+        assert len(tapered) == 1 and ('so the taper weighs it by 0.794'
+                                      in tapered[0]), tapered
+        assert self._oasp_said(c_low=285.0) == []
         assert self._oasp_said(c_low=600.0, zr=(10.0, 30.0)) == []
         pinned = self._oasp_said(c_low=600.0, n_wavenumbers=2048)
         assert len(pinned) == 1 and ("600.0 m/s at the 20.00 Hz band top: "
@@ -3892,7 +4087,9 @@ class TestOasesAnnouncesTheScholteWaveItsWindowLeavesOut:
     def test_a_band_says_below_which_frequency_the_wave_is_in(self):
         """20-60 Hz: OASP's window stops at 0.8077 rad/m at every
         frequency (oasp printed CMIN = 2πf/0.8077 on all 12 bins, to
-        4e-5 m/s), so the 265.8 m/s wave is inside it below 34.2 Hz."""
+        4e-5 m/s), so the 265.8 m/s wave is inside it below 34.2 Hz, and
+        its Hann taper from 2π·FREQM/c_low weighs it at least 0.9 below
+        28.1 Hz."""
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             settings = OASP(c_low=600.0).run_settings(
@@ -3905,8 +4102,8 @@ class TestOasesAnnouncesTheScholteWaveItsWindowLeavesOut:
                 if 'Scholte' in n.message]
         assert len(said) == 1 and (
             "so the field leaves it out at 60.0001 Hz; the window is fixed "
-            "in wavenumber at 0.8077 rad/m, so the wave is inside it below "
-            "34.2 Hz") in said[0], said
+            "in wavenumber at 0.8077 rad/m, so the wave keeps a weight of at "
+            "least 0.9 below 28.1 Hz") in said[0], said
 
     @pytest.mark.parametrize('env_name, zs, zr, ranges, freqs, kw, cmin', [
         ('layered', 25.0, (10.0, 49.5), (200.0, 2000.0, 10), (20.0,),
@@ -4014,7 +4211,13 @@ class TestOasesAnnouncesTheScholteWaveItsWindowLeavesOut:
         said = self._oasn_said(c_low=600.0, discrete_sources=self._DISCRETE)
         assert len(said) == 1 and "375.2 m/s: OASN's automatic " \
             "discrete-source sampling (AUTSMN" in said[0], said
-        assert self._oasn_said(c_low=300.0,
+        # From 300 m/s the taper to 187.5 m/s weighs the 265.8 m/s wave
+        # 0.891, under 0.9; from 290 m/s over it.
+        tapered = self._oasn_said(c_low=300.0,
+                                  discrete_sources=self._DISCRETE)
+        assert len(tapered) == 1 and ('so the taper weighs it by 0.891'
+                                      in tapered[0]), tapered
+        assert self._oasn_said(c_low=290.0,
                                discrete_sources=self._DISCRETE) == []
 
     def test_oasns_pinned_replicas_reach_c_low(self):
@@ -4217,8 +4420,10 @@ class TestABoundaryWithoutADeckSpellingIsRefusedBeforeTheRun:
     def test_a_rigid_surface(self, name, how, tmp_path):
         # A rough seabed, which OASS and OASSP need to reach their own checks.
         env = make_pekeris(surface=self.RIGID, roughness=0.5)
-        with pytest.raises(UnsupportedFeatureError, match=self.SURFACE):
+        with pytest.raises(UnsupportedFeatureError,
+                           match=self.SURFACE) as excinfo:
             self._call(name, env, how, tmp_path)
+        assert excinfo.value.code == 'surface.no_deck_spelling'
 
     @pytest.mark.parametrize('how', ['run_settings', 'run'])
     @pytest.mark.parametrize('name',
@@ -4226,8 +4431,10 @@ class TestABoundaryWithoutADeckSpellingIsRefusedBeforeTheRun:
                               'OASSP'])
     def test_a_rigid_bottom(self, name, how, tmp_path):
         env = Environment(bathymetry=100.0, ssp=1500.0, bottom=self.RIGID)
-        with pytest.raises(UnsupportedFeatureError, match=self.BOTTOM):
+        with pytest.raises(UnsupportedFeatureError,
+                           match=self.BOTTOM) as excinfo:
             self._call(name, env, how, tmp_path)
+        assert excinfo.value.code == 'bottom.no_deck_spelling'
 
     def test_oasr_does_not_read_the_surface(self, tmp_path):
         settings = self._call('OASR', make_pekeris(surface=self.RIGID),
@@ -4250,53 +4457,54 @@ class TestTheDeckWritersRefusalsComeBeforeTheRun:
     _RANGES = np.linspace(200.0, 2000.0, 10)
     CASES = [
         ('OAST', dict(options='K T J q'), None, None,
-         ConfigurationError, r"\['q'\] are not option letters"),
+         ConfigurationError, 'options.unknown_letter'),
         ('OAST', dict(options='K T J' + ' ' * 40 + 'A'), None, None,
-         ConfigurationError, 'over the 40 GETOPT reads'),
+         ConfigurationError, 'options.too_long'),
         ('OAST', dict(options='K T J o'), None, None,
-         ConfigurationError, "option 'o' plots contours"),
-        ('OAST', {}, [10.0, 10.004, 50.0], None,
-         ConfigurationError, 'both write as 10.00 m'),
+         ConfigurationError, 'options.contours_need_band'),
+        ('OAST', {}, [100.0, 100.000002, 150.0], None,
+         ConfigurationError, 'receiver.depths_merge'),
         ('OASP', dict(options='K J E'), None, None,
-         UnsupportedFeatureError, r"option letter\(s\) \['E'\]"),
+         UnsupportedFeatureError, 'options.unwritten_block'),
         ('OASP', {}, None, [500.0, 700.0, 1500.0, 4000.0],
-         ConfigurationError, 'uniform range axis'),
+         ConfigurationError, 'receiver.ranges_not_uniform'),
         ('OASP', dict(dip_angle_deg=30.0), None, None,
-         ConfigurationError, 'dip_angle_deg=30.0 is only read'),
+         ConfigurationError, 'dip_angle.without_dip_source'),
         ('OASN', dict(surface_noise_level_dB=60.0, n_wavenumbers=30000),
-         None, None, ConfigurationError, 'three-band total'),
+         None, None, ConfigurationError, 'wavenumbers.above_bound'),
         ('OASN', dict(surface_noise_level_dB=60.0,
                       receiver_gains_dB=[0.0, 20.0]),
          [10.0, 20.0, 50.0], None,
-         ConfigurationError, 'receiver_gains_dB has 2 entries'),
+         ConfigurationError, 'receiver_gains.wrong_count'),
         ('OASR', dict(options='N'), None, None,
-         ConfigurationError, "has no 'T'"),
+         ConfigurationError, 'options.no_table_letter'),
         ('OASR', dict(options='N S T'), None, None,
-         ConfigurationError, '2 field parameters'),
+         ConfigurationError, 'options.several_field_parameters'),
         ('OASR', dict(options='N T C'), None, None,
-         ConfigurationError, "option 'C' plots contours"),
+         ConfigurationError, 'options.contours_need_band'),
         ('OASS', dict(correlation_length=10.0, options='r q'), None, None,
-         ConfigurationError, r"\['q'\] are not option letters"),
+         ConfigurationError, 'options.unknown_letter'),
         ('OASS', dict(correlation_length=10.0,
                       receiver_gains_dB=[0.0, 20.0]),
          [10.0, 20.0, 50.0], None,
-         ConfigurationError, 'receiver_gains_dB has 2 entries'),
+         ConfigurationError, 'receiver_gains.wrong_count'),
     ]
     _MODES = {'OASR': RunMode.REFLECTION, 'OASS': RunMode.REVERBERATION}
 
     @pytest.mark.parametrize('how', ['validate_inputs', 'run_settings'])
-    @pytest.mark.parametrize('name, knobs, depths, ranges, error, match',
+    @pytest.mark.parametrize('name, knobs, depths, ranges, error, code',
                              CASES)
     def test_the_preview_refuses_what_the_writer_refuses(
-            self, name, knobs, depths, ranges, error, match, how):
+            self, name, knobs, depths, ranges, error, code, how):
         model = getattr(uacpy, name)(verbose=False, **knobs)
         receiver = Receiver(
             depths=[30.0] if depths is None else depths,
             ranges=self._RANGES if ranges is None else ranges)
-        with pytest.raises(error, match=match):
+        with pytest.raises(error) as excinfo:
             getattr(model, how)(make_pekeris(roughness=0.5),
                                 Source(depths=50.0, frequencies=100.0),
                                 receiver, self._MODES.get(name))
+        assert excinfo.value.code == code
 
     def test_a_deck_the_writers_accept_previews(self):
         # The same carriers with the default knobs pass every preview, so

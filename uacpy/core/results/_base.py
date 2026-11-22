@@ -116,9 +116,10 @@ def _named_by_a_file(klass) -> bool:
 
 
 def _refuse_a_class_no_file_names(result, who: str) -> None:
-    """Refuse to save ``result`` when it, one of its components or one of
-    its slabs is of a class no file can name (a subclass defined outside
-    uacpy): the file would be written and then refused by every reader."""
+    """Refuse to save ``result`` when it, one of its components, one of
+    its slabs or one of its parts (a vector's) is of a class no file can
+    name (a subclass defined outside uacpy): the file would be written and
+    then refused by every reader."""
     parts = [result]
     while parts:
         part = parts.pop()
@@ -136,6 +137,7 @@ def _refuse_a_class_no_file_names(result, who: str) -> None:
                             f"class from it.")
         parts.extend(part.components.values())
         parts.extend(getattr(part, 'slabs', ()))
+        parts.extend(getattr(part, 'parts', {}).values())
 
 
 def _save_format(path: Path, who: str) -> str:

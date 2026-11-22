@@ -15,7 +15,7 @@ from uacpy.models._band import (
 )
 from uacpy.models._knobs import boolean_knob, whole_count
 from uacpy.models._spec import ModelSpec
-from uacpy.models._window import check_pinned_window
+from uacpy.models._window import c_low_floor_notice, check_pinned_window
 from uacpy.core.run_settings import (
     EngineSettings, Notice, OutputSpec, RunMode, RunSettings,
 )
@@ -46,8 +46,8 @@ from uacpy.models.oases._programs import (
 )
 from uacpy.models.oases._sampling import (
     _OASSP_MAX_WAVENUMBERS, _oasp_fft_grid, _oassp_fitting_c_low,
-    _oassp_wavenumber_count, _oassp_wavenumber_sampling,
-    check_power_of_two_time_samples,
+    _autsam_option_flags, _autsam_taper_start, _oassp_wavenumber_count,
+    _oassp_wavenumber_sampling, check_power_of_two_time_samples,
 )
 from uacpy.io._parsers import oasp_trf_pressure
 from uacpy.models.oases.oasp import (
@@ -216,7 +216,7 @@ def _check_oassp_knobs(*, correlation_length,
             f"Goff-Jordan (unoassp30.f:1034), and the default is "
             f"Gaussian.",
             remediation=f"Pass one of {sorted(_OASS_SPECTRA)}.",
-        )
+            code='choice.unknown', parameter='roughness_spectrum')
     if mean_field is not None:
         _require_mean_field_rhs(
             'OASSP', mean_field,
@@ -371,7 +371,7 @@ def _reject_roughness_wavenumber_overflow(deck_text: str, receiver, *,
             f"under-resolve the wavenumber integral), or shorten the "
             f"receiver range extent, or shorten the mean field's time "
             f"window NX*DT (the cref*NX*DT term): {shorter_record}."),
-    )
+        code='wavenumbers.above_bound', parameter='n_wavenumbers')
 
 
 def _compressional_c_low(env) -> float:
@@ -528,7 +528,7 @@ def _require_single_rough_interface(env) -> None:
                          "BoundaryProperties(..., roughness=0.5). "
                          "OASSP(rms_roughness=…) overrides only the "
                          "OASSP deck, not the mean field's."),
-        )
+            code='interface.smooth', parameter='env')
     if len(rough_bottoms) > 1:
         raise UnsupportedFeatureError(
             'OASSP',
@@ -637,7 +637,7 @@ def _oassp_settings(name: str, mean_settings, projection_notices, *,
                     rms_roughness, realization, interface, c_low_pinned,
                     c_high, n_wavenumbers, integration_window,
                     integration_offset, env, source,
-                    receiver, shorter_record) -> OASSPSettings:
+                    receiver, shorter_record, run_mode) -> OASSPSettings:
     """The OASSP deck's option line (``options`` resolved) and Block
     IV/VII values, over ``mean_settings``, the mean field's own
     settings (its BROADBAND run on the same environment and receiver,
@@ -647,7 +647,11 @@ def _oassp_settings(name: str, mean_settings, projection_notices, *,
     the documented rule's, or the value :func:`_fitted_c_low` gives when
     that one's wavenumber count passes oassp2's bound. ``name`` is the
     model the roughness and ``c_low`` notices name; ``shorter_record`` the
-    knob the wavenumber-bound refusal names (:func:`_shorter_record`)."""
+    knob the wavenumber-bound refusal names (:func:`_shorter_record`). An
+    oassp2 window whose edge lies above the propagation floor of the source
+    and receivers of the ``run_mode`` run is noticed here
+    (:func:`_oassp_floor_notice`): the mean field OASSP builds carries the
+    same ``c_low`` and says nothing of it."""
     mean_nw = mean_settings.engine.n_wavenumbers
     if mean_nw is not None and mean_nw > _OASSP_MAX_MEAN_FIELD_WAVENUMBERS:
         raise ConfigurationError(
@@ -754,6 +758,7 @@ def _oassp_settings(name: str, mean_settings, projection_notices, *,
         engine, c_low=float(c_low), c_low_origin=origin,
         notices=tuple(n for n in notices if n is not None))
     counts = []
+    floor = None
     for i in range(int(np.atleast_1d(source.depths).size)):
         # One deck per source depth (the base loop launches each).
         deck = io.StringIO()
@@ -763,7 +768,50 @@ def _oassp_settings(name: str, mean_settings, projection_notices, *,
                           engine, warn=False)
         counts.append(_reject_roughness_wavenumber_overflow(
             deck.getvalue(), receiver, shorter_record=shorter_record))
-    return dataclasses.replace(engine, n_integrated_wavenumbers=tuple(counts))
+        floor = floor or _oassp_floor_notice(
+            name, env, source.at_depth(i), receiver, run_mode,
+            deck.getvalue(), c_low=float(c_low),
+            pinned=n_wavenumbers is not None)
+    return dataclasses.replace(
+        engine, n_integrated_wavenumbers=tuple(counts),
+        notices=engine.notices + tuple(n for n in [floor] if n is not None))
+
+
+def _oassp_floor_notice(name, env, source, receiver, run_mode, deck_text, *,
+                        c_low, pinned):
+    """The notice of one OASSP deck (``deck_text``, for the one-depth
+    ``source``) whose oassp2 window reaches a phase speed above the
+    propagation floor of its source and the receivers
+    (:func:`~uacpy.models._window.c_low_floor_notice`), else ``None``. The
+    window is fixed in wavenumber at the band's top frequency, ``WKMAX =
+    2π·FREQM/CMIN`` (``unoassp30.f:351-352``), as the deck's sampling gives
+    it (:func:`~uacpy.models.oases._sampling._oassp_wavenumber_sampling`):
+    a pinned count's ``CMIN`` is ``c_low``; automatic sampling's is AUTSAM's,
+    past its ``WN2`` (``2π·FREQM/c_low``, 1.2 times that under option
+    ``'A'``, ``unoassp30.f:1110``) by its taper interval (``wnmax = wn2 +
+    taperk``, ``unoassp30.f:1120``) under a Hann taper to zero
+    (``oasvun31.f:832-833``), whose weight the notice reads
+    (:func:`~uacpy.models._window.taper_weight`)."""
+    sampling = _deck_sampling(deck_text, receiver)
+    window = _oassp_wavenumber_sampling(**sampling)
+    return c_low_floor_notice(
+        env, source, receiver, c_low, run_mode=run_mode, model_name=name,
+        spectrum='wavenumbers',
+        taper_end=(None if pinned else
+                   2.0 * np.pi * window.freq_top / window.k_max),
+        taper_start=(None if pinned else
+                     2.0 * np.pi * window.freq_top / _autsam_taper_start(
+                         freq=window.freq_top, c_low=sampling['c_low'],
+                         ibody=_autsam_option_flags(sampling['options'])[0])),
+        edge_text=(
+            f"the top of the wavenumber integral under a pinned "
+            f"n_wavenumbers, WKMAX = 2π·FREQM/c_low at FREQM = "
+            f"{window.freq_top:.2f} Hz (unoassp30.f:351-352)" if pinned else
+            f"AUTSAM's CMIN at FREQM = {window.freq_top:.2f} Hz: "
+            f"unoassp30.f:1120, :351-352; oasvun31.f:832-833"),
+        wavenumber_edge=window.k_max,
+        unset_text=(" (0.90 × the slowest wave of the problem, or the value "
+                    "fitted to oassp2's wavenumber bound)"))
 
 
 class OASSP(_ScatteringPostProcessor):
@@ -873,6 +921,25 @@ class OASSP(_ScatteringPostProcessor):
         the bound. A pinned ``n_wavenumbers`` gets an info-level note
         (``verbose='info'``) that the manual leaves it to the convergence
         test (oassp.tex:479-488, :511-515).
+        The window is held to c_ref, the larger of the slowest sound speed at
+        the source depths and the slowest at the receivers (each the
+        compressional speed of the medium holding the depth): a field run that
+        cuts or weakens a wavenumber propagating at a source and a receiver
+        gives a ``ValidityWarning`` naming the pair that sets it
+        (:func:`~uacpy.models._window.c_low_floor_notice`, which states the
+        rule and its physics). oassp2's window, ``WKMAX = 2π·FREQM/CMIN`` at
+        the band top (``unoassp30.f:351-352``), stops at ``c_low`` under a
+        pinned count, which warns when ``c_low`` is above c_ref; under
+        automatic sampling it runs on under a Hann taper to zero at AUTSAM's
+        ``CMIN`` (``unoassp30.f:1120``; ``oasvun31.f:832-833``), held to the
+        taper's weight at c_ref, which warns under 0.9, about 1 dB
+        (:func:`~uacpy.models._window.taper_weight`). The window is fixed for
+        the band, so the warning holds above a frequency, which it states.
+        OASSP states it for both decks; the mean field it builds says nothing
+        of it. At or below c_ref the run is silent, the window approximately
+        safe, with a margin kept under it for a source and a receiver at nearly
+        the same depth (Jensen et al., *Computational Ocean Acoustics*,
+        §4.5.2).
     use_tmpfs, verbose, work_dir, cleanup, timeout, collapse : optional
         Standard plumbing (see :class:`PropagationModel`).
 
@@ -1097,6 +1164,7 @@ class OASSP(_ScatteringPostProcessor):
             mean.integration_offset = self.integration_offset
             mean._offset_said_by_owner = True
             mean._scholte_said_by_owner = True
+            mean._floor_said_by_owner = True
             return mean
         return mean.copy(cleanup=self.cleanup)
 
@@ -1258,7 +1326,8 @@ class OASSP(_ScatteringPostProcessor):
                 integration_offset=self.integration_offset,
                 env=env, source=source, receiver=receiver,
                 shorter_record=_shorter_record(
-                    self._record_knob() is not None, settings))
+                    self._record_knob() is not None, settings),
+                run_mode=settings.run_mode)
 
         mean_settings, engine = resolve()
         if (self.mean_field is None and self.c_low is None

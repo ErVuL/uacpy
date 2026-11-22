@@ -52,6 +52,16 @@ from uacpy.visualization.plots.rays_modes import (  # noqa: F401
     _plot_rays, _plot_arrivals, _plot_mode_shapes,
     _plot_reflection_coefficient, _plot_covariance, _plot_replicas,
 )
+from uacpy.visualization.plots.vectors import (
+    plot_vector_field, plot_intensity,
+)
+from uacpy.visualization.plots.vector_traces import plot_vector_traces
+from uacpy.visualization.plots.vectors import (  # noqa: F401
+    _plot_vector_field, _plot_intensity,
+)
+from uacpy.visualization.plots.vector_traces import (  # noqa: F401
+    _plot_vector_traces,
+)
 from uacpy.visualization.plots.environment import (
     plot_environment, plot_ssp, plot_range_profile,
     plot_bottom_properties, plot_absorption,
@@ -191,6 +201,9 @@ __all__ = [
     'plot_impulse_response',
     'plot_field',
     'plot_source_depth_panels',
+    'plot_vector_field',
+    'plot_intensity',
+    'plot_vector_traces',
     'plot_rays',
     'plot_arrivals',
     'plot_mode_shapes',

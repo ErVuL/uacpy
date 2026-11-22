@@ -884,13 +884,14 @@ def check_mpirams_output_range_spacing(receiver: Receiver) -> None:
 
     The march steps toward each requested range until it is within
     ``MPIRAMS_RANGE_TOL`` of it and then records the position it
-    stopped at as that range's ``rout`` entry. A pair of requested ranges
-    closer together than the tolerance therefore shares one entry: the
-    COHERENT_TL range axis stops being strictly increasing and the
-    interpolator built on it refuses the grid, while BROADBAND labels its
-    Field with ``rout`` and so returns one column twice under a range
-    that appears twice. Raised from ``validate_inputs`` so both run modes
-    get the same answer before a deck is written.
+    stopped at as that range's ``rout`` entry (``ram.f90:169``, ``:271``).
+    A pair of requested ranges closer together than the tolerance
+    therefore shares one position, both ``rout`` entries holding the field
+    there. Both run modes take each requested range from the recorded
+    entry nearest it (:func:`_psif_on_receiver_ranges`) and label the
+    Field with ``receiver.ranges``, so they would return that one field
+    under two different ranges. Raised from ``validate_inputs`` so both
+    run modes get the same answer before a deck is written.
     """
     ranges = np.atleast_1d(np.asarray(receiver.ranges, dtype=float))
     gaps = np.diff(ranges)
@@ -1259,8 +1260,9 @@ def assemble_tl_field(result, env, source, receiver, work_dir,
     # nulls because linear interpolation of log-scale values smooths
     # out the sharp zeros in the field. Valid here — mpiramS writes its
     # output on the receiver range grid (write_mpirams_ranges), so psif is
-    # not undersampled in range. The Collins backends need the
-    # modulus/phasor split instead (interp_envelope_to_receiver_grid).
+    # not undersampled in range. The Collins backends interpolate depth
+    # the same way and need the modulus/phasor split in range only
+    # (interp_envelope_to_receiver_grid).
 
     # A NaN sample in the centre-frequency slice (PE divergence, or a depth
     # the march did not resolve) stays NaN through the interpolation and

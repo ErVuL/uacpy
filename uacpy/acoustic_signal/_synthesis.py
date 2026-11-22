@@ -6,6 +6,14 @@ diagnostics, shared by :func:`uacpy.acoustic_signal.synthesize_time_series`,
 :meth:`uacpy.Field.impulse_response` (and so by :meth:`uacpy.Field.to_time_trace`
 and :meth:`BeamformedField.to_time_trace`, which call them on one cell).
 
+Each warner takes ``notices``: a list that, where given, takes each of
+its warnings as a ``(category, message)`` pair instead of warning it, for a
+caller that says them itself (a vector's synthesis, which says once what
+its parts' syntheses found). No ``warnings.catch_warnings`` window is
+opened for that: it edits the process-global filter list, so while held it
+would collect every thread's warnings, and leaving it resets every module's
+once-per-location record.
+
 A package-internal module: its names are public to the package, not to
 users.
 """
@@ -276,6 +284,7 @@ def zero_no_mode_bins(
     *,
     who: str,
     frequencies: Optional[np.ndarray] = None,
+    notices: Optional[list] = None,
 ) -> np.ndarray:
     """``spectra`` ``(M, n_f)`` with the bins where a normal-mode model's
     binary found no mode taken as zero, and one warning naming them.
@@ -297,7 +306,8 @@ def zero_no_mode_bins(
     In a listed bin each cell that holds no data (NaN) is zeroed, and a
     cell a caller filled in keeps its value; a cell NaN at every bin is no
     data, not a no-mode bin, and stays NaN. ``frequencies`` (Hz, the band
-    axis) lets the warning name the bins."""
+    axis) lets the warning name the bins; ``notices`` takes it instead
+    (the module's note)."""
     bins = [int(i) for i in (no_mode_bins or ())]
     spectra = np.asarray(spectra)
     if not bins:
@@ -318,14 +328,18 @@ def zero_no_mode_bins(
         more = f" and {len(gap) - 8} more" if len(gap) > 8 else ""
         named = (" (" + ", ".join(f"{freqs[i]:g}" for i in gap[:8]) + more
                  + " Hz)")
-    warnings.warn(
+    message = (
         f"{who}: {len(gap)} bin(s){named} hold no mode of the normal-mode "
         f"model (Field.no_mode_bins); they are taken as zero, as field.exe's "
         f"empty modal sum and a RunMode.TIME_SERIES run take them. The "
         f"continuous-spectrum field a wavenumber-integration model "
         f"(Scooter) holds there is not in the result; a band that avoids "
-        f"those frequencies leaves them out.",
-        ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP)
+        f"those frequencies leaves them out.")
+    if notices is None:
+        warnings.warn(message, ValidityWarning,
+                      skip_file_prefixes=USER_FRAME_SKIP)
+    else:
+        notices.append((ValidityWarning, message))
     return out
 
 
@@ -335,6 +349,7 @@ def warn_unsolved_bins(
     who: str,
     cell_label: Optional[Callable[[int], str]] = None,
     frequencies: Optional[np.ndarray] = None,
+    notices: Optional[list] = None,
 ) -> None:
     """Warn once about the NaN bins in a batch of cell spectra ``(M, n_f)``.
 
@@ -353,7 +368,8 @@ def warn_unsolved_bins(
     ``'depth 10 m, range 1500 m'``) — the first such cell. Cells that are
     entirely NaN (masked below the seafloor, say: nothing about them was
     solved) are counted apart. ``who`` is the public entry point's name and
-    prefixes the diagnostic.
+    prefixes the diagnostic; ``notices`` takes it instead (the module's
+    note).
     """
     nan_bins = np.isnan(spectra)
     all_nan = np.all(nan_bins, axis=1)
@@ -383,9 +399,11 @@ def warn_unsolved_bins(
             f"{int(all_nan.sum())} of {n_cells} cell(s) are entirely NaN (no "
             f"valid model output there{first}); their traces are NaN, not "
             f"silence.")
-    if parts:
+    if parts and notices is None:
         warnings.warn(f"{who}: " + " ".join(parts),
                       NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
+    elif parts:
+        notices.append((NumericsWarning, f"{who}: " + " ".join(parts)))
 
 
 # Energy (dB) an exposure may lose outside its band unreported, and the
@@ -447,7 +465,8 @@ def warn_band_edge_cuts_spectrum(source_spectrum, window: str,
                                   who: str, *, freqs, waveform=None,
                                   sample_rate=None,
                                   energy_share: Optional[float] = None,
-                                  weighting=None) -> None:
+                                  weighting=None,
+                                  notices: Optional[list] = None) -> None:
     """Warn when an untapered synthesis's band ``freqs`` (Hz) cuts the
     source spectrum, judged by what the cut changes.
 
@@ -472,7 +491,8 @@ def warn_band_edge_cuts_spectrum(source_spectrum, window: str,
     ``_PEAK_CHANGE_DB`` (:func:`band_limited_pulse`), and names the
     waveform's support as the band to take, with what a Hann window would
     cost at the spectrum's peak (a damped 200 Hz sine in a 25-4000 Hz band:
-    -34.5 dB, which took a peak map 26 dB low)."""
+    -34.5 dB, which took a peak map 26 dB low). ``notices`` takes the
+    warning instead (the module's note)."""
     if band_window_name(window) != 'boxcar' or source_spectrum is None:
         return
     mag = np.abs(np.asarray(source_spectrum))
@@ -485,10 +505,11 @@ def warn_band_edge_cuts_spectrum(source_spectrum, window: str,
         return
     edge_dB = 20.0 * np.log10(edge / mag.max())
     freqs = np.asarray(freqs, dtype=float)
+    message = None
     if energy_share is not None:
         kept_dB = 10.0 * np.log10(max(energy_share, 1e-300))
         if -kept_dB > _EXPOSURE_SHARE_LOSS_DB:
-            warnings.warn(
+            message = (
                 f"{who}: the band's edge cuts the source spectrum at "
                 f"{edge_dB:.1f} dB re its peak, and the band holds "
                 f"{100 * energy_share:.3g} % of the source waveform's "
@@ -496,20 +517,25 @@ def warn_band_edge_cuts_spectrum(source_spectrum, window: str,
                 f"exposure counts that share. Widen the frequency band to "
                 f"the waveform's support"
                 + ("" if weighting is None else " under that weighting")
-                + " to count the rest; a window would remove more of it.",
-                NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
+                + " to count the rest; a window would remove more of it.")
     elif waveform is not None and sample_rate is not None:
         change, (low, high) = band_limited_pulse(waveform, sample_rate, freqs)
         if abs(change) > _PEAK_CHANGE_DB:
-            warnings.warn(
+            message = (
                 f"{who}: the band ({freqs[0]:g}-{freqs[-1]:g} Hz) cuts the "
                 f"source waveform: limited to it, the pulse's peak moves "
                 f"{change:+.2f} dB, and the untapered synthesis rings at the "
                 f"band edges. Widen the frequency band to the waveform's "
                 f"support, {low:g}-{high:g} Hz (its spectrum within "
                 f"{-_SUPPORT_FLOOR_DB:.0f} dB of its peak); "
-                f"{_hann_weight_at_peak(mag, freqs, who)}.",
-                NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
+                f"{_hann_weight_at_peak(mag, freqs, who)}.")
+    if message is None:
+        return
+    if notices is None:
+        warnings.warn(message, NumericsWarning,
+                      skip_file_prefixes=USER_FRAME_SKIP)
+    else:
+        notices.append((NumericsWarning, message))
 
 
 # A Fourier-synthesised record is periodic with period 1/Δf, so an arrival
@@ -606,7 +632,8 @@ def record_edge_finding(head_dB: np.ndarray,
 
 
 def warn_record_edge_energy(head_dB: np.ndarray, tail_dB: np.ndarray, *,
-                             time: np.ndarray, df: float, who: str) -> None:
+                             time: np.ndarray, df: float, who: str,
+                             notices: Optional[list] = None) -> None:
     """Warn when an auto-placed synthesised record ends (or starts) inside
     the arrivals.
 
@@ -618,20 +645,25 @@ def warn_record_edge_energy(head_dB: np.ndarray, tail_dB: np.ndarray, *,
     end continues, by the 1/Δf periodicity, onto its start — and the head
     catches the same train already wrapped. A ``t_start`` the caller pinned
     is a placement, and may open on an arrival (whose band-limited precursor
-    then sits at the record end) by choice, so it is not judged."""
+    then sits at the record end) by choice, so it is not judged.
+    ``notices`` takes the warning instead (the module's note)."""
     finding = record_edge_finding(head_dB, tail_dB)
     if finding is None:
         return
     worst, edge = finding
-    warnings.warn(
+    message = (
         f"{who}: the synthesised record [{time[0]:.4g}, {time[-1]:.4g}] s "
         f"holds energy at its {edge} ({worst:.1f} dB re the trace maximum, "
         f"above {_RECORD_EDGE_LEVEL_DB:.0f} dB), so it cuts through the "
         f"arrival train: the record is periodic with 1/Δf = {1.0 / df:.4g} s "
         f"and the energy past its end wraps onto its start. Refine Δf (more "
         f"frequencies, or a narrower spacing) so 1/Δf spans the arrivals, "
-        f"or pass t_start= to place the record.",
-        NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
+        f"or pass t_start= to place the record.")
+    if notices is None:
+        warnings.warn(message, NumericsWarning,
+                      skip_file_prefixes=USER_FRAME_SKIP)
+    else:
+        notices.append((NumericsWarning, message))
 
 
 def synthesize_traces(
@@ -741,7 +773,7 @@ def band_energy_share(source_spectrum, freqs, wf, sample_rate,
 
 
 def waveform_synthesis_setup(freqs, wf, sample_rate, *, window, who,
-                              exposure=False, weighting=None):
+                              exposure=False, weighting=None, notices=None):
     """``(source_spectrum, plan)`` for synthesising a waveform through
     ``H(f)`` on ``freqs``: the checks, the exact source spectrum on the axis
     and the shared grid at ``sample_rate`` (:func:`synthesis_grid`). The
@@ -756,7 +788,8 @@ def waveform_synthesis_setup(freqs, wf, sample_rate, *, window, who,
     (``Arrivals.synthesis_band``; Bellhop's BROADBAND run on its default
     grid). ``exposure`` words the band-edge warning for an exposure, which
     integrates every record (:func:`warn_band_edge_cuts_spectrum`), its
-    share of the energy judged under the exposure's ``weighting``."""
+    share of the energy judged under the exposure's ``weighting``;
+    ``notices`` takes that warning instead (the module's note)."""
     n_src = wf.size
     if n_src < 2:
         raise ConfigurationError(
@@ -789,7 +822,7 @@ def waveform_synthesis_setup(freqs, wf, sample_rate, *, window, who,
         energy_share=(band_energy_share(source_spectrum, freqs, wf,
                                         sample_rate, weighting)
                       if exposure else None),
-        weighting=weighting)
+        weighting=weighting, notices=notices)
     return source_spectrum, plan
 
 
@@ -820,7 +853,8 @@ def synthesize_cells(spectra, source_spectrum, plan, t_start):
 
 def record_start(range: float, record_s: float, *, bandwidth: float,
                  c_max: float, c0: float, c_slow: float, who: str,
-                 fold_report: Optional[dict] = None) -> float:
+                 fold_report: Optional[dict] = None,
+                 notices: Optional[list] = None) -> float:
     """Start of a synthesis record ``record_s`` seconds long over a band
     ``bandwidth`` Hz wide for a cell ``range`` metres from the source:
     :func:`record_lead` before the estimated first arrival, the rest of it
@@ -838,7 +872,8 @@ def record_start(range: float, record_s: float, *, bandwidth: float,
     the record's start. With ``fold_report`` that finding is stored there
     (``'late_arrival'``: the record's start and end, the arrival time, the
     speed and the range) for the caller to say with what it measures on
-    the record, instead of warned. ``t_start=`` on the caller replaces this
+    the record, instead of warned; ``notices`` takes its warnings instead
+    (the module's note). ``t_start=`` on the caller replaces this
     placement.
     """
     # The earliest arrival travels at the FASTEST speed in the waveguide,
@@ -872,22 +907,25 @@ def record_start(range: float, record_s: float, *, bandwidth: float,
         fold_report['late_arrival'] = (t_start, t_start + record_s,
                                        range / c_slow, c_slow, range)
     elif c_slow > 0.0 and t_start + record_s < range / c_slow:
-        warnings.warn(
+        message = (
             f"{who}: the {record_s:.3g}s record [{t_start:.4g}, "
             f"{t_start + record_s:.4g}] s ends before r/c = "
             f"{range / c_slow:.4g} s, the arrival at the slowest water "
             f"speed ({c_slow:g} m/s) at {range:.0f} m, so every later path "
             f"folds onto the record's start. Lengthen the record (a finer "
             f"frequency grid; output_duration= on a TIME_SERIES run) or "
-            f"place it with t_start=.",
-            NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP,
-        )
+            f"place it with t_start=.")
+        if notices is None:
+            warnings.warn(message, NumericsWarning,
+                          skip_file_prefixes=USER_FRAME_SKIP)
+        else:
+            notices.append((NumericsWarning, message))
     if not c_max and not c0 and t_start > 0.0:
         # With no stamped speed at all the anchor is the 1500 m/s
         # default, which bounds nothing: a fast seabed (head waves at
         # 2-6 km/s) puts the earliest arrival well before r/1500, past
         # any lead the window can offer.
-        warnings.warn(
+        message = (
             f"{who}: the response stamped no sound speed (a Field's "
             f"speeds state no water_max, waveguide_max or surface; a "
             f"BeamformedField carries none), so the window is anchored on "
@@ -895,9 +933,12 @@ def record_start(range: float, record_s: float, *, bandwidth: float,
             f"{t_start:.3g}s. Any path faster than that (e.g. a head "
             f"wave in a fast seabed) arrives before the window and "
             f"wraps to the end of the record. Pass t_start= to pin the "
-            f"window start.",
-            FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP,
-        )
+            f"window start.")
+        if notices is None:
+            warnings.warn(message, FallbackWarning,
+                          skip_file_prefixes=USER_FRAME_SKIP)
+        else:
+            notices.append((FallbackWarning, message))
     # With only a c0 the anchor carries the fast/slow path spread as
     # error, taken as 5 % (_ASSUMED_PATH_SPEED_SPREAD, uacpy guidance);
     # when it exceeds the lead the first arrival can fall before the
@@ -912,22 +953,25 @@ def record_start(range: float, record_s: float, *, bandwidth: float,
     # deep sound channel) leaves a band of window lengths uncovered.
     elif not c_max and t_start > 0.0 and \
             _ASSUMED_PATH_SPEED_SPREAD * travel > lead:
-        warnings.warn(
+        message = (
             f"{who}: the {record_s:.3g}s synthesis window is "
             f"short against the {travel:.3g}s travel time at "
             f"{range:.0f} m, and the model reported no maximum "
             f"sound speed, so the window start is an estimate — the "
             f"earliest arrival may fall before it and wrap to the end of "
             f"the record. Pass t_start= to pin it, or refine the "
-            f"frequency grid (the window is 1/Δf).",
-            FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP,
-        )
+            f"frequency grid (the window is 1/Δf).")
+        if notices is None:
+            warnings.warn(message, FallbackWarning,
+                          skip_file_prefixes=USER_FRAME_SKIP)
+        else:
+            notices.append((FallbackWarning, message))
     return t_start
 
 
 def reduced_record_starts(ranges, record_s: float, *, bandwidth: float,
                           c_max: float, c0: float, c_slow: float, who: str,
-                          distances=None
+                          distances=None, notices: Optional[list] = None
                           ) -> Tuple[np.ndarray, float, float]:
     """``(starts, reduction_speed, lead)`` of a running window over the
     range axis ``ranges`` (m).
@@ -962,7 +1006,8 @@ def reduced_record_starts(ranges, record_s: float, *, bandwidth: float,
     that an Airy-phase tail, or a steep bottom-bounce multiple slower than
     ``c_slow``, fits the record: the eq. 8.16 window "does not ensure
     inclusion of the steep-angle multiples. If these or other late arrivals
-    are of interest, the time window must be extended" (sect. 8.2.2)."""
+    are of interest, the time window must be extended" (sect. 8.2.2).
+    ``notices`` takes the warnings instead (the module's note)."""
     distance = np.abs(np.atleast_1d(np.asarray(ranges, dtype=float)))
     stamped = [speed for speed in (c_max, c0) if speed > 0.0]
     speed = max(stamped) if stamped else DEFAULT_SOUND_SPEED
@@ -999,25 +1044,36 @@ def reduced_record_starts(ranges, record_s: float, *, bandwidth: float,
                     f"frequency grid; output_duration= on a TIME_SERIES "
                     f"run), or pass t_start=None, or a time in seconds, for "
                     f"one record placed on the arrival.")
-        warnings.warn(ends + said, NumericsWarning,
-                      skip_file_prefixes=USER_FRAME_SKIP)
+        if notices is None:
+            warnings.warn(ends + said, NumericsWarning,
+                          skip_file_prefixes=USER_FRAME_SKIP)
+        else:
+            notices.append((NumericsWarning, ends + said))
     if not stamped and farthest > 0.0:
-        warnings.warn(
+        message = (
             f"{who}: the response stamped no sound speed (a Field's speeds "
             f"state no water_max, waveguide_max or surface), so the reduced "
             f"time is t − r/{DEFAULT_SOUND_SPEED:g} m/s, the default. Any "
             f"path faster than that (e.g. a head wave in a fast seabed) "
             f"arrives before its range's record and wraps to the end of it. "
-            f"Pass a numeric t_start= to place one shared record instead.",
-            FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
+            f"Pass a numeric t_start= to place one shared record instead.")
+        if notices is None:
+            warnings.warn(message, FallbackWarning,
+                          skip_file_prefixes=USER_FRAME_SKIP)
+        else:
+            notices.append((FallbackWarning, message))
     elif not c_max and _ASSUMED_PATH_SPEED_SPREAD * farthest / speed > lead:
-        warnings.warn(
+        message = (
             f"{who}: the reduction speed is the surface speed {speed:g} m/s, "
             f"and the model reported no maximum sound speed, so each "
             f"range's record start is an estimate — at {farthest:.0f} m a "
             f"faster path may arrive before it and wrap to the end of the "
-            f"record. Refine the frequency grid (the record is 1/Δf).",
-            FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
+            f"record. Refine the frequency grid (the record is 1/Δf).")
+        if notices is None:
+            warnings.warn(message, FallbackWarning,
+                          skip_file_prefixes=USER_FRAME_SKIP)
+        else:
+            notices.append((FallbackWarning, message))
     return starts, float(speed), float(lead)
 
 

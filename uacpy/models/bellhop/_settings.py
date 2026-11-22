@@ -7,13 +7,42 @@ from typing import Optional, Tuple
 
 import numpy as np
 
-from uacpy.core.run_settings import EngineSettings, RunSettings
+from uacpy.core.run_settings import (
+    EngineSettings, RunMode, RunSettings, _DerivativeLimits,
+)
+from uacpy.models.bellhop._tables import _RUN_MODE_TO_INFLUENCE_LETTER
 
 #: ``BellhopSettings.band_origin`` of a BROADBAND grid the caller chose: a
 #: ``frequencies=`` passed to the run, or a multi-frequency Source that is
 #: the band. Any other origin is the package's expansion of one carrier.
 _BAND_FROM_CALL = 'frequencies='
 _BAND_FROM_SOURCE = 'Source.frequencies'
+
+#: The unit roundoff of the arrival delays a ``.arr`` file holds: the
+#: binary stores each as a single-precision complex number
+#: (``Bellhop/ArrMod.f90:54,64``; bellhopcuda's ``AddArr`` likewise
+#: narrows it with ``Cpx2Cpxf``), 2**-24 relative.
+_ARRIVAL_DELAY_PRECISION = 2.0 ** -24
+
+#: Why the depth derivative of a Bellhop field is unreliable, as the
+#: particle-velocity derivation states it: the beams interpolate the field
+#: across the ray fan, a hat beam linearly between neighbouring rays and a
+#: Gaussian one over a width the ray spacing sets (Jensen et al.,
+#: *Computational Ocean Acoustics*, §3.3.5.5), so the structure across the
+#: rays, mostly depth in near-horizontal propagation, is the interpolant's,
+#: while along a ray the phase is the travel time's. The figures are the
+#: Pekeris benchmark of the engine tests, against the local velocity scale.
+_BEAM_DEPTH_STRUCTURE = (
+    "Bellhop's beams interpolate the field across the ray fan (a hat beam "
+    "linearly between neighbouring rays, a Gaussian one over a width the "
+    "ray spacing sets), so its structure across the rays, mostly in depth "
+    "for near-horizontal propagation, is the interpolant's and v_z reads "
+    "it; along a ray the phase is the travel time's, so v_r carries only "
+    "the pressure's own error. In the Pekeris benchmark at 5 km, v_z was "
+    "2.5–4.5 dB off the analytic field against the local velocity scale "
+    "|p|/(ρc), with hat and Gaussian beams alike and at every stencil "
+    "spacing, while v_r stayed within the target. Take v_z from Kraken, "
+    "Scooter or OASP")
 
 
 @dataclass(frozen=True, eq=False)
@@ -154,6 +183,59 @@ class BellhopSettings(EngineSettings):
         if d.get('bounce') is not None:
             d['bounce'] = RunSettings.from_dict(d['bounce'])
         return super().from_dict(d)
+
+    def _derivative_limits(self, env, depths, ranges, frequencies
+                           ) -> Optional[_DerivativeLimits]:
+        """The beams' depth structure on every run, and the precision of
+        the arrival delays a BROADBAND or TIME_SERIES field is synthesised
+        from.
+
+        The beams interpolate the field across the ray fan, so its depth
+        structure is the interpolant's and ``v_z`` is unreliable
+        (:data:`_BEAM_DEPTH_STRUCTURE`, the record's ``unreliable`` depth
+        axis). BROADBAND and TIME_SERIES run an arrivals deck (``'A'``)
+        whose delays are stored in single precision
+        (:data:`_ARRIVAL_DELAY_PRECISION`): the rounding ``ε·τ`` is a phase
+        error ``≈ ε·k·R`` at range ``R`` that does not shrink with the
+        stencil's spacing, so it sets a minimum spacing. A TL run reads the
+        ``.shd`` field itself, whose single precision is harmless to a
+        derivative.
+
+        Parameters
+        ----------
+        env : Environment
+            The environment the run used (unused).
+        depths : array_like
+            Depths (m) of the field (unused).
+        ranges : array_like
+            Range axis (m) of the field (unused).
+        frequencies : array_like
+            The field's frequencies (Hz) (unused: the precision is relative,
+            the same at every frequency).
+
+        Returns
+        -------
+        _DerivativeLimits
+            The unreliable depth axis, and the delay precision on an
+            arrivals run.
+        """
+        arrivals = (self.run_type
+                    == _RUN_MODE_TO_INFLUENCE_LETTER[RunMode.BROADBAND])
+        return _DerivativeLimits(
+            unreliable={'depth': _BEAM_DEPTH_STRUCTURE},
+            delay_precision=_ARRIVAL_DELAY_PRECISION if arrivals else None)
+
+    def _derivative_remedy(self, limit, axis, knob, need, *, frequency,
+                           cell=None, unmeshed=None,
+                           frequencies=None) -> str:
+        """For the precision of the arrival delays: a coherent TL run per
+        frequency, whose field Bellhop writes itself rather than synthesise
+        from stored delays; ``''`` for any other limit. See
+        :meth:`EngineSettings._derivative_remedy`."""
+        if limit != 'precision':
+            return ''
+        return ("or run RunMode.COHERENT_TL at each frequency, whose field "
+                "is not synthesised from stored delays")
 
     def summary_lines(self):
         """The base's lines, ``n_beams`` 0 named as the count the binary

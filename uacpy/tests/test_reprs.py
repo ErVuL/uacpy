@@ -34,7 +34,8 @@ def _instances():
     from uacpy.core.provenance import DataProvenance, DataSource
     from uacpy.core.results import (Field, Arrivals, Modes, Rays,
                                     GreensFunction, Covariance, Replicas,
-                                    ReflectionCoefficient, ResultStack)
+                                    ReflectionCoefficient, ResultStack,
+                                    VectorField)
     from uacpy.core.results.modes import MediaTable
     from uacpy.core.results.speeds import SoundSpeeds
     from uacpy.core.engine_defaults import ScholteWave
@@ -152,6 +153,19 @@ def _instances():
                         source_depths=np.array([z]))
         return ResultStack(slabs=[slab(10.0), slab(20.0)], coordinate=[10.0, 20.0])
     c['ResultStack'] = _stack
+
+    def _vector_field():
+        p = Field(data=np.ones((3, 1), complex),
+                  coords={'depth': np.array([40.0, 50.0, 60.0]),
+                          'range': np.array([3000.0])},
+                  kind='pressure', unit='Pa', model='Bellhop',
+                  frequencies=200.0)
+        return VectorField(
+            {'pressure': p,
+             'radial': p.replace(kind='velocity_radial', unit='m/s'),
+             'vertical': p.replace(kind='velocity_vertical', unit='m/s')},
+            frame='cylindrical')
+    c['VectorField'] = _vector_field
     c['MediaTable'] = lambda: MediaTable(water_density=1.0, tops=np.array([100.0]),
                                          densities=np.array([1.9]), bottom_depth=100.0,
                                          halfspace_density=1.9)
@@ -550,6 +564,8 @@ EXPECTED = {
         'ReflectionCoefficient(Bounce, frequency 50 Hz, 91 angles 0–90 deg)',
     'ResultStack':
         'ResultStack(2 Rays slabs, source depths [10, 20] m)',
+    'VectorField':
+        'VectorField(Bellhop, pressure Pa + velocity radial/vertical m/s, frequency 200 Hz, depths [40, 50, 60] m × range 3000 m)',
     'MediaTable':
         'MediaTable(water_density=1 g/cm³, tops 100 m, densities 1.9 g/cm³, bottom_depth=100 m, halfspace_density=1.9 g/cm³)',
     'SoundSpeeds':
