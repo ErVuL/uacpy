@@ -1691,16 +1691,16 @@ class TestAStartTimeIsOneNumberOfSeconds:
             t, _ = self._calls()[name](t_start)
         assert np.ravel(t)[0] == pytest.approx(0.05)
 
-    @pytest.mark.parametrize('name', [
-        'synthesize_time_series', 'apply_impulse_response',
-        'simulate_arrival_reception', 'arrival_impulse_response'])
-    @pytest.mark.parametrize('t_start', [None, 'reduced', [0.0, 1.0],
-                                         np.nan, True, np.array(True),
-                                         np.complex128(0.05 + 1j), '0.05'])
+    @pytest.mark.parametrize('name, t_start', [
+        (name, t_start)
+        for name in ('synthesize_time_series', 'apply_impulse_response',
+                     'simulate_arrival_reception', 'arrival_impulse_response')
+        for t_start in (None, 'reduced', [0.0, 1.0], np.nan, True,
+                        np.array(True), np.complex128(0.05 + 1j), '0.05')
+        # None is the arrival functions' own estimate, not a refusal.
+        if not (t_start is None and name in ('simulate_arrival_reception',
+                                             'arrival_impulse_response'))])
     def test_anything_else_is_refused_by_the_call(self, name, t_start):
-        if (name in ('simulate_arrival_reception', 'arrival_impulse_response')
-                and t_start is None):
-            pytest.skip("None is the function's own estimate")
         with pytest.raises(ConfigurationError,
                            match=f"^{name}: t_start must be one finite "
                                  f"time in seconds"):
