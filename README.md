@@ -29,8 +29,7 @@ transparent, and reproducible. It builds on decades of pioneering work in
 the field and aims to provide a shared foundation for comparing models, 
 validating results, running experiments, and developing new ideas.
 
-This project began as an AI-assisted (Claude Code with Sonnet 4.5, Opus 4.6 
-and 4.7) initiative to reduce early development time, but starting with the 
+This project began as an AI-assisted (Anthropic models) initiative to reduce early development time, but starting with the 
 first release, it will be maintained manually by its author—without autonomous 
 AI-driven modifications.
 
