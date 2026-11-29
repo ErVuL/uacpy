@@ -709,10 +709,14 @@ one panel each, on one arrow and colour scale. Over a cycle each cell's arrow
 turns along an ellipse (Fahy, *Sound Intensity*, §3.7.3), so the four
 instants below are not one picture shifted. Arrow length grows as the
 fourth root of the magnitude (`arrow_scale='fourth_root'`), and the depth
-axis runs down, so a `v_z` positive down is drawn down. The arrows are thinned
-by the receiver markers' rule, evenly spaced in sample order (evenly on the page
-on an evenly sampled axis), at most 25 along each axis and one per 0.3 inch of
-the panel, inset so the outermost lie whole in the panel;
+axis runs down, so a `v_z` positive down is drawn down. Each arrow points along
+the vector in the panel's own coordinates, km across and m down, so it carries
+the section's vertical exaggeration: on a panel that stretches depth about 8×
+against range, a velocity 16° off the horizontal is drawn near 67°; the level
+maps of `style='levels'` give each component's size free of it. The arrows are
+thinned by the receiver markers' rule, evenly spaced in sample order (evenly on
+the page on an evenly sampled axis), at most 25 along each axis and one per 0.3
+inch of the panel, inset so the outermost lie whole in the panel;
 `arrow_depth_decimation=n` / `arrow_range_decimation=m` draw one on every n-th
 computed depth / m-th computed range instead, on the samples themselves.
 
@@ -727,7 +731,10 @@ fig, _ = uacpy.plot.plot_vector_field(near, phase_deg=(0, 45, 90, 135),
 **Intensity.** `plot_intensity` draws the active intensity, the mean power
 flow, as arrows over its level, or over the TL of the velocity's pressure
 with `background='tl'`. Handed a velocity it draws `vf.intensity()`; it takes
-`ax=`, so the two views share one figure.
+`ax=`, so the two views share one figure. A reactive intensity
+(`vf.reactive_intensity()`) is drawn the same way: its arrows point down the
+gradient of the mean-square pressure, toward the nulls, and carry no power on
+average.
 
 ![Active intensity over its level and over TL](figures/plot_intensity_maps.png)
 

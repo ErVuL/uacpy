@@ -310,7 +310,8 @@ derivation warns once on every Bellhop field.
 
 ## How the books draw these quantities (the plotters)
 
-The plotters draw the views the acoustics literature draws for these quantities, and only those:
+The arrow, streamline and trace views are those the acoustics literature draws for these quantities;
+each part is also drawn as a level map, as any `Field` is (`plot_vector_field(style='levels')`):
 
 | Quantity | View | Source |
 |---|---|---|

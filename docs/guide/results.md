@@ -1537,9 +1537,13 @@ vf.intensity().plot(ax=axes[1], env=env_run,
 
 A 50 Hz tone in the 100 m channel, a quarter wavelength between display
 cells in range and 3 m in depth, each on a λ/50 stencil. Left, the velocity
-at one instant: it swings up and down as much as along the range, the
-interference of a few modes. Right, the mean power flow that velocity and its
-pressure carry, outward and turning around the pressure nulls.
+at one instant, the interference of a few modes. Each arrow points along the
+vector in the panel's own coordinates, and the panel stretches depth about 8×
+against range, so the arrows read steeper than the water moves: over the
+section the vertical velocity is a median 0.29 of the radial, and a vector
+16° off the horizontal is drawn near 67°. Right, the mean power flow that
+velocity and its pressure carry, outward and turning around the pressure
+nulls.
 
 `.plot()` picks the view by what the vector holds
 ([plotting §7](plotting.md#7-reference--every-public-plotter) has every
@@ -1556,7 +1560,9 @@ Arrow length grows as the fourth root of the magnitude by default
 (`arrow_scale='fourth_root'`), so a field spanning several decades stays
 readable; `'sqrt'`, `'linear'` and `'dB'` (linear in level over
 `dynamic_range_dB`) are the alternatives. The depth axis is drawn down, so a
-`v_z` positive down is drawn down. A component taken out of the vector plots
+`v_z` positive down is drawn down. The arrows are thinned by the receiver
+markers' rule; `arrow_depth_decimation=n` / `arrow_range_decimation=m` draw
+one on every n-th computed depth / m-th computed range instead. A component taken out of the vector plots
 through `plot_field` like any Field, labelled `Radial particle velocity
 (m/s)`, or its level in dB re 1 nm/s.
 

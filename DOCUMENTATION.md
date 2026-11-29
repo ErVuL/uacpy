@@ -2365,7 +2365,14 @@ back before the gradient and taken out of the velocity after it.
 **`receiver=`** returns the velocity at that receiver's depths × ranges
 alone, each a sample of the field's axes (to a millionth of the axis span),
 the derivative still taken on the whole grid around them: a stencil run
-(§6) collapsed back to its sensors. `None` returns every cell.
+(§6) collapsed back to its sensors. `None` returns every cell. That is also
+the route without a stencil: a field computed on a plain grid fine enough for
+the target, about λ/11 for a central difference and λ/16 where it is
+one-sided (the sea surface, the seafloor, the grid's edge), is derived on that
+grid and returned whole, and the first warning below names the spacing when
+it is coarser. A plain grid suits a map at one frequency; a stencil suits a
+few sensors, or a band, where a grid that fine everywhere would hold far more
+cells.
 
 **Warnings.** Every check holds the velocity to one target: a worst-case
 error of 0.5 dB either way against the local velocity scale, the magnitude of
