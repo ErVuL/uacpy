@@ -123,6 +123,7 @@ class TestEnvironment:
                                match='Bathymetry.collapse_range'):
                 bathymetry.collapse_range(unknown)
 
+    @pytest.mark.requires_binary
     def test_one_collapse_dict_spells_the_first_column_r0_for_every_carrier(
             self):
         """``collapse={'bathymetry': 'r0', 'ssp': 'r0'}`` is one vocabulary:

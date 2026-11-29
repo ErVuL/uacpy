@@ -331,6 +331,7 @@ def test_a_dense_enough_tabulation_takes_no_check_depth():
     assert added.size == 0
 
 
+@pytest.mark.requires_binary
 def test_kraken_exe_runs_no_check():
     settings = Kraken(verbose=False).run_settings(
         make_pekeris(), _source(50.0), _RECEIVER)
@@ -338,6 +339,7 @@ def test_kraken_exe_runs_no_check():
     assert settings.engine.launches[0].check_depths is None
 
 
+@pytest.mark.requires_binary
 def test_a_krakenc_modes_run_tabulates_the_check_grid_too():
     engine = Kraken(verbose=False, backend='krakenc').run_settings(
         make_pekeris(), _source(50.0), _RECEIVER,
@@ -349,6 +351,7 @@ def test_a_krakenc_modes_run_tabulates_the_check_grid_too():
         launch.tabulation_depths)
 
 
+@pytest.mark.requires_binary
 def test_a_coupled_track_keeps_its_own_tabulation():
     """The coupling integrals are formed on the tabulation
     (``EvaluateCMMod.f90``), so a coupled deck takes no check depth; an

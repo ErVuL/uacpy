@@ -2120,7 +2120,19 @@ class TestATransectGivesOneProvenanceNotice:
                               f"max_distance_km=.")
             return DataProvenance(source=SOURCES['graw'],
                                   requested_point=(lat, lon))
+        class FlatGrid:
+            """A grid of one density, for the waypoints' cells and reads."""
+            def row(self, lat):
+                return int(lat)
+
+            def col(self, lon):
+                return int(lon)
+
+            def density(self, lat, lon):
+                return 1.8
+
         monkeypatch.setattr(graw_local, 'graw_node', node)
+        monkeypatch.setattr(graw_local, '_grid', FlatGrid)
         with recorded_warnings() as rec:
             graw_local.fetch_seabed_density_transect(
                 (61.0, 2.0), (58.0, 5.0), n_points=3)

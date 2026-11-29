@@ -137,6 +137,21 @@ def pytest_configure(config):
             f"{', '.join(sorted(known))}.")
 
 
+def skip_missing_cache(*datasets):
+    """Skip the running test for want of the offline datasets named
+    (``'diesing'``, ``'seaice'``), for a test that reads the install-time
+    data cache (``./install.sh --data …``) where no synthetic cache stands
+    in. The skip is not for want of an engine binary, so
+    ``UACPY_REQUIRE_BINARIES`` leaves it a skip."""
+    __tracebackhide__ = True
+    from uacpy.data import _cache
+    for name in datasets:
+        try:
+            _cache.require(name)
+        except _cache.MissingCacheError as exc:
+            pytest.skip(f"{name} cache not installed: {exc}")
+
+
 def skip_missing_binary(*binaries):
     """Skip the running test for want of the engine binaries named, each by
     its file name (``'bellhopcxx'``); several when any of them would do and

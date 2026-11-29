@@ -671,6 +671,7 @@ class TestTheIntegrationWindowKnob:
         return engine, said
 
     @pytest.mark.parametrize('cls', [uacpy.OAST, OASP, OASN])
+    @pytest.mark.requires_oases
     def test_the_record_holds_the_pair_the_deck_carries(self, cls):
         assert self._engine(cls)[0].integration_window is None
         assert self._engine(cls, n_wavenumbers=1024)[0].integration_window \
@@ -680,6 +681,7 @@ class TestTheIntegrationWindowKnob:
         assert engine.integration_window == (10, 900) and not said
 
     @pytest.mark.parametrize('cls', [uacpy.OAST, OASP, OASN])
+    @pytest.mark.requires_oases
     def test_a_pair_under_automatic_sampling_is_said_unused(self, cls):
         engine, said = self._engine(cls, integration_window=(10, 900))
         assert len(said) == 1 and 'has no effect' in said[0]
@@ -1136,6 +1138,7 @@ class TestOasrInterfaceRoughnessEntries:
             self._settings(roughness)
 
 
+@pytest.mark.requires_oases
 class TestOASPFrequencyGridSubstitution:
     """OASP is a pulse model: its frequency axis is the FFT ladder implied by
     the time window, not the bins the caller names. Asking for 3 returned 820
@@ -1235,6 +1238,7 @@ class TestOASRContourOptionIsLogSwept:
             self._run(None, np.linspace(10.0, 10000.0, 5))
 
 
+@pytest.mark.requires_oases
 def test_oasr_computes_reflection_without_a_receiver():
     """The OASR deck has no receiver block, so ``compute_reflection(env,
     source)`` runs and gives the table the call with a receiver gives."""
@@ -1467,6 +1471,7 @@ def _registered_engine(key, **kwargs):
         return entry.load()(**{**dict(entry.example_kwargs), **kwargs})
 
 
+@pytest.mark.requires_oases
 class TestTheReplayPinsTheGridOastAndOasrRecord:
     """OAST's ``range_min`` / ``range_max`` and OASR's ``angles_deg`` are
     recorded under the knobs' own names, so ``from_run_settings`` pins the
@@ -1762,6 +1767,7 @@ class TestOaspBandMustFitUnderTheSweepEdge:
 
 
 @pytest.mark.parametrize('factor', [2.5, 3.0])
+@pytest.mark.requires_oases
 def test_the_sweep_edge_refusals_state_the_factor_the_edge_is_derived_with(
         monkeypatch, factor):
     """``OASP_FREQ_MAX_PER_CENTER`` decides the derived edge and the text of
@@ -2074,6 +2080,7 @@ class TestOasnReplicaDepthAxis:
                               replica=OasnReplicaGrid(z=(1.0, None, 3)))
         assert axis == (1.0, 4.5, 3)
 
+    @pytest.mark.requires_oases
     def test_oasn_records_the_scaled_axis_and_its_notice(self):
         """OASN resolves the axis in stage 3: the record carries the
         scaled ends and the notice, which ``run_settings`` says once."""
@@ -2517,6 +2524,7 @@ class TestCmaxReachesOasesAtFullPrecision:
         assert '\n1341.0 100000000.0\n' in out.read_text()
 
     @pytest.mark.parametrize('frequencies', [[100.0], [80.0, 100.0, 120.0]])
+    @pytest.mark.requires_oases
     def test_the_writer_and_the_engine_share_one_centre_frequency(
             self, tmp_path, frequencies):
         """FRC is the midpoint of the band, for a deck written by hand as for
@@ -2535,6 +2543,7 @@ class TestCmaxReachesOasesAtFullPrecision:
                 run_mode=uacpy.RunMode.BROADBAND).engine
         assert engine.fc == centre
 
+    @pytest.mark.requires_oases
     def test_the_oasp_deck_carries_oasps_own_no_limit_value(self, tmp_path):
         """OASP's "no upper limit" is 1E8 (unoasp22.f:169, every worked OASP
         deck, oasp.tex:581): the writer and the engine both derive it."""
@@ -3316,12 +3325,14 @@ class TestAPinnedOaspRecordIsTheRecord:
                 env, src, rcv, run_mode=RunMode.TIME_SERIES,
                 source_waveform=self._pulse(), sample_rate=self.FS)
 
+    @pytest.mark.requires_oases
     def test_a_pinned_fft_length_leaves_the_record_unsized(self):
         time = self._settings(OASP(n_time_samples=256)).time
         assert time.output_duration is None
         assert time.output_duration_origin is None
         assert np.asarray(time.source_waveform).size == 40
 
+    @pytest.mark.requires_oases
     def test_an_unpinned_fft_length_estimates_the_record(self):
         time = self._settings(OASP()).time
         # Three times the 1.2975 s record that holds the arrivals.
@@ -3925,6 +3936,7 @@ class TestOasesAnnouncesTheScholteWaveItsWindowLeavesOut:
                 OASN(surface_noise_level_dB=60.0, **kw)]
 
     @pytest.mark.parametrize('index', [0, 1, 2])
+    @pytest.mark.requires_oases
     def test_the_derived_c_low_takes_the_wave_in(self, index):
         model = self._models()[index]
         assert self._said(model, 25.0, [10.0, 49.5]) == []
@@ -3932,6 +3944,7 @@ class TestOasesAnnouncesTheScholteWaveItsWindowLeavesOut:
             assert self._settings(model, 25.0, [49.5]).engine.c_low == \
                 pytest.approx(0.90 * 245.89, abs=0.01)
 
+    @pytest.mark.requires_oases
     def test_a_pinned_c_low_past_oasts_sampling_edge_is_told(self):
         from uacpy.models import OAST
         far = (200.0, 8000.0)
@@ -3962,6 +3975,7 @@ class TestOasesAnnouncesTheScholteWaveItsWindowLeavesOut:
 
     @pytest.mark.parametrize('c_low, weight', [(300.0, None),
                                                (600.0, '0.872')])
+    @pytest.mark.requires_oases
     def test_a_short_range_axis_integrates_past_the_wave(self, c_low,
                                                           weight):
         """On 0-2 km at 20 Hz AUTSAM's 2π/DR term alone reaches past
@@ -3978,6 +3992,7 @@ class TestOasesAnnouncesTheScholteWaveItsWindowLeavesOut:
             assert len(said) == 1 and (f'so the taper weighs it by {weight}'
                                        in said[0]), said
 
+    @pytest.mark.requires_oases
     def test_a_pinned_c_low_over_limestone_reaches_its_wave(self):
         """30 m of water over the limestone preset at 30 Hz, ranges to
         2 km: OAST(c_low=1380) integrates down to 187.5 m/s on its deck,
@@ -4032,11 +4047,13 @@ class TestOasesAnnouncesTheScholteWaveItsWindowLeavesOut:
             full_hankel=full_hankel)
         assert edge == pytest.approx(cmin, abs=1.5e-3)
 
+    @pytest.mark.requires_oases
     def test_far_from_the_bed_oast_says_nothing(self):
         from uacpy.models import OAST
         assert self._said(OAST(c_low=300.0), 25.0, [10.0, 30.0]) == []
 
     @pytest.mark.parametrize('index', [0, 1, 2])
+    @pytest.mark.requires_oases
     def test_an_elastic_half_space_takes_its_scholte_wave_in(self, index):
         """The cs 300 seabed as a half-space: c_low = 0.90 × its 265.8 m/s
         wave, so a receiver 0.5 m above the bed hears no notice and the
@@ -4067,6 +4084,7 @@ class TestOasesAnnouncesTheScholteWaveItsWindowLeavesOut:
             OASP(**kw), 25.0, list(zr), ranges=self._OASP_RANGES)
             .engine.notices if 'Scholte' in n.message]
 
+    @pytest.mark.requires_oases
     def test_a_pinned_c_low_past_oasps_edge_is_told(self):
         said = self._oasp_said(c_low=600.0)
         assert len(said) == 1, said
@@ -4089,6 +4107,7 @@ class TestOasesAnnouncesTheScholteWaveItsWindowLeavesOut:
                                      "c_low = 600.0 m/s with a pinned "
                                      "n_wavenumbers") in pinned[0], pinned
 
+    @pytest.mark.requires_oases
     def test_a_band_says_below_which_frequency_the_wave_is_in(self):
         """20-60 Hz: OASP's window stops at 0.8077 rad/m at every
         frequency (oasp printed CMIN = 2πf/0.8077 on all 12 bins, to
@@ -4124,6 +4143,7 @@ class TestOasesAnnouncesTheScholteWaveItsWindowLeavesOut:
         ('layered', 25.0, (10.0, 49.5), (200.0, 2000.0, 10),
          tuple(np.linspace(20.0, 60.0, 9)), dict(c_low=600.0), 466.724365),
     ])
+    @pytest.mark.requires_oases
     def test_oasps_edge_is_the_cmin_oasp_prints_at_its_band_top(
             self, env_name, zs, zr, ranges, freqs, kw, cmin):
         """The edge equals the CMIN the oasp binary printed at its top
@@ -4156,6 +4176,7 @@ class TestOasesAnnouncesTheScholteWaveItsWindowLeavesOut:
             options=engine.options, n_wavenumbers=engine.n_wavenumbers)
         assert top.edge == pytest.approx(cmin, abs=1.5e-3)
 
+    @pytest.mark.requires_oases
     def test_the_mean_field_oassp_builds_says_no_scholte_wave(self):
         """OASSP's own fitted-c_low rule speaks for the window its mean
         field carries, so its OASP producer adds no Scholte notice."""
@@ -4191,6 +4212,7 @@ class TestOasesAnnouncesTheScholteWaveItsWindowLeavesOut:
                 mode).engine.notices
         return [n.message for n in notices if 'Scholte' in n.message]
 
+    @pytest.mark.requires_oases
     def test_a_pinned_c_low_past_oasns_noise_edge_is_told(self):
         said = self._oasn_said(c_low=600.0, surface_noise_level_dB=60.0)
         assert len(said) == 1 and said[0].startswith(
@@ -4199,6 +4221,7 @@ class TestOasesAnnouncesTheScholteWaveItsWindowLeavesOut:
             "(oasnun22.f:284), above the Scholte wave"), said
         assert self._oasn_said(c_low=240.0, surface_noise_level_dB=60.0) == []
 
+    @pytest.mark.requires_oases
     def test_oasns_discrete_sources_reach_autsmns_edge(self):
         """AUTSMN on the farthest source (listed first) at the 20 Hz
         centre: oasn printed CMIN = 375.183 m/s for c_low 600 and 187.546
@@ -4225,6 +4248,7 @@ class TestOasesAnnouncesTheScholteWaveItsWindowLeavesOut:
         assert self._oasn_said(c_low=290.0,
                                discrete_sources=self._DISCRETE) == []
 
+    @pytest.mark.requires_oases
     def test_oasns_pinned_replicas_reach_c_low(self):
         """A pinned count integrates the replicas from c_low
         (``unoasn22.f:243-244``); under automatic sampling AUTSMN reads a
@@ -4237,6 +4261,7 @@ class TestOasesAnnouncesTheScholteWaveItsWindowLeavesOut:
         assert self._oasn_said(RunMode.REPLICA, c_low=600.0) == []
 
 
+@pytest.mark.requires_oases
 class TestOasesSaysWhatARunDoesNotUse:
     """A setting the run does not read gets a notice."""
 
@@ -4447,6 +4472,7 @@ class TestABoundaryWithoutADeckSpellingIsRefusedBeforeTheRun:
         assert settings.engine is not None
 
 
+@pytest.mark.requires_oases
 class TestTheDeckWritersRefusalsComeBeforeTheRun:
     """What an OASES deck writer refuses — an option letter its program
     does not test or whose input it never writes, a frequency-contour letter

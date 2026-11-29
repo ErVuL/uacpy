@@ -1590,6 +1590,7 @@ class TestRunSettings:
             back.frequencies[0] = 0.0
 
 
+@pytest.mark.requires_binary
 class TestALawTheRunWouldRefuseIsRefusedByItsSettings:
     """``run_settings`` and ``validate_inputs`` refuse what ``run`` refuses
     before it launches: a Francois–Garrison law whose α turns negative over
@@ -1607,8 +1608,9 @@ class TestALawTheRunWouldRefuseIsRefusedByItsSettings:
         return Environment(bathymetry=100.0, ssp=1500.0, bottom=1700.0,
                            absorption=law)
 
-    @pytest.mark.parametrize('name', ['Bellhop', 'Kraken', 'Scooter', 'RAM',
-                                      'OAST'])
+    @pytest.mark.parametrize('name', [
+        'Bellhop', 'Kraken', 'Scooter', 'RAM',
+        pytest.param('OAST', marks=pytest.mark.requires_oases)])
     def test_a_kelvin_law_is_refused_before_anything_launches(self, name):
         import uacpy
         model = getattr(uacpy.models, name)(verbose=False)
@@ -3164,16 +3166,19 @@ class TestAGridInsideOneWavelengthIsNamed:
         if warns:
             assert 'Ranges are in metres' in said[0]
 
+    @pytest.mark.requires_binary
     def test_ranges_typed_in_km_at_low_frequency_are_named(self):
         said = self._messages(Bellhop, np.linspace(0.5, 5.0, 10))
         assert len(said) == 1 and 'the farthest at 5 m' in said[0]
 
+    @pytest.mark.requires_binary
     def test_a_frequency_typed_in_khz_is_named(self):
         # 0.2 Hz meant as 200 Hz: a 7.5 km wavelength past a 5 km grid.
         said = self._messages(Bellhop, np.linspace(100.0, 5000.0, 10),
                               frequency=0.2)
         assert len(said) == 1 and 'frequencies are in Hz' in said[0]
 
+    @pytest.mark.requires_binary
     def test_the_highest_frequency_sets_the_wavelength(self):
         # A band to 400 Hz has a 3.75 m wavelength: 5 m is past it.
         from uacpy.core.run_settings import RunMode
@@ -3184,6 +3189,7 @@ class TestAGridInsideOneWavelengthIsNamed:
                               frequency=[100.0, 200.0],
                               run_mode=RunMode.BROADBAND)
 
+    @pytest.mark.requires_binary
     def test_the_band_the_run_carries_sets_the_wavelength(self):
         # A 100 Hz Source run over 500-2000 Hz: 0.75 m at the top, so 10 m is
         # thirteen wavelengths out, while the Source alone would say 15 m.
@@ -3195,6 +3201,7 @@ class TestAGridInsideOneWavelengthIsNamed:
         assert self._messages(Bellhop, ranges, frequency=100.0)
 
     @pytest.mark.parametrize('farthest, warns', [(14.4, True), (14.6, False)])
+    @pytest.mark.requires_binary
     def test_the_slowest_water_sets_the_wavelength(self, farthest, warns):
         # 1450-1550 m/s at 100 Hz: 14.5 m in the slowest water, 15.0 m in the
         # mean and 15.5 m in the fastest.

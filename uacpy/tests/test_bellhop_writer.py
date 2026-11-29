@@ -882,6 +882,7 @@ class TestBiologicalEdgesReachBothBellhopProfiles:
                                    interp_ssp='pchip')
 
 
+@pytest.mark.requires_binary
 def test_a_cerveny_deck_with_no_knobs_writes_the_documented_defaults(tmp_path):
     """The two Cerveny lines (ReadEnvironmentBell.f90:197, :217) of a
     ``beam_type='C'`` deck given no beam knobs: space-filling width 'F',

@@ -800,10 +800,12 @@ def _public_classes():
 
 
 @pytest.mark.parametrize('key', sorted(EXPECTED))
+@pytest.mark.requires_binary
 def test_repr_is_the_pinned_one_line_string(built, key):
     assert repr(built[key]) == EXPECTED[key]
 
 
+@pytest.mark.requires_binary
 def test_every_public_class_prints_one_line_without_a_nested_constructor(built):
     bad = []
     for dotted, cls in sorted(_public_classes().items()):

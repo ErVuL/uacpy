@@ -1470,6 +1470,7 @@ class TestTheRotationAngleIsRecordedWhereADeckReadsIt:
             ram_stability.RAMS_DEFAULT_THETA_DEG)
 
 
+@pytest.mark.requires_binary
 class TestRamsRotatedPadeScalar:
     """``ram._stability.rams_rot0`` mirrors rams0.5's ``rpade``
     (``rams0.5.f:859-892``), the Milinazzo–Zala–Brooke (JASA 101, 1997)
@@ -4268,6 +4269,7 @@ class TestRamsElasticGridAgreesWithWavenumberIntegration:
 
 
 @pytest.mark.benchmark
+@pytest.mark.requires_binary
 def test_a_shear_radiating_guide_stays_on_the_wavenumber_integral():
     """JKPS §4.10.1's guide (100 m of 1500 m/s water over c_p 1800 /
     c_s 600 m/s, ρ 1.8, 0.1 dB/λ on both waves), 20 Hz, source 50 m,
@@ -5630,6 +5632,7 @@ class TestTheAbsorbingLayerTopFollowsEachDeck:
         return width, ram_collins.collins_absorber_top(
             env, base, ranges, self.FREQ, kind=kind, knobs=knobs)
 
+    @pytest.mark.requires_binary
     def test_ramgeo_hangs_the_layer_from_the_local_seafloor(self):
         """One section, cut on the 100 m seafloor at r = 0: the block starts
         ``zmax − 100 − width`` under the seafloor, and ``matrc`` keeps that
@@ -5638,10 +5641,12 @@ class TestTheAbsorbingLayerTopFollowsEachDeck:
         np.testing.assert_allclose(
             top, [100.0 + 900.0 - width, 150.0 + 900.0 - width], rtol=1e-12)
 
+    @pytest.mark.requires_binary
     def test_rams_holds_the_layer_at_its_absolute_depth(self):
         width, top = self._top('rams', self._sloping(), [0.0, 5000.0])
         np.testing.assert_allclose(top, self.ZMAX - width, rtol=1e-12)
 
+    @pytest.mark.requires_binary
     def test_the_layer_never_starts_inside_the_modelled_sediment(self):
         """A layer as deep as the domain's floor minus a few metres puts the
         ramp start at the sediment base, not ``zmax − width``."""
@@ -5654,6 +5659,7 @@ class TestTheAbsorbingLayerTopFollowsEachDeck:
         _, top = self._top('ramgeo', env, [0.0])
         np.testing.assert_allclose(top, [100.0 + 880.0], rtol=1e-12)
 
+    @pytest.mark.requires_binary
     def test_mpirams_starts_the_layer_sedlayer_under_the_local_seafloor(self):
         import types
         env = self._sloping()
@@ -5667,6 +5673,7 @@ class TestTheAbsorbingLayerTopFollowsEachDeck:
         np.testing.assert_allclose(top, np.array([100.0, 150.0]) + span,
                                    rtol=1e-12)
 
+    @pytest.mark.requires_binary
     def test_mpirams_under_earth_curvature_starts_the_layer_on_its_own_axis(
             self):
         """peramx maps the bathymetry onto the flat-earth axis

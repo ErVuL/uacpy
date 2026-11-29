@@ -2841,7 +2841,8 @@ class TestOverview:
         src = uacpy.Source(depths=50.0, frequencies=100.0)
         fig, axes = plots.plot_overview(
             env, self._grid(), transect=((42, 4), (38.3, 6)),
-            tl=tl_field, source=src, title='ov')
+            tl=tl_field, source=src, title='ov',
+            map_kwargs=dict(basemap=False, relief=False))
         assert fig is not None and len(axes) == 3
         ax_map, ax_tl, ax_env = axes
         assert ax_map.has_data() and ax_tl.has_data() and ax_env.has_data()
@@ -2850,7 +2851,8 @@ class TestOverview:
         plt.close(fig)
 
     def test_without_tl_leaves_placeholder(self, env):
-        fig, (ax_map, ax_tl, ax_env) = plots.plot_overview(env, self._grid())
+        fig, (ax_map, ax_tl, ax_env) = plots.plot_overview(
+            env, self._grid(), map_kwargs=dict(basemap=False, relief=False))
         assert any('no TL' in t.get_text() for t in ax_tl.texts)
         plt.close(fig)
 
@@ -12543,7 +12545,10 @@ def test_every_multi_panel_plotter_takes_a_figure(plotter, complex_field):
 def test_the_sea_ice_map_bar_is_the_height_of_the_map_and_credits_nsidc():
     """The zoom window around a transect is 1.6 times wider than tall, so
     at square pixels the map is much shorter than its square slot; the bar
-    matches the map, not the slot."""
+    matches the map, not the slot. The transect's pixels come from the
+    NSIDC polar-stereographic grid of the install-time cache."""
+    from uacpy.tests.conftest import skip_missing_cache
+    skip_missing_cache('seaice')
     from uacpy.data import SOURCES, DataProvenance, SeaIceGrid
     grid = SeaIceGrid(
         concentration=np.random.default_rng(0).uniform(0.0, 1.0, (448, 304)),

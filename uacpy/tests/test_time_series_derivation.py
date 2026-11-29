@@ -298,6 +298,7 @@ class TestARecordingPassedAsThePulseIsNoticed:
         assert ('shorter output_duration=' in text) is shorter, text
         assert ('convolving' in text) is not shorter, text
 
+    @pytest.mark.requires_binary
     def test_only_an_engine_that_solves_each_bin_names_the_solves(self):
         """Bellhop's TIME_SERIES traces the rays once and only labels its
         trace with the derived grid, so no solve count is named for it;
@@ -2458,6 +2459,7 @@ def test_the_auto_derived_grid_says_how_long_a_record_it_bought():
 
 
 @pytest.mark.parametrize('name', ['OASP', 'OASSP'])
+@pytest.mark.requires_oases
 def test_a_record_pinned_by_a_knob_is_not_restated_by_the_band(name):
     """OASP's and OASSP's pinned ``n_time_samples`` fixes the record the run
     returns (NX·DT, unoasp22.f:237), so the notice of the grid the pulse
@@ -3538,6 +3540,7 @@ def test_output_duration_pads_the_pulse_except_on_the_time_marcher():
     assert padded.output_duration == marched.output_duration == 0.5
 
 
+@pytest.mark.requires_binary
 class TestAnOutputDurationBesideABandIsRefused:
     """On an engine whose trace is the inverse FFT of H(f), a band the call
     names — ``frequencies=``, a multi-element ``Source.frequencies``, RAM's
@@ -3561,8 +3564,10 @@ class TestAnOutputDurationBesideABandIsRefused:
                 run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
                 sample_rate=fs, **kw)
 
-    @pytest.mark.parametrize('name', ['Kraken', 'Scooter', 'RAM', 'OASP',
-                                      'OASSP'])
+    @pytest.mark.parametrize('name', [
+        'Kraken', 'Scooter', 'RAM',
+        pytest.param('OASP', marks=pytest.mark.requires_oases),
+        pytest.param('OASSP', marks=pytest.mark.requires_oases)])
     def test_a_band_beside_output_duration_is_refused(self, name):
         cls = getattr(uacpy.models, name)
         model = (cls(verbose=False, correlation_length=10.0)

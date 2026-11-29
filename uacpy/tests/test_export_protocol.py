@@ -1828,6 +1828,7 @@ class TestEveryRecordFreezesEveryArrayField:
         assert typed == set(cls._ARRAY_FIELDS)
 
 
+@pytest.mark.requires_binary
 class TestPerLaunchSettingsAreTables:
     """``run_settings(...).engine.to_dataframe()`` gives one row per binary
     launch, one column per field of the launch record; an engine with no

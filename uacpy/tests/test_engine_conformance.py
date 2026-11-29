@@ -69,6 +69,13 @@ from uacpy.tests.conftest import engine_params
 
 _KEYS = sorted(ENGINES)
 
+#: ``_KEYS`` as parameters carrying each engine's ``requires_<install>``
+#: markers, for a test that constructs the engine (its binary is looked up
+#: then).
+_KEY_PARAMS = [pytest.param(key, id=key, marks=[
+    getattr(pytest.mark, f'requires_{install}')
+    for install in ENGINES[key].requires]) for key in _KEYS]
+
 
 def _numeric_knobs():
     """``(key, knob)`` for every numeric constructor knob of every
@@ -1278,6 +1285,7 @@ class TestAKnobAssignedAfterConstructionIsChecked:
         model.verbose = True
         assert model.verbose is True
 
+    @pytest.mark.requires_binary
     def test_the_refusal_names_the_closest_knob(self):
         from uacpy.core.exceptions import ConfigurationError
         from uacpy.models import Kraken
@@ -1288,12 +1296,14 @@ class TestAKnobAssignedAfterConstructionIsChecked:
         k.c_high = 1600.0
         assert k.c_high == 1600.0
 
+    @pytest.mark.requires_binary
     def test_a_private_name_is_the_engines_own(self):
         from uacpy.models import Kraken
         k = Kraken()
         k._scratch_note = 1
         assert k._scratch_note == 1
 
+    @pytest.mark.requires_binary
     def test_a_copy_is_constructed_too(self):
         from uacpy.core.exceptions import ConfigurationError
         from uacpy.models import Kraken
@@ -1339,7 +1349,7 @@ def test_the_record_states_every_knob_as_given(key):
             assert engine.knobs[name] == _plain(getattr(model, name)), name
 
 
-@pytest.mark.parametrize('key', _KEYS)
+@pytest.mark.parametrize('key', _KEY_PARAMS)
 @pytest.mark.parametrize('timeout', [0, -1.0, float('nan'), float('inf')])
 def test_every_constructor_refuses_a_timeout_no_launch_can_use(key, timeout):
     """The host option ``timeout`` is validated once, by
@@ -1556,6 +1566,7 @@ class TestFromRunSettingsRefusesWhatItCannotRerun:
         with pytest.raises(ConfigurationError, match='written by Kraken'):
             Scooter.from_run_settings(self._record())
 
+    @pytest.mark.requires_binary
     def test_a_leaky_mode_record_rebuilds_with_c_high_unset(self):
         """leaky_modes sets c_high to the unbounded sentinel and refuses a
         c_high beside it, so a re-run pins leaky_modes, not c_high."""
@@ -1571,6 +1582,7 @@ class TestFromRunSettingsRefusesWhatItCannotRerun:
         assert not hasattr(RunSettings, 'replace')
 
 
+@pytest.mark.requires_binary
 class TestAPerLaunchValueIsCheckedAgainstTheRecord:
     """Kraken's c_high is one value per profile of a range-dependent band, so
     no single knob holds it: the rebuilt model keeps the recorded values and

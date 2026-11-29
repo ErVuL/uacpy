@@ -210,6 +210,7 @@ class TestRunNoticesCarryTheirCause:
         assert [str(w.message) for w in record][:2] == [
             n.message for n in notices[:2]]
 
+    @pytest.mark.requires_binary
     def test_a_sink_notice_keeps_its_cause_and_a_direct_one_warns_it(self):
         """A resolver given a sink records a Notice of its class, and
         called on its own warns that class at once (RAM's knobs a backend

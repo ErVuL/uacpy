@@ -547,6 +547,7 @@ class TestEveryResultCarriesTheSettingsItRanWith:
         f._run_settings = self._settings()
         return f
 
+    @pytest.mark.requires_binary
     def test_it_is_read_only_and_a_slice_inherits_it(self):
         f = self._field()
         with pytest.raises(AttributeError, match='has no setter'):
@@ -562,12 +563,14 @@ class TestEveryResultCarriesTheSettingsItRanWith:
         lambda H: H.to_time_trace(depth=10.0, range=300.0, t_start=0.0,
                                   sample_rate=2000.0),
     ], ids=['synthesize_time_series', 'to_time_trace'])
+    @pytest.mark.requires_binary
     def test_a_trace_synthesised_from_a_run_carries_its_settings(
             self, synthesise):
         H = _two_path_grid()
         H._run_settings = self._settings()
         assert synthesise(H).run_settings is H.run_settings
 
+    @pytest.mark.requires_binary
     def test_the_transfer_function_of_arrivals_carries_their_settings(self):
         a = uacpy.Arrivals(
             arrivals=[{'delay': 0.2, 'amplitude': 1.0, 'phase': 0.0}],
@@ -576,6 +579,7 @@ class TestEveryResultCarriesTheSettingsItRanWith:
         H = a.transfer_function(np.arange(100.0, 110.0))
         assert H.run_settings is a.run_settings
 
+    @pytest.mark.requires_binary
     def test_it_round_trips_through_a_dict_and_a_file(self, tmp_path):
         f = self._field()
         d = f.to_dict()
@@ -585,6 +589,7 @@ class TestEveryResultCarriesTheSettingsItRanWith:
             back = Field.from_dict(dict(loaded))
         assert back.run_settings.to_dict() == f.run_settings.to_dict()
 
+    @pytest.mark.requires_binary
     def test_xarray_carries_the_one_line_summary(self):
         pytest.importorskip('xarray')
         f = self._field()
@@ -595,6 +600,7 @@ class TestEveryResultCarriesTheSettingsItRanWith:
         assert back.metadata['run_settings_summary'] == \
             f.run_settings.summary()
 
+    @pytest.mark.requires_binary
     def test_xarray_and_netcdf_carry_the_whole_record(self, tmp_path):
         pytest.importorskip('xarray')
         f = self._field()
@@ -606,6 +612,7 @@ class TestEveryResultCarriesTheSettingsItRanWith:
         assert isinstance(uacpy.Kraken.from_run_settings(back.run_settings),
                           uacpy.Kraken)
 
+    @pytest.mark.requires_binary
     def test_a_record_read_through_the_dict_route_comes_back(self):
         pytest.importorskip('xarray')
         rays = uacpy.Rays(rays=[{'r': np.array([0.0, 100.0]),

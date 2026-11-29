@@ -25,6 +25,8 @@ from uacpy.data import _http, diesing_local, fetch_bottom_transect
 def test_class_to_lithology(monkeypatch, code, litho, phi):
     monkeypatch.setattr(diesing_local, '_class_code',
                         lambda lat, lon: (code, None))
+    monkeypatch.setattr(diesing_local, '_model',
+                        lambda: {'sx': 10000.0, 'sy': 10000.0})
     sub = diesing_local.fetch_seafloor_lithology((0.0, -150.0))
     assert sub.material == litho and sub.grain_size_phi == phi
     bp = diesing_local.fetch_bottom_diesing((0.0, -150.0))
@@ -72,6 +74,8 @@ def test_transect_classifies_each_waypoint_from_its_own_cell(monkeypatch):
         return (5 if lat < 1.5 else 2), None
 
     monkeypatch.setattr(diesing_local, '_class_code', code_at)
+    monkeypatch.setattr(diesing_local, '_model',
+                        lambda: {'sx': 10000.0, 'sy': 10000.0})
     rdb = fetch_bottom_transect((0.0, 0.0), (2.0, 0.0), source='diesing',
                                 n_points=3)
     assert isinstance(rdb, Bottom)

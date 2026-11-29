@@ -337,6 +337,7 @@ def test_bellhop_broadband_records_where_its_band_came_from(pekeris):
     assert origin(source) == "128 bins over fc*(1 +/- 0.5/2)"
 
 
+@pytest.mark.requires_binary
 def test_a_reduced_t_start_on_a_run_names_where_it_belongs(pekeris):
     """``t_start='reduced'`` is a synthesis option of a BROADBAND result;
     a run refuses it as a non-finite time and names the calls that take

@@ -622,6 +622,7 @@ def test_the_sonar_heatmaps_draw_the_geometry_they_are_about(plotter, kind,
     matplotlib.pyplot.close(fig)
 
 
+@pytest.mark.requires_binary
 def test_a_beam_pattern_angle_is_positive_downward():
     """``Source(beam_pattern=...)`` angles are Bellhop's launch declination,
     positive DOWNWARD, and the docstring says so: a pattern loud only for

@@ -127,6 +127,7 @@ def test_an_object_with_no_sources_is_refused_in_the_callers_name(call):
         getattr(sources, call)(3.5)
 
 
+@pytest.mark.requires_binary
 def test_a_model_is_refused_as_carrying_no_data_sources():
     """A model's ``.model_source`` is its engine's record, not a dataset's:
     citations() points at the model's ``.citation`` instead of reading it as

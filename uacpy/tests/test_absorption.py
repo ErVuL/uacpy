@@ -310,17 +310,19 @@ class TestTheColumnIsKeptWhole:
         assert a_surf < a_col
         assert (a_col - a_surf) / a_col == pytest.approx(0.30, abs=0.02)
 
-    def test_isothermal_column_matches_its_one_row_exactly(self):
+    def test_isothermal_column_matches_its_one_row(self):
         # Where there is no stratification the profile and any one row are
-        # the same law, bit for bit.
+        # the same law, to the last bits: a vectorised exp may round its last
+        # bit apart from a scalar one on another CPU.
         z = np.array([0.0, 100.0, 500.0])
         t = np.full(3, 12.0)
         s = np.full(3, 35.0)
         row = FrancoisGarrison.from_temperature_salinity(z, t, s, collapse_to_depth=0.0)
         column = FrancoisGarrison.from_temperature_salinity(z, t, s)
         zq = np.linspace(0.0, 500.0, 11)
-        np.testing.assert_array_equal(column._alpha_dB_per_m_at_frequency(3e3, zq),
-                                      row._alpha_dB_per_m_at_frequency(3e3, zq))
+        np.testing.assert_allclose(column._alpha_dB_per_m_at_frequency(3e3, zq),
+                                   row._alpha_dB_per_m_at_frequency(3e3, zq),
+                                   rtol=1e-13, atol=0.0)
 
 
 # (kwargs, the fragment of the message that names the offending field)
@@ -2125,8 +2127,10 @@ class TestTheLawIsTheOneObject:
                                                        values):
         table = _quiet(make)
         assert table.units == units
-        np.testing.assert_array_equal(np.asarray(table.data),
-                                      np.asarray(values))
+        # Captured on one machine: another platform's libm may round the
+        # last bit of an exp or a log the other way.
+        np.testing.assert_allclose(np.asarray(table.data),
+                                   np.asarray(values), rtol=1e-13, atol=0.0)
 
     @pytest.mark.parametrize('law', [
         Thorp(), FrancoisGarrison(temperature=4.0, salinity=34.5, pH=7.9),

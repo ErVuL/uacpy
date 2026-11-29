@@ -424,6 +424,7 @@ def test_collapse_invalid_value_raises(bad_key, bad_val):
 
 @pytest.mark.parametrize('collapse, method', [(None, 'mean'),
                                               ({'ssp': 'r0'}, 'r0')])
+@pytest.mark.requires_binary
 def test_a_single_profile_engine_takes_the_track_mean_ssp_unless_set(
         collapse, method):
     """Bounce reads no range axis: a range-dependent SSP reduces to its

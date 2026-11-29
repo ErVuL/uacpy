@@ -3175,6 +3175,7 @@ class TestTheSynthesisReadsTheWaveguideTheRunResolved:
             env, Source(depths=25.0, frequencies=200.0),
             Receiver(depths=np.array([50.0]), ranges=np.array([1000.0])))
 
+    @pytest.mark.requires_binary
     def test_the_window_opens_a_tenth_of_a_record_before_range_over_c_max(self):
         H = _two_path_grid(ranges=(3000.0, 3100.0))
         H._run_settings = self._settings()
@@ -3186,6 +3187,7 @@ class TestTheSynthesisReadsTheWaveguideTheRunResolved:
         assert float(trace.coords['time'][0]) == pytest.approx(
             3000.0 / 1700.0 - 0.1, abs=1e-9)
 
+    @pytest.mark.requires_binary
     def test_a_field_read_back_from_xarray_keeps_the_waveguide(self):
         pytest.importorskip('xarray')
         H = _two_path_grid(ranges=(3000.0, 3100.0))
@@ -3209,6 +3211,7 @@ class TestTheSynthesisReadsTheWaveguideTheRunResolved:
         assert float(trace.coords['time'][0]) == pytest.approx(
             3000.0 / 1500.0 - 0.1, abs=1e-9)
 
+    @pytest.mark.requires_binary
     def test_a_range_span_is_timed_at_the_slowest_speed(self):
         # 1490 m of span: 1.0068 s at 1480 m/s, past the 1.0 s record
         # (1/Δf); 0.9933 s at the 1500 m/s default, inside it.
@@ -3229,6 +3232,7 @@ class TestTheSynthesisReadsTheWaveguideTheRunResolved:
 
     @pytest.mark.parametrize('span, wraps', [(1479.6, False),
                                              (1480.4, True)])
+    @pytest.mark.requires_binary
     def test_the_range_span_is_held_to_the_record_one_over_df(self, span,
                                                               wraps):
         """The record is 1/Δf = 1.0 s (N/fs, 2000 samples at 2 kHz), not

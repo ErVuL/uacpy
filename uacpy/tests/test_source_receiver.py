@@ -547,6 +547,7 @@ def test_receiver_depth_accepted_across_models_harmonized():
         )
 
 
+@pytest.mark.requires_binary
 def test_a_source_below_the_domain_names_the_seafloor_in_metres():
     """A bathymetry typed in kilometres (0.1 for 100 m) makes a 25 m
     source fall below the domain: the remedy names the seafloor's depth and

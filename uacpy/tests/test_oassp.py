@@ -233,6 +233,7 @@ class TestWriterGuards:
         ('K s', "without 'J'"),
         ('N K J s', "both 'N'"),
     ])
+    @pytest.mark.requires_oases
     def test_the_model_refuses_an_option_line_its_reader_cannot_read(
             self, opts, said):
         """The OASSP model itself runs the check, before any binary: a run
@@ -1276,6 +1277,7 @@ class TestRoughnessBranchWavenumberBound:
         else:
             guard(text, rcv, shorter_record='fewer n_time_samples')
 
+    @pytest.mark.requires_oases
     def test_the_overflow_is_refused_by_every_entry_point_before_a_launch(
             self, monkeypatch):
         """The count is predicted in stage 3 from the deck the settings
@@ -1293,6 +1295,7 @@ class TestRoughnessBranchWavenumberBound:
                     warnings.simplefilter('ignore')
                     getattr(model, call)(self._rough_env(), src, rcv)
 
+    @pytest.mark.requires_oases
     def test_the_settings_record_the_count(self):
         rcv = uacpy.Receiver(depths=self.RCV_DEPTHS,
                              ranges=[500.0, 1000.0, 1500.0])
@@ -1305,6 +1308,7 @@ class TestRoughnessBranchWavenumberBound:
                 rcv).engine
         assert engine.n_integrated_wavenumbers == (4096,)
 
+    @pytest.mark.requires_oases
     def test_each_source_depth_gets_the_count_of_its_own_deck(self):
         """Each source depth is its own deck and launch, and the count
         depends on the source-receiver separation: one count per depth."""
@@ -1387,10 +1391,12 @@ class TestAnUnpinnedCLowFitsTheRoughnessBranchOverAShearSeabed:
         sampling = _deck_sampling(deck.getvalue(), self._receiver(range_max))
         return _oassp_wavenumber_count(**{**sampling, 'c_low': c_low})
 
+    @pytest.mark.requires_oases
     def test_the_documented_value_passes_the_bound(self):
         engine, _ = self._settings()
         assert self._count(engine, 340.0) == 5663
 
+    @pytest.mark.requires_oases
     def test_the_run_takes_the_lowest_whole_value_whose_count_fits(self):
         engine, _ = self._settings()
         assert engine.c_low == 501.0
@@ -1399,6 +1405,7 @@ class TestAnUnpinnedCLowFitsTheRoughnessBranchOverAShearSeabed:
         assert 'the documented 317.748 m/s' in engine.c_low_origin
         assert 'needs 6006' in engine.c_low_origin
 
+    @pytest.mark.requires_oases
     def test_the_fit_is_said_naming_the_bound_and_the_scholte_wave(self):
         """The window stops at WKMAX = 2π·FREQM/CMIN for the whole band
         (unoassp30.f:351-352): 406.7 m/s at the 248.05 Hz band top, so the
@@ -1420,6 +1427,7 @@ class TestAnUnpinnedCLowFitsTheRoughnessBranchOverAShearSeabed:
             assert token in fits[0], token
         assert 'between 317.748 and 501 m/s are left out' not in fits[0]
 
+    @pytest.mark.requires_oases
     def test_the_fluid_seabed_the_notice_names_runs_its_documented_c_low(self):
         """The notice's fluid route keeps the documented c_low: over
         ``env.without_shear()`` it is 1350 m/s and the deck fits."""
@@ -1431,6 +1439,7 @@ class TestAnUnpinnedCLowFitsTheRoughnessBranchOverAShearSeabed:
         assert settings.engine.c_low == 1350.0
         assert not [w for w in said if 'past oassp2' in str(w.message)]
 
+    @pytest.mark.requires_oases
     def test_the_fitted_window_stops_where_oassp2_prints_cmin(self):
         """oassp2 run on the fitted deck printed ``Cmin,Cmax=
         406.675507`` (unoassp30.f:326, measured) and 4091 wavenumbers."""
@@ -1445,6 +1454,7 @@ class TestAnUnpinnedCLowFitsTheRoughnessBranchOverAShearSeabed:
         assert 2 * np.pi * window.freq_top / window.k_max == \
             pytest.approx(406.675507, abs=1e-3)
 
+    @pytest.mark.requires_oases
     def test_the_mean_field_oassp_builds_takes_the_fitted_value(self):
         engine, said = self._settings()
         assert engine.mean_field.engine.c_low == 501.0
@@ -1452,10 +1462,12 @@ class TestAnUnpinnedCLowFitsTheRoughnessBranchOverAShearSeabed:
         assert not [w for w in said if issubclass(w.category, ValidityWarning)
                     and 'differs from the mean' in str(w.message)]
 
+    @pytest.mark.requires_oases
     def test_a_pinned_c_low_past_the_bound_is_refused(self):
         with pytest.raises(ConfigurationError, match='5663 wavenumbers'):
             self._settings(c_low=340.0)
 
+    @pytest.mark.requires_oases
     def test_a_pinned_count_keeps_the_documented_c_low(self):
         engine, said = self._settings(n_wavenumbers=4096)
         assert engine.c_low == pytest.approx(317.748, abs=0.001)
@@ -1469,11 +1481,13 @@ class TestAnUnpinnedCLowFitsTheRoughnessBranchOverAShearSeabed:
         fluid = TestRoughnessBranchWavenumberBound._rough_env()
         assert _compressional_c_low(fluid) == default_c_low(fluid)[0]
 
+    @pytest.mark.requires_oases
     def test_the_fit_stays_under_the_compressional_c_low(self):
         engine, _ = self._settings(range_max=4000.0)
         assert 340.0 < engine.c_low <= 1350.0
         assert self._count(engine, engine.c_low - 1.0, 4000.0) > 4096
 
+    @pytest.mark.requires_oases
     def test_past_the_compressional_c_low_the_run_is_refused(self):
         with pytest.raises(ConfigurationError, match='wavenumbers'):
             self._settings(range_max=5000.0)
@@ -1686,6 +1700,7 @@ class TestThePinnedSweepEdgesFollowTheCallsBand:
         assert mean.freq_min == 400.0
 
 
+@pytest.mark.requires_oases
 class TestAPinnedMeanFieldRecordIsTheRecord:
     """The mean field owns the FFT grid, so a pinned NX — OASSP's
     ``n_time_samples`` or the supplied ``mean_field``'s — fixes the

@@ -722,30 +722,37 @@ def signal_once_the_batch_is_under_way():
     else:
         os.kill(int(entries()[-1][1]), signal.SIGTERM)
 
+finished = threading.Event()
+
 def batch():
     try:
-        result = run_parallel(jobs, n_workers=plan['n_workers'],
-                              raise_on_error=plan['raise_on_error'])
-        ran.update(outcome='returned', errors=sorted(
-            type(error).__name__ for error in result.errors.values()))
-    except KeyboardInterrupt:
-        ran['outcome'] = 'interrupted'
-    except BaseException as exc:
-        ran['outcome'] = type(exc).__name__
-    ran['after'] = time.monotonic() - seen['at']
+        try:
+            result = run_parallel(jobs, n_workers=plan['n_workers'],
+                                  raise_on_error=plan['raise_on_error'])
+            ran.update(outcome='returned', errors=sorted(
+                type(error).__name__ for error in result.errors.values()))
+        except KeyboardInterrupt:
+            ran['outcome'] = 'interrupted'
+        except BaseException as exc:
+            ran['outcome'] = type(exc).__name__
+        ran['after'] = time.monotonic() - seen['at']
+    finally:
+        finished.set()
 
 threading.Thread(target=signal_once_the_batch_is_under_way,
                  daemon=True).start()
 if plan['in_a_thread']:
     runner = threading.Thread(target=batch)
     runner.start()
-    while True:
+    # The wait is on an event, not on runner.join(): on Python 3.12 an
+    # interrupt that lands inside join() marks the still-running thread
+    # stopped (Thread._wait_for_tstate_lock), and is_alive() turns False.
+    while not finished.is_set():
         try:
-            if not runner.is_alive():
-                break
-            runner.join(0.1)
+            finished.wait(0.1)
         except KeyboardInterrupt:
             ran['main_thread'] = 'interrupted'
+    runner.join()
 else:
     batch()
 
