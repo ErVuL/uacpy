@@ -55,6 +55,9 @@ _LONG_TIMEOUT_STEMS = {
     # Four OASES programs on one elastic seabed: measured 93 s run alone
     # (2026-11-22), and over the 120 s tier in two full-suite runs.
     "example_13_oases_suite",
+    # Measured 45 s run alone and 69 s alone at a load of 16-23
+    # (2026-11-28), and over the 120 s tier in three full-suite runs.
+    "example_03_thermocline_models",
 }
 
 # The heaviest examples: GIF encoding across five solvers, and a broadband
@@ -1014,7 +1017,9 @@ FIGURE_MODULES = sorted(
     if not p.name.startswith("_"))
 
 # Wall clock measured on the 2026-10-03 figure baseline: the sonar page's
-# replica banks take 246 s and the SPARC page's six transients 300 s; the
+# replica banks take 246 s; the SPARC page's six transients, marched at
+# 100 Hz, 130 s at a load of 9 and 440 s beside a full-suite run
+# (2026-11-28), over the 300 s tier; the
 # README's figure, a 374 km Fortran Bellhop run at 800 Hz, 126 s (measured
 # 2026-10-18); the validation page's eleven benchmark reruns 91 s, and 388 s in
 # another run the same day (2026-10-21); the OASES page went over 300 s in two

@@ -27,14 +27,17 @@ from uacpy.plot import plot_time_snapshots
 def rigid_floor_channel():
     """The shared shallow-water channel with a rigid floor in place of its
     sand half-space: SPARC's deck carries only vacuum and rigid boundaries
-    and refuses a half-space, so the seabed is chosen here, explicitly.
+    and refuses a half-space, so the seabed is chosen here, explicitly. The
+    pulse is centred on 100 Hz, not the channel's 200 Hz: SPARC's cost grows
+    as the cube of the band it marches, and the figures read the same.
     """
-    env, source, _ = shallow_water()
+    env, _, _ = shallow_water()
     env = uacpy.Environment(
         name='Shallow-water channel, rigid floor',
         bathymetry=env.depth, ssp=env.ssp,
         bottom=uacpy.BoundaryProperties(acoustic_type='rigid'),
     )
+    source = uacpy.Source(depths=25.0, frequencies=100.0)
     return env, source
 
 def record_section():
@@ -71,7 +74,7 @@ def single_trace():
     trace.plot(ax=axes[0])
     axes[0].set_title('p(t) at (800 m, 50 m)', fontweight='bold', fontsize=11)
 
-    received = trace.to_transfer_function(band=(0.0, 700.0))
+    received = trace.to_transfer_function(band=(0.0, 350.0))
     received.plot(ax=axes[1], value='magnitude', linewidth=1.0)
     axes[1].set_yscale('log')
     band = p.run_settings.engine
@@ -81,7 +84,7 @@ def single_trace():
         axes[1].annotate(label, (edge, 1.0), xycoords=('data', 'axes fraction'),
                          xytext=(4, -12), textcoords='offset points',
                          color='crimson', fontsize=9)
-    axes[1].set_xlim(0.0, 700.0)
+    axes[1].set_xlim(0.0, 350.0)
     axes[1].set_title('and its spectrum — freq_min / freq_max bound the wavenumbers '
                       'marched', fontweight='bold', fontsize=11)
     fig.suptitle('SPARC — the received pulse and the pulse band',

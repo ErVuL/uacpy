@@ -780,10 +780,13 @@ class TestSPARCReceiverDepthAxis:
                            bottom=Bottom(columns=[column]))
 
     def test_requested_depths_are_returned_with_below_mesh_as_nan(self):
+        # Two depths in the water, one below the 220 m mesh. The march costs
+        # about f**3 * r**2 and the test reads only the depth axis and which
+        # rows are finite, so 25 Hz and ranges to 1 km suffice.
         receiver = Receiver(depths=np.array([50.0, 150.0, 300.0]),
-                            ranges=np.array([1000.0, 2000.0]))
+                            ranges=np.array([500.0, 1000.0]))
         result = SPARC(verbose=False).run(
-            self._env(), Source(depths=50.0, frequencies=50.0), receiver,
+            self._env(), Source(depths=50.0, frequencies=25.0), receiver,
             run_mode=RunMode.TIME_SERIES)
         assert np.asarray(result.coords['depth']) == pytest.approx(
             receiver.depths)

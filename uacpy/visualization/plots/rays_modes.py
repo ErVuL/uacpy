@@ -27,8 +27,10 @@ from uacpy.visualization.plots._figure import (_axes_colorbar, fig_ax,
                                                invert_yaxis_once,
                                                _plot_warn, _stem, _title_or,
                                                typed_plot_error)
-from uacpy.visualization.plots._inputs import (_checked_dynamic_range_dB,
-                                               _refuse_axes_after_carrier)
+from uacpy.visualization.plots._inputs import (_checked_decimation,
+                                               _checked_dynamic_range_dB,
+                                               _refuse_axes_after_carrier,
+                                               _refuse_receiver_decimation)
 from uacpy.visualization.plots._overlays import (DEPTH_AXIS_HEADROOM,
                                                  _draw_geometry,
                                                  _draw_receiver_grid,
@@ -91,6 +93,8 @@ def plot_rays(
     color_by: Optional[str] = 'bounces',
     color=None,
     show_receivers: bool = True,
+    receiver_depth_decimation: Optional[int] = None,
+    receiver_range_decimation: Optional[int] = None,
     show_source: bool = True,
     show_legend: bool = True,
     title: Optional[str] = None,
@@ -127,6 +131,13 @@ def plot_rays(
         The one colour of the fan (see above).
     show_receivers, show_source, show_legend : bool, optional
         Mark the receivers, the source, and draw the legend. Default True.
+    receiver_depth_decimation, receiver_range_decimation : int, optional
+        A marker on every n-th receiver depth / range from the first
+        (``1``: every one), the rule the vector plotters'
+        ``arrow_depth_decimation`` / ``arrow_range_decimation`` take.
+        ``None`` (default) thins that axis to what the panel holds, first
+        and last receiver included. Refused where no receiver is marked
+        (``show_receivers=False``, or rays that hold none).
     title : str, optional
         Axes title. ``None`` draws the default caption; ``''`` draws none.
     linewidth, alpha : float, optional
@@ -136,7 +147,10 @@ def plot_rays(
     """
     return _plot_rays(rays, ax, who='plot_rays', env=env, figsize=figsize,
                       color_by=color_by, color=color,
-                      show_receivers=show_receivers, show_source=show_source,
+                      show_receivers=show_receivers,
+                      receiver_depth_decimation=receiver_depth_decimation,
+                      receiver_range_decimation=receiver_range_decimation,
+                      show_source=show_source,
                       show_legend=show_legend, title=title,
                       linewidth=linewidth, alpha=alpha, **mpl_kw)
 
@@ -152,6 +166,8 @@ def _plot_rays(
     color_by: Optional[str] = 'bounces',
     color=None,
     show_receivers: bool = True,
+    receiver_depth_decimation: Optional[int] = None,
+    receiver_range_decimation: Optional[int] = None,
     show_source: bool = True,
     show_legend: bool = True,
     title: Optional[str] = None,
@@ -181,6 +197,22 @@ def _plot_rays(
             f"receivers.",
             remediation="Drop it; show_source=False / show_receivers=False "
                         "turn the run's markers off.")
+    depth_every = _checked_decimation(who, 'receiver_depth_decimation',
+                                      receiver_depth_decimation)
+    range_every = _checked_decimation(who, 'receiver_range_decimation',
+                                      receiver_range_decimation)
+    if not show_receivers:
+        _refuse_receiver_decimation(
+            who, "show_receivers=False draws none",
+            remediation="Set show_receivers=True, or leave it unset.",
+            receiver_depth_decimation=depth_every,
+            receiver_range_decimation=range_every)
+    elif rays.receiver_ranges is None or rays.receiver_depths is None:
+        _refuse_receiver_decimation(
+            who, "these rays hold no receivers",
+            remediation="Leave it unset: the run drew no receiver.",
+            receiver_depth_decimation=depth_every,
+            receiver_range_decimation=range_every)
     fig, ax = fig_ax(ax, figsize)
 
     color_map = RAY_CLASS_COLOURS
@@ -253,7 +285,9 @@ def _plot_rays(
         # Markers are slightly smaller than on the env cross-section —
         # receivers are sampling points here, not the visual focus.
         rr_km = _draw_receiver_grid(ax, rays.receiver_ranges,
-                                    rays.receiver_depths, max_markersize=7)
+                                    rays.receiver_depths, max_markersize=7,
+                                    depth_every=depth_every,
+                                    range_every=range_every)
         # x-axis spans the receiver extent with a small right margin so a
         # receiver sitting at the max range isn't clipped to the spine. The
         # seafloor overlay above is anchored to the same margin.

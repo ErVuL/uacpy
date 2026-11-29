@@ -40,7 +40,9 @@ from uacpy.visualization.plots._figure import (_axes_colorbar, _axes_pair,
                                                _plot_warn, _title_or,
                                                typed_plot_error)
 from uacpy.visualization.plots._grids import _cell_edges
-from uacpy.visualization.plots._inputs import _checked_dynamic_range_dB
+from uacpy.visualization.plots._inputs import (
+    _checked_decimation, _checked_dynamic_range_dB,
+    _refuse_receiver_decimation)
 from uacpy.visualization.plots._overlays import (_draw_geometry,
                                                  _overlay_seafloor)
 from uacpy.visualization.plots._values import (_coord_axis, _coord_label,
@@ -63,7 +65,9 @@ from uacpy.visualization.plots._values import (_coord_axis, _coord_label,
 _HEATMAP_ONLY = ('vmin', 'vmax', 'cmap', 'show_colorbar', 'contours')
 # The environment and the run geometry can only be drawn over a physical
 # (depth, range) cross-section, so they key on the axes, not just the branch.
-_CROSS_SECTION_ONLY = ('env', 'source', 'receiver', 'seabed')
+_CROSS_SECTION_ONLY = ('env', 'source', 'receiver', 'seabed',
+                       'receiver_depth_decimation',
+                       'receiver_range_decimation')
 
 #: How the ``env=`` seafloor is drawn over a (depth, range) map: the
 #: sediment filled over the values below it (the default, as the Acoustics
@@ -133,6 +137,8 @@ def plot_field(
     env: Optional[Environment] = None,
     source=None,
     receiver=None,
+    receiver_depth_decimation: Optional[int] = None,
+    receiver_range_decimation: Optional[int] = None,
     seabed: Optional[str] = None,
     value: Optional[str] = None,
     vmin: Optional[float] = None,
@@ -178,6 +184,12 @@ def plot_field(
         where one axis holds a single sample (a single-receiver-depth run),
         rather than reducing it to the line cut it would otherwise become;
         that row is drawn as a band at its own coordinate.
+    receiver_depth_decimation, receiver_range_decimation : int, optional
+        A marker on every n-th receiver depth / range from the first
+        (``1``: every one), the rule the vector plotters'
+        ``arrow_depth_decimation`` / ``arrow_range_decimation`` take.
+        ``None`` (default) thins that axis to what the panel holds, first
+        and last receiver included. Refused without ``receiver``.
     seabed : {'fill', 'line'}, optional
         How the ``env`` seafloor is drawn. ``None`` (default) is ``'fill'``:
         the sediment is filled over every value below the seafloor, as the
@@ -254,7 +266,9 @@ def plot_field(
     """
     return _draw_field(
         field, ax, who='plot_field', env=env, source=source,
-        receiver=receiver, seabed=seabed, value=value, vmin=vmin, vmax=vmax,
+        receiver=receiver,
+        receiver_depth_decimation=receiver_depth_decimation,
+        receiver_range_decimation=receiver_range_decimation, seabed=seabed, value=value, vmin=vmin, vmax=vmax,
         cmap=cmap,
         title=title, label=label, figsize=figsize, stacked=stacked,
         stack_offset=stack_offset, normalize=normalize,
@@ -300,7 +314,8 @@ def _drop_singleton_axes(field, *, keep_cross_section=False):
 
 
 def _draw_field(field, ax=None, *, who, env=None, source=None, receiver=None,
-                seabed=None, value=None, vmin=None, vmax=None, cmap=None, title=None,
+                receiver_depth_decimation=None,
+                receiver_range_decimation=None, seabed=None, value=None, vmin=None, vmax=None, cmap=None, title=None,
                 label=None, figsize=(10, 5), stacked=False, stack_offset=None,
                 normalize=None, show_colorbar=None, contours=None,
                 level_floor_dB=None, **mpl_kw):
@@ -365,7 +380,9 @@ def _draw_field(field, ax=None, *, who, env=None, source=None, receiver=None,
                 'show_colorbar': show_colorbar, 'contours': contours,
                 'stack_offset': stack_offset, 'normalize': normalize,
                 'env': env, 'source': source, 'receiver': receiver,
-                'seabed': seabed}
+                'seabed': seabed,
+                'receiver_depth_decimation': receiver_depth_decimation,
+                'receiver_range_decimation': receiver_range_decimation}
     reject_branch = branch
     unused = list(_BRANCH_UNUSED[branch])
     if branch == 'heatmap' and axes_present != ['depth', 'range']:
@@ -380,8 +397,8 @@ def _draw_field(field, ax=None, *, who, env=None, source=None, receiver=None,
             f"{', '.join(f'{k}=' for k in _HEATMAP_ONLY)} apply to the 2-D "
             f"heatmap, {', '.join(f'{k}=' for k in _CROSS_SECTION_ONLY)} to a "
             "(depth, range) cross-section, label= to the 1-D line "
-            "cut, stack_offset= and normalize= to stacked=True."
-        )
+            "cut, stack_offset= and normalize= to stacked=True.",
+            code='plot.keyword_unused', parameter=unused[0])
     if seabed is not None:
         if seabed not in _SEABED_STYLES:
             raise ConfigurationError(
@@ -395,6 +412,15 @@ def _draw_field(field, ax=None, *, who, env=None, source=None, receiver=None,
                 f"{who}: seabed= says how the env= seafloor is drawn, and "
                 f"no env= was given.",
                 remediation="Pass env= with it, or leave seabed unset.")
+    depth_every = _checked_decimation(who, 'receiver_depth_decimation',
+                                      receiver_depth_decimation)
+    range_every = _checked_decimation(who, 'receiver_range_decimation',
+                                      receiver_range_decimation)
+    if receiver is None:
+        _refuse_receiver_decimation(
+            who, "no receiver= was given",
+            receiver_depth_decimation=depth_every,
+            receiver_range_decimation=range_every)
     if branch == 'stacked':
         normalize = 'trace' if normalize is None else normalize
         if normalize not in _STACK_NORMALIZATIONS:
@@ -421,7 +447,8 @@ def _draw_field(field, ax=None, *, who, env=None, source=None, receiver=None,
             fig, ax_out = _plot_field_2d(
                 field, arr, value_label, axes_present,
                 ax=ax, env=env, source=source, receiver=receiver,
-                seabed=seabed,
+                receiver_depth_every=depth_every,
+                receiver_range_every=range_every, seabed=seabed,
                 vmin=vmin, vmax=vmax, cmap=cmap, value=value, title=title,
                 figsize=figsize,
                 show_colorbar=True if show_colorbar is None else show_colorbar,
@@ -969,7 +996,8 @@ def _value_style(field, value):
 def _plot_field_2d(
     field, arr, value_label, axes_present,
     *, ax, env, vmin, vmax, cmap, value, title, figsize, source=None,
-    receiver=None, seabed=None,
+    receiver=None, receiver_depth_every=None, receiver_range_every=None,
+    seabed=None,
     show_colorbar=True, contours=None, who='plot_field', **mpl_kw,
 ):
     # First coord axis on Y, second on X — which for the canonical
@@ -1115,7 +1143,9 @@ def _plot_field_2d(
             # even when the field's own grid starts further out.
             _draw_geometry(ax, source, receiver,
                            max_markersize=_HEATMAP_MAX_MARKERSIZE,
-                           source_range=0.0, env=env)
+                           source_range=0.0, env=env,
+                           receiver_depth_every=receiver_depth_every,
+                           receiver_range_every=receiver_range_every)
     return fig, ax
 
 
@@ -1338,6 +1368,8 @@ def plot_signal_excess(
     env: Optional[Environment] = None,
     source=None,
     receiver=None,
+    receiver_depth_decimation: Optional[int] = None,
+    receiver_range_decimation: Optional[int] = None,
     vmax: Optional[float] = None,
     cmap: Optional[str] = None,
     contours: Optional[Sequence[float]] = (0.0,),
@@ -1381,6 +1413,12 @@ def plot_signal_excess(
     source, receiver : Source / Receiver, optional
         Draw the run geometry over the heatmap, with the markers
         :func:`plot_field` uses.
+    receiver_depth_decimation, receiver_range_decimation : int, optional
+        A marker on every n-th receiver depth / range from the first
+        (``1``: every one), the rule the vector plotters'
+        ``arrow_depth_decimation`` / ``arrow_range_decimation`` take.
+        ``None`` (default) thins that axis to what the panel holds, first
+        and last receiver included. Refused without ``receiver``.
     show_colorbar : bool, optional
         Draw the colorbar. Default True.
     title : str, optional
@@ -1428,11 +1466,21 @@ def plot_signal_excess(
         "the map is symmetric about SE = 0 dB and takes vmax= only")
     _refuse_heatmap_keywords('plot_signal_excess', mpl_kw)
 
+    depth_every = _checked_decimation('plot_signal_excess', 'receiver_depth_decimation',
+                                      receiver_depth_decimation)
+    range_every = _checked_decimation('plot_signal_excess', 'receiver_range_decimation',
+                                      receiver_range_decimation)
+    if receiver is None:
+        _refuse_receiver_decimation(
+            'plot_signal_excess', "no receiver= was given",
+            receiver_depth_decimation=depth_every,
+            receiver_range_decimation=range_every)
     # plot_field's (depth, range) heatmap, so the two doors draw one field
     # with the same mesh, colours, no-energy cells, overlays and colorbar.
     fig, ax = _plot_field_2d(
         field, np.asarray(field.data, dtype=float), 'Signal excess (dB)',
         ['depth', 'range'], ax=ax, env=env, source=source, receiver=receiver,
+        receiver_depth_every=depth_every, receiver_range_every=range_every,
         vmin=-vmax, vmax=vmax,
         cmap=cmap,
         value='dB', title=title,
@@ -1454,6 +1502,8 @@ def plot_detection_probability(
     env: Optional[Environment] = None,
     source=None,
     receiver=None,
+    receiver_depth_decimation: Optional[int] = None,
+    receiver_range_decimation: Optional[int] = None,
     cmap: Optional[str] = None,
     contours: Optional[Sequence[float]] = (0.1, 0.5, 0.9),
     show_colorbar: bool = True,
@@ -1488,6 +1538,12 @@ def plot_detection_probability(
     source, receiver : Source / Receiver, optional
         Draw the run geometry over the heatmap, with the markers
         :func:`plot_field` uses.
+    receiver_depth_decimation, receiver_range_decimation : int, optional
+        A marker on every n-th receiver depth / range from the first
+        (``1``: every one), the rule the vector plotters'
+        ``arrow_depth_decimation`` / ``arrow_range_decimation`` take.
+        ``None`` (default) thins that axis to what the panel holds, first
+        and last receiver included. Refused without ``receiver``.
     show_colorbar : bool, optional
         Draw the colorbar. Default True.
     title : str, optional
@@ -1530,12 +1586,22 @@ def plot_detection_probability(
     auto = 'Detection probability'
     if sigma is not None:
         auto += f' (σ = {sigma:g} dB)'
+    depth_every = _checked_decimation('plot_detection_probability', 'receiver_depth_decimation',
+                                      receiver_depth_decimation)
+    range_every = _checked_decimation('plot_detection_probability', 'receiver_range_decimation',
+                                      receiver_range_decimation)
+    if receiver is None:
+        _refuse_receiver_decimation(
+            'plot_detection_probability', "no receiver= was given",
+            receiver_depth_decimation=depth_every,
+            receiver_range_decimation=range_every)
     # plot_field's (depth, range) heatmap, so the two doors draw one field
     # with the same mesh, colours, overlays and colorbar.
     Z = np.asarray(field.data, dtype=float)
     fig, ax = _plot_field_2d(
         field, Z, 'Probability of detection', ['depth', 'range'], ax=ax,
         env=env, source=source, receiver=receiver,
+        receiver_depth_every=depth_every, receiver_range_every=range_every,
         vmin=PROBABILITY_LIMITS[0], vmax=PROBABILITY_LIMITS[1],
         cmap=cmap,
         value='real', title=_title_or(title, f"{auto} — {pin}" if pin else auto),
@@ -1971,6 +2037,8 @@ def compare_models(
     env: Optional[Environment] = None,
     source=None,
     receiver=None,
+    receiver_depth_decimation: Optional[int] = None,
+    receiver_range_decimation: Optional[int] = None,
     seabed: Optional[str] = None,
     value: Optional[str] = None,
     vmin: Optional[float] = None,
@@ -2029,6 +2097,12 @@ def compare_models(
         Overlays the seafloor on every panel.
     source, receiver : Source / Receiver, optional
         Draw the run geometry on every panel.
+    receiver_depth_decimation, receiver_range_decimation : int, optional
+        A marker on every n-th receiver depth / range from the first
+        (``1``: every one), the rule the vector plotters'
+        ``arrow_depth_decimation`` / ``arrow_range_decimation`` take.
+        ``None`` (default) thins that axis to what the panel holds, first
+        and last receiver included. Refused without ``receiver``.
     seabed : {'fill', 'line'}, optional
         How the ``env`` seafloor is drawn on every panel, as
         :func:`plot_field`'s ``seabed=``; ``None`` is ``'fill'``.
@@ -2188,7 +2262,10 @@ def compare_models(
     for f, label, ax in zip(fields, labels, axes_flat):
         _draw_field(
             f, ax=ax, who='compare_models', env=env, source=source,
-            receiver=receiver, seabed=seabed, value=value, vmin=vmin,
+            receiver=receiver,
+            receiver_depth_decimation=receiver_depth_decimation,
+            receiver_range_decimation=receiver_range_decimation,
+            seabed=seabed, value=value, vmin=vmin,
             vmax=vmax, cmap=cmap,
             title=label, contours=contours, show_colorbar=False, **mpl_kw,
         )

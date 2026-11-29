@@ -24,7 +24,9 @@ from uacpy.visualization.plots._figure import (_colorbar_extend,
                                                _ConstrainedFigure, _title_or,
                                                typed_plot_error)
 from uacpy.visualization.plots._grids import _cell_edge_extent
-from uacpy.visualization.plots._inputs import _refuse_axes_after_carrier
+from uacpy.visualization.plots._inputs import (_checked_decimation,
+                                               _refuse_axes_after_carrier,
+                                               _refuse_receiver_decimation)
 from uacpy.visualization.plots._overlays import _draw_sea_ice
 from uacpy.visualization.plots._values import _default_value, _value_label
 # plot_overview composes a map panel with the TL field and the environment
@@ -401,6 +403,8 @@ def plot_overview(
     tl=None,
     source=None,
     receiver=None,
+    receiver_depth_decimation: Optional[int] = None,
+    receiver_range_decimation: Optional[int] = None,
     figsize: Optional[Tuple[float, float]] = None,
     map_title: str = "Map",
     tl_title: str = "Transmission loss",
@@ -445,6 +449,12 @@ def plot_overview(
         The run's carriers, marked on the environment panel (and the source
         on the TL panel). The map marks the transect start, not ``source``;
         the map plotters' own ``source_point=`` is a ``(lat, lon)`` pair.
+    receiver_depth_decimation, receiver_range_decimation : int, optional
+        On the environment panel, a marker on every n-th receiver depth / range from the first
+        (``1``: every one), the rule the vector plotters'
+        ``arrow_depth_decimation`` / ``arrow_range_decimation`` take.
+        ``None`` (default) thins that axis to what the panel holds, first
+        and last receiver included. Refused without ``receiver``.
     map_title, tl_title, env_title : str, optional
         Per-panel titles.
     title : str, optional
@@ -478,6 +488,17 @@ def plot_overview(
     Returns ``fig`` and the ``(ax_map, ax_tl, ax_env)`` panels as a numpy
     array of Axes (``fig, (ax_map, ax_tl, ax_env) = ...`` unpacks it).
     """
+    depth_every = _checked_decimation('plot_overview',
+                                      'receiver_depth_decimation',
+                                      receiver_depth_decimation)
+    range_every = _checked_decimation('plot_overview',
+                                      'receiver_range_decimation',
+                                      receiver_range_decimation)
+    if receiver is None:
+        _refuse_receiver_decimation(
+            'plot_overview', "no receiver= was given",
+            receiver_depth_decimation=depth_every,
+            receiver_range_decimation=range_every)
     owns_fig = fig is None
     if owns_fig:
         # Laid out by the constrained engine, as every multi-panel plotter's
@@ -551,6 +572,8 @@ def plot_overview(
         # is handed the TL panel's right limit — the far edge of its last painted
         # cell — the x limit it is synced to below.
         plot_environment(env, ax=ax_env, source=source, receiver=receiver,
+                        receiver_depth_decimation=receiver_depth_decimation,
+                        receiver_range_decimation=receiver_range_decimation,
                         show_bottom_colorbar=True, sea_ice=sea_ice,
                         x_max=(km_to_m(max(ax_tl.get_xlim()))
                                if tl is not None and 'range' in tl.coords

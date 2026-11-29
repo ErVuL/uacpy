@@ -239,13 +239,15 @@ class TestVolumeAttenuation:
     @pytest.mark.requires_binary
     @pytest.mark.slow
     def test_attenuation_with_scooter(self, shallow_env_thorp,
-                                      high_freq_source, receiver):
+                                      low_freq_source, receiver):
         """The spectral-integral path also accepts an absorbing environment and
-        returns a finite field. The size of the added loss is not asserted."""
+        returns a finite field. The size of the added loss is not asserted, so
+        the run is at 100 Hz: the deck carries the Thorp law at any frequency,
+        and Scooter's wavenumber count and mesh both grow with it."""
         scooter = Scooter(verbose=False)
         result = scooter.run(
             env=shallow_env_thorp,
-            source=high_freq_source,
+            source=low_freq_source,
             receiver=receiver,
         )
         assert isinstance(result, Field)

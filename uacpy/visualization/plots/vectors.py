@@ -27,8 +27,9 @@ from uacpy.visualization.plots._figure import (_grid_colorbar, _grid_figure,
                                                _title_or, fig_ax,
                                                invert_yaxis_once,
                                                typed_plot_error)
-from uacpy.visualization.plots._inputs import _checked_dynamic_range_dB
-from uacpy.visualization.plots._overlays import (ZORDER_RAYS,
+from uacpy.visualization.plots._inputs import (_checked_decimation,
+                                               _checked_dynamic_range_dB)
+from uacpy.visualization.plots._overlays import (ZORDER_RAYS, _lattice,
                                                  _overlay_seafloor)
 from uacpy.visualization.plots._values import (_coord_label,
                                                _pinned_subtitle,
@@ -110,7 +111,9 @@ def _shared_axes(part, env) -> dict:
 #: says it.
 _KEYWORD_READERS = {'phase_deg': "style='arrows' reads it",
                     'arrow_scale': "the arrows read it",
-                    'dynamic_range_dB': "arrow_scale='dB' reads it"}
+                    'dynamic_range_dB': "arrow_scale='dB' reads it",
+                    'arrow_depth_decimation': "the arrows read it",
+                    'arrow_range_decimation': "the arrows read it"}
 
 
 def _refuse_unread(who: str, view: str, **given) -> None:
@@ -265,39 +268,54 @@ def _panel_inches(ax) -> Tuple[float, float]:
     return box.width / dpi, box.height / dpi
 
 
-def _inset_lattice(values, cap: int) -> np.ndarray:
-    """At most ``cap`` indices into the axis ``values``, where arrows are
-    drawn along it: every sample when there are no more than ``cap`` (the
-    outermost then half a cell in from the panel's edge); otherwise the
-    samples nearest the centres of ``cap`` equal bins spanning the cells,
-    each taken from those at least half a bin in from either end, so the
-    outermost arrow, at most :data:`_ARROW_FILL` of a bin long and centred
-    on its sample, lies whole in the panel."""
-    n = values.size
-    if n <= cap:
-        return np.arange(n)
+def _arrow_lattice(values, cap: int, every: Optional[int]) -> np.ndarray:
+    """The indices into the axis ``values`` where arrows are drawn along
+    it: the receiver dots' rule (:func:`_lattice`: every ``every``-th
+    sample from the first, or at most ``cap`` evenly spaced in sample
+    order) over the samples far enough from the panel's edges, half a cell
+    beyond the end samples, that an arrow centred on each, at most
+    :data:`_ARROW_FILL` of the lattice's median step long, lies whole in
+    the panel. That distance, in the axis's own units, and the step it
+    leaves depend on each other, so it grows until it holds the step it
+    gives. A lattice of one sample is drawn at the sample nearest the
+    panel's centre (:func:`_lattice_pitch` sizes its arrow to fit)."""
     order = np.argsort(values)
-    ordered = values[order]
+    ordered = np.asarray(values, dtype=float)[order]
+    if ordered.size < 2:
+        return order
     low = ordered[0] - (ordered[1] - ordered[0]) / 2.0
     high = ordered[-1] + (ordered[-1] - ordered[-2]) / 2.0
-    width = (high - low) / cap
-    inside = np.flatnonzero((ordered >= low + width / 2.0)
-                            & (ordered <= high - width / 2.0))
-    if inside.size == 0:
-        inside = np.arange(n)
-    centres = low + (np.arange(cap) + 0.5) * width
-    nearest = np.abs(ordered[inside][:, None]
-                     - centres[None, :]).argmin(axis=0)
-    return np.unique(order[inside[nearest]])
+    room = np.minimum(ordered - low, high - ordered)
+    # A sample whose room equals the inset is far enough in; rounding must
+    # not turn that tie (common on an even grid) into an uneven lattice.
+    tie = 1e-9 * (high - low)
+    inset = 0.0
+    while True:
+        usable = np.flatnonzero(room >= inset - tie)
+        if usable.size == 0:
+            break
+        picked = usable[_lattice(usable.size, cap, every)]
+        if picked.size < 2:
+            break
+        needed = _ARROW_FILL / 2.0 * float(np.median(np.diff(ordered[picked])))
+        if needed <= inset + tie:
+            return np.sort(order[picked])
+        inset = needed
+    return order[[int(np.argmax(room))]]
 
 
-def _arrow_cells(section: VectorField, env, ax) -> Tuple[np.ndarray, ...]:
+def _arrow_cells(section: VectorField, env, ax,
+                 depth_every: Optional[int] = None,
+                 range_every: Optional[int] = None
+                 ) -> Tuple[np.ndarray, ...]:
     """``(i, j, rows, columns)``: the depth and range indices of the arrows
     drawn on ``section`` in the panel ``ax``, and the lattice they lie on
-    (its depth and range indices): at most :data:`_MAX_ARROWS_PER_AXIS`
-    along each axis and no closer than :data:`_ARROW_PITCH_INCHES` on the
-    page, inset from the panel's edges (:func:`_inset_lattice`), none below
-    the seafloor of ``env``."""
+    (its depth and range indices), none below the seafloor of ``env``. Each
+    axis takes :func:`_arrow_lattice`: every ``depth_every``-th /
+    ``range_every``-th sample, or with none given at most
+    :data:`_MAX_ARROWS_PER_AXIS` no closer than :data:`_ARROW_PITCH_INCHES`
+    on the page, evenly spaced as the receiver dots are and inset from the
+    panel's edges."""
     depths, ranges = section.coords['depth'], section.coords['range']
     width, height = _panel_inches(ax)
 
@@ -305,8 +323,8 @@ def _arrow_cells(section: VectorField, env, ax) -> Tuple[np.ndarray, ...]:
         return int(np.clip(extent / _ARROW_PITCH_INCHES, 2,
                            _MAX_ARROWS_PER_AXIS))
 
-    rows = _inset_lattice(depths, cap(height))
-    columns = _inset_lattice(ranges, cap(width))
+    rows = _arrow_lattice(depths, cap(height), depth_every)
+    columns = _arrow_lattice(ranges, cap(width), range_every)
     i, j = (grid.ravel() for grid in np.meshgrid(rows, columns,
                                                  indexing='ij'))
     if env is not None:
@@ -319,14 +337,16 @@ def _arrow_cells(section: VectorField, env, ax) -> Tuple[np.ndarray, ...]:
 
 def _lattice_pitch(ax, section: VectorField, rows, columns) -> float:
     """The spacing (inches) of the arrow lattice on the page: the smaller
-    of its median steps across and down, a lone column or row spanning the
-    panel."""
+    of its median steps across and down, a lone column or row taking twice
+    its distance to the nearer edge of the panel, so its arrow fits."""
     width, height = _panel_inches(ax)
 
     def step(values, limits, extent):
         values = np.unique(values)
         if values.size < 2:
-            return extent
+            return (2.0 * min(abs(values[0] - limits[0]),
+                              abs(limits[1] - values[0])) * extent
+                    / abs(limits[1] - limits[0]))
         return (float(np.median(np.diff(values))) * extent
                 / abs(limits[1] - limits[0]))
 
@@ -396,6 +416,8 @@ def plot_vector_field(vf, ax=None, *, style: Optional[str] = None,
                       phase_deg=_DEFAULT_PHASE_DEG,
                       arrow_scale: str = _DEFAULT_ARROW_SCALE,
                       dynamic_range_dB: float = _DEFAULT_DYNAMIC_RANGE_DB,
+                      arrow_depth_decimation: Optional[int] = None,
+                      arrow_range_decimation: Optional[int] = None,
                       env: Optional[Environment] = None,
                       title: Optional[str] = None,
                       figsize: Optional[Tuple[float, float]] = None):
@@ -430,8 +452,12 @@ def plot_vector_field(vf, ax=None, *, style: Optional[str] = None,
     ``phase_deg=(0, 45, …, 315)`` is the eight snapshots of Fahy, *Sound
     Intensity*, Fig. 3.11. A time-domain vector is drawn at one time
     sample, taken first with ``vf.at(time=…)``, and takes no phase. The
-    arrows are thinned to at most 25 along each axis, none closer than
-    0.3 inch on the page; each points along the vector in the drawn
+    arrows are thinned to at most 25 along each axis and one per 0.3 inch
+    of the panel, evenly spaced in sample order as the receiver markers are
+    (evenly on the page on an evenly sampled axis) and inset so none is cut
+    by the frame, unless ``arrow_depth_decimation`` /
+    ``arrow_range_decimation`` set that axis; each points along the vector
+    in the drawn
     coordinates (range in km, depth in m drawn downward, so a vertical
     component positive down is drawn down), and its length follows
     ``arrow_scale``, the scale named in the colorbar's caption with the
@@ -467,6 +493,15 @@ def plot_vector_field(vf, ax=None, *, style: Optional[str] = None,
     dynamic_range_dB : float, optional
         The span (dB) of ``arrow_scale='dB'``. Default ``20.0``; refused at
         another value on any other scale.
+    arrow_depth_decimation, arrow_range_decimation : int, optional
+        An arrow on every n-th computed depth / range (``1``: every one),
+        on the samples themselves, from the first far enough from the edge
+        for its arrow to lie whole in the panel, as the receiver markers'
+        ``receiver_depth_decimation`` / ``receiver_range_decimation`` take
+        every n-th receiver. A decimation that leaves one sample on an axis
+        draws the sample nearest the panel's centre, its arrow sized to
+        fit. ``None`` (default) thins that axis
+        automatically, as above. ``'arrows'`` only.
     env : Environment, optional
         Draws the seabed on every (depth, range) panel; no arrow is drawn
         below it.
@@ -488,8 +523,10 @@ def plot_vector_field(vf, ax=None, *, style: Optional[str] = None,
     """
     return _plot_vector_field(vf, ax, who='plot_vector_field', style=style,
                               phase_deg=phase_deg, arrow_scale=arrow_scale,
-                              dynamic_range_dB=dynamic_range_dB, env=env,
-                              title=title, figsize=figsize)
+                              dynamic_range_dB=dynamic_range_dB,
+                              arrow_depth_decimation=arrow_depth_decimation,
+                              arrow_range_decimation=arrow_range_decimation,
+                              env=env, title=title, figsize=figsize)
 
 
 @typed_plot_error(who=lambda *args, who, **kwargs: who)
@@ -498,6 +535,8 @@ def _plot_vector_field(vf, ax=None, *, who: str,
                        phase_deg=_DEFAULT_PHASE_DEG,
                        arrow_scale: str = _DEFAULT_ARROW_SCALE,
                        dynamic_range_dB: float = _DEFAULT_DYNAMIC_RANGE_DB,
+                       arrow_depth_decimation: Optional[int] = None,
+                       arrow_range_decimation: Optional[int] = None,
                        env: Optional[Environment] = None,
                        title: Optional[str] = None,
                        figsize: Optional[Tuple[float, float]] = None):
@@ -512,6 +551,10 @@ def _plot_vector_field(vf, ax=None, *, who: str,
     arrow_scale = canonical_choice(arrow_scale, _ARROW_SCALES, who,
                                    'arrow_scale')
     dynamic_range_dB = _checked_dynamic_range_dB(who, dynamic_range_dB)
+    depth_every = _checked_decimation(who, 'arrow_depth_decimation',
+                                      arrow_depth_decimation)
+    range_every = _checked_decimation(who, 'arrow_range_decimation',
+                                      arrow_range_decimation)
     phases = _phases(phase_deg, who)
     _check_env(env, who)
     if style == 'levels':
@@ -521,7 +564,9 @@ def _plot_vector_field(vf, ax=None, *, who: str,
             phase_deg=(float(phases[0]) if phases.size == 1 else None,
                        _DEFAULT_PHASE_DEG),
             arrow_scale=(arrow_scale, _DEFAULT_ARROW_SCALE),
-            dynamic_range_dB=(dynamic_range_dB, _DEFAULT_DYNAMIC_RANGE_DB))
+            dynamic_range_dB=(dynamic_range_dB, _DEFAULT_DYNAMIC_RANGE_DB),
+            arrow_depth_decimation=(depth_every, None),
+            arrow_range_decimation=(range_every, None))
         return _draw_levels(vf, ax, who=who, env=env, title=title,
                             figsize=figsize)
     if arrow_scale != 'dB':
@@ -530,7 +575,9 @@ def _plot_vector_field(vf, ax=None, *, who: str,
                                          _DEFAULT_DYNAMIC_RANGE_DB))
     return _draw_velocity_arrows(vf, ax, who=who, phases=phases,
                                  arrow_scale=arrow_scale,
-                                 dynamic_range_dB=dynamic_range_dB, env=env,
+                                 dynamic_range_dB=dynamic_range_dB,
+                                 depth_every=depth_every,
+                                 range_every=range_every, env=env,
                                  title=title, figsize=figsize)
 
 
@@ -608,7 +655,8 @@ def _draw_levels(vf, ax, *, who, env, title, figsize):
 
 
 def _draw_velocity_arrows(vf, ax, *, who, phases, arrow_scale,
-                          dynamic_range_dB, env, title, figsize):
+                          dynamic_range_dB, depth_every, range_every, env,
+                          title, figsize):
     """The particle velocity of ``vf`` at each phase of ``phases``, one
     panel each, over the level of its amplitude."""
     if vf.quantity != 'velocity':
@@ -678,8 +726,9 @@ def _draw_velocity_arrows(vf, ax, *, who, phases, arrow_scale,
         fig.get_layout_engine().execute(fig)
     # One lattice, one arrow scale and one colour scale for every panel:
     # the longest arrow is the largest velocity of any snapshot drawn.
-    i, j, *lattice = _arrow_cells(section, env, axes[0])
-    snapshots = [(snapshot(radial.data[i, j], phase),
+    i, j, *lattice = _arrow_cells(section, env, axes[0], depth_every,
+                                  range_every)
+    snapshots =[(snapshot(radial.data[i, j], phase),
                   snapshot(vertical.data[i, j], phase)) for phase in phases]
     sizes = [_magnitude(r, z) for r, z in snapshots]
     peak = max((_largest(s) for s in sizes), default=0.0)
@@ -702,6 +751,8 @@ def _draw_velocity_arrows(vf, ax, *, who, phases, arrow_scale,
 def plot_intensity(iv, ax=None, *, style: str = 'arrows',
                    arrow_scale: str = _DEFAULT_ARROW_SCALE,
                    dynamic_range_dB: float = _DEFAULT_DYNAMIC_RANGE_DB,
+                   arrow_depth_decimation: Optional[int] = None,
+                   arrow_range_decimation: Optional[int] = None,
                    background: Optional[str] = 'level',
                    env: Optional[Environment] = None,
                    title: Optional[str] = None,
@@ -717,9 +768,13 @@ def plot_intensity(iv, ax=None, *, style: str = 'arrows',
     of a duct's intensity reads far better than one frequency (Fahy
     Fig. 4.16): pass ``vf.intensity(average='band')``.
 
-    The arrows are thinned to at most 25 along each axis, none closer than
-    0.3 inch on the page; each points along the flow in the drawn
-    coordinates (range in km, depth in m drawn downward, so a flow down the
+    The arrows are thinned to at most 25 along each axis and one per 0.3
+    inch of the panel, evenly spaced in sample order as the receiver markers
+    are (evenly on the page on an evenly sampled axis) and inset so none is
+    cut by the frame, unless ``arrow_depth_decimation`` /
+    ``arrow_range_decimation`` set that axis; each points along the flow in
+    the drawn coordinates (range in km, depth in m drawn downward, so a
+    flow down the
     water column is drawn down and an arrow runs parallel to the
     streamlines and to a ray drawn on the same axes), and its length
     follows ``arrow_scale``, named with the size of the longest arrow in
@@ -746,6 +801,15 @@ def plot_intensity(iv, ax=None, *, style: str = 'arrows',
     dynamic_range_dB : float, optional
         The span (dB) of ``arrow_scale='dB'``. Default ``20.0``; refused at
         another value on any other scale.
+    arrow_depth_decimation, arrow_range_decimation : int, optional
+        An arrow on every n-th computed depth / range (``1``: every one),
+        on the samples themselves, from the first far enough from the edge
+        for its arrow to lie whole in the panel, as the receiver markers'
+        ``receiver_depth_decimation`` / ``receiver_range_decimation`` take
+        every n-th receiver. A decimation that leaves one sample on an axis
+        draws the sample nearest the panel's centre, its arrow sized to
+        fit. ``None`` (default) thins that axis
+        automatically, as above. Arrows only.
     background : {'level', 'tl', None}, optional
         What the flow is drawn over: the level of its magnitude in dB re
         1 pW/m² (default), the transmission loss of the pressure part of a
@@ -768,6 +832,8 @@ def plot_intensity(iv, ax=None, *, style: str = 'arrows',
     return _plot_intensity(iv, ax, who='plot_intensity', style=style,
                            arrow_scale=arrow_scale,
                            dynamic_range_dB=dynamic_range_dB,
+                           arrow_depth_decimation=arrow_depth_decimation,
+                           arrow_range_decimation=arrow_range_decimation,
                            background=background, env=env, title=title,
                            figsize=figsize)
 
@@ -776,6 +842,8 @@ def plot_intensity(iv, ax=None, *, style: str = 'arrows',
 def _plot_intensity(iv, ax=None, *, who: str, style: str = 'arrows',
                     arrow_scale: str = _DEFAULT_ARROW_SCALE,
                     dynamic_range_dB: float = _DEFAULT_DYNAMIC_RANGE_DB,
+                    arrow_depth_decimation: Optional[int] = None,
+                    arrow_range_decimation: Optional[int] = None,
                     background: Optional[str] = 'level',
                     env: Optional[Environment] = None,
                     title: Optional[str] = None,
@@ -787,6 +855,10 @@ def _plot_intensity(iv, ax=None, *, who: str, style: str = 'arrows',
     arrow_scale = canonical_choice(arrow_scale, _ARROW_SCALES, who,
                                    'arrow_scale')
     dynamic_range_dB = _checked_dynamic_range_dB(who, dynamic_range_dB)
+    depth_every = _checked_decimation(who, 'arrow_depth_decimation',
+                                      arrow_depth_decimation)
+    range_every = _checked_decimation(who, 'arrow_range_decimation',
+                                      arrow_range_decimation)
     if background is not None:
         background = canonical_choice(background, _BACKGROUNDS, who,
                                       'background')
@@ -795,7 +867,9 @@ def _plot_intensity(iv, ax=None, *, who: str, style: str = 'arrows',
         _refuse_unread(who, "style='streamlines'",
                        arrow_scale=(arrow_scale, _DEFAULT_ARROW_SCALE),
                        dynamic_range_dB=(dynamic_range_dB,
-                                         _DEFAULT_DYNAMIC_RANGE_DB))
+                                         _DEFAULT_DYNAMIC_RANGE_DB),
+                       arrow_depth_decimation=(depth_every, None),
+                       arrow_range_decimation=(range_every, None))
     elif arrow_scale != 'dB':
         _refuse_unread(who, f"arrow_scale={arrow_scale!r}",
                        dynamic_range_dB=(dynamic_range_dB,
@@ -850,7 +924,8 @@ def _plot_intensity(iv, ax=None, *, who: str, style: str = 'arrows',
     if style == 'streamlines':
         _draw_streamlines(ax, section, env)
         return fig, ax
-    i, j, *lattice = _arrow_cells(section, env, ax)
+    i, j, *lattice = _arrow_cells(section, env, ax, depth_every,
+                                  range_every)
     along_r, along_z = radial.data[i, j], vertical.data[i, j]
     size = _magnitude(along_r, along_z)
     peak = _largest(size)

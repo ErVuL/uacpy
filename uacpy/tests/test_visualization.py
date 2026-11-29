@@ -1056,6 +1056,177 @@ class TestPlotRays:
         plt.close(fig)
 
 
+#: A receiver grid denser than the automatic receiver lattice draws: 49
+#: depths 2 m apart and 40 ranges 100 m apart.
+_DENSE_DEPTHS = np.linspace(2.0, 98.0, 49)
+_DENSE_RANGES = np.linspace(100.0, 4000.0, 40)
+
+
+def _flat_env():
+    return uacpy.Environment(name='flat', bathymetry=100.0, ssp=1500.0)
+
+
+def _dense_receiver():
+    return uacpy.Receiver(depths=_DENSE_DEPTHS, ranges=_DENSE_RANGES)
+
+
+def _dense_field():
+    from uacpy.analytic import free_field
+    return free_field(uacpy.Source(depths=50.0, frequencies=100.0),
+                      _dense_receiver(), sound_speed=1500.0)
+
+
+def _dense_map(kind, unit, data):
+    return Field(data=data.reshape(_DENSE_DEPTHS.size, _DENSE_RANGES.size),
+                 coords={'depth': _DENSE_DEPTHS, 'range': _DENSE_RANGES},
+                 kind=kind, unit=unit, model='test')
+
+
+def _dense_rays():
+    return Rays(rays=[{'r': np.linspace(0.0, 4000.0, 20),
+                       'z': np.linspace(10.0, 60.0, 20),
+                       'launch_angle_deg': 0.0, 'n_top_bounces': 0,
+                       'n_bot_bounces': 0}],
+                receiver_depths=_DENSE_DEPTHS, receiver_ranges=_DENSE_RANGES,
+                source_depths=np.array([50.0]), model='Bellhop')
+
+
+def _overview_env_panel(**kw):
+    from uacpy.data import BathyGrid
+    grid = BathyGrid(lats=np.linspace(36, 44, 8),
+                     lons=np.linspace(0, 10, 10),
+                     depths=np.full((8, 10), 1000.0))
+    _, axes = plots.plot_overview(
+        _flat_env(), grid, map_kwargs=dict(basemap=False, relief=False), **kw)
+    return axes[2]
+
+
+#: Each plotter that draws the receiver lattice, called with its receivers
+#: and the keywords given, returning the panel they are drawn on.
+_RECEIVER_DRAWERS = {
+    'plot_field': lambda **kw: uacpy.plot.plot_field(
+        _dense_field(), env=_flat_env(), receiver=_dense_receiver(), **kw)[1],
+    'Field.plot': lambda **kw: _dense_field().plot(
+        env=_flat_env(), receiver=_dense_receiver(), **kw)[1],
+    'compare_models': lambda **kw: uacpy.plot.compare_models(
+        [_dense_field(), _dense_field()], env=_flat_env(),
+        receiver=_dense_receiver(), **kw)[1].ravel()[0],
+    'plot_signal_excess': lambda **kw: uacpy.plot.plot_signal_excess(
+        _dense_map('signal_excess', 'dB', np.linspace(
+            -20.0, 40.0, _DENSE_DEPTHS.size * _DENSE_RANGES.size)),
+        env=_flat_env(), receiver=_dense_receiver(), **kw)[1],
+    'plot_detection_probability':
+        lambda **kw: uacpy.plot.plot_detection_probability(
+            _dense_map('probability_of_detection', '1', np.linspace(
+                0.0, 1.0, _DENSE_DEPTHS.size * _DENSE_RANGES.size)),
+            env=_flat_env(), receiver=_dense_receiver(), **kw)[1],
+    'plot_environment': lambda **kw: uacpy.plot.plot_environment(
+        _flat_env(), receiver=_dense_receiver(), **kw)[1],
+    'Environment.plot': lambda **kw: _flat_env().plot(
+        receiver=_dense_receiver(), **kw)[1],
+    'plot_overview': lambda **kw: _overview_env_panel(
+        receiver=_dense_receiver(), **kw),
+    'plot_rays': lambda **kw: uacpy.plot.plot_rays(_dense_rays(), **kw)[1],
+}
+
+
+def _receiver_dots(ax):
+    """``(ranges km, depths m)`` of the receiver markers on ``ax``."""
+    from uacpy.visualization.plots._overlays import ZORDER_RECEIVERS
+    line = next(ln for ln in ax.lines if ln.get_zorder() == ZORDER_RECEIVERS)
+    return np.asarray(line.get_xdata()), np.asarray(line.get_ydata())
+
+
+class TestReceiverMarkerDecimation:
+    """``receiver_depth_decimation`` / ``receiver_range_decimation`` keep
+    every n-th receiver from the first, on every plotter that draws the
+    receiver lattice, by the rule the vector plotters' arrows take
+    (``arrow_depth_decimation`` / ``arrow_range_decimation``); unset, each
+    axis is thinned to what the panel holds, first and last receiver
+    included."""
+
+    @pytest.mark.parametrize('name', _RECEIVER_DRAWERS)
+    @pytest.mark.parametrize('depth_every, range_every', [(3, 4), (2, 5)])
+    def test_a_decimation_keeps_every_nth_receiver(self, name, depth_every,
+                                                   range_every):
+        ax = _RECEIVER_DRAWERS[name](receiver_depth_decimation=depth_every,
+                                     receiver_range_decimation=range_every)
+        x_km, y = _receiver_dots(ax)
+        np.testing.assert_allclose(np.unique(y), _DENSE_DEPTHS[::depth_every])
+        np.testing.assert_allclose(np.unique(x_km),
+                                   _DENSE_RANGES[::range_every] / 1e3)
+
+    @pytest.mark.parametrize('name', _RECEIVER_DRAWERS)
+    def test_an_axis_left_unset_keeps_the_automatic_lattice(self, name):
+        """An axis left unset is thinned by the automatic lattice while the
+        other takes its decimation."""
+        auto_x, auto_y = _receiver_dots(_RECEIVER_DRAWERS[name]())
+        x_km, y = _receiver_dots(
+            _RECEIVER_DRAWERS[name](receiver_depth_decimation=1))
+        np.testing.assert_allclose(np.unique(y), _DENSE_DEPTHS)
+        np.testing.assert_allclose(np.unique(x_km), np.unique(auto_x))
+        assert np.unique(auto_y).size < _DENSE_DEPTHS.size
+
+    @pytest.mark.parametrize('bad', [0, -1, 2.5, True, 'two', np.nan])
+    @pytest.mark.parametrize('keyword', ['receiver_depth_decimation',
+                                         'receiver_range_decimation'])
+    def test_a_decimation_is_a_whole_number_of_receivers(self, keyword, bad):
+        for name, draw in _RECEIVER_DRAWERS.items():
+            with pytest.raises(ConfigurationError) as excinfo:
+                draw(**{keyword: bad})
+            assert excinfo.value.code == 'count.not_whole', name
+            assert excinfo.value.parameter == keyword, name
+
+    @pytest.mark.parametrize('keyword', ['receiver_depth_decimation',
+                                         'receiver_range_decimation'])
+    def test_a_decimation_with_no_receiver_drawn_is_refused(self, keyword):
+        env = _flat_env()
+        cells = _DENSE_DEPTHS.size * _DENSE_RANGES.size
+        for draw in (
+                lambda: uacpy.plot.plot_field(_dense_field(), env=env,
+                                              **{keyword: 2}),
+                lambda: uacpy.plot.compare_models(
+                    [_dense_field(), _dense_field()], env=env,
+                    **{keyword: 2}),
+                lambda: uacpy.plot.plot_signal_excess(
+                    _dense_map('signal_excess', 'dB',
+                               np.linspace(-20.0, 40.0, cells)),
+                    **{keyword: 2}),
+                lambda: uacpy.plot.plot_detection_probability(
+                    _dense_map('probability_of_detection', '1',
+                               np.linspace(0.0, 1.0, cells)),
+                    **{keyword: 2}),
+                lambda: uacpy.plot.plot_environment(env, **{keyword: 2}),
+                lambda: _overview_env_panel(**{keyword: 2}),
+                lambda: uacpy.plot.plot_rays(_dense_rays(),
+                                             show_receivers=False,
+                                             **{keyword: 2})):
+            with pytest.raises(ConfigurationError) as excinfo:
+                draw()
+            assert excinfo.value.code == 'plot.keyword_unused'
+            assert excinfo.value.parameter == keyword
+            assert f'{keyword}=' in str(excinfo.value)
+
+    def test_a_line_cut_refuses_a_decimation_with_a_code(self):
+        """A field cut to one axis draws no receiver lattice; the decimation
+        is refused with the receiver it would thin, under the code every
+        unused plot keyword carries."""
+        with pytest.raises(ConfigurationError) as excinfo:
+            uacpy.plot.plot_field(_dense_field().at(depth=50.0),
+                                  receiver=_dense_receiver(),
+                                  receiver_depth_decimation=2)
+        assert excinfo.value.code == 'plot.keyword_unused'
+        assert excinfo.value.parameter in ('receiver',
+                                           'receiver_depth_decimation')
+
+    def test_the_ray_plot_names_its_own_switch(self):
+        with pytest.raises(ConfigurationError) as excinfo:
+            _dense_rays().plot(show_receivers=False,
+                               receiver_range_decimation=2)
+        assert excinfo.value.code == 'plot.keyword_unused'
+        assert 'show_receivers=True' in str(excinfo.value)
+
+
 class TestPlotArrivals:
     def test_stem_plot(self):
         arr = Arrivals(

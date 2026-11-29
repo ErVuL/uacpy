@@ -382,6 +382,9 @@ _REMEDIATION_PASS_THROUGH = {
     ('core/absorption.py', '_warn_if_band_absorption_frozen'):
         "one frozen-law warning for the band engines; each names its own "
         "remedy (sub-bands, per-frequency runs).",
+    ('visualization/plots/_inputs.py', '_refuse_receiver_decimation'):
+        "one unused-decimation refusal for every plotter that draws "
+        "receivers; the ray plot names its own switch (show_receivers=True).",
 }
 
 

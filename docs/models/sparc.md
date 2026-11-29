@@ -376,7 +376,8 @@ Every figure on this page comes from
 [`docs/figure_scripts/sparc.py`](../figure_scripts/sparc.py) — the code below
 is that code, so it cannot drift from what you see. All of it runs over the
 shared shallow-water channel with a rigid floor (the sand half-space SPARC
-refuses, replaced explicitly):
+refuses, replaced explicitly), with the pulse centred on 100 Hz rather than the
+channel's 200 Hz: SPARC's cost grows as the cube of the band it marches.
 
 ```python
 import numpy as np
@@ -389,7 +390,7 @@ env = uacpy.Environment(
     ssp=[(0.0, 1500.0), (30.0, 1495.0), (100.0, 1490.0)],
     bottom=uacpy.BoundaryProperties(acoustic_type='rigid'),
 )
-source = uacpy.Source(depths=25.0, frequencies=200.0)
+source = uacpy.Source(depths=25.0, frequencies=100.0)
 ```
 
 `output_duration=` pins the record in every snippet below. The automatic window is 3 × (the
@@ -428,7 +429,7 @@ point = uacpy.Receiver(depths=50.0, ranges=np.array([800.0]))
 p = SPARC(n_time_samples=2048).run(env, source, point, output_duration=0.8)
 trace = p.at(depth=50.0, range=800.0)
 
-received = trace.to_transfer_function(band=(0.0, 700.0))  # the received spectrum, Pa·s
+received = trace.to_transfer_function(band=(0.0, 350.0))  # the received spectrum, Pa·s
 ...  # received.plot(value='magnitude'), beside the trace
 ```
 
@@ -437,15 +438,16 @@ received = trace.to_transfer_function(band=(0.0, 700.0))  # the received spectru
 The pulse lands at ~0.53 s, which is 800 m at 1500 m/s, and rings for the rest
 of the window off the rigid seabed. The dashed lines are the band the run
 marched, read from its run settings: for the canned `'P'` pulse on
-`f = 200 Hz`, the spectral support `[0, 3f]` that `tslib/cans.f90` states for
-that shape, 0–600 Hz. Note what they do and do not mean: they set the
+`f = 100 Hz`, the spectral support `[0, 3f]` that `tslib/cans.f90` states for
+that shape, 0–300 Hz. Note what they do and do not mean: they set the
 **wavenumbers** SPARC marches, and towards `freq_max` the received spectrum
-duly falls by three orders of magnitude — but they are not a band-pass on the
-output: past 600 Hz the spectrum climbs back to about 10⁻⁷. With the default
+duly falls by about two orders of magnitude — but they are not a band-pass on
+the output: past 300 Hz the spectrum falls no further, holding a floor of a few
+10⁻⁷. With the default
 `'…B'` filter each wavenumber carries its own pass band,
 `[k·c_low/2π, k·c_high/2π]` (`sparc.f90:392,398`); with the unbounded default
 `c_high` the upper cut sits far above the band, and the lower cut sweeps
-0–600 Hz across the marched `k`. Read levels from inside the band, not from
+0–300 Hz across the marched `k`. Read levels from inside the band, not from
 its skirts.
 
 `to_transfer_function()` is the quick look. For anything more — spectrogram, envelope,
@@ -540,14 +542,14 @@ for ax, n_time_samples in zip(axes, (128, 2048)):
 
 The output window is `[0, time_max]` inclusive of both ends, so the sample rate is
 `(n_time_samples − 1) / time_max` — 181 Hz on the top panel, against a pulse band
-reaching 600 Hz. (`n_time_samples / time_max` overstates it by `n/(n−1)`.) The top trace
+reaching 300 Hz. (`n_time_samples / time_max` overstates it by `n/(n−1)`.) The top trace
 is not obviously broken; it is smooth, plausible, and wrong, which is exactly
 why uacpy warns:
 
 ```
 NumericsWarning: SPARC TIME_SERIES: the output grid samples at 181.4 Hz
-(Nyquist 90.7 Hz) over a 0.70 s window, below the 600 Hz source band — p(t)
-will alias. Set n_time_samples>=3362 (more than eight samples per period at
+(Nyquist 90.7 Hz) over a 0.70 s window, below the 300 Hz source band — p(t)
+will alias. Set n_time_samples>=1682 (more than eight samples per period at
 freq_max, Jensen et al. Sect. 8.2.1.3; the count an unset n_time_samples
 takes), lower freq_max, or shorten the window via run(output_duration=) /
 receiver.ranges.max().
@@ -583,9 +585,10 @@ truncation. A run whose trace is still within 20 dB of its peak over the last
 window (`run(output_duration=)` or the automatic estimate from the inputs,
 which does not bound a waveguide's slow modal tail). It is not a small effect
 here — the same receiver read from a 0.8 s
-window and from a 2.4 s one differs by a median 5.7 dB across 100–400 Hz. Nor
-can you wait it out: the rigid seabed reflects everything, so the coda at
-2.4 s is as strong as at 0.8 s. Take arrival structure and relative shape from
+window and from a 2.4 s one differs by a median 2.9 dB across 50–200 Hz. Nor
+can you wait it out: the rigid seabed reflects everything, so the coda over
+the last 0.2 s of the 2.4 s record is still within 13 dB of the one over the
+last 0.2 s of the 0.8 s record. Take arrival structure and relative shape from
 these traces, and treat spectral level as a function of the window you chose.
 
 **`march_start` is not the start of the output.** It is where the time march

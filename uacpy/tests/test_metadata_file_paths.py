@@ -28,7 +28,9 @@ from uacpy.tests.conftest import make_pekeris
 def _basic_setup():
     # These tests assert metadata keys / output file paths, not numerics or
     # shapes, so a small grid + modest frequency keeps the slow models
-    # (SPARC ~f**3, OASP spectral ~RMax) cheap without affecting coverage.
+    # (OASP spectral ~RMax) cheap without affecting coverage; SPARC, at
+    # about f**3 * r**2, takes a lighter source and ranges
+    # (_sparc_source, _sparc_ranges).
     env = uacpy.Environment(name='t', bathymetry=100.0, ssp=1500.0)
     src = uacpy.Source(depths=50.0, frequencies=50.0)
     rcv = uacpy.Receiver(
@@ -158,9 +160,12 @@ def test_kraken_shd_paths_absent_when_cleanup_true():
 
 
 # ----------------------------------------------------------------------
-# SPARC (time-domain PE) — slow because each receiver depth spawns a
-# binary call. SPARC refuses a half-space bottom, so these runs take a
-# rigid one.
+# SPARC (time-domain FFP). Its march costs about f**3 * r**2: the source
+# frequency sets the band, the mesh and the time step, and the farthest
+# range sets the record length and the wavenumber count (sparc.f90 prints
+# the product as "Estimated fl. pt. ops"). These tests read metadata keys
+# and file paths, so a 25 Hz source and ranges to 600 m are enough. SPARC
+# refuses a half-space bottom, so these runs take a rigid one.
 # ----------------------------------------------------------------------
 
 def _sparc_env():
@@ -170,13 +175,20 @@ def _sparc_env():
     )
 
 
+def _sparc_source():
+    return uacpy.Source(depths=50.0, frequencies=25.0)
+
+
+def _sparc_ranges():
+    return np.linspace(200.0, 600.0, 3)
+
+
 @pytest.mark.slow
 @pytest.mark.requires_binary
 def test_sparc_paths_present_when_cleanup_false(tmp_path):
     env = _sparc_env()
-    src = uacpy.Source(depths=50.0, frequencies=100.0)
-    rcv = uacpy.Receiver(depths=np.array([50.0]),
-                         ranges=np.linspace(500, 1500, 3))
+    src = _sparc_source()
+    rcv = uacpy.Receiver(depths=np.array([50.0]), ranges=_sparc_ranges())
     sp = SPARC(verbose=False, work_dir=tmp_path)
     field = sp.run(env, src, rcv)
     # output_mode='R' (the default) writes the received time series to the
@@ -194,9 +206,8 @@ def test_sparc_paths_present_when_cleanup_false(tmp_path):
 @pytest.mark.requires_binary
 def test_sparc_paths_absent_when_cleanup_true():
     env = _sparc_env()
-    src = uacpy.Source(depths=50.0, frequencies=100.0)
-    rcv = uacpy.Receiver(depths=np.array([50.0]),
-                         ranges=np.linspace(500, 1500, 3))
+    src = _sparc_source()
+    rcv = uacpy.Receiver(depths=np.array([50.0]), ranges=_sparc_ranges())
     sp = SPARC(verbose=False)
     field = sp.run(env, src, rcv)
     for key in ('rts_file', 'grn_file', 'prt_file'):
@@ -469,7 +480,10 @@ def test_metadata_keys_are_all_documented(
         env = _elastic_env()
     if name == 'SPARC':
         # SPARC refuses a half-space bottom; its deck takes vacuum / rigid.
-        env = _sparc_env()
+        # Its run is sized like the path tests' (_sparc_source,
+        # _sparc_ranges), on the same three receiver depths.
+        env, src = _sparc_env(), _sparc_source()
+        rcv = uacpy.Receiver(depths=rcv.depths, ranges=_sparc_ranges())
     if name == 'OASSP':
         # OASSP scatters off a rough interface; a smooth seabed leaves it
         # nothing to scatter from, and the source has to sit in the

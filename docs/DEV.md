@@ -51,7 +51,7 @@ uacpy/
 │                            doc checkers (check_links.py, check_structure.py),
 │                            generate_tables.py, generate_model_figures.py,
 │                            this file
-├── conftest.py              The `--style-gates` switch of the test suite (§8)
+├── conftest.py              The `--style-gates` switch and BLAS thread count of the test suite (§8)
 ├── install.sh               Native-binary build script (Fortran/C/CUDA)
 ├── pyproject.toml           Package + pytest config (default `-n logical`)
 ├── DOCUMENTATION.md         Public API reference
@@ -1536,6 +1536,15 @@ Markers (registered in `pyproject.toml`):
   carry). Deselected unless `--style-gates` is given; a run that deselected
   some says how many. The switch is the repository-root `conftest.py`, so
   the flag is known whatever path the command names.
+
+**BLAS threads.** The repository-root `conftest.py` also sets
+`OPENBLAS_NUM_THREADS=1` (an exported value is kept) before the xdist workers
+start, so the workers and the example and figure subprocesses inherit it.
+OpenBLAS's default is one thread per CPU in every process; when the cores
+are taken, small linear solves ran over a hundred times slower with it. The
+value changes only the last bits of a large matrix product
+([reproducibility](guide/reproducibility.md)). A `-n 0` run's own process
+has loaded NumPy before the conftest, so export the variable there.
 
 **Contract and style.** The unmarked tests are the contract: behaviour,
 public API, layering, packaging, docs that agree with the code. They gate a

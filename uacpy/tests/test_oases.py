@@ -2928,7 +2928,12 @@ class TestTheOasesWaterColumnStartsAtTheSurface:
             'OASN': lambda: uacpy.OASN(),
             'OASS': lambda: uacpy.OASS(correlation_length=10.0,
                                        rms_roughness=0.5),
-            'OASSP': lambda: uacpy.OASSP(correlation_length=5.0),
+            # OASSP's default band is 0-250 Hz on 4096 samples (about 2000
+            # frequencies, each a wavenumber integral); 86 frequencies
+            # around the 100 Hz source write the same layer block.
+            'OASSP': lambda: uacpy.OASSP(correlation_length=5.0,
+                                         n_time_samples=256,
+                                         freq_min=50.0, freq_max=150.0),
         }
         env = self._env(*self.PROFILES['ten_metres_down'])
         src = uacpy.Source(depths=50.0, frequencies=100.0)

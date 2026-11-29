@@ -113,7 +113,8 @@ def _fill_margins(ax):
 
 
 def _draw_geometry(ax, source=None, receiver=None, *, source_range=0.0,
-                   max_markersize=8, source_markersize_bonus=0, env=None):
+                   max_markersize=8, source_markersize_bonus=0, env=None,
+                   receiver_depth_every=None, receiver_range_every=None):
     """Draw the source and receiver markers on a (depth, range) cross-section.
 
     Shared by the environment, ray and field plotters so the geometry reads
@@ -121,13 +122,16 @@ def _draw_geometry(ax, source=None, receiver=None, *, source_range=0.0,
     object exposing ``depths``) or a bare array of source depths;
     ``source_range`` is where the source sits — 0 by the package convention
     that range is measured from it. ``receiver`` is decimated by
-    :func:`_draw_receiver_grid`, which leaves out the receivers ``env``'s
-    seafloor puts inside the seabed."""
+    :func:`_draw_receiver_grid`, every ``receiver_depth_every``-th /
+    ``receiver_range_every``-th receiver when given, and leaves out the
+    receivers ``env``'s seafloor puts inside the seabed."""
     # Every marker that may sit on a spine, as (x, half width in data units).
     needs = []
     if receiver is not None and getattr(receiver, 'depths', None) is not None:
         rr_km = _draw_receiver_grid(ax, receiver.ranges, receiver.depths,
-                                    max_markersize=max_markersize, env=env)
+                                    max_markersize=max_markersize, env=env,
+                                    depth_every=receiver_depth_every,
+                                    range_every=receiver_range_every)
         needs.append((float(rr_km.max()), _marker_half_width_in_data(
             ax, min(RECEIVER_MARKER_STYLE.get('markersize', 8), max_markersize))))
     source_depths = getattr(source, 'depths', source)
@@ -182,9 +186,24 @@ def _lattice_indices(n, cap):
     return np.unique(np.round(np.linspace(0, n - 1, k)).astype(int))
 
 
+def _lattice(n, cap, every=None):
+    """The indices into ``n`` samples a lattice of markers is drawn on:
+    every ``every``-th sample from the first when the caller decimates
+    (``1``: every one), else :func:`_lattice_indices` at ``cap``. The one
+    rule the receiver dots and the vector plotters' arrows share."""
+    if every is None:
+        return _lattice_indices(n, cap)
+    return np.arange(0, n, every)
+
+
 def _draw_receiver_grid(ax, ranges, depths, *, max_markersize,
-                        zorder=ZORDER_RECEIVERS, env=None):
+                        zorder=ZORDER_RECEIVERS, env=None, depth_every=None,
+                        range_every=None):
     """Draw the decimated receiver lattice; return the full range axis in km.
+
+    Each axis is thinned by :func:`_lattice`: every ``depth_every``-th /
+    ``range_every``-th receiver from the first when given, else as many as
+    the panel holds (:func:`_receiver_dot_caps`), first and last included.
 
     With ``env``, a lattice point deeper than the seafloor at its range is
     left out: it sits in the seabed, where most engines return no field, and a
@@ -196,8 +215,8 @@ def _draw_receiver_grid(ax, ranges, depths, *, max_markersize,
     style = dict(RECEIVER_MARKER_STYLE)
     style['markersize'] = min(style.get('markersize', 8), max_markersize)
     max_r, max_d = _receiver_dot_caps(ax, style['markersize'])
-    RR, RD = np.meshgrid(rr_km[_lattice_indices(rr_km.size, max_r)],
-                         rd[_lattice_indices(rd.size, max_d)])
+    RR, RD = np.meshgrid(rr_km[_lattice(rr_km.size, max_r, range_every)],
+                         rd[_lattice(rd.size, max_d, depth_every)])
     RR, RD = RR.ravel(), RD.ravel()
     if env is not None:
         bathymetry = env.bathymetry

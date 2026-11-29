@@ -28,6 +28,8 @@ from uacpy.visualization.plots._figure import (_axes_colorbar,
                                                _plot_warn, _title_or,
                                                typed_plot_error)
 from uacpy.visualization.plots._grids import _cell_edges, _log_cell_edges
+from uacpy.visualization.plots._inputs import (_checked_decimation,
+                                               _refuse_receiver_decimation)
 from uacpy.visualization.plots._overlays import (_draw_altimetry,
                                                  _draw_geometry, _draw_sea_ice,
                                                  _draw_surface_boundary,
@@ -348,6 +350,8 @@ def plot_environment(
     *,
     source=None,
     receiver=None,
+    receiver_depth_decimation: Optional[int] = None,
+    receiver_range_decimation: Optional[int] = None,
     show_bottom_colorbar: bool = True,
     show_data_credit=True,
     sea_ice=None,
@@ -415,6 +419,12 @@ def plot_environment(
         The environment to draw.
     source, receiver : Source / Receiver, optional
         Draw the run geometry.
+    receiver_depth_decimation, receiver_range_decimation : int, optional
+        A marker on every n-th receiver depth / range from the first
+        (``1``: every one), the rule the vector plotters'
+        ``arrow_depth_decimation`` / ``arrow_range_decimation`` take.
+        ``None`` (default) thins that axis to what the panel holds, first
+        and last receiver included. Refused without ``receiver``.
     ax : matplotlib.axes.Axes, optional
         Existing axes (see above); a new figure is made when omitted.
     show_bottom_colorbar : bool, optional
@@ -437,6 +447,15 @@ def plot_environment(
         raise ConfigurationError(
             f"plot_environment: expected an Environment, got "
             f"{type(env).__name__}.")
+    depth_every = _checked_decimation('plot_environment', 'receiver_depth_decimation',
+                                      receiver_depth_decimation)
+    range_every = _checked_decimation('plot_environment', 'receiver_range_decimation',
+                                      receiver_range_decimation)
+    if receiver is None:
+        _refuse_receiver_decimation(
+            'plot_environment', "no receiver= was given",
+            receiver_depth_decimation=depth_every,
+            receiver_range_decimation=range_every)
     fig, ax_bathy = fig_ax(ax, figsize)
 
     ssp = env.ssp
@@ -656,7 +675,9 @@ def plot_environment(
     # a contradiction in a package where range is measured from the source.
     ax_bathy.set_xlim(*x_range)
     _draw_geometry(ax_bathy, source, receiver, max_markersize=5,
-                   source_range=source_marker_range, env=env)
+                   source_range=source_marker_range, env=env,
+                   receiver_depth_every=depth_every,
+                   receiver_range_every=range_every)
     # Tight ylim — surface to a small margin past the deepest seafloor, but
     # never above what the bottom branch actually painted. Every branch
     # returns ``z_max_layer``, the floor of its own rendering (layer stack +

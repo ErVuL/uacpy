@@ -251,6 +251,91 @@ def test_arrows_are_decimated_to_a_legible_grid():
     assert 10 <= np.unique(y).size <= 25
 
 
+def _steps(values):
+    """The distinct steps between the sorted distinct ``values``."""
+    return np.unique(np.round(np.diff(np.unique(values)), 9))
+
+
+@pytest.mark.parametrize('draw', [
+    lambda vf, **kw: uacpy.plot.plot_vector_field(vf, **kw)[1][0],
+    lambda vf, **kw: uacpy.plot.plot_intensity(vf.intensity(), **kw)[1],
+    lambda vf, **kw: vf.plot(**kw)[1][0],
+    lambda vf, **kw: vf.intensity().plot(**kw)[1]],
+    ids=['plot_vector_field', 'plot_intensity', 'velocity.plot',
+         'intensity.plot'])
+@pytest.mark.parametrize('depth_every, range_every', [(2, 3), (3, 2)])
+def test_arrow_decimation_keeps_every_nth_computed_point(draw, depth_every,
+                                                         range_every):
+    """``arrow_depth_decimation=n`` / ``arrow_range_decimation=m`` draw an
+    arrow on every n-th computed depth and every m-th computed range: on
+    the samples themselves, evenly spaced, whatever the panel's size."""
+    vf = _velocity(depths=np.linspace(2.0, 98.0, 49),
+                   ranges=np.linspace(10.0, 400.0, 40))
+    ax = draw(vf, arrow_depth_decimation=depth_every,
+              arrow_range_decimation=range_every)
+    x, y, _, _ = _arrows(ax)
+    np.testing.assert_allclose(_steps(y), [2.0 * depth_every])
+    np.testing.assert_allclose(_steps(x * 1e3), [10.0 * range_every])
+    assert set(np.round(y, 9)) <= set(np.round(vf.coords['depth'], 9))
+    assert (set(np.round(x * 1e3, 6))
+            <= set(np.round(vf.coords['range'], 6)))
+
+
+def test_a_decimation_of_one_draws_every_computed_point():
+    """The automatic lattice holds at most 25 arrows an axis; a decimation
+    of 1 overrides it and draws every sample of that axis."""
+    vf = _velocity(depths=np.linspace(2.0, 98.0, 49),
+                   ranges=np.linspace(10.0, 400.0, 40))
+    fig, ax = uacpy.plot.plot_intensity(vf.intensity(),
+                                        arrow_depth_decimation=1)
+    _, y, _, _ = _arrows(ax)
+    np.testing.assert_allclose(np.unique(y), vf.coords['depth'])
+
+
+def test_an_axis_left_undecimated_keeps_the_automatic_lattice():
+    vf = _velocity(depths=np.linspace(2.0, 98.0, 49),
+                   ranges=np.linspace(10.0, 400.0, 80))
+    fig, ax = uacpy.plot.plot_intensity(vf.intensity())
+    auto_x, auto_y, _, _ = _arrows(ax)
+    fig, ax = uacpy.plot.plot_intensity(vf.intensity(),
+                                        arrow_depth_decimation=3)
+    x, y, _, _ = _arrows(ax)
+    np.testing.assert_array_equal(np.unique(x), np.unique(auto_x))
+    np.testing.assert_allclose(_steps(y), [6.0])
+    assert not np.array_equal(np.unique(y), np.unique(auto_y))
+
+
+@pytest.mark.parametrize('bad', [0, -2, 1.5, True, 'two', np.nan])
+@pytest.mark.parametrize('name', ['arrow_depth_decimation',
+                                  'arrow_range_decimation'])
+def test_a_decimation_is_a_whole_number_of_samples(name, bad):
+    for draw in (lambda: uacpy.plot.plot_vector_field(_velocity(),
+                                                      **{name: bad}),
+                 lambda: uacpy.plot.plot_intensity(_velocity().intensity(),
+                                                   **{name: bad})):
+        with pytest.raises(ConfigurationError) as excinfo:
+            draw()
+        assert excinfo.value.code == 'count.not_whole'
+        assert excinfo.value.parameter == name
+
+
+@pytest.mark.parametrize('name', ['arrow_depth_decimation',
+                                  'arrow_range_decimation'])
+def test_a_decimation_is_refused_where_no_arrow_is_drawn(name):
+    for draw in (lambda: uacpy.plot.plot_vector_field(
+                     _velocity(), style='levels', **{name: 2}),
+                 lambda: uacpy.plot.plot_vector_field(
+                     _velocity().intensity(), **{name: 2}),
+                 lambda: uacpy.plot.plot_intensity(
+                     _velocity().intensity(), style='streamlines',
+                     **{name: 2})):
+        with pytest.raises(ConfigurationError) as excinfo:
+            draw()
+        assert excinfo.value.code == 'plot.keyword_unused'
+        assert excinfo.value.parameter == name
+        assert f'Drop {name}= (the arrows read it).' in str(excinfo.value)
+
+
 def test_intensity_arrows_and_streamlines_draw_over_a_level_map():
     """The mean intensity of a point source flows away from it, down below
     it and up above it; the streamlines are its rays, straight lines from
@@ -386,6 +471,54 @@ def test_every_arrow_lies_whole_inside_its_panel():
                                                 background=background)
             assert _arrows_inside(fig, ax)
             plt.close(fig)
+    # A decimated lattice is inset as the automatic one is.
+    for depth_every, range_every in ((1, 1), (2, 2), (3, 5), (8, 13)):
+        decimation = dict(arrow_depth_decimation=depth_every,
+                          arrow_range_decimation=range_every)
+        fig, axes = uacpy.plot.plot_vector_field(
+            vf, style='arrows', phase_deg=(0, 90), **decimation)
+        assert all(_arrows_inside(fig, ax) for ax in axes), decimation
+        plt.close(fig)
+        fig, ax = uacpy.plot.plot_intensity(vf.intensity(), **decimation)
+        assert _arrows_inside(fig, ax), decimation
+        plt.close(fig)
+    # On an unevenly sampled axis the inset is measured in its own units,
+    # and a decimation longer than the axis leaves one arrow, sized to fit.
+    uneven = _velocity(depths=np.linspace(48.0, 52.0, 5),
+                       ranges=np.geomspace(10.0, 4000.0, 60))
+    for vector, decimation in ((uneven, {}), (vf, dict(
+            arrow_depth_decimation=60, arrow_range_decimation=100))):
+        fig, ax = uacpy.plot.plot_intensity(vector.intensity(), **decimation)
+        assert _arrows_inside(fig, ax), decimation
+        plt.close(fig)
+        fig, axes = uacpy.plot.plot_vector_field(vector, style='arrows',
+                                                 **decimation)
+        assert all(_arrows_inside(fig, a) for a in axes), decimation
+        plt.close(fig)
+
+
+def test_a_sample_with_just_enough_room_keeps_the_lattice_even():
+    """A sample whose room from the panel's edge equals what its arrow
+    needs is far enough in, whatever the rounding: 81 ranges 7.45 m apart
+    against a cap of 10 take every 8th sample, from the 5th to the 77th."""
+    from uacpy.visualization.plots.vectors import _arrow_lattice
+    ranges = np.arange(300.0, 2100.0, 1490.0 / 50.0 / 4.0)
+    ranges = ranges[ranges <= 900.0]
+    assert ranges.size == 81
+    np.testing.assert_array_equal(_arrow_lattice(ranges, 10, None),
+                                  np.arange(4, 77, 8))
+
+
+def test_a_decimation_longer_than_the_axis_draws_its_middle_sample():
+    vf = _velocity(depths=np.linspace(2.0, 98.0, 49),
+                   ranges=np.linspace(10.0, 400.0, 80))
+    fig, ax = uacpy.plot.plot_intensity(vf.intensity(),
+                                        arrow_depth_decimation=60,
+                                        arrow_range_decimation=100)
+    x, y, _, _ = _arrows(ax)
+    assert np.unique(y).tolist() == [50.0]
+    assert np.unique(x).size == 1
+    assert abs(float(np.unique(x)[0]) * 1e3 - 205.0) <= 5.0
 
 
 def test_the_default_figure_grows_with_the_phase_panels():

@@ -43,6 +43,11 @@ pytestmark = pytest.mark.requires_binary
 
 WATER_DEPTH = 100.0
 FREQ = 100.0
+# SPARC's march costs about f**3 * r**2 (the band, mesh and time step all
+# follow the source frequency), and what this file asks of its field (NaN
+# below the seafloor, the identity stamp, the time-domain tags) does not
+# depend on the frequency.
+SPARC_FREQ = 25.0
 DEPTHS = np.array([50.0, 110.0])       # in-water, below-seafloor
 RANGES = np.array([0.0, 500.0, 1000.0])
 I_WATER, I_SUBFLOOR = 0, 1             # rows of DEPTHS
@@ -94,16 +99,16 @@ def ram_field():
 
 @pytest.fixture(scope='module')
 def sparc_field():
-    # SPARC's only mode is TIME_SERIES (it synthesises p(t) directly);
-    # n_time_samples kept small so its per-depth subprocess march stays in seconds.
-    # SPARC refuses a half-space bottom, so it marches the same water over a
-    # rigid floor, chosen explicitly.
+    # SPARC's only mode is TIME_SERIES (it synthesises p(t) directly), run
+    # at SPARC_FREQ. SPARC refuses a half-space bottom, so it marches the
+    # same water over a rigid floor, chosen explicitly.
     env = _pekeris()
     rigid = Environment(name='conventions-rigid-floor', bathymetry=env.depth,
                         ssp=env.ssp,
                         bottom=BoundaryProperties(acoustic_type='rigid'))
     return _run_quietly(lambda: SPARC(verbose=False, n_time_samples=256).run(
-        rigid, _source(), _receiver(), run_mode=RunMode.TIME_SERIES))
+        rigid, Source(depths=50.0, frequencies=SPARC_FREQ), _receiver(),
+        run_mode=RunMode.TIME_SERIES))
 
 
 @pytest.fixture(scope='module')
@@ -390,10 +395,11 @@ def test_result_identity_stamp(engine, request):
     }[engine]
     assert field.model == expected_model
     assert isinstance(field.backend, str) and field.backend
+    expected_freq = SPARC_FREQ if engine == 'sparc_field' else FREQ
     freqs = np.atleast_1d(np.asarray(field.frequencies, dtype=float))
     assert freqs.shape == (1,)
-    assert freqs[0] == FREQ
-    assert field.f0 == FREQ
+    assert freqs[0] == expected_freq
+    assert field.f0 == expected_freq
 
 
 def test_concrete_backend_names(kraken_field, scooter_field, ram_field,

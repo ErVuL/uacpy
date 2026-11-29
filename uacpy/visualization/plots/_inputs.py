@@ -1,10 +1,13 @@
 """What a plotter is handed: a result carrier or its arrays, never both;
-non-empty input; a dynamic range in dB."""
+non-empty input; a dynamic range in dB; a marker lattice's decimation."""
 
 from __future__ import annotations
 
+from typing import Optional
+
 import numpy as np
 
+from uacpy.core._validate import require_whole_count
 from uacpy.core.exceptions import ConfigurationError
 
 
@@ -154,6 +157,33 @@ def _checked_dynamic_range_dB(who: str, value) -> float:
             f"number of dB — how far below the 0 dB reference the axis "
             f"reaches.")
     return span
+
+
+def _checked_decimation(who: str, name: str, value) -> Optional[int]:
+    """A marker lattice's decimation (receiver dots, vector arrows):
+    ``None``, the automatic lattice, or a whole number of samples, at
+    least 1, one marker on every that many."""
+    if value is None:
+        return None
+    return require_whole_count(value, who, name, 'samples')
+
+
+def _refuse_receiver_decimation(who: str, why: str, *,
+                                remediation: str = "Pass the receivers with "
+                                                   "it, or leave it unset.",
+                                **given) -> None:
+    """Refuse each receiver decimation of ``given`` (``name=value``) that is
+    set: no receiver marker is drawn, for the reason ``why`` states, so it
+    would look as if it had an effect it cannot have. ``remediation`` says
+    how this caller draws its receivers."""
+    unused = [name for name, value in given.items() if value is not None]
+    if unused:
+        raise ConfigurationError(
+            f"{who}: {' and '.join(f'{name}=' for name in unused)} "
+            f"{'thins' if len(unused) == 1 else 'thin'} the receiver "
+            f"markers, and {why}.",
+            remediation=remediation,
+            code='plot.keyword_unused', parameter=unused[0])
 
 
 def _require_nonempty(who: str, **arrays) -> None:
