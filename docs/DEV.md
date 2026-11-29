@@ -833,8 +833,7 @@ These are the physics-agnostic primitives every model consumes:
   `uacpy.acoustics.sound_speed_mackenzie` and never name a sub-module. Two
   model modules import it, both for `reflection_coeff`
   (`models/pe_grid.py`, `models/ram/_domain.py`); it holds no model state, so
-  it is safe to use from notebooks. Some functions are arlpy-adapted; see
-  `third_party/arlpy/NOTICE`.
+  it is safe to use from notebooks.
 - `materials.py` — named-material presets for `BoundaryProperties`,
   keyed (case-insensitively) in the `MATERIALS` dict and looked up via
   `get_material(name)` / enumerated via `list_materials()`. Keys are
@@ -1764,8 +1763,6 @@ UACPY vendors:
   pin: `git -C uacpy/third_party/bellhopcuda fetch origin && git -C
   uacpy/third_party/bellhopcuda checkout <sha> && git add
   uacpy/third_party/bellhopcuda`.
-- `arlpy/` — partial vendor of arlpy.uwa (BSD-3-Clause). See
-  `third_party/arlpy/NOTICE` for the list of adapted functions.
 
 ### 9.1 Rules
 

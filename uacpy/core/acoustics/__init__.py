@@ -60,9 +60,6 @@ uses the seawater equations (:mod:`uacpy.data.sound_speed`,
 spectral estimators and their plotters share :func:`power_to_dB`. They are
 also public API for notebooks and examples (e.g.
 example_12_attenuation_models.py).
-
-Portions are adapted from arlpy; the per-module headers carry the attribution
-and uacpy/third_party/arlpy/NOTICE lists which function came from where.
 """
 
 from uacpy.core.acoustics.seawater import (

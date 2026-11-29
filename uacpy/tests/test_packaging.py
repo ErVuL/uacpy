@@ -157,14 +157,8 @@ def test_version_exists_and_matches_pyproject():
             == "uacpy._version.__version__")
 
 
-#: uacpy's own GPL text, then the BSD-3-Clause text and function list for the
-#: arlpy-adapted code in ``uacpy/core/acoustics/``. ``third_party/`` is not in
-#: the wheel, so ``license-files`` is what carries the notice into an install.
-_LICENCE_FILES = [
-    "LICENSE",
-    "uacpy/third_party/arlpy/LICENSE",
-    "uacpy/third_party/arlpy/NOTICE",
-]
+#: uacpy's own GPL text, which ``license-files`` carries into an install.
+_LICENCE_FILES = ["LICENSE"]
 
 
 def test_the_licence_is_declared_as_an_spdx_expression():
@@ -329,10 +323,8 @@ def test_a_built_wheel_carries_the_py_typed_marker(wheel_members):
 
 
 def test_a_built_wheel_carries_every_licence_file(wheel_members):
-    """The installed copy holds the arlpy BSD-3-Clause text and its function
-    list next to uacpy's own licence: the source headers in
-    ``uacpy/core/acoustics/`` point at them, and ``third_party/`` itself is
-    not part of the wheel."""
+    """The installed copy holds uacpy's licence text under
+    ``.dist-info/licenses/``, and nothing else there."""
     names, _ = wheel_members
     shipped = sorted(name.split(".dist-info/licenses/", 1)[1]
                      for name in names if ".dist-info/licenses/" in name)
@@ -361,10 +353,7 @@ def test_a_built_wheel_carries_nothing_from_a_gitignored_tree(wheel_members):
     """``uacpy/third_party`` is ~150 directories of vendored Fortran,
     ``uacpy/bin`` is machine-specific binaries, and both are gitignored: a
     member from either means discovery swept the checkout rather than the
-    package. The licence texts ``license-files`` copies out of
-    ``third_party/arlpy`` sit under ``.dist-info/licenses/``, outside the
-    importable tree, and ``test_a_built_wheel_carries_every_licence_file``
-    pins exactly those."""
+    package."""
     names, _ = wheel_members
     swept = sorted(n for n in names
                    if ".dist-info/" not in n

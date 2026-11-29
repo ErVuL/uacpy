@@ -11,21 +11,6 @@ equation: air's compressibility with water's density, so at intermediate void
 fractions the mixture carries sound slower than either pure phase), and
 :func:`bubble_surface_loss` the per-bounce loss a wind-driven layer adds to a
 surface reflection.
-
--------------------------------------------------------------------------------
-Portions of this file are adapted from arlpy (https://github.com/org-arl/arlpy)
-Copyright (c) 2016-2020, Acoustic Research Laboratory
-All rights reserved.
-
-Redistributed under the terms of the 3-clause BSD license.  The full
-license text, including the required disclaimer and no-endorsement clause,
-is reproduced in:
-
-    uacpy/third_party/arlpy/LICENSE
-
-See uacpy/third_party/arlpy/NOTICE for the list of arlpy-adapted functions
-in this file.
--------------------------------------------------------------------------------
 """
 
 import numpy as np
@@ -106,10 +91,12 @@ def bubble_resonance(
             f"kg/m³; the argument is g/cm³.",
             remediation=f"Pass water_density={water_density / 1000.0:g}.")
     rho_kg_m3 = water_density * 1000.0                    # g/cm³ → kg/m³
-    g = STANDARD_GRAVITY
-    p_air = p0 + rho_kg_m3 * g * depth
-    return (1 / (2 * np.pi * radius)
-            * np.sqrt(3 * gamma * p_air / rho_kg_m3))
+    # The gas at the bubble's hydrostatic pressure, stiffened adiabatically:
+    # ω0 = (1/a)·√(3γ p_A/ρ) (Ainslie, Principles of Sonar Performance
+    # Modelling, eq. 5.137).
+    pressure = p0 + rho_kg_m3 * STANDARD_GRAVITY * depth
+    omega = np.sqrt(3.0 * gamma * pressure / rho_kg_m3) / radius
+    return omega / (2.0 * np.pi)
 
 
 def bubble_surface_loss(
@@ -217,12 +204,13 @@ def bubble_surface_loss(
     # multiplier goes to its 0.0 limit; the division states that rather than
     # tripping a RuntimeWarning on the way there.
     with np.errstate(divide='ignore'):
-        if wind_ms >= 6:
-            a = 1.26e-3 / sin_theta * wind_ms**1.57 * f**0.85
-        else:
-            a = 1.26e-3 / sin_theta * 6**1.57 * f**0.85 * np.exp(1.2 * (wind_ms - 6))
-
-    return 10 ** (-a / 20.0)
+        # Eq. 28a at the wind speed, held at its 6 m/s value below the
+        # breaking-wave threshold and scaled there by eq. 28b (also Lurton,
+        # An Introduction to Underwater Acoustics, eq. 2.29).
+        sbl = 1.26e-3 * max(wind_ms, 6.0)**1.57 * f**0.85 / sin_theta
+    if wind_ms < 6.0:
+        sbl = sbl * np.exp(1.2 * (wind_ms - 6.0))
+    return 10.0 ** (-sbl / 20.0)
 
 
 def bubble_sound_speed(
@@ -244,13 +232,13 @@ def bubble_sound_speed(
         Speed of sound in water in m/s (default: ``DEFAULT_SOUND_SPEED``,
         the nominal 1500 m/s)
     gas_sound_speed : float, optional
-        Speed of sound in the gas in m/s. Default 340, uacpy guidance
-        (arlpy's value): with ``gas_density_ratio`` it sets the gas modulus
+        Speed of sound in the gas in m/s. Default 340, air's near 15 °C
+        (uacpy guidance): with ``gas_density_ratio`` it sets the gas modulus
         ``E_b = rho_w gas_sound_speed² / gas_density_ratio``, 1.19e5 Pa at
         the defaults and 1027 kg/m³ water (see Notes).
     gas_density_ratio : float, optional
         Ratio of the water's density to the gas's, ``rho_w / rho_gas``.
-        Default 1000, uacpy guidance (arlpy's value; surface air is about
+        Default 1000, a round ratio (uacpy guidance; surface air is about
         1027/1.2 ≈ 860).
 
     Returns
@@ -297,13 +285,12 @@ def bubble_sound_speed(
     if water_sound_speed is None:
         water_sound_speed = DEFAULT_SOUND_SPEED
 
-    # Splitting ``gas_density_ratio`` as m = sqrt(rho_w/rho_gas) puts the two
-    # averages on a common footing: ``numerator`` is (rho_w c_w²)/(rho_A c_A²)/m
-    # and ``denominator`` is m·rho_A/rho_w, so their product is exactly
-    # (c_w/c_A)² — the density ratio and the factor m both cancel, leaving one
-    # square root instead of two.
-    m = np.sqrt(gas_density_ratio)
-    numerator = (void_fraction * (water_sound_speed / gas_sound_speed) ** 2 * m
-                 + (1 - void_fraction) / m)
-    denominator = void_fraction / m + (1 - void_fraction) * m
-    return 1 / (1 / water_sound_speed * np.sqrt(numerator * denominator))
+    # Wood's equation with densities over the water's: the mixture's density
+    # is the volume average of the phases', and so is its compressibility
+    # 1/E, with E = ρc² for each phase; c = 1/√(ρ·(1/E)).
+    gas_density = 1.0 / gas_density_ratio
+    mixture_density = void_fraction * gas_density + (1.0 - void_fraction)
+    mixture_compressibility = (
+        void_fraction / (gas_density * gas_sound_speed**2)
+        + (1.0 - void_fraction) / water_sound_speed**2)
+    return 1.0 / np.sqrt(mixture_density * mixture_compressibility)

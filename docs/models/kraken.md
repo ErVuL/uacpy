@@ -1128,9 +1128,13 @@ cases, 20 of 23 with no false alarm in 47; on a five-profile track of sand
 over limestone, 10 of 11 lossy profiles with none in 9; on a sweep of six
 elastic seabeds at 25-200 Hz, 85 of 101 lossy runs with no alarm in 279
 clean ones, and of Pekeris and two fluid layers at 30-300 Hz, 15 of 16 with
-none in 60. It cannot see the loss of only the strongly damped root at the
-window edge (2966 m/s, 299 dB/km over limestone at 1200 and 2400 points,
-whose field stays within the 0.3 dB RMSE of OAST the cross-model scenario
+none in 60. Which meshes lose modes depends on the build: the Acoustics
+Toolbox Makefile compiles with `-march=native -ffast-math`, and a root search
+near a missed root changes with the CPU the binary targets and the compiler,
+so these counts are one build's (on another, limestone keeps all seven modes
+at 1990 points and loses one at 2000). It cannot see the loss of only the
+strongly damped root at the window edge (2966 m/s, 299 dB/km over limestone
+at 1200 and 2400 points on that build, whose field stays within the 0.3 dB RMSE of OAST the cross-model scenario
 allows). It costs 2-4 ms a solve, and a larger `.mod`: up to 2.5 times on a
 field run, 26 times on a 400 Hz `MODES` run at two receiver depths.
 kraken.exe isolates its roots with Sturm sequences (`kraken.f90:914`) and

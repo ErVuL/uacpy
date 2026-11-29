@@ -15,14 +15,7 @@ requires-python = ">=3.12"
 # SPDX ``license`` string is a hard InvalidConfigError, and the classifier is
 # itself deprecated.
 license = "GPL-3.0-or-later"
-license-files = [
-    "LICENSE",
-    # The BSD-3-Clause text and function list for the arlpy-adapted code in
-    # uacpy/core/acoustics/; third_party/ itself is not in the wheel, so these
-    # two files are what carry the notice into an installed copy.
-    "uacpy/third_party/arlpy/LICENSE",
-    "uacpy/third_party/arlpy/NOTICE",
-]
+license-files = ["LICENSE"]
 authors = [
     { name = "ErVuL", email = "ervul.github@gmail.com" },
 ]
@@ -171,10 +164,9 @@ namespaces = false
 uacpy = ["py.typed"]
 
 [tool.setuptools.exclude-package-data]
-# `license-files` above lists the two arlpy notices under third_party/, which
-# puts them in the build's file list, and include-package-data (on by default
-# for a pyproject build) would then also copy them into the importable tree
-# as uacpy/third_party/arlpy/*. They ship once, under .dist-info/licenses/.
+# Nothing under uacpy/third_party (vendored sources that install.sh builds)
+# is package data, whatever include-package-data (on by default for a
+# pyproject build) would otherwise pick up.
 uacpy = ["third_party/*", "third_party/**/*"]
 
 # No native binaries are bundled as package-data. Every model binary

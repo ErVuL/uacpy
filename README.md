@@ -650,15 +650,6 @@ profile (how `env.absorption` reaches them); every change is listed in
 
 Henrik Schmidt (Massachusetts Institute of Technology) --- https://acoustics.mit.edu/faculty/henrik/oases.html
 
-### arlpy
-
-Mandar Chitre (Acoustic Research Lab, National University of Singapore) --- https://github.com/org-arl/arlpy
-
-Utility functions adapted into `uacpy/core/acoustics/` keep arlpy's
-copyright header ("Copyright (c) 2016-2020, Acoustic Research Laboratory") and
-cite arlpy as the source.
-
-
 ## 📄 Licensing
 
 ### Third party code
@@ -675,7 +666,6 @@ when redistributing or modifying UACPY or its outputs.
 | mpiramS (Dushaw)           | `uacpy/third_party/mpiramS/`             | vendored Fortran sources, **modified** (see `MODIFICATIONS.md`) | Creative Commons Attribution 4.0 International   |
 | ramsurf (Calvo / Quiet Oceans) | `uacpy/third_party/ramsurf/`         | vendored Fortran sources, **modified** (see `MODIFICATIONS.md`) | BSD-3-Clause |
 | ramgeo (Collins, NRL)      | `uacpy/third_party/ramgeo/`              | vendored Fortran source, **modified** (see `MODIFICATIONS.md`) | Public domain (U.S. Government work, no explicit licence) |
-| arlpy utilities (Chitre)   | `uacpy/core/acoustics/`            | adapted (ported into UACPY sources, unmodified scientifically) | BSD-3-Clause                    |
 | OASES (Schmidt, MIT)       | `uacpy/third_party/oases/` (gitignored)  | **optional** download at install time, **not redistributed**| Academic license --- see Henrik Schmidt's terms  |
 
 

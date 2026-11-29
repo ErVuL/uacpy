@@ -9,9 +9,11 @@ counts of the mode shapes, which rise by one per mode (R1), and the roots in
 the window against the count under the window edge, estimated from the WKB
 phase index (R5, §2.5.2).
 
-The binary cases are the audit's: ten metres of sand over limestone or chalk
-under 100 m of water at 50 Hz, and the hard half-space (cp 3000 / cs 1400
-m/s) at 100 Hz, on meshes that lose modes and on meshes that keep them.
+On krakenc.exe the rules are two, since which meshes lose modes depends on
+the build: a solve that keeps the converged mode count raises no warning
+(ten metres of sand over limestone or chalk under 100 m of water at 50 Hz,
+the hard half-space, cp 3000 / cs 1400 m/s, at 100 Hz, and others), and a
+hole the test makes in the binary's own mode set is one warning naming it.
 """
 
 import math
@@ -367,49 +369,130 @@ def test_a_coupled_track_keeps_its_own_tabulation():
     assert adiabatic.check_depths.size > 0
 
 
-# ── the audit's meshes on krakenc.exe ────────────────────────────────────
+# ── krakenc.exe's own solves ─────────────────────────────────────────────
+
+#: Solves of krakenc.exe, each with its converged mode count: krakenc's own
+#: on 8000 and 16000 points, which agree, or kraken.exe's where a window
+#: floor above the water speed leaves that ladder unsettled (its Sturm
+#: sequences isolate every root, ``kraken.f90:914``). The meshes are among
+#: those the check was measured on (the :mod:`._mode_check` docstring). Which
+#: of them lose modes depends on the build: the AT Makefile compiles with
+#: ``-march=native -ffast-math``, and a root search near a missed root
+#: changes with the CPU the binary targets and with the compiler.
+_SOLVES = [
+    pytest.param(_sand_over('limestone'), 50.0, {'n_mesh': n}, 7,
+                 id=f'limestone-{n}') for n in (1500, 1990, 2000, 2300)
+] + [
+    pytest.param(_sand_over('chalk'), 50.0, {'n_mesh': n}, 6,
+                 id=f'chalk-{n}') for n in (1200, 2000)
+] + [
+    pytest.param(_hard_halfspace(), 100.0, {'n_mesh': n}, 12,
+                 id=f'hard-halfspace-{n}') for n in (200, 3000, 4000)
+] + [
+    pytest.param(_hard_halfspace(), 100.0, {}, 12, id='hard-halfspace-auto'),
+    # Default meshes whose fields agree with OAST to 0.002-0.1 dB (median)
+    # and whose count is ⌊P⌋ with a phase index under a half: one past ⌊P⌋
+    # would call each of them short.
+    pytest.param(_hard_halfspace(), 200.0, {}, 23, id='hard-halfspace-200Hz'),
+    pytest.param(_hard_halfspace(), 60.0, {}, 7, id='hard-halfspace-60Hz'),
+    pytest.param(_sand_over('chalk'), 40.0, {}, 4, id='chalk-40Hz'),
+    pytest.param(_sand_over('limestone'), 35.0, {}, 4, id='limestone-35Hz'),
+    pytest.param(_scholte(), 49.0, {'c_low': 1000.0}, 6,
+                 id='scholte-49Hz-c_low-1000'),
+    pytest.param(_scholte(), 50.0, {'c_low': 1000.0}, 6,
+                 id='scholte-50Hz-c_low-1000'),
+    pytest.param(make_pekeris(), 50.0, {}, 4, id='pekeris-50'),
+    pytest.param(make_pekeris(), 400.0, {}, 29, id='pekeris-400'),
+    pytest.param(_fluid_layers(), 50.0, {}, 8, id='fluid-layers-50'),
+    # Four modes on every mesh: Scooter's wavenumber spectrum holds no fifth
+    # peak but the branch point's, and the field is as close to OAST's as
+    # Scooter's; kraken.exe's fifth, at 2528.9 m/s, lies above the 2500 m/s
+    # half-space, where its real arithmetic solves a rigid floor
+    # (BCImpedanceMod.f90:83-88).
+    pytest.param(_fluid_layers(), 30.0, {}, 4, id='fluid-layers-30'),
+    pytest.param(make_pekeris(), 100.0, {'c_low': 1550.0}, 4,
+                 id='pekeris-c_low-1550'),
+    pytest.param(make_pekeris(), 100.0, {'c_low': 1510.0}, 6,
+                 id='pekeris-c_low-1510'),
+]
+
 
 @pytest.mark.requires_binary
-@pytest.mark.parametrize('env, frequency, knobs, named', [
-    pytest.param(_sand_over('limestone'), 50.0, {'n_mesh': 1990},
-                 'mode count (R5): it kept 5 roots', id='limestone-1990-b'),
-    pytest.param(_sand_over('limestone'), 50.0, {'n_mesh': 1500},
-                 'mode 2 (1553.1 m/s) has 1 zero in the column and mode 3 '
-                 '(1633.2 m/s) 3', id='limestone-1500-a'),
-    pytest.param(_sand_over('limestone'), 50.0, {'n_mesh': 2300},
-                 'mode count (R5): it kept 4 roots', id='limestone-2300-c'),
-    pytest.param(_sand_over('chalk'), 50.0, {'n_mesh': 1200},
-                 'mode count (R5): it kept 3 roots', id='chalk-1200-c'),
-    pytest.param(_hard_halfspace(), 100.0, {'n_mesh': 4000},
-                 'mode 7 (1721.5 m/s) has 6 zeros in the column and mode 8 '
-                 '(1815.7 m/s) 8', id='hard-halfspace-4000-a'),
-    pytest.param(_hard_halfspace(), 100.0, {'n_mesh': 200},
-                 'mode count (R5): it kept 11 roots',
-                 id='hard-halfspace-200-c'),
-    pytest.param(_scholte(), 49.0, {'c_low': 1000.0},
-                 'mode count (R5): it kept 4 roots',
-                 id='scholte-49Hz-default-mesh'),
-    pytest.param(make_pekeris(), 100.0, {'c_low': 1550.0},
-                 'mode 1 (1561.7 m/s) has 3 zeros in the column and mode 2 '
-                 '(1719.2 m/s) 6', id='pekeris-c_low-1550'),
-])
-def test_a_mesh_that_loses_modes_warns_once(env, frequency, knobs, named):
-    """The audit's lossy meshes, one of each failure type: a shape the
-    first mesh skipped (a), a root a later mesh skipped so that every shape
-    is paired with the wrong wavenumber (b), and every mesh stopping early
-    (c); a default mesh that loses the first modes (limestone under the
-    water at 49 Hz, 158.8 dB against OAST's 69.2 at a receiver); and a
-    window floor above the water speed, where kraken.exe keeps four modes
-    and krakenc two."""
-    _field, found = _lost_mode_warnings(lambda: Kraken(
+@pytest.mark.parametrize('env, frequency, knobs, converged', _SOLVES)
+def test_a_solve_that_keeps_the_converged_count_is_silent(
+        env, frequency, knobs, converged):
+    """No false alarm on the binary's own output: a solve that keeps the
+    converged count raises no lost-mode warning, and no solve raises more
+    than one. A solve short of that count is not read here; what the check
+    says of a hole is pinned below, on holes the tests make themselves."""
+    modes, found = _lost_mode_warnings(lambda: Kraken(
         verbose=False, backend='krakenc', **knobs).run(
-            env, _source(frequency), _RECEIVER))
+            env, _source(frequency), _RECEIVER, run_mode=RunMode.MODES))
+    assert len(found) <= 1
+    if modes.n_modes == converged:
+        assert found == [], str(found[0].message)
+
+
+def _with_a_hole(monkeypatch, modes, where=lambda block: True):
+    """Have the lost-mode check read the binary's mode sets with the modes
+    ``modes(block)`` (0-based) left out of each block ``where`` selects, and
+    return those blocks as the check reads them. Only the check reads these
+    blocks (:meth:`~uacpy.models.Kraken._check_lost_modes`): the run's result
+    is the binary's."""
+    parse = kraken_model_module.parse_mode_blocks
+    cut = []
+
+    def parse_with_a_hole(path, *, n_profiles):
+        for block in parse(path, n_profiles=n_profiles):
+            if where(block):
+                keep = np.setdiff1d(np.arange(block.k.size), modes(block))
+                block = block._replace(k=block.k[keep],
+                                       phi=block.phi[:, keep])
+                cut.append(block)
+            yield block
+
+    monkeypatch.setattr(kraken_model_module, 'parse_mode_blocks',
+                        parse_with_a_hole)
+    return cut
+
+
+def _speeds(block):
+    """The phase speeds (m/s) of ``block``'s modes, as the check names
+    them."""
+    return 2.0 * math.pi * block.frequency / np.real(block.k)
+
+
+@pytest.mark.requires_binary
+def test_a_shape_left_out_is_one_warning_naming_the_modes_either_side(
+        monkeypatch):
+    """Mode 3 of the Pekeris guide's four at 50 Hz left out: the modes
+    either side, now numbered 2 and 3, have 1 and 3 zeros (R1)."""
+    cut = _with_a_hole(monkeypatch, lambda block: [2])
+    _field, found = _lost_mode_warnings(lambda: Kraken(
+        verbose=False, backend='krakenc').run(
+            make_pekeris(), _source(50.0), _RECEIVER))
+    (block,) = cut
+    c = _speeds(block)
     assert len(found) == 1
     assert found[0].category is NumericsWarning
     message = str(found[0].message)
-    assert named in message
-    assert f'{frequency:g} Hz' in message
+    assert (f'at 50 Hz: zero count (R1): mode 2 ({c[1]:.1f} m/s) has 1 zero '
+            f'in the column and mode 3 ({c[2]:.1f} m/s) 3') in message
     assert 'Rerun with n_mesh=' in message
+
+
+@pytest.mark.requires_binary
+def test_a_tail_left_out_is_named_by_the_mode_count(monkeypatch):
+    """The last of the four left out: the zero counts still rise by one,
+    and three roots fall short of the count under the window edge (R5)."""
+    _with_a_hole(monkeypatch, lambda block: [block.k.size - 1])
+    _field, found = _lost_mode_warnings(lambda: Kraken(
+        verbose=False, backend='krakenc').run(
+            make_pekeris(), _source(50.0), _RECEIVER))
+    assert len(found) == 1
+    message = str(found[0].message)
+    assert 'at 50 Hz: mode count (R5): it kept 3 roots' in message
+    assert 'zero count (R1)' not in message
 
 
 @pytest.mark.requires_binary
@@ -422,61 +505,28 @@ def test_a_mesh_that_loses_modes_warns_once(env, frequency, knobs, named):
                  "media on up to 65 points, AT's automatic count);",
                  id='automatic'),
 ])
-def test_the_remedy_names_the_meshes_to_try(env, frequency, knobs, rerun):
+def test_the_remedy_names_the_meshes_to_try(env, frequency, knobs, rerun,
+                                            monkeypatch):
     """On the automatic mesh the record's ``n_mesh`` is 0, so the remedy
     names counts from what the deck meshed on: AT's own (``Nneeded``) where
     it sized the media."""
+    _with_a_hole(monkeypatch, lambda block: [1])
     _field, found = _lost_mode_warnings(lambda: Kraken(
         verbose=False, backend='krakenc', **knobs).run(
             env, _source(frequency), _RECEIVER))
+    assert len(found) == 1
     assert rerun in str(found[0].message)
 
 
 @pytest.mark.requires_binary
-@pytest.mark.parametrize('env, frequency, knobs', [
-    pytest.param(make_pekeris(), 50.0, {}, id='pekeris-50'),
-    pytest.param(make_pekeris(), 400.0, {}, id='pekeris-400'),
-    pytest.param(_sand_over('limestone'), 50.0, {'n_mesh': 2000},
-                 id='limestone-2000'),
-    pytest.param(_sand_over('chalk'), 50.0, {'n_mesh': 2000},
-                 id='chalk-2000'),
-    pytest.param(_hard_halfspace(), 100.0, {'n_mesh': 3000},
-                 id='hard-halfspace-3000'),
-    pytest.param(_hard_halfspace(), 100.0, {}, id='hard-halfspace-auto'),
-    # Default meshes whose fields agree with OAST to 0.002-0.1 dB (median)
-    # and whose count is ⌊P⌋ with a phase index under a half: one past ⌊P⌋
-    # would call each of them short.
-    pytest.param(_hard_halfspace(), 200.0, {}, id='hard-halfspace-200Hz'),
-    pytest.param(_hard_halfspace(), 60.0, {}, id='hard-halfspace-60Hz'),
-    pytest.param(_sand_over('chalk'), 40.0, {}, id='chalk-40Hz'),
-    pytest.param(_sand_over('limestone'), 35.0, {}, id='limestone-35Hz'),
-    pytest.param(_scholte(), 50.0, {'c_low': 1000.0},
-                 id='scholte-c_low-1000'),
-    pytest.param(_fluid_layers(), 50.0, {}, id='fluid-layers-50'),
-    # Four modes on every mesh: Scooter's wavenumber spectrum holds no fifth
-    # peak but the branch point's, and the field is as close to OAST's as
-    # Scooter's; kraken.exe's fifth, at 2528.9 m/s, lies above the 2500 m/s
-    # half-space, where its real arithmetic solves a rigid floor
-    # (BCImpedanceMod.f90:83-88).
-    pytest.param(_fluid_layers(), 30.0, {}, id='fluid-layers-30'),
-    # A window floor above the water speed: krakenc keeps kraken.exe's six.
-    pytest.param(make_pekeris(), 100.0, {'c_low': 1510.0},
-                 id='pekeris-c_low-1510'),
-])
-def test_a_mesh_that_keeps_its_modes_is_silent(env, frequency, knobs):
-    _field, found = _lost_mode_warnings(lambda: Kraken(
-        verbose=False, backend='krakenc', **knobs).run(
-            env, _source(frequency), _RECEIVER))
-    assert found == []
-
-
-@pytest.mark.requires_binary
-def test_the_loss_is_found_on_a_modes_run_too():
-    _modes, found = _lost_mode_warnings(lambda: Kraken(
-        verbose=False, backend='krakenc', n_mesh=1990).run(
-            _sand_over('limestone'), _source(50.0), _RECEIVER,
+def test_the_loss_is_found_on_a_modes_run_too(monkeypatch):
+    cut = _with_a_hole(monkeypatch, lambda block: [2])
+    modes, found = _lost_mode_warnings(lambda: Kraken(
+        verbose=False, backend='krakenc').run(
+            make_pekeris(), _source(50.0), _RECEIVER,
             run_mode=RunMode.MODES))
-    assert len(found) == 1 and 'mode count' in str(found[0].message)
+    assert len(found) == 1 and 'zero count (R1)' in str(found[0].message)
+    assert modes.n_modes == cut[0].k.size + 1
 
 
 @pytest.mark.requires_binary
@@ -586,35 +636,32 @@ def test_the_one_pass_block_reader_reads_what_read_modes_reads(tmp_path):
 
 
 @pytest.mark.requires_binary
-def test_a_band_names_the_bins_that_lost_modes():
-    frequencies = np.array([49.0, 50.0])
+def test_a_band_names_the_bins_that_lost_modes(monkeypatch):
+    """The Pekeris guide at 49 and 50 Hz with a shape left out at 50 Hz
+    only: the one warning names that bin."""
+    _with_a_hole(monkeypatch, lambda block: [1],
+                 where=lambda block: block.frequency == 50.0)
     _field, found = _lost_mode_warnings(lambda: Kraken(
-        verbose=False, backend='krakenc', n_mesh=1990).run(
-            _sand_over('limestone'), _source(50.0), _RECEIVER,
-            run_mode=RunMode.BROADBAND, frequencies=frequencies))
-    assert any('50 Hz' in str(w.message) for w in found)
+        verbose=False, backend='krakenc').run(
+            make_pekeris(), _source(50.0), _RECEIVER,
+            run_mode=RunMode.BROADBAND, frequencies=np.array([49.0, 50.0])))
+    assert len(found) == 1 and 'at 50 Hz:' in str(found[0].message)
 
 
 @pytest.mark.requires_binary
-def test_a_track_names_each_profile_that_lost_modes():
-    """Sand over limestone from 95 to 115 m over 8 km at 50 Hz on the
-    2000-point mesh: the probe's per-profile truth (a ladder of meshes on
-    each profile's own water depth) has profiles 1 and 3 short of modes and
-    the other three complete."""
-    env = Environment(
-        name='rd-sand-over-limestone',
-        bathymetry=[(0.0, 95.0), (8000.0, 115.0)], ssp=1500.0,
-        bottom=SeabedColumn(
-            layers=[SedimentLayer.from_preset('sand', thickness=10.0)],
-            halfspace=BoundaryProperties.from_preset('limestone')))
+def test_a_track_names_each_profile_that_lost_modes(monkeypatch):
+    """The Pekeris wedge at 50 Hz, four profiles, with a shape left out of
+    profiles 1 and 3: the warnings name those two."""
     receiver = Receiver(depths=np.array([30.0, 60.0]),
-                        ranges=np.arange(500.0, 8001.0, 250.0))
+                        ranges=np.arange(500.0, 5001.0, 250.0))
+    _with_a_hole(monkeypatch, lambda block: [1],
+                 where=lambda block: block.profile in (1, 3))
     field, found = _lost_mode_warnings(lambda: Kraken(
-        verbose=False, backend='krakenc', n_mesh=2000).run(
-            env, _source(50.0), receiver))
-    assert field.run_settings.engine.launches[0].n_profiles == 5
+        verbose=False, backend='krakenc').run(
+            _wedge(), _source(50.0), receiver))
+    assert field.run_settings.engine.launches[0].n_profiles == 4
     named = sorted(int(m) for w in found
-                   for m in re.findall(r'profile (\d) of 5', str(w.message)))
+                   for m in re.findall(r'profile (\d) of 4', str(w.message)))
     assert named == [1, 3]
 
 

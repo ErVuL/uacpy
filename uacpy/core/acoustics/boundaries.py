@@ -18,21 +18,6 @@ defaults it to the package's one water: the nominal ``DEFAULT_SOUND_SPEED``
 (1500 m/s) and ``DEFAULT_WATER_DENSITY`` (1.027 g/cm³, the value every
 deck writes). It speaks the package's units — grazing degrees, m/s, g/cm³,
 dB/wavelength.
-
--------------------------------------------------------------------------------
-Portions of this file are adapted from arlpy (https://github.com/org-arl/arlpy)
-Copyright (c) 2016-2020, Acoustic Research Laboratory
-All rights reserved.
-
-Redistributed under the terms of the 3-clause BSD license.  The full
-license text, including the required disclaimer and no-endorsement clause,
-is reproduced in:
-
-    uacpy/third_party/arlpy/LICENSE
-
-See uacpy/third_party/arlpy/NOTICE for the list of arlpy-adapted functions
-in this file.
--------------------------------------------------------------------------------
 """
 
 
@@ -175,34 +160,40 @@ def reflection_coeff(
             f"not used: with shear_speed=0 the half-space is a fluid and "
             f"carries no shear wave.",
             FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
-    # Brekhovskikh & Lysanov formulation, on the angle from the normal.
-    # ``scimath.sqrt`` returns the complex principal value beyond critical
-    # incidence (where ``n**2 - sin**2`` goes negative), +i|...|, the branch
-    # B&L choose for a wave bounded away from the boundary; a real
-    # ``np.sqrt`` would yield NaN there instead.
-    angle = np.pi / 2.0 - np.deg2rad(grazing)
-    sin2 = np.sin(angle) ** 2
-    cos = np.cos(angle)
-    alpha = float(attenuation) * np.log(10.0) / (40.0 * np.pi)
-    n = float(water_sound_speed) / float(sound_speed) * (1 + 1j * alpha)
-    m = float(density) / float(water_density)
-    t1 = m * cos
-    t2 = np.lib.scimath.sqrt(n**2 - sin2)
-    if shear_speed > 0.0:
-        # Eq. (3.4.22) over rho*c: Z = 1/cos θ, Z1 = m/t2, Zt·sin²2γ1 =
-        # 4m·sin²θ·√(ns² − sin²θ)/ns⁴ and cos2γ1 = 1 − 2 sin²θ/ns², with
-        # ns = c/b1 (lossy as n). Multiplied through by t2·cos θ, so the
-        # grazing limit (cos θ = 0, V = −1) and the compressional critical
-        # angle (t2 = 0, V = 1) stay finite.
-        alpha_s = float(shear_attenuation) * np.log(10.0) / (40.0 * np.pi)
-        ns = float(water_sound_speed) / float(shear_speed) * (1 + 1j * alpha_s)
-        cos_2gamma = 1.0 - 2.0 * sin2 / ns**2
-        shear = 4.0 * m * sin2 * np.lib.scimath.sqrt(ns**2 - sin2) / ns**4
-        t1 = t1 * cos_2gamma**2 + t2 * shear * cos
-    # B&L's V is in the exp(-iωt) convention; the package reports exp(+iωt).
-    V = np.conj((t1 - t2) / (t1 + t2))
+    # Brekhovskikh & Lysanov on the angle θ from the normal, with the normal
+    # wavenumbers over the water's k: q_w = cos θ in the water, and in the
+    # half-space q = √(ν² − sin²θ) for the index ν = c_w/c of each wave,
+    # made complex by its loss tangent (§3.1). Past a critical angle the
+    # root is +i|…|, the wave bounded away from the boundary (§3.4.1 d): the
+    # principal root of a complex argument.
+    theta = np.pi / 2.0 - np.deg2rad(grazing)
+    sin2 = np.sin(theta) ** 2
+    q_w = np.cos(theta)
+    density_ratio = float(density) / float(water_density)
 
-    return V.real if np.all(V.imag == 0) else V
+    def index_and_root(speed, attenuation_per_wavelength):
+        loss_tangent = (attenuation_per_wavelength * np.log(10.0)
+                        / (40.0 * np.pi))
+        index = (float(water_sound_speed) / float(speed)
+                 * complex(1.0, loss_tangent))
+        return index, np.sqrt(index**2 - sin2)
+
+    _, q_p = index_and_root(sound_speed, float(attenuation))
+    # Eq. (3.1.12) multiplied through by q_p: the half-space's side of the
+    # impedance balance, against q_p on the water's.
+    side = density_ratio * q_w
+    if shear_speed > 0.0:
+        # Eq. (3.4.22): Z_in = Z1·cos²2γ1 + Zt·sin²2γ1 against Z, with
+        # Z1 ∝ ρ1/q_p, Zt ∝ ρ1/q_s and Z ∝ ρ/q_w; sin²2γ1 = 4 sin²θ q_s²/ns⁴
+        # and cos 2γ1 = 1 − 2 sin²θ/ns². Multiplied through by q_p·q_w, it
+        # stays finite at grazing (q_w = 0, V = −1) and at the compressional
+        # critical angle (q_p = 0, V = 1).
+        ns, q_s = index_and_root(shear_speed, float(shear_attenuation))
+        cos_2gamma = 1.0 - 2.0 * sin2 / ns**2
+        side = side * (cos_2gamma**2 + 4.0 * sin2 * q_s * q_p / ns**4)
+    # B&L write exp(-iωt); the package reports exp(+iωt), the conjugate.
+    v = np.conj((side - q_p) / (side + q_p))
+    return v.real if np.all(v.imag == 0) else v
 
 
 def critical_angle_deg(
@@ -393,8 +384,7 @@ def pekeris_root(gamma2: np.ndarray) -> np.ndarray:
     water," Geol. Soc. Am. Mem. 27 (1948).
 
     Adapted from Acoustics-Toolbox ``Matlab/Kraken/PekerisRoot.m``
-    (M.B. Porter, 04/2009). Not an arlpy-derived helper — see
-    ``third_party/arlpy/NOTICE`` for the arlpy-attributed list.
+    (M.B. Porter, 04/2009).
     """
     gamma2 = np.asarray(gamma2, dtype=complex)
     return np.where(

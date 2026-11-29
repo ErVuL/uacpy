@@ -22,21 +22,6 @@ A sound speed computed from temperature and salinity — the data routes and
 :meth:`uacpy.SoundSpeedProfile.from_temperature_salinity` — defaults to
 ``DEFAULT_SOUND_SPEED_FORMULA`` (TEOS-10). Anything quoting a sound speed
 should say which.
-
--------------------------------------------------------------------------------
-Portions of this file are adapted from arlpy (https://github.com/org-arl/arlpy)
-Copyright (c) 2016-2020, Acoustic Research Laboratory
-All rights reserved.
-
-Redistributed under the terms of the 3-clause BSD license.  The full
-license text, including the required disclaimer and no-endorsement clause,
-is reproduced in:
-
-    uacpy/third_party/arlpy/LICENSE
-
-See uacpy/third_party/arlpy/NOTICE for the list of arlpy-adapted functions
-in this file.
--------------------------------------------------------------------------------
 """
 
 import warnings as _warnings
@@ -204,14 +189,17 @@ def sound_speed_mackenzie(
             "[0, 8000] m; treating as extrapolation.",
             ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
-    c = (
-        1448.96
-        + 4.591 * temperature
-        - 5.304e-2 * temperature**2
-        + 2.374e-4 * temperature**3
-    )
-    c += 1.340 * (salinity - 35) + 1.630e-2 * depth + 1.675e-7 * depth**2
-    c += -1.025e-2 * temperature * (salinity - 35) - 7.139e-13 * temperature * depth**3
+    # Mackenzie's nine terms, each coefficient on its monomial in T (°C),
+    # S - 35 (PSU) and D (m) (MacLennan & Simmonds, Fisheries Acoustics,
+    # eq. A2.10).
+    T = np.asarray(temperature, dtype=float)
+    dS = np.asarray(salinity, dtype=float) - 35.0
+    D = np.asarray(depth, dtype=float)
+    terms = ((1448.96, 1.0), (4.591, T), (-5.304e-2, T**2),
+             (2.374e-4, T**3), (1.340, dS), (1.630e-2, D),
+             (1.675e-7, D**2), (-1.025e-2, T * dS),
+             (-7.139e-13, T * D**3))
+    c = sum(coefficient * monomial for coefficient, monomial in terms)
     return float(c) if np.ndim(c) == 0 else c
 
 
@@ -1096,6 +1084,18 @@ def _sound_speed_at_depth(temperature, salinity, depth, *, formula,
     return _PRESSURE_EQUATIONS[formula](
         temperature, salinity, depth=depth, latitude=latitude)
 
+#: EOS-80 at one atmosphere (UNESCO 1981; Millero & Poisson 1981), in
+#: ascending powers of t (IPTS-68 °C), kg/m³: pure water's density, then the
+#: coefficients of S and of S^1.5 (Jackson & Richardson, High-Frequency
+#: Seafloor Acoustics, eqs. B.2-B.3).
+_EOS80_PURE_WATER = (999.842594, 6.793952e-2, -9.095290e-3, 1.001685e-4,
+                     -1.120083e-6, 6.536332e-9)
+_EOS80_S = (8.24493e-1, -4.0899e-3, 7.6438e-5, -8.2467e-7, 5.3875e-9)
+_EOS80_S_1_5 = (-5.72466e-3, 1.0227e-4, -1.6546e-6)
+#: The coefficient of S², kg/m³ per PSU².
+_EOS80_S_2 = 4.8314e-4
+
+
 def density(
     temperature: Union[float, np.ndarray] = REFERENCE_TEMPERATURE,
     salinity: Union[float, np.ndarray] = REFERENCE_SALINITY,
@@ -1142,23 +1142,16 @@ def density(
     scale and equation of state for seawater". Journal of Geophysical Research,
     90(C2), 3332-3342.
     """
-    # EOS-80 one-atmosphere equation of state, in Horner form:
-    # rho(S,t,0) = rho_w(t) + A(t)·S + B(t)·S^1.5 + C·S^2. The locals are offset
-    # by one from that notation — ``A`` accumulates rho_w, then ``B``/``C``/``D``
-    # are the S / S^1.5 / S^2 coefficients. Pressure is not a parameter, so this
-    # is surface density only; deeper water needs the full EOS-80 with the
-    # secant bulk modulus.
+    # rho(S, t, 0) = rho_w(t) + a(t)·S + b(t)·S^1.5 + c·S²: the
+    # one-atmosphere equation of state, so the surface density; deeper water
+    # needs the full EOS-80 with its secant bulk modulus.
+    from numpy.polynomial.polynomial import polyval
     water = water_point_values(who='density', temperature=temperature,
                                salinity=salinity)
     t = water['temperature'] * _IPTS68_PER_ITS90                  # -> IPTS-68
-    salinity = water['salinity']
-    A = 1.001685e-04 + t * (-1.120083e-06 + t * 6.536332e-09)
-    A = 999.842594 + t * (6.793952e-02 + t * (-9.095290e-03 + t * A))
-    B = 7.6438e-05 + t * (-8.2467e-07 + t * 5.3875e-09)
-    B = 0.824493 + t * (-4.0899e-03 + t * B)
-    C = -5.72466e-03 + t * (1.0227e-04 - t * 1.6546e-06)
-    D = 4.8314e-04
-    rho_kg_m3 = A + salinity * (B + C * np.sqrt(salinity) + D * salinity)
+    s = water['salinity']
+    rho_kg_m3 = (polyval(t, _EOS80_PURE_WATER) + polyval(t, _EOS80_S) * s
+                 + polyval(t, _EOS80_S_1_5) * s**1.5 + _EOS80_S_2 * s**2)
     return rho_kg_m3 / 1000.0                              # kg/m³ → g/cm³
 
 
@@ -1213,4 +1206,4 @@ def doppler_shifted_frequency(
         sound_speed = DEFAULT_SOUND_SPEED
     speed = _sequence_as_array(speed)
     frequency = _sequence_as_array(frequency)
-    return (1 + speed / sound_speed) * frequency
+    return frequency * (1.0 + speed / sound_speed)

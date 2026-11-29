@@ -180,8 +180,16 @@ def test_oasn_vertical_coherence_matches_the_dipole_sheet_closed_form(
     |Δ| ≈ 2·|Im C| ≈ 1.7 at kd = π, so the sign is pinned too.
     """
     c = oasn_halfspace_covariance
-    assert np.max(np.abs(c - c.conj().T)) == 0.0, "OASN covariance is Hermitian"
+    # OASN writes each lower element as the conjugate of the upper one
+    # (``CORRNS(JI)=CONJG(CORRNS(IJ))``, oasnun22.f:1148), so those match
+    # exactly. A diagonal element is a sum whose imaginary part, nought in
+    # exact arithmetic, is rounding (under 1e-9 of its real part on one
+    # build, none on another); the bound is 8 float32 ulps of the real part.
+    off = ~np.eye(c.shape[0], dtype=bool)
+    assert np.array_equal(c[off], c.conj().T[off]), "OASN covariance is Hermitian"
     d = np.real(np.diag(c))
+    assert np.all(np.abs(np.imag(np.diag(c)))
+                  <= 8 * np.finfo(np.float32).eps * d), "a real diagonal"
     coh = c / np.sqrt(np.outer(d, d))
     k = 2 * np.pi * _NOISE_F / C_W
     ref = dipole_sheet_vertical_coherence(

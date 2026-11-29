@@ -57,7 +57,10 @@ in 279 clean ones, and of Pekeris and two fluid layers at 30-300 Hz, 15 of
 missing from the middle is what R1 sees and a short tail is what R5 sees; the
 loss of only the strongly damped root at the window edge (limestone at 1200
 and 2400 points: 2966 m/s, 299 dB/km), which leaves the field within the
-audit's tolerance, is seen by neither.
+audit's tolerance, is seen by neither. Which meshes lose modes depends on
+the build (the AT Makefile's ``-march=native -ffast-math``: the root search
+moves with the CPU the binary targets and the compiler); the counts are
+one build's.
 """
 
 import math

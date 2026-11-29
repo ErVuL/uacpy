@@ -401,10 +401,12 @@ class TestATimeSeriesRunNamesItself:
 
 class TestABandBinFieldExeSummedToZeroIsNoEnergy:
     """krakenc's band deck can sum a bin to zero (30 m over sand, leaky
-    modes: at 35 Hz the deck kept only a 579 m/s root whose eigenvector
-    failed inverse iteration and was zeroed, krakenc.f90:708-711). The run
-    keeps that answer — no energy — names the frequency once, and solves
-    nothing again."""
+    modes: at 35 Hz one build's deck kept only a 579 m/s root whose
+    eigenvector failed inverse iteration and was zeroed,
+    krakenc.f90:708-711). The run keeps that answer — no energy — names the
+    frequency once, and solves nothing again. Which bin a band deck zeroes,
+    if any, depends on the build and on the band, so the test zeroes 35 Hz
+    in the field the run reads."""
 
     @staticmethod
     def _case():
@@ -418,7 +420,18 @@ class TestABandBinFieldExeSummedToZeroIsNoEnergy:
 
     def test_the_zero_sum_bin_is_kept_and_named_on_one_solve(
             self, monkeypatch):
+        from uacpy.models.kraken import _model as kraken_model
         env, receiver, freqs = self._case()
+        read = kraken_model.read_shd
+
+        def read_with_a_zero_bin(shd_file, launch, *, one_bin):
+            shd = read(shd_file, launch, one_bin=one_bin)
+            shd['pressure'] = [
+                p * 0.0 if np.isclose(f, 35.0) else p
+                for f, p in zip(shd['frequencies'], shd['pressure'])]
+            return shd
+
+        monkeypatch.setattr(kraken_model, 'read_shd', read_with_a_zero_bin)
         launched = _counting_launches(monkeypatch)
         with recorded_warnings() as caught:
             band = Kraken(verbose=False, leaky_modes=True).run(
@@ -642,8 +655,9 @@ class TestABinTheBinaryFindsNoModeAtIsNoData:
     them in the binary's words; a band with no other bin is a typed
     refusal.
     50 m of water over 1800 m/s at 0.5 dB/wavelength: neither binary finds
-    a mode in its window below 14 Hz, and krakenc's band deck none at 18 Hz
-    either (the band deck's answer, kept)."""
+    a mode in its window below 14 Hz. krakenc's band deck can miss the mode
+    of a bin above as well (18 Hz on one build, 16 Hz on another: which bin
+    depends on the CPU the binary targets), the band deck's answer, kept."""
 
     _RECEIVER = Receiver(depths=np.array([5.0, 15.0, 25.0]),
                          ranges=np.linspace(100.0, 3000.0, 10))
@@ -657,18 +671,23 @@ class TestABinTheBinaryFindsNoModeAtIsNoData:
             Source(depths=15.0, frequencies=frequencies), self._RECEIVER,
             run_mode=RunMode.BROADBAND, frequencies=frequencies)
 
-    @pytest.mark.parametrize('backend, bins, listed', [
-        ('kraken', (0, 1, 2), '3 of 7 band frequencies (8, 10, 12 Hz'),
-        ('krakenc', (0, 1, 2, 5), '4 of 7 band frequencies (8, 10, 12, 18 Hz')])
-    def test_the_bins_with_no_mode_are_nan_and_counted(self, backend, bins,
-                                                       listed):
+    @pytest.mark.parametrize('backend', ['kraken', 'krakenc'])
+    def test_the_bins_with_no_mode_are_nan_and_counted(self, backend):
+        """The bins under 14 Hz on both binaries and only those on
+        kraken.exe, whose Sturm sequences isolate every root
+        (``kraken.f90:914``); NaN, listed and named are the same bins."""
         with recorded_warnings() as record:
             band = self._band(backend=backend)
-        assert band.no_mode_bins == bins
+        bins = band.no_mode_bins
+        assert bins[:3] == (0, 1, 2)
+        if backend == 'kraken':
+            assert bins == (0, 1, 2)
         nan = np.all(np.isnan(band.data), axis=(0, 1))
         assert tuple(np.flatnonzero(nan)) == bins
+        listed = ', '.join(f'{f:g}' for f in self._FREQUENCIES[list(bins)])
         said = [str(w.message) for w in record
-                if 'found no mode at ' + listed in str(w.message)]
+                if f'found no mode at {len(bins)} of 7 band frequencies '
+                   f'({listed} Hz' in str(w.message)]
         assert len(said) == 1, [str(w.message) for w in record]
         assert "'No modes for given phase speed interval')" in said[0]
 
@@ -693,19 +712,23 @@ class TestABinTheBinaryFindsNoModeAtIsNoData:
                     if 'hold no mode of the normal-mode' in str(w.message)]
 
     def test_no_mode_bins_among_spurious_roots_are_zero_in_a_synthesis(self):
-        """krakenc over sand, 0.5-60 Hz: its band deck keeps no mode at 32
-        bins and spurious roots field.exe sums to zero at 13 more, which
-        every synthesis takes as zero, as it does a band's leading no-mode
+        """krakenc over sand, 0.5-60 Hz: its band deck keeps no mode at some
+        bins and spurious roots field.exe sums to zero at others (32 and 13
+        of the 120 on one build, 34 and 11 on another), which every
+        synthesis takes as zero, as it does a band's leading no-mode
         bins."""
         frequencies = np.arange(0.5, 60.1, 0.5)
         with recorded_warnings() as record:
             band = self._band(_sand(), frequencies, backend='krakenc')
         bins = band.no_mode_bins
-        assert len(bins) == 32, bins
-        nan_bins = np.all(np.isnan(np.asarray(band.data)), axis=(0, 1))
+        data = np.asarray(band.data)
+        nan_bins = np.all(np.isnan(data), axis=(0, 1))
         assert tuple(np.flatnonzero(nan_bins)) == bins
+        zero_bins = np.count_nonzero(np.all(data == 0.0, axis=(0, 1)))
+        assert bins and zero_bins, (bins, zero_bins)
         assert [m for m in map(str, (w.message for w in record))
-                if 'modal sum is zero at every receiver at 13 of 120' in m]
+                if f'modal sum is zero at every receiver at {zero_bins} of '
+                   f'120' in m]
         fs = 200.0
         t = np.arange(64) / fs
         pulse = np.sin(2 * np.pi * 30.0 * t) * np.hanning(t.size)
@@ -715,7 +738,7 @@ class TestABinTheBinaryFindsNoModeAtIsNoData:
         assert np.all(np.isfinite(np.asarray(sel.data)))
         named = [str(w.message) for w in record
                  if 'hold no mode' in str(w.message)]
-        assert len(named) == 1 and '32 bin(s)' in named[0], named
+        assert len(named) == 1 and f'{len(bins)} bin(s)' in named[0], named
 
     def test_a_band_with_no_mode_at_any_bin_is_refused_in_its_words(self):
         with pytest.raises(
@@ -825,12 +848,20 @@ class TestModesAllFasterThanTheSeabedAreReturnedAndNamed:
 
     def test_a_band_bin_with_no_trapped_mode_is_named_once(self):
         """50 m over 1800 m/s at 0.5 dB/wavelength, leaky search, 8-20 Hz:
-        the band keeps only modes faster than the seabed at 8 and 10 Hz,
-        and the warning names those bins once."""
-        _band, said = self._run(_halfspace_env(50.0, 1800.0, 0.5),
-                                np.arange(8.0, 22.0, 2.0), leaky_modes=True)
+        the one warning names the bins whose modes are all faster than the
+        seabed, among those under 14 Hz, where kraken.exe finds no mode
+        (TestABinTheBinaryFindsNoModeAtIsNoData), and none of the bins with
+        no mode at all. Which bins those are depends on the build: 8 and 10
+        Hz on one, 8 Hz on another."""
+        frequencies = np.arange(8.0, 22.0, 2.0)
+        band, said = self._run(_halfspace_env(50.0, 1800.0, 0.5),
+                               frequencies, leaky_modes=True)
         assert len(said) == 1, said
-        assert 'at 8 Hz, 10 Hz: none is trapped' in said[0], said
+        listed = re.search(r'at ([^:]*): none is trapped', said[0]).group(1)
+        named = {float(f.removesuffix(' Hz')) for f in listed.split(', ')}
+        empty = set(frequencies[list(band.no_mode_bins or ())])
+        assert named and named <= {8.0, 10.0, 12.0}, named
+        assert not named & empty, (named, empty)
 
     def test_compute_modes_returns_every_mode(self):
         with recorded_warnings() as record:
@@ -985,35 +1016,38 @@ class TestABinaryStopIsATypedError:
             'Leave c_low and c_high unset'), info.value.remediation
         assert np.all(np.isfinite(np.asarray(self._run(env, 36.0).data)))
 
-    @pytest.mark.parametrize('kraken, lead, interior, reason, zero', [
-        ({'backend': 'krakenc'}, 8, [30.25, 30.75, 31.25, 32.0],
-         'No modes for given phase speed interval', '(34.25 Hz)'),
-        ({'leaky_modes': True}, 10, [30.75, 31.25],
-         'an empty mode table in its .prt', '(32, 34.25 Hz)')],
+    @pytest.mark.parametrize('kraken, reason', [
+        ({'backend': 'krakenc'}, 'No modes for given phase speed interval'),
+        ({'leaky_modes': True}, 'an empty mode table in its .prt')],
         ids=['krakenc', 'leaky'])
-    def test_a_band_through_krakencs_lost_modes_returns(
-            self, kraken, lead, interior, reason, zero):
-        """The lossless guide's band 28-40 Hz: krakenc finds no mode up to
-        29.75 Hz (30.25 Hz on the leaky search) and at interior bins above:
-        those are no-mode bins, NaN and named in one warning with the
-        binary's reason. Where field.exe summed the modes kept to zero at
-        every receiver, that answer is kept and named in one
+    def test_a_band_through_krakencs_lost_modes_returns(self, kraken,
+                                                        reason):
+        """The lossless guide's band 28-40 Hz: krakenc finds no mode under
+        30 Hz (f01 = 30.0 Hz, test_a_band_names_its_bins_on_the_records_line)
+        and at bins above, which depend on the build (30.25, 30.75, 31.25
+        and 32 Hz on one): those are no-mode bins, NaN and named in one
+        warning with the binary's reason. Where field.exe summed the modes
+        kept to zero at every receiver, that answer is kept and named in one
         NumericsWarning."""
         frequencies = np.arange(28.0, 40.0, 0.25)
         band, said = self._band(_halfspace_env(30.0, 1650.0), frequencies,
                                 **kraken)
-        assert band.no_mode_bins == tuple(range(lead)) + tuple(
-            int(round((f - 28.0) / 0.25)) for f in interior)
+        bins = band.no_mode_bins
+        assert bins[:8] == tuple(range(8)), bins
+        data = np.asarray(band.data)
+        nan_bins = np.all(np.isnan(data), axis=(0, 1))
+        assert tuple(np.flatnonzero(nan_bins)) == bins
         named = [m for m in said if 'band frequencies (' in m
                  and 'found no mode at' in m]
         assert len(named) == 1, said
-        assert f"found no mode at {lead + len(interior)} of 48" in named[0]
+        assert f"found no mode at {len(bins)} of 48" in named[0]
         assert reason in named[0]
+        zero = ', '.join(f'{f:g}' for f in frequencies[
+            np.all(data == 0.0, axis=(0, 1))])
         empty = [m for m in said if 'modal sum is zero' in m]
-        assert len(empty) == 1 and zero in empty[0], empty
+        assert len(empty) == bool(zero), empty
+        assert all(f'({zero} Hz)' in m for m in empty), empty
         assert not [m for m in said if 'were not summed' in m]
-        nan_bins = np.all(np.isnan(np.asarray(band.data)), axis=(0, 1))
-        assert set(interior) <= set(frequencies[nan_bins])
 
     def test_krakencs_band_on_the_default_seabed_loss_returns(self):
         """100 m over 1800 m/s at the default 0.5 dB/wavelength, 5-15 Hz:
@@ -6286,9 +6320,9 @@ def test_a_coupled_field_has_the_phase_of_the_adiabatic_one(source_type):
 
 class TestLeakyModesOnARangeDependentDeck:
     """``leaky_modes=True`` searches up to ``_window._LEAKY_C_HIGH_FACTOR`` x
-    the fastest speed, not 1e9: at 1e9 KRAKENC kept no mode on a multi-profile
-    deck, whose 0.1 m padding layer it cannot search through; a run pinning
-    that window is refused for its root finder, naming the window."""
+    the fastest speed, not 1e9, a window whose search through a
+    multi-profile deck's 0.1 m padding layer KRAKENC can end with no mode
+    (refused naming the window, ``test_a_pinned_window_is_named``)."""
 
     SRC = Source(depths=100.0, frequencies=25.0)
     RCV = Receiver(depths=[30.0], ranges=np.array([500.0, 1500.0, 3000.0]))
@@ -6309,15 +6343,6 @@ class TestLeakyModesOnARangeDependentDeck:
                         mode_coupling=mode_coupling)
         assert np.all(np.isfinite(leaky))
         np.testing.assert_allclose(leaky, wide, atol=0.05)
-        # the window leaky_modes used to take
-        with pytest.raises(ConfigurationError,
-                           match=r'krakenc.exe found no mode at 25 Hz in its '
-                                 r'phase-speed window c_low\.\.c_high = '
-                                 r'0\.\.1e\+09 m/s') as info:
-            self._tl(env, backend='krakenc', c_high=1e9, n_segments=2,
-                     mode_coupling=mode_coupling)
-        assert info.value.remediation.startswith(
-            'Leave c_low and c_high unset'), info.value.remediation
 
     def test_a_profile_with_no_mode_is_refused_with_its_range(self):
         # measured: the 25 Hz leaky search solves every profile down to 50 m

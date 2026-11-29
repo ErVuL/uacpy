@@ -497,26 +497,39 @@ def _oast_tl(env, src, rcv):
     return OAST(verbose=False).run(env, src, rcv, run_mode=RunMode.COHERENT_TL)
 
 
+#: The meshes KRAKENC's leg tries in turn, for one that keeps every mode.
+_KRAKENC_MESHES = (2000, 4000, 8000, 16000)
+
+
 def _krakenc_dense_mesh_tl(n_modes: int):
-    """A runner of KRAKENC on a 2000-point mesh that first holds the mode
-    search to ``n_modes``, the count of the converged solution.
+    """A runner of KRAKENC on the first mesh of :data:`_KRAKENC_MESHES` whose
+    mode search keeps ``n_modes``, the count of the converged solution.
 
     The count is read from a MODES run of the same model, whose launch
     carries the mode solve of the TL run: the same mesh, phase-speed window
-    and ``rmax``. A count short of ``n_modes`` fails here, naming it, before
-    any field is compared."""
+    and ``rmax``. Which meshes keep the count depends on the build, as the
+    root search's rounding moves with the CPU the binary targets (over
+    limestone, one build keeps the seven modes at 2000 points and another
+    from 8000 on), so a mesh short of it is passed over; a count short of
+    ``n_modes`` on all of them fails here, naming the counts, before any
+    field is compared."""
     def run(env, src, rcv):
-        model = Kraken(verbose=False, backend='krakenc', n_mesh=2000)
-        modes = model.run(env, src, rcv, run_mode=RunMode.MODES)
+        kept = []
+        for n_mesh in _KRAKENC_MESHES:
+            model = Kraken(verbose=False, backend='krakenc', n_mesh=n_mesh)
+            modes = model.run(env, src, rcv, run_mode=RunMode.MODES)
+            kept.append(modes.n_modes)
+            if modes.n_modes == n_modes:
+                break
+        assert kept[-1] == n_modes, (
+            f"KRAKENC kept {kept} modes on the {list(_KRAKENC_MESHES)}-point "
+            f"meshes where the converged solution has {n_modes}: the field it "
+            f"sums is short of modes, whatever its distance from OAST")
         field = model.run(env, src, rcv, run_mode=RunMode.COHERENT_TL)
         solved, summed = (result.run_settings.engine.launches[0]
                           for result in (modes, field))
         assert (solved.n_mesh, solved.c_low, solved.c_high, solved.rmax) == (
             summed.n_mesh, summed.c_low, summed.c_high, summed.rmax)
-        assert modes.n_modes == n_modes, (
-            f"KRAKENC kept {modes.n_modes} modes on the {solved.n_mesh}-point "
-            f"mesh where the converged solution has {n_modes}: the field it "
-            f"sums is short of modes, whatever its distance from OAST")
         return field
     return run
 
@@ -533,8 +546,9 @@ def _sand_over_rock(basement: str, krakenc_tolerance_dB: float,
     jump in shear stiffness between two solids, solved by three independent
     formulations that agree to hundredths of a dB in the median — OAST's
     wavenumber integration (the reference), KRAKENC's complex modes and
-    Scooter's finite-element wavenumber integration, the last two on an
-    explicit 2000-point mesh. Both receiver depths (30 and 60 m) are
+    Scooter's finite-element wavenumber integration, Scooter on an explicit
+    2000-point mesh and KRAKENC on the first of 2000, 4000, 8000 and 16000
+    points that keeps every mode. Both receiver depths (30 and 60 m) are
     compared, 1-8 km every 50 m.
 
     The meshes are part of the consensus. At its default mesh KRAKENC sits
@@ -544,14 +558,14 @@ def _sand_over_rock(basement: str, krakenc_tolerance_dB: float,
     (``test_scooter_converges_with_its_mesh_in_elastic_sediment_layers``
     measures that gap on another seabed).
 
-    KRAKENC's leg holds at the mesh pinned here, not at every mesh. On this
-    seabed its root search loses modes at some meshes, which the binary does
-    not say and the run's lost-mode check warns of (docs/models/kraken.md §7
-    "krakenc can lose modes").
-    Measured on 37 meshes, every hundred points from 1000 to 4000 and 1950,
-    1990, 1995, 2005, 2010 and 2050: over limestone it keeps the seven
-    modes of the converged solution at 23 of them and two to six at the
-    other 14, and the field fails this scenario's bound at 10; over chalk it
+    KRAKENC's leg holds on a mesh that keeps every mode, not at every mesh.
+    On this seabed its root search loses modes at some meshes, which the
+    binary does not say and the run's lost-mode check warns of
+    (docs/models/kraken.md §7 "krakenc can lose modes").
+    Measured on one build, on 37 meshes, every hundred points from 1000 to
+    4000 and 1950, 1990, 1995, 2005, 2010 and 2050: over limestone it keeps
+    the seven modes of the converged solution at 23 of them and two to six
+    at the other 14, and the field fails this scenario's bound at 10; over chalk it
     keeps all six at 28 and three to five at the other 9, every one of which
     fails. At ``n_mesh=1990`` over limestone it returns five modes, the
     1633 and 2966 m/s ones missing, and the field stands 1.16 dB RMSE and
@@ -560,9 +574,10 @@ def _sand_over_rock(basement: str, krakenc_tolerance_dB: float,
     (1200, 2050, 2300 and 2400 over limestone, the lost modes being the
     most damped), so the comparison first holds the mode count to
     ``krakenc_modes``, read from a MODES run of the same solve
-    (``_krakenc_dense_mesh_tl``): 2000 is a mesh verified to keep them all,
-    and a build or a default that moved the search would be named as a loss
-    of modes and not as a disagreement of a few tenths.
+    (``_krakenc_dense_mesh_tl``). Which meshes keep them all depends on the
+    build, so the leg takes the first of its meshes that does, and a build
+    or a default that moved the search past all of them would be named as a
+    loss of modes and not as a disagreement of a few tenths.
 
     RAM is deliberately not in this consensus. Its elastic backend, rams0.5,
     takes the seabed's elastic properties as continuous in depth and
@@ -587,7 +602,7 @@ def _sand_over_rock(basement: str, krakenc_tolerance_dB: float,
         reference_label='OAST',
         reference=_oast_tl,
         comparisons=[
-            ('KrakenC(n_mesh=2000)', _krakenc_dense_mesh_tl(krakenc_modes),
+            ('KrakenC(n_mesh>=2000)', _krakenc_dense_mesh_tl(krakenc_modes),
              krakenc_tolerance_dB),
             ('Scooter(n_mesh=2000)', _scooter_dense_mesh_tl, 0.1),
         ],

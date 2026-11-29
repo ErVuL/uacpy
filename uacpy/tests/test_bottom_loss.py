@@ -421,10 +421,10 @@ class TestShearLossMagnitude:
 
 
 class TestReflectionCoeffSpeaksThePackagesUnits:
-    """Grazing degrees in [0, 90], g/cm³, dB/λ, the medium keyword-only. The
-    old arlpy call ``reflection_coeff(angle_rad, rho1_kg_m3, c1)`` fails
-    loudly — positional medium arguments are a TypeError, and a kg/m³
-    density is refused naming the g/cm³ value."""
+    """Grazing degrees in [0, 90], g/cm³, dB/λ, the medium keyword-only. A
+    call ``reflection_coeff(angle_rad, rho1_kg_m3, c1)`` fails loudly —
+    positional medium arguments are a TypeError, and a kg/m³ density is
+    refused naming the g/cm³ value."""
 
     def test_the_whole_grazing_range_is_accepted_and_beyond_it_refused(self):
         for g in (0.0, 45.0, 90.0):
