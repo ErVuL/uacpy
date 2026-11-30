@@ -79,6 +79,7 @@ models — consistent `Environment` / `Source` / `Receiver` construction and
 - **Communications** (`uacpy.comms`) — digital modems (PSK/QAM/OFDM…), equalization, FEC, and the **NATO JANUS** standard.
 - **Modelled channels for modems** — `Arrivals.channel_taps(symbol_rate, fc=…)` turns a Bellhop arrivals result into symbol-spaced baseband taps (`ChannelTaps`) that `comms.simulate_link(channel=…)` runs directly, with `Arrivals.coherence_bandwidth` and `Arrivals.channel_regime` to say whether the link is flat or frequency-selective.
 - **Multi-source superposition** — a `Source(depths=[…], weights=[…])` runs on every field model and returns one `Field` with a leading `source_depth` axis; `Field.superpose()` sums it as Σ wᵢ·pᵢ with complex weights, so a phased vertical array is one run and one call.
+- **Particle velocity and intensity** — the velocity a vector sensor measures, derived from the pressure field of a Bellhop, Kraken, Scooter, RAM or OASP run, with the active and reactive intensity, the channels along a sensor's own axes and their time series ([theory](./docs/theory/particle_velocity_and_intensity.md), example 51).
 - **Ambient noise** (`uacpy.noise`) — Wenz spectra (turbulence / wind / shipping / rain / thermal).
 - **Noise impact** — auditory-weighted SEL against the Southall et al. (2019) `EXPOSURE_THRESHOLDS`, and `Field.track_exposure` for the cumulative exposure along a moving source's track.
 - **Standards & metrics** — sound speed, decidecade bands, a ship's monopole source level from a measured radiated noise level (ISO 17208) or, without one, the mean merchant-ship spectrum of Wales & Heitmeyer (2002, no speed term), marine‑mammal weighting.
@@ -109,24 +110,14 @@ field = uacpy.Bellhop().run(env, source, receiver)    # complex pressure, Pa
 field.plot(env=env, source=source)
 ```
 
-Three carriers in, one result out, and the result plots itself — every model in
-the package has that shape. The default run mode is coherent TL, which hands back
-the complex pressure field; the loss is one accessor away: `field.dB` (or
-`field.tl`) is the transmission-loss array in dB, positive loss, no sign
-juggling. A sound-speed profile is a list of `(depth m, speed m/s)` pairs,
-`ssp=[(0.0, 1500.0), (100.0, 1490.0)]`; its gradient bends the rays into
-caustics, which Bellhop's default hat-shaped beams draw as thin bright streaks
-of too little loss ([Bellhop §1](./docs/models/bellhop.md#1-what-it-solves)
-says when `beam_type='B'` is the better choice — and when its `πλ` floor
-biases a shallow duct), so this first map keeps the
-water isovelocity. The documentation's [Start here](./docs/README.md#start-here) runs the
-same program and links each carrier to its guide page, and
-[DOCUMENTATION §3](./DOCUMENTATION.md#3-quick-start) lists which call to use for
-each common task. The water is lossless unless you pass
-`absorption=` (`uacpy.Thorp()`, or `uacpy.FrancoisGarrison(...)` for a given
-temperature, salinity and pH, each a single value or a profile given as
-`[(depth, value), ...]` pairs); a run where that leaves out a decibel or more
-says so.
+Three carriers in, one result out, and the result plots itself. Every model in
+the package has that shape: swap `Bellhop` for `Kraken`, `RAM` or `Scooter` and
+the same environment, source and receiver run unchanged. A source at one
+frequency gives the pressure field and its transmission loss; give it a band of
+frequencies and the same call returns the broadband transfer function, from
+which uacpy synthesises the signal received from any waveform. The
+documentation's [Start here](./docs/README.md#start-here) walks through this
+program step by step.
 
 <div align="center">
   <img src="./docs/readme_realworld.png" alt="Real-world environment fetched from GPS, modelled, and plotted" width="820">
@@ -149,7 +140,7 @@ import uacpy
 from uacpy import data
 
 # 1. Fetch a real range-dependent environment from GPS + date — GEBCO bathymetry,
-#    WOA23 sound speed, NCEI seabed and the site's own Francois-Garrison water
+#    WOA23 sound speed, EMODnet seabed and the site's own Francois-Garrison water
 #    absorption — across the North Sea shelf down into the Norwegian Trench.
 A, B = (61.0, 2.0), (58.0, 5.0)           # (lat, lon): North Sea shelf → Norwegian Trench
 env  = data.fetch_environment(A, transect_to=B, date='2026-01-15', bottom_sources='auto',
@@ -467,7 +458,7 @@ for the additional formatting / linting / coverage tooling:
 # For running the test suite
 pip install -e ".[test]"
 
-# For development (test deps + black, flake8, pytest-cov)
+# For development (test deps + black, flake8, mypy, pytest-cov)
 pip install -e ".[dev]"
 ```
 
