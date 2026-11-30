@@ -397,8 +397,9 @@ def _pekeris_elastic_broadband_at_fc() -> Scenario:
 
     def reference(env_unused, src_, rcv_):
         kf = Kraken(verbose=False).run(
-            env_halfspace, src_, rcv_,
-            frequencies=np.linspace(25.5, 74.5, 99),
+            env_halfspace,
+            Source(depths=src_.depths, frequencies=np.linspace(25.5, 74.5, 99)),
+            rcv_,
             run_mode=RunMode.BROADBAND,
         )
         return kf.at(frequency=50.0).to_dB()

@@ -41,25 +41,21 @@ def resolve_broadband_grid(source: Source, *,
     (:func:`array_sweep`), so the marched sweep contains every requested
     bin and the result is trimmed back to exactly them, in the order given
     (:func:`requested_broadband_bins`; the derivation is logged, not
-    warned). A pinned ``Q``
-    and/or ``T`` beside the array is a second description of the same
-    band: when the sweep it gives around the array's ``fc`` marches the
-    array's own bins the pinned values are used, otherwise the two
-    contradict each other and ``ConfigurationError`` names both. (A
-    TIME_SERIES grid derived from the pulse is a default, not a request:
-    :meth:`RAM._requested_frequencies` hands it over already rebuilt on
-    the pins, :func:`sweep_on_the_pins`.)
+    warned). An array reaches here beside a pinned ``Q`` / ``T`` only as
+    a TIME_SERIES grid derived from the pulse, which
+    :meth:`RAM._requested_frequencies` hands over already rebuilt on the
+    pins (:func:`sweep_on_the_pins`), so the pinned values are used (a
+    pinned knob beside a Source listing several frequencies is refused by
+    :meth:`RAM._validate_engine`).
 
     ``require_uniform=False`` (the Collins backends on ``BROADBAND``,
     which march the requested bins one subprocess each) lets a
     non-uniform array through; ``Q`` / ``T`` then come back ``None``,
-    since no ``(fc, Q, T)`` sweep describes the grid — and a pinned ``Q``
-    or ``T`` beside it is refused for the same reason.
+    since no ``(fc, Q, T)`` sweep describes the grid.
 
-    Single-element arrays use ``frequencies[0]`` as fc: one bin when
-    neither ``Q`` nor ``T`` is pinned (``run()`` has already expanded a
-    Source's lone fc to the default band, so this is an explicit
-    ``frequencies=[fc]``), an ``(fc, Q, T)`` band around it otherwise.
+    A single-element array is a lone fc with ``Q`` and/or ``T`` pinned
+    (``run()`` expands a lone fc with neither to the default band): an
+    ``(fc, Q, T)`` band around it.
     A knob left unpinned beside the other takes the value of the default
     band every engine shares (:func:`default_band_knobs`), so pinning
     one knob changes only what it names.
@@ -67,14 +63,6 @@ def resolve_broadband_grid(source: Source, *,
     freqs = np.atleast_1d(np.asarray(source.frequencies, dtype=float))
     if len(freqs) == 1:
         fc = float(freqs[0])
-        if knobs.q_factor is None and knobs.record_duration is None:
-            # ``run()`` expands a Source's lone fc to the default band,
-            # so a single frequency with no band spec arrives here only
-            # as an explicit ``run(frequencies=[fc])`` — the single-bin
-            # request: collapse the sweep the same way COHERENT_TL does
-            # (Q→∞, T=1) and let ``requested_broadband_bins`` trim the
-            # result to exactly that bin.
-            return fc, 1e6, 1.0
         Q_band, T_band = default_band_knobs(fc)
         Q = Q_band if knobs.q_factor is None else float(knobs.q_factor)
         T = T_band if knobs.record_duration is None else float(knobs.record_duration)
@@ -105,19 +93,6 @@ def resolve_broadband_grid(source: Source, *,
     sweep = array_sweep(freqs)
     if sweep is None:
         spacings = np.diff(freqs)
-        if pinned:
-            raise ConfigurationError(
-                f"RAM BROADBAND: {pins} describe{'s' if len(pinned) == 1 else ''} "
-                f"a uniform (fc, Q, T) sweep, and the {len(freqs)}-bin "
-                f"frequency array ({freq_min:.4g}-{freq_max:.4g} Hz) is "
-                f"non-uniform (Δf from {spacings.min():.4g} to "
-                f"{spacings.max():.4g} Hz), which no sweep describes: the "
-                f"two settings contradict each other.",
-                remediation=("Leave q_factor and record_duration unset to march the "
-                             "frequency array, or pass a single-frequency "
-                             "Source without frequencies= to march the (fc, "
-                             "q_factor, record_duration) sweep around it."),
-            )
         if not require_uniform:
             return float(freqs[len(freqs) // 2]), None, None
         raise ConfigurationError(
@@ -131,26 +106,10 @@ def resolve_broadband_grid(source: Source, *,
     fc, Q, T = sweep
     marched = broadband_frequencies(fc, Q, T)
     if pinned:
-        Q_pin = Q if knobs.q_factor is None else float(knobs.q_factor)
-        T_pin = (T if knobs.record_duration is None
-                 else float(knobs.record_duration))
-        on_pins = broadband_frequencies(fc, Q_pin, T_pin)
-        if not (on_pins.size == marched.size
-                and np.allclose(on_pins, marched, rtol=0.0, atol=1e-3 / T)):
-            raise ConfigurationError(
-                f"RAM BROADBAND: {pins} around the frequency array's centre "
-                f"bin fc={fc:.4g} Hz march{'es' if len(pinned) == 1 else ''} "
-                f"{on_pins.size} bins over {float(on_pins[0]):.4g}-"
-                f"{float(on_pins[-1]):.4g} Hz at Δf = {1.0 / T_pin:.4g} Hz, "
-                f"and the {len(freqs)}-bin frequency array asks for "
-                f"{freq_min:.4g}-{freq_max:.4g} Hz at Δf = {1.0 / T:.4g} Hz: "
-                f"the two settings contradict each other.",
-                remediation=("Leave q_factor and record_duration unset to march the "
-                             "frequency array, or pass a single-frequency "
-                             "Source without frequencies= to march the (fc, "
-                             "q_factor, record_duration) sweep around it."),
-            )
-        Q, T = Q_pin, T_pin
+        # The grid was rebuilt on the pins, so the pinned values describe
+        # this very sweep and are recorded as given.
+        Q = Q if knobs.q_factor is None else float(knobs.q_factor)
+        T = T if knobs.record_duration is None else float(knobs.record_duration)
     log(
         f"RAM BROADBAND: the {len(freqs)}-bin frequency array "
         f"({freq_min:.2f}-{freq_max:.2f} Hz, Δf={1.0 / T:.4g} Hz) resolves to "
@@ -282,14 +241,12 @@ def requested_broadband_bins(source: Source, *, knobs):
     caller-supplied frequency array whenever the two differ (one extra
     bin past ``freq_max`` for an even count). The broadband runners trim
     their output onto this grid, in the caller's order, so ``H(f)``
-    round-trips the request bin for bin — a pinned ``Q``
-    / ``T`` beside an array describes the array's own sweep
-    (:func:`resolve_broadband_grid` refuses one that does not). ``None``
-    — keep the full sweep — for a single frequency together with a
+    round-trips the request bin for bin. ``None`` — keep the full sweep —
+    for a single frequency, which a band run hands over only with a
     pinned ``Q`` or ``T`` (a band around fc).
     """
     freqs = np.atleast_1d(np.asarray(source.frequencies, dtype=float))
-    if len(freqs) == 1 and (knobs.q_factor is not None or knobs.record_duration is not None):
+    if len(freqs) == 1:
         return None
     return freqs
 
@@ -329,7 +286,7 @@ def report_band_grid_cost(env: Environment, kind: str,
     )
     if grid.n_depth_points > ABSORBER_COST_NOTICE_POINTS and share > 0.5:
         give_notice(notices,
-            text + " Pass a narrower frequencies= band, or lower "
+            text + " Pass a Source listing a narrower band, or lower "
             "absorber_width_wavelengths, to shrink it; a band narrower than "
             "the pulse's support leaves part of its energy out, which the "
             "synthesis states.",

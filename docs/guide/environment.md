@@ -1230,7 +1230,7 @@ parts of your description survived into each.
 The panels above are built by hand to show the reductions. The model builds
 the same copy for every run, and a result does not keep it, so every model
 also returns it on request: `model.projected_environment(env, source,
-receiver, run_mode=None, *, frequencies=None, ...)` takes exactly the
+receiver, run_mode=None, *, source_waveform=None, ...)` takes exactly the
 arguments of `run()`, runs the same projection with the same
 `FallbackWarning`s, launches nothing, and returns the environment the engine
 would run on for that call. When nothing is collapsed it is a copy of `env`

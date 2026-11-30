@@ -80,7 +80,7 @@ class Job:
     run_mode : RunMode, optional
         Mode for this run.
     run_kwargs : dict, optional
-        Extra keyword arguments for this model's ``run()``: ``frequencies``,
+        Extra keyword arguments for this model's ``run()``:
         ``source_waveform``, ``sample_rate``, ``output_duration``,
         ``t_start``. Model
         configuration belongs on the constructor, so vary it by building one

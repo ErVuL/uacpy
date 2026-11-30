@@ -373,10 +373,10 @@ class TestResultsOfEngineRuns:
             warnings.simplefilter('ignore')
             H = self._steep_bellhop().run(
                 self._iso(5000.0),
-                uacpy.Source(depths=10.0, frequencies=1000.0),
+                uacpy.Source(depths=10.0, frequencies=FREQS),
                 uacpy.Receiver(depths=np.array([4000.0]),
                                ranges=np.array([100.0])),
-                run_mode=uacpy.RunMode.BROADBAND, frequencies=FREQS)
+                run_mode=uacpy.RunMode.BROADBAND)
         assert H.speeds.surface == C and H.speeds.water_max == C
         distance = float(np.hypot(100.0, 3990.0))
         with warnings.catch_warnings():
@@ -401,10 +401,10 @@ class TestResultsOfEngineRuns:
             warnings.simplefilter('ignore')
             H = uacpy.Scooter().run(
                 self._iso(200.0),
-                uacpy.Source(depths=20.0, frequencies=400.0),
+                uacpy.Source(depths=20.0, frequencies=freqs),
                 uacpy.Receiver(depths=np.array([180.0]),
                                ranges=np.array([150.0])),
-                run_mode=uacpy.RunMode.BROADBAND, frequencies=freqs)
+                run_mode=uacpy.RunMode.BROADBAND)
         fastest = H.speeds.waveguide_max
         assert H.speeds.water_max is None and fastest >= C
         distance = float(np.hypot(150.0, 160.0))

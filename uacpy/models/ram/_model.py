@@ -428,11 +428,12 @@ class RAM(PropagationModel):
             ``q_factor = 2/b``. Default: ``None``, resolved by
             :func:`_band.resolve_broadband_grid` from what the source carries:
 
-            * a multi-frequency source or ``run(frequencies=…)`` — the
+            * a multi-frequency source — the
               array's own half-width, ``fc / ((n//2 + ½)·Δf)``; a pinned
-              ``q_factor`` there must give the same sweep around the
-              array's centre bin (the run refuses one that does not, the
-              two settings contradicting each other);
+              ``q_factor`` or ``record_duration`` beside it is refused
+              (``code='band_knob.beside_source_band'``): the Source names
+              the band, and the knobs describe the sweep around a lone
+              ``fc``;
             * a TIME_SERIES grid derived from the pulse — the grid's own
               half-width, which a pinned ``q_factor`` replaces;
             * a single frequency with ``record_duration`` pinned —
@@ -443,7 +444,7 @@ class RAM(PropagationModel):
               every engine (``DEFAULT_BROADBAND_N_FREQUENCIES`` bins over
               ``fc·(1 ± DEFAULT_BROADBAND_BANDWIDTH_FACTOR/2)``), then derives
               ``q_factor`` from that array as above;
-            * an explicit ``run(frequencies=[fc])``, and every COHERENT_TL
+            * every COHERENT_TL
               run — ``1e6``, which collapses the band to one bin so mpiramS
               doesn't sweep ~500 frequencies per call: a band narrower than one
               bin (``fc/q_factor < 1/record_duration``) marches ``fc`` alone (``peramx.f90:362-370``,
@@ -458,14 +459,13 @@ class RAM(PropagationModel):
         record_duration : float, optional
             Time window width in seconds (broadband resolution df = 1/record_duration).
             Default: ``None``, resolved alongside ``q_factor`` above: ``1/Δf`` for a
-            frequency array (a pinned ``record_duration`` there must equal
-            it — the run refuses one that does not) and for a pulse-derived
+            frequency array (beside which a pinned ``record_duration`` is
+            refused) and for a pulse-derived
             TIME_SERIES grid (which a pinned value replaces), for a single
             frequency with ``q_factor`` pinned
             the default band's own bin spacing,
             ``(DEFAULT_BROADBAND_N_FREQUENCIES - 1) / (fc·DEFAULT_BROADBAND_BANDWIDTH_FACTOR)``,
-            and ``1.0`` for the collapsed single-bin band and every
-            COHERENT_TL run.
+            and ``1.0`` for every COHERENT_TL run.
         depth_decimation : int, optional
             Output depth decimation factor. Default: 1 (no decimation), as
             Collins' sample deck (``ram.pdf`` p.12-13: "ndz depth decimation
@@ -891,10 +891,10 @@ class RAM(PropagationModel):
         return ('record_duration' if self.record_duration is not None
                 else None)
 
-    def _requested_frequencies(self, mode, source, frequencies, time):
+    def _requested_frequencies(self, mode, source, time):
         """The frequencies a RAM band run is asked for (Hz): the shared rule
-        (``frequencies=``, the grid a TIME_SERIES pulse implies, a lone
-        ``fc`` expanded to the default band every engine shares), except
+        (a multi-frequency Source, the grid a TIME_SERIES pulse implies, a
+        lone ``fc`` expanded to the default band every engine shares), except
         that a lone ``fc`` with ``q_factor`` or ``record_duration`` pinned
         stays ``[fc]`` — the centre of the ``(fc, q_factor,
         record_duration)`` sweep those knobs describe
@@ -908,9 +908,8 @@ class RAM(PropagationModel):
         notice is kept
         whichever grid is returned, except the pulse grid's, which
         describes a grid the pins replaced."""
-        band = super()._requested_frequencies(mode, source, frequencies,
-                                              time)
-        if mode not in BAND_MODES or frequencies is not None:
+        band = super()._requested_frequencies(mode, source, time)
+        if mode not in BAND_MODES:
             return band
         src = np.atleast_1d(np.asarray(source.frequencies, dtype=float))
         pinned = (self.q_factor is not None
@@ -1005,8 +1004,9 @@ class RAM(PropagationModel):
 
     def _validate_engine(self, env, source, receiver, run_mode, *,
                          request=None) -> None:
-        """The RAM-specific bottom-type guard and the mpiramS output-range
-        spacing check.
+        """The RAM-specific bottom-type guard, the mpiramS output-range
+        spacing check, and a pinned ``q_factor`` / ``record_duration``
+        refused beside a Source listing several frequencies on a band run.
 
         Every RAM-family deck expresses the seabed as fluid geoacoustic
         values — a half-space or sediment layers (plus shear on rams0.5) —
@@ -1032,6 +1032,26 @@ class RAM(PropagationModel):
 
         if self.select_backend(env, run_mode) == 'mpirams':
             check_mpirams_output_range_spacing(receiver)
+
+        pinned = [name for name in ('q_factor', 'record_duration')
+                  if getattr(self, name) is not None]
+        if (run_mode in BAND_MODES and pinned
+                and np.atleast_1d(source.frequencies).size > 1):
+            # The knobs describe the (fc, Q, T) sweep around a lone fc; a
+            # Source listing several frequencies is the band itself.
+            pins = ', '.join(f"{name}={getattr(self, name):g}"
+                             for name in pinned)
+            raise ConfigurationError(
+                f"RAM.run(run_mode={run_mode.name}): RAM({pins}) "
+                f"describe{'s' if len(pinned) == 1 else ''} the (fc, Q, T) "
+                f"sweep around a single source frequency, and the Source "
+                f"lists {np.size(source.frequencies)} frequencies, which "
+                f"are the band itself.",
+                remediation=("Leave q_factor and record_duration unset to "
+                             "march the Source's frequencies, or pass a "
+                             "single-frequency Source to march the (fc, "
+                             "q_factor, record_duration) sweep around it."),
+                code='band_knob.beside_source_band', parameter=pinned[0])
 
     # ── stage 3: the settings of the run ─────────────────────────────────
 

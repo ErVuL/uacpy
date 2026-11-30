@@ -375,9 +375,9 @@ def intensity_streamlines():
     # The mesh at the band's foot, 100 Hz, holds a 300 Hz stencil: the count
     # particle_velocity names when the default mesh is too coarse for it.
     kraken = Kraken(n_mesh=1131)
-    H = kraken.run(env, source, grid, RunMode.BROADBAND, frequencies=band)
+    H = kraken.run(env, source, grid, RunMode.BROADBAND)
     env_run = kraken.projected_environment(env, source, grid,
-                                           RunMode.BROADBAND, frequencies=band)
+                                           RunMode.BROADBAND)
     iv = H.particle_velocity(env_run, receiver=display).intensity(
         average='band')
     fig, _ = uacpy.plot.plot_intensity(iv, style='streamlines', env=env_run)
@@ -396,9 +396,9 @@ def vector_traces():
     grid = sensor.with_gradient_stencil(depth_spacing=0.15,
                                         range_spacing=0.15)
     kraken = Kraken(n_mesh=753)              # the count the derivation names
-    H = kraken.run(env, source, grid, RunMode.BROADBAND, frequencies=band)
+    H = kraken.run(env, source, grid, RunMode.BROADBAND)
     env_run = kraken.projected_environment(env, source, grid,
-                                           RunMode.BROADBAND, frequencies=band)
+                                           RunMode.BROADBAND)
     vs = H.particle_velocity(env_run, receiver=sensor)
     _, chirp = lfm_chirp(110.0, 190.0, 0.08, sample_rate=2000.0)
     traces = vs.synthesize_time_series(

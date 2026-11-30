@@ -148,20 +148,16 @@ There is no `INCOHERENT_TL`: incoherent summation needs a decomposition into
 paths or modes, and Scooter has neither — it produces the complex field
 directly.
 
-The default is `COHERENT_TL`, or `BROADBAND` when `run(frequencies=[...])` has
-more than one element — the rule of every engine with a `BROADBAND` mode. It
-keys on the `frequencies=` run argument, never on the `Source`: like every
-model, Scooter's default mode rejects a multi-frequency `Source`, raising a
-`ConfigurationError` naming the two modes that do take a band.
+The default is `COHERENT_TL`, or `BROADBAND` when the `Source` lists more than
+one frequency — the rule of every engine with a `BROADBAND` mode. Like every
+model, Scooter's `COHERENT_TL` rejects a multi-frequency `Source` with a
+`ConfigurationError`.
 
-**A band is taken in any order, and one bin is solved at that bin.** The
-binary sizes its wavenumber grid from the deck's last frequency
-(`Scooter/scooter.f90:67-69`), so the deck always lists the band in
-ascending order, and the result holds the bins in the order `frequencies=`
-gave them: a descending band reads the same numbers as the ascending one. A
-one-entry `frequencies=` is written as the deck's frequency line and solved
-there, in place of the `Source`'s own frequency, so the `Field` holds the
-bin it is labelled with.
+**A band is taken in any order.** The binary sizes its wavenumber grid from
+the deck's last frequency (`Scooter/scooter.f90:67-69`), so the deck always
+lists the band in ascending order, and the result holds the bins in the order
+the `Source` gave them: a descending band reads the same numbers as the
+ascending one.
 
 **A line source is normalised per frequency.** With
 `Source(source_type='line')` each bin of `H(f)` is scaled to unit amplitude at
@@ -616,11 +612,14 @@ would have chosen is caught before anything launches — `n_mesh=50` at 200 Hz
 here raises `ConfigurationError` naming the count the deck reader requires
 (the run would otherwise stop with *"Mesh is too coarse"*). And in a
 multi-frequency run the mesh scales as `f/f₀`, so
-`n_mesh` is a count at the *first* frequency, not at every one.
+`n_mesh` is a count at the *first* frequency, not at every one: `f₀`, the
+deck's frequency line, is the Source's first frequency, and the binary re-sizes
+the mesh from it at every swept frequency (`scooter.f90:106`).
 
-**Multi-frequency sources need an explicit `run_mode`.** `Scooter().run(env,
-source_with_a_band, receiver)` raises rather than guessing. Pass
-`RunMode.BROADBAND` or `RunMode.TIME_SERIES`.
+**A multi-frequency source runs `BROADBAND` unless told otherwise.**
+`Scooter().run(env, source_with_a_band, receiver)` returns `H(f)`; pass
+`RunMode.TIME_SERIES` for a pulse, and expect `COHERENT_TL` to refuse the
+band.
 
 **A finite `c_high` is a trapped-mode bound, and that is wrong near a
 boundary.** A `c_high` pinned just above the seabed speed captures every mode

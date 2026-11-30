@@ -353,8 +353,8 @@ def solve_work_notice(n_wavenumbers: int, n_frequencies: int,
         f"Nk = {int(n_wavenumbers)} wavenumbers each ({work:.3g} wavenumber "
         f"samples, about {peak_bytes / 1024 ** 3:.2f} GiB at peak in this "
         f"process); run_settings(...) states it without running. Fewer "
-        f"frequencies (a shorter output_duration= or a coarser frequencies= "
-        f"grid) or a shorter range (fewer wavenumbers) cost less.",
+        f"frequencies (a shorter output_duration= or a Source listing a "
+        f"coarser grid) or a shorter range (fewer wavenumbers) cost less.",
         NumericsWarning)
 
 

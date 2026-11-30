@@ -21,7 +21,7 @@ from uacpy.models._defaults import (
 )
 from uacpy.models._budget import memory_budget
 from uacpy.models.base import StageInputs
-from uacpy.models.bellhop._settings import _BAND_FROM_CALL, _BAND_FROM_SOURCE
+from uacpy.models.bellhop._settings import _BAND_FROM_SOURCE
 from uacpy.models.bellhop._tables import (
     _INFLUENCE_ROUTINE, _RUN_MODE_TO_INFLUENCE_LETTER,
     _UNIFORM_RANGE_BEAM_TYPES, grid_is_paired, writes_origin_column,
@@ -142,15 +142,23 @@ _FIELD_RUN_MODES = (RunMode.COHERENT_TL, RunMode.INCOHERENT_TL,
                     RunMode.TIME_SERIES)
 
 
-def carrier_frequency(source, mode) -> float:
-    """The one frequency (Hz) the rays are traced at. A BROADBAND /
-    TIME_SERIES Source listing a band is traced at the band centre:
-    ``frequencies[0]`` would map a [50, 350] band to fc = 50, the
-    footgun ``ram._band.resolve_broadband_grid`` avoids too."""
+def carrier_frequency(source, mode, *,
+                      carrier=None) -> Tuple[float, str]:
+    """``(fc, origin)``: the one frequency (Hz) the rays are traced at and
+    where it came from. On BROADBAND / TIME_SERIES it is ``carrier``, the
+    ``Bellhop(carrier_frequency=…)`` knob, when set; else a Source listing
+    a band is traced at the band centre (``frequencies[0]`` would map a
+    [50, 350] band to fc = 50, the footgun
+    ``ram._band.resolve_broadband_grid`` avoids too), and a one-frequency
+    Source at its frequency. A single-frequency mode traces the source
+    frequency whatever ``carrier`` says."""
     freqs = np.atleast_1d(np.asarray(source.frequencies, dtype=float))
+    if mode in BAND_MODES and carrier is not None:
+        return float(carrier), 'Bellhop(carrier_frequency=…)'
     if mode in BAND_MODES and freqs.size > 1:
-        return float(0.5 * (freqs.min() + freqs.max()))
-    return float(freqs[0])
+        return (float(0.5 * (freqs.min() + freqs.max())),
+                "the centre of the Source's frequencies")
+    return float(freqs[0]), 'the source frequency'
 
 
 def carrier_source(source, mode, fc) -> Source:
@@ -175,16 +183,13 @@ def launch_source(inputs: StageInputs) -> Source:
         inputs.settings.engine.fc)
 
 
-def band_origin(mode, source, kwargs) -> Optional[str]:
+def band_origin(mode, source) -> Optional[str]:
     """BROADBAND only: where the frequency grid came from — a
-    ``frequencies=`` passed to the run (``kwargs``, the call's keywords), a
     multi-frequency Source that is the band, or the package's expansion of
     one carrier (:func:`~uacpy.models._band.broadband_band`). ``None`` on
     every other mode."""
     if mode != RunMode.BROADBAND:
         return None
-    if kwargs.get('frequencies') is not None:
-        return _BAND_FROM_CALL
     if np.atleast_1d(source.frequencies).size > 1:
         return _BAND_FROM_SOURCE
     return (f"{DEFAULT_BROADBAND_N_FREQUENCIES} bins over fc*(1 +/- "

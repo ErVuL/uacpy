@@ -77,7 +77,7 @@ class TestSPARCRunModeSurface:
     def test_time_series_is_the_default(self, sparc_simple_env, source_50hz,
                                         receiver_grid):
         m = SPARC(verbose=False)
-        assert m._default_run_mode_for(None) == RunMode.TIME_SERIES
+        assert m._default_run_mode() == RunMode.TIME_SERIES
         assert m.run_settings(sparc_simple_env, source_50hz,
                               receiver_grid).run_mode == RunMode.TIME_SERIES
 

@@ -519,7 +519,7 @@ def _engine_limits(field, env, depths, ranges, frequencies, who):
                 f"{error.message.rstrip('.')}.",
                 remediation="Pass the environment the engine ran on: "
                             "model.projected_environment(env, source, "
-                            "receiver, run_mode, frequencies=...) with the "
+                            "receiver, run_mode, ...) with the "
                             "call the run was given.",
                 code='velocity.environment_mismatch',
                 parameter='env') from error

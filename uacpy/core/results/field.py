@@ -2852,7 +2852,7 @@ class Field(Result):
         flattens a sloping seafloor, and an engine that reads no altimetry
         runs under a flat surface). Pass that copy,
         ``model.projected_environment(env, source, receiver, run_mode,
-        frequencies=...)``: given the original, the derivation puts the
+        ...)``: given the original, the derivation puts the
         seafloor, the one-sided differences and the seabed density where
         the engine's field is still water.
 
@@ -3371,9 +3371,9 @@ class Field(Result):
                 f"{list(self.coords)}), and one frequency holds no impulse "
                 f"response to synthesise.",
                 remediation="Run the model with run_mode=RunMode.BROADBAND "
-                            "and a band of frequencies= (docs/guide/"
-                            "results.md, section 6a), and call this on that "
-                            "field.")
+                            "on a Source listing a band of frequencies "
+                            "(docs/guide/results.md, section 6a), and call "
+                            "this on that field.")
         if not f.is_complex:
             # Real data on a frequency axis is a level (Field._storage_unit
             # reads it as dB): transforming it would read decibels as
@@ -3653,7 +3653,7 @@ class Field(Result):
 
             f = np.arange(800.0, 1201.0, 20.0)
             H = model.run(env, Source(depths=20.0, frequencies=f), rcv,
-                          run_mode=RunMode.BROADBAND, frequencies=f)
+                          run_mode=RunMode.BROADBAND)
 
         Parameters
         ----------
@@ -3744,8 +3744,9 @@ class Field(Result):
                 f"{who}: needs a frequency axis to average over; a "
                 f"single-frequency field is already the continuous-wave "
                 f"answer. Axes: {list(self.coords)}. Run the model with "
-                f"run_mode=RunMode.BROADBAND and a frequencies= grid "
-                f"(every engine declaring RunMode.BROADBAND offers it); "
+                f"run_mode=RunMode.BROADBAND on a Source listing a "
+                f"frequency grid (every engine declaring RunMode.BROADBAND "
+                f"offers it); "
                 f"COHERENT_TL takes one frequency by construction.")
         if not self.is_complex:
             raise ConfigurationError(

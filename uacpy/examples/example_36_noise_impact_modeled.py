@@ -61,8 +61,8 @@ animal_range, animal_depth = 5000.0, 30.0
 receiver = uacpy.Receiver(depths=animal_depth, ranges=animal_range)
 grid = np.arange(np.floor(band_low[0]), np.ceil(band_high[-1]) + 0.5, 0.5)
 H = uacpy.Bellhop(backend='fortran').run(
-    env, uacpy.Source(depths=source_depth, frequencies=float(bands[0])),
-    receiver, run_mode=uacpy.RunMode.BROADBAND, frequencies=grid)
+    env, uacpy.Source(depths=source_depth, frequencies=grid),
+    receiver, run_mode=uacpy.RunMode.BROADBAND)
 tl = np.array([
     float(np.asarray(H.window(frequency=(lo, hi)).broadband_loss().data)
           .squeeze())

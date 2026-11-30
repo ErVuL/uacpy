@@ -1639,7 +1639,7 @@ def test_oassps_mean_field_records_paths_only_when_the_directory_survives(
 @pytest.mark.requires_oases
 class TestThePinnedSweepEdgesFollowTheCallsBand:
     """The mean field runs one sweep (FR1 FR2, unoasp22.f:176): pinned edges
-    beside ``run(frequencies=)`` contradict it and are refused, naming both;
+    beside a Source band contradict it and are refused, naming both;
     beside the band a TIME_SERIES waveform derives they are not used, and the
     run says so; with no band in the call they set the sweep."""
 
@@ -1647,19 +1647,20 @@ class TestThePinnedSweepEdgesFollowTheCallsBand:
     def _model(**kw):
         return uacpy.OASSP(correlation_length=5.0, n_time_samples=256, **kw)
 
-    def test_edges_beside_frequencies_are_refused(self):
+    def test_both_edges_beside_a_source_band_are_refused(self):
+        band_source = uacpy.Source(depths=100.0,
+                                   frequencies=np.linspace(450.0, 550.0, 5))
         with pytest.raises(ConfigurationError,
                            match='contradict each other') as exc:
             self._model(freq_min=400.0, freq_max=600.0).run_settings(
-                _env(), _source(), _receiver(n_depths=2),
-                run_mode=RunMode.BROADBAND,
-                frequencies=np.linspace(450.0, 550.0, 5))
+                _env(), band_source, _receiver(n_depths=2),
+                run_mode=RunMode.BROADBAND)
         assert 'OASSP(freq_min=400, freq_max=600)' in str(exc.value)
 
     def test_edges_beside_a_multi_frequency_source_are_refused_by_oassp(self):
-        """A multi-frequency Source names a BROADBAND band as frequencies=
-        does (as on OASP), so the refusal is OASSP's own, naming the call
-        the user made, not the producer OASP's."""
+        """A multi-frequency Source names a BROADBAND band (as on OASP), so
+        the refusal is OASSP's own, naming the call the user made, not the
+        producer OASP's."""
         band_source = uacpy.Source(depths=100.0,
                                    frequencies=np.linspace(450.0, 550.0, 5))
         with pytest.raises(ConfigurationError,

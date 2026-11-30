@@ -19,7 +19,7 @@ from uacpy.models.bellhop._output import (
     mask_unwritten_origin,
     restore_broadband_depth_axis,
 )
-from uacpy.models.bellhop._settings import _BAND_FROM_CALL, _BAND_FROM_SOURCE
+from uacpy.models.bellhop._settings import _BAND_FROM_SOURCE
 from uacpy.models.bellhop._tables import grid_is_paired
 from uacpy.core.exceptions import NumericsWarning
 
@@ -176,10 +176,8 @@ def synthesise(inputs: StageInputs, arr_field, *, model_name, provenance,
 
     # ── Path B: frequency-domain transfer function ──
     # A grid the package expands from a lone carrier is the package's
-    # choice; one passed in, or a multi-frequency Source that IS the
-    # band, is the caller's.
-    grid_was_derived = engine.band_origin not in (_BAND_FROM_CALL,
-                                                  _BAND_FROM_SOURCE)
+    # choice; a multi-frequency Source that IS the band is the caller's.
+    grid_was_derived = engine.band_origin != _BAND_FROM_SOURCE
     frequencies = settings.frequencies
     n_freq = len(frequencies)
     warn_if_attenuation_extrapolates(env, frequencies, fc,
@@ -268,12 +266,12 @@ def warn_if_attenuation_extrapolates(env, frequencies, fc: float, *,
     water column, so a resonance inside the band, a layer below the surface
     and the depth bend of a ratio are all seen; Thorp measures zero.
 
-    ``fc`` is the carrier the single trace was run at, taken from the
-    source. Re-deriving it as the band's midpoint holds only for a band
-    `_band.broadband_band` built around that carrier: an
-    explicit off-centre ``frequencies=`` moves the midpoint away from it
-    (8-16 kHz around a 10 kHz source reads 12 kHz), which names a
-    frequency no ray was traced at.
+    ``fc`` is the carrier the single trace was run at, as the settings
+    record it (:func:`~uacpy.models.bellhop._plan.carrier_frequency`: the
+    one source frequency; on a band, ``Bellhop(carrier_frequency=…)`` when
+    set, else the centre of the Source's frequencies), and is passed
+    in rather than re-derived from ``frequencies``, so the check names the
+    frequency the rays were traced at.
     """
     absorption = _absorption_law(env.absorption)
     if absorption is None or isinstance(absorption, ConstantAbsorption):
@@ -310,7 +308,7 @@ def warn_if_default_grid_folds(arrivals_by_rcv, nrd: int, nrr: int,
     measured rather than presumed, with the yardstick
     ``Arrivals.synthesis_band`` uses: an arrival later than its own cell's
     first by more than the record lands back on the early trace. Only for
-    a grid the package chose — a caller who passed ``frequencies=`` made
+    a grid the package chose — a caller whose Source lists the band made
     that decision, and ``Arrivals.synthesis_band`` reports on the grid it
     builds already.
     """
@@ -343,7 +341,7 @@ def warn_if_default_grid_folds(arrivals_by_rcv, nrd: int, nrr: int,
         who=f"{model_name}.run(run_mode=BROADBAND)",
         remediation=(f"The grid was the default — {frequencies.size} bins over "
                 f"the band, Δf = {1.0 / record:.4g} Hz — chosen from the "
-                f"carrier alone. Pass frequencies= to set it from the "
+                f"carrier alone. Pass a Source listing the band to set it from the "
                 f"channel: Arrivals.synthesis_band(bandwidth=..., "
                 f"fc=...) on an ARRIVALS run of this geometry sizes "
                 f"the record to hold the energy, and Arrivals.window / "

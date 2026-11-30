@@ -672,7 +672,7 @@ class TestTheModFileGivesTheSeabedAttenuation:
                 self._env('francois_garrison'),
                 Source(depths=36.0, frequencies=frequencies),
                 Receiver(depths=[30.0], ranges=[1000.0, 2000.0]),
-                run_mode=RunMode.BROADBAND, frequencies=frequencies)
+                run_mode=RunMode.BROADBAND)
             deck = next(tmp_path.rglob('kfield.env')).read_text()
             assert deck.splitlines()[3].strip("'")[3] == 'F'
             stored = [read_modes(next(tmp_path.rglob('kfield.mod')),

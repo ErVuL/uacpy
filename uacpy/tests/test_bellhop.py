@@ -462,42 +462,6 @@ class TestBellhopRunModes:
             [100.0, 200.0, 300.0])
 
 
-class TestBroadbandAttenuationWarningNamesTheTracedCarrier:
-    """The volume-attenuation warning is anchored at the carrier the single
-    ray trace actually ran at — the source-derived fc — not the resolved
-    band's midpoint: an explicit off-centre ``frequencies=`` band moves the
-    midpoint away from the traced carrier, and a bound anchored there
-    understates the true error. Only a Biological law is scaled linearly
-    (the separable laws scale exactly), so the layer carries the check."""
-
-    def test_off_centre_explicit_band_reports_the_traced_fc_bound(self):
-        from uacpy.core.absorption import (
-            Biological, _band_absorption_error_dB_per_km)
-        bio = Biological(layers=[(20.0, 80.0, 16000.0, 4.0, 0.05)])
-        env = Environment(
-            name='bio', bathymetry=100.0, ssp=1500.0, absorption=bio,
-            bottom=BoundaryProperties(acoustic_type='half-space',
-                                      sound_speed=1700.0, density=1.8,
-                                      attenuation=0.5))
-        source = Source(depths=50.0, frequencies=10000.0)
-        receiver = Receiver(depths=[50.0], ranges=[200.0])
-        band = np.array([8000.0, 16000.0])
-        depths = np.linspace(0.0, 100.0, 65)
-        traced = _band_absorption_error_dB_per_km(bio, band, 10000.0,
-                                                  depths=depths)
-        midpoint = _band_absorption_error_dB_per_km(bio, band, 12000.0,
-                                                    depths=depths)
-        # Traced carrier 10 kHz: 0.768 dB/km; the 12 kHz midpoint would read
-        # 0.700.
-        assert f"{traced:.3g}" == '0.768' and f"{midpoint:.3g}" == '0.7'
-        with pytest.warns(UserWarning,
-                          match=r'traced once at 1e\+04 Hz'
-                                r'(?s:.*)0\.768 dB/km'):
-            Bellhop(verbose=False).run(
-                env, source, receiver, run_mode=RunMode.BROADBAND,
-                frequencies=band)
-
-
 class TestRunWithBounceConstructorPlumbing:
     """Verify Bellhop.run_with_bounce passes through volume-attenuation /
     c_low / c_high to the spawned Bounce instance."""
@@ -894,8 +858,9 @@ def test_bellhop_compute_arrivals_and_transfer_function():
     bh = Bellhop(verbose=False)
     arr = bh.compute_arrivals(env, src, rcv)
     assert isinstance(arr, Arrivals)
-    hf = bh.compute_transfer_function(env, src, rcv,
-                                      frequencies=np.linspace(180.0, 220.0, 5))
+    hf = bh.compute_transfer_function(
+        env, Source(depths=50.0, frequencies=np.linspace(180.0, 220.0, 5)),
+        rcv)
     assert isinstance(hf, Field) and np.iscomplexobj(hf.data)
 
 
@@ -1495,10 +1460,12 @@ class TestLineSourceArrivalsPhase:
             src = Source(depths=50.0, frequencies=fc, source_type=stype)
             shd = np.asarray(model.run(env, src, rcv,
                                        run_mode=RunMode.COHERENT_TL).data)
-            hf = np.asarray(model.run(env, src, rcv,
-                                      run_mode=RunMode.BROADBAND,
-                                      frequencies=np.array([fc])).data)
-            residuals[stype] = np.angle(hf[..., 0].ravel() / shd.ravel())
+            # A band centred on fc is traced at fc, and its middle bin is fc.
+            band = Source(depths=50.0, frequencies=[fc - 10.0, fc, fc + 10.0],
+                          source_type=stype)
+            hf = np.asarray(model.run(env, band, rcv,
+                                      run_mode=RunMode.BROADBAND).data)
+            residuals[stype] = np.angle(hf[..., 1].ravel() / shd.ravel())
         delta = np.angle(np.exp(1j * (residuals['line'] - residuals['point'])))
         assert np.max(np.abs(delta)) < 0.1, (
             f"line/point arrivals phase differ by {np.rad2deg(delta)} deg")
@@ -2556,7 +2523,7 @@ class TestAGaussianBeamBandWarnsPastHalfOfFc:
             Bellhop(verbose=False, beam_type=beam_type).run(
                 env, uacpy.Source(depths=15.0, frequencies=f),
                 uacpy.Receiver(depths=[15.0], ranges=[500.0, 1000.0]),
-                run_mode=RunMode.BROADBAND, frequencies=f)
+                run_mode=RunMode.BROADBAND)
         said = any("takes every Gaussian beam's width" in str(w.message)
                    for w in caught)
         assert said is warns
@@ -2565,15 +2532,15 @@ class TestAGaussianBeamBandWarnsPastHalfOfFc:
 class TestBroadbandFrequencyGridResolution:
     """A single centre frequency expands to the package's default band,
     128 bins spanning ``fc*(1 +/- 0.25)`` (``_band.broadband_band``, as on
-    every engine); any other band is ``run(frequencies=)``, which wins over
-    everything. Resolver-level — nothing runs."""
+    every engine); any other band is a Source listing it. Resolver-level —
+    nothing runs."""
 
     def test_default_is_128_bins_over_half_fc(self):
         from uacpy.models._defaults import DEFAULT_BROADBAND_N_FREQUENCIES
         assert DEFAULT_BROADBAND_N_FREQUENCIES == 128
         model = Bellhop(verbose=False)
         freqs = model._requested_frequencies(
-            RunMode.BROADBAND, Source(depths=50.0, frequencies=200.0), None,
+            RunMode.BROADBAND, Source(depths=50.0, frequencies=200.0),
             None).frequencies
         assert freqs.shape == (128,)
         assert freqs[0] == pytest.approx(150.0)
@@ -2582,24 +2549,25 @@ class TestBroadbandFrequencyGridResolution:
 
     @pytest.mark.parametrize('knob', ['n_frequencies', 'bandwidth_factor'])
     def test_the_band_is_not_a_constructor_knob(self, knob):
-        """The band of a BROADBAND run is ``run(frequencies=)`` on Bellhop
-        as on every engine; the constructor takes no second route."""
+        """The band of a BROADBAND run is the Source's on Bellhop as on
+        every engine; the constructor takes no second route."""
         import inspect
         assert knob not in inspect.signature(Bellhop).parameters
         with pytest.raises(TypeError, match=knob):
             Bellhop(**{knob: 16})
 
-    def test_explicit_frequencies_win(self):
+    def test_a_source_band_is_the_grid(self):
         model = Bellhop(verbose=False)
         freqs = model._requested_frequencies(
-            RunMode.BROADBAND, Source(depths=50.0, frequencies=200.0),
-            np.array([90.0, 100.0, 110.0]), None).frequencies
+            RunMode.BROADBAND, Source(depths=50.0,
+                                      frequencies=[90.0, 100.0, 110.0]),
+            None).frequencies
         np.testing.assert_array_equal(freqs, [90.0, 100.0, 110.0])
 
 
 @pytest.mark.requires_binary
 def test_a_broadband_run_states_its_surface_speed_and_its_arrivals():
-    """One 1-bin broadband run, two documented contracts:
+    """One broadband run, two documented contracts:
     ``speeds.surface`` is the sea-surface sound speed of the first profile
     (DOCUMENTATION.md §8 "the sea-surface sound speed of the first profile" —
     a physical speed, deliberately not 1500), and
@@ -2613,9 +2581,9 @@ def test_a_broadband_run_states_its_surface_speed_and_its_arrivals():
         name='c0-meta', bathymetry=100.0,
         ssp=SoundSpeedProfile.from_pairs([(0.0, 1490.0), (100.0, 1500.0)]))
     result = Bellhop(verbose=False).run(
-        env, Source(depths=25.0, frequencies=200.0),
+        env, Source(depths=25.0, frequencies=[180.0, 200.0, 220.0]),
         Receiver(depths=np.array([50.0]), ranges=np.array([1000.0])),
-        run_mode=RunMode.BROADBAND, frequencies=np.array([200.0]))
+        run_mode=RunMode.BROADBAND)
     assert result.speeds.surface == pytest.approx(1490.0)
     assert isinstance(result.components['arrivals'], Arrivals)
     assert not [key for key, value in result.metadata.items()
@@ -3380,8 +3348,9 @@ class TestTheDefaultBroadbandGridReportsWhatItFolds:
         env, source, receiver = self._geometry()
         grid = np.linspace(30e3, 50e3, 128)     # the same spacing, chosen
         assert warning_messages(lambda: Bellhop(verbose=False).run(
-            env, source, receiver, run_mode=RunMode.BROADBAND,
-            frequencies=grid), "fold back onto the early trace") == []
+            env, Source(depths=source.depths, frequencies=grid), receiver,
+            run_mode=RunMode.BROADBAND),
+            "fold back onto the early trace") == []
 
 
 @pytest.mark.requires_binary
@@ -3452,8 +3421,9 @@ class TestRayCentredBeamsFillEveryRequestedRangeColumn:
         env = uacpy.Environment(name='pad', bathymetry=100.0, ssp=1500.0)
         receiver = Receiver(depths=[30.0, 60.0],
                             ranges=first_range + 100.0 * np.arange(5))
-        call = (dict(frequencies=np.array([180.0, 200.0, 220.0]))
-                if mode == RunMode.BROADBAND else
+        band = (np.array([180.0, 200.0, 220.0])
+                if mode == RunMode.BROADBAND else 200.0)
+        call = ({} if mode == RunMode.BROADBAND else
                 dict(source_waveform=np.hanning(64) * np.sin(
                     2 * np.pi * 200.0 * np.arange(64) / 2000.0),
                      sample_rate=2000.0))
@@ -3461,7 +3431,7 @@ class TestRayCentredBeamsFillEveryRequestedRangeColumn:
             warnings.simplefilter('ignore')
             field = Bellhop(verbose=False, beam_type=beam_type,
                             n_beams=200).run(
-                env, Source(depths=50.0, frequencies=200.0), receiver,
+                env, Source(depths=50.0, frequencies=band), receiver,
                 run_mode=mode, **call)
         data = np.asarray(field.data)
         assert bool(np.isnan(data[:, 0]).all()) is first_nan, data[:, 0]
@@ -3858,14 +3828,14 @@ class TestALineSourceArrivalsCarryTheGreensFunctionPhase:
             warnings.simplefilter('ignore')
             return cls._model().run(
                 make_pekeris(name='line-' + source_type, bathymetry=100.0),
-                Source(depths=50.0, frequencies=1000.0,
+                # ARRIVALS runs at the one Source frequency; only the
+                # broadband routes take a grid.
+                Source(depths=50.0,
+                       frequencies=(1000.0 if run_mode == RunMode.ARRIVALS
+                                    else cls.FREQS),
                        source_type=source_type),
                 Receiver(depths=[50.0], ranges=[500.0]),
-                run_mode=run_mode,
-                # ARRIVALS runs at the Source frequency; only the broadband
-                # routes take a grid.
-                **({} if run_mode == RunMode.ARRIVALS
-                   else {'frequencies': cls.FREQS}))
+                run_mode=run_mode)
 
     def test_line_arrival_phases_sit_45_deg_behind_point_ones(self):
         point = self._run('point', RunMode.ARRIVALS)
@@ -4068,12 +4038,11 @@ class TestPairedGridReceiversBelowTheSeafloorAreNoData:
     _SRC = Source(depths=25.0, frequencies=500.0)
 
     @staticmethod
-    def _run(env, rcv, run_mode, **kwargs):
+    def _run(env, rcv, run_mode, source=_SRC):
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             return Bellhop(verbose=False, beam_type='G', grid_type='I').run(
-                env, TestPairedGridReceiversBelowTheSeafloorAreNoData._SRC,
-                rcv, run_mode=run_mode, **kwargs)
+                env, source, rcv, run_mode=run_mode)
 
     def test_tl_cell_below_the_deck_bottom_is_nan_under_its_own_depth(self):
         env = Environment(name='flat', bathymetry=100.0, ssp=1500.0)
@@ -4109,7 +4078,8 @@ class TestPairedGridReceiversBelowTheSeafloorAreNoData:
         env = Environment(name='flat', bathymetry=100.0, ssp=1500.0)
         rcv = Receiver(depths=[30.0, 120.0], ranges=[500.0, 1000.0])
         result = self._run(env, rcv, RunMode.BROADBAND,
-                           frequencies=np.array([450.0, 500.0]))
+                           source=Source(depths=25.0,
+                                         frequencies=np.array([450.0, 500.0])))
         assert list(result.coords) == ['range', 'frequency']
         assert np.isfinite(result.data[0]).all()
         assert np.isnan(result.data[1]).all()
@@ -4363,10 +4333,9 @@ def test_a_sub_200_hz_band_announces_francois_garrison_once():
                                                 density=1.8, attenuation=0.5))
     with recorded_warnings() as caught:
         Bellhop(verbose=False).run(
-            env, Source(depths=30.0, frequencies=100.0),
+            env, Source(depths=30.0, frequencies=np.linspace(60.0, 140.0, 9)),
             Receiver(depths=[50.0], ranges=[2000.0]),
-            run_mode=RunMode.BROADBAND,
-            frequencies=np.linspace(60.0, 140.0, 9))
+            run_mode=RunMode.BROADBAND)
     notices = {str(w.message) for w in caught
                if str(w.message).startswith('FrancoisGarrison:')}
     assert len(notices) == 2, notices
@@ -4699,9 +4668,10 @@ class TestRunWithBounceRunsThroughTheTemplate:
         a ``ResultStack`` of the per-depth Arrivals."""
         from uacpy.core.results._superposition import split_source_depths
         field = self._model().run_with_bounce(
-            _layered_env(), Source(depths=[30.0, 60.0], frequencies=200.0),
-            _RCV, run_mode=RunMode.BROADBAND,
-            frequencies=np.array([180.0, 200.0, 220.0]))
+            _layered_env(),
+            Source(depths=[30.0, 60.0],
+                   frequencies=np.array([180.0, 200.0, 220.0])),
+            _RCV, run_mode=RunMode.BROADBAND)
         assert isinstance(field, Field)
         assert list(field.coords)[0] == 'source_depth'
         assert field.coords['source_depth'].tolist() == [30.0, 60.0]
@@ -4999,9 +4969,8 @@ class TestCervenyKnobsResolveFromNone:
 
 
 class TestTheDefaultBandIsExpandedFromAOneFrequencySource:
-    """A BROADBAND run of a one-frequency Source without ``frequencies=``
-    expands the package's default band; the run records where its band came
-    from."""
+    """A BROADBAND run of a one-frequency Source expands the package's
+    default band; the run records where its band came from."""
 
     def test_unset_band_expands_the_default_band(self):
         model = Bellhop(backend='fortran', verbose=False)
@@ -5022,8 +4991,9 @@ class TestTheBroadbandFieldCarriesTheWaterColumnsFastestSpeed:
         env = _pekeris_env(ssp=SoundSpeedProfile.from_pairs(
             np.array([[0.0, 1490.0], [100.0, 1520.0]])))
         field = Bellhop(backend='fortran', verbose=False).run(
-            env, _SRC, _RCV, RunMode.BROADBAND,
-            frequencies=np.array([180.0, 200.0, 220.0]))
+            env, Source(depths=_SRC.depths,
+                        frequencies=np.array([180.0, 200.0, 220.0])),
+            _RCV, RunMode.BROADBAND)
         assert field.speeds.surface == 1490.0
         assert field.speeds.water_max == 1520.0
 
@@ -5035,8 +5005,10 @@ class TestTheBroadbandArrivalsAreAnArrivalsResult:
 
     def test_the_arrivals_carry_their_own_mode_and_settings(self):
         field = Bellhop(backend='fortran', verbose=False).run(
-            _pekeris_env(), _SRC, _RCV, RunMode.BROADBAND,
-            frequencies=np.array([180.0, 200.0, 220.0]))
+            _pekeris_env(),
+            Source(depths=_SRC.depths,
+                   frequencies=np.array([180.0, 200.0, 220.0])),
+            _RCV, RunMode.BROADBAND)
         arrivals = field.components['arrivals']
         assert isinstance(arrivals, Arrivals)
         assert arrivals.run_mode == RunMode.ARRIVALS
@@ -5364,10 +5336,10 @@ class TestSeparableAbsorptionScalesExactlyAcrossTheBand:
                           bottom='sand', absorption=two_layer_absorption())
         with recorded_warnings() as rec:
             Bellhop(verbose=False).run(
-                env, Source(depths=30.0, frequencies=10000.0),
+                env, Source(depths=30.0,
+                            frequencies=np.linspace(5000.0, 15000.0, 11)),
                 Receiver(depths=[20.0], ranges=[1000.0]),
-                run_mode=RunMode.BROADBAND,
-                frequencies=np.linspace(5000.0, 15000.0, 11))
+                run_mode=RunMode.BROADBAND)
         hits = [str(w.message) for w in rec
                 if issubclass(w.category, NumericsWarning)
                 and 'does not scale from one frequency' in str(w.message)]
@@ -5413,3 +5385,48 @@ class TestTheEigenrayFileInMemoryIsWeighedAsABound:
 
     def test_on_disk_the_free_memory_is_not_weighed(self, monkeypatch):
         assert self._notice(monkeypatch, 1, False) is None
+
+
+def test_a_band_is_traced_at_its_carrier_frequency(tmp_path):
+    """A Source band is traced at its centre by default; ``carrier_frequency``
+    traces it at the value given, in the settings and in the written deck;
+    a value that is not positive is refused as a knob."""
+    env = Environment(bathymetry=100.0, ssp=1500.0,
+                      bottom=BoundaryProperties(
+                          acoustic_type='half-space', sound_speed=1700.0,
+                          density=1.8, attenuation=0.5))
+    band = Source(depths=30.0, frequencies=np.linspace(100.0, 1000.0, 10))
+    rcv = Receiver(depths=[50.0], ranges=[1000.0, 2000.0])
+    default = Bellhop().run_settings(env, band, rcv, RunMode.BROADBAND)
+    assert default.engine.fc == 550.0
+    assert default.engine.fc_origin == "the centre of the Source's frequencies"
+    model = Bellhop(carrier_frequency=200.0, work_dir=tmp_path,
+                    cleanup=False)
+    result = model.run(env, band, rcv, RunMode.BROADBAND)
+    assert result.run_settings.engine.fc == 200.0
+    assert (result.run_settings.engine.fc_origin
+            == 'Bellhop(carrier_frequency=…)')
+    deck = (tmp_path / 'model.env').read_text().splitlines()
+    assert float(deck[1].split()[0]) == 200.0
+    with pytest.raises(ConfigurationError) as excinfo:
+        Bellhop(carrier_frequency=0.0)
+    assert excinfo.value.code == 'knob.not_positive'
+    assert excinfo.value.parameter == 'carrier_frequency'
+
+
+def test_a_time_series_on_a_source_band_says_it_gives_no_grid():
+    """Bellhop synthesises p(t) by delay-and-sum from one trace, so a Source
+    band gives it no synthesis grid, which one FallbackWarning says."""
+    from uacpy.core.exceptions import FallbackWarning
+    env = Environment(bathymetry=100.0, ssp=1500.0,
+                      bottom=BoundaryProperties(
+                          acoustic_type='half-space', sound_speed=1700.0,
+                          density=1.8, attenuation=0.5))
+    band = Source(depths=30.0, frequencies=np.arange(800.0, 1201.0, 20.0))
+    rcv = Receiver(depths=[50.0], ranges=[1000.0])
+    fs = 8000.0
+    pulse = np.hanning(64) * np.sin(2 * np.pi * 1000.0 * np.arange(64) / fs)
+    with pytest.warns(FallbackWarning, match='21 frequencies give it no '
+                                             'synthesis grid'):
+        Bellhop().run_settings(env, band, rcv, RunMode.TIME_SERIES,
+                               source_waveform=pulse, sample_rate=fs)

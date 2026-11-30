@@ -1957,8 +1957,8 @@ def _uniform_frequency_step(frequencies, *,
         raise ConfigurationError(
             f"{who}: a frequency step needs a 1-D axis of at least two "
             f"frequencies; got shape {freqs.shape}.",
-            remediation="Run the model on an equispaced frequencies= array "
-                        "of two or more values.")
+            remediation="Run the model on a Source listing two or more "
+                        "equispaced frequencies.")
     df = float(freqs[1] - freqs[0])
     spacings = np.diff(freqs)
     if df <= 0 or not steps_are_uniform(spacings, df):
@@ -1967,7 +1967,8 @@ def _uniform_frequency_step(frequencies, *,
             f"ascending; spacing runs from {spacings.min():.6g} Hz to "
             f"{spacings.max():.6g} Hz against a leading Δf of {df:.6g} Hz. "
             f"Resample H(f) onto an equispaced grid before synthesising.",
-            remediation="Run the model on an equispaced frequencies= array.",
+            remediation="Run the model on a Source listing equispaced "
+                        "frequencies.",
         )
     return df
 

@@ -135,12 +135,13 @@ class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
       a multi-element array *is* the band (used as-is); a single value
       expands to the engine's default band — on Bellhop, Kraken, Scooter
       and RAM 128 bins over ``fc·(1 ± 0.25)`` (RAM's ``q_factor`` sets
-      another width; any other band is ``run(frequencies=…)``); each
+      another width; any other band is a ``Source`` listing it); each
       model's guide states its own.
 
-    ``run(..., frequencies=…)`` is an optional per-call **override** of this
-    broadband grid (handy to reuse one ``Source`` while sweeping different
-    grids); when omitted, ``source.frequencies`` is used.
+    ``source.frequencies`` is the one place a run's frequencies are given:
+    ``run()`` takes no frequency keyword, and with ``run_mode=None`` a
+    ``Source`` listing several frequencies runs ``BROADBAND`` on an engine
+    that has that mode.
 
     Examples
     --------

@@ -10,9 +10,7 @@ import numpy as np
 from uacpy.acoustic_signal._synthesis import (
     record_lead, refuse_record_shorter_than_waveform, source_waveform_problem,
 )
-from uacpy.core._validate import (
-    reject_complex, require_frequency_bins, steps_are_uniform,
-)
+from uacpy.core._validate import steps_are_uniform
 from uacpy.core.exceptions import ConfigurationError
 from uacpy.core.run_settings import RunMode, TimeSettings
 from uacpy.models._budget import memory_budget
@@ -239,26 +237,6 @@ def _real_pulse(source_waveform):
     return np.asarray(source_waveform, dtype=float), None
 
 
-def check_run_frequencies(frequencies, *, model_name: str) -> None:
-    """Refuse a ``run(frequencies=...)`` grid that a
-    :class:`~uacpy.core.source.Source` would refuse as its own frequencies:
-    complex, not 1-D, empty, non-finite, not positive, or listing one
-    frequency twice. Any order is accepted, as on the Source: the axis
-    indexes the result in the order given."""
-    label = f"{model_name}.run: frequencies="
-    reject_complex(frequencies, label)
-    try:
-        f = np.atleast_1d(np.asarray(frequencies, dtype=float))
-    except (TypeError, ValueError):
-        raise ConfigurationError(
-            f"{label} must be numbers in Hz; got {frequencies!r}.") from None
-    if f.ndim != 1 or f.size == 0:
-        raise ConfigurationError(
-            f"{label} must be a scalar or a non-empty 1-D array of "
-            f"frequencies in Hz; got shape {f.shape}.")
-    require_frequency_bins(f, label, who=label)
-
-
 class BandResolution(NamedTuple):
     """The frequency grid (Hz) a call asks for by the base rules, or
     ``None`` where the engine's own settings choose it, with the notice that
@@ -302,14 +280,13 @@ def refuse_a_record_stated_twice(model_name: str, output_duration,
     ``_check_time_series_request`` of RAM, for its ``record_duration``,
     and of OASP and OASSP, for a pinned ``n_time_samples``, OASSP's own or
     its mean field's): refuse ``output_duration=`` (s) beside ``setting``,
-    a setting that fixes the band — ``frequencies=``, a multi-element
+    a setting that fixes the band — a multi-element
     ``Source.frequencies``, RAM's ``record_duration``, OASP's and OASSP's
     ``n_time_samples`` — and
     with it the record the inverse FFT makes, ``1/Δf``:
     ``output_duration=`` only zero-pads the pulse before the band is
     sampled, so the two state one record. ``record`` (s), or the spacing of
-    a uniform ``grid`` (Hz), gives that record in the message; a one-bin
-    ``grid`` spans no Δf and makes no record, and the message says so.
+    a uniform ``grid`` (Hz), gives that record in the message.
     ``duration_route`` is the call that keeps ``output_duration=``, for
     the remedy (a Source listing several frequencies needs a
     single-frequency one beside it)."""
@@ -323,15 +300,6 @@ def refuse_a_record_stated_twice(model_name: str, output_duration,
             f"output_duration={float(output_duration):g} s and {setting} ")
     keep_duration = (f"{duration_route} (the band is then derived from "
                      f"the pulse on that record)")
-    if f is not None and f.size == 1:
-        raise ConfigurationError(
-            f"{head}both set the band the trace is synthesised from: "
-            f"{setting} names it, one bin here, which spans no Δf and so "
-            f"makes no record; output_duration= only zero-pads the pulse "
-            f"the band is otherwise derived from.",
-            remediation=(f"Pass one of the two: {keep_duration}, or "
-                         f"{setting} with several bins alone (the record is "
-                         f"its band's 1/Δf)."))
     whose = ("" if record is None
              else f", whose record is 1/Δf = {record:.6g} s")
     raise ConfigurationError(
@@ -539,7 +507,8 @@ def arrivals_record_notice(model_name: str, record: ArrivalsRecord,
         f"Δf = {df:.4g} Hz — {f.size} model frequencies auto-derived over "
         f"{f.min():.2f}-{f.max():.2f} Hz, the band of the source waveform, "
         f"one solve each. Pass `output_duration=` to set the record, or "
-        f"`frequencies=` to set the grid yourself and silence this. The "
+        f"a Source listing the frequencies to set the grid yourself and "
+        f"silence this. The "
         f"estimate is {ARRIVALS_RECORD_FACTOR:g} times the record that holds "
         f"the arrivals they bound, from {bound_from} to "
         f"{record.r_max:.0f} m at the slowest speed ({record.c_min:g} m/s) "
@@ -559,8 +528,8 @@ def broadband_band(source) -> BandResolution:
     expands to :data:`~uacpy.models._defaults.DEFAULT_BROADBAND_N_FREQUENCIES`
     bins spanning ``fc·(1 ± b/2)``, ``b`` =
     :data:`~uacpy.models._defaults.DEFAULT_BROADBAND_BANDWIDTH_FACTOR`, built
-    as given (a sub-1 Hz centre included). Any other band is the run's
-    ``frequencies=``."""
+    as given (a sub-1 Hz centre included). Any other band is a Source
+    listing it."""
     src_f = np.atleast_1d(np.asarray(source.frequencies, dtype=float))
     if src_f.size > 1:
         return BandResolution(src_f)
@@ -622,9 +591,10 @@ def time_series_band(source_waveform, sample_rate, *,
                 f"GiB."),
         remediation=("Compute the channel once and convolve: a TIME_SERIES "
                      "run with a short pulse spanning the band (or a "
-                     "BROADBAND H(f) on a frequencies= grid), then convolve "
-                     "the recording with its impulse response; or pass "
-                     "frequencies= to set the grid."))
+                     "BROADBAND H(f) on a Source listing the band), then "
+                     "convolve the recording with its impulse response; or "
+                     "pass a Source listing the frequencies to set the "
+                     "grid."))
     threshold_dB = _TIME_SERIES_THRESHOLD_DB
     grid = _time_series_grid(wf, sample_rate, threshold_dB)
     if isinstance(grid, str):
@@ -648,8 +618,9 @@ def time_series_band(source_waveform, sample_rate, *,
             cost = (f" The {duration:.4g} s record (the source waveform "
                     f"zero-padded to {padded_to}) {derived}. A shorter "
                     f"output_duration= (the record needs to outlast the "
-                    f"channel's spread of arrivals, not more), or "
-                    f"frequencies=, sets a smaller grid.")
+                    f"channel's spread of arrivals, not more), or a "
+                    f"Source listing the frequencies, sets a smaller "
+                    f"grid.")
         else:
             padded = (f" ({signal / float(sample_rate):.4g} s of signal, "
                       f"which alone derives about {alone:.0f}, so no "
@@ -659,8 +630,8 @@ def time_series_band(source_waveform, sample_rate, *,
                     f"{derived}. Computing the channel once and convolving "
                     f"costs fewer solves: a TIME_SERIES run with a short "
                     f"pulse spanning the band (or a BROADBAND H(f) on a "
-                    f"frequencies= grid), then the recording convolved with "
-                    f"its impulse response.")
+                    f"Source listing the band), then the recording convolved "
+                    f"with its impulse response.")
     note = ""
     if grid.frequencies.size != grid.n_band:
         note = (f" (waveform Δf = {grid.df_waveform:.4g} Hz subdivided "
@@ -676,8 +647,8 @@ def time_series_band(source_waveform, sample_rate, *,
             f"spectrum falls slowly (a hard edge in the pulse), so the "
             f"band stops one -20 dB band-width beyond the -20 dB band, "
             f"leaving {100.0 * grid.energy_outside:.2g} % of the pulse's "
-            f"energy outside it. `frequencies=` over the full support "
-            f"includes it, at {n_full} solves instead of "
+            f"energy outside it. A Source listing frequencies over the "
+            f"full support includes it, at {n_full} solves instead of "
             f"{grid.frequencies.size}.")
     # Name the record as well as the spacing. They are one number written
     # two ways — a synthesised trace is 1/Δf long — but the spacing alone
@@ -690,17 +661,19 @@ def time_series_band(source_waveform, sample_rate, *,
         # The knob's record is the trace's; this Δf's is not.
         record_text = (
             f"The record the run returns is the one {record_knob} fixes, "
-            f"not this Δf's (the trace's time axis holds it); pass "
-            f"`frequencies=` to set the grid yourself and silence this.")
+            f"not this Δf's (the trace's time axis holds it); pass a "
+            f"Source listing the frequencies to set the grid yourself and "
+            f"silence this.")
     else:
         record_text = (
             f"That Δf makes the record {record:.4g} s long, set by the "
             f"pulse, not by the channel; the run warns if the response "
             f"outlasts it. Pass `output_duration=` to buy a longer record, "
-            f"or `frequencies=` to set the grid yourself and silence this.")
+            f"or a Source listing the frequencies to set the grid yourself "
+            f"and silence this.")
     notice = (
-        f"{model_name}.run(run_mode=TIME_SERIES): no "
-        f"`frequencies=` passed; auto-derived "
+        f"{model_name}.run(run_mode=TIME_SERIES): a one-frequency "
+        f"Source; auto-derived "
         f"{grid.frequencies.size} freqs from "
         f"the source waveform ({grid.freq_min:.2f}-{grid.freq_max:.2f} Hz, "
         f"Δf={grid.df_grid:.4g} Hz, threshold {threshold_dB:.0f} dB)"
@@ -716,22 +689,19 @@ def time_series_band(source_waveform, sample_rate, *,
     return BandResolution(grid.frequencies, notice)
 
 
-def resolve_band(mode, source, frequencies, time, *, model_name: str,
+def resolve_band(mode, source, time, *, model_name: str,
                  solves_each_bin: bool = True,
                  record_knob: Optional[str] = None) -> BandResolution:
     """The frequency grid (Hz) a call asks for, by the base rules, once,
-    with its notice: ``frequencies=`` when given; else, for ``BROADBAND``,
+    with its notice: for ``BROADBAND``,
     :func:`broadband_band` of the source; for ``TIME_SERIES``, a multi-element
-    ``source.frequencies`` (it names the band as explicitly as
-    ``frequencies=`` does), else :func:`time_series_band` of the pulse of
+    ``source.frequencies`` (it names the band), else
+    :func:`time_series_band` of the pulse of
     the time settings ``time`` (``None`` without a usable pulse; its notice
     names the solves of a large grid when the engine ``solves_each_bin``,
     and states no record of its own when an engine knob pins the record,
     ``record_knob``, the knob it names); in every other mode,
     ``source.frequencies``."""
-    if frequencies is not None:
-        return BandResolution(
-            np.atleast_1d(np.asarray(frequencies, dtype=float)))
     if mode == RunMode.BROADBAND:
         return broadband_band(source)
     if mode == RunMode.TIME_SERIES:

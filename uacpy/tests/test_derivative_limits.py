@@ -112,7 +112,7 @@ def _ram(backend, *grids, depth_decimation=1, receiver_ranges=RANGES,
 def _bellhop(run_type):
     return BellhopSettings(
         backend='fortran', executable=None, run_type=run_type, fc=100.0,
-        beam_type='G', n_beams=0, launch_angles_deg=(-80.0, 80.0),
+        fc_origin='the source frequency', beam_type='G', n_beams=0, launch_angles_deg=(-80.0, 80.0),
         ray_step=2.0, ray_step_origin='test', z_box=120.0,
         z_box_origin='test', r_box=6000.0, r_box_origin='test',
         interp_ssp='linear', interp_bathymetry=None, interp_altimetry=None,
@@ -873,10 +873,11 @@ def test_each_frequency_bin_is_checked_with_its_own_cell_and_wavenumber():
         _level_error(k / 2.0 * (1.0 - 2.0 * 0.005)), abs=0.01)
 
 
-#: A band of the docs' recipe: 150-250 Hz on a deck whose frequency line,
-#: and so AT's default count (266 over the 100 m of water), is at 200 Hz.
-#: A lambda/50 stencil at 250 Hz, 0.12 m, is finer than lambda/50 at the
-#: lower bins, where the default mesh then warns.
+#: A 150-250 Hz band on a deck whose frequency line, and so AT's default
+#: count (266 over the 100 m of water), is at 200 Hz: the deck of a Source
+#: listing 200 Hz first (the docs' recipe lists 150 Hz first). A lambda/50
+#: stencil at 250 Hz, 0.12 m, is finer than lambda/50 at the lower bins,
+#: where the default mesh then warns.
 _BAND = np.array([150.0, 175.0, 200.0, 225.0, 250.0])
 
 

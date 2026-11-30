@@ -2588,18 +2588,19 @@ def test_the_ram_parameter_reference_states_how_q_and_t_resolve():
     """The §18 RAM ``q_factor``/``record_duration`` rows give the source-dependent resolution the
     code applies, not a flat "2.0 broadband / 1e6 COHERENT_TL".
 
-    A single frequency with neither knob pinned collapses to one bin ``(1e6,
-    1.0)``; with the other knob pinned, a knob takes the default band's value
-    (``Q = 4``, its half-width; ``T = 127/(fc·0.5)``, its spacing). Both
-    branches are read from ``ram._band.resolve_broadband_grid`` here so a
-    change to either default fails against the sentence.
+    A single frequency with neither knob pinned is the default band; with
+    the other knob pinned, a knob takes the default band's value (``Q = 4``,
+    its half-width; ``T = 127/(fc·0.5)``, its spacing). Both branches are
+    read from ``ram._band.resolve_broadband_grid`` here so a change to
+    either default fails against the sentence.
     """
     from uacpy import Source
     from uacpy.models.ram import RAM
     src = Source(depths=30.0, frequencies=100.0)
     model = RAM()
-    assert ram_band.resolve_broadband_grid(src, knobs=model._knob_record(),
-                                           log=model._log)[1:3] == (1e6, 1.0)
+    assert ram_band.resolve_broadband_grid(
+        src, knobs=model._knob_record(),
+        log=model._log)[1:3] == pytest.approx((4.0, 127.0 / (100.0 * 0.5)))
     model = RAM(record_duration=1.0)
     assert ram_band.resolve_broadband_grid(src, knobs=model._knob_record(),
                                            log=model._log)[1] == 4.0
@@ -2612,8 +2613,9 @@ def test_the_ram_parameter_reference_states_how_q_and_t_resolve():
     section = text.split("### RAM parameters")[1].split("\n### ")[0]
     q_row = next(l for l in section.splitlines() if l.startswith("| `q_factor` |"))
     t_row = next(l for l in section.splitlines() if l.startswith("| `record_duration` |"))
-    assert "`1e6`" in q_row and "`4.0`" in q_row and "multi-frequency" in q_row
-    assert ("`1.0`" in t_row and "`127/(fc·0.5)`" in t_row
+    assert ("the default band" in q_row and "`4.0`" in q_row
+            and "multi-frequency" in q_row)
+    assert ("the default band" in t_row and "`127/(fc·0.5)`" in t_row
             and "multi-frequency" in t_row)
     dz_row = next(l for l in section.splitlines() if l.startswith("| `dz` |"))
     assert "snapped to integer depth count" not in dz_row

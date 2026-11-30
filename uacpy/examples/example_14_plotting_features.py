@@ -36,10 +36,11 @@ receiver = uacpy.Receiver(depths=np.array([50.0]),
 
 # 3-300 Hz holds the 100 Hz Ricker pulse down to -50 dB at both edges, so the
 # synthesis has no band edge to ring at; df stays 0.25 Hz (a 4 s record).
+# The BROADBAND run takes that band from its Source.
 frequencies = np.linspace(3.0, 300.0, 1189)
-transfer = uacpy.Bellhop(backend='fortran').run(env, source, receiver,
-                               run_mode=uacpy.RunMode.BROADBAND,
-                               frequencies=frequencies)
+transfer = uacpy.Bellhop(backend='fortran').run(
+    env, uacpy.Source(depths=50, frequencies=frequencies), receiver,
+    run_mode=uacpy.RunMode.BROADBAND)
 fs = 1000.0
 pulse = ricker_wavelet(np.arange(int(0.04 * fs)) / fs,
                        float(source.frequencies[0]))

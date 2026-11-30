@@ -253,12 +253,11 @@ from uacpy.models import RAM, RunMode
 | `BROADBAND` | `Field` | `H(d, r, f)` transfer function |
 | `TIME_SERIES` | `Field` | `p(d, r, t)` |
 
-Default is `COHERENT_TL`, or `BROADBAND` when `run(frequencies=[...])` has
-more than one element, as on every engine with a `BROADBAND` mode. A
-multi-frequency `Source` on the default mode raises, telling you which mode you
-wanted, and a `run(frequencies=…)` argument on an explicit `COHERENT_TL`
-**raises** `ConfigurationError` (it only means something on `BROADBAND` /
-`TIME_SERIES`, where it overrides `source.frequencies` for that call).
+Default is `COHERENT_TL`, or `BROADBAND` when the `Source` lists more than one
+frequency, as on every engine with a `BROADBAND` mode. A multi-frequency
+`Source` on an explicit `COHERENT_TL` **raises** `ConfigurationError`: the
+frequencies come from the `Source` alone, and only `BROADBAND` /
+`TIME_SERIES` take a band.
 
 There is no `INCOHERENT_TL`: the PE marches a complex field, and there is no
 independent set of paths to sum intensities over.
@@ -284,11 +283,10 @@ so uacpy derives `(fc, Q, T)` from a **uniformly spaced** `frequencies` array �
 `Q = fc / half-width`, `T = 1/Δf` (logged at `verbose='info'`). The sweep the
 binary marches can overshoot the request by a bin, but the returned `H(f)` is
 trimmed to carry **exactly the frequencies you asked for**, bin for bin, so
-this path warns nothing. A pinned `q_factor=` or `record_duration=` beside a frequency array
-you pass is a second description of the same band: when the sweep it gives around the
-array's centre bin marches the array's own bins it is used, and otherwise the run is refused
-naming both (they contradict each other) — leave the knobs unset to march the array, or drop
-the array to march the `(fc, q_factor, record_duration)` sweep. The grid a `TIME_SERIES`
+this path warns nothing. `q_factor=` and `record_duration=` expand a one-frequency `Source`
+into its band, so a value pinned beside a multi-frequency `Source`, which already is one, is
+refused on `BROADBAND` and `TIME_SERIES`, even one that describes the same band — leave the knobs unset to march the array, or give the `Source` its
+centre frequency alone to march the `(fc, q_factor, record_duration)` sweep. The grid a `TIME_SERIES`
 pulse implies is a default, not a request: a pinned knob replaces what it names and the
 pulse's grid supplies the other. With `output_duration` unset, a `TIME_SERIES` record is
 estimated from the inputs (as on every IFFT engine, [results guide](../guide/results.md)),
@@ -851,8 +849,8 @@ override one the selected backend cannot read.
 
 | Name | Default | Meaning |
 |---|---|---|
-| `q_factor` | `None` | `fc / half-bandwidth` (the band spans `2·fc/q_factor`; `q_factor = 4` for the full-width 0.5 default band of the other engines). Broadband only: `COHERENT_TL` always marches one bin (a pinned value gives a notice there). Beside a frequency array you pass it must describe the array's own sweep, else the run is refused (§5); it replaces a pulse-derived TIME_SERIES grid's half-width. Unset it is resolved from what the source carries: a Source with a single frequency and neither `Q` nor `T` pinned → the default band (`DEFAULT_BROADBAND_N_FREQUENCIES` = 128 bins over `fc·(1 ± DEFAULT_BROADBAND_BANDWIDTH_FACTOR/2)`, as Bellhop, Kraken and Scooter), then derived from that array; `run(frequencies=[fc])` → `1e6` (one bin); a single frequency with `T` pinned → `4.0`, the default band's half-width; a multi-frequency source → the array's own half-width, `fc / ((n//2 + ½)·Δf)`. |
-| `record_duration` | `None` | Time-window width (s), `Δf = 1/record_duration`. Unset, resolved alongside `q_factor`: a single frequency with `Q` also unset → the default band's own spacing (`1.0` for an explicit `run(frequencies=[fc])`, the single-bin band); a single frequency with `Q` pinned → the default band's spacing, `(DEFAULT_BROADBAND_N_FREQUENCIES − 1)/(fc·DEFAULT_BROADBAND_BANDWIDTH_FACTOR)`; a multi-frequency source → `1/Δf` from the array's spacing. |
+| `q_factor` | `None` | `fc / half-bandwidth` (the band spans `2·fc/q_factor`; `q_factor = 4` for the full-width 0.5 default band of the other engines). Broadband only: `COHERENT_TL` always marches one bin (a pinned value gives a notice there). It expands a single-frequency source; beside a multi-frequency one it is refused (§5). It replaces a pulse-derived TIME_SERIES grid's half-width. Unset it is resolved from what the source carries: a Source with a single frequency and neither `Q` nor `T` pinned → the default band (`DEFAULT_BROADBAND_N_FREQUENCIES` = 128 bins over `fc·(1 ± DEFAULT_BROADBAND_BANDWIDTH_FACTOR/2)`, as Bellhop, Kraken and Scooter), then derived from that array; a single frequency with `T` pinned → `4.0`, the default band's half-width; a multi-frequency source → the array's own half-width, `fc / ((n//2 + ½)·Δf)`. |
+| `record_duration` | `None` | Time-window width (s), `Δf = 1/record_duration`. Unset, resolved alongside `q_factor`: a single frequency with `Q` also unset → the default band's own spacing; a single frequency with `Q` pinned → the default band's spacing, `(DEFAULT_BROADBAND_N_FREQUENCIES − 1)/(fc·DEFAULT_BROADBAND_BANDWIDTH_FACTOR)`; a multi-frequency source → `1/Δf` from the array's spacing. A value set beside a multi-frequency source is refused (§5). |
 
 <!-- /generated -->
 
@@ -1225,7 +1223,7 @@ leaves the absorbing layer no room is said once per band, at its lowest bin).
 On an elastic seabed `rams` holds `dz` to λ_s/14 at the band's top, and that
 domain can need more depth slots than rams0.5's `mz` = 40 004: the run is
 refused, naming the lowest bin that sized the domain and what acts on it —
-`frequencies=` starting higher, a pinned `zmax`, or a fluid seabed
+a band starting higher, a pinned `zmax`, or a fluid seabed
 (`env.without_shear()`, mpiramS). A truly rigid seabed cannot
 be expressed — a bottom with `acoustic_type='rigid'` (or `'vacuum'`, or a
 tabulated-reflection `'file'`/`'precalc'`) raises `UnsupportedFeatureError`

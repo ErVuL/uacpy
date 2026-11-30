@@ -58,18 +58,17 @@ class TestScooterBroadband:
     def test_scooter_broadband_returns_transfer_function(self):
         """Scooter BROADBAND returns a populated H(f) Field."""
         env = Environment(name="sc_bb", bathymetry=100.0, ssp=1500.0)
-        source = Source(depths=50.0, frequencies=100.0)
+        frequencies = np.linspace(80.0, 120.0, 5)
+        source = Source(depths=50.0, frequencies=frequencies)
         receiver = Receiver(
             depths=np.array([25.0, 50.0, 75.0]),
             ranges=np.array([1000.0, 3000.0]),
         )
-        frequencies = np.linspace(80.0, 120.0, 5)
 
         scooter = Scooter(verbose=False)
         result = scooter.run(
             env, source, receiver,
             run_mode=RunMode.BROADBAND,
-            frequencies=frequencies,
         )
 
         assert isinstance(result, Field)
@@ -84,8 +83,9 @@ class TestScooterBroadband:
         # ``test_broadband_fc_slice_matches_the_narrowband_run``). The two runs
         # sample different wavenumber grids (rmax_factor 3.0 vs 2.0), so
         # the comparison bounds the median bias rather than pinning equality.
-        nb = Scooter(verbose=False).compute_field(env=env, source=source,
-                                               receiver=receiver)
+        nb = Scooter(verbose=False).compute_field(
+            env=env, source=Source(depths=50.0, frequencies=100.0),
+            receiver=receiver)
         got = np.asarray(result.at(frequency=100.0).to_dB().data, dtype=float)
         ref = np.asarray(nb.dB, dtype=float)
         ok = np.isfinite(got) & np.isfinite(ref)
@@ -99,7 +99,10 @@ class TestScooterBroadband:
     def test_scooter_time_series_returns_time_series_field(self):
         """Scooter TIME_SERIES with a tonal waveform returns Field."""
         env = Environment(name="sc_ts", bathymetry=100.0, ssp=1500.0)
-        source = Source(depths=50.0, frequencies=100.0)
+        # Δf small enough that 1/Δf ≥ waveform duration (256/2000 = 0.128s)
+        # → no DFT-wraparound warning from synthesize_time_series.
+        frequencies = np.linspace(60.0, 140.0, 17)
+        source = Source(depths=50.0, frequencies=frequencies)
         receiver = Receiver(
             depths=np.array([50.0]),
             ranges=np.array([2000.0]),
@@ -108,15 +111,11 @@ class TestScooterBroadband:
         n = 256
         t = np.arange(n) / fs
         waveform = np.sin(2 * np.pi * 100.0 * t) * np.hanning(n)
-        # Δf small enough that 1/Δf ≥ waveform duration (256/2000 = 0.128s)
-        # → no DFT-wraparound warning from synthesize_time_series.
-        frequencies = np.linspace(60.0, 140.0, 17)
 
         scooter = Scooter(verbose=False)
         result = scooter.run(
             env, source, receiver,
             run_mode=RunMode.TIME_SERIES,
-            frequencies=frequencies,
             source_waveform=waveform,
             sample_rate=fs,
         )
@@ -557,10 +556,11 @@ class TestScooterDeckResolution:
     def _engine(model, run_mode=RunMode.COHERENT_TL, frequencies=None):
         return model.run_settings(
             TestScooterDeckResolution._env(),
-            Source(depths=50.0, frequencies=100.0),
+            Source(depths=50.0,
+                   frequencies=100.0 if frequencies is None else frequencies),
             Receiver(depths=np.array([50.0]),
                      ranges=np.array([1000.0, 3000.0])),
-            run_mode, frequencies=frequencies).engine
+            run_mode).engine
 
     def test_narrowband_rmax_is_twice_the_receiver_max(self):
         # 0.9×1500 = 1350.0, c_high unbounded (k_min = 0); RMax = 3000 m × 2.0.
@@ -766,11 +766,10 @@ class TestScooterBroadbandStampsThePhysicalCMax:
         env = Environment(name='cmax_bb', bathymetry=100.0, ssp=1500.0,
                           bottom=make_halfspace(3000.0, density=2.0,
                                             attenuation=0.1))
-        src = Source(depths=50.0, frequencies=100.0)
+        src = Source(depths=50.0, frequencies=np.linspace(80.0, 120.0, 5))
         rcv = Receiver(depths=np.array([50.0]), ranges=np.array([2000.0]))
         result = Scooter(verbose=False).run(
-            env, src, rcv, run_mode=RunMode.BROADBAND,
-            frequencies=np.linspace(80.0, 120.0, 5))
+            env, src, rcv, run_mode=RunMode.BROADBAND)
 
         assert result.run_settings.waveguide.c_max == pytest.approx(3000.0)
         assert 'c_max' not in result.metadata
@@ -1148,11 +1147,11 @@ class TestScooterRefusesAGreenCubeOverTheReaderBudget:
         with pytest.raises(ConfigurationError, match='Nk'):
             model.run(
                 Environment(name='deep', bathymetry=5000.0, ssp=1480.0),
-                Source(depths=100.0, frequencies=500.0),
+                Source(depths=100.0,
+                       frequencies=np.linspace(500.0, 2000.0, 64)),
                 Receiver(depths=np.linspace(10.0, 4900.0, 100),
                          ranges=np.array([25000.0])),
-                RunMode.BROADBAND,
-                frequencies=np.linspace(500.0, 2000.0, 64))
+                RunMode.BROADBAND)
         assert not (tmp_path / 'model.env').exists()
 
     @pytest.mark.parametrize('elastic, routes', [(True, True),
@@ -1171,11 +1170,11 @@ class TestScooterRefusesAGreenCubeOverTheReaderBudget:
         with pytest.raises(ConfigurationError, match='Nk') as excinfo:
             with recorded_warnings():
                 Scooter(verbose=False).run_settings(
-                    env, Source(depths=50.0, frequencies=2000.0),
+                    env, Source(depths=50.0,
+                                frequencies=np.linspace(1000.0, 2000.0, 128)),
                     Receiver(depths=np.linspace(5.0, 95.0, 40),
                              ranges=np.linspace(100.0, 10000.0, 100)),
-                    RunMode.BROADBAND,
-                    frequencies=np.linspace(1000.0, 2000.0, 128))
+                    RunMode.BROADBAND)
         text = str(excinfo.value)
         assert ('env.without_shear()' in text) is routes
         assert ('The elastic seabed sets c_low = 88.7 m/s' in text) is routes
@@ -1202,8 +1201,9 @@ class TestALaunchStatesItsCost:
         freqs = np.linspace(150.0, 250.0, 32)
         model = Scooter(verbose='info', work_dir=tmp_path, cleanup=False)
         with recorded_warnings():
-            result = model.run(_pekeris(), _near_source(), _grid(),
-                               RunMode.BROADBAND, frequencies=freqs)
+            result = model.run(_pekeris(),
+                               Source(depths=25.0, frequencies=freqs),
+                               _grid(), RunMode.BROADBAND)
         engine = result.run_settings.engine
         line = [ln for ln in capsys.readouterr().out.splitlines()
                 if 'wavenumbers each' in ln]
@@ -1362,26 +1362,6 @@ def _grid():
                     ranges=np.array([1000.0, 3000.0]))
 
 
-class TestAOneBinBandIsSolvedAtItsBin:
-    """BROADBAND solves the band ``frequencies=`` names
-    (``models._band.resolve_band``); a band of one bin is solved at that
-    bin, as Kraken's one-bin route is, not at ``source.frequencies[0]``."""
-
-    def test_the_bin_is_the_frequency_solved_and_recorded(self):
-        env, rcv = _pekeris(), _grid()
-        band = Scooter(verbose=False).run(
-            env, _near_source(), rcv, RunMode.BROADBAND, frequencies=[200.0])
-        narrow = Scooter(verbose=False).run(
-            env, Source(depths=25.0, frequencies=200.0), rcv,
-            RunMode.COHERENT_TL)
-        np.testing.assert_array_equal(band.frequencies, [200.0])
-        np.testing.assert_array_equal(np.squeeze(band.data),
-                                      np.squeeze(narrow.data))
-        engine = band.run_settings.engine
-        assert (engine.mesh_reference_frequency,
-                engine.deck_max_frequency) == (200.0, 200.0)
-
-
 class TestABandInAnyOrderIsSolvedAsTheAscendingOne:
     """``scooter.f90:67-69`` sizes the wavenumber grid at the deck's last
     frequency. A band is accepted in any order and indexes the result in
@@ -1389,20 +1369,23 @@ class TestABandInAnyOrderIsSolvedAsTheAscendingOne:
     carries it ascending and each bin is the ascending band's."""
 
     def test_a_descending_band_returns_the_ascending_bins_in_its_order(self):
+        # Both bands open at 300 Hz, the deck's frequency line
+        # (source.frequencies[0]) the mesh is sized at, so the two decks
+        # differ only in the order the band is given.
         env, rcv = _pekeris(), _grid()
         down = Scooter(verbose=False).run(
-            env, _near_source(), rcv, RunMode.BROADBAND,
-            frequencies=[300.0, 150.0])
-        up = Scooter(verbose=False).run(
-            env, _near_source(), rcv, RunMode.BROADBAND,
-            frequencies=[150.0, 300.0])
-        np.testing.assert_array_equal(down.frequencies, [300.0, 150.0])
-        for f in (300.0, 150.0):
+            env, Source(depths=25.0, frequencies=[300.0, 225.0, 150.0]), rcv,
+            RunMode.BROADBAND)
+        mixed = Scooter(verbose=False).run(
+            env, Source(depths=25.0, frequencies=[300.0, 150.0, 225.0]), rcv,
+            RunMode.BROADBAND)
+        np.testing.assert_array_equal(down.frequencies, [300.0, 225.0, 150.0])
+        for f in (300.0, 225.0, 150.0):
             np.testing.assert_array_equal(down.at(frequency=f).data,
-                                          up.at(frequency=f).data)
+                                          mixed.at(frequency=f).data)
         engine = down.run_settings.engine
         assert (engine.deck_max_frequency, engine.n_wavenumbers) == (
-            300.0, up.run_settings.engine.n_wavenumbers)
+            300.0, mixed.run_settings.engine.n_wavenumbers)
         # The record names the bins the deck reached, so no bin of the
         # field reads as one the run never produced.
         engine._derivative_limits(env, rcv.depths, rcv.ranges,
@@ -1576,8 +1559,8 @@ class TestTheSettingsRecordTheDeck:
         model = Scooter(verbose=False)
         freqs = np.linspace(80.0, 120.0, 5)
         one, two = (model.run_settings(
-            _pekeris(), Source(depths=depths, frequencies=100.0), _grid(),
-            RunMode.BROADBAND, frequencies=freqs).engine.peak_memory_bytes
+            _pekeris(), Source(depths=depths, frequencies=freqs), _grid(),
+            RunMode.BROADBAND).engine.peak_memory_bytes
             for depths in ([25.0], [25.0, 50.0]))
         assert one == two
         narrow_one, narrow_two = (model.run_settings(
@@ -1630,16 +1613,19 @@ class TestTheDeckIsWrittenFromTheResolvedSettings:
     it (``write_phase_speed_and_rmax``), ``Nk``, and the frequency vector of
     a broadband run."""
 
-    @pytest.mark.parametrize('mode, kw', [
-        (RunMode.COHERENT_TL, {}),
-        (RunMode.BROADBAND, dict(frequencies=np.linspace(80.0, 120.0, 5))),
+    @pytest.mark.parametrize('mode, frequencies', [
+        (RunMode.COHERENT_TL, 100.0),
+        (RunMode.BROADBAND, np.linspace(80.0, 120.0, 5)),
     ])
-    def test_deck_and_echo_equal_the_settings(self, mode, kw, tmp_path):
+    def test_deck_and_echo_equal_the_settings(self, mode, frequencies,
+                                              tmp_path):
         import re
         model = Scooter(verbose=False, work_dir=tmp_path, cleanup=False)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            result = model.run(_pekeris(), _near_source(), _grid(), mode, **kw)
+            result = model.run(_pekeris(),
+                               Source(depths=25.0, frequencies=frequencies),
+                               _grid(), mode)
         engine = result.run_settings.engine
         lines = (tmp_path / 'model.env').read_text().splitlines()
         speeds = f'{engine.c_low!r} {engine.c_high!r}'
@@ -1704,9 +1690,10 @@ class TestNoticesComeFromRunNotFromValidateInputs:
         env = TestSteepPathsBeyondAPinnedCutAreAnnounced._env()
         with recorded_warnings() as caught:
             Scooter(verbose=False, c_high=1575.0).run(
-                env, Source(depths=[25.0, 30.0], frequencies=150.0),
+                env, Source(depths=[25.0, 30.0],
+                            frequencies=[140.0, 150.0, 160.0]),
                 Receiver(depths=[200.0], ranges=[200.0, 500.0]),
-                RunMode.BROADBAND, frequencies=[140.0, 150.0, 160.0])
+                RunMode.BROADBAND)
         said = [str(w.message) for w in caught
                 if 'Leave c_high unset' in str(w.message)]
         assert len(said) == 1, said

@@ -847,11 +847,11 @@ waveform = u * 1e-6 * 10 ** (esl / 20.0)                         # Pa at 1 m
 
 env = uacpy.Environment(bathymetry=30.0, ssp=1500.0, bottom='sand',
                         absorption=uacpy.Thorp())
-src = uacpy.Source(depths=15.0, frequencies=500.0)
+f = np.arange(2.0, fs / 2, 2.0)                                  # the pulse's weighted support
+src = uacpy.Source(depths=15.0, frequencies=f)
 rcv = uacpy.Receiver(depths=np.array([5.0, 15.0, 25.0]),
                      ranges=np.linspace(50.0, 5000.0, 100))
-f = np.arange(2.0, fs / 2, 2.0)                                  # the pulse's weighted support
-H = Bellhop().run(env, src, rcv, run_mode=RunMode.BROADBAND, frequencies=f)
+H = Bellhop().run(env, src, rcv, run_mode=RunMode.BROADBAND)
 
 sel = H.sound_exposure_level(source_waveform=waveform, sample_rate=fs,
                              weighting='VHF')                    # one strike, weighted
@@ -891,7 +891,7 @@ strikes = worst_sel.data + 10 * np.log10(3000)                       # 3000 iden
    For a strike whose energy sits there, run that band on a wave engine
    (Scooter, Kraken, RAM) or check it against one: on this environment
    Bellhop is within about 1 dB of Scooter at 200 Hz, where this strike
-   peaks, and 2–3 dB off at 50 Hz.
+   peaks, and about 3 dB off at 50 Hz (median |ΔTL| over the receivers).
 3. **The two metrics.** The weighted SEL (`weighting=` the group) and the
    unweighted peak; Southall's impulsive criteria are the pair, and either
    one exceeded is enough.

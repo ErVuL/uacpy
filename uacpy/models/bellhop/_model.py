@@ -78,7 +78,7 @@ from uacpy.models.bellhop._tables import (
 )
 from uacpy.models._notices import message_notice
 from uacpy.core.engine_defaults import BELLHOP_BEAM_SHIFT, BELLHOP_BEAM_TYPE, BELLHOP_GRID_TYPE, BELLHOP_INTERP_ALTIMETRY, BELLHOP_INTERP_BATHYMETRY, BELLHOP_LAUNCH_ANGLES_DEG, BELLHOP_N_BEAMS
-from uacpy.models._knobs import boolean_knob
+from uacpy.models._knobs import boolean_knob, positive_finite
 
 #: File root of every Bellhop deck and output.
 _BASE_NAME = 'model'
@@ -162,9 +162,10 @@ class Bellhop(PropagationModel):
     ``interp_ssp='quad'``) are honoured natively.
 
     **Broadband amplitude approximation (BROADBAND / TIME_SERIES).** The
-    arrival set is computed by a *single* ray trace at the band centre
-    ``fc`` and reused across the synthesised band
-    (``run(frequencies=)``, or the default band ``fc·(1 ± 0.25)`` around a
+    arrival set is computed by a *single* ray trace at ``fc`` — the band
+    centre unless ``carrier_frequency`` is set — and reused across the
+    synthesised band (a Source listing the band, or the default band
+    ``fc·(1 ± 0.25)`` around a
     one-frequency Source, :func:`~uacpy.models._band.broadband_band`). On the
     **BROADBAND** route the travel time ``Re(τ)`` is applied exactly per
     frequency (``exp(-i2πf·τ)``,
@@ -261,7 +262,7 @@ class Bellhop(PropagationModel):
             # TIME_SERIES synthesises p(t) by delay-and-sum from one arrivals
             # run, so the grid derived from the pulse only labels the result:
             # it is refused when the pulse has no usable band and never
-            # announced, and a ``frequencies=`` is ignored with a warning.
+            # announced.
             announced_band_modes=frozenset({RunMode.BROADBAND}),
             time_series_ignores_frequencies=(
                 'synthesises p(t) by delay-and-sum from a single arrivals '
@@ -377,6 +378,8 @@ class Bellhop(PropagationModel):
         ray_step: Optional[float] = None,
         z_box: Optional[float] = None,
         r_box: Optional[float] = None,
+        # The frequency a band's rays are traced at
+        carrier_frequency: Optional[float] = None,
         # Receiver grid and environment interpolation
         grid_type: str = BELLHOP_GRID_TYPE,
         interp_ssp: Optional[str] = None,
@@ -543,6 +546,16 @@ class Bellhop(PropagationModel):
             short of the farthest receiver, runs as given with a notice that
             BELLHOP drops the rays leaving it (``bellhop.f90:571-572``) on
             every mode but RAYS, where the box sets the extent of the trace.
+        carrier_frequency : float, optional
+            The frequency (Hz) the rays of a BROADBAND / TIME_SERIES band
+            are traced at, once, for the whole band: the deck's frequency,
+            which everything sized from it reads (the automatic ``n_beams``
+            of ``angleMod.f90:38-51``, the attenuation ``Im(τ)`` is traced
+            with, the BOUNCE table of a routed seabed). Positive and finite.
+            ``None`` (default) is the centre of a Source band,
+            ``(min + max)/2``, or a one-frequency Source's own frequency. A
+            single-frequency mode traces the source frequency, so a value
+            other than it is not used there, and the run says so.
         grid_type : str, optional
             ``'R'`` rectilinear (default, BELLHOP's own: ``doc/bellhop.htm``
             OPTION(5:5)) | ``'I'`` irregular: the i-th depth
@@ -653,6 +666,7 @@ class Bellhop(PropagationModel):
         self.ray_step = ray_step
         self.z_box = z_box
         self.r_box = r_box
+        self.carrier_frequency = carrier_frequency
         self.grid_type = grid_type
         self.interp_ssp = interp_ssp
         self.interp_bathymetry = interp_bathymetry
@@ -820,6 +834,8 @@ class Bellhop(PropagationModel):
             )
         boolean_knob('Bellhop: beam_shift', self.beam_shift)
         boolean_knob('Bellhop: auto_bounce', self.auto_bounce, optional=True)
+        positive_finite('Bellhop: carrier_frequency (Hz)',
+                        self.carrier_frequency, optional=True)
         if (getattr(self, '_exe', None) is not None
                 and self.executable is None and self.backend is not None
                 and self.backend != self._resolved_backend):
@@ -864,15 +880,16 @@ class Bellhop(PropagationModel):
                                  given_env, request=None) -> BellhopSettings:
         """Stage 3: every value the deck is written from, resolved once, the
         BOUNCE run of a routed seabed, and the notices of how the run
-        will go; on BROADBAND where the band came from, on TIME_SERIES the
-        pulse length the delay-and-sum convolves (both read off the call,
-        ``request``)."""
+        will go; on BROADBAND where the band came from (the Source), on
+        TIME_SERIES the pulse length the delay-and-sum convolves (read off
+        the call, ``request``)."""
         mode = settings.run_mode
         kw = request.kwargs if request is not None else {}
-        band = band_origin(mode, source, kw)
+        band = band_origin(mode, source)
         n_pulse = pulse_samples(mode, kw)
         run_type = _RUN_MODE_TO_INFLUENCE_LETTER[mode]
-        fc = carrier_frequency(source, mode)
+        fc, fc_origin = carrier_frequency(source, mode,
+                                          carrier=self.carrier_frequency)
         z_box, z_box_origin, r_box, r_box_origin = resolve_ray_box(
             env, receiver, z_box=self.z_box, r_box=self.r_box)
         step = resolve_ray_step(env, ray_step=self.ray_step, r_box=r_box,
@@ -918,6 +935,15 @@ class Bellhop(PropagationModel):
             self._boundary_interpolation(env, request, route,
                                          given_env=given_env))
         notices.extend(unused)
+        if (self.carrier_frequency is not None and mode not in BAND_MODES
+                and float(self.carrier_frequency) != fc):
+            # A single-frequency mode traces the source frequency; the knob
+            # names the frequency a band is traced at.
+            notices.append(Notice(
+                "carrier_frequency not used",
+                f"{self.model_name}: carrier_frequency="
+                f"{self.carrier_frequency!r} is not used: a {mode.name} run "
+                f"traces the source frequency, {fc:g} Hz.", FallbackWarning))
         cerveny = resolve_cerveny_knobs(
             beam_type=self.beam_type, beam_width_type=self.beam_width_type,
             beam_curvature=self.beam_curvature,
@@ -935,6 +961,7 @@ class Bellhop(PropagationModel):
                         if self._resolved_backend == 'custom' else None),
             run_type=run_type,
             fc=fc,
+            fc_origin=fc_origin,
             beam_type=self.beam_type,
             n_beams=self.n_beams,
             launch_angles_deg=tuple(self.launch_angles_deg),
@@ -1263,7 +1290,6 @@ class Bellhop(PropagationModel):
         c_low: Optional[float] = None,
         c_high: Optional[float] = None,
         rmax: Optional[float] = None,
-        frequencies: Optional[np.ndarray] = None,
         source_waveform: Optional[np.ndarray] = None,
         sample_rate: Optional[float] = None,
         output_duration: Optional[float] = None,
@@ -1333,7 +1359,7 @@ class Bellhop(PropagationModel):
             to which you are propagating"), or its 10 km fallback when every
             receiver sits at r = 0 (the same fallback Bellhop's own ``r_box``
             takes).
-        frequencies, source_waveform, sample_rate, output_duration, t_start : optional
+        source_waveform, sample_rate, output_duration, t_start : optional
             Keyword-only; passed to the field pass as :meth:`run` takes them.
 
         Returns
@@ -1346,7 +1372,7 @@ class Bellhop(PropagationModel):
             :class:`ReflectionCoefficient` as ``components['bounce']``.
         """
         call = self._check_call(
-            env, source, receiver, run_mode, frequencies=frequencies,
+            env, source, receiver, run_mode,
             source_waveform=source_waveform, sample_rate=sample_rate,
             output_duration=output_duration, t_start=t_start)
         return self._run_call(env, source, receiver, dataclasses.replace(

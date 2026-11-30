@@ -303,7 +303,8 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 | Name | Default | Meaning |
 |---|---|---|
 | `pulse_type` | `None` | 4-character AT pulse code — shape, post-process, sign, filter. See below. `None` marches the waveform a run is handed (`'FN+B'`, staged as `STSFIL`) and the canned `'PN+B'` wavelet when none is given. |
-| `freq_min`, `freq_max` | `None` | Pulse band (Hz). `None` ⇒ the span of `run(frequencies=)`; else, for a marched waveform, the band every synthesising engine resolves from it; else, for a canned pulse on `f = source.frequencies[0]`, the spectral support `tslib/cans.f90` states for its shape: `0 … 3f` for the default `'P'` ("(peak at 0, support [0, 3F]", :27), `0 … 2f` `'R'`, `0 … 2.5f` `'A'`, `0 … 3f` `'N'` ("[0,3F] OK"), and `0 … 3f` for a shape stated "support [0, infinity]" (`'S'`, `'H'`, `'M'`, `'G'`: uacpy guidance, the band of the toolbox's decks — `doc/sparc.htm`'s `0.0 15.0` for 5 Hz, `tests/iso.env`'s `0.0 300.0` for 100 Hz). This is what sets `Nk`; the march costs about `freq_max³`. |
+| `freq_min`, `freq_max` | `None` | Pulse band (Hz). `None` ⇒ the span of the `Source`'s frequencies when it lists several; else, for a marched waveform, the band every synthesising engine resolves from it; else, for a canned pulse on the deck frequency `f` (`carrier_frequency` if set, else the centre of the Source's frequencies, a one-frequency Source's own frequency), the spectral support `tslib/cans.f90` states for its shape: `0 … 3f` for the default `'P'` ("(peak at 0, support [0, 3F]", :27), `0 … 2f` `'R'`, `0 … 2.5f` `'A'`, `0 … 3f` `'N'` ("[0,3F] OK"), and `0 … 3f` for a shape stated "support [0, infinity]" (`'S'`, `'H'`, `'M'`, `'G'`: uacpy guidance, the band of the toolbox's decks — `doc/sparc.htm`'s `0.0 15.0` for 5 Hz, `tests/iso.env`'s `0.0 300.0` for 100 Hz). This is what sets `Nk`; the march costs about `freq_max³`. |
+| `carrier_frequency` | `None` | The deck's one frequency (Hz): the attenuation is converted at it (`sparc.f90:96-97`), a canned pulse is built on it (`sparc.f90:525`, `tslib/cans.f90`), the mesh and band-pass checks read it, and the result's frequency axis records it. Positive and finite. `None` ⇒ the centre of the `Source`'s frequencies, `(min + max)/2`, or its one frequency. SPARC runs only `TIME_SERIES`, a band, so a value is always used. Recorded as `run_settings.engine.deck_frequency` with `deck_frequency_origin`. |
 
 <!-- /generated -->
 
@@ -611,22 +612,27 @@ Choose the geometry that makes your dense axis the free one, or use `'S'`.
 Note too that `timeout` (600 s) is **per run**, so an `'R'` sweep over 20
 depths can legitimately take twenty times that.
 
-**Only `source.frequencies[0]` is used.** It is the frequency `F` a canned pulse
-is built on (`tslib/cans.f90`), not a CW frequency, and extra entries are dropped with a
-`FallbackWarning` naming the frequency read — the result records just the first. Set the band explicitly with
-`freq_min` / `freq_max` if you want something other than the canned pulse's
-spectral support on it (`0 … 3F` for the default `'P'`).
+**The deck frequency is the centre of the Source's frequencies.** The deck
+carries one frequency `F`: the Source's one frequency, or `(min + max)/2` of a
+band it lists, unless `carrier_frequency` is set, which pins it. The attenuation is converted at it (`sparc.f90:96-97`) and a
+canned pulse is built on it (`sparc.f90:525`, `tslib/cans.f90`); it is not a CW
+frequency, and the result's frequency axis records just it. A band's entries
+otherwise set only the pulse band's edges (below). Set the band explicitly with `freq_min` /
+`freq_max` if you want something other than the canned pulse's spectral
+support on it (`0 … 3F` for the default `'P'`).
 
 **`run()`'s signal keywords mean what they mean elsewhere.** With `pulse_type`
 left unpinned, `source_waveform` / `sample_rate` are marched (staged as
 `STSFIL`, the `'FN+B'` route) and `output_duration` is `time_max`, the length
-of the `[0, time_max]` record (with or without a waveform). `frequencies=` sets the pulse band's edges (its
-span), with a `FallbackWarning` that the result's frequency axis is
-`source.frequencies[0]` and the band `result.band`, since SPARC marches on its own
-time grid. A keyword that contradicts a pinned knob is refused, naming both:
-`source_waveform=` beside a canned `pulse_type` (`'P'`, `'R'`, …; the deck
-carries one pulse) and `frequencies=` beside both `freq_min` and `freq_max`. A lone `sample_rate=` beside a canned
-pulse is ignored with a warning.
+of the `[0, time_max]` record (with or without a waveform). A `Source` listing
+several frequencies sets the unpinned pulse-band edges (their span), with a
+`FallbackWarning` that the result's frequency axis is the deck frequency, the
+span's centre unless `carrier_frequency` is set, and the band `result.band`, since SPARC marches on its own time
+grid. What
+contradicts a pinned knob is refused, naming both: `source_waveform=` beside a
+canned `pulse_type` (`'P'`, `'R'`, …; the deck carries one pulse), and a
+`Source` listing several frequencies beside both `freq_min` and `freq_max`. A
+lone `sample_rate=` beside a canned pulse is ignored with a warning.
 
 **Leave `rmax_factor` alone.** `sparc.f90:116,123` sets `Δk = 2π/RMax`
 exactly, and the transform is a discrete sum over `k` (`sparc.f90:593-624` — a

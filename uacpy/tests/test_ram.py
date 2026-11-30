@@ -2887,15 +2887,20 @@ class TestMpiramsOutputRangeSpacing:
                                           RunMode.COHERENT_TL])
     def test_validate_inputs_resolves_the_run_mode_as_run_does(self,
                                                                run_mode):
-        """``None`` (the default) and the value string check as
-        ``COHERENT_TL``, the mode ``run()`` resolves them to, so a
-        two-frequency Source refuses on all three spellings; one frequency
-        passes on all three."""
+        """The value string checks as ``COHERENT_TL``, the mode ``run()``
+        resolves it to, so a two-frequency Source refuses on both spellings
+        of it, while the default ``None`` runs that Source BROADBAND; one
+        frequency passes on all three."""
         model = RAM(backend='mpirams', verbose=False)
         receiver = self._receiver([500.0, 1000.0])
         two = Source(depths=50.0, frequencies=[100.0, 200.0])
-        with pytest.raises(ConfigurationError, match='single source frequency'):
-            model.validate_inputs(self.ENV, two, receiver, run_mode=run_mode)
+        if run_mode is None:
+            model.validate_inputs(self.ENV, two, receiver)
+        else:
+            with pytest.raises(ConfigurationError,
+                               match='single source frequency'):
+                model.validate_inputs(self.ENV, two, receiver,
+                                      run_mode=run_mode)
         model.validate_inputs(self.ENV, self.SOURCE, receiver,
                               run_mode=run_mode)
 
@@ -5958,11 +5963,11 @@ class TestRamsRangeStepStability:
                               shear_speed=600.0, shear_attenuation=0.3))
         with recorded_warnings() as rec:
             settings = RAM(dr=dr, verbose=False).run_settings(
-                env, Source(depths=30.0, frequencies=100.0),
+                env, Source(depths=30.0,
+                            frequencies=np.linspace(100.0, 600.0, 11)),
                 Receiver(depths=[30.0, 70.0],
                          ranges=np.linspace(500.0, 3000.0, 6)),
-                run_mode=RunMode.BROADBAND,
-                frequencies=np.linspace(100.0, 600.0, 11))
+                run_mode=RunMode.BROADBAND)
         return settings, [str(w.message) for w in rec
                           if 'diverge' in str(w.message)]
 
@@ -6329,30 +6334,6 @@ def test_ram_models_the_same_flat_earth_as_every_other_engine_by_default():
     assert RAM(earth_curvature=True).earth_curvature is True
 
 
-def test_a_frequencies_override_keeps_the_sources_level():
-    """``run(frequencies=…)`` replaces only the Source's frequency axis:
-    ``source_level_dB`` reaches the result exactly as it does when
-    the same band is given on the Source itself."""
-    env = Environment(
-        name='level', bathymetry=100.0, ssp=1500.0,
-        bottom=BoundaryProperties(acoustic_type='half-space',
-                                  sound_speed=1600.0, density=1.5,
-                                  attenuation=0.5))
-    rcv = Receiver(depths=[30.0], ranges=[1000.0, 2000.0])
-    band = np.linspace(98.0, 102.0, 5)
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore')
-        override = RAM(verbose=False).run(
-            env, Source(depths=30.0, frequencies=100.0, source_level_dB=180.0),
-            rcv, run_mode=RunMode.BROADBAND, frequencies=band)
-        on_source = RAM(verbose=False).run(
-            env, Source(depths=30.0, frequencies=band, source_level_dB=180.0),
-            rcv, run_mode=RunMode.BROADBAND)
-    assert on_source.source_level_dB == 180.0
-    assert override.source_level_dB == 180.0
-    assert np.allclose(override.frequencies, band)
-
-
 def _pekeris_100m():
     return make_pekeris(name='pekeris', sound_speed=1600.0, density=1.5)
 
@@ -6406,8 +6387,7 @@ def test_a_single_frequency_source_broadband_is_the_shared_default_band():
     """A lone Source frequency on BROADBAND expands to the base default
     band — ``DEFAULT_BROADBAND_N_FREQUENCIES`` bins over
     ``fc·(1 ± DEFAULT_BROADBAND_BANDWIDTH_FACTOR/2)`` — the axis Bellhop,
-    Kraken and Scooter return for the same call; ``run(frequencies=[fc])``
-    stays the one-bin request."""
+    Kraken and Scooter return for the same call."""
     from uacpy.models._defaults import (
         DEFAULT_BROADBAND_BANDWIDTH_FACTOR, DEFAULT_BROADBAND_N_FREQUENCIES,
     )
@@ -6418,15 +6398,12 @@ def test_a_single_frequency_source_broadband_is_the_shared_default_band():
         warnings.simplefilter('ignore')
         band = model.run(_pekeris_100m(), src, rcv,
                          run_mode=RunMode.BROADBAND)
-        one = model.run(_pekeris_100m(), src, rcv,
-                        run_mode=RunMode.BROADBAND, frequencies=[100.0])
     half = 0.5 * DEFAULT_BROADBAND_BANDWIDTH_FACTOR
     np.testing.assert_allclose(
         band.frequencies,
         np.linspace(100.0 * (1 - half), 100.0 * (1 + half),
                     DEFAULT_BROADBAND_N_FREQUENCIES))
     assert np.all(np.isfinite(np.asarray(band.data)))
-    np.testing.assert_array_equal(one.frequencies, [100.0])
 
 
 @pytest.mark.parametrize('backend', ['mpirams', 'ramgeo'])
@@ -6435,10 +6412,10 @@ def test_a_record_reruns_the_band_it_records(backend):
     frequencies and pins no Padé angle the backend does not read, so the
     replay of an even-count band resolves the recorded settings with the
     same notices as the original."""
-    call = (_pekeris_100m(), Source(depths=50.0, frequencies=100.0),
+    call = (_pekeris_100m(),
+            Source(depths=50.0, frequencies=[90.0, 100.0, 110.0, 120.0]),
             Receiver(depths=[30.0, 70.0], ranges=[1000.0, 2000.0]))
-    kw = dict(run_mode=RunMode.BROADBAND,
-              frequencies=[90.0, 100.0, 110.0, 120.0])
+    kw = dict(run_mode=RunMode.BROADBAND)
     said, first = _notices(lambda: RAM(backend=backend, verbose=False)
                            .run_settings(*call, **kw))
     model = RAM.from_run_settings(first)
@@ -6768,8 +6745,9 @@ class TestTheDecksAreWrittenFromTheResolvedSettings:
 
     def test_a_collins_band_resolves_one_grid_per_bin(self):
         settings = RAM(backend='ramgeo', verbose=False).run_settings(
-            _pekeris_guide(), self.SRC, self.RCV, RunMode.BROADBAND,
-            frequencies=[90.0, 100.0, 110.0])
+            _pekeris_guide(),
+            Source(depths=self.SRC.depths, frequencies=[90.0, 100.0, 110.0]),
+            self.RCV, RunMode.BROADBAND)
         engine = settings.engine
         assert [g.frequency for g in engine.grids] == [90.0, 100.0, 110.0]
         assert len({(g.dr, g.dz, g.zmax) for g in engine.grids}) == 1
@@ -6989,8 +6967,8 @@ class TestALonePinnedBandKnobKeepsTheDefaultBand:
 class TestAPulseGridYieldsToABandPin:
     """The TIME_SERIES grid a pulse implies is uacpy's default: a pinned
     ``record_duration`` sets its spacing and the pulse grid the half-width
-    (``RAM._requested_frequencies``), where an array the caller passes is
-    a request a contradicting pin is refused against."""
+    (``RAM._requested_frequencies``), where a Source listing the band is a
+    request a pinned band knob is refused beside."""
 
     ENV = Environment(bathymetry=100.0, ssp=1500.0)
     SRC = Source(depths=50.0, frequencies=100.0)
@@ -7016,17 +6994,26 @@ class TestAPulseGridYieldsToABandPin:
         assert np.diff(free)[0] != pytest.approx(0.5)
         assert pinned[0] <= own[0] and pinned[-1] >= own[-1]
 
-    def test_a_pin_contradicting_a_passed_array_is_refused(self):
-        with pytest.raises(ConfigurationError, match='contradict each other'):
-            RAM(verbose=False, record_duration=2.0).run_settings(
-                self.ENV, self.SRC, self.RCV, run_mode=RunMode.TIME_SERIES,
-                frequencies=np.linspace(50.0, 150.0, 101), **self.PULSE)
+    @pytest.mark.parametrize('entry', ['validate_inputs', 'run_settings'])
+    @pytest.mark.parametrize('mode, call', [
+        (RunMode.TIME_SERIES, PULSE), (RunMode.BROADBAND, {})])
+    @pytest.mark.parametrize('knobs, first', [
+        (dict(record_duration=2.0), 'record_duration'),
+        (dict(q_factor=2.0, record_duration=2.0), 'q_factor')])
+    def test_a_band_knob_beside_a_source_band_is_refused(
+            self, entry, mode, call, knobs, first):
+        band = Source(depths=50.0, frequencies=np.linspace(50.0, 150.0, 101))
+        with pytest.raises(ConfigurationError) as excinfo:
+            getattr(RAM(verbose=False, **knobs), entry)(
+                self.ENV, band, self.RCV, run_mode=mode, **call)
+        assert excinfo.value.code == 'band_knob.beside_source_band'
+        assert excinfo.value.parameter == first
 
 
 class TestABandInAnyOrderComesBackInThatOrder:
-    """A BROADBAND frequency array is accepted in any order, as on the
-    Source (``_band.check_run_frequencies``: "the axis indexes the result
-    in the order given"): the sweep is derived from the sorted bins and
+    """A BROADBAND Source band is accepted in any order
+    (``core._validate.require_frequency_bins``): the sweep is derived from
+    the sorted bins and
     the result carries the caller's order, on mpiramS (one sweep, trimmed
     bin by bin) and on the Collins backends (one launch per bin)."""
 
@@ -7202,9 +7189,9 @@ class TestOneWarningPerRunForABand:
         band's low bins; one notice, at the lowest bin, says so."""
         env = Environment(bathymetry=100.0, ssp=1500.0, bottom='sand')
         said, _ = _notices(lambda: RAM(zmax=300.0, verbose=False).run_settings(
-            env, Source(depths=30.0, frequencies=100.0),
+            env, Source(depths=30.0, frequencies=np.linspace(5.8, 277.0, 28)),
             Receiver(depths=[30.0, 70.0], ranges=[1000.0, 2000.0]),
-            RunMode.BROADBAND, frequencies=np.linspace(5.8, 277.0, 28)))
+            RunMode.BROADBAND))
         room = [t for t in said if 'no room for the absorbing layer' in t]
         assert len(room) == 1
         assert 'at 5.8 Hz means about' in room[0]
@@ -7235,13 +7222,13 @@ class TestOneWarningPerRunForABand:
 def test_no_setting_is_copied_into_the_metadata(backend, mode):
     """The grid, the Padé point and the band are the run settings', on both
     families and both result paths."""
-    kw = {} if mode is RunMode.COHERENT_TL else {'frequencies': [90.0, 100.0,
-                                                                110.0]}
+    frequencies = (100.0 if mode is RunMode.COHERENT_TL
+                   else [90.0, 100.0, 110.0])
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         field = RAM(verbose=False, backend=backend).run(
-            _pekeris_guide(), Source(depths=50.0, frequencies=100.0),
-            Receiver(depths=[50.0], ranges=[1000.0]), mode, **kw)
+            _pekeris_guide(), Source(depths=50.0, frequencies=frequencies),
+            Receiver(depths=[50.0], ranges=[1000.0]), mode)
     copies = {'dr', 'dz', 'zmax', 'pe_reference_speed', 'c0', 'q_factor', 'record_duration',
               'bandwidth', 'df'}
     assert not copies & set(field.metadata), sorted(field.metadata)
@@ -7258,9 +7245,9 @@ class TestTheBroadbandMetadataIsOneVocabulary:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             field = RAM(verbose=False, backend=backend).run(
-                _pekeris_guide(), Source(depths=50.0, frequencies=100.0),
-                Receiver(depths=[50.0], ranges=[1000.0]), RunMode.BROADBAND,
-                frequencies=[90.0, 100.0, 110.0])
+                _pekeris_guide(),
+                Source(depths=50.0, frequencies=[90.0, 100.0, 110.0]),
+                Receiver(depths=[50.0], ranges=[1000.0]), RunMode.BROADBAND)
         md, engine = field.metadata, field.run_settings.engine
         assert (engine.record_duration, engine.df, engine.bandwidth) == pytest.approx(
             (0.1, 10.0, 30.0))
@@ -7339,8 +7326,8 @@ class TestRAM:
     def test_ram_compute_time_series_helper(self, simple_env, source):
         """Verify the convenience method ``RAM.compute_time_series`` runs.
 
-        The helper takes no ``frequencies=`` so the auto-derive in
-        ``_band.time_series_band`` fires; the warning is
+        A one-frequency Source leaves the grid to the auto-derive in
+        ``_band.time_series_band``, which warns; the warning is
         expected behaviour, filtered here.
         """
         from uacpy.core.results import Field
@@ -7381,25 +7368,6 @@ class TestRAM:
         assert captured['output_duration'] == 0.5
         assert captured['sample_rate'] == 4000.0
         assert captured['source_waveform'] is wf
-        assert captured['frequencies'] is None
-
-    def test_compute_time_series_forwards_frequencies(self, simple_env, source):
-        """The auto-grid warning names ``frequencies=`` as the remedy; the
-        wrapper the user called has to accept it."""
-        receiver = Receiver(depths=np.array([50.0]), ranges=np.array([1000.0]))
-        ram = RAM(verbose=False)
-        captured = {}
-
-        def _spy(env, src, rcv, *, run_mode=None, **kw):
-            captured.update(run_mode=run_mode, **kw)
-            return object()
-
-        ram.run = _spy
-        grid = np.arange(100.0, 301.0)
-        ram.compute_time_series(simple_env, source, receiver,
-                                source_waveform=np.ones(8), sample_rate=4000.0,
-                                frequencies=grid)
-        assert captured['frequencies'] is grid
 
     @pytest.mark.parametrize('bad', [float('nan'), 0.0, -1.0])
     def test_a_non_positive_output_duration_is_refused(self, simple_env,
@@ -7737,9 +7705,10 @@ def test_per_range_receiver_below_seafloor_emits_warning_not_error():
 @pytest.mark.requires_binary  # constructs RAM (resolves its binary)
 def test_ram_broadband_grid_round_trips_the_request():
     """The (fc, Q, T) inversion must reproduce every requested bin: odd
-    counts exactly, even counts as a superset (one extra bin at freq_max+Δf) —
-    never the old lose-a-bin-and-shift-by-Δf/2 behaviour. Pinning both Q and
-    T alongside a frequency array is a contradiction and raises."""
+    counts exactly, even counts as a superset (one extra bin at freq_max+Δf),
+    never losing a bin or shifting the grid by Δf/2. (A pinned Q or T beside
+    a Source band is refused by ``RAM._validate_engine``,
+    ``TestAPulseGridYieldsToABandPin``.)"""
     from uacpy.models.ram import RAM as _RAM
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -7753,11 +7722,6 @@ def test_ram_broadband_grid_round_trips_the_request():
             for f in req:
                 assert np.isclose(marched, f).any(), (n, f, marched)
             assert marched.size <= req.size + 1
-    ram = RAM(q_factor=2.0, record_duration=10.0)
-    with pytest.raises(ConfigurationError, match="contradict each other"):
-        ram_band.resolve_broadband_grid(
-            uacpy.Source(depths=25.0, frequencies=np.linspace(100, 110, 11)),
-            knobs=ram._knob_record(), log=ram._log)
 
 
 @pytest.mark.requires_binary  # constructs RAM (resolves its binary)
@@ -7774,9 +7738,9 @@ def test_a_depth_decimation_past_a_quarter_wavelength_is_said(backend, band,
     would allow 10 on dz = 0.5 m: the bound is the band's top."""
     rcv = Receiver(depths=np.array([10.0, 30.0, 50.0]),
                    ranges=np.array([500.0, 1000.0]))
-    src = Source(depths=50.0, frequencies=100.0)
-    call = (dict(run_mode=RunMode.BROADBAND,
-                 frequencies=np.linspace(50.0, 100.0, 11)) if band else {})
+    src = Source(depths=50.0,
+                 frequencies=np.linspace(50.0, 100.0, 11) if band else 100.0)
+    call = dict(run_mode=RunMode.BROADBAND) if band else {}
     dz = RAM(verbose=False, backend=backend, dr=5.0, dz=0.5).run_settings(
         make_pekeris(), src, rcv, **call).engine.grids[0].dz
     largest = int(np.floor(3.75 / dz))

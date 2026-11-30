@@ -634,7 +634,8 @@ class RunSettings(FrozenRecord):
         The model class name.
     run_mode : RunMode
         The run mode, resolved once (``run_mode=None`` is the model's
-        default, which on Kraken depends on ``frequencies=``).
+        default, ``BROADBAND`` for a Source listing several frequencies on
+        an engine with that mode).
     frequencies : ndarray or None
         The frequency grid (Hz) the run propagates.
     source_depths : ndarray

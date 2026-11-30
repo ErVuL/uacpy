@@ -112,17 +112,11 @@ class EngineTraits:
         ``run(t_start=...)`` asks: the engines that synthesise through
         :func:`~uacpy.models._extract.finish_broadband` or Bellhop's
         delay-and-sum.
-    consumes_single_mode_frequencies : bool
-        ``run(frequencies=...)`` means something on a single-frequency run
-        mode: OASP, whose solver always runs a frequency sweep that the
-        value pins. Every other engine takes a single-frequency run's
-        frequency from ``source.frequencies`` alone, so ``run()`` refuses the
-        keyword there.
     time_series_ignores_frequencies : str or None
-        ``None`` when a TIME_SERIES run reads ``frequencies=``; otherwise
-        what the engine does instead, which the warning dropping the keyword
-        quotes (Bellhop, whose delay-and-sum labels its trace with the grid
-        the pulse implies).
+        ``None`` when a TIME_SERIES trace is synthesised from the transfer
+        function on the run's frequency grid; otherwise what the engine
+        does instead (Bellhop, whose delay-and-sum from one arrivals run
+        only labels its trace with the grid).
     pads_pulse_to_output_duration : bool
         ``run(output_duration=...)`` zero-pads the pulse the time settings
         record, as the IFFT synthesis reads it. False for SPARC, whose
@@ -181,7 +175,6 @@ class EngineTraits:
     consumes_volume_absorption: bool = False
     none_receiver_modes: frozenset = frozenset()
     consumes_run_t_start: bool = False
-    consumes_single_mode_frequencies: bool = False
     time_series_ignores_frequencies: Optional[str] = None
     pads_pulse_to_output_duration: bool = True
     surface_at_first_ssp_depth: bool = True
@@ -197,7 +190,7 @@ class EngineTraits:
     @property
     def synthesises_by_ifft(self) -> bool:
         """Whether a TIME_SERIES trace is the inverse FFT of ``H(f)`` on
-        the band: the run reads ``frequencies=``
+        the band: the run solves its frequency grid
         (``time_series_ignores_frequencies`` is ``None``) and zero-pads the
         pulse to ``output_duration`` (``pads_pulse_to_output_duration``).
         False for Bellhop's delay-and-sum and SPARC's time march."""
@@ -256,8 +249,8 @@ class ModelSpec(FieldsRepr):
     modes : sequence of RunMode
         Run modes the model emits. Becomes ``self._supported_modes``; the
         first entry is the default when ``run_mode=None`` (``COHERENT_TL``
-        on Kraken, whose list opens with it), except that a
-        multi-element ``frequencies=`` runs ``BROADBAND`` on every model
+        on Kraken, whose list opens with it), except that a ``Source``
+        listing several frequencies runs ``BROADBAND`` on every model
         that lists it (``PropagationModel._default_run_mode_for``).
     supports : iterable of str
         Capability-flag names (subset of :data:`_CAPABILITY_FLAGS`) the

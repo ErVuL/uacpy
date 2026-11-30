@@ -765,9 +765,9 @@ display = uacpy.Receiver(depths=np.arange(5.0, 96.0, 5.0),
 h = 1490.0 / band[-1] / 50                             # λ/50 at the top
 grid = display.with_gradient_stencil(depth_spacing=h, range_spacing=h)
 kraken = Kraken(n_mesh=1131)
-H = kraken.run(env, source, grid, RunMode.BROADBAND, frequencies=band)
+H = kraken.run(env, source, grid, RunMode.BROADBAND)
 env_run = kraken.projected_environment(env, source, grid,
-                                       RunMode.BROADBAND, frequencies=band)
+                                       RunMode.BROADBAND)
 iv = H.particle_velocity(env_run, receiver=display).intensity(
     average='band')
 fig, _ = uacpy.plot.plot_intensity(iv, style='streamlines', env=env_run)
@@ -788,9 +788,9 @@ sensor = uacpy.Receiver(depths=50.0, ranges=2000.0)
 grid = sensor.with_gradient_stencil(depth_spacing=0.15,
                                     range_spacing=0.15)
 kraken = Kraken(n_mesh=753)              # the count the derivation names
-H = kraken.run(env, source, grid, RunMode.BROADBAND, frequencies=band)
+H = kraken.run(env, source, grid, RunMode.BROADBAND)
 env_run = kraken.projected_environment(env, source, grid,
-                                       RunMode.BROADBAND, frequencies=band)
+                                       RunMode.BROADBAND)
 vs = H.particle_velocity(env_run, receiver=sensor)
 _, chirp = lfm_chirp(110.0, 190.0, 0.08, sample_rate=2000.0)
 traces = vs.synthesize_time_series(

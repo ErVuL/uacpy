@@ -614,12 +614,11 @@ def reject_unsupported_run_kwargs(model_name: str, **kwargs) -> None:
     """Refuse the optional ``run()`` keywords engine ``model_name`` never
     consumes.
 
-    Every model takes the full keyword set (``frequencies``,
-    ``source_waveform``, ``sample_rate``, ``output_duration``,
-    ``t_start``) so a polymorphic ``model.run(...)`` never raises
-    ``TypeError``. A keyword that no mode of this model reads — the
-    waveform keywords on a model without ``TIME_SERIES``, ``frequencies=``
-    on one without a broadband path — would be ignored, and ignoring it
+    Every model takes the full keyword set (``source_waveform``,
+    ``sample_rate``, ``output_duration``, ``t_start``) so a polymorphic
+    ``model.run(...)`` never raises ``TypeError``. A keyword that no mode
+    of this model reads — the waveform keywords and ``t_start`` on a model
+    without ``TIME_SERIES`` — would be ignored, and ignoring it
     *silently* would hide a caller mistake, so any of these passed a
     non-``None`` value raises here instead.
     ``PropagationModel._run_keywords_never_consumed`` names them; a keyword

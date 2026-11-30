@@ -1057,12 +1057,12 @@ the fold warning measured on the trace says so and names the
 otherwise twice the record, the trial and error of sect. 8.2.1.3 being the
 caller's; a record an engine knob fixes (OASP's or OASSP's `n_time_samples`,
 RAM's `record_duration`) gets that knob named instead, and a record the call's
-band fixes (`frequencies=`, the Source's frequencies) a finer frequency step,
+band fixes (a multi-frequency Source) a finer frequency step,
 the record being 1/Δf. A record the caller set (`output_duration=`) is the record, passed
 as given; the trace is 1/Δf of the grid it is synthesised from, and a `FallbackWarning` states
 it when the two differ (OASP's and OASSP's own power-of-two ladder, or a pulse band of fewer
 than 9 bins on the record subdivided so it resolves an arrival). Beside a band the call names
-(`frequencies=`, a multi-frequency `Source`, RAM's `record_duration`), which fixes the record
+(a multi-frequency `Source`, RAM's `record_duration`), which fixes the record
 at its 1/Δf, `output_duration=` is refused, naming both. The span check times the receiver ranges with `surface` (else
 `waveguide_min`). `Field.synthesis_floor` is the FFT length the producer's own
 transform used (mpiramS's `Nsam`, OASP's `NX`, OASSP's `NT`), a record of the
@@ -1281,14 +1281,14 @@ from uacpy import Receiver, RunMode
 from uacpy.models import Scooter
 
 f = np.linspace(150.0, 250.0, 101)                  # the band, Hz
+source = uacpy.Source(depths=25.0, frequencies=f)   # the run's band
 h = 1500.0 / f.max() / 50                           # λ/50 at its top: 0.12 m
 sensors = Receiver(depths=[40.0, 50.0, 60.0], ranges=[3000.0])
 grid = sensors.with_gradient_stencil(depth_spacing=h, range_spacing=h)
 
-model = Scooter(n_mesh=750)                       # see step 2
-H = model.run(env, source, grid, RunMode.BROADBAND, frequencies=f)
-env_run = model.projected_environment(env, source, grid, RunMode.BROADBAND,
-                                      frequencies=f)
+model = Scooter(n_mesh=563)                       # see step 2
+H = model.run(env, source, grid, RunMode.BROADBAND)
+env_run = model.projected_environment(env, source, grid, RunMode.BROADBAND)
 vs = H.particle_velocity(env_run, receiver=sensors)
 traces = vs.synthesize_time_series(source_waveform=w, sample_rate=fs)
 xyz = traces.to_sensor_axes(bearing_deg=35.0)       # p, v_x, v_y, v_z
@@ -1311,9 +1311,11 @@ Each step is one decision:
    gives the velocity phasors at one frequency. Scooter interpolates its field
    in depth between the nodes of its mesh, and a stencil sized at 250 Hz is
    finer than λ/50 at the lower bins, where the default mesh misses the target
-   (0.75 dB at 150 Hz in 100 m of water, with the source's 200 Hz as the
-   deck's frequency line): `n_mesh=750` is the count the derivation's warning
-   names for that band, and with it the derivation is silent.
+   (0.74 dB at 150 Hz in 100 m of water, with the band's first frequency,
+   150 Hz, as the deck's frequency line, from which the binary re-sizes the
+   mesh at every bin, `scooter.f90:106`): `n_mesh=563` is the count the
+   derivation's warning names for that band, and with it the derivation is
+   silent.
 3. **The environment the engine ran on.** `particle_velocity` needs the
    densities and the boundaries between the media, which a result does not
    carry. Scooter is range-independent: handed a sloping seafloor, it runs on
@@ -1507,9 +1509,8 @@ its cells, instead of a λ/20 grid over the whole section:
 display = Receiver(depths=np.arange(5.0, 100.0, 5.0),
                    ranges=np.arange(500.0, 5001.0, 250.0))
 grid = display.with_gradient_stencil(depth_spacing=h, range_spacing=h)
-H = model.run(env, source, grid, RunMode.BROADBAND, frequencies=f)
-env_run = model.projected_environment(env, source, grid, RunMode.BROADBAND,
-                                      frequencies=f)
+H = model.run(env, source, grid, RunMode.BROADBAND)
+env_run = model.projected_environment(env, source, grid, RunMode.BROADBAND)
 iv = H.particle_velocity(env_run, receiver=display).intensity(average='band')
 iv.plot(env=env_run)                                  # arrows over its level
 uacpy.plot.plot_intensity(iv, style='streamlines', env=env_run)

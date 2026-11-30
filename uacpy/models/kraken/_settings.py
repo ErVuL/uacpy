@@ -93,12 +93,11 @@ def _deck_media(env, profile_ranges):
 #: narrowband field (a stack over a multi-depth source); ``'band'`` one
 #: ``TopOpt(6)='B'`` deck carrying the whole band, or one per block of a band
 #: longer than field.exe reads whole (``_grid.field_exe_blocks``), every
-#: block's deck the band's settings; ``'band_bin'`` a band of
-#: one bin, solved narrowband; ``'band_by_frequency'`` one narrowband launch
+#: block's deck the band's settings; ``'band_by_frequency'`` one narrowband launch
 #: per bin (a range-dependent band: the multi-profile deck carries one
 #: frequency).
-_ROUTES = ('modes', 'field', 'band', 'band_bin', 'band_by_frequency')
-_BAND_ROUTES = ('band', 'band_bin', 'band_by_frequency')
+_ROUTES = ('modes', 'field', 'band', 'band_by_frequency')
+_BAND_ROUTES = ('band', 'band_by_frequency')
 
 
 @dataclass(frozen=True, eq=False)
@@ -218,7 +217,7 @@ class KrakenSettings(EngineSettings):
         (:func:`~uacpy.io.oalib_writer.single_profile_ssp_interp`).
     route : str
         How the launches become the result (``'modes'``, ``'field'``,
-        ``'band'``, ``'band_bin'``, ``'band_by_frequency'``). Every route
+        ``'band'``, ``'band_by_frequency'``). Every route
         but ``'modes'`` sums the modes with ``field.exe``.
     c_low_origin, c_high_origin : str
         Which rule of the phase-speed window

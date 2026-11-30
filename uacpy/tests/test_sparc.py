@@ -9,7 +9,7 @@ import numpy as np
 
 from uacpy.core.results import Field
 from uacpy.core.exceptions import (
-    ConfigurationError, FallbackWarning, NumericsWarning,
+    ConfigurationError, NumericsWarning,
     UnsupportedFeatureError,
 )
 from uacpy.models import SPARC
@@ -26,8 +26,7 @@ from uacpy.models.sparc._plan import (
     resolve_rmax, SPARC_C_HIGH_UNBOUNDED,
 )
 from uacpy.models.sparc._pulse import (
-    multi_frequency_notice, resolve_pulse_type, short_series_notice,
-    source_series_rows,
+    resolve_pulse_type, short_series_notice, source_series_rows,
 )
 from uacpy.core.run_settings import RunMode
 from uacpy.core import Environment, Source, Receiver, BoundaryProperties
@@ -339,10 +338,11 @@ class TestPulseTypeValidation:
             SPARC(pulse_type=42, verbose=False)
 
 
-class TestOnlyFirstSourceFrequencyIsUsed:
-    """``source.frequencies[0]`` is the pulse's nominal centre frequency and
-    the only entry SPARC reads (``docs/models/sparc.md`` §7); extra entries
-    are dropped and the result records just the first."""
+class TestTheDeckFrequencyIsTheCentreOfASourceBand:
+    """A Source listing several frequencies gives the deck one frequency,
+    the centre of their span (``sparc._pulse.deck_frequency``,
+    ``docs/models/sparc.md`` §7), and the pulse band, their span; the result
+    records the deck frequency."""
 
     @staticmethod
     def _rig(frequencies):
@@ -352,19 +352,18 @@ class TestOnlyFirstSourceFrequencyIsUsed:
         return (env, Source(depths=50.0, frequencies=frequencies),
                 Receiver(depths=np.array([50.0]), ranges=np.array([1000.0])))
 
-    def test_deck_carries_only_the_first_frequency(self, tmp_path):
+    def test_deck_carries_the_centre_and_the_span(self, tmp_path):
         env, source, receiver = self._rig(np.array([30.0, 300.0]))
         deck = tmp_path / 'model.env'
         _write_deck(SPARC(verbose=False), deck, env, source, receiver)
         lines = deck.read_text().splitlines()
-        # Line 2 is the deck frequency; the canned pulse's band, [0, 3F]
-        # (tslib/cans.f90:27), derives from it.
-        assert float(lines[1]) == pytest.approx(30.0)
-        assert '0.000000 90.000000' in lines, lines
+        # Line 2 is the deck frequency; the band line carries the span.
+        assert float(lines[1]) == pytest.approx(165.0)
+        assert '30.000000 300.000000' in lines, lines
 
     @pytest.mark.requires_binary
     @pytest.mark.slow
-    def test_result_records_the_pulse_band_and_the_first_frequency(self):
+    def test_result_records_the_pulse_band_and_the_deck_frequency(self):
         """A time-domain Field's ``frequencies`` are the bins
         that produced it; SPARC marches in time and has none, so it carries
         ``[deck_frequency]`` — the one frequency the deck reads — and the
@@ -374,41 +373,14 @@ class TestOnlyFirstSourceFrequencyIsUsed:
         env, source, receiver = self._rig(np.array([30.0, 60.0]))
         result = SPARC(verbose=False).run(env, source, receiver,
                                           run_mode=RunMode.TIME_SERIES)
-        assert np.asarray(result.frequencies) == pytest.approx([30.0])
-        assert result.f0 == pytest.approx(30.0)
-        assert result.band == pytest.approx((0.0, 90.0))
+        assert np.asarray(result.frequencies) == pytest.approx([45.0])
+        assert result.f0 == pytest.approx(45.0)
+        assert result.band == pytest.approx((30.0, 60.0))
         assert 'fc' not in result.metadata
-        assert result.run_settings.engine.deck_frequency == 30.0
-        assert list(result.run_settings.frequencies) == [30.0]
+        assert result.run_settings.engine.deck_frequency == 45.0
+        assert list(result.run_settings.frequencies) == [45.0]
         assert not [n for n in result.run_settings.notes
                     if n.startswith('frequencies')]
-
-    def test_the_multi_frequency_notice_comes_from_run_settings_not_validate(
-            self):
-        env, source, receiver = self._rig(np.array([30.0, 300.0]))
-        model = SPARC(verbose=False)
-        with recorded_warnings() as caught:
-            model.validate_inputs(env, source, receiver)
-        assert not [w for w in caught if 'frequencies[0]' in str(w.message)]
-        with pytest.warns(UserWarning, match=r'frequencies\[0\] = 30'):
-            settings = model.run_settings(env, source, receiver)
-        assert settings.engine.deck_frequency == 30.0
-
-    def test_the_notice_says_a_derived_canned_band_is_the_pulse_support(
-            self):
-        """The canned band derived from source.frequencies[0] is named as
-        such; a pinned band is not."""
-        env, source, receiver = self._rig(np.array([30.0, 300.0]))
-        derived = [n.message for n in SPARC(verbose=False).run_settings(
-            env, source, receiver).engine.notices
-            if 'frequencies[0] = 30' in n.message]
-        pinned = [n.message for n in SPARC(
-            verbose=False, freq_min=10.0, freq_max=90.0).run_settings(
-                env, source, receiver).engine.notices
-            if 'frequencies[0] = 30' in n.message]
-        assert len(derived) == 1 and len(pinned) == 1
-        assert "canned pulse's spectral support" in derived[0]
-        assert "canned pulse's spectral support" not in pinned[0]
 
 
 class TestPulseBandDefaultsToTheCannedSupport:
@@ -470,8 +442,8 @@ class TestThePulseBandComesFromTheBaseBandResolver:
     every synthesising engine resolves from it for the same pulse and record
     (:func:`~uacpy.models._band._time_series_grid`, the pulse padded to
     SPARC's own ``time_max``), not over one octave around
-    ``source.frequencies[0]``; ``run(frequencies=)`` sets the band as it sets
-    the grid everywhere else; pinned ``freq_min`` / ``freq_max`` win over both.
+    ``source.frequencies[0]``; a Source listing several frequencies sets the
+    band from their span; pinned ``freq_min`` / ``freq_max`` win over both.
     Measured on a 100 m rigid guide, r = 250 m, a 100 Hz Ricker: the legacy
     octave gave -9.61 / -6.26 / -6.03 dB against the exact image sum for
     ``Source(frequencies=)`` 50 / 100 / 200 Hz; the waveform band (10-270 Hz)
@@ -522,51 +494,49 @@ class TestThePulseBandComesFromTheBaseBandResolver:
                                                   **kw)))
         assert len(set(bands)) == 1, bands
 
-    def test_frequencies_set_the_band_and_are_not_ignored(self):
-        env, source, receiver, _kw = self._call()
+    def test_a_source_band_sets_the_band_and_is_not_ignored(self):
+        env, source, receiver, _kw = self._call([80.0, 100.0, 120.0])
         with recorded_warnings() as caught:
             settings = SPARC(verbose=False).run_settings(
-                env, source, receiver, frequencies=[80.0, 100.0, 120.0])
+                env, source, receiver)
         assert self._band(settings) == (80.0, 120.0)
-        assert settings.engine.freq_min_origin == 'the span of run(frequencies=...)'
+        assert (settings.engine.freq_min_origin
+                == "the span of the Source's frequencies")
         assert not [w for w in caught if 'ignoring' in str(w.message)]
 
-    def test_frequencies_are_said_to_set_the_band_edges_only(self):
+    def test_a_source_band_is_said_to_set_the_band_edges_only(self):
         """SPARC marches one pulse: the three values set the band, and the
-        result's frequency axis is source.frequencies[0]."""
-        env, source, receiver, _kw = self._call()
+        result's frequency axis is the deck frequency, the centre of their
+        span (105 Hz here, neither the first value nor the middle one)."""
+        env, source, receiver, _kw = self._call([80.0, 100.0, 130.0])
         with recorded_warnings() as caught:
-            SPARC(verbose=False).run_settings(
-                env, source, receiver, frequencies=[80.0, 100.0, 120.0])
+            SPARC(verbose=False).run_settings(env, source, receiver)
         said = [str(w.message) for w in caught
                 if 'set only the pulse band' in str(w.message)]
         assert len(said) == 1, said
-        deck = float(np.atleast_1d(source.frequencies)[0])
-        assert f'source.frequencies[0] = {deck:g} Hz' in said[0]
-        assert 'band' in said[0]
+        assert 'the deck frequency 105 Hz, the centre' in said[0]
 
-    def test_a_band_without_frequencies_is_not_said_to_come_from_them(self):
+    def test_a_band_from_the_waveform_is_not_said_to_come_from_the_source(
+            self):
         env, source, receiver, kw = self._call()
         with recorded_warnings() as caught:
             SPARC(verbose=False).run_settings(env, source, receiver, **kw)
         assert not [w for w in caught
                     if 'set only the pulse band' in str(w.message)]
 
-    def test_frequencies_beside_both_pinned_edges_are_refused(self):
-        env, source, receiver, kw = self._call()
-        with pytest.raises(ConfigurationError,
-                           match='contradict each other') as exc:
+    def test_a_source_band_beside_both_pinned_edges_is_refused(self):
+        env, source, receiver, kw = self._call([80.0, 120.0])
+        with pytest.raises(ConfigurationError) as exc:
             SPARC(verbose=False, freq_min=20.0, freq_max=150.0
-                  ).run_settings(env, source, receiver,
-                                 frequencies=[80.0, 120.0], **kw)
-        text = str(exc.value)
-        assert 'SPARC(freq_min=20, freq_max=150)' in text
-        assert 'run(frequencies=)' in text
+                  ).run_settings(env, source, receiver, **kw)
+        assert exc.value.code == 'band.pinned_beside_source_band'
+        assert exc.value.parameter == 'freq_min'
+        assert 'SPARC(freq_min=20, freq_max=150)' in str(exc.value)
 
-    def test_frequencies_beside_one_pinned_edge_set_the_other(self):
-        env, source, receiver, kw = self._call()
+    def test_a_source_band_beside_one_pinned_edge_sets_the_other(self):
+        env, source, receiver, kw = self._call([80.0, 120.0])
         settings = SPARC(verbose=False, freq_max=300.0).run_settings(
-            env, source, receiver, frequencies=[80.0, 120.0], **kw)
+            env, source, receiver, **kw)
         assert self._band(settings) == (80.0, 300.0)
 
     def test_one_pinned_edge_keeps_the_other_derived(self):
@@ -577,12 +547,6 @@ class TestThePulseBandComesFromTheBaseBandResolver:
             env, source, receiver, **kw)
         assert self._band(settings) == (derived[0], 300.0)
         assert 'source_waveform' in settings.engine.freq_min_origin
-
-    def test_a_band_of_one_frequency_is_refused(self):
-        env, source, receiver, _kw = self._call()
-        with pytest.raises(ConfigurationError, match='freq_min < freq_max'):
-            SPARC(verbose=False).run_settings(env, source, receiver,
-                                              frequencies=[100.0])
 
     def test_the_padding_of_output_duration_reaches_the_band_not_stsfil(
             self):
@@ -1580,26 +1544,6 @@ class TestSparcDeckContracts:
             10.0, 1.0,
             n_time_samples=SPARC(verbose=False, n_time_samples=21).n_time_samples) == (21, None)
 
-    def test_multi_frequency_source_names_what_it_reads(self):
-        source = Source(depths=50.0, frequencies=np.array([30.0, 300.0]))
-        note, message, category = multi_frequency_notice(
-            source, canned_band=True)
-        assert 'source.frequencies[0] = 30' in message
-        assert category is FallbackWarning
-        assert "canned pulse's spectral support" in message
-
-    def test_the_notice_names_the_band_source_when_it_is_not_the_canned_band(
-            self):
-        source = Source(depths=50.0, frequencies=np.array([30.0, 300.0]))
-        _note, message, _category = multi_frequency_notice(
-            source, canned_band=False)
-        assert 'spectral support' not in message
-        assert 'attenuation' in message
-
-    def test_single_frequency_source_is_silent(self):
-        assert multi_frequency_notice(
-            Source(depths=50.0, frequencies=30.0), canned_band=True) is None
-
     @staticmethod
     def _with_free(monkeypatch, nbytes):
         """Pin what the host reports free. The guard sizes the table against
@@ -2087,9 +2031,6 @@ class TestTheThreeEntryPointsRefuseAlike:
                               (ConfigurationError, 'n_time_samples=1')),
         'a mesh over MaxN': (dict(n_mesh=17000), dict(), 'rigid', None,
                              (ConfigurationError, 'MaxN')),
-        'a band of one frequency':
-            (dict(), dict(frequencies=[100.0]), 'rigid', None,
-             (ConfigurationError, 'freq_min < freq_max')),
     }
 
     @pytest.mark.parametrize('label', sorted(_CASES))
@@ -2665,3 +2606,53 @@ def test_sparc_refuses_inverted_pulse_band():
     with pytest.raises(ConfigurationError, match="freq_min >= 0"):
         SPARC(freq_min=-1.0)
     assert SPARC(freq_min=0.0).freq_min == 0.0
+
+
+def test_the_deck_frequency_is_the_carrier_frequency_when_set(tmp_path):
+    """The deck carries the centre of a Source band by default, and
+    ``carrier_frequency`` when set, in the settings and on the deck's
+    frequency line; a value that is not positive is refused as a knob."""
+    env = Environment(bathymetry=100.0, ssp=1500.0,
+                      bottom=BoundaryProperties(acoustic_type='rigid'))
+    source = Source(depths=50.0, frequencies=np.array([30.0, 300.0]))
+    receiver = Receiver(depths=np.array([50.0]), ranges=np.array([1000.0]))
+    default = _write_deck(SPARC(verbose=False), tmp_path / 'centre.env',
+                          env, source, receiver)
+    assert default.engine.deck_frequency == pytest.approx(165.0)
+    assert float((tmp_path / 'centre.env').read_text().splitlines()[1]) \
+        == pytest.approx(165.0)
+    pinned = _write_deck(SPARC(verbose=False, carrier_frequency=60.0),
+                         tmp_path / 'pinned.env', env, source, receiver)
+    assert pinned.engine.deck_frequency == 60.0
+    assert (pinned.engine.deck_frequency_origin
+            == 'SPARC(carrier_frequency=…)')
+    assert float((tmp_path / 'pinned.env').read_text().splitlines()[1]) \
+        == pytest.approx(60.0)
+    with pytest.raises(ConfigurationError) as excinfo:
+        SPARC(carrier_frequency=-1.0)
+    assert excinfo.value.code == 'knob.not_positive'
+    assert excinfo.value.parameter == 'carrier_frequency'
+
+
+def test_a_band_run_replays_from_its_record():
+    """The pulse band edges a Source band sets are derived again when the
+    record is replayed, not pinned beside that Source, which is refused."""
+    from uacpy.models.base import PropagationModel
+    env = Environment(bathymetry=100.0, ssp=1500.0,
+                      bottom=BoundaryProperties(acoustic_type='rigid'))
+    source = Source(depths=50.0, frequencies=np.array([80.0, 100.0, 120.0]))
+    receiver = Receiver(depths=np.array([50.0]), ranges=np.array([1000.0]))
+    record = SPARC(verbose=False).run_settings(
+        env, source, receiver, RunMode.TIME_SERIES)
+    replayed = PropagationModel.from_run_settings(record).run_settings(
+        env, source, receiver, RunMode.TIME_SERIES)
+    edges = ('freq_min', 'freq_max', 'freq_min_origin', 'freq_max_origin',
+             'deck_frequency')
+    assert ({f: getattr(replayed.engine, f) for f in edges}
+            == {f: getattr(record.engine, f) for f in edges})
+
+
+def test_a_carrier_frequency_that_is_not_a_number_is_refused_as_a_knob():
+    with pytest.raises(ConfigurationError) as excinfo:
+        SPARC(carrier_frequency='100 Hz')
+    assert excinfo.value.code == 'value.not_a_number'

@@ -242,7 +242,7 @@ def _check_range_span(tf: "Field", ranges: np.ndarray, record: float,
     widen = (f"Widen the one shared window with a frequency grid of Δf ≤ "
              f"{1.0/span_s:.3g} Hz: on a TIME_SERIES run, output_duration ≥ "
              f"{span_s:.2f}s sets that grid for you; a BROADBAND run takes "
-             f"it from frequencies=.")
+             f"it from the Source's frequencies.")
     if across_ranges:
         said = (f"the receiver range span ({span_m:.0f} m ≈ {span_s:.2f}s "
                 f"of travel time) exceeds the {window_s:.2f}s synthesis "

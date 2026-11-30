@@ -485,7 +485,8 @@ class TestDispatchedDeckIsWritable:
                   'rams': 'rams.in', 'ramsurf': 'ram.in'}
 
     def _written_deck(self, env, tmp_path, monkeypatch, *, expect,
-                      run_mode=RunMode.COHERENT_TL, **run_kwargs):
+                      run_mode=RunMode.COHERENT_TL, source=None,
+                      **run_kwargs):
         def stop(model_self, *args, **kwargs):
             raise _SolverStopped()
 
@@ -494,7 +495,8 @@ class TestDispatchedDeckIsWritable:
         assert ram.select_backend(env, run_mode) == expect
         with pytest.raises(_SolverStopped), warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            ram.run(env, self.SRC, self.RCV, run_mode=run_mode, **run_kwargs)
+            ram.run(env, self.SRC if source is None else source, self.RCV,
+                    run_mode=run_mode, **run_kwargs)
         deck = tmp_path / self._DECK_NAME[expect]
         assert deck.is_file() and deck.stat().st_size > 0
         return deck
@@ -525,7 +527,7 @@ class TestDispatchedDeckIsWritable:
         self._written_deck(
             _env(bottom=_fluid_layered_bottom()), tmp_path, monkeypatch,
             expect='mpirams', run_mode=RunMode.BROADBAND,
-            frequencies=np.linspace(75.0, 125.0, 5))
+            source=Source(depths=25.0, frequencies=np.linspace(75.0, 125.0, 5)))
 
     def test_slower_than_water_halfspace_stays_writable_on_mpirams(
             self, tmp_path, monkeypatch):
@@ -1304,20 +1306,20 @@ class TestCollinsArrayLimits:
 
     def test_a_band_refusal_names_the_lowest_bin_that_sized_the_domain(self):
         """A rams band sizes its automatic zmax at its lowest bin; the
-        refusal names that bin and frequencies= beside zmax=."""
+        refusal names that bin and the Source's frequencies beside zmax=."""
         from uacpy.core.exceptions import ConfigurationError
         env = Environment(bathymetry=100.0, ssp=1500.0, bottom='sand')
         with pytest.raises(ConfigurationError,
                            match='the elastic march needs dz') as excinfo:
             with recorded_warnings():
                 RAM(verbose=False).run_settings(
-                    env, Source(depths=30.0, frequencies=100.0),
+                    env, Source(depths=30.0,
+                                frequencies=np.linspace(5.8, 277.0, 28)),
                     Receiver(depths=[30.0, 70.0], ranges=[1000.0, 2000.0]),
-                    run_mode=RunMode.BROADBAND,
-                    frequencies=np.linspace(5.8, 277.0, 28))
+                    run_mode=RunMode.BROADBAND)
         text = str(excinfo.value)
         assert "sized for the band's lowest bin (5.8 Hz)" in text
-        assert 'Start the band higher with frequencies=' in text
+        assert "Start the band higher with the Source's frequencies" in text
         assert 'pin a smaller zmax=' in text
         assert 'absorber_width_wavelengths' not in text
 
@@ -1919,25 +1921,6 @@ class TestCollinsBroadbandLevel:
         assert field.run_settings.waveguide.c_min == pytest.approx(1500.0)
         assert field.run_settings.engine.c0 != pytest.approx(1500.0)
         assert 'c0' not in field.metadata
-
-
-@pytest.mark.requires_binary  # runs RAM
-def test_run_frequencies_preserves_every_source_field():
-    """``run(frequencies=…)`` rebuilds the Source; it must not silently drop
-    ``source_type`` / ``beam_pattern`` and bypass their validation."""
-    env = _env(bottom=BoundaryProperties(
-        acoustic_type='half-space', sound_speed=1700.0, density=1.7,
-        attenuation=0.5))
-    src = Source(depths=25.0, frequencies=50.0, source_type='line')
-    rcv = Receiver(depths=np.array([30.0]), ranges=np.array([1000.0]))
-    m = RAM(verbose=False)
-    # Inspect the rebuilt Source directly via the public path instead of
-    # patching: a line source is rejected downstream, so the guard firing at
-    # all proves source_type survived the rebuild.
-    with pytest.raises((ConfigurationError, UnsupportedFeatureError),
-                       match='line'):
-        m.run(env, src, rcv, run_mode=RunMode.BROADBAND,
-              frequencies=np.array([40.0, 50.0, 60.0]))
 
 
 @pytest.mark.requires_binary
@@ -3037,12 +3020,11 @@ class TestRamStampsCMax:
         fs, n = 2000.0, 256
         t = np.arange(n) / fs
         waveform = np.sin(2 * np.pi * 100.0 * t) * np.hanning(n)
-        src = Source(depths=50.0, frequencies=100.0)
+        src = Source(depths=50.0, frequencies=np.linspace(60.0, 140.0, 17))
         rcv = Receiver(depths=np.array([75.0]), ranges=np.array([40000.0]))
         with recorded_warnings() as caught:
             result = RAM(verbose=False, dr=50.0, dz=2.0).run(
                 env, src, rcv, run_mode=RunMode.TIME_SERIES,
-                frequencies=np.linspace(60.0, 140.0, 17),
                 source_waveform=waveform, sample_rate=fs,
             )
         assert result.run_settings.waveguide.c_max == pytest.approx(
@@ -4396,26 +4378,6 @@ class TestCollinsHankelPhase:
         assert abs(np.degrees(np.angle(z))) < 5.0
 
 
-# ─── run(frequencies=) is scoped to the broadband modes ───────────────────
-
-
-@pytest.mark.requires_binary
-class TestRunFrequenciesIsScopedToBroadband:
-
-    def test_coherent_tl_refuses_frequencies_and_marches_the_source_frequency(self):
-        env = _env(bottom=_fluid_bottom())
-        src = Source(depths=25.0, frequencies=250.0)
-        rcv = Receiver(depths=np.array([50.0]),
-                       ranges=np.array([1000.0, 2000.0]))
-        model = RAM(backend='mpirams', dr=20.0, dz=0.5)
-        with pytest.raises(ConfigurationError,
-                           match=r"frequency from source\.frequencies"):
-            model.run(env, src, rcv, frequencies=[500.0])
-        # The marched frequency is the Source's.
-        field = model.run(env, src, rcv)
-        assert np.asarray(field.frequencies).ravel()[0] == pytest.approx(250.0)
-
-
 # ─── The bottom must be geoacoustic ───────────────────────────────────────
 
 
@@ -4495,22 +4457,6 @@ class TestBroadbandGridRoundTrips:
         assert np.allclose(got, freqs)
         assert np.all(np.isfinite(f.data))
 
-    def test_single_bin_grid_stays_single_bin(self):
-        # A one-element ``frequencies=`` run argument is an explicit grid of
-        # one bin; a single-frequency Source alone expands to the default band.
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            f = RAM(backend='mpirams', dr=20.0, dz=0.5).run(
-                _env(bottom=_fluid_bottom()), Source(depths=25.0,
-                                                    frequencies=250.0),
-                Receiver(depths=np.array([30.0, 60.0]),
-                         ranges=np.array([1000.0, 2000.0])),
-                run_mode=RunMode.BROADBAND, frequencies=np.array([250.0]))
-        got = np.asarray(f.coords['frequency'])
-        assert got.shape == (1,)
-        assert got[0] == pytest.approx(250.0)
-        assert np.all(np.isfinite(f.data))
-
     def test_zero_range_column_is_nan_and_keeps_its_coordinate(self):
         env = _env(bottom=_fluid_bottom())
         rcv = Receiver(depths=np.array([30.0, 60.0]),
@@ -4579,7 +4525,7 @@ class TestMpiramsBroadbandGridSpansTheBand:
     RCV = Receiver(depths=[50.0], ranges=[2000.0])
 
     def _deck(self, tmp_path, monkeypatch, frequencies,
-              run_mode=RunMode.BROADBAND, run_frequencies=None):
+              run_mode=RunMode.BROADBAND):
         """Write the mpiramS deck for ``frequencies`` and stop at the solver.
 
         Returns ``(deltar, deltaz, zmax)`` — the two grid steps ``in.pe``
@@ -4596,8 +4542,7 @@ class TestMpiramsBroadbandGridSpansTheBand:
         ram = RAM(work_dir=str(tmp_path), cleanup=False, verbose=False)
         with pytest.raises(_SolverStopped), warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            ram.run(env, src, self.RCV, run_mode=run_mode,
-                    frequencies=run_frequencies)
+            ram.run(env, src, self.RCV, run_mode=run_mode)
         lines = (tmp_path / 'in.pe').read_text().splitlines()
         deltaz, deltar = float(lines[4].split()[0]), float(lines[5].split()[0])
         zmax = np.loadtxt(tmp_path / 'ssp.dat')[:, 0].max()
@@ -4640,16 +4585,6 @@ class TestMpiramsBroadbandGridSpansTheBand:
         assert below_seafloor >= wanted, (
             f"zmax={zmax} leaves {below_seafloor:.0f} m below the seabed, "
             f"under the {wanted:.0f} m the absorbing layer asks for")
-
-    def test_a_one_bin_request_writes_the_narrowband_deck(self, tmp_path,
-                                                         monkeypatch):
-        """``run(frequencies=[fc])`` collapses the band onto fc, so its
-        BROADBAND deck must be the one COHERENT_TL writes."""
-        bb = self._deck(tmp_path / 'bb', monkeypatch, 200.0,
-                        run_frequencies=[200.0])
-        tl = self._deck(tmp_path / 'tl', monkeypatch, 200.0,
-                        run_mode=RunMode.COHERENT_TL)
-        assert bb == tl
 
 
 @pytest.mark.requires_binary  # constructs RAM (resolves its binary)

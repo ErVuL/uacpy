@@ -4,7 +4,7 @@ The frequency-to-time-domain workflow end to end: run Bellhop in BROADBAND mode
 for the transfer function H(d, r, f), build a source waveform, and let the field
 convolve them into p(t) at the receiver — p(t) = IFFT(H·S), done for you.
 
-Uses: RunMode.BROADBAND with frequencies= · acoustic_signal.tone_burst ·
+Uses: RunMode.BROADBAND on a multi-frequency Source · acoustic_signal.tone_burst ·
 Field.synthesize_time_series · Field.at().plot()
 """
 
@@ -25,18 +25,16 @@ env = uacpy.Environment(
     bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
                                     attenuation=0.5))
 f_center = 200.0
-source = uacpy.Source(depths=20.0, frequencies=f_center)
+# BROADBAND returns H(f) at every receiver, one slab per frequency of the
+# Source. The grid's spacing Δf sets the synthesised record's length, 1/Δf: 512
+# bins over 50-400 Hz give 1.46 s, which holds the 5 km multipath (3.34-3.79 s
+# above -40 dB); 256 bins give 0.73 s, which, opened just before the first
+# arrival (3.26 s), still holds it, with 0.2 s to spare and no wrap notice.
+source = uacpy.Source(depths=20.0, frequencies=np.linspace(50.0, 400.0, 512))
 receiver = uacpy.Receiver(depths=np.array([50.0]),      # one cell, so the
                           ranges=np.array([5000.0]))    # time series is one trace
-
-# BROADBAND returns H(f) at every receiver, one slab per frequency. The grid's
-# spacing Δf sets the synthesised record's length, 1/Δf: 512 bins over 50-400 Hz
-# give 1.46 s, which holds the 5 km multipath (3.34-3.79 s above -40 dB); 256
-# bins give 0.73 s, which, opened just before the first arrival (3.26 s),
-# still holds it, with 0.2 s to spare and no wrap notice.
 H = uacpy.Bellhop(backend='fortran').run(env, source, receiver,
-                        run_mode=uacpy.RunMode.BROADBAND,
-                        frequencies=np.linspace(50.0, 400.0, 512))
+                        run_mode=uacpy.RunMode.BROADBAND)
 print(f"  H{H.data.shape} over "
       f"{H.frequencies[0]:.0f}-{H.frequencies[-1]:.0f} Hz")
 

@@ -119,7 +119,7 @@ trace_band = paths.synthesis_band(bandwidth=400.0, fc=TONE,
                                   output_duration=6.0 * span)
 trace_field = model.run(
     env, uacpy.Source(depths=SOURCE_DEPTH, frequencies=trace_band),
-    look, run_mode=uacpy.RunMode.BROADBAND, frequencies=trace_band)
+    look, run_mode=uacpy.RunMode.BROADBAND)
 # the rectangular band cuts the chirp's spectral skirts on purpose; the
 # NumericsWarning says how much that moves the pulse's peak
 received = trace_field.to_time_trace(

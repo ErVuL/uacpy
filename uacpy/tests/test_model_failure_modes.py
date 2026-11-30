@@ -430,9 +430,9 @@ class TestTheBandsWorkDirectoryOutlivesEachLaunch:
         with pytest.raises(ModelExecutionError,
                            match=r'Error output:\nsimulated'):
             model.run(Environment(name='band', bathymetry=100.0, ssp=1500.0),
-                      Source(depths=50.0, frequencies=50.0),
+                      Source(depths=50.0, frequencies=[40.0, 50.0, 60.0]),
                       Receiver(depths=[50.0], ranges=[1000.0]),
-                      run_mode='broadband', frequencies=[40.0, 50.0, 60.0])
+                      run_mode='broadband')
 
         assert present == [True, True]
         assert finishes == [True]

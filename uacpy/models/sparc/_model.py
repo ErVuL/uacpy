@@ -48,8 +48,8 @@ from uacpy.models.sparc._plan import (
     resolve_run_bases, SPARC_C_HIGH_UNBOUNDED,
 )
 from uacpy.models.sparc._pulse import (
-    _validate_pulse_type, band_limit_notice, canned_band_origin,
-    frequencies_span_notice, multi_frequency_notice, resolve_pulse_band, resolve_pulse_type,
+    _validate_pulse_type, band_limit_notice, deck_frequency,
+    frequencies_span_notice, resolve_pulse_band, resolve_pulse_type,
     short_series_notice, source_series_rows,
 )
 from uacpy.models.sparc._settings import SparcSettings
@@ -198,10 +198,12 @@ class SPARC(PropagationModel):
     provenance_id = 'acoustics_toolbox'
 
     #: The settings' ``n_mesh`` is one count per medium; unpinned, it is
-    #: derived from the environment and band top of the call, so a model
-    #: rebuilt from the settings derives it again from its own call
-    #: (:meth:`from_run_settings`); a pinned knob is replayed as given.
-    _UNPINNED_FIELDS = frozenset({'n_mesh'})
+    #: derived from the environment and band top of the call, and the pulse
+    #: band edges from the span of a multi-frequency Source, so a model
+    #: rebuilt from the settings derives them again from its own call
+    #: (:meth:`from_run_settings`) instead of pinning them beside that
+    #: Source, which is refused; a pinned knob is replayed as given.
+    _UNPINNED_FIELDS = frozenset({'n_mesh', 'freq_min', 'freq_max'})
 
     _BINARIES = MappingProxyType({
         'sparc': BinarySearch(('sparc.exe',), ('oalib',),
@@ -234,6 +236,7 @@ class SPARC(PropagationModel):
         rmax_factor: Optional[float] = None,
         freq_min: Optional[float] = None,
         freq_max: Optional[float] = None,
+        carrier_frequency: Optional[float] = None,
         window_sound_speed: Optional[float] = None,
         timeout: Optional[float] = DEFAULT_RUN_TIMEOUT,
         use_tmpfs: bool = False,
@@ -442,15 +445,16 @@ class SPARC(PropagationModel):
             receiver range exceeds ``RMax``.
         freq_min, freq_max : float, optional
             Pulse frequency band (Hz). ``None`` (default) resolves at
-            ``run()`` time, edge by edge: to the span of
-            ``run(frequencies=)`` when given; else, when SPARC marches the
+            ``run()`` time, edge by edge: to the span of the Source's
+            frequencies when it lists several (the deck frequency being
+            their centre unless ``carrier_frequency`` is set); else, when SPARC marches the
             run's ``source_waveform``, to the band every synthesising
             engine resolves from that waveform padded to SPARC's own
             ``time_max`` record (its spectral support above -40 dB, limited
             for a hard-edged pulse to one -20 dB band-width beyond its
             -20 dB band, with a notice; the ``run_settings().frequencies``
             span of Scooter or Kraken for the same pulse and record);
-            else, for a canned pulse built on ``f = source.frequencies[0]``,
+            else, for a canned pulse built on the deck frequency ``f``,
             to the spectral support ``tslib/cans.f90`` states for its shape:
             ``[0, 3f]`` for the default 'P' (":27 (peak at 0, support
             [0, 3F]"), ``[0, 2f]`` 'R', ``[0, 2.5f]`` 'A', ``[0, 3f]`` 'N'
@@ -461,8 +465,17 @@ class SPARC(PropagationModel):
             work grows about as ``freq_max**3`` (``band_limit_notice``), so
             a much wider band slows it sharply. ``freq_min=0`` is accepted
             (``sparc.f90:114`` clamps the resulting ``kMin`` to 1e-20). Both
-            edges pinned beside ``run(frequencies=)`` are refused: the deck
-            carries one band.
+            edges pinned beside a Source listing several frequencies are
+            refused: the deck carries one band.
+        carrier_frequency : float, optional
+            The deck's one frequency (Hz): the frequency the seabed and
+            volume attenuation are converted at (``sparc.f90:96-97``), a
+            canned pulse is built on (``sparc.f90:525``,
+            ``tslib/cans.f90``), the mesh and band-pass checks read, and the
+            result's ``frequencies`` carries. Positive and finite. ``None``
+            (default) is the centre of the Source's frequencies, ``(min +
+            max)/2``, or a one-frequency Source's own frequency. SPARC runs
+            only TIME_SERIES, a band, so a value is always used.
         window_sound_speed : float, optional
             Water sound speed (m/s) used for the travel-time window
             when ``run(output_duration=)`` is not given. ``None`` (default) → the slowest
@@ -503,6 +516,8 @@ class SPARC(PropagationModel):
         # :func:`~uacpy.models.sparc._plan.profile_speed_bounds`).
         self.freq_min = float(freq_min) if freq_min is not None else None
         self.freq_max = float(freq_max) if freq_max is not None else None
+        # Kept as given: check_knobs refuses a non-number with its code.
+        self.carrier_frequency = carrier_frequency
         self.window_sound_speed = (
             float(window_sound_speed) if window_sound_speed is not None else None
         )
@@ -565,9 +580,10 @@ class SPARC(PropagationModel):
         ignores a lone ``sample_rate``, with a warning. The deck carries one
         pulse, one band and one record, so a run keyword that sets what a
         pinned knob already pins is refused, naming both: a
-        ``source_waveform`` beside a pinned canned ``pulse_type``,
-        and ``frequencies=`` beside ``SPARC(freq_min=, freq_max=)``. The
-        record end is ``run(output_duration=)`` alone. A missing pair is
+        ``source_waveform`` beside a pinned canned ``pulse_type``. (A Source
+        band beside both pinned band edges is refused by
+        :meth:`_validate_engine`.) The record end is ``run(output_duration=)``
+        alone. A missing pair is
         legal for a canned pulse, so the synthesising engines' rule (a
         TIME_SERIES run needs a pulse) does not apply.
         """
@@ -596,17 +612,6 @@ class SPARC(PropagationModel):
                 ),
                 sample_rate=kw['sample_rate'],
             )
-        if (kw['frequencies'] is not None and self.freq_min is not None
-                and self.freq_max is not None):
-            raise ConfigurationError(
-                f"SPARC(freq_min={self.freq_min:g}, "
-                f"freq_max={self.freq_max:g}) pin the pulse band and "
-                f"run(frequencies=) sets it too; the deck carries one band, "
-                f"so the two contradict each other.",
-                remediation=(
-                    "Drop frequencies= to march the pinned band, or leave "
-                    "SPARC(freq_min=, freq_max=) unset to march the span of "
-                    "frequencies=."))
 
     def _check_knobs(self) -> None:
         """Refuse a knob no run could use
@@ -620,6 +625,7 @@ class SPARC(PropagationModel):
                     max_launches=self.max_launches, n_mesh=self.n_mesh,
                     rmax_factor=self.rmax_factor,
                     window_sound_speed=self.window_sound_speed,
+                    carrier_frequency=self.carrier_frequency,
                     consistent_mass=self.consistent_mass,
                     implicitness=self.implicitness,
                     convection_velocity=self.convection_velocity)
@@ -633,8 +639,23 @@ class SPARC(PropagationModel):
         - a half-space seabed
           (:func:`~uacpy.models.sparc._plan.reject_halfspace_bottom`);
         - a reflection-table seabed (``'file'`` / ``'precalc'``);
-        - an ``interp_ssp`` the SPARC deck cannot carry.
+        - an ``interp_ssp`` the SPARC deck cannot carry;
+        - a Source listing several frequencies beside both
+          ``SPARC(freq_min=, freq_max=)`` pinned: the deck carries one band.
         """
+        if (np.atleast_1d(source.frequencies).size > 1
+                and self.freq_min is not None and self.freq_max is not None):
+            raise ConfigurationError(
+                f"SPARC(freq_min={self.freq_min:g}, "
+                f"freq_max={self.freq_max:g}) pin the pulse band and the "
+                f"Source's {np.size(source.frequencies)} frequencies set it "
+                f"too; the deck carries one band, so the two contradict each "
+                f"other.",
+                remediation=(
+                    "Pass a one-frequency Source to march the pinned band, or "
+                    "leave SPARC(freq_min=, freq_max=) unset to march the "
+                    "span of the Source's frequencies."),
+                code='band.pinned_beside_source_band', parameter='freq_min')
         reject_halfspace_bottom(env)
         reject_reflection_table_bottom(env)
         reject_unsupported_ssp_interp('SPARC', self.interp_ssp)
@@ -694,16 +715,17 @@ class SPARC(PropagationModel):
 
     # ── stage 3: the settings of the deck ──────────────────────────────
 
-    def _requested_frequencies(self, mode, source, frequencies, time):
-        """The call's ``frequencies=`` (their span sets the pulse band), or
-        ``None``: the band is resolved with the record it pads the pulse to,
-        in :meth:`_resolve_engine_settings`, and :meth:`_marched_frequencies`
-        then records the result's ``frequencies``. SPARC states its band
-        itself, so no notice."""
-        if frequencies is None:
+    def _requested_frequencies(self, mode, source, time):
+        """The Source's frequencies when it lists several (their span sets
+        the pulse band), or ``None``: the band is resolved with the record it
+        pads the pulse to, in :meth:`_resolve_engine_settings`, and
+        :meth:`_marched_frequencies` then records the result's
+        ``frequencies``. SPARC states its band itself, so no notice."""
+        frequencies = np.atleast_1d(np.asarray(source.frequencies,
+                                               dtype=float))
+        if frequencies.size == 1:
             return BandResolution(None)
-        return BandResolution(
-            np.atleast_1d(np.asarray(frequencies, dtype=float)))
+        return BandResolution(frequencies)
 
     def _marched_frequencies(self, settings):
         """What the result carries: ``[deck_frequency]``, the frequency the
@@ -784,14 +806,18 @@ class SPARC(PropagationModel):
 
         # The band the deck marches, measured on the pulse padded to that
         # record (one decider, which also says where each edge came from).
+        deck, deck_origin = deck_frequency(source,
+                                           carrier=self.carrier_frequency)
         band = resolve_pulse_band(
-            source, settings.frequencies, time, time_max,
+            deck, settings.frequencies, time, time_max,
             pinned_f_min=self.freq_min, pinned_f_max=self.freq_max,
-            pulse_type=self.pulse_type, model_name=self.model_name)
+            pulse_type=self.pulse_type, model_name=self.model_name,
+            deck_name=('carrier_frequency'
+                       if self.carrier_frequency is not None
+                       else 'source.frequencies[0]'))
         freq_min, freq_max = band.freq_min, band.freq_max
-        notices = [multi_frequency_notice(
-            source, band.freq_max_origin == canned_band_origin(pulse)),
-            frequencies_span_notice(band, settings.frequencies, source)]
+        notices = [frequencies_span_notice(band, settings.frequencies,
+                                           deck, deck_origin)]
         # A knob the caller set that this run does not read gets a notice:
         # ``window_sound_speed`` sizes only the automatic ``time_max``, and
         # ``max_launches`` caps only the looped 'R' / 'D' axes.
@@ -839,8 +865,7 @@ class SPARC(PropagationModel):
         c_low_res, c_high_res = window.c_low, window.c_high
         refuse_band_pass_overflow(
             pulse, freq_max=freq_max, c_low=c_low_res, c_high=c_high_res,
-            deck_frequency=float(np.atleast_1d(
-                np.asarray(source.frequencies, dtype=float))[0]),
+            deck_frequency=deck,
             sts_rows=sts_rows, sample_rate=time.sample_rate)
         nk = int(rmax * (freq_max / c_low_res - freq_min / c_high_res))
         refuse_too_few_wavenumbers(nk, rmax, freq_min, freq_max, c_low_res,
@@ -857,16 +882,15 @@ class SPARC(PropagationModel):
         notices.append(band_limit_notice(band))
         notices.append(lossless_march_notice(env))
         if self.n_mesh is not None:
-            reject_coarse_at_mesh('SPARC', self.n_mesh, env, float(
-                np.atleast_1d(np.asarray(source.frequencies, dtype=float))[0]))
+            reject_coarse_at_mesh('SPARC', self.n_mesh, env, deck)
         n_mesh = checked_n_mesh(env, freq_max, pinned_n_mesh=self.n_mesh)
 
         notices = [n for n in notices if n is not None]
         return SparcSettings(
             pulse_type=pulse,
             pulse_type_origin=pulse_type_origin,
-            deck_frequency=float(np.atleast_1d(
-                np.asarray(source.frequencies, dtype=float))[0]),
+            deck_frequency=deck,
+            deck_frequency_origin=deck_origin,
             freq_min=freq_min, freq_max=freq_max,
             freq_min_origin=band.freq_min_origin, freq_max_origin=band.freq_max_origin,
             time_max=time_max, time_max_origin=time_max_origin,
@@ -935,12 +959,13 @@ class SPARC(PropagationModel):
                 engine.sts_rows)
         deck = work_dir / f'{engine.run_bases[inputs.launch]}.env'
         receiver, _value = launch_receiver(inputs)
-        # The deck's frequency record holds one value; the run's own
-        # multi_frequency_notice already says which.
+        # The deck's frequency record holds one value, the centre of the
+        # Source's frequencies (engine.deck_frequency); a Source band sets
+        # only the pulse band edges, which frequencies_span_notice says.
         write_sparc_env_file(
             deck, inputs.env, dataclasses.replace(
                 inputs.source,
-                frequencies=np.atleast_1d(inputs.source.frequencies)[:1]),
+                frequencies=np.array([engine.deck_frequency])),
             receiver,
             interp_ssp=self.interp_ssp,
             output_mode=engine.output_mode,

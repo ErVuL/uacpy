@@ -261,7 +261,6 @@ class TestKrakenBroadband:
     def test_kraken_broadband_returns_transfer_function(self):
         """Kraken BROADBAND returns H(f) on the receiver grid."""
         env = Environment(name="kf_bb", bathymetry=100.0, ssp=1500.0)
-        source = Source(depths=50.0, frequencies=100.0)
         receiver = Receiver(
             depths=np.array([25.0, 50.0, 75.0]),
             ranges=np.array([1000.0, 3000.0]),
@@ -270,9 +269,8 @@ class TestKrakenBroadband:
 
         kf = Kraken(verbose=False)
         result = kf.run(
-            env, source, receiver,
+            env, Source(depths=50.0, frequencies=frequencies), receiver,
             run_mode=RunMode.BROADBAND,
-            frequencies=frequencies,
         )
 
         assert isinstance(result, Field)
@@ -290,7 +288,6 @@ class TestKrakenBroadband:
     def test_kraken_time_series_returns_time_series_field(self):
         """Kraken TIME_SERIES with a tonal waveform returns Field."""
         env = Environment(name="kf_ts", bathymetry=100.0, ssp=1500.0)
-        source = Source(depths=50.0, frequencies=100.0)
         receiver = Receiver(
             depths=np.array([50.0]),
             ranges=np.array([2000.0]),
@@ -308,9 +305,8 @@ class TestKrakenBroadband:
 
         kf = Kraken(verbose=False)
         result = kf.run(
-            env, source, receiver,
+            env, Source(depths=50.0, frequencies=frequencies), receiver,
             run_mode=RunMode.TIME_SERIES,
-            frequencies=frequencies,
             source_waveform=waveform,
             sample_rate=fs,
         )
@@ -344,7 +340,7 @@ class TestATimeSeriesRunNamesItself:
     clears it; an unset record holds the span."""
 
     @staticmethod
-    def _run(**kw):
+    def _run(frequencies=100.0, **kw):
         env = Environment(
             bathymetry=100.0, ssp=1500.0,
             bottom=BoundaryProperties.from_preset('sand', elastic=False))
@@ -352,7 +348,7 @@ class TestATimeSeriesRunNamesItself:
         pulse = np.sin(2 * np.pi * 100.0 * np.arange(40) / fs) * np.hanning(40)
         with recorded_warnings() as record:
             Kraken(verbose=False).run(
-                env, Source(depths=50.0, frequencies=100.0),
+                env, Source(depths=50.0, frequencies=frequencies),
                 Receiver(depths=[50.0], ranges=[2000.0, 4000.0]),
                 run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
                 sample_rate=fs, **kw)
@@ -386,17 +382,18 @@ class TestATimeSeriesRunNamesItself:
         assert self._run() == []
 
     def test_a_record_shorter_than_the_pulse_is_refused_by_the_run(self):
-        # frequencies= every 20 Hz makes a 0.05 s record for a 0.1 s pulse.
+        # A band every 20 Hz makes a 0.05 s record for a 0.1 s pulse.
         env = Environment(bathymetry=100.0, ssp=1500.0, bottom='sand')
         fs = 1000.0
         pulse = np.hanning(100) * np.sin(2 * np.pi * 100.0 * np.arange(100) / fs)
         with pytest.raises(ConfigurationError,
                            match=r"^Kraken\.run: the 0\.05 s record"):
             Kraken(verbose=False).run(
-                env, Source(depths=50.0, frequencies=100.0),
+                env, Source(depths=50.0,
+                            frequencies=np.arange(40.0, 200.0, 20.0)),
                 Receiver(depths=[50.0], ranges=[2000.0]),
                 run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
-                sample_rate=fs, frequencies=np.arange(40.0, 200.0, 20.0))
+                sample_rate=fs)
 
 
 class TestABandBinFieldExeSummedToZeroIsNoEnergy:
@@ -436,7 +433,7 @@ class TestABandBinFieldExeSummedToZeroIsNoEnergy:
         with recorded_warnings() as caught:
             band = Kraken(verbose=False, leaky_modes=True).run(
                 env, Source(depths=15.0, frequencies=freqs), receiver,
-                run_mode=RunMode.BROADBAND, frequencies=freqs)
+                run_mode=RunMode.BROADBAND)
         assert (launched['modes'], launched['field']) == (1, 1), launched
         assert not np.any(np.abs(band.data[..., 1]) > 0.0)
         assert np.all(np.isfinite(band.data))
@@ -455,7 +452,7 @@ class TestABandBinFieldExeSummedToZeroIsNoEnergy:
             Kraken(verbose=False).run(
                 _pekeris(depth=100.0), Source(depths=50.0, frequencies=freqs),
                 Receiver(depths=[50.0], ranges=[1000.0]),
-                run_mode=RunMode.BROADBAND, frequencies=freqs)
+                run_mode=RunMode.BROADBAND)
         assert not [w for w in caught
                     if "modal sum is zero" in str(w.message)]
 
@@ -553,7 +550,7 @@ class TestOneSolveAndOneSumPerLaunch:
                 model.compute_modes(env(), source)
             elif route == 'band':
                 model.run(env(), source, self._RECEIVER,
-                          run_mode=RunMode.BROADBAND, frequencies=frequencies)
+                          run_mode=RunMode.BROADBAND)
             else:
                 model.run(env(), source, self._RECEIVER)
         assert (launched['modes'], launched['field']) == counts, launched
@@ -570,7 +567,7 @@ class TestOneSolveAndOneSumPerLaunch:
             Kraken(verbose=False).run(
                 _halfspace_env(50.0, 1800.0, 0.5),
                 Source(depths=15.0, frequencies=frequencies), self._RECEIVER,
-                run_mode=RunMode.BROADBAND, frequencies=frequencies)
+                run_mode=RunMode.BROADBAND)
         assert (launched['modes'], launched['field']) == (4, 1), launched
 
 
@@ -635,8 +632,7 @@ class TestTheFieldIsWhatFieldExeWrote:
             band = Kraken(verbose=False, work_dir=tmp_path,
                           cleanup=False).run(
                 env, Source(depths=15.0, frequencies=frequencies),
-                self._RECEIVER, run_mode=RunMode.BROADBAND,
-                frequencies=frequencies)
+                self._RECEIVER, run_mode=RunMode.BROADBAND)
         shd = str(tmp_path / 'kfield.shd')
         expected = np.stack(
             [np.complex128(-1.0) * np.float64(1.0) / self._rho(env)
@@ -669,7 +665,7 @@ class TestABinTheBinaryFindsNoModeAtIsNoData:
         return Kraken(verbose=False, **kwargs).run(
             env or _halfspace_env(50.0, 1800.0, 0.5),
             Source(depths=15.0, frequencies=frequencies), self._RECEIVER,
-            run_mode=RunMode.BROADBAND, frequencies=frequencies)
+            run_mode=RunMode.BROADBAND)
 
     @pytest.mark.parametrize('backend', ['kraken', 'krakenc'])
     def test_the_bins_with_no_mode_are_nan_and_counted(self, backend):
@@ -698,11 +694,11 @@ class TestABinTheBinaryFindsNoModeAtIsNoData:
         with recorded_warnings() as record:
             ts = Kraken(verbose=False).run(
                 _halfspace_env(50.0, 1800.0, 0.5),
-                Source(depths=15.0, frequencies=15.0),
+                Source(depths=15.0, frequencies=np.arange(8.0, 40.5, 0.5)),
                 Receiver(depths=np.array([25.0]),
                          ranges=np.array([1000.0])),
                 run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
-                sample_rate=fs, frequencies=np.arange(8.0, 40.5, 0.5))
+                sample_rate=fs)
         assert np.all(np.isfinite(ts.data))
         assert np.max(np.abs(ts.data)) > 0.0
         said = [str(w.message) for w in record
@@ -771,7 +767,7 @@ class TestModesAllFasterThanTheSeabedAreReturnedAndNamed:
             result = Kraken(verbose=False, **kraken).run(
                 env, Source(depths=15.0, frequencies=frequencies),
                 self._RECEIVER,
-                **({'run_mode': RunMode.BROADBAND, 'frequencies': frequencies}
+                **({'run_mode': RunMode.BROADBAND}
                    if frequencies.size > 1 else {}))
         return result, [str(w.message) for w in record
                         if issubclass(w.category, ValidityWarning)
@@ -912,8 +908,7 @@ class TestABinaryStopIsATypedError:
         with recorded_warnings() as record:
             band = Kraken(verbose=False, **kraken).run(
                 env, Source(depths=15.0, frequencies=frequencies),
-                self._RECEIVER, run_mode=RunMode.BROADBAND,
-                frequencies=frequencies)
+                self._RECEIVER, run_mode=RunMode.BROADBAND)
         return band, [str(w.message) for w in record]
 
     @pytest.mark.parametrize('kraken, window, reason', [
@@ -1103,8 +1098,7 @@ class TestATrackTheBinaryStopsOnIsATypedError:
             result = Kraken(verbose=False, n_segments=4, **kraken).run(
                 env, Source(depths=10.0, frequencies=frequencies),
                 self._RECEIVER,
-                **({'run_mode': RunMode.BROADBAND, 'frequencies': frequencies}
-                   if band else {}))
+                **({'run_mode': RunMode.BROADBAND} if band else {}))
         return result, record
 
     def test_krakencs_stop_on_a_later_profile_is_refused_typed(self):
@@ -1519,14 +1513,13 @@ def test_two_receiver_depths_are_not_range_offset():
     np.testing.assert_allclose(tl2[1], tl3[1], rtol=0, atol=0.05)
 
 
-def _band_stage_inputs(model, env, source, receiver, work_dir,
-                       frequencies):
-    """What a band run of ``model`` hands its launch hooks, in
-    ``work_dir``: the resolved settings and the projected environment."""
+def _band_stage_inputs(model, env, source, receiver, work_dir):
+    """What a band run of ``model`` over ``source``'s frequencies hands its
+    launch hooks, in ``work_dir``: the resolved settings and the projected
+    environment."""
     from uacpy.models.base import StageInputs
     settings = model.run_settings(env, source, receiver,
-                                  run_mode=RunMode.BROADBAND,
-                                  frequencies=frequencies)
+                                  run_mode=RunMode.BROADBAND)
     return StageInputs(work_dir=Path(work_dir),
                               env=model._project_environment(env),
                               source=source, receiver=receiver,
@@ -1989,62 +1982,6 @@ class TestRangeDependentElasticMesh:
         assert finite.size and finite.max() < 200.0
 
 
-class TestBroadbandSingleFrequency:
-    """``run_mode=BROADBAND`` with a one-element ``frequencies=`` grid must
-    honour the run-mode contract — complex ``H(f)`` on a frequency axis at the
-    *requested* frequency — not silently fall back to ``source.frequencies[0]``
-    with no frequency coordinate."""
-
-    @staticmethod
-    def _env():
-        return Environment(
-            name='bb1', bathymetry=100.0, ssp=1500.0,
-            bottom=BoundaryProperties(acoustic_type='half-space',
-                                      sound_speed=1600.0, density=1.8,
-                                      attenuation=0.5))
-
-    _SRC = staticmethod(lambda: Source(depths=50.0, frequencies=50.0))
-    _RCV = staticmethod(lambda: Receiver(depths=np.array([30.0, 70.0]),
-                                         ranges=np.linspace(1000.0, 5000.0, 6)))
-
-    def test_one_element_grid_keeps_the_frequency_axis(self):
-        result = Kraken(verbose=False).run(
-            self._env(), self._SRC(), self._RCV(),
-            run_mode=RunMode.BROADBAND, frequencies=np.array([137.0]))
-        # H(f) is not its own kind: it is pressure with a frequency axis, and
-        # the axis is what this test is about.
-        assert (result.kind, result.unit) == ('pressure', 'Pa')
-        assert list(result.coords) == ['depth', 'range', 'frequency']
-        assert result.data.shape == (2, 6, 1)
-        assert np.iscomplexobj(result.data)
-        # The requested frequency, NOT the source's 50 Hz.
-        assert result.frequencies == pytest.approx([137.0])
-        assert result.coords['frequency'] == pytest.approx([137.0])
-
-    @pytest.mark.slow
-    def test_one_element_grid_matches_the_native_broadband_bin(self):
-        """The narrowband lift and kraken's native multi-frequency ``.mod``
-        must agree on the shared bin."""
-        one = Kraken(verbose=False).run(
-            self._env(), self._SRC(), self._RCV(),
-            run_mode=RunMode.BROADBAND, frequencies=np.array([137.0]))
-        two = Kraken(verbose=False).run(
-            self._env(), self._SRC(), self._RCV(),
-            run_mode=RunMode.BROADBAND, frequencies=np.array([100.0, 137.0]))
-        assert np.nanmax(np.abs(
-            np.asarray(one.dB)[:, :, 0] - np.asarray(two.dB)[:, :, 1])) < 0.5
-
-    def test_one_element_grid_can_synthesize_a_time_series(self):
-        """``synthesize_time_series`` requires a canonical (depth, range,
-        frequency) Field tagged ``travelling_wave``. The coords are pinned by
-        the test above; this pins the phase reference the one-element grid
-        carries, so a 2-D fallback cannot reach the synthesis path."""
-        result = Kraken(verbose=False).run(
-            self._env(), self._SRC(), self._RCV(),
-            run_mode=RunMode.BROADBAND, frequencies=np.array([137.0]))
-        assert result.phase_reference == 'travelling_wave'
-
-
 class TestCoupledModeGridReachesTheDeclaredBottom:
     """``EvaluateCMMod.f90:312-316`` stops a coupled run unless every profile's
     mode-tabulation grid ends *exactly* on the bottom the deck declares::
@@ -2336,8 +2273,9 @@ class TestResolvedPhaseSpeedBoundsAreRunSettings:
     def test_broadband_path_records_bounds(self):
         source, receiver = self._geometry()
         result = Kraken(verbose=False).run(
-            self._env(), source, receiver, run_mode=RunMode.BROADBAND,
-            frequencies=np.linspace(80.0, 120.0, 5))
+            self._env(), Source(depths=source.depths,
+                                frequencies=np.linspace(80.0, 120.0, 5)),
+            receiver, run_mode=RunMode.BROADBAND)
         assert result.run_settings.engine.route == 'band'
         self._assert_sane(result, rmax_floor=float(receiver.ranges.max()))
 
@@ -2353,13 +2291,13 @@ class TestResolvedPhaseSpeedBoundsAreRunSettings:
             bottom=BoundaryProperties(acoustic_type='half-space',
                                       sound_speed=1800.0, density=1.8,
                                       attenuation=0.3))
-        source = Source(depths=50.0, frequencies=20.0)
+        source = Source(depths=50.0,
+                        frequencies=np.array([2.0, 5.0, 10.0, 20.0, 40.0]))
         receiver = Receiver(depths=np.array([25.0, 75.0]),
                             ranges=np.array([1000.0, 3000.0]))
         with pytest.warns(UserWarning, match="found no mode at"):
             result = Kraken(verbose=False).run(
-                env, source, receiver, run_mode=RunMode.BROADBAND,
-                frequencies=np.array([2.0, 5.0, 10.0, 20.0, 40.0]))
+                env, source, receiver, run_mode=RunMode.BROADBAND)
         assert np.all(np.isnan(result.data[:, :, :2]))
         assert np.all(np.isfinite(result.data[:, :, 2:]))
         assert result.no_mode_bins == (0, 1)
@@ -2379,10 +2317,10 @@ class TestResolvedPhaseSpeedBoundsAreRunSettings:
         pulse = np.sin(2 * np.pi * 20.0 * t) * np.hanning(t.size)
         with pytest.warns(UserWarning, match="found no mode at"):
             ts = Kraken(verbose=False).run(
-                env, Source(depths=50.0, frequencies=20.0),
+                env, Source(depths=50.0, frequencies=np.arange(2.0, 40.5, 0.5)),
                 Receiver(depths=np.array([25.0]), ranges=np.array([1000.0])),
                 run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
-                sample_rate=fs, frequencies=np.arange(2.0, 40.5, 0.5))
+                sample_rate=fs)
         assert np.all(np.isfinite(ts.data))
         assert np.max(np.abs(ts.data)) > 0.0
 
@@ -2570,11 +2508,10 @@ class TestTheShdBridgeIsTheRunsConversion:
 
     def test_a_band_file_gives_the_runs_transfer_function(self, tmp_path):
         from uacpy.models.kraken import shd_to_pressure
-        source = Source(depths=50.0, frequencies=100.0)
         freqs = np.array([90.0, 100.0, 110.0])
+        source = Source(depths=50.0, frequencies=freqs)
         result, read = self._run_and_read(tmp_path, source,
-                                          run_mode=RunMode.BROADBAND,
-                                          frequencies=freqs)
+                                          run_mode=RunMode.BROADBAND)
         bridged = shd_to_pressure(read, source, _pekeris())
         np.testing.assert_allclose(bridged.data, result.data, rtol=1e-6)
 
@@ -3160,8 +3097,8 @@ class TestABandPastFieldExeRunsInBlocks:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             engine = Kraken(verbose=False).run_settings(
-                self._ENV, self._SRC, self._RCV, run_mode=RunMode.BROADBAND,
-                frequencies=band).engine
+                self._ENV, Source(depths=self._SRC.depths, frequencies=band),
+                self._RCV, run_mode=RunMode.BROADBAND).engine
         blocks = [launch.marched_frequencies for launch in engine.launches]
         assert [block.size for block in blocks] == sizes
         np.testing.assert_array_equal(np.concatenate(blocks), band)
@@ -3181,14 +3118,15 @@ class TestABandPastFieldExeRunsInBlocks:
         give the one-deck field bit for bit."""
         from uacpy.models.kraken import _grid
         band = np.linspace(100.0, 210.0, 41)
-        kw = dict(run_mode=RunMode.BROADBAND, frequencies=band)
+        src = Source(depths=self._SRC.depths, frequencies=band)
+        kw = dict(run_mode=RunMode.BROADBAND)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             whole = Kraken(verbose=False, backend=backend).run(
-                self._ENV, self._SRC, self._RCV, **kw)
+                self._ENV, src, self._RCV, **kw)
             monkeypatch.setattr(_grid, '_FIELD_MAX_NFREQ', 20)
             split = Kraken(verbose=False, backend=backend).run(
-                self._ENV, self._SRC, self._RCV, **kw)
+                self._ENV, src, self._RCV, **kw)
         assert [launch.marched_frequencies.size
                 for launch in split.run_settings.engine.launches] == [14, 14,
                                                                      13]
@@ -4136,15 +4074,14 @@ class TestComplexPayloadDtypeIsComplex128:
                                           run_mode=RunMode.COHERENT_TL)
         assert np.asarray(f.data).dtype == np.complex128
 
-    @pytest.mark.parametrize('freqs', [[100.0], [95.0, 100.0, 105.0]],
-                             ids=['1-bin', '3-bin'])
-    def test_broadband_is_complex128_at_any_grid_size(self, freqs):
+    def test_broadband_is_complex128(self):
         env, src, rcv = self._rig()
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            f = Kraken(verbose=False).run(env, src, rcv,
-                                          run_mode=RunMode.BROADBAND,
-                                          frequencies=np.array(freqs))
+            f = Kraken(verbose=False).run(
+                env, Source(depths=src.depths,
+                            frequencies=np.array([95.0, 100.0, 105.0])),
+                rcv, run_mode=RunMode.BROADBAND)
         assert np.asarray(f.data).dtype == np.complex128
 
 
@@ -4176,14 +4113,12 @@ class TestPrecalcBottomIrcGuard:
 
 
 class TestFrequencyVectorDefaultsToBroadband:
-    """kraken.md §4 "or `BROADBAND` when `frequencies=` has more than one"
+    """kraken.md §4 "or `BROADBAND` when the `Source` lists more than one"
     and DOCUMENTATION.md §7 "defaults to a field mode":
-    ``run()`` with a multi-element
-    ``frequencies=`` kwarg and no ``run_mode`` defaults to BROADBAND — the
-    one frequency-vector promotion in the package — while a single-element
-    vector leaves the default at COHERENT_TL. Every existing broadband test
-    passes ``run_mode`` explicitly, so the default itself was untested.
-    Pinned on the resolved settings; no binary runs."""
+    ``run()`` on a Source listing several frequencies and no ``run_mode``
+    defaults to BROADBAND — the one frequency-vector promotion in the
+    package — while a one-frequency Source leaves the default at
+    COHERENT_TL. Pinned on the resolved settings; no binary runs."""
 
     _ENV = staticmethod(lambda: Environment(
         name='bb_default', bathymetry=100.0, ssp=1500.0,
@@ -4194,24 +4129,19 @@ class TestFrequencyVectorDefaultsToBroadband:
     _RCV = staticmethod(lambda: Receiver(depths=np.array([50.0]),
                                          ranges=np.array([1000.0])))
 
-    def test_multi_element_frequencies_dispatch_broadband(self):
+    def test_a_multi_frequency_source_dispatches_broadband(self):
         settings = Kraken(verbose=False).run_settings(
-            self._ENV(), self._SRC(), self._RCV(),
-            frequencies=np.array([95.0, 105.0]))
+            self._ENV(), Source(depths=50.0, frequencies=[95.0, 105.0]),
+            self._RCV())
         assert settings.run_mode == RunMode.BROADBAND
         assert settings.engine.route == 'band'
         np.testing.assert_array_equal(settings.engine.launches[0].marched_frequencies,
                                       [95.0, 105.0])
 
-    def test_single_element_frequencies_resolve_narrowband_and_are_refused(
-            self):
-        """A one-element vector keeps the COHERENT_TL default, which takes
-        its frequency from the Source and so refuses ``frequencies=``."""
-        with pytest.raises(ConfigurationError,
-                           match=r'run_mode=COHERENT_TL\) takes its frequency'):
-            Kraken(verbose=False).run(
-                self._ENV(), self._SRC(), self._RCV(),
-                frequencies=np.array([100.0]))
+    def test_a_one_frequency_source_keeps_the_coherent_tl_default(self):
+        settings = Kraken(verbose=False).run_settings(
+            self._ENV(), self._SRC(), self._RCV())
+        assert settings.run_mode == RunMode.COHERENT_TL
 
 
 def test_range_dependent_broadband_never_writes_a_broadband_deck(tmp_path,
@@ -4275,16 +4205,18 @@ class TestRMaxAutoDefaults:
         assert _grid.compute_rmax(Receiver(depths=[50.0],
                                            ranges=[0.0])) == 100_000.0
 
-    def _rmax(self, model, **run_kw):
-        settings = model.run_settings(_pekeris(), self._SRC(), self._RCV(),
+    def _rmax(self, model, frequencies=None, **run_kw):
+        source = self._SRC()
+        if frequencies is not None:
+            source = Source(depths=source.depths, frequencies=frequencies)
+        settings = model.run_settings(_pekeris(), source, self._RCV(),
                                       **run_kw)
         return settings.engine.launches[0].rmax
 
     @pytest.mark.parametrize('run_kw', [
         {}, {'run_mode': RunMode.BROADBAND,
-             'frequencies': np.linspace(80.0, 120.0, 5)},
-        {'run_mode': RunMode.BROADBAND, 'frequencies': np.array([100.0])}],
-        ids=['narrowband', 'band', 'one bin'])
+             'frequencies': np.linspace(80.0, 120.0, 5)}],
+        ids=['narrowband', 'band'])
     def test_a_deck_gets_the_farthest_receiver_range(self, run_kw):
         assert self._rmax(Kraken(verbose=False), **run_kw) == 4000.0
 
@@ -4725,11 +4657,10 @@ class TestKrakenBroadbandStampsThePhysicalCMax:
         env = Environment(name='cmax_bb', bathymetry=100.0, ssp=1500.0,
                           bottom=make_halfspace(3000.0, density=2.0,
                                             attenuation=0.1))
-        src = Source(depths=50.0, frequencies=100.0)
+        src = Source(depths=50.0, frequencies=np.linspace(80.0, 120.0, 5))
         rcv = Receiver(depths=np.array([50.0]), ranges=np.array([2000.0]))
         result = Kraken(verbose=False).run(
-            env, src, rcv, run_mode=RunMode.BROADBAND,
-            frequencies=np.linspace(80.0, 120.0, 5))
+            env, src, rcv, run_mode=RunMode.BROADBAND)
 
         assert result.run_settings.waveguide.c_max == pytest.approx(3000.0)
         assert 'c_max' not in result.metadata
@@ -5108,7 +5039,7 @@ def test_a_band_deck_reads_only_its_first_record(tmp_path, monkeypatch):
         warnings.simplefilter('ignore')
         model.run(env, Source(depths=15.0, frequencies=frequencies),
                   Receiver(depths=[15.0], ranges=[1000.0]),
-                  run_mode=RunMode.BROADBAND, frequencies=frequencies)
+                  run_mode=RunMode.BROADBAND)
     slowest = [np.min(2.0 * np.pi * f / np.real(_modes.read_mode_record(
         tmp_path / 'kfield', f, model_name='Kraken').k)) for f in frequencies]
     reads = []
@@ -5345,8 +5276,8 @@ class TestNarrowbandLineSourceCarriesTheSameLevelAsBroadband:
     and ``return_pressure`` siblings.
 
     It once reached only those two, so a ``source_type='line'`` COHERENT_TL
-    sat 10·log10(k0) dB from this same wrapper's own single-bin broadband run
-    — 3.8 dB at 100 Hz, 10.8 dB at 20 Hz, and the OTHER WAY above
+    sat 10·log10(k0) dB from this same wrapper's own broadband run at that
+    frequency — 3.8 dB at 100 Hz, 10.8 dB at 20 Hz, and the OTHER WAY above
     f = c(z_s)/2π, so it never looked like a fixed convention offset.
     INCOHERENT_TL carried it too: ``field.exe``'s magnitude sum lands in the
     same payload.
@@ -5389,11 +5320,21 @@ class TestNarrowbandLineSourceCarriesTheSameLevelAsBroadband:
         return np.asarray(field.dB, dtype=float).ravel()
 
     def _broadband(self, source_type):
-        return self._tl(RunMode.BROADBAND, source_type,
-                        frequencies=np.array([self.FREQ]))
+        """The FREQ bin of a band that opens at FREQ: the band deck's
+        frequency line, the one the narrowband deck is written at."""
+        env, _, rcv = self._rig(source_type)
+        band = Source(depths=50.0,
+                      frequencies=[self.FREQ, self.FREQ + 1.0, self.FREQ + 2.0],
+                      source_type=source_type)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            field = Kraken(verbose=False).run(env, band, rcv,
+                                              run_mode=RunMode.BROADBAND)
+        return np.asarray(field.at(frequency=self.FREQ).dB,
+                          dtype=float).ravel()
 
     @pytest.mark.parametrize('source_type', ['line', 'point'])
-    def test_coherent_tl_equals_the_single_bin_broadband(self, source_type):
+    def test_coherent_tl_equals_the_broadband_bin(self, source_type):
         coherent = self._tl(RunMode.COHERENT_TL, source_type)
         broadband = self._broadband(source_type)
         # Same modes, same evaluator, same level: the two branches only
@@ -5402,7 +5343,7 @@ class TestNarrowbandLineSourceCarriesTheSameLevelAsBroadband:
             coherent, broadband)
 
     @pytest.mark.parametrize('source_type', ['line', 'point'])
-    def test_incoherent_tl_equals_the_single_bin_broadband(self, source_type):
+    def test_incoherent_tl_equals_the_broadband_bin(self, source_type):
         incoherent = self._tl(RunMode.INCOHERENT_TL, source_type)
         broadband = self._broadband(source_type)
         # One trapped mode, so SQRT(SUM(z**2)) is |z| — the magnitude of the
@@ -5613,12 +5554,9 @@ def test_multi_depth_line_source_plane_equals_its_standalone_run(run_mode):
 
 
 @pytest.mark.requires_binary
-@pytest.mark.parametrize('frequencies', [[100.0], [90.0, 100.0, 110.0]])
-def test_broadband_keeps_the_source_level_on_every_grid_size(frequencies):
-    """A one-bin grid is solved through the narrowband pipeline on a Source
-    pinned to that bin; the pin must keep ``source_level_dB`` so
-    ``Field.at_source_level()`` keeps its default, as the multi-bin grid
-    does."""
+def test_a_broadband_field_keeps_the_source_level():
+    """A Source band's ``source_level_dB`` reaches the BROADBAND field, so
+    ``Field.at_source_level()`` keeps its default."""
     env = Environment(name='sl', bathymetry=100.0, ssp=C_WATER,
                       bottom=BoundaryProperties(acoustic_type='half-space',
                                                 sound_speed=C_BOTTOM,
@@ -5626,9 +5564,10 @@ def test_broadband_keeps_the_source_level_on_every_grid_size(frequencies):
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         field = Kraken(verbose=False).run(
-            env, Source(depths=50.0, frequencies=100.0, source_level_dB=180.0),
+            env, Source(depths=50.0, frequencies=[90.0, 100.0, 110.0],
+                        source_level_dB=180.0),
             Receiver(depths=[50.0], ranges=[1000.0]),
-            run_mode=RunMode.BROADBAND, frequencies=np.array(frequencies))
+            run_mode=RunMode.BROADBAND)
     assert field.source_level_dB == pytest.approx(180.0)
 
 
@@ -5662,8 +5601,9 @@ class TestFieldResultsRecordTheModesBinary:
 
     def test_broadband_carries_the_stamp(self):
         result = Kraken(verbose=False).run(
-            self._env(0.0), self._SRC, self._RCV, run_mode=RunMode.BROADBAND,
-            frequencies=np.array([90.0, 100.0]))
+            self._env(0.0),
+            Source(depths=self._SRC.depths, frequencies=np.array([90.0, 100.0])),
+            self._RCV, run_mode=RunMode.BROADBAND)
         assert result.backend == 'kraken'
         assert 'modes_backend' not in result.metadata
 
@@ -6378,8 +6318,9 @@ class TestTheSettingsRecordTheDeck:
         import pickle
         from uacpy.models import RunSettings
         settings = Kraken(verbose=False).run_settings(
-            _pekeris(depth=100.0), _SRC_30(), _RCV_FAR(),
-            run_mode=RunMode.BROADBAND, frequencies=[45.0, 50.0, 55.0])
+            _pekeris(depth=100.0),
+            Source(depths=_SRC_30().depths, frequencies=[45.0, 50.0, 55.0]),
+            _RCV_FAR(), run_mode=RunMode.BROADBAND)
         assert RunSettings.from_dict(settings.to_dict()) == settings
         assert pickle.loads(pickle.dumps(settings)) == settings
         assert 'launch 0' in repr(settings)
@@ -6911,7 +6852,6 @@ class TestEveryRouteRunsItsOwnSteps:
         (RunMode.MODES, None, False, 'modes'),
         (RunMode.COHERENT_TL, None, False, 'field'),
         (RunMode.BROADBAND, [90.0, 100.0, 110.0], False, 'band'),
-        (RunMode.BROADBAND, [100.0], False, 'band_bin'),
         (RunMode.BROADBAND, [90.0, 100.0, 110.0], True, 'band_by_frequency'),
     ])
     def test_only_the_modes_route_launches_without_a_field_option(
@@ -6925,13 +6865,13 @@ class TestEveryRouteRunsItsOwnSteps:
             bottom=BoundaryProperties(acoustic_type='half-space',
                                       sound_speed=1700.0, density=1.8,
                                       attenuation=0.5))
-        kw = {} if freqs is None else {'frequencies': freqs}
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             settings = Kraken(verbose=False).run_settings(
-                env, Source(depths=50.0, frequencies=100.0),
+                env, Source(depths=50.0,
+                            frequencies=100.0 if freqs is None else freqs),
                 Receiver(depths=[20.0, 60.0], ranges=[1000.0, 2000.0]),
-                mode, **kw)
+                mode)
         assert settings.engine.route == route
         assert [launch.field_option is None
                 for launch in settings.engine.launches] == (
@@ -6954,9 +6894,9 @@ class TestEveryRouteRunsItsOwnSteps:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             Kraken(verbose=True).run(
-                env, Source(depths=50.0, frequencies=100.0),
+                env, Source(depths=50.0, frequencies=[90.0, 100.0, 110.0]),
                 Receiver(depths=[20.0, 60.0], ranges=[1000.0, 2000.0]),
-                RunMode.BROADBAND, frequencies=[90.0, 100.0, 110.0])
+                RunMode.BROADBAND)
         out = capsys.readouterr().out
         assert out.count('separate mode solves and stacks them') == said
 
@@ -7236,15 +7176,22 @@ class TestABandDeckKeepsATsMeshFloor:
     (misc/ReadEnvironmentMod.f90:101-108, Kraken/kraken.f90:75). With
     n_mesh unset, a band deck gives each medium at least 10 points at its
     lowest frequency. 100 m of water at 1500 m/s on a 30 Hz deck sizes
-    itself at INT(100 / (1500 / 30 / 20)) = 40 points."""
+    itself at INT(100 / (1500 / 30 / 20)) = 40 points. The deck's frequency
+    line is ``source.frequencies[0]``, so each band lists it first."""
+
+    @staticmethod
+    def _band(freqs, freq0=30.0):
+        """A Source listing ``freq0`` first, then the rest of ``freqs``."""
+        return Source(depths=50.0, frequencies=[freq0] + [
+            f for f in freqs if f != freq0])
 
     @staticmethod
     def _launch(freqs, env=None, freq0=30.0, **knobs):
         settings = Kraken(**knobs).run_settings(
             env if env is not None else make_pekeris(sound_speed=1800.0),
-            Source(depths=50.0, frequencies=freq0),
+            TestABandDeckKeepsATsMeshFloor._band(freqs, freq0),
             Receiver(depths=[25.0], ranges=[1000.0]),
-            run_mode=RunMode.BROADBAND, frequencies=np.asarray(freqs, float))
+            run_mode=RunMode.BROADBAND)
         (launch,) = settings.engine.launches
         return launch
 
@@ -7297,10 +7244,9 @@ class TestABandDeckKeepsATsMeshFloor:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             settings = Kraken(n_mesh=0).run_settings(
-                make_pekeris(sound_speed=1800.0),
-                Source(depths=50.0, frequencies=30.0),
+                make_pekeris(sound_speed=1800.0), self._band([7.4, 30.0]),
                 Receiver(depths=[25.0], ranges=[1000.0]),
-                run_mode=RunMode.BROADBAND, frequencies=np.array([7.4, 30.0]))
+                run_mode=RunMode.BROADBAND)
         assert settings.engine.launches[0].n_mesh == 0
         said = [n.message for n in settings.engine.notices
                 if n.message.startswith('Kraken(n_mesh=0)')]
@@ -7310,15 +7256,20 @@ class TestABandDeckKeepsATsMeshFloor:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             settings = Kraken(n_mesh=0).run_settings(
-                make_pekeris(sound_speed=1800.0),
-                Source(depths=50.0, frequencies=30.0),
+                make_pekeris(sound_speed=1800.0), self._band([7.5, 30.0]),
                 Receiver(depths=[25.0], ranges=[1000.0]),
-                run_mode=RunMode.BROADBAND, frequencies=np.array([7.5, 30.0]))
+                run_mode=RunMode.BROADBAND)
         assert not [n for n in settings.engine.notices
                     if n.message.startswith('Kraken(n_mesh=0)')]
 
     def test_a_narrowband_deck_is_left_to_the_binary(self):
-        assert self._launch([7.4]).n_mesh == 0
+        settings = Kraken().run_settings(
+            make_pekeris(sound_speed=1800.0),
+            Source(depths=50.0, frequencies=7.4),
+            Receiver(depths=[25.0], ranges=[1000.0]),
+            run_mode=RunMode.COHERENT_TL)
+        (launch,) = settings.engine.launches
+        assert launch.n_mesh == 0
 
     def test_the_deck_carries_the_counts(self, tmp_path):
         from uacpy.io import read_env
@@ -7333,9 +7284,9 @@ class TestABandDeckKeepsATsMeshFloor:
         # On a 21 Hz deck the binary's own 28 points leave 2 at 2 Hz.
         result = Kraken(backend='krakenc', timeout=120).run(
             make_pekeris(sound_speed=1800.0),
-            Source(depths=50.0, frequencies=21.0),
+            self._band(np.arange(2.0, 40.25, 0.5), freq0=21.0),
             Receiver(depths=[25.0], ranges=[1000.0]),
-            run_mode=RunMode.BROADBAND, frequencies=np.arange(2.0, 40.25, 0.5))
+            run_mode=RunMode.BROADBAND)
         assert result.frequencies.size == 77
         assert np.isfinite(np.asarray(result.dB)[..., -1]).all()
 
@@ -7658,19 +7609,19 @@ class TestKrakenKnobsUnsetAreDerivedSetAreUsed:
         np.testing.assert_array_equal(
             settings.engine.launches[0].tabulation_depths, self._DEPTHS)
 
-    @pytest.mark.parametrize('frequencies', [np.array([7.4, 30.0]),
-                                             np.array([7.5, 30.0])])
+    # The deck's frequency line, source.frequencies[0], is 30 Hz: 7.4 Hz
+    # needs the mesh floor, 7.5 Hz does not.
+    @pytest.mark.parametrize('frequencies', [np.array([30.0, 7.4]),
+                                             np.array([30.0, 7.5])])
     def test_a_band_record_rebuilds_the_same_deck(self, frequencies):
         env = make_pekeris(sound_speed=1800.0)
-        source = Source(depths=50.0, frequencies=30.0)
+        source = Source(depths=50.0, frequencies=frequencies)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             first = Kraken(verbose=False).run_settings(
-                env, source, self._RCV, run_mode=RunMode.BROADBAND,
-                frequencies=frequencies)
+                env, source, self._RCV, run_mode=RunMode.BROADBAND)
             again = Kraken.from_run_settings(first).run_settings(
-                env, source, self._RCV, run_mode=RunMode.BROADBAND,
-                frequencies=frequencies)
+                env, source, self._RCV, run_mode=RunMode.BROADBAND)
         assert again.engine.launches[0].n_mesh == first.engine.launches[0].n_mesh
         assert again.engine.notices == first.engine.notices
 

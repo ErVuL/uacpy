@@ -47,7 +47,7 @@ from uacpy.models import Scooter
 from uacpy.core.run_settings import EngineSettings
 from uacpy.core.run_settings import OutputSpec
 from uacpy.core.run_settings import RunSettings
-from uacpy.models._band import broadband_band, resolve_band
+from uacpy.models._band import broadband_band
 from uacpy.models._checks import (
     check_carrier_types, check_per_range_receiver_depth, speed_bounds,
 )
@@ -529,8 +529,7 @@ class TestTheWaveguideCMaxIsThePhysicalMaximum:
 class TestBroadbandBandExpansion:
     """``_band.broadband_band`` expands a one-frequency Source to the
     package's default band, 128 bins over ``fc·(1 ± 0.25)``, built as
-    given; a multi-frequency Source is the band, and ``frequencies=`` wins
-    over both."""
+    given; a multi-frequency Source is the band."""
 
     def test_a_centre_frequency_expands_to_the_default_band(self):
         got = broadband_band(Source(depths=50.0, frequencies=1000.0))
@@ -544,12 +543,6 @@ class TestBroadbandBandExpansion:
 
     def test_a_multi_frequency_source_is_the_band(self):
         got = broadband_band(Source(depths=50.0, frequencies=[90.0, 100.0]))
-        np.testing.assert_allclose(got.frequencies, [90.0, 100.0])
-
-    def test_an_explicit_grid_wins(self):
-        got = resolve_band(RunMode.BROADBAND,
-                           Source(depths=50.0, frequencies=100.0),
-                           [90.0, 100.0], None, model_name='Bellhop')
         np.testing.assert_allclose(got.frequencies, [90.0, 100.0])
 
 
@@ -728,9 +721,8 @@ class TestTimeSeriesRequiresAPositiveFiniteSampleRate:
         pulse pair."""
         return model._check_time_series_request(_RunCall(
             mode=RunMode.TIME_SERIES,
-            kwargs=dict(frequencies=None, source_waveform=waveform,
-                        sample_rate=rate, output_duration=None,
-                        t_start=None)))
+            kwargs=dict(source_waveform=waveform, sample_rate=rate,
+                        output_duration=None, t_start=None)))
 
     @pytest.mark.parametrize('cls', _wrapper_params(TIMESERIES_WRAPPERS))
     @pytest.mark.parametrize('rate', BAD_SAMPLE_RATES)
@@ -1496,8 +1488,8 @@ def _stub_triple(n_depths=1, weights=None, frequencies=100.0):
 
 class _FieldStub(PropagationModel):
     """A field model that launches nothing: COHERENT_TL / BROADBAND /
-    TIME_SERIES, ``run_mode=None`` resolving to BROADBAND when a
-    multi-element ``frequencies=`` is passed (the base rule), no native
+    TIME_SERIES, ``run_mode=None`` resolving to BROADBAND for a Source
+    listing more than one frequency (the base rule), no native
     multi-depth mode. Each call of the engine records the mode, source and
     frequencies it was handed and returns a field whose value is the source
     depth."""
@@ -1543,9 +1535,9 @@ class TestRunSettings:
     """``RunSettings``: immutable, printable, round-trips, pickles."""
 
     def _settings(self):
-        env, src, rcv = _stub_triple(2, weights=[1.0, 0.5j])
-        return _FieldStub().run_settings(env, src, rcv,
-                                         frequencies=[90.0, 100.0, 110.0])
+        env, src, rcv = _stub_triple(2, weights=[1.0, 0.5j],
+                                     frequencies=[90.0, 100.0, 110.0])
+        return _FieldStub().run_settings(env, src, rcv)
 
     def test_the_repr_is_one_line_per_setting_and_the_summary_one_line(self):
         s = self._settings()
@@ -1640,9 +1632,8 @@ class TestTheStampCarriesTheGridTheResultWasComputedOn:
     @staticmethod
     def _stamp(realised):
         from uacpy.models._extract import _settings_as_run
-        env, src, rcv = _stub_triple(1)
-        settings = _FieldStub().run_settings(
-            env, src, rcv, frequencies=[90.0, 100.0, 110.0])
+        env, src, rcv = _stub_triple(1, frequencies=[90.0, 100.0, 110.0])
+        settings = _FieldStub().run_settings(env, src, rcv)
         return settings, _settings_as_run(
             settings, types.SimpleNamespace(frequencies=np.asarray(realised)))
 
@@ -1753,15 +1744,16 @@ class TestOneRunProtocol:
     """``run`` resolves every fact once and hands the engine the resolved
     mode; ``run_settings`` and ``validate_inputs`` run the same stages."""
 
-    def test_run_mode_none_with_frequencies_splits_a_multi_depth_source(self):
+    def test_run_mode_none_with_a_source_band_splits_a_multi_depth_source(
+            self):
         """The mode that decides the depth loop is
-        the mode that runs. ``run_mode=None`` + a frequency vector is
+        the mode that runs. ``run_mode=None`` on a Source listing a band is
         BROADBAND, which this model does not batch, so a 2-depth Source is
         one run per depth and comes back as one Field whose leading
         ``source_depth`` axis holds each depth's own field."""
-        env, src, rcv = _stub_triple(2)
+        env, src, rcv = _stub_triple(2, frequencies=[90.0, 100.0, 110.0])
         model = _FieldStub()
-        out = model.run(env, src, rcv, frequencies=[90.0, 100.0, 110.0])
+        out = model.run(env, src, rcv)
         assert isinstance(out, Field)
         assert list(out.coords)[0] == 'source_depth'
         assert out.coords['source_depth'].tolist() == [30.0, 60.0]
@@ -1771,21 +1763,21 @@ class TestOneRunProtocol:
                                                                        60.0]
         assert out.run_mode is RunMode.BROADBAND
 
-    def test_run_mode_none_with_frequencies_applies_the_weight(self):
+    def test_run_mode_none_with_a_source_band_applies_the_weight(self):
         """The other half of the depth-loop rule: a weighted one-depth Source on
         the implicit BROADBAND route is scaled by its weight."""
-        env, src, rcv = _stub_triple(1, weights=[2.0])
-        out = _FieldStub().run(env, src, rcv, frequencies=[90.0, 110.0])
+        env, src, rcv = _stub_triple(1, weights=[2.0],
+                                     frequencies=[90.0, 110.0])
+        out = _FieldStub().run(env, src, rcv)
         assert float(out.data.real.flat[0]) == 60.0
 
     def test_the_t_start_warning_names_the_mode_that_runs(self):
-        """``run(frequencies=[...], t_start=...)`` on a
-        model whose default then is BROADBAND warns naming BROADBAND."""
-        env, src, rcv = _stub_triple(1)
+        """``run(t_start=...)`` with a Source listing a band, on a
+        model whose default then is BROADBAND, warns naming BROADBAND."""
+        env, src, rcv = _stub_triple(1, frequencies=[90.0, 110.0])
         with pytest.warns(UserWarning,
                           match=r'run_mode=BROADBAND\): ignoring t_start='):
-            _FieldStub().run(env, src, rcv, frequencies=[90.0, 110.0],
-                             t_start=0.0)
+            _FieldStub().run(env, src, rcv, t_start=0.0)
 
     def test_the_engine_receives_the_resolved_mode_never_none(self):
         env, src, rcv = _stub_triple(1)
@@ -1823,10 +1815,10 @@ class TestOneRunProtocol:
         assert s.notes and '99 Hz' in s.notes[0] and '100 Hz' in s.notes[0]
 
     def test_run_settings_launches_nothing_and_writes_nothing(self, tmp_path):
-        env, src, rcv = _stub_triple(2)
+        env, src, rcv = _stub_triple(2, frequencies=[90.0, 110.0])
         model = _FieldStub(work_dir=tmp_path / 'wd')
-        a = model.run_settings(env, src, rcv, frequencies=[90.0, 110.0])
-        b = model.run_settings(env, src, rcv, frequencies=[90.0, 110.0])
+        a = model.run_settings(env, src, rcv)
+        b = model.run_settings(env, src, rcv)
         assert a == b and model.calls == []
         assert not (tmp_path / 'wd').exists()
 
@@ -1834,25 +1826,9 @@ class TestOneRunProtocol:
                                       'validate_inputs'])
     @pytest.mark.parametrize('kw,exc,match', [
         (dict(run_mode=RunMode.RAYS), 'UnsupportedFeatureError', 'RAYS'),
-        (dict(run_mode=RunMode.COHERENT_TL, frequencies=[90.0, 110.0]),
-         'ConfigurationError', 'frequencies='),
         (dict(t_start=float('nan')), 'ConfigurationError', 't_start'),
         (dict(t_start=True), 'ConfigurationError', 't_start'),
         (dict(output_duration=-1.0), 'ConfigurationError', 'output_duration'),
-        (dict(run_mode=RunMode.BROADBAND, frequencies=[-50.0, 50.0]),
-         'ConfigurationError', 'frequencies= must be positive'),
-        (dict(run_mode=RunMode.BROADBAND, frequencies=[0.0, 50.0]),
-         'ConfigurationError', 'frequencies= must be positive'),
-        (dict(run_mode=RunMode.BROADBAND, frequencies=[float('nan'), 50.0]),
-         'ConfigurationError', 'frequencies= must be finite'),
-        (dict(run_mode=RunMode.BROADBAND, frequencies=[50.0, float('inf')]),
-         'ConfigurationError', 'frequencies= must be finite'),
-        (dict(run_mode=RunMode.BROADBAND, frequencies=[100.0, 100.0, 200.0]),
-         'ConfigurationError', 'more than once'),
-        (dict(run_mode=RunMode.BROADBAND, frequencies=[]),
-         'ConfigurationError', 'non-empty'),
-        (dict(run_mode=RunMode.BROADBAND, frequencies=[50j, 100.0]),
-         'ConfigurationError', 'real numbers'),
     ])
     def test_the_three_entry_points_refuse_the_same_calls(self, call, kw,
                                                           exc, match):
@@ -1868,15 +1844,13 @@ class TestOneRunProtocol:
             getattr(model, call)(env, src, rcv, run_mode, **kw)
         assert model.calls == []
 
-    @pytest.mark.parametrize('frequencies', [[200.0, 150.0, 100.0], 0.5,
+    @pytest.mark.parametrize('frequencies', [[200.0, 150.0, 100.0],
                                              np.array([1e-3, 5e3])])
-    def test_a_run_frequency_grid_a_source_would_take_is_accepted(
-            self, frequencies):
-        """``frequencies=`` follows the Source's rule, which takes any
-        order and any positive value: the grid is kept as given."""
-        env, src, rcv = _stub_triple(1)
-        s = _FieldStub().run_settings(env, src, rcv, RunMode.BROADBAND,
-                                      frequencies=frequencies)
+    def test_a_source_band_is_the_grid_as_given(self, frequencies):
+        """A Source band takes any order and any positive value, and the
+        BROADBAND grid is that band as given."""
+        env, src, rcv = _stub_triple(1, frequencies=frequencies)
+        s = _FieldStub().run_settings(env, src, rcv, RunMode.BROADBAND)
         assert s.frequencies.tolist() == np.atleast_1d(
             np.asarray(frequencies, dtype=float)).tolist()
 
@@ -2317,25 +2291,6 @@ class TestOneKeywordRule:
             frozenset(_RUN_KEYWORDS)
         assert _FieldStub()._run_keywords_never_consumed() == frozenset()
 
-    class _CoherentOnly(PropagationModel):
-        """OAST-like: one single-frequency mode, no broadband path."""
-        spec = ModelSpec(modes=(RunMode.COHERENT_TL,))
-        provenance_id = 'acoustics_toolbox'
-        _write_input = _launch = _read_output = _to_result = _never_launched
-
-    def test_frequencies_on_a_model_with_no_broadband_mode_is_unsupported(
-            self):
-        """``frequencies=`` is a keyword no mode of this model reads, so it
-        is refused as one at every entry point, not pointed at BROADBAND and
-        TIME_SERIES, which the model does not have."""
-        from uacpy.core.exceptions import UnsupportedFeatureError
-        env, src, rcv = _stub_triple(1)
-        model = self._CoherentOnly()
-        for call in ('run', 'run_settings', 'validate_inputs'):
-            with pytest.raises(UnsupportedFeatureError,
-                               match=r'run parameter\(s\): frequencies$'):
-                getattr(model, call)(env, src, rcv, frequencies=[90.0, 110.0])
-
     @pytest.mark.parametrize('value, refused', [
         ('2.0', True), (True, True), (float('nan'), True), (0.0, True),
         (0.5, False)])
@@ -2381,9 +2336,9 @@ class TestOneKeywordRule:
         env, src, rcv = _stub_triple(1, weights=[2.0])
         with recorded_warnings() as caught:
             with pytest.raises(UnsupportedFeatureError,
-                               match=r'run parameter\(s\): frequencies'):
+                               match=r'run parameter\(s\): output_duration'):
                 self._ReflectionOnly().run(env, src, rcv,
-                                           frequencies=[100.0])
+                                           output_duration=1.0)
         assert not caught, [str(w.message) for w in caught]
 
     def test_t_start_on_another_mode_of_a_consumer_warns_and_drops(self):
@@ -2733,15 +2688,19 @@ def test_per_range_receiver_check_passes_when_under_seafloor():
 @pytest.mark.parametrize('run_mode', [None, 'coherent_tl'])
 def test_validate_inputs_resolves_the_default_and_string_run_mode(run_mode):
     """``validate_inputs`` resolves ``run_mode`` as ``run()`` does: the
-    default ``None`` and the value string both check as ``COHERENT_TL`` and
-    refuse a two-frequency Source; one frequency passes."""
+    value string checks as ``COHERENT_TL`` and refuses a two-frequency
+    Source, which the default ``None`` runs BROADBAND; one frequency passes
+    on both."""
     bellhop = Bellhop()
     env = Environment(bathymetry=100.0, ssp=1500.0)
     rcv = uacpy.Receiver(depths=[30.0], ranges=[1000.0])
-    with pytest.raises(ConfigurationError, match='single source frequency'):
-        bellhop.validate_inputs(
-            env, uacpy.Source(depths=10.0, frequencies=[100.0, 200.0]), rcv,
-            run_mode=run_mode)
+    two = uacpy.Source(depths=10.0, frequencies=[100.0, 200.0])
+    if run_mode is None:
+        bellhop.validate_inputs(env, two, rcv)
+    else:
+        with pytest.raises(ConfigurationError,
+                           match='single source frequency'):
+            bellhop.validate_inputs(env, two, rcv, run_mode=run_mode)
     bellhop.validate_inputs(
         env, uacpy.Source(depths=10.0, frequencies=100.0), rcv,
         run_mode=run_mode)
@@ -3188,17 +3147,6 @@ class TestAGridInsideOneWavelengthIsNamed:
         assert self._messages(Bellhop, np.linspace(1.0, 5.0, 5),
                               frequency=[100.0, 200.0],
                               run_mode=RunMode.BROADBAND)
-
-    @pytest.mark.requires_binary
-    def test_the_band_the_run_carries_sets_the_wavelength(self):
-        # A 100 Hz Source run over 500-2000 Hz: 0.75 m at the top, so 10 m is
-        # thirteen wavelengths out, while the Source alone would say 15 m.
-        from uacpy.core.run_settings import RunMode
-        ranges = np.linspace(1.0, 10.0, 5)
-        assert self._messages(Bellhop, ranges, frequency=100.0,
-                              run_mode=RunMode.BROADBAND,
-                              frequencies=np.linspace(500.0, 2000.0, 4)) == []
-        assert self._messages(Bellhop, ranges, frequency=100.0)
 
     @pytest.mark.parametrize('farthest, warns', [(14.4, True), (14.6, False)])
     @pytest.mark.requires_binary

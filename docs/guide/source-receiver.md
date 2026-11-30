@@ -487,48 +487,30 @@ arrivals raises it to 67.37 dB.
 ## 6. Frequencies — a scalar or a band
 
 `Source.frequencies` is the single source of truth for frequency content, and
-it is always stored as a 1-D array. What the model does with it depends on the
-run mode:
+it is always stored as a 1-D array; `run()` takes no frequencies of its own.
+What the model does with it depends on the run mode:
 
 | Run mode | What `frequencies` must be |
 |---|---|
 | `COHERENT_TL`, `INCOHERENT_TL`, `SEMICOHERENT_TL`, `RAYS`, `EIGENRAYS`, `ARRIVALS`, `MODES` | exactly **one** element |
-| `BROADBAND`, `TIME_SERIES` | the band. A vector **is** the grid; a single value expands to the engine's default band — on Bellhop, Kraken, Scooter and RAM 128 bins over `fc·(1 ± 0.25)` (RAM's `q_factor` sets another width; any other band is `run(frequencies=)`); each model guide states its own |
+| `BROADBAND`, `TIME_SERIES` | the band. A vector **is** the grid; a single value expands to the engine's default band — on Bellhop, Kraken, Scooter and RAM 128 bins over `fc·(1 ± 0.25)` (RAM's `q_factor` and `record_duration` set another); each model guide states its own. A one-element `frequencies` is always expanded, never run as a band of one bin, and a deck or carrier frequency an engine needs is derived from the band unless the engine's `carrier_frequency` knob sets it (Bellhop, SPARC) |
 
-**A multi-element `frequencies` does not by itself select a broadband run.**
-Left to itself, every frequency-domain field model in the package defaults to
-coherent TL, and a frequency vector then hits the single-frequency guard:
+**Left unset, `run_mode` follows the frequencies.** A single frequency runs
+the engine's default mode (coherent TL on every frequency-domain field
+model); a multi-element `frequencies` runs `BROADBAND` on every engine with
+that mode ([Kraken](../models/kraken.md) here):
 
 ```python
->>> source = uacpy.Source(depths=25.0, frequencies=200.0)
 >>> point = uacpy.Receiver(depths=60.0, ranges=3000.0)
->>> Bellhop().run(env, uacpy.Source(depths=25.0,
-...                                 frequencies=np.linspace(150., 250., 16)), point)
-ConfigurationError: Bellhop.run(run_mode=COHERENT_TL) takes a single source
-frequency; got 16: [...]. For broadband H(f) use RunMode.BROADBAND, and for
-time-domain p(t) use RunMode.TIME_SERIES.
-```
-
-Ask for the mode you want. The one place a frequency vector *does* pick the
-mode for you is the per-call `run(..., frequencies=…)`, which defaults to
-`BROADBAND` when handed more than one value, on every engine with that mode
-([Kraken](../models/kraken.md) here):
-
-```python
->>> Kraken().run(env, source, point, frequencies=np.linspace(150., 250., 8))
+>>> band = uacpy.Source(depths=25.0, frequencies=np.linspace(150., 250., 8))
+>>> Kraken().run(env, band, point)
 Field(Kraken, pressure Pa, depth 60 m × range 3000 m × 8 frequencies 150–250 Hz)
 ```
 
-That keyword is an **override** of the broadband grid, useful for reusing one
-`Source` across several sweeps; when omitted, `source.frequencies` is used.
-It applies to the BROADBAND and TIME_SERIES modes. A single-frequency mode
-takes its frequency from the `Source`, and every engine except OASP (whose
-solver always runs a sweep the keyword pins) refuses it there:
-
-```
-ConfigurationError: Bellhop.run(run_mode=COHERENT_TL) takes its frequency
-from source.frequencies; frequencies= applies to BROADBAND and TIME_SERIES runs.
-```
+A mode of the table's first row refuses a multi-element `frequencies` with a
+`ConfigurationError`, whether you name it or it is the default of an engine
+without `BROADBAND` (OAST's `COHERENT_TL`). To run one geometry over several
+bands, give each band its own `Source`.
 
 Unlike `depths` and `ranges`, `frequencies` is **not** required to be
 increasing — only finite, strictly positive and **distinct**. It indexes a

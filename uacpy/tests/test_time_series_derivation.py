@@ -124,32 +124,24 @@ class TestResolveTimeSeriesFrequencies:
 
     def test_a_single_frequency_mode_reads_the_source(self):
         from uacpy.models._band import resolve_band
-        band = resolve_band(RunMode.COHERENT_TL, self.source, None,
-                            self.time, model_name='Scooter')
+        band = resolve_band(RunMode.COHERENT_TL, self.source, self.time,
+                            model_name='Scooter')
         np.testing.assert_array_equal(band.frequencies, [F_CENTER])
-        assert band.notice is None
-
-    def test_explicit_frequencies_bypasses_derivation(self):
-        from uacpy.models._band import resolve_band
-        freqs_in = np.linspace(100, 300, 11)
-        band = resolve_band(RunMode.TIME_SERIES, self.source, freqs_in,
-                            self.time, model_name='Scooter')
-        assert band.frequencies is freqs_in  # user-supplied wins
         assert band.notice is None
 
     def test_a_multi_element_source_band_is_the_grid(self):
         from uacpy.models._band import resolve_band
         source = uacpy.Source(depths=25.0,
                               frequencies=np.linspace(150., 250., 11))
-        band = resolve_band(RunMode.TIME_SERIES, source, None, self.time,
+        band = resolve_band(RunMode.TIME_SERIES, source, self.time,
                             model_name='Scooter')
         np.testing.assert_array_equal(band.frequencies, source.frequencies)
         assert band.notice is None
 
     def test_a_one_element_source_band_derives_from_the_pulse(self):
         from uacpy.models._band import resolve_band
-        band = resolve_band(RunMode.TIME_SERIES, self.source, None,
-                            self.time, model_name='Scooter')
+        band = resolve_band(RunMode.TIME_SERIES, self.source, self.time,
+                            model_name='Scooter')
         assert band.frequencies.size > 1
         assert 'auto-derived' in band.notice
 
@@ -790,8 +782,8 @@ class TestTheBandIsMeasuredOffTheRecordLattice:
         for duration, silent in ((None, False), (0.2, True)):
             time = TimeSettings(source_waveform=wf, sample_rate=FS,
                                 output_duration=duration)
-            notice = resolve_band(uacpy.RunMode.TIME_SERIES, source, None,
-                                  time, model_name='Bellhop').notice
+            notice = resolve_band(uacpy.RunMode.TIME_SERIES, source, time,
+                                  model_name='Bellhop').notice
             assert (notice is None) is silent
 
     def test_the_notice_states_the_limit_and_the_full_band_cost(self):
@@ -817,21 +809,6 @@ class TestResolveBroadbandGrid:
         from uacpy.models import RAM
         self.RAM = RAM
         self.source_scalar = uacpy.Source(depths=25.0, frequencies=F_CENTER)
-
-    def test_single_freq_collapses_to_one_bin(self):
-        # A single frequency with neither Q nor T pinned asks for a 1-bin
-        # H(f): the sweep collapses the same way COHERENT_TL does, and the
-        # requested-bins helper trims the result to exactly that bin.
-        ram = self.RAM(verbose=False)
-        fc, Q, T = ram_band.resolve_broadband_grid(self.source_scalar,
-                                                   knobs=ram._knob_record(),
-                                                   log=ram._log)
-        assert fc == F_CENTER
-        assert Q == 1e6
-        assert T == 1.0
-        target = ram_band.requested_broadband_bins(self.source_scalar,
-                                                   knobs=ram._knob_record())
-        assert list(target) == [F_CENTER]
 
     def test_single_freq_respects_pinned_q_t(self):
         ram = self.RAM(verbose=False, q_factor=4.0, record_duration=5.0)
@@ -873,17 +850,6 @@ class TestResolveBroadbandGrid:
         assert fc == pytest.approx(200.0)    # the middle array bin (odd count)
         assert (q, t) == (1.333, 2.0)
 
-    def test_multi_freq_with_pins_describing_another_sweep_is_refused(self):
-        freqs = np.linspace(50.0, 350.0, 601)
-        src = uacpy.Source(depths=25.0, frequencies=freqs)
-        ram = self.RAM(verbose=False, q_factor=1.333, record_duration=4.0)
-        with pytest.raises(ConfigurationError,
-                           match='contradict each other') as caught:
-            ram_band.resolve_broadband_grid(src, knobs=ram._knob_record(),
-                                            log=ram._log)
-        assert 'q_factor=1.333 and record_duration=4' in str(caught.value)
-        assert '601-bin frequency array' in str(caught.value)
-
     def test_non_uniform_spacing_raises(self):
         freqs = np.array([50.0, 60.0, 80.0, 200.0, 350.0])
         src = uacpy.Source(depths=25.0, frequencies=freqs)
@@ -915,33 +881,6 @@ class TestResolveBroadbandGrid:
             log=ram._log) == (80.0, None, None)
         assert list(ram_band.requested_broadband_bins(
             unsorted, knobs=ram._knob_record())) == [50.0, 80.0, 60.0, 200.0]
-
-    def test_a_pin_beside_a_non_uniform_array_is_refused(self):
-        """No (fc, Q, T) sweep describes a non-uniform grid, so a pinned
-        knob beside one contradicts it — on the Collins BROADBAND loop that
-        otherwise marches it bin for bin."""
-        src = uacpy.Source(depths=25.0,
-                           frequencies=[50.0, 60.0, 80.0, 200.0, 350.0])
-        model = self.RAM(verbose=False, q_factor=2.0)
-        with pytest.raises(ConfigurationError, match='non-uniform'):
-            ram_band.resolve_broadband_grid(src, require_uniform=False,
-                                            knobs=model._knob_record(),
-                                            log=model._log)
-
-    @pytest.mark.parametrize('pin', [dict(q_factor=100.0), dict(record_duration=5.0)])
-    def test_a_lone_pin_contradicting_an_array_is_refused(self, pin):
-        """With a frequency array, one pinned knob describing another band
-        (``Q=100`` alone would march 99-101 Hz for a 90-110 Hz request) is
-        a second, contradictory spelling of the band: refused, naming the
-        knob and the array."""
-        freqs = np.linspace(90.0, 110.0, 21)
-        src = uacpy.Source(depths=25.0, frequencies=freqs)
-        knob = next(iter(pin))
-        model = self.RAM(verbose=False, **pin)
-        with pytest.raises(ConfigurationError,
-                           match=rf"{knob}=\S+ around the frequency array"):
-            ram_band.resolve_broadband_grid(src, knobs=model._knob_record(),
-                                            log=model._log)
 
     @pytest.mark.parametrize('pin', [dict(q_factor=9.6), dict(record_duration=1.0)])
     def test_a_lone_pin_agreeing_with_an_array_marches_the_array(self, pin):
@@ -1487,10 +1426,12 @@ def test_a_model_refuses_a_short_record_before_it_launches(monkeypatch,
         bottom=uacpy.BoundaryProperties(acoustic_type='half-space',
                                         sound_speed=1700.0, density=1.5,
                                         attenuation=0.5))
-    call = (env, uacpy.Source(depths=30.0, frequencies=100.0),
-            uacpy.Receiver(depths=[30.0], ranges=[1000.0]))
+    receiver = uacpy.Receiver(depths=[30.0], ranges=[1000.0])
+    call = (env, uacpy.Source(depths=30.0,
+                              frequencies=np.arange(90.0, 111.0, 5.0)),
+            receiver)
     kw = dict(run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
-              sample_rate=1000.0, frequencies=np.arange(90.0, 111.0, 5.0))
+              sample_rate=1000.0)
     for method in ('validate_inputs', 'run_settings', 'run'):
         with pytest.raises(ConfigurationError,
                            match=rf"^{engine}\.run: the 0\.2 s record "
@@ -1501,7 +1442,9 @@ def test_a_model_refuses_a_short_record_before_it_launches(monkeypatch,
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         cls(verbose=False).validate_inputs(
-            *call, **dict(kw, frequencies=np.arange(90.0, 111.0, 1.0)))
+            env, uacpy.Source(depths=30.0,
+                              frequencies=np.arange(90.0, 111.0, 1.0)),
+            receiver, **kw)
 
 
 class TestACircularRecordRingingAtItsEndWarns:
@@ -1630,7 +1573,7 @@ class TestACircularRecordRingingAtItsEndWarns:
     def test_a_record_the_band_sets_names_a_finer_step(self,
                                                        band_sets_record):
         """A record no output_duration set is 1/Δf of the band the call
-        named (frequencies=, the Source's frequencies), beside which
+        named (the Source's frequencies), beside which
         output_duration= is refused: the remedy names a finer frequency
         step alone; a record output_duration set names the one to pass."""
         from uacpy.models._extract import warn_if_circular_record_rings
@@ -1641,7 +1584,7 @@ class TestACircularRecordRingingAtItsEndWarns:
         (message,) = [str(w.message) for w in caught]
         if band_sets_record:
             assert ('Lengthen the record with a finer frequency step '
-                    '(frequencies=, or the Source\'s frequencies when they '
+                    '(the Source\'s frequencies when they '
                     'name the band: the record is 1/Δf; halving the step '
                     'doubles the 0.2 s record)') in message
             assert 'output_duration=' not in message
@@ -1649,12 +1592,12 @@ class TestACircularRecordRingingAtItsEndWarns:
             assert 'output_duration=1.6' in message
 
     @pytest.mark.requires_binary
-    @pytest.mark.parametrize('engine', ['Kraken frequencies=',
+    @pytest.mark.parametrize('engine', ['Kraken band',
                                         'RAM record_duration='])
     def test_a_folding_band_run_is_not_told_to_pass_output_duration(
             self, engine):
         """A ringing 100 Hz pulse at 500 and 1000 m on a 0.2 s record that
-        the call's band fixes — Kraken's frequencies= 5 Hz apart, RAM's
+        the call's band fixes — Kraken's Source band 5 Hz apart, RAM's
         record_duration=0.2 — folds; the remedy names a finer step or the
         knob, never the output_duration= that would be refused beside
         them."""
@@ -1669,13 +1612,14 @@ class TestACircularRecordRingingAtItsEndWarns:
                     source_waveform=np.hanning(40) * np.sin(
                         2 * np.pi * 100.0 * t),
                     sample_rate=400.0)
+        frequencies = 100.0
         if engine.startswith('Kraken'):
             model = Kraken(verbose=False)
-            call['frequencies'] = np.arange(50.0, 151.0, 5.0)
+            frequencies = np.arange(50.0, 151.0, 5.0)
         else:
             model = RAM(verbose=False, record_duration=0.2)
         with recorded_warnings() as caught:
-            model.run(env, uacpy.Source(depths=50.0, frequencies=100.0),
+            model.run(env, uacpy.Source(depths=50.0, frequencies=frequencies),
                       uacpy.Receiver(depths=[50.0], ranges=[500.0, 1000.0]),
                       **call)
         folds = [str(w.message) for w in caught
@@ -2480,7 +2424,7 @@ def test_a_record_pinned_by_a_knob_is_not_restated_by_the_band(name):
     def notice(**knobs):
         model = cls(verbose=False, **extra, **knobs)
         return model._requested_frequencies(RunMode.TIME_SERIES, source,
-                                            None, time).notice
+                                            time).notice
     pinned = notice(n_time_samples=512)
     assert 'makes the record' not in pinned
     assert 'output_duration' not in pinned
@@ -3543,7 +3487,7 @@ def test_output_duration_pads_the_pulse_except_on_the_time_marcher():
 @pytest.mark.requires_binary
 class TestAnOutputDurationBesideABandIsRefused:
     """On an engine whose trace is the inverse FFT of H(f), a band the call
-    names — ``frequencies=``, a multi-element ``Source.frequencies``, RAM's
+    names — a multi-element ``Source.frequencies``, RAM's
     ``record_duration`` — fixes the record, 1/Δf, so ``output_duration=``
     beside it states the record twice and is refused, naming both; each
     alone runs. Bellhop's delay-and-sum and SPARC's march take
@@ -3574,28 +3518,16 @@ class TestAnOutputDurationBesideABandIsRefused:
                  if name == 'OASSP' else cls(verbose=False))
         band = np.arange(30.0, 70.5, 0.5)
         with pytest.raises(ConfigurationError,
-                           match=r'output_duration=2 s and frequencies= both '
-                                 r'set the record\. The trace is the inverse '
-                                 r'FFT of the band frequencies= fixes, whose '
-                                 r'record is 1/Δf = 2 s'):
-            self._call(model, frequencies=band, output_duration=2.0)
-        with pytest.raises(ConfigurationError,
                            match=r'output_duration=2 s and Source\.frequencies '
-                                 r'\(81 values\) both set the record') as info:
+                                 r'\(81 values\) both set the record\. .* '
+                                 r'whose record is 1/Δf = 2 s') as info:
             self._call(model, source_frequencies=band, output_duration=2.0)
         assert info.value.remediation.endswith(
             'or a single-frequency Source with output_duration= (the band is '
             'then derived from the pulse on that record).')
-        # One bin spans no Δf: the message names the band, not a record.
-        with pytest.raises(ConfigurationError,
-                           match=r'output_duration=2 s and frequencies= both '
-                                 r'set the band the trace is synthesised '
-                                 r'from: frequencies= names it, one bin '
-                                 r'here, which spans no Δf') as info:
-            self._call(model, frequencies=[100.0], output_duration=2.0)
-        assert 'both set the record' not in str(info.value)
         if name != 'OASSP':     # its run needs a rough interface besides
-            assert self._call(model, frequencies=band).time is not None
+            assert self._call(model,
+                              source_frequencies=band).time is not None
             assert self._call(model,
                               output_duration=2.0).time.output_duration == 2.0
 

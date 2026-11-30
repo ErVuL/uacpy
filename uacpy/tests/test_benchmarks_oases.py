@@ -72,8 +72,10 @@ def test_oasp_broadband_bin_matches_pekeris_modal_sum_at_the_bin_frequency():
     from uacpy.models import OASP
     src, rcv = _modal_src_rcv()
     field = _quiet(OASP(n_time_samples=512, timeout=300).run,
-                   _pekeris_env(), src, rcv, run_mode=RunMode.BROADBAND,
-                   frequencies=np.linspace(40.0, 60.0, 21))
+                   _pekeris_env(),
+                   Source(depths=src.depths,
+                          frequencies=np.linspace(40.0, 60.0, 21)),
+                   rcv, run_mode=RunMode.BROADBAND)
     f_axis = np.asarray(field.coords['frequency'], dtype=float)
     ib = int(np.argmin(np.abs(f_axis - FREQ)))
     f_bin = float(f_axis[ib])

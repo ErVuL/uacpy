@@ -173,11 +173,10 @@ from uacpy.models import Bellhop, RunMode
 | `BROADBAND` | `Field` | `H(d, r, f)` transfer function |
 | `TIME_SERIES` | `Field` | `p(d, r, t)` |
 
-Default is `COHERENT_TL`, or `BROADBAND` when `run(frequencies=[...])` has
-more than one element — the rule of every engine with a `BROADBAND` mode. It
-keys on the `frequencies=` *run kwarg*, not on the `Source`: a multi-frequency
-`Source` left on the default run mode raises `ConfigurationError`, here as in
-every model. Ask for `RunMode.BROADBAND` (or `TIME_SERIES`) explicitly.
+Default is `COHERENT_TL`, or `BROADBAND` when the `Source` lists more than one
+frequency — the rule of every engine with a `BROADBAND` mode. A multi-frequency
+`Source` on an explicit single-frequency mode raises `ConfigurationError`, here
+as in every model: the frequencies come from the `Source` alone.
 
 ### The three TL modes, side by side
 
@@ -219,6 +218,7 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 | `beam_type` | `'G'` | Cross-beam profile. `'G'` geometric hat and `'B'` geometric Gaussian, both Cartesian; `'g'` the ray-centred hat; `'S'` Bucker simple Gaussian; `'C'`/`'R'` Červený beams in Cartesian / ray-centred coordinates. `'G'` is BELLHOP's own default too (`ReadEnvironmentBell.f90:393-395`); pass `'B'` for finite caustics. The Bellhop User Guide finds `'B'` "In general ... more accurate TL plots" and keeps `'G'` the default "since people are usually most familiar with that approach"; uacpy keeps `'G'` for ducts and reciprocity (measured, `Bellhop.beam_type`). |
 | `ray_step` | `None` | Ray step (m), written to the deck as given. `None` → `env.depth / 50` (uacpy guidance: BELLHOP's own `depth/10` under-resolves a near-horizontal refracted ray), or `2 × r_box / MaxN` when that is coarser (the factor 2 is uacpy guidance): each build stores at most `MaxN` steps per ray — 100 000 on bellhopcuda / cxx (`bhc/structs.hpp:66`), 1 000 000 on the Fortran build (`bellhopMod.f90:4`) — and cuts a longer ray short, and the manual ties the step to the "range of receivers" (`doc/bellhop.htm`, STEP). Measured: 50 m of water to 150 km at 125 Hz, depth/50 (1 m) left bellhopcuda reading the 600 dB no-energy marker from 100 km on; the derived 3.6 m reads the Fortran build's 75.7 / 80.5 / 81.8 / 83.4 dB at 50 / 100 / 120 / 150 km. A pinned step whose rays run out of storage gets the engine's `BHC_WARN_ONERAY_OUTOFMEMORY` as an `IOWarning`, followed by the step that fits and `backend='fortran'`. `0` asks BELLHOP for its `depth/10` (`bellhop.f90:170-174`). |
 | `z_box`, `r_box` | `None` | Ray-trace bounding box (m); BELLHOP drops a ray once it leaves it (`bellhop.f90:571-572`). `None` → `1.2 × env.depth` and `1.2 ×` the farthest receiver range (10 km when that is 0), uacpy guidance, measured: paths that turn back from beyond the farthest receiver need room to turn (on the ASA ideal wedge at 25 Hz, receivers to 3 km, 0.57 dB median from the analytic field against 3.06 dB with the manual's "say 1%" margin). A pinned box that stops short of the seafloor or of the farthest receiver runs as given, with a `ValidityWarning` naming the paths it drops, on every mode but `RAYS`, where the box sets the extent of the trace. |
+| `carrier_frequency` | `None` | Frequency (Hz) the rays of a BROADBAND / TIME_SERIES band are traced at, once, for the whole band: the deck's frequency, which the automatic `n_beams` (`angleMod.f90:38-51`), the traced attenuation `Im(τ)` and a routed seabed's BOUNCE table read. Positive and finite. `None` → the centre of a Source band, `(min + max)/2`, or a one-frequency Source's own frequency. A single-frequency mode traces the source frequency, so a value other than it is not used there, with a `FallbackWarning`. Recorded as `run_settings.engine.fc` and `fc_origin`. |
 
 <!-- /generated -->
 
@@ -285,9 +285,12 @@ synthesis with it).
 
 **Broadband synthesis**
 
-A BROADBAND run takes its band from `run(..., frequencies=)` or a
-multi-frequency `Source`, as on every engine; a one-frequency `Source` without
-`frequencies=` expands to 128 bins over `fc·(1 ± 0.25)`. Both values are uacpy
+A BROADBAND run takes its band from a multi-frequency `Source`, as on every
+engine; a one-frequency `Source` expands to 128 bins over `fc·(1 ± 0.25)`.
+The rays are traced once, at the band's centre `fc = (min + max)/2` (a
+one-frequency Source's own frequency) unless `carrier_frequency` is set, which
+traces them at that frequency instead (`run_settings.engine.fc`, with
+`fc_origin`). The 128 bins and the ±0.25 width are uacpy
 guidance: the bins are `1/T` apart, `T` the alias-free time window (Jensen et
 al., *Computational Ocean Acoustics*, Sect. 8.2.1.2), and the Bellhop User
 Guide §9 asks for sub-bands "so that the appropriate attenuation is used in
@@ -311,7 +314,7 @@ frequency; the taps of `Arrivals.impulse_response`, which a long recording
 is played through instead, cannot rotate content below about one over their
 margin (188 Hz at 48 kHz for a lone arrival).
 
-The rays are traced once, at `fc` (`result.metadata['fc']`); the result's
+The rays are traced once, at `fc` (`result.metadata['fc']`: the band centre unless `carrier_frequency` is set); the result's
 `frequencies` stamp is the band the synthesised `p(t)` represents, derived
 from the source waveform as the IFFT engines derive their grid, and only
 labels the trace. A multi-depth `Source` traces each depth once; when the

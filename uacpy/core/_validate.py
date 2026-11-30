@@ -388,8 +388,7 @@ def require_frequency_bins(values, label: str, *, who: str) -> None:
     identical slices under one label, and every consumer that looks a
     frequency up by value gets the first. Any order is accepted: the axis
     indexes a result in the order given. The rule of a
-    :class:`~uacpy.core.source.Source`'s frequencies and of a model's
-    ``run(frequencies=...)``."""
+    :class:`~uacpy.core.source.Source`'s frequencies."""
     require_positive(values, label, hint="Hz")
     unique, counts = np.unique(np.asarray(values, dtype=float),
                                return_counts=True)

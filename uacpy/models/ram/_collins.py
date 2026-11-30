@@ -1426,8 +1426,8 @@ def fit_dz_to_mz(env: 'Environment', kind: str, dz: float,
     it (a caller with no frequency in scope) the cap cannot be evaluated
     and the auto ``dz`` is coarsened to fit. ``zmax_band_frequency`` is the
     lowest bin of a band whose automatic ``zmax`` was sized there; the
-    refusal names it as what made the domain deep, and ``frequencies=`` as
-    the setting that moves it.
+    refusal names it as what made the domain deep, and the Source's
+    frequencies as the setting that moves it.
     """
     budget = collins_mz_budget(kind, zmax)
     if budget is None or dz <= 0 or zmax <= 0:
@@ -1462,8 +1462,9 @@ def fit_dz_to_mz(env: 'Environment', kind: str, dz: float,
             domain += (f", sized for the band's lowest bin "
                        f"({float(zmax_band_frequency):.4g} Hz), where the "
                        f"absorbing layer and its pad are thickest")
-            band_remedy = ("Start the band higher with frequencies= (the "
-                           "domain is sized at its lowest bin), ")
+            band_remedy = ("Start the band higher with the Source's "
+                           "frequencies (the domain is sized at its lowest "
+                           "bin), ")
         raise ConfigurationError(
             f"RAM:rams: fitting the binary's depth arrays needs dz >= "
             f"{dz_min:.4f} m ({needed(dz)} slots needed, mz={mz}) over "

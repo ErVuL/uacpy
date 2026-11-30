@@ -456,8 +456,9 @@ class Scooter(PropagationModel):
                     f"Scooter.run(run_mode={settings.run_mode.name}): the source "
                     f"pulse implies no frequency grid (it needs at least two "
                     f"samples).",
-                    remediation="Pass frequencies= to set the grid, or a "
-                                "source_waveform of two samples or more.")
+                    remediation="Pass a Source listing the frequencies to "
+                                "set the grid, or a source_waveform of two "
+                                "samples or more.")
             self._log(f"Broadband: {len(deck_frequencies)} frequencies, "
                       f"{np.min(deck_frequencies):.1f}-"
                       f"{np.max(deck_frequencies):.1f} Hz")

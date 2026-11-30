@@ -528,6 +528,6 @@ def test_the_code_facts_cover_every_registered_engine(gen):
         'executable', 'use_tmpfs', 'verbose', 'work_dir', 'cleanup',
         'timeout', 'collapse'}
     assert list(facts.signatures['run']) == [
-        'run_mode', 'frequencies', 'source_waveform', 'sample_rate',
-        'output_duration', 't_start']
+        'run_mode', 'source_waveform', 'sample_rate', 'output_duration',
+        't_start']
     assert facts.examples and min(facts.examples) == 1

@@ -70,7 +70,6 @@
     ],
     "benign_fortran_fatals": [],
     "consumes_run_t_start": true,
-    "consumes_single_mode_frequencies": false,
     "consumes_volume_absorption": true,
     "native_multi_depth_modes": [
      "ARRIVALS",
@@ -162,7 +161,6 @@
     ],
     "benign_fortran_fatals": [],
     "consumes_run_t_start": false,
-    "consumes_single_mode_frequencies": false,
     "consumes_volume_absorption": false,
     "native_multi_depth_modes": [],
     "none_receiver_modes": [
@@ -260,7 +258,6 @@
      "No modes for given phase speed interval"
     ],
     "consumes_run_t_start": true,
-    "consumes_single_mode_frequencies": false,
     "consumes_volume_absorption": true,
     "native_multi_depth_modes": [
      "COHERENT_TL",
@@ -354,7 +351,6 @@
     ],
     "benign_fortran_fatals": [],
     "consumes_run_t_start": false,
-    "consumes_single_mode_frequencies": false,
     "consumes_volume_absorption": true,
     "native_multi_depth_modes": [],
     "none_receiver_modes": [],
@@ -436,7 +432,6 @@
     ],
     "benign_fortran_fatals": [],
     "consumes_run_t_start": true,
-    "consumes_single_mode_frequencies": true,
     "consumes_volume_absorption": true,
     "native_multi_depth_modes": [],
     "none_receiver_modes": [],
@@ -516,7 +511,6 @@
     ],
     "benign_fortran_fatals": [],
     "consumes_run_t_start": false,
-    "consumes_single_mode_frequencies": false,
     "consumes_volume_absorption": false,
     "native_multi_depth_modes": [],
     "none_receiver_modes": [
@@ -599,7 +593,6 @@
     ],
     "benign_fortran_fatals": [],
     "consumes_run_t_start": false,
-    "consumes_single_mode_frequencies": false,
     "consumes_volume_absorption": true,
     "native_multi_depth_modes": [],
     "none_receiver_modes": [],
@@ -679,7 +672,6 @@
     ],
     "benign_fortran_fatals": [],
     "consumes_run_t_start": true,
-    "consumes_single_mode_frequencies": false,
     "consumes_volume_absorption": true,
     "native_multi_depth_modes": [],
     "none_receiver_modes": [],
@@ -758,7 +750,6 @@
     ],
     "benign_fortran_fatals": [],
     "consumes_run_t_start": false,
-    "consumes_single_mode_frequencies": false,
     "consumes_volume_absorption": true,
     "native_multi_depth_modes": [],
     "none_receiver_modes": [],
@@ -841,7 +832,6 @@
     ],
     "benign_fortran_fatals": [],
     "consumes_run_t_start": true,
-    "consumes_single_mode_frequencies": false,
     "consumes_volume_absorption": true,
     "native_multi_depth_modes": [],
     "none_receiver_modes": [],
@@ -925,7 +915,6 @@
     ],
     "benign_fortran_fatals": [],
     "consumes_run_t_start": true,
-    "consumes_single_mode_frequencies": false,
     "consumes_volume_absorption": true,
     "native_multi_depth_modes": [
      "COHERENT_TL"
@@ -1003,7 +992,6 @@
     "announced_band_modes": [],
     "benign_fortran_fatals": [],
     "consumes_run_t_start": false,
-    "consumes_single_mode_frequencies": false,
     "consumes_volume_absorption": false,
     "native_multi_depth_modes": [],
     "none_receiver_modes": [],

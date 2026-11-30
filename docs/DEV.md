@@ -165,9 +165,8 @@ owns `run()`; an engine supplies declarations and stage hooks.
 
 ```python
 result = Model(...).run(env, source, receiver, run_mode=None, *,
-                        frequencies=None, source_waveform=None,
-                        sample_rate=None, output_duration=None,
-                        t_start=None)
+                        source_waveform=None, sample_rate=None,
+                        output_duration=None, t_start=None)
 ```
 
 The signature is **fixed and minimal** — no `**kwargs` anywhere, so an
@@ -228,7 +227,7 @@ code (a hook added, removed or newly overridden fails it).
 | `_repr_backend` | identity | `None`: `__repr__` names no backend for `backend=None` | Bellhop |
 | `_per_launch_knob_values` | rebuilt model (§2.3) | `{}`: no knob is derived per launch | Kraken, RAM |
 | `_default_run_mode` | 1 | the first of `spec.modes` | — |
-| `_default_run_mode_for` | 1 | `BROADBAND` for a multi-element `frequencies=` on an engine with that mode, else `_default_run_mode()` | — |
+| `_default_run_mode_for` | 1 | `BROADBAND` for a `Source` listing more than one frequency on an engine with that mode, else `_default_run_mode()` | — |
 | `_refuse_run_mode` | 1 | nothing: the generic `UnsupportedFeatureError` follows | SPARC |
 | `_normalise_env` | 1 | the environment as given | Kraken |
 | `_project_environment` | 1 | the collapse projection, one `FallbackWarning` per dropped feature (an override calls `super()`) | Bellhop, Kraken, RAM, Scooter |
@@ -417,8 +416,10 @@ REVERBERATION                          # Reverberation loss vs range (OASS)
 
 An engine declares its supported subset in `spec.modes` (§2.5) and refuses
 anything else with `UnsupportedFeatureError`. The first entry is the default
-when `run_mode=None`, except that a multi-element `frequencies=` runs
-`BROADBAND` on an engine that has it (`_default_run_mode_for`). A multi-frequency `Source` in a single-frequency mode
+when `run_mode=None`, except that a `Source` listing more than one frequency
+runs `BROADBAND` on an engine that has it (`_default_run_mode_for`). The
+`Source` is the only place a run's frequencies are given: `run()` takes no
+frequencies of its own. A multi-frequency `Source` in a single-frequency mode
 (`COHERENT_TL`, `RAYS`, `MODES`, ...) is refused; BROADBAND, TIME_SERIES or an
 OASES sweep mode takes it.
 
@@ -473,7 +474,8 @@ rough_bottom
 the first from `traits.native_multi_depth_modes`, the second from
 `traits.consumes_volume_absorption`. `EngineTraits` holds the remaining
 per-engine facts the base reads (which modes stack source depths in one
-launch, which ignore the frequency argument in TIME_SERIES, which Fortran
+launch, which synthesise TIME_SERIES without solving the run's frequency
+grid, which Fortran
 fatal messages are benign, ...); its docstring lists them.
 
 There is no `range_dependent_surface` flag: no engine consumes a

@@ -1,7 +1,7 @@
-"""run() keywords the resolved run mode cannot consume are refused
-(``frequencies=`` on a single-frequency mode) or warned about, never
-silently dropped — and OASR.run must accept the full polymorphic contract
-signature (frequencies / source_waveform / sample_rate / output_duration).
+"""run() keywords the resolved run mode cannot consume are refused or
+warned about, never silently dropped — and OASR.run must accept the full
+polymorphic contract signature (source_waveform / sample_rate /
+output_duration).
 """
 
 import inspect
@@ -24,99 +24,37 @@ def pekeris():
     return env, source, receiver
 
 
-# (model class name, single-frequency run_mode). ``run()`` refuses
-# ``frequencies=`` before the engine launches, so the run is stopped at the
-# deck-writing stage to prove the refusal comes first. The stop keeps each
-# case binary-free at run time; construction still resolves the
-# executable → requires_binary.
-_SINGLE_MODE_FREQ_CASES = [
-    pytest.param('Kraken', RunMode.COHERENT_TL, id='kraken-coherent_tl'),
-    pytest.param('Kraken', RunMode.MODES, id='kraken-modes'),
-    pytest.param('Scooter', RunMode.COHERENT_TL, id='scooter-coherent_tl'),
-    pytest.param('RAM', RunMode.COHERENT_TL, id='ram-coherent_tl'),
-    pytest.param('Bellhop', RunMode.COHERENT_TL, id='bellhop-coherent_tl'),
-    pytest.param('Bellhop', RunMode.RAYS, id='bellhop-rays'),
-    pytest.param('Bellhop', RunMode.ARRIVALS, id='bellhop-arrivals'),
-]
-
-
 @pytest.mark.requires_binary
-@pytest.mark.parametrize('cls_name,run_mode', _SINGLE_MODE_FREQ_CASES)
-def test_frequencies_on_a_single_frequency_mode_raises(cls_name, run_mode,
-                                                       pekeris, stop_at):
-    cls = getattr(models, cls_name)
-    model = cls(verbose=False)
-    stop_at(cls, 'write')
-    env, source, receiver = pekeris
-    with pytest.raises(uacpy.ConfigurationError,
-                       match=r'frequency from source\.frequencies'):
-        model.run(env, source, receiver, run_mode=run_mode,
-                  frequencies=np.array([90.0, 100.0, 110.0]))
-    # Without the keyword the same call reaches the engine body.
-    with pytest.raises(StageReached):
-        model.run(env, source, receiver, run_mode=run_mode)
-
-
-@pytest.mark.requires_binary
-@pytest.mark.parametrize('run_mode', [RunMode.BROADBAND,
-                                      RunMode.TIME_SERIES])
-def test_frequencies_on_a_broadband_mode_reaches_the_engine(run_mode,
-                                                           pekeris,
-                                                           stop_at):
-    from uacpy.models import Kraken
-    model = Kraken(verbose=False)
-    stop_at(Kraken, 'write')
-    env, source, receiver = pekeris
-    # TIME_SERIES needs its pulse to get past stage 2.
-    pulse = ({} if run_mode == RunMode.BROADBAND else
-             dict(source_waveform=np.hanning(32), sample_rate=1000.0))
-    with pytest.raises(StageReached):
-        model.run(env, source, receiver, run_mode=run_mode,
-                  frequencies=np.array([90.0, 100.0, 110.0]), **pulse)
-
-
-@pytest.mark.requires_oases
-def test_oasp_consumes_frequencies_on_coherent_tl(pekeris, stop_at):
-    """OASP's solver always runs a sweep that ``frequencies=`` pins, so its
-    single-frequency mode takes the keyword."""
-    from uacpy.models import OASP
-    model = OASP(verbose=False)
-    stop_at(OASP, 'write')
-    env, source, receiver = pekeris
-    with pytest.raises(StageReached):
-        model.run(env, source, receiver, run_mode=RunMode.COHERENT_TL,
-                  frequencies=np.array([100.0]))
-
-
-@pytest.mark.requires_binary
-def test_sparc_time_series_takes_frequencies_as_its_pulse_band(pekeris,
-                                                               stop_at):
-    """``frequencies=`` sets the band SPARC marches, so an
-    unpinned band raises no 'ignoring' warning."""
+def test_sparc_time_series_takes_a_source_band_as_its_pulse_band(pekeris,
+                                                                  stop_at):
+    """A multi-frequency Source sets the band SPARC marches, so an unpinned
+    band raises no 'ignoring' warning."""
     from uacpy.models import SPARC
     model = SPARC(verbose=False)
     stop_at(SPARC, 'project')
-    env, source, receiver = pekeris
+    env, _, receiver = pekeris
+    band = uacpy.Source(depths=50.0, frequencies=[90.0, 100.0, 110.0])
     with recorded_warnings() as caught:
         with pytest.raises(StageReached):
-            model.run(env, source, receiver, run_mode=RunMode.TIME_SERIES,
-                      frequencies=np.array([90.0, 100.0, 110.0]))
+            model.run(env, band, receiver, run_mode=RunMode.TIME_SERIES)
     assert not any('ignoring' in str(w.message) for w in caught)
 
 
 @pytest.mark.requires_binary
-def test_sparc_with_a_pinned_band_refuses_frequencies(pekeris, stop_at):
-    """``SPARC(freq_min=, freq_max=)`` pin the band, so ``frequencies=``
-    contradicts them and the run is refused before its environment is
-    projected."""
+def test_sparc_with_a_pinned_band_refuses_a_source_band(pekeris, stop_at):
+    """``SPARC(freq_min=, freq_max=)`` pin the band, so a multi-frequency
+    Source contradicts them and the run is refused by the checking stage,
+    before its settings are resolved."""
     from uacpy.core.exceptions import ConfigurationError
     from uacpy.models import SPARC
     model = SPARC(verbose=False, freq_min=50.0, freq_max=150.0)
-    stop_at(SPARC, 'project')
-    env, source, receiver = pekeris
-    with pytest.raises(ConfigurationError, match='contradict each other'):
-        model.run(env, source, receiver, run_mode=RunMode.TIME_SERIES,
-                  frequencies=np.array([90.0, 100.0, 110.0]))
+    stop_at(SPARC, 'settings')
+    env, _, receiver = pekeris
+    band = uacpy.Source(depths=50.0, frequencies=[90.0, 100.0, 110.0])
+    with pytest.raises(ConfigurationError) as excinfo:
+        model.run(env, band, receiver, run_mode=RunMode.TIME_SERIES)
+    assert excinfo.value.code == 'band.pinned_beside_source_band'
+    assert excinfo.value.parameter == 'freq_min'
 
 
 @pytest.mark.requires_binary
@@ -147,22 +85,6 @@ def test_sparc_consumes_the_waveform_kwargs(pekeris, stop_at):
                       source_waveform=np.zeros(16), sample_rate=1000.0)
     assert not any('ignoring source_waveform=' in str(w.message)
                    for w in caught)
-
-
-@pytest.mark.requires_binary
-def test_bellhop_broadband_consumes_frequencies_no_warning(pekeris,
-                                                           stop_at):
-    """BROADBAND consumes frequencies= — the consuming path must stay free
-    of the 'ignoring' warning (other UserWarnings may legitimately fire)."""
-    from uacpy.models import Bellhop
-    model = Bellhop(verbose=False)
-    stop_at(Bellhop, 'write')
-    env, source, receiver = pekeris
-    with recorded_warnings() as caught:
-        with pytest.raises(StageReached):
-            model.run(env, source, receiver, run_mode=RunMode.BROADBAND,
-                      frequencies=np.array([90.0, 100.0, 110.0]))
-    assert not any('ignoring' in str(w.message) for w in caught)
 
 
 # (model class name, stage the run stops at after the BROADBAND warn
@@ -258,8 +180,7 @@ def test_oasr_run_signature_accepts_full_contract():
     needs no binary)."""
     from uacpy.models.oases import OASR
     params = inspect.signature(OASR.run).parameters
-    for name in ('frequencies', 'source_waveform', 'sample_rate',
-                 'output_duration'):
+    for name in ('source_waveform', 'sample_rate', 'output_duration'):
         assert name in params, f'OASR.run() lacks {name}'
         assert params[name].kind is inspect.Parameter.KEYWORD_ONLY
         assert params[name].default is None
@@ -281,58 +202,20 @@ def test_oasr_refuses_waveform_kwargs_before_projecting(pekeris,
                   source_waveform=np.zeros(16), sample_rate=1000.0)
 
 
-def _hann_pulse(fs=4000.0, n=400, f0=100.0):
-    t = np.arange(n) / fs
-    return np.sin(2 * np.pi * f0 * t) * np.hanning(n), fs
-
-
-@pytest.mark.requires_binary
-def test_bellhop_time_series_drops_frequencies_with_one_warning(pekeris):
-    """Bellhop's TIME_SERIES labels its delay-and-sum trace with the grid the
-    pulse implies, so ``frequencies=`` is dropped with a warning naming why,
-    and the call resolves exactly as it does without it; without
-    ``frequencies=`` that warning is not given."""
-    from uacpy.models import Bellhop
-    env, source, receiver = pekeris
-    pulse, fs = _hann_pulse()
-    model = Bellhop(verbose=False)
-    kw = dict(run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
-              sample_rate=fs)
-
-    def said(**extra):
-        with recorded_warnings() as caught:
-            settings = model.run_settings(env, source, receiver, **kw,
-                                          **extra)
-        return settings, [str(w.message) for w in caught
-                          if 'frequencies= is ignored' in str(w.message)]
-
-    given, warned = said(frequencies=[50.0, 150.0])
-    plain, quiet = said()
-    assert warned == [
-        "Bellhop.run(run_mode=TIME_SERIES) synthesises p(t) by delay-and-sum "
-        "from a single arrivals run at fc; the supplied frequencies= is "
-        "ignored. Use run_mode=BROADBAND for an explicit H(f) grid."]
-    assert quiet == []
-    np.testing.assert_array_equal(given.frequencies, plain.frequencies)
-    assert given.engine.pulse_samples == plain.engine.pulse_samples == 400
-
-
 @pytest.mark.requires_binary
 def test_bellhop_broadband_records_where_its_band_came_from(pekeris):
-    """The origin of a BROADBAND grid is read off the call itself: the
-    ``frequencies=`` it passed, a Source listing a band, or the carrier
-    expanded by the band knobs."""
+    """The origin of a BROADBAND grid is read off the call itself: a Source
+    listing a band, or the carrier expanded by the band knobs."""
     from uacpy.models import Bellhop
     env, source, receiver = pekeris
     model = Bellhop(verbose=False)
 
-    def origin(src, **kw):
+    def origin(src):
         return model.run_settings(env, src, receiver,
-                                  run_mode=RunMode.BROADBAND,
-                                  **kw).engine.band_origin
+                                  run_mode=RunMode.BROADBAND
+                                  ).engine.band_origin
 
     band = uacpy.Source(depths=50.0, frequencies=[90.0, 110.0])
-    assert origin(source, frequencies=[90.0, 100.0, 110.0]) == 'frequencies='
     assert origin(band) == 'Source.frequencies'
     assert origin(source) == "128 bins over fc*(1 +/- 0.5/2)"
 

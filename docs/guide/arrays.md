@@ -367,10 +367,10 @@ from it:
 ```python
 elements = uacpy.Receiver(depths=np.arange(40.0, 48.0, 0.5), ranges=3000.0)
 grid = elements.with_gradient_stencil(depth_spacing=0.02, range_spacing=0.02)
-model = Kraken(n_mesh=n_mesh)   # the count the derivative's warning names for f
-H = model.run(env, source, grid, RunMode.BROADBAND, frequencies=f)
-env_run = model.projected_environment(env, source, grid, RunMode.BROADBAND,
-                                      frequencies=f)
+model = Kraken(n_mesh=n_mesh)   # the count the derivative's warning names
+source = uacpy.Source(depths=20.0, frequencies=f)      # the band f, in Hz
+H = model.run(env, source, grid, RunMode.BROADBAND)
+env_run = model.projected_environment(env, source, grid, RunMode.BROADBAND)
 vs = H.particle_velocity(env_run, receiver=elements)  # p, v_r, v_z per element
 traces = vs.synthesize_time_series(source_waveform=w, sample_rate=fs)
 xyz = traces.to_sensor_axes(bearing_deg=35.0)          # each element's x, y, z

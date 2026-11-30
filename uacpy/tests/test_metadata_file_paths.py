@@ -535,8 +535,9 @@ def test_run_facts_are_read_from_the_record_not_metadata(case, tmp_path):
         assert 'fc' in result.metadata
     elif case == 'Kraken BROADBAND':
         result = Kraken(work_dir=tmp_path, verbose=False).run(
-            env, src, rcv, run_mode=uacpy.RunMode.BROADBAND,
-            frequencies=np.arange(90.0, 110.5, 1.0))
+            env, uacpy.Source(depths=36.0,
+                              frequencies=np.arange(90.0, 110.5, 1.0)),
+            rcv, run_mode=uacpy.RunMode.BROADBAND)
         assert result.run_settings.engine.route == 'band'
         assert result.n_frequencies == 21
     else:

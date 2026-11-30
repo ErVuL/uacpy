@@ -124,15 +124,14 @@ class TestOASPOptionGuard:
     @staticmethod
     def _run(options):
         env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
-        src = uacpy.Source(depths=20.0, frequencies=100.0)
-        rcv = uacpy.Receiver(depths=np.array([50.0]), ranges=np.array([1000.0]))
-        # Pass explicit frequencies= so the option guard (which raises before
+        # A multi-frequency Source, so the option guard (which raises before
         # any solver runs) isn't preceded by the auto-derived-frequencies
         # warning — keeps this guard test free of incidental warnings.
+        src = uacpy.Source(depths=20.0, frequencies=np.array([40.0, 60.0]))
+        rcv = uacpy.Receiver(depths=np.array([50.0]), ranges=np.array([1000.0]))
         OASP(options=options).run(
             env, src, rcv, run_mode=RunMode.TIME_SERIES,
             source_waveform=np.hanning(64), sample_rate=2000.0,
-            frequencies=np.array([40.0, 60.0]),
         )
 
     @pytest.mark.parametrize("options", ['O', 'N J O', 'NJO'])
@@ -289,19 +288,18 @@ class TestOASPNearestBinSubstitution:
         with pytest.warns(UserWarning, match='nearest bin, 99.97558 Hz'):
             _warn_if_trf_grid_replaced_request(100.0, 99.97558)
 
-    def test_a_replaced_band_is_named_without_blaming_frequencies(self):
+    def test_a_replaced_band_is_named_as_the_runs_band(self):
         """The band OASP replaces with its ladder may be the grid the
-        TIME_SERIES pulse implies, so the notice names the run's band, not
-        a frequencies= the call may not have passed."""
+        TIME_SERIES pulse implies, so the notice names the run's band and
+        both places it can come from."""
         from uacpy.models.oases.oasp import _warn_if_trf_grid_replaced_request
         with pytest.warns(UserWarning) as caught:
             _warn_if_trf_grid_replaced_request(np.linspace(60.0, 140.0, 9),
                                                np.linspace(59.0, 141.0, 149))
         text = str(caught[0].message)
-        assert text.startswith("OASP: the run's band (frequencies=, the "
-                               "Source's frequencies or the grid the "
-                               "TIME_SERIES pulse implies) asks for 9 bin(s)")
-        assert 'frequencies= asked' not in text
+        assert text.startswith("OASP: the run's band (the Source's "
+                               "frequencies or the grid the TIME_SERIES "
+                               "pulse implies) asks for 9 bin(s)")
 
     def test_a_time_series_ladder_notice_speaks_of_the_trace(self):
         """A TIME_SERIES run returns its trace on a time axis: the notice
@@ -343,18 +341,18 @@ class TestOASPNearestBinSubstitution:
         model = OASSP(verbose=False, correlation_length=10.0,
                       rms_roughness=0.5, mean_field=mean)
         t = np.arange(40) / 400.0
-        broadband = (RunMode.BROADBAND, dict(frequencies=[90.0, 100.0,
-                                                          110.0]))
-        time_series = (RunMode.TIME_SERIES, dict(
+        broadband = (RunMode.BROADBAND, [90.0, 100.0, 110.0], {})
+        time_series = (RunMode.TIME_SERIES, 100.0, dict(
             source_waveform=np.hanning(40) * np.sin(2 * np.pi * 100.0 * t),
             sample_rate=400.0, output_duration=0.1))
         # BROADBAND, TIME_SERIES, BROADBAND: each run's notice follows its
         # own mode, so nothing a TIME_SERIES run sets outlives it — on the
         # owner, on its producer, or on a supplied producer.
         said = []
-        for mode, call in (broadband, time_series, broadband):
+        for mode, frequencies, call in (broadband, time_series, broadband):
             with recorded_warnings() as caught:
-                model.run(env, uacpy.Source(depths=50.0, frequencies=100.0),
+                model.run(env,
+                          uacpy.Source(depths=50.0, frequencies=frequencies),
                           receiver, run_mode=mode, **call)
             (text,) = [str(w.message) for w in caught
                        if "the .trf returns OASP's own FFT ladder"
@@ -877,8 +875,9 @@ class TestTheOaspDeckIsWrittenFromTheResolvedSettings:
     for bit, so the stamp adds no note."""
 
     @staticmethod
-    def _carriers():
-        return (make_pekeris(), uacpy.Source(depths=50.0, frequencies=100.0),
+    def _carriers(frequencies=100.0):
+        return (make_pekeris(),
+                uacpy.Source(depths=50.0, frequencies=frequencies),
                 uacpy.Receiver(depths=[20.0, 50.0],
                                ranges=[200.0, 600.0, 1000.0]))
 
@@ -895,21 +894,20 @@ class TestTheOaspDeckIsWrittenFromTheResolvedSettings:
             float(f"{engine.time_step:.12g}"))
         assert f"{engine.c_low!r} {engine.c_high!r}" in deck
 
-    @pytest.mark.parametrize('kw', [
-        dict(run_mode=RunMode.BROADBAND),
-        dict(run_mode=RunMode.BROADBAND,
-             frequencies=np.linspace(30.5, 71.25, 9)),
-        dict(),
+    @pytest.mark.parametrize('kw, frequencies', [
+        (dict(run_mode=RunMode.BROADBAND), 100.0),
+        (dict(run_mode=RunMode.BROADBAND), np.linspace(30.5, 71.25, 9)),
+        (dict(), 100.0),
         # The pinned n_time_samples fixes the record: output_duration=
         # beside it is refused, naming both.
-        dict(run_mode=RunMode.TIME_SERIES,
-             source_waveform=np.hanning(40) * np.sin(
-                 2 * np.pi * 100.0 * np.arange(40) / 400.0),
-             sample_rate=400.0),
+        (dict(run_mode=RunMode.TIME_SERIES,
+              source_waveform=np.hanning(40) * np.sin(
+                  2 * np.pi * 100.0 * np.arange(40) / 400.0),
+              sample_rate=400.0), 100.0),
     ], ids=['default-sweep', 'band', 'coherent-tl', 'time-series'])
-    def test_the_settings_frequencies_are_the_trf_axis(self, kw):
+    def test_the_settings_frequencies_are_the_trf_axis(self, kw, frequencies):
         model = OASP(verbose=False, n_time_samples=64)
-        carriers = self._carriers()
+        carriers = self._carriers(frequencies)
         want = _quiet_run(model.run_settings, *carriers, **kw)
         result = _quiet_run(model.run, *carriers, **kw)
         np.testing.assert_array_equal(np.atleast_1d(result.frequencies),

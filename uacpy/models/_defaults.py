@@ -12,10 +12,10 @@ DEFAULT_C_MIN = 1400.0
 
 # Broadband-mode auto-generated frequency grid: when the user runs a
 # broadband-capable wrapper (Bellhop, Scooter, Kraken, RAM) on one source
-# frequency without an explicit ``frequencies=`` override, the wrapper picks
+# frequency, the wrapper picks
 # ``N`` bins linearly spaced over ``[fc·(1 - BW/2), fc·(1 + BW/2)]``
 # where ``fc = source.frequencies[0]`` (BW below 2, so the band stays
-# above 0 Hz); any other band is the run's ``frequencies=``. OASP keeps its
+# above 0 Hz); any other band is a Source listing it. OASP keeps its
 # own frequency ladder instead, 0 .. 2.5·fc
 # (``io.oases_writer.OASP_FREQ_MAX_PER_CENTER``).
 # Default BW=0.5, uacpy guidance: the Bellhop User Guide §9 recommends

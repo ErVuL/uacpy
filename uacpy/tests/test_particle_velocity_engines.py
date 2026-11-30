@@ -124,19 +124,21 @@ def _dense_range_grid(frequency):
 
 def _run(model, frequency, grid, run_mode=RunMode.COHERENT_TL):
     """``(field, environment the engine ran on)`` of one run on ``grid``;
-    the engine's own notices are not what these tests read."""
-    kwargs = ({'frequencies': np.array([frequency])}
-              if run_mode is RunMode.BROADBAND else {})
-    source = _source(frequency)
+    the engine's own notices are not what these tests read. A BROADBAND
+    run is of a band centred on ``frequency``, and its field is the bin
+    there."""
+    broadband = run_mode is RunMode.BROADBAND
+    source = (Source(depths=[SOURCE_DEPTH],
+                     frequencies=[frequency - 1.0, frequency, frequency + 1.0])
+              if broadband else _source(frequency))
     try:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            field = model.run(ENV, source, grid, run_mode, **kwargs)
-            env = model.projected_environment(ENV, source, grid, run_mode,
-                                              **kwargs)
+            field = model.run(ENV, source, grid, run_mode)
+            env = model.projected_environment(ENV, source, grid, run_mode)
     except ExecutableNotFoundError as error:
         pytest.skip(str(error))
-    return field, env
+    return (field.at(frequency=frequency) if broadband else field), env
 
 
 def _derive(field, env, frequency):
@@ -322,24 +324,23 @@ def test_a_band_names_the_n_mesh_to_pass_and_passing_it_silences_the_check(
         engine):
     # The docs' recipe: 150-250 Hz with a lambda/50 stencil at 250 Hz,
     # 0.12 m, on the default mesh, sized at the deck's frequency line
-    # (200 Hz, the source's). The stencil is finer than lambda/50 at the
-    # lower bins, where the default mesh warns (0.75 dB at 150 Hz). The
-    # count named is the one to pass at that line, not the 250 Hz count
+    # (150 Hz, source.frequencies[0]). The stencil is finer than lambda/50
+    # at the lower bins, where the default mesh warns (0.75 dB at 150 Hz).
+    # The count named is the one to pass at that line, not the 250 Hz count
     # (937) to be scaled by hand.
     band = np.linspace(150.0, 250.0, 101)
     sensors = Receiver(depths=[40.0, 50.0, 60.0], ranges=[3000.0])
     grid = sensors.with_gradient_stencil(depth_spacing=0.12,
                                          range_spacing=0.12)
-    source = Source(depths=25.0, frequencies=200.0)
+    source = Source(depths=25.0, frequencies=band)
 
     def derive(model):
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter('ignore')
-                field = model.run(ENV, source, grid, RunMode.BROADBAND,
-                                  frequencies=band)
+                field = model.run(ENV, source, grid, RunMode.BROADBAND)
                 env = model.projected_environment(
-                    ENV, source, grid, RunMode.BROADBAND, frequencies=band)
+                    ENV, source, grid, RunMode.BROADBAND)
         except ExecutableNotFoundError as error:
             pytest.skip(str(error))
         with recorded_warnings() as record:
@@ -350,7 +351,7 @@ def test_a_band_names_the_n_mesh_to_pass_and_passing_it_silences_the_check(
     message, = derive(engine(verbose=False))
     assert 'at 150 Hz' in message
     count = int(re.search(r'needs n_mesh=(\d+)', message).group(1))
-    assert count == 750
+    assert count == 563
     assert derive(engine(verbose=False, n_mesh=count)) == []
 
 

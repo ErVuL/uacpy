@@ -669,11 +669,11 @@ class TestOASESWaterAttenuation:
                                       attenuation=0.5))
         with recorded_warnings() as caught:
             OASP(verbose=False).run(
-                env, Source(depths=50.0, frequencies=350.0),
+                env, Source(depths=50.0,
+                            frequencies=np.arange(100.0, 601.0, 50.0)),
                 Receiver(depths=np.array([50.0]),
                          ranges=np.array([10000.0])),
-                run_mode=RunMode.BROADBAND,
-                frequencies=np.arange(100.0, 601.0, 50.0))
+                run_mode=RunMode.BROADBAND)
         fired = any('one water AC per layer' in str(w.message)
                     for w in caught)
         assert fired is warns
@@ -717,9 +717,9 @@ class TestOASESWaterAttenuation:
                         run_mode=RunMode.COVARIANCE)
                 else:
                     OASP(verbose=False).run(
-                        env, Source(depths=50.0, frequencies=350.0),
-                        receiver, run_mode=RunMode.BROADBAND,
-                        frequencies=np.arange(100.0, 601.0, 50.0))
+                        env, Source(depths=50.0, frequencies=np.arange(
+                            100.0, 601.0, 50.0)),
+                        receiver, run_mode=RunMode.BROADBAND)
         band = ((100.0, 600.0) if model == 'OASN'
                 else (seen['freq_min'], seen['freq_max']))
         anchor = water_ac_anchor_frequency(env, *band)
@@ -759,8 +759,8 @@ class TestOASESFrequencySweep:
         with pytest.raises(ConfigurationError) as exc:
             oases_frequency_sweep(freqs, 'OASR')
         assert exc.value.code == 'frequencies.not_equispaced'
-        # The remedy names an argument run() accepts: run() takes
-        # frequencies= only, so freq_min/n_frequencies advice cannot be
+        # The remedy names what a call can change: the band is the
+        # Source's frequencies, so freq_min/n_frequencies advice cannot be
         # followed.
         assert 'np.linspace(10, 100, 4)' in exc.value.remediation
         assert 'n_frequencies' not in exc.value.remediation
@@ -769,20 +769,20 @@ class TestOASESFrequencySweep:
         env = Environment(bathymetry=100.0, ssp=1500.0)
         with pytest.raises(
                 ConfigurationError,
-                match='frequencies= vector is not equispaced') as excinfo:
+                match='vector is not equispaced') as excinfo:
             OASP(verbose=False).run_settings(
-                env, Source(depths=50.0, frequencies=50.0),
+                env, Source(depths=50.0, frequencies=[10.0, 15.0, 30.0, 100.0]),
                 Receiver(depths=[50.0], ranges=[1000.0]),
-                RunMode.BROADBAND, frequencies=[10.0, 15.0, 30.0, 100.0])
+                RunMode.BROADBAND)
         assert excinfo.value.code == 'frequencies.not_equispaced'
 
     def test_oasp_runs_an_equispaced_request_without_a_notice(self):
         env = Environment(bathymetry=100.0, ssp=1500.0)
         with recorded_warnings() as caught:
             settings = OASP(verbose=False).run_settings(
-                env, Source(depths=50.0, frequencies=50.0),
+                env, Source(depths=50.0, frequencies=np.linspace(10.0, 100.0, 4)),
                 Receiver(depths=[50.0], ranges=[1000.0]),
-                RunMode.BROADBAND, frequencies=np.linspace(10.0, 100.0, 4))
+                RunMode.BROADBAND)
         assert not [w for w in caught if 'equispaced' in str(w.message)]
         assert settings.engine.freq_min == 10.0
 

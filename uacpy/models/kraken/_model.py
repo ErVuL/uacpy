@@ -241,7 +241,7 @@ class Kraken(PropagationModel):
       and is rejected.
 
     Note that ``run()`` defaults to a field mode (``COHERENT_TL``, or
-    ``BROADBAND`` when a multi-frequency ``frequencies=`` is given) — use
+    ``BROADBAND`` for a Source listing several frequencies) — use
     ``compute_modes(...)`` (or ``run(run_mode=RunMode.MODES)``) for modes.
 
     Supports range-independent and range-dependent environments via
@@ -1361,12 +1361,13 @@ class Kraken(PropagationModel):
                     f"Kraken.run(run_mode={mode.name}): the source pulse "
                     f"implies no frequency grid (it needs at least two "
                     f"samples).",
-                    remediation="Pass frequencies= to set the grid, or a "
-                                "source_waveform of two samples or more.")
+                    remediation="Pass a Source listing the frequencies to "
+                                "set the grid, or a source_waveform of two "
+                                "samples or more.")
             frequencies = np.asarray(frequencies, dtype=float)
             self._log(f"Broadband: {len(frequencies)} frequencies, "
                       f"{frequencies[0]:.1f}-{frequencies[-1]:.1f} Hz")
-            if frequencies.size > 1 and env.is_range_dependent:
+            if env.is_range_dependent:
                 # The multi-profile deck carries one frequency, but KRAKEN
                 # solves modes at one frequency whatever the environment,
                 # so the band is a launch per bin rather than a refusal.
@@ -1378,7 +1379,7 @@ class Kraken(PropagationModel):
                         rcv, marched_frequencies=None, run_mode=RunMode.COHERENT_TL,
                         backend=backend, notices=notices)
                     for f_i in frequencies]
-            elif frequencies.size > 1:
+            else:
                 route = 'band'
                 # The band's deck, resolved once over the whole band and
                 # cut into the blocks field.exe reads whole: each block's
@@ -1395,19 +1396,6 @@ class Kraken(PropagationModel):
                                          marched_frequencies=block),
                      *origins)
                     for block in blocks]
-            else:
-                # A single bin cannot use the native deck: both
-                # ``write_header`` and ``write_kraken_env_file`` only emit
-                # ``'B'`` for a vector, and AT's ``ReadfreqVec`` is not
-                # exercised at ``NFreq=1``. It is solved narrowband at the
-                # requested frequency and lifted onto a length-1 frequency
-                # axis, so the BROADBAND contract holds for every grid size.
-                route = 'band_bin'
-                resolved = [self._resolve_field_launch(
-                    env, dataclasses.replace(
-                        source, frequencies=np.array([float(frequencies[0])])),
-                    rcv, marched_frequencies=None, run_mode=RunMode.COHERENT_TL,
-                    backend=backend, notices=notices)]
         else:
             route = 'field'
             resolved = [self._resolve_field_launch(
@@ -1993,7 +1981,7 @@ class Kraken(PropagationModel):
         _ROUTE_STEPS[inputs.settings.engine.route].launch(self, inputs, deck)
 
     def _launch_or_refuse(self, inputs, deck: Path) -> None:
-        """Route step (modes, field, band_bin): the launch as stage 3
+        """Route step (modes, field): the launch as stage 3
         resolved it, refused when its modes solve kept no mode
         (:meth:`_run_launch`, :meth:`_unsummed_refusal`)."""
         outcome = self._run_launch(inputs, launch_of(inputs), deck)
@@ -2230,12 +2218,6 @@ class Kraken(PropagationModel):
             return {'unsummed': outcome}
         return self._read_field(inputs, deck)
 
-    def _read_one_bin(self, inputs, deck: Path):
-        """Route step (band_bin): a band of one bin, the ``.shd`` as
-        :func:`~uacpy.io.oalib_reader.read_shd_bin` reads it."""
-        return read_shd(inputs.work_dir / f'{deck.stem}.shd',
-                        launch_of(inputs), one_bin=True)
-
     def _read_band_deck(self, inputs, deck: Path):
         """Route step (band): the ``.shd`` of the deck the band's launch ran
         through (:meth:`_launch_band_deck`, which holds its launch) as
@@ -2420,15 +2402,6 @@ class Kraken(PropagationModel):
             f"this run; solving such a frequency on its own is the caller's "
             f"choice.",
             NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
-
-    def _band_bin_result(self, inputs, deck, raw):
-        """Route step (band_bin): a band of one bin."""
-        engine = inputs.settings.engine
-        tf = self._band_field(
-            inputs, engine.launches[0], raw[0],
-            self._modes_exe(engine.backend),
-            np.asarray(inputs.settings.frequencies, dtype=float))
-        return self._finish_band(inputs, tf)
 
     def _band_by_frequency_result(self, inputs, deck, raw):
         """Route step (band_by_frequency): the band stacked from one
@@ -2645,8 +2618,6 @@ _ROUTE_STEPS = MappingProxyType({
                          Kraken._field_result),
     'band': _RouteSteps(Kraken._launch_band_deck, Kraken._read_band_deck,
                         Kraken._band_deck_result),
-    'band_bin': _RouteSteps(Kraken._launch_or_refuse, Kraken._read_one_bin,
-                            Kraken._band_bin_result),
     'band_by_frequency': _RouteSteps(Kraken._launch_band_bin,
                                      Kraken._read_band_bin,
                                      Kraken._band_by_frequency_result),

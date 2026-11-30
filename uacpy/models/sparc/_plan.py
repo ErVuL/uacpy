@@ -141,7 +141,8 @@ _LOOPED_TIME_SERIES_MODES = {
 
 def check_knobs(*, c_low, c_high, output_mode, pulse_type, march_start,
                 freq_min, freq_max, courant_factor, max_launches, n_mesh,
-                rmax_factor, window_sound_speed, consistent_mass=None,
+                rmax_factor, window_sound_speed, carrier_frequency=None,
+                consistent_mass=None,
                 implicitness=None, convection_velocity=None) -> None:
     """Refuse a constructor knob no run could use: a pinned phase-speed
     bound that is not a positive finite speed or two with
@@ -155,7 +156,7 @@ def check_knobs(*, c_low, c_high, output_mode, pulse_type, march_start,
     a pinned ``n_mesh`` count (one, or one per medium) that is not a whole
     number of at least 0, an
     ``rmax_factor`` below 1, and a non-positive or non-finite
-    ``window_sound_speed``.
+    ``window_sound_speed`` or ``carrier_frequency``.
 
     Run at construction and again by every run (the attributes can be
     reassigned in between).
@@ -206,6 +207,8 @@ def check_knobs(*, c_low, c_high, output_mode, pulse_type, march_start,
             f"range exceeds RMax'). Use rmax_factor >= 1, or leave it "
             f"unset for an RMax that also clears the range alias.")
     positive_finite('SPARC: window_sound_speed (m/s)', window_sound_speed,
+                    optional=True)
+    positive_finite('SPARC: carrier_frequency (Hz)', carrier_frequency,
                     optional=True)
     if output_mode not in ('R', 'D', 'S'):
         raise ConfigurationError(

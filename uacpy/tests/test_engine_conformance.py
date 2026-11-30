@@ -236,8 +236,8 @@ class _Declared:
     def _default_run_mode(self):
         return self._cls._default_run_mode(self)
 
-    def _default_run_mode_for(self, frequencies):
-        return self._cls._default_run_mode_for(self, frequencies)
+    def _default_run_mode_for(self, source):
+        return self._cls._default_run_mode_for(self, source)
 
     def _run_keywords_never_consumed(self):
         return self._cls._run_keywords_never_consumed(self)
@@ -245,7 +245,7 @@ class _Declared:
 
 def _default_mode_runs_a_field(model):
     """Whether ``run(run_mode=None)`` on ``model`` runs a field mode."""
-    return model._default_run_mode_for(None) in model._FIELD_MODES
+    return model._default_run_mode() in model._FIELD_MODES
 
 
 #: The engines with a TIME_SERIES mode.
@@ -260,7 +260,7 @@ _FIELD_DEFAULT_KEYS = [key for key in _KEYS
 def _declares_a_field_default(key):
     """Whether the default mode of engine ``key`` declares a ``Field``."""
     declared = _Declared(key)
-    mode = declared._default_run_mode_for(None)
+    mode = declared._default_run_mode()
     return declared._cls.outputs[mode].result_type == 'Field'
 
 
@@ -412,15 +412,19 @@ def test_a_known_knob_is_in_the_class_signature(cls_name, knob):
 
 
 @pytest.mark.parametrize('key', _KEYS)
-def test_a_frequency_vector_runs_broadband_on_every_engine_that_has_it(key):
-    """``run(frequencies=[...])`` with ``run_mode`` unset: one rule for
-    every engine, BROADBAND where the engine has it, else its default."""
+def test_a_multi_frequency_source_runs_broadband_on_every_engine_that_has_it(
+        key):
+    """A ``Source`` listing more than one frequency with ``run_mode``
+    unset: one rule for every engine, BROADBAND where the engine has it,
+    else its default."""
     declared = _Declared(key)
     expected = (RunMode.BROADBAND
                 if RunMode.BROADBAND in declared.supported_modes
                 else declared._default_run_mode())
-    assert declared._default_run_mode_for([90.0, 110.0]) is expected
-    assert (declared._default_run_mode_for([100.0])
+    band = uacpy.Source(depths=50.0, frequencies=[90.0, 110.0])
+    tone = uacpy.Source(depths=50.0, frequencies=100.0)
+    assert declared._default_run_mode_for(band) is expected
+    assert (declared._default_run_mode_for(tone)
             is declared._default_run_mode())
 
 
@@ -429,7 +433,7 @@ def test_run_settings_resolves_every_declared_mode_to_itself(key):
     model = _engine(key)
     env, src, rcv = _carriers(key)
     default = model.run_settings(env, src, rcv)
-    assert default.run_mode is model._default_run_mode_for(None)
+    assert default.run_mode is model._default_run_mode()
     for mode in model.supported_modes:
         kw = {}
         if mode == RunMode.TIME_SERIES:
@@ -476,7 +480,6 @@ _ILLEGAL_CALLS = (
     'env is not an Environment',
     'non-finite t_start',
     'unsupported mode',
-    'frequencies= on a single-frequency mode',
     'multi-frequency Source on a single-frequency mode',
     'a keyword no mode reads',
 )
@@ -497,10 +500,6 @@ def _illegal_call(key, model, label):
         return (unsupported[0], {}, (env, src, rcv)) if unsupported else None
     single = [m for m in model.supported_modes
               if m in model.spec.traits.single_frequency_modes]
-    if label == 'frequencies= on a single-frequency mode':
-        if not single or model.spec.traits.consumes_single_mode_frequencies:
-            return None
-        return single[0], dict(frequencies=[90.0, 110.0]), (env, src, rcv)
     if label == 'multi-frequency Source on a single-frequency mode':
         if not single:
             return None
@@ -841,7 +840,7 @@ def _run(key, mode=None):
     """The registered engine's run of ``mode`` (its default when ``None``)
     on :func:`_carriers`, with the keywords the mode needs."""
     model = _engine(key)
-    mode = mode or model._default_run_mode_for(None)
+    mode = mode or model._default_run_mode()
     if (key, mode) not in _RUNS:
         env, src, rcv = _carriers(key)
         with warnings.catch_warnings():
@@ -987,7 +986,7 @@ def test_a_two_depth_source_returns_one_field_over_the_single_depth_runs(key):
     superposes to their weighted sum."""
     from uacpy.core.results import Field
     model = _engine(key)
-    mode = model._default_run_mode_for(None)
+    mode = model._default_run_mode()
     env, _, rcv = _carriers(key)
     depths, weights = [30.0, 70.0], [1.0, -1.0]
     with warnings.catch_warnings():
@@ -1019,7 +1018,7 @@ def test_a_single_depth_weight_scales_the_unit_run(key):
     field and records the depth and weight; a dB field has lost the phase a
     weight multiplies, so it is refused."""
     model = _engine(key)
-    mode = model._default_run_mode_for(None)
+    mode = model._default_run_mode()
     unit = _run(key)
     env, _, rcv = _carriers(key)
     w = -0.5 + 0.25j if unit.is_complex else -2.0
@@ -1051,7 +1050,7 @@ def _mask_run(key):
         model = _engine(key)
         env, src, _ = _carriers(key)
         rcv = uacpy.Receiver(depths=_MASK_DEPTHS, ranges=_MASK_RANGES)
-        mode = model._default_run_mode_for(None)
+        mode = model._default_run_mode()
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
             field = model.run(env, src, rcv, mode, **_mode_kwargs(mode, model))
@@ -1104,8 +1103,8 @@ def test_the_declared_engine_answers_what_the_built_engine_answers(key):
     assert declared.supported_modes == model.supported_modes
     assert declared._traits == model._traits
     assert declared._FIELD_MODES == model._FIELD_MODES
-    assert (declared._default_run_mode_for(None)
-            == model._default_run_mode_for(None))
+    assert (declared._default_run_mode()
+            == model._default_run_mode())
     assert (declared._run_keywords_never_consumed()
             == model._run_keywords_never_consumed())
     assert (key in _TIME_SERIES_KEYS) == (
@@ -1134,7 +1133,7 @@ def test_an_unpinned_run_leaves_no_directory_behind(key, tmp_path):
     model = _engine(key)
     assert model.work_dir is None
     env, src, rcv = _carriers(key)
-    mode = model._default_run_mode_for(None)
+    mode = model._default_run_mode()
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         model.run(env, src, rcv, mode, **_mode_kwargs(mode, model))
@@ -1146,7 +1145,7 @@ def test_a_pinned_run_that_keeps_its_files_leaves_the_deck(key, tmp_path):
     work = tmp_path / 'wd'
     model = _engine(key, work_dir=work, cleanup=False)
     env, src, rcv = _carriers(key)
-    mode = model._default_run_mode_for(None)
+    mode = model._default_run_mode()
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         model.run(env, src, rcv, mode, **_mode_kwargs(mode, model))
@@ -1252,7 +1251,7 @@ def test_run_parallel_returns_what_a_direct_run_returns(key):
     from uacpy.parallel import Job, run_parallel
     model = _engine(key)
     env, src, rcv = _carriers(key)
-    mode = model._default_run_mode_for(None)
+    mode = model._default_run_mode()
     direct = _run(key)
     batch = run_parallel([Job(model, env, src, rcv, run_mode=mode,
                               run_kwargs=_mode_kwargs(mode, model))], n_workers=1)
@@ -1602,7 +1601,7 @@ class TestAPerLaunchValueIsCheckedAgainstTheRecord:
             bottom=BoundaryProperties(acoustic_type='half-space',
                                       sound_speed=1550.0, density=1.8,
                                       attenuation=0.3))
-        return (env, Source(depths=30.0, frequencies=60.0),
+        return (env, Source(depths=30.0, frequencies=[50.0, 60.0, 70.0]),
                 Receiver(depths=[30.0], ranges=[1000.0, 3000.0]))
 
     def _record(self):
@@ -1610,8 +1609,7 @@ class TestAPerLaunchValueIsCheckedAgainstTheRecord:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             return Kraken(n_segments=3, verbose=False).run_settings(
-                *self._carriers(), run_mode=RunMode.BROADBAND,
-                frequencies=[50.0, 60.0, 70.0])
+                *self._carriers(), run_mode=RunMode.BROADBAND)
 
     def test_the_varying_values_are_kept_not_pinned(self):
         from uacpy.models import Kraken
@@ -1630,8 +1628,7 @@ class TestAPerLaunchValueIsCheckedAgainstTheRecord:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             warnings.simplefilter('error', ProvenanceWarning)
-            model.run_settings(*self._carriers(), run_mode=RunMode.BROADBAND,
-                               frequencies=[50.0, 60.0, 70.0])
+            model.run_settings(*self._carriers(), run_mode=RunMode.BROADBAND)
 
     def test_a_changed_rule_warns_naming_the_value(self, monkeypatch):
         from uacpy.core.exceptions import ProvenanceWarning
@@ -1646,8 +1643,7 @@ class TestAPerLaunchValueIsCheckedAgainstTheRecord:
         monkeypatch.setattr(_window, 'profile_c_high', drifted)
         with pytest.warns(ProvenanceWarning,
                           match=r'recorded c_high .* re-derived as'):
-            model.run_settings(*self._carriers(), run_mode=RunMode.BROADBAND,
-                               frequencies=[50.0, 60.0, 70.0])
+            model.run_settings(*self._carriers(), run_mode=RunMode.BROADBAND)
 
     def test_validate_inputs_leaves_the_comparison_to_the_run(
             self, monkeypatch):
@@ -1664,8 +1660,7 @@ class TestAPerLaunchValueIsCheckedAgainstTheRecord:
             c_high, origin = real(*args, **kwargs)
             return c_high + 1.0, origin
         monkeypatch.setattr(_window, 'profile_c_high', drifted)
-        call = dict(run_mode=RunMode.BROADBAND,
-                    frequencies=[50.0, 60.0, 70.0])
+        call = dict(run_mode=RunMode.BROADBAND)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             warnings.simplefilter('error', ProvenanceWarning)

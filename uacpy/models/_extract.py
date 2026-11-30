@@ -434,7 +434,7 @@ def warn_if_circular_record_rings(model_name: str, result, *,
     remedy then names that knob, since
     ``output_duration=`` does not change such a record. ``band_sets_record``
     (no ``output_duration`` asked for or estimated: the record is ``1/Δf``
-    of the band the call named — ``frequencies=``, the Source's
+    of the band the call named — the Source's
     frequencies — or of the pulse's own grid) names a finer frequency step
     alone, the remedy valid there: ``output_duration=`` beside a named band
     is refused (:func:`~uacpy.models._band.refuse_a_record_stated_twice`)."""
@@ -478,8 +478,8 @@ def warn_if_circular_record_rings(model_name: str, result, *,
         length = ("output_duration=, at least "
                   f"{longest:.2f}s for the range span" if longest is not None
                   else "a longer output_duration=")
-    remedy = (f"Lengthen the record ({length}; or a frequencies= grid with "
-              f"a finer step: the record is 1/Δf) or place it with "
+    remedy = (f"Lengthen the record ({length}; or a Source listing a grid "
+              f"with a finer step: the record is 1/Δf) or place it with "
               f"t_start=.")
     if record_knob is not None:
         doubled = (f"; twice it doubles the {record:.4g} s record"
@@ -490,7 +490,7 @@ def warn_if_circular_record_rings(model_name: str, result, *,
         halved = (f"; halving the step doubles the {record:.4g} s record"
                   if record is not None else "")
         remedy = (f"Lengthen the record with a finer frequency step "
-                  f"(frequencies=, or the Source's frequencies when they "
+                  f"(the Source's frequencies when they "
                   f"name the band: the record is 1/Δf{halved}) or place it "
                   f"with t_start=.")
     if longest is not None:

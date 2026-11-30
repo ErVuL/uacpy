@@ -582,10 +582,10 @@ def test_a_bellhop_broadband_run_over_a_layered_bottom_round_trips(
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         field = uacpy.Bellhop(verbose=False).run(
-            env, uacpy.Source(depths=25.0, frequencies=200.0),
+            env, uacpy.Source(depths=25.0,
+                              frequencies=np.array([180.0, 200.0, 220.0])),
             uacpy.Receiver(depths=[50.0], ranges=[1000.0]),
-            run_mode=RunMode.BROADBAND,
-            frequencies=np.array([180.0, 200.0, 220.0]))
+            run_mode=RunMode.BROADBAND)
     assert {'arrivals', 'bounce'} <= set(field.components)
     with warnings.catch_warnings():
         warnings.simplefilter('error', FallbackWarning)

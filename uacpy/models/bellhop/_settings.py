@@ -13,9 +13,8 @@ from uacpy.core.run_settings import (
 from uacpy.models.bellhop._tables import _RUN_MODE_TO_INFLUENCE_LETTER
 
 #: ``BellhopSettings.band_origin`` of a BROADBAND grid the caller chose: a
-#: ``frequencies=`` passed to the run, or a multi-frequency Source that is
-#: the band. Any other origin is the package's expansion of one carrier.
-_BAND_FROM_CALL = 'frequencies='
+#: multi-frequency Source that is the band. Any other origin is the
+#: package's expansion of one carrier.
 _BAND_FROM_SOURCE = 'Source.frequencies'
 
 #: The unit roundoff of the arrival delays a ``.arr`` file holds: the
@@ -71,8 +70,11 @@ class BellhopSettings(EngineSettings):
         BROADBAND and TIME_SERIES syntheses are built from).
     fc : float
         The one frequency (Hz) the rays are traced at: the source frequency,
-        or on BROADBAND / TIME_SERIES the centre of a multi-frequency
-        Source's band.
+        or on BROADBAND / TIME_SERIES ``Bellhop(carrier_frequency=…)`` when
+        set, else the centre of a multi-frequency Source's band.
+    fc_origin : str
+        Where ``fc`` came from: the knob, the centre of the Source's
+        frequencies, or the source frequency.
     beam_type, n_beams, launch_angles_deg
         ``RunType(2:2)``, the beam count and the launch-angle limits (deg),
         as written to the deck. ``n_beams`` 0 is the binary's automatic
@@ -138,6 +140,7 @@ class BellhopSettings(EngineSettings):
     executable: Optional[str]
     run_type: str
     fc: float
+    fc_origin: str
     beam_type: str
     n_beams: int
     launch_angles_deg: Tuple[float, float]

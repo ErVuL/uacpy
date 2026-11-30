@@ -55,7 +55,7 @@ OUT = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
 OUT.mkdir(parents=True, exist_ok=True)
 
 C_WATER, C_SEABED, DEPTH = 1500.0, 1700.0, 100.0      # m/s, m/s, m
-SOURCE_DEPTH, DECK_FREQUENCY = 25.0, 200.0            # m, Hz
+SOURCE_DEPTH = 25.0                                   # m
 env = uacpy.Environment(
     name='Pekeris waveguide', bathymetry=DEPTH, ssp=C_WATER,
     bottom=uacpy.BoundaryProperties(sound_speed=C_SEABED, density=1.5,
@@ -65,25 +65,24 @@ band = np.arange(100.0, 301.0, 1.0)                   # Hz: a 1 s record
 h = C_WATER / band.max() / 50                         # λ/50 at 300 Hz: 0.1 m
 
 # ── 1. Four vector sensors at 3 km, a shaded LFM pulse ──────────────────────
-source = uacpy.Source(depths=SOURCE_DEPTH, frequencies=DECK_FREQUENCY)
+source = uacpy.Source(depths=SOURCE_DEPTH, frequencies=band)  # the BROADBAND band
 SENSOR_RANGE = 3000.0                                 # m
 sensors = uacpy.Receiver(depths=[20.0, 40.0, 60.0, 80.0],
                          ranges=[SENSOR_RANGE])
 stencil = sensors.with_gradient_stencil(depth_spacing=h, range_spacing=h)
 # Kraken interpolates its modes between mesh points: 57 points per wavelength
-# keep the depth gradient within the derivation's 0.5 dB in every bin
-kraken = uacpy.Kraken(
-    n_mesh=int(np.ceil(57 * DEPTH * DECK_FREQUENCY / C_WATER)))
-H = kraken.run(env, source, stencil, uacpy.RunMode.BROADBAND,
-               frequencies=band)
+# keep the depth gradient within the derivation's 0.5 dB in every bin. n_mesh
+# is the count at the deck's frequency, the Source's first; Kraken scales it
+# with f across the band.
+kraken = uacpy.Kraken(n_mesh=int(np.ceil(57 * DEPTH * band[0] / C_WATER)))
+H = kraken.run(env, source, stencil, uacpy.RunMode.BROADBAND)
 # The derivation reads the environment the engine ran on (part 4 shows why)
 env_run = kraken.projected_environment(env, source, stencil,
-                                       uacpy.RunMode.BROADBAND,
-                                       frequencies=band)
+                                       uacpy.RunMode.BROADBAND)
 vs = H.particle_velocity(env_run, receiver=sensors)
 print(f"  stencil h = {h * 100:.0f} cm: {stencil.depths.size} depths x "
       f"{stencil.ranges.size} ranges run for {sensors.depths.size} sensors, "
-      f"Kraken n_mesh = {kraken.n_mesh} at {DECK_FREQUENCY:.0f} Hz")
+      f"Kraken n_mesh = {kraken.n_mesh} at {band[0]:.0f} Hz")
 
 # The waveform is the source pressure in Pa at 1 m, so the channels come out
 # in Pa and m/s; the Hann shading keeps the sweep inside the 100-300 Hz band
@@ -138,11 +137,9 @@ print(f"wrote {OUT / 'example_51b_particle_motion.png'}")
 display = uacpy.Receiver(depths=np.arange(2.5, 100.0, 2.5),
                          ranges=np.arange(500.0, 10001.0, 250.0))
 grid = display.with_gradient_stencil(depth_spacing=h, range_spacing=h)
-H_map = kraken.run(env, source, grid, uacpy.RunMode.BROADBAND,
-                   frequencies=band)
+H_map = kraken.run(env, source, grid, uacpy.RunMode.BROADBAND)
 env_map = kraken.projected_environment(env, source, grid,
-                                       uacpy.RunMode.BROADBAND,
-                                       frequencies=band)
+                                       uacpy.RunMode.BROADBAND)
 vs_map = H_map.particle_velocity(env_map, receiver=display)
 iv = vs_map.intensity(average='band')
 I_r, I_z = iv.radial.data, iv.vertical.data
@@ -210,8 +207,9 @@ sloping = uacpy.Environment(
 scooter = uacpy.Scooter()
 tl_grid = uacpy.Receiver(depths=np.linspace(1.0, 99.0, 99),
                          ranges=np.linspace(100.0, 6000.0, 300))
-tl = scooter.run(sloping, source, tl_grid)
-seen = scooter.projected_environment(sloping, source, tl_grid)
+tl_source = uacpy.Source(depths=SOURCE_DEPTH, frequencies=200.0)
+tl = scooter.run(sloping, tl_source, tl_grid)
+seen = scooter.projected_environment(sloping, tl_source, tl_grid)
 print(f"  Scooter ran on a flat seafloor at {seen.depth:.0f} m, given one "
       f"from {DEPTH:.0f} m to 60 m")
 fig, axes = plt.subplots(1, 2, figsize=(15, 5), sharey=True)

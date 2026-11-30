@@ -72,24 +72,24 @@ def _gaussian_pulse(fc: float, fs: float, duration: float = 0.2) -> np.ndarray:
 
 def _bellhop_bb(env, src, rcv):
     return Bellhop(verbose=False).run(
-        env, src, rcv,
+        env, Source(depths=src.depths,
+                    frequencies=np.linspace(F_LO, F_HI, N_FREQ)), rcv,
         run_mode=RunMode.BROADBAND,
-        frequencies=np.linspace(F_LO, F_HI, N_FREQ),
     )
 
 
 def _kraken_bb(env, src, rcv):
     return Kraken(verbose=False).run(
-        env, src, rcv,
-        frequencies=np.linspace(F_LO, F_HI, N_FREQ),
+        env, Source(depths=src.depths,
+                    frequencies=np.linspace(F_LO, F_HI, N_FREQ)), rcv,
         run_mode=RunMode.BROADBAND,
     )
 
 
 def _scooter_bb(env, src, rcv):
     return Scooter(verbose=False).run(
-        env, src, rcv,
-        frequencies=np.linspace(F_LO, F_HI, N_FREQ),
+        env, Source(depths=src.depths,
+                    frequencies=np.linspace(F_LO, F_HI, N_FREQ)), rcv,
         run_mode=RunMode.BROADBAND,
     )
 
@@ -369,7 +369,7 @@ def test_single_frequency_broadband_auto_expands_the_band(model_cls):
     assert DEFAULT_BROADBAND_BANDWIDTH_FACTOR == 0.5
     model = model_cls(verbose=False)
     freqs = model._requested_frequencies(
-        RunMode.BROADBAND, Source(depths=DEPTH_M, frequencies=200.0), None,
+        RunMode.BROADBAND, Source(depths=DEPTH_M, frequencies=200.0),
         None).frequencies
     assert freqs.shape == (128,)
     assert freqs[0] == pytest.approx(200.0 * 0.75)
@@ -378,7 +378,7 @@ def test_single_frequency_broadband_auto_expands_the_band(model_cls):
     band = model._requested_frequencies(
         RunMode.BROADBAND,
         Source(depths=DEPTH_M, frequencies=np.array([50.0, 60.0, 70.0])),
-        None, None).frequencies
+        None).frequencies
     np.testing.assert_array_equal(band, [50.0, 60.0, 70.0])
 
 
@@ -450,9 +450,9 @@ def test_sparc_pn_n_pulse_deconvolves_onto_kraken_broadband_at_0_dB():
         np.abs(spectra[:, bins] / source_spectrum[np.newaxis, :]))
 
     kraken = Kraken(verbose=False, c_high=10000.0).run(
-        env, Source(depths=z_src, frequencies=fc),
+        env, Source(depths=z_src, frequencies=f_bins),
         Receiver(depths=np.array([z_rcv]), ranges=ranges),
-        run_mode=RunMode.BROADBAND, frequencies=f_bins)
+        run_mode=RunMode.BROADBAND)
     tl_kraken = np.asarray(kraken.dB)[0]          # (n_ranges, n_bins)
 
     diff = tl_sparc - tl_kraken
@@ -493,7 +493,8 @@ def test_a_record_ending_inside_the_arrival_train_is_announced(n_freq, fires):
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         tf = Kraken(verbose=False).run(
-            env, src, rcv, frequencies=np.linspace(F_LO, F_HI, n_freq),
+            env, Source(depths=src.depths,
+                        frequencies=np.linspace(F_LO, F_HI, n_freq)), rcv,
             run_mode=RunMode.BROADBAND)
     said = _wrap_notices(lambda: tf.synthesize_time_series(source_waveform=_gaussian_pulse(FC, 4096.0),
                                                            sample_rate=4096.0))

@@ -69,6 +69,8 @@ source = uacpy.Source(depths=36, frequencies=100)
 receiver = uacpy.Receiver(depths=np.linspace(5, 95, 13),
                           ranges=np.array([5000.0]))
 frequencies = np.arange(50.0, 150.0 + 0.5, 1.0)
+# The broadband runs take their band from the Source: the same one on the grid
+band_source = uacpy.Source(depths=36, frequencies=frequencies)
 TARGET_DEPTH, TARGET_RANGE = 50.0, 5000.0
 print(f"  {env.depth:.0f} m Pekeris, source {source.depths[0]:.0f} m, "
       f"receiver {TARGET_RANGE / 1000:.0f} km, "
@@ -77,8 +79,8 @@ print(f"  {env.depth:.0f} m Pekeris, source {source.depths[0]:.0f} m, "
 
 # Three transfer-function models on the shared grid.
 fields = {
-    name: model.run(env, source, receiver,
-                    run_mode=uacpy.RunMode.BROADBAND, frequencies=frequencies)
+    name: model.run(env, band_source, receiver,
+                    run_mode=uacpy.RunMode.BROADBAND)
     for name, model in (
         ('Bellhop', uacpy.Bellhop(backend='fortran')),
         ('Scooter', uacpy.Scooter()),
@@ -91,8 +93,7 @@ try:
     fields['OASP'] = uacpy.OASP(
         n_time_samples=512, freq_max=float(frequencies[-1]),
         freq_min=float(frequencies[0])).run(
-        env, source, receiver, run_mode=uacpy.RunMode.BROADBAND,
-        frequencies=frequencies)
+        env, band_source, receiver, run_mode=uacpy.RunMode.BROADBAND)
 except uacpy.ExecutableNotFoundError:
     print("  OASP skipped: OASES executable not found (./install.sh --oases yes)")
 

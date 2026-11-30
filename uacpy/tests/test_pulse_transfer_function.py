@@ -415,7 +415,7 @@ class TestTheSumOverPathsIsTheModelsOwnBroadbandRun:
             run_mode=RunMode.ARRIVALS)
         broadband = Bellhop(verbose=False).run(
             env, Source(depths=cls.DEPTH_M, frequencies=grid), rcv,
-            run_mode=RunMode.BROADBAND, frequencies=grid)
+            run_mode=RunMode.BROADBAND)
         return arrivals, broadband, grid
 
     def test_it_reproduces_the_broadband_run_to_floating_point(self):

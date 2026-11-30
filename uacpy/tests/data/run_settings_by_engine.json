@@ -17,6 +17,7 @@
    "eps_multiplier": null,
    "executable": null,
    "fc": 100.0,
+   "fc_origin": "the source frequency",
    "ib_win": null,
    "interp_altimetry": null,
    "interp_bathymetry": null,
@@ -28,6 +29,7 @@
     "beam_shift": false,
     "beam_type": "G",
     "beam_width_type": null,
+    "carrier_frequency": null,
     "collapse": null,
     "component": "P",
     "dimension": "2D",
@@ -1657,6 +1659,7 @@
    "convection_velocity": 0.0,
    "courant_factor": 0.999,
    "deck_frequency": 100.0,
+   "deck_frequency_origin": "the source frequency",
    "freq_max": 300.0,
    "freq_max_origin": "[0, 3 \u00d7 source.frequencies[0]], the canned 'P' pulse's spectral support (tslib/cans.f90)",
    "freq_min": 0.0,
@@ -1666,6 +1669,7 @@
    "knobs": {
     "c_high": null,
     "c_low": null,
+    "carrier_frequency": null,
     "collapse": null,
     "consistent_mass": null,
     "convection_velocity": null,
@@ -1687,14 +1691,14 @@
    "n_mesh": [
     400
    ],
-   "n_time_samples": 1602,
-   "n_wavenumbers": 355,
+   "n_time_samples": 1922,
+   "n_wavenumbers": 408,
    "notices": [],
    "output_mode": "R",
    "pulse_type": "PN+B",
    "pulse_type_origin": "the canned wavelet (the run was handed no source_waveform)",
-   "rmax": 1600.0,
-   "rmax_factor": 4.0,
+   "rmax": 1839.9999999999998,
+   "rmax_factor": 4.6,
    "rmax_factor_origin": "r + 1.2 \u00d7 c_fast \u00d7 time_max: no range replica inside the record (Jensen et al., Sect. 8.3.2, on sparc.f90's mirrored fold; uacpy's measured margin)",
    "run_bases": [
     "model_d0",
@@ -1702,8 +1706,8 @@
    ],
    "sts_rows": 0,
    "sts_samples": 0,
-   "time_max": 0.6666666666666666,
-   "time_max_origin": "2.5 \u00d7 the direct travel time to the farthest receiver at the slowest SSP speed",
+   "time_max": 0.8,
+   "time_max_origin": "3 \u00d7 the record from emission to the farthest receiver's arrival at the slowest SSP speed plus the pulse",
    "window_sound_speed": 1500.0
   },
   "frequencies": [

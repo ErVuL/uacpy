@@ -162,7 +162,7 @@ def test_a_run_override_whose_run_mode_default_is_not_none_is_refused():
         class DefaultedMode(RAM):
             def run(self, env, source, receiver,
                     run_mode=RunMode.COHERENT_TL, *,
-                    frequencies=None, source_waveform=None,
+                    source_waveform=None,
                     sample_rate=None, output_duration=None):
                 return None
 
@@ -175,7 +175,7 @@ def test_a_run_override_with_a_var_positional_sink_is_refused():
     with pytest.raises(TypeError, match=r'\*args'):
         class VarPositionalSink(RAM):
             def run(self, env, source, receiver, run_mode=None,
-                    *args, frequencies=None, source_waveform=None,
+                    *args, source_waveform=None,
                     sample_rate=None, output_duration=None):
                 return None
 
@@ -187,7 +187,7 @@ def test_a_run_override_that_requires_run_mode_is_accepted():
 
     class RequiredMode(RAM):
         def run(self, env, source, receiver, run_mode, *,
-                frequencies=None, source_waveform=None,
+                source_waveform=None,
                 sample_rate=None, output_duration=None):
             return None
 
@@ -237,10 +237,9 @@ def test_a_subclass_that_delegates_to_super_run_applies_the_weight_once():
 
     class Delegating(RAM):
         def run(self, env, source, receiver, run_mode=None, *,
-                frequencies=None, source_waveform=None, sample_rate=None,
+                source_waveform=None, sample_rate=None,
                 output_duration=None):
             return super().run(env, source, receiver, run_mode,
-                               frequencies=frequencies,
                                source_waveform=source_waveform,
                                sample_rate=sample_rate,
                                output_duration=output_duration)
@@ -702,9 +701,9 @@ def test_a_time_series_run_over_two_depths_returns_real_traces_per_depth():
     t = np.arange(n) / fs
     waveform = np.sin(2 * np.pi * F0 * t) * np.hanning(n)
     stack = _scooter().run(
-        env, uacpy.Source(depths=[30.0, 70.0], frequencies=F0), receiver,
+        env, uacpy.Source(depths=[30.0, 70.0],
+                          frequencies=np.linspace(60.0, 140.0, 17)), receiver,
         run_mode=RunMode.TIME_SERIES,
-        frequencies=np.linspace(60.0, 140.0, 17),
         source_waveform=waveform, sample_rate=fs,
     )
     assert isinstance(stack, Field)

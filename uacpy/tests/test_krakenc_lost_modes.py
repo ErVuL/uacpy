@@ -618,8 +618,8 @@ def test_the_one_pass_block_reader_reads_what_read_modes_reads(tmp_path):
         warnings.simplefilter('ignore')
         Kraken(verbose=False, backend='krakenc', work_dir=str(tmp_path),
                cleanup=False).run(
-            make_pekeris(), _source(50.0), _RECEIVER,
-            run_mode=RunMode.BROADBAND, frequencies=frequencies)
+            make_pekeris(), _source(frequencies), _RECEIVER,
+            run_mode=RunMode.BROADBAND)
     (mod,) = tmp_path.rglob('*.mod')
     # Records past the last profile, as krakenc leaves them when a first
     # mesh found more roots than its last kept, are not read as a profile.
@@ -643,8 +643,8 @@ def test_a_band_names_the_bins_that_lost_modes(monkeypatch):
                  where=lambda block: block.frequency == 50.0)
     _field, found = _lost_mode_warnings(lambda: Kraken(
         verbose=False, backend='krakenc').run(
-            make_pekeris(), _source(50.0), _RECEIVER,
-            run_mode=RunMode.BROADBAND, frequencies=np.array([49.0, 50.0])))
+            make_pekeris(), _source(np.array([49.0, 50.0])), _RECEIVER,
+            run_mode=RunMode.BROADBAND))
     assert len(found) == 1 and 'at 50 Hz:' in str(found[0].message)
 
 

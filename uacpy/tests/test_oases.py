@@ -386,9 +386,10 @@ def _pekeris_env():
 
 
 @pytest.mark.requires_oases
-def test_oasp_run_frequencies_honours_the_lower_band_edge():
-    """``frequencies=`` sets an (freq_min, freq_max, N) triple; dropping freq_min leaves
-    OASP sweeping from DC and costing several times the requested bins.
+def test_oasp_source_band_honours_the_lower_band_edge():
+    """A Source band sets an (freq_min, freq_max, N) triple; dropping freq_min
+    leaves OASP sweeping from DC and costing several times the requested
+    bins.
 
     The band edges land on OASP's own FFT bin grid, not on the request:
     ``LXP1 = max(2, FR1/DLFREQ + 1)`` truncates downwards and
@@ -403,11 +404,12 @@ def test_oasp_run_frequencies_honours_the_lower_band_edge():
     with _w.catch_warnings():
         _w.simplefilter('ignore')
         field = OASP(n_time_samples=512).run(
-            _pekeris_env(), uacpy.Source(depths=25.0, frequencies=150.0),
+            _pekeris_env(),
+            uacpy.Source(depths=25.0,
+                         frequencies=np.linspace(100.0, 200.0, 21)),
             uacpy.Receiver(depths=np.array([50.0]),
                            ranges=np.array([1000.0, 2000.0])),
-            run_mode=RunMode.BROADBAND,
-            frequencies=np.linspace(100.0, 200.0, 21))
+            run_mode=RunMode.BROADBAND)
     f = np.asarray(field.coords['frequency'], dtype=float)
     assert f.min() >= 99.0, f"band starts at {f.min():.2f} Hz, below the request"
     assert f.max() <= 201.0
@@ -442,8 +444,8 @@ def test_oasp_multi_frequency_source_centres_the_sweep_on_the_band():
 
 @pytest.mark.requires_oases
 def test_oasp_pinned_freq_max_beside_a_source_band_is_refused():
-    """A multi-element Source names the band as ``run(frequencies=)`` does,
-    so a pinned sweep edge that differs from it contradicts it: refused,
+    """A multi-element Source names the band, so a pinned sweep edge that
+    differs from it contradicts it: refused,
     naming both, rather than silently truncating or overriding the band."""
     import uacpy
     from uacpy.models import OASP
@@ -460,8 +462,8 @@ def test_oasp_pinned_freq_max_beside_a_source_band_is_refused():
 
 @pytest.mark.requires_oases
 @pytest.mark.parametrize('pin', [dict(freq_min=10.0), dict(freq_max=400.0)])
-def test_oasp_run_frequencies_beside_a_pinned_edge_is_refused(pin):
-    """``frequencies=`` names both band edges; a pinned edge that differs is
+def test_oasp_source_band_beside_a_pinned_edge_is_refused(pin):
+    """A Source band names both band edges; a pinned edge that differs is
     refused on either side."""
     import uacpy
     from uacpy.models import OASP
@@ -469,11 +471,12 @@ def test_oasp_run_frequencies_beside_a_pinned_edge_is_refused(pin):
     name = next(iter(pin))
     with pytest.raises(ConfigurationError, match=f'OASP\\({name}='):
         OASP(n_time_samples=512, **pin).run_settings(
-            _pekeris_env(), uacpy.Source(depths=25.0, frequencies=150.0),
+            _pekeris_env(),
+            uacpy.Source(depths=25.0,
+                         frequencies=np.linspace(100.0, 200.0, 21)),
             uacpy.Receiver(depths=np.array([50.0]),
                            ranges=np.array([1000.0, 2000.0])),
-            run_mode=RunMode.BROADBAND,
-            frequencies=np.linspace(100.0, 200.0, 21))
+            run_mode=RunMode.BROADBAND)
 
 
 @pytest.mark.requires_oases
@@ -833,14 +836,14 @@ class TestOASPSweepDerivation:
     """The Block III/VIII sweep the deck is written from (oases.md §10), read
     from ``run_settings(...).engine`` — the settings the writer receives:
     the default sweep of a one-carrier BROADBAND run is ``0 .. 2.5·fc`` on
-    4096 samples; a requested band (``frequencies=``, a TIME_SERIES pulse,
+    4096 samples; a requested band (a Source band, a TIME_SERIES pulse,
     the source frequency of a COHERENT_TL run) sets ``FR1``/``FR2`` and the
     smallest power of two ``NX`` whose bins are as fine as the requested
     spacing (``NT = 2^M``, oasp.tex:129), or a pinned ``n_time_samples``
     as given. No binary runs."""
 
     @staticmethod
-    def _settings(model, **run_kwargs):
+    def _settings(model, source_frequencies=100.0, **run_kwargs):
         env = uacpy.Environment(
             bathymetry=100.0, ssp=1500.0,
             bottom=uacpy.BoundaryProperties(
@@ -849,7 +852,8 @@ class TestOASPSweepDerivation:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             return model.run_settings(
-                env, uacpy.Source(depths=25.0, frequencies=100.0),
+                env, uacpy.Source(depths=25.0,
+                                  frequencies=source_frequencies),
                 uacpy.Receiver(depths=[50.0], ranges=[1000.0]),
                 **run_kwargs)
 
@@ -872,7 +876,7 @@ class TestOASPSweepDerivation:
         # edge (unoasp22.f:237-246).
         engine = self._settings(
             OASP(verbose=False), run_mode=RunMode.BROADBAND,
-            frequencies=np.linspace(50.0, 200.0, 31)).engine
+            source_frequencies=np.linspace(50.0, 200.0, 31)).engine
         assert engine.n_time_samples == 128
         assert engine.freq_max == pytest.approx(200.0 * 128 / 126, rel=1e-5)
         top_bin = 2.0 * engine.freq_max / 128 * (128 // 2 - 1)
@@ -890,10 +894,10 @@ class TestOASPSweepDerivation:
                 density=1.8, attenuation=0.5))
         with recorded_warnings() as caught:
             engine = OASP(n_time_samples=pinned, verbose=False).run_settings(
-                env, uacpy.Source(depths=25.0, frequencies=100.0),
+                env, uacpy.Source(depths=25.0,
+                                  frequencies=np.linspace(50.0, 200.0, 31)),
                 uacpy.Receiver(depths=[50.0], ranges=[1000.0]),
-                run_mode=RunMode.BROADBAND,
-                frequencies=np.linspace(50.0, 200.0, 31)).engine
+                run_mode=RunMode.BROADBAND).engine
         assert engine.n_time_samples == pinned
         assert engine.n_time_samples_origin == 'OASP(n_time_samples=…)'
         said = [str(w.message) for w in caught
@@ -934,15 +938,12 @@ class TestOASPSweepDerivation:
         assert info.value.remediation.startswith(
             "Pass one of the two: OASP(n_time_samples=1024) alone")
 
-    def test_coherent_tl_runs_the_sweep_frequencies_f_would_run(self):
+    def test_coherent_tl_sweeps_from_its_source_frequency(self):
         """A COHERENT_TL run asks for its source frequency, so its
-        sweep is the one ``frequencies=[f]`` gives — ``FR1 = f`` and the bin
-        at ``f`` (``unoasp22.f:237-248``) — not the 2047-bin default sweep
-        whose nearest bin sat at 99.976 Hz (29 deg of phase at 5 km)."""
-        model = OASP(verbose=False)
-        default = self._settings(model)
-        pinned = self._settings(model, frequencies=[100.0])
-        assert default.engine == pinned.engine
+        sweep starts there — ``FR1 = f`` and the bin at ``f``
+        (``unoasp22.f:237-248``) — not the 2047-bin default sweep whose
+        nearest bin sits at 99.976 Hz (29 deg of phase at 5 km)."""
+        default = self._settings(OASP(verbose=False))
         assert default.engine.freq_min == 100.0
         assert default.frequencies.size == 1
         assert abs(default.frequencies[0] - 100.0) <= 2e-6 * 100.0
@@ -975,19 +976,19 @@ class TestOASPSweepDerivation:
                                      dict(freq_max=300.0)])
     def test_an_edge_pinned_beside_a_named_band_is_refused(self, pin):
         """An explicit freq_min=0, which the old 0.0 default could not tell
-        from unset, contradicts run(frequencies=) as freq_max does."""
+        from unset, contradicts a named band as freq_max does."""
         name, value = next(iter(pin.items()))
         with pytest.raises(ConfigurationError,
                            match='contradict each other') as exc:
             self._settings(OASP(verbose=False, **pin),
                            run_mode=RunMode.BROADBAND,
-                           frequencies=np.linspace(80.0, 120.0, 5))
+                           source_frequencies=np.linspace(80.0, 120.0, 5))
         assert f'OASP({name}={value:g})' in str(exc.value)
 
     def test_an_edge_equal_to_the_named_band_is_taken(self):
-        engine = self._settings(OASP(verbose=False, freq_min=80.0),
-                                run_mode=RunMode.BROADBAND,
-                                frequencies=np.linspace(80.0, 120.0, 5)).engine
+        engine = self._settings(
+            OASP(verbose=False, freq_min=80.0), run_mode=RunMode.BROADBAND,
+            source_frequencies=np.linspace(80.0, 120.0, 5)).engine
         assert engine.freq_min == 80.0
 
     def test_an_edge_beside_a_derived_band_is_said_unused(self):
@@ -1141,24 +1142,16 @@ class TestOasrInterfaceRoughnessEntries:
 @pytest.mark.requires_oases
 class TestOASPFrequencyGridSubstitution:
     """OASP is a pulse model: its frequency axis is the FFT ladder implied by
-    the time window, not the bins the caller names. Asking for 3 returned 820
-    (via ``run(frequencies=)``) or 2047 (via ``Source``) with no warning,
-    while Kraken on the identical call returns exactly 3 — so a caller who
-    has used one has no reason to expect the other."""
+    the time window, not the bins the caller names: asking for 3 returns
+    the ladder's bins over that band, while Kraken on the identical call
+    returns exactly 3 — so a caller who has used one has no reason to expect
+    the other, and the run warns."""
 
     @staticmethod
     def _env():
         return make_pekeris(sound_speed=1800.0)
 
-    def test_run_frequencies_substitution_warns(self):
-        with pytest.warns(UserWarning, match='FFT ladder'):
-            uacpy.OASP().run(
-                self._env(), uacpy.Source(depths=25.0, frequencies=200.0),
-                uacpy.Receiver(depths=[50.0], ranges=[1000.0]),
-                run_mode=uacpy.RunMode.BROADBAND, frequencies=[150., 200., 250.])
-
-    def test_source_frequencies_substitution_also_warns(self):
-        # A multi-element Source.frequencies names bins just as explicitly.
+    def test_source_frequencies_substitution_warns(self):
         with pytest.warns(UserWarning, match='FFT ladder'):
             uacpy.OASP().run(
                 self._env(),
@@ -3258,11 +3251,10 @@ class TestOaspBroadbandStampsThePhysicalCMax:
         env = Environment(name='cmax_bb', bathymetry=100.0, ssp=1500.0,
                           bottom=make_halfspace(3000.0, density=2.0,
                                             attenuation=0.1))
-        src = Source(depths=50.0, frequencies=100.0)
+        src = Source(depths=50.0, frequencies=np.linspace(80.0, 120.0, 5))
         rcv = Receiver(depths=np.array([50.0]), ranges=np.array([2000.0]))
         result = OASP(verbose=False).run(
-            env, src, rcv, run_mode=RunMode.BROADBAND,
-            frequencies=np.linspace(80.0, 120.0, 5))
+            env, src, rcv, run_mode=RunMode.BROADBAND)
 
         assert result.run_settings.waveguide.c_max == pytest.approx(3000.0)
         assert 'c_max' not in result.metadata
@@ -3808,11 +3800,10 @@ def test_an_accented_environment_name_runs(model_name, name):
 
 
 @pytest.mark.requires_oases
-def test_oasp_source_band_and_frequencies_argument_give_one_axis():
-    """A multi-element ``Source.frequencies`` names the BROADBAND band as
-    ``run(frequencies=)`` does (measured before: the Source spelling swept
-    0.12-249.9 Hz in 2047 bins, the argument spelling 89.97-109.95 Hz in 373
-    for the same 90-110 Hz band)."""
+def test_oasp_source_band_sweeps_only_that_band():
+    """A multi-element ``Source.frequencies`` names the BROADBAND band: the
+    90-110 Hz band is swept over its own edges, not the 0.12-249.9 Hz
+    default sweep of 2047 bins."""
     env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
     rcv = uacpy.Receiver(depths=[50.0], ranges=[1000.0, 2000.0])
     band = np.linspace(90.0, 110.0, 9)
@@ -3821,12 +3812,7 @@ def test_oasp_source_band_and_frequencies_argument_give_one_axis():
         by_source = uacpy.OASP().run(
             env, uacpy.Source(depths=50.0, frequencies=band), rcv,
             run_mode=RunMode.BROADBAND)
-        by_argument = uacpy.OASP().run(
-            env, uacpy.Source(depths=50.0, frequencies=100.0), rcv,
-            run_mode=RunMode.BROADBAND, frequencies=band)
     f_source = np.asarray(by_source.frequencies, dtype=float)
-    f_argument = np.asarray(by_argument.frequencies, dtype=float)
-    np.testing.assert_allclose(f_source, f_argument)
     assert f_source.min() > 85.0 and f_source.max() < 115.0
 
 
@@ -4335,10 +4321,10 @@ class TestOasesSaysWhatARunDoesNotUse:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             settings = OASP(fc=250.0).run_settings(
-                env, Source(depths=50.0, frequencies=100.0),
+                env, Source(depths=50.0,
+                            frequencies=np.linspace(50.0, 150.0, 11)),
                 Receiver(depths=[50.0], ranges=[1000.0]),
-                run_mode=RunMode.BROADBAND,
-                frequencies=np.linspace(50.0, 150.0, 11))
+                run_mode=RunMode.BROADBAND)
         assert settings.engine.fc == 250.0
         assert len([n for n in settings.engine.notices
                     if 'OASP(fc=250) changes nothing computed' in n.message

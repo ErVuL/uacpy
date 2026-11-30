@@ -72,8 +72,8 @@ def _warn_if_trf_grid_replaced_request(requested, produced, *,
     OASP is a *pulse* model: its frequency axis is the FFT ladder implied by
     the time window and sample rate, not the bins the caller listed. The
     ``(freq_min, freq_max, N)`` triple in the deck bounds the computation, but the
-    ``.trf`` comes back on the ladder — measured, ``frequencies=[150, 200,
-    250]`` returns 820 bins spanning 149.902-249.878 Hz. ``Kraken`` on the
+    ``.trf`` comes back on the ladder — measured, a Source band of
+    ``[150, 200, 250]`` Hz returns 820 bins spanning 149.902-249.878 Hz. ``Kraken`` on the
     identical call returns exactly the three requested, so a caller who has
     used one has no reason to expect the other.
 
@@ -119,8 +119,8 @@ def _warn_if_trf_grid_replaced_request(requested, produced, *,
             "list. Use Field.at(frequency=…) to take the nearest bin, or "
             "Kraken/Scooter if you need exactly the frequencies you name.")
     warnings.warn(
-        f"OASP: the run's band (frequencies=, the Source's frequencies or "
-        f"the grid the TIME_SERIES pulse implies) asks for {req.size} bin(s) "
+        f"OASP: the run's band (the Source's frequencies or the grid the "
+        f"TIME_SERIES pulse implies) asks for {req.size} bin(s) "
         f"spanning {req.min():g}-{req.max():g} Hz; the .trf returns OASP's "
         f"own FFT "
         f"ladder of {got.size} bin(s) spanning {got.min():g}-{got.max():g} Hz, "
@@ -182,7 +182,7 @@ class OASPSettings(EngineSettings):
         The option line the deck carries (Block II), ``'P'`` included for a
         line Source.
     requested_frequencies : ndarray or None
-        The frequencies (Hz) the call asked for: ``run(frequencies=)``, the
+        The frequencies (Hz) the call asked for: the
         grid a TIME_SERIES pulse implies, a multi-element
         ``source.frequencies``, or the source frequency of a COHERENT_TL
         run; ``None`` for the default sweep of a one-carrier BROADBAND run.
@@ -259,14 +259,11 @@ class OASPSettings(EngineSettings):
         super().__post_init__()
 
 
-def _band_named(mode, source, request) -> bool:
-    """Whether the call names the band OASP sweeps — ``run(frequencies=)``,
-    or a multi-frequency Source on BROADBAND — rather than the run deriving
-    it (:meth:`OASP._requested_frequencies`)."""
-    if request is not None and request.kwargs.get('frequencies') is not None:
-        return True
-    return (mode == RunMode.BROADBAND
-            and np.atleast_1d(np.asarray(source.frequencies)).size > 1)
+def _band_named(source) -> bool:
+    """Whether the call names the band OASP sweeps — a multi-frequency
+    Source — rather than the run deriving it
+    (:meth:`OASP._requested_frequencies`)."""
+    return np.atleast_1d(np.asarray(source.frequencies)).size > 1
 
 
 def _check_oasp_knobs(freq_min, freq_max, n_time_samples) -> None:
@@ -331,25 +328,10 @@ def _oasp_sweep(mode, source, requested, *, knob_fc,
     """
     notices = []
     if requested is not None:
-        # COHERENT_TL is a single-frequency mode (the base refuses a
-        # multi-frequency Source for it). An explicit multi-element
-        # ``frequencies=`` would otherwise run a broadband sweep and
-        # return only the bin nearest the source frequency.
-        if mode == RunMode.COHERENT_TL and requested.size > 1:
-            raise ConfigurationError(
-                "OASP.run(run_mode=COHERENT_TL) takes a single frequency; "
-                "got a multi-element frequencies= vector. For broadband "
-                "H(f) use RunMode.BROADBAND."
-            )
-        if requested.size == 0:
-            raise ConfigurationError(
-                "OASP.run(frequencies=…) requires at least one positive "
-                "frequency."
-            )
         # The (freq_min, freq_max, N) triple is OASP's internal language; a
         # non-equispaced request is refused.
         fmin_user, freq_max, n_user = oases_frequency_sweep(
-            requested, 'OASP', argument='frequencies=')
+            requested, 'OASP')
         # Deck fc: the centre of the requested band — the same centre
         # convention the sibling broadband models use (RAM's (fc, Q, T)
         # sweep is parameterised around the band midpoint). A pinned
@@ -367,8 +349,8 @@ def _oasp_sweep(mode, source, requested, *, knob_fc,
             fc_origin = 'centre of the requested band'
         # A pinned edge the call's band does not share: the deck carries
         # one sweep (FR1 FR2, unoasp22.f:176). Beside a band the caller
-        # named (``band_named``: run(frequencies=), a multi-frequency
-        # Source) the two pins contradict each other; beside a band the run
+        # named (``band_named``: a multi-frequency Source) the two pins
+        # contradict each other; beside a band the run
         # derives (a TIME_SERIES pulse, COHERENT_TL's source frequency) the
         # pinned edge is not used.
         unused = [f"{name}={value:g}" for name, value, edge in
@@ -379,13 +361,13 @@ def _oasp_sweep(mode, source, requested, *, knob_fc,
             raise ConfigurationError(
                 f"OASP({', '.join(unused)}) pins the sweep and the call "
                 f"names the band too ({fmin_user:g}-{freq_max:g} Hz, from "
-                f"run(frequencies=) or the Source's frequencies); the deck "
+                f"the Source's frequencies); the deck "
                 f"carries one sweep (FR1 FR2, unoasp22.f:176), so the two "
                 f"contradict each other.",
                 remediation=(
                     "Leave OASP(freq_min=, freq_max=) unset to sweep the "
                     "call's band, or drop the band from the call (a "
-                    "one-frequency Source, no frequencies=) to sweep the "
+                    "one-frequency Source) to sweep the "
                     "pinned edges."))
         if unused:
             notices.append(message_notice(
@@ -490,11 +472,11 @@ def _oasp_sweep(mode, source, requested, *, knob_fc,
                            f"freq_max={freq_max:.1f} Hz")
             fix = ("Raise fc to the band's own centre (or "
                    "leave it None), pin freq_max above the band, or pass "
-                   "frequencies= explicitly."
+                   "a Source listing the band."
                    if derived_freq_max else
                    f"Raise freq_max (or leave it None to derive "
-                   f"{OASP_FREQ_MAX_PER_CENTER:g}×fc), or pass frequencies= "
-                   f"explicitly.")
+                   f"{OASP_FREQ_MAX_PER_CENTER:g}×fc), or pass a Source "
+                   f"listing the band.")
             raise ConfigurationError(
                 f"OASP: the requested band reaches {f_top:.1f} Hz "
                 f"(centre {fc_run:.1f} Hz), above {origin} — the sweep "
@@ -766,7 +748,7 @@ class OASP(OASES):
     (``FR1 = f``, ``unoasp22.f:237-248``), so the run integrates one or two
     bins rather than the whole default sweep. ``RunMode.BROADBAND`` returns
     the transfer function on OASP's own frequency ladder — for a single
-    source frequency ``fc`` and no ``frequencies=``, the bins of
+    source frequency ``fc``, the bins of
     ``0 .. 2.5·fc``, a wider band than the ``fc·(1 ± 0.25)`` the other
     broadband engines expand one carrier to — and ``RunMode.TIME_SERIES``
     its synthesis (``synthesize_time_series``). The bins are
@@ -798,8 +780,8 @@ class OASP(OASES):
     # range-independent broadband wavenumber integration / pulse synthesis;
     # multi-layer fluid + elastic bottom honoured. Single spectral solve per
     # frequency → mean SSP / median bottom column represent the path.
-    # The band edges follow run(frequencies=…) when the call passes one,
-    # and fc is the centre of that band or of the Source's frequencies.
+    # The band edges follow a multi-frequency Source when the call passes
+    # one, and fc is the centre of the Source's frequencies.
     _UNPINNED_FIELDS = frozenset({'options', 'freq_min', 'freq_max', 'fc'})
     #: True on the mean-field producer OASSP builds itself: it carries
     #: OASSP's ``integration_offset``, whose notice OASSP's own settings
@@ -830,7 +812,6 @@ class OASP(OASES):
         traits=dataclasses.replace(
             _OASES_TRAITS,
             consumes_run_t_start=True,
-            consumes_single_mode_frequencies=True,
             # BROADBAND runs OASP's own FFT ladder, not the base's
             # ``fc·(1 ± 0.25)`` band.
             announced_band_modes=frozenset({RunMode.TIME_SERIES}),
@@ -887,7 +868,7 @@ class OASP(OASES):
             requires only ``NT = 2^M``, oasp.tex:129; its worked decks use
             2048, oasp.tex:583, and 1024, oasp.tex:773), and for a requested
             band —
-            ``run(frequencies=)``, a TIME_SERIES pulse, a multi-element
+            a TIME_SERIES pulse, a multi-element
             ``source.frequencies``, the source frequency of a COHERENT_TL
             run — the smallest power of two whose bins are as fine as the
             requested spacing, so the TIME_SERIES record is the
@@ -903,7 +884,7 @@ class OASP(OASES):
             Lower edge of the OASP broadband sweep (Hz), at least 0 and
             below ``freq_max`` when that is pinned. ``None`` (default) is
             0, the manual's worked deck (oasp.tex:583). A pinned edge beside
-            a band the call names (``run(frequencies=)``, a
+            a band the call names (a
             multi-frequency Source) is refused, naming both; beside a band
             the run derives (a TIME_SERIES pulse, COHERENT_TL's source
             frequency) the run says it is not used. ``freq_max`` follows the
@@ -1091,20 +1072,17 @@ class OASP(OASES):
         arrivals; else ``None``."""
         return 'n_time_samples' if self.n_time_samples is not None else None
 
-    def _requested_frequencies(self, mode, source, frequencies, time):
+    def _requested_frequencies(self, mode, source, time):
         """The frequencies (Hz) a call asks OASP for, which its sweep is
         resolved from (:func:`_oasp_sweep`), or ``None`` for the default
-        sweep: ``run(frequencies=)``; for TIME_SERIES, the grid the pulse
-        implies; for BROADBAND, a multi-element ``source.frequencies`` (it
-        names a band as explicitly as ``frequencies=`` does); for
+        sweep: for TIME_SERIES, a multi-element ``source.frequencies`` or
+        else the grid the pulse implies; for BROADBAND, a multi-element
+        ``source.frequencies`` (it names the band); for
         COHERENT_TL, the source frequency, so its sweep narrows onto the bin
         at that frequency. :meth:`_marched_frequencies` then records the
         bins the sweep gives."""
-        if frequencies is not None:
-            return BandResolution(
-                np.atleast_1d(np.asarray(frequencies, dtype=float)))
         if mode == RunMode.TIME_SERIES:
-            return super()._requested_frequencies(mode, source, None, time)
+            return super()._requested_frequencies(mode, source, time)
         source_freqs = np.atleast_1d(np.asarray(source.frequencies,
                                                 dtype=float))
         if mode == RunMode.BROADBAND:
@@ -1140,7 +1118,7 @@ class OASP(OASES):
             knob_freq_min=self.freq_min, knob_freq_max=self.freq_max,
             knob_n_time_samples=self.n_time_samples,
             env=env, source=source, receiver=receiver,
-            band_named=_band_named(settings.run_mode, source, request),
+            band_named=_band_named(source),
             offset_notice=not self._offset_said_by_owner,
             scholte_notice=not self._scholte_said_by_owner,
             floor_notice=not self._floor_said_by_owner)

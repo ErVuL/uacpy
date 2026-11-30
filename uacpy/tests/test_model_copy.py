@@ -82,8 +82,8 @@ def test_abstract_run_encodes_fixed_keyword_contract():
     """The abstract ``PropagationModel.run`` is the source of truth for the
     fixed, no-``**kwargs`` signature every engine shares — an unknown
     keyword raises Python's own ``TypeError`` at the call site. It must
-    declare the keyword-only block (``frequencies``/``source_waveform``/
-    ``sample_rate``/``output_duration``/``t_start``) and accept no ``**kwargs`` sink, so the
+    declare the keyword-only block (``source_waveform``/``sample_rate``/
+    ``output_duration``/``t_start``) and accept no ``**kwargs`` sink, so the
     contract is visible on the base class and not only in each subclass."""
     import inspect
 
@@ -98,8 +98,7 @@ def test_abstract_run_encodes_fixed_keyword_contract():
     kw_only = {n for n, p in params.items()
                if p.kind is inspect.Parameter.KEYWORD_ONLY}
     assert kw_only == {
-        'frequencies', 'source_waveform', 'sample_rate', 'output_duration',
-        't_start',
+        'source_waveform', 'sample_rate', 'output_duration', 't_start',
     }
     # no **kwargs sink anywhere
     assert not any(p.kind is inspect.Parameter.VAR_KEYWORD

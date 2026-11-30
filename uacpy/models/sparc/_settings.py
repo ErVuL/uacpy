@@ -22,15 +22,20 @@ class SparcSettings(EngineSettings):
     pulse_type_origin : str
         Where ``pulse_type`` came from.
     deck_frequency : float
-        The deck's header frequency (Hz), ``source.frequencies[0]``: the
+        The deck's header frequency (Hz), ``SPARC(carrier_frequency=…)``
+        when set, else the centre of the Source's frequencies
+        (:func:`~uacpy.models.sparc._pulse.deck_frequency`): the
         frequency the seabed and volume attenuation are converted at
         (``sparc.f90:96-97``) and the frequency ``F`` a canned pulse is
         built on (``sparc.f90:525``, ``tslib/cans.f90``).
+    deck_frequency_origin : str
+        Where ``deck_frequency`` came from: the knob, the centre of the
+        Source's frequencies, or the source frequency.
     freq_min, freq_max : float
         The pulse band (Hz) the deck carries: ``sparc.f90:111-116`` spans
         the wavenumbers ``[2π freq_min / c_high, 2π freq_max / c_low]`` from it.
     freq_min_origin, freq_max_origin : str
-        Where each band edge came from: the constructor, ``run(frequencies=)``,
+        Where each band edge came from: the constructor, the Source's frequencies,
         the base rule's band of the marched waveform padded to the ``time_max``
         record (its -40 dB support, its lowest bin above DC, or the cost
         limit of a hard-edged pulse), or a canned pulse's spectral support
@@ -100,6 +105,7 @@ class SparcSettings(EngineSettings):
     pulse_type: str
     pulse_type_origin: str
     deck_frequency: float
+    deck_frequency_origin: str
     freq_min: float
     freq_max: float
     freq_min_origin: str

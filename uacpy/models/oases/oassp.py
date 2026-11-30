@@ -892,8 +892,8 @@ class OASSP(_ScatteringPostProcessor):
     n_time_samples, freq_min, freq_max, fc : optional
         Passed to the mean-field :class:`OASP`. OASSP's own Block VIII is then
         read back out of the ``.rhs``, never guessed — see Notes. A pinned
-        ``freq_min`` / ``freq_max`` beside ``run(frequencies=)`` is refused,
-        naming both; beside the band a TIME_SERIES waveform derives, the run
+        ``freq_min`` / ``freq_max`` beside a multi-frequency Source is
+        refused, naming both; beside the band a TIME_SERIES waveform derives, the run
         says it is not used. A pinned ``n_time_samples``, here or on the
         ``mean_field``, fixes the TIME_SERIES record, so the run does not
         size it to the arrivals, and a TIME_SERIES call that also passes
@@ -971,8 +971,8 @@ class OASSP(_ScatteringPostProcessor):
     reads the four straight out of the ``.rhs``
     (:func:`~uacpy.io.oases_reader.read_oases_rhs_header`) and writes those,
     which makes the substitution a no-op. Ask for a different band by
-    configuring the *mean field*, or by passing ``run(frequencies=…)``, which
-    is forwarded to it.
+    configuring the *mean field*, or by passing a Source listing the band,
+    which is forwarded to it.
 
     **Collapse defaults.** The package's (:data:`DEFAULT_COLLAPSE`: the
     SSP by its track mean).
@@ -1147,7 +1147,7 @@ class OASSP(_ScatteringPostProcessor):
         """
         mean = self.mean_field
         if mean is None:
-            # A band the call carries (``band_from_call``: run(frequencies=)
+            # A band the call carries (``band_from_call``: the Source's
             # or the source waveform's) sets the sweep, so the pinned edges
             # do not reach the producer (stage 3 says so).
             skipped = {'freq_min', 'freq_max'} if band_from_call else set()
@@ -1248,20 +1248,16 @@ class OASSP(_ScatteringPostProcessor):
             return "the mean field's n_time_samples"
         return None
 
-    def _requested_frequencies(self, mode, source, frequencies, time):
+    def _requested_frequencies(self, mode, source, time):
         """The frequencies (Hz) the call asks the mean field for — which
-        owns the FFT grid — or ``None`` for its default sweep:
-        ``run(frequencies=)``; for TIME_SERIES the grid the pulse implies;
-        for BROADBAND a multi-element ``source.frequencies``, which names a
-        band as explicitly as ``frequencies=`` does (as for OASP,
-        :meth:`OASP._requested_frequencies`). :meth:`_marched_frequencies`
+        owns the FFT grid — or ``None`` for its default sweep: a
+        multi-element ``source.frequencies``, which names the band (as for
+        OASP, :meth:`OASP._requested_frequencies`); else, for TIME_SERIES,
+        the grid the pulse implies. :meth:`_marched_frequencies`
         then records the bins the mean field's sweep gives, which are the
         scattered field's."""
-        if frequencies is not None:
-            return BandResolution(
-                np.atleast_1d(np.asarray(frequencies, dtype=float)))
         if mode == RunMode.TIME_SERIES:
-            return super()._requested_frequencies(mode, source, None, time)
+            return super()._requested_frequencies(mode, source, time)
         source_freqs = np.atleast_1d(np.asarray(source.frequencies,
                                                 dtype=float))
         return BandResolution(source_freqs if source_freqs.size > 1
@@ -1287,30 +1283,34 @@ class OASSP(_ScatteringPostProcessor):
                   for name in ('freq_min', 'freq_max')
                   if getattr(self, name) is not None]
         if band_from_call and pinned:
-            if settings.run_mode == RunMode.BROADBAND or (
-                    request is not None
-                    and request.kwargs.get('frequencies') is not None):
+            if np.atleast_1d(source.frequencies).size > 1:
                 raise ConfigurationError(
                     f"OASSP({', '.join(pinned)}) pins the mean field's "
                     f"sweep and the call names the band too "
-                    f"(run(frequencies=) or the Source's frequencies); the "
+                    f"(the Source's frequencies); the "
                     f"mean field runs one sweep (FR1 FR2, unoasp22.f:176), "
                     f"so the two contradict each other.",
                     remediation=(
                         "Leave OASSP(freq_min=, freq_max=) unset to sweep "
                         "the call's band, or drop the band from the call (a "
-                        "one-frequency Source, no frequencies=) to sweep the "
+                        "one-frequency Source) to sweep the "
                         "pinned edges."))
             own_notices.append(message_notice(
                 f"OASSP({', '.join(pinned)}) is not used: the mean field "
                 f"sweeps the band this {settings.run_mode.name} run derives "
                 f"from its source waveform.", FallbackWarning))
+        # The mean field runs this call's band as its Source's frequencies
+        # (the default sweep of a one-carrier BROADBAND run when None).
+        mean_source = _mean_field_source(source)
+        if band_from_call:
+            mean_source = dataclasses.replace(
+                mean_source, frequencies=np.asarray(settings.frequencies))
+
         def resolve(c_low=None):
             mean_settings, projection_notices = (
                 self._build_mean_field(band_from_call, c_low)
                 ._producer_settings(
-                    env, _mean_field_source(source), receiver,
-                    RunMode.BROADBAND, frequencies=settings.frequencies))
+                    env, mean_source, receiver, RunMode.BROADBAND))
             return mean_settings, _oassp_settings(
                 type(self).__name__, mean_settings,
                 list(projection_notices) + own_notices,
