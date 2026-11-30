@@ -5,26 +5,75 @@ from __future__ import annotations
 
 import numpy as np
 import matplotlib.pyplot as plt
+from matplotlib.cm import ScalarMappable
+from matplotlib.colors import LinearSegmentedColormap, Normalize
+from matplotlib.ticker import MaxNLocator
 from typing import Optional, Tuple
 
+from uacpy.core.constants import DEFAULT_SOUND_SPEED
+from uacpy.core.absorption import Absorption, AbsorptionCoefficient
 from uacpy.core.environment import Environment
+from uacpy.core.ssp import SoundSpeedProfile
 from uacpy.visualization.style import (
-    BOTTOM_FILL_STYLE, BOTTOM_FILL_HATCH, BOTTOM_CMAP, BOTTOM_LINE_STYLE,
-    BOTTOM_LINE_STYLE_FLAT, _blend,
+    BOTTOM_FILL_STYLE, BOTTOM_CMAP, BOTTOM_HALFSPACE_COLOR, BOTTOM_LINE_STYLE,
+    BOTTOM_LINE_STYLE_FLAT, BOTTOM_PROPERTY_COLORMAP_START,
+    BOTTOM_PROPERTY_COLORMAPS, SSP_RANGE_COLORMAP,
+    SURFACE_LINE_COLOR, WATER_SOUND_SPEED_COLORMAP, hatched_fill,
 )
-from uacpy.visualization.plots._common import ZORDER_SEDIMENT, _credit_attributions, _draw_credit, _draw_geometry, _draw_sea_ice, _draw_surface_boundary, _draw_altimetry, fig_ax, typed_plot_error, invert_yaxis_once
-from uacpy.core.exceptions import ConfigurationError
+from uacpy.visualization.plots._credits import (_credit_attributions,
+                                                _draw_credit)
+from uacpy.visualization.plots._figure import (_axes_colorbar,
+                                               _colorbar_extend, fig_ax,
+                                               _grid_figure, invert_yaxis_once,
+                                               _plot_warn, _title_or,
+                                               typed_plot_error)
+from uacpy.visualization.plots._grids import _cell_edges, _log_cell_edges
+from uacpy.visualization.plots._inputs import (_checked_decimation,
+                                               _refuse_receiver_decimation)
+from uacpy.visualization.plots._overlays import (_draw_altimetry,
+                                                 _draw_geometry, _draw_sea_ice,
+                                                 _draw_surface_boundary,
+                                                 _fill_margins,
+                                                 ZORDER_SEDIMENT)
+from uacpy.core.exceptions import ConfigurationError, FallbackWarning
 from uacpy.core.units import km_to_m, m_to_km
 
 
 # A single half-space is shaded by sound speed on a fixed (absolute) scale so
 # different half-spaces read differently, while the '///' hatch still flags the
 # region as the semi-infinite half-space (vs the solid-filled finite layers).
-# The scale spans realistic *surficial* seabeds (clay ≈1450 → coarse/cemented
-# ≈2300 m/s) so ordinary sediments spread across the ramp instead of clustering
-# at the soft end; harder bottoms (rock basements) simply saturate at the dark
-# end. The exact cp is always in the property card.
+# The scale is a display choice (uacpy guidance) that spreads the
+# unconsolidated sediments of Jensen et al., Computational Ocean Acoustics,
+# Table 1.3 (clay 1500 → moraine 1950 m/s) across the ramp instead of
+# clustering them at the soft end. The right-margin 'Bottom cp' colorbar spans
+# exactly this scale, so the fill reads back to a cp value; a speed off the
+# scale (the same table's chalk 2400, limestone 3000, basalt 5250 m/s, or a
+# seabed slower than 1450 m/s) takes the end colour, and the bar ends in an
+# arrow on that side.
 _HALFSPACE_CP_LO, _HALFSPACE_CP_HI = 1450.0, 2300.0
+
+# The sound-speed colourbar labels, on two lines: the stacked water/seabed
+# bars are each under half the panel tall, and a one-line vertical label
+# longer than its bar runs into the bar beside it.
+WATER_C_LABEL = 'Water c\n(m/s)'
+BOTTOM_CP_LABEL = 'Bottom cp\n(m/s)'
+
+# The panel shows the water column plus a margin below the deepest seafloor, so
+# the seabed reads as a band rather than a line. Every bottom branch paints down
+# to at least ``_panel_floor`` and the depth limit sits on it, so the margin is
+# the same whatever shape the bottom has. 10 % of the water depth: the margin
+# is dead space that a thin sediment stack shares the panel with, and at 20 %
+# the layers are too few pixels to read (uacpy guidance). The 5 m floor keeps a
+# visible band under a shallow seabed, where 10 % is a couple of metres.
+_PANEL_MARGIN = 0.10
+_PANEL_MARGIN_MIN_M = 5.0
+
+
+def _panel_floor(seafloor_max) -> float:
+    """Depth the panel extends to under a seabed whose deepest point is
+    ``seafloor_max``."""
+    z = float(seafloor_max)
+    return z + max(_PANEL_MARGIN_MIN_M, _PANEL_MARGIN * z)
 
 
 def _bottom_kind(bottom) -> str:
@@ -46,14 +95,62 @@ def _halfspace_cp(bottom) -> float | None:
     return cp if cp and cp > 0 else None
 
 
-def _hatched_fill(facecolor) -> dict:
-    """``fill_between`` kwargs: a solid ``facecolor`` under the half-space's
-    diagonal hatch, so it still reads as the semi-infinite half-space."""
-    # facecolor (NOT color): with ``color=`` set, mpl draws the hatch in the
-    # fill colour, making the '///' invisible. ``facecolor`` lets the hatch
-    # render in ``edgecolor``.
-    return {'facecolor': facecolor, 'hatch': BOTTOM_FILL_HATCH,
-            'edgecolor': _blend('black', facecolor, 0.4), 'linewidth': 0.4}
+def _speeds_read_absolute(colorbar):
+    """Print a sound-speed colorbar's ticks as absolute m/s: a nearly constant
+    profile otherwise draws 0.0/0.4/0.8 over a "+1.5e3" offset."""
+    colorbar.ax.yaxis.get_major_formatter().set_useOffset(False)
+
+
+def _truncated(cmap, lo, hi, n=256):
+    """The ``lo``–``hi`` band of a colormap as a colormap of its own."""
+    base = plt.get_cmap(cmap) if isinstance(cmap, str) else cmap
+    return LinearSegmentedColormap.from_list(
+        f"{getattr(base, 'name', 'cmap')}_clip", base(np.linspace(lo, hi, n)),
+    )
+
+
+def _make_sm(cs_values, cmap):
+    """``(cs_min, cs_max, mappable)`` spanning the sound speeds in
+    ``cs_values`` — the scale a colorbar for them is drawn on."""
+    pool = list(cs_values) if len(cs_values) else [DEFAULT_SOUND_SPEED]
+    cs_min = float(min(pool))
+    cs_max = float(max(pool))
+    if cs_max <= cs_min:
+        # A constant profile gets a window centred on its value.
+        # Relative, not +1 m/s absolute: ticks over 1500–1501 need six
+        # significant digits, which the colorbar prints as 0.0/0.4/0.8
+        # over a "+1.5e3" offset.
+        pad = 0.05 * abs(cs_min) if cs_min else 0.5
+        cs_min, cs_max = cs_min - pad, cs_max + pad
+    sm = ScalarMappable(cmap=cmap, norm=Normalize(vmin=cs_min, vmax=cs_max))
+    sm.set_array([])
+    return cs_min, cs_max, sm
+
+
+def _voronoi_edges(nodes_km, lo, hi):
+    """Cell edges of range nodes: the midpoints between neighbours, with the
+    outer ends at ``lo`` / ``hi``."""
+    return [lo, *(0.5 * (nodes_km[:-1] + nodes_km[1:])), hi]
+
+
+def _fill_layer_stack(ax, x, z_top, layers, cmap, cs_min, cs_range, *,
+                      linewidth, dashed_edges):
+    """Paint ``layers`` downward from the seafloor profile ``z_top`` (one
+    depth per ``x``), each shaded by its sound speed on the caller's cp scale,
+    with a dashed line under each layer when ``dashed_edges``. Returns the
+    base of the stack."""
+    z_top = np.asarray(z_top, dtype=float)
+    for layer in layers:
+        z_bot = z_top + layer.thickness
+        colour = cmap(0.25 + 0.6 * (layer.sound_speed - cs_min) / cs_range)
+        ax.fill_between(x, z_top, z_bot, color=colour, alpha=1.0,
+                        edgecolor='black', linewidth=linewidth,
+                        zorder=ZORDER_SEDIMENT + 1)
+        if dashed_edges:
+            ax.plot(x, z_bot, color='black', linewidth=0.8, linestyle='--',
+                    alpha=0.5, zorder=ZORDER_SEDIMENT + 2)
+        z_top = z_bot
+    return z_top
 
 
 def _halfspace_fill_style(cp) -> dict:
@@ -65,7 +162,7 @@ def _halfspace_fill_style(cp) -> dict:
         return dict(BOTTOM_FILL_STYLE)
     t = float(np.clip((cp - _HALFSPACE_CP_LO)
                       / (_HALFSPACE_CP_HI - _HALFSPACE_CP_LO), 0.0, 1.0))
-    return _hatched_fill(BOTTOM_CMAP(0.25 + 0.6 * t))
+    return hatched_fill(BOTTOM_CMAP(0.25 + 0.6 * t))
 
 
 def _layered_halfspace_style(hs, cmap, cs_min, cs_range) -> dict:
@@ -76,37 +173,32 @@ def _layered_halfspace_style(hs, cmap, cs_min, cs_range) -> dict:
     if cp is None:
         return dict(BOTTOM_FILL_STYLE)
     norm = min(1.0, max(0.0, (cp - cs_min) / cs_range))
-    return _hatched_fill(cmap(0.25 + 0.6 * norm))
+    return hatched_fill(cmap(0.25 + 0.6 * norm))
 
 
 def _draw_layered_bottom(ax_bathy, column, r_km, seafloor, z_max_layer,
-                        _layer_cmap_and_norm):
+                        layer_norm):
     # Per-layer fills (earthy BOTTOM_CMAP by sound speed) + dashed inter-layer
-    # edges + hatched half-space + side legend card. Same visual
-    # template as the range-dependent layered branch below.
-    cmap, cs_min, cs_max, _ = _layer_cmap_and_norm()
+    # edges + hatched half-space, keyed by the caller's right-margin
+    # 'Bottom cp' colorbar. Same visual template as the range-dependent
+    # layered branch below.
+    cmap, cs_min, cs_max = layer_norm
     cs_range = max(1e-9, cs_max - cs_min)
     # Every layer rides the seafloor, as in the range-dependent layered branch.
     # A scalar top anchored at the deepest bathymetry point would detach the
     # stack from a sloping seabed and leave the water colormap painted in the
     # gap below the drawn seafloor line.
-    z_top = np.broadcast_to(np.asarray(seafloor, dtype=float),
-                            np.shape(r_km)).astype(float)
-    for layer in column.layers:
-        z_bot = z_top + layer.thickness
-        norm_cs = (layer.sound_speed - cs_min) / cs_range
-        colour = cmap(0.25 + 0.6 * norm_cs)
-        ax_bathy.fill_between(
-            r_km, z_top, z_bot, color=colour, alpha=1.0,
-            edgecolor='black', linewidth=0.4,
-            zorder=ZORDER_SEDIMENT + 1,
-        )
-        ax_bathy.plot(r_km, z_bot, color='black', linewidth=0.8,
-                      linestyle='--', alpha=0.5,
-                      zorder=ZORDER_SEDIMENT + 2)
-        z_top = z_bot
+    z_top = _fill_layer_stack(
+        ax_bathy, r_km,
+        np.broadcast_to(np.asarray(seafloor, dtype=float), np.shape(r_km)),
+        column.layers, cmap, cs_min, cs_range, linewidth=0.4, dashed_edges=True)
     hs = column.halfspace
-    hs_display = z_top + max(10.0, column.total_thickness() * 0.3)
+    # The half-space reaches at least the panel floor, so no axis is left
+    # blank below the sediment: a margin from the stack alone would stop a 2 m
+    # seabed under 1500 m of water at 1512 m on a 1650 m panel, and the
+    # bottom would read as absent.
+    hs_display = np.maximum(z_top + max(10.0, column.total_thickness() * 0.3),
+                            _panel_floor(z_max_layer))
     ax_bathy.fill_between(
         r_km, z_top, hs_display, zorder=ZORDER_SEDIMENT,
         **_layered_halfspace_style(hs, cmap, cs_min, cs_range),
@@ -116,7 +208,7 @@ def _draw_layered_bottom(ax_bathy, column, r_km, seafloor, z_max_layer,
 
 
 def _draw_rdl_bottom(ax_bathy, bottom, r_km, seafloor, z_max_layer,
-                     env, _layer_cmap_and_norm):
+                     env, layer_norm):
     # Geological cross-section: one column per profile range, dashed
     # vertical boundaries between columns, P# labels above each
     # column, hatched half-space at the column bottom.
@@ -128,20 +220,23 @@ def _draw_rdl_bottom(ax_bathy, bottom, r_km, seafloor, z_max_layer,
     # leave the section beyond them bare while the model still uses that column.
     r_lo_panel = float(np.min(r_km)) if np.size(r_km) else prof_ranges_km[0]
     r_hi_panel = float(np.max(r_km)) if np.size(r_km) else prof_ranges_km[-1]
-    boundaries = [min(r_lo_panel, float(prof_ranges_km[0]))]
-    for i in range(len(prof_ranges_km) - 1):
-        boundaries.append(0.5 * (prof_ranges_km[i] + prof_ranges_km[i + 1]))
-    boundaries.append(max(r_hi_panel, float(prof_ranges_km[-1])))
+    boundaries = _voronoi_edges(prof_ranges_km,
+                                min(r_lo_panel, float(prof_ranges_km[0])),
+                                max(r_hi_panel, float(prof_ranges_km[-1])))
 
-    cmap, cs_min, cs_max, _ = _layer_cmap_and_norm()
+    cmap, cs_min, cs_max = layer_norm
     cs_range = max(1e-9, cs_max - cs_min)
 
     max_thickness = max(
         (sum(layer.thickness for layer in prof.layers)
          for prof in bottom.columns), default=0.0,
     )
-    hs_extension = max(z_max_layer * 0.25, 20.0)
-    hs_floor = z_max_layer + max_thickness + hs_extension
+    # Band below the deepest column, sized like the range-independent layered
+    # sibling's, then held to the panel floor so the margin matches every other
+    # bottom shape.
+    hs_extension = max(10.0, max_thickness * 0.3)
+    hs_floor = max(z_max_layer + max_thickness + hs_extension,
+                   _panel_floor(z_max_layer))
 
     total_span = prof_ranges_km[-1] - prof_ranges_km[0]
     for i_r, (r_node, prof) in enumerate(zip(prof_ranges_km,
@@ -153,17 +248,9 @@ def _draw_rdl_bottom(ax_bathy, bottom, r_km, seafloor, z_max_layer,
         z_top_arr = (np.interp(x_bin, r_km, seafloor)
                      if r_km.size > 1
                      else np.full_like(x_bin, env.depth))
-        for layer in prof.layers:
-            z_bot_arr = z_top_arr + layer.thickness
-            norm_cs = (layer.sound_speed - cs_min) / cs_range
-            colour = cmap(0.25 + 0.6 * norm_cs)
-            ax_bathy.fill_between(
-                x_bin, z_top_arr, z_bot_arr,
-                color=colour, alpha=1.0,
-                edgecolor='black', linewidth=0.3,
-                zorder=ZORDER_SEDIMENT + 1,
-            )
-            z_top_arr = z_bot_arr
+        z_top_arr = _fill_layer_stack(
+            ax_bathy, x_bin, z_top_arr, prof.layers, cmap, cs_min, cs_range,
+            linewidth=0.3, dashed_edges=False)
         # Hatched half-space below this column, shaded by its basement cp.
         ax_bathy.fill_between(
             x_bin, z_top_arr, np.full_like(x_bin, hs_floor),
@@ -173,7 +260,7 @@ def _draw_rdl_bottom(ax_bathy, bottom, r_km, seafloor, z_max_layer,
         label_x = 0.5 * (r_lo + r_hi)
         ax_bathy.text(
             label_x, hs_floor * 0.02, f'P{i_r + 1}',
-            ha='center', va='top', fontsize=9,
+            ha='center', va='top', fontsize='small',
             fontweight='bold', color='dimgray',
             zorder=20,
             bbox=dict(boxstyle='round,pad=0.2',
@@ -189,30 +276,27 @@ def _draw_rdl_bottom(ax_bathy, bottom, r_km, seafloor, z_max_layer,
     return z_max_layer
 
 
-def _draw_rd_bottom(ax_bathy, bottom, r_km, seafloor, z_max_layer):
+def _draw_rd_bottom(ax_bathy, bottom, r_km, seafloor, z_max_layer,
+                    layer_norm):
     # A range-dependent half-space: properties vary with range, uniform with
     # depth. So each node colours its whole column (seafloor → floor) by its
     # sound speed, hatched like any half-space, with Voronoi boundaries: each
     # node owns from the midpoint with its left neighbour to the midpoint with
     # its right; outer nodes reach the bathymetry edges. Tops follow the
-    # seafloor so kinks are honoured.
+    # seafloor so kinks are honoured. The speed scale is the caller's
+    # 'Bottom cp' colorbar scale, as for the layered bottoms, so a column's
+    # colour reads back to its cp on the bar — nodes sharing one speed sit at
+    # the bar's padded mid-scale, not at the light end of a zero-width range.
     bot_r_km = m_to_km(np.asarray(bottom.ranges, dtype=float))
     bathy_r = r_km
     bathy_z = seafloor
     cs = np.asarray(bottom.halfspace_sound_speed, dtype=float)
-    cs_min, cs_max = float(cs.min()), float(cs.max())
+    cmap, cs_min, cs_max = layer_norm
     cs_range = max(1e-9, cs_max - cs_min)
-    cmap = BOTTOM_CMAP
-    hs_floor = z_max_layer * 1.3 + max(z_max_layer * 0.18, 5.0)
+    hs_floor = _panel_floor(z_max_layer)
 
-    # Voronoi cell edges: midpoints between consecutive nodes,
-    # clamped to the bathymetry extent at the outer ends.
-    bathy_lo = float(bathy_r.min())
-    bathy_hi = float(bathy_r.max())
-    edges = [bathy_lo]
-    for i in range(len(bot_r_km) - 1):
-        edges.append(0.5 * (bot_r_km[i] + bot_r_km[i + 1]))
-    edges.append(bathy_hi)
+    # Voronoi cell edges, clamped to the bathymetry extent at the outer ends.
+    edges = _voronoi_edges(bot_r_km, float(bathy_r.min()), float(bathy_r.max()))
 
     for i in range(len(bot_r_km)):
         r_lo = float(edges[i])
@@ -233,11 +317,8 @@ def _draw_rd_bottom(ax_bathy, bottom, r_km, seafloor, z_max_layer):
             [poly_z_top, np.full(poly_r_top.shape, hs_floor)]
         )
         colour = cmap(0.25 + 0.6 * (cs[i] - cs_min) / cs_range)
-        ax_bathy.fill(
-            poly_r, poly_z, facecolor=colour, hatch=BOTTOM_FILL_HATCH,
-            edgecolor=_blend('black', colour, 0.4), linewidth=0.3,
-            zorder=ZORDER_SEDIMENT + 1,
-        )
+        ax_bathy.fill(poly_r, poly_z, zorder=ZORDER_SEDIMENT + 1,
+                      **hatched_fill(colour, linewidth=0.3))
 
     layer_top = np.interp(bot_r_km, bathy_r, bathy_z)
     ax_bathy.plot(bot_r_km, layer_top, 'k.',
@@ -251,7 +332,7 @@ def _draw_rd_bottom(ax_bathy, bottom, r_km, seafloor, z_max_layer):
 
 
 def _draw_halfspace_bottom(ax_bathy, halfspace, r_km, seafloor, z_max_layer):
-    zmax_plot = z_max_layer * 1.2
+    zmax_plot = _panel_floor(z_max_layer)
     # Single half-space shaded by its sound speed (the '///' hatch keeps the
     # half-space signature); flat tan for vacuum / rigid / file (no cp value).
     cp = _halfspace_cp(halfspace)
@@ -263,17 +344,21 @@ def _draw_halfspace_bottom(ax_bathy, halfspace, r_km, seafloor, z_max_layer):
 
 
 @typed_plot_error
-def _plot_environment(
+def plot_environment(
     env: Environment,
+    ax=None,
     *,
     source=None,
     receiver=None,
-    ax=None,
-    bottom_colorbar: bool = True,
-    data_source=True,
+    receiver_depth_decimation: Optional[int] = None,
+    receiver_range_decimation: Optional[int] = None,
+    show_bottom_colorbar: bool = True,
+    show_data_credit=True,
     sea_ice=None,
     title: Optional[str] = None,
     figsize: Tuple[float, float] = (10, 5),
+    x_max=None,
+    source_marker_range: float = 0.0,
 ):
     """Single-panel water column + bottom structure with two colorbars.
 
@@ -284,36 +369,93 @@ def _plot_environment(
     * layered column — coloured per-layer fills (earthy ground
       colormap) + hatched half-space.
     * range-dependent half-space — Voronoi-tiled solid-colour bands
-      under the seafloor, one per range node.
+      under the seafloor, one per range node, each switching midway between
+      two nodes; a dot on the seafloor and a grey dashed vertical line mark
+      each node itself.
     * range-dependent layered — one column per profile, each column
-      drawing the layer stack at that range.
+      drawing the layer stack at that range, a dashed line between columns.
 
     Everything is coloured by ``sound_speed`` (water ``c``, seabed ``cp``); for
     the seabed's other geoacoustic properties (cs, ρ, αp, αs) use
     :func:`plot_bottom_properties`.
 
-    Two colorbars: ``Water c`` (Blues) and ``Bottom cp`` (earthy brown) — each
-    on its own dynamic range so neither is washed out by the other.
+    Two colorbars, so neither is washed out by the other: ``Water c`` (Blues)
+    on the profile's own speed range, and ``Bottom cp`` (earthy brown) on the
+    seabed's own cp range for a layered or range-dependent bottom, or on a
+    fixed 1450–2300 m/s display scale for a single half-space, so different
+    half-spaces read differently. A half-space faster or slower than that
+    scale takes its end colour and the bar ends in an arrow on that side.
 
     Pass ``ax=`` to draw into an existing axis (for composite figures); returns
-    ``(fig, ax)``. ``bottom_colorbar=False`` drops the second (bottom cp)
-    colorbar — useful in narrow/composite panels.
+    ``(fig, ax)``. The two colorbars are insets just right of the panel and
+    take none of its width, so the panel keeps the full width of its slot and
+    lines up with its neighbours; they therefore need the room a layout pass
+    gives them — create the figure with ``layout='constrained'`` or call
+    ``fig.tight_layout()`` — or they print over the panel to the right.
+    ``show_bottom_colorbar=False`` drops the second (bottom cp) colorbar —
+    useful in narrow/composite panels.
 
-    ``data_source`` adds a licence-required data-source credit footnote (for a
-    standalone figure, ``ax=None``): ``True`` (default) uses ``env.data_sources``
-    (nothing shown if the env carries none); ``None`` / ``False`` hides it; or
-    pass an ``Environment`` / ``Result`` / list of ``DataSource`` / strings.
+    ``show_data_credit`` adds a licence-required data-source credit to the
+    footnote of the figure the environment is drawn in (its own, or the one
+    ``ax`` belongs to): ``True`` (default) uses ``env.data_sources`` (nothing
+    shown if the env carries none); ``None`` / ``False`` hides it; or pass an
+    ``Environment`` / ``Result`` / list of ``DataSource`` / strings.
 
     ``sea_ice`` overlays a (symbolic, not-to-scale) ice cover at the surface — a
-    concentration 0–1 (uniform) or ``(ranges_km, concentration)`` (range-varying,
-    e.g. from ``uacpy.data.fetch_sea_ice_concentration_transect``).
+    concentration 0–1 (uniform), or the ``AlongTrack``
+    ``uacpy.data.fetch_sea_ice_concentration_transect`` returns (range-varying,
+    ranges in metres).
 
-    ``title`` overrides the default ``"Bottom — <shape>"`` panel title.
+    ``title`` overrides the default ``"<env.name> — seabed: <shape>"`` panel
+    title (``"Environment — …"`` for an unnamed environment).
+
+    ``x_max`` is a further range (m) the panel must reach — the span of a
+    TL field it is drawn beside — for an environment that carries no range
+    vector of its own.
+
+    Parameters
+    ----------
+    env : Environment
+        The environment to draw.
+    source, receiver : Source / Receiver, optional
+        Draw the run geometry.
+    receiver_depth_decimation, receiver_range_decimation : int, optional
+        A marker on every n-th receiver depth / range from the first
+        (``1``: every one), the rule the vector plotters'
+        ``arrow_depth_decimation`` / ``arrow_range_decimation`` take.
+        ``None`` (default) thins that axis to what the panel holds, first
+        and last receiver included. Refused without ``receiver``.
+    ax : matplotlib.axes.Axes, optional
+        Existing axes (see above); a new figure is made when omitted.
+    show_bottom_colorbar : bool, optional
+        Draw the seabed ``cp`` colorbar. Default True.
+    show_data_credit : bool, Environment, Result or sequence, optional
+        The data-source credit of the figure's footnote (see above).
+    sea_ice : float or AlongTrack, optional
+        Ice cover drawn at the surface (see above).
+    title : str, optional
+        Axes title; ``None`` draws the default (see above).
+    figsize : tuple, optional
+        Size (inches) of the new figure. Default ``(10, 5)``.
+    x_max : float, optional
+        A range (m) the panel must reach (see above).
+    source_marker_range : float, optional
+        Range (m) the source star is drawn at; a drawing coordinate only.
+        Default 0.
     """
     if not isinstance(env, Environment):
         raise ConfigurationError(
-            f"_plot_environment: expected an Environment, got "
+            f"plot_environment: expected an Environment, got "
             f"{type(env).__name__}.")
+    depth_every = _checked_decimation('plot_environment', 'receiver_depth_decimation',
+                                      receiver_depth_decimation)
+    range_every = _checked_decimation('plot_environment', 'receiver_range_decimation',
+                                      receiver_range_decimation)
+    if receiver is None:
+        _refuse_receiver_decimation(
+            'plot_environment', "no receiver= was given",
+            receiver_depth_decimation=depth_every,
+            receiver_range_decimation=range_every)
     fig, ax_bathy = fig_ax(ax, figsize)
 
     ssp = env.ssp
@@ -323,7 +465,7 @@ def _plot_environment(
     # Pull a sensible x-extent from any range-dependent axis available.
     # Falls back to (0, 1) only when nothing carries a range vector.
     candidate_rmaxes_km = []
-    if env.has_range_dependent_bathymetry:
+    if env.bathymetry.varies_with_range:
         candidate_rmaxes_km.append(m_to_km(float(env.bathymetry.ranges[-1])))
     if bottom.is_range_dependent:
         candidate_rmaxes_km.append(
@@ -334,9 +476,11 @@ def _plot_environment(
     if (env.ssp.is_range_dependent
             and env.ssp.ranges is not None and len(env.ssp.ranges) > 0):
         candidate_rmaxes_km.append(m_to_km(float(np.max(env.ssp.ranges))))
+    if x_max is not None:
+        candidate_rmaxes_km.append(m_to_km(float(x_max)))
     x_max_km = max(candidate_rmaxes_km) if candidate_rmaxes_km else 1.0
 
-    if env.has_range_dependent_bathymetry:
+    if env.bathymetry.varies_with_range:
         r_km = m_to_km(env.bathymetry.ranges)
         seafloor = env.bathymetry.depths
         # Every model holds the last bathymetry value constant out to the
@@ -346,48 +490,40 @@ def _plot_environment(
         if float(r_km[-1]) < x_max_km:
             r_km = np.append(r_km, x_max_km)
             seafloor = np.append(seafloor, seafloor[-1])
+        # And the first value constant back to the source at r = 0, where the
+        # panel starts whatever range the profile's first node sits at.
+        if float(r_km[0]) > 0.0:
+            r_km = np.insert(r_km, 0, 0.0)
+            seafloor = np.insert(seafloor, 0, seafloor[0])
     else:
         r_km = np.array([0.0, x_max_km])
         seafloor = np.array([env.depth, env.depth])
     x_range = (float(r_km.min()), float(x_max_km))
+    # The limits first, so the margins are measured on this panel: the water
+    # mesh, seabed fills and seafloor line are painted a marker's width past
+    # them (see _fill_margins) for the source star and the furthest receiver
+    # dot to widen the axis into.
+    ax_bathy.set_xlim(*x_range)
+    m_lo, m_hi = _fill_margins(ax_bathy)
+    r_km = np.concatenate(([r_km[0] - m_lo], r_km, [r_km[-1] + m_hi]))
+    seafloor = np.concatenate(([seafloor[0]], seafloor, [seafloor[-1]]))
 
     z_max_layer = float(np.max(seafloor))
     seafloor_depth = z_max_layer  # remember the *actual* deepest seafloor
                                   # — branches mutate z_max_layer with a
                                   # hs_floor padding for the half-space
-                                  # rendering, but the final ylim should
-                                  # not stretch the panel that far.
+                                  # rendering, so the two are compared at
+                                  # the ylim rather than one replacing the
+                                  # other.
 
     # Independent cmaps + colorbars for water vs bottom. Each is
     # normalized to its own cs range so neither is washed out by the
     # other's extent. Convention: blue family for water, the earthy BOTTOM_CMAP for the
     # sediment / bottom.
-    def _truncated(cmap, lo, hi, n=256):
-        from matplotlib.colors import LinearSegmentedColormap
-        base = plt.get_cmap(cmap) if isinstance(cmap, str) else cmap
-        return LinearSegmentedColormap.from_list(
-            f"{getattr(base, 'name', 'cmap')}_clip", base(np.linspace(lo, hi, n)),
-        )
-
-    def _make_sm(cs_values, cmap):
-        from matplotlib.colors import Normalize
-        from matplotlib.cm import ScalarMappable
-        pool = list(cs_values) if len(cs_values) else [1500.0]
-        cs_min = float(min(pool))
-        cs_max = float(max(pool))
-        sm = ScalarMappable(
-            cmap=cmap,
-            norm=Normalize(vmin=cs_min,
-                           vmax=cs_max if cs_max > cs_min else cs_min + 1.0),
-        )
-        sm.set_array([])
-        return cs_min, cs_max, sm
-
-    water_cmap = _truncated('Blues', 0.25, 0.95)
-    bottom_cmap_full = BOTTOM_CMAP                      # raw, used by 0.25+0.6*x trick
+    water_cmap = _truncated(WATER_SOUND_SPEED_COLORMAP, 0.25, 0.95)
     bottom_cmap_truncated = _truncated(BOTTOM_CMAP, 0.25, 0.85)
 
-    water_cs_pool = list(np.asarray(ssp.data, dtype=float).ravel())
+    water_cs_pool = list(np.asarray(ssp.sound_speed, dtype=float).ravel())
     bottom_cs_pool: list = []
     for col in bottom.columns:
         bottom_cs_pool.extend(layer.sound_speed for layer in col.layers)
@@ -402,25 +538,30 @@ def _plot_environment(
     # / range-dependent bottoms span their own (relative) cp range.
     bottom_has_cp = bool(bottom_cs_pool)
     is_single_halfspace = not bottom.is_range_dependent and not bottom.is_layered
-    if is_single_halfspace and bottom_has_cp:
-        from matplotlib.colors import Normalize
-        from matplotlib.cm import ScalarMappable
+    if not bottom_has_cp:
+        # Vacuum / rigid / file half-space, no layers: nothing down there has
+        # a cp to normalize against. Neither reader runs — ``has_bottom_cbar``
+        # below is False, and ``layer_norm`` is read only by the
+        # layered branches, which cannot be reached with an empty pool because
+        # every layer carries a sound speed. A bottom map normalized to the
+        # WATER speeds as a stand-in would be a mappable nothing draws.
+        bot_cs_min = bot_cs_max = None
+        bottom_sm = None
+    elif is_single_halfspace:
         bot_cs_min, bot_cs_max = _HALFSPACE_CP_LO, _HALFSPACE_CP_HI
         bottom_sm = ScalarMappable(cmap=bottom_cmap_truncated,
                                    norm=Normalize(bot_cs_min, bot_cs_max))
         bottom_sm.set_array([])
     else:
         bot_cs_min, bot_cs_max, bottom_sm = _make_sm(
-            bottom_cs_pool or water_cs_pool, bottom_cmap_truncated,
+            bottom_cs_pool, bottom_cmap_truncated,
         )
 
-    def _layer_cmap_and_norm():
-        """Bottom-only normalization shared by the layered / range-dependent
-        seabed branches. Returns ``(base_cmap, cs_min,
-        cs_max, sm)`` where ``base_cmap`` is the raw BOTTOM_CMAP — branches sample
-        it at ``0.25 + 0.6 * norm`` for the truncated band, so the
-        ``ScalarMappable`` has to match (truncated) for the colorbar to read."""
-        return bottom_cmap_full, bot_cs_min, bot_cs_max, bottom_sm
+    # Bottom-only normalization shared by the layered / range-dependent
+    # seabed branches: ``(BOTTOM_CMAP, cs_min, cs_max)``. Branches sample the
+    # raw map at ``0.25 + 0.6 * norm`` for the truncated band, so the
+    # colorbar's ``ScalarMappable`` is built on the truncated map to match.
+    layer_norm = (BOTTOM_CMAP, bot_cs_min, bot_cs_max)
 
     # Water column on the bathy panel — water cmap (Blues), normalized
     # to its own cs range. The bottom rendering below covers anything
@@ -428,41 +569,54 @@ def _plot_environment(
     # the SSP heatmap.
     if ssp.is_range_dependent:
         ssp_r_km_b = m_to_km(ssp.ranges)
-        ssp_grid = np.asarray(ssp.data, dtype=float)
-        # Models hold the last profile constant past its node; anchoring the
-        # mesh at the right edge keeps the water colormap under the whole
-        # xlim rather than stopping at the last SSP range.
-        if float(ssp_r_km_b[-1]) < x_max_km:
-            ssp_r_km_b = np.append(ssp_r_km_b, x_max_km)
+        ssp_grid = np.asarray(ssp.sound_speed, dtype=float)
+        # Models hold the end profiles constant past their nodes; anchoring
+        # the mesh at the painted span's ends keeps the water colormap under
+        # the whole panel rather than stopping at the outer SSP ranges.
+        if float(ssp_r_km_b[0]) > float(r_km[0]):
+            ssp_r_km_b = np.insert(ssp_r_km_b, 0, r_km[0])
+            ssp_grid = np.column_stack([ssp_grid[:, 0], ssp_grid])
+        if float(ssp_r_km_b[-1]) < float(r_km[-1]):
+            ssp_r_km_b = np.append(ssp_r_km_b, r_km[-1])
             ssp_grid = np.column_stack([ssp_grid, ssp_grid[:, -1]])
         ax_bathy.pcolormesh(
             ssp_r_km_b, ssp.depths, ssp_grid,
             cmap=water_cmap,
             vmin=water_cs_min, vmax=water_cs_max,
-            shading='nearest', zorder=0,
+            # Linear between the profile's samples: in depth, as the engines'
+            # default C-linear option does (Kraken and Bellhop also take
+            # spline / pchip / n2-linear through interp_ssp), and in range,
+            # as Bellhop's 'Q' option
+            # does (Bellhop/sspMod.f90 Quad; the RAM family instead switches
+            # to the nearest profile midway between nodes,
+            # models/ram/_collins.py). A model-agnostic rendering; 'nearest'
+            # would paint a 3-sample profile as flat blocks stepping at depths
+            # it never has.
+            shading='gouraud', zorder=0,
         )
     else:
-        ssp_1d = np.asarray(ssp.data, dtype=float).reshape(-1, 1)
+        ssp_1d = np.asarray(ssp.sound_speed, dtype=float).reshape(-1, 1)
         x_water = np.array([float(r_km.min()),
                             float(r_km.max() if r_km.size > 1 else x_max_km)])
         ax_bathy.pcolormesh(
             x_water, ssp.depths, np.tile(ssp_1d, (1, 2)),
             cmap=water_cmap,
             vmin=water_cs_min, vmax=water_cs_max,
-            shading='nearest', zorder=0,
+            # Linear in depth between the samples, as in the range-dependent
+            # branch above (one profile, so no range interpolation).
+            shading='gouraud', zorder=0,
         )
 
     if bottom.is_range_dependent and bottom.is_layered:
         z_max_layer = _draw_rdl_bottom(
-            ax_bathy, bottom, r_km, seafloor, z_max_layer, env,
-            _layer_cmap_and_norm)
+            ax_bathy, bottom, r_km, seafloor, z_max_layer, env, layer_norm)
     elif bottom.is_range_dependent:
         z_max_layer = _draw_rd_bottom(
-            ax_bathy, bottom, r_km, seafloor, z_max_layer)
+            ax_bathy, bottom, r_km, seafloor, z_max_layer, layer_norm)
     elif bottom.is_layered:
         z_max_layer = _draw_layered_bottom(
             ax_bathy, bottom.columns[0], r_km, seafloor, z_max_layer,
-            _layer_cmap_and_norm)
+            layer_norm)
     else:  # single half-space
         z_max_layer = _draw_halfspace_bottom(
             ax_bathy, bottom.columns[0].halfspace, r_km, seafloor, z_max_layer)
@@ -472,47 +626,70 @@ def _plot_environment(
     # carries a cp value (half-space, layered, range-dependent — all the same)
     # gets a 'Bottom cp' bar; only vacuum / rigid / file (no cp) show the water
     # bar alone.
-    has_bottom_cbar = bottom_colorbar and bottom_has_cp
+    has_bottom_cbar = show_bottom_colorbar and bottom_has_cp
     if has_bottom_cbar:
         # Stack the two cp colorbars vertically in a single right-margin
         # column so they occupy the width of one bar (keeps narrow composite
         # panels uncrowded). Equal-size, near-full-height halves with a small
         # gap; compact labels + ≤3 ticks so they stay legible even in the
         # small env panel of plot_overview. Water on top, Bottom below.
-        from matplotlib.ticker import MaxNLocator
         water_cax = ax_bathy.inset_axes([1.04, 0.54, 0.03, 0.45])
         bottom_cax = ax_bathy.inset_axes([1.04, 0.01, 0.03, 0.45])
         cbar_water = fig.colorbar(water_sm, cax=water_cax,
-                                  label='Water c (m/s)')
-        cbar_bottom = fig.colorbar(bottom_sm, cax=bottom_cax,
-                                   label='Bottom cp (m/s)')
+                                  label=WATER_C_LABEL)
+        # A speed past the bar's scale (a single half-space's fixed scale)
+        # takes the end colour, so the bar says it with an arrow.
+        cbar_bottom = fig.colorbar(
+            bottom_sm, cax=bottom_cax, label=BOTTOM_CP_LABEL,
+            extend=_colorbar_extend(bottom_cs_pool, (bot_cs_min, bot_cs_max)))
         for cb in (cbar_water, cbar_bottom):
-            cb.ax.tick_params(labelsize=6)
-            cb.ax.yaxis.label.set_size(7)
+            cb.ax.tick_params(labelsize='x-small')
+            # Relative like the ticks beside it: an absolute 7 pt would leave
+            # the label smaller than its own ticks under any profile that
+            # raises font.size (the slide deck's is 20), which reads as a
+            # broken axis.
+            cb.ax.yaxis.label.set_size('x-small')
             cb.ax.yaxis.set_major_locator(MaxNLocator(3))
+            _speeds_read_absolute(cb)
     else:
         # Also an inset, so a composite (``ax=``) layout keeps the caller's
         # full axes width and stays aligned with its neighbours.
-        fig.colorbar(water_sm,
-                     cax=ax_bathy.inset_axes([1.04, 0.01, 0.03, 0.98]),
-                     label='Water c (m/s)')
+        _speeds_read_absolute(fig.colorbar(
+            water_sm, cax=ax_bathy.inset_axes([1.04, 0.01, 0.03, 0.98]),
+            label=WATER_C_LABEL))
 
     # Seafloor line on top of the bottom rendering.
-    if env.has_range_dependent_bathymetry:
+    if env.bathymetry.varies_with_range:
         ax_bathy.plot(r_km, seafloor, **BOTTOM_LINE_STYLE, zorder=10)
     else:
         ax_bathy.axhline(env.depth, **BOTTOM_LINE_STYLE_FLAT, zorder=10)
 
-    # Source / receiver markers on the bottom panel.
-    _draw_geometry(ax_bathy, source, receiver, max_markersize=5,
-                   source_range_m=km_to_m(x_range[0]))
-
+    # Source / receiver markers on the bottom panel, drawn after the x limit
+    # is set so the source star at the left limit can widen it. The source
+    # sits at r = 0 by the package convention that range is measured from
+    # it — but not every scene anchors that end: with a fixed receive array
+    # the ARRAY is at the origin and the source is the thing at range.
+    # ``source_marker_range`` moves the STAR, and nothing else: it is a
+    # drawing coordinate, not a property of the Source and not an input to
+    # any model. Named for the marker because "source range" would read as
+    # a contradiction in a package where range is measured from the source.
     ax_bathy.set_xlim(*x_range)
-    # Tight ylim — surface to a small margin past the deepest seafloor.
-    # Bottom rendering may extend below the seafloor visually (hatched
-    # half-space / PML-like padding) but the displayed extent stays
-    # close to the physical water column.
-    ax_bathy.set_ylim(0, seafloor_depth * 1.20)
+    _draw_geometry(ax_bathy, source, receiver, max_markersize=5,
+                   source_range=source_marker_range, env=env,
+                   receiver_depth_every=depth_every,
+                   receiver_range_every=range_every)
+    # Tight ylim — surface to a small margin past the deepest seafloor, but
+    # never above what the bottom branch actually painted. Every branch
+    # returns ``z_max_layer``, the floor of its own rendering (layer stack +
+    # hatched half-space extension); taking the max keeps a thick sediment
+    # column on-panel instead of clipping its lower layers away, and leaves
+    # the water-column margin in charge whenever the bottom is thin.
+    # A profile may start above z = 0 (a sensor offset); the
+    # Acoustics-Toolbox engines and OASES put the surface at that first
+    # depth (environment.md §3) and the water column is painted from it, so
+    # the panel starts there.
+    top = min(0.0, float(np.min(ssp.depths)))
+    ax_bathy.set_ylim(top, max(_panel_floor(seafloor_depth), z_max_layer))
     if not ax_bathy.get_xlabel():
         ax_bathy.set_xlabel('Range (km)')
     ax_bathy.set_ylabel('Depth (m)')
@@ -525,81 +702,187 @@ def _plot_environment(
     _draw_surface_boundary(ax_bathy, env)
     if sea_ice is not None:
         _draw_sea_ice(ax_bathy, sea_ice)
+    # The panel is the whole cross-section, water column included, so the
+    # default names the environment and then its seabed.
+    name = env.name if env.name and env.name != 'unnamed' else 'Environment'
     ax_bathy.set_title(title if title is not None
-                       else f"Bottom — {_bottom_kind(bottom)}",
-                       fontweight='bold', fontsize=12)
+                       else f"{name} — seabed: {_bottom_kind(bottom)}")
 
+    _draw_credit(fig, _credit_attributions(show_data_credit, carrier=env),
+                 reserve=ax is not None)
     if ax is None:
-        credit = _credit_attributions(data_source, carrier=env)
-        fig.tight_layout(rect=(0, 0.05, 1, 1) if credit else (0, 0, 1, 1))
-        _draw_credit(fig, credit, reserve=False)
+        # The credit is the figure's supxlabel, which tight_layout lays out
+        # with the panels.
+        fig.tight_layout()
     return fig, ax_bathy
 
 
+def _ssp_to_draw(env_or_ssp, depths, ranges):
+    """The :class:`~uacpy.core.ssp.SoundSpeedProfile` :func:`plot_ssp`
+    draws: an environment's, the profile itself, or bare sound speeds on
+    ``depths`` (and ``ranges``) with the shapes checked."""
+    if isinstance(env_or_ssp, (Environment, SoundSpeedProfile)):
+        if depths is not None or ranges is not None:
+            raise ConfigurationError(
+                "plot_ssp: a SoundSpeedProfile holds its own depths and "
+                "ranges; depths= and ranges= are the axes of bare sound "
+                "speeds.")
+        return (env_or_ssp.ssp if isinstance(env_or_ssp, Environment)
+                else env_or_ssp)
+    if (isinstance(env_or_ssp, (str, bytes)) or np.ndim(env_or_ssp) == 0
+            or not np.size(env_or_ssp)):
+        raise ConfigurationError(
+            "plot_ssp: pass an Environment or a SoundSpeedProfile, or sound "
+            f"speeds on depths=; got {type(env_or_ssp).__name__}.")
+    c = np.asarray(env_or_ssp, dtype=float)
+    if depths is None:
+        raise ConfigurationError(
+            "plot_ssp: bare sound speeds need depths= (m), their depth axis.")
+    z = np.atleast_1d(np.asarray(depths, dtype=float))
+    want = (z.size,) if ranges is None else (z.size, np.size(ranges))
+    if c.shape != want:
+        raise ConfigurationError(
+            f"plot_ssp: sound speeds of shape {c.shape} on {z.size} depths"
+            + ("" if ranges is None else f" and {np.size(ranges)} ranges")
+            + f" are {want}, depth first"
+            + ("; a 2-D array needs ranges=." if ranges is None and c.ndim == 2
+               else "."))
+    return SoundSpeedProfile(
+        depths=z, sound_speed=c.reshape(z.size, -1),
+        ranges=None if ranges is None else np.asarray(ranges, dtype=float))
+
+
 @typed_plot_error
-def _plot_ssp(env_or_ssp, *, ax=None, title: Optional[str] = None,
-              figsize=(5, 6)):
+def plot_ssp(env_or_ssp, ax=None, *, depths=None, ranges=None,
+             title: Optional[str] = None,
+             figsize=(5, 6), label: Optional[str] = None, color=None,
+             show_legend: Optional[bool] = None, **mpl_kw):
     """Plot the sound-speed profile ``c(z)`` as a depth-down line.
 
-    Accepts an :class:`~uacpy.core.environment.Environment` or a bare
-    :class:`~uacpy.core.environment.SoundSpeedProfile`. A range-independent
+    Accepts an :class:`~uacpy.core.environment.Environment`, a
+    :class:`~uacpy.core.environment.SoundSpeedProfile`, or bare sound speeds
+    ``c`` (m/s) on ``depths=``: shaped ``(n_depth,)``, or ``(n_depth,
+    n_range)`` with ``ranges=``. A range-independent
     profile draws a single line; a range-dependent profile draws one line per
     range column, coloured by range with a colorbar. Depth increases downward.
     Pass ``ax=`` to draw into an existing axis; returns ``(fig, ax)``.
-    """
-    from uacpy.core.environment import Environment
-    from uacpy.core.ssp import SoundSpeedProfile
 
-    ssp = env_or_ssp.ssp if isinstance(env_or_ssp, Environment) else env_or_ssp
-    if not isinstance(ssp, SoundSpeedProfile):
-        raise ConfigurationError(
-            "_plot_ssp: pass an Environment or a SoundSpeedProfile, got "
-            f"{type(env_or_ssp).__name__}."
-        )
+    **Overlaying several profiles on one axis.** Pass the same ``ax=`` to
+    successive calls, each with its own ``label=``, to compare profiles from
+    different sites or different model runs; a range-independent profile
+    takes the axes' next colour, and ``color=`` sets one::
+
+        fig, ax = ligurian.ssp.plot(label='Ligurian', color='C0')
+        norwegian.ssp.plot(ax=ax, label='Norwegian', color='C1')
+
+    An explicit ``color`` selects overlay mode: every range column is drawn in
+    that one colour and the range colorbar is suppressed, because a colorbar
+    describes one profile's range axis and means nothing once a second profile
+    shares the axis. Without ``color`` a range-dependent profile keeps its
+    per-column viridis colouring and its colorbar, unchanged.
+
+    ``label`` names the profile as a whole, so on a range-dependent profile it
+    is attached to the first column only — one legend entry per profile rather
+    than one per range column. ``show_legend`` forces the legend on or off;
+    the default (``None``) draws one exactly when some artist on the axis
+    carries a label. Remaining ``mpl_kw`` (``linestyle``, ``alpha``, ``zorder`` ...)
+    are forwarded to ``ax.plot``.
+
+    The profile's data sources (``ssp.data_sources``, a fetched profile's
+    dataset) are credited in the footnote of the figure it is drawn in, as
+    :func:`plot_environment` credits an environment's.
+
+    Parameters
+    ----------
+    env_or_ssp : Environment, SoundSpeedProfile or array_like
+        The profile, the environment holding it, or bare sound speeds (m/s).
+    depths : array_like, optional
+        The depth axis (m) of bare sound speeds; required for them, refused
+        otherwise.
+    ranges : array_like, optional
+        The range axis (m) of 2-D bare sound speeds.
+    ax : matplotlib.axes.Axes, optional
+        Existing axes; a new figure is made when omitted.
+    title : str, optional
+        Axes title. ``None`` draws the default caption, "Sound-speed
+        profile"; ``''`` draws none.
+    figsize : tuple, optional
+        Size (inches) of the new figure, ``(5, 6)`` by default; unused when
+        ``ax`` is given.
+    label : str, optional
+        Legend label of the profile (see above).
+    color : str, optional
+        One colour for every column; selects overlay mode (see above).
+    show_legend : bool, optional
+        Force the legend on or off; ``None`` draws one when an artist is
+        labelled.
+    **mpl_kw
+        Matplotlib keywords for every line.
+    """
+    ssp = _ssp_to_draw(env_or_ssp, depths, ranges)
 
     fig, ax = fig_ax(ax, figsize)
 
     depths = np.asarray(ssp.depths, dtype=float)
-    data = np.asarray(ssp.data, dtype=float)           # (n_depth, n_range)
+    data = np.asarray(ssp.sound_speed, dtype=float)           # (n_depth, n_range)
 
     if ssp.is_range_dependent:
-        from matplotlib.cm import ScalarMappable
-        from matplotlib.colors import Normalize
+        mpl_kw.setdefault('linewidth', 1.2)
         ranges_km = m_to_km(np.asarray(ssp.ranges, dtype=float))
-        cmap = plt.get_cmap('viridis')
-        norm = Normalize(vmin=float(ranges_km.min()),
-                         vmax=float(ranges_km.max()) or 1.0)
-        for j, r_km in enumerate(ranges_km):
-            ax.plot(data[:, j], depths, color=cmap(norm(r_km)), linewidth=1.2)
-        sm = ScalarMappable(cmap=cmap, norm=norm)
-        sm.set_array([])
-        fig.colorbar(sm, ax=ax, label='Range (km)')
+        if color is None:
+            cmap = plt.get_cmap(SSP_RANGE_COLORMAP)
+            norm = Normalize(vmin=float(ranges_km.min()),
+                             vmax=float(ranges_km.max()) or 1.0)
+            colours = [cmap(norm(r_km)) for r_km in ranges_km]
+        else:
+            # Overlay mode: one colour for the whole profile, so a second
+            # profile on the same axis stays distinguishable from this one.
+            colours = [color] * len(ranges_km)
+        for j, _r_km in enumerate(ranges_km):
+            # Label the first column only: the label names the profile, and
+            # repeating it per column would fill the legend with duplicates.
+            ax.plot(data[:, j], depths, color=colours[j],
+                    label=label if j == 0 else None, **mpl_kw)
+        if color is None:
+            sm = ScalarMappable(cmap=cmap, norm=norm)
+            sm.set_array([])
+            _axes_colorbar(fig, sm, ax=ax, label='Range (km)')
     else:
-        ax.plot(data[:, 0], depths, color='C0', linewidth=1.5)
+        mpl_kw.setdefault('linewidth', 1.5)
+        # color=None takes the axes' next colour, so overlaid profiles
+        # differ without one.
+        ax.plot(data[:, 0], depths, color=color, label=label, **mpl_kw)
 
     ax.set_xlabel('Sound speed (m/s)')
+    # Speeds are 6-character labels ("1482.5"); five ticks is what the
+    # default 5-inch panel fits without neighbouring labels touching.
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=5))
     ax.set_ylabel('Depth (m)')
     invert_yaxis_once(ax)                               # depth positive down
     ax.grid(True, alpha=0.3)
-    if title:
-        ax.set_title(title)
+    ax.set_title(_title_or(title, "Sound-speed profile"))
+    # ``get_legend_handles_labels`` already drops matplotlib's '_'-prefixed
+    # placeholder labels, so this is empty exactly when nothing was named.
+    if show_legend or (show_legend is None
+                        and ax.get_legend_handles_labels()[1]):
+        ax.legend()
+    _draw_credit(fig, _credit_attributions(True, carrier=ssp))
     return fig, ax
 
 
 # Seabed geoacoustic properties shown by ``plot_bottom_properties`` —
 # (attribute, symbol, unit, colormap). cp / density are always present; the
-# rest are skipped when uniformly zero (e.g. shear for a fluid seabed).
-# Per-property colormaps, grouped by physical quantity so the panels read as
-# a coherent set: cool perceptually-uniform 'viridis' for the wave speeds, a
-# neutral 'bone_r' for density (heavier → darker), and a clean warm 'YlOrRd'
-# for the attenuations (lossier → redder). Avoids the muddy cividis/YlOrBr mix.
-_BOTTOM_PROPERTIES = (
-    ('sound_speed',       'cp', 'm/s',   'viridis'),
-    ('shear_speed',       'cs', 'm/s',   'viridis'),
-    ('density',           'ρ',  'g/cm³', 'bone_r'),
-    ('attenuation',       'αp', 'dB/λ',  'YlOrRd'),
-    ('shear_attenuation', 'αs', 'dB/λ',  'YlOrRd'),
-)
+# rest are skipped when uniformly zero (e.g. shear for a fluid seabed). The
+# colormaps are the house style's (style.BOTTOM_PROPERTY_COLORMAPS).
+_BOTTOM_PROPERTIES = tuple(
+    (attribute, symbol, unit, BOTTOM_PROPERTY_COLORMAPS[attribute])
+    for attribute, symbol, unit in (
+        ('sound_speed',       'cp', 'm/s'),
+        ('shear_speed',       'cs', 'm/s'),
+        ('density',           'ρ',  'g/cm³'),
+        ('attenuation',       'αp', 'dB/λ'),
+        ('shear_attenuation', 'αs', 'dB/λ'),
+    ))
 
 
 def _layered_property_at_depths(layered, prop, seafloor, z):
@@ -612,6 +895,35 @@ def _layered_property_at_depths(layered, prop, seafloor, z):
         out[(z >= top) & (z < bot)] = float(getattr(layer, prop, 0.0) or 0.0)
         top = bot
     return out
+
+
+def _seabed_depth_samples(bottom, r_km, seafloor_r, n_depths):
+    """Absolute depths (m) a seabed cross-section is sampled at.
+
+    ``n_depths`` evenly spaced samples over the seabed — from ``pad`` above
+    the shallowest seafloor (never above the surface) to ``pad`` below the
+    deepest layer stack, ``pad`` being a quarter of that vertical extent and
+    at least 20 m — plus, for every layer thinner than that spacing, three
+    samples inside it (near its top, mid-layer, near its bottom) under each
+    range sample, so a thin layer is drawn with its own thickness instead of
+    falling between two evenly spaced samples."""
+    sf_min, sf_max = float(np.min(seafloor_r)), float(np.max(seafloor_r))
+    max_thk = bottom.total_thickness_max()
+    pad = max(20.0, 0.25 * ((sf_max - sf_min) + max_thk))
+    z_top = max(0.0, sf_min - pad)
+    z = np.linspace(z_top, sf_max + max_thk + pad, n_depths)
+    step = z[1] - z[0] if z.size > 1 else np.inf
+    extra = []
+    for j, r_node in enumerate(r_km):
+        col = bottom.columns[bottom.column_index_at(
+            range=float(km_to_m(r_node)))]
+        top = float(seafloor_r[j])
+        for layer in col.layers:
+            thickness = float(layer.thickness)
+            if 0.0 < thickness < step:
+                extra.extend(top + thickness * np.array([0.01, 0.5, 0.99]))
+            top += thickness
+    return np.union1d(z, extra) if extra else z
 
 
 def _seabed_property_grid(bottom, prop, r_km, z, seafloor_r):
@@ -637,48 +949,104 @@ def _seabed_property_grid(bottom, prop, r_km, z, seafloor_r):
 
 @typed_plot_error
 def plot_bottom_properties(env, *, properties=None, title: Optional[str] = None,
-                           figsize=None, n_range=240, n_depth=200,
-                           data_source=True):
+                           figsize=None, n_ranges=240, n_depths=200,
+                           show_data_credit=True, fig=None):
     """Small-multiples cross-sections of the **seabed geoacoustic properties**.
 
-    One range × sub-bottom-depth heatmap per property present in
+    One range × depth heatmap per property present in
     ``env.bottom`` — sound speed ``cp``, shear speed ``cs``, density ``ρ``,
     compressional / shear attenuation ``αp`` / ``αs`` — each with its own
     colorbar. Properties that are uniformly zero or absent (e.g. shear for a
-    fluid seabed) are skipped. Complements :func:`_plot_environment`, which
+    fluid seabed) are skipped. Complements :func:`plot_environment`, which
     colours the seabed by ``cp`` alone; this is where ``cs`` and friends live.
 
     Works for every ``Bottom`` shape (half-space, layered, range-dependent
     half-space, range-dependent layered); for layered
-    seabeds the layers track the bathymetry. Pass ``properties=`` (attribute
-    names or symbols) to restrict the panels, or ``title=`` to override the
-    figure title. Returns ``(fig, axes)``.
+    seabeds the layers track the bathymetry. The depth axis is absolute but
+    spans the seabed only — from a margin above the shallowest seafloor to
+    a margin below the deepest layer stack — and every layer thinner than
+    the depth step gets samples of its own, so no layer falls between
+    samples however deep the water. Pass ``properties=`` to restrict
+    the panels, naming each by its attribute (``'sound_speed'``,
+    ``'shear_speed'``, ``'density'``, ``'attenuation'``,
+    ``'shear_attenuation'``) or its symbol (``'cp'``, ``'cs'``, ``'ρ'``,
+    ``'αp'``, ``'αs'``); any other name is refused with the list. ``title=``
+    overrides the figure title. ``fig=`` draws the panels into an existing
+    ``Figure`` or ``SubFigure`` (a panel of a larger figure) whose size and
+    layout are then the caller's; the data credit joins that figure's
+    footnote. Returns ``(fig, axes)``.
+
+    Parameters
+    ----------
+    env : Environment
+        The environment whose seabed is drawn.
+    properties : sequence of str, optional
+        Panels to draw, by attribute or symbol (see above); ``None`` is every
+        property present.
+    title : str, optional
+        Figure title. ``None`` draws the default caption ("Seabed properties
+        — <seabed shape>"); ``''`` draws none.
+    figsize : tuple, optional
+        Size (inches) of the new figure; ``None`` sizes it from the panel
+        grid.
+    n_ranges, n_depths : int, optional
+        Samples of each heatmap along range and depth (plus the samples
+        each thin layer adds, see above). Default 240 and 200.
+    show_data_credit : bool, Environment, Result or sequence, optional
+        The data-source credit of the figure's footnote, as on
+        :func:`plot_environment`.
+    fig : Figure or SubFigure, optional
+        Draw the panels into this (see above).
     """
+    # A caller holding the Bottom itself reaches for this first, so the type
+    # is checked here and the refusal says why. The seabed has no ``.plot()``
+    # of its own because its depth axis is measured DOWN FROM THE SEAFLOOR:
+    # placing it needs the water depth, which lives on the Environment
+    # (``env.depth`` and ``env.bathymetry.varies_with_range`` below).
+    if not hasattr(env, 'bottom'):
+        raise ConfigurationError(
+            f"plot_bottom_properties: expected an Environment, got "
+            f"{type(env).__name__}. The seabed is drawn from the environment "
+            f"rather than from the seabed object because its depth axis runs "
+            f"down from the seafloor, and only the environment knows where "
+            f"that is.",
+            remediation="plot_bottom_properties(env), with env.bottom set")
     bottom = env.bottom
     if bottom is None:
         raise ConfigurationError(
             "plot_bottom_properties: env.bottom is None. Attach a seabed to "
             "the environment (env.bottom = Bottom(...)) before plotting its "
             "properties.")
+    if properties is not None:
+        if isinstance(properties, str):
+            properties = [properties]
+        known = {name for prop, sym, _u, _c in _BOTTOM_PROPERTIES
+                 for name in (prop, sym)}
+        unknown = [p for p in properties if p not in known]
+        if unknown:
+            valid = ', '.join(f"{prop!r}/{sym!r}"
+                              for prop, sym, _u, _c in _BOTTOM_PROPERTIES)
+            raise ConfigurationError(
+                f"plot_bottom_properties: properties= names "
+                f"{', '.join(repr(u) for u in unknown)}, which is not a seabed "
+                f"property this plot draws. Name each by attribute or "
+                f"symbol: {valid}.")
 
     rmaxes_km = []
-    if env.has_range_dependent_bathymetry:
+    if env.bathymetry.varies_with_range:
         rmaxes_km.append(m_to_km(float(env.bathymetry.ranges[-1])))
     if bottom.is_range_dependent:
         rmaxes_km.append(m_to_km(float(np.max(bottom.ranges))))
     x_max_km = max(rmaxes_km) if rmaxes_km else 1.0
-    r_km = np.linspace(0.0, x_max_km, n_range)
+    r_km = np.linspace(0.0, x_max_km, n_ranges)
 
-    if env.has_range_dependent_bathymetry:
+    if env.bathymetry.varies_with_range:
         b = env.bathymetry
         seafloor_r = np.interp(km_to_m(r_km), b.ranges, b.depths)
     else:
         seafloor_r = np.full(r_km.shape, float(env.depth))
 
-    max_thk = bottom.max_total_thickness()
-    sf_max = float(np.max(seafloor_r))
-    z_floor = sf_max + max_thk + max(20.0, 0.25 * sf_max)
-    z = np.linspace(0.0, z_floor, n_depth)
+    z = _seabed_depth_samples(bottom, r_km, seafloor_r, n_depths)
 
     panels = []
     for prop, sym, unit, cmap in _BOTTOM_PROPERTIES:
@@ -706,13 +1074,11 @@ def plot_bottom_properties(env, *, properties=None, title: Optional[str] = None,
     n = len(panels)
     ncols = min(n, 3)
     nrows = int(np.ceil(n / ncols))
-    if figsize is None:
-        figsize = (4.4 * ncols, 3.1 * nrows + 0.4)
     # Shared range/depth axes (every panel is the same cross-section) so only
     # the edge axes carry labels — far less clutter than per-panel labels.
-    fig, axes = plt.subplots(nrows, ncols, figsize=figsize, squeeze=False,
-                             sharex=True, sharey=True,
-                             constrained_layout=True)
+    fig, axes, _ = _grid_figure(
+        fig, nrows, ncols, figsize, (4.4 * ncols, 3.1 * nrows + 0.4),
+        who='plot_bottom_properties', sharex=True, sharey=True)
     axes_flat = axes.ravel()
 
     for idx, (ax_p, (prop, sym, unit, cmap, grid)) in enumerate(
@@ -720,18 +1086,23 @@ def plot_bottom_properties(env, *, properties=None, title: Optional[str] = None,
         finite = grid[np.isfinite(grid)]
         vmin, vmax = float(np.min(finite)), float(np.max(finite))
         if vmin == vmax:
-            vmin, vmax = vmin - 0.5, vmax + 0.5
-        pcm = ax_p.pcolormesh(r_km, z, grid, cmap=cmap,
-                              vmin=vmin, vmax=vmax, shading='auto')
+            # Relative, not ±0.5 absolute: on a 1650 m/s value an absolute
+            # half-unit window makes the colorbar print offset ticks.
+            pad = 0.05 * abs(vmin) if vmin else 0.5
+            vmin, vmax = vmin - pad, vmax + pad
+        pcm = ax_p.pcolormesh(
+            r_km, z, grid,
+            cmap=_truncated(cmap, BOTTOM_PROPERTY_COLORMAP_START, 1.0),
+            vmin=vmin, vmax=vmax, shading='auto')
         ax_p.plot(r_km, seafloor_r, color='black', linewidth=1.2, zorder=5)
-        ax_p.set_title(f"{sym}  ({unit})", fontweight='bold', fontsize=11)
+        ax_p.set_title(f"{sym}  ({unit})", fontweight='bold', fontsize='large')
         if idx % ncols == 0:                       # left column only
             ax_p.set_ylabel("Depth (m)")
         if idx + ncols >= n:                       # bottom-most visible per col
             ax_p.set_xlabel("Range (km)")
             ax_p.tick_params(labelbottom=True)
-        cb = fig.colorbar(pcm, ax=ax_p, pad=0.015, fraction=0.05)
-        cb.ax.tick_params(labelsize=8)
+        cb = _axes_colorbar(fig, pcm, ax=ax_p)
+        cb.ax.tick_params(labelsize='small')
 
     invert_yaxis_once(axes_flat[0])                # shared → inverts all
     for ax_p in axes_flat[n:]:                     # hide unused cells
@@ -739,84 +1110,207 @@ def plot_bottom_properties(env, *, properties=None, title: Optional[str] = None,
 
     fig.suptitle(title if title is not None
                  else f"Seabed properties — {_bottom_kind(bottom)}",
-                 fontweight='bold', fontsize=13)
-    _draw_credit(fig, _credit_attributions(data_source, carrier=env),
-                      reserve=False)
+                 fontweight='bold', fontsize='large')
+    _draw_credit(fig, _credit_attributions(show_data_credit, carrier=env))
     return fig, axes
 
 
-@typed_plot_error
-def plot_absorption(frequencies, absorption=None, ax=None, *, model=None,
-                    label=None, title=None, figsize=(7.5, 4.5), **mpl_kw):
-    """Volume absorption (dB/km) versus frequency, on log-log axes.
+def _absorption_to_draw(coefficient, frequencies, depths):
+    """The :class:`~uacpy.core.absorption.AbsorptionCoefficient`
+    :func:`plot_absorption` draws: the carrier itself, or a bare dB/km array
+    on its ``frequencies`` (and ``depths``) with the shapes checked. A law
+    is refused: the plotter draws data, never evaluates."""
+    if isinstance(coefficient, Absorption):
+        raise ConfigurationError(
+            f"plot_absorption: {type(coefficient).__name__} is a law, and "
+            f"a plotter draws data, it does not evaluate a law.",
+            remediation="Evaluate it first: law.table(frequencies, "
+                        "depths).plot(), or plot_absorption(law.table(f)).")
+    if isinstance(coefficient, AbsorptionCoefficient):
+        if frequencies is not None or depths is not None:
+            raise ConfigurationError(
+                "plot_absorption: an AbsorptionCoefficient holds its own "
+                "frequencies and depths; frequencies= and depths= are the "
+                "axes of a bare array.")
+        return coefficient
+    alpha = np.asarray(coefficient, dtype=float)
+    if frequencies is None:
+        raise ConfigurationError(
+            "plot_absorption: a bare alpha array needs frequencies= (Hz), "
+            "its frequency axis.")
+    f = np.atleast_1d(np.asarray(frequencies, dtype=float))
+    if depths is None:
+        if alpha.shape != f.shape:
+            raise ConfigurationError(
+                f"plot_absorption: alpha has shape {alpha.shape} for "
+                f"{f.size} frequencies; a curve is (n_freq,), and a 2-D "
+                f"alpha needs depths=.")
+        return AbsorptionCoefficient(frequencies=f, data=alpha,
+                                     units='dB/km')
+    z = np.atleast_1d(np.asarray(depths, dtype=float))
+    if alpha.shape != (z.size, f.size):
+        raise ConfigurationError(
+            f"plot_absorption: alpha has shape {alpha.shape}; on {z.size} "
+            f"depths and {f.size} frequencies it is ({z.size}, {f.size}), "
+            f"depth first.")
+    return AbsorptionCoefficient(frequencies=f, data=alpha, units='dB/km',
+                                 depths=z)
 
-    Either pass pre-computed ``absorption`` (dB/km, same length as
-    ``frequencies`` in **Hz**), or a ``model`` to compute it from the
-    :mod:`uacpy.core.absorption` formulas: ``'thorp'`` or
-    ``'francois_garrison'`` (extra model parameters — ``temperature``,
-    ``salinity``, ``pH``, ``depth`` — go through ``model_kwargs``). Returns
-    ``(fig, ax)`` like the other plotters; call repeatedly with ``ax=`` to
-    overlay several models.
+
+@typed_plot_error
+def plot_absorption(coefficient, ax=None, *, frequencies=None, depths=None,
+                    label=None, title=None, figsize=(7.5, 4.5),
+                    show_colorbar=True, **mpl_kw):
+    """Draw an :class:`~uacpy.core.absorption.AbsorptionCoefficient`, or a
+    bare alpha array in dB/km on the ``frequencies`` (and ``depths``) given.
+
+    Log-log against frequency for a 1-D carrier: absorption spans four
+    decades across the band this package works in, so a linear axis shows one
+    end of it or the other and never both. A carrier that carries a depth
+    axis draws as a depth-frequency heatmap instead.
+
+    This function draws data and computes nothing: a law (``Thorp()``,
+    ``FrancoisGarrison(...)``, …) is refused — evaluate it first,
+    ``law.table(f, depths).plot()`` or ``plot_absorption(law.table(f))``.
+    Choosing a formula, and the ocean Francois-Garrison is evaluated in, is
+    the caller's job; the carrier records that ocean in ``parameters``, and
+    where a fetched ocean came from in ``data_sources``, which are credited
+    in the footnote of the figure it is drawn in.
+
+    Call repeatedly with ``ax=`` to overlay several models.
+
+    Parameters
+    ----------
+    coefficient : AbsorptionCoefficient or array_like
+        The carrier to draw, or alpha in dB/km shaped ``(n_freq,)``, or
+        ``(n_depth, n_freq)`` with ``depths``.
+    ax : matplotlib.axes.Axes, optional
+        Existing axes; a new figure is made when omitted.
+    frequencies : array_like, optional
+        The frequency axis (Hz) of a bare array; required for one, refused
+        for a carrier, which holds its own.
+    depths : array_like, optional
+        The depth axis (m) of a 2-D bare array; refused for a carrier.
+    label : str, optional
+        Legend label of a 1-D curve; ``None`` is the law's name
+        (``'Thorp'``, ``'Francois-Garrison'`` for the carrier's model id
+        ``'thorp'``, ``'francois_garrison'``), a measured table's own model
+        name as it is.
+    title : str, optional
+        Axes title. ``None`` draws the default caption; ``''`` draws none.
+    figsize : tuple, optional
+        Size (inches) of the new figure, ``(7.5, 4.5)`` by default; unused when
+        ``ax`` is given.
+    show_colorbar : bool, optional
+        Draw the colorbar of a depth-frequency heatmap. Default True.
+    **mpl_kw
+        Matplotlib keywords for the curve or the heatmap.
     """
-    frequencies = np.asarray(frequencies, dtype=float)
-    mk = mpl_kw.pop('model_kwargs', None)
-    if absorption is not None and model is not None:
-        raise ConfigurationError(
-            "plot_absorption: model= selects the computed curve and has no "
-            "effect on a pre-computed absorption= array. Drop one of the "
-            "two.")
-    if absorption is not None and mk:
-        raise ConfigurationError(
-            "plot_absorption: model_kwargs= configures the model= computation "
-            "and has no effect on a pre-computed absorption= array. Drop one "
-            "of the two.")
-    mk = mk or {}
-    if absorption is None:
-        if model is None:
-            raise ConfigurationError(
-                "plot_absorption: pass absorption= (dB/km) or model= "
-                "('thorp' / 'francois_garrison').")
-        m = str(model).lower().replace('-', '_')
-        if m == 'thorp':
-            from uacpy.core.absorption import thorp_db_per_km
-            absorption = thorp_db_per_km(frequencies)
-        elif m in ('francois_garrison', 'fg'):
-            from uacpy.core.absorption import francois_garrison_db_per_km
-            absorption = francois_garrison_db_per_km(frequencies, **mk)
+    coefficient = _absorption_to_draw(coefficient, frequencies, depths)
+    freqs = np.asarray(coefficient.frequencies, dtype=float)
+    values = np.asarray(coefficient.data, dtype=float)
+    if not np.any(values > 0.0):
+        # The depth is named in both shapes. A curve carries the single depth
+        # it was evaluated at, so the advice below ("evaluate at a depth
+        # inside one") can be acted on for a curve too, which is the case a
+        # Biological user hits first.
+        if coefficient.depths is not None:
+            where = (f" over depths {np.min(coefficient.depths):g}"
+                     f"..{np.max(coefficient.depths):g} m")
+        elif coefficient.depth is not None:
+            where = f" at {coefficient.depth:g} m"
         else:
-            raise ConfigurationError(
-                f"plot_absorption: unknown model={model!r}; use 'thorp' or "
-                "'francois_garrison'.")
-        if label is None:
-            label = m
-    absorption = np.asarray(absorption, dtype=float)
+            where = ''
+        _plot_warn(
+            f"plot_absorption: alpha is entirely non-positive{where}, so a "
+            f"logarithmic axis draws blank. A layered model such as "
+            f"Biological is zero outside its layers — evaluate at a depth "
+            f"inside one.", FallbackWarning)
+    value_label = f"Absorption ({coefficient.units})"
     fig, ax = fig_ax(ax, figsize)
-    ax.loglog(frequencies, absorption, label=label, **mpl_kw)
+    if coefficient.is_depth_dependent:
+        depths = np.asarray(coefficient.depths, dtype=float)
+        if np.all(freqs > 0.0):
+            # Cells centred on their frequency on the log axis.
+            mesh = ax.pcolormesh(_log_cell_edges(freqs),
+                                 _cell_edges(depths, 0.5), values,
+                                 shading='flat', **mpl_kw)
+        else:
+            # A log axis has no place for a frequency at or below zero, and
+            # leaves its cells out, as the curve view leaves out its points.
+            mesh = ax.pcolormesh(freqs, depths, values, shading='nearest',
+                                 **mpl_kw)
+        ax.set_xscale('log')
+        invert_yaxis_once(ax)
+        ax.set_ylabel("Depth (m)")
+        if show_colorbar:
+            _axes_colorbar(fig, mesh, ax=ax, label=value_label)
+    else:
+        name = label or _ABSORPTION_LAW_NAMES.get(coefficient.model,
+                                                  coefficient.model)
+        ax.loglog(freqs, values, label=name, **mpl_kw)
+        ax.set_ylabel(value_label)
+        ax.grid(which="both", alpha=0.3)
+        if name or ax.get_legend_handles_labels()[1]:
+            ax.legend(fontsize='small')
     ax.set_xlabel("Frequency (Hz)")
-    ax.set_ylabel("Absorption (dB/km)")
-    ax.set_title(title or "Volume absorption", loc="left")
-    ax.grid(which="both", alpha=0.3)
-    if label is not None:
-        ax.legend(fontsize=8)
+    ax.set_title(_title_or(title, "Volume absorption"))
+    _draw_credit(fig, _credit_attributions(True, carrier=coefficient))
     return fig, ax
 
 
+#: The legend name of each absorption law by the model id its carrier
+#: records (``AbsorptionCoefficient.model``, which a file brings back as
+#: text); any other id (a measured table's own) is shown as it is.
+_ABSORPTION_LAW_NAMES = {'thorp': 'Thorp',
+                         'francois_garrison': 'Francois-Garrison',
+                         'biological': 'Biological', 'constant': 'Constant'}
+
+#: What a range-profile carrier declares for :func:`plot_range_profile`.
+_RANGE_PROFILE_DECLARATIONS = ('_values', '_VALUE_LABEL', '_VALUE_UNIT',
+                               '_AXIS_DOWN', 'ranges')
+
+
 @typed_plot_error
-def _plot_range_profile(profile, *, ax=None, title=None, figsize=(10, 4),
-                        **mpl_kw):
+def plot_range_profile(profile, ax=None, *, title=None, figsize=(10, 4),
+                       **mpl_kw):
     """Render a 1-D ``value(range)`` carrier — :class:`Bathymetry` or
-    :class:`Altimetry`. Reached via ``profile.plot()``.
+    :class:`Altimetry`; ``profile.plot()`` is the method form.
 
     The carrier declares what it holds: ``_values``, ``_VALUE_LABEL`` /
     ``_VALUE_UNIT`` for the axis label, and ``_AXIS_DOWN`` for the
     orientation. A new range-profile carrier is drawn correctly without
-    touching this function."""
+    touching this function. Its data sources (``profile.data_sources``, a
+    fetched profile's dataset) are credited in the footnote of the figure it
+    is drawn in.
+
+    Parameters
+    ----------
+    profile : Bathymetry or Altimetry
+        The carrier to draw.
+    ax : matplotlib.axes.Axes, optional
+        Existing axes; a new figure is made when omitted.
+    title : str, optional
+        Axes title. ``None`` draws the default caption.
+    figsize : tuple, optional
+        Size (inches) of the new figure, ``(10, 4)`` by default; unused when
+        ``ax`` is given.
+    **mpl_kw
+        Matplotlib keywords for the line.
+    """
+    # Read by what the carrier declares, not by its class, so a new
+    # range-profile carrier needs no change here.
+    if not all(hasattr(profile, name) for name in _RANGE_PROFILE_DECLARATIONS):
+        raise ConfigurationError(
+            f"plot_range_profile: expected a range-profile carrier "
+            f"(Bathymetry, Altimetry), got {type(profile).__name__}.")
     axis_down = profile._AXIS_DOWN
     values = np.asarray(profile._values, dtype=float)
     label = f"{profile._VALUE_LABEL.capitalize()} ({profile._VALUE_UNIT})"
     fig, ax = fig_ax(ax, figsize)
     r_km = m_to_km(np.asarray(profile.ranges, dtype=float))
-    style = {'color': 'saddlebrown' if axis_down else 'steelblue',
+    style = {'color': BOTTOM_HALFSPACE_COLOR if axis_down
+             else SURFACE_LINE_COLOR,
              'linewidth': 1.6}
     style.update(mpl_kw)
     if r_km.size == 1:
@@ -829,6 +1323,6 @@ def _plot_range_profile(profile, *, ax=None, title=None, figsize=(10, 4),
     if axis_down:
         invert_yaxis_once(ax)
     ax.set_title(title if title is not None
-                 else f"{type(profile).__name__} profile",
-                 fontweight='bold', fontsize=12)
+                 else f"{type(profile).__name__} profile")
+    _draw_credit(fig, _credit_attributions(True, carrier=profile))
     return fig, ax

@@ -53,8 +53,8 @@ slightly.
 ## Acoustics Toolbox (Bellhop, Kraken, Scooter, Bounce, SPARC)
 
 Vendored from https://github.com/oalib-acoustics/Acoustics-Toolbox at commit
-`8b4682b` ("sync with 2024_12_25 sources" plus repo housekeeping). Two source
-patches are applied:
+`8b4682b` ("sync with 2024_12_25 sources" plus repo housekeeping). Three
+source patches are applied:
 
 ### `KrakenField/field.f90` -- out-of-bounds sentinel fix
 
@@ -98,6 +98,75 @@ elements and set `rProf(NProf + 1) = HUGE(rProf(1))`.
    ELSE
 ```
 
+### `KrakenField/field.f90` -- source beam pattern on a multi-source, multi-frequency run
+
+`FIELD` applies a `.sbp` source beam pattern by shading the modal excitation
+vector `C`.  The shading factor `S` is a function of the mode angles
+`RadDeg*ATAN(SQRT(kz2)/k)`, which depend on the eigenvalues `k`, the
+frequency and the hard-coded reference speed `c0` -- **not** on the source
+depth.  It is therefore loop-invariant over `SourceDepths`, and upstream
+hoists its computation under `iS == 1`:
+
+```fortran
+        IF ( SBPFlag == '*' .AND. iS == 1 ) THEN
+           ALLOCATE( kz2( MSrc ), thetaT( MSrc ), S( MSrc ) )
+           ...
+           CALL interp1( SrcBmPat( :, 1 ), SrcBmPat( :, 2 ), thetaT, S )
+           C( 1 : Msrc ) = C( 1 : Msrc ) * REAL( S )         ! apply the shading
+        END IF
+```
+
+The hoist is correct for the computation and wrong for the last line.  `C` is
+reloaded from `phiS( :, iS )` at the top of every iteration, so **only the
+first source depth is shaded**; every later one propagates omnidirectionally
+while the run still reports that a pattern was used.  Measured on a 200 m
+isovelocity guide at 200 Hz with a +-20 deg / -40 dB pattern, driving
+`field.exe` directly against one `.mod` so nothing else differs: the field at
+`z = 70 m` as the *second* source depth is **bit-identical to the same run
+with the pattern switched off** (max relative difference `0.0`), and differs
+from the same depth run as the first source by a factor of 19.5.
+
+The same `IF` carries a second defect.  `ALLOCATE` runs once per *frequency*
+(the guard is `iS == 1`, not "first time through"), while the matching
+`DEALLOCATE` sits after `FreqLoop` closes, so the second frequency of a
+broadband run re-allocates an already-allocated array and gfortran
+terminates.  uacpy previously refused that combination with a typed
+`UnsupportedFeatureError`; the patch removes the need for it.
+
+**Fix:** enter the block for every source depth, keep the invariant setup
+under `iS == 1`, and release the arrays there before reallocating them, since
+`MSrc` may change between frequencies:
+
+```diff
+-        IF ( SBPFlag == '*' .AND. iS == 1 ) THEN
+-           ALLOCATE( kz2( MSrc ), thetaT( MSrc ), S( MSrc ) )
++        IF ( SBPFlag == '*' ) THEN
++           IF ( iS == 1 ) THEN
++              IF ( ALLOCATED( kz2 ) ) DEALLOCATE( kz2, thetaT, S )
++              ALLOCATE( kz2( MSrc ), thetaT( MSrc ), S( MSrc ) )
+            ...
+-           CALL interp1( SrcBmPat( :, 1 ), SrcBmPat( :, 2 ), thetaT, S )
+-           C( 1 : Msrc ) = C( 1 : Msrc ) * REAL( S )
++              CALL interp1( SrcBmPat( :, 1 ), SrcBmPat( :, 2 ), thetaT, S )
++           END IF
++           C( 1 : Msrc ) = C( 1 : Msrc ) * REAL( S )
+         END IF
+```
+
+Neither half is reachable from `Bellhop`, which brackets the pattern itself
+at `bellhop.f90:265-274` and never calls this code.  Both are invisible with
+one source depth and one frequency -- `iS == 1` always holds and `ALLOCATE`
+runs once -- which is every deck in AT's own `at/tests` tree and the example
+in `doc/field.htm`.
+
+The two restrictions that remain are not defects and are pinned as
+behaviour in `tests/test_kraken.py`
+(`TestKrakenSourceBeamPatternRestrictions`): `c0` is hard-coded to 1500 m/s
+rather than the speed at the source depth (Porter's own `!!!` note says so),
+and `WHERE ( kz2 < 0 ) kz2 = 0` followed by `ATAN` of a non-negative root
+confines the queried angles to `[0, 90)`, so the negative half of a `.sbp`
+table is unreachable from `FIELD`.
+
 ### `misc/interpolation.f90` -- non-terminating segment search
 
 `interp1` walks a segment index `iseg` over the tabulated abscissa `x(1:N)`.
@@ -117,7 +186,7 @@ keeps testing the same condition, so **any query point in the final segment
 at `iseg == 1` for any query below `x(1)`.  Neither hangs on typical input:
 a finely sampled table makes the final segment a narrow sliver, and the
 callers query well inside the range.  It is reachable from
-`KrakenField/field.f90:198`, which shades modes by a `.sbp` source beam
+`KrakenField/field.f90:209`, which shades modes by a `.sbp` source beam
 pattern at angles `RadDeg*ATAN(SQRT(kz2)/k)` — bounded by the critical
 angle, so a *coarse* pattern (e.g. the three points `-90, 0, 90`) puts
 `x(N-1)` at `0` deg and every mode angle then spins.  Reproduced standalone:
@@ -182,6 +251,82 @@ is needed: `install.sh` passes `FFLAGS=` as a *make command-line variable*
 Makefile-level `export FFLAGS=` assignment, including in the sub-makes.
 Building this tree outside uacpy requires passing `FFLAGS=` explicitly.
 
+What `install.sh` passes is `-O1 -ffast-math -fno-finite-math-only
+-funroll-loops -fomit-frame-pointer` after its architecture flags. `-O1` and
+`-ffast-math` are the root `Makefile`'s own. `-ffast-math` lets the compiler
+assume that no value is ever NaN or Inf and fold every NaN test to false,
+which compiles away the `ISNAN` checks on the boundary coordinates
+(`Bellhop/bdry3DMod.f90:147`, `:310`, `:477`, `:632`); `-fno-finite-math-only`
+withdraws that one assumption and leaves the rest of `-ffast-math` in force.
+It has to follow `-ffast-math` on the command line, and reaches the link as
+well as the compile, since the sub-makes pass `FFLAGS` to both.
+
+---
+
+## bellhopcuda (C++ / CUDA port of Bellhop)
+
+A git **submodule** at `third_party/bellhopcuda/`. Upstream is
+`A-New-BellHope/bellhopcuda`; uacpy pins the submodule (and
+`install.sh`'s `BELLHOPCUDA_COMMIT_SHA`) to a commit on its **fork**
+`ErVuL/bellhopcuda` — `e9f464a7`, upstream `v1.5` (`b396d40b`, plus one
+README-only commit) with the fix below committed on top — because a
+submodule's working tree is not carried by uacpy's commits. The fix is
+offered upstream as a pull request from that fork; the entries below record
+what the fork commit changes. `bellhopcxx*` and `bellhopcuda*` are built from the
+same sources, and `Bellhop(backend=None)` prefers them over the Fortran
+binary. The blocks below are text rather than `diff` fences on purpose: the
+ledger's diff gate compares `+` lines against the working tree, which is
+whatever commit the submodule is checked out at.
+
+### `src/module/atten.cpp` -- Francois-Garrison boric-acid relaxation frequency
+
+The port transcribes `Franc_Garr` from `misc/AttenMod.f90:141-171` with one
+slip: the boric-acid relaxation frequency `f1 = 2.8 sqrt(S/35) 10^(4 - 1245/(T+273))`
+kHz (Francois & Garrison, JASA 72, 1879 (1982), Part II, Eq. 7 — their Fig. 2
+caption defines it as the best-fit line in θ = T + 273; the equation is
+printed in full in Medwin & Clay, *Fundamentals of Acoustical Oceanography*,
+§3.4 "Boric Acid Component in Sea Water", p. 110) was written with base `1.0`
+instead of `10.0`, so `f1` came out as a constant
+2.8 kHz (1.12 kHz at 10 °C in the original) and the boric-acid term roughly
+doubled. Found (2026-09-13) as a cross-engine disagreement: on a 100 m Pekeris
+guide at 5 kHz the port's Francois-Garrison loss increment was 1.34 x Kraken's
+and the Fortran Bellhop's for a byte-identical deck, while its Thorp increment
+matched them exactly. The excess it predicts — 0.146 / 0.111 / 0.071 dB/km at
+0 / 10 / 20 °C and 0.018 dB/km at pH 7 — reproduces the measured 0.150 / 0.114 /
+0.073 / 0.019 dB/km. An instrumented Fortran build confirmed both Fortran
+programs compute the same coefficient (3.7226e-5 Np/m, the closed-form value).
+
+```text
+-        * STD::pow(FL(1.0), FL(4.0) - FL(1245.0) / (atten->t + FL(273.0)));
++        * STD::pow(FL(10.0), FL(4.0) - FL(1245.0) / (atten->t + FL(273.0)));
+```
+
+### `src/module/topopt.hpp` -- `z_bar` echo
+
+The print-file line for the Francois-Garrison parameters wrote the label and
+the field width but not the value, so `z_bar` echoed as a blank field (the
+lead that pointed at the port).
+
+```text
+-                    << " z_bar = " << std::setw(11) << " m\n";
++                    << " z_bar = " << std::setw(11) << atten->z_bar << " m\n";
+```
+
+### Install-time fix-up: `.git` pointer file replaced by a relative symlink
+
+Not a source change. `config/CMakeLists.txt` installs a clang-format
+pre-commit hook with `file(COPY ... ${PROJECT_SOURCE_DIR}/.git/hooks/)`,
+which needs `.git` to be a directory; in a submodule checkout it is a
+one-line `gitdir: <path>` pointer file and the copy fails with "Not a
+directory". `install.sh`'s `fixup_bhc_dotgit` replaces that file with a
+symlink to the directory it names. The link target is relative to the
+submodule directory (`../../../.git/modules/uacpy/third_party/bellhopcuda`
+for a standard clone), the way git's own pointer is, so a checkout copied
+or moved as a whole keeps a link that resolves. A relative link that
+resolves is left as is; an absolute or dangling one is rebuilt relative.
+The working tree therefore differs from a fresh `git submodule update`
+only in the type of `.git`, never in tracked content.
+
 ---
 
 ## ramsurf (Collins-style RAM family)
@@ -216,7 +361,7 @@ writes `u·f3 / sqrt(r)`, while `rams0.5.f` writes `u / sqrt(r)` (its
 carrier `exp(+i k0 r)` — baked into `u` in `rams0.5.f` (via the `g0`
 march step), factored out in `ramsurf1.5.f` — so the RAM Python wrapper
 applies a per-backend correction (conjugate ψ and the Hankel phase
-`exp(-iπ/4)` for both, `models/_pe_phase.py:135,156,175`; an extra
+`exp(-iπ/4)` for both, `models/ram/_pe_phase.py::psi_to_travelling_wave`; an extra
 `exp(-i k0 r)` for ramsurf only) before tagging the result
 `phase_reference='travelling_wave'`, so every broadband-capable model
 presents the same shape of H(f) to the IFFT pipeline. See the per-binary
@@ -274,12 +419,12 @@ the `g0` factor at the end of each `solve` step bakes
 `exp(-iπ/4)` only — where ramsurf's comment describes the
 factored-out-carrier convention that holds for the fluid codes.
 
-Both Collins drivers consume `pcomplex.bin` via `read_pcomplex_grid`:
-`uacpy.models.ram.RAM._run_collins` for narrowband `COHERENT_TL`, and
-`RAM._run_collins_broadband` for `BROADBAND` / `TIME_SERIES`, which loops
-the binary over the Q/T-derived frequency vector and assembles a
-broadband `Field` (complex `data` over `coords={depth, range,
-frequency}`). Every Collins-backend
+Every Collins launch reads `pcomplex.bin` via `read_pcomplex_grid`
+(`uacpy.models.ram._collins.read_collins_grid`): one launch for narrowband
+`COHERENT_TL` (`ram._collins.assemble_collins_tl_field`), and one per frequency
+of the Q/T-derived vector for `BROADBAND` / `TIME_SERIES`
+(`ram._collins.assemble_collins_band_field` stacks them into a broadband `Field`,
+complex `data` over `coords={depth, range, frequency}`). Every Collins-backend
 run returns complex pressure, so a binary built from unpatched sources
 does not degrade to real TL — it fails outright, with the wrapper
 naming `pcomplex.bin` and telling the user to rebuild. The complex
@@ -300,11 +445,11 @@ so its `u` carries no `exp(+i k₀ r)`. ramsurf1.5 stores
 envelope; matches what `tlg` is computed from). Since `f3 ∈ ℝ`, the
 wrapper's `conj(H) · exp(−i k₀ r)` post-multiply still recovers the
 engineering travelling-wave convention.
-`_run_collins_broadband` therefore branches on `kind`: rams gets
+The travelling-wave conversion therefore branches on `kind`: rams gets
 `np.conj(H) · exp(−iπ/4)`, ramsurf gets
 `np.conj(H) · exp(−i k₀(ω) r) · exp(−iπ/4)` — the `exp(−iπ/4)` is the
 Hankel-asymptotic cylindrical-spreading phase both Collins branches
-apply (`models/_pe_phase.py:135,156,175`; mpiramS bakes it into `psif`
+apply (`models/ram/_pe_phase.py::psi_to_travelling_wave`; mpiramS bakes it into `psif`
 itself). After this convention bookkeeping all
 three RAM backends land the IFFT peak at `r/c₀` (matching JKPS
 *Computational Ocean Acoustics* §8.2 eq. 8.1–8.4 within real
@@ -327,9 +472,9 @@ ramgeo section) was matched *to*. Of the three files vendored from
 quiet-oceans, only `rams0.5.f` (below) carries a uacpy dimension patch.
 
 Upstream's own bounds checks (`Need to increase parameter …`,
-`ramsurf1.5.f:124-132`) are left as they are: their conditions are written
+`ramsurf1.5.f:123-134`) are left as they are: their conditions are written
 against `nz+2` / `np` / `i`, so they keep working at the larger dimensions and
-still stop the run rather than overrun. `uacpy.models.ram._COLLINS_ARRAY_LIMITS`
+still stop the run rather than overrun. `uacpy.models.ram._collins._COLLINS_ARRAY_LIMITS`
 carries the matching per-backend limit and `tests/test_ram_backends.py` asserts
 the two agree by parsing these guard expressions out of the source.
 
@@ -373,7 +518,7 @@ footprint; single-precision accounting would halve both figures.
 
 The bounds-check condition is `2*nz+4`, not the `nz+2` its siblings use —
 copying theirs would have understated rams' capacity by 2×.
-`uacpy.models.ram._COLLINS_ARRAY_LIMITS` carries the same per-backend rate,
+`uacpy.models.ram._collins._COLLINS_ARRAY_LIMITS` carries the same per-backend rate,
 and `tests/test_ram_backends.py` asserts the two agree by parsing these
 guard expressions out of the sources.
 
@@ -384,12 +529,267 @@ one that produced a given binary shifts TL by ~0.005 dB — `mz` is the leading
 dimension of the `(mz,mp)` arrays, so it also changes column stride and hence
 vectorisation. Both effects are far below any physical tolerance.)
 
+### `rams0.5.f` — `jter` initialised in `guerre`
+
+The same one-line patch as ramgeo's (`iter=0; jter=0` at `rams0.5.f:1181`;
+rotation counter read at `:1215-1218`), for the same reason; measured
+`tl.line` shift 3.5e-12 dB between pre- and post-patch builds. See the
+ramgeo section for the full entry.
+
+### Water-column attenuation block — `ramsurf1.5.f`
+
+Collins' codes assume a lossless water column (RAM guide: *"In the water
+column, the density is assigned the value 1 g/cc and the attenuation is assumed
+to vanish"*), while the seabed's loss enters through the complex wavenumber
+`k(1 + iηβ)`, β in dB/wavelength, `η = 1/(40π log10 e)` (Collins 1989). The
+patch applies the same factor to the water wavenumber from one more profile
+block per section — `z attw` in dB/wavelength, read right after the attenuation
+block(s) — announced by a **fifth number** on the `c0 np ns rs` row
+(`c0 np irot theta` on rams0.5). `uacpyh` reads that row as a string and tries
+five items, falling back to four, so a stock four-number deck reads exactly as
+before; a list-directed five-item read would have swallowed the next line.
+`attw` lives in a `COMMON` block zeroed by a `BLOCK DATA` unit, so no argument
+list moves; every edit above the new procedures replaces a line in place (a
+blank `c` line or a declaration), so **no citation into the file shifts**.
+`wattn` recomputes the water rows only when `iattw=1`; with no block the
+original statement runs untouched, and a rebuilt binary given a stock deck
+reproduces the pre-patch binary's `tl.grid` / `pcomplex.bin` / `tl.line`
+**byte for byte** (measured on the upstream sample decks for all three codes).
+A block of zeros reproduces them byte for byte on ramgeo and rams and to
+1.6e-9 dB on ramsurf, where the complex square rounds differently from the
+real one under FMA contraction. A 0.5 dB/wavelength water column (167
+wavelengths over the ramgeo sample's 10 km) costs 61 dB at 10 km where the
+plane wave predicts 83 — the remainder travels in the less lossy seabed; over
+the first kilometre of the mpiramS sample, where the seabed has no such
+shortcut, 25.2 dB against 25.0 predicted.
+
+`ramsurf1.5.f` already carried `ksqw` complex; `rams0.5.f` holds the water as
+a Lamé constant `lamw = cw²`, which becomes `(cw/(1 + iηβ))²` — the form its
+own `lamb` uses for the seabed — so `lamw` is promoted to complex in every
+routine that declares it (all in place).
+
+```diff
+@@ -77,7 +77,7 @@
+       read(1,*)freq,zs,zr
+       read(1,*)rmax,dr,ndr
+       read(1,*)zmax,dz,ndz,zmplt
+-      read(1,*)c0,np,ns,rs
++      call uacpyh(c0,np,ns,rs)
+ c
+       i=1
+     1 read(1,*)rsrf(i),zsrf(i)
+@@ -171,12 +171,12 @@
+      >   attn,alpw,alpb,ksqw,ksqb)
+       complex ci,ksqb(mz),ksqw(mz)
+       real k0,cw(mz),cb(mz),rhob(mz),attn(mz),alpw(mz),alpb(mz)
+-c
++      common /uacpyw/ iattw,attw(20002)
+       call zread(mz,nz,dz,cw)
+       call zread(mz,nz,dz,cb)
+       call zread(mz,nz,dz,rhob)
+       call zread(mz,nz,dz,attn)
+-      rp=2.0*rmax
++      if(iattw.eq.1)call zread(mz,nz,dz,attw); rp=2.0*rmax
+       read(1,*,end=1)rp
+ c
+     1 do 2 i=1,nz+2
+@@ -185,7 +185,7 @@
+       alpw(i)=sqrt(cw(i)/c0)
+       alpb(i)=sqrt(rhob(i)*cb(i)/c0)
+     2 continue
+-c
++      if(iattw.eq.1)call wattn(mz,nz,ci,eta,omega,k0,cw,ksqw)
+       return
+       end
+ c
+@@ -786,3 +786,35 @@
+ c
+       return
+       end
++c
++c     UACPY: optional water-column attenuation block (dB/wavelength).
++c     Row 5 may carry a fifth number iattw; a stock four-number row reads
++c     as before (the five-item internal read fails and iattw stays 0).
++c     With iattw=1 every profile section carries one more zread block
++c     after the attenuation block, applied to the water wavenumber the
++c     way attn is applied to the bottom's (Collins 1989).
++c
++      subroutine uacpyh(c0,np,n3,x4)
++      character*256 line
++      common /uacpyw/ iattw,attw(20002)
++      read(1,'(a)')line
++      read(line,*,iostat=ios)c0,np,n3,x4,iattw
++      if(ios.ne.0)iattw=0
++      if(ios.ne.0)read(line,*)c0,np,n3,x4
++      return
++      end
++c
++      subroutine wattn(mz,nz,ci,eta,omega,k0,cw,ksqw)
++      complex ci,ksqw(mz)
++      real k0,cw(mz)
++      common /uacpyw/ iattw,attw(20002)
++      do 1 i=1,nz+2
++      ksqw(i)=((omega/cw(i))*(1.0+ci*eta*attw(i)))**2-k0**2
++    1 continue
++      return
++      end
++c
++      block data uacpyw0
++      common /uacpyw/ iattw,attw(20002)
++      data iattw/0/,attw/20002*0.0/
++      end
+```
+
+### Water-column attenuation block — `rams0.5.f`
+
+The same block and header rule as `ramsurf1.5.f` above, on the elastic code
+(`lamw` promoted to complex, see there).
+
+```diff
+@@ -40,8 +40,8 @@
+ c     Research Centre. 
+ c
+       complex ci,lamb,mub,u,v,r1,r2,r3,r4,r5,r6,r7,s1,s2,s3,s4,s5,s6,
+-     >   s7,t1,t2,t3,t4,t5,t6,t7,pd1,pd2,g0
+-      real k0,lamw
++     >   s7,t1,t2,t3,t4,t5,t6,t7,pd1,pd2,g0,lamw
++      real k0
+ c
+ c     mr=bathymetry points, mz=depth grid, mp=pade terms.
+ c
+@@ -100,13 +100,13 @@
+      >   t1(6,mp),t2(6,mp),t3(6,mp),t4(6,mp),t5(6,mp),t6(6,mp),
+      >   t7(6,mp),pd1(mp),pd2(mp),nu
+       real k0,rb(mr),zb(mr),cw(mz),cp(mz),cs(mz),rhob(mz),attnp(mz),
+-     >   attns(mz),lamw(mz),tlg(mz)
+-c
++     >   attns(mz),tlg(mz)
++      complex lamw(mz)
+       read(1,*)
+       read(1,*)freq,zs,zr
+       read(1,*)rmax,dr,ndr
+       read(1,*)zmax,dz,ndz,zmplt
+-      read(1,*)c0,np,irot,theta
++      call uacpyh(c0,np,irot,theta)
+ c
+       i=1
+     1 read(1,*)rb(i),zb(i)
+@@ -185,16 +185,16 @@
+ c
+       subroutine profl(mz,nz,ci,dz,eta,omega,rmax,rp,cw,cp,cs,rhob,
+      >   attnp,attns,lamw,lamb,mub)
+-      complex ci,mub(mz),lamb(mz)
+-      real cw(mz),cp(mz),cs(mz),rhob(mz),attnp(mz),attns(mz),lamw(mz)
+-c
++      complex ci,mub(mz),lamb(mz),lamw(mz)
++      real cw(mz),cp(mz),cs(mz),rhob(mz),attnp(mz),attns(mz)
++      common /uacpyw/ iattw,attw(40004)
+       call zread(mz,nz,dz,cw)
+       call zread(mz,nz,dz,cp)
+       call zread(mz,nz,dz,cs)
+       call zread(mz,nz,dz,rhob)
+       call zread(mz,nz,dz,attnp)
+       call zread(mz,nz,dz,attns)
+-      rp=2.0*rmax
++      if(iattw.eq.1)call zread(mz,nz,dz,attw); rp=2.0*rmax
+       read(1,*,end=1)rp
+ c
+     1 do 2 i=1,nz+2
+@@ -203,7 +203,7 @@
+      >   2.0*(cs(i)/(1.0+ci*eta*attns(i)))**2)
+       mub(i)=rhob(i)*(cs(i)/(1.0+ci*eta*attns(i)))**2
+     2 continue
+-c
++      if(iattw.eq.1)call wattn(mz,nz,ci,eta,cw,lamw)
+       return
+       end
+ c
+@@ -296,8 +296,8 @@
+      >   t2(6,mp),t3(6,mp),t4(6,mp),t5(6,mp),t6(6,mp),t7(6,mp),pd1(mp),
+      >   pd2(mp)
+       real k0,rb(mr),zb(mr),cw(mz),cp(mz),cs(mz),rhob(mz),attnp(mz),
+-     >   attns(mz),lamw(mz)
+-c
++     >   attns(mz)
++      complex lamw(mz)
+ c     Varying bathymetry.
+ c
+       jz=iz
+@@ -350,8 +350,8 @@
+      >   s2(mz,mp),s3(mz,mp),s4(mz,mp),s5(mz,mp),s6(mz,mp),s7(mz,mp),
+      >   t1(6,mp),t2(6,mp),t3(6,mp),t4(6,mp),t5(6,mp),t6(6,mp),
+      >   t7(6,mp),pd1(mp),pd2(mp),nu
+-      real k0,rhob(mz),lamw(mz)
+-c
++      real k0,rhob(mz)
++      complex lamw(mz)
+ c     Conditions for the delta function.
+ c
+       si=1.0+zs/dz
+@@ -396,8 +396,8 @@
+      >   s1(mz,mp),s2(mz,mp),s3(mz,mp),s4(mz,mp),s5(mz,mp),s6(mz,mp),
+      >   s7(mz,mp),t1(6,mp),t2(6,mp),t3(6,mp),t4(6,mp),t5(6,mp),
+      >   t6(6,mp),t7(6,mp),pd1(mp),pd2(mp)
+-      real k0,rhob(mz),lamw(mz)
+-c
++      real k0,rhob(mz)
++      complex lamw(mz)
+ c     New matrices when iz.eq.jz.
+ c
+       if(iz.eq.jz)then
+@@ -1231,3 +1231,35 @@
+ c
+       return
+       end
++c
++c     UACPY: optional water-column attenuation block (dB/wavelength).
++c     Row 5 may carry a fifth number iattw; a stock four-number row reads
++c     as before (the five-item internal read fails and iattw stays 0).
++c     With iattw=1 every profile section carries one more zread block
++c     after the attenuation block, applied to the water wavenumber the
++c     way attn is applied to the bottom's (Collins 1989).
++c
++      subroutine uacpyh(c0,np,n3,x4)
++      character*256 line
++      common /uacpyw/ iattw,attw(40004)
++      read(1,'(a)')line
++      read(line,*,iostat=ios)c0,np,n3,x4,iattw
++      if(ios.ne.0)iattw=0
++      if(ios.ne.0)read(line,*)c0,np,n3,x4
++      return
++      end
++c
++      subroutine wattn(mz,nz,ci,eta,cw,lamw)
++      complex ci,lamw(mz)
++      real cw(mz)
++      common /uacpyw/ iattw,attw(40004)
++      do 1 i=1,nz+2
++      lamw(i)=(cw(i)/(1.0+ci*eta*attw(i)))**2
++    1 continue
++      return
++      end
++c
++      block data uacpyw0
++      common /uacpyw/ iattw,attw(40004)
++      data iattw/0/,attw/40004*0.0/
++      end
+```
+
 ### Build system
 
 uacpy supplies a minimal `Makefile` (`gfortran -O2 -std=legacy -w`) that
 builds only the two binaries uacpy dispatches to (`rams0.5`,
 `ramsurf1.5`). This replaces upstream's autotools setup (`configure.ac` /
 `Makefile.am`) which targets a wider set of executables uacpy doesn't use.
+
+`install.sh` passes its own `FFLAGS` on the make command line: the
+Makefile's options, its architecture flags (the build host's unless
+`UACPY_FORTRAN_ARCH_FLAGS` is set) and `-ffp-contract=off`. The last keeps
+gfortran from fusing a multiply and an add into one FMA instruction where
+the build host's CPU has it; the fused operation rounds once where the two
+round twice, so the field would depend on the machine that compiled the
+binary. A `make` run by hand uses the Makefile's defaults, which do not
+carry it.
 
 ### Dispatcher
 
@@ -405,7 +805,7 @@ Collins backends loop in Python (one subprocess per frequency).
 Vendored at `third_party/ramgeo/` as a single source, `ramgeo1.5.f`
 (Collins' RAMGEO, version 1.5g). Sourced from the **Acoustics Toolbox** `RAM/`
 bundle (Porter's AT, mirroring `oalib.hlsresearch.com/Modes/AcousticsToolbox/`);
-the vendored file is byte-for-byte that copy plus the two patches below.
+the vendored file is byte-for-byte that copy plus the three patches below.
 
 - **Licence:** **public domain** — a U.S. Government work (Collins, NRL). No
   explicit licence accompanies the code (NRL/OALIB distribute it freely with no
@@ -418,18 +818,21 @@ the vendored file is byte-for-byte that copy plus the two patches below.
   `tl.line` (text) and `tl.grid` (unformatted), the same output family as
   `rams0.5` / `ramsurf1.5`. Built by a plain top-level `Makefile`
   (mirrors `ramsurf/`: `gfortran -O2 -std=legacy -w`, single source →
-  `ramgeo` binary); `install.sh` installs it to `uacpy/bin/ramgeo/`.
+  `ramgeo` binary); `install.sh` builds it with the command-line `FFLAGS`
+  it gives `ramsurf/` (`-ffp-contract=off` included, see that Build system
+  note) and installs it to `uacpy/bin/ramgeo/`.
   `ramgeo.in` is the upstream sample, kept for a smoke test.
 
-Two patches give it full parity with the other Collins backends (the same
-two `ramsurf1.5.f` carries):
+Two patches give it parity with the other Collins backends (dimensions as
+`ramsurf1.5.f`'s stock ones, the `outpt` dump it carries), and a third
+initialises a counter `ramsurf1.5.f` already initialises:
 
 ### Enlarged array dimensions
 
 Stock RAMGEO dimensions `parameter (mr=100,mz=8000,mp=10)` are too small
 for uacpy's fine Lytaev range/depth grids (a few-hundred-Hz run can need
 >8000 depth points), causing a silent array overflow and an empty
-`tl.grid`. Enlarged to match the patched `ramsurf1.5.f`:
+`tl.grid`. Enlarged to `ramsurf1.5.f`'s stock (upstream) dimensions:
 
 ```diff
 -      parameter (mr=100,mz=8000,mp=10)
@@ -465,6 +868,185 @@ is what lets `RAM(backend='ramgeo')` return complex pressure for
      1 continue
        write(3)(tlg(j),j=1,lz)
 +      write(11)(urg(j),j=1,lz)
+```
+
+### `guerre` -- `jter` initialised
+
+Collins' Laguerre solver counts iterations in `iter` and rotates the step by
+90° every ninth one through `jter` (`ramgeo1.5.f:759-762`), but only `iter`
+is set before the loop; `jter` starts from whatever the stack holds
+(`ramsurf1.5.f:735-736` initialises both, `rams0.5.f` and the original
+`ram1.5.f` neither). The value only decides which iterations get the
+rotation, so a converged root is unchanged. The two counters are set on one
+line so no address below moves (gfortran accepts `;` in fixed form):
+
+```diff
+-      iter=0
++      iter=0; jter=0
+```
+
+Measured on a 100 Hz, 2 km, `dz=0.5` layered deck, builds from the pre-patch
+and post-patch sources with the same flags: `tl.line` moves by at most
+4.1e-12 dB. Same patch, same measurement (3.5e-12 dB), in `rams0.5.f`
+(`rams0.5.f:1181`, see the ramsurf section).
+
+### Water-column attenuation block — `ramgeo1.5.f`
+
+Collins' codes assume a lossless water column (RAM guide: *"In the water
+column, the density is assigned the value 1 g/cc and the attenuation is assumed
+to vanish"*), while the seabed's loss enters through the complex wavenumber
+`k(1 + iηβ)`, β in dB/wavelength, `η = 1/(40π log10 e)` (Collins 1989). The
+patch applies the same factor to the water wavenumber from one more profile
+block per section — `z attw` in dB/wavelength, read right after the attenuation
+block(s) — announced by a **fifth number** on the `c0 np ns rs` row
+(`c0 np irot theta` on rams0.5). `uacpyh` reads that row as a string and tries
+five items, falling back to four, so a stock four-number deck reads exactly as
+before; a list-directed five-item read would have swallowed the next line.
+`attw` lives in a `COMMON` block zeroed by a `BLOCK DATA` unit, so no argument
+list moves; every edit above the new procedures replaces a line in place (a
+blank `c` line or a declaration), so **no citation into the file shifts**.
+`wattn` recomputes the water rows only when `iattw=1`; with no block the
+original statement runs untouched, and a rebuilt binary given a stock deck
+reproduces the pre-patch binary's `tl.grid` / `pcomplex.bin` / `tl.line`
+**byte for byte** (measured on the upstream sample decks for all three codes).
+A block of zeros reproduces them byte for byte on ramgeo and rams and to
+1.6e-9 dB on ramsurf, where the complex square rounds differently from the
+real one under FMA contraction. A 0.5 dB/wavelength water column (167
+wavelengths over the ramgeo sample's 10 km) costs 61 dB at 10 km where the
+plane wave predicts 83 — the remainder travels in the less lossy seabed; over
+the first kilometre of the mpiramS sample, where the seabed has no such
+shortcut, 25.2 dB against 25.0 predicted.
+
+`ksqw` was real in every routine of RAMGEO; it is promoted to complex in place
+(the main program, `setup`, `profl`, `matrc`, `updat`, `selfs`), which changes
+no value — `matrc` copies it into the complex `ksq` either way.
+
+```diff
+@@ -46,8 +46,8 @@
+ c     improvement was suggested by Ed McDonald of the SACLANT Undersea
+ c     Research Centre. 
+ c
+-      complex ci,ksq,ksqb,u,v,r1,r2,r3,s1,s2,s3,pd1,pd2
+-      real k0,ksqw
++      complex ci,ksq,ksqb,u,v,r1,r2,r3,s1,s2,s3,pd1,pd2,ksqw
++      real k0
+ c
+ c     mr=bathymetry points, mz=depth grid, mp=pade terms.
+ c
+@@ -99,13 +99,13 @@
+       complex ci,u(mz),v(mz),ksq(mz),ksqb(mz),r1(mz,mp),r2(mz,mp),
+      >   r3(mz,mp),s1(mz,mp),s2(mz,mp),s3(mz,mp),pd1(mp),pd2(mp)
+       real k0,rb(mr),zb(mr),cw(mz),cb(mz),rhob(mz),attn(mz),alpw(mz),
+-     >   alpb(mz),f1(mz),f2(mz),f3(mz),ksqw(mz),tlg(mz)
+-c
++     >   alpb(mz),f1(mz),f2(mz),f3(mz),tlg(mz)
++      complex ksqw(mz)
+       read(1,*)
+       read(1,*)freq,zs,zr
+       read(1,*)rmax,dr,ndr
+       read(1,*)zmax,dz,ndz,zmplt
+-      read(1,*)c0,np,ns,rs
++      call uacpyh(c0,np,ns,rs)
+ c
+       i=1
+     1 read(1,*)rb(i),zb(i)
+@@ -184,14 +184,14 @@
+ c
+       subroutine profl(mz,nz,ci,dz,eta,omega,rmax,c0,k0,rp,cw,cb,rhob,
+      >   attn,alpw,alpb,ksqw,ksqb)
+-      complex ci,ksqb(mz)
+-      real k0,cw(mz),cb(mz),rhob(mz),attn(mz),alpw(mz),alpb(mz),ksqw(mz)
+-c
++      complex ci,ksqb(mz),ksqw(mz)
++      real k0,cw(mz),cb(mz),rhob(mz),attn(mz),alpw(mz),alpb(mz)
++      common /uacpyw/ iattw,attw(20002)
+       call zread(mz,nz,dz,cw)
+       call zread(mz,nz,dz,cb)
+       call zread(mz,nz,dz,rhob)
+       call zread(mz,nz,dz,attn)
+-      rp=2.0*rmax
++      if(iattw.eq.1)call zread(mz,nz,dz,attw); rp=2.0*rmax
+       read(1,*,end=1)rp
+ c
+     1 do 2 i=1,nz+2
+@@ -200,7 +200,7 @@
+       alpw(i)=sqrt(cw(i)/c0)
+       alpb(i)=sqrt(rhob(i)*cb(i)/c0)
+     2 continue
+-c
++      if(iattw.eq.1)call wattn(mz,nz,ci,eta,omega,k0,cw,ksqw)
+       return
+       end
+ c
+@@ -245,8 +245,8 @@
+      >   ksqb,f1,f2,f3,r1,r2,r3,s1,s2,s3,pd1,pd2)
+       complex d1,d2,d3,rfact,ksq(mz),ksqb(mz),r1(mz,mp),r2(mz,mp),
+      >   r3(mz,mp),s1(mz,mp),s2(mz,mp),s3(mz,mp),pd1(mp),pd2(mp)
+-      real k0,rhob(mz),f1(mz),f2(mz),f3(mz),alpw(mz),alpb(mz),ksqw(mz)
+-c
++      real k0,rhob(mz),f1(mz),f2(mz),f3(mz),alpw(mz),alpb(mz)
++      complex ksqw(mz)
+       a1=k0**2/6.0
+       a2=2.0*k0**2/3.0
+       a3=k0**2/6.0
+@@ -339,8 +339,8 @@
+      >   ci,r,rp,rs,rb,zb,cw,cb,rhob,attn,alpw,alpb,ksq,ksqw,ksqb,f1,f2,
+      >   f3,r1,r2,r3,s1,s2,s3,pd1,pd2)
+       complex ci,ksq(mz),ksqb(mz),r1(mz,mp),r2(mz,mp),r3(mz,mp),
+-     >   s1(mz,mp),s2(mz,mp),s3(mz,mp),pd1(mp),pd2(mp)
+-      real k0,rb(mr),zb(mr),attn(mz),cb(mz),rhob(mz),cw(mz),ksqw(mz),
++     >   s1(mz,mp),s2(mz,mp),s3(mz,mp),pd1(mp),pd2(mp),ksqw(mz)
++      real k0,rb(mr),zb(mr),attn(mz),cb(mz),rhob(mz),cw(mz),
+      >   f1(mz),f2(mz),f3(mz),alpw(mz),alpb(mz)
+ c
+ c     Varying bathymetry.
+@@ -382,8 +382,8 @@
+      >   alpb,ksq,ksqw,ksqb,f1,f2,f3,u,v,r1,r2,r3,s1,s2,s3,pd1,pd2)
+       complex u(mz),v(mz),ksq(mz),ksqb(mz),r1(mz,mp),r2(mz,mp),
+      >   r3(mz,mp),s1(mz,mp),s2(mz,mp),s3(mz,mp),pd1(mp),pd2(mp)
+-      real k0,rhob(mz),alpw(mz),alpb(mz),f1(mz),f2(mz),f3(mz),ksqw(mz)
+-c
++      real k0,rhob(mz),alpw(mz),alpb(mz),f1(mz),f2(mz),f3(mz)
++      complex ksqw(mz)
+ c     Conditions for the delta function.
+ c
+       si=1.0+zs/dz
+@@ -775,3 +775,35 @@
+ c
+       return
+       end
++c
++c     UACPY: optional water-column attenuation block (dB/wavelength).
++c     Row 5 may carry a fifth number iattw; a stock four-number row reads
++c     as before (the five-item internal read fails and iattw stays 0).
++c     With iattw=1 every profile section carries one more zread block
++c     after the attenuation block, applied to the water wavenumber the
++c     way attn is applied to the bottom's (Collins 1989).
++c
++      subroutine uacpyh(c0,np,n3,x4)
++      character*256 line
++      common /uacpyw/ iattw,attw(20002)
++      read(1,'(a)')line
++      read(line,*,iostat=ios)c0,np,n3,x4,iattw
++      if(ios.ne.0)iattw=0
++      if(ios.ne.0)read(line,*)c0,np,n3,x4
++      return
++      end
++c
++      subroutine wattn(mz,nz,ci,eta,omega,k0,cw,ksqw)
++      complex ci,ksqw(mz)
++      real k0,cw(mz)
++      common /uacpyw/ iattw,attw(20002)
++      do 1 i=1,nz+2
++      ksqw(i)=((omega/cw(i))*(1.0+ci*eta*attw(i)))**2-k0**2
++    1 continue
++      return
++      end
++c
++      block data uacpyw0
++      common /uacpyw/ iattw,attw(20002)
++      data iattw/0/,attw/20002*0.0/
++      end
 ```
 
 ---
@@ -506,6 +1088,12 @@ build works on any machine with gfortran installed.
 `?=` is used (rather than `=`) so install.sh's command-line `FFLAGS=` /
 `LDFLAGS=` injection always wins; users invoking `make` directly can set
 their own via environment.
+
+What install.sh injects, in both variables, is `-O2 -ffp-contract=off` in
+place of the Makefile's `-Ofast`: no fast-math reassociation, and no fusing
+of a multiply and an add into one FMA instruction — which rounds once where
+the two round twice, and exists only on some build hosts — in a march that
+accumulates phase over thousands of range steps.
 
 ### `src/kinds.f90` -- single to double precision
 
@@ -595,6 +1183,54 @@ entries NaN with the multiply form, none with the assignment form).
 -  a=0.0_wp2*a
 +  ! zero a by assignment (gauss reads the entries the fills below skip)
 +  a=(0.0_wp2,0.0_wp2)
+```
+
+### `src/epade.f90` -- non-convergence stop in `guerre`
+
+Collins' Laguerre solver stops the run when it reaches its iteration cap
+without converging (`doc/RAM.ORIG/ram1.5.f:804-810`); the mpiramS port dropped
+that test, so a root the search never reached was deflated out of the
+polynomial (`epade.f90:205-210`) and turned into a Padé coefficient
+(`pdu/pdl = -1/root`) with no message. `fndrt` calls `guerre` twice per
+root: the search (`epade.f90:194`, `err=1e-12`, `nter=1000`) and a polish
+(`:199`, `err=0`, `nter=5`) that always runs exactly `nter` steps and always
+leaves the loop with `|dz|>0`, so a bare post-loop `iter>=nter` test would
+stop every run. The stop is therefore keyed on `err>0`:
+
+```diff
+     if ((abs(dz)>err).and.(iter<nter)) then
+       continue
+     else
++      ! UACPY: a search call (err>0) leaving the loop with |dz|>err has hit
++      ! its iteration cap without converging; stop here, as Collins'
++      ! ram1.5.f does, rather than deflate a wrong root into the Pade
++      ! coefficients. The err=0 polish call runs exactly nter steps.
++      if ((abs(dz)>err).and.(err>0.0_wp2)) then
++        write(*,*) 'Laguerre method not converging. Try a different combination of dr and np.'
++        stop
++      end if
+       exit
+     end if
+```
+
+Verified: the shipped decks are byte-identical before and after (the guard
+never fires on a converging search); a scratch build with the search cap
+lowered from 1000 to 2 prints the message and writes no `psif.dat`, which
+`RAM._run_binary` reports through its missing-output error together with the
+binary's stdout. The insertion adds eight lines at `epade.f90:295-302`; every
+address at or below the old `:295` moved down by eight.
+
+### `src/mattri.f90` -- `dfact` computed in double
+
+`dfact=0.0833333333333333` is a default-real literal, so the
+`real(kind=wp2)` parameter held `8.3333335816860199E-02` instead of
+`1/12 = 8.3333333333333329E-02` (3.0e-8 relative, on the `k²` mass terms of
+every tridiagonal row). Collins computes it in the working precision
+(`doc/RAM.ORIG/ram1.5.f:243`).
+
+```diff
+-real(kind=wp2), parameter :: dfact=0.0833333333333333  !  dfact=twelfth
++real(kind=wp2), parameter :: dfact=1.0_wp2/12.0_wp2  !  dfact=twelfth
 ```
 
 ### `src/splnlib.f90` -- per-call bisection start in `interv`
@@ -791,8 +1427,8 @@ multi-range output grid `rsc` becomes `rg(nr) - rs` where upstream it was
 branch fire slightly earlier. It fires within the first output segment
 either way — the branch compares the distance left to the *current* output
 range rather than the absolute range marched, which is what makes
-`rs_stability` largely inert on a multi-range grid (upstream behaviour;
-`RAM._warn_rs_stability_inert_on_a_multi_range_grid` warns about it).
+`stability_range` largely inert on a multi-range grid (upstream behaviour;
+`ram._stability.warn_stability_range_inert_on_a_multi_range_grid` warns about it).
 
 ```diff
 @@ -59,7 +59,6 @@
@@ -894,7 +1530,7 @@ range when `isedrd == 1`.
  
  !   First find the depth at this range
      rwork(1)=r
-     work(:,1)=interp1(rb,zb,rwork,zb(1))
+     work(:,1)=interp1(rb,zb,rwork,zb(size(zb)))
      depth=work(1,1)
 -    ! The four values of depth that go with cs, rho, and attn
 -    zwork(1)=0.0_wp; zwork(2)=depth
@@ -1067,6 +1703,47 @@ from a legal 2 mm receiver pair).
 
 The restore branch stays: without it, `dr` never returns to `deltar` and the
 upstream cost defect above comes back.
+
+#### Seabed extended from the last bathymetry depth beyond the table
+
+`profl` interpolates the seafloor depth at the current range from the raw
+bathymetry table, and beyond its last breakpoint `interp1` returns the value
+passed as its fourth argument. Upstream passed the *first* depth, so past the
+table the sediment was laid out from the range-0 seafloor while the march
+itself (`ram.f90:92-94`, `rb1(nb+1)=2*rb(nb)+dr`, `zb1(nb+1)=zb(nb)`) kept the
+*last* one — Collins uses a single extended array for both (`doc/RAM.ORIG/ram1.5.f:105-106`).
+
+```diff
+-    work(:,1)=interp1(rb,zb,rwork,zb(1))
++    work(:,1)=interp1(rb,zb,rwork,zb(size(zb)))
+```
+
+`zb(size(zb))`, not `zb(nb)`: `profl` is an internal procedure that
+host-associates `nb`, and `nb=size(rb)` is assigned at `ram.f90:87`, after the
+first `profl` call at `:72`.
+
+Measured (75 Hz, single frequency, iso 1500 m/s, `dz=1 dr=10 np=4`, seafloor
+100 → 200 m over 1.5 km, outputs at 1/2/3 km) against the same deck padded
+to 4 km: before, `psif` differed by 0 / 31 % / 31 % of its peak at the three
+ranges; after, by exactly 0. The padded deck itself is byte-identical before
+and after. uacpy never reached the defect — `ram._mpirams.prepare_bathymetry` pads
+every table to the last receiver range, which is why that padding is
+load-bearing — and `tests/test_mpirams_bathymetry_extension.py` now drives
+the binary on the unpadded deck directly.
+
+#### Double-precision `eta` literal
+
+`eta=0.018323389971986` is a default-real (single) literal assigned to a
+`real(kind=wp)` parameter, so the double build carried
+`1.8323389813303947E-02` against the intended `1.8323389971985696E-02`
+(8.7e-9 relative, on every dB/λ attenuation). Same class as `dfact` in
+`mattri.f90` (its entry below); the two together move `psif` by at most
+5.5e-9 of its peak on the deck above.
+
+```diff
+-real(kind=wp), parameter :: eta=0.018323389971986   !  eta=1/(40*pi*log10(exp(1)));
++real(kind=wp), parameter :: eta=0.018323389971986_wp   !  eta=1/(40*pi*log10(exp(1)));
+```
 
 ### `src/peramx.f90` -- I/O rewrite (largest change)
 
@@ -1249,7 +1926,7 @@ below 4 stop the run with an error naming the minimum (the same loud-stop
 pattern as `c0_user`), since `profl`'s layout needs at least [surface,
 seafloor, one interior point, domain floor] and `nzs = 1` would write
 `zwork(2)` past the end of a 1-element allocation.
-`uacpy.io.mpirams_writer.write_inpe` enforces the same bound before a deck
+`uacpy.io.mpirams_writer.write_mpirams_inpe` enforces the same bound before a deck
 is written.
 
 ```diff
@@ -1515,6 +2192,33 @@ modified version wraps it in `if (iflat==1)`.
 +  end if
 ```
 
+#### Sub-bin bandwidth marches one frequency (2026-09-03)
+
+`nf1 = int((bw-df)/df) + 1` sizes the marched band; Fortran's `int()`
+truncates toward zero, so a bandwidth narrower than one bin (`bw < df`, the
+`Q=1e6, T=1` COHERENT_TL deck) gave `nf1=1`, `nf=3` and marched `fc-df`, `fc`,
+`fc+df` — 2.4× the wall time of a single march (0.0658 s against 0.0275 s
+single-threaded on a 100 m Pekeris deck), of which uacpy kept the centre bin.
+Now `nf1=0` when `bw < df`: one marched frequency, `nf=1` in the `psif.dat`
+header. `models/ram/_band.py`'s `broadband_frequencies` applies the same rule so the
+Collins loop marches the same vector. `peramx_mpi.f90` is unpatched (see
+below) and still marches three.
+
+```diff
+ tmp=(bw-df)/df
+ nf1=int(tmp) + 1  ! (37.5-0.5)/0.5 + 1 = 75 frequencies, one half
++! UACPY: a bandwidth narrower than one bin marches ONE frequency, not three.
++! int() truncates toward zero, so for bw < df the negative tmp gives
++! int(tmp)=0 and nf1=1 -> nf=3: with Q=1e6, T=1 at fc=800 Hz (bw=8e-4 Hz,
++! df=1 Hz) the loop at :417 marched fc-1, fc and fc+1 Hz and psif.dat
++! recorded nf=3. uacpy keeps only the centre bin, so no reported number was
++! wrong — it cost 2.4x the wall time of the default fluid backend (measured
++! 0.0658 s against 0.0275 s single-threaded on a 100 m Pekeris deck). There is
++! no side bin to place when the band does not reach the first one.
++if (bw < df) nf1 = 0
+ nf=2*nf1+1          ! including 0, 151 frequencies altogether.
+```
+
 ### `src/peramx_mpi.f90` and `Makefile.mpi` -- unbuilt, kept verbatim-upstream
 
 `install.sh` builds only the single-processor target (`make` →
@@ -1530,6 +2234,219 @@ node-weighting lines) that the I/O rewrite above replaced. It is
 retained as an upstream reference only; making it buildable would mean
 porting the whole I/O rewrite onto a code path uacpy never invokes.
 
+### Water-column attenuation table — `src/envdata.f90`
+
+mpiramS marches every bin of the `(fc, Q, T)` sweep from one deck, so its
+water attenuation is a **depth × frequency table** rather than a profile:
+`in.pe` may end with one more line naming the file (a deck that ends with the
+sediment block reads as before — the extra read hits end-of-file), laid out as
+`nzaw nfaw`, a row of the bin frequencies, then `z attw(z, f1) … attw(z, fnf)`
+per depth in dB/wavelength (`uacpy.io.mpirams_writer.write_water_attenuation_file`).
+`read_wattn` replaces the two `close(nunit)` calls that ended the sediment
+section (in place), reads the optional line, and loads the table into
+`envdata`; `wksqw` (end of `ram.f90`), called from the blank line after
+`profl`'s two update blocks, picks the column whose frequency matches the
+marched bin (stopping if none is within 1e-7), interpolates it linearly onto
+the depth grid, and recomputes `ksqw` as `((ω/cw)(1 + iηβ))² − k0²` — the
+seabed's form at `ram.f90:361`. `ksqw` moves from the real to the complex
+declaration in `profiles.f90`; `matrc.f90:47` copies it into the complex `ksq`
+either way. With no table the original real statement runs and the field
+moves by at most 1.1e-16 (2e-14 of the field maximum on the sample deck) —
+the compiler's code path through the now-complex array, not the physics; a
+table of zeros lands within the same 1e-16. A 0.5 dB/wavelength table costs
+25.2 dB over the sample's first kilometre against 25.0 predicted.
+
+The bin frequencies the wrapper writes come from the same formula the driver
+uses (`peramx.f90:353-379`, reproduced by `ram._band.broadband_frequencies`), so a
+mismatch is a wrapper bug and the binary says so rather than picking a
+neighbour.
+
+```diff
+@@ -23,6 +23,14 @@
+ real(kind=wp),dimension(:),   allocatable :: rp_sed        ! sediment range points (m)
+ real(kind=wp),dimension(:,:), allocatable :: cs,rho,attn   ! bottom properties (nzs, nrp_sed)
+ 
++! UACPY: optional water-column attenuation table, attw(nzaw,nfaw) in
++! dB/wavelength at depths zaw(nzaw) and bin frequencies faw(nfaw);
++! iattw=0 (no table read) leaves the water column lossless as stock.
++integer :: iattw = 0
++integer :: nzaw, nfaw
++real(kind=wp),dimension(:),  allocatable :: zaw, faw
++real(kind=wp),dimension(:,:),allocatable :: attw
++
+ end module envdata
+ 
+ 
+```
+
+### Water-column attenuation table — `src/profiles.f90`
+
+`ksqw` moves to the complex declaration (see `src/envdata.f90` above).
+
+```diff
+@@ -2,8 +2,8 @@
+ 
+    use kinds
+ 
+-   real(kind=wp),dimension(:),allocatable :: cwg, rhob, alpw, alpb, ksqw
+-   complex(kind=wp),dimension(:),allocatable :: ksqb, pdu, pdl
++   real(kind=wp),dimension(:),allocatable :: cwg, rhob, alpw, alpb
++   complex(kind=wp),dimension(:),allocatable :: ksqb, pdu, pdl, ksqw
+ 
+ !$OMP THREADPRIVATE (pdu,pdl,cwg,rhob,alpw,alpb,ksqw,ksqb)
+ 
+```
+
+### Water-column attenuation table — `src/peramx.f90`
+
+`read_wattn` replaces the two `close(nunit)` that ended the sediment section
+and is appended after `end program` (see `src/envdata.f90` above).
+
+```diff
+@@ -116,7 +116,7 @@
+    rho(:,1) = 1.2_wp
+    attn(:,1)= 0.5_wp
+ 
+-   close(nunit)
++   call read_wattn(nunit)
+ 
+    ! Read sediment profile file (same format as SSP: "-1 range_km" headers)
+    print *,'Reading sediment file: ', trim(name4)
+@@ -151,7 +151,7 @@
+    read (nunit,*) (cs(jj,1), jj=1,nzs)
+    read (nunit,*) (rho(jj,1), jj=1,nzs)
+    read (nunit,*) (attn(jj,1), jj=1,nzs)
+-   close(nunit)
++   call read_wattn(nunit)
+ end if
+ 
+ ! Read output ranges from file
+@@ -541,3 +541,49 @@
+ 
+ end program peramx
+ 
++
++!%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
++! UACPY: the optional water-column attenuation table. in.pe may carry one
++! more line after the sediment block naming a file; a deck that ends with
++! the sediment block reads as before (the read hits end-of-file and the
++! water column stays lossless). File layout, list-directed:
++!   nzaw nfaw
++!   faw(1) ... faw(nfaw)                  bin frequencies (Hz)
++!   zaw(i) attw(i,1) ... attw(i,nfaw)     one row per depth, dB/wavelength
++! The frequencies are checked against the marched bin in wksqw (ram.f90).
++
++subroutine read_wattn(nunit)
++
++use kinds
++use envdata
++
++implicit none
++
++integer, intent(in) :: nunit
++integer :: ios, ii, jj
++character(len=256) :: name5
++
++iattw=0
++read(nunit,'(a)',iostat=ios) name5
++close(nunit)
++if (ios/=0) return
++name5=trim(adjustl(name5))
++if (len_trim(name5)==0) return
++
++open(nunit,file=name5,status='old')
++read(nunit,*) nzaw, nfaw
++if (nzaw<1 .or. nfaw<1) then
++   print *,'ERROR: water attenuation table needs nzaw>=1 and nfaw>=1; got ', nzaw, nfaw
++   stop 1
++end if
++allocate(zaw(nzaw), faw(nfaw), attw(nzaw,nfaw))
++read(nunit,*) (faw(jj), jj=1,nfaw)
++do ii=1,nzaw
++   read(nunit,*) zaw(ii), (attw(ii,jj), jj=1,nfaw)
++end do
++close(nunit)
++iattw=1
++print '(a,a,a,i5,a,i5,a)','Water attenuation table: ', trim(name5), &
++      ' (', nzaw, ' depths x ', nfaw, ' frequencies)'
++
++end subroutine read_wattn
+```
+
+### Water-column attenuation table — `src/ram.f90`
+
+`wksqw`, called from the blank line after `profl`'s update blocks (see
+`src/envdata.f90` above).
+
+```diff
+@@ -362,7 +362,7 @@
+     forall(ii=1:n) alpb(ii)=sqrt(rhob(ii)*csg(ii)*ic0)
+     deallocate(csg,attng)
+   end if
+-
++  if (iattw==1 .and. (iflag==2.or.iflag==3)) call wksqw(omega)
+   !csg=cwg.*sqrt(1+(eta*attng).^2)./(1+ci*eta*attng);
+   !ksqb=((omega./csg)).^2-(omega/c0)^2;
+   !alpb=sqrt(rhob.*abs(csg)/c0);
+@@ -475,3 +475,56 @@
+ end function gorp2
+ 
+ end subroutine ram
++
++!%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
++! UACPY: water wavenumber with the volume attenuation of the marched bin,
++! ksqw = ((omega/cw)(1 + i*eta*attw))^2 - k0^2 -- the sediment's form
++! (profl above) applied to the water column. attw is the table column
++! whose frequency matches omega, interpolated linearly onto the depth grid
++! and held constant beyond the table's ends.
++
++subroutine wksqw(omega)
++
++use kinds
++use envdata
++use param
++use profiles
++
++implicit none
++
++real(kind=wp), intent(in) :: omega
++real(kind=wp), parameter :: eta=0.018323389971986_wp
++complex(kind=wp), parameter :: ci=cmplx(0.0_wp, 1.0_wp, wp)
++integer :: ib0(1), ib, ii, jj, n
++real(kind=wp) :: f, w
++real(kind=wp), dimension(:), allocatable :: attwg
++
++f=omega/(2.0_wp*pi)
++ib0=minloc(abs(faw-f)); ib=ib0(1)
++if (abs(faw(ib)-f) > 1.0e-7_wp*f) then
++   print *,'ERROR: water attenuation table has no column at ', f, &
++           ' Hz; nearest is ', faw(ib), ' Hz'
++   stop 1
++end if
++
++n=size(zg)
++allocate(attwg(n))
++do ii=1,n
++   if (zg(ii)<=zaw(1)) then
++      attwg(ii)=attw(1,ib)
++   else if (zg(ii)>=zaw(nzaw)) then
++      attwg(ii)=attw(nzaw,ib)
++   else
++      jj=1
++      do while (zaw(jj+1)<zg(ii))
++         jj=jj+1
++      end do
++      w=(zg(ii)-zaw(jj))/(zaw(jj+1)-zaw(jj))
++      attwg(ii)=attw(jj,ib)+w*(attw(jj+1,ib)-attw(jj,ib))
++   end if
++end do
++forall(ii=1:n) ksqw(ii)=((omega/cwg(ii))*(1.0_wp+ci*eta*attwg(ii)))**2 &
++                        -(omega*ic0)**2
++deallocate(attwg)
++
++end subroutine wksqw
+```
+
 ### `in.pe` / `ranges.dat` -- sample deck in the current input format
 
 The vendored sample deck is written in the format the rewritten
@@ -1543,5 +2460,5 @@ upstream hardcoded — `cs = 0/0/200/200`, `rho = 1.2`, `attn =
 3-frequency band (`fc = 75` Hz, `Q = 75`, `T = 1` s), sized to run in
 under a second. Verified: the installed `s_mpiram` runs it to completion
 and its `psif.dat` is bit-identical to the same deck written by
-`uacpy.io.mpirams_writer.write_inpe`. Filename lines carry no trailing
+`uacpy.io.mpirams_writer.write_mpirams_inpe`. Filename lines carry no trailing
 comment — `read (nunit,'(a)')` takes the whole record as the filename.

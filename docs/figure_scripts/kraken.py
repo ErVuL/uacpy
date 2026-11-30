@@ -18,7 +18,8 @@ from figure_scripts._common import (
 
 import uacpy
 from uacpy.models import Kraken, RunMode
-from uacpy.visualization.plots import plot_modes_heatmap
+from uacpy.plot import shared_colorbar
+from uacpy.plot import plot_mode_attenuation, plot_modes_heatmap
 
 
 def mode_functions():
@@ -77,12 +78,11 @@ def phase_speed_window():
         model = Kraken(**kwargs)
         modes = model.compute_modes(env, source)
         axes[0].plot(np.arange(1, modes.n_modes + 1),
-                     modes.compute_phase_speeds(), 'o-', color=colour,
+                     modes.phase_speeds, 'o-', color=colour,
                      markersize=4, label=f'{label} — {modes.n_modes} modes')
-        tl = model.run(env, source, line)
-        axes[1].plot(np.asarray(line.ranges) / 1000.0,
-                     np.asarray(tl.db, dtype=float).ravel(),
-                     color=colour, linewidth=1.0, label=label)
+        model.run(env, source, line).plot(
+            ax=axes[1], color=colour, linewidth=1.0, label=label,
+            title='Resulting TL at 50 m depth')
 
     for c, name in ((c_water, f'min water speed ({c_water:.0f} m/s)'),
                     (c_bottom, f'bottom speed ({c_bottom:.0f} m/s)')):
@@ -94,13 +94,8 @@ def phase_speed_window():
     axes[0].legend(fontsize=8, loc='lower right')
     axes[0].grid(True, alpha=0.3)
 
-    axes[1].set_xlabel('Range (km)')
-    axes[1].set_ylabel('TL (dB)')
-    axes[1].set_title('Resulting TL at 50 m depth', fontweight='bold',
-                      fontsize=11)
-    axes[1].invert_yaxis()
+    axes[1].title.set(fontweight='bold', fontsize=11)
     axes[1].legend(fontsize=8)
-    axes[1].grid(True, alpha=0.3)
 
     fig.suptitle('Kraken — the phase-speed window bounds the mode set',
                  fontweight='bold', fontsize=13)
@@ -113,25 +108,14 @@ def leaky_modes():
     env, source, _ = shallow_water()
     trapped = Kraken().compute_modes(env, source)
     leaky = Kraken(leaky_modes=True).compute_modes(env, source)
-    c_bottom = float(env.bottom.halfspace_at(range=0.0).sound_speed)
 
     fig, ax = plt.subplots(figsize=SQUARE)
     for modes, label, marker, colour in (
             (leaky, f'leaky_modes=True — {leaky.n_modes} modes', 's', 'C1'),
             (trapped, f'default — {trapped.n_modes} modes', 'o', 'C0')):
-        ax.plot(modes.compute_phase_speeds(), np.abs(np.imag(modes.k)),
-                marker, color=colour, markersize=5, label=label)
-    ax.axvline(c_bottom, color='0.4', linestyle='--', linewidth=1.0)
-    ax.text(c_bottom * 1.02, 2e-5, f'bottom speed ({c_bottom:.0f} m/s)',
-            fontsize=8, color='0.3', rotation=90)
-    ax.set_xscale('log')
-    ax.set_yscale('log')
-    ax.set_xlabel('Phase speed $c_p$ (m/s)')
-    ax.set_ylabel('Modal attenuation $|\\mathrm{Im}(k_m)|$ (1/m)')
-    ax.set_title('Kraken — trapped modes and the leaky tail, 200 Hz',
-                 fontweight='bold', fontsize=12)
-    ax.legend(fontsize=8, loc='upper left')
-    ax.grid(True, which='both', alpha=0.3)
+        plot_mode_attenuation(
+            modes, ax=ax, label=label, color=colour, marker=marker,
+            title='Kraken — trapped modes and the leaky tail, 200 Hz')
     fig.tight_layout()
     return fig
 
@@ -151,16 +135,22 @@ def range_dependent():
             warnings.simplefilter('ignore')
             tl = Kraken(mode_coupling=coupling, n_segments=12).run(
                 env, source, receiver)
-        tl.plot(env=env, source=source, ax=ax,
-                show_colorbar=(ax is axes[0]))
+        tl.plot(env=env, source=source, ax=ax, show_colorbar=False)
         ax.set_title(f"mode_coupling='{coupling}' — "
-                     f"{tl.metadata['n_profiles']} range segments",
+                     f"{tl.run_settings.engine.launches[0].n_profiles} "
+                     f"range segments",
                      fontweight='bold', fontsize=11)
         if ax is not axes[-1]:
             ax.set_xlabel('')
     fig.suptitle('Kraken — range dependence by segmentation, 100 Hz',
                  fontweight='bold', fontsize=13)
     fig.tight_layout()
+    # One bar for the whole column: drawn inside the first panel, it
+    # took that panel's width and left the same range sitting at two
+    # different x positions down a figure whose point is the comparison.
+    # After tight_layout, which would otherwise re-expand the panels
+    # back over the room it had just made for the bar.
+    shared_colorbar(fig, axes, label='TL (dB)')
     return fig
 
 
@@ -173,16 +163,12 @@ def deep_water_modes():
 
     fig, axes = plt.subplots(1, 2, figsize=(10.0, 5.6), sharey=True,
                              gridspec_kw={'width_ratios': [1.0, 2.2]})
-    axes[0].plot(pairs[:, 1], pairs[:, 0], color='C0', linewidth=1.4)
+    env.ssp.plot(ax=axes[0], color='C0', linewidth=1.4, title='Munk profile')
     axes[0].axhline(axis_depth, color='C3', linestyle='--', linewidth=1.0)
-    axes[0].set_xlabel('Sound speed (m/s)')
-    axes[0].set_ylabel('Depth (m)')
-    axes[0].set_title('Munk profile', fontweight='bold', fontsize=11)
-    axes[0].grid(True, alpha=0.3)
-    axes[0].invert_yaxis()
+    axes[0].title.set(fontweight='bold', fontsize=11)
 
     plot_modes_heatmap(modes, n_modes=60, ax=axes[1],
-                       title=f'First 60 of {modes.n_modes} modes @ 50 Hz')
+                       title=f'First 60 of {modes.n_modes} modes at 50 Hz')
     axes[1].axhline(axis_depth, color='C3', linestyle='--', linewidth=1.0)
     axes[1].set_title(axes[1].get_title(), fontweight='bold', fontsize=11)
     axes[1].set_ylabel('')

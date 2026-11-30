@@ -10,10 +10,9 @@ caught here.
 
 References
 ----------
-* Porter, *The KRAKEN Normal Mode Program* (SACLANTCEN SM-245, 2001): Pekeris
-  normal-mode theory, the characteristic equation, and the modal-sum
-  transmission loss (eq. 2.19). (Freely distributed with the Acoustics
-  Toolbox; ``docs/KrakenNormalModeProgram_2001.pdf``.)
+* Porter, *The KRAKEN Normal Mode Program* (SACLANT Undersea Research
+  Centre, 17 May 2001): Pekeris normal-mode theory, the characteristic
+  equation, and the modal-sum transmission loss (eq. 2.19).
 * Brekhovskikh & Lysanov, *Fundamentals of Ocean Acoustics*: Rayleigh
   plane-wave reflection coefficient.
 * Buckingham & Tolstoy, JASA 87, 1990: the analytical 'ideal wedge'
@@ -21,10 +20,12 @@ References
 
 Convention
 ----------
-The AT ``.env`` writer emits no explicit water-column density, so the AT
-binaries (Kraken, Bounce, OASES) use their default ``rho_water = 1.0 g/cm^3``.
-The analytic references below use the same value so the comparison is
-apples-to-apples; the bottom density/speed are taken from the env exactly.
+Every deck writer emits ``env.water_density`` on each water-column row
+(``io/oalib_writer.py``, ``io/bellhop_writer.py``, ``io/oases_writer.py``),
+whose default is 1.027 g/cm^3. These tests pin ``water_density=RHO_WATER``
+(1.0 g/cm^3) on the Environment, and the analytic references below use the
+same value, so the comparison is apples-to-apples; the bottom density/speed
+are taken from the env exactly.
 """
 import numpy as np
 import pytest
@@ -34,7 +35,9 @@ pytestmark = [pytest.mark.benchmark, pytest.mark.requires_binary]
 from uacpy import (Environment, SoundSpeedProfile, BoundaryProperties, Bathymetry,
                    Source, Receiver, Kraken, Scooter, RAM, Bounce, Bellhop, RunMode)
 
-RHO_WATER = 1.0  # g/cm^3 — AT default when the .env omits a water density
+# g/cm^3 — the analytic solutions below take rho_w = 1, so every Environment
+# here pins water_density to it rather than the sea-water default.
+RHO_WATER = 1.0
 
 # ── analytic references ─────────────────────────────────────────────────────
 
@@ -210,6 +213,7 @@ C_W, C_B, RHO_B, DEPTH, FREQ = 1500.0, 1800.0, 1.8, 100.0, 50.0
 
 def _pekeris_env():
     return Environment(
+        water_density=RHO_WATER,
         bathymetry=DEPTH,
         ssp=SoundSpeedProfile.from_pairs([(0.0, C_W), (DEPTH, C_W)]),
         bottom=BoundaryProperties(acoustic_type='half-space',
@@ -243,21 +247,40 @@ def _modal_abs_dtl(tl):
 
 # ── benchmarks ──────────────────────────────────────────────────────────────
 
-def test_modal_propagation_loss_matches_pekeris_modal_sum():
-    """``Modes.modal_propagation_loss`` reproduces the analytic Pekeris
+def test_modal_pressure_field_matches_pekeris_modal_sum():
+    """``Modes.modal_pressure_field`` reproduces the analytic Pekeris
     normal-mode sum in *absolute* dB — the prefactor, the 4*pi TL reference and
     the g/cm^3 density convention, none of which a relative test can see. A
     missing 4*pi/1000 in the prefactor is a flat +81.98 dB offset."""
     src, _ = _modal_src_rcv()
     modes = Kraken(timeout=120).compute_modes(_pekeris_env(), src)
-    f = modes.modal_propagation_loss(
+    f = modes.modal_pressure_field(
         source_depth=_MODAL_ZS,
         receiver_depths=np.array(_MODAL_DEPTHS),
-        ranges_m=_MODAL_RANGES,
+        ranges=_MODAL_RANGES,
     )
     d, _ = _modal_abs_dtl(-20.0 * np.log10(np.abs(np.asarray(f.data))))
     assert np.median(d) < 0.1, f"median |dTL|={np.median(d):.3f} dB"
     assert np.max(d) < 0.4, f"max |dTL|={np.max(d):.3f} dB"
+
+
+def test_a_kraken_pressure_field_equals_the_modal_sum_in_phase():
+    """Kraken's complex pressure and ``Modes.modal_pressure_field`` carry one
+    sign: field.exe's prefactor is the negative of the modal sum's
+    (EvaluateMod.f90:34) and Kraken's reader removes it, so the ratio is +1
+    (a coherent sum of the two adds, a -1 would cancel)."""
+    src, rcv = _modal_src_rcv()
+    kraken = Kraken(timeout=120)
+    field = kraken.run(_pekeris_env(), src, rcv, run_mode=RunMode.COHERENT_TL)
+    modes = kraken.compute_modes(_pekeris_env(), src)
+    summed = modes.modal_pressure_field(
+        source_depth=_MODAL_ZS, receiver_depths=np.array(_MODAL_DEPTHS),
+        ranges=_MODAL_RANGES)
+    p_kraken, p_sum = np.asarray(field.data), np.asarray(summed.data)
+    # Relative to the grid's peak: a cell near a null has a large relative
+    # error from the .shd's single precision alone.
+    misfit = np.max(np.abs(p_kraken - p_sum)) / np.max(np.abs(p_sum))
+    assert misfit < 1e-3, misfit
 
 
 def test_kraken_modes_match_pekeris_analytic():
@@ -288,9 +311,9 @@ def test_kraken_tl_matches_pekeris_modal_sum():
     .shd reader) must reproduce the analytic Pekeris normal-mode-sum TL
     (Porter Kraken manual eq. 2.19) across a depth x range table — this validates the field
     *assembly and reader*, not just the eigenvalues. Measured agreement is
-    ~0.02 dB median / 0.07 dB max; atol=0.3 dB is a tight, robust bound."""
+    0.015 dB median / 0.051 dB max; atol=0.3 dB is a tight, robust bound."""
     src, rcv = _modal_src_rcv()
-    d, _ = _modal_abs_dtl(Kraken(timeout=120).compute_tl(_pekeris_env(), src, rcv).db)
+    d, _ = _modal_abs_dtl(Kraken(timeout=120).compute_field(_pekeris_env(), src, rcv).dB)
     assert np.median(d) < 0.1, f"median |dTL|={np.median(d):.3f} dB"
     assert np.max(d) < 0.4, f"max |dTL|={np.max(d):.3f} dB"
 
@@ -298,9 +321,9 @@ def test_kraken_tl_matches_pekeris_modal_sum():
 def test_scooter_tl_matches_pekeris_modal_sum():
     """Scooter (finite-element wavenumber integration) absolute TL matches the
     analytic Pekeris normal-mode sum — two *independent exact* range-independent
-    methods. Measured median ~0.03 dB / p90 ~0.13 dB; bounds are tight."""
+    methods. Measured median 0.017 dB / p90 0.043 dB; bounds are tight."""
     src, rcv = _modal_src_rcv()
-    d, _ = _modal_abs_dtl(Scooter(timeout=120).compute_tl(_pekeris_env(), src, rcv).db)
+    d, _ = _modal_abs_dtl(Scooter(timeout=120).compute_field(_pekeris_env(), src, rcv).dB)
     assert np.median(d) < 0.2, f"median |dTL|={np.median(d):.3f} dB"
     assert np.percentile(d, 90) < 0.6, f"p90 |dTL|={np.percentile(d, 90):.3f} dB"
 
@@ -312,7 +335,7 @@ def test_oast_tl_matches_pekeris_modal_sum():
     where TL is hyper-sensitive, are excluded). Measured median ~0.02 dB."""
     from uacpy.models.oases import OAST
     src, rcv = _modal_src_rcv()
-    d, ana = _modal_abs_dtl(OAST(timeout=120).run(_pekeris_env(), src, rcv).db)
+    d, ana = _modal_abs_dtl(OAST(timeout=120).run(_pekeris_env(), src, rcv).dB)
     # The analytic field over this 3x5 grid runs 49.0-66.6 dB with a single
     # outlier at 75.2 dB, so 70 sits in the gap and excises exactly that one
     # null cell. Keeping it would let a sub-metre range difference dominate the
@@ -325,13 +348,35 @@ def test_oast_tl_matches_pekeris_modal_sum():
 
 def test_ram_tl_matches_pekeris_modal_sum():
     """RAM (parabolic equation) absolute TL agrees with the analytic Pekeris
-    modal sum within PE accuracy. The PE under-resolves the steep modes of a
-    shallow 100 m / 50 Hz waveguide, so ~2 dB median is the genuine method
-    error — this validates RAM is physically correct in the ballpark (catches
-    a grossly-wrong field), not a tight match. Measured median ~2.3 dB."""
+    modal sum within PE accuracy on a shallow 100 m / 50 Hz waveguide. The
+    bound is 1.5 dB: measured median 0.52 dB, and a factor-2
+    power error (3.01 dB in every cell) must fail it. Tighter per-backend
+    level and shape pins live in ``test_benchmarks_ram_level``."""
     src, rcv = _modal_src_rcv()
-    d, _ = _modal_abs_dtl(RAM(timeout=180).compute_tl(_pekeris_env(), src, rcv).db)
-    assert np.median(d) < 3.5, f"median |dTL|={np.median(d):.2f} dB"
+    d, _ = _modal_abs_dtl(RAM(timeout=180).compute_field(_pekeris_env(), src, rcv).dB)
+    assert np.median(d) < 1.5, f"median |dTL|={np.median(d):.2f} dB"
+
+
+def test_ram_tl_on_a_dense_range_axis_matches_pekeris_modal_sum():
+    """The same guide and depths as above, scored every 25 m from 1 to 10 km
+    (the five ranges above sample the interference pattern too coarsely to
+    show how the error grows). Measured at the defaults (mpiramS):
+    median 0.48 dB, p90 1.88 dB overall; window medians 0.24 / 0.59 /
+    0.80 dB over 1-4 / 4-7 / 7-10 km: the error grows with range (ram.md
+    §6, "How far from converged does the default actually land?"). The
+    bounds keep a factor-2 power error (3.01 dB in every cell) failing."""
+    ranges = np.arange(1000.0, 10000.1, 25.0)
+    tl = RAM(timeout=180).compute_field(
+        _pekeris_env(), Source(depths=_MODAL_ZS, frequencies=FREQ),
+        Receiver(depths=_MODAL_DEPTHS, ranges=ranges)).dB
+    tl = np.asarray(tl).reshape(len(_MODAL_DEPTHS), len(ranges))
+    ana = np.array([pekeris_modal_tl(_MODAL_ZS, zr, ranges, FREQ, DEPTH,
+                                     C_W, C_B, RHO_WATER, RHO_B)
+                    for zr in _MODAL_DEPTHS])
+    d = np.abs(tl - ana)
+    assert np.median(d) < 1.0, f"median |dTL|={np.median(d):.2f} dB"
+    assert np.percentile(d, 90) < 2.5, \
+        f"p90 |dTL|={np.percentile(d, 90):.2f} dB"
 
 
 # Pressure-release (Dirichlet-Dirichlet) waveguide — the flat control for the
@@ -355,6 +400,7 @@ RHO_SOFT = 1e-4
 
 def _pressure_release_env(bottom):
     return Environment(
+        water_density=RHO_WATER,
         bathymetry=_PR_DEPTH,
         ssp=SoundSpeedProfile.from_pairs([(0.0, C_W), (_PR_DEPTH, C_W)]),
         bottom=bottom)
@@ -409,25 +455,25 @@ def test_kraken_vacuum_waveguide_matches_dirichlet_modal_sum():
     parameter. Measured median 0.014 dB / max 0.091 dB, so the bounds below sit
     7x and 4x above the measurement."""
     src, rcv = _pr_src_rcv()
-    d = _pr_abs_dtl(Kraken(timeout=120).compute_tl(
+    d = _pr_abs_dtl(Kraken(timeout=120).compute_field(
         _pressure_release_env(BoundaryProperties(acoustic_type='vacuum')),
-        src, rcv).db)
+        src, rcv).dB)
     assert np.median(d) < 0.1, f"median |dTL|={np.median(d):.3f} dB"
     assert np.max(d) < 0.4, f"max |dTL|={np.max(d):.3f} dB"
 
 
 def test_ram_pressure_release_waveguide_matches_dirichlet_modal_sum():
-    """RAM reproduces the same closed-form Dirichlet modal sum to 0.012 dB
-    median — ~190x tighter than the ~2.3 dB the Pekeris case above allows it.
+    """RAM reproduces the same closed-form Dirichlet modal sum to 0.0085 dB
+    median, where the Pekeris case above reads 0.52 dB.
     The mid-depth source is what buys that: it excites only the odd modes, so
     the steepest one carrying energy has gamma_5/k = 0.75, a 49 deg ray well
     inside the Pade-6 aperture, where the Pekeris fixture's source excites the
     near-cutoff mode the PE under-resolves.
 
     The discretisation is pinned rather than left to the Lytaev optimizer: the
-    default grid gives 3.55 dB median on this problem, and ``dr=5, dz=0.25,
-    np_pade=6`` gives 0.012 dB median / 0.043 dB p90 / 0.185 dB max. The bounds
-    below are 12x and 11x that measurement. ``max`` is deliberately not bounded
+    default grid gives 3.79 dB median on this problem, and ``dr=5, dz=0.25,
+    n_pade=6`` gives 0.0085 dB median / 0.028 dB p90 / 0.136 dB max. The
+    bounds below are about 18x that measurement. ``max`` is deliberately not bounded
     — the field runs 40.7 to 74.4 dB and the deepest cells are hypersensitive
     to a sub-metre shift of a null (a nearby grid, dr=2.5, moves one cell to
     3.97 dB while its median stays at 0.064 dB).
@@ -438,11 +484,11 @@ def test_ram_pressure_release_waveguide_matches_dirichlet_modal_sum():
     substitution.
     """
     src, rcv = _pr_src_rcv()
-    d = _pr_abs_dtl(RAM(dr=5.0, dz=0.25, np_pade=6, timeout=300).compute_tl(
+    d = _pr_abs_dtl(RAM(dr=5.0, dz=0.25, n_pade=6, timeout=300).compute_field(
         _pressure_release_env(BoundaryProperties(
             acoustic_type='half-space', sound_speed=C_W,
             density=RHO_SOFT, attenuation=0.0)),
-        src, rcv).db)
+        src, rcv).dB)
     assert np.median(d) < 0.15, f"median |dTL|={np.median(d):.3f} dB"
     assert np.percentile(d, 90) < 0.5, f"p90 |dTL|={np.percentile(d, 90):.3f} dB"
 
@@ -468,7 +514,7 @@ def test_bellhop_ideal_wedge_matches_analytic():
     That gap is structural, not a grid: it moves by 0.09 dB over dr 1-10 m,
     dz 0.1-1.0 m, Pade 4 and 8, and both the mpiramS and ramgeo backends, while
     RAM on the same boundaries with the slope removed matches
-    ``dirichlet_modal_tl`` to 0.012 dB (the test above). Reversing the geometry
+    ``dirichlet_modal_tl`` to 0.0085 dB (the test above). Reversing the geometry
     does not help: down-slope the standing wave moves into the source-side
     factor J_nu(k r_src), and comparing the two analytic series against each
     other — source 2 km from the apex, receivers out to 4 km — leaves them
@@ -479,12 +525,13 @@ def test_bellhop_ideal_wedge_matches_analytic():
     r_src = np.array([500., 1000., 1500., 2000., 2500., 3000.])
     rr = np.linspace(0.0, 3800.0, 40)
     env = Environment(
+        water_density=RHO_WATER,
         bathymetry=Bathymetry(ranges=rr, depths=200.0 - slope * rr),
         ssp=SoundSpeedProfile.from_pairs([(0.0, c), (200.0, c)]),
         bottom=BoundaryProperties(acoustic_type='vacuum'))
-    tl_bh = np.asarray(Bellhop(n_beams=4000, timeout=180).compute_tl(
+    tl_bh = np.asarray(Bellhop(n_beams=4000, timeout=180).compute_field(
         env, Source(depths=z_s, frequencies=f),
-        Receiver(depths=[z_r], ranges=r_src)).db).ravel()
+        Receiver(depths=[z_r], ranges=r_src)).dB).ravel()
     tl_ana = ideal_wedge_tl(r_src, z_r, z_s, R_s, f, c, slope)
 
     diff = tl_bh - tl_ana
@@ -500,8 +547,8 @@ def test_bounce_reflection_matches_rayleigh():
     rc = Bounce(c_low=1400.0, c_high=20000.0, timeout=120).compute_reflection(
         _pekeris_env(), Source(depths=20.0, frequencies=FREQ),
         Receiver(depths=[50.0], ranges=[1000.0]))
-    theta = np.asarray(rc.theta, dtype=float)
-    R_num = np.abs(np.asarray(rc.R, dtype=float))
+    theta = np.asarray(rc.angles_deg, dtype=float)
+    R_num = np.abs(np.asarray(rc.magnitude, dtype=float))
     R_ana = np.abs(rayleigh_reflection(theta, C_W, C_B, RHO_WATER, RHO_B))
     theta_c = critical_grazing_deg(C_W, C_B)                      # ≈ 33.56°
 
@@ -522,6 +569,16 @@ def test_bounce_reflection_matches_rayleigh():
     drop = theta[R_num < 0.99]
     assert drop.size and abs(drop[0] - theta_c) < 3.0, (drop[:3], theta_c)
 
+    # Below critical the phase is positive, as PhaseReference.TRAVELLING_WAVE
+    # states: the negative of the principal-root form's angle (measured
+    # 8.4e-9 rad off it on this grid).
+    tir = below & (theta > 1.0)
+    phase = np.asarray(rc.phase, dtype=float)[tir]
+    assert tir.sum() >= 3 and np.all(phase > 0.0), phase
+    np.testing.assert_allclose(
+        phase, -np.angle(rayleigh_reflection(theta[tir], C_W, C_B, RHO_WATER,
+                                             RHO_B)), atol=1e-6, rtol=0)
+
 
 @pytest.mark.requires_oases
 def test_oasr_reflection_matches_rayleigh():
@@ -532,8 +589,8 @@ def test_oasr_reflection_matches_rayleigh():
                                Source(depths=20.0, frequencies=FREQ),
                                Receiver(depths=[50.0], ranges=[1000.0]),
                                run_mode=RunMode.REFLECTION)
-    theta = np.asarray(rc.theta, dtype=float)
-    R_num = np.abs(np.asarray(rc.R, dtype=float))
+    theta = np.asarray(rc.angles_deg, dtype=float)
+    R_num = np.abs(np.asarray(rc.magnitude, dtype=float))
     R_ana = np.abs(rayleigh_reflection(theta, C_W, C_B, RHO_WATER, RHO_B))
     theta_c = critical_grazing_deg(C_W, C_B)
 
@@ -543,6 +600,16 @@ def test_oasr_reflection_matches_rayleigh():
     np.testing.assert_allclose(R_num[far], R_ana[far], atol=1e-3, rtol=0,
                                err_msg=f"theta={theta}\nnum={R_num}\nana={R_ana}")
 
+    # Below critical the phase is positive, as PhaseReference.TRAVELLING_WAVE
+    # states: the negative of the principal-root form's angle (measured
+    # 9.3e-6 rad off it).
+    tir = (theta > 1.0) & (theta < theta_c - 3.0)
+    phase = np.asarray(rc.phase, dtype=float)[tir]
+    assert tir.sum() >= 3 and np.all(phase > 0.0), phase
+    np.testing.assert_allclose(
+        phase, -np.angle(rayleigh_reflection(theta[tir], C_W, C_B, RHO_WATER,
+                                             RHO_B)), atol=1e-4, rtol=0)
+
 
 def test_bellhop_lloyd_mirror():
     """Bellhop coherent TL reproduces the analytic Lloyd-mirror field across the
@@ -551,6 +618,7 @@ def test_bellhop_lloyd_mirror():
     surface image — the geometry a ray model is exact for."""
     c, z_s, z_r, f = C_W, 18.0, 18.0, 200.0
     env = Environment(
+        water_density=RHO_WATER,
         bathymetry=3000.0,
         ssp=SoundSpeedProfile.from_pairs([(0.0, c), (3000.0, c)]),
         bottom=BoundaryProperties(acoustic_type='half-space',
@@ -569,14 +637,14 @@ def test_bellhop_lloyd_mirror():
     # narrowed to ±20°, which still spans the 10.2° steepest path (200 m receiver),
     # so 5001 rays resolve the near-grazing surface image at the far end.
     tl_hat = np.asarray(Bellhop(timeout=120, beam_type='G', n_beams=5001,
-                                alpha=(-20.0, 20.0)).compute_tl(env, src, rcv).db).ravel()
+                                launch_angles_deg=(-20.0, 20.0)).compute_field(env, src, rcv).dB).ravel()
     d_hat = np.abs(tl_hat - tl_ana)
     assert np.max(d_hat) < 0.05, f"max |dTL|={np.max(d_hat):.4f} dB"
 
     # The default geometric Gaussian beams spread energy across the beam width and
     # so do not reproduce this field exactly: the residual measures 0.7 dB at 200 m,
     # rises to 2.5 dB by 850 m and holds near that out to 2 km. Bounded, not pinned.
-    d_gauss = np.abs(np.asarray(Bellhop(timeout=120).compute_tl(env, src, rcv).db)
+    d_gauss = np.abs(np.asarray(Bellhop(timeout=120).compute_field(env, src, rcv).dB)
                      .ravel() - tl_ana)
     assert np.max(d_gauss) < 3.0, f"max |dTL|={np.max(d_gauss):.2f} dB"
     assert np.median(d_gauss[ranges < 400.0]) < 1.0
@@ -605,6 +673,7 @@ def test_semicoherent_is_the_lloyd_shaded_incoherent_sum():
     c, z_s, z_r, f = C_W, 20.0, 60.0, 200.0
     ranges = np.linspace(1000.0, 2500.0, 40)
     env = Environment(
+        water_density=RHO_WATER,
         bathymetry=3000.0,
         ssp=SoundSpeedProfile.from_pairs([(0.0, c), (3000.0, c)]),
         bottom=BoundaryProperties(acoustic_type='half-space',
@@ -613,11 +682,11 @@ def test_semicoherent_is_the_lloyd_shaded_incoherent_sum():
     src = Source(depths=z_s, frequencies=f)
     rcv = Receiver(depths=[z_r], ranges=ranges)
     model = Bellhop(timeout=120, beam_type='G', n_beams=5001,
-                    alpha=(-20.0, 20.0))
+                    launch_angles_deg=(-20.0, 20.0))
     tl_inc = np.asarray(model.run(env, src, rcv,
-                                  run_mode=RunMode.INCOHERENT_TL).db).ravel()
+                                  run_mode=RunMode.INCOHERENT_TL).dB).ravel()
     tl_semi = np.asarray(model.run(env, src, rcv,
-                                   run_mode=RunMode.SEMICOHERENT_TL).db).ravel()
+                                   run_mode=RunMode.SEMICOHERENT_TL).dB).ravel()
 
     k = 2.0 * np.pi * f / c
     R1 = np.hypot(ranges, z_r - z_s)
@@ -688,6 +757,7 @@ def test_bellhop_line_source_carries_the_2d_quarter_wave_phase():
     c, z_s, z_r, f = C_W, 25.0, 100.0, 100.0
     ranges = np.array([1000.0, 1500.0, 2000.0, 3000.0, 4000.0])
     env = Environment(
+        water_density=RHO_WATER,
         bathymetry=4000.0,
         ssp=SoundSpeedProfile.from_pairs([(0.0, c), (4000.0, c)]),
         bottom=BoundaryProperties(acoustic_type='half-space',
@@ -725,6 +795,7 @@ def test_complex_field_phase_matches_lloyd_mirror(model_cls):
     c, z_s, z_r, f = C_W, 25.0, 100.0, 100.0
     ranges = np.array([1000.0, 1500.0, 2000.0, 3000.0, 4000.0])
     env = Environment(
+        water_density=RHO_WATER,
         bathymetry=4000.0,
         ssp=SoundSpeedProfile.from_pairs([(0.0, c), (4000.0, c)]),
         bottom=BoundaryProperties(acoustic_type='half-space',
@@ -760,6 +831,7 @@ def test_scaled_cylindrical_removes_exactly_the_spreading_term():
     """
     c = C_W
     env = Environment(
+        water_density=RHO_WATER,
         bathymetry=200.0,
         ssp=SoundSpeedProfile.from_pairs([(0.0, c), (200.0, c)]),
         bottom=BoundaryProperties(acoustic_type='half-space',
@@ -771,7 +843,7 @@ def test_scaled_cylindrical_removes_exactly_the_spreading_term():
     def tl(source_type):
         return np.asarray(Scooter(timeout=120).run(
             env, Source(depths=50.0, frequencies=100.0,
-                        source_type=source_type), rcv).db).ravel()
+                        source_type=source_type), rcv).dB).ravel()
 
     np.testing.assert_allclose(tl('point') - tl('scaled'),
                                10.0 * np.log10(ranges), atol=0.01)
@@ -796,6 +868,7 @@ class TestBounceReflectsTheSeabedNotTheOcean:
         barely moves |R| but rotates the phase substantially."""
         from uacpy.models import Bounce
         env = Environment(
+            water_density=RHO_WATER,
             bathymetry=float(water_depth),
             ssp=SoundSpeedProfile.from_pairs(
                 [(0.0, c_water), (float(water_depth), c_water)]),
@@ -805,10 +878,9 @@ class TestBounceReflectsTheSeabedNotTheOcean:
         r = Bounce(timeout=300).run(
             env, Source(depths=1.0, frequencies=200.0),
             Receiver(depths=[1.0], ranges=[1000.0]))
-        full = r.metadata['full_result']
-        return (np.asarray(full['theta'], dtype=float),
-                np.asarray(full['R'], dtype=float),
-                np.asarray(full['phi'], dtype=float))
+        return (np.asarray(r.angles_deg, dtype=float),
+                np.asarray(r.magnitude, dtype=float),
+                np.asarray(r.phase, dtype=float))
 
     @staticmethod
     def _wrap(deg):
@@ -844,3 +916,72 @@ class TestBounceReflectsTheSeabedNotTheOcean:
         assert np.median(phase_err) < 10.0, (
             f"median phase error {np.median(phase_err):.1f} deg vs analytic "
             f"Rayleigh at c_w={self.C_W_ALT} m/s")
+
+
+@pytest.mark.requires_binary
+def test_bellhop_line_source_level_is_unit_amplitude_at_one_metre():
+    """The exact 2-D field of a unit-at-1 m line source is
+    ``√(8πk)·(i/4)[H0(kR1) − H0(kR2)]`` (|(i/4)H0(k·1 m)| = 1/√(8πk)). Bellhop
+    raw is 4√π above it; the wrapper brings it onto the reference to within
+    the beam approximation (Kraken/Scooter are brought there by ×√k0)."""
+    c, z_s, z_r, f = C_W, 25.0, 100.0, 100.0
+    ranges = np.array([1000.0, 1500.0, 2000.0, 3000.0, 4000.0])
+    env = Environment(
+        water_density=RHO_WATER,
+        bathymetry=4000.0,
+        ssp=SoundSpeedProfile.from_pairs([(0.0, c), (4000.0, c)]),
+        bottom=BoundaryProperties(acoustic_type='half-space',
+                                  sound_speed=c, density=RHO_WATER,
+                                  attenuation=0.0))
+    rcv = Receiver(depths=[z_r], ranges=ranges)
+    p_ln = np.asarray(Bellhop(timeout=120).run(
+        env, Source(depths=z_s, frequencies=f, source_type='line'), rcv).data).ravel()
+    k = 2 * np.pi * f / c
+    exact = np.sqrt(8 * np.pi * k) * lloyd_mirror_pressure_2d(ranges, z_s, z_r, f, c)
+    level_dB = 20 * np.log10(np.abs(p_ln) / np.abs(exact))
+    assert abs(float(np.mean(level_dB))) < 1.0, level_dB
+
+
+class TestTheExactModalSumIsTheAsymptoticOnesLimit:
+    """``modal_field(form='hankel')`` sums ``H0^(1)(k r)`` exactly, in the
+    same sign convention as the asymptotic form, so the two meet where
+    ``k r`` is large and part near the source; any other form is refused."""
+
+    K = np.array([0.40 + 1e-5j, 0.35 + 2e-5j, 0.20 + 4e-5j])
+    PHI_S = np.array([0.8, -0.5, 0.3])
+    PHI_R = np.array([[0.2, 0.6, -0.4], [0.7, -0.1, 0.5]])
+
+    def test_the_forms_meet_far_from_the_source(self):
+        from uacpy.core.acoustics import modal_field
+        r = np.array([5000.0, 20000.0])
+        exact = modal_field(self.K, self.PHI_S, self.PHI_R, r, form='hankel')
+        far = modal_field(self.K, self.PHI_S, self.PHI_R, r)
+        assert np.max(np.abs(exact - far) / np.abs(far)) < 1e-3
+
+    def test_the_forms_meet_for_complex_mode_shapes(self):
+        # krakenc / lossy-medium shapes are complex; the exact form must
+        # carry psi_s psi_r as the asymptotic one does, not its conjugate
+        # (which would rotate the 5 km field by ~0.9 rad here).
+        from uacpy.core.acoustics import modal_field
+        k = np.array([0.20 - 1e-4j, 0.19 - 2e-4j])
+        phi_s = np.array([0.8 + 0.3j, -0.5 + 0.4j])
+        phi_r = np.array([[0.2 - 0.6j, 0.6 + 0.2j]])
+        r = np.array([5000.0, 10000.0])
+        exact = modal_field(k, phi_s, phi_r, r, form='hankel')
+        far = modal_field(k, phi_s, phi_r, r)
+        assert np.max(np.abs(exact - far) / np.abs(far)) < 1e-3
+
+    def test_the_forms_part_near_the_source(self):
+        from uacpy.core.acoustics import modal_field
+        r = np.array([1.0])
+        exact = modal_field(self.K, self.PHI_S, self.PHI_R, r, form='hankel')
+        far = modal_field(self.K, self.PHI_S, self.PHI_R, r)
+        assert np.max(np.abs(exact - far) / np.abs(far)) > 1e-2
+
+    def test_an_unknown_form_is_refused(self):
+        from uacpy.core.acoustics import modal_field
+        from uacpy.core.exceptions import ConfigurationError
+        with pytest.raises(ConfigurationError,
+                           match="form must be 'asymptotic' or 'hankel'"):
+            modal_field(self.K, self.PHI_S, self.PHI_R, [100.0], form='exact')
+

@@ -1,11 +1,9 @@
 """The Markdown-citation gate's machinery, shared by more than one test module.
 
-``test_packaging.py`` runs these against the real tree and ``test_documentation.py``
-exercises them on synthetic documents where the answer is known in advance. It
-lived in ``test_packaging.py`` and the second caller reached it by loading that
-file by path with ``importlib`` — which re-executed a test module, including its
-module-level ``importorskip``, to borrow four helpers. A plain module both can
-import removes the need.
+``test_citations.py`` runs these against the real tree and ``test_documentation.py``
+exercises them on synthetic documents where the answer is known in advance. A
+plain module both import, so neither test module loads the other (which would
+re-execute its module-level code to borrow a helper).
 
 Not named ``test_*``, so pytest does not collect it; the tests that exercise
 these live in ``test_documentation.py``.
@@ -82,6 +80,32 @@ def package_python_files(root):
         path for path in root.rglob('*.py')
         if not any(venv in path.parents for venv in venvs)
     )
+
+
+def engines_missing_from(paths, models_dir):
+    """Keys of the registered engines that no file in ``paths`` belongs to.
+
+    A sweep of ``models_dir`` that read no file of an engine measures
+    nothing about that engine: ``glob('*.py')`` over an engine laid out as a
+    package reads none of its code and stays green. A file belongs to an
+    engine when its dotted name is the engine's registered module
+    (``ENGINES[key].module``) or lies under it. Dotted names are taken
+    relative to the directory two levels above ``models_dir``, so a copy of
+    the tree elsewhere resolves the same way.
+    """
+    from uacpy.models._registry import ENGINES
+
+    root = Path(models_dir).parent.parent
+    dotted = set()
+    for path in paths:
+        parts = Path(path).relative_to(root).with_suffix('').parts
+        if parts[-1] == '__init__':
+            parts = parts[:-1]
+        dotted.add('.'.join(parts))
+    return sorted(
+        key for key, entry in ENGINES.items()
+        if not any(name == entry.module or name.startswith(entry.module + '.')
+                   for name in dotted))
 
 
 def _repo_markdown() -> dict:

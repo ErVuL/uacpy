@@ -1,113 +1,102 @@
+"""Underwater noise impact assessment — the standards chain.
+
+One workflow from a ship measurement to a marine-mammal auditory-impact
+estimate, each step an international standard: UNESCO c(T, S, depth) for the
+site, ISO 18405 / IEC 61260-1 decidecade bands, ISO 17208 for measured radiated
+noise → monopole source level, spreading + Thorp absorption to the receiver,
+and Southall et al. 2019 auditory weighting, summed over the bands to the
+weighted received level and, over an exposure time, the weighted SEL their
+non-impulsive criteria are stated on.
+
+Weighting is the step that matters: a porpoise and a baleen whale hear the same
+spectrum very differently, so the unweighted received level is not the number
+an assessment turns on.
+
+Uses: sound_speed_unesco · decidecade_bands · nominal_source_depth ·
+radiated_noise_level · monopole_source_level · apply_weighting ·
+sum_levels_dB ·
+Thorp.table · plot_source_level · plot_weighting · Field over frequency ·
+plot.compare
 """
-═══════════════════════════════════════════════════════════════════════════════
-EXAMPLE 35: Underwater Noise Impact Assessment (standards chain)
-═══════════════════════════════════════════════════════════════════════════════
 
-OBJECTIVE:
-    Chain the new international-standard tools into one workflow — from a ship
-    measurement to a marine-mammal auditory-impact estimate:
-      • site sound speed         — UNESCO (Chen-Millero) c(T, S, depth)
-      • decidecade bands         — ISO 18405 / IEC 61260-1 (10 Hz - 25 kHz)
-      • ship source level        — ISO 17208: measured RNL -> monopole MSL
-      • propagation              — spherical spreading + Thorp absorption
-      • marine-mammal weighting  — Southall et al. 2019 (LF whale, VHF porpoise)
-      • weighted received level  — the impact-relevant quantity
-
-FEATURES DEMONSTRATED:
-    ✓ soundspeed_unesco · decidecade_bands · radiated_noise_level /
-      monopole_source_level (ISO 17208) · auditory_weighting (Southall 2019)
-    ✓ consistent plot helpers: plot_source_level · plot_weighting
-═══════════════════════════════════════════════════════════════════════════════
-"""
-
-import sys
 import os
 from pathlib import Path
 
-OUTPUT_DIR = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
-                  or Path(__file__).parent / 'output')
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-# Repo root, so ``import uacpy`` resolves from a source checkout.
-sys.path.insert(0, str(Path(__file__).parents[2]))
+import numpy as np
+import matplotlib.pyplot as plt
+import uacpy
+from uacpy.acoustics import sound_speed_unesco, sum_levels_dB
+from uacpy.acoustic_signal import decidecade_bands
+from uacpy.noise import (apply_weighting, auditory_weighting,
+                         monopole_source_level,
+                         nominal_source_depth, radiated_noise_level)
 
-import numpy as np  # noqa: E402
-import matplotlib.pyplot as plt  # noqa: E402
+OUT = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
+           or Path(__file__).parent / 'output')
+OUT.mkdir(parents=True, exist_ok=True)
 
-from uacpy.core.absorption import thorp_db_per_km  # noqa: E402
-from uacpy.core.acoustics import soundspeed_unesco  # noqa: E402
-from uacpy.acoustic_signal.bands import decidecade_bands  # noqa: E402
-from uacpy.noise import (  # noqa: E402
-    radiated_noise_level, nominal_source_depth, monopole_source_level,
-    apply_weighting,
-)
-from uacpy.visualization import plot_source_level, plot_weighting  # noqa: E402
+temperature, salinity, depth = 12.0, 35.0, 50.0
+sound_speed = sound_speed_unesco(temperature, salinity, depth=depth)
+_, band_centers, _ = decidecade_bands(10, 25000)
+print(f"  site c (UNESCO, {temperature}°C, S={salinity}, "
+      f"{depth:.0f} m): {sound_speed:.2f} m/s")
 
+# A merchant ship: a typical measured received spectrum at the ISO 17208
+# geometry, back to radiated noise, then to an equivalent monopole.
+draught = 8.0
+source_depth = nominal_source_depth(draught)
+received_spl = 130.0 - 18.0 * np.log10(np.maximum(band_centers / 60.0, 1.0))
+radiated = radiated_noise_level(received_spl, 150.0)     # 150 m slant range
+monopole = monopole_source_level(radiated, band_centers, source_depth,
+                                 sound_speed=sound_speed)
+print(f"  draught {draught} m → source depth {source_depth} m; peak MSL "
+      f"{monopole.max():.1f} dB re 1 µPa² m² at "
+      f"{band_centers[np.argmax(monopole)]:.0f} Hz")
 
-def main():
-    print("═" * 80)
-    print("EXAMPLE 35: Underwater Noise Impact Assessment (standards chain)")
-    print("═" * 80)
+# Out to 2 km: spherical spreading plus Thorp volume absorption.
+distance = 2000.0
+alpha = uacpy.Thorp().table(band_centers, units='dB/m').data
+tl = 20 * np.log10(distance) + np.ravel(alpha) * distance
+received = monopole - tl
+print(f"  received level at {distance / 1000:.0f} km: "
+      f"{received.max():.1f} dB re 1 µPa² (band peak)")
 
-    # --- (1) site sound speed (UNESCO) ---
-    T, S, depth_dbar = 12.0, 35.0, 50.0
-    c = soundspeed_unesco(T, S, depth_dbar)
-    print(f"\n  site c (UNESCO, T={T}°C S={S} ~{depth_dbar:.0f} m) : {c:.2f} m/s")
+groups = {"LF": "baleen whale", "VHF": "harbour porpoise"}
+weighted = {group: apply_weighting(received, frequency=band_centers, weighting=group)
+            for group in groups}
+# Southall et al. (2019) state non-impulsive criteria as weighted SEL; a
+# level held for T seconds has SEL = level + 10·log10(T / 1 s) (ISO 18405).
+exposure_s = 3600.0
+for group, animal in groups.items():
+    level = sum_levels_dB(weighted[group], axis=-1)
+    print(f"  {group} ({animal}) weighted received level: {level:.1f} dB re "
+          f"1 µPa²; held {exposure_s / 3600:.0f} h, weighted SEL "
+          f"{level + 10 * np.log10(exposure_s):.1f} dB re 1 µPa²·s")
 
-    # --- (2) decidecade bands 10 Hz - 25 kHz ---
-    _, fc, _ = decidecade_bands(10, 25000)
+fig, axes = plt.subplots(2, 2, figsize=(12, 9), constrained_layout=True)
+uacpy.plot.plot_source_level(band_centers, monopole, ax=axes[0, 0],
+                             title="(ISO 17208 monopole)")
+uacpy.plot.plot_source_level(band_centers, radiated, ax=axes[0, 0],
+                             label="RNL (measured)", ls="--", color="gray",
+                             title="(ISO 17208 monopole)")
 
-    # --- (3) ship: a measured decidecade RNL spectrum -> monopole source level ---
-    draught = 8.0
-    d_s = nominal_source_depth(draught)                      # 5.6 m
-    slant = 150.0
-    # a typical merchant-ship received SPL spectrum at the standard geometry:
-    rx_spl = 130.0 - 18.0 * np.log10(np.maximum(fc / 60.0, 1.0))
-    rnl = radiated_noise_level(rx_spl, slant)
-    msl = monopole_source_level(rnl, fc, d_s, sound_speed=c)
-    print(f"  ship draught {draught} m -> source depth d_s = {d_s} m")
-    print(f"  peak MSL : {msl.max():.1f} dB re 1 µPa·m at {fc[np.argmax(msl)]:.0f} Hz")
+f_weighting = np.logspace(1.0, 5.5, 400)
+for group in groups:
+    uacpy.plot.plot_weighting(f_weighting,
+                              auditory_weighting(f_weighting, group),
+                              ax=axes[0, 1], label=group)
 
-    # --- (4) propagate to a receiver 2 km away (spreading + Thorp) ---
-    R = 2000.0
-    tl = 20 * np.log10(R) + thorp_db_per_km(fc) * (R / 1000.0)
-    rl = msl - tl
-    print(f"  received level @ {R/1000:.0f} km : {rl.max():.1f} dB re 1 µPa "
-          f"(band peak)")
+# The band levels as Fields over frequency, so compare overlays them
+levels = [uacpy.Field(data=x, coords={'frequency': band_centers}, kind='level',
+                      unit='dB') for x in (received, *weighted.values())]
+uacpy.plot.compare(levels, ["unweighted RL @ 2 km"]
+                   + [f"{group}-weighted ({animal})"
+                      for group, animal in groups.items()],
+                   ax=axes[1, 0], title="received vs auditory-weighted")
+uacpy.Field(data=tl, coords={'frequency': band_centers}, kind='pressure',
+            unit='dB').plot(ax=axes[1, 1], title="spreading + Thorp @ 2 km")
+for ax in axes[1]:
+    ax.set_xscale('log')
 
-    # --- (5) marine-mammal weighting (Southall 2019) ---
-    groups = {"LF": "baleen whale", "VHF": "harbour porpoise"}
-    weighted = {g: apply_weighting(rl, fc, g) for g in groups}
-    for g, name in groups.items():
-        print(f"  {g} ({name}) weighted band-peak : {np.nanmax(weighted[g]):.1f} dB")
-
-    # ----------------------------------------------------------------------
-    fig, axes = plt.subplots(2, 2, figsize=(12, 9), constrained_layout=True)
-
-    plot_source_level(fc, msl, ax=axes[0, 0], title="(ISO 17208 monopole)")
-    axes[0, 0].semilogx(fc, rnl, "--", color="gray", label="RNL (measured)")
-    axes[0, 0].legend()
-
-    plot_weighting(list(groups), ax=axes[0, 1])
-
-    ax = axes[1, 0]
-    ax.semilogx(fc, rl, "k-", label="unweighted RL @ 2 km")
-    for g, name in groups.items():
-        ax.semilogx(fc, weighted[g], label=f"{g}-weighted ({name})")
-    ax.set_xlabel("Frequency [Hz]"); ax.set_ylabel("Level [dB re 1 µPa]")
-    ax.set_title("[impact] received vs auditory-weighted", loc="left")
-    ax.grid(which="both", alpha=0.3); ax.legend()
-
-    ax = axes[1, 1]
-    ax.semilogx(fc, tl, color="C3")
-    ax.set_xlabel("Frequency [Hz]"); ax.set_ylabel("Transmission loss [dB]")
-    ax.set_title("[propagation] spreading + Thorp @ 2 km", loc="left")
-    ax.grid(which="both", alpha=0.3)
-
-    out = OUTPUT_DIR / "example_35_noise_impact.png"
-    fig.savefig(out, dpi=120)
-    print(f"\n  saved : {out.name}")
-    plt.close(fig)
-
-
-if __name__ == "__main__":
-    main()
+fig.savefig(OUT / "example_35_noise_impact.png", dpi=120)
+plt.close(fig)

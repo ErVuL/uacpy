@@ -12,8 +12,11 @@ The receiver mirrors the CMRE reference as a batch (post-processing) pipeline:
 the recording is resampled once to a canonical rate (integer samples/chip) so any
 ``sample_rate`` works; the preamble is found by the Goertzel-bank chips-alignment
 statistic + Greatest-Of CFAR detector (``chips_alignment`` + ``go_cfar``); and
-wideband Doppler is removed by the CMRE preamble-tone estimator (windowed-FFT peak
-+ 9-point quadratic interpolation per chip, median scale, single resample by it).
+wideband Doppler is removed by one resample at the scale a maximum-likelihood
+Doppler filter bank estimates from the known preamble, jointly with the start
+of the preamble (``_estimate_doppler``). The data chips are decoded on soft
+decisions, each chip's two tone energies as the reference demodulator
+normalises them, not on sliced bits.
 
 Conformance
 -----------
@@ -21,10 +24,11 @@ Bit-exact to STANAG 4748 / the CMRE reference implementation for: the packet
 bit-allocation, the CCITT CRC-8 ``x^8+x^2+x+1``, the convolutional generators
 ``g1=0o657, g2=0o435`` (k=9) with 8-bit zero flush -> 144 symbols, the depth-13
 interleaver, the initial band (Fc=11520 Hz, Bw=4160 Hz, FSw=160 Hz, Cd=6.25 ms),
-the Table III tone frequencies, the **frequency-hop sequence** (the CMRE
+the STANAG 4748 Table III tone frequencies, the **frequency-hop sequence** (the CMRE
 ``janus_hop_index`` Galois-field generator with ``alpha=2, q=13`` — universal
 across bands since ``nblock = Bw/(FSw*2) = 13`` always) and the **32-chip
-preamble** (``JANUS_32_CHIP_SEQUENCE = 0xAEC7CD20``). Pass ``fh_seq=`` only to
+preamble** (``JANUS_32_CHIP_SEQUENCE = 0xAEC7CD20``, janus-c
+``external:defaults.h:61``). Pass ``hop_sequence=`` only to
 experiment with non-standard hop orders. **Verified interoperable** with the CMRE
 janus-c 3.0.5 reference: uacpy's encoder is bit-exact to ``janus-tx`` coded-symbol
 vectors, and uacpy decodes the reference implementation's emitted ``.wav`` back to
@@ -46,32 +50,50 @@ Potter, Alves, Green, Zappa, Nissen & McCoy (2014), *The JANUS Underwater
 
 from __future__ import annotations
 
+from collections import namedtuple
+import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
-from numpy.lib.stride_tricks import sliding_window_view
 
+from uacpy.acoustic_signal._results import PlottedResult, ResultTuple
+
+from uacpy.comms.coding import (
+    conv_encode, viterbi_decode, viterbi_from_branch_metrics,
+)
+from numpy.lib.stride_tricks import sliding_window_view
+from scipy.signal import windows as _sig_windows
+
+from uacpy.core._export import CarrierExport
+from uacpy.core._repr import FieldsRepr
 from uacpy.core.constants import DEFAULT_SOUND_SPEED
-from uacpy.core.exceptions import ConfigurationError
+from uacpy.core.exceptions import (
+    ConfigurationError, FallbackWarning, IOWarning, NumericsWarning,
+)
 from uacpy.core._warn_frames import USER_FRAME_SKIP
-from uacpy.comms.modulation import _require_binary_bits
+from uacpy.core._validate import (real_scalar_or_none, require_below_nyquist,
+                                  require_positive_finite_scalar)
+from uacpy.comms.constellations import _require_binary_bits
 
 JANUS_VERSION = 3
 
-# Initial JANUS acoustic band (STANAG 4748 sec. K)
+# Initial JANUS acoustic band: Potter et al. (2014) §II.K, "Fc = 11520 Hz,
+# Bw = 4160 Hz" (STANAG 4748 sec. K).
 FC_INITIAL = 11520.0        # centre frequency [Hz]
 BW_INITIAL = 4160.0         # bandwidth [Hz]
 
 # Convolutional code: rate 1/2, constraint length 9. The CMRE reference applies
 # the generators (g1=0o657, g2=0o435) in reversed register bit-order, i.e. the
-# output masks below (verified bit-exact against the reference trellis tables).
-# The reversed pair is also the K=9 rate-1/2 maximum-free-distance code of
-# Proakis & Salehi Table 8.3-1 (d_free = 12), an independent check on the
-# bit-order convention.
+# reversed pair below (verified bit-exact against the reference trellis
+# tables). The reversed pair is also the K=9 rate-1/2 maximum-free-distance
+# code of Proakis & Salehi Table 8.3-1 (d_free = 12), an independent check on
+# the bit-order convention. Fed in that order to the package's own
+# ``coding.conv_encode`` / ``coding.viterbi_decode``, which take the generators
+# per call, they reproduce the CMRE code exactly — so JANUS carries only its
+# own interleaver, not its own codec.
 _CONV_K = 9
 _G_HI = 0o753               # = bit-reversed g1 (0o657)
 _G_LO = 0o561               # = bit-reversed g2 (0o435)
-_N_STATES = 1 << (_CONV_K - 1)     # 256
 _INTERLEAVE_DEPTH = 13
 _N_INFO = 64                        # baseline packet bits
 _N_CODED = 2 * (_N_INFO + (_CONV_K - 1))   # = 144 coded symbols
@@ -80,8 +102,19 @@ _N_SLOTS = 13                       # frequency-hop slot pairs
 _N_TOTAL_CHIPS = _PREAMBLE_CHIPS + _N_CODED   # 176: 32 preamble + 144 data
 
 WAKEUP_GAP = 0.4                   # s silence after wake-up tones (CMRE JANUS_WUT_GAP)
-DEFAULT_DOPPLER_MAX_SPEED = 5.0    # m/s search half-range (CMRE reference default)
-_DOPPLER_FIT_POINTS = 9            # CMRE DOPPLER_INT_NPOINT: quadratic peak interpolation
+DEFAULT_DOPPLER_MAX_SPEED = 5.0    # m/s search half-range (CMRE, external:parameters.c:63)
+
+#: Total tapered fraction of a chip under ``window='tukey'``: 2.5 % at each
+#: end, the standard's option (Potter et al. 2014, §II.I), the ratio the CMRE
+#: reference's Tukey window takes (external:defaults.h:55
+#: ``JANUS_TUKEY_RATIO``). :func:`scipy.signal.windows.tukey` is that window
+#: (external:utils/tukey_window.c, equal to rounding).
+_TUKEY_RATIO = 0.05
+# Maximum-likelihood Doppler bank (_estimate_doppler): scales per grid, the
+# coarse start-offset step and the fine offset half-width (samples).
+_ML_SCALE_STEPS = 21
+_ML_OFFSET_STEP = 3
+_ML_FINE_OFFSETS = 3
 # m/s: the reference sound speed both external:doppler.c:108 and
 # external:chips_alignment.c:143 hard-code.
 _DOPPLER_C0 = 1540.0
@@ -104,38 +137,31 @@ _CFAR_WINDOW_CORRECTION = 0.1538   # window_correction leading factor
 _CFAR_CHANNEL_SPREAD = 116         # chips past first detection (x oversampling in C)
 _CFAR_MOV_AVG_TIME = 0.150         # s training-window length floor
 
+#: Frame samples one block of the chips-alignment frame matrix holds, so the
+#: Goertzel bank runs over a long recording in bounded memory: the frames
+#: overlap (a window every quarter chip), and gathering them all at once
+#: copied about three times the recording.
+_ALIGN_BLOCK_SAMPLES = 1 << 22
 
-def _parity(x):
-    return bin(x).count("1") & 1
-
-
-def _build_trellis():
-    """JANUS rate-1/2 K=9 trellis: ``(out_hi, out_lo)`` and next state per (state, bit)."""
-    out = np.zeros((_N_STATES, 2, 2), dtype=int)
-    nxt = np.zeros((_N_STATES, 2), dtype=int)
-    for s in range(_N_STATES):
-        for b in (0, 1):
-            r = (b << 8) | s
-            out[s, b] = (_parity(r & _G_HI), _parity(r & _G_LO))
-            nxt[s, b] = ((b << 7) | (s >> 1)) & 0xFF
-    return out, nxt
-
-
-_TRELLIS_OUT, _TRELLIS_NXT = _build_trellis()
 
 # Frequency-hop generator (CMRE reference: primitives table entry for 13 slots).
 # nblock = Bw / (FSw * 2) = 13 for every JANUS band, so alpha/q are universal.
 _FH_ALPHA = 2
 _FH_Q = _N_SLOTS                    # = 13
 
-# 32-chip detection/synchronisation preamble (CMRE JANUS_32_CHIP_SEQUENCE).
+# 32-chip detection/synchronisation preamble (CMRE JANUS_32_CHIP_SEQUENCE,
+# external:defaults.h:61): a 31-chip m-sequence plus one trailing 0. Potter
+# et al. 2014 sec. H prints a different 31-bit pattern; the janus-c value is
+# the one this module follows, because it is what the reference modem emits
+# and decodes.
 _PREAMBLE_WORD = 0xAEC7CD20
 FH_PREAMBLE_BITS = np.array(
     [(_PREAMBLE_WORD >> (31 - i)) & 1 for i in range(32)], dtype=int)
 
 
 def _hop_index(idx, alpha=_FH_ALPHA, q=_FH_Q):
-    """CMRE ``janus_hop_index``: Galois-field FH slot for chip ``idx`` (0..q-1)."""
+    """CMRE ``janus_hop_index`` (janus-c ``hop_index.c``): Galois-field FH slot for chip
+    ``idx`` (0..q-1); ``q = 13, alpha = 2`` is ``primitive.c``'s table entry for 13 blocks."""
     u1 = -(-(idx + 1) // ((q - 1) * q))          # ceil((idx+1) / ((q-1)*q))
     u2 = idx // (q - 1)
     gp = (idx % (q - 1)) + 1
@@ -161,12 +187,14 @@ def _crc8(bits):
 
 
 @dataclass(eq=False)
-class JanusPacket:
+class JanusPacket(FieldsRepr, CarrierExport):
     """A baseline 64-bit JANUS packet (STANAG 4748 Table I).
 
     The 34-bit Application Data Block (``app_data``) is user-defined per
     ``class_id`` / ``app_type``. ``mobility``, ``schedule``, ``tx_rx`` and
-    ``forward`` are single-bit flags.
+    ``forward`` are single-bit flags. On the export protocol as a carrier:
+    ``to_dict`` / ``from_dict`` save and rebuild every field through the
+    constructor, and ``to_xarray`` / ``to_netcdf`` carry them as JSON.
     """
 
     class_id: int = 16                 # 16 = NATO JANUS reference implementation
@@ -207,19 +235,28 @@ class JanusPacket:
                                np.asarray(other.app_data))
         )
 
-
     def to_bits(self):
         """Encode to the 64-bit packet (56 payload bits + 8-bit CRC)."""
         if not 0 <= self.class_id < 256:
             raise ConfigurationError(
-                f"JanusPacket: class_id must be 0..255; got {self.class_id!r}")
+                f"JanusPacket: class_id must be 0..255; got {self.class_id!r}.")
         if not 0 <= self.app_type < 64:
             raise ConfigurationError(
-                f"JanusPacket: app_type must be 0..63; got {self.app_type!r}")
-        adb = np.asarray(self.app_data, dtype=int).ravel()
+                f"JanusPacket: app_type must be 0..63; got {self.app_type!r}.")
+        for name in ("mobility", "schedule", "tx_rx", "forward"):
+            if getattr(self, name) not in (0, 1):
+                raise ConfigurationError(
+                    f"JanusPacket: {name} is a one-bit flag, 0 or 1; got "
+                    f"{getattr(self, name)!r}.")
+        adb = np.asarray(self.app_data).ravel()
         if adb.size != 34:
             raise ConfigurationError(
-                f"JanusPacket: app_data must be 34 bits; got {adb.size}")
+                f"JanusPacket: app_data must be 34 bits; got {adb.size}.")
+        if not np.all((adb == 0) | (adb == 1)):
+            raise ConfigurationError(
+                f"JanusPacket: app_data must hold bits, 0 or 1; got values "
+                f"{sorted(set(adb.tolist()) - {0, 1})[:5]}.")
+        adb = adb.astype(int)
         bits = np.concatenate([
             _int_bits(JANUS_VERSION, 4),
             [self.mobility & 1, self.schedule & 1, self.tx_rx & 1, self.forward & 1],
@@ -235,7 +272,7 @@ class JanusPacket:
         b = np.asarray(bits64, dtype=int).ravel()
         if b.size != 64:
             raise ConfigurationError(
-                f"JanusPacket.from_bits: need exactly 64 bits; got {b.size}")
+                f"JanusPacket.from_bits: need exactly 64 bits; got {b.size}.")
         version = _bits_int(b[0:4])
         crc_ok = np.array_equal(_crc8(b[:56]), b[56:64])
         if version != 3 and crc_ok:
@@ -243,12 +280,11 @@ class JanusPacket:
             # failed decode the version field is as garbled as the rest, and
             # a version-mismatch claim would point away from the real failure
             # (crc_ok=False already reports it).
-            import warnings
             warnings.warn(
                 f"JanusPacket.from_bits: packet version {version} != 3 "
                 f"(the only version this codec implements); field layout "
                 f"may not match.",
-                UserWarning, skip_file_prefixes=USER_FRAME_SKIP,
+                IOWarning, skip_file_prefixes=USER_FRAME_SKIP,
             )
         pkt = cls(
             class_id=_bits_int(b[8:16]),
@@ -272,117 +308,172 @@ def _bits_int(bits):
 
 
 def _interleave_perm():
-    """Depth-13 interleaver permutation over the 144 coded symbols (``out[i]=conv[perm[i]]``)."""
+    """Depth-13 interleaver permutation over the 144 coded symbols (``out[i]=conv[perm[i]]``),
+    janus-c ``interleave.c``: ``perm[i] = (perm[i-1] + q) % n`` with
+    ``q = janus_interleave_q(144) = 13``."""
     return (np.arange(_N_CODED) * _INTERLEAVE_DEPTH) % _N_CODED
 
 
 def janus_encode(bits64):
-    """Baseline packet bits (64) -> 144 coded+interleaved channel symbols."""
+    """Baseline packet bits (64) -> 144 coded+interleaved channel symbols.
+
+    Parameters
+    ----------
+    bits64 : array_like of int
+        The 64 baseline-packet bits, 0/1.
+    """
     b = _require_binary_bits("janus_encode", bits64)
     if b.size != 64:
         raise ConfigurationError(
-            f"janus_encode: need exactly 64 packet bits; got {b.size}")
-    inp = np.concatenate([b, np.zeros(_CONV_K - 1, dtype=int)])   # 64 + 8 flush = 72
-    conv = np.empty(_N_CODED, dtype=int)
-    state = 0
-    for n, bit in enumerate(inp):
-        hi, lo = _TRELLIS_OUT[state, bit]
-        conv[2 * n] = hi
-        conv[2 * n + 1] = lo
-        state = _TRELLIS_NXT[state, bit]
+            f"janus_encode: need exactly 64 packet bits; got {b.size}.")
+    # The package's own rate-1/2 encoder with the reversed CMRE generators is
+    # the JANUS code: ``conv_encode`` zero-flushes K-1 bits, so 64 + 8 input
+    # bits give 2*72 = 144 coded symbols. Only the depth-13 interleaver below
+    # is JANUS's own.
+    conv = conv_encode(b, polys=(_G_HI, _G_LO), constraint_length=_CONV_K)
     return conv[_interleave_perm()]
 
 
 def janus_decode(symbols144):
-    """Inverse of :func:`janus_encode`: 144 symbols -> 64 packet bits (Viterbi)."""
-    # Deliberately specialised twin of uacpy.comms.coding.viterbi_decode:
-    # this core hard-codes the K=9 rate-1/2 JANUS code with precomputed
-    # trellis words where that one stays generic over (polys, K). Any change
-    # to the add-compare-select or traceback logic here must be mirrored
-    # there.
+    """Inverse of :func:`janus_encode`: 144 symbols -> 64 packet bits (Viterbi).
+
+    Parameters
+    ----------
+    symbols144 : array_like of int
+        The 144 detected channel symbols, 0/1.
+    """
     y = np.asarray(symbols144, dtype=int).ravel()
     if y.size != _N_CODED:
         raise ConfigurationError(
-            f"janus_decode: need exactly {_N_CODED} symbols; got {y.size}")
+            f"janus_decode: need exactly {_N_CODED} symbols; got {y.size}.")
     conv = np.empty(_N_CODED, dtype=int)
     conv[_interleave_perm()] = y                       # de-interleave
-    nsteps = _N_CODED // 2
-    # Butterfly structure: the transition (s, b) -> ((b << 7) | (s >> 1))
-    # means state t is reached from exactly two predecessors, 2t and 2t+1
-    # (mod 256), both on input bit = the top bit of t.
-    states = np.arange(_N_STATES)
-    prev0 = (states << 1) & (_N_STATES - 1)
+    # The package's one Viterbi decoder, given the same reversed generators the
+    # encoder used. It rebuilds its branch table per call (about 3.8 ms per
+    # packet), which is affordable because janus_decode runs once per packet,
+    # not per candidate alignment.
+    return viterbi_decode(conv, polys=(_G_HI, _G_LO), constraint_length=_CONV_K)[:_N_INFO]
+
+
+def _decode_soft(soft144):
+    """144 soft channel symbols -> 64 packet bits: :func:`janus_decode` for
+    symbols that carry their confidence.
+
+    ``soft144[i]`` lies in ``[-1, 1]``: its sign is the hard decision
+    (positive for a 1), its magnitude how far the chip favoured that tone,
+    and 0 is an erasure. The decoder minimises the correlation metric, the
+    cost of a branch being minus the agreement of its coded word (as +/-1)
+    with the two soft symbols of the step. That is the metric of the CMRE
+    reference's Viterbi decoder, which charges a hypothesised 1 the distance
+    of the soft symbol from full scale and a hypothesised 0 its distance
+    from zero (external:viterbi.c:113-116), here without the reference's
+    quantisation of the symbol to 8 bits (external:demodulator.c:175,
+    external:rx.c:311). On symbols that are all +/-1 it selects the path
+    :func:`janus_decode` does: the cost is then the Hamming distance,
+    scaled and shifted.
+    """
+    conv = np.empty(_N_CODED)
+    conv[_interleave_perm()] = soft144                 # de-interleave
+    pairs = conv.reshape(-1, 2)
+    n_states = 1 << (_CONV_K - 1)
+    # The trellis coding.viterbi_decode builds: state s is reached from 2s
+    # and 2s + 1 (mod n_states), on the input bit that is the top bit of s.
+    states = np.arange(n_states)
+    prev0 = (states << 1) & (n_states - 1)
     prev1 = prev0 | 1
-    bit_in = states >> 7
-    out0 = _TRELLIS_OUT[prev0, bit_in]                 # (256, 2) words into t
-    out1 = _TRELLIS_OUT[prev1, bit_in]
-    rx = conv.reshape(nsteps, 2)
-    # Branch metrics (r0 ^ hi) + (r1 ^ lo) per step for both transitions.
-    bm0 = np.sum(out0[None, :, :] ^ rx[:, None, :], axis=2)
-    bm1 = np.sum(out1[None, :, :] ^ rx[:, None, :], axis=2)
-    pm = np.full(_N_STATES, np.inf)
-    pm[0] = 0.0
-    prev = np.zeros((nsteps, _N_STATES), dtype=np.int32)
-    for k in range(nsteps):
-        cand0 = pm[prev0] + bm0[k]
-        cand1 = pm[prev1] + bm1[k]
-        # Strict < keeps the even predecessor on a tie — the same survivor a
-        # state-ascending scan that replaces only on improvement selects.
-        take1 = cand1 < cand0
-        pm = np.where(take1, cand1, cand0)
-        prev[k] = np.where(take1, prev1, prev0)
-    state = 0                                          # tail-flushed to state 0
-    bits = np.zeros(nsteps, dtype=int)
-    for k in range(nsteps - 1, -1, -1):
-        bits[k] = state >> 7        # the input bit is the arriving state's top bit
-        state = prev[k, state]
+    bit_in = states >> (_CONV_K - 2)
+
+    def cost(prev):
+        # The encoder register on the transition prev -> s, newest bit
+        # first; each generator's output bit is the parity of its taps.
+        register = (bit_in << (_CONV_K - 1)) | prev
+        word = np.stack([np.bitwise_count(register & g) & 1
+                         for g in (_G_HI, _G_LO)], axis=1)
+        return -pairs @ (2.0 * word - 1.0).T
+
+    bits = viterbi_from_branch_metrics(
+        cost(prev0), cost(prev1), prev0, prev1, n_states,
+        lambda state: (state >> (_CONV_K - 2)) & 1)
     return bits[:_N_INFO]
 
 
-def _band_params(fc, bw):
-    """Return ``(f_low, fsw)`` for a JANUS band (FSw = Bw/26)."""
-    fsw = bw / (2 * _N_SLOTS)            # 26 slots
-    f_low = fc - bw / 2
-    return f_low, fsw
+def _band_params(fc, bandwidth):
+    """Return ``(freq_min, fsw)`` for a JANUS band (FSw = Bw/26)."""
+    fsw = bandwidth / (2 * _N_SLOTS)            # 26 slots
+    freq_min = fc - bandwidth / 2
+    return freq_min, fsw
 
 
-def _chip_bounds(n_chips, cd, fs):
+def _require_janus_band(fc, bandwidth, chip_duration, who):
+    """``(fc, bandwidth, chip_duration)`` as floats, refused unless the band
+    and the chip can carry a packet: ``fc`` and ``bandwidth`` finite and
+    > 0, the lowest tone ``fc - bandwidth/2`` above 0 Hz, and a given
+    ``chip_duration`` finite and > 0 (``None`` stays ``None``, one over the
+    tone spacing). A zero or negative chip builds an empty waveform, and a
+    band reaching 0 Hz has tones at no or negative frequency."""
+    fc = require_positive_finite_scalar(fc, who, "fc", " Hz")
+    bandwidth = require_positive_finite_scalar(bandwidth, who, "bandwidth",
+                                               " Hz")
+    if fc - bandwidth / 2 <= 0.0:
+        raise ConfigurationError(
+            f"{who}: a {bandwidth:g} Hz band centred on {fc:g} Hz starts at "
+            f"{fc - bandwidth / 2:g} Hz, at or below 0 Hz, where no tone "
+            f"can sit.",
+            remediation=f"Narrow bandwidth below {2 * fc:g} Hz, or raise fc.")
+    if chip_duration is not None:
+        chip_duration = require_positive_finite_scalar(
+            chip_duration, who, "chip_duration", " s")
+    return fc, bandwidth, chip_duration
+
+
+def _chip_bounds(n_chips, chip_duration, sample_rate):
     """Per-chip sample edges with the chip duration tracked at sub-sample precision.
 
-    The CMRE reference places chip ``k`` at ``[round(k*cd*fs), round((k+1)*cd*fs))``
+    The CMRE reference places chip ``k`` at ``[round(k*cd*sample_rate), round((k+1)*cd*sample_rate))``
     rather than a fixed integer length, so chip boundaries never drift when
-    ``cd*fs`` is non-integer (e.g. 6.25 ms at 44.1 kHz = 275.625 samples).
+    ``cd*sample_rate`` is non-integer (e.g. 6.25 ms at 44.1 kHz = 275.625 samples).
     """
-    return np.round(np.arange(n_chips + 1) * cd * fs).astype(int)
+    return np.round(np.arange(n_chips + 1) * chip_duration * sample_rate).astype(int)
 
 
-def _tone_freq(fh_index, bit, f_low, fsw):
-    """Tone frequency for a hop index + data bit (Table III, evenly spaced)."""
-    return f_low + (2 * int(fh_index) + int(bit)) * fsw
+def _tone_freq(fh_index, bit, freq_min, fsw):
+    """Tone frequency for a hop index + data bit (STANAG 4748 Table III, evenly spaced)."""
+    return freq_min + (2 * int(fh_index) + int(bit)) * fsw
 
 
-def _require_hop_sequence(fh_seq, caller):
+def _require_band_sampled(sample_rate, fc, bandwidth, who, consequence):
+    """Refuse a ``sample_rate`` whose Nyquist frequency lies below the band
+    edge ``fc + bandwidth/2``, saying what aliasing does there."""
+    if sample_rate < 2 * (fc + bandwidth / 2):
+        raise ConfigurationError(
+            f"{who}: the band edge fc + bw/2 = {fc + bandwidth / 2:g} Hz "
+            f"is above the Nyquist frequency sample_rate/2 = "
+            f"{sample_rate / 2:g} Hz, so {consequence}; require "
+            f"sample_rate >= {2 * (fc + bandwidth / 2):g} Hz.")
+
+
+def _require_hop_sequence(hop_sequence, who):
     """Validate a hop sequence and return it as an int array.
 
     A JANUS band holds ``_N_SLOTS`` = 13 slot pairs, so a hop index outside
-    ``0..12`` places its chip at ``f_low + (2*fh + bit)*FSw``, outside the band
+    ``0..12`` places its chip at ``freq_min + (2*fh + bit)*FSw``, outside the band
     the receiver searches — the waveform comes back the documented length and
     the tones are simply somewhere else. The modulator reads
     ``_N_TOTAL_CHIPS`` = 176 entries, so a shorter sequence indexes past its
     own end.
     """
-    fh = np.asarray(fh_seq, dtype=int)
+    fh = np.asarray(hop_sequence, dtype=int)
     if fh.ndim != 1 or fh.size < _N_TOTAL_CHIPS:
         raise ConfigurationError(
-            f"{caller}: fh_seq must be a 1-D sequence of at least "
+            f"{who}: hop_sequence must be a 1-D sequence of at least "
             f"{_N_TOTAL_CHIPS} hop indices ({_PREAMBLE_CHIPS} preamble + "
             f"{_N_CODED} data chips); got shape {fh.shape}.")
     bad = (fh[:_N_TOTAL_CHIPS] < 0) | (fh[:_N_TOTAL_CHIPS] >= _N_SLOTS)
     if np.any(bad):
         raise ConfigurationError(
-            f"{caller}: fh_seq hop indices must be in 0..{_N_SLOTS - 1} — a "
+            f"{who}: hop_sequence hop indices must be in 0..{_N_SLOTS - 1} — a "
             f"JANUS band holds {_N_SLOTS} slot pairs and index k transmits at "
-            f"f_low + (2k + bit)*FSw, so a larger index puts the chip outside "
+            f"freq_min + (2k + bit)*FSw, so a larger index puts the chip outside "
             f"the band. Got {int(np.count_nonzero(bad))} out-of-range "
             f"value(s) of {_N_TOTAL_CHIPS}, first "
             f"{int(fh[:_N_TOTAL_CHIPS][bad][0])} at index "
@@ -390,29 +481,36 @@ def _require_hop_sequence(fh_seq, caller):
     return fh
 
 
-def _preamble_tones(fh, f_low, fsw):
+def _preamble_tones(fh, freq_min, fsw):
     """The 32 tone frequencies the preamble actually transmits, in chip order."""
-    return np.array([_tone_freq(fh[k], FH_PREAMBLE_BITS[k], f_low, fsw)
+    return np.array([_tone_freq(fh[k], FH_PREAMBLE_BITS[k], freq_min, fsw)
                      for k in range(_PREAMBLE_CHIPS)])
 
 
-def janus_modulate(bits64, sample_rate=48000.0, fc=FC_INITIAL, bw=BW_INITIAL,
-                   cd=None, fh_seq=None, tukey=True, wakeup=False):
+def janus_modulate(bits64, *, sample_rate, fc=FC_INITIAL, bandwidth=BW_INITIAL,
+                   chip_duration=None, hop_sequence=None, window='boxcar',
+                   wakeup=False):
     """Generate the real FH-BFSK JANUS waveform for a 64-bit packet.
 
     The waveform is ``[optional wake-up tones][32-chip preamble][144 data chips]``;
-    each chip is a CW tone (duration ``cd``, default ``1/FSw`` = 6.25 ms in the
+    each chip is a CW tone (duration ``chip_duration``, default ``1/FSw`` = 6.25 ms in the
     initial band) at the frequency selected by the hop index and the bit value.
 
-    ``tukey`` tapers each chip with a tapered cosine over 5 % of its length
-    (2.5 % at each end), softening the edge transient a rectangular chip would
-    radiate; ``tukey=False`` emits the plain rectangular CW chip. The CMRE
+    The chip envelope is the standard's: "While the chip amplitude envelope
+    should be nominally square, a Tukey window may optionally be applied to
+    smoothly modulate the initial and final 2.5% of the window" (Potter et
+    al. 2014, §II.I). ``window='boxcar'`` (the default) is that nominal
+    square chip, and ``None`` derives that default; ``window='tukey'`` is
+    the option, the Tukey (tapered-cosine) window over 5 % of the chip
+    (2.5 % at each end), as the CMRE reference's external:utils/tukey_window.c
+    computes it, that softens the edge transient a rectangular chip
+    radiates. The CMRE
     reference tapers too, but differently — external:modulator.c:78-90 puts a
     Hamming half-taper over ``lt/16`` samples (6.25 %) at each end, from 0.08
     rather than from 0 — so neither setting is sample-identical to it, and the
     two differ only over the outer few percent of each chip. ``wakeup``
-    prepends the three wake-up tones, ``cd`` overrides the chip duration and
-    ``fh_seq`` the hop sequence.
+    prepends the three wake-up tones, ``chip_duration`` overrides the chip duration and
+    ``hop_sequence`` the hop sequence.
 
     Returns the real-valued passband waveform (the tones already sit in the
     acoustic band, so no separate up-conversion is needed).
@@ -422,81 +520,144 @@ def janus_modulate(bits64, sample_rate=48000.0, fc=FC_INITIAL, bw=BW_INITIAL,
     an aliased waveform is undetectable downstream, because the loopback
     demodulator correlates with the same aliased tone kernels and decodes it
     cleanly.
+
+    Parameters
+    ----------
+    bits64 : array_like of int
+        The 64 baseline-packet bits, 0/1.
+    sample_rate : float
+        Sample rate (Hz), at least ``2*(fc + bandwidth/2)``.
+    fc : float, optional
+        Band centre frequency (Hz). Default 11520, the JANUS initial band.
+    bandwidth : float, optional
+        Bandwidth (Hz); the tone spacing is ``bandwidth/26``. Default 4160.
+    chip_duration : float, optional
+        Chip duration (s); ``None`` is one over the tone spacing, 6.25 ms in
+        the initial band.
+    hop_sequence : array_like of int, optional
+        Frequency-hop indices, each in 0..12; ``None`` is the JANUS sequence.
+    window : {'boxcar', 'tukey', None}, optional
+        Chip envelope (see above). Default ``'boxcar'``, the standard's
+        nominal square chip; ``None`` derives that default.
+    wakeup : bool, optional
+        Prepend the three wake-up tones. Default False.
     """
-    if sample_rate < 2 * (fc + bw / 2):
+    if window not in (None, 'boxcar', 'tukey'):
         raise ConfigurationError(
-            f"janus_modulate: the band edge fc + bw/2 = {fc + bw / 2:g} Hz "
-            f"is above the Nyquist frequency sample_rate/2 = "
-            f"{sample_rate / 2:g} Hz, so the tones alias; require "
-            f"sample_rate >= {2 * (fc + bw / 2):g} Hz.")
+            f"janus_modulate: window must be 'boxcar' (the standard's "
+            f"nominal square chips; None derives it) or 'tukey' (5 % "
+            f"tapered-cosine chips); got {window!r}.")
+    sample_rate = require_positive_finite_scalar(
+        sample_rate, "janus_modulate", "sample_rate", " Hz")
+    fc, bandwidth, chip_duration = _require_janus_band(
+        fc, bandwidth, chip_duration, "janus_modulate")
+    if wakeup:
+        # The top wake-up tone sits ON the band edge, so the band-edge rule
+        # below admits it at exactly Nyquist, where it is sampled twice a
+        # cycle and carries no phase.
+        require_below_nyquist(fc + bandwidth / 2, sample_rate,
+                              "janus_modulate",
+                              "the top wake-up tone fc + bandwidth/2",
+                              "the tone is degenerate (two samples a cycle)")
+    _require_band_sampled(sample_rate, fc, bandwidth, "janus_modulate",
+                          "the tones alias")
     sym = janus_encode(bits64)
-    f_low, fsw = _band_params(fc, bw)
-    cd = 1.0 / fsw if cd is None else float(cd)
-    fh = (FH_SEQUENCE if fh_seq is None else
-          _require_hop_sequence(fh_seq, "janus_modulate"))
+    freq_min, fsw = _band_params(fc, bandwidth)
+    chip_duration = 1.0 / fsw if chip_duration is None else chip_duration
+    fh = (FH_SEQUENCE if hop_sequence is None else
+          _require_hop_sequence(hop_sequence, "janus_modulate"))
     fs = float(sample_rate)
-    bounds = _chip_bounds(_N_TOTAL_CHIPS, cd, fs)
+    bounds = _chip_bounds(_N_TOTAL_CHIPS, chip_duration, fs)
 
     chips = []
     if wakeup:
-        n_chip = bounds[1] - bounds[0]
-        for wf in (fc - bw / 2, fc, fc + bw / 2):
-            chips.append(np.cos(2 * np.pi * wf * np.arange(4 * n_chip) / fs))
+        # Each wake-up tone lasts four BASELINE chips, 4/FSw: a dyadic chip
+        # duration set through `chip_duration` stretches the preamble and the data but
+        # "does not affect wake-up tones" (Potter et al. 2014, sec. G).
+        n_wakeup = int(round(4 * fs / fsw))
+        for wf in (fc - bandwidth / 2, fc, fc + bandwidth / 2):
+            chips.append(np.cos(2 * np.pi * wf * np.arange(n_wakeup) / fs))
         chips.append(np.zeros(int(round(WAKEUP_GAP * fs))))
 
     # 32 preamble chips (hops fh[0:32], bits FH_PREAMBLE_BITS) + 144 data chips.
     chip_bits = np.concatenate([FH_PREAMBLE_BITS, sym])
     for k in range(_N_TOTAL_CHIPS):
-        f = _tone_freq(fh[k], chip_bits[k], f_low, fsw)
+        f = _tone_freq(fh[k], chip_bits[k], freq_min, fsw)
         n = bounds[k + 1] - bounds[k]
         t = np.arange(n) / fs
-        win = _tukey(n, 0.05) if tukey else 1.0
+        win = (_sig_windows.tukey(n, _TUKEY_RATIO) if window == 'tukey'
+               else 1.0)
         chips.append(np.cos(2 * np.pi * f * t) * win)
     return np.concatenate(chips)
 
 
-def _tukey(n, alpha):
-    """Tukey (tapered-cosine) window; ``alpha`` is the **total** tapered
-    fraction, so each end gets ``alpha/2`` of the length."""
-    if alpha <= 0:
-        return np.ones(n)
-    w = np.ones(n)
-    edge = int(np.floor(alpha * (n - 1) / 2.0))
-    if edge < 1:
-        return w
-    k = np.arange(edge)
-    taper = 0.5 * (1 + np.cos(np.pi * (k / edge - 1)))
-    w[:edge] = taper
-    w[-edge:] = taper[::-1]
-    return w
-
-
-def _chip_energy(seg, freq, fs):
+def _chip_energy(seg, freq, sample_rate):
     """Non-coherent energy at ``freq`` over a chip segment (single-bin DFT)."""
     n = np.arange(seg.size)
-    return np.abs(np.sum(seg * np.exp(-2j * np.pi * freq * n / fs)))
+    return np.abs(np.sum(seg * np.exp(-2j * np.pi * freq * n / sample_rate)))
 
 
-def _canonical_fs(cd, fs):
+def _canonical_fs(chip_duration, sample_rate):
     """Sample rate giving an integer, oversampling-aligned chip length.
 
     Returns ``(samples_per_chip, fs_c)`` with ``samples_per_chip`` a multiple of
     the chip oversampling (so column hops are integers). A recording is resampled
     to ``fs_c`` once up front; everything downstream then assumes integer chips.
     """
-    m = _CHIP_OVERSAMPLING * int(round(cd * fs / _CHIP_OVERSAMPLING))
-    return m, m / cd
+    m = _CHIP_OVERSAMPLING * int(round(chip_duration * sample_rate / _CHIP_OVERSAMPLING))
+    return m, m / chip_duration
 
 
 def _resample(x, scale):
-    """Time-scale ``x`` by ``scale`` (>1 lengthens) via linear interpolation."""
+    """Time-scale ``x`` by ``scale`` (>1 lengthens) via linear interpolation.
+
+    Linear interpolation, not :func:`~uacpy.comms.compensate_doppler`'s FFT
+    resample, for the Doppler step: the two decode as well as each other.
+    Measured with :func:`_estimate_doppler` supplying ``scale``, on exactly
+    Doppler-shifted packets at 48 kHz, -12, -9 and -6 dB in-band SNR, -5 to
+    +5 m/s, 16 seeds (528 records, each decoded by both): 263 CRC-valid and
+    correct decodes here against 268 for the FFT resample, 12 records decoded
+    by this one only and 17 by the FFT only (two-sided sign test p = 0.46).
+    """
     if scale == 1.0:
         return x
-    n_new = max(1, int(round(x.size * scale)))
+    n_new = _resampled_size(x.size, scale)
     return np.interp(np.linspace(0.0, x.size - 1, n_new), np.arange(x.size), x)
 
 
-def _chips_alignment(x, fs, f_low, fsw, fh, cd, max_speed):
+def _resampled_size(n, scale):
+    """Samples :func:`_resample` turns ``n`` samples into at ``scale``."""
+    return n if scale == 1.0 else max(1, int(round(n * scale)))
+
+
+def _resample_stretch(x, scale, lo, hi):
+    """Samples ``lo:hi`` of ``_resample(x, scale)``, equal to them bit for
+    bit, interpolated from only the part of ``x`` they fall between — so a
+    decoder resamples the stretch of a long recording it reads, not the
+    whole recording."""
+    if scale == 1.0:
+        return x[lo:hi]
+    n_new = _resampled_size(x.size, scale)
+    lo, hi = max(0, lo), min(n_new, hi)
+    if hi <= lo:
+        return x[:0]
+    # The positions np.linspace(0, x.size - 1, n_new) holds: k * step, and
+    # the last one exactly x.size - 1.
+    pos = np.arange(lo, hi) * ((x.size - 1) / max(n_new - 1, 1))
+    if hi == n_new and n_new > 1:
+        pos[-1] = x.size - 1
+    first = int(pos[0])
+    end = min(x.size, int(pos[-1]) + 2)
+    return np.interp(pos, np.arange(first, end), x[first:end])
+
+
+def _column_samples(chip_duration, sample_rate):
+    """Samples between two columns of the chips-alignment statistic: a
+    quarter chip (``_CHIP_OVERSAMPLING`` columns per chip)."""
+    return int(round(chip_duration * sample_rate / _CHIP_OVERSAMPLING))
+
+
+def _chips_alignment(x, sample_rate, freq_min, fsw, fh, chip_duration, max_speed):
     """CMRE chips-alignment detection statistic (Goertzel bank, batch form).
 
     For every quarter-chip column, a Hamming-windowed single-bin DFT (Goertzel) is
@@ -504,26 +665,39 @@ def _chips_alignment(x, fs, f_low, fsw, fh, cd, max_speed):
     across columns absorbs sub-chip timing, and the magnitudes one chip apart are
     summed over the 32-chip preamble pattern. Returns ``(statistic, hop_samples)``.
     """
-    chip = cd * fs
-    hstep = int(round(chip / _CHIP_OVERSAMPLING))
-    tones = _preamble_tones(fh, f_low, fsw)
+    chip = chip_duration * sample_rate
+    hstep = _column_samples(chip_duration, sample_rate)
+    tones = _preamble_tones(fh, freq_min, fsw)
     # Goertzel window length, from CMRE external:chips_alignment.c:143-144
     # (``_DOPPLER_C0`` is that file's hard-coded 1540 m/s). At
-    # ``max_speed = 0`` it reduces to exactly one chip, ``cd*fs``; widening the
+    # ``max_speed = 0`` it reduces to exactly one chip, ``cd*sample_rate``; widening the
     # Doppler search, or moving to a band with higher tones, shortens it below
     # a chip so the window still fits within one Doppler-scaled chip. The floor
     # holds it at 3/4 chip, the reference's lower bound on the DFT length.
-    gf = int(np.floor(fs * (_DOPPLER_C0 * cd)
-                      / ((cd * float(tones.max()) + 1) * max_speed + _DOPPLER_C0)))
+    # The operand is the highest PASSBAND preamble tone (13 440 Hz in the
+    # initial band: freq_min + 25 * fsw), because this detector runs on the
+    # passband record; the reference detects on the down-converted stream
+    # and feeds the same formula the highest BASEBAND slot offset (+1920 Hz,
+    # external:rx.c:329-332). At 5 m/s that is 0.78 chip here against 0.96 chip
+    # there (~44 Hz of tone drift over a chip against a ~800 Hz Hamming
+    # main lobe), a marginal difference that every detection statistic
+    # nevertheless depends on.
+    gf = int(np.floor(sample_rate * (_DOPPLER_C0 * chip_duration)
+                      / ((chip_duration * float(tones.max()) + 1) * max_speed + _DOPPLER_C0)))
     gf = max(gf, int(0.75 * chip))
     if x.size < gf + hstep:
         return None, hstep
     ref = np.hamming(gf)[:, None] * np.exp(
-        -2j * np.pi * np.outer(np.arange(gf), tones) / fs)
+        -2j * np.pi * np.outer(np.arange(gf), tones) / sample_rate)
     # Per-column normalisation applied before the max filter and the sum, as in
     # external:chips_alignment.c:276, so ``stat`` is the mean per-chip tone
     # magnitude.
-    mag = np.abs(sliding_window_view(x, gf)[::hstep] @ ref) / _PREAMBLE_CHIPS
+    frames = sliding_window_view(x, gf)[::hstep]
+    mag = np.empty((frames.shape[0], tones.size))
+    block = max(1, _ALIGN_BLOCK_SAMPLES // gf)
+    for a in range(0, frames.shape[0], block):
+        mag[a:a + block] = np.abs(frames[a:a + block] @ ref)
+    mag /= _PREAMBLE_CHIPS
     mag = np.maximum(mag[:-1], mag[1:])                       # 2-point max filter
     nstat = mag.shape[0] - _CHIP_OVERSAMPLING * (_PREAMBLE_CHIPS - 1)
     if nstat <= 0:
@@ -546,19 +720,21 @@ def _cfar_window_correction(m):
     return _CFAR_WINDOW_CORRECTION * m * min(_N_TOTAL_CHIPS / (m // 4), 1.0)
 
 
-def _go_cfar(stat, cd):
+def _go_cfar(stat, chip_duration):
     """Greatest-Of CFAR detection on the chips-alignment statistic (CMRE go_cfar).
 
-    Adaptive threshold from guard-separated left/right training windows; returns
-    the column of the peak within one channel-spread past the first threshold
-    crossing (argmax fallback if nothing crosses).
+    Adaptive threshold from guard-separated left/right training windows.
+    Returns ``(column, crossed)``: the column of the peak within one
+    channel-spread past the first threshold crossing and ``True``, or, when
+    nothing crosses, the argmax column and ``False`` (the fallback the
+    reference does not have: it decodes only after a crossing).
     """
     if stat.size == 0:
-        return None
+        return None, False
     if stat.size < 2:
-        return int(np.argmax(stat))
-    mov_avg = max(_CFAR_MOV_AVG_TIME, 2 * _N_SLOTS * cd)
-    m = int(np.floor(_CHIP_OVERSAMPLING * mov_avg / cd))      # training half (cols)
+        return int(np.argmax(stat)), False
+    mov_avg = max(_CFAR_MOV_AVG_TIME, 2 * _N_SLOTS * chip_duration)
+    m = int(np.floor(_CHIP_OVERSAMPLING * mov_avg / chip_duration))      # training half (cols)
     hg = _CHIP_OVERSAMPLING                                   # half guard
     hn = m + hg
     w = _cfar_window_correction(m)
@@ -586,35 +762,104 @@ def _go_cfar(stat, cd):
             first = i
             break
     if first is None:
-        return int(np.argmax(stat))
-    return first + int(np.argmax(stat[first:min(first + spread, n)]))
+        return int(np.argmax(stat)), False
+    return first + int(np.argmax(stat[first:min(first + spread, n)])), True
 
 
-def _detect(x, fs, f_low, fsw, fh, cd, max_speed):
-    """Preamble start sample in ``x`` (assumed already at the canonical rate)."""
-    stat, hstep = _chips_alignment(x, fs, f_low, fsw, fh, cd, max_speed)
+def _detect(x, sample_rate, freq_min, fsw, fh, chip_duration, max_speed):
+    """``(start, statistic, crossed)``: the preamble start sample in ``x``
+    (assumed already at the canonical rate), the chips-alignment statistic,
+    and whether GO-CFAR crossed its threshold (``False``: the argmax
+    fallback placed the start)."""
+    stat, hstep = _chips_alignment(x, sample_rate, freq_min, fsw, fh, chip_duration, max_speed)
     if stat is None:
-        return None, stat
-    m0 = _go_cfar(stat, cd)
+        return None, stat, False
+    m0, crossed = _go_cfar(stat, chip_duration)
     if m0 is None:
-        return None, stat
+        return None, stat, False
     coarse = m0 * hstep
-    tones = _preamble_tones(fh, f_low, fsw)
-    rel = _chip_bounds(_PREAMBLE_CHIPS, cd, fs)
+    tones = _preamble_tones(fh, freq_min, fsw)
+    rel = _chip_bounds(_PREAMBLE_CHIPS, chip_duration, sample_rate)
     best, start = -1.0, coarse
     for s in range(max(coarse - 2 * hstep, 0), coarse + 2 * hstep):
         if s + rel[-1] > x.size:
             break
-        tot = sum(_chip_energy(x[s + rel[k]:s + rel[k + 1]], tones[k], fs)
+        tot = sum(_chip_energy(x[s + rel[k]:s + rel[k + 1]], tones[k], sample_rate)
                   for k in range(_PREAMBLE_CHIPS))
         if tot > best:
             best, start = tot, s
-    return start, stat
+    return start, stat, crossed
 
 
-def janus_detect(waveform, sample_rate=48000.0, fc=FC_INITIAL, bw=BW_INITIAL,
-                 cd=None, fh_seq=None, doppler_max_speed=DEFAULT_DOPPLER_MAX_SPEED):
-    """Locate the 32-chip preamble (CMRE GO-CFAR). Returns ``(start, statistic)``.
+def _near_bounds(guess, n, sample_rate, chip_duration):
+    """``(lo, hi)``: the stretch of an ``n``-sample record that holds what
+    the detector reads about a preamble starting near sample ``guess``.
+
+    That is the GO-CFAR training and guard windows either side
+    (:func:`_go_cfar`), the 32-chip preamble, the channel spread past a first
+    crossing over which the peak is taken, and a chip of margin for the
+    start refinement."""
+    chip = chip_duration * sample_rate
+    mov_avg = max(_CFAR_MOV_AVG_TIME, 2 * _N_SLOTS * chip_duration)
+    side = int(np.ceil(mov_avg * sample_rate + 2 * chip))
+    ahead = int(np.ceil(max(_PREAMBLE_CHIPS, _CFAR_CHANNEL_SPREAD) * chip))
+    return max(0, int(guess) - side), min(n, int(guess) + ahead + side)
+
+
+def _detect_near(x, guess, sample_rate, freq_min, fsw, fh, chip_duration,
+                 max_speed):
+    """:func:`_detect` on the stretch of ``x`` around sample ``guess`` that
+    :func:`_near_bounds` gives, returning the start in ``x``'s own samples
+    (``None`` when not found) — so a long recording is not scanned a second
+    time."""
+    lo, hi = _near_bounds(guess, x.size, sample_rate, chip_duration)
+    start = _detect(x[lo:hi], sample_rate, freq_min, fsw, fh, chip_duration,
+                    max_speed)[0]
+    return None if start is None else lo + start
+
+
+class JanusDetection(PlottedResult,
+                     namedtuple("JanusDetection", "start statistic")):
+    """What :func:`janus_detect` returns: the preamble ``start`` (sample
+    index in the recording; ``None`` when the recording is too short for the
+    detector to run) and the chips-alignment ``statistic`` it searched, one
+    value per quarter-chip column (``None`` with ``start``).
+
+    The tuple is the detection, so ``start, statistic = janus_detect(x, fs)``
+    unpacks it. Attributes:
+
+    ``times``
+        The time (s, from the recording's first sample) at which each
+        column's analysis frame begins: the statistic's own axis, one
+        quarter chip apart. The detector's 2-point max filter across columns
+        (CMRE ``chips_alignment``) lets the peak sit up to one column before
+        the preamble's own time.
+    ``detected``
+        Whether the GO-CFAR threshold was crossed (``False``: ``start`` is
+        the statistic's argmax), as on :class:`JanusReception`.
+
+    :meth:`plot` draws the statistic against ``times`` with
+    :func:`~uacpy.plot.plot_sync_metric`.
+    """
+
+    _attrs = ("times", "detected")
+    _plotter = "plot_sync_metric"
+
+    def __new__(cls, start, statistic, *, times=None, detected=None):
+        self = super().__new__(cls, start, statistic)
+        self.times = None if times is None else np.asarray(times, dtype=float)
+        self.detected = None if detected is None else bool(detected)
+        return self
+
+    def _field_units(self):
+        return {"start": "", "statistic": None}
+
+
+def janus_detect(waveform, sample_rate, fc=FC_INITIAL, bandwidth=BW_INITIAL,
+                 chip_duration=None, hop_sequence=None, doppler_max_speed=None):
+    """Locate the 32-chip preamble (CMRE GO-CFAR). Returns a
+    :class:`JanusDetection` ``(start, statistic)`` carrying the statistic's
+    time axis ``times`` and ``detected``.
 
     The recording is resampled once to a canonical rate (integer samples/chip)
     before the Goertzel-bank + GO-CFAR detector runs; ``start`` is mapped back to a
@@ -629,64 +874,229 @@ def janus_detect(waveform, sample_rate=48000.0, fc=FC_INITIAL, bw=BW_INITIAL,
     yields the best-looking (spurious) candidate, not ``None``. Deciding
     whether a packet is really present is the caller's job (e.g. decode it:
     :func:`janus_demodulate` CRC-checks the baseline packet).
+
+    Parameters
+    ----------
+    waveform : array_like
+        The real passband recording.
+    sample_rate : float
+        Sample rate (Hz) of the recording, at least ``2*(fc + bandwidth/2)``.
+    fc : float, optional
+        Band centre frequency (Hz). Default 11520, the JANUS initial band.
+    bandwidth : float, optional
+        Bandwidth (Hz); the tone spacing is ``bandwidth/26``. Default 4160.
+    chip_duration : float, optional
+        Chip duration (s); ``None`` is one over the tone spacing, 6.25 ms in
+        the initial band.
+    hop_sequence : array_like of int, optional
+        Frequency-hop indices, each in 0..12; ``None`` is the JANUS sequence.
+    doppler_max_speed : float, optional
+        Half-range (m/s) of the radial speeds searched, finite and
+        non-negative. It shortens the detector's Goertzel window as well as
+        bounding the Doppler estimate; 0 disables the Doppler compensation.
+        Unset, 5 (:data:`DEFAULT_DOPPLER_MAX_SPEED`).
     """
-    f_low, fsw = _band_params(fc, bw)
-    cd = 1.0 / fsw if cd is None else float(cd)
-    fh = (FH_SEQUENCE if fh_seq is None else
-          _require_hop_sequence(fh_seq, "janus_detect"))
+    sample_rate = require_positive_finite_scalar(
+        sample_rate, "janus_detect", "sample_rate", " Hz")
+    fc, bandwidth, chip_duration = _require_janus_band(
+        fc, bandwidth, chip_duration, "janus_detect")
+    _require_band_sampled(sample_rate, fc, bandwidth, "janus_detect",
+                          "the recording holds those tones aliased")
+    freq_min, fsw = _band_params(fc, bandwidth)
+    chip_duration = 1.0 / fsw if chip_duration is None else chip_duration
+    fh = (FH_SEQUENCE if hop_sequence is None else
+          _require_hop_sequence(hop_sequence, "janus_detect"))
+    doppler_max_speed = _doppler_max_speed(doppler_max_speed, "janus_detect")
     fs = float(sample_rate)
-    _, fs_c = _canonical_fs(cd, fs)
+    _, fs_c = _canonical_fs(chip_duration, fs)
     xc = _resample(np.asarray(waveform, dtype=float), fs_c / fs)
-    start, stat = _detect(xc, fs_c, f_low, fsw, fh, cd, doppler_max_speed)
+    start, stat, detected = _detect(xc, fs_c, freq_min, fsw, fh, chip_duration,
+                                    doppler_max_speed)
+    times = (None if stat is None else
+             np.arange(np.size(stat)) * _column_samples(chip_duration, fs_c)
+             / fs_c)
     if start is None:
-        return None, stat
-    return int(round(start * fs / fs_c)), stat
+        return JanusDetection(None, stat, times=times, detected=False)
+    return JanusDetection(int(round(start * fs / fs_c)), stat, times=times,
+                          detected=detected)
 
 
-def _estimate_doppler(x, start, f_low, fsw, fh, cd, fs, max_speed, sound_speed):
-    """Estimate the Doppler scale ``gamma`` from the preamble (CMRE method).
+def _estimate_doppler(x, start, freq_min, fsw, fh, chip_duration, sample_rate, max_speed, sound_speed):
+    """Maximum-likelihood Doppler scale ``a = v/c`` over the known preamble.
 
-    Replicates ``janus_doppler_execute``: for each known preamble chip, take a
-    Hamming-windowed FFT, locate the tone's spectral peak, refine it by a
-    9-point least-squares quadratic fit, and form a per-chip factor
-    ``gamma = 1 + df / f_tone``. The median over the chips whose implied speed is
-    within ``max_speed`` is returned; the signal is then resampled by ``gamma``.
+    The Doppler filter bank of Abraham, *Underwater Acoustic Signal
+    Processing* (2019), Sect. 8.7: a bank of replicas of the known signal over
+    the scales of interest, whose peak response estimates the arrival time and
+    the Doppler scale together. The replica for a scale ``a`` and a start
+    offset ``d`` is the 32-chip preamble compressed by ``1 + a``: chip ``k``
+    spans ``start + d + round(k cd sample_rate / (1 + a))`` and carries tone
+    ``f_k (1 + a)``. Each chip is integrated coherently and the chips
+    incoherently (unknown phase per chip), so the statistic is
+    ``sum_k |sum_n x[n] exp(-2 pi i f_k (1 + a) n / sample_rate)|^2``. It is maximised
+    on a coarse grid (``_ML_SCALE_STEPS`` scales over
+    ``|a| <= max_speed / sound_speed``, offsets over a quarter chip either
+    side in ``_ML_OFFSET_STEP`` samples), then on a fine grid around the
+    coarse peak, and the scale is refined by a parabola. ``a`` is the
+    package's scale (:func:`~uacpy.comms.doppler_from_speed`), positive for a
+    closing range.
+
+    The start offset is searched because the detector's start carries a bias
+    of about -3.4 samples per m/s at 48 kHz (300 samples per chip), which a
+    scale-only search trades against the scale. The CMRE reference instead
+    takes each chip's spectral peak and the median of the per-chip scales
+    (``janus_doppler_execute``, ``external:doppler.c:296``, where
+    ``gamma = 1 + a``; its chip acceptance hard-codes c = 1540 m/s,
+    ``external:doppler.c:108, 297-298``). Measured on exactly Doppler-shifted
+    packets at 48 kHz with the default ``max_speed`` of 5 m/s:
+
+    - at -9 and -6 dB in-band SNR the per-chip median comes out shrunk toward
+      zero, at 14-51 % of the true scale; the slope of this estimate's error
+      against the true speed is -0.002 at -6 dB and +0.001 at +20 dB (the
+      median's: -0.50 at -6 dB);
+    - over -12 to -6 dB and -5 to +5 m/s, 16 seeds, correct decodes are 260
+      here against 197 for the median, out of 528; at v = 0 the two tie (29
+      and 31 of 64 at -9 dB), because shrinking toward zero is shrinking
+      toward the truth there;
+    - over -5 to +5 m/s, 8 seeds, at +20 dB the median / p95 speed error is
+      0.042 / 0.14 m/s here, against 0.040 / 0.20 m/s for the median;
+    - it costs 57 ms against 5 ms, about 15 % of a whole decode.
     """
-    bounds = start + _chip_bounds(_PREAMBLE_CHIPS, cd, fs)
-    gamma_tol = max_speed / sound_speed
-    half = _DOPPLER_FIT_POINTS // 2
-    gammas = []
-    for k in range(_PREAMBLE_CHIPS):
-        seg = x[bounds[k]:bounds[k + 1]]
-        if seg.size < 8:
-            continue
-        f_k = _tone_freq(fh[k], FH_PREAMBLE_BITS[k], f_low, fsw)
-        nfft = 1 << int(np.ceil(np.log2(seg.size * 16)))
-        spec = np.abs(np.fft.rfft(seg * np.hamming(seg.size), nfft)) ** 2
-        freqs = np.fft.rfftfreq(nfft, 1.0 / fs)
-        band = f_k * gamma_tol + 0.4 * fsw          # stay clear of neighbouring tones
-        lo = int(np.searchsorted(freqs, f_k - band))
-        hi = int(np.searchsorted(freqs, f_k + band))
-        if hi - lo < 3:
-            continue
-        p = lo + int(np.argmax(spec[lo:hi]))
-        a0, b0 = max(p - half, 1), min(p + half + 1, freqs.size)
-        if b0 - a0 < 3:
-            continue
-        c2, c1, _ = np.polyfit(freqs[a0:b0] - f_k, spec[a0:b0], 2)
-        if c2 >= 0:                                 # require a concave peak
-            continue
-        gamma = 1.0 + (-c1 / (2.0 * c2)) / f_k
-        if abs(gamma - 1.0) < gamma_tol:
-            gammas.append(gamma)
-    return float(np.median(gammas)) if gammas else 1.0
+    a_max = max_speed / sound_speed
+    tones = _preamble_tones(fh, freq_min, fsw)
+    chip = chip_duration * sample_rate
+    k = np.arange(_PREAMBLE_CHIPS)
+    n = int(np.floor(chip / (1.0 + a_max)))     # fits every candidate's chip
+    reach = int(round(chip / 4))
+    margin = _ML_FINE_OFFSETS
+    lo = start - reach - margin
+    hi = (start + reach + margin + n
+          + int(np.ceil(_PREAMBLE_CHIPS * chip / (1.0 - a_max))))
+    seg = np.zeros(hi - lo)
+    a0, b0 = max(lo, 0), min(hi, x.size)
+    if b0 > a0:
+        seg[a0 - lo:b0 - lo] = x[a0:b0]
+    t = np.arange(n)
+
+    def bank(scales, offsets):
+        out = np.empty((scales.size, offsets.size))
+        for i, a in enumerate(scales):
+            edges = np.round(k * chip / (1.0 + a)).astype(int)
+            replica = np.exp(-2j * np.pi * (tones * (1.0 + a))[:, None]
+                             * t[None, :] / sample_rate)
+            idx = ((start - lo) + offsets[:, None, None]
+                   + edges[None, :, None] + t[None, None, :])
+            out[i] = np.sum(np.abs(np.einsum('dkn,kn->dk', seg[idx],
+                                             replica)) ** 2, axis=1)
+        return out
+
+    coarse_a = np.linspace(-a_max, a_max, _ML_SCALE_STEPS)
+    coarse_d = np.arange(-reach, reach + 1, _ML_OFFSET_STEP)
+    ia, id_ = np.unravel_index(int(np.argmax(bank(coarse_a, coarse_d))),
+                               (coarse_a.size, coarse_d.size))
+    step = coarse_a[1] - coarse_a[0] if coarse_a.size > 1 else 0.0
+    fine_a = np.linspace(coarse_a[ia] - step, coarse_a[ia] + step,
+                         _ML_SCALE_STEPS)
+    fine_d = np.arange(coarse_d[id_] - margin, coarse_d[id_] + margin + 1)
+    fine = bank(fine_a, fine_d)
+    ja, jd = np.unravel_index(int(np.argmax(fine)), fine.shape)
+    a = float(fine_a[ja])
+    if 0 < ja < fine_a.size - 1:
+        y0, y1, y2 = fine[ja - 1, jd], fine[ja, jd], fine[ja + 1, jd]
+        curvature = y0 - 2.0 * y1 + y2
+        if curvature < 0:
+            a += 0.5 * (y0 - y2) / curvature * (fine_a[1] - fine_a[0])
+    return float(np.clip(a, -a_max, a_max))
 
 
-def janus_demodulate(waveform, sample_rate=48000.0, fc=FC_INITIAL, bw=BW_INITIAL,
-                     cd=None, fh_seq=None, start=None,
-                     doppler_max_speed=DEFAULT_DOPPLER_MAX_SPEED,
-                     sound_speed=DEFAULT_SOUND_SPEED):
-    """Demodulate a JANUS waveform -> ``(bits64, crc_ok)``.
+class JanusReception(ResultTuple,
+                     namedtuple("JanusReception", "bits crc_ok")):
+    """What :func:`janus_demodulate` returns: the 64 decoded ``bits`` and
+    ``crc_ok``, whether the CRC-8 over the first 56 bits matches the last 8.
+    When the frame found runs past the end of the recording — on a buffer
+    of noise alone the detector's best candidate often does — nothing is
+    decoded: ``bits`` is ``None`` and ``crc_ok`` is ``False``. A frame none
+    of whose data chips favours either tone, the detector's candidate in a
+    silent record, is not decoded either and reads the same.
+
+    The tuple is the decode, so ``bits, crc_ok = janus_demodulate(x, fs)``
+    unpacks it. How the packet was found rides on attributes, which survive
+    pickling and copying and take no part in equality:
+
+    ``detected``
+        Whether the GO-CFAR threshold was crossed on the recording
+        (``False``: the start is the detection statistic's argmax). ``None``
+        when ``start=`` was given and no detection ran.
+    ``start``
+        Sample index in the input ``waveform`` of the preamble start: the
+        detector's (before Doppler compensation), or the ``start=`` given.
+    ``doppler_scale``
+        The Doppler scale ``a = v/c`` the record was compensated by
+        (positive closing, :func:`~uacpy.comms.doppler_from_speed`); 0.0 when
+        the compensation did not run (``doppler_max_speed=0`` or ``start=``).
+    ``statistic``
+        The chips-alignment statistic over quarter-chip columns that the
+        detector searched; ``None`` when ``start=`` was given.
+    """
+
+    _attrs = ("detected", "start", "doppler_scale", "statistic")
+
+    def __new__(cls, bits, crc_ok, *, detected=None, start=None,
+                doppler_scale=0.0, statistic=None):
+        self = super().__new__(cls, bits, crc_ok)
+        self.detected = detected
+        self.start = start
+        self.doppler_scale = doppler_scale
+        self.statistic = statistic
+        return self
+
+    def _field_units(self):
+        return {"bits": "", "crc_ok": ""}
+
+
+def _doppler_max_speed(value, who):
+    """The radial-speed half-range (m/s) a JANUS receiver searches:
+    :data:`DEFAULT_DOPPLER_MAX_SPEED` when ``value`` is ``None``, else
+    ``value``, refused unless finite and non-negative (0 disables the
+    Doppler stage)."""
+    if value is None:
+        return DEFAULT_DOPPLER_MAX_SPEED
+    speed = real_scalar_or_none(value)
+    if speed is None or not np.isfinite(speed) or speed < 0.0:
+        raise ConfigurationError(
+            f"{who}: doppler_max_speed is the half-range (m/s) of the radial "
+            f"speeds searched, a finite number >= 0 (0 disables the Doppler "
+            f"compensation); got {value!r}.")
+    return speed
+
+
+def _notice_unused_doppler_settings(start, doppler_max_speed, sound_speed):
+    """A ``FallbackWarning`` naming each Doppler setting
+    :func:`janus_demodulate` will not read: both when ``start`` is given (it
+    skips the detector and the Doppler stage), ``sound_speed`` when
+    ``doppler_max_speed=0`` disables the Doppler stage."""
+    if start is not None:
+        unused = [f"{name}={value!r}" for name, value in (
+            ("doppler_max_speed", doppler_max_speed),
+            ("sound_speed", sound_speed)) if value is not None]
+        reason = ("start= skips the detector and the Doppler compensation"
+                  if unused else None)
+    elif doppler_max_speed == 0 and sound_speed is not None:
+        unused = [f"sound_speed={sound_speed!r}"]
+        reason = "doppler_max_speed=0 disables the Doppler compensation"
+    else:
+        return
+    if unused:
+        warnings.warn(
+            f"janus_demodulate: {reason}, so {' and '.join(unused)} "
+            f"{'is' if len(unused) == 1 else 'are'} not used.",
+            FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
+
+
+def janus_demodulate(waveform, sample_rate, fc=FC_INITIAL, bandwidth=BW_INITIAL,
+                     chip_duration=None, hop_sequence=None, start=None,
+                     doppler_max_speed=None, sound_speed=None):
+    """Demodulate a JANUS waveform -> :class:`JanusReception`, which unpacks
+    as ``(bits64, crc_ok)``.
 
     The inverse of :func:`janus_modulate` (bits in, bits out). The recording is
     first resampled to a canonical rate (integer samples/chip), so any
@@ -695,69 +1105,241 @@ def janus_demodulate(waveform, sample_rate=48000.0, fc=FC_INITIAL, bw=BW_INITIAL
     resampling to the scale estimated from the preamble tones (disable with
     ``doppler_max_speed=0``). Passing ``start=`` skips the detector *and*
     the Doppler compensation — use it only for clean, Doppler-free
-    recordings. The 144 data chips are detected non-coherently
-    and decoded. Parse the 64 bits with :meth:`JanusPacket.from_bits`, or use
-    :func:`janus_receive`.
+    recordings. Each of the 144 data chips is measured non-coherently at its
+    two tones, and the Viterbi decoder runs on soft decisions — the
+    difference of the two tone energies over their sum, the metric of the
+    CMRE reference's demodulator — so a chip that barely favours a tone
+    counts for little and a chip holding no energy counts for nothing.
+    Parse the 64 bits with :meth:`JanusPacket.from_bits`, or use
+    :func:`janus_receive`. A frame whose data chips run past the end of the
+    recording is not decoded, nor is one none of whose data chips favours
+    either tone (a silent stretch): chips without a vote leave the decoder
+    with the all-zero packet, whose CRC-8 is valid. A chip holding a sample
+    that is not a finite number has no vote either. The
+    :class:`JanusReception` then holds ``bits=None`` and ``crc_ok=False``, with
+    where the frame was found. On a recording of noise alone the detector's
+    best candidate often lands there: 6 of 12 white-noise records (2 s and
+    6 s at 48 kHz) did, and the other 6 decoded to bits with
+    ``crc_ok=False`` (measured), so a loop over a stream reads both as "no
+    packet" from ``crc_ok``.
+
+    The :class:`JanusReception` carries, beside the bits and ``crc_ok``,
+    whether the detector's GO-CFAR threshold was crossed, the preamble
+    start, the Doppler scale and the detection statistic. A packet is
+    decoded without a crossing too (the detector then takes the statistic's
+    argmax): near the decoding threshold that is how every correct decode is
+    found, so ``detected`` says which way this one came, and ``crc_ok``
+    remains the test of the bits.
+
+    ``sample_rate`` must be at least ``2*(fc + bw/2)``, as on
+    :func:`janus_modulate`: a recording sampled below that holds the upper
+    tones aliased, and the detector would search it for tones it cannot
+    hold.
+
+    Parameters
+    ----------
+    waveform : array_like
+        The real passband recording.
+    sample_rate : float
+        Sample rate (Hz) of the recording, at least ``2*(fc + bandwidth/2)``.
+    fc : float, optional
+        Band centre frequency (Hz). Default 11520, the JANUS initial band.
+    bandwidth : float, optional
+        Bandwidth (Hz); the tone spacing is ``bandwidth/26``. Default 4160.
+    chip_duration : float, optional
+        Chip duration (s); ``None`` is one over the tone spacing, 6.25 ms in
+        the initial band.
+    hop_sequence : array_like of int, optional
+        Frequency-hop indices, each in 0..12; ``None`` is the JANUS sequence.
+    start : int, optional
+        Sample index of the preamble; given, it skips the detector and the
+        Doppler compensation, so a given ``doppler_max_speed`` or
+        ``sound_speed`` then gets a ``FallbackWarning``.
+    doppler_max_speed : float, optional
+        Half-range (m/s) of the radial speeds searched. It shortens the
+        detector's Goertzel window as well as bounding the Doppler estimate;
+        0 disables the Doppler compensation. Unset, 5
+        (:data:`DEFAULT_DOPPLER_MAX_SPEED`). An estimate at the edge of the
+        search gets a ``NumericsWarning``: the true speed may lie beyond it.
+    sound_speed : float, optional
+        Sound speed (m/s) converting the speed range to a Doppler scale.
+        Unset, :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`; not used
+        (a given one gets a ``FallbackWarning``) when
+        ``doppler_max_speed=0`` or ``start`` is given.
     """
-    f_low, fsw = _band_params(fc, bw)
-    cd = 1.0 / fsw if cd is None else float(cd)
-    fh = (FH_SEQUENCE if fh_seq is None else
-          _require_hop_sequence(fh_seq, "janus_demodulate"))
+    sample_rate = require_positive_finite_scalar(
+        sample_rate, "janus_demodulate", "sample_rate", " Hz")
+    fc, bandwidth, chip_duration = _require_janus_band(
+        fc, bandwidth, chip_duration, "janus_demodulate")
+    _require_band_sampled(sample_rate, fc, bandwidth, "janus_demodulate",
+                          "the recording holds those tones aliased")
+    _notice_unused_doppler_settings(start, doppler_max_speed, sound_speed)
+    doppler_max_speed = _doppler_max_speed(doppler_max_speed,
+                                           "janus_demodulate")
+    if sound_speed is None:
+        sound_speed = DEFAULT_SOUND_SPEED
+    freq_min, fsw = _band_params(fc, bandwidth)
+    chip_duration = 1.0 / fsw if chip_duration is None else chip_duration
+    fh = (FH_SEQUENCE if hop_sequence is None else
+          _require_hop_sequence(hop_sequence, "janus_demodulate"))
     fs = float(sample_rate)
-    _, fs_c = _canonical_fs(cd, fs)
+    _, fs_c = _canonical_fs(chip_duration, fs)
     x = _resample(np.asarray(waveform, dtype=float), fs_c / fs)
+    fs_in = fs
+    given_start = start
     if start is not None:
         start = int(round(start * fs_c / fs))
     fs = fs_c
 
+    detected, statistic, a, found_at = None, None, 0.0, None
+    # Where ``x`` starts in the (resampled) recording, and how long that
+    # recording is: the Doppler stage below keeps only a stretch of it.
+    offset, record_size = 0, x.size
     if start is None:
-        start, _ = _detect(x, fs, f_low, fsw, fh, cd, doppler_max_speed)
+        start, statistic, detected = _detect(x, fs, freq_min, fsw, fh, chip_duration,
+                                             doppler_max_speed)
+        if start is not None:
+            found_at = int(round(start * fs_in / fs_c))
         if start is None:
             raise ConfigurationError(
                 f"janus_demodulate: preamble not found — no window of the "
                 f"{x.size / fs:.3f} s waveform cleared the detector at "
-                f"f_low={f_low} Hz. Check the recording carries a JANUS "
+                f"freq_min={freq_min} Hz. Check the recording carries a JANUS "
                 f"packet on that band, or pass start= to skip detection.")
         if doppler_max_speed > 0:
-            gamma = _estimate_doppler(x, start, f_low, fsw, fh, cd, fs,
-                                      doppler_max_speed, sound_speed)
-            x = _resample(x, gamma)
-            start, _ = _detect(x, fs, f_low, fsw, fh, cd, doppler_max_speed)
+            a = _estimate_doppler(x, start, freq_min, fsw, fh, chip_duration, fs,
+                                  doppler_max_speed, sound_speed)
+            if abs(a) >= doppler_max_speed / sound_speed:
+                warnings.warn(
+                    f"janus_demodulate: the Doppler estimate a = v/c = "
+                    f"{a:+.6f} sits at the edge of the search, |a| <= "
+                    f"doppler_max_speed/sound_speed = "
+                    f"{doppler_max_speed / sound_speed:.6f} "
+                    f"(doppler_max_speed={doppler_max_speed} m/s), so the "
+                    f"true radial speed may lie beyond it. Raise "
+                    f"doppler_max_speed to search wider.",
+                    NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
+            # The preamble moved with the record; re-detect where it went.
+            # Only the stretch the re-detection and the frame read is
+            # resampled: the detector's window around the moved start
+            # (_near_bounds), extended by one frame past its far end, which
+            # is as far as a frame starting inside the window reaches.
+            guess = round(start * (1.0 + a))
+            record_size = _resampled_size(x.size, 1.0 + a)
+            offset, hi = _near_bounds(guess, record_size, fs, chip_duration)
+            frame = int(_chip_bounds(_N_TOTAL_CHIPS, chip_duration, fs)[-1])
+            x = _resample_stretch(x, 1.0 + a, offset,
+                                  min(record_size, hi + frame))
+            start = _detect_near(x, guess - offset, fs, freq_min, fsw, fh,
+                                 chip_duration, doppler_max_speed)
             if start is None:
                 # The preamble cleared the detector before resampling and not
                 # after, so the Doppler stage is what lost it -- say which
                 # stage failed, or the two raises read as the same failure.
                 raise ConfigurationError(
                     f"janus_demodulate: preamble not found after Doppler "
-                    f"correction (gamma={gamma:.6f}, estimated under "
+                    f"correction (Doppler scale a = v/c = {a:+.6f}, "
+                    f"estimated under "
                     f"doppler_max_speed={doppler_max_speed} m/s), though it "
                     f"was found before. Lower doppler_max_speed, set it to 0 "
                     f"to skip the correction, or pass start= directly.")
 
-    bounds = start + _chip_bounds(_N_TOTAL_CHIPS, cd, fs)
-    sym = np.empty(_N_CODED, dtype=int)
+    bounds = start + _chip_bounds(_N_TOTAL_CHIPS, chip_duration, fs)
+    # A data chip cut off by the end of the recording has nothing to decide;
+    # it measures no energy, and a frame of such chips leaves the decoder its
+    # tie-break, the all-zero packet, whose CRC-8 is valid. The reference
+    # demodulates a chip only once all its samples have arrived
+    # (external:demodulator.c:118-119). Half a chip is the tolerance: _detect
+    # refines the start over two quarter-chip hops either side, so a frame
+    # that ends with the recording can be placed up to half a chip late.
+    data = bounds[_PREAMBLE_CHIPS:]
+    held = np.clip(x.size - data[:-1], 0, np.diff(data))
+    past = int(np.count_nonzero(held < np.diff(data) / 2.0))
+
+    def reception(bits, crc_ok):
+        return JanusReception(
+            bits, crc_ok, detected=detected,
+            start=given_start if given_start is not None else found_at,
+            doppler_scale=a, statistic=statistic)
+
+    if past:
+        # No complete frame: an outcome, as on a buffer holding no packet,
+        # not an error in what was asked.
+        return reception(None, False)
+    # The energy each data chip holds at its two tones, column 0 the tone
+    # of a 0 and column 1 the tone of a 1.
+    energy = np.empty((_N_CODED, 2))
     for i in range(_N_CODED):
         seg = x[bounds[_PREAMBLE_CHIPS + i]:bounds[_PREAMBLE_CHIPS + i + 1]]
-        if seg.size < 1:
-            seg = np.zeros(1)
-        f0 = _tone_freq(fh[_PREAMBLE_CHIPS + i], 0, f_low, fsw)
-        f1 = _tone_freq(fh[_PREAMBLE_CHIPS + i], 1, f_low, fsw)
-        sym[i] = 1 if _chip_energy(seg, f1, fs) > _chip_energy(seg, f0, fs) else 0
-    bits64 = janus_decode(sym)
+        for bit in (0, 1):
+            tone = _tone_freq(fh[_PREAMBLE_CHIPS + i], bit, freq_min, fsw)
+            energy[i, bit] = _chip_energy(seg, tone, fs) ** 2
+    # Soft decision per chip, as the reference demodulator forms it: the
+    # two tone energies' difference over their sum
+    # (external:demodulator.c:165-173), +1 when only the tone of a 1 was
+    # received and -1 when only the tone of a 0. Normalising each chip by
+    # its own energy keeps a hop that arrived faded from being outvoted by
+    # one that arrived loud. A chip with no energy at either tone is an
+    # erasure, 0, where the reference divides 0 by 0, and so is a chip
+    # holding a sample that is not a finite number: its energies are not
+    # numbers either, and a NaN among the decoder's costs would decide
+    # every comparison it enters.
+    with np.errstate(invalid='ignore', over='ignore'):
+        total = energy.sum(axis=1)
+        counted = np.isfinite(total) & (total > 0.0)
+        soft = np.divide(energy[:, 1] - energy[:, 0], total,
+                         out=np.zeros(_N_CODED), where=counted)
+    if not np.any(soft):
+        # No data chip casts a vote — silence, a click that puts the same
+        # energy on both tones of its chip, a record that holds no finite
+        # sample — so every path through the code costs the same and the
+        # decoder's tie-break would return the all-zero packet, whose CRC-8
+        # is valid: such a stretch holds no frame.
+        return reception(None, False)
+    bits64 = _decode_soft(soft)
     # CRC checked directly rather than via JanusPacket.from_bits: demodulate
     # returns bits + crc_ok only, and parsing the fields here would emit any
     # packet warning a second time when janus_receive parses the same bits.
     crc_ok = bool(np.array_equal(_crc8(bits64[:56]), bits64[56:64]))
-    return bits64, crc_ok
+    return reception(bits64, crc_ok)
 
 
-def janus_transmit(packet: JanusPacket, sample_rate=48000.0, **kwargs):
-    """Convenience: a :class:`JanusPacket` -> real JANUS waveform."""
-    return janus_modulate(packet.to_bits(), sample_rate, **kwargs)
+def janus_transmit(packet: JanusPacket, *, sample_rate, **kwargs):
+    """Convenience: a :class:`JanusPacket` -> real JANUS waveform.
+
+    Parameters
+    ----------
+    packet : JanusPacket
+        The packet to send.
+    sample_rate : float
+        Sample rate (Hz).
+    **kwargs
+        :func:`janus_modulate`'s keywords.
+    """
+    return janus_modulate(packet.to_bits(), sample_rate=sample_rate, **kwargs)
 
 
-def janus_receive(waveform, sample_rate=48000.0, **kwargs):
-    """Convenience: a JANUS waveform -> ``(JanusPacket, crc_ok)``."""
-    bits64, crc_ok = janus_demodulate(waveform, sample_rate, **kwargs)
-    pkt, _ = JanusPacket.from_bits(bits64)
-    return pkt, crc_ok
+def janus_receive(waveform, sample_rate, **kwargs):
+    """Convenience: a JANUS waveform -> ``(packet, reception)``.
+
+    ``packet`` is the :class:`JanusPacket` the decoded bits parse to, and
+    ``reception`` the :class:`JanusReception` :func:`janus_demodulate`
+    returned: ``reception.crc_ok`` says whether the packet's CRC-8 holds,
+    and its attributes how the packet was found. When no complete frame was
+    in the recording, ``packet`` is ``None`` and ``reception.crc_ok`` is
+    ``False``.
+
+    Parameters
+    ----------
+    waveform : array_like
+        The real passband recording.
+    sample_rate : float
+        Sample rate (Hz) of the recording.
+    **kwargs
+        :func:`janus_demodulate`'s keywords.
+    """
+    reception = janus_demodulate(waveform, sample_rate, **kwargs)
+    if reception.bits is None:
+        return None, reception
+    pkt, _ = JanusPacket.from_bits(reception.bits)
+    return pkt, reception

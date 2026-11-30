@@ -1,9 +1,10 @@
 """Offline NBS 10 m wind-speed monthly climatology.
 
-``install.sh --data wind`` builds a **monthly climatology** of NBS 10 m wind
-speed: for each calendar month it averages the NBS monthly-mean global fields
-over a period of years into a 0.25° ``speed(12, lat, lon)`` grid, cached as an
-``.npz``. This module then returns the climatological wind speed at a point and
+``install.sh --data wind`` caches NOAA/NCEI's published NBS **monthly
+climatology** of 10 m wind speed — already averaged over 1991-2020 by NOAA
+(:data:`NBS_CLIMATOLOGY_URL`), uacpy averages nothing — as a 0.25°
+``speed(12, lat, lon)`` grid in an ``.npz``. This module then returns the
+climatological wind speed at a point and
 month — the offline, reproducible analogue of the live NBS fetch (also the
 mean-state fallback, so it understates day-to-day sea state; the live
 :func:`uacpy.data.wind_live.fetch_wind` is preferred for a specific date).
@@ -12,135 +13,116 @@ NBS is a U.S. Government work — **public domain**.
 """
 
 import contextlib
-import tempfile
-from pathlib import Path
+from typing import Optional
 
 import numpy as np
 
 from uacpy._log import log_message
 from uacpy.core.exceptions import DataFetchError
 from uacpy.data import _cache
-from uacpy.data._geo import as_coordinate, normalize_lon
-from uacpy.data._http import http_get
-from uacpy.data._time import parse_date
+from uacpy.core.geo import as_coordinate
+from uacpy.data._geo import periodic_lon_index
+from uacpy.data._http import fetch_file
+from uacpy.core.geo import parse_date
 
-__all__ = ['download_wind_db', 'wind_speed']
+__all__ = ['download_wind_db', 'wind_speed', 'wind_cell', 'climatology_period']
 
 WIND_FILE = 'wind_climatology.npz'
-_MONTHLY_DATASET = 'noaacwBlendedWindsMonthly'
-_ERDDAP = 'https://coastwatch.noaa.gov/erddap/griddap'
-_SPEED_VARS = ('windspeed', 'wind_speed', 'w')
-_DEFAULT_YEARS = tuple(range(2013, 2023))            # a recent decade
-_USER_AGENT = 'uacpy (+https://github.com/ErVuL/uacpy)'
+#: The published climatology this fetcher caches: NOAA/NCEI's own blended
+#: monthly means over the 1991-2020 WMO reference period, on a 0.25 deg global
+#: grid. One request for a file that is already averaged.
+NBS_CLIMATOLOGY_URL = (
+    'https://www.ncei.noaa.gov/data/blended-global-sea-surface-wind-products/'
+    'access/climatology/NBS_v02_wind_climmonthly_s1991_e2020_c20221206.nc')
+#: Reference period of :data:`NBS_CLIMATOLOGY_URL`, recorded in the cache so
+#: :func:`climatology_period` reports it.
+NBS_CLIMATOLOGY_YEARS = (1991, 2020)
+#: Name the published file is staged under while its wind speed is extracted.
+_NBS_RAW_FILE = 'nbs_climatology.nc'
 
 _CLIM = {}   # path -> _Climatology
 _cache.register_cache(_CLIM.clear)
 
 
-def download_wind_db(cache_dir=None, *, years=_DEFAULT_YEARS, timeout=120.0,
-                     verbose=False):
-    """Build the NBS monthly wind-speed climatology and cache it.
+def download_wind_db(cache_dir=None, *, url: Optional[str] = None,
+                     timeout=300.0, verbose=False):
+    """Cache NOAA/NCEI's published wind climatology and return its path.
 
-    Averages the NBS monthly-mean global fields over ``years`` per calendar
-    month, writing ``<cache>/wind/wind_climatology.npz`` (arrays ``lat``,
-    ``lon``, ``speed`` of shape ``(12, nlat, nlon)``). Missing months are
-    skipped. Returns the path.
+    Downloads :data:`NBS_CLIMATOLOGY_URL` and writes
+    ``<cache>/wind/wind_climatology.npz`` (arrays ``lat``, ``lon``, ``speed``
+    of shape ``(12, nlat, nlon)``, and ``years``). One request for a file NOAA
+    has already averaged over 1991-2020.
+
+    The file carries ``u_wind``, ``v_wind``, ``mask`` and ``windspeed`` on a
+    ``(month, zlev, lat, lon)`` grid; only ``windspeed`` is cached, and the
+    ``zlev`` axis (one level, 10 m) is dropped, so the cache keeps
+    ``(12, nlat, nlon)``. The download itself is deleted afterwards: it is
+    237 MB against the ~28 MB the cache keeps.
+
+    ``url`` fetches that address instead of :data:`NBS_CLIMATOLOGY_URL` — a
+    mirror, or a copy staged on an http server of your own. It has to carry
+    the same ``windspeed`` variable on the same ``(month, zlev, lat, lon)``
+    grid, and :data:`NBS_CLIMATOLOGY_YEARS` still names the period recorded
+    in the cache.
+
+    Parameters
+    ----------
+    cache_dir : str or Path, optional
+        Directory to write into; ``None`` is the dataset's own directory under
+        the cache root (:func:`dataset_root`).
+    url : str, optional
+        The one address to fetch; ``None`` is :data:`NBS_CLIMATOLOGY_URL`.
+    timeout : float, optional
+        Network timeout in seconds. Default 300.
+    verbose : bool or str, optional
+        Logging gate passed through to ``log_message``.
     """
-    dest = Path(cache_dir) if cache_dir else _cache.dataset_root('wind')
-    dest.mkdir(parents=True, exist_ok=True)
+    from uacpy.data._netcdf import netcdf_lock, open_netcdf
+
+    dest = _cache.prepare_download(
+        'wind', "downloading NBS monthly wind climatology "
+        f"({NBS_CLIMATOLOGY_YEARS[0]}-{NBS_CLIMATOLOGY_YEARS[1]}, ~237 MB)",
+        cache_dir=cache_dir, verbose=verbose)
     out = dest / WIND_FILE
-    log_message('wind', f"building NBS wind climatology over {years[0]}-"
-                f"{years[-1]} (~{len(years) * 12} monthly grids)", verbose=verbose)
-    lat = lon = None
-    accum, count = None, None
-    for month in range(1, 13):
-        for year in years:
-            grid = _fetch_monthly_grid(year, month, timeout=timeout,
-                                       verbose=verbose)
-            if grid is None:
-                continue
-            glat, glon, speed = grid
-            if accum is None:
-                lat, lon = glat, glon
-                accum = np.zeros((12, lat.size, lon.size))
-                count = np.zeros((12, lat.size, lon.size))
-            valid = np.isfinite(speed)
-            accum[month - 1][valid] += speed[valid]
-            count[month - 1][valid] += 1
-        # Two full month sweeps with nothing fetched is the
-        # unreachable-server signature; the remaining ten months would
-        # retry their way to the same place, so the build stops here.
-        if month == 2 and accum is None:
-            raise DataFetchError(
-                f"NBS wind climatology fetched nothing in the first two "
-                f"month sweeps ({2 * len(years)} fetches); stopping "
-                f"before the remaining ten months.",
-                remediation="Check network / the CoastWatch ERDDAP "
-                            "dataset id, then retry.",
-            )
-    if accum is None:
+    raw = dest / _NBS_RAW_FILE
+    address = url or NBS_CLIMATOLOGY_URL
+    fetch_file(address, raw, source='wind', kind='netcdf', timeout=timeout,
+               verbose=verbose)
+    try:
+        with netcdf_lock, contextlib.closing(open_netcdf(str(raw))) as ds:
+            # ``ds.variables[name]``, the accessor every other netCDF reader
+            # here uses: it never leaves Python, so it is safe outside the
+            # lock (see _netcdf) and one stub stands in for a file in tests.
+            lat = np.asarray(ds.variables['lat'][:], dtype=np.float64)
+            lon = np.asarray(ds.variables['lon'][:], dtype=np.float64)
+            # Masked cells become NaN, which is what every reader of this
+            # cache already treats as "no value here".
+            speed = np.ma.filled(
+                np.ma.masked_invalid(
+                    ds.variables['windspeed'][:]).astype(np.float32),
+                np.nan)
+    finally:
+        raw.unlink(missing_ok=True)
+    if speed.ndim == 4:                      # (month, zlev, lat, lon)
+        speed = speed[:, 0]
+    if speed.shape != (12, lat.size, lon.size):
         raise DataFetchError(
-            "NBS wind climatology build fetched no monthly grids.",
-            remediation="Check network / the CoastWatch ERDDAP dataset id.",
+            f"Published climatology has shape {speed.shape}, expected "
+            f"(12, {lat.size}, {lon.size}).",
+            remediation="The upstream file layout changed. Pass url= for a "
+                        "copy that keeps windspeed on a (month, zlev, lat, "
+                        "lon) grid, and report the change.",
         )
-    with np.errstate(invalid='ignore'):
-        speed = np.where(count > 0, accum / np.maximum(count, 1), np.nan)
     with _cache.atomic_write(out) as part:
         # A file object, not the path: np.savez_compressed appends '.npz' to a
-        # name that lacks it, which would write '<out>.part.npz'.
+        # name that lacks it.
         with open(part, 'wb') as fh:
-            np.savez_compressed(fh, lat=lat, lon=lon, speed=speed)
-    _CLIM.clear()
+            np.savez_compressed(
+                fh, lat=lat, lon=lon, speed=speed,
+                years=np.asarray(NBS_CLIMATOLOGY_YEARS, dtype=np.int32))
+    _cache.invalidate_grids()
     log_message('wind', f"wind climatology cached → {out}", verbose=verbose)
     return out
-
-
-def _fetch_monthly_grid(year, month, *, timeout, verbose):
-    """One NBS monthly-mean global wind-speed field, or ``None`` on failure."""
-    import urllib.parse
-    from uacpy.data._netcdf import netcdf_lock, open_netcdf
-    iso = f"{year}-{month:02d}-01T00:00:00Z"
-    for var in _SPEED_VARS:
-        constraint = f"{var}[({iso})][(10.0)][][]"
-        query = urllib.parse.quote(constraint, safe='[]():.,-TZ')
-        url = f"{_ERDDAP}/{_MONTHLY_DATASET}.nc?{query}"
-        try:
-            blob = http_get(url, timeout=timeout, verbose=verbose, source='wind',
-                            user_agent=_USER_AGENT)
-        except DataFetchError:
-            continue
-        with tempfile.NamedTemporaryFile(suffix='.nc', prefix='uacpy_nbs_',
-                                         delete=False) as fh:
-            fh.write(blob)
-            tmp = Path(fh.name)
-        try:
-            # closing(), not a bare close() after the reads: the KeyError the
-            # next clause catches is raised between the two, once per month a
-            # 120-grid climatology build cannot name a variable in — each one
-            # leaking a handle on the file the finally is about to unlink.
-            #
-            # netcdf_lock spans the whole statement, so the slices below and
-            # the close() that ends it are inside it as well as the open —
-            # netCDF4 is not thread-safe here, and a 120-file climatology
-            # build would otherwise read and close alongside another thread's
-            # grid read.
-            with netcdf_lock, contextlib.closing(open_netcdf(tmp)) as ds:
-                names = {n.lower(): n for n in ds.variables}
-                lat = np.asarray(ds.variables[names['latitude']][:], float)
-                lon = np.asarray(ds.variables[names['longitude']][:], float)
-                # np.asarray() first would strip the netCDF4 mask before
-                # filled() ever sees it, letting a _FillValue cell (land / no
-                # retrieval) into the monthly mean as a real wind speed.
-                # Convert *as* a masked array, then fill through the mask.
-                speed = np.ma.filled(np.ma.asarray(
-                    ds.variables[names[var.lower()]][:], float).squeeze(),
-                    np.nan)
-        except (KeyError, OSError):
-            continue
-        finally:
-            tmp.unlink(missing_ok=True)
-        return lat, lon, speed
-    return None
 
 
 class _Climatology:
@@ -159,24 +141,36 @@ class _Climatology:
                 self.lat = data['lat']
                 self.lon = data['lon']
                 self.speed = data['speed']
+                # The years averaged, which download_wind_db writes: the
+                # climatology's reference period.
+                self.years = [int(y) for y in data['years']]
         self._lat0 = float(self.lat[0])
         self._lon0 = float(self.lon[0])
         self._dlat = float(self.lat[1] - self.lat[0])
         self._dlon = float(self.lon[1] - self.lon[0])
 
+    def node(self, lat, lon):
+        """``(lat, lon)`` of the cell :meth:`at` reads for a query, longitude
+        in [-180, 180)."""
+        row, col = self._cell(lat, lon)
+        node_lon = self._lon0 + col * self._dlon
+        return (self._lat0 + row * self._dlat,
+                ((node_lon + 180.0) % 360.0) - 180.0)
+
     def at(self, lat, lon, month):
         """Climatological speed (m/s) at the nearest cell for ``month`` (1-12)."""
+        row, col = self._cell(lat, lon)
+        return float(self.speed[month - 1, row, col])
+
+    def _cell(self, lat, lon):
+        """``(row, col)`` of the cell nearest ``(lat, lon)``."""
         row = int(np.clip(round((lat - self._lat0) / self._dlat),
                           0, self.lat.size - 1))
         # NBS serves longitude on [0, 360) (0 → 359.75 at 0.25°) and the cache
-        # keeps that axis, so wrap the query into it before indexing (the same
-        # modulo _netcdf.NetcdfGrid.col applies). Latitude is south-up.
-        lon = self._lon0 + ((normalize_lon(lon) - self._lon0) % 360.0)
-        # The axis spans a full 360 deg, so the index wraps: the half-cell
-        # west of the origin belongs to column 0, not the last column
-        # (same rule as _netcdf.NetcdfGrid.col).
-        col = int(round((lon - self._lon0) / self._dlon)) % self.lon.size
-        return float(self.speed[month - 1, row, col])
+        # keeps that full-360° axis: the query wraps into it, as on every
+        # periodic grid (_netcdf.NetcdfGrid.col). Latitude is south-up.
+        col = periodic_lon_index(lon, self._lon0, self._dlon, self.lon.size)
+        return row, col
 
 
 def _clim():
@@ -187,6 +181,20 @@ def _clim():
     """
     path = _cache.require('wind', WIND_FILE)
     return _cache.memoize(_CLIM, str(path), lambda: _Climatology(path))
+
+
+def climatology_period():
+    """Reference period of the installed climatology: a string such as
+    ``'1991-2020 (climatology)'`` for the provenance ``data_date``."""
+    years = _clim().years
+    return f"{min(years)}-{max(years)} (climatology)"
+
+
+def wind_cell(point):
+    """``(lat, lon)`` of the climatology cell :func:`wind_speed` reads for
+    ``point``: the point its value stands for."""
+    lat, lon = as_coordinate(point)
+    return _clim().node(lat, lon)
 
 
 def wind_speed(point, *, date):

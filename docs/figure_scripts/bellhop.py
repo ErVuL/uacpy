@@ -15,6 +15,7 @@ from figure_scripts._common import SQUARE, WIDE, shallow_water
 
 import uacpy
 from uacpy.models import Bellhop, RunMode
+from uacpy.plot import shared_colorbar
 
 
 def tl_field():
@@ -30,10 +31,10 @@ def tl_field():
 def ray_fan():
     """A ray fan coloured by boundary interaction."""
     env, source, receiver = shallow_water()
-    rays = Bellhop(n_beams=41, alpha=(-20.0, 20.0)).run(
+    rays = Bellhop(n_beams=41, launch_angles_deg=(-20.0, 20.0)).run(
         env, source, receiver, run_mode=RunMode.RAYS)
     fig, ax = rays.plot(env=env, show_receivers=False, figsize=WIDE,
-                        title='Bellhop — ray fan, alpha=(-20°, +20°)')
+                        title='Bellhop — ray fan, launch_angles_deg=(-20°, +20°)')
     # The seafloor fill (zorder 7) outranks the default legend zorder (5) and
     # paints over the lower legend rows where the two overlap.
     ax.get_legend().set_zorder(10)
@@ -44,7 +45,7 @@ def eigenrays():
     """Only the rays that actually connect source to one receiver."""
     env, source, _ = shallow_water()
     point = uacpy.Receiver(depths=60.0, ranges=3000.0)
-    eig = Bellhop(n_beams=4000, alpha=(-45.0, 45.0)).run(
+    eig = Bellhop(n_beams=4000, launch_angles_deg=(-45.0, 45.0)).run(
         env, source, point, run_mode=RunMode.EIGENRAYS)
     fig, ax = eig.top_n_by_miss(12).plot(
         env=env, figsize=WIDE,
@@ -56,7 +57,7 @@ def arrivals():
     """The impulse structure at that receiver: amplitude vs delay."""
     env, source, _ = shallow_water()
     point = uacpy.Receiver(depths=60.0, ranges=3000.0)
-    arr = Bellhop(n_beams=4000, alpha=(-45.0, 45.0)).run(
+    arr = Bellhop(n_beams=4000, launch_angles_deg=(-45.0, 45.0)).run(
         env, source, point, run_mode=RunMode.ARRIVALS)
     fig, ax = arr.plot(figsize=WIDE,
                        title='Bellhop — arrivals at (3 km, 60 m)')
@@ -76,13 +77,19 @@ def coherence_modes():
     fig, axes = plt.subplots(3, 1, figsize=(9.0, 9.0), sharex=True, sharey=True)
     for ax, (mode, label) in zip(axes, modes):
         field = Bellhop(n_beams=3000).run(env, source, receiver, run_mode=mode)
-        field.plot(env=env, ax=ax, show_colorbar=(ax is axes[0]))
+        field.plot(env=env, ax=ax, show_colorbar=False)
         ax.set_title(label, fontweight='bold', fontsize=11)
         if ax is not axes[-1]:
             ax.set_xlabel('')
     fig.suptitle('Bellhop — the three TL summation modes',
                  fontweight='bold', fontsize=13)
     fig.tight_layout()
+    # One bar for the whole column: drawn inside the first panel, it
+    # took that panel's width and left the same range sitting at two
+    # different x positions down a figure whose point is the comparison.
+    # After tight_layout, which would otherwise re-expand the panels
+    # back over the room it had just made for the bar.
+    shared_colorbar(fig, axes, label='TL (dB)')
     return fig
 
 

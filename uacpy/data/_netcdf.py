@@ -5,9 +5,13 @@ import warnings
 
 import numpy as np
 
-from uacpy.core.exceptions import ConfigurationError
+from uacpy.core.exceptions import (ConfigurationError, DataFetchError,
+                                   FallbackWarning)
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.data import _cache
+from uacpy.data._geo import (cell_half_diagonal_km, checked_offset,
+                             periodic_lon_index)
+from uacpy.data.sources import SOURCES, DataProvenance
 
 __all__ = ['open_netcdf', 'netcdf_lock', 'NetcdfGrid']
 
@@ -39,11 +43,19 @@ netcdf_lock = threading.RLock()
 _COVERAGE_TOL_DEG = 1e-6
 
 
-def open_netcdf(path):
+def open_netcdf(path, *, memory=None):
     """Open a local NetCDF file, or raise a typed error if netCDF4 is absent.
 
+    With ``memory=`` (the file's bytes, e.g. a downloaded grid) the blob is
+    parsed in memory — nothing is staged on disk — and ``path`` is only the
+    name netCDF4 reports for it.
+
     netCDF4 ships with the default install (the offline grid backend); the typed
-    error only fires in a stripped-down environment that dropped it.
+    error only fires in a stripped-down environment that dropped it. A netCDF4
+    that is installed but fails to import (built against another numpy) is
+    named as such in a ``DataFetchError``, never blamed on the file being
+    read, and no live twin is asked in its place; a warning the caller's
+    filter escalates during the import leaves as raised.
 
     The open itself holds :data:`netcdf_lock`; concurrent opens of one file
     segfault the interpreter without it.
@@ -52,12 +64,22 @@ def open_netcdf(path):
         from netCDF4 import Dataset
     except ImportError:
         raise ConfigurationError(
-            "Reading local GEBCO/WOA23 grids requires the netCDF4 package.",
+            "Reading the local NetCDF grids requires the netCDF4 package.",
             remediation="netCDF4 ships with the default uacpy install; reinstall "
                         "with `pip install -e .`, or `pip install netCDF4`.",
         )
+    except Warning:
+        raise
+    except Exception as exc:
+        raise DataFetchError(
+            f"netCDF4 is installed but failed to import ({type(exc).__name__}: "
+            f"{exc}), so {path} was not read.",
+            remediation="Reinstall netCDF4 against the installed numpy "
+                        "(`pip install --force-reinstall netCDF4`); the file "
+                        "itself was not opened.",
+        ) from exc
     with netcdf_lock:
-        return Dataset(str(path))
+        return Dataset(str(path), memory=memory)
 
 
 class NetcdfGrid:
@@ -136,7 +158,7 @@ class NetcdfGrid:
         read safe at all — without it eight threads on one warm handle raise
         ``NetCDF: HDF error`` or segfault. ``reading`` covers what the lock
         cannot: a damaged chunk in a file the cache accepts still throws from
-        inside HDF5, and an untyped throw aborts the ``environment``
+        inside HDF5, and an untyped throw aborts the ``hamilton_fit``
         source-fallback chains, which catch ``DataFetchError`` and
         ``ConfigurationError`` only.
         """
@@ -162,9 +184,37 @@ class NetcdfGrid:
                 f"{type(self).__name__}: {axis} {value:g} is outside this "
                 f"grid's coverage ({lo:g} to {hi:g}); returning the nearest "
                 f"edge node's value, which was not sampled at the query.",
-                UserWarning, skip_file_prefixes=USER_FRAME_SKIP,
+                FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP,
             )
         return int(np.clip(round((value - first) / step), 0, n - 1))
+
+    def node(self, row, col):
+        """``(lat, lon)`` of node ``[row, col]``: the point that node's value
+        stands for, longitude wrapped into [-180, 180)."""
+        lon = self._lon0 + col * self._dlon
+        return (self._lat0 + row * self._dlat, ((lon + 180.0) % 360.0) - 180.0)
+
+    def node_provenance(self, source_id, lat, lon, *, who,
+                        max_distance_km=None, read_at=None, **fields):
+        """The ``DataProvenance`` of the node a ``(lat, lon)`` read lands on,
+        through the offset rule (:func:`uacpy.data._geo.checked_offset`): a
+        warning once that node is not the requested point's own cell (a query
+        clamped at the edge of a regional grid), a refusal past
+        ``max_distance_km``. ``read_at`` (a ``(lat, lon)``) is read instead of
+        the requested point, which the record and the offset still measure
+        from. ``fields`` go to the record as given."""
+        r_lat, r_lon = (lat, lon) if read_at is None else read_at
+        node = self.node(self.row(r_lat), self.col(r_lon))
+        square = abs(abs(self._dlat) - abs(self._dlon)) < 1e-12
+        prov = DataProvenance(source=SOURCES[source_id], data_point=node,
+                              requested_point=(float(lat), float(lon)),
+                              point_kind='cell',
+                              cell_size_deg=abs(self._dlat) if square else None,
+                              **fields)
+        return checked_offset(
+            prov, who=who, max_distance_km=max_distance_km,
+            warn_km=cell_half_diagonal_km(node[0], abs(self._dlat),
+                                          abs(self._dlon)))
 
     def row(self, lat):
         """Index of the node nearest ``lat``; latitude is bounded, so a value
@@ -189,7 +239,7 @@ class NetcdfGrid:
         # warn when the query is off the grid altogether.
         if (abs(self._nlon * self._dlon - 360.0) < 1e-6
                 or abs((self._nlon - 1) * self._dlon - 360.0) < 1e-6):
-            lon = self._lon0 + ((float(lon) - self._lon0) % 360.0)
-            return int(round((lon - self._lon0) / self._dlon)) % self._nlon
+            return periodic_lon_index(lon, self._lon0, self._dlon,
+                                      self._nlon)
         return self._bounded('longitude', float(lon), self._lon0, self._dlon,
                              self._nlon)

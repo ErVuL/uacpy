@@ -15,14 +15,15 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from uacpy.acoustic_signal import (
-    bartlett_spectrum,
-    beamform,
+    bartlett,
+    beamform_field,
     music_spectrum,
-    mvdr_spectrum,
-    sample_covariance,
+    mvdr,
     shading_taper,
     steering_vectors,
 )
+from uacpy.plot import plot_beam_power
+from uacpy.sonar import csdm
 
 # Write into docs/guide/figures/ rather than docs/models/figures/.
 GUIDE = True
@@ -42,14 +43,19 @@ def line_array(n_elements: int, spacing: float) -> np.ndarray:
     return np.arange(n_elements) * spacing
 
 
-def norm_db(power) -> np.ndarray:
-    """Power spectrum in dB, normalised to its peak, floored at -120 dB."""
+def norm_dB(power) -> np.ndarray:
+    """Power spectrum in dB, normalised to its peak, floored at -120 dB. An
+    angle the processor leaves undefined (NaN: MVDR of a covariance it
+    cannot invert) stays NaN, so the curve has a gap there."""
     p = np.asarray(power, dtype=float)
-    return 10.0 * np.log10(np.maximum(p, p.max() * 1e-12) / p.max())
+    peak = np.nanmax(p)
+    with np.errstate(invalid='ignore'):
+        return 10.0 * np.log10(np.maximum(p, peak * 1e-12) / peak)
 
 
-def beampattern(positions, angles, *, steer_deg=0.0, weights=None):
-    """Response in dB of a beamformer steered to ``steer_deg``.
+def beam_power(positions, angles, *, steer_deg=0.0, weights=None):
+    """Power of a beamformer steered to ``steer_deg``, scanned over
+    ``angles`` (linear; ``norm_dB`` gives the beampattern in dB).
 
     A single plane wave from ``steer_deg`` is a rank-one covariance
     ``R = a a^H``, so the conventional beamformer scanned across ``angles``
@@ -60,55 +66,55 @@ def beampattern(positions, angles, *, steer_deg=0.0, weights=None):
     e = steering_vectors(positions, angles, FREQ, C)
     if weights is not None:
         e = e * weights
-    return norm_db(bartlett_spectrum(R, e))
+    return bartlett(R, e)
 
 
-def width_3db(angles, pattern_db, *, steer_deg=0.0) -> float:
+def width_3db(angles, pattern_dB, *, steer_deg=0.0) -> float:
     """Full -3 dB width of the lobe centred on ``steer_deg``, in degrees.
 
     The peak is located by the steer direction rather than by ``argmax``: an
     array with grating lobes has several equal maxima.
     """
     peak = int(np.argmin(np.abs(angles - steer_deg)))
-    below = pattern_db <= -3.0
+    below = pattern_dB <= -3.0
     lo = angles[:peak][below[:peak]]
     hi = angles[peak:][below[peak:]]
     return float(hi[0] - lo[-1])
 
 
-def peak_sidelobe_db(angles, pattern_db, *, steer_deg=0.0) -> float:
+def peak_sidelobe_dB(angles, pattern_dB, *, steer_deg=0.0) -> float:
     """Highest sidelobe, in dB relative to the mainlobe peak."""
     peak = int(np.argmin(np.abs(angles - steer_deg)))
     right = peak
-    while right + 1 < pattern_db.size and pattern_db[right + 1] <= pattern_db[right]:
+    while right + 1 < pattern_dB.size and pattern_dB[right + 1] <= pattern_dB[right]:
         right += 1
     left = peak
-    while left - 1 >= 0 and pattern_db[left - 1] <= pattern_db[left]:
+    while left - 1 >= 0 and pattern_dB[left - 1] <= pattern_dB[left]:
         left -= 1
-    return float(np.concatenate([pattern_db[:left], pattern_db[right:]]).max())
+    return float(np.concatenate([pattern_dB[:left], pattern_dB[right:]]).max())
 
 
-def plane_wave_snapshots(positions, angles_deg, *, snr_db, n_snapshots, rng,
-                         powers_db=None):
+def plane_wave_snapshots(positions, angles_deg, *, snr_dB, n_snapshots, rng,
+                         powers_dB=None):
     """Synthetic array data: independent plane waves in white element noise.
 
-    Each source is scaled to **unit power per element**, so ``snr_db`` is the
+    Each source is scaled to **unit power per element**, so ``snr_dB`` is the
     per-element signal-to-noise ratio of a 0 dB source before any array gain.
-    ``powers_db`` offsets individual sources from that reference.
+    ``powers_dB`` offsets individual sources from that reference.
     """
     angles_deg = np.atleast_1d(np.asarray(angles_deg, dtype=float))
-    if powers_db is None:
-        powers_db = np.zeros(angles_deg.size)
+    if powers_dB is None:
+        powers_dB = np.zeros(angles_deg.size)
     n = np.size(positions)
     x = np.zeros((n, n_snapshots), dtype=complex)
-    for angle, level in zip(angles_deg, np.atleast_1d(powers_db)):
+    for angle, level in zip(angles_deg, np.atleast_1d(powers_dB)):
         # steering_vectors is unit-norm; sqrt(n) restores unit magnitude per
         # element so the power bookkeeping above holds.
         a = steering_vectors(positions, [angle], FREQ, C)[0] * np.sqrt(n)
         s = (rng.standard_normal(n_snapshots)
              + 1j * rng.standard_normal(n_snapshots)) / np.sqrt(2.0)
         x += 10.0 ** (level / 20.0) * np.outer(a, s)
-    sigma = 10.0 ** (-snr_db / 20.0)
+    sigma = 10.0 ** (-snr_dB / 20.0)
     x += sigma * (rng.standard_normal((n, n_snapshots))
                   + 1j * rng.standard_normal((n, n_snapshots))) / np.sqrt(2.0)
     return x
@@ -182,10 +188,10 @@ def grating_lobes():
     spacings = [(0.5, 16), (1.0, 8), (2.0, 4)]
     for d_over_lambda, n in spacings:
         positions = line_array(n, d_over_lambda * LAMBDA)
-        pattern = beampattern(positions, angles)
-        axes[0].plot(angles, pattern, lw=1.4,
-                     label=f'd = {d_over_lambda:g}λ, N = {n}  '
-                           f'(−3 dB: {width_3db(angles, pattern):.1f}°)')
+        power = beam_power(positions, angles)
+        plot_beam_power(angles, power, ax=axes[0], lw=1.4,
+                        label=f'd = {d_over_lambda:g}λ, N = {n}  (−3 dB: '
+                              f'{width_3db(angles, norm_dB(power)):.1f}°)')
     axes[0].set_title('Same aperture (Nd = 8λ), three element spacings — '
                       'broadside', fontweight='bold', fontsize=10)
     axes[0].set_xlabel('Angle from broadside (deg)')
@@ -199,7 +205,7 @@ def grating_lobes():
         positions = line_array(n, d_over_lambda * LAMBDA)
         manifold = np.exp(1j * k * np.outer(u, positions)) / np.sqrt(n)
         a = manifold[np.argmin(np.abs(u))]
-        axes[1].plot(u, norm_db(np.abs(manifold.conj() @ a) ** 2), lw=1.4,
+        axes[1].plot(u, norm_dB(np.abs(manifold.conj() @ a) ** 2), lw=1.4,
                      label=f'd = {d_over_lambda:g}λ  '
                            f'(period λ/d = {1 / d_over_lambda:g})')
     axes[1].axvspan(-1.0, 1.0, color='0.88', zorder=0)
@@ -213,12 +219,12 @@ def grating_lobes():
     steer = 45.0
     for d_over_lambda in (0.5, 0.75, 1.0):
         positions = line_array(16, d_over_lambda * LAMBDA)
-        pattern = beampattern(positions, angles, steer_deg=steer)
         alias = np.sin(np.deg2rad(steer)) - 1.0 / d_over_lambda
         tag = ('no alias in view' if abs(alias) > 1.0
                else f'alias at {np.rad2deg(np.arcsin(alias)):.0f}°')
-        axes[2].plot(angles, pattern, lw=1.4,
-                     label=f'd = {d_over_lambda:g}λ  ({tag})')
+        plot_beam_power(angles, beam_power(positions, angles, steer_deg=steer),
+                        ax=axes[2], lw=1.4,
+                        label=f'd = {d_over_lambda:g}λ  ({tag})')
     axes[2].axvline(steer, color='k', ls='--', lw=0.9, alpha=0.6)
     axes[2].set_title('N = 16 steered to +45° — the aliases move with the beam',
                       fontweight='bold', fontsize=10)
@@ -249,12 +255,13 @@ def beampattern_anatomy():
     fig, (ax_l, ax_r) = plt.subplots(1, 2, figsize=(9.0, 4.2))
 
     positions = line_array(16, LAMBDA / 2)
-    pattern = beampattern(positions, angles)
+    power = beam_power(positions, angles)
+    pattern = norm_dB(power)
     width = width_3db(angles, pattern)
-    psl = peak_sidelobe_db(angles, pattern)
+    psl = peak_sidelobe_dB(angles, pattern)
     null = np.rad2deg(np.arcsin(LAMBDA / (16 * LAMBDA / 2)))
 
-    ax_l.plot(angles, pattern, lw=1.5, color='C0')
+    plot_beam_power(angles, power, ax=ax_l, lw=1.5, color='C0')
     ax_l.axhline(-3.0, color='0.5', ls=':', lw=0.9)
     ax_l.annotate(f'−3 dB width {width:.2f}°',
                   xy=(width / 2, -3.0), xytext=(28.0, -8.0), fontsize=8,
@@ -270,10 +277,10 @@ def beampattern_anatomy():
 
     for n in (8, 16, 32):
         positions = line_array(n, LAMBDA / 2)
-        pattern = beampattern(positions, angles)
-        ax_r.plot(angles, pattern, lw=1.4,
-                  label=f'N = {n:2d}, Nd = {n / 2:.0f}λ  '
-                        f'(−3 dB: {width_3db(angles, pattern):5.2f}°)')
+        power = beam_power(positions, angles)
+        plot_beam_power(angles, power, ax=ax_r, lw=1.4,
+                        label=f'N = {n:2d}, Nd = {n / 2:.0f}λ  (−3 dB: '
+                              f'{width_3db(angles, norm_dB(power)):5.2f}°)')
     ax_r.set_title('Doubling the aperture halves the mainlobe',
                    fontweight='bold', fontsize=10)
     ax_r.legend(fontsize=8, loc='lower right')
@@ -311,18 +318,19 @@ def shading():
     rows = []
     for (label, window), colour in zip(tapers, ('C0', 'C1', 'C2')):
         weights = None if window is None else shading_taper(n, window)
-        pattern = beampattern(positions, angles, weights=weights)
+        power = beam_power(positions, angles, weights=weights)
+        pattern = norm_dB(power)
         width = width_3db(angles, pattern)
-        psl = peak_sidelobe_db(angles, pattern)
+        psl = peak_sidelobe_dB(angles, pattern)
         w = np.ones(n) if weights is None else weights
         gain_loss = 10.0 * np.log10(w.sum() ** 2 / (n * (w ** 2).sum()))
         rows.append((label, width, psl, gain_loss))
 
         ax_w.plot(np.arange(n), w, 'o-', ms=3, lw=1.2, color=colour,
                   label=label)
-        for ax in (ax_zoom, ax_full):
-            ax.plot(angles, pattern, lw=1.4, color=colour,
-                    label=f'{label}  ({width:.2f}°, {psl:.1f} dB)')
+        plot_beam_power(angles, power, ax=ax_zoom, lw=1.4, color=colour)
+        plot_beam_power(angles, power, ax=ax_full, lw=1.4, color=colour,
+                        label=f'{label}  ({width:.2f}°, {psl:.1f} dB)')
 
     ax_w.set_xlabel('Element index')
     ax_w.set_ylabel('Weight')
@@ -382,14 +390,14 @@ def resolution():
     fig, axes = plt.subplots(3, 1, figsize=(9.0, 9.0), sharex=True)
     for ax, (bearings, powers, title) in zip(axes, cases):
         rng = np.random.default_rng(0)
-        x = plane_wave_snapshots(positions, bearings, snr_db=10.0,
-                                 n_snapshots=200, rng=rng, powers_db=powers)
-        R = sample_covariance(x)
+        x = plane_wave_snapshots(positions, bearings, snr_dB=10.0,
+                                 n_snapshots=200, rng=rng, powers_dB=powers)
+        R = csdm(x)
         for label, spectrum in (
-                ('Bartlett', bartlett_spectrum(R, steering)),
-                ('MVDR', mvdr_spectrum(R, steering)),
+                ('Bartlett', bartlett(R, steering)),
+                ('MVDR', mvdr(R, steering)),
                 ('MUSIC (n_sources=2)', music_spectrum(R, steering, 2))):
-            ax.plot(angles, norm_db(spectrum), lw=1.4, label=label)
+            plot_beam_power(angles, spectrum, ax=ax, label=label, lw=1.4)
         for bearing in bearings:
             ax.axvline(bearing, color='k', ls='--', lw=0.9, alpha=0.45)
         ax.set_title(title, fontweight='bold', fontsize=10)
@@ -397,6 +405,8 @@ def resolution():
         ax.set_ylim(-35, 3)
         ax.grid(True, alpha=0.3)
         ax.legend(fontsize=8, loc='upper right')
+    for ax in axes[:-1]:
+        ax.set_xlabel('')
     axes[-1].set_xlabel('Angle from broadside (deg)')
     axes[-1].set_xlim(-30, 30)
 
@@ -423,10 +433,10 @@ def snapshots():
 
     for k in (8, 16, 32, 256):
         rng = np.random.default_rng(0)
-        R = sample_covariance(plane_wave_snapshots(
-            positions, bearings, snr_db=10.0, n_snapshots=k, rng=rng))
-        ax_spec.plot(angles, norm_db(mvdr_spectrum(R, steering)), lw=1.4,
-                     label=f'K = {k:3d}  (K/N = {k / n:g})')
+        R = csdm(plane_wave_snapshots(
+            positions, bearings, snr_dB=10.0, n_snapshots=k, rng=rng))
+        plot_beam_power(angles, mvdr(R, steering), ax=ax_spec, lw=1.4,
+                        label=f'K = {k:3d}  (K/N = {k / n:g})')
     for bearing in bearings:
         ax_spec.axvline(bearing, color='k', ls='--', lw=0.9, alpha=0.45)
     ax_spec.set_title('MVDR as the snapshot count falls — sources at ±2°, '
@@ -449,8 +459,8 @@ def snapshots():
         trials = []
         for trial in range(40):
             rng = np.random.default_rng(100 + trial)
-            R = sample_covariance(plane_wave_snapshots(
-                positions, bearings, snr_db=10.0, n_snapshots=int(k), rng=rng))
+            R = csdm(plane_wave_snapshots(
+                positions, bearings, snr_dB=10.0, n_snapshots=int(k), rng=rng))
             trials.append(np.linalg.norm(R - R_true) / np.linalg.norm(R_true))
         errors.append(np.mean(trials))
     errors = np.array(errors)
@@ -473,11 +483,11 @@ def snapshots():
     wide_steering = steering_vectors(positions, wide, FREQ, C)
     for loading in (0.0, 1e-6, 1e-2, 1.0):
         rng = np.random.default_rng(0)
-        R = sample_covariance(plane_wave_snapshots(
-            positions, bearings, snr_db=10.0, n_snapshots=12, rng=rng))
-        spectrum = norm_db(
-            mvdr_spectrum(R, wide_steering, diagonal_loading=loading))
-        ax_load.plot(wide, spectrum, lw=1.4, label=f'loading = {loading:g}')
+        R = csdm(plane_wave_snapshots(
+            positions, bearings, snr_dB=10.0, n_snapshots=12, rng=rng))
+        plot_beam_power(wide, mvdr(R, wide_steering,
+                                   diagonal_loading=loading),
+                        ax=ax_load, lw=1.4, label=f'loading = {loading:g}')
     for bearing in bearings:
         ax_load.axvline(bearing, color='k', ls='--', lw=0.9, alpha=0.45)
     ax_load.set_title('Diagonal loading at K = 12 (< N)',
@@ -503,8 +513,8 @@ def music_order():
     bearings = (-3.0, 3.0)
 
     rng = np.random.default_rng(0)
-    R = sample_covariance(plane_wave_snapshots(
-        positions, bearings, snr_db=10.0, n_snapshots=200, rng=rng))
+    R = csdm(plane_wave_snapshots(
+        positions, bearings, snr_dB=10.0, n_snapshots=200, rng=rng))
     eigenvalues = np.linalg.eigvalsh(R)[::-1]
 
     fig, (ax_e, ax_s) = plt.subplots(1, 2, figsize=(9.0, 4.0))
@@ -523,10 +533,11 @@ def music_order():
 
     for n_sources, style in ((1, '-'), (2, '-'), (4, (0, (1.5, 1.5)))):
         label = {1: '1 — too few', 2: '2 — correct', 4: '4 — too many'}[n_sources]
-        ax_s.plot(angles, norm_db(music_spectrum(R, steering, n_sources)),
-                  lw=1.6, ls=style, label=f'n_sources = {label}')
-    ax_s.plot(angles, norm_db(bartlett_spectrum(R, steering)), lw=1.0,
-              ls='--', color='0.45', label='Bartlett, for reference')
+        plot_beam_power(angles, music_spectrum(R, steering, n_sources),
+                        ax=ax_s, lw=1.6, ls=style,
+                        label=f'n_sources = {label}')
+    plot_beam_power(angles, bartlett(R, steering), ax=ax_s, lw=1.0,
+                    ls='--', color='0.45', label='Bartlett, for reference')
     for bearing in bearings:
         ax_s.axvline(bearing, color='k', ls='--', lw=0.9, alpha=0.45)
     ax_s.set_xlabel('Angle from broadside (deg)')
@@ -557,19 +568,19 @@ def bearing_time():
     adaptive = np.empty((scan.size, n_blocks))
     for t, bearing in enumerate(track):
         block = plane_wave_snapshots(
-            positions, [bearing, 8.0], snr_db=0.0, n_snapshots=n_snapshots,
-            rng=rng, powers_db=[0.0, 20.0])
-        # beamform returns dB per snapshot; averaging in power over the block
-        # is exactly bartlett_spectrum of the block's covariance.
-        snr = beamform(block, positions, FREQ, angles=scan, SL=0.0, NL=0.0).snr
+            positions, [bearing, 8.0], snr_dB=0.0, n_snapshots=n_snapshots,
+            rng=rng, powers_dB=[0.0, 20.0])
+        # The SNR is dB per snapshot; averaging in power over the block is
+        # exactly bartlett of the block's covariance.
+        snr = beamform_field(block, positions, scan, FREQ).snr_dB(0.0, 0.0)
         conventional[:, t] = 10.0 * np.log10(np.mean(10.0 ** (snr / 10.0), axis=1))
         adaptive[:, t] = 10.0 * np.log10(
-            mvdr_spectrum(sample_covariance(block), steering))
+            mvdr(csdm(block), steering))
 
     fig, axes = plt.subplots(1, 2, figsize=(9.4, 4.8), sharey=True,
                              layout='constrained')
     vmax = max(conventional.max(), adaptive.max())
-    for ax, data, label in ((axes[0], conventional, 'Conventional (beamform)'),
+    for ax, data, label in ((axes[0], conventional, 'Conventional (beamform_field)'),
                             (axes[1], adaptive, 'MVDR')):
         mesh = ax.pcolormesh(np.arange(n_blocks), scan, data, cmap='viridis',
                              vmin=vmax - 40.0, vmax=vmax, shading='auto')

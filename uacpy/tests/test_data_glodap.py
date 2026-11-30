@@ -20,12 +20,14 @@ from uacpy.data import _http
 from uacpy.tests._cache_builders import _write_gebco, _write_sediment, _write_woa
 
 
-def _write_glodap(cache):
+def _write_glodap(cache, *, ph_var='pHtsinsitutp'):
     """Synthetic GLODAP pH grid on the mapped product's 20.5°→379.5° lon axis.
 
     One populated column at (30.5, -40.5) with a NaN-masked deepest level (a
     sub-seafloor fill), so the reader exercises both the shifted-origin longitude
-    wrap and the seafloor trim; everywhere else is NaN (land / unmapped).
+    wrap and the seafloor trim, and one full three-level column at (31.5, -40.5)
+    whose mid-depth (1000 m) is nearest a single level; everywhere else is NaN
+    (land / unmapped).
     """
     gdir = cache / 'glodap'; gdir.mkdir(parents=True)
     depth = np.array([0.0, 500.0, 2000.0])
@@ -34,6 +36,7 @@ def _write_glodap(cache):
     ph = np.full((depth.size, lat.size, lon.size), np.nan)
     # col wrap: lon -40.5 → 319.5 (index 299); row: lat 30.5 → index 120.
     ph[:, 120, 299] = [8.10, 8.05, np.nan]
+    ph[:, 121, 299] = [8.10, 8.05, 7.95]
     ds = netCDF4.Dataset(gdir / glodap_local.GLODAP_FILE, 'w')
     ds.createDimension('depth', depth.size)
     ds.createDimension('lat', lat.size)
@@ -41,7 +44,7 @@ def _write_glodap(cache):
     ds.createVariable('Depth', 'f8', ('depth',))[:] = depth
     ds.createVariable('lat', 'f8', ('lat',))[:] = lat
     ds.createVariable('lon', 'f8', ('lon',))[:] = lon
-    ds.createVariable('pHtsinsitutp', 'f4', ('depth', 'lat', 'lon'))[:] = ph
+    ds.createVariable(ph_var, 'f4', ('depth', 'lat', 'lon'))[:] = ph
     ds.close()
 
 
@@ -62,7 +65,7 @@ def full_cache(tmp_path, monkeypatch):
     monkeypatch.setenv('UACPY_DATA_CACHE', str(root))
     _cache.invalidate_grids()
     woa23_local._DATASETS.clear()
-    sediment_db._SAMPLES.clear()
+    sediment_db._samples.memo.clear()
     _cache.invalidate_grids()
     _write_gebco(root)
     _write_woa(root)
@@ -74,16 +77,68 @@ def full_cache(tmp_path, monkeypatch):
 # ── reader ──────────────────────────────────────────────────────────────────
 
 def test_ph_profile_trims_at_seafloor(glodap_cache):
-    depths, ph = glodap_local.fetch_ph_profile((30.5, -40.5))
+    profile = glodap_local.fetch_ph_profile((30.5, -40.5))
+    depths, ph = profile.depths, profile.pH
+    assert profile.ph_scale == 'total'
+    assert profile.provenance.source.id == 'glodap'
     # The deepest (2000 m) level is a NaN fill → trimmed; two finite levels stay.
     assert depths.tolist() == [0.0, 500.0]
     assert ph.tolist() == [pytest.approx(8.10), pytest.approx(8.05)]
 
 
-def test_ph_surface_and_reference_depth(glodap_cache):
-    assert glodap_local.fetch_ph((30.5, -40.5)) == pytest.approx(8.10)
+def test_a_ph_column_read_at_another_cell_is_recorded_from_the_point(
+        glodap_cache):
+    """Read at the cell another dataset's column came from, the column is
+    that cell's, and the record still measures from the requested point —
+    so the offset is the real hop and the notice names it."""
+    from uacpy.core.exceptions import ProvenanceWarning
+    from uacpy.tests.conftest import recorded_warnings
+    with recorded_warnings() as caught:
+        profile = glodap_local._ph_profile((32.5, -40.5), read_at=(30.5, -40.5),
+                                           max_distance_km=None,
+                                           who='fetch_environment')
+    assert profile.depths.tolist() == [0.0, 500.0]
+    assert profile.provenance.requested_point == (32.5, -40.5)
+    assert profile.provenance.data_point == (30.5, -40.5)
+    assert profile.provenance.offset_km == pytest.approx(222.4, abs=0.1)
+    assert [w for w in caught if issubclass(w.category, ProvenanceWarning)
+            and '222.4 km' in str(w.message)]
+
+
+def test_ph_defaults_to_the_level_nearest_the_column_mid_depth(glodap_cache):
+    # Levels 0 / 500 / 2000 m: the mid-depth 1000 m is nearest the 500 m
+    # level.
+    point = (31.5, -40.5)
+    profile = glodap_local.fetch_ph_profile(point)
+    depths, ph = profile.depths, profile.pH
+    mid = 0.5 * (depths.min() + depths.max())
+    assert glodap_local.fetch_ph(point) == glodap_local.fetch_ph(
+        point, reference_depth=mid)
+    assert glodap_local.fetch_ph(point) == pytest.approx(
+        ph[np.argmin(np.abs(depths - mid))])
+    assert glodap_local.fetch_ph(point) != pytest.approx(ph[0])
+
+
+def test_ph_reference_depth_picks_the_nearest_level(glodap_cache):
+    assert glodap_local.fetch_ph((30.5, -40.5),
+                                 reference_depth=0.0) == pytest.approx(8.10)
     assert glodap_local.fetch_ph((30.5, -40.5),
                                  reference_depth=500.0) == pytest.approx(8.05)
+
+
+@pytest.mark.parametrize('ph_var', ['pHts25p0', 'ph'])
+def test_a_file_holding_no_in_situ_ph_is_an_unreadable_cache(
+        tmp_path, monkeypatch, ph_var):
+    """``pHts25p0`` is pH at 25 °C and 0 dbar, not the in-situ pH the reader
+    serves, and a bare ``ph`` names no scale, temperature or pressure: a file
+    holding only one of them is refused as unreadable, not read as in-situ
+    total-scale pH."""
+    root = tmp_path / 'ph25_cache'
+    monkeypatch.setenv('UACPY_DATA_CACHE', str(root))
+    _cache.invalidate_grids()
+    _write_glodap(root, ph_var=ph_var)
+    with pytest.raises(_cache.UnreadableCacheError, match='missing an expected'):
+        glodap_local.fetch_ph_profile((31.5, -40.5))
 
 
 def test_ph_land_raises(glodap_cache):
@@ -101,14 +156,18 @@ def test_ph_missing_cache_names_install_flag(tmp_path, monkeypatch):
 # ── absorption integration ────────────────────────────────────────────────────
 
 def test_with_absorption_uses_glodap_ph(full_cache):
-    # A cached GLODAP grid replaces the default pH=8.1 with the value at the
-    # Francois-Garrison nominal-row depth (the column mid-depth — the same
-    # level its T/S row comes from; 8.05 here), and stamps 'glodap'
-    # provenance.
+    # A cached GLODAP grid replaces the default pH with its column, (depth,
+    # pH) pairs on its own levels (0 m 8.10, 500 m 8.05 here, the column
+    # trimmed at the seafloor) that the law keeps as its profile record, on
+    # the total scale, and stamps 'glodap' provenance.
+    from uacpy.core._water import WaterProfile
     env = data.fetch_environment((30.5, -40.5), ssp_sources='local',
                                  bottom_sources='grainsize',
                                  with_absorption=True)
-    assert env.absorption.pH == pytest.approx(8.05, abs=0.01)
+    column = env.absorption.pH
+    assert isinstance(column, WaterProfile) and column.depths[0] == 0.0
+    assert column.values[:2] == pytest.approx([8.10, 8.05], abs=1e-6)
+    assert env.absorption.ph_scale == 'total'
     assert 'glodap' in [s.source.id for s in env.data_sources]
 
 
@@ -119,16 +178,16 @@ def test_with_absorption_no_glodap_keeps_default(tmp_path, monkeypatch):
     monkeypatch.setenv('UACPY_DATA_CACHE', str(root))
     _cache.invalidate_grids()
     woa23_local._DATASETS.clear()
-    sediment_db._SAMPLES.clear()
+    sediment_db._samples.memo.clear()
     _cache.invalidate_grids()
     _write_gebco(root)
     _write_woa(root)
     _write_sediment(root, deck41=False, ligurian=False)
-    from uacpy.data.absorption import DEFAULT_OCEAN_PH
+    from uacpy.core.constants import REFERENCE_PH
     env = data.fetch_environment((30.5, -40.5), ssp_sources='local',
                                  bottom_sources='grainsize',
                                  with_absorption=True)
-    assert env.absorption.pH == pytest.approx(DEFAULT_OCEAN_PH)
+    assert env.absorption.pH == pytest.approx(REFERENCE_PH)
     assert 'glodap' not in [s.source.id for s in env.data_sources]
 
 
@@ -169,7 +228,7 @@ def test_curl_failure_leaves_no_destination(tmp_path, monkeypatch):
 
 # ── tarball extraction guards ────────────────────────────────────────────────
 
-def test_extract_ph_rejects_decompression_bomb(tmp_path):
+def test_an_archive_member_over_the_size_cap_is_refused_unread(tmp_path):
     import gzip
     import tarfile
     info = tarfile.TarInfo(glodap_local.GLODAP_FILE)
@@ -179,11 +238,12 @@ def test_extract_ph_rejects_decompression_bomb(tmp_path):
         f.write(info.tobuf(tarfile.GNU_FORMAT))
         f.write(b'\0' * 1024)
     with pytest.raises(DataFetchError, match='decompression bomb'):
-        glodap_local._extract_ph(tar_path, tmp_path / 'out.nc')
+        _http.extract_member(tar_path, glodap_local.GLODAP_FILE,
+                             tmp_path / 'out.nc', name='glodap')
     assert not (tmp_path / 'out.nc').exists()
 
 
-def test_extract_ph_non_regular_member_raises(tmp_path):
+def test_an_archive_member_that_is_not_a_regular_file_is_refused(tmp_path):
     import tarfile
     tar_path = tmp_path / 'dir.tar.gz'
     with tarfile.open(tar_path, 'w:gz') as tf:
@@ -191,7 +251,8 @@ def test_extract_ph_non_regular_member_raises(tmp_path):
         info.type = tarfile.DIRTYPE
         tf.addfile(info)
     with pytest.raises(DataFetchError, match='not a regular file'):
-        glodap_local._extract_ph(tar_path, tmp_path / 'out.nc')
+        _http.extract_member(tar_path, glodap_local.GLODAP_FILE,
+                             tmp_path / 'out.nc', name='glodap')
 
 
 def _write_glodap_fillvalue(cache, fill=-999.0):
@@ -234,7 +295,8 @@ def test_fillvalue_levels_are_dropped_not_read_as_ph(tmp_path, monkeypatch):
     _cache.invalidate_grids()
     _write_glodap_fillvalue(root)
 
-    depths, ph = glodap_local.fetch_ph_profile((30.5, -40.5))
+    profile = glodap_local.fetch_ph_profile((30.5, -40.5))
+    depths, ph = profile.depths, profile.pH
     assert np.all(np.isfinite(ph)), f"non-finite pH survived: {ph}"
     assert np.all((ph > 6.0) & (ph < 9.0)), f"implausible pH values: {ph}"
     np.testing.assert_allclose(depths, [0.0, 500.0])

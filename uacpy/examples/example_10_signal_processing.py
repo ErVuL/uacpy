@@ -1,153 +1,89 @@
+"""Signal-processing tour — waveforms, sequences and constant-Q analysis.
+
+The transmit waveforms uacpy can build (LFM and HFM chirps, a Ricker wavelet, a
+Gaussian pulse, an m-sequence), the LFM's ordinary spectrum, and the same chirp
+seen through a constant-Q transform — log-frequency, resolution scaling with
+frequency, the way hearing does (Brown 1991).
+
+Uses: acoustic_signal.lfm_chirp / hfm_chirp / ricker_wavelet / gaussian_pulse ·
+m_sequence · make_mseq_probe · welch · plot_waveform · plot_psd · constant_q_transform · constant_q_spectrogram ·
+constant_q · their records' .plot()
 """
-═══════════════════════════════════════════════════════════════════════════════
-EXAMPLE 10: Signal Processing
-═══════════════════════════════════════════════════════════════════════════════
 
-OBJECTIVE: Demonstrate signal processing capabilities in UACPY
-
-FEATURES: ✓ Signal generation  ✓ Chirps and wavelets
-          ✓ M-sequences  ✓ Basic waveforms
-          ✓ Constant-Q spectrogram & band power (Brown 1991)
-"""
-
-import sys
 import os
 from pathlib import Path
-# Repo root, so ``import uacpy`` resolves from a source checkout.
-sys.path.insert(0, str(Path(__file__).parents[2]))
 
-OUTPUT_DIR = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
-                  or Path(__file__).parent / 'output')
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+import numpy as np
+import matplotlib.pyplot as plt
+import uacpy
+from uacpy.acoustic_signal import (constant_q, constant_q_spectrogram,
+                                   constant_q_transform, gaussian_pulse,
+                                   hfm_chirp, lfm_chirp, m_sequence,
+                                   make_mseq_probe, ricker_wavelet, welch)
 
-import numpy as np  # noqa: E402
-import matplotlib.pyplot as plt  # noqa: E402
-from uacpy.acoustic_signal.waveforms import (  # noqa: E402
-    lfm_chirp, hfm_chirp, ricker_wavelet, gaussian_pulse,
-)
-from uacpy.acoustic_signal.sequences import mseq  # noqa: E402
-from uacpy.acoustic_signal import (  # noqa: E402
-    constant_q_spectrogram, constant_q_psd,
-)
-from uacpy.visualization import (  # noqa: E402
-    plot_constant_q_spectrogram, plot_constant_q_psd,
-)
+OUT = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
+           or Path(__file__).parent / 'output')
+OUT.mkdir(parents=True, exist_ok=True)
 
+fs, duration = 10000, 0.5
+t_lfm, lfm = lfm_chirp(freq_start=100, freq_end=1000, duration=duration, sample_rate=fs)
+_, hfm = hfm_chirp(freq_start=100, freq_end=1000, duration=duration, sample_rate=fs)
+t = np.arange(int(round(fs * duration))) / fs      # the (t, x) builders' step
+ricker = ricker_wavelet(t, frequency=500)
+gaussian = gaussian_pulse(t, delay=duration / 2, half_width=0.1)
+sequence = m_sequence(7)                               # 127 bits
+# A 100-1100 Hz m-sequence probe: 500 chips/s after a 0.2 s leader
+probe = make_mseq_probe(100, 1100, 2.5, sample_rate=fs)
+print(f"  {t_lfm.size} samples per chirp @ {fs} Hz, "
+      f"m-sequence length {sequence.size}")
 
-def main():
-    print("\n" + "═" * 80)
-    print("EXAMPLE 10: Signal Processing")
-    print("═" * 80)
+fig, axes = plt.subplots(3, 3, figsize=(18, 11))
+uacpy.plot.plot_waveform(lfm[:500], fs, axes[0, 0], color='b',
+                         title='LFM chirp (100-1000 Hz)')
+uacpy.plot.plot_waveform(hfm[:500], fs, axes[0, 1], color='r',
+                         title='HFM chirp (100-1000 Hz)')
+uacpy.plot.plot_waveform(ricker[:100], fs, axes[0, 2], color='g',
+                         title='Ricker wavelet (500 Hz)')
+uacpy.plot.plot_waveform(gaussian, fs, axes[1, 0], color='m',
+                         title='Gaussian pulse')
 
-    # Generate various signals
-    print("\n  Generating signals...")
+uacpy.plot.plot_waveform(probe[2000:3000], fs, axes[1, 1], t_start=0.2, color='b',
+                         title='M-sequence probe (first 50 chips)')
 
-    # LFM chirp
-    fs = 10000
-    duration = 0.5
-    t_lfm, lfm_sig = lfm_chirp(fmin=100, fmax=1000, duration=duration, sample_rate=fs)
+# The chirp's spectrum: one Welch segment over the whole record
+spectrum = welch(lfm, fs, nperseg=lfm.size, scaling='spectrum')
+uacpy.plot.plot_psd(spectrum, ax=axes[1, 2], freq_scale='linear', color='c',
+                    title='LFM spectrum')
+# Twice the sweep's top frequency: the 100-1000 Hz band plus the roll-off.
+axes[1, 2].set_xlim([0, 2000])
 
-    # HFM chirp
-    t_hfm, hfm_sig = hfm_chirp(fmin=100, fmax=1000, duration=duration, sample_rate=fs)
+# Constant-Q: the sweep traces a curve whose resolution scales with frequency.
+cqt = constant_q_spectrogram(lfm, fs, freq_min=80, freq_max=2000,
+                             scaling='spectrum')
+# a 60 dB window under the chirp's ~114 dB peak
+cqt.plot(ax=axes[2, 0], show_colorbar=False, vmin=60, vmax=120)
+axes[2, 0].set_title('LFM constant-Q spectrogram', fontweight='bold')
 
-    # Ricker wavelet
-    t_ricker = np.linspace(0, duration, int(fs * duration))
-    ricker_sig = ricker_wavelet(t_ricker, frequency=500)
+cq_psd = constant_q(lfm, fs, scaling='spectrum', freq_min=80, freq_max=2000)
+# the same 60 dB window; the axis reads the estimate's own scaling (band power)
+uacpy.plot.plot_psd(cq_psd, ax=axes[2, 1], ymin=60, ymax=120,
+                    title='LFM constant-Q band power')
 
-    # Gaussian pulse
-    t_gauss = np.linspace(0, duration, int(fs * duration))
-    gauss_sig = gaussian_pulse(t_gauss, delay=duration/2, duration=0.1)
+# The raw transform: one frame at mid-record, where the linear chirp sits at
+# the mean of its limits
+f_mid = 0.5 * (100 + 1000)
+cqt = constant_q_transform(lfm, fs, freq_min=80, freq_max=2000)
+magnitude = np.abs(cqt.coefficients)
+cqt.plot(ax=axes[2, 2], lw=1.3)
+axes[2, 2].axvline(f_mid, color='crimson', ls='--', lw=1.1,
+                   label=f'{f_mid:.0f} Hz at the frame centre')
+axes[2, 2].set_title('LFM constant-Q frame (raw |X|)', fontweight='bold')
+axes[2, 2].legend(loc='upper left', fontsize='small')
+print(f"  raw constant-Q frame peaks at "
+      f"{cqt.frequencies[magnitude.argmax()]:.0f} Hz in {cqt.frequencies.size} "
+      f"bins, against {f_mid:.0f} Hz swept at the frame centre")
 
-    # M-sequence
-    mseq_bits = mseq(m=7)  # 127-bit sequence
-
-    print("  ✓ Generated 5 signal types")
-
-    # Plot results
-    fig, axes = plt.subplots(4, 2, figsize=(14, 13))
-
-    # LFM chirp
-    ax = axes[0, 0]
-    ax.plot(t_lfm[:500], lfm_sig[:500], 'b-', linewidth=1)
-    ax.set_title('LFM Chirp (100-1000 Hz)', fontweight='bold')
-    ax.set_xlabel('Time (s)')
-    ax.set_ylabel('Amplitude')
-    ax.grid(True, alpha=0.3)
-
-    # HFM chirp
-    ax = axes[0, 1]
-    ax.plot(t_hfm[:500], hfm_sig[:500], 'r-', linewidth=1)
-    ax.set_title('HFM Chirp (100-1000 Hz)', fontweight='bold')
-    ax.set_xlabel('Time (s)')
-    ax.set_ylabel('Amplitude')
-    ax.grid(True, alpha=0.3)
-
-    # Ricker wavelet
-    ax = axes[1, 0]
-    ax.plot(t_ricker[:1000], ricker_sig[:1000], 'g-', linewidth=1)
-    ax.set_title('Ricker Wavelet (500 Hz)', fontweight='bold')
-    ax.set_xlabel('Time (s)')
-    ax.set_ylabel('Amplitude')
-    ax.grid(True, alpha=0.3)
-
-    # Gaussian pulse
-    ax = axes[1, 1]
-    ax.plot(t_gauss, gauss_sig, 'm-', linewidth=1)
-    ax.set_title('Gaussian Pulse', fontweight='bold')
-    ax.set_xlabel('Time (s)')
-    ax.set_ylabel('Amplitude')
-    ax.grid(True, alpha=0.3)
-
-    # M-sequence
-    ax = axes[2, 0]
-    ax.stem(mseq_bits[:50], basefmt=' ', linefmt='b-', markerfmt='bo')
-    ax.set_title('M-Sequence (first 50 bits)', fontweight='bold')
-    ax.set_xlabel('Bit index')
-    ax.set_ylabel('Value')
-    ax.grid(True, alpha=0.3)
-
-    # Frequency spectrum of LFM
-    ax = axes[2, 1]
-    freqs = np.fft.rfftfreq(len(lfm_sig), 1/fs)
-    spectrum = np.abs(np.fft.rfft(lfm_sig))
-    ax.plot(freqs, 20*np.log10(spectrum + 1e-10), 'c-', linewidth=1)
-    ax.set_title('LFM Spectrum', fontweight='bold')
-    ax.set_xlabel('Frequency (Hz)')
-    ax.set_ylabel('Magnitude (dB)')
-    ax.grid(True, alpha=0.3)
-    # Twice the sweep's top frequency: shows the 100-1000 Hz band the chirp
-    # occupies plus the roll-off on either side of it.
-    ax.set_xlim([0, min(2000, freqs[-1])])
-
-    # Constant-Q spectrogram of the LFM chirp (log-frequency, Brown 1991): the
-    # sweep traces a curve whose resolution scales with frequency.
-    cqt = constant_q_spectrogram(lfm_sig, fs, fmin=80, fmax=2000,
-                                 bins_per_octave=24)
-    # dB re 1 µPa: the chirp peaks near 116 dB, so a 60 dB window (vmin=60)
-    # shows the sweep hot while pushing the weak low-frequency constant-Q
-    # leakage (long windows at low fmin) down to the floor instead of
-    # saturating everything above 60 dB to one colour.
-    plot_constant_q_spectrogram(cqt.frequencies, cqt.times, cqt.power,
-                                ax=axes[3, 0], show_colorbar=False,
-                                vmin=60, vmax=120)
-    axes[3, 0].set_title('', loc='left')   # drop the plotter's own left title
-    axes[3, 0].set_title('LFM Constant-Q Spectrogram', fontweight='bold')
-
-    # Time-averaged constant-Q band power per geometric bin.
-    cqp = constant_q_psd(lfm_sig, fs, fmin=80, fmax=2000, bins_per_octave=24)
-    plot_constant_q_psd(cqp.frequencies, cqp.power, ax=axes[3, 1], ymin=-20,
-                        ymax=80)
-    axes[3, 1].set_title('', loc='left')   # drop the plotter's own left title
-    axes[3, 1].set_title('LFM Constant-Q Band Power', fontweight='bold')
-
-    plt.tight_layout()
-    plt.savefig(OUTPUT_DIR / 'example_10_signal_processing.png', dpi=150, bbox_inches='tight')
-    plt.close()
-
-    print(f"  ✓ Saved: {OUTPUT_DIR / 'example_10_signal_processing.png'}")
-    print("\n✓ Example 10 complete\n")
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+fig.tight_layout()
+fig.savefig(OUT / 'example_10_signal_processing.png', dpi=150,
+            bbox_inches='tight')
+plt.close(fig)

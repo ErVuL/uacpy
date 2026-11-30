@@ -1,4 +1,4 @@
-"""Unit tests for ``models/_pe_phase.py``.
+"""Unit tests for ``models/ram/_pe_phase.py``.
 
 Each test computes the engineering travelling-wave conversion via the helper
 and via an independent closed-form, then checks they match to machine
@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 from uacpy.core.exceptions import ConfigurationError
-from uacpy.models._pe_phase import (
+from uacpy.models.ram._pe_phase import (
     psi_to_travelling_wave,
     MPIRAMS, RAMS, RAMSURF,
 )
@@ -32,7 +32,7 @@ def test_mpirams_narrowband_matches_closed_form():
     ranges = np.linspace(100.0, 1000.0, 4)
 
     out = psi_to_travelling_wave(
-        psi, convention=MPIRAMS, ranges_m=ranges, range_axis=1,
+        psi, convention=MPIRAMS, ranges=ranges, range_axis=1,
     )
 
     # peramx already bakes the Hankel 3-D scaling exp(+i(k0 r+π/4))/(4π) into
@@ -45,13 +45,14 @@ def test_mpirams_narrowband_matches_closed_form():
 
 
 def test_mpirams_broadband_matches_closed_form():
-    """``_run_broadband`` site: psif shape (n_z, n_f, n_r); range on axis 2."""
+    """``ram._mpirams.assemble_broadband_field`` site: psif shape (n_z, n_f,
+    n_r); range on axis 2."""
     g = _rng(1)
     psif = g.standard_normal((3, 2, 4)) + 1j * g.standard_normal((3, 2, 4))
     ranges = np.linspace(100.0, 1000.0, 4)
 
     out = psi_to_travelling_wave(
-        psif, convention=MPIRAMS, ranges_m=ranges, range_axis=2,
+        psif, convention=MPIRAMS, ranges=ranges, range_axis=2,
     )
 
     # conj(psif)·4π/√r — peramx's exp(+iπ/4)/(4π) already supplies the Hankel
@@ -62,24 +63,25 @@ def test_mpirams_broadband_matches_closed_form():
 
 
 def test_rams_broadband_no_carrier_no_radial():
-    """``_run_collins_broadband`` site for ``rams0.5``: file already
-    carries ψ·exp(+i k0 r); conj plus the Hankel ``exp(-iπ/4)`` the
-    Collins codes never factor out (``rams0.5.f:270`` divides by √r
+    """``ram._collins.assemble_collins_band_field`` site for ``rams0.5``:
+    file already carries ψ·exp(+i k0 r); conj plus the Hankel ``exp(-iπ/4)``
+    the Collins codes never factor out (``rams0.5.f:270`` divides by √r
     only). No radial scaling here — the Collins binaries write that in
     already."""
     g = _rng(2)
     H = g.standard_normal((4, 6, 8)) + 1j * g.standard_normal((4, 6, 8))
     out = psi_to_travelling_wave(
-        H, convention=RAMS, ranges_m=np.linspace(100, 5000, 6),
+        H, convention=RAMS, ranges=np.linspace(100, 5000, 6),
         range_axis=1, freq_axis=2, apply_radial=False,
     )
-    hankel = np.exp(-1j * np.pi / 4.0)
-    np.testing.assert_allclose(out, np.conj(H) * hankel, atol=1e-12, rtol=0)
+    point_source_phase = np.exp(-1j * np.pi / 4.0)
+    np.testing.assert_allclose(out, np.conj(H) * point_source_phase,
+                               atol=1e-12, rtol=0)
 
 
 def test_ramsurf_broadband_carrier_applied():
-    """``_run_collins_broadband`` site for ``ramsurf1.5``: bare envelope
-    needs explicit carrier ``exp(-i k0 r)`` multiplied in."""
+    """``ram._collins.assemble_collins_band_field`` site for ``ramsurf1.5``:
+    bare envelope needs explicit carrier ``exp(-i k0 r)`` multiplied in."""
     g = _rng(3)
     H = g.standard_normal((4, 6, 8)) + 1j * g.standard_normal((4, 6, 8))
     freqs = np.linspace(50.0, 200.0, 8)
@@ -88,7 +90,7 @@ def test_ramsurf_broadband_carrier_applied():
     ranges = np.linspace(100.0, 5000.0, 6)
 
     out = psi_to_travelling_wave(
-        H, convention=RAMSURF, ranges_m=ranges,
+        H, convention=RAMSURF, ranges=ranges,
         range_axis=1, k0=k0, freq_axis=2, apply_radial=False,
     )
 
@@ -105,7 +107,7 @@ def test_ramsurf_narrowband_scalar_k0():
     k0_scalar = 2.0 * np.pi * 100.0 / 1500.0
 
     out = psi_to_travelling_wave(
-        psi, convention=RAMSURF, ranges_m=ranges,
+        psi, convention=RAMSURF, ranges=ranges,
         range_axis=1, k0=k0_scalar, apply_radial=False,
     )
 
@@ -118,7 +120,7 @@ def test_unknown_convention_raises():
     psi = np.zeros((2, 2), dtype=complex)
     with pytest.raises(ConfigurationError, match="unknown PE convention"):
         psi_to_travelling_wave(
-            psi, convention='lytaev_v2', ranges_m=np.array([1.0, 2.0]),
+            psi, convention='lytaev_v2', ranges=np.array([1.0, 2.0]),
             range_axis=1,
         )
 
@@ -127,7 +129,7 @@ def test_ramsurf_without_k0_raises():
     psi = np.zeros((2, 2), dtype=complex)
     with pytest.raises(ConfigurationError, match="requires k0"):
         psi_to_travelling_wave(
-            psi, convention=RAMSURF, ranges_m=np.array([1.0, 2.0]),
+            psi, convention=RAMSURF, ranges=np.array([1.0, 2.0]),
             range_axis=1,
         )
 
@@ -140,11 +142,11 @@ def test_apply_radial_true_divides_by_sqrt_r():
     ranges = np.linspace(100.0, 1000.0, 4)
 
     with_radial = psi_to_travelling_wave(
-        psi, convention=MPIRAMS, ranges_m=ranges, range_axis=1,
+        psi, convention=MPIRAMS, ranges=ranges, range_axis=1,
         apply_radial=True,
     )
     without_radial = psi_to_travelling_wave(
-        psi, convention=MPIRAMS, ranges_m=ranges, range_axis=1,
+        psi, convention=MPIRAMS, ranges=ranges, range_axis=1,
         apply_radial=False,
     )
 

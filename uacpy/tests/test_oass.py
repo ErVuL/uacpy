@@ -11,6 +11,7 @@ catch a deck OASES accepts and answers wrongly.
 """
 
 import inspect
+import pathlib
 import warnings
 
 import numpy as np
@@ -18,15 +19,16 @@ import pytest
 
 import uacpy
 from uacpy.core import BoundaryProperties, Environment, Receiver, Source
-from uacpy.core.exceptions import ConfigurationError
+from uacpy.core.exceptions import ConfigurationError, ValidityWarning
 from uacpy.io.oases_writer import write_oass_input
 from uacpy.tests.conftest import make_pekeris
+from uacpy.tests.conftest import recorded_warnings
 
 
 def _env(c_water=1500.0, roughness=0.5):
     return make_pekeris(
         ssp=uacpy.SoundSpeedProfile(depths=[0.0, 100.0],
-                                    data=[c_water, c_water]),
+                                    sound_speed=[c_water, c_water]),
         roughness=roughness)
 
 
@@ -111,8 +113,9 @@ class TestInterfaceIndexMapsToTheRightRecord:
         assert len(rec) == 9 and float(rec[6]) < 0.0
 
     def test_an_out_of_range_interface_is_refused(self, tmp_path):
-        with pytest.raises(ConfigurationError, match='no interface'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, interface=5)
+        assert excinfo.value.code == 'interface.not_in_deck'
 
     def test_no_record_carries_a_positive_rg_at_the_named_interface(self, tmp_path):
         # The property that matters, stated directly: whatever INTFC names
@@ -132,7 +135,7 @@ class TestBlockVIIIIsWrittenForEveryReverbOption:
     deck that omits Block VIII for a covariance run has its *next* record
     consumed as ``RMIN RMAX NR``, shifting everything after it."""
 
-    @pytest.mark.parametrize('option', ['r', 'a', 'C', 'D', 'R'])
+    @pytest.mark.parametrize('option', ['r', 'a', 'D', 'R'])
     def test_present_for_every_reverb_letter(self, tmp_path, option):
         lines = _write(tmp_path, options=option)
         # The range record is the one after NW IC1 IC2.
@@ -148,15 +151,17 @@ class TestBlockVIIIIsWrittenForEveryReverbOption:
         assert len(_write(tmp_path, options='I', phase_speed=1500.0)) == 16
 
 
-class TestBlockIXIsWrittenOnlyUnderC:
+class TestBlockIXIsNeverWritten:
     """Block IX (``DR NDR``, oass.tex:97-101) is read only under option 'C'
-    (unoass21.f:265): present on any other deck it would be consumed by
-    whatever READ follows, absent on a 'C' deck the binary reads past the
-    file's end. The writer pins DR = 1.0 m, NDR = 1 — the local horizontal
-    correlation array is not exposed through uacpy."""
+    (unoass21.f:264-265), whose contour goes to units 28/29
+    (unoass21.f:277-278): no uacpy reader takes it and no knob sets DR / NDR,
+    so the writer refuses 'C'. Present on any other deck the record would be
+    consumed by whatever READ follows."""
 
-    def test_a_contour_deck_ends_with_dr_ndr(self, tmp_path):
-        assert _write(tmp_path, options='C')[-1].split() == ['1.0', '1']
+    def test_a_contour_deck_is_refused(self, tmp_path):
+        with pytest.raises(UnsupportedFeatureError) as excinfo:
+            _write(tmp_path, options='C')
+        assert excinfo.value.code == 'options.contours'
 
     @pytest.mark.parametrize('option', ['r', 'a', 'D', 'R'])
     def test_every_other_reverb_deck_ends_with_the_range_block(
@@ -167,10 +172,11 @@ class TestBlockIXIsWrittenOnlyUnderC:
 
 class TestGuards:
     def test_two_products_refused(self, tmp_path):
-        # oassun26.f:683-688 vs :897-902 — 'a' with 'r' returns a silently
+        # oassun26.f:683-688 vs :899-904 — 'a' with 'r' returns a silently
         # ZERO covariance, which no downstream check would catch.
-        with pytest.raises(ConfigurationError, match='more than one'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, options='r a')
+        assert excinfo.value.code == 'options.several_products'
 
     @pytest.mark.parametrize('letter', ['N', 'J'])
     def test_oast_option_habits_refused(self, tmp_path, letter):
@@ -178,46 +184,65 @@ class TestGuards:
         # IOUT(1)=1 / NOUT=1 (:694-696) and the parameter comes from the
         # receiver ITYP column. The manual's own example (oass.tex:305) is
         # wrong about this.
-        with pytest.raises(ConfigurationError, match='not OASS option'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, options=f'r {letter}')
+        assert excinfo.value.code == 'options.unknown_letter'
 
     def test_option_k_refused_with_its_own_reason(self, tmp_path):
         # 'k' IS a real GETOPT letter (:664), so it must not fall through to
         # the generic unknown-letter message: it is refused because PLPOWER
         # is never initialised in GETOPT (:577-590).
-        with pytest.raises(ConfigurationError, match='PLPOWER'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, options='r k')
+        assert excinfo.value.code == 'options.uninitialised_letter'
 
     def test_single_range_refused(self, tmp_path):
         # RSTEP=(RMAX-RMIN)/(LF-1) with LF=NR (unoass21.f:269).
-        with pytest.raises(ConfigurationError, match='n_ranges must be >= 2'):
+        with pytest.raises(ConfigurationError,
+                           match='n_ranges must be >= 2') as excinfo:
             _write(tmp_path, n_ranges=1)
+        assert excinfo.value.code == 'receiver.too_few_ranges'
 
     def test_mixed_receiver_types_refused(self, tmp_path):
         # unoass21.f:165-169 STOPs with no output; refuse before writing.
-        with pytest.raises(ConfigurationError, match='one type'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, receiver_types=[1, 1, 4, 1, 1])
+        assert excinfo.value.code == 'receiver_types.mixed'
 
-    def test_non_integrable_spectral_exponent_refused(self, tmp_path):
-        with pytest.raises(ConfigurationError, match='1.5'):
-            _write(tmp_path, spectral_exponent=1.5)
+    @pytest.mark.parametrize('exponent', [1.5, float('inf')])
+    def test_non_integrable_spectral_exponent_refused(self, tmp_path,
+                                                      exponent):
+        with pytest.raises(ConfigurationError, match='1.5') as excinfo:
+            _write(tmp_path, spectral_exponent=exponent)
+        assert excinfo.value.code == 'spectral_exponent.not_integrable'
 
     def test_interface_must_be_at_least_two(self, tmp_path):
-        with pytest.raises(ConfigurationError, match='interface must be'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, interface=1)
+        assert excinfo.value.code == 'interface.out_of_range'
+
+    @pytest.mark.parametrize('length', [0.0, float('nan'), float('inf')])
+    def test_a_correlation_length_that_is_no_length_is_refused(
+            self, tmp_path, length):
+        # OASSP's twin forms r_l = |CLEN(INTFCE)| for PV
+        # (unoassp30.f:606-614): zero is degenerate, nan/inf no length.
+        with pytest.raises(ConfigurationError) as excinfo:
+            _write(tmp_path, correlation_length=length)
+        assert excinfo.value.code == 'correlation_length.not_positive'
 
     def test_a_kernel_deck_needs_a_positive_phase_speed(self, tmp_path):
         # unoass21.f:342-344 takes the `IF (.not.REVERB)` branch and forms
         # ETA=DSQ/CPHASE; gfortran does not trap the division, so CALSIN runs
         # on Inf rather than failing.
-        with pytest.raises(ConfigurationError, match='divides by zero'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, options='I', phase_speed=0.0)
+        assert excinfo.value.code == 'phase_speed.not_positive'
 
 
 class TestWavenumberRecordIsExplicit:
     """Under REVERB the binary recomputes ``NWVNO`` from the ``.rhs`` file's
     own ``DLWVNO`` and forces ``ICUT1=1, ICUT2=NWVNO``
-    (``unoass21.f:211-215``), so this record is inert *there*. It is written
+    (``unoass21.f:209-215``), so this record is inert *there*. It is written
     explicitly anyway: on a plots-only deck the branch is skipped and the
     siblings' ``-1`` auto sentinel would survive as a negative count."""
 
@@ -228,6 +253,16 @@ class TestWavenumberRecordIsExplicit:
                   if len(ln.split()) == 3 and ln.split()[1] == '1'][0]
             assert all(int(t) > 0 for t in nw.split()), \
                 f'-1 would be a negative wavenumber count for options={options!r}'
+
+    def test_an_unset_count_is_the_manuals_worked_deck(self, tmp_path):
+        # None writes OASS_N_WAVENUMBERS, oass.tex:425's "2048 1 2048"; a
+        # set count is written as given.
+        def nw(lines):
+            return [ln for ln in lines
+                    if len(ln.split()) == 3 and ln.split()[1] == '1'][0]
+        assert nw(_write(tmp_path)).split() == ['2048', '1', '2048']
+        assert nw(_write(tmp_path, n_wavenumbers=512)).split() == [
+            '512', '1', '512']
 
     def test_c_low_is_honoured_because_it_is_the_live_knob(self, tmp_path):
         # CMIN/CMAX form WK0/WKMAX at :190-191 and survive the REVERB
@@ -249,12 +284,11 @@ class TestWavenumberRecordIsExplicit:
 from uacpy.core.exceptions import UnsupportedFeatureError    # noqa: E402
 from uacpy.io.oases_reader import read_oases_rhs_header      # noqa: E402
 from uacpy.models import OASS, OAST, OASN, OASP, OASES       # noqa: E402
-from uacpy.models.base import RunMode                        # noqa: E402
-from uacpy.core.results import (                             # noqa: E402
-    Covariance, Field, _DOCUMENTED_METADATA, _UNIVERSAL_METADATA,
+from uacpy.core.run_settings import RunMode                        # noqa: E402
+from uacpy.core.results import Covariance, Field          # noqa: E402
+from uacpy.core.results._base import (                       # noqa: E402
+    _DOCUMENTED_METADATA, _UNIVERSAL_METADATA,
 )
-
-pytestmark_oases = pytest.mark.requires_oases
 
 #: 100 Hz keeps the wavenumber axis short: the chain runs in ~0.1 s where the
 #: 250 Hz deck of the spec's worked example takes ~10 s.
@@ -263,10 +297,32 @@ _CLASS_RCV = uacpy.Receiver(depths=[30.0, 70.0],
                             ranges=np.linspace(200.0, 2000.0, 8))
 
 
+def _rhs_header(n_time_samples, freq_min):
+    """A mean-field header with the two fields the OASS guard reads."""
+    from uacpy.io import OasesRhsHeader
+    return OasesRhsHeader(
+        n_time_samples=n_time_samples, freq_min=freq_min, freq_max=freq_min,
+        time_step=1.0, frequency=freq_min, source_layer=1, n_wavenumbers=1,
+        interface=1)
+
+
 def _oass(**kw):
     kw.setdefault('correlation_length', 10.0)
     kw.setdefault('rms_roughness', 0.5)
     return OASS(**kw)
+
+
+def _options(model, run_mode):
+    """The option line ``model``'s knobs give for ``run_mode``."""
+    from uacpy.models.oases.oass import _oass_options
+    return _oass_options(model.options, run_mode, model.roughness_spectrum,
+                         model.multiple_scattering)
+
+
+def _interface(model, env):
+    """The scattering interface ``model`` resolves on ``env``."""
+    from uacpy.models.oases.oass import _oass_interface
+    return _oass_interface(env, model.interface)
 
 
 def _layered_env(halfspace_roughness=0.3):
@@ -275,7 +331,7 @@ def _layered_env(halfspace_roughness=0.3):
     return uacpy.Environment(
         bathymetry=100.0,
         ssp=uacpy.SoundSpeedProfile(depths=[0.0, 100.0],
-                                    data=[1500.0, 1500.0]),
+                                    sound_speed=[1500.0, 1500.0]),
         bottom=uacpy.Bottom(columns=[uacpy.SeabedColumn(
             layers=[uacpy.SedimentLayer(
                 thickness=10.0, sound_speed=1600.0, density=1.6,
@@ -334,25 +390,26 @@ class TestConstructor:
         with pytest.raises(ConfigurationError, match='correlation_length'):
             OASS()
 
-    def test_integration_offset_is_refused_not_ignored(self):
+    @pytest.mark.parametrize('name', ['integration_offset', 'n_wavenumbers'])
+    def test_the_mean_fields_integration_knobs_are_not_oass_knobs(self, name):
         # ICNTIN is initialised to 0 (unoass21.f:596) and GETOPT never sets
-        # it, so Block III's COFF is unreachable.
-        with pytest.raises(ConfigurationError, match=r'unoass21\.f:596'):
-            _oass(integration_offset=0.5)
-
-    def test_nw_samples_is_refused_not_ignored(self):
-        # Under every option OASS supports, NWVNO comes from the .rhs
-        # (unoass21.f:209-215) — measured: a deck asking 2048 ran 2778.
-        with pytest.raises(ConfigurationError, match=r'209-215'):
-            _oass(nw_samples=2048)
+        # it, so Block III's COFF is unreachable; under every option OASS
+        # supports, NWVNO comes from the .rhs (unoass21.f:209-215). Both are
+        # the mean-field model's knobs.
+        with pytest.raises(TypeError, match=name):
+            _oass(**{name: 1})
 
     def test_raw_options_and_typed_flags_are_exclusive(self):
         with pytest.raises(ConfigurationError, match='replaces the whole'):
-            _oass(options='r', plane_geometry=True)
+            _oass(options='r', multiple_scattering=True)
+
+    def test_the_bare_spectrum_keyword_is_not_accepted(self):
+        with pytest.raises(TypeError, match='spectrum'):
+            _oass(spectrum='gaussian')
 
     def test_unknown_spectrum_is_refused(self):
         with pytest.raises(ConfigurationError, match='spectrum'):
-            _oass(spectrum='von-karman')
+            _oass(roughness_spectrum='von-karman')
 
     def test_mean_field_must_be_a_producer(self):
         # oass.tex:18-23 names OAST and OASR; an OASP .rhs is broadband and
@@ -363,12 +420,11 @@ class TestConstructor:
             _oass(mean_field=OASN())
 
     def test_copy_round_trips_every_argument(self):
-        model = _oass(spectral_exponent=2.5, plane_geometry=True,
+        model = _oass(spectral_exponent=2.5, multiple_scattering=True,
                       interface=3, c_low=1300.0)
         clone = model.copy(rms_roughness=0.9)
-        for name in ('correlation_length', 'spectral_exponent', 'spectrum',
-                     'interface', 'multiple_scattering', 'plane_geometry',
-                     'c_low', 'c_high'):
+        for name in ('correlation_length', 'spectral_exponent', 'roughness_spectrum',
+                     'interface', 'multiple_scattering', 'c_low', 'c_high'):
             assert getattr(clone, name) == getattr(model, name), name
         assert clone.rms_roughness == 0.9
         # ``executable`` is kept as passed (None) so copy() re-resolves.
@@ -379,28 +435,99 @@ class TestConstructor:
 class TestOptionLine:
     def test_product_letter_follows_the_run_mode(self):
         model = _oass()
-        assert model._resolve_options(RunMode.REVERBERATION) == 'r'
-        assert model._resolve_options(RunMode.COVARIANCE) == 'a'
+        assert _options(model, RunMode.REVERBERATION) == 'r'
+        assert _options(model, RunMode.COVARIANCE) == 'a'
 
     def test_typed_flags_map_to_their_letters(self):
-        model = _oass(spectrum='goff-jordan', multiple_scattering=True,
-                      plane_geometry=True)
-        assert model._resolve_options(RunMode.REVERBERATION).split() == \
-            ['r', 'g', 'p', 'P']
+        model = _oass(roughness_spectrum='goff-jordan', multiple_scattering=True)
+        assert _options(model, RunMode.REVERBERATION).split() == \
+            ['r', 'g', 'p']
+
+    def test_a_line_source_runs_both_decks_in_plane_geometry(self):
+        # The Source decides the geometry of the chain: 'P' (ICDR=1,
+        # unoass21.f:654-656) on the OASS deck and on the mean-field OAST.
+        line = uacpy.Source(depths=50.0, frequencies=100.0,
+                            source_type='line')
+        assert set(OASS.spec.source_types) == {'point', 'line'}
+        engine = _oass().run_settings(_env(), line, _CLASS_RCV).engine
+        assert engine.options.split() == ['r', 'P']
+        assert engine.mean_field.source_type == 'line'
+        assert 'P' in engine.mean_field.engine.options.split()
+        point = _oass().run_settings(_env(), _CLASS_SRC, _CLASS_RCV).engine
+        assert 'P' not in point.options.split()
+        assert 'P' not in point.mean_field.engine.options.split()
+
+    def test_the_mean_field_deck_the_binary_reads_carries_the_geometry(
+            self, tmp_path):
+        # Measured on a 100 m guide over a rough 1700 m/s seabed at 100 Hz:
+        # OASS in plane geometry over a cylindrical OAST mean field read
+        # 11.76 dB less reverberation loss than the chain with 'P' on both
+        # decks, which this run reproduces bit for bit.
+        line = uacpy.Source(depths=50.0, frequencies=100.0,
+                            source_type='line')
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            _oass(work_dir=tmp_path / 'wd', cleanup=False).run(
+                _env(), line, _CLASS_RCV)
+        for deck in ('oast_run.dat', 'oass_run.dat'):
+            option_line = (tmp_path / 'wd' / deck).read_text().splitlines()[1]
+            assert 'P' in option_line.split(), (deck, option_line)
+
+    def test_the_roughness_notice_is_a_setting_the_preview_shows(self):
+        """The small-roughness bound at the run's frequency is decided in
+        stage 3: recorded in ``run_settings().engine.notices``, announced by
+        ``run_settings``, not by ``validate_inputs``."""
+        model = _oass(rms_roughness=3.0)
+        with recorded_warnings() as caught:
+            model.validate_inputs(_env(), _CLASS_SRC, _CLASS_RCV)
+        assert not [w for w in caught if 'Rayleigh' in str(w.message)]
+        with recorded_warnings() as caught:
+            settings = model.run_settings(_env(), _CLASS_SRC, _CLASS_RCV)
+        said = [str(w.message) for w in caught
+                if 'Rayleigh' in str(w.message)]
+        assert len(said) == 1 and said[0] in [n.message for n in settings.engine.notices]
+
+    @pytest.mark.parametrize('run_mode',
+                             [RunMode.REVERBERATION, RunMode.COVARIANCE])
+    def test_one_receiver_range_is_refused_before_the_mean_field_runs(
+            self, run_mode, monkeypatch):
+        """Block VIII's RSTEP divides by NR - 1 (unoass21.f:269); the deck
+        writer refused NR = 1 only after the OAST mean field had run. It is
+        decided from the Receiver, so every entry point refuses it and no
+        binary is launched."""
+        model = _oass()
+        launched = []
+        monkeypatch.setattr(model, '_run_subprocess',
+                            lambda *a, **k: launched.append(a))
+        rcv = uacpy.Receiver(depths=[30.0, 70.0], ranges=[1000.0])
+        for call in ('validate_inputs', 'run_settings', 'run'):
+            with pytest.raises(ConfigurationError) as excinfo:
+                getattr(model, call)(_env(), _CLASS_SRC, rcv,
+                                     run_mode=run_mode)
+            assert excinfo.value.code == 'receiver.too_few_ranges'
+        assert launched == []
+
+    def test_a_raw_P_on_a_point_source_is_refused(self):
+        model = _oass(options='r P')
+        for call in ('validate_inputs', 'run_settings', 'run'):
+            with pytest.raises(ConfigurationError,
+                               match=r"OASS\(options='r P'\) carries 'P'"):
+                getattr(model, call)(_env(), _CLASS_SRC, _CLASS_RCV)
 
     @pytest.mark.parametrize('run_mode',
                              [RunMode.REVERBERATION, RunMode.COVARIANCE])
     def test_derived_line_asks_for_exactly_one_product(self, run_mode):
-        # G7, at the source: 'a' sharing a deck with 'r'/'C'/'D' returns a
+        # At the source: 'a' sharing a deck with 'r'/'C'/'D' returns a
         # SILENTLY zero covariance (oassun26.f:683-688 zeroes ROUGH2 before
-        # :897-902 reads it). One product per run, chosen by run_mode.
-        chars = set(_oass()._resolve_options(run_mode))
+        # :899-904 reads it). One product per run, chosen by run_mode.
+        chars = set(_options(_oass(), run_mode))
         assert len(chars & set('arCD')) == 1
 
     @pytest.mark.parametrize('letters', ['r C', 'r D'])
     def test_contour_options_are_refused(self, letters):
-        with pytest.raises(UnsupportedFeatureError, match='CONDRW|contour'):
+        with pytest.raises(UnsupportedFeatureError) as excinfo:
             _oass(options=letters).run(_env(), _CLASS_SRC, _CLASS_RCV)
+        assert excinfo.value.code == 'options.contours'
 
     @pytest.mark.parametrize('letters', ['r I', 'r S', 'r c'])
     def test_kernel_options_are_refused(self, letters):
@@ -412,51 +539,50 @@ class TestOptionLine:
     def test_svp_plot_option_is_refused(self):
         # 'Z' makes the binary read two more records (unoass21.f:319-320)
         # that write_oass_input does not emit.
-        with pytest.raises(UnsupportedFeatureError, match="'Z'"):
+        with pytest.raises(UnsupportedFeatureError, match="'Z'") as excinfo:
             _oass(options='r Z').run(_env(), _CLASS_SRC, _CLASS_RCV)
+        assert excinfo.value.code == 'options.unwritten_block'
 
     def test_raw_line_must_carry_the_run_modes_product(self):
         with pytest.raises(ConfigurationError, match='product letter'):
             _oass(options='a').run(_env(), _CLASS_SRC, _CLASS_RCV,
                                    run_mode=RunMode.REVERBERATION)
 
-    def test_for_mode_routes_reverberation_here(self):
-        assert OASES.for_mode(RunMode.REVERBERATION,
-                              correlation_length=10.0).__class__ is OASS
-        assert OASES.for_mode(RunMode.COVARIANCE, reverberation=True,
-                              correlation_length=10.0).__class__ is OASS
-        assert OASES.for_mode(RunMode.COVARIANCE).__class__ is OASN
-
 
 @pytest.mark.requires_oases
 class TestGuardsThatFireBeforeAnyBinaryRuns:
-    """G1, G3 and the interface mapping are checked against the carriers, so
+    """A multi-frequency Source, a smooth interface and the interface mapping
+    are checked against the carriers, so
     they cost nothing and never leave a half-written work dir behind."""
 
     def test_multi_frequency_source_is_refused(self):
-        # G1 — OASS pins nfreq=1 (unoass21.f:123) and reads the second
+        # OASS pins nfreq=1 (unoass21.f:123) and reads the second
         # frequency's 5-word header as a 19-word boundary-operator record.
         src = uacpy.Source(depths=50.0, frequencies=[100.0, 200.0])
         with pytest.raises(ConfigurationError, match='single-frequency'):
             _oass().run(_env(), src, _CLASS_RCV)
 
     def test_smooth_interface_is_refused(self):
-        # G3 — SCTRHS skips any interface with ROUGH2 < 1e-10
+        # SCTRHS skips any interface with ROUGH2 < 1e-10
         # (oaseun31.f:2310, :379), so the mean field writes an empty .rhs and
         # OASS has no wavenumber step at all.
-        with pytest.raises(ConfigurationError, match=r'oaseun31\.f:2310'):
+        with pytest.raises(ConfigurationError, match=r'oaseun31\.f:2310') as err:
             _oass().run(_env(roughness=0.0), _CLASS_SRC, _CLASS_RCV)
+        assert err.value.code == 'interface.smooth'
+        # Named in words, with the deck index the user never chose second.
+        assert 'the seafloor (deck layer 3)' in str(err.value)
 
     def test_smooth_interface_is_judged_on_the_environment_not_the_override(self):
         # rms_roughness overrides the OASS deck only; the mean-field deck
         # always carries the environment's value (oass.tex:184-186).
-        with pytest.raises(ConfigurationError, match='mean-field'):
+        with pytest.raises(ConfigurationError, match='mean-field') as excinfo:
             _oass(rms_roughness=0.5).run(_env(roughness=0.0), _CLASS_SRC,
                                          _CLASS_RCV)
+        assert excinfo.value.code == 'interface.smooth'
 
     def test_interface_defaults_to_the_seafloor(self):
         # Deck layers: 1 upper halfspace, 2 water, 3 bottom halfspace.
-        assert _oass()._resolve_interface(_env()) == 3
+        assert _interface(_oass(), _env()) == 3
 
     def test_interface_default_tracks_the_water_layer_count(self):
         # A gradient profile emits one record per SSP row, so the seafloor
@@ -464,12 +590,12 @@ class TestGuardsThatFireBeforeAnyBinaryRuns:
         env = uacpy.Environment(
             bathymetry=100.0,
             ssp=uacpy.SoundSpeedProfile(depths=[0.0, 50.0, 100.0],
-                                        data=[1500.0, 1490.0, 1495.0]),
+                                        sound_speed=[1500.0, 1490.0, 1495.0]),
             bottom=uacpy.Bottom.from_halfspace(uacpy.BoundaryProperties(
                 sound_speed=1700.0, density=1.8, attenuation=0.5,
                 roughness=0.5)),
         )
-        assert _oass()._resolve_interface(env) == 5
+        assert _interface(_oass(), env) == 5
 
     @pytest.mark.parametrize('env_factory,expected', [
         (lambda: _env(), 3),
@@ -485,7 +611,7 @@ class TestGuardsThatFireBeforeAnyBinaryRuns:
             env = uacpy.Environment(
                 bathymetry=100.0,
                 ssp=uacpy.SoundSpeedProfile(depths=[0.0, 50.0, 100.0],
-                                            data=[1500.0, 1490.0, 1495.0]),
+                                            sound_speed=[1500.0, 1490.0, 1495.0]),
                 bottom=uacpy.Bottom.from_halfspace(uacpy.BoundaryProperties(
                     sound_speed=1700.0, density=1.8, attenuation=0.5,
                     roughness=0.5)),
@@ -493,7 +619,7 @@ class TestGuardsThatFireBeforeAnyBinaryRuns:
         else:
             env = env_factory()
         model = _oass()
-        interface = model._resolve_interface(env)
+        interface = _interface(model, env)
         assert interface == expected
         path = tmp_path / 'oass_run.dat'
         write_oass_input(path, env, _CLASS_SRC, _CLASS_RCV, 'r',
@@ -505,9 +631,9 @@ class TestGuardsThatFireBeforeAnyBinaryRuns:
         assert float(record[6]) < 0.0
 
     def test_out_of_range_interface_is_refused(self):
-        with pytest.raises(ConfigurationError,
-                           match='not a scattering interface'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _oass(interface=7).run(_env(), _CLASS_SRC, _CLASS_RCV)
+        assert excinfo.value.code == 'interface.not_in_deck'
 
     @pytest.mark.parametrize('interface,record_index', [(3, 6), (4, 7)])
     def test_a_layered_column_can_scatter_off_either_interface(
@@ -516,7 +642,7 @@ class TestGuardsThatFireBeforeAnyBinaryRuns:
         # INTFC has a real choice: 3 is the seafloor, 4 the base of the
         # sediment. Only the named one may carry the spectrum.
         env = _layered_env()
-        assert _oass()._resolve_interface(env) == 3      # default: seafloor
+        assert _interface(_oass(), env) == 3      # default: seafloor
         path = tmp_path / 'oass_run.dat'
         write_oass_input(path, env, _CLASS_SRC, _CLASS_RCV, 'r',
                          interface=interface, correlation_length=10.0,
@@ -532,15 +658,103 @@ class TestGuardsThatFireBeforeAnyBinaryRuns:
         # A rough seafloor over a smooth sediment base: interface 4 has no
         # boundary operators in the .rhs even though interface 3 does.
         env = _layered_env(halfspace_roughness=0.0)
-        assert _oass()._resolve_interface(env) == 3
-        with pytest.raises(ConfigurationError, match='is smooth'):
+        assert _interface(_oass(), env) == 3
+        with pytest.raises(ConfigurationError, match='is smooth') as err:
             _oass(interface=4).run(env, _CLASS_SRC, _CLASS_RCV)
+        assert 'the top of seabed layer 2 (deck layer 4)' in str(err.value)
 
     def test_mean_field_without_option_s_is_refused(self, tmp_path):
         # SCTOUT gates the whole boundary-operator dump (oaseun31.f:1899-1900).
         model = _oass(mean_field=OAST(options='N J T'), work_dir=tmp_path)
         with pytest.raises(ConfigurationError, match="must contain 's'"):
             model.run(_env(), _CLASS_SRC, _CLASS_RCV)
+
+
+class TestTheReverberationCitationNamesTheRoutineOnOptionRsPath:
+    """``_reverberation_field`` explains the reverberation quantity by citing
+    the OASES lines that convert it to dB. Two routines in ``oassun26.f``
+    carry a byte-identical "CONVERT TO dB" block — ``REVRAN`` at :633-638 and
+    ``REVINT`` at :853-858 — so a content check alone cannot tell them apart,
+    and an address that names the wrong one reads as correct. Only the DATA
+    PATH separates them, and that is what this pins.
+
+    ``REVINT`` writes ``CFFs``, which ``unoass21.f:38`` equivalences to the
+    ``XS`` that ``PLTLOS`` plots into the ``.plt`` this model reads.
+    ``REVRAN`` writes ``CFF(1,1)`` (equivalenced to ``X``) and is reached only
+    from the ``CCONTU`` contour branch, which option ``'r'`` does not enable.
+    """
+
+    @staticmethod
+    def _src(name):
+        from pathlib import Path
+        path = (Path(__file__).resolve().parent.parent / 'third_party' /
+                'oases' / 'src' / name)
+        return path.read_text().splitlines()
+
+    @staticmethod
+    def _docstring():
+        from uacpy.models.oases import OASS
+        return inspect.getdoc(OASS._reverberation_field)
+
+    @pytest.mark.requires_oases
+    def test_the_cited_block_converts_to_dB(self):
+        cited = '\n'.join(self._src('oassun26.f')[853 - 1:858])
+        assert 'CONVERT TO dB' in cited
+        assert 'CVMAGS' in cited          # magnitude squared
+        assert 'VCLIP' in cited           # floored before the log
+        assert 'VALG10' in cited          # log10
+        assert '-5E0' in cited            # times -5 on an already-squared term
+
+    @pytest.mark.requires_oases
+    def test_the_cited_block_writes_the_array_pltlos_plots(self):
+        # The discriminating half. REVRAN's block passes every assertion
+        # above and still cannot be the source of these curves, because it
+        # writes CFF(1,1) rather than CFFs.
+        cited = '\n'.join(self._src('oassun26.f')[853 - 1:858])
+        other = '\n'.join(self._src('oassun26.f')[633 - 1:638])
+        assert 'CFFs(1)' in cited and 'CFFs(1)' not in other
+        assert 'CFF(1,1),1,-5E0' in other
+        driver = '\n'.join(self._src('unoass21.f'))
+        assert '(XS(1),CFFS(1))' in driver      # so CFFs IS the plotted XS
+        assert '(X(1,1),CFF(1,1))' in driver    # while CFF(1,1) is X
+
+    @pytest.mark.requires_oases
+    def test_the_cited_lines_sit_inside_revint_not_revran(self):
+        lines = self._src('oassun26.f')
+        starts = {}
+        for i, ln in enumerate(lines, 1):
+            up = ln.strip().upper()
+            for name in ('REVRAN', 'REVINT', 'REVCOV'):
+                if up.startswith(f'SUBROUTINE {name}('):
+                    starts[name] = i
+        assert set(starts) == {'REVRAN', 'REVINT', 'REVCOV'}
+        assert starts['REVRAN'] < 638 < starts['REVINT']
+        assert starts['REVINT'] < 853 and 858 < starts['REVCOV']
+
+    @pytest.mark.requires_oases
+    def test_option_r_reaches_revint_and_not_the_contour_branch(self):
+        driver = self._src('unoass21.f')
+        # option 'r' sets PLTL (and REVERB); it never sets CCONTU.
+        i = next(k for k, ln in enumerate(driver)
+                 if "OPT(I).EQ.'r'" in ln)
+        branch = '\n'.join(driver[i:i + 8])
+        assert 'PLTL=.TRUE.' in branch.replace(' ', '')
+        assert 'CCONTU' not in branch
+        # and the PLTL branch is the one that calls REVINT then PLTLOS.
+        j = next(k for k, ln in enumerate(driver) if 'CALL REVINT(' in ln)
+        assert any('PLTL' in ln for ln in driver[j - 5:j])
+        assert any('CALL PLTLOS(' in ln for ln in driver[j:j + 30])
+        # REVRAN sits under CCONTU instead.
+        k = next(n for n, ln in enumerate(driver) if 'CALL REVRAN(' in ln)
+        assert any('CCONTU' in ln for ln in driver[k - 5:k])
+
+    def test_the_docstring_carries_the_corrected_address(self):
+        doc = self._docstring()
+        assert 'oassun26.f:853-858' in doc
+        assert '876-880' not in doc
+        # It must also say why the other block is not this one, or the next
+        # reader re-derives the same wrong answer from a content match.
+        assert 'REVRAN' in doc and '633-638' in doc
 
 
 @pytest.mark.requires_oases
@@ -551,8 +765,12 @@ class TestTwoBinaryRoundTrip:
         result = _oass(work_dir=tmp_path, cleanup=False).run(
             _env(), _CLASS_SRC, _CLASS_RCV)
         assert isinstance(result, Field)
-        # -10*log10 E[|p_scat|^2] (oassun26.f:876-880) is a reverberation
-        # level, not transmission loss, so it must not read as pressure/dB.
+        # -10*log10 E[|p_scat|^2] — REVINT's "CONVERT TO dB" block
+        # (oassun26.f:853-858), reached because option 'r' sets PLTL
+        # (unoass21.f:607-609) — is a reverberation LOSS: the leading minus
+        # from VSMUL(-5E0) at :858 means a larger value is a weaker scattered
+        # field. Same direction as transmission loss, different quantity, so
+        # it must not read as pressure/dB.
         assert result.kind == 'reverberation' and result.unit == 'dB'
         assert result.shape == (len(_CLASS_RCV.depths),
                                 len(_CLASS_RCV.ranges))
@@ -566,6 +784,64 @@ class TestTwoBinaryRoundTrip:
         # work_dir survives, so the curve file is reachable (DOCUMENTATION §8).
         assert result.metadata['plt_file'] == str(tmp_path / 'oass_run.plt')
 
+    def test_field_max_is_the_smallest_stored_loss_not_the_largest(
+            self, tmp_path):
+        """``Field.max()`` slices the LOUDEST cell, and on a reverberation
+        grid that is the SMALLEST stored number — driven through the real
+        oast2 → oass2 chain rather than a hand-written array.
+
+        This is the end-to-end half of the loss convention, and it is what
+        the two existing direction tests do not cover:
+
+        * ``test_multiple_scattering_lowers_the_reverberation_level``
+          compares two real runs against each other (``oass.tex:163-166``), so
+          it pins a RELATIVE bound between two kernels. A reader that negated
+          every value would flip both runs together and keep the inequality.
+        * ``test_reverberation_field`` above checks the near/far endpoints of
+          one real run, but nothing downstream of the Field.
+        * ``test_field.py`` pins ``Field.max()``, ``.dB`` and the axis
+          label on Fields built from hand-written arrays, so it pins the
+          CONSUMERS against a direction the test itself supplies.
+
+        Nothing joined the two, so a reader that negated the payload would
+        leave every consumer pin green. The direction is not uacpy's choice:
+        ``REVINT``'s "CONVERT TO dB" block applies ``CVMAGS`` (square),
+        ``VCLIP``, ``VALG10`` and then ``VSMUL(…, -5E0, …)``
+        (``oassun26.f:855-858``), and that leading minus is what makes the
+        stored quantity a loss.
+
+        The ``max()`` assertion comes FIRST on purpose. Negating the reader
+        breaks the range direction too, so an assertion order that checked
+        growth first would never reach — and so never prove — the consumer
+        this test exists for.
+        """
+        result = _oass(work_dir=tmp_path).run(_env(), _CLASS_SRC, _CLASS_RCV)
+        data = np.asarray(result.data, dtype=float)
+        assert result.kind == 'reverberation'
+
+        peak = result.max()
+        # A loss: least loss is loudest, so max() takes the global MINIMUM
+        # branch. This is what fails if ``Field.max`` stops counting
+        # reverberation among the inverted kinds — it then returns the other
+        # end of a 15.5 dB spread (measured on this case), which the next
+        # assertion pins as a real gap rather than a degenerate one.
+        assert float(peak.data) == pytest.approx(float(data.min()))
+        assert float(data.max()) - float(data.min()) > 10.0
+        # The loudest scattering is the cell nearest the source. This is the
+        # assertion that carries the SIGN: negating the whole payload flips
+        # which value is smallest along with the values, so the comparison
+        # above survives it, and only the cell the answer lands in moves
+        # (measured: 200 m → 1742.9 m under a negated reader).
+        assert peak.pinned['range'] == pytest.approx(
+            float(result.coords['range'][0]))
+
+        # The premise that makes those the same cell: the scattered field
+        # weakens with range, so the stored LOSS grows. Every range beyond the
+        # nearest is a larger number, at both receiver depths. The growth is
+        # not monotone cell to cell (a 2.9 dB dip at 1.5 km here), so this is
+        # stated against the nearest range rather than as a strict diff.
+        assert (data[:, 1:] > data[:, :1]).all()
+
     def test_wavenumber_count_comes_from_the_rhs_not_the_deck(self, tmp_path):
         # The deck carries 2048 (write_oass_input's explicit value); the
         # binary re-derives NWVNO from the mean field's step
@@ -577,10 +853,10 @@ class TestTwoBinaryRoundTrip:
                        if len(ln.split()) == 3 and ln.split()[1] == '1'][0]
                       .split()[0])
         assert deck_nw == 2048
-        assert result.metadata['n_wavenumbers'] != deck_nw
+        assert result.metadata['n_integrated_wavenumbers'] != deck_nw
 
     def test_both_decks_integrate_from_the_same_c_low(self, tmp_path):
-        # G4's contract, read off the two decks. CMIN truncates the OASS
+        # The c_low contract, read off the two decks. CMIN truncates the OASS
         # integral over the .rhs — measured 30.15 dB for 1350 → 2000 m/s —
         # and the two writers derive their default independently, so a
         # divergence between them would move the answer with nothing said.
@@ -604,11 +880,13 @@ class TestTwoBinaryRoundTrip:
         assert deck_c_low('oass_run.dat') == pytest.approx(
             deck_c_low('oast_run.dat'))
 
-    def test_mean_field_result_is_kept_and_is_not_a_carrier(self, tmp_path):
+    def test_the_mean_field_is_kept_as_a_component_and_is_not_a_carrier(
+            self, tmp_path):
         result = _oass(work_dir=tmp_path, cleanup=False).run(
             _env(), _CLASS_SRC, _CLASS_RCV)
-        mean = result.metadata['mean_field_result']
+        mean = result.components['mean_field']
         assert isinstance(mean, Field) and mean.model == 'OAST'
+        assert 'mean_field_result' not in result.metadata
         for forbidden in ('env', 'environment', 'source', 'receiver'):
             assert not hasattr(result, forbidden)
             assert forbidden not in result.metadata
@@ -622,16 +900,17 @@ class TestTwoBinaryRoundTrip:
         assert cov.covariance.shape == (1, n, n)
         C = cov.covariance[0]
         assert np.allclose(C, C.conj().T, atol=1e-5 * np.abs(C).max())
-        # G7's pathology, pinned: 'a' on a deck that also carries 'r' comes
+        # One product per deck, pinned: 'a' on a deck that also carries 'r' comes
         # back all zeros, and nothing downstream would notice.
         assert (np.real(np.diag(C)) > 0).all()
         assert cov.metadata['n_receivers'] == n
 
     def test_asking_for_two_products_in_one_deck_is_refused(self):
-        # The other half of G7: the wrapper never emits 'r a', and a raw
+        # The other half: the wrapper never emits 'r a', and a raw
         # option line that does is refused before the deck is written.
-        with pytest.raises(ConfigurationError, match='more than one'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _oass(options='r a').run(_env(), _CLASS_SRC, _CLASS_RCV)
+        assert excinfo.value.code == 'options.several_products'
 
     def test_covariance_title_carries_no_nul_bytes(self, tmp_path):
         # PUTXSM writes TITLE from a COMMON OASS never fills (unoass21.f:34
@@ -667,6 +946,25 @@ class TestTwoBinaryRoundTrip:
         documented |= set(_UNIVERSAL_METADATA)
         assert not set(result.metadata) - documented
 
+    @pytest.mark.parametrize('run_mode', [RunMode.REVERBERATION,
+                                          RunMode.COVARIANCE])
+    def test_every_product_keeps_the_mean_field_as_a_component(
+            self, tmp_path, run_mode):
+        """The reverberation Field and the Covariance both carry the mean
+        field they were scattered from as ``components['mean_field']``, not
+        in ``metadata``."""
+        result = _oass(work_dir=tmp_path, cleanup=False).run(
+            _env(), _CLASS_SRC, _CLASS_RCV, run_mode=run_mode)
+        assert isinstance(result.components['mean_field'], Field)
+        assert 'mean_field_result' not in result.metadata
+
+    def test_the_covariance_states_its_unit(self, tmp_path):
+        """OASS's covariance is the variance of the field a source of
+        level 1 Pa scatters (oass.tex:216-218): Pa², not OASN's Pa²/Hz."""
+        result = _oass(work_dir=tmp_path, cleanup=False).run(
+            _env(), _CLASS_SRC, _CLASS_RCV, run_mode=RunMode.COVARIANCE)
+        assert result.unit == 'Pa²'
+
     def test_a_cleaned_work_dir_keeps_nothing_from_either_binary(self,
                                                                  tmp_path):
         # Both runs' scratch goes: the OASS deck and outputs, the producer's
@@ -696,51 +994,50 @@ class TestRhsContract:
     def test_header_record_is_nfreq_and_the_frequency(self, tmp_path):
         # A single-frequency OAST writes nfreq into the NX slot and its own
         # frequency into FR1 (unoast31.f:164-165), which is what OASS reads
-        # back as nx_in_file / fr1_in_file (unoass21.f:127).
+        # back as nx_in_file / fr1_in_file (unoass21.f:126).
         _oass(work_dir=tmp_path, cleanup=False).run(
             _env(), _CLASS_SRC, _CLASS_RCV)
         header = read_oases_rhs_header(tmp_path / 'oast_run.045')
-        assert header['n_time_samples'] == 1
-        assert header['freq_min'] == pytest.approx(
+        assert header.n_time_samples == 1
+        assert header.freq_min == pytest.approx(
             float(_CLASS_SRC.frequencies[0]))
-        assert header['frequency'] == pytest.approx(header['freq_min'])
+        assert header.frequency == pytest.approx(header.freq_min)
 
     def test_a_frequency_mismatch_is_refused_rather_than_substituted(
             self, tmp_path, monkeypatch):
-        # G2. unoass21.f:128-135 warns to stdout and then executes
+        # unoass21.f:128-135 warns to stdout and then executes
         # ``freq=fr1_in_file``, so a mismatch silently moves the run to the
         # .rhs's frequency while the Field would still be labelled with the
         # deck's.
-        import uacpy.models.oases as oases_module
+        # The mean-field launch is the shared chain's (_mean_field).
+        import uacpy.models.oases._mean_field as oases_module
         monkeypatch.setattr(oases_module, 'read_oases_rhs_header',
-                            lambda path: {'n_time_samples': 1,
-                                          'freq_min': 137.0})
+                            lambda path: _rhs_header(1, 137.0))
         with pytest.raises(ConfigurationError, match='137'):
             _oass(work_dir=tmp_path).run(_env(), _CLASS_SRC, _CLASS_RCV)
 
     def test_a_multi_frequency_rhs_is_refused(self, tmp_path, monkeypatch):
-        import uacpy.models.oases as oases_module
+        # The mean-field launch is the shared chain's (_mean_field).
+        import uacpy.models.oases._mean_field as oases_module
         monkeypatch.setattr(oases_module, 'read_oases_rhs_header',
-                            lambda path: {'n_time_samples': 4,
-                                          'freq_min': 100.0})
+                            lambda path: _rhs_header(4, 100.0))
         with pytest.raises(ConfigurationError, match='frequency block'):
             _oass(work_dir=tmp_path).run(_env(), _CLASS_SRC, _CLASS_RCV)
 
     def test_the_frequency_match_tolerance_is_a_tenth_of_a_percent(
             self, tmp_path, monkeypatch):
-        """G2's boundary at 100 Hz: |Δf| > 0.1 Hz refuses, |Δf| ≤ 0.1 Hz
+        """The frequency-match boundary at 100 Hz: |Δf| > 0.1 Hz refuses, |Δf| ≤ 0.1 Hz
         passes the guard (the producer's real .rhs carries the exact
         frequency, so the passing chain then completes normally)."""
-        import uacpy.models.oases as oases_module
+        # The mean-field launch is the shared chain's (_mean_field).
+        import uacpy.models.oases._mean_field as oases_module
         monkeypatch.setattr(oases_module, 'read_oases_rhs_header',
-                            lambda path: {'n_time_samples': 1,
-                                          'freq_min': 100.11})
+                            lambda path: _rhs_header(1, 100.11))
         with pytest.raises(ConfigurationError, match='100.11'):
             _oass(work_dir=tmp_path / 'outside').run(
                 _env(), _CLASS_SRC, _CLASS_RCV)
         monkeypatch.setattr(oases_module, 'read_oases_rhs_header',
-                            lambda path: {'n_time_samples': 1,
-                                          'freq_min': 100.09})
+                            lambda path: _rhs_header(1, 100.09))
         result = _oass(work_dir=tmp_path / 'inside').run(
             _env(), _CLASS_SRC, _CLASS_RCV)
         assert np.isfinite(np.asarray(result.data)).any()
@@ -749,35 +1046,55 @@ class TestRhsContract:
 @pytest.mark.requires_oases
 class TestCLowDirectionOfHarm:
     """oases.md §3: ``c_low`` defaults to the mean field's own bound (1350
-    m/s here, ``oases_wavenumber_bounds`` on the 1500 m/s water — the same
+    m/s here, ``oases_wavenumber_bounds`` over 1500 m/s water and a faster
+    fluid seabed — the same
     figure the doc's measured cases quote). Pinning it differently warns with
     the direction of harm — raising truncates the scattering integral
     (measured 30.15 dB), lowering is inert (measured 1e-4 dB: REVINT bounds
     its own buffer reads, so wavenumbers past the mean field's grid
-    contribute nothing). No binary runs — the warning fires pre-launch."""
+    contribute nothing). No binary runs — ``run_settings`` says it before
+    any launch."""
+
+    @staticmethod
+    def _settings(model):
+        return model.run_settings(_env(), _CLASS_SRC, _CLASS_RCV)
 
     def test_lower_c_low_warns_it_does_not_extend(self):
         with pytest.warns(UserWarning, match='does not extend'):
-            _oass(c_low=900.0)._warn_on_c_low_mismatch(_env())
+            self._settings(_oass(c_low=900.0))
 
     def test_higher_c_low_warns_it_truncates(self):
-        with pytest.warns(UserWarning, match='truncates'):
-            _oass(c_low=2000.0)._warn_on_c_low_mismatch(_env())
+        """2000 m/s is also above the 1500 m/s water at the source and the
+        receivers, so the propagation-floor warning comes with it."""
+        with pytest.warns(ValidityWarning, match='propagate at both'), \
+                pytest.warns(UserWarning, match='truncates'):
+            self._settings(_oass(c_low=2000.0))
 
     def test_unset_c_low_inherits_the_mean_fields_bound_silently(self):
-        import warnings as _w
-        with _w.catch_warnings(record=True) as caught:
-            _w.simplefilter('always')
-            _oass()._warn_on_c_low_mismatch(_env())
+        with recorded_warnings() as caught:
+            engine = self._settings(_oass()).engine
         assert not [w for w in caught if 'c_low' in str(w.message)]
+        assert engine.c_low == engine.mean_field.engine.c_low
+        assert engine.c_low == pytest.approx(1350.0)
 
     def test_matching_c_low_is_silent(self):
-        import warnings as _w
-        mean = _oass()._mean_field_c_low(_env())
-        with _w.catch_warnings(record=True) as caught:
-            _w.simplefilter('always')
-            _oass(c_low=mean)._warn_on_c_low_mismatch(_env())
+        mean = self._settings(_oass()).engine.mean_field.engine.c_low
+        with recorded_warnings() as caught:
+            self._settings(_oass(c_low=mean))
         assert not [w for w in caught if 'differs' in str(w.message)]
+
+    def test_the_record_carries_the_c_high_the_deck_carries(self, tmp_path):
+        """An unset ``c_high`` is resolved in stage 3 to OASES' "no upper
+        limit", the value the OASS deck's Block VII then carries."""
+        engine = self._settings(_oass()).engine
+        assert engine.c_high == 1e8
+        assert engine.c_high_origin == (
+            "1e8, OASES' no upper limit (oast.tex:487, :568)")
+        pinned = self._settings(_oass(c_high=5000.0)).engine
+        assert (pinned.c_high, pinned.c_high_origin) == (
+            5000.0, 'OASS(c_high=…)')
+        lines = _write(tmp_path, c_low=engine.c_low, c_high=engine.c_high)
+        assert f"{engine.c_low!r} {engine.c_high!r}" in lines
 
 
 @pytest.mark.requires_oases
@@ -786,7 +1103,7 @@ class TestPhysics:
 
     def test_doubling_rms_roughness_costs_exactly_10log10_4(self, tmp_path):
         # REVINT's integration constant is FF = RG2*DLWVNO*FNI5^2/(2 pi)^3
-        # (oassun26.f:698), linear in RG^2, and the mean field is unchanged —
+        # (oassun26.f:697), linear in RG^2, and the mean field is unchanged —
         # the OASS deck's roughness is independent of the producer's
         # (oass.tex:182-186). So the whole chain must move by 10*log10(4) and
         # by nothing else, at every depth and range.
@@ -799,9 +1116,12 @@ class TestPhysics:
 
     def test_c_low_above_the_mean_fields_warns_because_it_moves_the_answer(
             self, tmp_path):
-        # G4. Measured on one .rhs, option 'r', only CMIN changed: 1350 →
+        # Measured on one .rhs, option 'r', only CMIN changed: 1350 →
         # 2000 m/s moved the field 30.15 dB; 1350 → 900 moved it 1e-4 dB.
-        with pytest.warns(UserWarning, match='physically significant'):
+        # 2000 m/s is also above the 1500 m/s water at the source and the
+        # receivers, which the propagation-floor warning says.
+        with pytest.warns(ValidityWarning, match='propagate at both'), \
+                pytest.warns(UserWarning, match='physically significant'):
             _oass(c_low=2000.0, work_dir=tmp_path).run(
                 _env(), _CLASS_SRC, _CLASS_RCV)
 
@@ -828,31 +1148,42 @@ class TestPhysics:
     def test_goff_jordan_backscatters_more_than_gaussian(self, tmp_path):
         gaussian = _oass(work_dir=tmp_path / 'a').run(
             _env(), _CLASS_SRC, _CLASS_RCV)
-        goff = _oass(spectrum='goff-jordan', work_dir=tmp_path / 'b').run(
+        goff = _oass(roughness_spectrum='goff-jordan', work_dir=tmp_path / 'b').run(
             _env(), _CLASS_SRC, _CLASS_RCV)
         assert (goff.data < gaussian.data).all()
 
 
 @pytest.mark.requires_oases
 class TestReceiverRangeAxis:
-    def test_non_equispaced_ranges_warn_and_resample(self, tmp_path):
-        # G13 — Block VIII is RMIN RMAX NR and the binary rebuilds the axis
-        # as R0+(i-1)*RSTEP (unoass21.f:267-271), so an irregular request is
-        # replaced by a linspace over the same span.
+    def test_non_equispaced_ranges_are_refused_before_the_mean_field(
+            self, tmp_path):
+        """Block VIII is RMIN RMAX NR and the binary rebuilds the axis as
+        R0+(i-1)*RSTEP (unoass21.f:262-271), so OASS evaluates that
+        linspace and no other range; an irregular request is refused with
+        the np.linspace remedy, before the mean field runs, rather than
+        interpolated in dB."""
         rcv = uacpy.Receiver(depths=[30.0, 70.0],
                              ranges=np.array([200.0, 400.0, 900.0, 2000.0]))
-        with pytest.warns(UserWarning, match='not the equispaced axis'):
-            result = _oass(work_dir=tmp_path).run(_env(), _CLASS_SRC, rcv)
-        assert np.allclose(result.coords['range'], rcv.ranges)
-        assert result.metadata['interpolated'] is True
-        assert np.allclose(result.metadata['oass_native_ranges'],
-                           np.linspace(200.0, 2000.0, 4))
+        with pytest.raises(ConfigurationError,
+                           match=r"(?s)OASS: OASS evaluates the equispaced "
+                                 r"range axis.*np\.linspace") as excinfo:
+            _oass(work_dir=tmp_path).run(_env(), _CLASS_SRC, rcv)
+        assert excinfo.value.code == 'receiver.ranges_not_uniform'
+        assert not list(tmp_path.glob('*.dat'))
+        from uacpy.io.oases_writer import write_oass_input
+        with pytest.raises(
+                ConfigurationError,
+                match='write_oass_input: OASS evaluates') as excinfo:
+            write_oass_input(tmp_path / 'oass.dat', _env(), _CLASS_SRC, rcv,
+                             'R', interface=3, correlation_length=10.0,
+                             spectral_exponent=2.0)
+        assert excinfo.value.code == 'receiver.ranges_not_uniform'
 
     def test_equispaced_ranges_are_kept_verbatim(self, tmp_path, recwarn):
         result = _oass(work_dir=tmp_path).run(_env(), _CLASS_SRC, _CLASS_RCV)
-        assert not [w for w in recwarn
-                    if 'not the equispaced axis' in str(w.message)]
-        assert 'oass_native_ranges' not in result.metadata
+        assert np.allclose(result.coords['range'], _CLASS_RCV.ranges)
+        assert 'native_ranges' not in result.metadata
+        assert 'interpolated' not in result.metadata
 
 
 class TestRoughnessMustSurviveTheRecordFormat:
@@ -880,19 +1211,23 @@ class TestRoughnessMustSurviveTheRecordFormat:
             roughness = 0.5
 
         class _B:
+            is_layered = False
+            is_range_dependent = False
+
             def halfspace_at(self, range=0.0):
                 return _HS()
 
         class _E:
-            has_layered_bottom = False
             bottom = _B()
 
         return _make_roughness_tail(_E(), {1: (rg, 10.0, 2.0)})(1)
 
     @pytest.mark.parametrize('rg', [0.0, 1e-6, 1e-5, 2e-5, 4.9e-5])
     def test_a_roughness_the_format_cannot_carry_is_refused(self, rg):
-        with pytest.raises(ConfigurationError, match='-0.0000|smallest'):
+        with pytest.raises(ConfigurationError,
+                           match='-0.0000|smallest') as excinfo:
             self._tail(rg)
+        assert excinfo.value.code == 'roughness.below_resolution'
 
     @pytest.mark.parametrize('rg', [5e-5, 1e-4, 0.5])
     def test_a_representable_roughness_keeps_its_negative_flag(self, rg):
@@ -926,7 +1261,7 @@ class TestTheSeaSurfaceIsAScatteringInterface:
         data = [1500.0, 1500.0] if isovelocity else [1500.0, 1490.0]
         return uacpy.Environment(
             bathymetry=100.0,
-            ssp=uacpy.SoundSpeedProfile(depths=[0.0, 100.0], data=data),
+            ssp=uacpy.SoundSpeedProfile(depths=[0.0, 100.0], sound_speed=data),
             bottom=uacpy.Bottom.from_halfspace(uacpy.BoundaryProperties(
                 sound_speed=1700.0, density=1.8, attenuation=0.5,
                 roughness=0.5)),
@@ -962,10 +1297,11 @@ class TestTheSeaSurfaceIsAScatteringInterface:
     def test_an_interior_water_record_is_refused(self, tmp_path):
         # Only the FIRST water record carries an RG column INENVI re-reads;
         # an interior one does not, so naming it must still fail.
-        with pytest.raises(ConfigurationError, match='no interface'):
+        with pytest.raises(ConfigurationError) as excinfo:
             write_oass_input(tmp_path / 'x.dat', self._env(False), _SRC, _RCV,
                              'r', interface=3, correlation_length=10.0,
                              spectral_exponent=2.0)
+        assert excinfo.value.code == 'interface.not_in_deck'
 
     def test_the_surface_roughness_reaches_both_water_branches(self, tmp_path):
         # ROUGH(M) is the roughness at the TOP of layer M (oaseun31.f:381-383)
@@ -1011,23 +1347,28 @@ class TestCorrelationLengthMustSurviveTheRecordFormat:
             roughness = 0.5
 
         class _B:
+            is_layered = False
+            is_range_dependent = False
+
             def halfspace_at(self, range=0.0):
                 return _HS()
 
         class _E:
-            has_layered_bottom = False
             bottom = _B()
 
         return _make_roughness_tail(_E(), {1: (0.5, cl, 3.0)})(1)
 
     @pytest.mark.parametrize('cl', [0.0, 1e-6, 1e-5, 4.9e-5])
     def test_a_cl_the_format_cannot_carry_is_refused(self, cl):
-        with pytest.raises(ConfigurationError, match='1e6|INFINITE|smallest'):
+        with pytest.raises(ConfigurationError,
+                           match='1e6|INFINITE|smallest') as excinfo:
             self._tail(cl)
+        assert excinfo.value.code == 'correlation_length.below_resolution'
 
     def test_a_negative_cl_is_refused_before_it_shifts_the_deck(self):
-        with pytest.raises(ConfigurationError, match='volume-scattering'):
+        with pytest.raises(ConfigurationError) as excinfo:
             self._tail(-10.0)
+        assert excinfo.value.code == 'correlation_length.negative'
 
     @pytest.mark.parametrize('cl', [5e-5, 1e-4, 0.01, 10.0])
     def test_a_representable_cl_is_written(self, cl):
@@ -1039,8 +1380,9 @@ class TestCorrelationLengthMustSurviveTheRecordFormat:
     def test_oasr_inherits_the_guard_through_its_public_knob(self):
         # OASR exposes interface_roughness=[(RG, CL, M)] and had no CL check
         # of its own; the funnel is what gives it one.
-        with pytest.raises(ConfigurationError):
+        with pytest.raises(ConfigurationError) as excinfo:
             self._tail(1e-5)
+        assert excinfo.value.code == 'correlation_length.below_resolution'
 
 
 class TestKernelPlotsCannotRideAReverbRun:
@@ -1055,8 +1397,9 @@ class TestKernelPlotsCannotRideAReverbRun:
     @pytest.mark.parametrize('kernel', ['I', 'S', 'c'])
     @pytest.mark.parametrize('reverb', ['r', 'R', 'a', 'C', 'D'])
     def test_the_combination_is_refused(self, tmp_path, kernel, reverb):
-        with pytest.raises(ConfigurationError, match='CALSIN|cannot be combined'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _write(tmp_path, options=f'{kernel} {reverb}', phase_speed=1500.0)
+        assert excinfo.value.code == 'options.kernel_with_reverberation'
 
     @pytest.mark.parametrize('options', ['r', 'a', 'I', 'S c'])
     def test_either_alone_is_fine(self, tmp_path, options):
@@ -1068,8 +1411,8 @@ class TestOassOptionSetMatchesGetopt:
     """``_OASS_OPTIONS`` must be exactly the letters ``GETOPT`` branches on —
     no more (a letter uacpy accepts that OASES prints
     ``>>>> UNKNOWN OPTION <<<<`` for) and no fewer (a legal letter uacpy
-    refuses). Pinned against the source because a re-audit mis-read ``'d'``
-    as absent when ``unoass21.f:643`` carries ``else if (opt(i).eq.'d')``.
+    refuses). Pinned against the source: ``'d'`` is among them,
+    ``unoass21.f:643`` carries ``else if (opt(i).eq.'d')``.
     """
 
     def test_the_set_is_exactly_getopts_branches(self):
@@ -1103,7 +1446,7 @@ class TestSubMillimetreLayersDoNotVanishSilently:
         env = uacpy.Environment(
             bathymetry=100.0,
             ssp=uacpy.SoundSpeedProfile(depths=[0.0, 100.0],
-                                        data=[1500.0, 1500.0]),
+                                        sound_speed=[1500.0, 1500.0]),
             bottom=uacpy.Bottom(columns=[col]))
         write_oast_input(tmp_path / 'x.dat', env, _SRC,
                          uacpy.Receiver(depths=[50.0],
@@ -1163,7 +1506,8 @@ class TestOasrIsNotAUsableMeanField:
 
     def test_an_oasr_mean_field_is_refused(self):
         from uacpy.models import OASR
-        with pytest.raises(ConfigurationError) as ei:
+        with pytest.raises(ConfigurationError,
+                           match='divides by zero inside oass2') as ei:
             OASS(correlation_length=10.0, mean_field=OASR())
         message = str(ei.value)
         assert 'IN1=2' in message, message
@@ -1193,7 +1537,7 @@ class TestSeaSurfaceIsALegalScatteringInterface:
         return uacpy.Environment(
             bathymetry=100.0,
             ssp=uacpy.SoundSpeedProfile(depths=[0.0, 100.0],
-                                        data=[1500.0, 1500.0]),
+                                        sound_speed=[1500.0, 1500.0]),
             surface=uacpy.BoundaryProperties(acoustic_type='vacuum',
                                              roughness=surface_roughness),
             bottom=uacpy.BoundaryProperties(
@@ -1202,21 +1546,21 @@ class TestSeaSurfaceIsALegalScatteringInterface:
 
     def test_interface_2_resolves_against_the_surface_roughness(self):
         model = OASS(correlation_length=10.0, interface=2)
-        assert model._resolve_interface(self._env(0.5, 0.0)) == 2
+        assert _interface(model, self._env(0.5, 0.0)) == 2
 
     def test_a_smooth_surface_is_named_as_the_reason(self):
         model = OASS(correlation_length=10.0, interface=2)
         with pytest.raises(ConfigurationError, match='sea surface'):
-            model._resolve_interface(self._env(0.0, 0.5))
+            _interface(model, self._env(0.0, 0.5))
 
     def test_the_default_interface_resolves_to_the_seabed(self):
         model = OASS(correlation_length=10.0)
-        assert model._resolve_interface(self._env(0.0, 0.5)) == 3
+        assert _interface(model, self._env(0.0, 0.5)) == 3
 
     def test_an_interface_below_the_stack_is_refused(self):
         model = OASS(correlation_length=10.0, interface=9)
         with pytest.raises(ConfigurationError, match='not a scattering'):
-            model._resolve_interface(self._env(0.5, 0.5))
+            _interface(model, self._env(0.5, 0.5))
 
     @pytest.mark.slow
     def test_the_chain_runs_and_answers(self, tmp_path):
@@ -1229,44 +1573,49 @@ class TestSeaSurfaceIsALegalScatteringInterface:
         data = np.asarray(result.data)
         assert data.shape == (len(_CLASS_RCV.depths), len(_CLASS_RCV.ranges))
         assert np.isfinite(data).all()
-        # A reverberation level, not a saturated sentinel.
+        # A real reverberation loss, not a saturated sentinel.
         assert 0.0 < float(np.min(data)) < 200.0
 
 
 @pytest.mark.requires_oases
 def test_oass_accepts_the_same_spectrum_spellings_as_oassp():
-    """OASS compared ``spectrum`` exactly while OASSP lower-cased it, so
+    """OASS compared ``roughness_spectrum`` exactly while OASSP lower-cased it, so
     ``'Gaussian'`` raised on one and ran on the other. Both normalise now, so
     the stored value — which the option letter and the options-exclusivity
     check both read — is the canonical spelling."""
     assert OASS(correlation_length=10.0,
-                spectrum='Gaussian').spectrum == 'gaussian'
+                roughness_spectrum='Gaussian').roughness_spectrum == 'gaussian'
     assert OASS(correlation_length=10.0,
-                spectrum='Goff-Jordan').spectrum == 'goff-jordan'
+                roughness_spectrum='Goff-Jordan').roughness_spectrum == 'goff-jordan'
     # The canonical value is what reaches the option line.
-    assert 'g' in OASS(correlation_length=10.0, spectrum='Goff-Jordan'
-                       )._resolve_options(RunMode.REVERBERATION).split()
+    assert 'g' in _options(OASS(correlation_length=10.0,
+                                roughness_spectrum='Goff-Jordan'),
+                           RunMode.REVERBERATION).split()
     # A default spelled with a capital must not read as a pinned non-default.
-    assert OASS(correlation_length=10.0, spectrum='Gaussian',
-                options='r').spectrum == 'gaussian'
+    assert OASS(correlation_length=10.0, roughness_spectrum='Gaussian',
+                options='r').roughness_spectrum == 'gaussian'
     with pytest.raises(ConfigurationError, match='von-karman'):
-        OASS(correlation_length=10.0, spectrum='von-karman')
+        OASS(correlation_length=10.0, roughness_spectrum='von-karman')
 
 
+@pytest.mark.requires_oases  # constructs OASS / OAST (resolves their binaries)
 class TestOassMeanFieldOptionLine:
     """OASS runs a producer for the mean field and consumes only its ``.rhs``,
     but it runs that producer through the producer's own wrapper — which
     requires the table ``'T'`` writes (OAST's FOR020 ``.plt``, OASR's
     ``.rco``/``.trc``). ``options='N J s'`` is documented as legal and does
     write the ``.rhs``, so the run died on a missing table nothing here reads,
-    after the binary had already been spent. Both letters are now stated up
-    front, before any deck is written."""
+    after the binary had already been spent. Both letters are refused by the
+    checking stage, before any deck is written. OAST's constructor refuses a
+    line without 'T' itself, so the line is assigned after construction —
+    the path OASS's own check is left to catch."""
 
     @staticmethod
     def _rig(tmp_path, options):
+        producer = OAST(verbose=False)
+        producer.options = options
         model = OASS(correlation_length=10.0, verbose=False,
-                     work_dir=tmp_path, cleanup=False,
-                     mean_field=OAST(options=options, verbose=False))
+                     work_dir=tmp_path, cleanup=False, mean_field=producer)
         env = Environment(
             name='rough', bathymetry=100.0, ssp=1500.0,
             bottom=BoundaryProperties(acoustic_type='half-space',
@@ -1276,26 +1625,102 @@ class TestOassMeanFieldOptionLine:
                 Receiver(depths=np.array([50.0]),
                          ranges=np.linspace(500.0, 2500.0, 5)))
 
-    def _run_mean_field(self, tmp_path, options):
+    def _validate(self, tmp_path, options):
         model, env, source, receiver = self._rig(tmp_path, options)
-        return model._run_mean_field(env, source, receiver,
-                                     model._setup_file_manager(), 100.0)
+        model.validate_inputs(env, source, receiver)
 
     def test_a_producer_without_s_is_refused(self, tmp_path):
         with pytest.raises(ConfigurationError, match="must contain 's'"):
-            self._run_mean_field(tmp_path, 'N J T')
+            self._validate(tmp_path, 'N J T')
 
     def test_a_producer_without_T_is_refused(self, tmp_path):
         with pytest.raises(ConfigurationError, match="must also"):
-            self._run_mean_field(tmp_path, 'N J s')
+            self._validate(tmp_path, 'N J s')
 
     def test_the_refusal_names_a_line_that_works(self, tmp_path):
-        with pytest.raises(ConfigurationError) as excinfo:
-            self._run_mean_field(tmp_path, 'N J s')
-        assert "'N J T s'" in str(excinfo.value)
+        with pytest.raises(ConfigurationError,
+                           match="option line must also contain 'T'") as excinfo:
+            self._validate(tmp_path, 'N J s')
+        assert excinfo.value.code == 'options.no_table_letter'
+        assert "'K J T s'" in str(excinfo.value)
 
     def test_the_default_producer_carries_both_letters(self):
-        # The default mean field is built inside _run_mean_field, so a
+        # The default mean field is built by _build_mean_field, so a
         # missing letter there would refuse every default OASS run.
-        chars = set(OAST(options='N J T s', verbose=False)._resolve_options())
+        from uacpy.models.oases.oast import _oast_options
+        producer = _oass()._build_mean_field()
+        chars = set(_oast_options(producer.options, producer.complex_contour,
+                                  producer.compute_depth_average))
         assert {'s', 'T'} <= chars
+
+    def test_a_supplied_mean_field_keeps_its_verbose_and_timeout(self):
+        """The user's producer runs with its own verbose and timeout; its
+        cleanup is OASS's, whose directory holds the .rhs oass2 reads."""
+        model = _oass(verbose=False, timeout=456.0, cleanup=False,
+                      mean_field=OAST(options='N J T s', verbose=True,
+                                      timeout=123.0, cleanup=True))
+        producer = model._build_mean_field()
+        assert (producer.verbose, producer.timeout) == (True, 123.0)
+        assert producer.cleanup is False
+
+    def test_the_default_mean_field_takes_the_hosts_verbose_and_timeout(
+            self):
+        producer = _oass(verbose=True, timeout=456.0,
+                         cleanup=False)._build_mean_field()
+        assert (producer.verbose, producer.timeout) == (True, 456.0)
+        assert producer.cleanup is False
+
+
+@pytest.mark.requires_oases
+class TestTheMeanFieldsFilesFollowTheScatterersCleanup:
+    """The mean field's files share the scatterer's work directory, which
+    the scatterer's ``cleanup`` keeps or wipes, so the mean field's result
+    records their paths exactly when they survive (DOCUMENTATION.md §8):
+    never a path to a file the cleanup has deleted."""
+
+    @staticmethod
+    def _mean(**kw):
+        import warnings as _w
+        with _w.catch_warnings():
+            _w.simplefilter('ignore')
+            result = _oass(**kw).run(_env(), _CLASS_SRC, _CLASS_RCV)
+        return result, result.components['mean_field']
+
+    def test_a_cleaned_run_records_no_mean_field_path(self):
+        result, mean = self._mean()
+        assert not [k for k in mean.metadata if k.endswith('_file')]
+        assert not [k for k in result.metadata if k.endswith('_file')]
+
+    def test_a_kept_run_records_mean_field_paths_that_exist(self, tmp_path):
+        result, mean = self._mean(work_dir=tmp_path / 'wd', cleanup=False)
+        paths = [v for k, v in mean.metadata.items() if k.endswith('_file')]
+        assert paths and all(pathlib.Path(p).exists() for p in paths)
+
+
+@pytest.mark.requires_oases
+class TestTheSpectralExponentResolvesFromNone:
+    """As OASSP: ``None`` is OASES' own Goff-Jordan exponent 2.5, and a pin
+    under the Gaussian spectrum is said to be unused."""
+
+    @staticmethod
+    def _engine(**kw):
+        with recorded_warnings() as caught:
+            engine = _oass(**kw).run_settings(_env(), _CLASS_SRC,
+                                              _CLASS_RCV).engine
+        return engine, [str(w.message) for w in caught
+                        if 'spectral_exponent' in str(w.message)]
+
+    def test_unset_is_oases_own_exponent(self):
+        assert OASS.__init__.__kwdefaults__['spectral_exponent'] is None
+        engine, said = self._engine()
+        assert engine.spectral_exponent == 2.5 and said == []
+
+    @pytest.mark.parametrize('spectrum, said', [('gaussian', True),
+                                                ('goff-jordan', False)])
+    def test_a_pin_is_said_unused_only_under_the_gaussian_spectrum(
+            self, spectrum, said):
+        engine, messages = self._engine(spectral_exponent=2.0,
+                                        roughness_spectrum=spectrum)
+        assert engine.spectral_exponent == 2.0
+        assert bool(messages) is said, messages
+

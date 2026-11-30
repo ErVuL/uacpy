@@ -94,7 +94,9 @@ class TestElasticOverFluidHalfspaceGuard:
     @pytest.mark.parametrize('model_cls', [Kraken])
     def test_rejects_fast_with_alternatives(self, model_cls):
         src, rcv = self._src_rcv()
-        with pytest.raises(UnsupportedFeatureError) as exc:
+        with pytest.raises(
+                UnsupportedFeatureError,
+                match='elastic sediment layer over a fluid halfspace') as exc:
             model_cls().run(self._elastic_over_fluid(), src, rcv)
         assert 'Scooter' in str(exc.value)
 
@@ -127,10 +129,19 @@ class TestElasticOverFluidHalfspaceGuard:
                        ranges=np.linspace(100, 3000, 20))
         with pytest.warns(UserWarning, match='sub-bottom'):
             field = Kraken().run(self._elastic_over_elastic(), src, rcv)
-        tl = field.db
+        tl = field.dB
         assert np.isfinite(tl[0]).any()          # water column: real values
         assert not np.isfinite(tl[1]).any()      # in elastic layer: all NaN
         assert not np.isfinite(tl[2]).any()      # in elastic halfspace: all NaN
+
+
+@pytest.fixture
+def receiver_10x10():
+    """Ten depths 10-90 m by ten ranges 1-5 km."""
+    return Receiver(
+        depths=np.linspace(10, 90, 10),
+        ranges=np.linspace(1000, 5000, 10)
+    )
 
 
 class TestElasticBoundaryAutoDetection:
@@ -153,44 +164,37 @@ class TestElasticBoundaryAutoDetection:
             bottom=bottom
         )
 
-    @pytest.fixture
-    def receiver_small(self):
-        return Receiver(
-            depths=np.linspace(10, 90, 10),
-            ranges=np.linspace(1000, 5000, 10)
-        )
-
-    def test_kraken_detects_elastic_bottom(self, elastic_env, source, receiver_small):
+    def test_kraken_detects_elastic_bottom(self, elastic_env, source, receiver_10x10):
         """Test that Kraken detects an elastic bottom and dispatches to krakenc."""
         kraken = Kraken(verbose=False)
-        result = kraken.compute_tl(elastic_env, source, receiver_small)
+        result = kraken.compute_field(elastic_env, source, receiver_10x10)
 
         assert result is not None
-        assert result.data.shape == (len(receiver_small.depths), len(receiver_small.ranges))
+        assert result.data.shape == (len(receiver_10x10.depths), len(receiver_10x10.ranges))
         assert np.all(np.isfinite(result.data))
         assert isinstance(result, Field)
 
         # Finiteness above only rules out inf/NaN pressure. TL < 200 dB is
         # |p| > 1e-10, which additionally rules out a field that collapsed to
         # numerical zero — a real 100 m guide at 1-5 km sits near 50-90 dB.
-        assert np.any(result.db > 0)
-        assert np.all(result.db < 200)
+        assert np.any(result.dB > 0)
+        assert np.all(result.dB < 200)
 
-    def test_kraken_fluid_bottom(self, fluid_env, source, receiver_small):
+    def test_kraken_fluid_bottom(self, fluid_env, source, receiver_10x10):
         """Test that Kraken works with a fluid bottom (dispatches to kraken.exe)."""
         kraken = Kraken(verbose=False)
 
-        result = kraken.compute_tl(fluid_env, source, receiver_small)
+        result = kraken.compute_field(fluid_env, source, receiver_10x10)
 
         assert result is not None
-        assert result.data.shape == (len(receiver_small.depths), len(receiver_small.ranges))
+        assert result.data.shape == (len(receiver_10x10.depths), len(receiver_10x10.ranges))
         assert np.all(np.isfinite(result.data))
         # Same bands as the elastic sibling: TL < 200 dB rules out a field
         # collapsed to numerical zero, and this 100 m guide at 1-5 km sits
         # near 50-90 dB, so the grid mean has a physical window too.
-        assert np.any(result.db > 0)
-        assert np.all(result.db < 200)
-        assert 30.0 < float(np.nanmean(result.db)) < 120.0
+        assert np.any(result.dB > 0)
+        assert np.all(result.dB < 200)
+        assert 30.0 < float(np.nanmean(result.dB)) < 120.0
 
     def test_elastic_env_resolves_to_the_krakenc_backend(self, fluid_env,
                                                          elastic_env):
@@ -200,7 +204,7 @@ class TestElasticBoundaryAutoDetection:
         assert m.select_backend(elastic_env) == 'krakenc'
         assert m.select_backend(fluid_env) == 'kraken'
 
-    def test_elastic_vs_fluid_difference(self, elastic_env, fluid_env, source, receiver_small):
+    def test_elastic_vs_fluid_difference(self, elastic_env, fluid_env, source, receiver_10x10):
         """A shear-supporting seabed must move the field.
 
         The two environments differ only in ``shear_speed`` (400 vs 0 m/s),
@@ -212,11 +216,11 @@ class TestElasticBoundaryAutoDetection:
         """
         kraken = Kraken(verbose=False)
 
-        result_elastic = kraken.compute_tl(elastic_env, source, receiver_small)
-        result_fluid = kraken.compute_tl(fluid_env, source, receiver_small)
+        result_elastic = kraken.compute_field(elastic_env, source, receiver_10x10)
+        result_fluid = kraken.compute_field(fluid_env, source, receiver_10x10)
 
-        # .db is the dB view regardless of how the Field stores its data.
-        diff = np.abs(result_elastic.db - result_fluid.db)
+        # .dB is the dB view regardless of how the Field stores its data.
+        diff = np.abs(result_elastic.dB - result_fluid.dB)
         mean_diff = np.nanmean(diff)
 
         assert mean_diff > 0.5, "Elastic and fluid bottoms should produce different results"
@@ -262,9 +266,9 @@ class TestBounceReflectionCoefficients:
             receiver=receiver_bounce,
         )
 
-        angles = result.theta
-        R_mag = result.R
-        phases = result.phi
+        angles = result.angles_deg
+        R_mag = result.magnitude
+        phases = result.phase
 
         assert len(angles) > 0
         assert len(R_mag) == len(angles)
@@ -294,27 +298,76 @@ class TestBounceReflectionCoefficients:
         assert np.all(above < 0.6)
 
 
+class TestTheClosedFormElasticCoefficientIsTheEngines:
+    """``acoustics.reflection_coeff(shear_speed=, shear_attenuation=)`` is
+    Brekhovskikh & Lysanov Eq. (3.4.22), the fluid-solid coefficient: BOUNCE
+    and OASR, solving the same half-space, give the same |R| and phase. The
+    fluid formula on the same seabed misses by up to 0.87 on rock (measured:
+    elastic within 4e-4 in |R| and 5e-4 rad over 1.4-89.5 deg)."""
+
+    ROCK = dict(sound_speed=3000.0, shear_speed=1400.0, density=2.2,
+                attenuation=0.1, shear_attenuation=0.2)
+    SEDIMENT = dict(sound_speed=1600.0, shear_speed=400.0, density=1.8,
+                    attenuation=0.2, shear_attenuation=0.5)
+
+    @staticmethod
+    def _env(props):
+        return Environment(name='refl', bathymetry=100.0,
+                           ssp=[(0.0, 1500.0), (100.0, 1500.0)],
+                           bottom=BoundaryProperties(acoustic_type='half-space',
+                                                     **props))
+
+    @staticmethod
+    def _compare(result, props, env, bound):
+        from uacpy.core.acoustics import reflection_coeff
+        angles = np.asarray(result.angles_deg, dtype=float)
+        pick = (angles > 0.5) & (angles < 89.5)
+        R = reflection_coeff(angles[pick], water_sound_speed=1500.0,
+                             water_density=env.water_density, **props)
+        magnitude = np.squeeze(np.asarray(result.magnitude))[pick]
+        phase = np.squeeze(np.asarray(result.phase))[pick]
+        assert np.max(np.abs(np.abs(R) - magnitude)) < bound
+        assert np.max(np.abs(np.angle(R * np.exp(-1j * phase)))) < bound
+        fluid = {k: props[k] for k in ('sound_speed', 'density', 'attenuation')}
+        return np.max(np.abs(np.abs(reflection_coeff(
+            angles[pick], water_sound_speed=1500.0,
+            water_density=env.water_density, **fluid)) - magnitude))
+
+    @pytest.mark.parametrize('name', ['ROCK', 'SEDIMENT'])
+    def test_bounce(self, name, tmp_path):
+        from uacpy.core import Source
+        props = getattr(self, name)
+        env = self._env(props)
+        result = Bounce(work_dir=tmp_path, verbose=False).run(
+            env, Source(depths=[50.0], frequencies=[500.0]),
+            Receiver(depths=[50.0], ranges=[10000.0]))
+        fluid_miss = self._compare(result, props, env, bound=2e-3)
+        assert fluid_miss > 0.05            # the shear term is what matches
+
+    def test_oasr(self, tmp_path):
+        import uacpy
+        from uacpy.core import Source
+        env = self._env(self.ROCK)
+        result = uacpy.OASR(work_dir=tmp_path, verbose=False).run(
+            env, Source(depths=[50.0], frequencies=[500.0]),
+            Receiver(depths=[50.0], ranges=[10000.0]))
+        assert self._compare(result, self.ROCK, env, bound=2e-3) > 0.5
+
+
 class TestBounceToScooterWorkflow:
     """Test BOUNCE → SCOOTER workflow using .brc files."""
-
-    @pytest.fixture
-    def receiver_small(self):
-        return Receiver(
-            depths=np.linspace(10, 90, 10),
-            ranges=np.linspace(1000, 5000, 10)
-        )
 
     @pytest.fixture
     def receiver_bounce(self):
         return Receiver(depths=np.array([50.0]), ranges=np.array([1000.0]))
 
-    def test_bounce_scooter_vs_direct_elastic(self, elastic_env, source, receiver_small, receiver_bounce, tmp_path):
+    def test_bounce_scooter_vs_direct_elastic(self, elastic_env, source, receiver_10x10, receiver_bounce, tmp_path):
         """A tabulated ``.brc`` must reproduce the elastic half-space it came from.
 
         Both runs are Scooter on the same waveguide; the only difference is
         whether the seafloor is the elastic half-space itself or the
         ``R(theta)`` table BOUNCE computed from it. The bounds are in dB, so
-        the comparison is on ``.db`` — ``Field.db`` makes that
+        the comparison is on ``.dB`` — ``Field.dB`` makes that
         the ``-20*log10(|data|)`` view, while ``.data`` is complex pressure and
         differences there are bounded by ``|p| < 1`` no matter how badly the
         two disagree.
@@ -348,12 +401,12 @@ class TestBounceToScooterWorkflow:
         )
 
         scooter = Scooter(verbose=False, c_low=1400.0, c_high=10000.0)
-        result_with_file = scooter.compute_tl(env_with_rc, source, receiver_small)
+        result_with_file = scooter.compute_field(env_with_rc, source, receiver_10x10)
 
         # Workflow 2: Direct elastic
-        result_direct = scooter.compute_tl(elastic_env, source, receiver_small)
+        result_direct = scooter.compute_field(elastic_env, source, receiver_10x10)
 
-        diff = np.abs(result_with_file.db - result_direct.db)
+        diff = np.abs(result_with_file.dB - result_direct.dB)
         mean_diff = np.nanmean(diff)
         max_diff = np.nanmax(diff)
 
@@ -364,27 +417,20 @@ class TestBounceToScooterWorkflow:
 class TestWorkflowComparison:
     """Compare Kraken auto-detection vs BOUNCE→SCOOTER workflows."""
 
-    @pytest.fixture
-    def receiver_small(self):
-        return Receiver(
-            depths=np.linspace(10, 90, 10),
-            ranges=np.linspace(1000, 5000, 10)
-        )
-
-    def test_kraken_vs_bounce_scooter(self, elastic_env, source, receiver_small, tmp_path):
+    def test_kraken_vs_bounce_scooter(self, elastic_env, source, receiver_10x10, tmp_path):
         """The two elastic-boundary routes must land on the same field.
 
         krakenc's normal-mode sum against Scooter's wavenumber integration
         over a BOUNCE ``.brc`` — different solvers, different seafloor
-        representations. The bound is in dB, so the comparison is on ``.db``
-        (``Field.db``); ``.data`` is complex pressure, where
+        representations. The bound is in dB, so the comparison is on ``.dB``
+        (``Field.dB``); ``.data`` is complex pressure, where
         ``|p| < 1`` caps any difference at ~2 regardless of agreement.
 
         Measured on this grid: mean 0.40 dB, max 0.78 dB (bit-reproducible).
         """
         # Approach 1: Kraken auto-detection
         kraken = Kraken(verbose=False)
-        result_kraken = kraken.compute_tl(elastic_env, source, receiver_small)
+        result_kraken = kraken.compute_field(elastic_env, source, receiver_10x10)
 
         # Approach 2: BOUNCE → SCOOTER
         bounce = Bounce(verbose=False, c_low=1400.0, c_high=10000.0, rmax=10000.0, work_dir=tmp_path)
@@ -412,7 +458,7 @@ class TestWorkflowComparison:
         )
 
         scooter = Scooter(verbose=False, c_low=1400.0, c_high=10000.0)
-        result_scooter = scooter.compute_tl(env_with_rc, source, receiver_small)
+        result_scooter = scooter.compute_field(env_with_rc, source, receiver_10x10)
 
         # Both should produce valid results
         assert result_kraken is not None
@@ -420,7 +466,7 @@ class TestWorkflowComparison:
         assert np.all(np.isfinite(result_kraken.data))
         assert np.all(np.isfinite(result_scooter.data))
 
-        diff = np.abs(result_kraken.db - result_scooter.db)
+        diff = np.abs(result_kraken.dB - result_scooter.dB)
         mean_diff = np.nanmean(diff)
 
         assert mean_diff < 1.0, f"Mean difference {mean_diff:.2f} dB between workflows"

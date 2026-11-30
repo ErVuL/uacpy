@@ -13,13 +13,13 @@ Three products, three consumers:
 | Product | Function | Feeds |
 |---|---|---|
 | Ambient spectrum | `WenzNoise` | the `NL` term of the [sonar equation](sonar.md) |
-| Ship source level | `monopole_source_level` | a propagation run, as the source |
-| Auditory weighting | `weighted_level` | impact assessment |
+| Ship source level | `monopole_source_level` (measured, band levels); `ship_source_level_wales_heitmeyer` (the mean merchant ship, a spectral density level, dB re 1 µPa² m²/Hz) | a propagation run, as the source |
+| Auditory weighting | `weighted_level`; `weighting=` on every SEL | impact assessment |
 
 Nothing in `uacpy.noise` imports matplotlib: it is pure computation, and the
 matching plotters — `plot_wenz`, `plot_weighting`, `plot_source_level` — live
-on `uacpy.plot` ([plotting](plotting.md)). A `WenzNoise` therefore has no
-`.plot()` of its own; you pass it to `plot_wenz`.
+on `uacpy.plot` ([plotting](plotting.md)). `WenzNoise.plot()` hands the
+object to `plot_wenz`, importing matplotlib only when it is called.
 
 ---
 
@@ -130,28 +130,31 @@ dominate exactly the band the wind otherwise owns; see
 ## 2. `WenzNoise` — building a spectrum
 
 ```python
-WenzNoise(frequencies, *, wind_speed_kn, rain_rate='no', water_depth='deep',
+WenzNoise(frequencies=None, *, wind_speed_kn, rain_rate='no', water_depth='deep',
           shipping_level='medium', wind_model=None, shipping_model=None,
           rain_model=None, thermal_model=None, turbulence_model=None)
 ```
 
 | Argument | Units / values | Default |
 |---|---|---|
-| `frequencies` | Hz, strictly `> 0`; the fits are published for **1 Hz – 100 kHz** and nothing enforces that | **required** |
-| `wind_speed_kn` | **knots**, `≥ 0`; keyword-only | **required** |
+| `frequencies` | Hz, strictly `> 0`; the fits are published for **1 Hz – 100 kHz** and nothing enforces that. `None` builds no spectrum: `band_level` and `decidecade_levels` need none, and the spectrum attributes, `as_psd` and `plot` refuse | `None` |
+| `wind_speed_kn` | **knots** at 10 m, `≥ 0`; keyword-only | **required** |
 | `shipping_level` | `'no'`, `'low'`, `'medium'`, `'high'` | `'medium'` |
 | `rain_rate` | `'no'`, `'light'`, `'moderate'`, `'heavy'`, `'veryheavy'` | `'no'` |
 | `water_depth` | `'deep'`, `'shallow'` | `'deep'` |
 | `*_model` | `None`, a name from the registry, or a callable | `None` |
 
-Wind speed is in **knots**, not m/s — the one wind speed in the package that is
-not in m/s, because every published coefficient in this family is fitted in
-knots (DRDC-RDDC-2022-D051 §2.3 eq. 8). `uacpy.data.fetch_wind` and
-`generate_sea_surface(wind_speed_mps=…)` both work in m/s; multiply by 1.9438
-before handing a value here. That is why the argument carries the `_kn`
-suffix, the same one `sonar.chapman_harris_surface(wind_speed_kn=…)` uses, and
-why it is **keyword-only**: a positional `WenzNoise(f, 10)` states no unit at
-all, and a 10 m/s reading passed as knots reads 5.7 dB low at 1 kHz.
+Wind speed is in **knots**, the unit `uacpy.data.fetch_wind` returns and
+`generate_sea_surface(wind_speed_19_5m_kn=…)` takes. Every published coefficient
+in this family is fitted in knots (DRDC-RDDC-2022-D051 §2.3 eq. 8); the one
+stated in m/s (Coates) converts inside, and the unit rule for every wind
+argument is in [§5](#wind-speed-from-a-beaufort-force-or-a-sea-state). A
+reading in m/s converts with `uacpy.units.mps_to_knots`. That is why the
+argument carries the `_kn` suffix, the same one
+`sonar.chapman_harris_surface(wind_speed_kn=…)` uses, and why it is
+**keyword-only**: a positional `WenzNoise(f, 10)` states no unit at all, and a
+speed in the wrong unit is off by the knot ratio (a 10 m/s reading passed as
+knots measured 5.7 dB low at 1 kHz).
 
 Everything is computed in `__init__`, so a `WenzNoise` is a result object, not
 a solver:
@@ -163,7 +166,9 @@ a solver:
 | `wind`, `shipping`, `rain`, `thermal`, `turbulence` | per-source spectra, same units |
 | `components` | `NoiseComponents(total, wind, shipping, rain, thermal, turbulence)` |
 | `models` | the submodel name chosen per component |
-| `as_psd(ref=1.0)` | linear PSD; `10·log10(as_psd())` returns `total` to round-off |
+| `as_psd()` | linear PSD in SI Pa²/Hz; `10·log10(as_psd() / 1e-12)` returns `total` to round-off |
+| `band_level(freq_min, freq_max, *, component='total')` | band level, dB re 1 µPa²: the spectrum integrated over the band (submodels re-evaluated at 100 points per decade, so independent of `frequencies`) — the sonar-equation `NL` for a band source level |
+| `decidecade_levels(freq_min, freq_max, *, component='total')` | `BandLevels(centers, levels_dB)`: `band_level` of every decidecade band overlapping the range, with the band edges and `ref` = 1 µPa |
 
 **A switched-off source is `-inf`, not zero.** `shipping_level='no'`,
 `rain_rate='no'` and `wind_speed_kn=0` all return `-inf` dB at every frequency, so
@@ -171,13 +176,13 @@ the incoherent sum drops them exactly (`10**(-inf/10) == 0`) rather than adding
 a 0 dB floor. That is why the hero figure's legend carries a "Rain noise (no
 rain)" entry with no line under it: the component exists, it is silent.
 
-`as_psd` is the bridge to time-domain work. The `ref` argument is the value of
-the dB reference (1 µPa) expressed in your output unit, so `ref=1e-6` gives SI
-Pa²/Hz:
+`as_psd` is the bridge to time-domain work. The levels are dB re 1 µPa²/Hz and
+the linear PSD is SI Pa²/Hz, the unit the synthesis takes for a signal in Pa
+(`ref` in uacpy only ever names the reference pressure of a dB level):
 
 ```python
-psd = wenz.as_psd(ref=1e-6)                  # Pa²/Hz
-t, x, fs = uacpy.acoustic_signal.synthesize_noise_from_psd(
+psd = wenz.as_psd()                          # Pa²/Hz
+t, x = uacpy.acoustic_signal.synthesize_noise_from_psd(
     psd, wenz.frequencies, sample_rate=96_000, duration=30.0)
 ```
 
@@ -209,29 +214,38 @@ levels = np.array([WenzNoise(probes, wind_speed_kn=u).wind for u in u_grid])
 
 Left: the wind component alone, one curve per speed. The shape barely changes —
 the whole family translates upward. The peak drifts slowly downward with
-increasing wind (528 Hz at 5 kn, 453 Hz at 20 kn) because the knee frequency in
+increasing wind (527 Hz at 5 kn, 452 Hz at 20 kn) because the knee frequency in
 the fit is `770 − 100·log₁₀(u)`.
 
 Right: the same data cut the other way, level against wind speed at three
 frequencies, with Beaufort force marked. Two things read off it directly. The
-**compression** — B1 to B4 buys 17.6 dB at 1 kHz, B5 to B8 only 5.8 dB — means
+**compression** — B1 to B4 buys 16.5 dB at 1 kHz, B5 to B8 only 5.8 dB, each
+force at `uacpy.units.beaufort_to_wind_speed(force)` — means
 that in anything above a moderate sea, getting the wind speed exactly right
 matters much less than it does in a calm. And 100 Hz and 1 kHz sit almost on
 top of each other, which is the plateau at the top of the left panel.
 
-`compute_windnoise` is the same wind term as a free function, without building
+An independent check at 1 kHz: Hildebrand et al. (2021) tabulate their
+empirical wind-noise model by Beaufort force at 100 m and 1000 m sensor depth
+(Table IV). At the speeds `beaufort_to_wind_speed` returns for forces 1-8
+(2-37 kn), `wind_noise_level` with `water_depth='shallow'` sits 2.1 dB rms from
+their 100 m row and `'deep'` 2.0 dB rms from their 1000 m row, the largest
+gaps at force 1 (−3.8 and −4.7 dB; measured). The same paper finds that "at
+the highest wind speeds (> 15 m/s), noise levels begin to decrease at high
+frequencies (> 10 kHz)"; this law keeps rising with wind speed there (+2.8 dB
+at 10 kHz from 29 to 40 kn).
+
+`wind_noise_level` is the same wind term as a free function, without building
 a whole composite:
 
 ```python
-from uacpy.noise import compute_windnoise
+from uacpy.noise import wind_noise_level
 
-compute_windnoise(f, u=15.0, water_depth='deep')             # dB re 1 µPa²/Hz
-compute_windnoise(f, u=15.0, band_integrate=True)            # dB re 1 µPa²
+wind_noise_level(f, wind_speed_kn=15.0, water_depth='deep')             # dB re 1 µPa²/Hz
 ```
 
-`band_integrate=True` is the one place on the ambient side of `uacpy.noise`
-that hands back a **band** level rather than a spectral level — see
-[§6](#6-spectral-level-vs-band-level).
+It returns a spectral level, as every `WenzNoise` component does;
+[§6](#6-spectral-level-vs-band-level) turns spectral levels into band levels.
 
 ---
 
@@ -254,7 +268,10 @@ for rate in ['light', 'moderate', 'heavy', 'veryheavy']:
 is `5·(c₂ − 4)` with `c₂ ∈ {1, 4, 7}`. Choosing one of three words is therefore
 a ±15 dB decision about the loudest part of the low-frequency band, and it is
 the single largest discretionary lever on this page. If you know the actual
-traffic, use AIS data rather than a word.
+traffic, use AIS data rather than a word: a spectrum derived from it goes in
+as your own `shipping_model=` callable ([§5](#5-swapping-a-component-model)),
+or each ship as a source level ([§7](#7-ship-radiated-noise-iso-17208))
+propagated with a model.
 
 **`water_depth` is not about your bathymetry.** It selects a coefficient
 family, and it moves two things: the shipping hump's centre from 30 Hz to
@@ -263,7 +280,7 @@ physical — a shallow waveguide cuts off the lowest frequencies, so the
 distant-traffic contribution that survives to the receiver is higher in
 frequency. Set it to match the water you are in; it is not derived from `env`.
 The two spellings are matched exactly and case-sensitively — `'SHALLOW'` and
-any typo raise rather than fall back on `'deep'`, which used to hand back a
+any typo raise rather than fall back on `'deep'`, which would hand back a
 spectrum 3.0 dB from the one asked for with nothing to say so. `'deep'` stays
 the default for an *omitted* argument, which is what makes it wrong for an
 unrecognised one.
@@ -329,9 +346,10 @@ coat_ship = WenzNoise(f, wind_speed_kn=10.0, shipping_level='high',
 ![Component model registries](figures/noise_component_models.png)
 
 The wind pair agrees to within a couple of dB in the mid-band and separates at
-the ends: Coates is up to 4.8 dB louder at 10 kHz and 25 kn, and its
-low-frequency roll-off is much steeper. The shipping pair differs more — Coates
-has no real hump, just a shallow maximum and a monotone roll-off, so at the
+the ends: at 25 kn Coates is 4.77 dB louder at 10 kHz, and louder still around
+4.3 kHz where the gap peaks at 5.14 dB; its low-frequency roll-off is much
+steeper, so below about 65 Hz Coates is the quieter of the two, by 10.1 dB at
+10 Hz. The shipping pair differs more — Coates has no real hump, just a shallow maximum and a monotone roll-off, so at the
 Wenz peak (30 Hz, `high`) the two disagree by 7.3 dB, and by tens of dB above
 1 kHz where both are far below the wind term anyway.
 
@@ -339,12 +357,22 @@ Selection accepts three things: `None` for the registry default, a `str` name,
 or a **callable** used directly:
 
 ```python
+from uacpy.noise import register_noise_model
+
 def my_wind(frequencies, *, wind_speed_kn, **_):
     return 44.0 + 20.0 * np.log10(wind_speed_kn) - 17.0 * np.log10(frequencies)
 
-WIND_MODELS['mine'] = my_wind                        # register by name
+register_noise_model('wind', 'mine', my_wind)       # register by name
+WenzNoise(f, wind_speed_kn=12.0, wind_model='mine')     # ...and select it
 WenzNoise(f, wind_speed_kn=12.0, wind_model=my_wind)    # or pass it directly
 ```
+
+The registries (`WIND_MODELS`, `SHIPPING_MODELS`, `RAIN_MODELS`,
+`THERMAL_MODELS`, `TURBULENCE_MODELS`) are read-only views, so a registration
+goes through `register_noise_model(kind, name, fn)`. It replaces a name you
+registered and refuses a shipped one, because every WenzNoise selecting that
+name, the defaults among them, would change with it. A registration lasts for
+the process.
 
 A submodel takes the whole parameter bundle (`wind_speed_kn`, `water_depth`,
 `shipping_level`, `rain_rate`) and ignores what it does not need via `**_`. It
@@ -354,6 +382,79 @@ somewhere inside the sum. `wenz.models` records what was actually used — the
 registry key if you passed a name, `'custom'` if you passed a callable
 directly.
 
+Because a submodel swallows what it does not model, a setting can be accepted,
+validated, and then have no effect: `water_depth='shallow'` with
+`wind_model='coates', shipping_model='coates'` returns a spectrum
+**bit-identical** to the deep-water one, since neither Coates formula carries
+a depth term. Both are needed — the default `shipping_model='wenz'` *does*
+read `water_depth`, so switching the wind model alone still moves the total by
+5.4 dB. `WenzNoise` says so rather than
+letting the setting look applied —
+
+```
+WenzNoise: water_depth='shallow' was not used. None of the submodels selected
+(rain='torres_costa', shipping='coates', ...) carries a water_depth term, so
+the spectrum is identical to the one you would get with water_depth='deep'.
+```
+
+It warns only for a value you *chose* — a knob left at its default is never
+reported — and it invents nothing: a model without a depth term keeps not
+having one.
+
+### Wind speed from a Beaufort force or a sea state
+
+Every uacpy fetcher returns wind in **knots**, and every wind argument takes
+it: the Wenz family (`WenzNoise`, `wind_noise_level`),
+`sonar.chapman_harris_surface`, `sonar.apl_uw_surface_backscatter` and
+`bubble_surface_loss` name it `wind_speed_kn`, `generate_sea_surface` and
+`Altimetry.from_sea_state` name it `wind_speed_19_5m_kn`; the fits stated in
+m/s convert inside. A speed read in m/s converts first.
+The unit is shared; the measurement height is not. The noise and scattering
+laws, and `fetch_wind`, use the wind at **10 m**, the standard height for
+wind at sea (APL-UW TR 9407, §II.A; Ainslie 2010 §8.1.2.2.1: "except in the
+expression for PM … the intended wind speed measurement height is 10 m").
+`generate_sea_surface` and `Altimetry.from_sea_state` take the
+**Pierson-Moskowitz wind at 19.5 m** (Brekhovskikh & Lysanov, Fig. 1.24), the
+height their argument's name states,
+which is about 6 % stronger: a 10 m reading divides by 0.94 first (the
+neutral-stability ratio of Ainslie Eq. 8.12, the one `data.fetch_sea_surface`
+applies), and passed unchanged it builds a wave height about 12 % low.
+`uacpy.units` carries the knot bridge: `mps_to_knots` / `knots_to_mps` (the factor
+is `KNOTS_PER_M_PER_S`, 3600/1852), plus
+`beaufort_to_wind_speed`, `sea_state_to_wind_speed` and
+`wind_speed_to_beaufort` over `BEAUFORT_SCALE` (Wenz's Beaufort ranges and sea
+states, Jensen et al. Table 1.6, with force 8 on sea state 6 as the WMO code
+pairs them, APL-UW TR 9407 §II.A Table 2). Passing a m/s
+value as knots is worth a measured **5.7 dB** at 1 kHz for 10 m/s, understating
+the total.
+
+```python
+from uacpy.units import beaufort_to_wind_speed, sea_state_to_wind_speed
+from uacpy.data import fetch_wind
+
+point, date = (45.6, -6.2), '2026-07-15'
+u10 = fetch_wind(point, date=date, source='auto')   # knots; live, else the cached climatology
+WenzNoise(f, wind_speed_kn=u10)
+
+WenzNoise(f, wind_speed_kn=beaufort_to_wind_speed(5))      # 19.0 kn (9.77 m/s)
+WenzNoise(f, wind_speed_kn=sea_state_to_wind_speed(4))     # the same curve
+```
+
+The three conversions take an array as well (a wind record, a column of
+forces) and return one value per entry, in its shape:
+`wind_speed_to_beaufort(np.array([5.0, 12.0]))` is `array([2, 4])`.
+
+A force names a *band* of speeds, so `beaufort_to_wind_speed` returns its
+midpoint — a choice, not a conversion: at force 3 the band's ends move
+the default wind term at 1 kHz by −1.68 dB and +1.40 dB, 3.08 dB end to
+end. Sea state 6 spans forces 7 and 8, and `sea_state_to_wind_speed` resolves
+it to force 8 (37.0 kn), as the WMO sea-state code does (TR 9407 Table 2 lists
+37.5 kn for WMO sea state 6); Wenz's sea state 6 is force 7, whose midpoint
+(30.5 kn) would read 1.67 dB lower at 1 kHz, so the choice is stated rather
+than left to chance. Pass a measured
+speed whenever you have one: Dahl *et al.* (2007) note that sea-surface noise
+"correlates much better with wind speed than with sea state".
+
 ---
 
 ## 6. Spectral level vs band level
@@ -362,112 +463,38 @@ This is the one unit error that will silently cost you 20 dB.
 
 Every level in `WenzNoise` is a **spectral** level: dB re 1 µPa²/**Hz**, a
 density. `radiated_noise_level` and `monopole_source_level` in
-[§7](#7-ship-radiated-noise-iso-17208) return **band** levels: dB re 1 µPa·m
+[§7](#7-ship-radiated-noise-iso-17208) return **band** levels: dB re 1 µPa² m²
 integrated over a decidecade band. Differencing one against the other is a
 `10·log₁₀(w)` error, where `w` is the bandwidth — 20 dB over a 100 Hz band.
 
-Two ways across:
+The exact way across integrates the spectrum over each band:
 
 ```python
-from uacpy.noise import compute_windnoise
+from uacpy.noise import WenzNoise
 
-compute_windnoise(f, u=15.0, band_integrate=True)     # spectral -> band
-band_level = spectral_level + 10 * np.log10(bandwidth_hz)
+wind = WenzNoise(wind_speed_kn=15.0)
+bands = wind.decidecade_levels(100.0, 1000.0, component='wind')  # BandLevels
+nl = wind.band_level(100.0, 1000.0, component='wind')            # any one band
 ```
 
-**These two are peers only when `f` is a set of band centres.** The second form
-states its bandwidth. The first *infers* one: `band_integrate=True` sets each
-band's width from the midpoints between consecutive entries of the `f` you
-passed, so each returned level is a property of your frequency **grid** as much
-as of the ocean. Hand it band centres and that inference is right, because the
-grid spacing *is* the band structure. Hand it a plotting grid and each "band"
-becomes a PSD sample multiplied by whatever sliver of bandwidth the grid
-happened to carry there — a number with no analysis band behind it.
-
-Measured on `u=15.0` wind noise, reading the same 316.23 Hz point off three
-grids spanning the same 100 Hz – 1 kHz decade:
-
-| `f` passed | Spectral level | `band_integrate=True` at 316.23 Hz | Sum over the decade |
-|---|--:|--:|--:|
-| the 11 decidecade centres of the decade | 64.97 dB | **83.63 dB** | 94.09 dB |
-| `np.logspace(2, 3, 21)` | 64.97 dB | 80.59 dB | 94.09 dB |
-| `np.logspace(2, 3, 1201)` — a plotting grid | 64.97 dB | 62.80 dB | 94.10 dB |
-
-The spectral level is the same number every time, as it must be. The per-band
-level swings 20.8 dB across the three, purely on point count.
-
-**Read the last two columns together — that is the whole trap.** The *sum* is
-grid-invariant: incoherently adding the bands returns 94.1 dB whatever grid you
-used, because the widths still tile the same decade and the total energy in it
-does not care how you slice it. So a reader who sanity-checks the total will
-find it correct on every row, and conclude the per-band numbers are fine. They
-are not. Only the first row's per-band levels mean anything; on the third row
-the sum is right and every individual level in it is meaningless. Never quote,
-plot, difference or feed a sonar equation a per-band level off a plotting grid
-just because its total came out right.
-
-The first row is the one that checks out term by term: the 316.23 Hz decidecade
-band is 72.98 Hz wide, and `64.97 + 10·log₁₀(72.98) = 83.60 dB` — the explicit
-formula and `band_integrate=True` agree to 0.03 dB.
-
-That last 0.03 dB is not rounding, and it is the residual you should expect. The
-midpoint rule infers this band's width as half the span from its two neighbours,
-`(398.11 − 251.19) / 2 = 73.46 Hz`, where the decidecade's own edges give
-`354.81 − 281.84 = 72.98 Hz`; `10·log₁₀(73.46 / 72.98) = 0.03 dB`. It is the
-same number for every interior band whatever the frequency: on a log grid of
-ratio `ρ` the inferred width is `f·(ρ − 1/ρ)/2` and the true one is
-`f·(√ρ − 1/√ρ)`, so their ratio is `(√ρ + 1/√ρ)/2` — the
-arithmetic-over-geometric-mean gap, which `f` cancels out of entirely and which
-AM-GM puts at `≥ 1` for every `ρ > 1`. Midpoints therefore fall *outside* the
-true edges always, not just on this grid, and **away from the two end bands** a
-disagreement bigger than a few hundredths of a dB means you are not on band
-centres.
-
-**The first and last entries are the exception — they are not band levels at
-all.** An outer band has only one neighbour, so it is given half the gap to it
-(`(f₁ − f₀)/2`, `(f_last − f_prev)/2`). On the 11-centre vector above that makes
-them **2.51 dB and 3.51 dB low** — opposite in sign to the interior `+0.03 dB`
-and roughly a hundred times its size:
-
-| band | centre | decidecade width | width used | error |
-|---|--:|--:|--:|--:|
-| first | 100 Hz | 23.08 Hz | 12.95 Hz | **−2.51 dB** |
-| interior | — | — | — | +0.03 dB |
-| last | 1000 Hz | 230.77 Hz | 102.84 Hz | **−3.51 dB** |
-
-This is deliberate, and it is the *same* choice that makes the sum come out
-right: the widths are trapezoidal weights, so they tile the interval exactly —
-they total 900.000 Hz across 100 Hz – 1 kHz, which is why the last column of the
-table above is grid-invariant — while the two end weights are not the decidecade
-widths of their own centres. Sum the vector and you get the correct total;
-read its first or last entry as a band level and you are several dB low. Pad
-one band beyond the range you care about and discard the ends.
-
-`compute_windnoise` will tell you when you are on the wrong side of this: it
-emits a `UserWarning` whenever consecutive frequencies come **closer together
-than one decidecade** — the narrowest analysis band uacpy defines
-([`decidecade_bands`](signal.md#3-spectra-levels-and-bands), IEC 61260-1).
-Centres at decidecade spacing or wider stay silent. Treat that warning as
-saying "these are not band levels", not as a formatting nit.
-
-So: pass `band_integrate=True` your **analysis-band centres**, never a plotting
-or FFT grid —
+`decidecade_levels` integrates every true decidecade band (IEC 61260-1 edges,
+100 points per decade), and `band_level` any band you name; neither depends on
+a frequency grid. From spectral levels at the band centres, the explicit form
+adds each band's own bandwidth:
 
 ```python
 from uacpy.acoustic_signal import decidecade_bands
+from uacpy.noise import wind_noise_level
 
-RHO = 10 ** 0.1                                       # one decidecade
-_, fc, _ = decidecade_bands(100.0 / RHO, 1000.0 * RHO)   # 13 centres: pad both ends
-nl_band = compute_windnoise(fc, u=15.0, band_integrate=True)[1:-1]
+lower, centers, upper = decidecade_bands(100.0, 1000.0)
+spectral_level = wind_noise_level(centers, wind_speed_kn=15.0)
+band_level = spectral_level + 10 * np.log10(upper - lower)            # its own bandwidth
 ```
 
-Padding one band past each end and slicing the ends off is what leaves all 11
-retained levels — 100 Hz to 1 kHz — as true band levels, each at the same
-`+0.03 dB`. Ask for `decidecade_bands(100.0, 1000.0)` directly and the two you
-care most about, the edges of your range, are the two that are wrong.
-
-— and if you cannot say what bandwidth each returned level covers, you are on
-the wrong grid: use the explicit `+ 10·log₁₀(w)` form instead.
+Against `decidecade_levels` at 15 kn, 100 Hz – 1 kHz, it is within 0.03 dB in
+every band: it holds the centre's spectral level across the band, where
+`decidecade_levels` integrates the curve over it. If you cannot say what
+bandwidth a level covers, it is not a band level.
 
 The rule for the sonar equation is that `SL`, `NL` and `RL` must all sit on the
 same side — all spectral or all band. [`uacpy.sonar`](sonar.md) states and owns
@@ -503,7 +530,7 @@ point source a propagation model assumes:
 `d_s = 0.7 × draught` (Formula 1).
 
 ```python
-from uacpy.acoustic_signal.bands import decidecade_bands
+from uacpy.acoustic_signal import decidecade_bands
 from uacpy.noise import (RNL_UNCERTAINTY_DB, radiated_noise_level,
                          nominal_source_depth, monopole_source_level,
                          lloyd_mirror_correction)
@@ -550,6 +577,47 @@ figure maps the two published band groups onto the full decidecade set by
 treating everything from 125 Hz to below 20 kHz as `mid` — the standard leaves
 16–20 kHz unnamed.)
 
+### Without a measurement: the mean merchant-ship spectrum
+
+`ship_source_level_wales_heitmeyer(frequency)` is a **spectral density level,
+dB re 1 µPa² m²/Hz (per hertz)**: the mean monopole source spectrum of a
+merchant ship that Wales and Heitmeyer (2002) fitted to 272 ships in the
+Mediterranean and the eastern Atlantic, as Ainslie (*Principles of Sonar
+Performance Modelling*, 2010, Eq. 8.195) gives it:
+
+```
+SL_mp,f = 230.0 − 35.94·log₁₀ f + 9.17·log₁₀[1 + (f/340)²]   dB re 1 µPa² m²/Hz
+```
+
+It was measured between 30 Hz and 1200 Hz. Above 1200 Hz it continues with the
+−23 dB per decade Ainslie extrapolates it with (§8.3.1.4), joined at 1200 Hz, up
+to 15 kHz; that gradient was fitted to one cargo ship at low speed, and the
+extrapolated curve agrees with it near 12 kn. Outside 30 Hz–15 kHz the same
+expressions are evaluated (Eq. 8.195 below 30 Hz, the −23 dB/decade line above
+15 kHz) with one `ValidityWarning` naming the measured and the extrapolated
+bands. 158.45 dB at 100 Hz, 131.21 dB at 1 kHz.
+
+It is an ensemble mean with **no speed or length term**: Ainslie states none
+for it, and one ship's spectrum moves with its speed (Ainslie's Fig. 8.16). Nor is it
+a bound: the Scrimger and Heitmeyer (1991) mean over 50 ships at 14 kn lies
+6–12 dB above it. Use it where a measured spectrum is missing, and say so.
+
+It is a **density**, dB re 1 µPa² m²/Hz, where `monopole_source_level` returns
+band levels. A decidecade band level is the density integrated over the band
+(`uacpy.acoustics.band_level`), within 0.06 dB of the level at the band centre
+plus `10·log₁₀(bandwidth)` from 40 Hz to 1 kHz:
+
+```python
+from uacpy.acoustic_signal import decidecade_bands
+from uacpy.acoustics import band_level
+from uacpy.noise import ship_source_level_wales_heitmeyer
+
+low, fc, high = decidecade_bands(40.0, 1000.0)
+f = np.geomspace(low[0], high[-1], 4000)
+density = ship_source_level_wales_heitmeyer(f)   # dB re 1 µPa² m²/Hz
+msl = np.array([band_level(density, f, lo, hi) for lo, hi in zip(low, high)])
+```
+
 Chaining an MSL through a real propagation run to a receiver is
 [example 36](../../uacpy/examples/example_36_noise_impact_modeled.py); the
 spreading-law version is
@@ -577,30 +645,60 @@ W(f) = C + 10·log₁₀[ (f/f₁)^2a / ( (1+(f/f₁)²)^a · (1+(f/f₂)²)^b )
 
 `f₁` and `f₂` set the low and high corners, the roll-off slopes are `+20a` and
 `−20b` dB/decade, and `C` normalises the peak to 0 dB. `WEIGHTING_PARAMS`
-carries all five plus the published `K` (the vertical position of the
-**non-impulsive TTS** exposure function — Southall Table 5; PTS onset is
-derived from it via TTS growth rates, not read off it). `uacpy` does not use
-`K`; it is there for callers setting their own criteria.
+carries all five plus the published `K`, the vertical position of the
+**non-impulsive TTS** exposure function (Southall Table 5). The weighted TTS
+threshold is `Tw = C + K` (Southall, discussion of their Eqs. 2-3), which
+rounds to the Table 6 value in every group.
 
-| Key | Group |
-|---|---|
-| `LF` | Low-frequency cetaceans |
-| `HF` | High-frequency cetaceans |
-| `VHF` | Very-high-frequency cetaceans |
-| `SI` | Sirenians |
-| `PCW` | Phocid carnivores in water |
-| `OCW` | Other marine carnivores in water |
-| `PCA` | Phocid carnivores **in air** |
-| `OCA` | Other marine carnivores **in air** |
+`EXPOSURE_THRESHOLDS` holds the criteria a weighted SEL is compared against:
+Southall Table 6 (non-impulsive noise, weighted SEL) and Table 7 (impulsive
+noise, weighted SEL and unweighted peak SPL), TTS and PTS onset, as
+`EXPOSURE_THRESHOLDS[group][kind][onset][metric]` in dB. SEL is re 1 µPa²·s
+and peak re 1 µPa² under water (Southall et al. 2019 write the peak re 1 µPa:
+the same number); the in-air groups `PCA` and `OCA` are re (20 µPa)²·s and re
+(20 µPa)².
 
 ```python
-from uacpy.noise import HEARING_GROUPS
+from uacpy.noise import EXPOSURE_THRESHOLDS
+
+EXPOSURE_THRESHOLDS['VHF']['impulsive']['TTS']   # {'SEL': 140, 'peak': 196}
+EXPOSURE_THRESHOLDS['LF']['non_impulsive']['PTS']  # {'SEL': 199}
+```
+
+A weighted SEL map is compared with the SEL entry of its own group
+(`sound_exposure_level(..., weighting='VHF')` against
+`EXPOSURE_THRESHOLDS['VHF'][...]['TTS']['SEL']`); a peak level is compared
+unweighted.
+
+| Key | Group | NMFS (2018) name |
+|---|---|---|
+| `LF` | Low-frequency cetaceans | LF |
+| `HF` | High-frequency cetaceans | **MF** |
+| `VHF` | Very-high-frequency cetaceans | **HF** |
+| `SI` | Sirenians | — |
+| `PCW` | Phocid carnivores in water | PW |
+| `OCW` | Other marine carnivores in water | OW |
+| `PCA` | Phocid carnivores **in air** | — |
+| `OCA` | Other marine carnivores **in air** | — |
+
+The keys are Southall et al. (2019)'s, not NMFS (2018)'s: a user thinking in
+NMFS names reads `'HF'` as the porpoise group, which is `'VHF'` here
+(References). An NMFS name with no Southall namesake (`'MF'`, `'PW'`,
+`'OW'`) is refused by every `weighting=` argument and, looked up in
+`EXPOSURE_THRESHOLDS` or `WEIGHTING_PARAMS`, raises a `KeyError` naming the
+Southall group; `'HF'` exists in both schemes, so no lookup can catch it.
+
+```python
+from uacpy.noise import HEARING_GROUPS, auditory_weighting
 
 in_water = ['LF', 'HF', 'VHF', 'SI', 'PCW', 'OCW']
-in_air = [g for g in HEARING_GROUPS if g not in in_water]
+f = np.logspace(1.0, 5.5, 400)
 
-fig, ax = uacpy.plot.plot_weighting(in_water)
-uacpy.plot.plot_weighting(in_air, ax=ax, linestyle='--')
+ax = None
+for group in HEARING_GROUPS:
+    fig, ax = uacpy.plot.plot_weighting(
+        f, auditory_weighting(f, group), ax=ax, label=group,
+        linestyle='-' if group in in_water else '--')
 ```
 
 ![Southall 2019 auditory weighting](figures/noise_weighting_groups.png)
@@ -623,27 +721,45 @@ underwater spectrum.
 
 | Function | Takes | Returns |
 |---|---|---|
-| `auditory_weighting(f, group)` | frequency in **Hz** | `W(f)` in dB, peak 0 |
-| `apply_weighting(level, f, group)` | a level **spectrum** | `L(f) + W(f)`, still a spectrum |
-| `weighted_level(psd_db, f, group)` | a level **density** | one broadband number |
+| `auditory_weighting(frequency, group)` | frequency in **Hz** | `W(f)` in dB, peak 0 |
+| `apply_weighting(level_dB, *, frequency, weighting, axis=-1)` | a level **spectrum** | `L(f) + W(f)`, still a spectrum; a no-energy (-600 dB) bin stays the marker |
+| `weighted_level(psd_dB, *, frequency, weighting, axis=-1)` | a level **density** (one spectrum, or one per cell along `axis`) | one broadband number per spectrum |
+
+`weighting=` takes what it takes on every SEL: a hearing group name, your own
+`W(f) -> dB` function, or a `(frequencies, W_dB)` table
+(`uacpy.acoustics.frequency_weighting`); a DC bin (`f ≤ 0`, the first bin of
+`welch`) carries no weight, so a `welch` spectrum goes in as it comes.
 
 `weighted_level` integrates: `10·log₁₀(∫ 10^((L+W)/10) df)`. It takes a
 **density** (dB re ref²/Hz) precisely so that the answer does not depend on how
 finely you sampled the frequency axis — a bare sum over samples would scale
 with the number of bins. Hand it decidecade band levels and the result is
 meaningless; use `apply_weighting` per band and sum the band energies instead,
-which is what examples 35 and 36 do.
+`10·log₁₀(Σ 10^(L_w/10))`, which is `uacpy.acoustics.sum_levels_dB` along the
+band axis:
 
 ```python
+from uacpy.acoustics import sum_levels_dB
+from uacpy.noise import WenzNoise, apply_weighting
+
+bands = WenzNoise(wind_speed_kn=15.0).decidecade_levels(100.0, 1000.0)
+band_weighted = apply_weighting(bands.levels_dB, frequency=bands.centers, weighting='LF')
+weighted_total = sum_levels_dB(band_weighted, axis=-1)   # one weighted level
+```
+
+Examples 35 and 36 print that weighted band sum for each group.
+
+```python
+from uacpy.acoustics import band_level
 from uacpy.noise import apply_weighting, weighted_level
 
 f = np.logspace(1.0, 5.0, 1200)              # 10 Hz - 100 kHz
 wenz = WenzNoise(f, wind_speed_kn=10.0, shipping_level='medium')
 
-unweighted = 10.0 * np.log10(np.trapezoid(10.0 ** (wenz.total / 10.0), f))
-weighted = {g: weighted_level(wenz.total, f, g) for g in in_water}
+unweighted = band_level(wenz.total, f)
+weighted = {g: weighted_level(wenz.total, frequency=f, weighting=g) for g in in_water}
 
-apply_weighting(wenz.total, f, 'LF')         # the weighted spectrum itself
+apply_weighting(wenz.total, frequency=f, weighting='LF')   # the weighted spectrum itself
 ```
 
 ![Weighted vs unweighted](figures/noise_weighted_soundscape.png)
@@ -651,7 +767,7 @@ apply_weighting(wenz.total, f, 'LF')         # the weighted spectrum itself
 One ambient spectrum — 10 kn, medium shipping — heard six ways. Broadband it is
 97.6 dB re 1 µPa². A baleen whale receives 94.0 dB of that (−3.5 dB: it hears
 almost all of it, because the energy is where its hearing is). A porpoise
-receives 83.5 dB (−14.2 dB). Nothing about the ocean changed between those two
+receives 83.5 dB (−14.1 dB). Nothing about the ocean changed between those two
 numbers.
 
 The left panel shows where the difference comes from. `LF` tracks the
@@ -662,6 +778,147 @@ practical consequence: quietening a ship at 30 Hz moves the `LF` number and
 leaves the `VHF` one essentially unchanged, because `VHF` had already
 discarded that band. You can only see that by weighting *before* you integrate,
 never after.
+
+### Weighting an exposure: a record, a map, or your own curve
+
+The three functions above work on **spectra**. An exposure criterion is
+written on the **weighted SEL** — the integral of the squared
+frequency-weighted pressure (Southall et al. 2019) — and every SEL entry point
+takes the weighting as one argument, `weighting=`: a group name, **your own
+function** `W(frequency) -> dB`, or **your own table** `(frequencies,
+W_dB)`. A table carries no weight outside its span, so one typed in kHz keeps
+almost nothing; a table that leaves more than half of the energy outside its
+span warns with the share it keeps, and says so when the table in Hz would
+keep more.
+
+```python
+import numpy as np
+from uacpy.acoustic_signal import tone_burst
+from uacpy.acoustics import sound_exposure_level, frequency_weighting
+from uacpy import Field
+
+fs = 8000.0
+recording = np.random.default_rng(0).standard_normal(8000)      # 1 s of p(t), Pa
+f = np.arange(25.0, 4000.0, 25.0)
+r = np.array([100.0, 200.0])
+H = Field(data=(np.exp(-2j * np.pi * np.outer(r, f) / 1500.0) / r[:, None])[None],
+          coords={'depth': [10.0], 'range': r, 'frequency': f})   # free-field H(f)
+waveform = tone_burst(500.0, 5, sample_rate=fs)[1]
+
+
+def my_W(f):
+    return -20.0 * np.log10(1.0 + f / 2000.0)                    # your own curve, dB
+
+
+sound_exposure_level(recording, fs, weighting='VHF')            # a record
+H.sound_exposure_level(source_waveform=waveform, sample_rate=fs,
+                       weighting='LF')             # a model map
+sound_exposure_level(recording, fs, weighting=my_W)  # yours
+frequency_weighting(f, ([100.0, 1e3, 1e4], [-30.0, 0.0, -10.0]))  # look at it
+```
+
+The weighting is applied to the spectrum exactly, so a tone at `f` loses
+`W(f)` to 0.002 dB even 105 dB down the VHF skirt. Accumulating the weighted
+exposure over a record, over several events and along a moving source's track
+is in [Results §6b](results.md#6b-weighted-accumulated-and-moving-source-exposure),
+and example 47 runs it for a survey line.
+
+### A noise-impact assessment, end to end
+
+The steps live on three pages and four namespaces; these are the calls in
+order, for one pile strike seen by very-high-frequency cetaceans (Southall
+`'VHF'`, the NMFS "HF" group). uacpy has no pile-driving source model: the
+strike's waveform and its energy source level (ESL) come from a measurement or
+a source model of your own, and the recipe takes them as given.
+
+```python
+import numpy as np
+import uacpy
+from uacpy.models import Bellhop, RunMode
+from uacpy.noise import EXPOSURE_THRESHOLDS
+from uacpy.sonar import detection_ranges
+
+fs = 48000.0
+t = np.arange(int(0.1 * fs)) / fs
+pulse = np.sin(2 * np.pi * 200.0 * t) * np.exp(-t / 0.015)      # your strike, any shape
+u = pulse / np.sqrt(np.sum(pulse ** 2) / fs)                     # unit energy: ∫u² dt = 1
+esl = 210.0                                                      # ESL, dB re 1 µPa²·s·m²
+waveform = u * 1e-6 * 10 ** (esl / 20.0)                         # Pa at 1 m
+
+env = uacpy.Environment(bathymetry=30.0, ssp=1500.0, bottom='sand',
+                        absorption=uacpy.Thorp())
+f = np.arange(2.0, fs / 2, 2.0)                                  # the pulse's weighted support
+src = uacpy.Source(depths=15.0, frequencies=f)
+rcv = uacpy.Receiver(depths=np.array([5.0, 15.0, 25.0]),
+                     ranges=np.linspace(50.0, 5000.0, 100))
+H = Bellhop().run(env, src, rcv, run_mode=RunMode.BROADBAND)
+
+sel = H.sound_exposure_level(source_waveform=waveform, sample_rate=fs,
+                             weighting='VHF')                    # one strike, weighted
+peak = H.peak_sound_pressure_level(source_waveform=waveform, sample_rate=fs)
+worst_sel = sel.loudest_along('depth')                           # worst depth per range
+worst_peak = peak.loudest_along('depth')
+criteria = EXPOSURE_THRESHOLDS['VHF']['impulsive']               # {'TTS': ..., 'PTS': ...}
+reach = {effect: float(np.fmax(                                  # either metric is enough
+    detection_ranges(worst_sel.ranges, signal_excess_dB=worst_sel.data - c['SEL']),
+    detection_ranges(worst_peak.ranges, signal_excess_dB=worst_peak.data - c['peak'])))
+    for effect, c in criteria.items()}                           # m; nan: never reached
+strikes = worst_sel.data + 10 * np.log10(3000)                       # 3000 identical strikes
+```
+
+1. **The source.** The level rides on the waveform's amplitude: a waveform of
+   unit energy times `1e-6 * 10**(ESL/20)` carries an energy source level ESL
+   (dB re 1 µPa²·s·m²); for a source given as an rms level SL over a pulse,
+   see [Results §6a](results.md#6a-the-level-a-signal-with-bandwidth-or-duration-reaches). A
+   vessel's spectrum comes from a measurement (§7 converts a measured RNL to
+   the monopole level a model takes) or, without one, from the mean
+   merchant-ship spectrum `ship_source_level_wales_heitmeyer` (§7), an
+   ensemble mean with no speed term.
+2. **The channel.** A `RunMode.BROADBAND` run over the waveform's support;
+   the `1/Δf` record must hold the pulse and the channel's spread
+   ([Results §6](results.md#6-from-hf-to-pt)). For a weighted SEL the support
+   is that of the WEIGHTED spectrum: the VHF weighting lifts this strike's
+   high-frequency tail, so a band stopping at 4 kHz holds 71 % of its
+   VHF-weighted energy, and the SEL map warns that it counts that share
+   (−1.49 dB); the band above runs to `fs/2`. This strike's spectrum is
+   still −19.5 dB at 0 Hz, so its support runs down to the first bin: a band
+   from 25 Hz moves the pulse's own peak 0.36 dB, and the peak map warns so,
+   naming the support (0–681 Hz) and what a Hann band window would cost
+   instead (−34.5 dB at the spectrum's 200 Hz peak, which takes every peak
+   range here to "never"). Bellhop is a ray model, a high-frequency
+   approximation: the part of the band below `D/λ ≈ 5` (about 250 Hz in
+   30 m) is outside the ray regime ([models: Validity](../models/README.md#validity-which-approximation-breaks-when)).
+   For a strike whose energy sits there, run that band on a wave engine
+   (Scooter, Kraken, RAM) or check it against one: on this environment
+   Bellhop is within about 1 dB of Scooter at 200 Hz, where this strike
+   peaks, and about 3 dB off at 50 Hz (median |ΔTL| over the receivers).
+3. **The two metrics.** The weighted SEL (`weighting=` the group) and the
+   unweighted peak; Southall's impulsive criteria are the pair, and either
+   one exceeded is enough.
+4. **The range a criterion is reached.** `detection_ranges` reads the level
+   minus the threshold as a signal excess: the outermost range where it is
+   at least 0, `inf` when the map still exceeds it at its last range, `nan`
+   when it never does. `loudest_along('depth')` is the worst case over
+   depth (per range, the largest level, as a Field over range), and
+   `np.fmax` takes the farther of the SEL and peak ranges (a
+   `nan` "never" gives way to the other). For this strike the weighted SEL
+   never reaches the VHF TTS criterion (121 dB at worst against 140 dB),
+   while the peak reaches 196 dB out to 200 m and the PTS peak, 202 dB, out
+   to 70 m: reading the SEL alone would report no TTS at all.
+5. **More than one event.** `N` identical strikes add `10·log10(N)`;
+   distinct events sum with `sum_levels_dB`; a source moving along a line is `sel.track_exposure(
+   positions, closest_approach=...)`, with a plan view
+   ([Results §6b](results.md#6b-weighted-accumulated-and-moving-source-exposure),
+   example 47). A **continuous** moving source is one event per interval
+   `Δt`, positions `v·Δt` apart, each event's SEL the received level plus
+   `10·log10(Δt)`: the received-level map of the band route
+   (`H.broadband_loss(source_spectrum=...).at_source_level(SL)`) goes to
+   `level.track_exposure(..., event_duration=Δt)`, or `Δt` seconds of its
+   noise (`acoustic_signal.synthesize_noise_from_psd`) through
+   `H.sound_exposure_level(..., weighting=)` make the per-event SEL map
+   ([Results §6b](results.md#6b-weighted-accumulated-and-moving-source-exposure)).
+   A record you already hold accumulates with
+   `acoustics.cumulative_sound_exposure_level`.
 
 ---
 
@@ -682,8 +939,10 @@ represents any of that. (`uacpy.data` does carry sea ice —
 `fetch_environment(surface_sources='seaice')` — but that sets the *surface
 boundary* of a propagation run. Nothing there feeds `uacpy.noise`.)
 
-**Wind speed is in knots.** Everywhere else in the package wind is m/s.
-`uacpy.data.fetch_wind` returns m/s; multiply by 1.9438.
+**Wind speed is in knots here, as everywhere.** The Wenz family,
+`sonar.chapman_harris_surface`, `sonar.apl_uw_surface_backscatter` and every
+`uacpy.data` fetcher use knots; the `_kn` suffix says so at every call, and
+`mps_to_knots` converts a reading in m/s.
 
 **`WenzNoise.total` is a density, ship levels are band levels.** They cannot be
 differenced directly. See [§6](#6-spectral-level-vs-band-level).
@@ -707,7 +966,9 @@ correction you under-predict the low-frequency field by 10 dB or more for a
 near-surface source. [§7](#7-ship-radiated-noise-iso-17208).
 
 **Do not weight with the in-air groups underwater.** `PCA` and `OCA` are for
-hauled-out animals.
+hauled-out animals, and their thresholds are re (20 µPa)²·s, 26 dB from the
+underwater 1 µPa²·s. An SEL weighted with either at the underwater reference
+(the default `ref`) warns; pass `ref=20e-6` for a record made in air.
 
 **`weighted_level` needs a density.** Band levels in, nonsense out. Use
 `apply_weighting` for per-band work.
@@ -717,8 +978,9 @@ hauled-out animals.
 ## 10. References
 
 - Tollefsen, C. D. S. & Pecknold, S., *A simple yet practical ambient noise
-  model*, DRDC-RDDC-2022-D051, DRDC-Atlantic, May 2022 — vendored at
-  [`docs/other/WenzCurves.pdf`](../other/WenzCurves.pdf). This is the packaging
+  model*, Reference Document DRDC-RDDC-2022-D051, Defence Research and
+  Development Canada, Atlantic Research Centre, May 2022 (approved for public
+  release). This is the packaging
   `WenzNoise` implements, and the source of the default submodels.
 The component references below are the ones the DRDC report lists for each
 submodel:
@@ -739,13 +1001,24 @@ submodel:
 - ISO 17208-1:2016 and ISO 17208-2:2019, *Underwater acoustics — Quantities and
   procedures for description and measurement of underwater sound from ships*;
   ANSI/ASA S12.64-2009 (harmonised RNL).
+- Hildebrand, J. A., Frasier, K. E., Baumann-Pickering, S. & Wiggins, S. M.,
+  "An empirical model for wind-generated ocean noise", *JASA* 149(6),
+  4516-4533, 2021 — Table IV, the 1 kHz check of §3.
 - Southall, B. L., Finneran, J. J., Reichmuth, C., et al., "Marine Mammal Noise
   Exposure Criteria: Updated Scientific Recommendations for Residual Hearing
-  Effects", *Aquatic Mammals* 45(2), 2019, Table 5. Consistent with NMFS (2018)
-  Technical Guidance, NMFS-OPR-59.
+  Effects", *Aquatic Mammals* 45(2), 2019, Table 5. Its parameters agree with
+  NMFS (2018) Technical Guidance, NMFS-OPR-59, but its cetacean labels move one
+  step: NMFS LF / MF / HF / PW / OW are Southall LF / HF / VHF / PCW / OCW, so a
+  harbour porpoise (NMFS "HF") is `'VHF'` here.
+- Dahl, P. H., Miller, J. H., Cato, D. H. & Andrew, R. K., "Underwater ambient
+  noise", *Acoustics Today* 3(1), 2007.
 - Urick, R. J., *Principles of Underwater Sound*, 3rd ed., 1983 — chapter 7 for
-  ambient noise, and the Beaufort/sea-state table reproduced in the `WenzNoise`
-  docstring.
+  ambient noise.
+- Jensen, F. B., Kuperman, W. A., Porter, M. B. & Schmidt, H., *Computational
+  Ocean Acoustics*, 2nd ed., 2011, Table 1.6 (from Wenz) — the Beaufort ranges
+  and sea states of `BEAUFORT_SCALE`.
+- APL-UW TR 9407, *High-Frequency Ocean Environmental Acoustic Models
+  Handbook*, 1994, §II.A and Table 2 — the WMO sea-state code and its winds.
 
 ---
 

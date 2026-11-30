@@ -20,13 +20,17 @@ import pytest
 
 import uacpy
 from uacpy.models import Bellhop, Bounce, Kraken, RAM, SPARC
+from uacpy.io.ramsurf_reader import read_tl_line
 from uacpy.core import BoundaryProperties
+from uacpy.tests.conftest import make_pekeris
 
 
 def _basic_setup():
     # These tests assert metadata keys / output file paths, not numerics or
     # shapes, so a small grid + modest frequency keeps the slow models
-    # (SPARC ~f**3, OASP spectral ~RMax) cheap without affecting coverage.
+    # (OASP spectral ~RMax) cheap without affecting coverage; SPARC, at
+    # about f**3 * r**2, takes a lighter source and ranges
+    # (_sparc_source, _sparc_ranges).
     env = uacpy.Environment(name='t', bathymetry=100.0, ssp=1500.0)
     src = uacpy.Source(depths=50.0, frequencies=50.0)
     rcv = uacpy.Receiver(
@@ -43,7 +47,7 @@ def _rough_setup():
     from uacpy.tests.conftest import make_pekeris
     env = make_pekeris(
         bathymetry=128.0,
-        ssp=uacpy.SoundSpeedProfile(depths=[0, 128], data=[1500, 1500]),
+        ssp=uacpy.SoundSpeedProfile(depths=[0, 128], sound_speed=[1500, 1500]),
         sound_speed=2300.0, density=2.65, roughness=0.5)
     src = uacpy.Source(depths=100.0, frequencies=500.0)
     rcv = uacpy.Receiver(depths=np.linspace(60.0, 127.0, 2),
@@ -52,14 +56,8 @@ def _rough_setup():
 
 
 def _elastic_env():
-    return uacpy.Environment(
-        name='elastic', bathymetry=100.0, ssp=1500.0,
-        bottom=BoundaryProperties(
-            acoustic_type='half-space',
-            sound_speed=1600.0, density=1.8, attenuation=0.2,
-            shear_speed=400.0, shear_attenuation=0.5,
-        ),
-    )
+    return make_pekeris(name='elastic', sound_speed=1600.0, attenuation=0.2,
+                        shear_speed=400.0, shear_attenuation=0.5)
 
 
 # ----------------------------------------------------------------------
@@ -75,6 +73,9 @@ def test_bellhop_paths_present_when_cleanup_false(tmp_path):
     assert 'prt_file' in field.metadata
     assert os.path.exists(field.metadata['shd_file'])
     assert os.path.exists(field.metadata['prt_file'])
+    # run_parallel names a kept RAM-backed dir from this key.
+    assert field.metadata['work_dir'] == str(tmp_path)
+    assert Path(field.metadata['shd_file']).parent == tmp_path
 
 
 @pytest.mark.requires_binary
@@ -84,6 +85,7 @@ def test_bellhop_paths_absent_when_cleanup_true():
     field = bh.run(env, src, rcv)
     assert 'shd_file' not in field.metadata
     assert 'prt_file' not in field.metadata
+    assert 'work_dir' not in field.metadata
 
 
 # ----------------------------------------------------------------------
@@ -130,7 +132,7 @@ def test_bounce_paths_absent_when_no_work_dir():
     rcv = uacpy.Receiver(depths=np.array([50.0]), ranges=np.array([1000.0]))
     bn = Bounce(verbose=False, c_low=1400.0, c_high=10000.0, rmax=10000.0)
     res = bn.run(env, src, rcv)
-    assert res.theta is not None and len(res.theta) > 0
+    assert res.angles_deg is not None and len(res.angles_deg) > 0
     assert 'brc_file' not in res.metadata
 
 
@@ -158,11 +160,12 @@ def test_kraken_shd_paths_absent_when_cleanup_true():
 
 
 # ----------------------------------------------------------------------
-# SPARC (time-domain PE) — slow because each receiver depth spawns a
-# binary call. Pass a rigid bottom up front so SPARC's
-# 'auto-converting halfspace to rigid' warning doesn't pollute the
-# pytest log; the helper's behaviour is what we're testing, not the
-# halfspace handling.
+# SPARC (time-domain FFP). Its march costs about f**3 * r**2: the source
+# frequency sets the band, the mesh and the time step, and the farthest
+# range sets the record length and the wavenumber count (sparc.f90 prints
+# the product as "Estimated fl. pt. ops"). These tests read metadata keys
+# and file paths, so a 25 Hz source and ranges to 600 m are enough. SPARC
+# refuses a half-space bottom, so these runs take a rigid one.
 # ----------------------------------------------------------------------
 
 def _sparc_env():
@@ -172,13 +175,20 @@ def _sparc_env():
     )
 
 
+def _sparc_source():
+    return uacpy.Source(depths=50.0, frequencies=25.0)
+
+
+def _sparc_ranges():
+    return np.linspace(200.0, 600.0, 3)
+
+
 @pytest.mark.slow
 @pytest.mark.requires_binary
 def test_sparc_paths_present_when_cleanup_false(tmp_path):
     env = _sparc_env()
-    src = uacpy.Source(depths=50.0, frequencies=100.0)
-    rcv = uacpy.Receiver(depths=np.array([50.0]),
-                         ranges=np.linspace(500, 1500, 3))
+    src = _sparc_source()
+    rcv = uacpy.Receiver(depths=np.array([50.0]), ranges=_sparc_ranges())
     sp = SPARC(verbose=False, work_dir=tmp_path)
     field = sp.run(env, src, rcv)
     # output_mode='R' (the default) writes the received time series to the
@@ -196,9 +206,8 @@ def test_sparc_paths_present_when_cleanup_false(tmp_path):
 @pytest.mark.requires_binary
 def test_sparc_paths_absent_when_cleanup_true():
     env = _sparc_env()
-    src = uacpy.Source(depths=50.0, frequencies=100.0)
-    rcv = uacpy.Receiver(depths=np.array([50.0]),
-                         ranges=np.linspace(500, 1500, 3))
+    src = _sparc_source()
+    rcv = uacpy.Receiver(depths=np.array([50.0]), ranges=_sparc_ranges())
     sp = SPARC(verbose=False)
     field = sp.run(env, src, rcv)
     for key in ('rts_file', 'grn_file', 'prt_file'):
@@ -214,7 +223,7 @@ def test_sparc_paths_absent_when_cleanup_true():
 def test_ram_mpirams_paths_present_when_cleanup_false(tmp_path):
     env, src, rcv = _basic_setup()
     ram = RAM(verbose=False, dr=20.0, dz=2.0, work_dir=tmp_path)
-    assert ram.select_backend(env) == 'mpiramS'
+    assert ram.select_backend(env) == 'mpirams'
     field = ram.run(env, src, rcv)
     assert 'psif_file' in field.metadata, (
         f"Expected RAM mpiramS psif_file; got keys: {list(field.metadata)}"
@@ -228,6 +237,53 @@ def test_ram_mpirams_paths_absent_when_cleanup_true():
     ram = RAM(verbose=False, dr=20.0, dz=2.0)
     field = ram.run(env, src, rcv)
     assert 'psif_file' not in field.metadata
+
+
+@pytest.mark.requires_binary
+def test_ram_collins_exposes_the_tl_line_path(tmp_path):
+    """``tl.line`` — the Collins backends' single-depth TL trace — is an
+    output like any other, so its path is on the result and a caller does not
+    have to know the filename to reach it."""
+    env, src, rcv = _basic_setup()
+    ram = RAM(verbose=False, backend='ramgeo', dr=20.0, dz=2.0,
+              work_dir=tmp_path)
+    field = ram.run(env, src, rcv)
+    assert 'tl_line_file' in field.metadata, (
+        f"Expected RAM ramgeo tl_line_file; got keys: {list(field.metadata)}"
+    )
+    path = field.metadata['tl_line_file']
+    assert os.path.basename(path) == 'tl.line'
+    assert os.path.exists(path)
+
+
+@pytest.mark.requires_binary
+def test_tl_line_is_written_every_march_step_not_every_output_step(tmp_path):
+    """``tl.line`` and ``tl.grid`` are NOT on one range axis. The Fortran
+    writes the line trace above the ``if(mdr.eq.ndr)`` block that gates the
+    grid record (``ramgeo1.5.f:420-425``), so the line has ``ndr`` rows per
+    grid range. With ``ndr`` forced above 1 the two counts must differ."""
+    env = uacpy.Environment(name='t', bathymetry=100.0, ssp=1500.0)
+    src = uacpy.Source(depths=25.0, frequencies=200.0)
+    rcv = uacpy.Receiver(depths=np.array([50.0]),
+                         ranges=np.linspace(500.0, 5000.0, 10))
+    dr = 2.0
+    ram = RAM(verbose=False, backend='ramgeo', dr=dr, work_dir=tmp_path)
+    field = ram.run(env, src, rcv)
+
+    # Row 3 of the deck is ``rmax dr ndr`` — the stride the binary ran with,
+    # read back rather than re-derived.
+    deck = Path(field.metadata['in_file']).read_text().splitlines()
+    _rmax, dr_deck, ndr = deck[2].split()
+    ndr = int(ndr)
+    assert float(dr_deck) == pytest.approx(dr)
+    assert ndr > 1, "this case is only discriminating while ndr > 1"
+
+    ranges = read_tl_line(field.metadata['tl_line_file']).ranges
+    assert ranges.size > 1
+    step = float(ranges[1] - ranges[0])
+    assert step == pytest.approx(dr), (
+        f"tl.line rows are {step} m apart; the march step is {dr} m and the "
+        f"tl.grid output spacing is dr·ndr = {dr * ndr} m")
 
 
 # ----------------------------------------------------------------------
@@ -260,7 +316,7 @@ def test_bounce_pinned_work_dir_with_cleanup_true_is_wiped(tmp_path):
     bn = Bounce(verbose=False, c_low=1400.0, c_high=10000.0, rmax=10000.0,
                 work_dir=work, cleanup=True)
     res = bn.run(env, src, rcv)
-    assert res.theta is not None and len(res.theta) > 0
+    assert res.angles_deg is not None and len(res.angles_deg) > 0
     assert 'brc_file' not in res.metadata
     assert not work.exists()
 
@@ -328,18 +384,17 @@ def test_pinned_work_dir_cleanup_false_dir_persists(tmp_path):
 def _registered_keys_for(model_name: str) -> set:
     """Return the set of metadata keys ``_DOCUMENTED_METADATA`` declares
     for ``model_name``, unioned with the universal keys."""
-    from uacpy.core.results import _DOCUMENTED_METADATA, _UNIVERSAL_METADATA
+    from uacpy.core.results._base import (_DOCUMENTED_METADATA,
+                                          _UNIVERSAL_METADATA)
     documented = {k for (m, k) in _DOCUMENTED_METADATA if m == model_name}
     return documented | set(_UNIVERSAL_METADATA)
 
 
 # (model_cls, run_kwargs) — keep small fast runs; covers the path that
 # actually attaches metadata keys. ``work_dir`` is pinned so the
-# ``_attach_output_paths`` branch fires (cleanup=True suppresses it).
-_OASES_MODELS = {'OAST', 'OASN', 'OASR', 'OASP', 'OASSP'}
-
-
+# ``attach_output_paths`` branch fires (cleanup=True suppresses it).
 def _drift_cases():
+    from uacpy.tests.conftest import engine_entry
     from uacpy.models import (
         Bellhop, Bounce, Kraken, RAM, Scooter, SPARC,
         OAST, OASN, OASR, OASP, OASSP,
@@ -351,9 +406,9 @@ def _drift_cases():
         ('Kraken', Kraken, {}, {}),
         ('RAM',     RAM,     {}, {}),
         ('Scooter', Scooter, {}, {}),
-        ('SPARC',   SPARC,   dict(n_t_out=256), {}),
+        ('SPARC',   SPARC,   dict(n_time_samples=256), {}),
         ('OAST',    OAST,    {}, {}),
-        ('OASN',    OASN,    dict(surface_noise_level=70.0),
+        ('OASN',    OASN,    dict(surface_noise_level_dB=70.0),
          dict(run_mode=uacpy.RunMode.COVARIANCE)),
         ('OASR',    OASR,    {}, dict(run_mode=uacpy.RunMode.REFLECTION)),
         ('OASP',    OASP,    {}, dict(run_mode=uacpy.RunMode.BROADBAND)),
@@ -363,12 +418,14 @@ def _drift_cases():
                                   freq_min=400.0, freq_max=600.0),
          dict(run_mode=uacpy.RunMode.BROADBAND)),
     ]
-    # OASES models need their separately-licensed binaries; tag those params
-    # so ``pytest -m 'not requires_oases'`` deselects them at collection.
+    # Each case carries the markers of the installs its registry entry
+    # declares, so ``pytest -m 'not requires_oases'`` deselects the OASES
+    # ones at collection.
     return [
         pytest.param(
             name, cls, ce, re, id=name,
-            marks=([pytest.mark.requires_oases] if name in _OASES_MODELS else []),
+            marks=[getattr(pytest.mark, f'requires_{install}')
+                   for install in engine_entry(name).requires],
         )
         for name, cls, ce, re in raw
     ]
@@ -385,18 +442,18 @@ def test_every_wrapper_has_a_metadata_drift_gate():
     """``_DOCUMENTED_METADATA`` is hand-maintained, so a wrapper with no case
     here can attach any key it likes and nothing says so.
 
-    The model set is derived from ``uacpy.models.__all__`` rather than listed
-    again, because a list is exactly what a thirteenth wrapper walks past.
-    This runs without a binary: it compares names, not results."""
-    from uacpy.tests.conftest import concrete_model_classes
+    The model set is read from the engine registry rather than listed again,
+    because a list is exactly what a thirteenth wrapper walks past. This
+    runs without a binary: it compares names, not results."""
+    from uacpy.tests.conftest import engine_names
 
     gated = {case.values[0] for case in _drift_cases()} | _DRIFT_GATED_ELSEWHERE
-    missing = sorted(set(concrete_model_classes()) - gated)
+    missing = sorted(engine_names() - gated)
     assert not missing, (
         f"wrapper(s) {missing} attach result.metadata with no drift gate; add "
         f"a case to _drift_cases() (or to _DRIFT_GATED_ELSEWHERE with the "
         f"test that covers it)")
-    stale = sorted(gated - set(concrete_model_classes()))
+    stale = sorted(gated - engine_names())
     assert not stale, f"gate names a model uacpy.models no longer exports: {stale}"
 
 
@@ -421,6 +478,12 @@ def test_metadata_keys_are_all_documented(
     if name == 'OASR':
         # OASR needs an elastic bottom for a meaningful reflection result.
         env = _elastic_env()
+    if name == 'SPARC':
+        # SPARC refuses a half-space bottom; its deck takes vacuum / rigid.
+        # Its run is sized like the path tests' (_sparc_source,
+        # _sparc_ranges), on the same three receiver depths.
+        env, src = _sparc_env(), _sparc_source()
+        rcv = uacpy.Receiver(depths=rcv.depths, ranges=_sparc_ranges())
     if name == 'OASSP':
         # OASSP scatters off a rough interface; a smooth seabed leaves it
         # nothing to scatter from, and the source has to sit in the
@@ -436,9 +499,55 @@ def test_metadata_keys_are_all_documented(
     assert not undocumented, (
         f"{result.model}: result.metadata has key(s) {sorted(undocumented)} "
         f"that are not registered in _DOCUMENTED_METADATA. "
-        f"Add an entry per (model, key) in uacpy/core/results.py or fix the "
+        f"Add an entry per (model, key) in uacpy/core/results/_base.py or fix the "
         f"wrapper to drop the unregistered key."
     )
+
+
+#: Facts of a run the result's own record states — the Field's time axis
+#: (``dt``, ``sample_rate``, ``n_times``, ``times``) and ``run_settings`` —
+#: which ``result.metadata`` does not copy. The drift gate above cannot see a
+#: copy coming back with its registry row, so these runs pin the absence.
+#: Bellhop's ray-trace ``fc`` is not one of them and stays.
+_RUN_FACTS_NOT_IN_METADATA = (
+    'dt', 'fs', 'nt', 't_start', 'n_frequencies',
+    'source_waveform_sample_rate', 'n_modes_requested', 'leaky_modes',
+    'mode_coupling', 'n_profiles', 'native_broadband', 'broadband_assembly',
+)
+
+
+@pytest.mark.requires_binary
+@pytest.mark.filterwarnings("ignore::UserWarning")
+@pytest.mark.parametrize('case', ['Bellhop TIME_SERIES', 'Kraken BROADBAND',
+                                  'Kraken MODES'])
+def test_run_facts_are_read_from_the_record_not_metadata(case, tmp_path):
+    from uacpy.acoustic_signal import lfm_chirp
+    env = make_pekeris(sound_speed=1600.0, density=1.5)
+    src = uacpy.Source(depths=36.0, frequencies=100.0)
+    rcv = uacpy.Receiver(depths=[50.0], ranges=[5000.0])
+    if case == 'Bellhop TIME_SERIES':
+        fs = 2000.0
+        _, chirp = lfm_chirp(50.0, 150.0, 0.1, sample_rate=fs)
+        result = Bellhop(work_dir=tmp_path, verbose=False).run(
+            env, src, rcv, run_mode=uacpy.RunMode.TIME_SERIES,
+            source_waveform=chirp, sample_rate=fs)
+        assert result.dt == pytest.approx(1.0 / fs, rel=1e-9)
+        assert 'fc' in result.metadata
+    elif case == 'Kraken BROADBAND':
+        result = Kraken(work_dir=tmp_path, verbose=False).run(
+            env, uacpy.Source(depths=36.0,
+                              frequencies=np.arange(90.0, 110.5, 1.0)),
+            rcv, run_mode=uacpy.RunMode.BROADBAND)
+        assert result.run_settings.engine.route == 'band'
+        assert result.n_frequencies == 21
+    else:
+        result = Kraken(work_dir=tmp_path, verbose=False).compute_modes(
+            env, src)
+        assert result.run_settings.engine.n_modes is None
+    copied = sorted(set(result.metadata) & set(_RUN_FACTS_NOT_IN_METADATA))
+    assert not copied, (
+        f"{case}: result.metadata copies {copied}, which the result's "
+        f"time axis / run_settings state")
 
 
 def test_documented_metadata_has_no_dead_rows():
@@ -450,10 +559,13 @@ def test_documented_metadata_has_no_dead_rows():
     static scan closes that gap without needing a binary: it greps the emitters
     (``uacpy/models``, ``uacpy/io``, ``uacpy/core``, ``uacpy/sonar``) for the
     two forms a key is written in — ``key=value`` (most keys reach metadata as
-    keyword arguments to ``_result_kwargs``) and a quoted ``'key'`` (dict
+    keyword arguments to ``result_kwargs``) and a quoted ``'key'`` (dict
     literals, ``metadata['key'] = …``, ``primary_files``).
     """
-    from uacpy.core.results import _DOCUMENTED_METADATA, _UNIVERSAL_METADATA
+    from uacpy.core.results._base import (_DOCUMENTED_METADATA,
+                                          _UNIVERSAL_METADATA)
+
+    import ast
 
     root = Path(uacpy.__file__).parent
     registry = root / 'core' / 'results' / '_base.py'
@@ -463,6 +575,21 @@ def test_documented_metadata_has_no_dead_rows():
         if p != registry
     ]
     blob = '\n'.join(p.read_text(encoding='utf-8') for p in sources)
+    # The registry module also holds code that writes keys (the export of a
+    # result's identity); only the two registry tables are left out, so a
+    # row does not count as its own writer.
+    text = registry.read_text(encoding='utf-8')
+    lines = text.splitlines()
+    for node in ast.parse(text).body:
+        targets = [t.id for t in getattr(node, 'targets', [])
+                   if isinstance(t, ast.Name)]
+        target = getattr(node, 'target', None)
+        if isinstance(target, ast.Name):
+            targets.append(target.id)
+        if {'_DOCUMENTED_METADATA', '_UNIVERSAL_METADATA'} & set(targets):
+            for i in range(node.lineno - 1, node.end_lineno):
+                lines[i] = ''
+    blob += '\n' + '\n'.join(lines)
 
     def _written(key: str) -> bool:
         k = re.escape(key)
@@ -476,3 +603,46 @@ def test_documented_metadata_has_no_dead_rows():
         f"uacpy/{{models,io,core,sonar}} writes. Delete the stale row(s), or "
         f"fix the emitter that was supposed to attach them."
     )
+
+
+def test_a_trf_read_by_hand_describes_its_metadata(monkeypatch):
+    """``uacpy.io.read_oasp_trf`` builds its Field with no model, so the
+    registry rows of a file read by hand describe its keys."""
+    import uacpy.io.oases_reader as oases_reader
+    from uacpy.io import read_oasp_trf
+    raw = {'title': 't', 'option': 'K', 'freq': np.array([100.0, 110.0]),
+           'ranges': np.array([500.0]), 'depths': np.array([10.0]),
+           'transfer_function': np.ones((2, 1, 1), np.complex64),
+           'source_depth': 25.0, 'fc': 105.0, 'omegim': 0.0}
+    monkeypatch.setattr(oases_reader, 'parse_oasp_trf',
+                        lambda path, depths: raw)
+    described = read_oasp_trf('x.trf', [10.0]).list_metadata()
+    assert sorted(described) == ['fc', 'title']
+    assert all(entry['description'] for entry in described.values())
+
+
+@pytest.mark.parametrize('model', ['Scooter', 'SPARC'])
+@pytest.mark.parametrize('key,words', [
+    ('source_type', ('point', 'line', 'scaled')),
+    ('spectrum', ('positive', 'negative', 'both')),
+])
+def test_the_hankel_rows_describe_the_words_hankel_transform_accepts(
+        model, key, words):
+    """``GreensFunction.to_field`` stamps the ``source_type`` / ``spectrum``
+    it handed :func:`hankel_transform`, which accepts exactly these words and
+    refuses the Acoustics-Toolbox letters; the registry row
+    ``list_metadata()`` returns quotes each word."""
+    from uacpy.core.acoustics import hankel_transform
+    from uacpy.core.exceptions import ConfigurationError
+    from uacpy.core.results._base import _DOCUMENTED_METADATA
+
+    G = np.ones((1, 4), dtype=complex)
+    k = np.linspace(0.1, 0.4, 4)
+    r = np.array([50.0])
+    for word in words:
+        hankel_transform(G, k, r, contour_attenuation=0.0, **{key: word})
+    with pytest.raises(ConfigurationError, match=f'{key} must be'):
+        hankel_transform(G, k, r, contour_attenuation=0.0, **{key: words[0][0].upper()})
+    description = _DOCUMENTED_METADATA[(model, key)][1]
+    for word in words:
+        assert f"'{word}'" in description, (model, key, description)

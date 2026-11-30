@@ -42,6 +42,44 @@ def test_download_coastline_then_offline_read(tmp_path, monkeypatch):
     assert basemap.land_polygons('110m') is not None
 
 
+@pytest.mark.parametrize('call', [
+    lambda: basemap.land_polygons('5m'),
+    lambda: basemap.download_coastline(resolutions=('50m', '5m')),
+])
+def test_an_unpublished_resolution_is_refused_before_any_io(
+        tmp_path, monkeypatch, call):
+    """A typo built a 404 URL that the fallback reported as a network failure
+    after its retries, naming the install flag as the remedy."""
+    from uacpy.core.exceptions import ConfigurationError
+    monkeypatch.setenv('UACPY_DATA_CACHE', str(tmp_path))
+    monkeypatch.setattr(basemap, 'http_get', _no_network)
+    with pytest.raises(ConfigurationError, match="'110m', '50m', '10m'"):
+        call()
+    assert not (tmp_path / 'coastline').exists()
+
+
+@pytest.mark.parametrize('resolution', basemap.COASTLINE_RESOLUTIONS)
+def test_every_published_resolution_is_accepted(tmp_path, monkeypatch,
+                                                resolution):
+    monkeypatch.setenv('UACPY_DATA_CACHE', str(tmp_path))
+    monkeypatch.setattr(basemap, 'http_get',
+                        lambda url, **kw: json.dumps(_LAND).encode())
+    assert basemap.land_polygons(resolution) is not None
+
+
+def test_the_cache_root_variable_is_where_the_map_reads_a_download(
+        tmp_path, monkeypatch):
+    """``cache_dir`` names the dataset directory, as every uacpy.data
+    downloader's does, so a download into ``<root>/coastline`` is read back
+    offline once ``UACPY_DATA_CACHE=<root>``."""
+    monkeypatch.setattr(basemap, 'http_get',
+                        lambda url, **kw: json.dumps(_LAND).encode())
+    basemap.download_coastline(tmp_path / 'coastline', resolutions=('50m',))
+    monkeypatch.setenv('UACPY_DATA_CACHE', str(tmp_path))
+    monkeypatch.setattr(basemap, 'http_get', _no_network)
+    assert basemap.land_polygons('50m') is not None
+
+
 def test_unreachable_returns_none(tmp_path, monkeypatch):
     monkeypatch.setenv('UACPY_DATA_CACHE', str(tmp_path / 'empty'))
     monkeypatch.setattr(basemap, 'http_get',
@@ -117,8 +155,52 @@ def test_an_interrupted_download_leaves_no_truncated_cache_file(tmp_path,
         raise OSError('no space left on device')
 
     monkeypatch.setattr(Path, 'write_bytes', dies_half_way)
-    with pytest.raises(OSError):
+    with pytest.raises(OSError, match='no space left on device'):
         basemap.download_coastline(resolutions=('110m',))
     dest = tmp_path / 'coastline'
     assert not (dest / 'ne_110m_land.geojson').exists()
     assert list(dest.iterdir()) == []
+
+
+def test_the_coastline_pair_is_reachable_from_the_package():
+    """``land_polygons`` and ``download_coastline`` are exported by
+    ``uacpy.visualization``, not only by the module that defines them.
+
+    Both were public in ``basemap.__all__`` and re-exported nowhere, so the
+    backdrop every map plotter draws, and the call that caches it for offline
+    use, could be reached only by naming a sub-module — while the nine
+    ``download_*_db`` fetchers that fill the same cache sat on
+    ``uacpy.data``. A reader looking for "how do I cache the coastline?"
+    found nothing.
+    """
+    import uacpy.visualization as viz
+
+    for name in ('land_polygons', 'download_coastline'):
+        assert name in viz.__all__, name
+        assert getattr(viz, name) is getattr(basemap, name)
+
+
+def test_the_coastline_downloader_takes_a_mirror_like_its_siblings():
+    """``url=`` is keyword-only and carries the ``{resolution}`` field, so one
+    address serves every resolution — the same shape ``land_polygons`` takes,
+    and the same keyword the nine ``download_*_db`` fetchers take.
+
+    ``test_data_http.py`` drives the address end to end; this pins the
+    signature, which is where the keyword is easiest to drop.
+    """
+    import inspect
+
+    for func in (basemap.download_coastline, basemap.land_polygons):
+        url = inspect.signature(func).parameters['url']
+        assert url.kind is inspect.Parameter.KEYWORD_ONLY, func.__name__
+        assert url.default is None, func.__name__
+    assert '{resolution}' in basemap.NATURAL_EARTH_URL
+
+
+def test_one_resolution_may_be_named_as_a_string(tmp_path, monkeypatch):
+    """``resolutions='50m'`` is one scale, not the characters '5', '0', 'm'."""
+    monkeypatch.setenv('UACPY_DATA_CACHE', str(tmp_path))
+    monkeypatch.setattr(basemap, 'http_get',
+                        lambda url, **kw: json.dumps(_LAND).encode())
+    out = basemap.download_coastline(resolutions='50m')
+    assert [p.name for p in out] == ['ne_50m_land.geojson']

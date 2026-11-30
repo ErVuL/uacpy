@@ -5,8 +5,9 @@ Unlike the pytest smoke tests (which gate on markers — ``slow`` /
 ``requires_binary`` / ``requires_network``), this runs **all** examples in
 this directory unconditionally, so it's the "exercise everything on my
 machine" tool. Each example runs as an isolated subprocess with a headless
-matplotlib backend; figures/animations land in ``output/`` (each example's
-own ``OUTPUT_DIR``).
+matplotlib backend; figures/animations land in ``output/`` beside the
+examples, or in ``$UACPY_EXAMPLE_OUTPUT`` when it is set (each example's
+``OUT``).
 
 Usage
 -----
@@ -16,8 +17,10 @@ Usage
 
 Exit status is non-zero if any example fails (so it doubles as a local
 gate). Requires the native binaries (``./install.sh``) for the model
-examples and the data cache / network for ``example_37`` — a failure there
-just means those prerequisites are absent on this machine.
+examples, OASES (``./install.sh --oases yes``) for examples 13 and 39 and for
+the OASES panel of 03, 07, 08 and 19 (which run their other models without
+it), and the data cache / network for ``example_37`` — a failure there just
+means those prerequisites are absent on this machine.
 """
 
 from __future__ import annotations

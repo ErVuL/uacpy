@@ -35,16 +35,19 @@ receiver = uacpy.Receiver(depths=np.linspace(1.0, 99.0, 100),
 | `depths` | **required** | Source depth(s), metres, positive down. |
 | `frequencies` | **required** | Hz. Scalar or vector — [§6](#6-frequencies--a-scalar-or-a-band). |
 | `source_type` | `'point'` | Source *geometry*: `'point'`, `'line'`, `'scaled'` — [§4](#4-source_type--what-the-source-physically-is). |
-| `beam_pattern` | `None` | Directivity, `(N, 2)` of `[angle_deg, level_dB]` or a `.sbp` path — [§5](#5-beam_pattern--a-directional-source). |
+| `beam_pattern` | `None` | Directivity, `(N, 2)` of `[angle_deg, level_dB]`, the `BeamPatternTable` `read_source_beam_pattern` returns, or a `.sbp` path — [§5](#5-beam_pattern--a-directional-source). |
+| `weights` | `None` → all `1` | Complex drive of each depth, summed by `Field.superpose()`; on a one-depth `Source` the run applies it to the field it returns — [§3](#3-source-depth--one-or-several). |
+| `source_level_dB` | `None` | dB re 1 µPa² m² for a unit-weight element; recorded as every result's `source_level_dB` attribute so `Field.at_source_level()` turns TL into a received level. The engines never read it: TL is unchanged. |
 
 | `Receiver(...)` | Default | Meaning |
 |---|---|---|
 | `depths` | **required** | Receiver depth(s), metres, positive down. |
-| `ranges` | `None` → `0.0` **+ warning** | Metres, measured from the source. |
-| `receiver_type` | `'grid'` | Sampling layout. `'grid'` is the only implemented one; `'line'` raises — [§7](#7-conventions-that-bite). |
+| `ranges` | `None` → `0.0` **+ warning** | Metres, measured from the source. A run whose every receiver range lies within one wavelength of the source (the shortest of the run's band, in the slowest water) warns: no model's far-field sum holds there, and ranges typed in kilometres land there at low frequency. |
 
 Both coerce scalars and lists to 1-D `float64` arrays, so `depths=25.0` and
-`depths=[25.0]` leave you holding the same `array([25.])`. Both are
+`depths=[25.0]` leave you holding the same `array([25.])`, and both refuse a
+2-D array: a `Receiver` is the cross-product of its two 1-D axes, so a
+`np.meshgrid` pair is refused with a message saying so. Both are
 `@dataclass(eq=False)` — a generated `__eq__` over `ndarray` fields raises, so
 they compare by identity — and both carry `copy()` for a deep copy, symmetric
 with `Environment`.
@@ -53,15 +56,25 @@ The derived attributes exist so you never recount an axis by hand:
 
 ```python
 >>> source
-Source(25.0m, 200.0Hz, type='point')
+Source(depth 25 m, frequency 200 Hz, point)
 >>> source.n_sources, source.n_frequencies
 (1, 1)
 >>> receiver
-Receiver(grid: 100 depths × 250 ranges)
+Receiver(100 depths 1–99 m, 250 ranges 50–5000 m)
 >>> receiver.n_depths, receiver.n_ranges
 (100, 250)
 >>> receiver.depth_min, receiver.depth_max, receiver.range_min, receiver.range_max
 (1.0, 99.0, 50.0, 5000.0)
+```
+
+Both save to NetCDF and read back, as `Environment` does, so the geometry of a
+run can be kept beside its result:
+
+```python
+source.to_netcdf('source.nc')
+receiver.to_netcdf('receiver.nc')
+source = uacpy.Source.from_netcdf('source.nc')
+receiver = uacpy.Receiver.from_netcdf('receiver.nc')
 ```
 
 ---
@@ -74,7 +87,7 @@ below are condensed from it, so the script is the authoritative figure code.
 
 ```python
 env, source, receiver = shallow_water()      # 100 m channel, 200 Hz
-tl = Bellhop(n_beams=3000).run(env, source, receiver).to_db()
+tl = Bellhop(n_beams=3000).run(env, source, receiver).to_dB()
 
 env.plot(source=source, receiver=receiver)   # top panel
 tl.plot(env=env, source=source)              # bottom panel
@@ -116,8 +129,8 @@ vla = uacpy.Receiver(depths=np.linspace(5.0, 95.0, 46), ranges=3000.0)
 hla = uacpy.Receiver(depths=60.0, ranges=np.linspace(200.0, 5000.0, 240))
 
 model = Bellhop(n_beams=3000)
-tl_v = model.run(env, source, vla).to_db()
-tl_h = model.run(env, source, hla).to_db()
+tl_v = model.run(env, source, vla).to_dB()
+tl_h = model.run(env, source, hla).to_dB()
 
 tl_v.isel(range=0).plot()     # coords = {depth} → a depth cut
 tl_h.isel(depth=0).plot()     # coords = {range} → a range cut
@@ -129,6 +142,65 @@ Same water, same source, same model — two receiver shapes, two differently
 shaped `Field`s. Which render branch each takes, and what `.isel` records in
 `.pinned`, belongs to [results](results.md) and [plotting](plotting.md); the
 part that is *yours* is the shape going in.
+
+### A gradient stencil around sparse sensors
+
+The particle velocity a vector sensor records is the gradient of the pressure
+(Euler's equation, [results §6c](results.md#6c-particle-velocity-vector-sensor-output-and-intensity)),
+and a gradient is a finite difference: it needs samples a short distance
+either side of each sensor. A fine grid over the whole section would give
+them at a cost of thousands of cells per sensor; `with_gradient_stencil` gives
+each sensor its own five points per axis instead:
+
+```python
+sensors = uacpy.Receiver(depths=[40.0, 50.0, 60.0], ranges=[3000.0])
+grid = sensors.with_gradient_stencil(depth_spacing=0.12, range_spacing=0.12)
+grid                         # Receiver(15 depths 39.76–60.24 m, 5 ranges 2999.76–3000.24 m)
+H = model.run(env, source, grid)
+vs = H.particle_velocity(env, receiver=sensors)   # back on the three sensors
+```
+
+(`env` is the environment the engine ran on; after a collapse, pass
+`model.projected_environment(env, source, grid)` instead.)
+
+Each axis becomes the sorted union of `{x − 2h, x − h, x, x + h, x + 2h}`
+over its positions `x`, so a sensor costs 25 cells (5 × 5). Five points
+rather than three hold the two samples a second-order one-sided difference
+needs where a sensor sits at the sea surface, on the seafloor or on a layer
+interface, so the helper needs no environment: it does not have to know where
+those boundaries are. The sensors stay on the axes exactly, which is how
+`receiver=sensors` finds them again.
+
+| `with_gradient_stencil(*, depth_spacing, range_spacing)` | Meaning |
+|---|---|
+| `depth_spacing` | **required**, the step `h` in depth (m); `None` keeps the depth axis as given |
+| `range_spacing` | **required**, the step `h` in range (m); `None` keeps the range axis as given, the form OASP needs |
+
+- **Choosing `h`.** About λ/50, λ at the highest frequency of the run and
+  the slowest sound speed: 0.12 m in 1500 m/s water at 250 Hz. The centred
+  difference then reads the gradient 0.02 dB low and the one-sided one
+  0.05 dB, leaving the derivation's 0.5 dB target to the engine.
+- **Boundaries.** A point above the surface (depth < 0) is not added, nor one
+  at or before the source axis (range ≤ 1 mm, which the decks print as 0);
+  the sensors themselves are kept as given.
+- **Refusals.** A spacing that is not one positive finite number
+  (`value.not_a_number`, `value.not_positive`, `value.not_finite`); one not
+  above the resolution the decks write that axis at, 1 µm in depth and 1 mm
+  in range (`stencil.below_resolution`); two sensors on an axis closer than
+  `4h`, whose stencils would overlap (`stencil.overlap`). Two exactly `4h`
+  apart share their outer point.
+- **Engine limits are not checked here**; the engine refuses them or the
+  derivation warns about them. RAM's mpiramS refuses ranges closer than
+  0.1 m, so its `range_spacing` is at least that; OASP's deck takes only a
+  uniform range axis, so pass `range_spacing=None` and give the receiver a
+  uniform range axis at the spacing you want; Kraken's and Scooter's depth
+  derivative is limited by their mode mesh (`n_mesh`), Bellhop's `BROADBAND`
+  by the single precision of its arrival delays, which sets a minimum
+  spacing (about 1.6 cm at 15 km). Each [model page](../models/README.md) says
+  which knob to set.
+
+The same helper on a coarse display grid gives an intensity map at about 25
+times the display's cells.
 
 ---
 
@@ -143,10 +215,10 @@ source = uacpy.Source(depths=[100.0, 1300.0, 3000.0], frequencies=50.0)
 receiver = uacpy.Receiver(depths=np.linspace(0.0, 5000.0, 140),
                           ranges=np.linspace(2000.0, 100_000.0, 320))
 
-stack = Bellhop(n_beams=3000).run(env, source, receiver,
+field = Bellhop(n_beams=3000).run(env, source, receiver,
                                   run_mode=RunMode.INCOHERENT_TL)
-for depth, slab in stack:
-    slab.plot(env=env)
+for depth in field.coords['source_depth']:
+    field.at(source_depth=depth).plot(env=env)
 ```
 
 ![Three source depths, three oceans](figures/srcrcv_source_depth.png)
@@ -154,7 +226,7 @@ for depth, slab in stack:
 The Munk profile's sound-channel axis is at 1300 m, and where the source sits
 relative to it changes everything. From 100 m — well above the axis — the
 energy funnels down, turns, and returns to the surface as the classic
-convergence-zone arcs, the first at ~55 km with a broad shadow zone in front of
+convergence-zone arcs, the first at ~64 km with a broad shadow zone in front of
 it. Put the source **on** the axis and that structure reorganises: the arcs are
 shallower, closer together, and no longer separated by clean shadow. From
 3000 m, below the axis, it reorganises a third time, with one bright arc
@@ -164,40 +236,82 @@ reaching the surface near 78 km.
 interference pattern laid over it — see [Bellhop](../models/bellhop.md) for the
 three summation modes.)
 
-### Multi-element `depths` and `ResultStack`
+### Multi-element `depths`, `weights` and the field of several sources
 
-**Only Bellhop accepts more than one source depth in a single run.** It returns
-a [`ResultStack`](results.md#5-resultstack--one-run-several-source-depths) —
-one slab per depth, plus the coordinate they vary along:
+**Every field model accepts more than one source depth in a single run** —
+the TL modes, `BROADBAND` and `TIME_SERIES` on Bellhop, Kraken, Scooter, RAM,
+SPARC and the OASES field models. The run returns
+[one `Field`](results.md#5-several-source-depths--one-field-and-resultstack-for-rays)
+whose leading `source_depth` axis holds one plane per depth:
 
 ```python
 >>> Bellhop(n_beams=3000).run(env, uacpy.Source(depths=[15., 50., 85.],
 ...                                             frequencies=200.0), receiver)
-ResultStack[Field](n_slabs=3, source_depth=[15.0, 50.0, 85.0])
+Field(Bellhop, pressure Pa, frequency 200 Hz, source depths [15, 50, 85] m × …)
+>>> Kraken().run(env, uacpy.Source(depths=[20.0, 60.0], frequencies=200.0), receiver)
+Field(Kraken, pressure Pa, frequency 200 Hz, source depths [20, 60] m × …)
 ```
 
-Every other model takes one depth per run and says so rather than silently
-using the first:
+Bellhop writes every depth into one deck and its reader splits it by depth,
+and Kraken (TL modes) and Scooter (`COHERENT_TL`) do the same; every other engine reads one
+depth per deck, so `run()` runs it once per depth with the same
+environment, receiver and keywords, each in its own `source_depth_<z>m`
+subdirectory of a pinned `work_dir`, and joins the fields. Either way each
+plane is the field of **one unit-amplitude source**, so the field is what you
+sum to drive the sources together. `weights=` on the `Source` gives each one a
+complex amplitude (a scalar broadcasts; default all ones); the engines never
+read it, and `field.superpose()` adds the sources' complex pressure with
+those weights — `Σ wᵢ·pᵢ` on the shared grid:
 
 ```python
->>> Kraken().run(env, uacpy.Source(depths=[20.0, 60.0], frequencies=200.0), receiver)
-ConfigurationError: Kraken takes a single source depth per run; got 2:
-[np.float64(20.0), np.float64(60.0)]. Loop over Sources externally for
-multi-depth runs.
+>>> pair = uacpy.Source(depths=[40.0, 60.0], frequencies=200.0, weights=[1, -1])
+>>> field = Kraken().run(env, pair, receiver).superpose()   # antiphase pair
+>>> field.superposed_sources
+{'depths': [40.0, 60.0], 'weights': [(1+0j), (-1+0j)], 'coherent': True}
 ```
 
-For those, build one `Source` per depth and sweep with
-[`run_parallel`](utilities.md) — `.stack()` on the outcome gives you the same
-`ResultStack`, along whatever coordinate you varied.
+`superpose([w1, w2, …])` takes the weights from the call instead. A field of
+real dB values has lost its phase and refuses to add coherently — superpose
+the complex field the run returned, or add intensities with
+`superpose(coherent=False)`.
 
-| Model | Multi-element `depths`? |
+A **one-depth** `Source` has nothing to sum, so the run applies its weight
+itself — the one-source `superpose()` — and records it the same way:
+`Source(depths=25.0, frequencies=200.0, weights=2.0)` returns a field 6.02 dB
+louder than the unweighted run, with `superposed_sources` =
+`{'depths': [25.0], 'weights': [(2+0j)]}`. In a mode that returns real dB
+(`INCOHERENT_TL`, `SEMICOHERENT_TL`, OAST's `COHERENT_TL`) the weight has
+nothing to scale, and the run refuses it before the engine starts.
+
+Outside the field modes Bellhop takes several depths in `RAYS`, `ARRIVALS`
+and `EIGENRAYS` and returns a `ResultStack`, one `Rays` or `Arrivals` slab per
+depth (their paths cannot share one array). Kraken's `MODES` takes a
+multi-depth `Source` too:
+the mode set does not depend on the source depth, so the run returns one
+`Modes` whose `source_depths` lists every depth, and `Modes.excitation(source)`
+reads the shapes there. Reflection tables and array products have no
+per-source sum, so those modes say so rather than silently using the first
+depth:
+
+```python
+>>> OASR().run(env, uacpy.Source(depths=[20.0, 60.0], frequencies=200.0),
+...            receiver)
+ConfigurationError: OASR takes a single source depth per REFLECTION run; got 2:
+[20.0, 60.0]. A multi-depth Source stacks only in the
+field modes (COHERENT_TL / INCOHERENT_TL / SEMICOHERENT_TL / BROADBAND /
+TIME_SERIES); for REFLECTION loop over single-depth Sources externally.
+```
+
+| Mode | Multi-element `depths`? |
 |---|---|
-| [Bellhop](../models/bellhop.md) | ✅ returns `ResultStack` |
-| [Kraken](../models/kraken.md), [Scooter](../models/scooter.md), [RAM](../models/ram.md), [SPARC](../models/sparc.md), [Bounce](../models/bounce.md), [OASES](../models/oases.md) | ❌ `ConfigurationError` |
+| `COHERENT_TL`, `INCOHERENT_TL`, `SEMICOHERENT_TL`, `BROADBAND`, `TIME_SERIES` | ✅ every model returns one `Field` over `source_depth` |
+| `RAYS`, `ARRIVALS`, `EIGENRAYS` | ✅ [Bellhop](../models/bellhop.md) returns `ResultStack` |
+| `MODES` | ✅ [Kraken](../models/kraken.md) returns one `Modes` carrying every depth |
+| `REFLECTION`, `COVARIANCE`, `REPLICA`, `REVERBERATION` | ❌ `ConfigurationError` ([Bounce](../models/bounce.md) reads no source depth and ignores the extras) |
 
-Bellhop's own broadband path is the exception inside the exception:
-`BROADBAND` and `TIME_SERIES` synthesise from one carrier frequency at one
-source depth, and reject a multi-depth `Source`.
+A sweep over anything else — frequency, a model knob — still goes through
+[`run_parallel`](utilities.md); `.stack()` on the outcome joins the fields
+along whatever coordinate you varied.
 
 ---
 
@@ -218,21 +332,45 @@ to cylindrical `10·log₁₀ r` and the line source to no geometric spreading a
 all — but the *difference* between the two is the cylindrical term either way.
 
 ```python
+env, _, _ = shallow_water()
 ranges = np.linspace(100.0, 5000.0, 400)
 receiver = uacpy.Receiver(depths=60.0, ranges=ranges)
 
-curves = {}
+fields = {}
 for kind in ('point', 'line', 'scaled'):
     source = uacpy.Source(depths=25.0, frequencies=200.0, source_type=kind)
-    curves[kind] = Kraken().run(env, source, receiver).to_db().data.ravel()
+    fields[kind] = Kraken().run(env, source, receiver)
+
+uacpy.plot.compare(list(fields.values()), list(fields))
+uacpy.plot.compare([uacpy.metrics.tl_difference(fields['point'], fields[kind])
+                    for kind in ('scaled', 'line')],
+                   ['point − scaled', 'point − line'])
 ```
 
 ![Point vs line vs scaled](figures/srcrcv_spreading.png)
 
 The lower panel is the whole story. `point − scaled` is `10·log₁₀ r` to within
 10⁻⁵ dB — that is the definition of `'scaled'`, not an approximation.
-`point − line` tracks the same curve about 0.9 dB above it, because a line
-source also reweights the modes slightly, not just the spreading.
+`point − line` tracks the same curve to within a decibel — 0.3 dB at 500 m
+rising to 0.9 dB at 5 km on this case. Both
+sources are normalised to **unit amplitude at 1 m in free space** — the point
+source's `TL(1 m) = 0`, and for the line source the `p/p₀(1)` reference of
+JKPS §5.2.2 (which notes that no line-source normalisation is otherwise
+established) — so the residual is the modes' reweighting (`1/k_m` against
+`1/√k_m`), not a level offset. Every engine reports this level: Bellhop's raw
+line field (`4√π/√R`, `influence.f90:784`) is divided by `4√π`, Kraken's and
+Scooter's (`1/√(k₀R)`, `EvaluateMod.f90:36`, `TransformG.f90`) are multiplied
+by `√k₀` with `k₀ = 2πf/c(z_s)`. The raw outputs differ by `4√(πk₀)` —
+13 dB at 100 Hz, 19 dB at 400 Hz — on the same source, which is why each is
+rescaled to the one reference.
+
+One consequence JKPS spells out: the line-source factor is frequency
+dependent, so a broadband `'line'` run synthesised from Kraken or Scooter
+describes a source whose pressure spectrum is flat **at 1 m** — the same
+definition the point-source route uses for `source_waveform`. A source
+specified by its strength rather than by its 1-m pressure carries a `1/√k₀`
+tilt relative to this; divide it out before synthesis if that is the source
+you mean.
 
 Which model honours which:
 
@@ -255,39 +393,58 @@ Try one of these source geometries instead:
   • 'point'
 ```
 
-> **`Source(source_type='line')` and `Receiver(receiver_type='line')` are
-> unrelated.** The first is a physical source shape, supported by several
-> models. The second is a *sampling* rule (pair `depths[i]` with `ranges[i]`
-> instead of taking the cross-product) that no model implements, so the
-> carrier rejects it. The shared word names two different concepts.
-
 ---
 
 ## 5. `beam_pattern` — a directional source
 
 Real projectors are not omnidirectional. `beam_pattern` takes an `(N, 2)` array
-of `[angle_deg, level_dB]` with **strictly increasing** angles, or a path to an
-existing `.sbp` file. uacpy stages it into the run's working directory as
+of `[angle_deg, level_dB]` with **strictly increasing** angles, the
+`BeamPatternTable` record `uacpy.io.read_source_beam_pattern` returns, or a
+path to an existing `.sbp` file. uacpy stages it into the run's working directory as
 `<case>.sbp` and flips the engine's beam-pattern switch.
 
+Give the lobe the shape a projector has rather than a rectangle. A beam
+pattern is specified the way a projector is — by its **beamwidth** — and that
+is all this table is: an angular weighting on a point source's launch
+amplitude. No aperture or element spacing enters; that geometry belongs to a
+receiving [array](arrays.md), and the engine's model has none of it.
+
 ```python
-angles = np.linspace(-180.0, 180.0, 721)
-levels = np.where(np.abs(angles) <= 15.0, 0.0, -30.0)
-pattern = np.column_stack([angles, levels])
+angles = np.linspace(-90.0, 90.0, 721)
+beamwidth = 30.0                                  # degrees between -3 dB points
+lobe = 0.442946 * angles / (0.5 * beamwidth)      # sinc is -3 dB at 0.442946
+level = 20.0 * np.log10(np.maximum(np.abs(np.sinc(lobe)), 10.0 ** (-40.0 / 20.0)))
+pattern = np.column_stack([angles, level])
 
 beamed = uacpy.Source(depths=25.0, frequencies=200.0, beam_pattern=pattern)
+beamed.plot_beam_pattern()                        # the pattern itself
 Bellhop(n_beams=3000).run(env, beamed, receiver).plot(env=env, source=beamed)
 ```
 
-![Omnidirectional vs a ±15° beam](figures/srcrcv_beam_pattern.png)
+The levels are floored because the nulls are true zeros and the table has to
+stay finite, and the table stops at ±90° because a steeper launch has
+`COS(alpha) < 0` and travels to negative range, which a 2-D run never
+evaluates.
 
-The steep launch angles are gone. The near-source field collapses into a
-wedge with a sharp edge — the −15° ray, running from the source to the seabed
-at about 300 m — and the dense interference that filled the first kilometre
-gives way to a few broad lobes, because the steep multipaths that produced it
-are 30 dB down. Past ~2 km the two panels converge, since only shallow-angle
-paths survive to that range anyway. That convergence is the physical point: a
-beam pattern buys you near-field control, not far-field gain.
+![A 30° beam against an omnidirectional source](figures/srcrcv_beam_pattern.png)
+
+The beam is 30° wide between its −3 dB points, so it covers about what a
+hand-drawn "±15°" table would — but with a skirt instead of a cliff: −10 dB at
+25°, a first null at 33.9°, and sidelobes no higher than −13.3 dB. The steep
+launch angles are suppressed rather than deleted, and the near-source field
+thins accordingly. Counting cells louder than 50 dB TL over 100 m of range, the
+omni panel lights 67% of the water column around 500 m against the beamed
+panel's 40%, and 84% against 73% around 200 m. The beam's −3 dB edge reaches the seabed at about 280 m.
+
+Past that the two panels converge, and that convergence is the physical point:
+a beam pattern buys near-field control, not far-field gain. Averaged over
+range the beamed source is 3.7 dB quieter than the omni one inside 500 m but
+only 1.2 dB quieter over 3.5–5 km, because the paths that survive to 5 km in a
+100 m channel are shallow ones sitting on the main lobe, which this pattern
+passes at full level. The residual 1.2 dB is the skirt still costing a little
+on the steeper multipaths — a rectangular table, which passes everything
+inside ±15° flat and kills everything outside, converges harder still, to
++0.6 dB.
 
 **Only two models read a pattern**: [Bellhop](../models/bellhop.md) and
 [Kraken](../models/kraken.md). Anything else refuses rather than ignoring it:
@@ -295,68 +452,71 @@ beam pattern buys you near-field control, not far-field gain.
 ```python
 >>> RAM().run(env, beamed, receiver)
 ConfigurationError: RAM does not read a source beam pattern; drop
-Source(beam_pattern=...) or use Bellhop or Kraken.
+Source(beam_pattern=...) or use one of Bellhop, Kraken.
 ```
 
 Two details that decide whether your pattern does what you meant:
 
+- **On Bellhop the angle is the launch declination, positive downward**
+  (`ray2D(1)%t = [COS(alpha), SIN(alpha)]/c`, `bellhop.f90:453`, over a depth
+  axis that increases downward): a lobe at +20° points below the horizontal.
 - **The angle axis must span what the engine asks for.** Bellhop queries
   *launch* angles (the reference `shaded.sbp` covers ±180°); Kraken queries
-  *mode* angles in [0°, 90°]. A pattern that stops short is extrapolated from
-  its end sample.
+  *mode* angles in [0°, 90°]. Bellhop refuses a pattern that does not cover
+  its launch fan (`ConfigurationError` naming both spans): it clamps the table
+  index but not the interpolation weight (`bellhop.f90:269-274`), so a table
+  that stops short would be extrapolated on linear amplitude. Kraken holds a
+  pattern that stops short at its end sample.
 - **Interpolation happens in amplitude, not in dB.** The engines convert levels
   with `10**(dB/20)` *before* interpolating between your samples
   (`beampattern.f90:59`), so a coarsely sampled pattern rounds off a steep
   roll-off. Sample finely across the shoulders.
+
+**On sources placed at a receiving array, the pattern is the elements' receive
+directivity.** "The directional response of the array as a transmitter is the
+same as its directional response as a receiver" (Medwin & Clay,
+*Fundamentals of Acoustical Oceanography*, §4.6). With the sources at the
+element depths ([which end carries the sources](#which-end-carries-the-sources)),
+`beam_pattern` weights what each element hears; `Receiver` carries no pattern.
+In `example_43` (5 km, 60 m), rejecting arrivals steeper than ±15° by 20 dB
+raises the element-mean TL from 63.52 dB to 64.99 dB, and keeping only those
+arrivals raises it to 67.37 dB.
 
 ---
 
 ## 6. Frequencies — a scalar or a band
 
 `Source.frequencies` is the single source of truth for frequency content, and
-it is always stored as a 1-D array. What the model does with it depends on the
-run mode:
+it is always stored as a 1-D array; `run()` takes no frequencies of its own.
+What the model does with it depends on the run mode:
 
 | Run mode | What `frequencies` must be |
 |---|---|
 | `COHERENT_TL`, `INCOHERENT_TL`, `SEMICOHERENT_TL`, `RAYS`, `EIGENRAYS`, `ARRIVALS`, `MODES` | exactly **one** element |
-| `BROADBAND`, `TIME_SERIES` | the band. A vector **is** the grid; a single value auto-expands to `fc·(1 ± bandwidth/2)` |
+| `BROADBAND`, `TIME_SERIES` | the band. A vector **is** the grid; a single value expands to the engine's default band — on Bellhop, Kraken, Scooter and RAM 128 bins over `fc·(1 ± 0.25)` (RAM's `q_factor` and `record_duration` set another); each model guide states its own. A one-element `frequencies` is always expanded, never run as a band of one bin, and a deck or carrier frequency an engine needs is derived from the band unless the engine's `carrier_frequency` knob sets it (Bellhop, SPARC) |
 
-**A multi-element `frequencies` does not by itself select a broadband run.**
-Left to itself, every frequency-domain field model in the package defaults to
-coherent TL, and a frequency vector then hits the single-frequency guard:
-
-```python
->>> Bellhop().run(env, uacpy.Source(depths=25.0,
-...                                 frequencies=np.linspace(150., 250., 16)), point)
-ConfigurationError: Bellhop.run(run_mode=COHERENT_TL) takes a single source
-frequency; got 16: [...]. For broadband H(f) use RunMode.BROADBAND, and for
-time-domain p(t) use RunMode.TIME_SERIES.
-```
-
-Ask for the mode you want. The one place a frequency vector *does* pick the
-mode for you is [Kraken](../models/kraken.md)'s per-call override
-`run(..., frequencies=…)`, which defaults to `BROADBAND` when handed more than
-one value:
+**Left unset, `run_mode` follows the frequencies.** A single frequency runs
+the engine's default mode (coherent TL on every frequency-domain field
+model); a multi-element `frequencies` runs `BROADBAND` on every engine with
+that mode ([Kraken](../models/kraken.md) here):
 
 ```python
->>> Kraken().run(env, source, point, frequencies=np.linspace(150., 250., 8))
-Field(kind='pressure', unit='Pa', model='Kraken', axes=(depth, range, frequency))
+>>> point = uacpy.Receiver(depths=60.0, ranges=3000.0)
+>>> band = uacpy.Source(depths=25.0, frequencies=np.linspace(150., 250., 8))
+>>> Kraken().run(env, band, point)
+Field(Kraken, pressure Pa, depth 60 m × range 3000 m × 8 frequencies 150–250 Hz)
 ```
 
-That keyword is an **override** of the broadband grid, useful for reusing one
-`Source` across several sweeps; when omitted, `source.frequencies` is used.
-Models that only honour it in a broadband mode say so rather than silently
-applying it:
-
-```
-UserWarning: Bellhop.run(run_mode=COHERENT_TL): ignoring frequencies= —
-these apply to BROADBAND/TIME_SERIES only.
-```
+A mode of the table's first row refuses a multi-element `frequencies` with a
+`ConfigurationError`, whether you name it or it is the default of an engine
+without `BROADBAND` (OAST's `COHERENT_TL`). To run one geometry over several
+bands, give each band its own `Source`.
 
 Unlike `depths` and `ranges`, `frequencies` is **not** required to be
-increasing — only finite and strictly positive. It indexes a result axis, not
-an interpolation abscissa.
+increasing — only finite, strictly positive and **distinct**. It indexes a
+result axis in the order you give it, not an interpolation abscissa, and a
+frequency listed twice is refused: it would be two identical bins under one
+label.
 
 ---
 
@@ -369,19 +529,44 @@ Every rule below was checked by triggering it.
 `receiver.ranges` are horizontal separations from the source, not positions on
 some external chart. The source is at range zero, which is a **singularity**:
 the field there is infinite for a point source, so no engine can give you a
-useful number — and every engine now refuses it the same way. Run
-`Receiver(depths=[30.0, 60.0], ranges=[0.0, 1000.0])` on any model —
-Bellhop, Kraken, Scooter, RAM, SPARC, the OASES family included — and the
-`r = 0` column comes back **`NaN` with a `UserWarning`**: Bellhop's notes
-that no ray travels zero distance; the others name the `1/√r`-type spreading
-factor that is singular there and mask the meaningless number the engine
-wrote into that column.
+useful number. Run `Receiver(depths=[30.0, 60.0], ranges=[0.0, 1000.0])` with
+a point source on any model — Bellhop, Kraken, Scooter, RAM, SPARC, the OASES
+family included — and the `r = 0` column comes back **`NaN` with a
+`ValidityWarning`** (OAST: with a `NumericsWarning`, the column lying outside
+its native FFT range grid). Bellhop never evaluates that column: its point-source
+spreading factor is set to 0 there (`Bellhop/influence.f90:786-787`), and every
+beam type but `'S'` starts its receiver loop right of the source
+(`influence.f90:419`, `:528` and the like), so its notice cites those lines. A
+line source with `beam_type='S'`, whose loop starts at the first receiver
+(`influence.f90:672`), returns the column as Bellhop wrote it, with no notice.
+The other engines name the `1/√r`-type spreading factor that is singular there
+and mask the number the engine wrote into that column.
 
-All the engines agree to about a decibel in the `r = 1 km` column of the very
-same run — 53–54 dB at 30 m, 50–51 dB at 60 m for Bellhop, Kraken, Scooter
-and RAM. So start a TL grid past the near field —
+All the engines agree to within a decibel in the `r = 1 km` column of the very
+same run (the 25 m, 200 Hz source of `shallow_water()`) — 52.5–53.3 dB at 30 m,
+49.7–50.1 dB at 60 m for Bellhop, Kraken, Scooter and RAM. So start a TL grid past the near field —
 `np.linspace(50.0, 5000.0, 250)`, not `np.linspace(0.0, 5000.0, 250)` — and
 the warning is your cue when you forget.
+
+### Which end carries the sources
+
+A run reads a range-dependent section outward from its source at `r = 0`.
+For a receive array listening for a target at range, reciprocity — "if we
+exchange the positions of the source and a receiver in a given environment,
+the received field is unchanged" (Jensen, Kuperman, Porter & Schmidt,
+*Computational Ocean Acoustics*, §3.6.8, after §2.4.5.4 Eq. 2.194) — lets the
+run put its **sources at the array's element depths**, at `r = 0` where the
+array is, and its receivers over the candidate target positions: one run gives
+what every element hears from a target anywhere on the plane (`Field.p` over
+`source_depth`). The other arrangement, a source at the target depth and
+receivers on the array, stands the array at the far end of the section. On a
+flat bottom the two agree; on a slope they are two problems. `example_43`
+measures it on a sill-and-basin section at 200 Hz (coupled-mode Kraken,
+element-averaged TL, 4–20 km): the swapped arrangement differs from its true
+reciprocal (the same run on the section reversed about each range) by
+2.27 dB median and 8.19 dB at worst, against 0.47 dB and 1.17 dB between the
+array-at-the-origin run and that reciprocal; on a flat bottom the two
+arrangements agree to 0.0000 dB.
 
 ### Depths are positive down
 
@@ -393,7 +578,7 @@ A source at exactly `z = 0` is accepted but warns, because it sits on the
 pressure-release surface where the field is ~0 and the result is degenerate:
 
 ```
-UserWarning: Kraken: a source at depth 0 m is on the pressure-release sea
+ValidityWarning: Kraken: a source at depth 0 m is on the pressure-release sea
 surface, where the field is ~0 — the result is degenerate (null / saturated
 TL, model-dependent). Use a small positive depth (e.g. 1 m).
 ```
@@ -417,7 +602,7 @@ ConfigurationError: source depths must be strictly increasing; got
 ```
 
 This is deliberate, and it is about the *output*. Row `i` of a returned `Field`
-is receiver depth `i`; slab `i` of a `ResultStack` is source depth `i`. An
+is receiver depth `i`; plane `i` of a multi-depth run's `source_depth` axis is source depth `i`. An
 unsorted axis would make those rows ambiguous, and a duplicated one would put
 two identical rows in a result you then index by label. It also protects every
 downstream `np.interp`, which produces silent garbage on an unsorted `xp`.
@@ -446,30 +631,49 @@ This is the asymmetry that surprises people most, and it follows from what each
 carrier *is*.
 
 ```python
+env, source, _ = shallow_water()
 receiver = uacpy.Receiver(depths=np.linspace(1.0, 160.0, 160), ranges=3000.0)
 for model in (Bellhop(n_beams=4000), Kraken(), RAM()):
-    model.run(env, source, receiver).to_db()      # 100 m water — warns, runs
+    model.run(env, source, receiver).to_dB()      # 100 m water — warns, runs
 ```
 
 ![Below the seabed](figures/srcrcv_below_domain.png)
 
 ```
-UserWarning: Bellhop: receiver depth 150.0 m is below the model's resolvable
-depth (100.0 m). It is accepted; the result there reflects the model's
-below-domain behaviour (a physical transmitted / evanescent field from Kraken
-and OASES; NaN from Bellhop, Scooter, SPARC and RAM).
+ValidityWarning: Bellhop: receiver depth 160.0 m is below the model's
+resolvable depth (100.0 m). It is accepted; the result there reflects the
+model's below-domain behaviour, which docs/guide/source-receiver.md lists per
+engine (a physical transmitted / evanescent field or NaN).
 ```
 
 A **receiver is an output**. Asking for a value under the seabed is a
 legitimate question — you want the transmitted field, or you are gridding
 uniformly and do not want to special-case the seafloor — and every model has a
 defined answer down there. So uacpy accepts it, warns once, and hands back the
-per-engine truth: Kraken and the OASES models mesh the sediment and return the
-physical transmitted / evanescent field, while Bellhop, Scooter, SPARC and RAM
-return `NaN` — their solvers clamp such a receiver onto the domain or stop
-meshing, so no field is actually evaluated at the asked depth, and a fabricated
-number there would misreport where the field was sampled. Different answers,
-all honest, none of them a bug.
+per-engine answer: the OASES models mesh the sediment and return the
+physical transmitted / evanescent field; Kraken does the same in a fluid
+sediment, returns `NaN` in or below an elastic sediment layer, and below an
+elastic half-space returns the interface pressure continued with the
+compressional decay alone, a value of its own that `field.exe` itself flags
+("Receiver below depth of bottom", relayed as an `IOWarning`;
+[kraken.md](../models/kraken.md)); Scooter and SPARC compute through the
+sediment layers and return `NaN` only below the deepest modelled interface,
+where their mesh stops; RAM marches through the sediment and returns its field
+down to the top of its absorbing layer, which the PE places "deep within the
+sediment" (Collins & Siegmann, *Parabolic Wave Equations with Applications*,
+§1.2.5) — inside that layer, whose attenuation is artificial, it returns `NaN`
+with a warning; Bellhop returns `NaN` below the local seafloor
+(`Field.mask_below_seafloor`, the call that puts any engine on the water
+column alone). `field.plot(env=env, seabed='line')` draws the seafloor as a
+line, so the values under it show; the default fill covers them.
+
+On a **sloping seafloor** the warning is narrower: a full rectangular
+(depth × range) grid over a slope always puts some cells under the local bed,
+so those cells are logged (`verbose=True`) and a `ValidityWarning` comes only
+for a receiver range whose every depth is buried, or for a receiver point
+under the bed on an engine whose deck pairs each depth with one range. Each engine still returns its own answer
+there, as above; `field.mask_below_seafloor()` puts every engine on the water
+column.
 
 A **source is an input**. It injects the energy the whole solution is built
 from, and a model has no defined behaviour for energy injected outside the
@@ -477,10 +681,10 @@ domain it discretised. There is no answer to hand back, so it raises:
 
 ```python
 >>> Bellhop().run(env, uacpy.Source(depths=150.0, frequencies=200.0), receiver)
-InvalidDepthError: Source depth (150.0m) exceeds resolvable depth (100.0m)
+InvalidDepthError: Source depth (150 m) exceeds resolvable depth (100 m), the deepest point the model's domain reaches: the seafloor, or the bottom of the modelled sediment for a solver that computes the field in the sediment.
 
 How to fix:
-Set source depth to ≤ 100.0m
+Set source depth to ≤ 100 m, or check env.bathymetry (depths in metres). The seafloor of this environment is 100 m deep.
 ```
 
 "Resolvable depth" rather than "water depth" because the two differ:
@@ -488,32 +692,32 @@ Set source depth to ≤ 100.0m
 sediment column too, so over 100 m of water with an 8 m sand layer their limit
 is 108 m while Bellhop's is 100 m.
 
-### `receiver_type='line'` is rejected at construction
+### A receiver is a grid; a track is indexed out of it
 
-`'line'` would pair `depths[i]` with `ranges[i]` instead of taking the
-cross-product. No model's result assembly does that — every one returns the
-full grid — so the carrier refuses the layout outright rather than letting a
-run hand back a shape you did not ask for:
+A `Receiver` means the depth × range cross-product: every model returns the
+full grid, except Bellhop with `grid_type='I'`, which pairs the i-th depth
+with the i-th range (equal lengths) and returns one receiver per pair along
+the range axis, the depths on `aux_coords['receiver_depth']`. BELLHOP sorts
+both lists before pairing (`SourceReceiverPositions.f90:224`, `:268`), so
+those pairs are always a monotone diagonal
+([Bellhop §5](../models/bellhop.md#5-constructor-knobs)). Arbitrary paired
+samples — `depths[i]` with `ranges[i]`, a glider track — come from a grid
+over the track's distinct values, indexed by the pairs:
 
 ```python
->>> uacpy.Receiver(depths=[10., 20., 30.],
-...                ranges=[1000., 2000., 3000.], receiver_type='line')
-ConfigurationError: receiver_type must be 'grid'; got 'line'.
-receiver_type='line' is not implemented — every model returns the full depth
-x range grid, so the paired (depths[i], ranges[i]) sampling would be silently
-ignored. Use receiver_type='grid' and index the diagonal yourself:
-tl[np.arange(len(depths)), np.arange(len(ranges))].
+zu, iz = np.unique(track_depths, return_inverse=True)
+ru, ir = np.unique(track_ranges, return_inverse=True)
+tl = model.run(env, src, uacpy.Receiver(depths=zu, ranges=ru)).dB
+paired = tl[iz, ir]      # one value per track point
 ```
-
-Refusing beats returning a `(3, 3)` grid to someone who asked for 3 points.
 
 ### `Receiver` without `ranges` warns
 
 ```python
 >>> uacpy.Receiver(depths=50.0)
-UserWarning: Receiver: ranges not given, defaulting to a single point at 0 m
-(the source location), which is singular for TL/pressure runs; pass explicit
-ranges= to avoid this.
+FallbackWarning: Receiver: ranges not given, defaulting to a single point at
+0 m (the source location), which is singular for TL/pressure runs; pass
+explicit ranges= to avoid this.
 ```
 
 The default exists because two run modes genuinely have no range axis:
@@ -530,9 +734,9 @@ singularity above.
 `Field(data.shape=(1, 1))`, not a scalar. Use `.isel(...)` or `.at(...)` to
 collapse it — see [results](results.md).
 
-**You do not choose the slab order.** `Source(depths=[85., 15., 50.])` does not
-give you a `ResultStack` in that order — it raises, because the axis must be
-increasing. Reorder after the run if you need to.
+**You do not choose the plane order.** `Source(depths=[85., 15., 50.])` does
+not give you a `source_depth` axis in that order — it raises, because the axis
+must be increasing. Reorder after the run if you need to.
 
 **One `Source`, many models.** The carriers hold no solver state, so the same
 `Source` and `Receiver` go into every model — that is what makes the
@@ -558,7 +762,7 @@ interpolation abscissae.
   bathymetry, sound speed, seabed, sea surface, absorption. Together with this
   page that is the complete input to `run()`.
 - **What comes back** — [results](results.md) for the `Field` this geometry
-  shapes, `ResultStack`, and slicing; [plotting](plotting.md) for `source=` /
+  shapes, the field of several sources, and slicing; [plotting](plotting.md) for `source=` /
   `receiver=` overlays.
 - **Arrays as instruments** — [array processing](arrays.md) takes the `Field`
   from a `Receiver` you laid out as an array and beamforms it;

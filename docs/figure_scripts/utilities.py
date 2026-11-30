@@ -16,7 +16,7 @@ import numpy as np
 from figure_scripts._common import WIDE, shallow_water
 
 import uacpy
-from uacpy.core import acoustics
+from uacpy import acoustics
 from uacpy.metrics import tl_bias, tl_max_error, tl_rmse
 from uacpy.models import Bellhop, Kraken, RunMode
 
@@ -56,12 +56,9 @@ def bottom_loss():
     """What the preset numbers buy you: reflection loss vs grazing angle."""
     fig, ax = plt.subplots(figsize=WIDE)
     for name in ['clay', 'silt', 'sand', 'gravel', 'limestone']:
-        angles, loss_db = acoustics.bottom_loss_curve(name)
-        ax.plot(angles, loss_db, linewidth=1.7, label=name)
-        c_p = uacpy.get_material(name)['sound_speed']
-        if c_p > 1500.0:
-            ax.axvline(np.degrees(np.arccos(1500.0 / c_p)),
-                       color='gray', linestyle=':', linewidth=0.8)
+        acoustics.bottom_loss_curve(name).plot(
+            value='loss', ax=ax, label=name, mark_critical=True,
+            linewidth=1.7)
     ax.set_xlim(0.0, 90.0)
     ax.set_xlabel('Grazing angle (deg)')
     ax.set_ylabel('Bottom loss $-20\\log_{10}|R|$ (dB)')
@@ -74,22 +71,27 @@ def bottom_loss():
 
 
 def sound_speed_equations():
-    """UNESCO vs Del Grosso vs Mackenzie, and where they disagree."""
+    """UNESCO vs Del Grosso vs TEOS-10 vs Mackenzie, and where they disagree."""
     temperatures = np.linspace(0.0, 30.0, 121)
     pressures = np.linspace(0.0, 6000.0, 121)          # dbar ≈ metres
 
-    unesco = acoustics.soundspeed_unesco(temperatures, 35.0, 0.0)
-    delgrosso = acoustics.soundspeed_delgrosso(temperatures, 35.0, 0.0)
-    mackenzie = acoustics.soundspeed(temperatures, 35.0, 0.0)
+    surface = np.zeros_like(temperatures)               # one point per temperature
+    unesco = acoustics.sound_speed_unesco(temperatures, 35.0, pressure_dbar=surface)
+    delgrosso = acoustics.sound_speed_delgrosso(temperatures, 35.0, pressure_dbar=surface)
+    teos10 = acoustics.sound_speed_teos10(temperatures, 35.0, pressure_dbar=surface)
+    mackenzie = acoustics.sound_speed_mackenzie(temperatures, 35.0, depth=surface)
 
     fig, axes = plt.subplots(1, 3, figsize=(12.0, 4.0))
 
     ax = axes[0]
-    ax.plot(temperatures, unesco, linewidth=1.8, label='UNESCO (Chen–Millero)')
+    ax.plot(temperatures, unesco, linewidth=1.8, color='C0',
+            label='UNESCO (Chen–Millero)')
     ax.plot(temperatures, delgrosso, linewidth=1.8, linestyle='--',
-            label='Del Grosso (NRL II)')
+            color='C1', label='Del Grosso (NRL II)')
+    ax.plot(temperatures, teos10, linewidth=1.2, linestyle='-.',
+            color='C3', label='TEOS-10')
     ax.plot(temperatures, mackenzie, linewidth=1.4, linestyle=':',
-            label='Mackenzie')
+            color='C2', label='Mackenzie')
     ax.set_xlabel('Temperature (°C)')
     ax.set_ylabel('Sound speed (m/s)')
     ax.set_title('S = 35 PSU, surface', fontsize=11)
@@ -98,6 +100,8 @@ def sound_speed_equations():
     ax.axhline(0.0, color='C0', linewidth=1.8, label='UNESCO (reference)')
     ax.plot(temperatures, delgrosso - unesco, linewidth=1.8, linestyle='--',
             color='C1', label='Del Grosso − UNESCO')
+    ax.plot(temperatures, teos10 - unesco, linewidth=1.2, linestyle='-.',
+            color='C3', label='TEOS-10 − UNESCO')
     ax.plot(temperatures, mackenzie - unesco, linewidth=1.4, linestyle=':',
             color='C2', label='Mackenzie − UNESCO')
     ax.set_xlabel('Temperature (°C)')
@@ -106,8 +110,8 @@ def sound_speed_equations():
 
     ax = axes[2]
     T, P = np.meshgrid(temperatures, pressures)
-    delta = (acoustics.soundspeed_delgrosso(T, 35.0, P)
-             - acoustics.soundspeed_unesco(T, 35.0, P))
+    delta = (acoustics.sound_speed_delgrosso(T, 35.0, pressure_dbar=P)
+             - acoustics.sound_speed_unesco(T, 35.0, pressure_dbar=P))
     limit = float(np.max(np.abs(delta)))
     mesh = ax.pcolormesh(temperatures, pressures, delta, cmap='RdBu_r',
                          vmin=-limit, vmax=limit, shading='auto')
@@ -141,18 +145,19 @@ def cross_model_metrics():
 
     fig, axes = plt.subplots(3, 1, figsize=(9.0, 9.0), sharex=True, sharey=True)
     bellhop.plot(env=env, ax=axes[0], show_colorbar=True)
-    axes[0].set_title('Bellhop — Gaussian beams', fontweight='bold', fontsize=11)
+    axes[0].set_title('Bellhop — hat beams', fontweight='bold', fontsize=11)
     kraken.plot(env=env, ax=axes[1], show_colorbar=True)
     axes[1].set_title('Kraken — normal modes', fontweight='bold', fontsize=11)
 
-    difference = np.asarray(bellhop.db) - np.asarray(kraken.db)
-    mesh = axes[2].pcolormesh(receiver.ranges / 1000.0, receiver.depths,
-                              difference, cmap='RdBu_r', vmin=-20.0, vmax=20.0,
-                              shading='auto')
-    axes[2].set_xlabel('Range (km)')
-    axes[2].set_ylabel('Depth (m)')
-    axes[2].set_title('Bellhop − Kraken (dB)', fontweight='bold', fontsize=11)
-    fig.colorbar(mesh, ax=axes[2], label='ΔTL (dB)')
+    # The package's own residual panel rather than a hand-rolled pcolormesh:
+    # that version's colourbar took matplotlib's default fraction/pad, roughly
+    # three times the width plot_field gives its own, so the difference panel
+    # came out narrower than the two TL panels it sits under and the ranges
+    # did not line up down the column.
+    uacpy.metrics.tl_difference(bellhop, kraken).plot(
+        ax=axes[2], env=env, vmax=20.0, title='Bellhop − Kraken (dB)')
+    axes[2].set_title('Bellhop − Kraken (dB)', fontweight='bold',
+                      fontsize=11)
     for ax in axes:
         ax.axvline(window[0] / 1000.0, color='k', linestyle='--', linewidth=1.0)
         if ax is not axes[-1]:

@@ -221,8 +221,8 @@ real(kind=wp),dimension(:),allocatable :: rb1, zb1
       ! cw/cb/rhob/attn at ABSOLUTE depth indices and matrc reads them at the
       ! current iz, so between rebuilds up to 20 m of seabed immediately below
       ! a RISING seafloor still holds water values. Measured on a 200->100 m
-      ! wedge: 4.38 dB median / 29.6 dB max against ramgeo, versus 0.51 dB
-      ! downslope (where the stale band lands above iz and is unused).
+      ! wedge: 4.38 dB median / 29.6 dB max against ramgeo; the downslope
+      ! control is unaffected (the stale band lands above iz and is unused).
              iflag=iflag+1
              izll=iz
       end if
@@ -286,7 +286,7 @@ use profiles
 
 implicit none
 
-real(kind=wp), parameter :: eta=0.018323389971986   !  eta=1/(40*pi*log10(exp(1)));
+real(kind=wp), parameter :: eta=0.018323389971986_wp   !  eta=1/(40*pi*log10(exp(1)));
                                  !  Why calculate a division, a log, and an exponential every time?
 complex(kind=wp), parameter :: ci=cmplx(0.0, 1.0,wp)
 
@@ -326,7 +326,7 @@ if (iflag==1.or.iflag==3) then    ! update sediment sound speed, density, attenu
 
 !   First find the depth at this range
     rwork(1)=r
-    work(:,1)=interp1(rb,zb,rwork,zb(1))
+    work(:,1)=interp1(rb,zb,rwork,zb(size(zb)))
     depth=work(1,1)
 
 !   Construct nzs depth points: surface, seafloor, nzs-3 interior sediment
@@ -362,7 +362,7 @@ end if
     forall(ii=1:n) alpb(ii)=sqrt(rhob(ii)*csg(ii)*ic0)
     deallocate(csg,attng)
   end if
-
+  if (iattw==1 .and. (iflag==2.or.iflag==3)) call wksqw(omega)
   !csg=cwg.*sqrt(1+(eta*attng).^2)./(1+ci*eta*attng);
   !ksqb=((omega./csg)).^2-(omega/c0)^2;
   !alpb=sqrt(rhob.*abs(csg)/c0);
@@ -475,3 +475,56 @@ end interface
 end function gorp2
 
 end subroutine ram
+
+!%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+! UACPY: water wavenumber with the volume attenuation of the marched bin,
+! ksqw = ((omega/cw)(1 + i*eta*attw))^2 - k0^2 -- the sediment's form
+! (profl above) applied to the water column. attw is the table column
+! whose frequency matches omega, interpolated linearly onto the depth grid
+! and held constant beyond the table's ends.
+
+subroutine wksqw(omega)
+
+use kinds
+use envdata
+use param
+use profiles
+
+implicit none
+
+real(kind=wp), intent(in) :: omega
+real(kind=wp), parameter :: eta=0.018323389971986_wp
+complex(kind=wp), parameter :: ci=cmplx(0.0_wp, 1.0_wp, wp)
+integer :: ib0(1), ib, ii, jj, n
+real(kind=wp) :: f, w
+real(kind=wp), dimension(:), allocatable :: attwg
+
+f=omega/(2.0_wp*pi)
+ib0=minloc(abs(faw-f)); ib=ib0(1)
+if (abs(faw(ib)-f) > 1.0e-7_wp*f) then
+   print *,'ERROR: water attenuation table has no column at ', f, &
+           ' Hz; nearest is ', faw(ib), ' Hz'
+   stop 1
+end if
+
+n=size(zg)
+allocate(attwg(n))
+do ii=1,n
+   if (zg(ii)<=zaw(1)) then
+      attwg(ii)=attw(1,ib)
+   else if (zg(ii)>=zaw(nzaw)) then
+      attwg(ii)=attw(nzaw,ib)
+   else
+      jj=1
+      do while (zaw(jj+1)<zg(ii))
+         jj=jj+1
+      end do
+      w=(zg(ii)-zaw(jj))/(zaw(jj+1)-zaw(jj))
+      attwg(ii)=attw(jj,ib)+w*(attw(jj+1,ib)-attw(jj,ib))
+   end if
+end do
+forall(ii=1:n) ksqw(ii)=((omega/cwg(ii))*(1.0_wp+ci*eta*attwg(ii)))**2 &
+                        -(omega*ic0)**2
+deallocate(attwg)
+
+end subroutine wksqw

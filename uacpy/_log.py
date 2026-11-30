@@ -19,8 +19,9 @@ Format:
 
 ``[YYYY/MM/DD HH:MM:SS UTC] [LEVEL] [source] message``
 
-Genuine user-facing problems still go through :mod:`warnings` (typed
-``UserWarning``) or a typed exception in :mod:`uacpy.core.exceptions`.
+Genuine user-facing problems still go through :mod:`warnings` (a
+:class:`~uacpy.core.exceptions.UACPYWarning` subclass named for its cause)
+or a typed exception in :mod:`uacpy.core.exceptions`.
 ``WARN`` / ``ERROR`` here are for status banners that don't fit
 either of those (e.g. "field.exe exited non-zero but the .shd is
 readable — continuing").
@@ -35,7 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Union
 
-from uacpy.core.exceptions import ConfigurationError
+from uacpy.core.exceptions import ConfigurationError, UACPYWarning
 
 
 _LEVEL_VALUE = {
@@ -73,6 +74,13 @@ def _resolve_threshold(verbose: Union[bool, str, None]) -> int:
             remediation="Use False/True/'off'/'silent'/'info'/'debug'.",
         )
     return _VERBOSE_THRESHOLD[key]
+
+
+def _log_enabled(verbose: Union[bool, str, None], level: str) -> bool:
+    """Whether :func:`log_message` would print a ``level`` line under
+    ``verbose`` — so a caller can skip building a costly message that
+    would be dropped."""
+    return _LEVEL_VALUE[level.lower()] >= _resolve_threshold(verbose)
 
 
 def log_message(
@@ -138,13 +146,23 @@ def _source_from_filename(filename: str) -> str:
     return Path(filename).stem
 
 
-def _uacpy_format_warning(
-    message, category, filename, lineno, line=None,  # noqa: ARG001
-) -> str:
-    """Custom :func:`warnings.formatwarning` that matches :func:`log_message`.
+#: The formatter :func:`install_warning_formatter` replaced (the stdlib's),
+#: which renders every warning that is not uacpy's own.
+_PYTHON_FORMAT_WARNING = warnings.formatwarning
 
-    Output: ``[YYYY/MM/DD HH:MM:SS UTC] [<CATEGORY>] [<module>:<lineno>] message``.
-    Installed by :func:`install_warning_formatter`.
+
+def _uacpy_format_warning(
+    message, category, filename, lineno, line=None,
+) -> str:
+    """Custom :func:`warnings.formatwarning` that matches :func:`log_message`
+    for uacpy's own warnings and leaves every other one to Python.
+
+    A :class:`~uacpy.core.exceptions.UACPYWarning` renders as
+    ``[YYYY/MM/DD HH:MM:SS UTC] [WARN <Class>] [<module>:<lineno>] message``
+    (``[WARN ValidityWarning]``), so the class a filter names is printed.
+    Any other warning — the user's own, numpy's, matplotlib's — goes to the
+    formatter :func:`install_warning_formatter` replaced, and prints as it
+    does without uacpy. Installed by :func:`install_warning_formatter`.
 
     Guarded against interpreter-shutdown teardown: when matplotlib (or
     any other library) emits a warning during ``__del__`` after Python
@@ -153,13 +171,17 @@ def _uacpy_format_warning(
     str(message) in that case so the warning isn't lost.
     """
     try:
+        if not (isinstance(category, type)
+                and issubclass(category, UACPYWarning)):
+            return _PYTHON_FORMAT_WARNING(message, category, filename, lineno,
+                                          line)
         ts = datetime.now(timezone.utc).strftime("%Y/%m/%d %H:%M:%S UTC")
-        cat_name = getattr(category, '__name__', str(category))
-        label = 'WARN' if cat_name == 'UserWarning' else cat_name.replace(
-            'Warning', '',
-        ).upper() or 'WARN'
+        # A uacpy warning names its cause by its class: the label is the
+        # level, in the log's own vocabulary (DEBUG/INFO/WARN/ERROR), then
+        # the class, the name a warnings filter takes.
         source = f"{_source_from_filename(filename)}:{lineno}"
-        return f"[{ts}] [{label}] [{source}] {message}\n"
+        return (f"[{ts}] [WARN {category.__name__}] [{source}] "
+                f"{message}\n")
     except Exception:
         return f"{filename}:{lineno}: {category.__name__}: {message}\n"
 
@@ -167,19 +189,19 @@ def _uacpy_format_warning(
 def install_warning_formatter() -> None:
     """Replace :data:`warnings.formatwarning` with the uacpy-styled version.
 
-    Idempotent. Called once at package import time so every
-    ``warnings.warn(...)`` raised by uacpy code (and anywhere else in
-    the process) renders in the same ``[ts] [LEVEL] [source] msg`` shape
-    as :func:`log_message`. Python's filtering, ``pytest.warns``,
-    ``simplefilter('error')`` and friends keep working unchanged — only
-    the rendered string is replaced.
+    Idempotent. Called once at package import time so every uacpy warning
+    (a :class:`~uacpy.core.exceptions.UACPYWarning`) renders in the same
+    ``[ts] [LEVEL] [source] msg`` shape as :func:`log_message`. Python's
+    filtering, ``pytest.warns``, ``simplefilter('error')`` and friends keep
+    working unchanged — only the rendered string is replaced.
 
-    ``warnings.formatwarning`` is process-global, so this reformats the
-    warnings of every library in the process, not just uacpy's — the price of
-    one consistent rendering for a package used as an application. Two escapes,
+    ``warnings.formatwarning`` is process-global, so the replacement hands
+    every other warning (the user's own, numpy's, matplotlib's) back to the
+    formatter it replaced: those print as they do without uacpy. Two escapes,
     in the order they are checked: ``UACPY_NO_WARNING_FORMAT=1`` keeps Python's
-    own rendering (the same truthy opt-out spelling :mod:`uacpy._stack` uses
-    for its process-global RLIMIT change), and a host application that
+    own rendering (the same truthy opt-out spelling ``UACPY_NO_STACK_RAISE``
+    uses in :func:`uacpy.models._launch.stack_limit_prefix`, which raises the
+    stack limit of each spawned binary only), and a host application that
     installed its own formatter first keeps it — only the stdlib default (or a
     previous install of this one) is replaced.
     """

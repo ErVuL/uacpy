@@ -50,7 +50,7 @@ Three properties hold that up.
 
 **No library function draws from a global random state.** Not Python's
 `random` module, not NumPy's legacy process-global `RandomState`. Randomness
-enters uacpy through an explicit `rng` or `seed` argument and nowhere else, so
+enters uacpy through an explicit `rng` argument and nowhere else, so
 there is no hidden stream a caller cannot see or seed. This is gated in the
 suite by a source scan, not by a sampling test —
 `uacpy/tests/test_determinism.py` walks every shipped module, example and
@@ -59,29 +59,39 @@ non-generator import from `numpy.random`.
 
 **Exactly ten public functions draw at all**, and every one of them takes a
 seeding argument. **Nine of the ten draw afresh unless you seed them** — those
-are the ones a reproducible run has to pin:
+are the ones a reproducible run has to pin. Four transceiver classes draw too,
+from fixed seeds and with no argument (last row):
 
 | Module | Functions | Seeded by | Default |
 |---|---|---|---|
-| `uacpy.acoustic_signal` | `add_noise`, `make_bandlimited_noise`, `make_noise_waveform`, `synthesize_noise_from_psd` | `rng=` | unseeded |
-| `uacpy.comms` | `awgn`, `fading_taps`, `simulate_link`, `ber_sweep` | `rng=` | unseeded |
-| `uacpy` | `generate_sea_surface` | `seed=` | unseeded |
-| `uacpy.comms` | `schmidl_cox_preamble` | `seed=` | **fixed seed** |
+| `uacpy.acoustic_signal` | `make_bandlimited_noise`, `synthesize_noise_from_psd` | `rng=` | unseeded |
+| `uacpy.comms` | `awgn`, `fading_taps`, `simulate_link`, `ber_sweep`, `ofdm_ber_sweep` | `rng=` | unseeded |
+| `uacpy` | `generate_sea_surface` | `rng=` | unseeded |
+| `uacpy.data` | `fetch_sea_surface` | `rng=` | unseeded |
+| `uacpy.comms` | `schmidl_cox_preamble` | `rng=` | **fixed sequence** |
+| `uacpy.comms` | `Transmitter`, `CommsReceiver` (default preamble); `OFDMTransmitter`, `OFDMReceiver` (pilot) | no argument | **fixed sequence** |
 
-`schmidl_cox_preamble` is the tenth and the exception: its `seed=` defaults to a
-fixed integer, not `None`, so two unseeded calls return the same preamble and it
-needs no action from you. It is listed because the point of this table is that
+`schmidl_cox_preamble` is the exception among the functions: its `rng=None`
+draws one fixed sequence, `np.random.default_rng(0x5C0FFEE)`, so two calls that
+leave it unset return the same preamble — a transmitter and a receiver both
+rebuild it — and it needs no action from you. The transceiver classes draw
+their default preamble (a symbol array passed as `preamble=` replaces it) and
+the OFDM pilot from fixed seeds the same way, so a transmitter and a receiver
+built apart share them. They are listed because the point of this table is that
 it is exhaustive — a drawing function absent from it is a stream you cannot know
 to look for.
 
-`generate_sea_surface` builds a Pierson-Moskowitz surface realisation and takes
-an integer `seed=` rather than a generator. The data layer reaches it through
-`fetch_sea_surface(seed=…)` and `fetch_environment(sea_surface_seed=…)`, both
+`generate_sea_surface` builds a Pierson-Moskowitz surface realisation from the
+generator it is given, like every function above; `Altimetry.from_sea_state`
+is the same draw returned as the carrier, and takes the same `rng=`.
+The data layer reaches it through
+`fetch_sea_surface(rng=…)` and `fetch_environment(altimetry_rng=…)`, both
 defaulting to `None`; a plain `fetch_environment` call draws nothing, because
 its `altimetry_sources` defaults to `None` too.
 
-Each of the nine returns identical output for a given seed or seeded generator,
-and a fresh draw when the seeding argument is omitted — the right default for a
+Each of the ten returns identical output for a given seeded generator,
+and the nine unseeded ones a fresh draw when the seeding argument is omitted —
+the right default for a
 Monte-Carlo sweep, and the wrong one for a figure you intend to publish:
 
 ```python
@@ -89,7 +99,7 @@ import numpy as np
 import uacpy.comms as comms
 
 rng = np.random.default_rng(12345)
-link = comms.simulate_link('qpsk', ebn0_db=12.0, n_bits=20000, rng=rng)
+link = comms.simulate_link('qpsk', ebn0_dB=12.0, n_bits=20000, rng=rng)
 ```
 
 **Every set-to-output path is sorted.** Python's set iteration order depends
@@ -188,10 +198,9 @@ export OMP_NUM_THREADS=1
 
 1. **Seed every draw.** `rng=np.random.default_rng(seed)` on any of the nine
    unseeded-by-default functions in
-   [§2](#2-the-analysis-layer-is-deterministic) — `seed=` on
-   `generate_sea_surface`, or `sea_surface_seed=` when you reach it through
-   `fetch_environment` — and record the seed next to the result.
-   `schmidl_cox_preamble`, the tenth, already carries a fixed seed.
+   [§2](#2-the-analysis-layer-is-deterministic) — `altimetry_rng=` when you
+   reach the sea surface through `fetch_environment` — and record the seed
+   next to the result. `schmidl_cox_preamble` already draws a fixed sequence.
 2. **Pin the Bellhop backend** — `Bellhop(backend='fortran')` — if a Bellhop
    field is in the chain. Check `result.backend` to confirm what ran.
 3. **Pin `realization=`** on OASSP.
@@ -202,6 +211,25 @@ export OMP_NUM_THREADS=1
    timestamp on the Acoustics Toolbox models.
 7. **Record the machine and the NumPy version.** Nothing above was measured
    across either.
+8. **Keep the result, not only the script.** `result.run_settings` records
+   every knob and every value the run derived, and it travels with
+   `to_dict` / `to_netcdf`; `Model.from_run_settings(result.run_settings)` builds
+   the engine that repeats the run with all of them pinned
+   (`RAM.from_run_settings(Field.from_netcdf(path).run_settings)`), and
+   `uacpy.PropagationModel.from_run_settings(rs)` builds whichever engine
+   wrote the record `rs`, so you need not know the class. The record holds
+   the engine, not the problem: the replay takes the same Environment,
+   Source and Receiver again, so keep them too (`env.to_netcdf(path)`,
+   `source.to_netcdf(path)`, `receiver.to_netcdf(path)`, each read back by
+   its class's `from_netcdf`). The rebuilt engine has the first run's
+   derived values pinned, so on another environment it keeps them rather
+   than deriving new ones. To change one knob of the replay and keep the
+   others, copy it with the override — for a Kraken record,
+   `PropagationModel.from_run_settings(rs).copy(c_high=1700.0)`. A knob that
+   derives others needs those reset to `None` beside it: `leaky_modes=True`
+   sets Kraken's `c_high` (and backend) itself, so it takes
+   `.copy(leaky_modes=True, c_high=None, backend=None)`; a refusal names the
+   values the record pinned.
 
 ---
 
@@ -233,7 +261,7 @@ before you claim it.
   and why a moved bit did not move a bearing.
 - **[Bellhop](../models/bellhop.md)** — backend selection, and the
   reproducibility difference between the fortran and multithreaded backends.
-- **[Communications](comms.md)** — `simulate_link`, `ber_sweep` and the
+- **[Communications](comms.md)** — `simulate_link`, `ber_sweep`, `ofdm_ber_sweep` and the
   Monte-Carlo sweeps whose `rng` you need to seed.
 - **[File I/O](io.md)** — `work_dir` and `cleanup`, the deck files the
   stability claim above is about, and the readers that parse them back.

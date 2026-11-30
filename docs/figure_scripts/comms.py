@@ -14,15 +14,16 @@ from figure_scripts._common import shallow_water
 
 import uacpy
 from uacpy import comms
-from uacpy.acoustic_signal import lfm_chirp
+from uacpy.acoustic_signal import channel_response, lfm_chirp, spectrogram
 from uacpy.models import Bellhop, RunMode
-from uacpy.visualization import (
+from uacpy.plot import (
     plot_ber_curve,
     plot_channel,
     plot_convergence,
     plot_doppler_ambiguity,
     plot_eye_diagram,
-    plot_scatter,
+    plot_received_symbols,
+    plot_subcarriers,
     plot_sync_metric,
 )
 
@@ -38,7 +39,7 @@ ROW2 = (11.0, 4.2)
 
 def _isi_channel(sample_rate=BAUD):
     """The three-path ISI channel, sampled at ``sample_rate``."""
-    return comms.multipath_channel(ISI_GAINS, ISI_DELAYS, sample_rate)
+    return comms.multipath_channel(ISI_GAINS, ISI_DELAYS, sample_rate=sample_rate)
 
 
 def _smooth(x, n=200):
@@ -61,10 +62,10 @@ def equalization():
 
     ideal = comms.Modulator('qpsk').constellation
     fig, axes = plt.subplots(1, 3, figsize=ROW3)
-    plot_scatter(raw.rx_symbols[2000:], axes[0], ideal=ideal,
-                 title=f'No equalizer — BER {raw.ber:.1e}')
-    plot_scatter(rls.rx_symbols[2000:], axes[1], ideal=ideal,
-                 title=f'DFE, 16 ff / 8 fb — BER {rls.ber:.1e}')
+    plot_received_symbols(raw.rx_symbols[2000:], axes[0], ideal=ideal,
+                          title=f'No equalizer — BER {raw.ber:.1e}')
+    plot_received_symbols(rls.rx_symbols[2000:], axes[1], ideal=ideal,
+                          title=f'DFE, 16 ff / 8 fb — BER {rls.ber:.1e}')
     plot_convergence(_smooth(lms.mse), axes[2], label=f'LMS, step 0.005 '
                      f'(BER {lms.ber:.1e})', color='C1')
     plot_convergence(_smooth(rls.mse), axes[2], label='RLS, forget 0.997',
@@ -83,23 +84,29 @@ def ber():
     """Measured BER against the closed-form AWGN curves, uncoded and coded."""
     rng = np.random.default_rng(0)
     ebn0 = np.arange(0.0, 13.0, 2.0)
-    ber_qpsk = comms.ber_sweep('qpsk', ebn0, 200000, rng=rng)
-    ber_qam = comms.ber_sweep('16qam', ebn0, 200000, rng=rng)
+    qpsk = comms.ber_sweep('qpsk', ebn0, 200000, rng=rng)
+    qam = comms.ber_sweep('16qam', ebn0, 200000, rng=rng)
 
     code = comms.ConvCode(interleave_depth=16)
-    ec_n0 = np.arange(-3.0, 2.1, 1.0)
-    ber_coded = comms.ber_sweep('qpsk', ec_n0, 20000, code=code, rng=rng)
+    ebn0_coded = np.arange(0.0, 5.1, 1.0)
+    coded = comms.ber_sweep('qpsk', ebn0_coded, 20000, code=code, rng=rng)
 
     fig, ax = plt.subplots(figsize=(7.6, 5.4))
-    plot_ber_curve(ebn0, ber_qpsk, ax, scheme='qpsk', label='QPSK measured')
-    plot_ber_curve(ebn0, ber_qam, ax, scheme='16qam', label='16-QAM measured',
-                   color='C1')
-    # The sweep sets the noise from the energy of the bits it puts on the
-    # channel, so a rate-1/2 code must be re-plotted per *information* bit.
-    ax.semilogy(ec_n0 - 10 * np.log10(code.rate), np.maximum(ber_coded, 1e-12),
-                marker='s', color='C2', label='QPSK + R=1/2 K=7 Viterbi')
+    # A BerCurve plots with its sweep's n_bits, which marks a zero-error point
+    # as an upper bound (1/n_bits) instead of dropping it; the AWGN theory of
+    # each uncoded scheme is its own curve.
+    fine = np.linspace(ebn0.min(), ebn0.max(), 100)
+    qpsk.plot(ax=ax, label='QPSK measured')
+    comms.ber_theory_curve('qpsk', fine).plot(ax=ax, label='QPSK theory')
+    qam.plot(ax=ax, label='16-QAM measured', color='C1')
+    comms.ber_theory_curve('16qam', fine).plot(ax=ax, label='16-QAM theory',
+                                               linestyle=':')
+    # Eb/N0 is per information bit on every sweep (the rate is applied
+    # inside), so the coded curve shares the uncoded axis unshifted.
+    coded.plot(ax=ax, label='QPSK + R=1/2, K=7 Viterbi', marker='s',
+               color='C2')
     ax.set_ylim(1e-6, 1.0)
-    ax.set_title('Bit error rate over an AWGN channel', loc='left')
+    ax.set_title('Bit error rate over an AWGN channel')
     ax.legend(fontsize=9)
     fig.tight_layout()
     return fig
@@ -138,23 +145,6 @@ def eye():
 # ── 4. Finding the frame ─────────────────────────────────────────────────────
 
 
-def _sc_metric(x, n_subcarriers):
-    """Schmidl & Cox timing metric — what ``schmidl_cox_sync`` maximises.
-
-    ``schmidl_cox_sync`` returns only ``(start, cfo)``; the metric itself is
-    recomputed here so it can be plotted.
-    """
-    L = int(n_subcarriers) // 2
-    n = x.size - 2 * L
-    a = np.concatenate(([0j], np.cumsum(np.conj(x[:-L]) * x[L:])))
-    p = a[L:L + n] - a[:n]
-    e = np.concatenate(([0.0], np.cumsum(np.abs(x[L:]) ** 2)))
-    rr = e[L:L + n] - e[:n]
-    metric = np.abs(p) ** 2 / (rr ** 2 + 1e-12)
-    metric[rr < 0.25 * rr.max()] = 0.0
-    return metric
-
-
 def sync():
     """Two ways to find a frame: a preamble matched filter, and Schmidl-Cox."""
     rng = np.random.default_rng(0)
@@ -167,7 +157,7 @@ def sync():
     start, metric = comms.detect_preamble(single, preamble, threshold=0.4)
 
     baseband, _, _, _ = _ofdm_frame()
-    sc = _sc_metric(baseband, 256)
+    sc = comms.schmidl_cox_metric(baseband, 256)
     sc_start, cfo = comms.schmidl_cox_sync(baseband, 256)
 
     fig, axes = plt.subplots(1, 2, figsize=ROW2)
@@ -222,9 +212,9 @@ def ofdm():
     blk = N_SC + CP
 
     start, cfo = comms.schmidl_cox_sync(rx, N_SC)
-    x = comms.apply_cfo(rx[start:], cfo)
-    h_est = comms.estimate_channel(x[blk:2 * blk], tx.pilot_freq, N_SC, CP)
-    h_true = np.fft.fft(channel, N_SC)
+    x = comms.remove_cfo(rx[start:], cfo)
+    h_est = comms.estimate_channel(x[blk:2 * blk], tx.pilot_values, N_SC, CP)
+    h_true = comms.subcarrier_response(channel, N_SC)
 
     ideal = tx.modulator.constellation
     blocks = []
@@ -235,35 +225,23 @@ def ofdm():
         decisions = ideal[np.argmin(np.abs(d[:, None] - ideal[None, :]), axis=1)]
         blocks.append(d * np.exp(-1j * np.angle(np.vdot(decisions, d))))
     symbols = np.concatenate(blocks)
-    h_db = np.tile(20 * np.log10(np.abs(h_est)), len(blocks))
+    h_dB = np.tile(20 * np.log10(np.abs(h_est)), len(blocks))
 
-    k = np.arange(N_SC) - N_SC // 2
     fig, axes = plt.subplots(1, 2, figsize=ROW2)
-    axes[0].plot(k, np.fft.fftshift(20 * np.log10(np.abs(h_true) + 1e-12)),
-                 'k-', lw=1.2, label='true |H|')
-    axes[0].plot(k, np.fft.fftshift(20 * np.log10(np.abs(h_est) + 1e-12)),
-                 'C0.', ms=3, label='pilot LS estimate')
-    axes[0].set_xlabel('Subcarrier')
-    axes[0].set_ylabel('|H| (dB)')
-    axes[0].set_title('Channel across the 256 subcarriers', loc='left')
-    axes[0].grid(alpha=0.3)
+    plot_subcarriers(h_true, ax=axes[0], color='k', lw=1.2, label='true |H|')
+    plot_subcarriers(h_est, ax=axes[0], color='C0', ls='none', marker='.',
+                     ms=3, label='pilot LS estimate',
+                     title='Channel across the 256 subcarriers')
     axes[0].legend(fontsize=9)
 
     ax = axes[1]
-    dots = ax.scatter(symbols.real, symbols.imag, c=h_db, cmap='viridis',
-                      s=7, alpha=0.8, vmin=-15, vmax=6)
-    ax.scatter(ideal.real, ideal.imag, marker='x', s=80, color='k', zorder=5)
-    fig.colorbar(dots, ax=ax, label='subcarrier |H| (dB)')
-    ax.axhline(0, color='k', lw=0.5)
-    ax.axvline(0, color='k', lw=0.5)
+    plot_received_symbols(symbols, ax=ax, ideal=ideal, c=h_dB,
+                          cmap='viridis', s=7, alpha=0.8, vmin=-15, vmax=6,
+                          title=f'Equalized QPSK, coloured by |H| — '
+                                f'CRC {"OK" if crc_ok else "FAIL"}')
+    fig.colorbar(ax.collections[0], ax=ax, label='subcarrier |H| (dB)')
     ax.set_xlim(-2.6, 2.6)
     ax.set_ylim(-2.6, 2.6)
-    ax.set_aspect('equal')
-    ax.grid(alpha=0.3)
-    ax.set_xlabel('In-phase')
-    ax.set_ylabel('Quadrature')
-    ax.set_title(f'Equalized QPSK, coloured by |H| — '
-                 f'CRC {"OK" if crc_ok else "FAIL"}', loc='left')
 
     fig.suptitle('OFDM: 256 subcarriers, 32-sample cyclic prefix, '
                  '3-path channel at 22 dB SNR', fontweight='bold', fontsize=12)
@@ -278,7 +256,7 @@ def doppler():
     """Doppler-scale estimation from a wideband probe, and its accuracy."""
     rng = np.random.default_rng(0)
     fs = 12000.0
-    _, probe = lfm_chirp(1000.0, 5000.0, 1.0, fs)
+    _, probe = lfm_chirp(1000.0, 5000.0, 1.0, sample_rate=fs)
     scales = np.linspace(-1e-3, 4e-3, 101)
 
     def record(v):
@@ -289,7 +267,8 @@ def doppler():
 
     speed = 2.3                                     # m/s, closing
     a_true = comms.doppler_from_speed(speed)
-    a_hat, _, peak = comms.estimate_doppler_scale(record(speed), probe, scales)
+    estimate = comms.estimate_doppler_scale(record(speed), probe, scales)
+    a_hat = estimate.best_scale
 
     speeds = np.arange(0.0, 4.1, 0.5)
     estimates = np.array([
@@ -297,7 +276,7 @@ def doppler():
         for v in speeds])
 
     fig, axes = plt.subplots(1, 2, figsize=ROW2)
-    plot_doppler_ambiguity(scales, peak, axes[0],
+    plot_doppler_ambiguity(estimate, axes[0],
                            title=f'1 s LFM probe at 10 dB SNR — '
                                  f'estimate {a_hat * 1e3:.2f} e-3')
     axes[0].axvline(a_true * 1e3, color='k', ls=':', lw=1,
@@ -308,7 +287,7 @@ def doppler():
                  'k--', label='a = v/c')
     axes[1].set_xlabel('Closing speed (m/s)')
     axes[1].set_ylabel('Doppler scale a (×10⁻³)')
-    axes[1].set_title('Estimate versus truth', loc='left')
+    axes[1].set_title('Estimate versus truth')
     axes[1].grid(alpha=0.3)
     axes[1].legend(fontsize=9)
     fig.suptitle('Wideband Doppler: the channel dilates time, it does not '
@@ -326,7 +305,7 @@ def dsss():
 
     rng = np.random.default_rng(0)
     code = comms.m_sequence(5, [5, 2])
-    gain = comms.processing_gain_db(code)
+    gain = comms.spreading_gain_dB(code)
     mod = comms.Modulator('bpsk')
 
     chip_snr = np.arange(-18.0, 3.1, 3.0)
@@ -336,9 +315,9 @@ def dsss():
         symbols = mod.modulate(bits)
         chips = comms.awgn(comms.spread(symbols, code), snr, rng=rng)
         ber_spread.append(
-            comms.bit_error_rate(bits, mod.demodulate(comms.despread(chips, code))))
+            comms.bit_error_rate(reference=bits, received=mod.demodulate(comms.despread(chips, code))))
         ber_plain.append(comms.bit_error_rate(
-            bits, mod.demodulate(comms.awgn(symbols, snr, rng=rng))))
+            reference=bits, received=mod.demodulate(comms.awgn(symbols, snr, rng=rng))))
 
     # same energy, same duration: one symbol held over N chips vs spread over N
     symbols = mod.modulate(rng.integers(0, 2, 2000)).real
@@ -355,23 +334,26 @@ def dsss():
     axes[0].plot(f_s, 10 * np.log10(p_n), 'k--', lw=1, label='noise alone')
     axes[0].set_xlabel('Normalized frequency (cycles/chip)')
     axes[0].set_ylabel('PSD (dB)')
-    axes[0].set_title('Same energy, spread 31-fold', loc='left')
+    axes[0].set_title('Same energy, spread 31-fold')
     axes[0].grid(alpha=0.3)
     axes[0].legend(fontsize=9)
 
     fine = np.linspace(chip_snr.min(), chip_snr.max(), 200)
-    axes[1].semilogy(chip_snr, np.maximum(ber_plain, 1e-12), 'o-',
-                     label='BPSK, no spreading')
-    axes[1].semilogy(chip_snr, np.maximum(ber_spread, 1e-12), 's-',
-                     label='despread, N = 31')
-    axes[1].semilogy(fine, comms.ber_theory('bpsk', fine + gain), 'k--', lw=1,
-                     label=f'theory at SNR + {gain:.1f} dB')
-    axes[1].set_ylim(1e-6, 1.0)
+    # A zero-error point measured no BER; n_bits marks it at 1/n_bits.
+    plot_ber_curve(chip_snr, ber_plain, axes[1], label='BPSK, no spreading',
+                   n_bits=20000)
+    plot_ber_curve(chip_snr, ber_spread, axes[1], label='despread, N = 31',
+                   n_bits=20000, marker='s')
+    # The theory at the despread SNR, drawn against the chip SNR.
+    comms.BerTheory(fine, comms.ber_theory('bpsk', fine + gain),
+                    scheme='bpsk').plot(
+        ax=axes[1], lw=1, label=f'theory at SNR + {gain:.1f} dB')
+    axes[1].set_ylim(1e-7, 1.0)          # room under the 1/n_bits carets for the key
     axes[1].set_xlabel('Chip SNR (dB)')
     axes[1].set_ylabel('BER')
-    axes[1].set_title(f'Processing gain = {gain:.1f} dB', loc='left')
+    axes[1].set_title(f'Processing gain = {gain:.1f} dB')
     axes[1].grid(which='both', alpha=0.3)
-    axes[1].legend(fontsize=9)
+    axes[1].legend(fontsize=9, loc='lower left')
     fig.suptitle('Direct-sequence spread spectrum with a length-31 m-sequence',
                  fontweight='bold', fontsize=12)
     fig.tight_layout()
@@ -391,31 +373,27 @@ def janus():
     app_data[:16] = comms.bytes_to_bits(b'SOS')[:16]
     packet = comms.JanusPacket(class_id=16, app_type=0, app_data=app_data,
                                mobility=1)
-    waveform = comms.janus_transmit(packet, fs)
+    waveform = comms.janus_transmit(packet, sample_rate=fs)
 
     rx = np.concatenate([np.zeros(8000), waveform, np.zeros(4000)])
     rx = comms.awgn(rx, 6.0, rng=rng).real
-    start, statistic = comms.janus_detect(rx, fs)
-    decoded, crc_ok = comms.janus_receive(rx, fs)
+    detection = comms.janus_detect(rx, fs)
+    decoded, reception = comms.janus_receive(rx, fs)
 
     fig, axes = plt.subplots(1, 2, figsize=ROW2)
-    axes[0].specgram(rx, NFFT=256, Fs=fs, noverlap=224, cmap='viridis')
+    spectrogram(rx, fs, nperseg=256, noverlap=224).plot(
+        ax=axes[0], show_colorbar=False, title='FH-BFSK over 13 tone pairs')
     axes[0].set_ylim(janus_mod.FC_INITIAL - janus_mod.BW_INITIAL,
                      janus_mod.FC_INITIAL + janus_mod.BW_INITIAL)
     axes[0].axhline(janus_mod.FC_INITIAL, color='w', ls='--', lw=0.8)
-    axes[0].set_xlabel('Time (s)')
-    axes[0].set_ylabel('Frequency (Hz)')
-    axes[0].set_title('FH-BFSK over 13 tone pairs', loc='left')
-    axes[1].plot(statistic, lw=0.9)
-    axes[1].axvline(int(np.argmax(statistic)), color='g', ls=':', lw=1.2,
-                    label=f'preamble at sample {start}')
-    axes[1].set_xlabel('Alignment column (¼ chip)')
-    axes[1].set_ylabel('CFAR statistic')
-    axes[1].set_title('GO-CFAR preamble detector', loc='left')
-    axes[1].grid(alpha=0.3)
+    plot_sync_metric(detection, axes[1], lw=0.9,
+                     title='GO-CFAR preamble detector')
+    axes[1].axvline(detection.times[int(np.argmax(detection.statistic))],
+                    color='g', ls=':', lw=1.2,
+                    label=f'preamble at sample {detection.start}')
     axes[1].legend(fontsize=9)
     fig.suptitle(f'JANUS baseline packet at 6 dB SNR — class '
-                 f'{decoded.class_id}, CRC {"OK" if crc_ok else "FAIL"}',
+                 f'{decoded.class_id}, CRC {"OK" if reception.crc_ok else "FAIL"}',
                  fontweight='bold', fontsize=12)
     fig.tight_layout()
     return fig
@@ -428,12 +406,14 @@ def bellhop_channel():
     """Drive the modem with a Bellhop arrival structure instead of a guess."""
     env, source, _ = shallow_water()
     point = uacpy.Receiver(depths=60.0, ranges=3000.0)
-    arrivals = Bellhop(n_beams=4000, alpha=(-10.0, 10.0)).run(
+    arrivals = Bellhop(n_beams=4000, launch_angles_deg=(-10.0, 10.0)).run(
         env, source, point, run_mode=RunMode.ARRIVALS)
 
-    gains = arrivals.amplitudes * np.exp(1j * arrivals.phases)
+    fc = source.frequencies[0]
+    gains = (arrivals.received_amplitudes
+             * np.exp(-2j * np.pi * fc * arrivals.delays))
     delays = arrivals.delays - arrivals.delays.min()
-    channel = comms.multipath_channel(gains, delays, BAUD)
+    channel = comms.multipath_channel(gains, delays, sample_rate=BAUD)
     channel /= np.abs(channel).max()
 
     rng = np.random.default_rng(0)
@@ -442,11 +422,12 @@ def bellhop_channel():
                                equalizer=dfe, n_train=2000, rng=rng)
 
     fig, axes = plt.subplots(1, 3, figsize=ROW3)
-    plot_channel(channel, BAUD, (axes[0], axes[1]),
+    plot_channel(channel, BAUD, axes[0],
                  title=f'{len(arrivals)} arrivals → {channel.size} taps at 1 kBd')
-    plot_scatter(link.rx_symbols[4000:], axes[2],
-                 ideal=comms.Modulator('qpsk').constellation,
-                 title=f'QPSK after the DFE — BER {link.ber:.1e}')
+    channel_response(channel, BAUD).plot(ax=axes[1])
+    plot_received_symbols(link.rx_symbols[4000:], axes[2],
+                          ideal=comms.Modulator('qpsk').constellation,
+                          title=f'QPSK after the DFE — BER {link.ber:.1e}')
     fig.suptitle('A 1 kBd QPSK link over the modelled 3 km shallow-water '
                  'channel, Eb/N0 = 20 dB', fontweight='bold', fontsize=12)
     fig.tight_layout()

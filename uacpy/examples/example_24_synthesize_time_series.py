@@ -1,111 +1,59 @@
-"""
-EXAMPLE 24: Synthesize a time series from H(f)
-==============================================
+"""Synthesize a time series from H(f).
 
-End-to-end frequency → time-domain workflow:
+The frequency-to-time-domain workflow end to end: run Bellhop in BROADBAND mode
+for the transfer function H(d, r, f), build a source waveform, and let the field
+convolve them into p(t) at the receiver — p(t) = IFFT(H·S), done for you.
 
-1. Run Bellhop in BROADBAND mode → :class:`Field` H(d, r, f).
-2. Build a Gaussian-windowed sinusoid as the source waveform p_s(t).
-3. Call ``H.synthesize_time_series(p_s, fs)`` → :class:`Field`.
-4. Plot |H(f)| at one cell and the matching synthesized p(t).
-
-ENVIRONMENT
-    Pekeris waveguide, single (range, depth) receiver point.
+Uses: RunMode.BROADBAND on a multi-frequency Source · acoustic_signal.tone_burst ·
+Field.synthesize_time_series · Field.at().plot()
 """
 
-import sys
 import os
 from pathlib import Path
-# Repo root, so ``import uacpy`` resolves from a source checkout.
-sys.path.insert(0, str(Path(__file__).parents[2]))
 
-import numpy as np  # noqa: E402
-import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np
+import matplotlib.pyplot as plt
+import uacpy
+from uacpy.acoustic_signal import tone_burst
 
-import uacpy  # noqa: E402
-from uacpy.core.environment import BoundaryProperties  # noqa: E402
-from uacpy.models import Bellhop, RunMode  # noqa: E402
+OUT = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
+           or Path(__file__).parent / 'output')
+OUT.mkdir(parents=True, exist_ok=True)
 
-OUTPUT_DIR = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
-                  or Path(__file__).parent / 'output')
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+env = uacpy.Environment(
+    name='Pekeris', bathymetry=100.0, ssp=1500.0,
+    bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
+                                    attenuation=0.5))
+f_center = 200.0
+# BROADBAND returns H(f) at every receiver, one slab per frequency of the
+# Source. The grid's spacing Δf sets the synthesised record's length, 1/Δf: 512
+# bins over 50-400 Hz give 1.46 s, which holds the 5 km multipath (3.34-3.79 s
+# above -40 dB); 256 bins give 0.73 s, which, opened just before the first
+# arrival (3.26 s), still holds it, with 0.2 s to spare and no wrap notice.
+source = uacpy.Source(depths=20.0, frequencies=np.linspace(50.0, 400.0, 512))
+receiver = uacpy.Receiver(depths=np.array([50.0]),      # one cell, so the
+                          ranges=np.array([5000.0]))    # time series is one trace
+H = uacpy.Bellhop(backend='fortran').run(env, source, receiver,
+                        run_mode=uacpy.RunMode.BROADBAND)
+print(f"  H{H.data.shape} over "
+      f"{H.frequencies[0]:.0f}-{H.frequencies[-1]:.0f} Hz")
 
+# A 5-cycle Hann-windowed tone burst at the centre frequency.
+fs = 4000.0
+_, pulse = tone_burst(f_center, 5, sample_rate=fs)
 
-def main():
-    print("\n" + "═" * 80)
-    print("EXAMPLE 24: Synthesize a time series from H(f)")
-    print("═" * 80)
+waveform = H.synthesize_time_series(source_waveform=pulse, sample_rate=fs)
+print(f"  p(t){waveform.data.shape}, dt={waveform.dt * 1e3:.3f} ms, "
+      f"{waveform.n_times} samples")
 
-    bottom = BoundaryProperties(
-        acoustic_type='half-space', sound_speed=1700.0,
-        density=1.5, attenuation=0.5,
-    )
-    env = uacpy.Environment(
-        name='Pekeris', bathymetry=100.0, ssp=1500.0, bottom=bottom,
-    )
-    f_center = 200.0
-    source = uacpy.Source(depths=20.0, frequencies=f_center)
-
-    target_range_m = 5000.0
-    target_depth_m = 50.0
-    receiver = uacpy.Receiver(
-        depths=np.array([target_depth_m]),
-        ranges=np.array([target_range_m]),
-    )
-
-    # 1. Broadband H(f)
-    frequencies = np.linspace(50.0, 400.0, 256)
-    bellhop = Bellhop(verbose=False)
-    H = bellhop.run(
-        env, source, receiver,
-        run_mode=RunMode.BROADBAND, frequencies=frequencies,
-    )
-    print(f"H shape: {H.data.shape}, freq range: "
-          f"{H.frequencies[0]:.0f}–{H.frequencies[-1]:.0f} Hz")
-
-    # 2. Gaussian-windowed sinusoid (5-cycle pulse at f_center)
-    fs = 4000.0
-    n_cycles = 5
-    duration = n_cycles / f_center
-    t_src = np.arange(0, duration, 1.0 / fs)
-    sigma = duration / 6
-    envelope = np.exp(-((t_src - duration / 2) ** 2) / (2 * sigma ** 2))
-    p_src = envelope * np.sin(2 * np.pi * f_center * t_src)
-
-    # 3. Synthesize p(t) = IFFT(H · S)
-    ts = H.synthesize_time_series(p_src, sample_rate=fs)
-    print(f"Field shape: {ts.data.shape}, "
-          f"dt={ts.dt*1e3:.3f} ms, nt={ts.n_times}")
-
-    # 4. Plot
-    fig, axes = plt.subplots(2, 1, figsize=(10, 7))
-
-    tl_at_pt = H.at(depth=target_depth_m, range=target_range_m).to_db()
-    axes[0].plot(tl_at_pt.frequencies, tl_at_pt.db, 'C0-', lw=1.2)
-    axes[0].invert_yaxis()
-    axes[0].set_xlabel('Frequency (Hz)')
-    axes[0].set_ylabel('TL(f)  (dB)')
-    axes[0].set_title(
-        f'Transmission loss at r={target_range_m/1000:.1f} km, '
-        f'z={target_depth_m:.0f} m'
-    )
-    axes[0].grid(True, alpha=0.3)
-
-    p_trace = ts.at(depth=target_depth_m, range=target_range_m).data
-    axes[1].plot(ts.times * 1e3, p_trace, 'C1-', lw=1.0)
-    axes[1].set_xlabel('Time (ms)')
-    axes[1].set_ylabel('p(t)')
-    axes[1].set_title('Synthesized time series')
-    axes[1].grid(True, alpha=0.3)
-
-    fig.tight_layout()
-    out = OUTPUT_DIR / 'example_24_synthesize_time_series.png'
-    fig.savefig(out, dpi=150, bbox_inches='tight')
-    print(f"  ✓ Saved: {out}")
-
-    print("\n✓ Example 24 complete\n")
-    return 0
-
-
-if __name__ == '__main__':
-    sys.exit(main())
+# Each cut plots itself: TL(f) with the loss axis downward, p(t) linear.
+fig, axes = plt.subplots(2, 1, figsize=(10, 7))
+H.at(depth=50.0, range=5000.0).plot(
+    ax=axes[0], color='C0', lw=1.2,
+    title='Transmission loss at r=5 km, z=50 m')
+waveform.at(depth=50.0, range=5000.0).plot(
+    ax=axes[1], color='C1', lw=1.0, title='Synthesized time series')
+fig.tight_layout()
+fig.savefig(OUT / 'example_24_synthesize_time_series.png', dpi=150,
+            bbox_inches='tight')
+plt.close(fig)

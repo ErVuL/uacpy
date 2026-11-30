@@ -16,6 +16,7 @@ from uacpy.noise import (
     RNL_UNCERTAINTY_DB,
     WenzNoise,
     apply_weighting,
+    auditory_weighting,
     lloyd_mirror_correction,
     monopole_source_level,
     nominal_source_depth,
@@ -69,8 +70,8 @@ def wind_sea_state():
         ax_s.semilogx(f, wenz.wind, color=cmap(i / (len(speeds) - 1)),
                       label=f'{u:g} kn')
     ax_s.set_xlabel('Frequency [Hz]')
-    ax_s.set_ylabel(r'Wind noise [dB re 1 µPa$^2$/Hz]')
-    ax_s.set_title('Wind component vs wind speed', loc='left',
+    ax_s.set_ylabel(r'Wind noise [dB re 1 µPa²/Hz]')
+    ax_s.set_title('Wind component vs wind speed',
                    fontweight='bold', fontsize=11)
     ax_s.grid(which='both', alpha=0.3)
     ax_s.legend(fontsize=8, ncol=2)
@@ -81,18 +82,19 @@ def wind_sea_state():
     for j, fp in enumerate(probes):
         label = f'{fp:.0f} Hz' if fp < 1000 else f'{fp / 1000:.0f} kHz'
         ax_u.plot(u_grid, levels[:, j], color=f'C{j}', label=label)
-    # Beaufort force from the wind-speed bands in the WenzNoise docstring.
-    for force, (lo, hi) in enumerate(
-            [(1, 3), (4, 6), (7, 10), (11, 16), (17, 21), (22, 27), (28, 33),
-             (34, 40)], start=1):
+    # Beaufort force from uacpy.units.BEAUFORT_SCALE, each label at the speed
+    # the force-indexed curves are plotted against (beaufort_to_wind_speed).
+    for force in range(1, 9):
+        hi = uacpy.units.BEAUFORT_SCALE[force][1][1]
         ax_u.axvline(hi + 0.5, color='0.8', linewidth=0.7, zorder=0)
-        ax_u.text(np.sqrt(lo * hi), 73.0, f'B{force}', ha='center', va='top',
-                  fontsize=7.5, color='0.45')
+        ax_u.text(float(uacpy.units.beaufort_to_wind_speed(force)), 73.0,
+                  f'B{force}', ha='center', va='top', fontsize=7.5,
+                  color='0.45')
     ax_u.set_xlim(1.0, 40.0)
     ax_u.set_ylim(20.0, 75.0)
     ax_u.set_xlabel('Wind speed [kn]')
-    ax_u.set_ylabel(r'Wind noise [dB re 1 µPa$^2$/Hz]')
-    ax_u.set_title('Level vs wind speed, with Beaufort force', loc='left',
+    ax_u.set_ylabel(r'Wind noise [dB re 1 µPa²/Hz]')
+    ax_u.set_title('Level vs wind speed, with Beaufort force',
                    fontweight='bold', fontsize=11)
     ax_u.grid(alpha=0.3)
     ax_u.legend(fontsize=8, loc='lower right')
@@ -115,8 +117,8 @@ def shipping_and_rain():
                       linewidth=1.2, label=f'{level} (shallow)')
     ax_s.set_ylim(20.0, 100.0)
     ax_s.set_xlabel('Frequency [Hz]')
-    ax_s.set_ylabel(r'Shipping noise [dB re 1 µPa$^2$/Hz]')
-    ax_s.set_title('Shipping — traffic density and water depth', loc='left',
+    ax_s.set_ylabel(r'Shipping noise [dB re 1 µPa²/Hz]')
+    ax_s.set_title('Shipping — traffic density and water depth',
                    fontweight='bold', fontsize=11)
     ax_s.grid(which='both', alpha=0.3)
     ax_s.legend(fontsize=8, ncol=2)
@@ -131,8 +133,8 @@ def shipping_and_rain():
               fontsize=7.5, color='0.35', ha='right', va='top')
     ax_r.set_ylim(20.0, 100.0)
     ax_r.set_xlabel('Frequency [Hz]')
-    ax_r.set_ylabel(r'Rain noise [dB re 1 µPa$^2$/Hz]')
-    ax_r.set_title('Rain — rate, against a 15 kn wind', loc='left',
+    ax_r.set_ylabel(r'Rain noise [dB re 1 µPa²/Hz]')
+    ax_r.set_title('Rain — rate, against a 15 kn wind',
                    fontweight='bold', fontsize=11)
     ax_r.grid(which='both', alpha=0.3)
     ax_r.legend(fontsize=8)
@@ -155,8 +157,8 @@ def component_models():
                       label=f"coates, {u:g} kn")
     ax_w.set_ylim(10.0, 80.0)
     ax_w.set_xlabel('Frequency [Hz]')
-    ax_w.set_ylabel(r'Wind noise [dB re 1 µPa$^2$/Hz]')
-    ax_w.set_title("WIND_MODELS", loc='left', fontweight='bold', fontsize=11)
+    ax_w.set_ylabel(r'Wind noise [dB re 1 µPa²/Hz]')
+    ax_w.set_title("WIND_MODELS", fontweight='bold', fontsize=11)
     ax_w.grid(which='both', alpha=0.3)
     ax_w.legend(fontsize=8)
 
@@ -171,8 +173,8 @@ def component_models():
                       label=f'coates, {level}')
     ax_s.set_ylim(10.0, 100.0)
     ax_s.set_xlabel('Frequency [Hz]')
-    ax_s.set_ylabel(r'Shipping noise [dB re 1 µPa$^2$/Hz]')
-    ax_s.set_title('SHIPPING_MODELS', loc='left', fontweight='bold',
+    ax_s.set_ylabel(r'Shipping noise [dB re 1 µPa²/Hz]')
+    ax_s.set_title('SHIPPING_MODELS', fontweight='bold',
                    fontsize=11)
     ax_s.grid(which='both', alpha=0.3)
     ax_s.legend(fontsize=8)
@@ -197,8 +199,10 @@ def ship_source_level():
     uacpy.plot.plot_source_level(
         fc, msl, ax=ax_l, label=f'MSL, $d_s$ = {d_s:g} m (ISO 17208-2)',
         title='Ship radiated noise — measured RNL to monopole source level')
-    ax_l.semilogx(fc, rnl, color='0.35', linestyle='--', marker='',
-                  label='RNL (ISO 17208-1)')
+    uacpy.plot.plot_source_level(
+        fc, rnl, ax=ax_l, color='0.35', linestyle='--', marker='',
+        label='RNL (ISO 17208-1)',
+        title='Ship radiated noise — measured RNL to monopole source level')
     ax_l.fill_between(fc, rnl - sigma, rnl + sigma, color='0.6', alpha=0.25,
                       label='RNL_UNCERTAINTY_DB')
     ax_l.set_xlabel('')
@@ -214,8 +218,7 @@ def ship_source_level():
     ax_d.set_ylim(-6.0, 25.0)
     ax_d.set_xlabel('Decidecade band centre [Hz]')
     ax_d.set_ylabel(r'$\Delta L = L_s - L_{RN}$ [dB]')
-    ax_d.set_title('Lloyd-mirror correction vs nominal source depth',
-                   loc='left')
+    ax_d.set_title('Lloyd-mirror correction vs nominal source depth')
     ax_d.grid(which='both', alpha=0.3)
     ax_d.legend(fontsize=8)
 
@@ -228,11 +231,14 @@ def weighting_groups():
     in_water = ['LF', 'HF', 'VHF', 'SI', 'PCW', 'OCW']
     in_air = [g for g in HEARING_GROUPS if g not in in_water]
 
-    fig, ax = uacpy.plot.plot_weighting(in_water, figsize=(9.0, 4.8))
-    uacpy.plot.plot_weighting(
-        in_air, ax=ax, linestyle='--',
-        title='Marine-mammal auditory weighting (Southall et al. 2019) — '
-              'in-water solid, in-air dashed')
+    f = np.logspace(1.0, 5.5, 400)
+    fig, ax = plt.subplots(figsize=(9.0, 4.8))
+    for group in in_water + in_air:
+        uacpy.plot.plot_weighting(
+            f, auditory_weighting(f, group), ax=ax, label=group,
+            linestyle='-' if group in in_water else '--',
+            title='Marine-mammal auditory weighting (Southall et al. 2019) — '
+                  'in-water solid, in-air dashed')
     ax.legend(fontsize=8, ncol=2, loc='lower center')
     return fig
 
@@ -244,18 +250,18 @@ def weighted_soundscape():
     in_water = ['LF', 'HF', 'VHF', 'SI', 'PCW', 'OCW']
 
     unweighted = 10.0 * np.log10(np.trapezoid(10.0 ** (wenz.total / 10.0), f))
-    weighted = {g: weighted_level(wenz.total, f, g) for g in in_water}
+    weighted = {g: weighted_level(wenz.total, frequency=f, weighting=g) for g in in_water}
 
     fig, (ax_s, ax_b) = plt.subplots(1, 2, figsize=(11.0, 4.4))
     ax_s.semilogx(f, wenz.total, color='black', linewidth=2.0,
                   label=f'unweighted ({unweighted:.0f} dB)')
     for i, g in enumerate(['LF', 'HF', 'VHF']):
-        ax_s.semilogx(f, apply_weighting(wenz.total, f, g), color=f'C{i}',
+        ax_s.semilogx(f, apply_weighting(wenz.total, frequency=f, weighting=g), color=f'C{i}',
                       label=f'{g}-weighted ({weighted[g]:.0f} dB)')
     ax_s.set_ylim(0.0, 100.0)
     ax_s.set_xlabel('Frequency [Hz]')
-    ax_s.set_ylabel(r'Level density [dB re 1 µPa$^2$/Hz]')
-    ax_s.set_title('Ambient spectrum, weighted', loc='left',
+    ax_s.set_ylabel(r'Level density [dB re 1 µPa²/Hz]')
+    ax_s.set_title('Ambient spectrum, weighted',
                    fontweight='bold', fontsize=11)
     ax_s.grid(which='both', alpha=0.3)
     ax_s.legend(fontsize=8)
@@ -270,8 +276,8 @@ def weighted_soundscape():
                   ha='center', fontsize=8)
     ax_b.set_xticks(range(len(in_water)), in_water)
     ax_b.set_ylim(75.0, 102.0)
-    ax_b.set_ylabel(r'Broadband level [dB re 1 µPa$^2$]')
-    ax_b.set_title('Same ocean, per hearing group', loc='left',
+    ax_b.set_ylabel(r'Broadband level [dB re 1 µPa²]')
+    ax_b.set_title('Same ocean, per hearing group',
                    fontweight='bold', fontsize=11)
     ax_b.grid(axis='y', alpha=0.3)
 

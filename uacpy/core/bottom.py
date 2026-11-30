@@ -1,525 +1,44 @@
-"""Seafloor / boundary carriers: sediment layers, half-space and layered
-bottom properties, and their range-dependent variants. Re-exported from
+"""Seabed carriers: a column of sediment layers over a half-space
+(:class:`SeabedColumn`) and the seabed along range (:class:`Bottom`). The
+boundary nodes they hold are :mod:`uacpy.core.boundary`'s. Re-exported from
 :mod:`uacpy.core.environment` for stable import paths.
 """
 
 import warnings
 import copy as _copy
 import numpy as np
-from typing import TYPE_CHECKING, Any, List, Tuple, Optional, Dict
-from dataclasses import dataclass
+from typing import List, Tuple, Optional, Dict
 
-from uacpy.core.exceptions import ConfigurationError
+from uacpy.core.exceptions import ConfigurationError, FallbackWarning
 from uacpy.core._warn_frames import USER_FRAME_SKIP
-from uacpy.core.constants import DECK_RANGE_RESOLUTION_M
+from uacpy.core.boundary import (
+    BoundaryProperties, BoundaryType, SedimentLayer, _PROPERTY_UNITS,
+    _columns, _property_row,
+    _HALFSPACE_DELEGATED, _LAYER_ACOUSTIC_FIELDS, _boundary_from_values,
+    _delegate_write, _reduce_boundaries, _reduce_uniform_nodes,
+)
+from uacpy.core.deck_limits import DECK_RANGE_RESOLUTION
+from uacpy.core._repr import axis, build, qty
+from uacpy.core.sediment import DEFAULT_GRAIN_SIZE_MODEL
 from uacpy.core._grid import (
-    _as_finite_scalar_label, _nearest_index_on_axis,
+    finite_scalar_label, nearest_index_on_axis,
 )
-from uacpy.core._carrier_validate import (
-    _validate_acoustic_type, _require_strictly_increasing,
-    _require_attenuation_in_range,
-    _require_positive, _require_non_negative, _coerce_data_sources,
-    _dedupe_provenance,
+from uacpy.core._validate import (
+    require_strictly_increasing, require_non_negative, require_real_array,
+    require_whole_index, scalar_or_none,
 )
-
-
-# Boundary types whose cp/ρ/α/cs are construction-time placeholders, never
-# seabed geoacoustics: the solver reads the reflection behaviour from the type
-# (or its reflection_file), so these values must not feed numeric aggregates.
-_NON_GEOACOUSTIC_TYPES = frozenset({'vacuum', 'rigid', 'file', 'precalc'})
-
-# Boundary types defined by no parameters at all — of the acoustic fields only
-# the interfacial ``roughness`` is meaningful on them.
-_PARAMETER_FREE_TYPES = frozenset({'vacuum', 'rigid'})
-
-
-@dataclass
-class SedimentLayer:
-    """
-    Single sediment layer in a layered bottom structure.
-
-    Parameters
-    ----------
-    thickness : float
-        Layer thickness in meters.
-    sound_speed : float
-        Compressional wave speed (m/s).
-    density : float
-        Density (g/cm³).
-    attenuation : float
-        Compressional attenuation (dB/wavelength). Default 0.5.
-    shear_speed : float
-        Shear wave speed (m/s). Default 0.0 (fluid layer).
-    shear_attenuation : float
-        Shear attenuation (dB/wavelength). Default 0.0.
-    roughness : float
-        RMS roughness (m) of the interface at the *top* of this layer, so the
-        first layer's value is the seafloor. Default 0.0 (smooth).
-
-    Examples
-    --------
-    >>> sand = SedimentLayer(thickness=10, sound_speed=1650, density=1.9, attenuation=0.8)
-    >>> clay = SedimentLayer(thickness=50, sound_speed=1550, density=1.5, attenuation=0.2)
-    """
-    thickness: float
-    sound_speed: float
-    density: float
-    attenuation: float = 0.5
-    shear_speed: float = 0.0
-    shear_attenuation: float = 0.0
-    roughness: float = 0.0
-    name: Optional[str] = None
-
-    def __post_init__(self):
-        # float()-coerce before validating, as BoundaryProperties does: the
-        # validators below check a converted copy, so without this a str
-        # value would pass them and be stored unconverted.
-        for attr in ('thickness', 'sound_speed', 'density', 'attenuation',
-                     'shear_speed', 'shear_attenuation', 'roughness'):
-            setattr(self, attr, float(getattr(self, attr)))
-        _require_positive(self.thickness, "SedimentLayer thickness", hint="m")
-        _require_positive(self.sound_speed, "SedimentLayer sound_speed", hint="m/s")
-        _require_positive(self.density, "SedimentLayer density", hint="g/cm^3")
-        for attr in ('attenuation', 'shear_speed', 'shear_attenuation',
-                     'roughness'):
-            _require_non_negative(getattr(self, attr), f"SedimentLayer {attr}")
-        _require_attenuation_in_range(
-            self.attenuation, "SedimentLayer attenuation")
-        _require_attenuation_in_range(
-            self.shear_attenuation, "SedimentLayer shear_attenuation")
-
-    def __repr__(self) -> str:
-        tag = f"{self.name!r}, " if self.name else ""
-        bits = [
-            f"thickness={self.thickness:g} m",
-            f"cp={self.sound_speed:g} m/s",
-            f"ρ={self.density:g}",
-            f"α={self.attenuation:g}",
-        ]
-        if self.shear_speed > 0:
-            bits.append(f"cs={self.shear_speed:g} m/s")
-        return f"SedimentLayer({tag}{', '.join(bits)})"
-
-    @classmethod
-    def from_preset(cls, name: str, *, thickness: float, elastic: bool = False,
-                    **overrides) -> "SedimentLayer":
-        """Build a :class:`SedimentLayer` from a :mod:`uacpy.core.materials`
-        preset (``'sand'``, ``'silt'``, ``'clay'``, …).
-
-        ``thickness`` is required (presets only encode acoustic
-        properties, not layer geometry). The layer is **fluid by default**;
-        pass ``elastic=True`` to keep the preset's shear properties. Any
-        additional kwargs override the preset's ``sound_speed`` /
-        ``density`` / ``attenuation`` / ``shear_*`` / ``roughness`` for
-        site-specific tuning.
-        """
-        from uacpy.core.materials import get_material
-        m = get_material(name)
-        kwargs = dict(
-            thickness=thickness,
-            sound_speed=m['sound_speed'],
-            density=m['density'],
-            attenuation=m['attenuation'],
-            shear_speed=m['shear_speed'] if elastic else 0.0,
-            shear_attenuation=m['shear_attenuation'] if elastic else 0.0,
-            roughness=m['roughness'],
-            name=name,
-        )
-        kwargs.update(overrides)
-        return cls(**kwargs)
-
-    def copy(self) -> 'SedimentLayer':
-        """Deep copy (symmetric with the other carriers)."""
-        return _copy.deepcopy(self)
-
-
-#: Constructor sentinel for ``acoustic_type``: ``None`` means "infer it",
-#: which ``__post_init__`` resolves to 'file', 'half-space' or 'vacuum' from
-#: the supplied parameters. Typed ``Any`` so the field can declare the ``str``
-#: every attribute read sees, without the sentinel widening that declaration
-#: back to Optional.
-_TYPE_NOT_GIVEN: Any = None
-
-
-@dataclass
-class BoundaryProperties:
-    """
-    Properties of ocean boundaries (surface or bottom).
-
-    Carries acoustic properties only — boundary geometry lives on
-    ``Environment.bathymetry`` (bottom) or is fixed at z=0 (surface;
-    rough surfaces use ``Environment.altimetry``).
-
-    Attributes
-    ----------
-    acoustic_type : str, optional
-        Boundary type: 'vacuum', 'rigid', 'half-space', 'file', 'precalc'.
-        Inferred from the supplied parameters when omitted: ``reflection_file``
-        → ``'file'``, any **explicitly passed** cp/ρ/α/cs →
-        ``'half-space'`` (even a value equal to the documented default —
-        passing ``sound_speed=1600`` means a 1600 m/s half-space, never a
-        vacuum), nothing → ``'vacuum'``. Pass ``acoustic_type='rigid'``
-        explicitly (a parameter-free physical model). To build a bottom from a
-        grain size, use :meth:`from_grain_size` — there is no ``'grain-size'``
-        type.
-    density : float
-        Density (g/cm³)
-    sound_speed : float
-        Compressional wave speed (m/s)
-    attenuation : float
-        Compressional attenuation (dB/wavelength)
-    roughness : float
-        RMS interfacial roughness (m). An interface property of *every*
-        boundary type (a rough pressure-release sea surface is
-        ``BoundaryProperties(roughness=2.0)``), so it never drives the
-        ``acoustic_type`` inference.
-    shear_speed : float
-        Shear wave speed (m/s), 0 = fluid bottom
-    shear_attenuation : float
-        Shear attenuation (dB/wavelength)
-    grain_size_phi : float
-        Mean grain size in Wentworth phi units. Informational metadata only
-        (e.g. set by :meth:`from_grain_size`); it does not by itself define a
-        bottom — see :meth:`from_grain_size`.
-    reflection_file : str, optional
-        Path to a precomputed reflection-coefficient table, staged beside the
-        ``.env`` under the name the solver expects: ``.brc`` for a bottom and
-        ``.trc`` for a top with ``acoustic_type='file'``, or ``.irc`` for a
-        bottom with ``acoustic_type='precalc'`` (the internal-reflection
-        table, a different format). Generated by BOUNCE or OASR — a BOUNCE
-        run publishes both as ``result.metadata['brc_file']`` and
-        ``['irc_file']``.
-        Phase-velocity sampling bounds and range stride are carried by the
-        consuming model (e.g. ``Kraken(c_low=…, c_high=…)``), not by this
-        object.
-
-    Examples
-    --------
-    Using pre-computed reflection coefficients from BOUNCE:
-
-    (a sketch — it runs the BOUNCE binary, so it is shown rather than
-    executed)::
-
-        import tempfile
-        from uacpy.models import Bounce
-
-        # A temporary work dir, so running this leaves nothing behind
-        with tempfile.TemporaryDirectory() as work_dir:
-            # First, compute reflection coefficients
-            bounce = Bounce(work_dir=work_dir)
-            result = bounce.run(env, source, receiver)
-            brc_file = result.metadata['brc_file']
-
-            # Then use in Bellhop/Kraken/Scooter
-            bottom = BoundaryProperties(acoustic_type='file',
-                                        reflection_file=brc_file)
-            env = Environment(name="test", bathymetry=100, bottom=bottom)
-    """
-
-    acoustic_type: str = _TYPE_NOT_GIVEN
-    density: Optional[float] = None
-    sound_speed: Optional[float] = None
-    attenuation: Optional[float] = None
-    roughness: Optional[float] = None
-    shear_speed: Optional[float] = None
-    shear_attenuation: Optional[float] = None
-    grain_size_phi: Optional[float] = None
-    reflection_file: Optional[str] = None
-    name: Optional[str] = None
-    data_sources: tuple = ()
-
-    if TYPE_CHECKING:
-        # The two roles of a dataclass field annotation, separated for
-        # ``acoustic_type``: the attribute holds the resolved boundary type
-        # ``__post_init__`` always assigns, while the constructor keeps taking
-        # ``None`` to mean "infer it". Declaring both through the field
-        # annotation alone gives ``Optional[str]`` to every attribute read —
-        # including ``Bottom.acoustic_type``, whose ``-> str`` is then read as
-        # a wrong annotation rather than as the total function it is. Never
-        # executed, so the decorator compiles the runtime ``__init__`` from
-        # the fields exactly as before.
-        def __init__(
-            self,
-            acoustic_type: Optional[str] = None,
-            density: Optional[float] = None,
-            sound_speed: Optional[float] = None,
-            attenuation: Optional[float] = None,
-            roughness: Optional[float] = None,
-            shear_speed: Optional[float] = None,
-            shear_attenuation: Optional[float] = None,
-            grain_size_phi: Optional[float] = None,
-            reflection_file: Optional[str] = None,
-            name: Optional[str] = None,
-            data_sources: tuple = (),
-        ) -> None: ...
-
-    # Resolved values for acoustic parameters left unset. The dataclass
-    # defaults are ``None`` sentinels so "explicitly passed" is detectable:
-    # BoundaryProperties(sound_speed=1600) means a 1600 m/s half-space even
-    # though 1600 is also the resolved default — value-vs-default comparison
-    # cannot tell the two apart. After ``__post_init__`` every attribute
-    # carries a concrete float.
-    _ACOUSTIC_DEFAULTS = {
-        'density': 1.5,
-        'sound_speed': 1600.0,
-        'attenuation': 0.5,
-        'roughness': 0.0,
-        'shear_speed': 0.0,
-        'shear_attenuation': 0.0,
-    }
-
-    def __post_init__(self):
-        self.data_sources = _coerce_data_sources(
-            self.data_sources, "BoundaryProperties")
-
-        explicit = {
-            name for name in self._ACOUSTIC_DEFAULTS
-            if getattr(self, name) is not None
-        }
-        for name, default in self._ACOUSTIC_DEFAULTS.items():
-            if getattr(self, name) is None:
-                setattr(self, name, default)
-            else:
-                setattr(self, name, float(getattr(self, name)))
-
-        _require_positive(self.density, "BoundaryProperties density", hint="g/cm^3")
-        # roughness is an RMS magnitude and the OASES writers put it in a
-        # column whose sign is an encoding: RG < 0 makes INENVI re-read the
-        # record as nine tokens (oases/src/oaseun31.f:72-93), so a negative
-        # value shifts every later READ in the deck.
-        for name in ('sound_speed', 'attenuation', 'shear_speed',
-                     'shear_attenuation', 'roughness'):
-            _require_non_negative(getattr(self, name), f"BoundaryProperties {name}")
-        _require_attenuation_in_range(
-            self.attenuation, "BoundaryProperties attenuation")
-        _require_attenuation_in_range(
-            self.shear_attenuation, "BoundaryProperties shear_attenuation")
-
-        # Explicitly passed acoustic params drive both the auto-inference
-        # (when acoustic_type is None) and the explicit-conflict guard below.
-        # ``roughness`` is excluded: it is an interface property every boundary
-        # type carries (SSP%sigma), not a half-space acoustic parameter.
-        half_space_offenders = [
-            f"{name}={getattr(self, name):g}"
-            for name in ('sound_speed', 'density', 'attenuation',
-                         'shear_speed', 'shear_attenuation')
-            if name in explicit
-        ]
-
-        if self.acoustic_type is None:
-            # Grain size is a construction-time input, not a bottom *type*: a
-            # bare ``grain_size_phi`` carries no geoacoustics until converted, so
-            # inferring a bottom from it would silently use the default cp/ρ/α.
-            # Direct the caller to the explicit factory instead.
-            if (self.grain_size_phi is not None and not half_space_offenders
-                    and self.reflection_file is None):
-                raise ConfigurationError(
-                    "BoundaryProperties: grain_size_phi alone does not define a "
-                    "bottom (no geoacoustics until converted). Use "
-                    "BoundaryProperties.from_grain_size(phi) (or "
-                    "Bottom.from_grain_size) to build a half-space from a grain "
-                    "size."
-                )
-            # Auto-infer from the supplied parameters. 'rigid' stays opt-in
-            # (a parameter-free physical model).
-            if self.reflection_file is not None:
-                self.acoustic_type = 'file'
-            elif half_space_offenders:
-                self.acoustic_type = 'half-space'
-            else:
-                self.acoustic_type = 'vacuum'
-
-        _validate_acoustic_type(self.acoustic_type, "BoundaryProperties")
-        from uacpy.core.constants import BoundaryType
-        self.acoustic_type = BoundaryType.from_string(self.acoustic_type).value
-
-        # ``misc/ReadEnvironmentMod.f90:292`` aborts a half-space whose
-        # compressional speed *or* density vanishes. The density half of that
-        # guard is the _require_positive above; this is the other half. Checked
-        # after the type is resolved because vacuum/rigid/file boundaries carry
-        # placeholder speeds they never use, and reachable only here: an
-        # explicitly-passed sound_speed forces 'half-space' or trips the
-        # conflict guard below, and the unset default is non-zero.
-        if self.acoustic_type == 'half-space':
-            _require_positive(self.sound_speed,
-                              "BoundaryProperties sound_speed on a half-space",
-                              hint="m/s")
-
-        # Explicit-conflict guard: vacuum/rigid ignore half-space params,
-        # so explicitly setting one alongside non-default cp/ρ/α/cs is a
-        # mistake the auto-infer path would never make.
-        if self.acoustic_type in _PARAMETER_FREE_TYPES:
-            offenders = list(half_space_offenders)
-            if self.reflection_file is not None:
-                offenders.append(f"reflection_file={self.reflection_file!r}")
-            if self.grain_size_phi is not None:
-                offenders.append(f"grain_size_phi={self.grain_size_phi:g}")
-            if offenders:
-                raise ConfigurationError(
-                    f"BoundaryProperties(acoustic_type={self.acoustic_type!r}) "
-                    f"ignores half-space acoustic parameters, but you set "
-                    f"{', '.join(offenders)}. Drop ``acoustic_type=`` to let "
-                    f"uacpy infer 'half-space', or remove the conflicting "
-                    f"parameters."
-                )
-
-    def __repr__(self) -> str:
-        if self.acoustic_type in _PARAMETER_FREE_TYPES:
-            bits = [self.acoustic_type]
-        elif self.acoustic_type in ('file', 'precalc'):
-            bits = [f"{self.acoustic_type}={self.reflection_file!r}"]
-        else:
-            bits = [self.acoustic_type,
-                    f"cp={self.sound_speed:g} m/s",
-                    f"ρ={self.density:g}",
-                    f"α={self.attenuation:g}"]
-            if self.shear_speed > 0:
-                bits.append(f"cs={self.shear_speed:g} m/s")
-        if self.roughness > 0:
-            bits.append(f"σ={self.roughness:g} m")
-        return f"BoundaryProperties({', '.join(bits)})"
-
-    @classmethod
-    def from_grain_size(
-        cls, grain_size_phi: float, *, model: str = 'hamilton',
-        roughness: float = 0.0,
-        water_sound_speed: Optional[float] = None,
-        water_density: Optional[float] = None,
-    ) -> "BoundaryProperties":
-        """Build a half-space bottom from a mean grain size (Wentworth ϕ).
-
-        Converts ϕ to explicit ``sound_speed`` / ``density`` / ``attenuation``
-        via :func:`uacpy.core.sediment.grain_size_to_geoacoustics` so the bottom
-        works in *every* model. ``grain_size_phi`` is retained as informational
-        metadata. This is the only supported way to use a grain size — there is
-        no ``'grain-size'`` boundary type.
-
-        Parameters
-        ----------
-        grain_size_phi : float
-            Mean grain size on the Wentworth ϕ scale.
-        model : {'hamilton', 'apl-uw'}, optional
-            Conversion model (see :func:`grain_size_to_geoacoustics`).
-        roughness : float, optional
-            RMS interface roughness (m).
-        water_sound_speed, water_density : float, optional
-            In-situ seawater properties the ratios scale by (default: the
-            Hamilton reference 1510 m/s, 1.030 g/cm³).
-        """
-        from uacpy.core.sediment import grain_size_to_geoacoustics
-        g = grain_size_to_geoacoustics(
-            grain_size_phi, model=model,
-            water_sound_speed=water_sound_speed, water_density=water_density)
-        return cls(
-            acoustic_type='half-space',
-            grain_size_phi=float(grain_size_phi),
-            sound_speed=g['sound_speed'],
-            density=g['density'],
-            attenuation=g['attenuation'],
-            roughness=roughness,
-        )
-
-    @classmethod
-    def from_preset(cls, name: str, *, elastic: bool = False, **overrides) -> "BoundaryProperties":
-        """Build a :class:`BoundaryProperties` from a
-        :mod:`uacpy.core.materials` preset.
-
-        Picks ``acoustic_type='half-space'`` automatically, copies every
-        preset field that maps onto :class:`BoundaryProperties` (sound
-        speeds, density, attenuations, ``grain_size_phi`` if defined,
-        ``roughness``), and applies any ``**overrides`` last.
-
-        The boundary is **fluid by default** (shear dropped) so it works
-        with every model. Pass ``elastic=True`` to keep the preset's shear
-        speed / attenuation — needed only for the elastic-capable solvers
-        (OASES, Scooter, Kraken). ``shear_*`` in ``**overrides`` wins
-        regardless.
-        """
-        from uacpy.core.materials import get_material
-        m = get_material(name)
-        kwargs = dict(
-            acoustic_type='half-space',
-            sound_speed=m['sound_speed'],
-            density=m['density'],
-            attenuation=m['attenuation'],
-            shear_speed=m['shear_speed'] if elastic else 0.0,
-            shear_attenuation=m['shear_attenuation'] if elastic else 0.0,
-            roughness=m['roughness'],
-            name=name,
-        )
-        if m['grain_size_phi'] is not None:
-            kwargs['grain_size_phi'] = m['grain_size_phi']
-        kwargs.update(overrides)
-        return cls(**kwargs)
-
-    def copy(self) -> 'BoundaryProperties':
-        """Deep copy (symmetric with the other carriers)."""
-        return _copy.deepcopy(self)
-
-# The dataclass compiles ``__init__`` from the *field* annotations, so
-# ``inspect.signature`` / ``help()`` would advertise a default the annotation
-# refuses (``acoustic_type: str = None``). Restate the input types on the
-# generated ``__init__`` so the runtime signature says what the block above
-# and the Parameters section say. Annotations only: no default, no field and
-# no behaviour changes, and the class annotations — which are what an
-# attribute read is checked against — are untouched.
-BoundaryProperties.__init__.__annotations__.update(
-    acoustic_type=Optional[str],
+from uacpy.core.collapse import (
+    COLUMN_COLLAPSE_METHODS, RANGE_COLLAPSE_METHODS, _method_list,
 )
+from uacpy.core._provenance import dedupe_provenance
+from uacpy.core._carrier import (
+    DeepCopyMixin, RevalidateOnAssignMixin, carrier,
+)
+from uacpy.core._export import CarrierExport
 
-
-_COLUMN_COLLAPSE_METHODS = ('halfspace', 'top_layer', 'volume_average')
-
-# Numeric acoustic fields a SedimentLayer shares with BoundaryProperties.
-# ``roughness`` is absent: it is an interface property, not a bulk one.
-_LAYER_ACOUSTIC_FIELDS = ('density', 'sound_speed', 'attenuation',
-                          'shear_speed', 'shear_attenuation')
-
-
-def _boundary_from_values(template: BoundaryProperties, values: dict
-                          ) -> BoundaryProperties:
-    """Build a :class:`BoundaryProperties` from reduced numeric ``values``.
-
-    ``values`` supplies the numeric acoustic fields (the keys of
-    ``BoundaryProperties._ACOUSTIC_DEFAULTS``); the non-blendable fields
-    (``acoustic_type``, ``grain_size_phi``, ``reflection_file``, ``name``,
-    ``data_sources``) come from ``template``. ``'vacuum'`` / ``'rigid'`` carry
-    no acoustic parameters — passing them alongside is a construction-time
-    error — so only the interfacial ``roughness`` survives for those types.
-
-    The single home for "reduced numbers → one boundary", shared by
-    :func:`_reduce_boundaries` and :meth:`SeabedColumn.collapse`.
-    """
-    if template.acoustic_type in _PARAMETER_FREE_TYPES:
-        return BoundaryProperties(
-            acoustic_type=template.acoustic_type,
-            roughness=values['roughness'],
-            name=template.name, data_sources=template.data_sources)
-    return BoundaryProperties(
-        acoustic_type=template.acoustic_type,
-        grain_size_phi=template.grain_size_phi,
-        reflection_file=template.reflection_file,
-        name=template.name, data_sources=template.data_sources,
-        **values)
-
-
-def _reduce_boundaries(props: List[BoundaryProperties], reducer
-                       ) -> BoundaryProperties:
-    """Reduce a list of :class:`BoundaryProperties` to a single one.
-
-    ``reducer(values) -> float`` folds the per-node values of each numeric
-    acoustic field (the keys of ``BoundaryProperties._ACOUSTIC_DEFAULTS``):
-    ``np.mean`` / ``np.median`` for a collapse, ``np.interp`` for a
-    range-interpolated blend. The non-blendable fields come from the first
-    node (see :func:`_boundary_from_values`).
-
-    The single home for "many boundaries → one", shared by
-    :meth:`Bottom.halfspace_at`, :meth:`Bottom.select_range` and
-    :meth:`uacpy.core.surface.Surface.collapse`.
-    """
-    values = {name: float(reducer([getattr(p, name) for p in props]))
-              for name in BoundaryProperties._ACOUSTIC_DEFAULTS}
-    return _boundary_from_values(props[0], values)
+__all__ = [
+    'SeabedColumn', 'Bottom',
+]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -530,8 +49,8 @@ def _reduce_boundaries(props: List[BoundaryProperties], reducer
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-@dataclass
-class SeabedColumn:
+@carrier
+class SeabedColumn(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     """A seabed column at one range: sediment layers over a half-space.
 
     ``layers`` may be **empty** — that is a pure half-space. A non-empty
@@ -553,6 +72,18 @@ class SeabedColumn:
     layers: List[SedimentLayer]
     halfspace: BoundaryProperties
 
+    #: ``to_xarray`` also writes the table as NetCDF variables
+    #: (:meth:`~uacpy.core._export.CarrierExport._table_variables`).
+    _TABLE_VARIABLES = True
+
+    #: Which total sediment thickness shaped a column the CRUST1.0 fetcher
+    #: built (``uacpy.data.crust1_local.fetch_bottom_crust1``): ``'globsed'``,
+    #: ``'globsed-ignored'`` (GlobSed consulted, but the column had no
+    #: sediment layer to rescale) or ``None`` — CRUST1.0's own thickness, an
+    #: explicit one, or a column built any other way. The fetcher stamps it;
+    #: it is not a constructor argument.
+    sediment_thickness_source = None
+
     def __post_init__(self):
         if self.layers is None:
             self.layers = []
@@ -561,12 +92,16 @@ class SeabedColumn:
             if not isinstance(la, SedimentLayer):
                 raise ConfigurationError(
                     "SeabedColumn: every layer must be a SedimentLayer; got "
-                    f"{type(la).__name__}")
+                    f"{type(la).__name__}.")
         if not isinstance(self.halfspace, BoundaryProperties):
             raise ConfigurationError(
                 "SeabedColumn: halfspace must be a BoundaryProperties; "
-                f"got {type(self.halfspace).__name__}"
+                f"got {type(self.halfspace).__name__}."
             )
+        # The column holds copies: a layer or half-space the caller edits
+        # afterwards never reaches it.
+        self.layers = [_copy.deepcopy(la) for la in self.layers]
+        self.halfspace = _copy.deepcopy(self.halfspace)
 
     @property
     def is_layered(self) -> bool:
@@ -579,37 +114,90 @@ class SeabedColumn:
         half-space)."""
         return tuple(getattr(self.halfspace, 'data_sources', ()) or ())
 
+    def _rows(self) -> list:
+        """One row per layer, shallow first, then the half-space: depth
+        below the seafloor of its ``top`` and ``bottom`` (m; ``inf`` for the
+        half-space), ``layer`` (index; the half-space's is the layer
+        count), ``name``, ``acoustic_type`` (``'layer'`` for a sediment
+        layer) and the acoustic properties."""
+        rows, top = [], 0.0
+        for i, layer in enumerate(self.layers):
+            rows.append({'layer': i, 'name': layer.name or '',
+                         'acoustic_type': 'layer', 'top': top,
+                         'bottom': top + float(layer.thickness),
+                         **_property_row(layer)})
+            top += float(layer.thickness)
+        rows.append({'layer': len(self.layers),
+                     'name': self.halfspace.name or '',
+                     'acoustic_type': self.halfspace.acoustic_type,
+                     'top': top, 'bottom': np.inf,
+                     **_property_row(self.halfspace)})
+        return rows
+
+    def _table(self):
+        """The layers, then the half-space, one row each (see
+        :meth:`_rows`)."""
+        return _columns(self._rows())
+
+    def _table_units(self):
+        return {**super()._table_units(), **_PROPERTY_UNITS}
+
+    def _layers_text(self) -> Optional[str]:
+        """``'2 layers 30 m'`` (count and total thickness, and ``elastic``
+        when a layer carries shear); ``None`` for a bare half-space."""
+        if not self.layers:
+            return None
+        n = len(self.layers)
+        text = (f"{n} layer{'s' if n > 1 else ''} "
+                f"{qty(self.total_thickness(), 'm')}")
+        if any(layer.shear_speed > 0 for layer in self.layers):
+            text += ' elastic'
+        return text
+
+    def _repr_bits(self) -> List[str]:
+        """The column in repr words: its layers, then its half-space."""
+        layers = self._layers_text()
+        return ([layers] if layers else []) + self.halfspace._repr_bits()
+
+    def _short(self) -> str:
+        """The column in a few words, with no comma."""
+        layers = self._layers_text()
+        return (f"{layers} over " if layers else '') + self.halfspace._short()
+
     def __repr__(self) -> str:
-        bits = [f"n_layers={len(self.layers)}"]
-        if self.layers:
-            bits.append(f"thickness={self.total_thickness():g} m")
-        if any(layer.shear_speed > 0 for layer in self.layers) \
-                or self.halfspace.shear_speed > 0:
-            bits.append("elastic")
-        bits.append(f"halfspace={self.halfspace.acoustic_type}")
-        if self.halfspace.acoustic_type not in _NON_GEOACOUSTIC_TYPES:
-            bits.append(f"cp={self.halfspace.sound_speed:g} m/s")
-        return f"SeabedColumn({', '.join(bits)})"
+        return build('SeabedColumn', self._repr_bits())
 
     def total_thickness(self) -> float:
         """Total thickness of all sediment layers (m); 0 for a half-space."""
         return sum(layer.thickness for layer in self.layers)
 
-    def copy(self) -> 'SeabedColumn':
-        """Deep copy (symmetric with the other carriers)."""
-        return _copy.deepcopy(self)
+    def __setattr__(self, name, value):
+        # Writes to a half-space field follow through to ``halfspace``. A plain
+        # assignment would create an instance attribute that echoes the new
+        # value back while ``at()``, RAM's seabed samples, the repr and every
+        # writer — all of which read ``halfspace`` — keep the previous one.
+        if name in _HALFSPACE_DELEGATED and 'halfspace' in self.__dict__:
+            _delegate_write(type(self).__name__, [self.halfspace], name,
+                            value, layered=bool(self.layers))
+            return
+        super().__setattr__(name, value)
 
-    def _layer_at(self, depth: float) -> Optional[SedimentLayer]:
-        """Internal: the :class:`SedimentLayer` containing sub-bottom ``depth``
-        (m, ``0`` = top of the column), or ``None`` for the deep half-space.
+    def layer_at(self, depth: float) -> Optional[SedimentLayer]:
+        """The :class:`SedimentLayer` containing sub-bottom ``depth`` (m,
+        ``0`` = top of the column), or ``None`` below the stack, in the deep
+        half-space.
 
-        A private helper — the public accessors are the carrier contract
-        :meth:`at` (depth → material) and :meth:`isel` (index → layer); this
-        just single-sources the layer-boundary convention they share with
-        :meth:`sample_at_depths` (a depth exactly on an internal boundary maps
-        to the **upper** layer).
+        A depth exactly on an internal boundary maps to the **upper** layer,
+        and the bottom of the stack to the deepest layer. :meth:`at` builds
+        on it (depth → material); :meth:`isel` is the positional
+        counterpart (index → layer).
+
+        Parameters
+        ----------
+        depth : float
+            Sub-bottom depth (m).
         """
-        z = _as_finite_scalar_label(depth, 'depth')
+        z = finite_scalar_label(depth, 'depth', who="SeabedColumn.layer_at")
         cumulative = 0.0
         for layer in self.layers:
             cumulative += layer.thickness
@@ -628,14 +216,18 @@ class SeabedColumn:
 
         The layer's ``roughness`` travels with it: both fields describe the
         interface at the top of their material, so the returned boundary
-        carries the same number the layer does. (:meth:`collapse` is the one
-        place that does not — a reduction over the whole stack has only the
-        seabed surface to report, so it takes the half-space's.)
+        carries the same number the layer does (and :meth:`collapse_layers`
+        reports the seafloor's, the first layer's).
 
         ``depth`` must be a finite scalar — a NaN/inf or array-valued label
         raises ``ConfigurationError``.
+
+        Parameters
+        ----------
+        depth : float
+            Sub-bottom depth (m), a finite scalar.
         """
-        layer = self._layer_at(depth)
+        layer = self.layer_at(depth)
         if layer is None:
             return _copy.deepcopy(self.halfspace)
         return BoundaryProperties(
@@ -650,8 +242,14 @@ class SeabedColumn:
     def isel(self, *, layer: int) -> SedimentLayer:
         """A copy of the :class:`SedimentLayer` at integer index ``layer`` —
         the positional counterpart of :meth:`at`. (The deep half-space is
-        ``self.halfspace``.)"""
-        i = int(layer)
+        ``self.halfspace``.)
+
+        Parameters
+        ----------
+        layer : int
+            Layer index.
+        """
+        i = require_whole_index(layer, 'SeabedColumn.isel', 'layer')
         n = len(self.layers)
         if not -n <= i < n:
             raise IndexError(
@@ -661,7 +259,13 @@ class SeabedColumn:
 
     def layer_depths(self, seafloor_depth: float) -> List[Tuple[float, float]]:
         """``(top, bottom)`` depth pairs for each layer (empty for a
-        half-space). ``seafloor_depth`` is the top of the first layer (m)."""
+        half-space). ``seafloor_depth`` is the top of the first layer (m).
+
+        Parameters
+        ----------
+        seafloor_depth : float
+            Depth (m) of the top of the first layer.
+        """
         depths = []
         current = seafloor_depth
         for layer in self.layers:
@@ -671,58 +275,43 @@ class SeabedColumn:
             current = bottom
         return depths
 
-    def to_piecewise_breakpoints(
-        self,
-        seafloor_depth: float,
-        zmax: Optional[float] = None,
-        properties: Tuple[str, ...] = (
-            'sound_speed', 'density', 'attenuation',
-        ),
-    ) -> Dict[str, List[Tuple[float, float]]]:
-        """Collins-style ``(depth, value)`` breakpoints per property — each
-        layer becomes a (top, bottom) step, then the half-space to ``zmax``.
-        With 0 layers the half-space spans from ``seafloor_depth`` down."""
-        out = {p: [] for p in properties}
-        depths = self.layer_depths(seafloor_depth)
-        for (top, bottom), layer in zip(depths, self.layers):
-            for prop in properties:
-                value = float(getattr(layer, prop, 0.0) or 0.0)
-                out[prop].append((float(top), value))
-                out[prop].append((float(bottom), value))
-
-        deepest_layer_bottom = depths[-1][1] if depths else seafloor_depth
-        final_depth = float(zmax) if zmax is not None else deepest_layer_bottom
-        # Give the half-space a non-zero depth extent: a ``zmax`` that does not
-        # reach past the layer stack would emit both of its breakpoints at the
-        # same depth, i.e. a step of zero thickness.
-        if final_depth <= deepest_layer_bottom:
-            final_depth = deepest_layer_bottom + 1.0
-        for prop in properties:
-            hs_value = float(getattr(self.halfspace, prop, 0.0) or 0.0)
-            out[prop].append((deepest_layer_bottom, hs_value))
-            out[prop].append((final_depth, hs_value))
-        return out
-
-    def collapse(self, method: str = 'halfspace') -> BoundaryProperties:
+    def collapse_layers(self, method: str = 'halfspace') -> BoundaryProperties:
         """Collapse the column to a single ``BoundaryProperties``.
 
         ``'halfspace'`` → the deep half-space; ``'top_layer'`` → topmost
         layer's properties (half-space when there are no layers);
-        ``'volume_average'`` → thickness-weighted mean over the finite layers
-        **and the half-space**, the half-space carrying the deepest layer's
-        thickness as its weight (it has none of its own). A thin layer over a
-        fast basement therefore lands between the two, not on the layer: 1 m of
-        1500 m/s mud over a 5250 m/s half-space collapses to 3375 m/s. Reach
-        for ``'top_layer'`` when the layer is what matters acoustically.
-        Half-space alone when there are no layers.
+        ``'volume_average'`` → the thickness-weighted **arithmetic** mean of
+        ``sound_speed``, ``density``, ``attenuation``, ``shear_speed`` and
+        ``shear_attenuation`` (m/s, g/cm³, dB/λ, averaged as plain numbers)
+        over the finite layers **and the half-space**, the half-space carrying
+        the deepest layer's thickness as its weight (it has none of its own).
+        1 m of 1500 m/s, 1.4 g/cm³ mud over a 5250 m/s, 2.7 g/cm³ basalt
+        half-space gives 3375 m/s and 2.05 g/cm³. A model that keeps the stack
+        is listed by ``supports_feature('layered_bottom')``. Half-space alone
+        when there are no layers.
 
-        The half-space is the template for the non-blendable fields, so a
-        ``'vacuum'`` / ``'rigid'`` column collapses back to that parameter-free
-        type carrying only its ``roughness``."""
-        if method not in _COLUMN_COLLAPSE_METHODS:
+        The result names only the material its numbers come from:
+        ``'top_layer'`` carries the top layer's ``name`` and no
+        ``grain_size_phi`` (as :meth:`at` at ``depth=0`` does), and
+        ``'volume_average'`` — a blend of every medium — carries neither. The
+        half-space gives the ``acoustic_type``, ``reflection_file`` and
+        provenance, so a ``'vacuum'`` / ``'rigid'`` column collapses back to
+        that parameter-free type carrying only the seafloor ``roughness`` (and
+        its own name), and a ``'file'`` / ``'precalc'`` one keeps its own name
+        and grain size, since the solver reads its table. ``'top_layer'`` and
+        ``'volume_average'`` carry the seafloor's ``roughness``, the first
+        layer's (each material's roughness is the interface at its top);
+        ``'halfspace'`` returns the half-space as given.
+
+        Parameters
+        ----------
+        method : {'halfspace', 'top_layer', 'volume_average'}, optional
+            The reduction (see above). Default ``'halfspace'``.
+        """
+        if method not in COLUMN_COLLAPSE_METHODS:
             raise ConfigurationError(
-                f"SeabedColumn.collapse: unknown method={method!r}; "
-                f"valid: {_COLUMN_COLLAPSE_METHODS}"
+                f"SeabedColumn.collapse_layers: unknown method={method!r}; "
+                f"valid: {_method_list(COLUMN_COLLAPSE_METHODS)}."
             )
         if method == 'halfspace' or not self.layers:
             return _copy.deepcopy(self.halfspace)
@@ -733,8 +322,9 @@ class SeabedColumn:
         # them (only roughness survives — see _boundary_from_values), while
         # file/precalc store them on the returned object but the solver reads
         # the reflection-coefficient file instead.
-        if self.halfspace.acoustic_type in _NON_GEOACOUSTIC_TYPES:
-            if self.halfspace.acoustic_type in _PARAMETER_FREE_TYPES:
+        halfspace_type = BoundaryType.from_string(self.halfspace.acoustic_type)
+        if not halfspace_type.is_geoacoustic:
+            if halfspace_type.is_parameter_free:
                 outcome = (f"the {len(self.layers)} sediment layer(s)' "
                            f"properties are dropped (only the interfacial "
                            f"roughness survives)")
@@ -744,10 +334,10 @@ class SeabedColumn:
                            f"boundary but the solver reads the "
                            f"reflection-coefficient file and ignores them")
             warnings.warn(
-                f"SeabedColumn.collapse({method!r}): the half-space is "
+                f"SeabedColumn.collapse_layers({method!r}): the half-space is "
                 f"'{self.halfspace.acoustic_type}' — the solver reads no "
                 f"geoacoustic parameters from it, so {outcome}.",
-                UserWarning, skip_file_prefixes=USER_FRAME_SKIP)
+                FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
         if method == 'top_layer':
             top = self.layers[0]
             values = {name: float(getattr(top, name))
@@ -755,9 +345,9 @@ class SeabedColumn:
         else:
             # Thickness-weighted mean over the finite layers plus the
             # half-space. The semi-infinite half-space has no finite thickness,
-            # so it is weighted by the deepest layer's thickness — a pragmatic
-            # choice that keeps it comparable to the adjacent layer rather than
-            # dominating (∞ weight) or vanishing (0).
+            # so it takes the deepest layer's thickness as its weight: it
+            # counts as much as the layer above it, rather than dominating
+            # (∞ weight) or vanishing (0).
             weights = np.array([float(la.thickness) for la in self.layers])
             weights = np.append(weights, float(weights[-1]))
 
@@ -766,71 +356,33 @@ class SeabedColumn:
                                 + [getattr(self.halfspace, field)])
                 return float(np.average(vals, weights=weights))
             values = {name: _avg(name) for name in _LAYER_ACOUSTIC_FIELDS}
-        # Roughness is an interface property of the seabed surface, not of a
-        # buried layer, so it always comes from the half-space.
-        values['roughness'] = float(self.halfspace.roughness)
-        return _boundary_from_values(self.halfspace, values)
-
-    def sample_at_depths(
-        self, n_points: int = 4, max_thickness: Optional[float] = None,
-    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Sample ``(cp, rho, attn)`` — compressional speed (m/s), density
-        (g/cm³) and attenuation (dB/λ) — at ``n_points`` evenly-spaced depths in
-        ``[0, max_thickness]`` (defaults to this column's own thickness). Used
-        by RAM to map arbitrary layers onto its fixed sediment grid."""
-        max_thick = (float(max_thickness) if max_thickness is not None
-                     else self.total_thickness())
-        if max_thick <= 0:
-            # A pure half-space has no thickness, and ``linspace(0, 0, n)``
-            # would return n identical depths. 1 m keeps the grid non-degenerate
-            # without changing the samples: with no layers every depth resolves
-            # to the half-space anyway.
-            max_thick = 1.0
-        sample_depths = np.linspace(0, max_thick, n_points)
-        cp = np.empty(n_points)
-        rho = np.empty(n_points)
-        attn = np.empty(n_points)
-        for i, d in enumerate(sample_depths):
-            layer = self._layer_at(d)
-            src = layer if layer is not None else self.halfspace
-            cp[i], rho[i], attn[i] = (src.sound_speed, src.density,
-                                      src.attenuation)
-        return cp, rho, attn
+        # A material's roughness is the interface at its top, so the
+        # seafloor's is the first layer's; the half-space's is the buried
+        # interface at the base of the stack, which a collapsed column does
+        # not carry.
+        values['roughness'] = float(self.layers[0].roughness)
+        if not halfspace_type.is_geoacoustic:
+            # The solver reads the half-space itself (its type or its
+            # table), so the result is that half-space's material.
+            identity = {'name': self.halfspace.name,
+                        'grain_size_phi': self.halfspace.grain_size_phi}
+        elif method == 'top_layer':
+            identity = {'name': self.layers[0].name, 'grain_size_phi': None}
+        else:
+            identity = {'name': None, 'grain_size_phi': None}
+        return _boundary_from_values(self.halfspace, values, **identity)
 
     @classmethod
-    def from_halfspace(
-        cls,
-        halfspace: BoundaryProperties,
-        *,
-        water_depth: Optional[float] = None,
-        sediment_thickness: Optional[float] = None,
-        sediment_fraction: float = 0.10,
-        min_thickness: float = 5.0,
-        synthesize: bool = False,
-    ) -> 'SeabedColumn':
-        """Build a column from a half-space.
+    def from_halfspace(cls, halfspace: BoundaryProperties) -> 'SeabedColumn':
+        """A pure half-space column (no sediment layers) over a copy of
+        ``halfspace``.
 
-        ``synthesize=False`` (default) → a pure half-space (0 layers).
-        ``synthesize=True`` → a single synthetic sediment layer carrying the
-        half-space properties (thickness from ``sediment_thickness`` or
-        ``sediment_fraction*water_depth`` clamped to ``min_thickness``), as
-        the RAM PE update requires a layer above the half-space."""
-        if not synthesize:
-            return cls(layers=[], halfspace=_copy.deepcopy(halfspace))
-        if sediment_thickness is None:
-            base = float(water_depth) if water_depth is not None else 0.0
-            sediment_thickness = max(float(sediment_fraction) * base,
-                                     float(min_thickness))
-        layer = SedimentLayer(
-            thickness=float(sediment_thickness),
-            sound_speed=float(halfspace.sound_speed),
-            density=float(halfspace.density),
-            attenuation=float(halfspace.attenuation),
-            shear_speed=float(getattr(halfspace, 'shear_speed', 0.0) or 0.0),
-            shear_attenuation=float(
-                getattr(halfspace, 'shear_attenuation', 0.0) or 0.0),
-        )
-        return cls(layers=[layer], halfspace=_copy.deepcopy(halfspace))
+        Parameters
+        ----------
+        halfspace : BoundaryProperties
+            The column's deep half-space (copied).
+        """
+        return cls(layers=[], halfspace=_copy.deepcopy(halfspace))
 
     @classmethod
     def from_presets(
@@ -839,11 +391,29 @@ class SeabedColumn:
         *,
         halfspace: str,
         halfspace_overrides: Optional[Dict] = None,
-        elastic: bool = False,
+        elastic: bool = True,
     ) -> 'SeabedColumn':
         """Build a column from :mod:`uacpy.core.materials` presets. Each
         ``layers`` entry is ``(name, thickness)`` or
-        ``(name, thickness, overrides)``; ``halfspace`` is a preset name."""
+        ``(name, thickness, overrides)``; ``halfspace`` is a preset name.
+        Every layer and the half-space keep their preset's shear properties
+        unless ``elastic=False`` (see
+        :meth:`~uacpy.core.boundary.BoundaryProperties.from_preset` for
+        why).
+
+        Parameters
+        ----------
+        layers : sequence of tuple
+            ``(name, thickness)`` or ``(name, thickness, overrides)`` per layer,
+            shallowest first.
+        halfspace : str
+            The half-space preset.
+        halfspace_overrides : dict, optional
+            Properties replacing the half-space preset's.
+        elastic : bool, optional
+            Keep the presets' shear properties. Default True; ``False`` gives
+            a fluid column.
+        """
         sediment_layers = []
         for entry in layers:
             if len(entry) == 2:
@@ -855,7 +425,7 @@ class SeabedColumn:
                 raise ConfigurationError(
                     "SeabedColumn.from_presets: layer entry must be "
                     f"(name, thickness) or (name, thickness, overrides); "
-                    f"got {entry!r}"
+                    f"got {entry!r}."
                 )
             sediment_layers.append(
                 SedimentLayer.from_preset(name, thickness=thickness,
@@ -867,8 +437,8 @@ class SeabedColumn:
 
 
 # eq=False: a dataclass __eq__ over ndarray fields raises; compare by identity.
-@dataclass(eq=False)
-class Bottom:
+@carrier(eq=False)
+class Bottom(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     """Unified seabed carrier — one or more :class:`SeabedColumn` columns with
     an optional ``ranges`` axis (metres). ``ranges=None`` ⇒ range-independent
     (exactly one column), mirroring ``SoundSpeedProfile(ranges=None)``.
@@ -880,10 +450,10 @@ class Bottom:
     `Bottom` and :class:`~uacpy.core.surface.Surface` are the two carriers
     without a ``.plot()``: placing the sub-bottom depth axis needs a seafloor
     depth, which lives on ``env.bathymetry``. Plot one with
-    ``uacpy.plots.plot_bottom_properties(env)``.
+    ``uacpy.plot.plot_bottom_properties(env)``.
 
     Every accessor — :meth:`at`, :meth:`isel`, :meth:`halfspace_at` — and
-    every reduction — :meth:`select_range`, :meth:`collapse`,
+    every reduction — :meth:`collapse_range`, :meth:`collapse`,
     :meth:`to_halfspace` — returns a **copy**, so a result is always safe to
     mutate and never writes back through to the carrier. Reach through
     ``.columns`` to edit in place, or through
@@ -893,25 +463,40 @@ class Bottom:
     columns: List[SeabedColumn]
     ranges: Optional[np.ndarray] = None
 
+    #: ``to_xarray`` also writes the table as NetCDF variables
+    #: (:meth:`~uacpy.core._export.CarrierExport._table_variables`).
+    _TABLE_VARIABLES = True
+
+    #: ``'globsed'`` when the CRUST1.0 transect fetcher
+    #: (``uacpy.data.crust1_local.fetch_bottom_crust1_transect``) rescaled
+    #: any of its columns to GlobSed, else ``None``, as
+    #: :attr:`SeabedColumn.sediment_thickness_source`. The fetcher stamps
+    #: it; it is not a constructor argument.
+    sediment_thickness_source = None
+
     def __post_init__(self):
         self.columns = list(self.columns)
         if not self.columns:
-            raise ConfigurationError("Bottom: requires at least one SeabedColumn")
+            raise ConfigurationError("Bottom: requires at least one SeabedColumn.")
         for c in self.columns:
             if not isinstance(c, SeabedColumn):
                 raise ConfigurationError(
                     "Bottom: columns must be SeabedColumn instances; got "
-                    f"{type(c).__name__}")
+                    f"{type(c).__name__}.")
+        # The bottom holds copies: a column the caller edits afterwards
+        # never reaches it.
+        self.columns = [_copy.deepcopy(c) for c in self.columns]
         if self.ranges is None:
             if len(self.columns) != 1:
                 raise ConfigurationError(
                     "Bottom: range-independent bottom (ranges=None) needs "
-                    f"exactly one column; got {len(self.columns)}")
+                    f"exactly one column; got {len(self.columns)}.")
         else:
-            self.ranges = np.array(self.ranges, dtype=float).ravel()
-            _require_non_negative(self.ranges, "Bottom.ranges", hint="metres")
-            _require_strictly_increasing(
-                self.ranges, "Bottom.ranges", min_step=DECK_RANGE_RESOLUTION_M)
+            self.ranges = require_real_array(
+                self.ranges, "Bottom.ranges", hint="metres").ravel()
+            require_non_negative(self.ranges, "Bottom.ranges", hint="metres")
+            require_strictly_increasing(
+                self.ranges, "Bottom.ranges", min_step=DECK_RANGE_RESOLUTION)
             if len(self.ranges) != len(self.columns):
                 raise ConfigurationError(
                     f"Bottom: ranges length ({len(self.ranges)}) must match "
@@ -920,9 +505,12 @@ class Bottom:
     # ── queries (replace isinstance dispatch) ──────────────────────────────
     @property
     def data_sources(self) -> tuple:
-        """Aggregated provenance across all columns, de-duplicated by source id
-        (harmonised with the leaf carriers and ``env.data_sources``)."""
-        return _dedupe_provenance(self.columns)
+        """Every column's provenance, exact repeats removed (harmonised with
+        the leaf carriers and ``env.data_sources``). On a range-dependent
+        bottom each record carries its column's range as ``range``."""
+        return dedupe_provenance(
+            self.columns,
+            ranges=self.ranges if len(self.columns) > 1 else None)
 
     @property
     def is_range_dependent(self) -> bool:
@@ -931,7 +519,7 @@ class Bottom:
         A structural test (node count on the ranged axis), like
         ``SoundSpeedProfile`` / ``Surface``: columns with identical
         properties still count as range-dependent. Contrast
-        ``Bathymetry.is_range_dependent`` / ``Altimetry.is_range_dependent``,
+        ``Bathymetry.varies_with_range`` / ``Altimetry.varies_with_range``,
         which test whether the *values* actually vary with range."""
         return self.ranges is not None and len(self.columns) > 1
 
@@ -955,32 +543,58 @@ class Bottom:
     def acoustic_type(self) -> str:
         return self.columns[0].halfspace.acoustic_type
 
+    def _table(self):
+        """Every column's layers and half-space, one row each, with the
+        ``range`` (m) of the column they belong to first; see
+        :meth:`SeabedColumn._rows` for the other columns."""
+        ranges = (np.zeros(len(self.columns)) if self.ranges is None
+                  else np.asarray(self.ranges, dtype=float))
+        return _columns([{'range': float(r), **row}
+                         for r, column in zip(ranges, self.columns)
+                         for row in column._rows()])
+
+    def _table_units(self):
+        return {**super()._table_units(), **_PROPERTY_UNITS}
+
     def __repr__(self) -> str:
         if not self.is_range_dependent:
-            return f"Bottom({self.columns[0]!r})"
-        r_lo = float(self.ranges[0]) / 1000
-        r_hi = float(self.ranges[-1]) / 1000
-        kind = "layered" if self.is_layered else "half-space"
-        return (f"Bottom(range-dependent {kind}, n={len(self.columns)}, "
-                f"range=[{r_lo:g}, {r_hi:g}] km)")
+            return build('Bottom', self.columns[0]._repr_bits())
+        return build('Bottom', [axis(self.ranges, 'ranges', 'm'),
+                                'layered' if self.is_layered else 'half-space',
+                                'elastic' if self.is_elastic else None])
+
+    def _short(self) -> str:
+        """The seabed in a few words, with no comma."""
+        if not self.is_range_dependent:
+            return self.columns[0]._short()
+        return (f"{len(self.columns)} columns "
+                f"{'layered' if self.is_layered else 'half-space'}")
 
     # ── slicing ─────────────────────────────────────────────────────────────
-    def _nearest_index(self, range: float) -> int:
-        return _nearest_index_on_axis(self.ranges, range)
+    def _nearest_index(self, range: float, who: str) -> int:
+        return nearest_index_on_axis(self.ranges, range, who=who,
+                                     several=", or index positions with "
+                                             "isel()")
 
     def at(self, *, range: float) -> SeabedColumn:
         """Copy of the nearest :class:`SeabedColumn` to ``range`` (m).
 
         Always nearest — layer stacks cannot be linearly blended, so a `Bottom`
         has no general ``eval`` (unlike ``SoundSpeedProfile``/``Field``). For
-        the one blendable quantity use :meth:`halfspace_at` (interpolates the
-        half-space when every column is a pure half-space). Positional
-        counterpart: :meth:`isel`.
+        the one blendable quantity, the half-space of a pure half-space
+        bottom, :meth:`halfspace_at` offers an opt-in ``method='linear'``.
+        Positional counterpart: :meth:`isel`.
 
         ``range`` must be a finite scalar — a NaN/inf or array-valued label
         raises ``ConfigurationError``, the same contract ``Field.at`` applies.
+
+        Parameters
+        ----------
+        range : float
+            Range (m), a finite scalar.
         """
-        return _copy.deepcopy(self.columns[self._nearest_index(range)])
+        return _copy.deepcopy(
+            self.columns[self._nearest_index(range, "Bottom.at")])
 
     def column_index_at(self, *, range: float) -> int:
         """Index into :attr:`columns` of the column nearest ``range`` (m) — the
@@ -1000,13 +614,24 @@ class Bottom:
         Same nearest rule and same finite-scalar ``range`` contract as
         :meth:`at`, so which column a query resolves to stays this class's to
         decide rather than the caller's to re-derive.
+
+        Parameters
+        ----------
+        range : float
+            Range (m), a finite scalar.
         """
-        return self._nearest_index(range)
+        return self._nearest_index(range, "Bottom.column_index_at")
 
     def isel(self, *, range: int) -> SeabedColumn:
         """Copy of the :class:`SeabedColumn` at integer position ``range`` —
-        the positional counterpart of :meth:`at`."""
-        i = int(range)
+        the positional counterpart of :meth:`at`.
+
+        Parameters
+        ----------
+        range : int
+            Column index.
+        """
+        i = require_whole_index(range, 'Bottom.isel', 'range')
         n = len(self.columns)
         if not -n <= i < n:
             raise IndexError(
@@ -1015,23 +640,39 @@ class Bottom:
         return _copy.deepcopy(self.columns[i])
 
     def halfspace_at(self, *, range: float,
-                     interp: Optional[str] = None) -> BoundaryProperties:
-        """Half-space ``BoundaryProperties`` at ``range`` (m). ``interp=None``
-        auto-resolves: **linear** when every column is a pure half-space
-        (the only case where blending properties is well-defined), else
-        **nearest**. A blend takes the non-blendable fields (``acoustic_type``,
-        ``reflection_file``, ``grain_size_phi``) from the r = 0 column; a
-        nearest lookup returns that column's half-space intact. ``range`` must
-        be a finite scalar on both paths."""
-        if interp not in (None, 'linear', 'nearest'):
+                     method: Optional[str] = None) -> BoundaryProperties:
+        """Half-space ``BoundaryProperties`` at ``range`` (m).
+
+        The default (``method=None`` or ``'nearest'``) reads the NEAREST
+        column's half-space intact — the same step rule as :meth:`at` and
+        :meth:`column_index_at`, switching midway between consecutive
+        ``ranges`` nodes, which is where every engine deck (Bellhop long
+        ``.bty``, Kraken segments, RAM profiles) places the switch.
+        ``method='linear'`` blends the properties between the two bracketing
+        columns; it is only defined when every column is a pure
+        ``'half-space'``, and it takes ``acoustic_type`` and
+        ``reflection_file`` from the r = 0 column, and ``name`` and
+        ``grain_size_phi`` only when every column carries the same one (a
+        blend of different materials is none of them). ``range`` must be a
+        finite scalar on both paths.
+
+        Parameters
+        ----------
+        range : float
+            Range (m), a finite scalar.
+        method : {None, 'nearest', 'linear'}, optional
+            Nearest column (default) or a blend of the two bracketing ones.
+        """
+        if method not in (None, 'linear', 'nearest'):
             raise ConfigurationError(
-                f"Bottom.halfspace_at: interp must be 'linear', 'nearest' or "
-                f"None; got {interp!r}")
+                f"Bottom.halfspace_at: method must be 'linear', 'nearest' or "
+                f"None; got {method!r}.")
         # Checked here as well as in ``_nearest_index`` because the blend below
         # never reaches that helper: ``np.interp`` would carry a NaN range into
         # every blended property, and the error then names the stored density
         # rather than the label the caller passed.
-        label = _as_finite_scalar_label(range, 'range')
+        label = finite_scalar_label(range, 'range', who="Bottom.halfspace_at",
+                                    coords=self.ranges)
         # Blending is well-defined only when every column is a genuine
         # 'half-space' carrying real acoustic numbers: a vacuum/rigid/file
         # column holds construction-time placeholders, and interpolating
@@ -1039,24 +680,23 @@ class Bottom:
         # boundary that exists nowhere on the axis.
         blendable = (not self.is_layered and all(
             c.halfspace.acoustic_type == 'half-space' for c in self.columns))
-        if interp is None:
-            interp = 'linear' if blendable else 'nearest'
-        if self.ranges is None or interp == 'nearest':
+        if self.ranges is None or method in (None, 'nearest'):
             return _copy.deepcopy(
-                self.columns[self._nearest_index(range)].halfspace)
+                self.columns[self._nearest_index(
+                    range, "Bottom.halfspace_at")].halfspace)
         if not blendable:
             types = sorted({c.halfspace.acoustic_type for c in self.columns})
             raise ConfigurationError(
-                f"Bottom.halfspace_at(interp='linear') needs every column to "
+                f"Bottom.halfspace_at(method='linear') needs every column to "
                 f"be a pure 'half-space' to blend; got {types}"
                 f"{' with sediment layers' if self.is_layered else ''}. Use "
-                f"interp='nearest' (the default here) to read the nearest "
-                f"column intact.")
+                f"method='nearest' (the default) to read the nearest column "
+                f"intact.")
         return _reduce_boundaries(
             [c.halfspace for c in self.columns],
             lambda values: np.interp(label, self.ranges, values))
 
-    def max_total_thickness(self) -> float:
+    def total_thickness_max(self) -> float:
         """Maximum sediment thickness across all columns (0 if all half-space)."""
         return max(c.total_thickness() for c in self.columns)
 
@@ -1071,55 +711,84 @@ class Bottom:
         speeds: List[float] = []
         for c in self.columns:
             speeds.extend(float(la.sound_speed) for la in c.layers)
-            if c.halfspace.acoustic_type not in _NON_GEOACOUSTIC_TYPES:
+            if BoundaryType.from_string(
+                    c.halfspace.acoustic_type).is_geoacoustic:
                 speeds.append(float(c.halfspace.sound_speed))
         return speeds
 
     # ── SoA half-space views (one value per column) ─────────────────────────
     @property
     def halfspace_sound_speed(self) -> np.ndarray:
+        """Each column's half-space compressional speed (m/s), one per column."""
         return np.array([c.halfspace.sound_speed for c in self.columns])
 
     @property
     def halfspace_density(self) -> np.ndarray:
+        """Each column's half-space density (g/cm³), one per column."""
         return np.array([c.halfspace.density for c in self.columns])
 
     @property
     def halfspace_attenuation(self) -> np.ndarray:
+        """Each column's half-space compressional attenuation (dB/λ), one per
+        column."""
         return np.array([c.halfspace.attenuation for c in self.columns])
 
     @property
     def halfspace_shear_speed(self) -> np.ndarray:
+        """Each column's half-space shear speed (m/s; 0 for a fluid), one per
+        column."""
         return np.array([c.halfspace.shear_speed for c in self.columns])
 
     @property
     def halfspace_shear_attenuation(self) -> np.ndarray:
+        """Each column's half-space shear attenuation (dB/λ), one per column."""
         return np.array([c.halfspace.shear_attenuation for c in self.columns])
 
     @property
     def halfspace_roughness(self) -> np.ndarray:
+        """Each column's half-space RMS interface roughness (m), one per column."""
         return np.array([c.halfspace.roughness for c in self.columns])
 
     # ── reductions ──────────────────────────────────────────────────────────
-    def select_range(self, method: str = 'r0') -> 'Bottom':
+    def collapse_range(self, method: str = 'median') -> 'Bottom':
         """Reduce the range axis to a single column (range-independent result).
 
         ``'r0'`` / ``'rmax'`` pick the first / last column (layers kept).
-        ``'mean'`` / ``'median'`` numerically average the half-spaces — only
-        meaningful when no column is layered. For a layered bottom ``'median'``
-        falls back to picking the middle column (layers can't be averaged) and
+        ``'mean'`` / ``'median'`` numerically average the half-spaces over
+        the columns, each column weighing the same whatever its range
+        spacing — only meaningful when no column is layered. For a layered bottom ``'median'``
+        falls back to picking the middle column (layers can't be averaged;
+        the upper-middle one for an even count) and says so with a
+        :class:`~uacpy.core.exceptions.FallbackWarning` naming it, and
         ``'mean'`` is rejected. Uniform ``'file'`` / ``'precalc'`` columns
         carry no real numbers to average: they collapse to their shared
         reflection file (reducing only the roughness), and differing files
-        are rejected.
+        are rejected. An averaged half-space keeps a ``name`` or
+        ``grain_size_phi`` only when every column carries the same one.
 
         The picking methods return a **copy** of the chosen column, matching
         :meth:`at` / :meth:`isel` / :meth:`halfspace_at`; the averaging ones
-        build a new half-space and never held the parent's to begin with."""
+        build a new half-space and never held the parent's to begin with.
+
+        Parameters
+        ----------
+        method : {'r0', 'rmax', 'mean', 'median'}, optional
+            The reduction (see above). Default ``'median'``, the reduction
+            every engine applies to a range-dependent seabed by default
+            (``collapse={'bottom_range': 'median'}``), so the method and a
+            run answer the same call the same way.
+        """
+        # Validated before the early return: a range-independent bottom has
+        # nothing to reduce, and returning first would leave a typo silent
+        # until the environment became range-dependent.
+        if method not in RANGE_COLLAPSE_METHODS:
+            raise ConfigurationError(
+                f"Bottom.collapse_range: unknown method={method!r}; "
+                f"valid: {_method_list(RANGE_COLLAPSE_METHODS)}.")
         if not self.is_range_dependent:
             # Nothing to reduce: one column in, one column out. A single-node
             # ``ranges`` is a coordinate at that range (``from_halfspaces``
-            # keeps it, and ``env.max_range`` reads it), so it travels with
+            # keeps it, and ``env.range_max`` reads it), so it travels with
             # the column instead of being dropped here.
             return Bottom(columns=[_copy.deepcopy(self.columns[0])],
                           ranges=self.ranges)
@@ -1129,111 +798,191 @@ class Bottom:
         if method == 'rmax':
             return Bottom(columns=[_copy.deepcopy(self.columns[-1])],
                           ranges=None)
-        if method not in ('mean', 'median'):
-            raise ConfigurationError(
-                f"Bottom.select_range: unknown method={method!r}; "
-                "valid: 'r0', 'rmax', 'mean', 'median'")
         if self.is_layered:
             if method == 'median':
+                middle = len(self.columns) // 2
+                warnings.warn(
+                    f"Bottom.collapse_range('median'): layer stacks cannot "
+                    f"be averaged, so the middle column — index {middle} of "
+                    f"{len(self.columns)}, at {float(self.ranges[middle]):g} "
+                    f"m — stands for the whole transect. Pick an end with "
+                    f"'r0' or 'rmax', or flatten the layers first "
+                    f"(bottom.collapse(layers=...).collapse_range('median')) "
+                    f"for a property-wise median.",
+                    FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
                 return Bottom(
-                    columns=[_copy.deepcopy(
-                        self.columns[len(self.columns) // 2])],
+                    columns=[_copy.deepcopy(self.columns[middle])],
                     ranges=None)
             raise ConfigurationError(
-                "Bottom.select_range('mean') is undefined for a layered "
+                "Bottom.collapse_range('mean') is undefined for a layered "
                 "bottom (layer stacks can't be averaged); use 'r0', 'rmax' "
                 "or 'median'.")
-        # Averaging is only meaningful within one boundary type — the same
-        # guard Surface.collapse applies: reducing a vacuum node with a sand
-        # half-space would fold construction-time placeholders into the
-        # numbers and stamp one node's type on the result.
-        types = {c.halfspace.acoustic_type for c in self.columns}
-        if len(types) > 1:
-            raise ConfigurationError(
-                f"Bottom.select_range({method!r}) needs a single boundary "
-                f"type to average; got {sorted(types)}. Boundary types "
-                f"cannot be blended — use 'r0' or 'rmax'.")
-        reduce = np.mean if method == 'mean' else np.median
-        # A uniform 'file'/'precalc' axis carries no real numbers to reduce —
-        # each column is its reflection-coefficient table. Columns sharing one
-        # table collapse to that shared spec (roughness, the one genuine
-        # number they carry, is still reduced); distinct tables cannot be
-        # averaged into anything.
-        (the_type,) = types
-        if the_type in ('file', 'precalc'):
-            specs = {c.halfspace.reflection_file for c in self.columns}
-            if len(specs) > 1:
-                raise ConfigurationError(
-                    f"Bottom.select_range({method!r}) cannot average "
-                    f"'{the_type}' columns with different reflection files "
-                    f"({sorted(specs, key=str)}). Reflection-coefficient "
-                    f"tables cannot be blended — use 'r0' or 'rmax'.")
-            shared = _copy.deepcopy(self.columns[0].halfspace)
-            shared.roughness = float(
-                reduce([c.halfspace.roughness for c in self.columns]))
-            return Bottom(columns=[SeabedColumn(layers=[], halfspace=shared)],
-                          ranges=None)
-        return Bottom(columns=[SeabedColumn(
-            layers=[],
-            halfspace=_reduce_boundaries(
-                [c.halfspace for c in self.columns], reduce))], ranges=None)
+        halfspace = _reduce_uniform_nodes(
+            [c.halfspace for c in self.columns], method,
+            'Bottom.collapse_range', 'columns')
+        return Bottom(columns=[SeabedColumn(layers=[], halfspace=halfspace)],
+                      ranges=None)
 
     def collapse(self, *, range: Optional[str] = None,
                  layers: Optional[str] = None) -> 'Bottom':
         """Reduce along one or both axes, returning a new ``Bottom``.
 
-        ``range=`` collapses the range axis (see :meth:`select_range`).
+        ``range=`` collapses the range axis (see :meth:`collapse_range`).
         ``layers=`` flattens each column's layers to a half-space (per-column,
-        keeping the range axis), via :meth:`SeabedColumn.collapse`."""
+        keeping the range axis), via :meth:`SeabedColumn.collapse_layers`.
+
+        Parameters
+        ----------
+        range : str, optional
+            Method collapsing the range axis (:meth:`collapse_range`).
+        layers : str, optional
+            Method flattening each column's layers
+            (:meth:`SeabedColumn.collapse_layers`).
+        """
         b = self
         if range is not None:
-            b = b.select_range(range)
+            b = b.collapse_range(range)
         if layers is not None:
-            new_cols = [SeabedColumn(layers=[], halfspace=c.collapse(layers))
+            new_cols = [SeabedColumn(layers=[], halfspace=c.collapse_layers(layers))
                         for c in b.columns]
             # One flattened column per input column, so the range axis is
             # untouched — including a single-node ``ranges``, which is a
-            # coordinate ``env.max_range`` reads rather than an empty axis.
+            # coordinate ``env.range_max`` reads rather than an empty axis.
             b = Bottom(columns=new_cols, ranges=b.ranges)
         return b
 
-    def to_halfspace(self, range_method: str = 'r0') -> BoundaryProperties:
-        """Collapse fully to a single ``BoundaryProperties``."""
-        return self.select_range(range_method).columns[0].collapse('halfspace')
+    def to_halfspace(self, range_method: str = 'median') -> BoundaryProperties:
+        """Collapse fully to a single ``BoundaryProperties``.
 
-    def copy(self) -> 'Bottom':
-        """Deep copy (symmetric with the other carriers)."""
-        return _copy.deepcopy(self)
+        Parameters
+        ----------
+        range_method : str, optional
+            The range reduction (:meth:`collapse_range`). Default
+            ``'median'``, as :meth:`collapse_range`.
+        """
+        return self.collapse_range(range_method).columns[0].collapse_layers('halfspace')
+
+    def __setattr__(self, name, value):
+        # Writes to a half-space field follow through to every column. A plain
+        # assignment would create an instance attribute that echoes the new
+        # value back while ``halfspace_at()`` — and every writer and model
+        # reading it — kept the stored half-spaces.
+        if name in _HALFSPACE_DELEGATED and 'columns' in self.__dict__:
+            _delegate_write(type(self).__name__,
+                            [c.halfspace for c in self.columns], name, value,
+                            layered=any(c.layers for c in self.columns))
+            return
+        super().__setattr__(name, value)
+
+    @classmethod
+    def coerce(cls, bottom) -> 'Bottom':
+        """Coerce ``bottom=`` into a :class:`Bottom`, mirroring ``ssp=``:
+        scalar cp, preset name (its half-space with the preset's shear, as
+        :meth:`BoundaryProperties.from_preset` builds it),
+        ``BoundaryProperties``, ``SeabedColumn`` or ``Bottom`` (``None`` →
+        the default half-space).
+
+        Parameters
+        ----------
+        bottom : float, str, BoundaryProperties, SeabedColumn, Bottom or None
+            The value to coerce (see above).
+        """
+        if bottom is None:
+            return cls.from_halfspace(
+                BoundaryProperties(acoustic_type='half-space'))
+        if isinstance(bottom, cls):
+            return bottom
+        if isinstance(bottom, SeabedColumn):
+            return cls.from_column(bottom)
+        if isinstance(bottom, BoundaryProperties):
+            return cls.from_halfspace(bottom)
+        # A scalar (a 0-d array included) always means "half-space at this
+        # cp" — never let inference see it (a bare 1600.0 equals the resolved
+        # default and would otherwise be indistinguishable from unset). A bool
+        # is refused as one — the shared guard says why.
+        sound_speed = scalar_or_none(bottom, lambda v: (
+            f"Environment: bottom={v!r} is a bool, not a scalar sound speed "
+            f"— as a scalar it would mean a {float(v):g} m/s half-space."))
+        if sound_speed is not None:
+            return cls.from_halfspace(BoundaryProperties(
+                acoustic_type='half-space', sound_speed=sound_speed))
+        if isinstance(bottom, str):
+            return cls.from_halfspace(BoundaryProperties.from_preset(bottom))
+        raise ConfigurationError(
+            "Environment: bottom must be a Bottom, SeabedColumn, "
+            "BoundaryProperties, a scalar sound speed (m/s), or a material "
+            f"preset name; got {type(bottom).__name__}.")
 
     # ── factories (mirror SoundSpeedProfile.from_*) ─────────────────────────
     @classmethod
     def from_halfspace(cls, halfspace: BoundaryProperties) -> 'Bottom':
-        """Range-independent pure half-space bottom."""
+        """Range-independent pure half-space bottom.
+
+        Parameters
+        ----------
+        halfspace : BoundaryProperties
+            The half-space, at every range.
+        """
         return cls(columns=[SeabedColumn(layers=[], halfspace=halfspace)],
                    ranges=None)
 
     @classmethod
-    def from_grain_size(cls, grain_size_phi: float, *, model: str = 'hamilton',
+    def from_grain_size(cls, grain_size_phi: float, *, model: str = DEFAULT_GRAIN_SIZE_MODEL,
+                        hamilton_fit: Optional[str] = None,
                         roughness: float = 0.0,
                         water_sound_speed: Optional[float] = None,
                         water_density: Optional[float] = None) -> 'Bottom':
         """Range-independent half-space bottom from a mean grain size (ϕ).
 
         Convenience wrapper over
-        :meth:`BoundaryProperties.from_grain_size`."""
+        :meth:`BoundaryProperties.from_grain_size`; every argument, including
+        ``hamilton_fit=`` (Hamilton's continental-terrace / abyssal-hill /
+        abyssal-plain fits), is forwarded unchanged.
+
+        Parameters
+        ----------
+        grain_size_phi : float
+            Mean grain size on the Wentworth ϕ scale.
+        model : {'hamilton', 'apl-uw'}, optional
+            Conversion model. Default ``'hamilton'``.
+        hamilton_fit : str, optional
+            Hamilton & Bachman's fit for ``'hamilton'``.
+        roughness : float, optional
+            RMS interface roughness (m). Default 0.
+        water_sound_speed, water_density : float, optional
+            In-situ seawater properties the ratios scale by.
+        """
+        from uacpy.core.sediment import _canonical_grain_size_selection
+        model, hamilton_fit = _canonical_grain_size_selection(
+            model, hamilton_fit, who='Bottom.from_grain_size')
         return cls.from_halfspace(BoundaryProperties.from_grain_size(
-            grain_size_phi, model=model, roughness=roughness,
+            grain_size_phi, model=model, hamilton_fit=hamilton_fit,
+            roughness=roughness,
             water_sound_speed=water_sound_speed, water_density=water_density))
 
     @classmethod
     def from_column(cls, column: SeabedColumn) -> 'Bottom':
-        """Range-independent bottom from a single column."""
+        """Range-independent bottom from a single column.
+
+        Parameters
+        ----------
+        column : SeabedColumn
+            The column, at every range.
+        """
         return cls(columns=[column], ranges=None)
 
     @classmethod
     def from_columns(cls, columns: List[SeabedColumn],
                      ranges) -> 'Bottom':
-        """Range-dependent bottom from one column per range break."""
+        """Range-dependent bottom from one column per range break.
+
+        Parameters
+        ----------
+        columns : list of SeabedColumn
+            One column per range break.
+        ranges : array_like
+            The range (m) of each column.
+        """
         return cls(columns=list(columns), ranges=ranges)
 
     @classmethod
@@ -1253,22 +1002,42 @@ class Bottom:
 
         Every property is either a scalar applied to every range break or a
         per-range array of the same length as ``ranges``. ``shear_speed`` /
-        ``shear_attenuation`` / ``roughness`` default to 0."""
+        ``shear_attenuation`` / ``roughness`` default to 0. ``sound_speed``,
+        ``density`` and ``attenuation`` have no default, unlike a single
+        ``BoundaryProperties`` (whose defaults are uacpy guidance): this
+        factory carries the user's own per-range data, so the three numbers
+        that define each half-space are the user's.
+
+        Parameters
+        ----------
+        ranges : array_like
+            Range breaks (m).
+        sound_speed, density, attenuation : float or array_like
+            Compressional speed (m/s), density (g/cm³) and attenuation
+            (dB/wavelength), scalar or one per range.
+        shear_speed, shear_attenuation, roughness : float or array_like, optional
+            Shear speed (m/s), shear attenuation (dB/wavelength) and RMS
+            roughness (m); ``None`` is 0.
+        acoustic_type : str, optional
+            The half-spaces' acoustic type.
+        """
         # RD bottoms always carry user cp/ρ/α, so 'half-space' is the coherent
         # default — never infer vacuum just because a sample happens to equal
         # the BoundaryProperties defaults.
         if acoustic_type is None:
             acoustic_type = 'half-space'
-        ranges = np.asarray(ranges, dtype=float).ravel()
+        ranges = require_real_array(
+            ranges, "Bottom.from_halfspaces ranges", hint="m").ravel()
         n = len(ranges)
 
         def _per_range(name, value, default=None):
             if value is None:
                 if default is None:
                     raise ConfigurationError(
-                        f"Bottom.from_halfspaces: {name} is required")
+                        f"Bottom.from_halfspaces: {name} is required.")
                 return np.full(n, float(default))
-            arr = np.asarray(value, dtype=float).ravel()
+            arr = require_real_array(
+                value, f"Bottom.from_halfspaces {name}").ravel()
             if arr.size == 1:
                 return np.full(n, arr[0])
             if arr.size != n:
@@ -1292,14 +1061,30 @@ class Bottom:
             for i in range(n)
         ]
         # The caller's ranges are kept even for a single break: ranges=[r]
-        # is a coordinate at range r (it feeds env.max_range), while
+        # is a coordinate at range r (it feeds env.range_max), while
         # ``is_range_dependent`` — a >1-node test — stays False for it.
         return cls(columns=columns, ranges=ranges)
 
     @classmethod
     def from_presets(cls, layers, *, halfspace, halfspace_overrides=None,
-                     elastic: bool = False) -> 'Bottom':
-        """Range-independent layered bottom from material presets."""
+                     elastic: bool = True) -> 'Bottom':
+        """Range-independent layered bottom from material presets
+        (:meth:`SeabedColumn.from_presets`: elastic unless
+        ``elastic=False``).
+
+        Parameters
+        ----------
+        layers : sequence of tuple
+            ``(name, thickness)`` or ``(name, thickness, overrides)`` per layer,
+            shallowest first.
+        halfspace : str
+            The half-space preset.
+        halfspace_overrides : dict, optional
+            Properties replacing the half-space preset's.
+        elastic : bool, optional
+            Keep the presets' shear properties. Default True; ``False`` gives
+            a fluid bottom.
+        """
         return cls.from_column(SeabedColumn.from_presets(
             layers, halfspace=halfspace,
             halfspace_overrides=halfspace_overrides, elastic=elastic))

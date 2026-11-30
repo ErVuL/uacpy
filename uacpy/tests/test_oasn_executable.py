@@ -2,7 +2,7 @@
 Tests specific to OASN executable resolution and error paths.
 
 OASN instantiation and run-time tests (covariance + replicas) live in
-test_oases_comprehensive.py; this file covers only the things unique to
+test_oases_variants.py; this file covers only the things unique to
 the OASN wrapper:
   - the missing-executable error message
   - the ``_oasn_available`` probe used by the wrapper to decide whether
@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from uacpy.core.exceptions import ExecutableNotFoundError
+import uacpy.models._launch as launch_mod
 from uacpy.models.oases import OASN
 
 pytestmark = pytest.mark.requires_oases
@@ -50,39 +51,35 @@ class TestExecutableSearchOrder:
         wrapper.touch()
         wrapper.chmod(0o755)
 
-        def fake_find(self, names, bin_subdirs=None, dev_subdir=None,
-                      try_exe_suffix=True):
+        def fake_find(names, bin_subdirs=None, dev_subdir=None, *,
+                      model_name):
             names = [names] if isinstance(names, str) else list(names)
             calls.append((names, list(bin_subdirs or []), dev_subdir))
             return tmp_path / names[0]
 
-        monkeypatch.setattr(OASN, '_find_executable_in_paths', fake_find)
+        monkeypatch.setattr(launch_mod, 'find_executable_in_paths',
+                            fake_find)
         OASN(verbose=False)
         assert (['oasn2_bin_bash', 'oasn2_bin'], ['oases', 'oalib'],
                 'oases') in calls
 
     def test_bash_wrapper_outranks_the_bare_binary_across_dirs(
             self, monkeypatch):
-        import pathlib
-        import uacpy.models.base as base_mod
-
-        base_dir = pathlib.Path(base_mod.__file__).parent.parent
+        base_dir = launch_mod._PACKAGE_DIR
         bash_oases = base_dir / 'bin' / 'oases' / 'oasn2_bin_bash'
         bare_oalib = base_dir / 'bin' / 'oalib' / 'oasn2_bin'
         runnable = set()
         # The search selects a candidate the OS would actually exec, so the
         # stub stands in for that predicate rather than for bare existence.
-        monkeypatch.setattr(base_mod, '_is_runnable',
+        monkeypatch.setattr(launch_mod, '_is_runnable',
                             lambda path: str(path) in runnable)
-        monkeypatch.setattr(base_mod.shutil, 'which', lambda name: None)
-
-        model = OASN.__new__(OASN)      # only the search helper is exercised
-        model.model_name = 'OASN'
+        monkeypatch.setattr(launch_mod.shutil, 'which', lambda name: None)
 
         def find():
-            return model._find_executable_in_paths(
+            return launch_mod.find_executable_in_paths(
                 ['oasn2_bin_bash', 'oasn2_bin'],
-                bin_subdirs=['oases', 'oalib'], dev_subdir='oases')
+                bin_subdirs=['oases', 'oalib'], dev_subdir='oases',
+                model_name='OASN')
 
         # Both present: the _bash wrapper wins even though the bare binary
         # exists in an earlier-tried directory for its own name.
@@ -98,7 +95,9 @@ class TestExecutableSearchOrder:
         # Nothing anywhere: the error lists the candidates in search order,
         # _bash first.
         runnable.clear()
-        with pytest.raises(ExecutableNotFoundError) as err:
+        with pytest.raises(
+                ExecutableNotFoundError,
+                match='executable not found: oasn2_bin_bash') as err:
             find()
         msg = str(err.value)
         assert msg.index(str(bash_oases)) < msg.index(str(bare_oalib))

@@ -17,6 +17,7 @@ import numpy as np
 
 import uacpy
 from uacpy.models import Kraken, Scooter, OAST
+from uacpy.tests.conftest import make_pekeris
 
 # All tests in this module spawn model binaries (Kraken, Scooter, OAST)
 pytestmark = pytest.mark.requires_binary
@@ -111,12 +112,12 @@ class TestModalModelAgreement:
         """
         kf = Kraken(verbose=False)
         kf_result = kf.run(simple_environment, simple_source, single_receiver)
-        kf_tl = kf_result.db[0, 0]
+        kf_tl = kf_result.dB[0, 0]
 
         # Scooter
         scooter = Scooter(verbose=False)
         scooter_result = scooter.run(simple_environment, simple_source, single_receiver)
-        scooter_tl = scooter_result.db[0, 0]
+        scooter_tl = scooter_result.dB[0, 0]
 
         # Check agreement
         diff = np.abs(kf_tl - scooter_tl)
@@ -138,12 +139,12 @@ class TestModalModelAgreement:
         """
         kf = Kraken(verbose=False)
         kf_result = kf.run(simple_environment, simple_source, multi_range_receiver)
-        kf_tl = kf_result.db[0, :]
+        kf_tl = kf_result.dB[0, :]
 
         # Scooter
         scooter = Scooter(verbose=False)
         scooter_result = scooter.run(simple_environment, simple_source, multi_range_receiver)
-        scooter_tl = scooter_result.db[0, :]
+        scooter_tl = scooter_result.dB[0, :]
 
         # Check agreement at each range
         diffs = np.abs(kf_tl - scooter_tl)
@@ -162,7 +163,7 @@ class TestModalModelAgreement:
 
     @pytest.mark.requires_oases
     @pytest.mark.filterwarnings(
-        "ignore:OAST. receiver.ranges do not match:UserWarning")
+        "ignore:OAST. receiver.ranges are off:UserWarning")
     def test_all_modal_models_agreement(
         self, simple_environment, simple_source, single_receiver
     ):
@@ -170,15 +171,15 @@ class TestModalModelAgreement:
         # Run all models
         kf = Kraken(verbose=False)
         kf_result = kf.run(simple_environment, simple_source, single_receiver)
-        kf_tl = kf_result.db[0, 0]
+        kf_tl = kf_result.dB[0, 0]
 
         scooter = Scooter(verbose=False)
         scooter_result = scooter.run(simple_environment, simple_source, single_receiver)
-        scooter_tl = scooter_result.db[0, 0]
+        scooter_tl = scooter_result.dB[0, 0]
 
         oast = OAST(verbose=False)
         oast_result = oast.run(simple_environment, simple_source, single_receiver)
-        oast_tl = oast_result.db[0, 0]
+        oast_tl = oast_result.dB[0, 0]
 
         # Compute pairwise differences
         kf_scooter_diff = np.abs(kf_tl - scooter_tl)
@@ -201,7 +202,7 @@ class TestModalModelAgreement:
     def test_mode_count_consistency(self, simple_environment, simple_source):
         """Test that mode count is consistent for the environment.
 
-        ``mode_depth_grid`` is only where the eigenfunctions get tabulated —
+        ``mode_depths`` is only where the eigenfunctions get tabulated —
         the eigenvalue search runs on Kraken's own internal mesh — so the count
         it returns must not move with the output resolution.
         """
@@ -213,7 +214,7 @@ class TestModalModelAgreement:
             # column; landing exactly on the seafloor puts it on the interface,
             # where the mode shape is continuous but the medium is not.
             mode_depths = np.linspace(0, simple_environment.depth * 0.999, n_points)
-            kraken = Kraken(mode_depth_grid=mode_depths, verbose=False)
+            kraken = Kraken(mode_depths=mode_depths, verbose=False)
             result = kraken.compute_modes(simple_environment, simple_source)
 
             k = result.k
@@ -241,15 +242,9 @@ class TestDocumentedModeCounts:
     @staticmethod
     def _shallow_channel():
         # docs/figure_scripts/_common.py shallow_water(), verbatim.
-        return uacpy.Environment(
-            name='Shallow-water channel',
-            bathymetry=100.0,
-            ssp=[(0.0, 1500.0), (30.0, 1495.0), (100.0, 1490.0)],
-            bottom=uacpy.BoundaryProperties(
-                acoustic_type='half-space',
-                sound_speed=1650.0, density=1.8, attenuation=0.6,
-            ),
-        )
+        return make_pekeris(name='Shallow-water channel',
+                            ssp=[(0.0, 1500.0), (30.0, 1495.0), (100.0, 1490.0)],
+                            sound_speed=1650.0, attenuation=0.6)
 
     _SRC = staticmethod(lambda: uacpy.Source(depths=25.0, frequencies=200.0))
 
@@ -264,16 +259,16 @@ class TestDocumentedModeCounts:
     def test_sand_over_granite_deck_has_28_modes(self):
         # kraken.md §6.2 "28 modes here against 14 for the same water column";
         # the env below is docs/figure_scripts/_common.py
-        # layered_elastic(), verbatim. ``from_presets`` fluid-approximates
-        # by default, so the count rides on granite's 5500 m/s
-        # *compressional* speed lifting the auto c_high to 5775 m/s — the
-        # extra steep modes only exist because the basement supports them.
+        # layered_elastic(), verbatim: built fluid (``elastic=False``), so
+        # the count rides on granite's 5750 m/s *compressional* speed
+        # lifting the auto c_high to 6037.5 m/s — the extra steep modes only
+        # exist because the basement supports them.
         env = uacpy.Environment(
             name='Layered elastic seabed',
             bathymetry=100.0,
             ssp=[(0.0, 1500.0), (100.0, 1490.0)],
             bottom=uacpy.SeabedColumn.from_presets(
-                layers=[('sand', 8.0)], halfspace='granite',
+                layers=[('sand', 8.0)], halfspace='granite', elastic=False,
             ),
         )
         modes = Kraken(verbose=False).compute_modes(env, self._SRC())

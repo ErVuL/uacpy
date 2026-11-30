@@ -15,14 +15,19 @@ e.g. ``woa23_decav_t00_01.nc`` (annual temperature, 1°), ``..._s07_04.nc``
 
 import numpy as np
 
-from uacpy.core.exceptions import DataFetchError
+from uacpy.core.exceptions import ConfigurationError
 from uacpy.data import _cache
 from uacpy.data._netcdf import netcdf_lock, open_netcdf
+from uacpy.data.sound_speed import _GRIDS
 
 __all__ = ['column', 'close']
 
-# Resolution → WOA file-resolution code (mirror of sound_speed._GRIDS).
-_CODE = {'1.00': '01', '0.25': '04'}
+# Resolution → WOA file-resolution code, read off sound_speed._GRIDS.
+_CODE = {resolution: grid[2] for resolution, grid in _GRIDS.items()}
+
+#: The grid ``install.sh --data woa23`` installs (its ``WOA_RESOLUTION``);
+#: a finer grid is read live, or from files placed in the cache by hand.
+_INSTALLED_RESOLUTION = '1.00'
 
 _DATASETS = {}   # path -> netCDF Dataset (open once, read many)
 
@@ -33,12 +38,12 @@ def _open(path):
     Goes through :func:`uacpy.data._cache.memoize`, so threads racing a cold
     path open the file once between them — concurrent netCDF4 opens of one
     file segfault the interpreter, and the losers of an unguarded race would
-    also be handles ``close()`` can no longer reach.
+    also be handles ``close()`` cannot reach.
     """
     def open_dataset():
         # Typed like every other cached reader: a truncated WOA23 file
         # (1.5 GB, the second most download-interruptible in the cache)
-        # otherwise raised netCDF4's bare OSError, which the
+        # would otherwise raise netCDF4's bare OSError, which the
         # source-fallback chains do not catch.
         with _cache.reading('woa23', path):
             return open_netcdf(path)
@@ -52,8 +57,9 @@ def close():
     A monthly SSP touches up to 24 files per resolution and they stay open for
     the process lifetime, so dropping the memo is not enough — the handles have
     to be closed. Registered with :func:`uacpy.data._cache.register_cache`, and
-    also public because WOA23 is installed out of band
-    (``install.sh --data woa23``) rather than by a ``download_*`` function.
+    also callable directly as ``uacpy.data.woa23_local.close()``, since WOA23
+    is installed out of band (``install.sh --data woa23``) rather than by a
+    ``download_*`` function.
     """
     # Under the memo lock and the netCDF lock: closing a handle another
     # thread is mid-read on is what the two locks exist to prevent.
@@ -72,6 +78,21 @@ _cache.register_cache(close)
 def _field(period, var, *, resolution, decade):
     code = _CODE[resolution]
     fname = f"woa23_{decade}_{var}{period:02d}_{code}.nc"
+    if (resolution != _INSTALLED_RESOLUTION
+            and not _cache.is_installed('woa23', fname)):
+        # Re-running the install fetches the 1° grids again, not this one.
+        raise ConfigurationError(
+            f"Offline woa23 data not found: the {resolution}° grid file "
+            f"{fname} is not in {_cache.dataset_root('woa23')}, and "
+            f"`./install.sh --data woa23` installs the "
+            f"{_INSTALLED_RESOLUTION}° grids only.",
+            remediation=(
+                f"Read the {resolution}° grid live with source='woa23' "
+                f"(ssp_sources='woa23' in fetch_environment: the cache "
+                f"first, then NCEI THREDDS), or place the WOA23 "
+                f"{resolution}° files (woa23_<decade>_<t|s><period>_{code}.nc)"
+                f" in that directory."),
+        )
     return _cache.require('woa23', fname)
 
 
@@ -95,7 +116,7 @@ def _read(path, var, lat_idx, lon_idx):
         depth_var = ds.variables[names['depth']]
         value_var = ds.variables[names[var]]
     except KeyError as exc:
-        raise DataFetchError(
+        raise _cache.UnreadableCacheError(
             f"Local WOA23 file {path.name} is missing variable {exc}; "
             "its schema may have changed.",
             remediation="Re-run ./install.sh --data woa23 to refresh it.",
@@ -126,7 +147,7 @@ def column(period, lat_idx, lon_idx, *, resolution, decade):
     z, t = _read(t_path, 't_an', lat_idx, lon_idx)
     _, s = _read(s_path, 's_an', lat_idx, lon_idx)
     if z.size == 0:
-        raise DataFetchError(
+        raise _cache.UnreadableCacheError(
             "Local WOA23 file has an empty depth axis.",
             remediation="Re-run ./install.sh --data woa23 to refresh it.",
         )

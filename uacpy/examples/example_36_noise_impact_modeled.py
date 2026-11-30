@@ -1,134 +1,104 @@
-"""
-═══════════════════════════════════════════════════════════════════════════════
-EXAMPLE 36: Modeled Noise Impact — ship source level through a real TL field
-═══════════════════════════════════════════════════════════════════════════════
+"""Modeled noise impact — a ship's source level through a real TL field.
 
-OBJECTIVE:
-    The physically-modeled version of example 35: instead of simple spreading,
-    propagate a ship's ISO 17208 monopole source level through a *real* Bellhop
-    transmission-loss field (with a UNESCO sound-speed profile) to a marine
-    mammal, then apply Southall (2019) auditory weighting.
-      • UNESCO sound speed builds the environment's SSP, c(z)
-      • ISO 17208 ship monopole source level (decidecade bands)
-      • Bellhop COHERENT_TL at each band -> TL at the animal's location
-      • received level = MSL - TL, then LF/VHF auditory weighting
+The physically-modeled version of example 35. Instead of spherical spreading,
+a ship's ISO 17208 monopole source level is propagated to a marine mammal
+through a Bellhop transfer function over a UNESCO sound-speed profile, band by
+band, and then auditory-weighted (Southall 2019) and summed over the bands; held
+for an exposure time, that level gives the weighted SEL the criteria are stated
+on.
 
-FEATURES DEMONSTRATED:
-    ✓ soundspeed_unesco -> Environment SSP · monopole_source_level (ISO 17208)
-    ✓ Bellhop per decidecade band · auditory_weighting (Southall 2019)
+The loss in each decidecade band is averaged OVER the band: a band level is
+the energy of every frequency in it, and one tone at the band centre samples a
+single point of the multipath interference pattern instead, which can sit
+several dB off the band average. One BROADBAND run gives H(f) across the whole
+range; ``Field.window(...).broadband_loss()`` averages it per band.
 
-NOTE: requires the Bellhop binary (install.sh).
-═══════════════════════════════════════════════════════════════════════════════
+Uses: sound_speed_unesco → Environment SSP · decidecade_bands ·
+radiated_noise_level / monopole_source_level (ISO 17208) · Bellhop BROADBAND ·
+Field.window · Field.broadband_loss · apply_weighting · sum_levels_dB ·
+env.ssp.plot · plot_source_level · Field over frequency · plot.compare
 """
 
-import sys
 import os
 from pathlib import Path
 
-OUTPUT_DIR = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
-                  or Path(__file__).parent / 'output')
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-# Repo root, so ``import uacpy`` resolves from a source checkout.
-sys.path.insert(0, str(Path(__file__).parents[2]))
+import numpy as np
+import matplotlib.pyplot as plt
+import uacpy
+from uacpy.acoustics import sound_speed_unesco, sum_levels_dB
+from uacpy.acoustic_signal import decidecade_bands
+from uacpy.noise import (apply_weighting, monopole_source_level,
+                         nominal_source_depth, radiated_noise_level)
 
-import numpy as np  # noqa: E402
-import matplotlib.pyplot as plt  # noqa: E402
+OUT = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
+           or Path(__file__).parent / 'output')
+OUT.mkdir(parents=True, exist_ok=True)
 
-import uacpy  # noqa: E402
-from uacpy.core.environment import SoundSpeedProfile  # noqa: E402
-from uacpy.models import Bellhop  # noqa: E402
-from uacpy.core.acoustics import soundspeed_unesco  # noqa: E402
-from uacpy.acoustic_signal.bands import decidecade_bands  # noqa: E402
-from uacpy.noise import (  # noqa: E402
-    nominal_source_depth, monopole_source_level, radiated_noise_level,
-    apply_weighting,
-)
+# A summer thermocline, turned into c(z) by UNESCO: depth= is converted to
+# the pressure the equation is stated in (45° standard ocean).
+depths = np.array([0.0, 25.0, 50.0, 100.0, 200.0])
+temperatures = np.array([18.0, 16.0, 12.0, 8.0, 6.0])
+sound_speeds = sound_speed_unesco(temperatures, 35.0, depth=depths)
+env = uacpy.Environment(
+    name="UNESCO thermocline", bathymetry=200.0,
+    ssp=uacpy.SoundSpeedProfile.from_pairs(list(zip(depths, sound_speeds))))
+print("  UNESCO c(z): " + " ".join(f"{c:.0f}" for c in sound_speeds) + " m/s")
 
+band_low, bands, band_high = decidecade_bands(50, 1000)
+source_depth = nominal_source_depth(8.0)      # from an 8 m draught
+# A stand-in for a measured received SPL at the 150 m slant range below.
+received_spl = 128.0 - 16.0 * np.log10(bands / 50.0)
+monopole = monopole_source_level(radiated_noise_level(received_spl, 150.0),
+                                 bands, source_depth,
+                                 sound_speed=float(sound_speeds[0]))
+print(f"  ship source depth {source_depth} m, {bands.size} decidecade bands "
+      f"{bands[0]:.0f}-{bands[-1]:.0f} Hz")
 
-def main():
-    print("═" * 80)
-    print("EXAMPLE 36: Modeled Noise Impact (ship MSL through a Bellhop TL field)")
-    print("═" * 80)
+# One BROADBAND run across every band at the animal's position, on a 0.5 Hz
+# grid (the narrowest band, at 50 Hz, is 11.5 Hz wide), then the loss averaged
+# over each band.
+animal_range, animal_depth = 5000.0, 30.0
+receiver = uacpy.Receiver(depths=animal_depth, ranges=animal_range)
+grid = np.arange(np.floor(band_low[0]), np.ceil(band_high[-1]) + 0.5, 0.5)
+H = uacpy.Bellhop(backend='fortran').run(
+    env, uacpy.Source(depths=source_depth, frequencies=grid),
+    receiver, run_mode=uacpy.RunMode.BROADBAND)
+tl = np.array([
+    float(np.asarray(H.window(frequency=(lo, hi)).broadband_loss().data)
+          .squeeze())
+    for lo, hi in zip(band_low, band_high)])
 
-    # --- (1) environment with a UNESCO sound-speed profile ---
-    depths = np.array([0.0, 25.0, 50.0, 100.0, 200.0])
-    temps = np.array([18.0, 16.0, 12.0, 8.0, 6.0])       # summer thermocline
-    sal = 35.0
-    cz = np.array([soundspeed_unesco(t, sal, z) for t, z in zip(temps, depths)])
-    env = uacpy.Environment(
-        name="UNESCO thermocline",
-        bathymetry=200.0,
-        ssp=SoundSpeedProfile.from_pairs(list(zip(depths, cz))),
-    )
-    print("\n  UNESCO SSP c(z):", " ".join(f"{c:.0f}" for c in cz), "m/s")
+received = monopole - tl
+groups = {"LF": "baleen whale", "VHF": "harbour porpoise"}
+weighted = {group: apply_weighting(received, frequency=bands, weighting=group) for group in groups}
+print(f"  received level at {animal_range / 1000:.0f} km, "
+      f"{animal_depth:.0f} m: peak {received.max():.1f} dB re 1 µPa²")
+# Southall et al. (2019) state non-impulsive criteria as weighted SEL; a
+# level held for T seconds has SEL = level + 10·log10(T / 1 s) (ISO 18405).
+exposure_s = 3600.0
+for group, animal in groups.items():
+    level = sum_levels_dB(weighted[group], axis=-1)
+    print(f"  {group} ({animal}) weighted received level: {level:.1f} dB re "
+          f"1 µPa²; held {exposure_s / 3600:.0f} h, weighted SEL "
+          f"{level + 10 * np.log10(exposure_s):.1f} dB re 1 µPa²·s")
 
-    # --- (2) ship monopole source level on decidecade bands (50 Hz - 1 kHz) ---
-    _, fbands, _ = decidecade_bands(50, 1000)
-    draught = 8.0
-    d_s = nominal_source_depth(draught)
-    # Stand-in for a measured received SPL at the 150 m slant range below;
-    # radiated_noise_level turns it into an RNL, monopole_source_level into MSL.
-    rx_spl = 128.0 - 16.0 * np.log10(fbands / 50.0)
-    msl = monopole_source_level(radiated_noise_level(rx_spl, 150.0), fbands, d_s,
-                                sound_speed=float(cz[0]))
-    print(f"  ship d_s={d_s} m, {fbands.size} decidecade bands {fbands[0]:.0f}-{fbands[-1]:.0f} Hz")
+fig, axes = plt.subplots(2, 2, figsize=(12, 9), constrained_layout=True)
+env.ssp.plot(ax=axes[0, 0], color='C0')
+axes[0, 0].set_title("UNESCO sound-speed profile")
 
-    # --- (3) Bellhop TL at the marine mammal (5 km, 30 m) per band ---
-    mammal_range, mammal_depth = 5000.0, 30.0
-    receiver = uacpy.Receiver(depths=mammal_depth, ranges=mammal_range)
-    bellhop = Bellhop(verbose=False)
-    tl = np.empty(fbands.size)
-    print("  running Bellhop per band ...", end=" ", flush=True)
-    for i, f in enumerate(fbands):
-        src = uacpy.Source(depths=d_s, frequencies=float(f))
-        field = bellhop.run(env, src, receiver)
-        tl[i] = float(np.asarray(field.db).squeeze())
-    print("done")
+# The band TL and levels as Fields over frequency
+uacpy.Field(data=tl, coords={'frequency': bands}, kind='pressure',
+            unit='dB').plot(ax=axes[0, 1], title=f"Bellhop band-averaged TL @ "
+                                                 f"{animal_range / 1000:.0f} km")
+axes[0, 1].set_xscale('log')
+uacpy.plot.plot_source_level(bands, monopole, ax=axes[1, 0],
+                             title="ship MSL (source)")
+levels = [uacpy.Field(data=x, coords={'frequency': bands}, kind='level',
+                      unit='dB') for x in (received, *weighted.values())]
+uacpy.plot.compare(levels, ["received @ animal, unweighted"]
+                   + [f"{group} ({animal})" for group, animal in groups.items()],
+                   ax=axes[1, 1], title="auditory-weighted (Southall 2019)")
+axes[1, 1].set_xscale('log')
 
-    # --- (4) received + auditory-weighted levels ---
-    rl = msl - tl
-    groups = {"LF": "baleen whale", "VHF": "harbour porpoise"}
-    weighted = {g: apply_weighting(rl, fbands, g) for g in groups}
-    print(f"  received level @ {mammal_range/1000:.0f} km, {mammal_depth:.0f} m : "
-          f"peak {rl.max():.1f} dB re 1 µPa")
-    for g, name in groups.items():
-        print(f"  {g} ({name}) weighted peak : {np.nanmax(weighted[g]):.1f} dB")
-
-    # ----------------------------------------------------------------------
-    fig, axes = plt.subplots(2, 2, figsize=(12, 9), constrained_layout=True)
-
-    ax = axes[0, 0]
-    ax.plot(cz, depths, "o-"); ax.invert_yaxis()
-    ax.set_xlabel("Sound speed [m/s]"); ax.set_ylabel("Depth [m]")
-    ax.set_title("[environment] UNESCO sound-speed profile", loc="left")
-    ax.grid(alpha=0.3)
-
-    ax = axes[0, 1]
-    ax.semilogx(fbands, tl, "C3o-")
-    ax.set_xlabel("Frequency [Hz]"); ax.set_ylabel("Transmission loss [dB]")
-    ax.set_title(f"[propagation] Bellhop TL @ {mammal_range/1000:.0f} km", loc="left")
-    ax.grid(which="both", alpha=0.3)
-
-    ax = axes[1, 0]
-    ax.semilogx(fbands, msl, "C0o-", label="ship MSL (source)")
-    ax.semilogx(fbands, rl, color="k", marker="s", label="received @ animal")
-    ax.set_xlabel("Frequency [Hz]"); ax.set_ylabel("Level [dB re 1 µPa(·m)]")
-    ax.set_title("[impact] source vs received", loc="left")
-    ax.grid(which="both", alpha=0.3); ax.legend()
-
-    ax = axes[1, 1]
-    ax.semilogx(fbands, rl, "k-", label="unweighted")
-    for g, name in groups.items():
-        ax.semilogx(fbands, weighted[g], "o-", label=f"{g} ({name})")
-    ax.set_xlabel("Frequency [Hz]"); ax.set_ylabel("Weighted level [dB]")
-    ax.set_title("[impact] auditory-weighted (Southall 2019)", loc="left")
-    ax.grid(which="both", alpha=0.3); ax.legend()
-
-    out = OUTPUT_DIR / "example_36_noise_impact_modeled.png"
-    fig.savefig(out, dpi=120)
-    print(f"\n  saved : {out.name}")
-    plt.close(fig)
-
-
-if __name__ == "__main__":
-    main()
+fig.savefig(OUT / "example_36_noise_impact_modeled.png", dpi=120)
+plt.close(fig)

@@ -1,143 +1,71 @@
-"""
-Example 22: RAM Padé-error grid optimizer (Lytaev 2023)
-========================================================
+"""RAM Padé-error grid optimizer (Lytaev 2023).
 
-Compares the two grid-selection modes of the ``RAM`` wrapper on a
-Pekeris waveguide:
+The two grid-selection modes of the RAM wrapper on a Pekeris waveguide: c₀
+pinned to the water speed, against c₀ resolved from Lytaev Eq. (15), the value
+that centres [ξ_min, ξ_max] and minimises the Padé error. Same accuracy budget
+in both, so the only difference is c₀ — and here it buys a 1.6× coarser dr
+for TL that agrees to a fraction of a dB.
 
-1. ``RAM(c0=1500.0)`` — c₀ pinned to the physical water speed. The
-   Padé optimizer still picks (dr, dz) but the ξ-spectrum is asymmetric
-   around 0, so the achievable grid is bounded by the wider tail of
-   the Padé error.
-2. ``RAM()`` (default) — c₀ resolved via Lytaev Eq. (15), the value
-   that centres ``[ξ_min, ξ_max]`` and minimises the Padé error.
-   Typically buys 2-3× coarser ``dr`` for the same accuracy.
-
-Both runs use the same accuracy budget; the only difference is c₀.
-The TL panels should agree to within a few dB.
-
-Output: ``output/example_22_ram_lytaev_grid.png``.
+Uses: uacpy.RAM(c0=) · Field.run_settings (the chosen grid) · metrics.tl_rmse ·
+plot_field · metrics.tl_difference
 """
 
-import sys
 import os
 from pathlib import Path
-# Repo root, so ``import uacpy`` resolves from a source checkout.
-sys.path.insert(0, str(Path(__file__).parents[2]))
 
-import numpy as np  # noqa: E402
-import matplotlib  # noqa: E402
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np
+import matplotlib.pyplot as plt
+import uacpy
 
-from uacpy.core.environment import BoundaryProperties, Environment  # noqa: E402
-from uacpy.core.receiver import Receiver  # noqa: E402
-from uacpy.core.source import Source  # noqa: E402
-from uacpy.models import RAM, RunMode  # noqa: E402
+OUT = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
+           or Path(__file__).parent / 'output')
+OUT.mkdir(parents=True, exist_ok=True)
 
+env = uacpy.Environment(
+    name='pekeris-100hz',
+    bathymetry=100.0,
+    ssp=1500.0,
+    bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.7,
+                                    attenuation=0.5),
+)
+source = uacpy.Source(depths=25.0, frequencies=100.0)
+# Ranges start at 300 m: closer in, the deepest receivers see direct and
+# surface-reflected paths steeper than the band the PE propagates (28°).
+receiver = uacpy.Receiver(depths=np.linspace(2.0, 98.0, 30),
+                          ranges=np.linspace(300.0, 10000.0, 39))
 
-def main():
-    print("\n" + "═" * 80)
-    print("EXAMPLE 22: RAM Padé-error grid optimizer (Lytaev 2023)")
-    print("═" * 80)
+# One accuracy budget, two reference speeds. The dispatcher picks mpiramS here
+# (fluid seabed, flat surface). A pinned accuracy= is met as given: the
+# Padé-error search sets both dr and dz under the 1e-2 budget, so c0 is the
+# only difference between the two runs.
+pinned = uacpy.RAM(accuracy=1e-2, angle_max_deg=20.0, c0=1500.0).run(
+    env, source, receiver)
+optimized = uacpy.RAM(accuracy=1e-2, angle_max_deg=20.0).run(
+    env, source, receiver)
 
-    fc = 100.0
-    waveguide_depth = 100.0
-    rmax = 10000.0
+# The grid the Padé optimizer settled on comes back in the run settings.
+for label, field in (('c₀=1500 pinned', pinned), ('c₀=Eq.(15)', optimized)):
+    engine = field.run_settings.engine
+    grid = engine.grids[0]
+    print(f"  {label:16s} c₀={engine.c0:6.1f} m/s  "
+          f"dr={grid.dr:7.2f} m  dz={grid.dz:6.3f} m")
 
-    src = Source(depths=25.0, frequencies=fc)
-    rcv = Receiver(
-        depths=np.linspace(2.0, waveguide_depth - 2.0, 30),
-        ranges=np.linspace(200.0, rmax, 40),
-    )
+rms = uacpy.metrics.tl_rmse(pinned, optimized)
+print(f"  RMS |ΔTL| between the two grids: {rms:.2f} dB")
 
-    env = Environment(
-        name='pekeris-100hz',
-        bathymetry=waveguide_depth,
-        ssp=1500.0,
-        bottom=BoundaryProperties(
-            acoustic_type='half-space',
-            sound_speed=1700.0, density=1.7, attenuation=0.5,
-        ),
-    )
-
-    cases = [
-        ('c1500',
-         RAM(verbose=False, accuracy=1e-2, theta_max=20.0, c0=1500.0),
-         "c₀=1500 (pinned)\nasymmetric ξ-range"),
-        ('c_eq15',
-         RAM(verbose=False, accuracy=1e-2, theta_max=20.0),
-         "c₀=Eq.(15) (default)\ncentred ξ-range"),
-    ]
-
-    fields = {}
-    print(f"\nRAM Lytaev grid on Pekeris {fc:.0f} Hz / {rmax/1000:.0f} km")
-    print("  backend: mpiramS (fluid + flat surface)")
-    print()
-    for label, ram, _ in cases:
-        field = ram.run(env, src, rcv, run_mode=RunMode.COHERENT_TL)
-        fields[label] = field
-        meta = field.metadata
-        print(
-            f"  {label:8s}  c₀={meta.get('pe_reference_speed'):6.1f} m/s  "
-            f"dr={meta.get('dr'):7.2f} m  "
-            f"dz={meta.get('dz'):6.3f} m"
-        )
-
-    diff = np.abs(fields['c1500'].db - fields['c_eq15'].db)
-    rms = float(np.sqrt(np.nanmean(diff ** 2)))
-    print(f"\n  RMS |TL_c1500 - TL_c_eq15| = {rms:.2f} dB")
-
-    fig, axes = plt.subplots(1, 3, figsize=(16, 4.4), sharey=True)
-
-    extent = [
-        fields['c_eq15'].ranges[0] / 1000.0,
-        fields['c_eq15'].ranges[-1] / 1000.0,
-        fields['c_eq15'].depths[-1],
-        fields['c_eq15'].depths[0],
-    ]
-
-    for ax, (label, _, title) in zip(axes[:2], cases):
-        f = fields[label]
-        meta = f.metadata
-        im = ax.imshow(
-            f.db, aspect='auto', origin='upper', extent=extent,
-            cmap='jet_r', vmin=40, vmax=100,
-        )
-        ax.set_title(
-            f"{title}\n"
-            f"c₀={meta.get('pe_reference_speed'):.1f} m/s, "
-            f"dr={meta.get('dr'):.2f} m, dz={meta.get('dz'):.3f} m"
-        )
-        ax.set_xlabel('Range (km)')
-        if ax is axes[0]:
-            ax.set_ylabel('Depth (m)')
-        fig.colorbar(im, ax=ax, label='TL (dB)')
-
-    im = axes[2].imshow(
-        diff, aspect='auto', origin='upper', extent=extent,
-        cmap='magma', vmin=0, vmax=5,
-    )
-    axes[2].set_title(f'|TL_c1500 - TL_c_eq15|   RMS = {rms:.2f} dB')
-    axes[2].set_xlabel('Range (km)')
-    fig.colorbar(im, ax=axes[2], label='|ΔTL| (dB)')
-
-    fig.suptitle(
-        f'RAM Padé-error grid optimizer (Lytaev) — Pekeris {fc:.0f} Hz, '
-        f'src 25 m, {rmax / 1000:.0f} km, mpiramS backend',
-        y=1.02,
-    )
-    fig.tight_layout()
-
-    out_dir = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
-                   or Path(__file__).parent / 'output')
-    out = out_dir / 'example_22_ram_lytaev_grid.png'
-    out.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out, dpi=120, bbox_inches='tight')
-    print(f"\n  ✓ Saved: {out}")
-
-    print("\n✓ Example 22 complete\n")
-
-
-if __name__ == '__main__':
-    main()
+fig, axes = plt.subplots(1, 3, figsize=(16, 4.4), sharey=True)
+for ax, field, title in ((axes[0], pinned, 'c₀=1500 (pinned)\nasymmetric ξ-range'),
+                         (axes[1], optimized, 'c₀=Eq.(15) (default)\ncentred ξ-range')):
+    engine = field.run_settings.engine
+    grid = engine.grids[0]
+    uacpy.plot.plot_field(field, ax=ax, env=env, vmin=40, vmax=100,
+                     title=f"{title}\nc₀={engine.c0:.1f} m/s, "
+                           f"dr={grid.dr:.2f} m, dz={grid.dz:.3f} m")
+# The signed residual, on a ±5 dB diverging window.
+uacpy.metrics.tl_difference(pinned, optimized).plot(
+    ax=axes[2], env=env, vmax=5,
+    title=f'pinned − optimized, RMS {rms:.2f} dB')
+fig.suptitle('RAM Padé-error grid optimizer (Lytaev) — Pekeris 100 Hz, '
+             'src 25 m, 10 km', y=1.02)
+fig.tight_layout()
+fig.savefig(OUT / 'example_22_ram_lytaev_grid.png', dpi=120, bbox_inches='tight')

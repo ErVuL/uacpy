@@ -1,114 +1,291 @@
-"""Small shared geographic helpers for the data layer."""
+"""Grid and transect helpers of the data layer.
 
-from typing import Tuple
+The coordinate, great-circle and date helpers every layer shares are in
+:mod:`uacpy.core.geo`.
+"""
+
+from dataclasses import dataclass
+from typing import Optional, Tuple
 
 import numpy as np
 
-from uacpy.core.constants import EARTH_RADIUS_M
-from uacpy.core.exceptions import ConfigurationError
+from uacpy.core._export import ExportRecord
+from uacpy.core._provenance import coerce_data_sources
+from uacpy.data.sources import DataProvenance
+from uacpy.core.provenance import _point_in_words
+
+from uacpy.core.exceptions import (
+    ConfigurationError, DataFetchError,
+)
+from uacpy.core.geo import (EARTH_RADIUS, as_coordinate, central_angle,
+                            geodesic_waypoints, great_circle_km,
+                            normalize_lon)
+from uacpy.data._provenance_notice import provenance_notice
 
 __all__ = [
-    'Coordinate', 'as_coordinate', 'normalize_lon', 'lon_linspace',
-    'EARTH_RADIUS_KM', 'central_angle', 'great_circle_km', 'geodesic_waypoints',
-    'nearest_indices', 'ring_offsets', 'run_representative_indices',
+    'lon_linspace', 'nearest_indices', 'ring_offsets', 'run_representative_indices',
     'run_boundary_indices',
     'DEFAULT_MAX_TRANSECT_POINTS', 'checked_max_points',
-    'depth_to_pressure_dbar', 'pressure_dbar_to_depth',
+    'checked_n_points', 'auto_budget', 'default_n_points',
+    'checked_explicit_n_points', 'DEFAULT_ALONG_TRACK_POINTS',
+    'along_track_waypoints', 'point_along_track',
+    'require_source', 'require_month',
+    'checked_max_days', 'cut_at_first_invalid', 'mid_depth',
+    'value_at_depth',
+    'depth_from_elevation',
+    'checked_max_distance', 'cell_half_diagonal_km', 'checked_offset',
 ]
 
-#: Default ceiling on the number of points sampled along a transect *before*
-#: the ``'auto'`` reduction step — i.e. the fetch budget. The reduced grid is
-#: never larger than this (and usually much smaller after collapsing
-#: duplicates). At OpenTopoData's ≤100 locations/request this is ≤10 requests
-#: for a full-native bathy transect. Override via ``max_points=`` on the
-#: fetchers / fetch_environment.
+#: The waypoint budget of an ``n_points='auto'`` transect when ``max_points``
+#: is unset: the points probed *before* the ``'auto'`` reduction step, i.e.
+#: the fetch budget. The reduced grid is never larger than this (and usually
+#: much smaller after collapsing duplicates). At OpenTopoData's ≤100
+#: locations/request this is ≤10 requests for a full-native bathy transect.
+#: uacpy guidance. An explicit ``n_points`` is not bounded by it.
 DEFAULT_MAX_TRANSECT_POINTS = 1000
 
-Coordinate = Tuple[float, float]
+
+def require_source(source, allowed, what: str, remediation: str) -> None:
+    """Refuse a ``source`` keyword outside ``allowed`` (a tuple of ids) with
+    a typed error; ``what`` names the keyword in the message."""
+    if source not in allowed:
+        raise ConfigurationError(
+            f"{what} must be one of {allowed}; got {source!r}.",
+            remediation=remediation,
+        )
 
 
-def checked_max_points(max_points, caller: str) -> int:
-    """Validate a transect fetch budget: an integer of at least 2.
+def depth_from_elevation(elev, lat, lon, *, dataset: str) -> float:
+    """Water depth (m, positive down) from a ``dataset`` elevation (m,
+    positive up) at ``(lat, lon)``; a non-negative elevation is land."""
+    if elev >= 0.0:
+        raise DataFetchError(
+            f"{dataset} reports land (elevation {elev:.0f} m) at "
+            f"({lat:.4f}, {lon:.4f}); no water column.",
+            remediation="Pick a location offshore, or supply a depth directly.",
+        )
+    return -elev
 
-    ``n_points`` is guarded at >= 2 wherever it is accepted, but the cap it is
-    reduced against was not, and ``'auto'`` resolves straight to the cap:
-    ``max_points=1`` produced a one-waypoint "transect" with
-    ``ranges_m=[0.0]``, ``max_points=0`` an empty one, and a negative value an
+
+def checked_max_points(max_points, who: str) -> Optional[int]:
+    """Validate a transect fetch budget: ``None`` (unset, returned as is) or
+    an integer of at least 2.
+
+    ``n_points`` is guarded at >= 2 wherever it is accepted, and the budget
+    needs the same guard because ``'auto'`` resolves straight to it: without
+    it ``max_points=1`` would give a one-waypoint "transect" with
+    ``ranges=[0.0]``, ``max_points=0`` an empty one, and a negative value an
     untyped ``ValueError`` out of ``np.linspace``. Two points are the fewest
-    that define a path.
+    that define a path. A fraction (``2.7``) is refused, not truncated, as
+    :func:`checked_n_points` refuses it.
     """
+    if max_points is None:
+        return None
     try:
         value = int(max_points)
     except (TypeError, ValueError):
+        value = None
+    if value is None or value != max_points:
         raise ConfigurationError(
-            f"{caller}: max_points must be an integer >= 2, got "
+            f"{who}: max_points must be an integer >= 2, got "
             f"{max_points!r}.",
             remediation="Pass max_points>=2, the transect fetch budget.",
-        ) from None
+        )
     if value < 2:
         raise ConfigurationError(
-            f"{caller}: max_points must be >= 2, got {max_points}.",
+            f"{who}: max_points must be >= 2, got {max_points}.",
             remediation="Pass max_points>=2; fewer than two waypoints is not "
                         "a transect.",
         )
     return value
 
-#: How close to antipodal (radians of central angle short of π) a pair of
-#: endpoints may be before :func:`geodesic_waypoints` refuses them. The slerp
-#: divides by ``sin(ang)``, and the haversine central angle saturates at
-#: exactly π once the endpoints are within ~0.1 m of antipodal, so past this
-#: point the waypoints stop lying on the path ``ranges_m`` reports. Measured
-#: disagreement between a waypoint's great-circle distance from ``start`` and
-#: its reported range: 0.13 m at π − ang = 1e-5, 142 m at 1e-6, 37 km at 1e-7
-#: and 1083 km at exactly π. 1e-6 rad is ~6 m of antipodal offset, so no real
-#: transect is refused.
-_ANTIPODAL_TOL_RAD = 1e-6
 
-#: Spherical-Earth radius in km, derived from the single source of truth in
-#: ``core.constants`` so every haversine in the data layer shares one value.
-EARTH_RADIUS_KM = EARTH_RADIUS_M / 1000.0
+def cut_at_first_invalid(valid, *columns):
+    """``columns`` cut at the first ``False`` of ``valid``: the seafloor of a
+    column read top down, whose levels below the bottom come back masked or
+    filled (an empty cut is a land cell)."""
+    valid = np.asarray(valid, dtype=bool)
+    cut = valid.size if valid.all() else int(np.argmax(~valid))
+    return tuple(column[:cut] for column in columns)
 
 
-def as_coordinate(point) -> Coordinate:
-    """Validate and unpack a ``(lat, lon)`` coordinate pair as floats.
+def mid_depth(depths) -> float:
+    """Halfway between a column's shallowest and deepest level (m): the depth
+    the data layer reads its one pH and its one water density at."""
+    depths = np.asarray(depths, dtype=float)
+    return 0.5 * (float(depths.min()) + float(depths.max()))
 
-    The data layer takes a single ``point`` tuple everywhere, so this is the
-    shared guard against the easy mistakes of passing two bare scalars / a
-    single number, a non-finite (``NaN`` / ``inf``) coordinate, or a latitude
-    outside ``[-90, 90]`` — each turns into a typed, actionable
-    :class:`ConfigurationError` here rather than a cryptic unpack ``TypeError``
-    or a downstream ``"cannot convert float NaN to integer"`` deeper in a
-    fetcher's grid-index maths.
+
+def value_at_depth(depths, values, depth=None) -> float:
+    """``values`` at the level nearest ``depth`` (m), or at the column's
+    :func:`mid_depth` when ``None``."""
+    depths = np.asarray(depths, dtype=float)
+    ref = mid_depth(depths) if depth is None else float(depth)
+    return float(np.asarray(values)[int(np.argmin(np.abs(depths - ref)))])
+
+
+def checked_max_days(max_days, who: str) -> int:
+    """Validate a time tolerance: a whole number of days ``>= 0``, given as
+    an int or a whole-valued float (``15.0``), returned as an ``int``; a
+    fraction, a negative, a bool or a non-number raises
+    ``ConfigurationError`` naming ``who``. Every time-specific source (Argo,
+    Copernicus) and every fetcher that forwards ``max_days`` validates it
+    here, so one value means one thing in every source of a chain."""
+    whole = (not isinstance(max_days, bool)
+             and isinstance(max_days, (int, float, np.integer, np.floating))
+             and bool(np.isfinite(max_days)) and float(max_days).is_integer()
+             and max_days >= 0)
+    if not whole:
+        raise ConfigurationError(
+            f"{who}: max_days must be a whole number of days >= 0; got "
+            f"{max_days!r}.",
+            remediation="Pass e.g. max_days=15 (0 = the requested day only).")
+    return int(max_days)
+
+
+def checked_n_points(n_points, label: str, *, allow_auto: bool = False,
+                     name: str = 'n_points'):
+    """Validate a transect sample count: an integer of at least 2.
+
+    Every transect fetcher validates its count here, so one input means one
+    thing everywhere. Two waypoints are the fewest that define a path, and a
+    fractional or non-numeric count is a caller mistake rather than something
+    to round: ``n_points=1``, ``2.7`` and ``'x'`` all raise
+    ``ConfigurationError``.
+
+    Parameters
+    ----------
+    n_points : int or str
+        The caller's value, unvalidated.
+    label : str
+        Caller name for the message, e.g. ``'fetch_wind_transect'``.
+    allow_auto : bool, optional
+        Accept the string ``'auto'`` and return it unchanged, for the fetchers
+        that resolve a native sample count themselves. Default ``False``.
+    name : str, optional
+        The argument's name in the message (``'n_lat'`` for a grid axis).
+        Default ``'n_points'``.
+
+    Returns
+    -------
+    int or str
+        The count as an ``int``, or ``'auto'`` when ``allow_auto`` admitted it.
+
+    Raises
+    ------
+    ConfigurationError
+        ``n_points`` is below 2, not a whole number, or not a number at all.
     """
+    if allow_auto and isinstance(n_points, str) and n_points == 'auto':
+        return 'auto'
+    forms = ("an integer >= 2, or 'auto'" if allow_auto else "an integer >= 2")
+    remediation = (f"Pass {name} as an int (e.g. {name}=50)"
+                   + (f" or {name}='auto'." if allow_auto else "."))
+    msg = (f"{label}: {name}={n_points!r} is not a sample count. "
+           f"Valid forms: {forms}.")
     try:
-        lat, lon = point
-        lat, lon = float(lat), float(lon)
-    except (TypeError, ValueError):
+        value = int(n_points)
+    except (TypeError, ValueError) as exc:
+        raise ConfigurationError(msg, remediation=remediation) from exc
+    if value != n_points:            # a fraction (2.7) is refused, not truncated
+        raise ConfigurationError(msg, remediation=remediation)
+    if value < 2:
         raise ConfigurationError(
-            f"expected a (lat, lon) coordinate pair; got {point!r}.",
-            remediation="Pass a 2-tuple of degrees, e.g. (43.2, 7.5).",
-        ) from None
-    if not (np.isfinite(lat) and np.isfinite(lon)):
-        raise ConfigurationError(
-            f"coordinate must be finite; got (lat={lat}, lon={lon}).",
-            remediation="Pass finite degrees, e.g. (43.2, 7.5).",
+            f"{label}: {name} must be >= 2, got {n_points}.",
+            remediation=f"Pass {name}>=2"
+                        + (" or 'auto'; " if allow_auto else "; ")
+                        + "fewer than two samples span nothing.",
         )
-    if not -90.0 <= lat <= 90.0:
-        raise ConfigurationError(
-            f"latitude must be in [-90, 90] degrees; got {lat}.",
-            remediation="Pass a latitude within [-90, 90] (longitude wraps).",
-        )
-    return lat, lon
+    return value
 
 
-def normalize_lon(lon: float) -> float:
-    """Wrap a longitude (degrees) into ``[-180, 180)``.
+def auto_budget(max_points: Optional[int]) -> int:
+    """The waypoint budget of an ``n_points='auto'`` transect: the caller's
+    validated ``max_points``, or :data:`DEFAULT_MAX_TRANSECT_POINTS` when it
+    is unset."""
+    return DEFAULT_MAX_TRANSECT_POINTS if max_points is None else max_points
 
-    Callers may pass longitude in either ``[-180, 180]`` or ``[0, 360]``;
-    every source normalizes through here so the same physical point yields the
-    same result regardless of convention (and dateline values stay in range).
+
+def default_n_points(default: int, max_points: Optional[int]) -> int:
+    """The count of a transect whose ``n_points`` is unset (``None``): the
+    fetcher's ``default`` (uacpy guidance), within the caller's
+    ``max_points`` when one is set."""
+    return default if max_points is None else min(default, max_points)
+
+
+def checked_explicit_n_points(n_points: int, max_points: Optional[int],
+                              label: str, *, name: str = 'n_points') -> int:
+    """An explicit transect count, used as given; refused when the caller
+    also set a smaller ``max_points``.
+
+    The two settings then contradict each other, and neither is changed to
+    fit the other. An unset ``max_points`` (``None``) bounds no explicit
+    count; the transect fetchers resolve ``'auto'`` against
+    :func:`auto_budget` and an unset count with :func:`default_n_points`,
+    and never come here for either. ``name`` is the count's argument name in
+    the message (``'ssp_n_points'`` …).
     """
-    return ((float(lon) + 180.0) % 360.0) - 180.0
+    if max_points is None or n_points <= max_points:
+        return n_points
+    raise ConfigurationError(
+        f"{label}: {name}={n_points} exceeds max_points={max_points}; the "
+        f"two settings contradict each other.",
+        remediation=f"Drop max_points= (an explicit {name} is used as "
+                    f"given), or pass {name} <= max_points.")
+
+
+#: Waypoints of a scalar transect (:class:`AlongTrack`) whose ``n_points``
+#: is unset. uacpy guidance.
+DEFAULT_ALONG_TRACK_POINTS = 6
+
+
+def along_track_waypoints(start, end, n_points, max_points, *, who, cell_of):
+    """``(lats, lons, ranges)`` a scalar transect samples.
+
+    An integer ``n_points`` gives that many evenly spaced waypoints (refused
+    above an explicit ``max_points``); ``None`` gives
+    :data:`DEFAULT_ALONG_TRACK_POINTS` within ``max_points``; ``'auto'``
+    probes :func:`auto_budget` waypoints and keeps one per run of consecutive
+    waypoints in one grid cell, endpoints anchored
+    (:func:`run_representative_indices`) — the reduction
+    :func:`uacpy.data.ssp_transect_sampling` applies to the WOA23 grid.
+    ``cell_of(lat, lon)`` is the grid cell a waypoint reads (any
+    ``==``-comparable identity, computed without reading a value); ``who``
+    names the caller in the refusals.
+    """
+    max_points = checked_max_points(max_points, who)
+    if n_points is None:
+        return geodesic_waypoints(
+            start, end, default_n_points(DEFAULT_ALONG_TRACK_POINTS,
+                                         max_points))
+    n_points = checked_n_points(n_points, who, allow_auto=True)
+    if n_points != 'auto':
+        return geodesic_waypoints(
+            start, end, checked_explicit_n_points(n_points, max_points, who))
+    lats, lons, ranges = geodesic_waypoints(start, end,
+                                            auto_budget(max_points))
+    keep = np.asarray(run_representative_indices(
+        [cell_of(la, lo) for la, lo in zip(lats, lons)]), dtype=int)
+    return lats[keep], lons[keep], ranges[keep]
+
+
+def point_along_track(start, end, range: float) -> Tuple[float, float]:
+    """The ``(lat, lon)`` ``range`` metres from ``start`` on the great
+    circle to ``end``: the spherical interpolation
+    :func:`~uacpy.core.geo.geodesic_waypoints` samples, at one range (so a
+    range a transect reports maps back to its waypoint)."""
+    lat1, lon1 = np.radians(as_coordinate(start))
+    lat2, lon2 = np.radians(as_coordinate(end))
+    ang = central_angle(start, end)
+    if ang == 0.0:
+        return as_coordinate(start)
+    a = np.sin(ang - range / EARTH_RADIUS) / np.sin(ang)
+    b = np.sin(range / EARTH_RADIUS) / np.sin(ang)
+    x = a * np.cos(lat1) * np.cos(lon1) + b * np.cos(lat2) * np.cos(lon2)
+    y = a * np.cos(lat1) * np.sin(lon1) + b * np.cos(lat2) * np.sin(lon2)
+    z = a * np.sin(lat1) + b * np.sin(lat2)
+    return (float(np.degrees(np.arctan2(z, np.hypot(x, y)))),
+            float(np.degrees(np.arctan2(y, x))))
 
 
 def lon_linspace(lon0: float, lon1: float, n: int) -> np.ndarray:
@@ -125,80 +302,68 @@ def lon_linspace(lon0: float, lon1: float, n: int) -> np.ndarray:
         lon1 += 360.0
     raw = np.linspace(lon0, lon1, int(n))
     wrapped = ((raw + 180.0) % 360.0) - 180.0
-    # Keep a node that lies exactly on +180 as +180: wrapping it to -180 made
-    # a full-globe axis non-monotonic with a duplicated first column. Exact
+    # Keep a node that lies exactly on +180 as +180: wrapping it to -180 would
+    # make a full-globe axis non-monotonic with a duplicated first column. Exact
     # equality is the right test — only an exact +180 wraps to exactly -180,
     # while other multiples of 360 offset from it (-180, 540) stay -180.
     wrapped[raw == 180.0] = 180.0
     return wrapped
 
 
-def central_angle(start: Coordinate, end: Coordinate) -> float:
-    """Great-circle central angle (radians) between two ``(lat, lon)`` points
-    (haversine; numerically stable for small separations)."""
-    lat1, lon1 = np.radians(as_coordinate(start))
-    lat2, lon2 = np.radians(as_coordinate(end))
-    dlat, dlon = lat2 - lat1, lon2 - lon1
-    a = np.sin(dlat / 2) ** 2 + np.cos(lat1) * np.cos(lat2) * np.sin(dlon / 2) ** 2
-    return float(2 * np.arcsin(np.sqrt(a)))
-
-
-def great_circle_km(lat0, lon0, lat, lon):
-    """Haversine great-circle distance (km) from ``(lat0, lon0)`` to ``(lat,
-    lon)``. Vectorized over the second point; uses :data:`EARTH_RADIUS_KM`."""
-    la0, lo0, la, lo = map(np.radians, (lat0, lon0, lat, lon))
-    d = (np.sin((la - la0) / 2) ** 2
-         + np.cos(la0) * np.cos(la) * np.sin((lo - lo0) / 2) ** 2)
-    return 2.0 * EARTH_RADIUS_KM * np.arcsin(np.sqrt(d))
-
-
-def geodesic_waypoints(
-    start: Coordinate, end: Coordinate, n_points: int,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Evenly spaced great-circle waypoints between two ``(lat, lon)``.
-
-    Returns ``(lats_deg, lons_deg, ranges_m)`` where ``ranges_m`` is the
-    cumulative spherical surface distance from ``start`` (0 at the first
-    point, total length at the last). Spherical-Earth slerp — accurate to a
-    few parts in 10³ versus the WGS84 ellipsoid, ample for sampling a grid
-    of ~450 m resolution.
-
-    Coincident endpoints, and endpoints antipodal to within
-    :data:`_ANTIPODAL_TOL_RAD` (where infinitely many great circles join them
-    and the slerp's ``1/sin(ang)`` returns waypoints that do not lie on the
-    reported ranges), raise :class:`ConfigurationError`.
-    """
-    lat1, lon1 = np.radians(as_coordinate(start))
-    lat2, lon2 = np.radians(as_coordinate(end))
-
-    ang = central_angle(start, end)               # shared geodesic (haversine)
-    if ang == 0.0:
+def require_month(month, who: str) -> int:
+    """``month`` as an int in 1-12, or ``ConfigurationError``: a bool, a
+    fraction (``6.7``) or a non-number is refused rather than truncated to a
+    month the caller never asked for."""
+    if isinstance(month, (bool, np.bool_)):
+        raise ConfigurationError(f"{who}: month={month!r} is a bool, not a month (1-12).")
+    try:
+        value = float(month)
+    except (TypeError, ValueError):
         raise ConfigurationError(
-            "geodesic_waypoints: start and end coordinates coincide.",
-            remediation="Use a single-point fetch, or pass distinct endpoints.",
-        )
-    if np.pi - ang < _ANTIPODAL_TOL_RAD:
+            f"{who}: month={month!r} is not a number; pass an integer 1-12.") from None
+    if not value.is_integer() or not 1 <= value <= 12:
         raise ConfigurationError(
-            f"geodesic_waypoints: the endpoints are antipodal to within "
-            f"{(np.pi - ang) * EARTH_RADIUS_M:.1f} m, so no single great "
-            f"circle joins them.",
-            remediation="Split the path into two transects through an "
-                        "intermediate waypoint, or move an endpoint away from "
-                        "the other's antipode.",
-        )
+            f"{who}: month={month!r} is not an integer month 1-12; a fraction "
+            f"would be truncated to a month you did not ask for.")
+    return int(value)
 
-    f = np.linspace(0.0, 1.0, n_points)
-    sin_ang = np.sin(ang)
-    A = np.sin((1 - f) * ang) / sin_ang
-    B = np.sin(f * ang) / sin_ang
-    x = A * np.cos(lat1) * np.cos(lon1) + B * np.cos(lat2) * np.cos(lon2)
-    y = A * np.cos(lat1) * np.sin(lon1) + B * np.cos(lat2) * np.sin(lon2)
-    z = A * np.sin(lat1) + B * np.sin(lat2)
-    lats = np.degrees(np.arctan2(z, np.hypot(x, y)))
-    lons = np.degrees(np.arctan2(y, x))
 
-    ranges_m = f * ang * EARTH_RADIUS_M
-    return lats, lons, ranges_m
+def plain_lon_box(lon_range, who):
+    """``(lo0, lo1)``, the ``lon_range`` box of a live grid service that takes
+    plain min < max boxes, longitudes in [-180, 180).
+
+    An end west of the start means an eastward crossing of the antimeridian
+    on the GEBCO / local path; sorted for such a service it would sweep the
+    long way around, so it is refused, naming ``who``."""
+    if normalize_lon(lon_range[1]) < normalize_lon(lon_range[0]):
+        raise ConfigurationError(
+            f"{who}: lon_range {lon_range} crosses the antimeridian "
+            f"(end < start means an eastward crossing on the GEBCO/local "
+            f"path), but this service takes plain min<max boxes — the "
+            f"sorted request would silently sweep the long way around.",
+            remediation="Use bathymetry source 'local'/'gebco', or split "
+                        "the request at 180 deg.")
+    return tuple(sorted((normalize_lon(lon_range[0]),
+                         normalize_lon(lon_range[1]))))
+
+
+def depth_mesh(glat, glon, elevation, lats, lons) -> np.ndarray:
+    """Water depth (m, positive down) on the ``lats`` × ``lons`` mesh, each
+    node the nearest node of the served ``(glat, glon)`` elevation grid; land
+    (elevation ≥ 0) and no-data nodes are NaN."""
+    block = np.asarray(elevation, dtype=float)[
+        np.ix_(nearest_indices(glat, lats), nearest_indices(glon, lons))]
+    return np.where(block < 0.0, -block, np.nan)
+
+
+def periodic_lon_index(lon, lon0, dlon, n) -> int:
+    """Index of the node nearest ``lon`` on a full-360° longitude axis of
+    ``n`` nodes from ``lon0`` in steps of ``dlon``, whatever its convention
+    ([-180, 180), [0, 360) or an offset origin): the query is wrapped into the
+    axis' own period, and the half step west of the origin belongs to node 0,
+    not the last."""
+    lon = lon0 + ((float(lon) - lon0) % 360.0)
+    return int(round((lon - lon0) / dlon)) % n
 
 
 def nearest_indices(axis, queries) -> np.ndarray:
@@ -306,44 +471,146 @@ def run_boundary_indices(keys) -> 'list[int]':
     return out
 
 
-def depth_to_pressure_dbar(depth_m, latitude_deg) -> np.ndarray:
-    """Depth (m) → pressure (dbar), Leroy & Parthiot (1998) standard ocean.
+@dataclass(frozen=True, eq=False)
+class AlongTrack(ExportRecord):
+    """One quantity sampled at the waypoints of a ``start`` → ``end``
+    transect, as the scalar transect fetchers return it, with one source
+    record per waypoint.
 
-    JASA 103(3), 1346-1352, eqs. (8)-(11) — ``h(Z,phi) = h(Z,45)·k(Z,phi)``
-    with ``Z`` in metres and ``h`` in MPa, hence the ×100 to dbar. The authors
-    give the fit as accurate to ±500 Pa over the whole depth/latitude range.
-
-    This is the standard ocean: the per-region geopotential corrective term
-    ``delta_h_i`` of their eq. (12) / Table II is not applied, so a basin with
-    a strongly non-standard T/S profile (Mediterranean, Baltic, Black Sea)
-    carries that residual. ``soundspeed_*`` expect dbar.
+    Attributes
+    ----------
+    ranges : ndarray
+        The waypoints' great-circle distance from ``start`` (m).
+    lats, lons : ndarray
+        The waypoints (decimal degrees).
+    data : ndarray
+        The quantity at each waypoint; ``NaN`` where the source has none.
+    unit : str
+        The unit of ``data``.
+    quantity : str
+        What ``data`` is (``'sediment_thickness'``, ``'seabed_density'``,
+        ``'sea_ice_concentration'``, ``'wind_speed'``).
+    provenance : tuple of DataProvenance
+        One record per waypoint, in waypoint order: the source, the node or
+        cell each value was read from (``offset_km`` its distance from the
+        waypoint) and the date of the data, as the SSP and bottom transects
+        record their columns. The transect fetchers always set it; ``()``
+        (default) is user-supplied data, which draws no credit.
     """
-    z = np.asarray(depth_m, dtype=float)
-    phi = np.radians(latitude_deg)
-    g_phi = 9.7803 * (1 + 5.3e-3 * np.sin(phi) ** 2)
-    h45 = (1.00818e-2 * z + 2.465e-8 * z ** 2
-           - 1.25e-13 * z ** 3 + 2.8e-19 * z ** 4)          # MPa
-    k = (g_phi - 2e-5 * z) / (9.80612 - 2e-5 * z)
-    return h45 * k * 100.0                                   # MPa → dbar
+
+    ranges: np.ndarray
+    lats: np.ndarray
+    lons: np.ndarray
+    data: np.ndarray
+    unit: str
+    quantity: str
+    provenance: Tuple[DataProvenance, ...] = ()
+
+    _ARRAY_FIELDS = ('ranges', 'lats', 'lons', 'data')
+    _TABLE_FIELDS = ('ranges', 'lats', 'lons', 'data')
+    _XARRAY_FIELDS = {'data': 'data', 'range': 'ranges', 'lat': 'lats',
+                      'lon': 'lons'}
+
+    def __post_init__(self):
+        if isinstance(self.provenance, DataProvenance):
+            raise ConfigurationError(
+                "AlongTrack: provenance is a tuple of per-waypoint records, "
+                "not one record.",
+                remediation="Pass one DataProvenance per waypoint, e.g. "
+                            "provenance=(record,) * len(ranges), or () for "
+                            "data of your own.")
+        records = coerce_data_sources(self.provenance, 'AlongTrack')
+        n = np.size(self.ranges)
+        if len(records) not in (0, n):
+            raise ConfigurationError(
+                f"AlongTrack: {len(records)} provenance records for {n} "
+                f"waypoints; there is one record per waypoint.",
+                remediation="Pass one DataProvenance per waypoint, or () "
+                            "for data of your own.")
+        object.__setattr__(self, 'provenance', records)
+        super().__post_init__()
+
+    def _payload(self):
+        return {'data': (self.data, ('range',), self.unit)}
+
+    def _coords(self):
+        return {'range': (self.ranges, 'm'),
+                'lat': (self.lats, 'degrees_north', 'range'),
+                'lon': (self.lons, 'degrees_east', 'range')}
 
 
-def pressure_dbar_to_depth(pres_dbar, lat) -> np.ndarray:
-    """Pressure (dbar) → depth (m): Newton inversion of
-    :func:`depth_to_pressure_dbar`.
+# ── The data offset rule ─────────────────────────────────────────────────────
+# Every point fetch records the requested point and the point its data stands
+# for (the centre of the grid cell read, or the sample's own position), so
+# ``DataProvenance.offset_km`` is always known. One decider then applies the
+# same rule to every source: a warning past the source's own threshold, a
+# refusal past the caller's ``max_distance_km``.
 
-    Pressure-indexed sources (Argo reports pressure) need depth for a
-    ``SoundSpeedProfile``, and only the depth → pressure direction has a
-    closed form. The derivative is taken as a central difference on
-    :func:`depth_to_pressure_dbar` rather than analytically, so the Leroy &
-    Parthiot coefficients live in exactly one place; a 1 m step is safe
-    because ``h(z)`` is a smooth quartic whose curvature over a metre is
-    negligible against its ~1 dbar/m slope.
-    """
-    p = np.asarray(pres_dbar, dtype=float)
-    z = p * 0.9905                                   # ~1 m per dbar initial guess
-    for _ in range(5):
-        f = depth_to_pressure_dbar(z, lat) - p
-        df = (depth_to_pressure_dbar(z + 1.0, lat)
-              - depth_to_pressure_dbar(z - 1.0, lat)) / 2.0
-        z = z - f / df
-    return z
+def checked_max_distance(max_distance_km, who: str) -> Optional[float]:
+    """``max_distance_km`` validated: ``None`` (no limit beyond the warning)
+    or a positive finite distance in km."""
+    if max_distance_km is None:
+        return None
+    if (isinstance(max_distance_km, bool)
+            or not isinstance(max_distance_km, (int, float, np.integer, np.floating))
+            or not np.isfinite(max_distance_km) or max_distance_km <= 0):
+        raise ConfigurationError(
+            f"{who}: max_distance_km must be None or a positive number of km; "
+            f"got {max_distance_km!r}.",
+            remediation="Pass e.g. max_distance_km=25, or None for no limit.")
+    return float(max_distance_km)
+
+
+def cell_half_diagonal_km(centre_lat: float, dlat_deg: float,
+                          dlon_deg: float) -> float:
+    """The farthest (km) a point inside the ``dlat_deg`` x ``dlon_deg`` grid
+    cell centred at latitude ``centre_lat`` can sit from that centre: the
+    great-circle distance to the cell's farthest corner (its equatorward
+    ones), measured as the offset is. An offset beyond it means the data did
+    not come from the cell holding the point."""
+    lat = float(centre_lat)
+    half = 0.5 * float(dlat_deg)
+    corners_lat = np.array([lat - half, lat - half, lat + half, lat + half])
+    corners_lon = 0.5 * float(dlon_deg) * np.array([-1.0, 1.0, -1.0, 1.0])
+    # The relative margin absorbs the rounding between this distance and the
+    # offset, which reach one corner by different arithmetic.
+    return float(np.max(great_circle_km(lat, 0.0, corners_lat,
+                                        corners_lon))) * (1.0 + 1e-9)
+
+
+def checked_offset(prov: DataProvenance, *, who: str, warn_km: float,
+                   max_distance_km: Optional[float] = None) -> DataProvenance:
+    """``prov`` once the offset rule has passed it.
+
+    Refuses (``DataFetchError``) when the data stand more than
+    ``max_distance_km`` from the requested point. Otherwise warns
+    (``ProvenanceWarning``) when the data are not the point's own: for a
+    record that knows (``prov.from_neighbour_cell`` not ``None``) exactly
+    when the cell read is a neighbour, else when they stand more than
+    ``warn_km`` away — the source's own threshold, a cell's half diagonal
+    for a gridded source, a documented distance for sparse samples. The
+    messages name the point in words (:meth:`DataProvenance.describe_point`).
+    A record with no offset (either point unknown) passes as it is."""
+    offset = prov.offset_km
+    if offset is None:
+        return prov
+    where = (f"{prov.source.name}: the data come from "
+             f"{'the ' if prov.point_kind else ''}"
+             f"{prov.describe_point()}, {offset:.1f} km from the requested "
+             f"point ({_point_in_words(*prov.requested_point)})")
+    if max_distance_km is not None and offset > max_distance_km:
+        raise DataFetchError(
+            f"{who}: {where}, past max_distance_km={max_distance_km:g}.",
+            remediation=("Widen max_distance_km, move the point, or choose "
+                         "another source."))
+    if prov.from_neighbour_cell is not None:
+        why = ("the requested point's own cell holds no data"
+               if prov.from_neighbour_cell else None)
+    else:
+        why = (f"beyond the {warn_km:.1f} km this source's data stand for"
+               if offset > warn_km else None)
+    if why is not None:
+        provenance_notice(
+            f"{who}: {where}: {why}. Pass max_distance_km= to refuse data "
+            f"that far.")
+    return prov

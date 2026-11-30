@@ -4,18 +4,18 @@ import numpy as np
 import pytest
 
 from uacpy.core.environment import BoundaryProperties, Bottom
-from uacpy.data import pelagic
-from uacpy.data.sediment import bottom_from_grain_size
+from uacpy.data import fetch_bottom_transect, pelagic
+from uacpy.data.sediment import transect_fetcher
 
 
-@pytest.mark.parametrize('depth_m, lat, litho', [
+@pytest.mark.parametrize('depth, lat, litho', [
     (5500.0, 0.0, 'pelagic clay'),      # abyssal below the CCD, low latitude
     (3000.0, 10.0, 'calcareous ooze'),  # above the CCD, low–mid latitude
     (2000.0, 65.0, 'diatom ooze'),      # high-latitude siliceous belt
     (6000.0, -60.0, 'diatom ooze'),     # Southern Ocean wins over depth
 ])
-def test_lithology_zones(depth_m, lat, litho):
-    assert pelagic.pelagic_lithology(depth_m, lat) == litho
+def test_lithology_zones(depth, lat, litho):
+    assert pelagic.pelagic_lithology(depth, lat) == litho
 
 
 def test_grain_size_matches_lithology():
@@ -54,7 +54,8 @@ def test_fetch_bottom_with_explicit_depth():
 
 
 def test_fetch_bottom_fetches_depth(monkeypatch):
-    monkeypatch.setattr(pelagic, '_water_depth', lambda *a, **k: 3000.0)
+    monkeypatch.setattr(pelagic, '_water_depth',
+                        lambda *a, **k: (3000.0, 'api'))
     bp = pelagic.fetch_bottom_pelagic((10.0, 20.0))
     assert bp.grain_size_phi == 7.5                            # calcareous (above CCD)
 
@@ -71,15 +72,49 @@ def test_transect_classifies_each_waypoint_from_its_own_cell():
     assert [pelagic.pelagic_lithology(depth(la, -30.0), la, -30.0)
             for la in (-60.0, -30.0, 0.0)] == \
         ['diatom ooze', 'calcareous ooze', 'pelagic clay']
-    rdb = pelagic.fetch_bottom_pelagic_transect((-60.0, -30.0), (0.0, -30.0),
-                                                n_points=3, depth=depth)
+    rdb = fetch_bottom_transect((-60.0, -30.0), (0.0, -30.0),
+                                source='pelagic', n_points=3, depth=depth)
     assert isinstance(rdb, Bottom)
     assert rdb.ranges.shape == (3,) and rdb.ranges[0] == 0.0
     assert np.all(np.diff(rdb.ranges) > 0)
-    # Each column carries its own waypoint's lithology → ϕ → Hamilton c_p:
-    # ϕ 9.0 → 1494.90 m/s at the ends, ϕ 7.5 → 1513.71 m/s in the middle.
-    expected = [bottom_from_grain_size(phi).sound_speed
+    # Each column carries its own waypoint's lithology → ϕ → Hamilton c_p. The
+    # expectation is computed from that same conversion, so what it pins is the
+    # routing rather than a remembered speed.
+    expected = [BoundaryProperties.from_grain_size(phi).sound_speed
                 for phi in (9.0, 7.5, 9.0)]
     assert rdb.halfspace_sound_speed.tolist() == pytest.approx(expected)
-    assert rdb.halfspace_sound_speed[0] == pytest.approx(1494.90, abs=0.01)
-    assert rdb.halfspace_sound_speed[1] == pytest.approx(1513.71, abs=0.01)
+    # The two ϕ 9.0 ends agree and the ϕ 7.5 middle stands apart from them,
+    # which is what separates a per-waypoint lookup from one lithology applied
+    # to the whole transect. A derived expectation alone would also be met by a
+    # conversion that returned the same speed for every grain size.
+    assert rdb.halfspace_sound_speed[0] == rdb.halfspace_sound_speed[2]
+    assert rdb.halfspace_sound_speed[1] != rdb.halfspace_sound_speed[0]
+
+
+def test_the_settings_a_pelagic_seabed_reads_give_no_notice():
+    """The pelagic rule is depth-driven and converts a grain size, so a
+    depth and a model given to it are used, point and transect alike."""
+    import warnings
+    from uacpy.data import fetch_bottom
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        fetch_bottom((0.0, -30.0), source='pelagic', depth=5000.0,
+                     model='hamilton', hamilton_fit='abyssal-plain')
+        fetch_bottom_transect((-60.0, -30.0), (0.0, -30.0), source='pelagic',
+                              n_points=3, depth=lambda la, lo: 4000.0,
+                              model='apl-uw')
+    assert not [w for w in caught if 'was not used' in str(w.message)]
+
+
+def test_the_depth_fetch_carries_a_finite_default_timeout(monkeypatch):
+    seen = []
+
+    def _depth(point, timeout, verbose, cache_only):
+        seen.append(timeout)
+        return 3000.0, 'api'
+
+    monkeypatch.setattr(pelagic, '_water_depth', _depth)
+    pelagic.fetch_bottom_pelagic((10.0, 20.0))
+    transect_fetcher(pelagic.fetch_bottom_pelagic, 'pelagic model')(
+        (10.0, 20.0), (11.0, 20.0), n_points=2)
+    assert seen and all(t == 30.0 for t in seen)

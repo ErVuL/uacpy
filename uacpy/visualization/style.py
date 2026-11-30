@@ -2,7 +2,6 @@
 the sediment palette. Importing this module does not touch ``rcParams``."""
 
 
-# Professional color schemes
 # Heatmap colormap for a Field's dB view, keyed by ``Field.kind``. A rendering
 # choice only — what each quantity *is*, and how it is labelled, lives in
 # uacpy/core/results/quantities.py, which must not depend on this module.
@@ -11,13 +10,117 @@ DB_VIEW_COLORMAPS = {
     # so LOW TL (loud, near) is red and HIGH TL (quiet, far) is blue —
     # measured, jet_r(0.0) = (0.5, 0, 0) and jet_r(1.0) = (0, 0, 0.5).
     'pressure': 'jet_r',
-                               # Matches Acoustic Toolbox standard: flipud(jet)
     'reverberation': 'jet_r',
     'signal_excess': 'RdBu_r',  # diverging: the SE = 0 dB detection boundary is the midpoint
+    'difference': 'RdBu_r',     # diverging: zero difference is the midpoint
+    # An ambiguity surface is unsigned and read for where its peak is,
+    # so it takes a perceptually ordered map rather than a diverging
+    # one: the 0 dB peak is the extreme, not the midpoint.
+    'ambiguity': 'turbo',
+    # A received level (SL - TL) is the TL field read the other way up:
+    # the reversed TL map (reversed_cmap), so its loud end is red as TL's
+    # is, the colours a pressure field's value='level' view takes too.
+    'level': 'jet',
 }
 
-# Every linear view (magnitude, real, imaginary part) of any quantity.
+# The signed linear views (real, imaginary part) of any quantity, a
+# time-domain wavefield and the Wigner-Ville distribution (signed: its
+# interference terms oscillate through negative values), each centred on zero.
+# The unsigned modulus takes its dB view's ordered map instead
+# (plots/fields.py).
 LINEAR_VIEW_COLORMAP = 'seismic'
+
+# A phase is cyclic: -π and +π are one phase, so its map wraps onto itself and
+# the roll-over reads as no edge in the field.
+PHASE_COLORMAP = 'twilight'
+
+# The mode-shape heatmap (``plot_modes_heatmap``): ψ_m(z) is signed, drawn on a
+# diverging map centred on zero.
+MODE_SHAPE_COLORMAP = 'RdBu_r'
+
+# Unsigned magnitudes drawn as a map outside the Field views: the broadband
+# reflection coefficient |R(θ, f)|, the depth-separated Green's function
+# |G(k_r, z)| and a covariance |C|.
+MAGNITUDE_COLORMAP = 'viridis'
+
+# A replica bank's |R| over the candidate (depth, range) grid.
+REPLICA_COLORMAP = 'magma'
+
+# The LS-FIR information matrix of ``plot_lsfir_diagnostics``.
+INFORMATION_MATRIX_COLORMAP = 'viridis'
+
+# The water sound speed on an environment cross-section (the blue family, its
+# 0.25-0.95 band), and the line colours of a range-dependent profile, one per
+# range, on an ordered map.
+WATER_SOUND_SPEED_COLORMAP = 'Blues'
+SSP_RANGE_COLORMAP = 'viridis'
+
+# The seabed property panels of ``plot_bottom_properties``, grouped by
+# quantity so the panels read as one set: the wave speeds on a perceptually
+# uniform map, density neutral (heavier = darker), the attenuations warm
+# (lossier = redder).
+BOTTOM_PROPERTY_COLORMAPS = {
+    'sound_speed': 'viridis',
+    'shear_speed': 'viridis',
+    'density': 'bone_r',
+    'attenuation': 'YlOrRd',
+    'shear_attenuation': 'YlOrRd',
+}
+
+# The fraction at the low end of each BOTTOM_PROPERTY_COLORMAPS map left out:
+# 'bone_r' starts at white and 'YlOrRd' at #ffffcc, so a layer holding a
+# panel's lowest value would be drawn in the white of the blank water column
+# above the seafloor line.
+BOTTOM_PROPERTY_COLORMAP_START = 0.25
+
+# A sea-ice concentration map (``plot_sea_ice_map``), and its land / no-data
+# cells.
+SEA_ICE_MAP_COLORMAP = 'Blues_r'
+SEA_ICE_MAP_LAND_COLOR = '#b8a98f'
+
+# An unsigned level image of a signal (a spectrogram, a constant-Q
+# spectrogram, a scalogram in dB or as its linear |W|): a perceptually ordered
+# map. The f-k panel takes matplotlib's own default (``rcParams['image.cmap']``).
+LEVEL_IMAGE_COLORMAP = 'viridis'
+
+# The probability density of levels (the PPSD histograms).
+PPSD_COLORMAP = 'jet'
+
+# A colorbar beside one axes: the fraction of the axes' width it takes and
+# its gap, one geometry for every per-axes bar, so panels composed side by
+# side through ``ax=`` keep plot areas of one size. A grid's bar and a bar
+# shared by panels keep their own (plots/_figure.py, ``shared_colorbar``),
+# and so does a map's, sized to the map's drawn height (plots/maps.py).
+COLORBAR_FRACTION = 0.046
+COLORBAR_PAD = 0.02
+
+# The Radon and tau-p panels of a gather transform.
+SLANT_STACK_COLORMAP = 'jet'
+
+# The model-to-model RMS difference panel of ``plot_field_statistics``: green
+# where two models agree, red where they differ; a pair with no answer (no
+# shared range, different kinds) is the light grey.
+FIELD_SPREAD_COLORMAP = 'RdYlGn_r'
+FIELD_SPREAD_EMPTY_COLOR = '0.85'
+
+# A probability is bounded [0, 1] and unsigned, so the signed diverging map
+# above cannot describe it: half of that map is unreachable and its neutral
+# midpoint lands on P_D = 0. Red = lost, green = detected, on a fixed [0, 1]
+# window. Shared with ``plot_detection_probability`` so a P_D field renders
+# the same through the dedicated plotter and through ``Field.plot``.
+PROBABILITY_COLORMAP = 'RdYlGn'
+PROBABILITY_LIMITS = (0.0, 1.0)
+
+# The ranges a signal-excess curve is non-negative over (detected), shaded on
+# its 1-D view: the green end of the probability map above.
+DETECTED_COLOR = 'tab:green'
+
+# A cell the model reported no energy for (the 600 dB no-energy marker,
+# ``uacpy.core.acoustics.levels.no_energy_mask``) on a dB heatmap. It is not a
+# level, so it takes no colour of the value scale: a flat grey that none of the
+# maps above contains, distinct from a level past the window (the window's end
+# colour) and from a cell with no data (NaN, the axes background).
+NO_ENERGY_COLOR = '0.6'
 
 
 # ── Sediment colour — single source of truth ─────────────────────────────
@@ -44,16 +147,24 @@ def _blend(a, b, t):
 
 # Sandy-tan fill ≈ saddlebrown × 0.35 + white × 0.65
 BOTTOM_FILL_COLOR = _blend(BOTTOM_HALFSPACE_COLOR, 'white', 0.35)
-# Brownish-grey hatch ≈ black × 0.35 + fill × 0.65
-BOTTOM_HATCH_COLOR = _blend('black', BOTTOM_FILL_COLOR, 0.35)
-# facecolor (NOT color): a ``color=`` entry makes mpl draw the hatch in the
-# fill colour, hiding the '///'; ``facecolor`` leaves the hatch in ``edgecolor``.
-BOTTOM_FILL_STYLE = {
-    'facecolor': BOTTOM_FILL_COLOR,
-    'hatch': BOTTOM_FILL_HATCH,
-    'edgecolor': BOTTOM_HATCH_COLOR,
-    'linewidth': 0.4,
-}
+# Weight of black blended over a fill colour for the hatch strokes on it.
+_HATCH_BLEND = 0.4
+
+
+def hatched_fill(facecolor, linewidth=0.4) -> dict:
+    """``fill`` / ``fill_between`` kwargs for a half-space: a solid
+    ``facecolor`` under the '///' hatch, the hatch drawn in a darker blend of
+    the fill so it still reads as the semi-infinite half-space. ``facecolor``
+    (NOT ``color``): a ``color=`` entry makes mpl draw the hatch in the fill
+    colour, hiding it; ``facecolor`` leaves the hatch in ``edgecolor``."""
+    return {'facecolor': facecolor, 'hatch': BOTTOM_FILL_HATCH,
+            'edgecolor': _blend('black', facecolor, _HATCH_BLEND),
+            'linewidth': linewidth}
+
+
+BOTTOM_FILL_STYLE = hatched_fill(BOTTOM_FILL_COLOR)
+# Brownish-grey hatch: black blended over the fill.
+BOTTOM_HATCH_COLOR = BOTTOM_FILL_STYLE['edgecolor']
 # Plain (un-hatched) seabed fill for TL / ray data overlays — the '///'
 # half-space hatch is reserved for the environment cross-section, where it
 # reads as the semi-infinite substrate; over a TL heatmap it just clutters.
@@ -94,6 +205,41 @@ BOTTOM_LINE_STYLE_FLAT = {
     'linestyle': '--',
 }
 
+# Multipath class -> colour, for the ray fan and the arrival stems alike:
+# direct red, surface-reflected green, bottom-reflected blue, both black.
+RAY_CLASS_COLOURS = {
+    'direct': '#e53935',
+    'surface': '#43a047',
+    'bottom': '#1e88e5',
+    'both': '#000000',
+}
+
+# Sonar-equation terms against range (plot_sonar_budget): the echo, the noise
+# background (dashed: flat with range), and the reverberation, whose components
+# take the cycle colours left after those two.
+SONAR_BUDGET_COLOURS = {'echo': 'C0', 'noise': 'C2'}
+REVERBERATION_COLOURS = ('C3', 'C1', 'C4', 'C5', 'C6', 'C8', 'C9')
+
+# The delay span a power delay profile's energy fits in (plot_delay_profile),
+# shaded under the stems.
+ENERGY_SPAN_COLOR = 'C1'
+ENERGY_SPAN_ALPHA = 0.15
+
+# The sea surface line under a ray fan, and a surface (altimetry) range
+# profile; a seabed range profile takes ``BOTTOM_HALFSPACE_COLOR``.
+SURFACE_LINE_COLOR = 'steelblue'
+
+# Sea ice on a cross-section: the concentration line runs dark → violet with
+# concentration, under its own caption colour; a solid (ice) top boundary is a
+# hatched pale band.
+SEA_ICE_COLORS = ('#05051a', '#3a0d63', '#7a2da8')
+SEA_ICE_LABEL_COLOR = '#5b1a8b'
+ICE_BOUNDARY_FILL_COLOR = '#cfe6f2'
+ICE_BOUNDARY_EDGE_COLOR = '#3a6e8f'
+
+# A rough sea surface (altimetry) on a cross-section.
+ALTIMETRY_COLOR = '#1f6f9f'
+
 # Source/receiver marker styles — applied via ``ax.plot(..., **STYLE)``.
 SOURCE_MARKER_STYLE = {
     'marker': '*',
@@ -114,24 +260,36 @@ RECEIVER_MARKER_STYLE = {
 }
 
 
-def cmap_for_field(kind: str, *, db: bool) -> str:
+def reversed_cmap(name: str) -> str:
+    """The mirror of a named colormap — ``'jet_r'`` <-> ``'jet'``.
+
+    A dB view carrying a LEVEL runs the opposite way to one carrying a LOSS:
+    ``level`` is ``-field.dB``, the same water with the sign flipped. It
+    therefore needs the same colours in the opposite order, or the loud end
+    of one view is painted the colour the other reserves for silence.
+    """
+    return name[:-2] if name.endswith('_r') else name + '_r'
+
+
+def cmap_for_field(kind: str, *, dB: bool) -> str:
     """Colormap for a :class:`~uacpy.core.results.Field` heatmap.
 
     Parameters
     ----------
     kind : str
         The field's ``kind`` — what quantity it carries.
-    db : bool
-        Whether the dB view is being rendered. Every linear view shares one
-        signed colormap regardless of quantity, so only the dB view varies:
+    dB : bool
+        Whether the dB view is being rendered. A Field's signed linear views
+        share one colormap regardless of quantity, so only the dB view varies:
         transmission loss wants the Acoustic-Toolbox reversed jet, signal
         excess a diverging map centred on its detection boundary.
 
     Returns
     -------
     cmap : str
-        Colormap name (``'viridis'`` for a quantity with no registered map).
+        Colormap name (``MAGNITUDE_COLORMAP`` for a quantity with no
+        registered map).
     """
-    if not db:
+    if not dB:
         return LINEAR_VIEW_COLORMAP
-    return DB_VIEW_COLORMAPS.get(kind, 'viridis')
+    return DB_VIEW_COLORMAPS.get(kind, MAGNITUDE_COLORMAP)

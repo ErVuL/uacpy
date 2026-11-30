@@ -80,7 +80,7 @@ class TestPekerisWaveguide:
         ``test_benchmarks_analytic.py::test_bellhop_lloyd_mirror``.
         """
         bellhop = Bellhop(verbose=False)
-        result = bellhop.compute_tl(pekeris_env_soft_bottom, pekeris_source, pekeris_receiver)
+        result = bellhop.compute_field(pekeris_env_soft_bottom, pekeris_source, pekeris_receiver)
 
         # Basic validation
         assert isinstance(result, Field)
@@ -88,20 +88,20 @@ class TestPekerisWaveguide:
 
         # Physics validation
         # 1. TL increases with range (monotonic in mean)
-        tl_vs_range = result.db.mean(axis=0)  # Average over depths
+        tl_vs_range = result.dB.mean(axis=0)  # Average over depths
         assert tl_vs_range[-1] > tl_vs_range[0], "TL should increase with range"
 
         # 2. TL at 5km sits in the plausible band for 100 Hz in 100 m water
-        tl_at_5km = result.db[:, -1].mean()
+        tl_at_5km = result.dB[:, -1].mean()
         assert 60 < tl_at_5km < 100, f"TL at 5km outside 60-100 dB: {tl_at_5km:.1f} dB"
 
         # 3. TL at 1km should be less than at 5km
-        tl_at_1km = result.db[:, 0].mean()
+        tl_at_1km = result.dB[:, 0].mean()
         assert tl_at_1km < tl_at_5km, "TL at 1km should be less than at 5km"
 
         # 4. No NaN or inf values
-        assert np.all(result.db > 0), "All TL values should be positive"
-        assert np.all(result.db < 200), "TL should not exceed 200 dB (sanity check)"
+        assert np.all(result.dB > 0), "All TL values should be positive"
+        assert np.all(result.dB < 200), "TL should not exceed 200 dB (sanity check)"
 
     @pytest.mark.requires_binary
     def test_bellhop_pekeris_depth_structure(self, pekeris_env_soft_bottom, pekeris_source, pekeris_receiver):
@@ -113,10 +113,10 @@ class TestPekerisWaveguide:
         - Pattern depends on source/receiver geometry
         """
         bellhop = Bellhop(verbose=False)
-        result = bellhop.compute_tl(pekeris_env_soft_bottom, pekeris_source, pekeris_receiver)
+        result = bellhop.compute_field(pekeris_env_soft_bottom, pekeris_source, pekeris_receiver)
 
         # Check depth variation exists (not constant)
-        tl_vs_depth_at_1km = result.db[:, 0]
+        tl_vs_depth_at_1km = result.dB[:, 0]
         depth_std = np.std(tl_vs_depth_at_1km)
         assert depth_std > 1.0, "Should see >1 dB variation in TL vs depth (Lloyd mirror pattern)"
 
@@ -134,8 +134,8 @@ class TestPekerisWaveguide:
         modes, so the ``|k.imag| < 0.1`` bound only catches a garbage
         eigenvalue, not a change in the loss model.
         """
-        kraken = Kraken(verbose=False)
-        modes = kraken.compute_modes(pekeris_env_soft_bottom, pekeris_source, n_modes=20)
+        kraken = Kraken(verbose=False, n_modes=20)
+        modes = kraken.compute_modes(pekeris_env_soft_bottom, pekeris_source)
 
         assert isinstance(modes, Modes)
         assert modes.k is not None, "Should have wavenumber data"
@@ -213,15 +213,15 @@ class TestRangeDependentPhysicalSanity:
     def test_bellhop_handles_slope(self, slope_env, slope_source, slope_receiver):
         """Bellhop should handle sloping bathymetry without crashing."""
         bellhop = Bellhop(verbose=False)
-        result = bellhop.compute_tl(slope_env, slope_source, slope_receiver)
+        result = bellhop.compute_field(slope_env, slope_source, slope_receiver)
 
         assert isinstance(result, Field)
         assert np.all(np.isfinite(result.data))
         assert result.shape == (len(slope_receiver.depths), len(slope_receiver.ranges))
 
         # TL should be reasonable
-        assert np.all(result.db > 0)
-        assert np.all(result.db < 150)
+        assert np.all(result.dB > 0)
+        assert np.all(result.dB < 150)
 
     @pytest.mark.requires_binary
     @pytest.mark.slow
@@ -232,14 +232,14 @@ class TestRangeDependentPhysicalSanity:
         RAM is specifically designed for range-dependent environments.
         """
         ram = RAM(verbose=False, dr=20.0, dz=2.0)
-        result = ram.compute_tl(slope_env, slope_source, slope_receiver)
+        result = ram.compute_field(slope_env, slope_source, slope_receiver)
 
         assert isinstance(result, Field)
         assert np.all(np.isfinite(result.data))
 
         # TL should be physically reasonable
-        assert np.all(result.db > 0)
-        assert np.all(result.db < 150)
+        assert np.all(result.dB > 0)
+        assert np.all(result.dB < 150)
 
 
 class TestMunkProfile:
@@ -257,11 +257,12 @@ class TestMunkProfile:
 
     @pytest.fixture
     def munk_receiver(self):
-        """12-point depth grid at one long range — enough to compare
-        median TL near the surface vs the channel vs the bottom."""
+        """12-point depth grid over a 49-51 km window (41 ranges) — enough
+        to compare median TL near the surface vs the channel vs the bottom
+        without one range's interference deciding it."""
         return uacpy.Receiver(
             depths=np.linspace(50.0, 4950.0, 12),
-            ranges=np.array([50000.0]),
+            ranges=np.linspace(49000.0, 51000.0, 41),
         )
 
     @pytest.mark.requires_binary
@@ -269,18 +270,21 @@ class TestMunkProfile:
         self, munk_env, munk_source, munk_receiver,
     ):
         """Bellhop on a canonical Munk profile must trap refracted energy
-        in the sound channel. At 50 km this scenario measures 6.0 dB
-        surface-vs-channel and 6.8 dB bottom-vs-channel; the 4 dB / 2 dB
-        thresholds sit below both so a lost channel or an inverted
-        gradient fails while beam-sampling jitter does not.
+        in the sound channel. Medians over 49-51 km, surface-vs-channel /
+        bottom-vs-channel: 6.73 / 4.45 dB with these 500 hat beams, 5.26-6.99
+        / 3.98-5.30 dB over 250-2000 beams, and RAM 5.82 / 4.21 dB on the
+        same cells. A single range is interference-fragile: at 50 km alone
+        the same beams read 2.27-3.74 dB surface-vs-channel. The 4 dB / 2 dB
+        thresholds sit below every windowed measurement so a lost channel
+        or an inverted gradient fails while beam-sampling jitter does not.
         """
-        bellhop = Bellhop(verbose=False, n_beams=500, alpha=(-25, 25))
+        bellhop = Bellhop(verbose=False, n_beams=500, launch_angles_deg=(-25, 25))
         result = bellhop.run(
             munk_env, munk_source, munk_receiver,
             run_mode=RunMode.COHERENT_TL,
         )
-        tl = np.asarray(result.db).reshape(-1)
         z = np.asarray(munk_receiver.depths)
+        tl = np.asarray(result.dB).reshape(z.size, -1)
 
         tl_surface = float(np.median(tl[z < 200.0]))
         tl_mid = float(np.median(tl[(z > 800.0) & (z < 3000.0)]))
@@ -320,13 +324,13 @@ class TestInterpolationAccuracy:
 
         # At exact points, should return exact values
         for i, (d, c) in enumerate(ssp_data):
-            c_interp = env.get_sound_speed(d)
+            c_interp = env.ssp.sound_speed_at(d)
             assert np.abs(c_interp - c) < 1e-6, f"At depth {d}, expected {c}, got {c_interp}"
 
     def test_environment_ssp_interpolation_bounds(self):
         """Interpolated SSP values stay within the tabulated range.
 
-        ``Environment.get_sound_speed`` is linear (``np.interp``), so an
+        ``SoundSpeedProfile.sound_speed_at`` is linear (``np.interp``), so an
         interpolant can never overshoot its two bracketing samples; the
         ±1 m/s slack is float noise, not headroom for a spline.
         """
@@ -343,7 +347,7 @@ class TestInterpolationAccuracy:
         # Interpolate at intermediate points
         test_depths = np.linspace(0, 100, 101)
         for d in test_depths:
-            c = env.get_sound_speed(d)
+            c = env.ssp.sound_speed_at(d)
             # Should be within min/max of original data
             assert min(speeds) - 1 <= c <= max(speeds) + 1, \
                 f"Interpolated speed {c} at depth {d} outside bounds [{min(speeds)}, {max(speeds)}]"
@@ -353,37 +357,37 @@ class TestSoundSpeedEquations:
     """Standard sound-speed equations (UNESCO Chen-Millero, Del Grosso)."""
 
     def test_unesco_reference_check_value(self):
-        from uacpy.core.acoustics import soundspeed_unesco
+        from uacpy.core.acoustics import sound_speed_unesco
         # c(T=0 °C, S=35, P=0) = 1449.139 m/s. At P=0 the Chen-Millero
         # polynomial collapses to C0 + (A0 + B0*sqrt(S) + D0*S)*S, which the
-        # independent AT transcription (Acoustics-Toolbox/Matlab/soundspeed.m:
+        # independent AT transcription (Acoustics-Toolbox/Matlab/sound_speed_mackenzie.m:
         # 85-101) evaluates to that value from the same published
         # coefficients. abs=0.02 is the rounding of the quoted 2-dp figure;
         # T=0 needs no ITS-90/IPTS-68 care because the scales meet there.
-        assert soundspeed_unesco(0.0, 35.0, 0.0) == pytest.approx(1449.14, abs=0.02)
+        assert sound_speed_unesco(0.0, 35.0, pressure_dbar=0.0) == pytest.approx(1449.14, abs=0.02)
 
     def test_unesco_agrees_with_mackenzie_at_surface(self):
-        from uacpy.core.acoustics import soundspeed_unesco, soundspeed
+        from uacpy.core.acoustics import sound_speed_unesco, sound_speed_mackenzie
         # the two independent surface formulas agree to < 0.2 m/s
         for t, s in [(5, 35), (15, 35), (25, 36)]:
-            assert soundspeed_unesco(t, s, 0.0) == pytest.approx(soundspeed(t, s, 0.0), abs=0.2)
+            assert sound_speed_unesco(t, s, pressure_dbar=0.0) == pytest.approx(sound_speed_mackenzie(t, s, depth=0.0), abs=0.2)
 
     def test_delgrosso_matches_unesco_within_documented_difference(self):
-        from uacpy.core.acoustics import soundspeed_unesco, soundspeed_delgrosso
+        from uacpy.core.acoustics import sound_speed_unesco, sound_speed_delgrosso
         # Del Grosso and UNESCO agree to < 1 m/s over realistic profiles; the
         # small residual grows with depth (UNESCO overpredicts, Dushaw 1993).
         for t, s, p in [(25, 35, 0), (15, 35.5, 600), (4, 34.8, 3000), (1.5, 34.7, 8000)]:
-            assert soundspeed_delgrosso(t, s, p) == pytest.approx(
-                soundspeed_unesco(t, s, p), abs=1.0)
+            assert sound_speed_delgrosso(t, s, pressure_dbar=p) == pytest.approx(
+                sound_speed_unesco(t, s, pressure_dbar=p), abs=1.0)
         # near-identical at the surface
-        assert soundspeed_delgrosso(15, 35, 0) == pytest.approx(
-            soundspeed_unesco(15, 35, 0), abs=0.05)
+        assert sound_speed_delgrosso(15, 35, pressure_dbar=0) == pytest.approx(
+            sound_speed_unesco(15, 35, pressure_dbar=0), abs=0.05)
 
     def test_monotonic_increase_with_each_variable(self):
-        from uacpy.core.acoustics import soundspeed_unesco as c
-        assert c(20, 35, 0) > c(10, 35, 0)        # temperature
-        assert c(15, 38, 0) > c(15, 32, 0)        # salinity
-        assert c(15, 35, 5000) > c(15, 35, 0)     # pressure
+        from uacpy.core.acoustics import sound_speed_unesco as c
+        assert c(20, 35, depth=0) > c(10, 35, depth=0)          # temperature
+        assert c(15, 38, depth=0) > c(15, 32, depth=0)          # salinity
+        assert c(15, 35, depth=5000) > c(15, 35, depth=0)       # depth
 
 
 class TestPekerisRoot:
@@ -443,7 +447,7 @@ class TestNumericalStability:
         )
 
         bellhop = Bellhop(verbose=False)
-        result = bellhop.compute_tl(env, source, receiver)
+        result = bellhop.compute_field(env, source, receiver)
         assert np.all(np.isfinite(result.data))
 
     @pytest.mark.requires_binary
@@ -468,8 +472,8 @@ class TestNumericalStability:
         )
 
         bellhop = Bellhop(verbose=False)
-        result = bellhop.compute_tl(env, source, receiver)
+        result = bellhop.compute_field(env, source, receiver)
         assert np.all(np.isfinite(result.data))
         # Geometric spreading alone exceeds 20 dB at the nearest range
         # (100 m), so this only catches a TL that came back near zero.
-        assert np.all(result.db > 20)
+        assert np.all(result.dB > 20)

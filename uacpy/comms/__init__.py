@@ -15,138 +15,177 @@ Istepanian & Stojanovic (eds.). *Underwater Acoustic Digital Signal Processing
 Proakis & Salehi. *Digital Communications*.
 """
 
-from .modulation import (
+from .constellations import (
+    SCHEMES,
     Modulator,
     constellation,
-    dpsk_demodulate,
+    psk_qam_modulate,
+    psk_qam_demodulate,
     dpsk_modulate,
-    fsk_demodulate,
+    dpsk_demodulate,
     fsk_modulate,
+    fsk_demodulate,
+    slicer,
 )
-from .metrics import (
-    ber_theory,
-    bit_error_rate,
-    evm,
-    symbol_error_rate,
-)
-from .channel_models import (
-    apply_channel,
-    apply_fading_channel,
-    awgn,
-    fading_taps,
-    multipath_channel,
-)
-from .equalization import (
-    DFE,
-    lms_equalizer,
-    mmse_equalizer,
-    rls_equalizer,
-)
-from .doppler import (
-    compensate_doppler,
-    doppler_from_speed,
-    estimate_doppler_scale,
-)
-from .sync import (
-    detect_frames,
-    detect_preamble,
-    matched_filter_metric,
-)
-from .link import LinkResult, ber_sweep, simulate_link
-from .framing import bits_to_bytes, bytes_to_bits, pack_frame, unpack_frame
-from .phy import (
-    downconvert,
-    matched_filter as rrc_matched_filter,
-    pulse_shape,
-    rrc_filter,
-    symbol_sync,
-    upconvert,
-)
-from .transceiver import OFDMReceiver, OFDMTransmitter, CommsReceiver, Transmitter
-from .janus import (
-    JanusPacket,
-    janus_decode,
-    janus_demodulate,
-    janus_detect,
-    janus_encode,
-    janus_modulate,
-    janus_receive,
-    janus_transmit,
-)
-from .channel_est import ls_estimate, omp_estimate
 from .ofdm import (
-    apply_cfo,
-    estimate_channel,
-    ofdm_demodulate,
     ofdm_modulate,
+    ofdm_demodulate,
+    ofdm_symbol,
+    subcarrier_response,
     schmidl_cox_preamble,
+    schmidl_cox_metric,
     schmidl_cox_sync,
+    remove_cfo,
+    estimate_channel,
+    equalize_subcarriers,
 )
 from .coding import (
+    bytes_to_bits,
+    bits_to_bytes,
+    pack_frame,
+    unpack_frame,
     ConvCode,
     conv_encode,
-    deinterleave,
-    interleave,
     viterbi_decode,
+    viterbi_from_branch_metrics,
+    interleave,
+    deinterleave,
+    spread,
+    despread,
+    spreading_gain_dB,
 )
-from .dsss import despread, m_sequence, processing_gain_db, spread
+from .equalize import (
+    DFE,
+    dfe_equalizer,
+    lms_equalizer,
+    rls_equalizer,
+    mmse_equalizer,
+    ls_estimate,
+    omp_estimate,
+    complex_gain,
+)
+from .sync import (
+    symbol_sync,
+    doppler_from_speed,
+    compensate_doppler,
+    estimate_doppler_scale,
+    DopplerEstimate,
+    matched_filter_metric,
+    detect_preamble,
+    detect_frames,
+)
+from .channel import (
+    awgn,
+    ebn0_to_snr_dB,
+    snr_to_ebn0_dB,
+    multipath_channel,
+    pulse_shaped_taps,
+    apply_channel,
+    fading_taps,
+    apply_fading_channel,
+    ChannelTaps,
+)
+from .phy import (
+    rrc_filter,
+    pulse_shape,
+    rrc_matched_filter,
+    upconvert,
+    downconvert,
+    rrc_pulse,
+    rc_pulse,
+)
+from .transceiver import (
+    Transmitter,
+    CommsReceiver,
+    OFDMTransmitter,
+    OFDMReceiver,
+    ReceiverDiagnostics,
+)
+from .link import (
+    simulate_link,
+    BerCurve,
+    ber_sweep,
+    ofdm_ber_sweep,
+    LinkResult,
+)
+from .metrics import (
+    bit_error_rate,
+    symbol_error_rate,
+    evm,
+    ber_theory,
+    ber_theory_curve,
+    BerTheory,
+)
+# The spreading code lives with the other waveform generators; it is
+# re-exported here so the spreading-code workflow reaches it from comms.
+from uacpy.acoustic_signal.generate import m_sequence
+from .janus import (
+    JanusPacket,
+    JanusDetection,
+    JanusReception,
+    janus_encode,
+    janus_decode,
+    janus_modulate,
+    janus_demodulate,
+    janus_detect,
+    janus_transmit,
+    janus_receive,
+)
 
-from . import (
-    channel_est,
-    channel_models,
-    coding,
-    doppler,
-    dsss,
-    equalization,
-    framing,
-    janus,
-    link,
-    metrics,
-    modulation,
-    ofdm,
-    phy,
-    sync,
-    transceiver,
+# Imported so each submodule is reachable as an attribute; not in __all__.
+from . import (  # noqa: F401
+    channel, coding, constellations, equalize, janus, link, metrics, ofdm,
+    phy, sync, transceiver,
 )
 
 __all__ = [
     # modulation
-    "Modulator", "constellation", "dpsk_modulate", "dpsk_demodulate",
-    "fsk_modulate", "fsk_demodulate",
+    "SCHEMES", "Modulator", "constellation", "psk_qam_modulate",
+    "psk_qam_demodulate", "dpsk_modulate",
+    "dpsk_demodulate", "fsk_modulate", "fsk_demodulate",
     # metrics
     "bit_error_rate", "symbol_error_rate", "evm", "ber_theory",
+    "ber_theory_curve", "BerTheory",
     # channel models
-    "awgn", "multipath_channel", "apply_channel", "fading_taps",
+    "awgn", "ebn0_to_snr_dB", "snr_to_ebn0_dB",
+    "multipath_channel", "pulse_shaped_taps",
+    "apply_channel", "fading_taps",
     "apply_fading_channel",
     # equalization
-    "DFE", "lms_equalizer", "rls_equalizer", "mmse_equalizer",
+    "DFE", "dfe_equalizer", "lms_equalizer", "rls_equalizer",
+    "mmse_equalizer", "slicer",
+    "complex_gain",
     # doppler
     "doppler_from_speed", "compensate_doppler", "estimate_doppler_scale",
+    "DopplerEstimate",
     # sync
     "matched_filter_metric", "detect_preamble", "detect_frames",
     # link
-    "simulate_link", "ber_sweep", "LinkResult",
+    "simulate_link", "ber_sweep", "ofdm_ber_sweep", "BerCurve", "LinkResult",
+    "ChannelTaps",
     # framing (real payloads)
     "bytes_to_bits", "bits_to_bytes", "pack_frame", "unpack_frame",
     # passband PHY
-    "rrc_filter", "pulse_shape", "rrc_matched_filter", "upconvert",
-    "downconvert", "symbol_sync",
+    "rrc_filter", "rrc_pulse", "rc_pulse", "pulse_shape",
+    "rrc_matched_filter", "upconvert", "downconvert", "symbol_sync",
     # transceiver
     "Transmitter", "CommsReceiver", "OFDMTransmitter", "OFDMReceiver",
+    "ReceiverDiagnostics",
     # JANUS (STANAG 4748)
-    "JanusPacket", "janus_encode", "janus_decode", "janus_modulate",
+    "JanusPacket", "JanusDetection", "JanusReception", "janus_encode", "janus_decode",
+    "janus_modulate",
     "janus_demodulate", "janus_detect", "janus_transmit", "janus_receive",
     # channel estimation
     "ls_estimate", "omp_estimate",
     # ofdm
-    "ofdm_modulate", "ofdm_demodulate", "schmidl_cox_preamble",
-    "schmidl_cox_sync", "apply_cfo", "estimate_channel",
+    "ofdm_modulate", "ofdm_demodulate", "subcarrier_response",
+    "schmidl_cox_preamble",
+    "schmidl_cox_metric", "schmidl_cox_sync", "remove_cfo", "estimate_channel", "ofdm_symbol",
+    "equalize_subcarriers",
     # coding
-    "ConvCode", "conv_encode", "viterbi_decode", "interleave", "deinterleave",
+    "ConvCode", "conv_encode", "viterbi_decode", "viterbi_from_branch_metrics",
+    "interleave",
+    "deinterleave",
     # DSSS
-    "m_sequence", "spread", "despread", "processing_gain_db",
-    # submodules
-    "modulation", "metrics", "channel_models", "equalization", "doppler",
-    "sync", "link", "channel_est", "ofdm", "coding",
-    "framing", "phy", "transceiver", "janus", "dsss",
+    "m_sequence", "spread", "despread", "spreading_gain_dB",
 ]

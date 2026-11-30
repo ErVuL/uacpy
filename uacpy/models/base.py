@@ -1,67 +1,114 @@
 """Base class for acoustic propagation models.
 
 :class:`PropagationModel` holds the contracts every wrapper in
-:mod:`uacpy.models` inherits. The file reads in this order:
+:mod:`uacpy.models` inherits, grouped as: construction + spec application,
+run-mode / run-kwarg resolution, broadband and time-series grid derivation,
+work-dir setup and logging, input validation, the ``compute_*`` convenience
+wrappers, executable lookup and subprocess launch, environment projection,
+output-path bookkeeping, result stamping, depth policy, ``__repr__`` (a
+binary's ``.prt`` is read by :mod:`uacpy.models._launch`).
 
-* :class:`RunMode` — the run-mode vocabulary;
-* environment-projection policy — :data:`DEFAULT_COLLAPSE`,
-  :data:`VALID_COLLAPSE_METHODS`, :data:`_CAPABILITY_FLAGS`, and the
-  roughness helpers those drive;
-* :class:`ModelSpec` — the declarative per-model manifest, validated at
-  class-definition time by ``__init_subclass__``;
-* :class:`PropagationModel`, grouped as: construction + spec application,
-  run-mode / run-kwarg resolution, broadband and time-series grid
-  derivation, work-dir setup and logging, input validation, the
-  ``compute_*`` convenience wrappers, executable lookup and subprocess
-  launch, environment projection, output-path and ``.prt`` bookkeeping,
-  result stamping, depth policy, ``__repr__``;
-* module-private introspection helpers behind ``copy`` / ``__repr__``.
+The module-level code these read lives beside this module, one concern per
+module: the collapse policy and the roughness helpers
+(:mod:`~uacpy.models._projection`), :class:`~uacpy.models._spec.ModelSpec`
+(:mod:`~uacpy.models._spec`), the TIME_SERIES grid a pulse implies
+(:mod:`~uacpy.models._band`), the work directory and its
+:class:`~uacpy.models._workspace.FileManager` (:mod:`~uacpy.models._workspace`),
+the binary launch (:mod:`~uacpy.models._launch`), the source-depth stack
+(:mod:`~uacpy.models._stacking`), the level conventions
+(:mod:`~uacpy.models._conventions`), the notices a run states once
+(:mod:`~uacpy.models._notices`), what a result records of how it was
+computed (:mod:`~uacpy.models._extract`), and the introspection behind
+``copy`` / ``__repr__`` (:mod:`~uacpy.models._introspect`).
 
-Every concrete ``run()`` follows the same recipe, in this order::
+``run()`` itself belongs to :class:`PropagationModel`: it is the template
+method that validates the carrier triple, splits a multi-depth ``Source``
+into one run per depth (or lets an engine that stacks them natively through),
+applies a single source's ``weights`` to the field that comes back, and
+stamps the weights on a stack.
 
-    run_mode = self._resolve_run_mode(run_mode)   # + optional-kwarg guards
-    env      = self._project_environment(env)     # collapse what we lack
-    self.validate_inputs(env, source, receiver, run_mode=run_mode)
-    fm = self._setup_file_manager()
-    try:      # write the deck, launch the binary, read it back, build Result
-        ...
-        self._attach_output_paths(result, fm.work_dir, base_name, ...)
-    finally:
-        fm.finish()          # wipes iff cleanup=True; always releases the claim
+Every engine subclasses :class:`PropagationModel` and supplies only the
+stage hooks: ``run()`` projects the environment and checks the call (stages 1-2,
+the engine's refusals in ``_validate_engine``), resolves every setting once
+(stage 3, the engine's in ``_resolve_engine_settings``), then writes the
+deck, launches the binary, reads its output and builds the result
+(``_write_input``, ``_launch``, ``_read_output``, ``_to_result``) and stamps
+it.
 """
 
-import copy as _copy
-import errno
-import gc
-import os
-import re
-import shutil
-import signal
-import subprocess
-import threading
+import inspect
 import warnings
-from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
-from enum import Enum
+from abc import ABC, ABCMeta, abstractmethod
+import dataclasses
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Self, Union
+from types import MappingProxyType
+from typing import (Any, Dict, List, Mapping, Optional, Self,
+                    Tuple, Union)
 
 import numpy as np
 
-import uacpy._stack  # noqa: F401 — side-effect: raise RLIMIT_STACK
-from uacpy.core.environment import Environment, Bathymetry
+from uacpy._log import _log_enabled, log_message
+from uacpy.core.environment import Environment
 from uacpy.core.exceptions import (
-    ConfigurationError,
-    ExecutableNotFoundError,
-    InvalidDepthError,
-    ModelExecutionError,
+    ConfigurationError, FallbackWarning, ProvenanceWarning,
     UnsupportedFeatureError,
 )
 from uacpy.core.receiver import Receiver
-from uacpy.core.results import PhaseReference, Result, ResultStack
+from uacpy.core.results import (
+    Arrivals, Covariance, Field, Modes, Rays, ReflectionCoefficient, Replicas,
+    Result, ResultStack,
+)
 from uacpy.core.source import Source
-from uacpy.io.file_manager import FileManager
-from uacpy.io.oalib_reader import read_prt
+from uacpy.models.provenance import MODEL_PROVENANCE, model_provenance
+from uacpy.core.run_settings import (
+    OutputSpec, RunMode, RunSettings, TimeSettings, WaveguideSpeeds,
+)
+from uacpy.models._registry import engines_running
+from uacpy.models._band import (
+    ESTIMATED_RECORD_ORIGIN, BandResolution, arrivals_record,
+    arrivals_record_notice, frequencies_text,
+    pad_waveform_to_duration, pulse_length,
+    refuse_a_record_shorter_than_the_pulse, refuse_a_record_stated_twice,
+    resolve_band, time_settings,
+)
+from uacpy.models._checks import (
+    check_carrier_types, check_run_signature, check_source_depths,
+    evaluate_absorption_over_the_band,
+    reject_unsupported_run_kwargs, require_timeseries_signal, speed_bounds,
+    total_media_depth, validate_geometry, warn_if_the_surface_sits_above_0_m,
+    warn_ignored_run_kwargs, warn_receivers_within_a_wavelength,
+)
+from uacpy.models._extract import (
+    _settings_as_run, check_output_contract, run_notes_of, stamp_environment,
+)
+from uacpy.core._records import _plain
+from uacpy.models._knobs import (
+    is_positive_finite, is_real_number, read_numeric_knobs,
+    refuse_unknown_knob,
+)
+from uacpy.models._replay import (check_recorded_per_launch,
+                                  model_from_run_settings)
+from uacpy.models._introspect import (
+    _collect_init_params, model_copy, model_repr,
+)
+from uacpy.models._launch import (
+    BinarySearch, LaunchContext, _is_runnable, executable_not_found,
+    run_subprocess,
+)
+from uacpy.models._notices import (
+    _INSIDE_RUN, _WARNED_MODEL_PROVENANCE, _warn_if_volume_absorption_is_missing,
+)
+from uacpy.models._projection import (absent_feature_notices,
+                                      environment_projection)
+from uacpy.models._spec import _CAPABILITY_FLAGS, EngineTraits, ModelSpec
+from uacpy.models._stacking import (
+    _slabs_of, refuse_a_weight_the_output_cannot_take, run_depth_loop,
+)
+from uacpy.models._workspace import (
+    FileManager, ScratchPolicy, _effective_work_dir, scratch_subdir,
+    setup_file_manager,
+)
 
 # ``warnings.warn(..., skip_file_prefixes=USER_FRAME_SKIP)`` reports the first
 # frame outside the uacpy library — a warning raised from a nested helper in a
@@ -72,430 +119,159 @@ from uacpy.io.oalib_reader import read_prt
 # The set is defined in ``core`` so io and core layers warn the same way
 # without importing a model; :mod:`uacpy.core._warn_frames` carries the rest —
 # why ``tests`` / ``examples`` are excluded, and why each directory entry ends
-# at a separator. Re-exported here because ``uacpy.models`` imports it from
-# ``base``.
+# at a separator.
 from uacpy.core._warn_frames import USER_FRAME_SKIP
+from uacpy.models._host import (
+    check_host_parameters, refuse_tmpfs_beside_a_work_dir, set_host_options,
+)
 
-_PACKAGE_DIR = Path(__file__).parent.parent
+#: s — how long one engine launch may run before it is stopped; every
+#: engine's ``timeout`` default. uacpy guidance: a wall-clock guard on the
+#: host, not a numerical setting — no engine reads a time limit.
+DEFAULT_RUN_TIMEOUT = 600.0
 
-#: How much of a captured child stream to quote back in an error. The
-#: binaries echo their whole deck and every progress block to stdout, so only
-#: the tail is useful; the abort reason is always last.
-_STREAM_TAIL = 2000
+#: The traits of a class that declares no spec.
+_DEFAULT_TRAITS = EngineTraits()
 
+#: Passes of the TIME_SERIES record estimate (:meth:`PropagationModel.
+#: _record_the_arrivals`): the band the padded record derives moves the
+#: estimate, so it is sized again on that band until it holds; uacpy
+#: guidance, a bound on a Python fixed point (no engine runs), and a record
+#: that has not settled by then is said in the record's notice.
+_RECORD_SIZING_PASSES = 3
 
-def _tail(text: Optional[str], n_chars: int = _STREAM_TAIL) -> Optional[str]:
-    """Last ``n_chars`` of a captured child stream, or ``None`` if empty."""
-    if not text:
-        return None
-    return text if len(text) <= n_chars else '…' + text[-n_chars:]
+#: The optional keywords of ``run()`` / ``run_settings()`` /
+#: ``validate_inputs()``, in signature order.
+_RUN_KEYWORDS = ('source_waveform', 'sample_rate', 'output_duration',
+                 't_start')
 
+#: The keywords only a TIME_SERIES run reads.
+_TIME_SERIES_KEYWORDS = frozenset({'source_waveform', 'sample_rate',
+                                   'output_duration', 't_start'})
 
-def _stream_block(label: str, text: Optional[str]) -> str:
-    """Render a captured child stream as a labelled block, or nothing."""
-    trimmed = _tail(text)
-    return f"\n\n{label}:\n{trimmed}" if trimmed else ''
+#: The stage-4/5 hooks every engine implements, in the order
+#: :meth:`PropagationModel._run_engine` calls them.
+_STAGE_HOOKS = ('_write_input', '_launch', '_read_output', '_to_result')
 
-
-def _is_runnable(path: Path) -> bool:
-    """Whether ``path`` is a file this process can actually exec.
-
-    ``exists()`` alone also accepts a directory, the text file an unexpanded
-    LFS pointer leaves behind, and a build whose exec bit was lost in transit
-    — the realistic broken installs. Each of those reaches ``Popen`` and comes
-    back as a raw ``PermissionError`` or ``OSError [Errno 8]`` instead of a
-    typed install error, so the executability test belongs at resolve time.
-    """
-    return path.is_file() and os.access(path, os.X_OK)
-
-
-class RunMode(Enum):
-    """
-    Standard run modes for acoustic propagation models.
-
-    Models may support a subset of these modes.
-    """
-    COHERENT_TL = 'coherent_tl'          # Coherent transmission loss
-    INCOHERENT_TL = 'incoherent_tl'      # Incoherent (averaged) TL
-    # Incoherent beam sum (Bellhop/influence.f90:139-141, same as 'I') with a
-    # Lloyd-mirror source directivity folded into the launch amplitude
-    # (Bellhop/bellhop.f90:276-278).
-    SEMICOHERENT_TL = 'semicoherent_tl'
-
-    RAYS = 'rays'                        # Ray paths only
-    EIGENRAYS = 'eigenrays'              # Eigenrays (specific paths)
-    ARRIVALS = 'arrivals'                # Arrival structure
-
-    MODES = 'modes'                      # Normal modes (Kraken depth eigenfunctions)
-
-    # Frequency-domain array products. COVARIANCE → C(f, i, j) hydrophone ×
-    # hydrophone matrix, declared by two OASES sub-models: OASN builds it from
-    # the noise sources, OASS from the reverberant field (REVCOV, product
-    # letter 'a'); OASES.for_mode picks between them on reverberation=.
-    # REPLICA → OASN alone: Green's-function samples at the array elements per
-    # candidate source position. See core/results.Covariance and
-    # core/results.Replicas.
-    COVARIANCE = 'covariance'
-    REPLICA = 'replica'
-
-    # Time-domain pressure p(t) at the receiver(s). Models that compute a
-    # broadband transfer function natively (Bellhop, RAM, Scooter,
-    # Kraken, OASES) require ``source_waveform=`` + ``sample_rate=``;
-    # SPARC computes p(t) directly from its source pulse and ignores them.
-    TIME_SERIES = 'time_series'
-
-    # Broadband complex transfer function H(f).
-    BROADBAND = 'broadband'
-
-    REFLECTION = 'reflection'            # Plane-wave reflection coefficients (Bounce, OASR)
-
-    # Scattered / reverberant field from rough interfaces (OASS; OASSP emits
-    # its scattered field through BROADBAND / TIME_SERIES instead). Unlike
-    # every other mode this is a two-stage run: the scattering kernel is a
-    # post-processor over a .rhs written by a preceding OAST/OASR mean-field
-    # run with option 's'.
-    REVERBERATION = 'reverberation'
+#: Every member of :class:`PropagationModel` an engine may override, by the
+#: stage that reads it: docs/DEV.md §2.2 lists each with its default and the
+#: engines that override it. The four of :data:`_STAGE_HOOKS` are abstract.
+_ENGINE_HOOKS = (
+    # construction, identity and the rebuilt model
+    'model_source', '_check_knobs', '_default_backend', '_repr_backend',
+    '_per_launch_knob_values',
+    # stage 1: the call's own arguments and the environment the engine reads
+    '_default_run_mode', '_default_run_mode_for', '_refuse_run_mode',
+    '_normalise_env', '_project_environment',
+    # stage 2: the carriers against the resolved mode
+    '_check_time_series_request', '_multi_frequency_refusal',
+    '_validate_geometry', '_check_source_depths', '_max_receiver_depth',
+    '_source_below_domain_note', '_receiver_grid_is_paired',
+    '_validate_engine',
+    # stage 3: the settings
+    '_requested_frequencies', '_record_knob',
+    '_resolve_engine_settings', '_announce_engine_settings',
+    '_marched_frequencies',
+    # stages 4-5: the launches and the result
+    '_n_launches', '_prepare_launches', '_resynthesize_at',
+) + _STAGE_HOOKS
 
 
-DEFAULT_COLLAPSE: Dict[str, str] = {
-    'bathymetry': 'max',
-    'ssp': 'r0',
-    'bottom_range': 'r0',
-    'bottom_layers': 'halfspace',
-    'altimetry': 'drop',
-    'surface': 'r0',
-    'elastic': 'fluid',
-}
-
-# Allowed method strings per collapse key (validated at construction in
-# ``PropagationModel.__init__`` so bad values fail loudly rather than deep
-# inside a writer at ``run()``-time).
-VALID_COLLAPSE_METHODS: Dict[str, frozenset] = {
-    'bathymetry':        frozenset({'max', 'median', 'mean', 'min', 'initial'}),
-    'ssp':               frozenset({'r0', 'rmax', 'mean', 'median'}),
-    'bottom_range':      frozenset({'r0', 'rmax', 'mean', 'median'}),
-    'bottom_layers':     frozenset({'halfspace', 'top_layer', 'volume_average'}),
-    'altimetry':         frozenset({'drop'}),
-    'surface':           frozenset({'r0', 'rmax', 'mean', 'median'}),
-    'elastic':           frozenset({'fluid', 'vacuum'}),
-}
-# Dev invariants on the collapse-policy constants (raise, not assert, so they
-# survive `python -O`).
-if set(VALID_COLLAPSE_METHODS) != set(DEFAULT_COLLAPSE):
-    raise RuntimeError("VALID_COLLAPSE_METHODS keys must match DEFAULT_COLLAPSE keys")
-if not all(DEFAULT_COLLAPSE[k] in VALID_COLLAPSE_METHODS[k] for k in DEFAULT_COLLAPSE):
-    raise RuntimeError("DEFAULT_COLLAPSE values must satisfy VALID_COLLAPSE_METHODS")
-
-
-# Source geometries a model may declare via ``ModelSpec.source_types``.
-# 'point'  -> AT 'R', cylindrical spreading applied
-# 'line'   -> AT 'X', Cartesian spreading
-# 'scaled' -> AT 'S', point source with cylindrical spreading removed
-VALID_SOURCE_TYPES: frozenset = frozenset({'point', 'line', 'scaled'})
-
-# Fewest frequencies an auto-derived TIME_SERIES grid may carry. Δf is
-# 1/waveform-duration, so a short pulse over a narrow band can derive 2-3 bins
-# — below what the band-edge taper in ``_ifft_to_trace`` can act on, and too
-# few to represent an arrival. Costs one model run per extra bin.
-# Odd on purpose: RAM re-parameterises a uniform grid as an (fc, Q, T) sweep
-# that is symmetric about a bin, so an odd count round-trips exactly while an
-# even one marches a superset (ram.py _resolve_broadband_grid).
-_MIN_TIMESERIES_FREQS = 9
-
-
-def _max_roughness(boundaries) -> float:
-    """Largest interfacial sigma over a list of ``BoundaryProperties``."""
-    return max(
-        (float(getattr(b, 'roughness', 0.0) or 0.0)
-         for b in boundaries if b is not None),
-        default=0.0,
-    )
-
-
-def _smooth_surface(surface):
-    """``surface`` with every node's roughness zeroed.
-
-    Writes each node in ``surface.properties`` directly: the ``Surface``
-    delegated write reaches every node too, but warns on a multi-node
-    surface that the broadcast flattens range dependence — advice aimed at
-    users, not at this deliberate all-nodes write. Assigned rather than
-    rebuilt: ``dataclasses.replace`` re-runs ``__post_init__``, which
-    rejects explicit acoustic parameters on a vacuum / rigid boundary even
-    when they are the values it filled in.
-    """
-    smoothed = _copy.deepcopy(surface)
-    for node in smoothed.properties:
-        node.roughness = 0.0
-    return smoothed
-
-
-def _smooth_bottom(bottom):
-    """``bottom`` with every interface roughness zeroed — layers and half-space."""
-    smoothed = _copy.deepcopy(bottom)
-    for column in smoothed.columns:
-        column.halfspace.roughness = 0.0
-        for layer in getattr(column, 'layers', ()) or ():
-            layer.roughness = 0.0
-    return smoothed
-
-
-def _bottom_roughness(bottom) -> float:
-    """Largest interfacial sigma anywhere in a ``Bottom``.
-
-    A sediment layer's roughness is the interface at its top, so the seafloor
-    of a layered column lives on ``layers[0]``, not on the half-space.
-    """
-    if bottom is None:
-        return 0.0
-    boundaries = []
-    for column in bottom.columns:
-        boundaries.append(column.halfspace)
-        boundaries.extend(getattr(column, 'layers', ()) or ())
-    return _max_roughness(boundaries)
-
-
-# Capability-flag names a model may advertise. Each maps to a
-# ``_supports_<name>`` instance attribute; the question each answers is "does
-# this env *shape* — or this source feature — work with this model?".
-# Declaring one is a promise: ``_project_environment`` then leaves that
-# feature in the env and emits no warning, so the model's deck writer has to
-# carry it — nothing downstream re-checks.
-# Keep in lockstep with the ``self._supports_*`` block in
-# ``PropagationModel.__init__``.
-_CAPABILITY_FLAGS: frozenset = frozenset({
-    'altimetry',
-    'range_dependent_bathymetry',
-    'range_dependent_ssp',
-    'range_dependent_bottom',
-    'layered_bottom',
-    'elastic_media',
-    'multi_source_depth',
-    'source_beam_pattern',
-    'rough_surface',
-    'rough_bottom',
-})
-
-
-# Source ``id``s already warned about this process, so a licence-restricted
-# engine (OASES) emits its one-time UserWarning once, not per instance.
-_WARNED_MODEL_SOURCES: set = set()
-
-
-# Pinned work dirs currently claimed by a running model: resolved path ->
-# [owning thread, claim depth]. The models write fixed scratch filenames
-# (``bounce.env``, ``field.flp``, ``tl.grid``), so two runs sharing one
-# directory overwrite each other's decks and both read back whatever the last
-# binary left: two Bounce runs on different bottoms, started from two threads
-# on one pinned work_dir, returned bit-identical answers with nothing raised.
-# ``run_parallel`` refuses that configuration across its own jobs; this is the
-# same refusal for every other way two runs can start at once.
-#
-# The owner is the Thread OBJECT, not its ident. CPython hands a dead thread's
-# ident straight to the next thread started — measured here, two threads in a
-# row both got the ident of one that had already exited — so an ident-keyed
-# registry reads an unrelated later thread as the owner and waves it through
-# the collision this exists to catch.
-_PINNED_WORK_DIRS: dict = {}
-_PINNED_WORK_DIRS_LOCK = threading.Lock()
-
-
-def _claim_work_dir(work_dir, model_name: str):
-    """Claim a pinned ``work_dir`` for the calling thread.
-
-    Returns the claim to hand to :func:`_release_work_dir`: the resolved path
-    plus the thread that took it. Resolving first makes two names for one
-    directory (a symlink, ``./out`` vs an absolute path) collide — the same
-    rule ``run_parallel``'s pre-check uses.
-
-    Re-entrant per thread: one thread running twice into a directory, in
-    sequence or nested, is the sequential reuse a pinned work_dir is *for*, so
-    it is counted rather than refused. Only a second *thread* is a collision.
-    """
-    key = str(Path(work_dir).resolve())
-    # current_thread() rather than get_ident(): it is reuse-proof, and it
-    # registers a Thread object for a thread created outside Python, which is
-    # what the liveness test below needs.
-    me = threading.current_thread()
-    with _PINNED_WORK_DIRS_LOCK:
-        if _take_claim(key, me):
-            return key, me
-
-    # Refusal path only, so its cost buys back a directory nobody is using and
-    # is charged to nothing else. The manager holding the claim is normally a
-    # local of the run that took it and is released the moment that run
-    # returns; one caught in a reference cycle instead waits for the cyclic
-    # collector, which ordinary allocation churn does not reliably run (still
-    # held after 200k allocations). Collect outside the lock — the finalizer
-    # this frees calls _release_work_dir, which takes it.
-    gc.collect()
-    with _PINNED_WORK_DIRS_LOCK:
-        if _take_claim(key, me):
-            return key, me
-        owner = _PINNED_WORK_DIRS[key]
-        raise ConfigurationError(
-            f"{model_name}: work_dir {str(work_dir)!r} is already in use by "
-            f"thread {owner[0].name!r}, which is still running; concurrent "
-            "runs would collide in the same scratch directory and return "
-            "each other's results.",
-            remediation="Give each run its own work_dir, or leave "
-                        "work_dir=None to allocate a fresh tempdir per run.",
-        )
-
-
-def _take_claim(key: str, me) -> bool:
-    """Record ``me`` as the owner of ``key`` if it is free; call under the lock.
-
-    Free means unclaimed, claimed by ``me`` already (the re-entrant case), or
-    claimed by a thread that has since exited. A dead owner cannot be running
-    a model, so its claim is stale — it outlived the run only because whatever
-    was going to release it never got the chance.
-    """
-    owner = _PINNED_WORK_DIRS.get(key)
-    if owner is None or not owner[0].is_alive():
-        _PINNED_WORK_DIRS[key] = [me, 1]
-        return True
-    if owner[0] is me:
-        owner[1] += 1
-        return True
-    return False
-
-
-def _release_work_dir(claim) -> None:
-    """Give back one claim taken by :func:`_claim_work_dir`.
-
-    The claim carries the thread that took it, because the release does not
-    always run there: the finalizer backing it fires wherever the garbage
-    collector happens to be, which was measured running on ``MainThread`` for
-    a claim taken on a worker. Matching the *calling* thread instead made that
-    release a silent no-op and leaked the claim.
-
-    A claim the registry no longer holds for that owner is ignored, so a
-    double release (``cleanup_work_dir`` and then the finalizer) cannot free a
-    directory a later run has since claimed.
-    """
-    key, owner_thread = claim
-    with _PINNED_WORK_DIRS_LOCK:
-        owner = _PINNED_WORK_DIRS.get(key)
-        if owner is None or owner[0] is not owner_thread:
-            return
-        owner[1] -= 1
-        if owner[1] <= 0:
-            del _PINNED_WORK_DIRS[key]
-
-
-def _reset_work_dir_claims() -> None:
-    """Drop every claim in a freshly forked child.
-
-    Only the forking thread survives a fork, so the parent's claims describe
-    runs the child is not doing — and the lock is inherited in whatever state
-    it was in, which would deadlock the child if another thread held it. Both
-    are reset here. ``run_parallel(start_method='fork')`` is the path that
-    reaches this.
-    """
-    global _PINNED_WORK_DIRS_LOCK
-    _PINNED_WORK_DIRS_LOCK = threading.Lock()
-    _PINNED_WORK_DIRS.clear()
-
-
-if hasattr(os, 'register_at_fork'):        # POSIX only
-    os.register_at_fork(after_in_child=_reset_work_dir_claims)
+def _traits_features(traits: EngineTraits) -> frozenset:
+    """The capabilities an engine's traits state rather than its spec:
+    ``volume_attenuation`` (``consumes_volume_absorption``) and
+    ``multi_source_depth`` (a non-empty ``native_multi_depth_modes``)."""
+    return frozenset(
+        name for name, carried in (
+            ('volume_attenuation', traits.consumes_volume_absorption),
+            ('multi_source_depth', bool(traits.native_multi_depth_modes)))
+        if carried)
 
 
 @dataclass(frozen=True)
-class ModelSpec:
-    """Declarative per-model metadata read by :class:`PropagationModel`.
+class _RunCall:
+    """A run call after its own arguments are checked: the run mode,
+    resolved once, the keywords the engine is handed (``t_start`` dropped
+    where the mode cannot place a record), and the environment the engine
+    runs on: the caller's, projected onto what the engine reads. ``env`` is
+    ``None`` until stage 1 projects it
+    (:meth:`PropagationModel._check_carriers_of_call`). ``engine_request``
+    is what an engine's own entry point asked for beyond :meth:`run`'s
+    keywords (the BOUNCE knobs of ``Bellhop.run_with_bounce``), ``None``
+    from ``run``."""
+    mode: 'RunMode'
+    kwargs: Dict[str, object]
+    env: Optional['Environment'] = None
+    engine_request: object = None
 
-    Consolidates the *static* facts about a model — the run modes it
-    emits, the environment shapes it handles natively, its physics-aware
-    collapse defaults, and how to locate its binary — into one block the
-    base class reads and **validates at class-definition time**, instead
-    of scattering them across ``__init__``. The model stays a
-    ``PropagationModel`` subclass, so all generic machinery (collapse
-    application, validation, file manager, subprocess, ``copy()``) is
-    inherited unchanged; the spec only supplies metadata.
 
-    Precedence is preserved: ``collapse`` here layers on top of
-    :data:`DEFAULT_COLLAPSE` but never overrides an explicit
-    ``Model(collapse={...})`` user value (same rule as
-    :meth:`PropagationModel._set_collapse_defaults`). A subclass may still
-    set an instance-dependent flag in ``__init__`` *after* ``super().__init__``
-    for the rare case a capability depends on a constructor argument.
+@dataclass(frozen=True)
+class StageInputs:
+    """What the stage-4/5 hooks of a :class:`PropagationModel` read for one
+    launch of its engine.
 
-    Fields
-    ------
-    modes : sequence of RunMode
-        Run modes the model emits. Becomes ``self._supported_modes``; the
-        first entry is the default when ``run_mode=None``.
-    supports : iterable of str
-        Capability-flag names (subset of :data:`_CAPABILITY_FLAGS`) the
-        model honours natively. Every flag not listed defaults ``False``
-        and its env feature is collapsed by ``_project_environment``.
-    source_types : frozenset of str
-        Source geometries (subset of :data:`VALID_SOURCE_TYPES`) the model
-        honours. Becomes ``self._supported_source_types``; a ``Source``
-        carrying anything else is rejected by ``validate_inputs``.
-    collapse : dict
-        Per-model collapse defaults overriding :data:`DEFAULT_COLLAPSE`.
-
-    Provenance/licence is intentionally *not* here: it is an orthogonal axis
-    (who wrote the engine, under what licence) from the run-behaviour fields
-    above, and the codebase already keeps dataset provenance in a separate
-    catalogue (:mod:`uacpy.data.sources`) rather than folding it into the
-    carriers. Models declare it the same way — a ``source`` class attribute
-    referencing :data:`uacpy.models.sources.MODEL_SOURCES`.
-
-    Binary resolution is intentionally *not* here either: nothing generic reads it,
-    its shape differs per model (single name vs. list of search dirs vs. the
-    OASES helper vs. Bellhop's backend dispatch), and multi-binary models
-    (Kraken's krakenc, RAM's Collins backends) pick the real executable at
-    ``run()`` time. Each model resolves ``self._exe`` in its own ``__init__``.
+    Attributes
+    ----------
+    work_dir : Path
+        The launch's work directory: a pinned ``work_dir`` (or its
+        ``source_depth_*`` subdirectory), or a fresh temporary one.
+    env : Environment
+        The environment the engine runs on: the caller's, projected onto
+        what the engine reads.
+    source : Source
+        The source of this launch: one depth of a per-depth loop, the unit
+        copy of a weighted one-depth source, or the call's own.
+    receiver : Receiver or None
+        The call's receiver.
+    settings : RunSettings
+        The call's resolved settings; ``settings.engine`` holds the
+        engine's own.
+    launch : int
+        Which of the call's :meth:`PropagationModel._n_launches` launches these
+        inputs are for, from 0.
+    earlier : tuple
+        What :meth:`PropagationModel._read_output` returned for the launches
+        before this one, in order — a deck that depends on an earlier
+        launch's output reads it here. Every launch runs in the same
+        ``work_dir``.
+    prepared : object
+        What :meth:`PropagationModel._prepare_launches` built once for every
+        launch of the call (``None`` by default).
     """
-
-    modes: tuple = ()
-    supports: frozenset = frozenset()
-    source_types: frozenset = frozenset({'point'})
-    collapse: dict = field(default_factory=dict)
-
-    def validate(self, model_name: str) -> None:
-        """Fail loudly at class-definition time on a malformed spec."""
-        for m in self.modes:
-            if not isinstance(m, RunMode):
-                raise TypeError(
-                    f"{model_name}.spec.modes must contain RunMode members; "
-                    f"got {m!r}."
-                )
-        bad_flags = set(self.supports) - _CAPABILITY_FLAGS
-        if bad_flags:
-            raise ConfigurationError(
-                f"{model_name}.spec.supports has unknown capability flags: "
-                f"{sorted(bad_flags)}. Valid: {sorted(_CAPABILITY_FLAGS)}."
-            )
-        bad_types = set(self.source_types) - VALID_SOURCE_TYPES
-        if bad_types:
-            raise ConfigurationError(
-                f"{model_name}.spec.source_types has unknown geometries: "
-                f"{sorted(bad_types)}. Valid: {sorted(VALID_SOURCE_TYPES)}."
-            )
-        if not self.source_types:
-            raise ConfigurationError(
-                f"{model_name}.spec.source_types is empty; every model must "
-                f"accept at least one source geometry."
-            )
-        unknown = set(self.collapse) - set(DEFAULT_COLLAPSE)
-        if unknown:
-            raise ConfigurationError(
-                f"{model_name}.spec.collapse has unknown keys: "
-                f"{sorted(unknown)}. Valid keys: {sorted(DEFAULT_COLLAPSE)}."
-            )
-        for key, value in self.collapse.items():
-            if value not in VALID_COLLAPSE_METHODS[key]:
-                raise ConfigurationError(
-                    f"{model_name}.spec.collapse[{key!r}] = {value!r} is "
-                    f"invalid. Valid: {sorted(VALID_COLLAPSE_METHODS[key])}."
-                )
+    work_dir: Path
+    env: 'Environment'
+    source: 'Source'
+    receiver: Optional['Receiver']
+    settings: RunSettings
+    launch: int = 0
+    earlier: Tuple = ()
+    prepared: Any = None
 
 
-class PropagationModel(ABC):
+class _ConstructedModel(ABCMeta):
+    """Reads every numeric knob of a constructor call by the package's one
+    rule for numbers before the constructor runs
+    (:func:`~uacpy.models._knobs.read_numeric_knobs`), and marks an engine
+    constructed once its whole constructor chain has returned, so
+    :meth:`PropagationModel.__setattr__` lets the constructors create
+    attributes and refuses an unknown public one afterwards."""
+
+    def __call__(cls, *args, **kwargs):
+        args, kwargs = read_numeric_knobs(cls, args, kwargs)
+        model = super().__call__(*args, **kwargs)
+        vars(model)['_constructed'] = True
+        return model
+
+    @property
+    def __signature__(cls):
+        """The constructor's own parameters, so ``inspect.signature`` and
+        ``help`` show the engine's knobs instead of this ``__call__``'s
+        ``(*args, **kwargs)``."""
+        params = list(inspect.signature(cls.__init__).parameters.values())
+        return inspect.Signature(params[1:])
+
+
+class PropagationModel(ABC, metaclass=_ConstructedModel):
     """
     Abstract base class for acoustic propagation models.
 
@@ -503,10 +279,43 @@ class PropagationModel(ABC):
     executable lookup, input validation, range-dependent handling) for all
     propagation models.
 
+    :meth:`run` owns the order of a call, and the engine supplies only
+    what is its own:
+
+    1. normalise — :meth:`run` checks the call's own arguments and projects
+       the environment onto what the engine reads
+       (:meth:`_project_environment`, driven by ``spec``), once per call;
+    2. validate — the carrier refusals of :meth:`validate_inputs` on the
+       projected environment, the engine's own in :meth:`_validate_engine`;
+    3. resolve settings — :meth:`_resolve_engine_settings` returns the
+       engine's frozen :class:`~uacpy.core.run_settings.EngineSettings` and
+       raises the refusals of settings the engine cannot run;
+    4. execute — in a fresh work directory, :meth:`_write_input` writes the
+       deck with the io writers, :meth:`_launch` runs the binary and
+       :meth:`_read_output` reads what it wrote with the io readers;
+    5. extract — :meth:`_to_result` builds the result, whose class and
+       conventions :func:`~uacpy.models._extract.check_output_contract`
+       holds to the engine's
+       :attr:`outputs` entry for the mode;
+    6. stamp — :meth:`run` records the settings on the result, and the
+       environment's ``location``, ``transect``, ``date`` and
+       ``data_sources`` (:func:`~uacpy.models._extract.stamp_environment`).
+
+    :meth:`validate_inputs` runs stages 1-3 and :meth:`run_settings`
+    returns their record, so both refuse exactly what :meth:`run` refuses
+    before it launches. The source-depth loop and the weights are
+    :func:`~uacpy.models._stacking.run_depth_loop`'s; each source it hands
+    on is one :meth:`_run_engine` call, whose launches share one work
+    directory. The four stage hooks are abstract, so a class that does not
+    implement them (``PropagationModel``, ``OASES``) is a base, not a model.
+
     Parameters
     ----------
     use_tmpfs : bool, optional
-        Use a RAM-backed filesystem for I/O. Default is False.
+        Use a RAM-backed filesystem for I/O. Default is False. Refused
+        beside a pinned ``work_dir`` (the two contradict each other: a
+        named directory cannot be relocated to ``/dev/shm``), at
+        construction and through ``.copy(work_dir=…)``.
     verbose : bool or str, optional
         Status-output gate. ``False`` (default) prints only ``WARN`` and
         ``ERROR``. ``True`` or ``'info'`` also prints ``INFO``. ``'debug'``
@@ -521,6 +330,22 @@ class PropagationModel(ABC):
         directories it created. ``cleanup=False`` with an unpinned
         ``work_dir`` keeps the temp directory (and the ``*_file`` metadata
         paths that point into it); the caller then owns its removal.
+    timeout : float or None, optional
+        Wall-clock limit (s) on each binary launch, a positive finite
+        number, or ``None`` for no limit (``subprocess``'s own; anything
+        else is refused at construction); a run that exceeds it is killed
+        and raises :class:`ModelExecutionError` with ``timed_out`` set.
+        Default 600.0 (uacpy guidance).
+    collapse : dict, optional
+        Per-feature policies applied when an environment carries a feature
+        this model does not read (``'bathymetry'``, ``'ssp'``,
+        ``'bottom_range'``, ``'bottom_layers'``, ``'altimetry'``,
+        ``'surface'``, ``'elastic'``); any subset overrides
+        ``DEFAULT_COLLAPSE``, and the resolved policy is what
+        ``_project_environment`` applies. See :meth:`_project_environment`.
+        A key that reduces nothing in a run (the model reads the feature
+        natively, or the environment does not have it) gets a
+        ``FallbackWarning``.
 
     Attributes
     ----------
@@ -538,19 +363,47 @@ class PropagationModel(ABC):
     # has to fail with TypeError at the call site, not be silently swallowed.
     _RUN_POSITIONAL = ('self', 'env', 'source', 'receiver', 'run_mode')
 
-    # Declarative metadata. When a subclass declares a :class:`ModelSpec`, the
-    # base validates it at class-definition time and applies it in
-    # ``__init__``. A subclass without one keeps the base defaults and sets
-    # ``_supported_modes`` / ``_supports_*`` / collapse by hand in ``__init__``.
+    # Declarative metadata. A concrete model declares a :class:`ModelSpec`
+    # (``__init_subclass__`` refuses one without it); the base validates it at
+    # class-definition time and applies it in ``__init__`` over the defaults
+    # below. What the engine does with the parts of a call the base decides is
+    # the spec's ``traits`` (:class:`EngineTraits`), read through
+    # :attr:`_traits`.
     spec: Optional['ModelSpec'] = None
 
     # Provenance/licence: ``id`` of this engine's entry in
-    # :data:`uacpy.models.sources.MODEL_SOURCES`. Kept off :class:`ModelSpec`
+    # :data:`uacpy.models.provenance.MODEL_PROVENANCE`. Kept off :class:`ModelSpec`
     # (which is about run behaviour) because provenance is an orthogonal axis —
     # the same separation the data layer keeps between its carriers and
     # :mod:`uacpy.data.sources`. Surfaced via :attr:`provenance` / :attr:`citation`;
     # a ``commercial_use=False`` engine (OASES) warns once at construction.
-    source: Optional[str] = None
+    provenance_id: Optional[str] = None
+
+    #: What each run mode returns — result class, quantity, unit, phase
+    #: convention, coherence — declared once per engine as
+    #: ``{RunMode: OutputSpec}``. ``run_settings(...).output`` reads it, and a
+    #: run checks every result it builds against it. Empty
+    #: on the base.
+    outputs: 'Mapping[RunMode, OutputSpec]' = MappingProxyType({})
+
+    #: The binaries the engine launches, by backend — the ``backend=`` value
+    #: that runs each, or the engine's name in lower case for a one-binary
+    #: engine — and where each is looked for (:class:`BinarySearch`). The
+    #: engine's own lookup (:meth:`_find_binary`) and
+    #: :func:`uacpy.models.engine_status` read the same entries. Empty on the
+    #: base.
+    _BINARIES: 'Mapping[str, BinarySearch]' = MappingProxyType({})
+
+    # The capabilities an instance carries, names of
+    # :data:`~uacpy.models._spec._CAPABILITY_FLAGS`: set by ``__init__``,
+    # then read off the spec by :meth:`_apply_spec`.
+    _features: frozenset
+
+    @property
+    def _traits(self) -> EngineTraits:
+        """This class's :class:`EngineTraits`: ``spec.traits``, or the
+        defaults on a class that declares no spec."""
+        return self.spec.traits if self.spec is not None else _DEFAULT_TRAITS
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -562,224 +415,133 @@ class PropagationModel(ABC):
                     f"{type(spec).__name__}."
                 )
             spec.validate(cls.__name__)
-        if cls.source is not None:
-            from uacpy.models.sources import MODEL_SOURCES
-            if cls.source not in MODEL_SOURCES:
+        if cls.provenance_id is not None:
+            if cls.provenance_id not in MODEL_PROVENANCE:
                 raise ConfigurationError(
-                    f"{cls.__name__}.source = {cls.source!r} is not a known "
-                    f"model source. Valid: {sorted(MODEL_SOURCES)}."
+                    f"{cls.__name__}.provenance_id = {cls.provenance_id!r} is not a known "
+                    f"model source. Valid: {sorted(MODEL_PROVENANCE)}."
                 )
-        run = cls.__dict__.get('run')
-        if run is None:
-            # Abstract: an intermediate base (OASES) that leaves ``run`` to
-            # its own subclasses. Nothing below applies, and the two
-            # declarations required of a concrete wrapper are its subclasses'
-            # to make.
+        check_host_parameters(cls, inspect.signature(PropagationModel.__init__))
+        # (attribute name, function) — the attribute name is what the
+        # messages below quote, because a ``run`` declared as a lambda has
+        # ``__name__ == '<lambda>'``.
+        bodies = ([('run', cls.__dict__['run'])] if 'run' in cls.__dict__
+                  else [])
+        hooks = [name for name in _STAGE_HOOKS if name in cls.__dict__]
+        declares_abstract = any(getattr(value, '__isabstractmethod__', False)
+                                for value in cls.__dict__.values())
+        if declares_abstract or not (bodies or hooks):
+            # Abstract: an intermediate base that leaves the stage hooks to
+            # its own subclasses (OASES). Nothing below
+            # applies, and the two declarations required of a concrete
+            # wrapper are its subclasses' to make.
             return
 
-        # A subclass that defines ``run`` is instantiable, so it is a model a
-        # user can hold — and both declarations below are load-bearing at that
-        # point. Without ``spec`` the class silently takes the base defaults
+        # A subclass that defines the stage hooks (or its own ``run``) is
+        # a model a user can hold — and both declarations below are
+        # load-bearing at that point. Without
+        # ``spec`` the class silently takes the base defaults
         # (COHERENT_TL only, no env-shape support, point sources), which are
-        # nobody's real answer; without ``source`` the licence and citation
+        # nobody's real answer; without ``provenance_id`` the licence and citation
         # machinery is skipped entirely, so an engine that must warn on use
-        # would not (``_warn_restricted_source`` returns on ``source is
-        # None``). Both are checked here rather than at ``__init__`` so a
+        # would not (``_warn_restricted_provenance`` returns on a ``None``
+        # provenance). Both are checked here rather than at ``__init__`` so a
         # missing declaration fails on import.
-        missing = [name for name in ('spec', 'source')
+        missing = [name for name in ('spec', 'provenance_id')
                    if getattr(cls, name, None) is None]
         if missing:
+            seen = ' or '.join([f"{name}()" for name, _ in bodies]
+                               + [f"{name}()" for name in hooks])
             raise TypeError(
-                f"{cls.__name__} defines run() but declares no "
+                f"{cls.__name__} defines {seen} but declares no "
                 f"{' or '.join(missing)}. A concrete model must set both: "
                 f"``spec = ModelSpec(...)`` for its run modes, env-shape "
-                f"support and source geometries, and ``source = '<id>'`` "
-                f"naming its engine in MODEL_SOURCES so licence and citation "
+                f"support and source geometries, and ``provenance_id = '<id>'`` "
+                f"naming its engine in MODEL_PROVENANCE so licence and citation "
                 f"metadata reach the user."
             )
 
-        import inspect
+        for name, body in bodies:
+            check_run_signature(cls, name, body)
 
-        params = list(inspect.signature(run).parameters.values())
-        for p in params:
-            if p.kind is inspect.Parameter.VAR_KEYWORD:
-                raise TypeError(
-                    f"{cls.__name__}.run() must not use **kwargs: an unknown "
-                    "keyword has to raise TypeError, not be swallowed. Declare "
-                    "the accepted extras as keyword-only after a bare '*'."
-                )
-
-        leading = params[:len(cls._RUN_POSITIONAL)]
-        names = tuple(p.name for p in leading)
-        if names != cls._RUN_POSITIONAL:
-            raise TypeError(
-                f"{cls.__name__}.run() must begin with "
-                f"{cls._RUN_POSITIONAL!r}; got {names!r}."
-            )
-        for p in leading:
-            if p.kind is inspect.Parameter.KEYWORD_ONLY:
-                raise TypeError(
-                    f"{cls.__name__}.run() parameter {p.name!r} must be "
-                    "positional-or-keyword, not keyword-only."
-                )
-
-        for p in params[len(cls._RUN_POSITIONAL):]:
-            if p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD:
-                raise TypeError(
-                    f"{cls.__name__}.run() parameter {p.name!r} must be "
-                    "keyword-only (place it after a bare '*') so unknown "
-                    "positional args cannot reach it."
-                )
+    def __setattr__(self, name: str, value) -> None:
+        """Assign ``name``; on a constructed engine, a public name it does
+        not already carry is refused
+        (:func:`~uacpy.models._knobs.refuse_unknown_knob`), since no run
+        would read it."""
+        if vars(self).get('_constructed'):
+            refuse_unknown_knob(self, name)
+        super().__setattr__(name, value)
 
     def __init__(
         self,
+        *,
         use_tmpfs: bool = False,
         verbose: Union[bool, str] = False,
         work_dir: Optional[Path] = None,
         cleanup: Optional[bool] = None,
-        timeout: float = 600.0,
+        timeout: Optional[float] = DEFAULT_RUN_TIMEOUT,
         collapse: Optional[Dict[str, str]] = None,
     ):
-        from uacpy._log import _resolve_threshold
-        _resolve_threshold(verbose)  # validate up front
         self.model_name = self.__class__.__name__
-        self.use_tmpfs = use_tmpfs
-        self.verbose = verbose
-        self.work_dir = work_dir
-        # cleanup defaults to True only when uacpy owns the work dir. Whether
-        # the caller passed it is kept so ``copy()`` can re-resolve against a
-        # new work_dir instead of carrying an auto-derived True onto a
-        # caller-supplied directory and deleting it.
-        self._cleanup_explicit = cleanup is not None
-        self.cleanup = (work_dir is None) if cleanup is None else bool(cleanup)
-        self.timeout = float(timeout)
-        # Per-feature collapse policies applied by ``_project_environment``
-        # when an env contains a feature this model doesn't support. Pass
-        # ``collapse={'bathymetry': 'min', 'ssp': 'mean', ...}`` to override
-        # any subset; missing keys keep the defaults.
-        #
-        # 'bathymetry'    : 'max'|'median'|'mean'|'min'|'initial'
-        # 'ssp'           : 'r0'|'rmax'|'mean'|'median'
-        # 'bottom_range'  : 'r0'|'rmax'|'mean'|'median' — reduce a range-
-        #                   dependent bottom to one column (mean/median
-        #                   numeric only for an all-half-space bottom)
-        # 'bottom_layers' : 'halfspace'|'top_layer'|'volume_average' — flatten
-        #                   each column's layer stack to a half-space; see
-        #                   SeabedColumn.collapse for what each method keeps
-        # 'altimetry'     : 'drop'
-        # 'surface'       : 'r0'|'rmax'|'mean'|'median' — reduce a range-
-        #                   dependent Surface to a single boundary
-        # 'elastic'       : 'fluid' (zero shear) | 'vacuum'
-        #
-        # ``self._collapse`` is the resolved policy (defaults ← spec ← user);
-        # ``self.collapse`` keeps the constructor argument verbatim, because
-        # ``copy()`` and ``__repr__`` read every knob off ``self.<param>``.
-        self._collapse: Dict[str, str] = dict(DEFAULT_COLLAPSE)
-        self._user_collapse: Dict[str, str] = {}
-        self.collapse = dict(collapse) if collapse else None
-        if collapse:
-            unknown = set(collapse) - set(DEFAULT_COLLAPSE)
-            if unknown:
-                raise ConfigurationError(
-                    f"Unknown collapse keys: {sorted(unknown)}. "
-                    f"Valid keys: {sorted(DEFAULT_COLLAPSE)}"
-                )
-            for key, value in collapse.items():
-                if value not in VALID_COLLAPSE_METHODS[key]:
-                    raise ConfigurationError(
-                        f"Invalid collapse value for {key!r}: {value!r}. "
-                        f"Valid values: {sorted(VALID_COLLAPSE_METHODS[key])}"
-                    )
-            self._collapse.update(collapse)
-            self._user_collapse = dict(collapse)
+        set_host_options(self, use_tmpfs=use_tmpfs, verbose=verbose,
+                         work_dir=work_dir, cleanup=cleanup, timeout=timeout,
+                         collapse=collapse)
 
-        # Subclasses override to declare the run modes they support.
+        # The defaults a class with no spec keeps: one run mode, no
+        # capability (:data:`~uacpy.models._spec._CAPABILITY_FLAGS`) but
+        # those its traits state, point sources.
         self._supported_modes: List[RunMode] = [RunMode.COHERENT_TL]
-
-        # Capability flags — one per axis of ``Environment`` shape. Subclasses
-        # flip True for each feature they honour natively; anything left False
-        # that's present in env on ``run()`` is collapsed by
-        # ``_project_environment`` and triggers one ``UserWarning`` per dropped
-        # feature.
-        #
-        # The flag list is intentionally bounded. Add a flag ONLY for a
-        # question of the form "does this env shape work with this model?".
-        # Niche numerical-method requirements (3-D, broadband, specific SSP
-        # interp scheme, volume-attenuation formula) belong in run()-time
-        # asserts, not here.
-        self._supports_altimetry: bool = False
-        self._supports_range_dependent_bathymetry: bool = False
-        self._supports_range_dependent_ssp: bool = False
-        self._supports_range_dependent_bottom: bool = False
-        self._supports_layered_bottom: bool = False
-        self._supports_elastic_media: bool = False
-        # Bellhop is the only model that runs one source-depth grid in a
-        # single binary call. Nothing loops in Python: the ten models that
-        # read source geometry raise from ``_validate_geometry`` and tell the
-        # caller to loop over single-depth ``Source``s. Bounce accepts a
-        # multi-depth ``Source`` without raising because it reads no source
-        # geometry at all and overrides ``_validate_geometry`` to a no-op
-        # (``bounce.py``); the extra depths reach no deck.
-        self._supports_multi_source_depth: bool = False
-        self._supports_source_beam_pattern: bool = False
-        # Surface sigma(1). SPARC's GetPar (Scooter/sparc.f90:177) and
-        # Bounce's elastic branch (Kraken/bounce.f90:104) ERROUT on a
-        # non-zero SSP%sigma; Kraken consumes it (Kraken/kraken.f90:902) and
-        # Scooter in its vacuum-boundary impedance (Scooter/scooter.f90:309).
-        self._supports_rough_surface: bool = False
-        # Seabed sigma(NMedia+1). Kraken/KrakenC feed it to the
-        # Kuperman-Ingenito interfacial-roughness perturbation
-        # (Kraken/Scattering.f90:8, Kraken/kraken.f90:902); Bellhop's solver
-        # ignores the value and RAM's PE format has nowhere to put it.
-        self._supports_rough_bottom: bool = False
+        self._features = _traits_features(self._traits)
         self._supported_source_types: frozenset = frozenset({'point'})
 
         # When the subclass declares a ModelSpec, apply it now (after the
         # defaults above and after ``_user_collapse`` is populated, so the
-        # collapse precedence DEFAULT ← spec ← user override holds). A
-        # subclass may still override an individual flag afterward for the
-        # rare instance-dependent capability.
+        # collapse precedence DEFAULT ← spec ← user override holds). An
+        # engine whose knob decides a capability reads it off the knob
+        # (Bellhop's ``_features``).
         if self.spec is not None:
             self._apply_spec()
-        # Independent of spec: a model may declare ``source`` without one.
-        self._warn_restricted_source()
+        # Independent of spec: a model may declare ``provenance_id`` without one.
+        self._warn_restricted_provenance()
 
     @property
-    def provenance(self):
-        """The engine's :class:`~uacpy.models.sources.ModelSource` (authorship
+    def model_source(self):
+        """The engine's :class:`~uacpy.models.provenance.ModelProvenance` (authorship
         + licence + citation), or ``None`` if the class declares no
-        :attr:`source`."""
-        from uacpy.models.sources import model_source
-        return model_source(self.source)
+        :attr:`provenance_id`."""
+        return model_provenance(self.provenance_id)
 
     @property
     def citation(self) -> str:
-        """The engine's bibliographic citation string (``''`` if unknown)."""
-        src = self.provenance
-        return src.citation if src is not None else ''
+        """The engine's bibliographic citation string (``''`` if unknown):
+        this engine's own reference where its source entry is shared by
+        several engines (:meth:`ModelProvenance.citation_for`)."""
+        src = self.model_source
+        return src.citation_for(self.model_name) if src is not None else ''
 
-    def _warn_restricted_source(self) -> None:
-        """Emit a one-time ``UserWarning`` for a licence-restricted engine.
+    def _warn_restricted_provenance(self) -> None:
+        """Emit a one-time ``ProvenanceWarning`` for a licence-restricted engine.
 
-        Mirrors the non-commercial fetch warning in ``data/`` (the audit's
-        CRUST1.0 fix): a ``commercial_use=False`` source — OASES — must never
-        be used silently. Deduplicated per source ``id`` per process so a
+        Mirrors the non-commercial fetch warning in ``data/`` (CRUST1.0's):
+        a ``commercial_use=False`` source — OASES — must never be used
+        silently. Deduplicated per source ``id`` per process so a
         parameter sweep warns once, not on every instance.
         """
-        src = self.provenance
-        if src is None or src.commercial_use or src.id in _WARNED_MODEL_SOURCES:
+        src = self.model_source
+        if src is None or src.commercial_use or src.id in _WARNED_MODEL_PROVENANCE:
             return
-        _WARNED_MODEL_SOURCES.add(src.id)
+        _WARNED_MODEL_PROVENANCE.add(src.id)
         warnings.warn(
             f"{self.model_name} uses {src.name} ({src.license}). {src.note} "
             f"Cite: {src.citation}",
-            UserWarning, skip_file_prefixes=USER_FRAME_SKIP,
+            ProvenanceWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
 
     def _apply_spec(self) -> None:
         """Install :attr:`spec`'s metadata onto this instance.
 
-        Sets ``_supported_modes`` and every ``_supports_<flag>`` from the
+        Sets ``_supported_modes`` and ``_features`` from the
         declarative manifest and layers the spec's collapse defaults via
         :meth:`_set_collapse_defaults` (so user overrides still win). The
         spec is already validated in ``__init_subclass__``.
@@ -787,14 +549,17 @@ class PropagationModel(ABC):
         spec = self.spec
         if spec.modes:
             self._supported_modes = list(spec.modes)
-        for flag in _CAPABILITY_FLAGS:
-            setattr(self, f'_supports_{flag}', flag in spec.supports)
+        # The two capabilities the traits state are refused in the spec
+        # itself (ModelSpec.validate, at class definition).
+        self._features = (frozenset(spec.supports)
+                          | _traits_features(self._traits))
         self._supported_source_types = frozenset(spec.source_types)
         if spec.collapse:
             self._set_collapse_defaults(spec.collapse)
 
     def _set_collapse_defaults(self, defaults: Dict[str, str]) -> None:
-        """Subclass hook: install model-specific collapse defaults.
+        """Install model-specific collapse defaults (``spec.collapse``,
+        from :meth:`_apply_spec`).
 
         Each ``(key, value)`` is applied only when the user did not pass
         an explicit value for ``key`` in ``Model(collapse={...})``, so
@@ -811,77 +576,53 @@ class PropagationModel(ABC):
         *,
         default: Optional['RunMode'] = None,
     ) -> 'RunMode':
-        """Default ``None`` to the model's first supported mode and then
-        validate that ``run_mode`` is in ``_supported_modes``. Raises
-        :class:`UnsupportedFeatureError` otherwise.
+        """Take ``default`` for ``None`` — the model's default mode for the
+        call, as :meth:`_default_run_mode_for` decides it, the one place
+        that does — and then validate that ``run_mode`` is in
+        ``_supported_modes``. Raises :class:`UnsupportedFeatureError`
+        otherwise.
 
         Strings matching a :class:`RunMode` value (e.g. ``'coherent_tl'``)
-        are coerced to the corresponding enum member.
+        are coerced to the corresponding enum member; any other string is
+        refused with :class:`ConfigurationError` (naming the member when it
+        is a member's name, ``'COHERENT_TL'``).
 
-        Pass ``default=`` to override the auto-pick when the model has a
-        smarter rule (e.g. Kraken picks BROADBAND when a frequency
-        vector is supplied).
+        A mode the model does not run goes to :meth:`_refuse_run_mode`
+        first, so an engine can refuse it with a message of its own.
         """
         if run_mode is None:
-            run_mode = default if default is not None else self._supported_modes[0]
+            run_mode = default
         if isinstance(run_mode, str):
             try:
                 run_mode = RunMode(run_mode)
             except ValueError:
-                raise UnsupportedFeatureError(
-                    self.model_name, repr(run_mode),
-                    alternatives=[str(m) for m in self._supported_modes],
-                    alternatives_label='run modes',
-                )
+                message = (
+                    f"{self.model_name}: run_mode={run_mode!r} must be a "
+                    f"RunMode member or its string value, one of "
+                    f"{[m.value for m in RunMode]}.")
+                named = RunMode.__members__.get(run_mode.upper())
+                if named is not None:
+                    message += (
+                        f" {run_mode!r} is the name of RunMode.{named.name}; "
+                        f"pass RunMode.{named.name} or {named.value!r}.")
+                raise ConfigurationError(message) from None
         if not self.supports_mode(run_mode):
+            self._refuse_run_mode(run_mode)
+            runners = engines_running(run_mode)
             raise UnsupportedFeatureError(
-                self.model_name, str(run_mode),
+                self.model_name,
+                str(run_mode) + (f" (run by {', '.join(runners)})"
+                                 if runners else ''),
                 alternatives=[str(m) for m in self._supported_modes],
                 alternatives_label='run modes',
             )
         return run_mode
 
-    def _reject_unsupported_run_kwargs(self, **kwargs):
-        """Guard the optional ``run()`` keywords a model does not consume.
-
-        Every engine declares the full contract signature (``frequencies``,
-        ``source_waveform``, ``sample_rate``, ``output_duration``) so a
-        polymorphic ``model.run(...)`` never raises ``TypeError``. Frequency-
-        domain engines (Bounce, OAST, OASN) ignore the broadband/waveform
-        keywords — but ignoring them *silently* would hide a caller mistake, so
-        any of these passed a non-``None`` value raises here instead."""
-        supplied = sorted(name for name, value in kwargs.items() if value is not None)
-        if supplied:
-            raise UnsupportedFeatureError(
-                self.model_name,
-                f"run parameter(s): {', '.join(supplied)}",
-                alternatives_label='run parameters',
-            )
-
-    def _warn_ignored_run_kwargs(self, run_mode, reason=None, **named_values):
-        """Warn when the resolved ``run_mode`` will not consume some of the
-        optional ``run()`` keywords the caller supplied.
-
-        Complements :meth:`_reject_unsupported_run_kwargs`: that helper is
-        for models that *never* consume a keyword (hard error); this one is
-        for keywords the model does consume, just not on the resolved run
-        mode's path. Only non-``None`` values are reported, in a single
-        ``UserWarning``. Consuming paths (BROADBAND/TIME_SERIES, …) must not
-        call it."""
-        ignored = [
-            f'{name}=' for name, value in named_values.items()
-            if value is not None
-        ]
-        if not ignored:
-            return
-        if reason is None:
-            reason = 'these apply to BROADBAND/TIME_SERIES only'
-        warnings.warn(
-            f"{self.model_name}.run(run_mode="
-            f"{getattr(run_mode, 'name', run_mode)}): ignoring "
-            f"{', '.join(ignored)} — {reason}.",
-            UserWarning, skip_file_prefixes=USER_FRAME_SKIP,
-        )
+    def _refuse_run_mode(self, run_mode: 'RunMode') -> None:
+        """Engine hook: raise a refusal of ``run_mode`` more specific than
+        the generic :class:`UnsupportedFeatureError`, which follows when this
+        returns. Called only for a mode this model does not run. The base
+        adds nothing."""
 
     @property
     def supported_modes(self) -> List[RunMode]:
@@ -889,7 +630,13 @@ class PropagationModel(ABC):
         return self._supported_modes
 
     def supports_mode(self, mode: RunMode) -> bool:
-        """Return True if the model supports ``mode``."""
+        """Return True if the model supports ``mode``.
+
+        Parameters
+        ----------
+        mode : RunMode
+            The run mode asked about.
+        """
         return mode in self._supported_modes
 
     @property
@@ -904,46 +651,52 @@ class PropagationModel(ABC):
 
         Read from the instance, not from ``spec.supports``: a model may
         resolve a flag from its own constructor arguments (``Bellhop`` turns
-        ``range_dependent_ssp`` off for ``interp_ssp='c-linear'``), and the
+        ``range_dependent_ssp`` off for ``interp_ssp='linear'``), and the
         class-level declaration cannot know that.
         """
-        return sorted(name for name in _CAPABILITY_FLAGS
-                      if getattr(self, f'_supports_{name}'))
+        return sorted(self._features)
 
     def supports_feature(self, name: str) -> bool:
         """Return True if this instance carries env-shape feature ``name``.
 
+        Parameters
+        ----------
+        name : str
+            An env-shape capability of ``_CAPABILITY_FLAGS``.
+
         Raises
         ------
-        ValueError
+        ConfigurationError
             For a name outside ``_CAPABILITY_FLAGS`` — a typo would
             otherwise answer ``False``, which reads as a real "no".
         """
         if name not in _CAPABILITY_FLAGS:
-            raise ValueError(
-                f"unknown capability {name!r}; expected one of "
-                f"{sorted(_CAPABILITY_FLAGS)}"
+            raise ConfigurationError(
+                f"{type(self).__name__}.supports_feature: unknown capability "
+                f"{name!r}; expected one of {sorted(_CAPABILITY_FLAGS)}."
             )
-        return bool(getattr(self, f'_supports_{name}'))
+        return name in self._features
 
     def copy(self, **overrides) -> Self:
         """Return a new instance with the same configuration plus ``overrides``.
 
-        Model configuration is constructor-only by design, which means
-        every parameter sweep boils down to "instantiate the model again
-        with one knob changed." This helper does that without forcing
-        the caller to re-type every other argument::
+        A model's knobs are its constructor arguments, so a parameter
+        sweep boils down to "instantiate the model again with one knob
+        changed." This helper does that without forcing the caller to
+        re-type every other argument, and leaves this instance as it is
+        (reassigning a knob, ``model.dr = 1.0``, changes this one)::
 
-            base = RAM(dr=2.0, dz=0.5, np_pade=8)
+            base = RAM(dr=2.0, dz=0.5, n_pade=8)
             for dr in (1.0, 2.0, 4.0):
                 run_one(base.copy(dr=dr), env, source, receiver)
 
-        Implementation: walks ``__init__`` along the MRO (so parameters
-        defined on a parent constructor are included, since subclasses
-        forward via ``super().__init__(**kwargs)``), pulls each parameter's
-        current value off the instance (uacpy models store every
-        constructor arg as ``self.<name>``), merges ``overrides``, and
-        instantiates. ``**kwargs``-only sinks on the constructor are ignored.
+        Implementation: walks ``__init__`` along the MRO (so the host
+        options a subclass declares keyword-only and forwards to
+        ``super().__init__`` are included; no engine constructor takes
+        ``**kwargs``, :func:`~uacpy.models._host.check_host_parameters`
+        refuses one), pulls each parameter's current value off the instance
+        (uacpy models store every constructor arg as ``self.<name>``),
+        merges ``overrides``, and instantiates.
 
         Parameters
         ----------
@@ -963,34 +716,8 @@ class PropagationModel(ABC):
             If ``overrides`` includes a key that isn't a parameter of
             the constructor.
         """
-        kwargs: Dict[str, object] = {}
-        valid_names = set()
-        for name, _default in _collect_init_params(type(self)):
-            valid_names.add(name)
-            if hasattr(self, name):
-                kwargs[name] = getattr(self, name)
+        return model_copy(self, overrides)
 
-        unknown = set(overrides) - valid_names
-        if unknown:
-            raise ConfigurationError(
-                f"{type(self).__name__}.copy: unknown override(s) "
-                f"{sorted(unknown)}; valid parameters are "
-                f"{sorted(valid_names)}."
-            )
-
-        kwargs.update(overrides)
-
-        # An auto-derived ``cleanup`` describes *this* instance's work_dir, not
-        # the clone's. Hand back the ``None`` sentinel so the new instance
-        # re-resolves; otherwise ``model.copy(work_dir=d)`` off an unpinned
-        # model would arrive at ``cleanup=True`` and rmtree the caller's ``d``.
-        # An explicitly passed value is the caller's choice and is preserved.
-        if (not self._cleanup_explicit and 'cleanup' not in overrides):
-            kwargs['cleanup'] = None
-
-        return type(self)(**kwargs)
-
-    @abstractmethod
     def run(
         self,
         env: Environment,
@@ -998,43 +725,74 @@ class PropagationModel(ABC):
         receiver: Receiver,
         run_mode: Optional[RunMode] = None,
         *,
-        frequencies: Optional[np.ndarray] = None,
         source_waveform: Optional[np.ndarray] = None,
         sample_rate: Optional[float] = None,
         output_duration: Optional[float] = None,
-    ) -> Union[Result, ResultStack]:
+        t_start: Optional[float] = None,
+    ) -> Result:
         """Run the propagation model.
 
         Every wrapper takes the same first four parameters in the same
         order: the common ``Environment`` / ``Source`` / ``Receiver``
         triple, followed by the optional ``run_mode``.
 
-        Model configuration is **constructor-only** — every model knob
-        (e.g. ``RAM(dr=2.0, dz=0.5, np_pade=8)``,
-        ``Bellhop(beam_type='B', n_beams=500)``) is set when the model
-        instance is created. To sweep parameters, instantiate one model
-        per parameter set.
+        Model configuration is the **constructor's knobs** — every model
+        knob (e.g. ``RAM(dr=2.0, dz=0.5, n_pade=8)``,
+        ``Bellhop(beam_type='B', n_beams=500)``) is a constructor argument
+        kept as an attribute of the same name, and none is a ``run()``
+        argument. A knob may be reassigned on the instance; this call
+        checks every knob again, so the new value is validated here. To
+        sweep parameters, instantiate one model per parameter set
+        (:meth:`copy`).
 
-        ``run()`` accepts a fixed keyword-only set: ``frequencies``,
-        ``source_waveform``, ``sample_rate``, ``output_duration``. Every
+        ``run()`` accepts a fixed keyword-only set: ``source_waveform``,
+        ``sample_rate``, ``output_duration``, ``t_start``. The frequencies
+        are the ``Source``'s alone (``source.frequencies``): one frequency
+        for a single-frequency mode, the band itself when it lists several,
+        and the centre of the engine's default band when a ``BROADBAND`` /
+        ``TIME_SERIES`` run is given one. ``output_duration`` and ``t_start`` describe the
+        TIME_SERIES record the caller wants — its length and the time of its
+        first sample, in seconds after emission — and mean that on every
+        engine: ``t_start=None`` opens the record just before the earliest
+        arrival (Bellhop from the arrivals, the IFFT engines from the range
+        and the fastest sound speed). An engine that cannot place its record
+        (SPARC, whose output always starts at emission) warns that
+        ``t_start`` is ignored. Every
         TIME_SERIES-capable wrapper (Bellhop, Scooter, Kraken,
-        OASP, RAM) consumes ``source_waveform`` and ``sample_rate``;
-        SPARC warns that they are ignored (it uses its constructor
-        ``pulse_type``). ``output_duration`` is the desired output time
+        OASP, OASSP, RAM) consumes ``source_waveform`` and ``sample_rate``;
+        SPARC marches ``source_waveform`` (as its STSFIL series) when its
+        ``pulse_type`` is unpinned, and otherwise marches its own pulse.
+        ``output_duration`` is the desired output time
         window (seconds); when given, the IFFT-based wrappers zero-pad
         the source waveform internally so the auto-derived broadband
-        grid is tight enough (``Δf = 1/output_duration``), and Bellhop
-        maps it to ``time_window`` for delay-and-sum synthesis. Models
-        with a broadband path consume ``frequencies`` as an explicit
-        override for ``source.frequencies``. No other kwargs are accepted —
-        passing one raises :class:`TypeError`.
+        grid is tight enough (``Δf = 1/output_duration``), and unset they
+        estimate it from the inputs (see Parameters), Bellhop
+        takes it as its arrival reception's record length, and SPARC
+        takes it as the end of its own record, ``time_max``. No other
+        kwargs are accepted — passing one raises :class:`TypeError`.
 
-        ``frequencies`` passed with a single-frequency ``run_mode`` (the
-        TL modes, ``RAYS`` / ``EIGENRAYS`` / ``ARRIVALS``, ``MODES``) is
-        handled three ways across the family: OASP consumes it — the
-        value pins the frequency sweep its solver always runs; Kraken,
-        RAM, Scooter and Bellhop emit a ``UserWarning`` and ignore it;
-        OAST, Bounce and OASN raise :class:`UnsupportedFeatureError`.
+        One rule decides what a keyword the resolved mode does not read
+        costs. A keyword that no mode of this model reads (the waveform
+        keywords and ``t_start`` on a model without ``TIME_SERIES``) raises
+        :class:`UnsupportedFeatureError`. A keyword the model reads on
+        another mode is dropped with a ``FallbackWarning``. A
+        single-frequency ``run_mode`` (the TL modes, ``RAYS`` /
+        ``EIGENRAYS`` / ``ARRIVALS``, ``MODES``) refuses a ``Source``
+        listing several frequencies with :class:`ConfigurationError`.
+
+        Every setting the call resolves — the run mode, the frequency grid,
+        the source-depth loop, the weights, the time-series request — is
+        decided once, before anything is launched, and recorded on the
+        returned result as ``result.run_settings``.
+        :meth:`run_settings` returns the same record without running, and
+        :meth:`validate_inputs` raises what this call would raise before
+        launching.
+
+        A subclass may override ``run`` to extend it, but the override must
+        call ``super().run(...)`` and let it do the running: the argument
+        checks, the resolution of the settings, the source-depth loop, the
+        weights and the stamp all happen here, and an override that goes
+        around them returns results those guarantees do not cover.
 
         Parameters
         ----------
@@ -1046,11 +804,10 @@ class PropagationModel(ABC):
             Receiver grid.
         run_mode : RunMode, optional
             Output type to compute. ``None`` selects the model's natural
-            default (typically ``RunMode.COHERENT_TL``). Each wrapper's
-            :attr:`supported_modes` lists what it accepts.
-        frequencies : array-like, optional
-            Keyword-only. Explicit broadband frequency grid (Hz), overriding
-            ``source.frequencies`` for models with a broadband path.
+            default (typically ``RunMode.COHERENT_TL``), or ``BROADBAND``
+            when the ``Source`` lists more than one frequency on a model
+            with that mode. Each wrapper's :attr:`supported_modes` lists
+            what it accepts.
         source_waveform : array-like, optional
             Keyword-only. Source time series for ``RunMode.TIME_SERIES``
             synthesis (consumed with ``sample_rate``).
@@ -1058,495 +815,459 @@ class PropagationModel(ABC):
             Keyword-only. Sample rate (Hz) of ``source_waveform``.
         output_duration : float, optional
             Keyword-only. Desired output time-window length (s); IFFT-based
-            wrappers zero-pad so ``Δf = 1/output_duration``.
+            wrappers zero-pad so ``Δf = 1/output_duration``. A TIME_SERIES
+            result's ``frequencies`` stamp is that same grid, so it changes
+            when ``output_duration`` does — it records the frequencies the
+            engine actually propagated for this call, not a property of the
+            environment. Unset, the IFFT-based wrappers (Kraken, Scooter,
+            RAM, OASP, OASSP) run once on a record estimated from the
+            inputs:
+            :data:`~uacpy.models._band.ARRIVALS_RECORD_FACTOR` (3, uacpy
+            guidance) times the record that holds the arrivals the inputs
+            bound — from just before the nearest receiver range at the
+            fastest speed of the waveguide to the farthest at the slowest,
+            plus the pulse (the start is Jensen et al., *Computational Ocean
+            Acoustics*, sect. 8.2.1.3, eq. 8.15, ``t_min ≤ r/c_max``; the end
+            is uacpy's bound from the inputs). One run on it held the
+            response in 58 of 63 measured cases; the fold warning measured
+            on the trace says
+            when it is short and names a longer ``output_duration`` (the
+            same section finds the window at short range "by trial and
+            error"). ``run_settings.time.output_duration`` /
+            ``output_duration_origin`` record the record used. SPARC, whose
+            record opens at emission, takes the same factor times the record
+            from emission to that latest arrival as its ``time_max``. A value
+            set here is the record, passed as given; the trace's ``time``
+            axis holds the record synthesised, ``1/Δf`` of the grid, which a
+            ``FallbackWarning`` states when it differs (OASP's and OASSP's
+            own power-of-two ladder; a pulse band of fewer than 9 bins on
+            the record, subdivided so it resolves an arrival). On the IFFT
+            wrappers a band the call names — a multi-element
+            ``Source.frequencies``, RAM's ``record_duration`` —
+            fixes the record, ``1/Δf``, so a value beside it is refused,
+            naming both.
+        t_start : float, optional
+            Keyword-only. Time (s after emission) of the first sample of the
+            TIME_SERIES record; ``None`` opens it just before the earliest
+            arrival.
 
         Returns
         -------
-        result : Result or ResultStack
+        result : Result
             One of the typed :mod:`uacpy.core.results` subclasses
-            (``Field``, ``Arrivals``, ``Modes``, …) determined
-            by ``run_mode`` and the model — or a ``ResultStack`` of them
-            when one run covers several source depths that the model cannot
-            stack itself (``Bellhop`` in ``EIGENRAYS`` mode over a
-            multi-depth ``Source``; see DOCUMENTATION.md §ResultStack).
-            ``ResultStack`` is not a ``Result`` subclass, so a caller that
-            annotates the result has to name both.
+            (``Field``, ``Arrivals``, ``Modes``, …) determined by
+            ``run_mode`` and the model. When ``source`` carries several
+            depths, a field mode (the TL modes, ``BROADBAND``,
+            ``TIME_SERIES``) returns ONE ``Field`` on every model, its
+            leading ``source_depth`` axis holding the unit-amplitude field
+            of each source (the engine runs once per depth with the same
+            environment, receiver and keywords, or carries every depth in
+            one deck); ``field.superpose()`` adds them with
+            ``source.weights`` (DOCUMENTATION.md §8). The traces of a
+            ``TIME_SERIES`` run share one time axis. Bellhop's ``RAYS`` /
+            ``ARRIVALS`` / ``EIGENRAYS`` return a :class:`ResultStack` of
+            one result per source depth, and Kraken's ``MODES`` one
+            ``Modes`` tabulated at every depth; the other modes raise
+            ``ConfigurationError``. Every result records the ``env``'s
+            ``location``, ``transect``, ``date`` and ``data_sources``
+            under those names (each slab and component included).
         """
-        # Validates the (env, source, receiver) triple. No wrapper reaches it
-        # today — every override opens with its own _require_run_triple call
-        # and none delegates to super().run() — but this is the correct
-        # prelude for one that ever does, and dropping it would make such a
-        # super().run() a silent no-op.
-        self._require_run_triple(env, source, receiver)
+        call = self._check_call(
+            env, source, receiver, run_mode,
+            source_waveform=source_waveform, sample_rate=sample_rate,
+            output_duration=output_duration, t_start=t_start)
+        return self._run_call(env, source, receiver, call)
 
-    # Modes that consume exactly one source frequency. Multi-frequency
-    # Source passed to one of these is a configuration error — the user
-    # should pick BROADBAND/TIME_SERIES, or REFLECTION/COVARIANCE/REPLICA
-    # for the OASES family that genuinely supports multi-freq sweeps.
-    _SINGLE_FREQUENCY_MODES: 'frozenset[RunMode]' = frozenset({
-        RunMode.COHERENT_TL, RunMode.INCOHERENT_TL, RunMode.SEMICOHERENT_TL,
-        RunMode.RAYS, RunMode.EIGENRAYS, RunMode.ARRIVALS, RunMode.MODES,
-    })
-
-    def _require_timeseries_signal(
-        self,
-        run_mode: 'RunMode',
-        source_waveform,
-        sample_rate,
-    ):
-        """Validate the TIME_SERIES signal pair and return the waveform the
-        run should carry.
-
-        Raises :class:`ConfigurationError` when the caller asked for a
-        :attr:`RunMode.TIME_SERIES` result but did not supply both
-        ``source_waveform`` and ``sample_rate``, when the waveform is not a
-        real finite pressure pulse, or when ``sample_rate`` is not a
-        positive finite number.
-
-        Returns ``source_waveform`` itself, except that an accepted complex
-        waveform — one whose imaginary part is everywhere ~0, which the
-        realness check deliberately admits — comes back as its ``float64``
-        real part. Every downstream consumer casts with ``dtype=float``
-        (``_pad_waveform_to_duration``, ``_resolve_time_series_frequencies``,
-        Bellhop's delay-and-sum), a cast that raises ``TypeError`` on a
-        complex Python list and emits ``ComplexWarning`` on a complex
-        ndarray; callers therefore run with the returned waveform, never the
-        one they passed in.
-
-        Used by every wrapper that synthesises p(t) from a broadband
-        transfer function (Bellhop, RAM, Scooter, Kraken, OASP).
-        SPARC has its own pulse mechanism (``pulse_type``) and does not
-        call this helper.
-        """
-        if run_mode == RunMode.TIME_SERIES and (
-            source_waveform is None or sample_rate is None
-        ):
-            raise ConfigurationError(
-                f"{self.model_name}.run(run_mode=TIME_SERIES) requires "
-                f"source_waveform and sample_rate. For the broadband "
-                f"transfer function H(f), use run_mode=RunMode.BROADBAND."
-            )
-        if run_mode == RunMode.TIME_SERIES and sample_rate is not None:
-            # Refuse a sample rate that is not a positive finite number. The
-            # test is NaN-closed (``not (sr > 0)`` rather than ``sr <= 0``)
-            # because nan compares False both ways and would slip through:
-            # nothing downstream stops it either — _pad_waveform_to_duration
-            # and _resolve_time_series_frequencies no-op on a
-            # non-positive rate — so it surfaces as a ZeroDivisionError in
-            # the delay-and-sum, a raw ValueError from the deep guard in
-            # core/results/field.py, or a trace on a descending time axis.
-            try:
-                sr = float(sample_rate)
-            except (TypeError, ValueError):
-                sr = float('nan')
-            if not np.isfinite(sr) or not (sr > 0.0):
-                raise ConfigurationError(
-                    f"{self.model_name}.run(run_mode=TIME_SERIES): "
-                    f"sample_rate must be a positive finite number of Hz; "
-                    f"got {sample_rate!r}."
-                )
-        if run_mode == RunMode.TIME_SERIES and source_waveform is not None:
-            wf = np.asarray(source_waveform)
-            if not np.all(np.isfinite(wf)):
-                raise ConfigurationError(
-                    f"{self.model_name}.run(run_mode=TIME_SERIES): "
-                    "source_waveform contains non-finite values (NaN/inf)."
-                )
-            if np.iscomplexobj(wf):
-                if not np.allclose(wf.imag, 0.0):
-                    raise ConfigurationError(
-                        f"{self.model_name}.run(run_mode=TIME_SERIES): "
-                        "source_waveform must be a real pressure pulse; got a "
-                        "complex array with a non-zero imaginary part."
-                    )
-                return wf.real.astype(np.float64)
-        return source_waveform
-
-    def _require_run_triple(self, env, source, receiver, *,
-                            allow_none_receiver=False) -> None:
-        """Raise :class:`ConfigurationError` unless ``run()``'s three
-        positional carriers are an :class:`Environment`, a :class:`Source`
-        and a :class:`Receiver` (subclasses accepted), in that order.
-
-        The first statement of every wrapper's ``run()``: without it a
-        swapped pair — ``run(source, env, receiver)`` — surfaces as a raw
-        ``AttributeError`` deep inside deck assembly, far from the call
-        that caused it. ``allow_none_receiver=True`` lets a wrapper whose
-        own contract accepts ``receiver=None`` (Bounce, where receivers
-        are inert and ``rmax=`` can stand in) apply that contract itself.
-        """
-        wrong = [
-            f"{name}={type(value).__name__}"
-            for name, expected, value in (
-                ('env', Environment, env),
-                ('source', Source, source),
-                ('receiver', Receiver, receiver),
-            )
-            if not isinstance(value, expected)
-            and not (allow_none_receiver
-                     and name == 'receiver' and value is None)
-        ]
-        if wrong:
-            raise ConfigurationError(
-                f"{self.model_name}.run takes (env: Environment, "
-                f"source: Source, receiver: Receiver, ...) in that "
-                f"order; got {', '.join(wrong)}."
-            )
-
-    def _pad_waveform_to_duration(
-        self, source_waveform, sample_rate, output_duration,
-    ):
-        """Zero-pad ``source_waveform`` so its duration is at least
-        ``output_duration`` seconds. Returns the (possibly padded) array
-        unchanged when ``output_duration`` is ``None`` or already met.
-
-        Used by every IFFT-based TIME_SERIES wrapper so the user can
-        request a longer output than the source pulse without having to
-        pre-pad: ``Field.synthesize_time_series`` sets output duration
-        = waveform duration, and the auto-derived broadband grid uses
-        ``Δf = 1 / waveform_duration``.
-        """
-        if (
-            output_duration is None
-            or source_waveform is None
-            or sample_rate is None
-            or sample_rate <= 0
-        ):
-            return source_waveform
-        wf = np.asarray(source_waveform, dtype=float).ravel()
-        n_needed = int(np.ceil(float(output_duration) * float(sample_rate)))
-        if wf.size >= n_needed:
-            return source_waveform
-        pad = np.zeros(n_needed - wf.size, dtype=wf.dtype)
-        return np.concatenate([wf, pad])
-
-    def _resolve_broadband_frequencies(
-        self,
-        source: 'Source',
-        frequencies,
-        *,
-        n_freqs: Optional[int] = None,
-        bandwidth_factor: Optional[float] = None,
-    ) -> np.ndarray:
-        """Resolve the BROADBAND frequency grid.
-
-        Explicit ``frequencies=`` wins. Otherwise a multi-element
-        ``source.frequencies`` *is* the band and is used as-is. A single
-        centre frequency expands to ``n_freqs`` bins spanning
-        ``fc·(1 ± bandwidth_factor/2)``.
-        """
-        from uacpy.core.constants import (
-            DEFAULT_BROADBAND_N_FREQS,
-            DEFAULT_BROADBAND_BANDWIDTH_FACTOR,
-        )
-        if frequencies is not None:
-            return np.asarray(frequencies, dtype=float)
-        src_f = np.atleast_1d(np.asarray(source.frequencies, dtype=float))
-        if src_f.size > 1:
-            return src_f
-        if n_freqs is None:
-            n_freqs = DEFAULT_BROADBAND_N_FREQS
-        n_freqs = int(n_freqs)
-        # ``np.linspace`` degenerates below two points: 1 returns the lower
-        # band edge alone — a grid silently mislabelled as the band — and 0
-        # an empty grid, so neither can span fc·(1 ± bandwidth_factor/2).
-        if n_freqs < 2:
-            raise ConfigurationError(
-                f"{self.model_name} broadband: n_freqs = {n_freqs} cannot "
-                f"span a frequency band — the expanded grid needs at least "
-                f"its two edges.",
-                remediation=(
-                    "Use n_freqs >= 2, or pass frequencies=[fc] to run a "
-                    "single bin."
-                ),
-            )
-        if bandwidth_factor is None:
-            bandwidth_factor = DEFAULT_BROADBAND_BANDWIDTH_FACTOR
-        fc = float(src_f[0])
-        half_bw = 0.5 * float(bandwidth_factor)
-        # The lower edge goes to zero or negative once bandwidth_factor >= 2;
-        # a 0 Hz bin is not a runnable model frequency, so floor it at 1 Hz —
-        # and say so, since the band is then neither centred on fc nor the
-        # requested width.
-        lo = fc * (1.0 - half_bw)
-        hi = fc * (1.0 + half_bw)
-        if lo < 1.0:
-            warnings.warn(
-                f"{self.model_name} broadband: bandwidth_factor="
-                f"{bandwidth_factor:g} puts the lower band edge at "
-                f"{lo:.4g} Hz; floored at 1 Hz, so the band is no longer "
-                f"centred on fc = {fc:g} Hz nor the requested width.",
-                UserWarning, skip_file_prefixes=USER_FRAME_SKIP,
-            )
-            lo = 1.0
-        # A sub-1 Hz fc can put the floored lower edge at or above the upper
-        # edge; a descending or duplicated frequency axis is a silently
-        # mislabelled Field, so refuse it.
-        if hi <= lo:
-            raise ConfigurationError(
-                f"{self.model_name} broadband: the band "
-                f"[{lo:g}, {hi:g}] Hz is empty after the 1 Hz floor "
-                f"(fc = {fc:g} Hz, bandwidth_factor = {bandwidth_factor:g}). "
-                f"Sub-1 Hz centre frequencies need an explicit frequencies= "
-                f"grid."
-            )
-        return np.linspace(lo, hi, int(n_freqs))
-
-    def _resolve_time_series_frequencies(
-        self,
-        run_mode: 'RunMode',
-        frequencies,
-        source_waveform,
-        sample_rate,
-        threshold_db: float = -40.0,
-        announce: bool = True,
-    ):
-        """Resolve the broadband frequency grid for TIME_SERIES dispatch.
-
-        When ``run_mode == TIME_SERIES`` and the caller did not pass
-        ``frequencies=``, derive one from the source waveform: Δf =
-        ``sample_rate / n_samples`` (= 1 / waveform duration), band edges
-        from the spectral support above ``threshold_db`` below the peak
-        (default −40 dB). Pinning ``frequencies=`` skips derivation.
-        Other run-modes pass through unchanged.
-
-        Returns the resolved ndarray (uniformly spaced, Hz), or ``None``
-        when no override applies. Emits a single ``UserWarning`` so the
-        user sees what band/Δf were picked; ``announce=False`` skips it —
-        used when the grid only labels a result's frequency axis (Bellhop's
-        delay-and-sum p(t)) rather than driving a solver run.
-        """
-        if (
-            run_mode != RunMode.TIME_SERIES
-            or frequencies is not None
-            or source_waveform is None
-            or sample_rate is None
-        ):
-            return frequencies
-        wf = np.asarray(source_waveform, dtype=float).ravel()
-        n = wf.size
-        if n < 2 or sample_rate <= 0:
-            return frequencies
-        fs = float(sample_rate)
-        df = fs / n
-        spectrum = np.abs(np.fft.rfft(wf))
-        src_freqs = np.fft.rfftfreq(n, 1.0 / fs)
-        peak = spectrum.max()
-        if peak <= 0:
-            raise ConfigurationError(
-                f"{self.model_name}.run(run_mode=TIME_SERIES): "
-                f"source_waveform is identically zero."
-            )
-        threshold = peak * 10.0 ** (threshold_db / 20.0)
-        significant = spectrum >= threshold
-        if not significant.any():
-            raise ConfigurationError(
-                f"{self.model_name}.run(run_mode=TIME_SERIES): "
-                f"source_waveform has no spectral content above "
-                f"{threshold_db} dB."
-            )
-        i_lo = int(np.argmax(significant))
-        i_hi = len(significant) - 1 - int(np.argmax(significant[::-1]))
-        # A pulse with DC content puts ``i_lo`` on bin 0, i.e. f = 0 Hz, which
-        # no model can be run at; the first non-zero bin is Δf.
-        f_min = max(float(src_freqs[i_lo]), df)
-        f_max = float(src_freqs[i_hi])
-        if f_max <= f_min:
-            f_max = f_min + df
-        n_freqs = int(round((f_max - f_min) / df)) + 1
-        # A short pulse gives a coarse Δf = 1/duration, so a narrow band can
-        # derive only 2-3 bins — too few for the band-edge taper to leave an
-        # interior, and too few to represent an arrival at all. Subdivide Δf
-        # (equivalent to zero-padding the pulse) rather than hand back a grid
-        # the synthesis cannot use.
-        refined = max(n_freqs, _MIN_TIMESERIES_FREQS)
-        derived = np.linspace(f_min, f_max, refined)
-        # Quote the spacing of the grid actually returned; the waveform's own
-        # Δf = 1/duration goes in the refinement note so the two never
-        # contradict each other.
-        df_grid = (f_max - f_min) / (refined - 1)
-        note = ""
-        if refined != n_freqs:
-            note = (f" (waveform Δf = {df:.4g} Hz subdivided so the "
-                    f"{n_freqs}-bin band resolves an arrival)")
-        if announce:
-            warnings.warn(
-                f"{self.model_name}.run(run_mode=TIME_SERIES): no "
-                f"`frequencies=` passed; auto-derived {refined} freqs from "
-                f"the source waveform ({f_min:.2f}-{f_max:.2f} Hz, "
-                f"Δf={df_grid:.4g} Hz, threshold {threshold_db:.0f} dB){note}. "
-                f"Pass `frequencies=` to silence.",
-                UserWarning, skip_file_prefixes=USER_FRAME_SKIP,
-            )
-        return derived
-
-    def _prepare_timeseries(
-        self, run_mode, source, frequencies, source_waveform, sample_rate,
-        output_duration=None,
-    ):
-        """Common TIME_SERIES/BROADBAND dispatch preamble for the IFFT-based
-        synthesizers (RAM, Kraken, Scooter, OASP): validate the source
-        pulse, zero-pad it to ``output_duration``, and derive the broadband
-        frequency grid. Returns ``(source_waveform, frequencies)``.
-
-        Bellhop validates the pulse directly and resolves its own grid, and
-        SPARC uses ``pulse_type`` instead, so neither calls this.
-
-        ``sample_rate`` / ``output_duration`` size the synthesised time axis
-        and are read only on the TIME_SERIES branch, so a BROADBAND run that
-        was handed either warns here rather than dropping it in silence.
-        """
-        if run_mode == RunMode.BROADBAND:
-            self._warn_ignored_run_kwargs(
-                run_mode,
-                reason=('BROADBAND returns the transfer function H(f); the '
-                        'source pulse and time-axis keywords apply to '
-                        'TIME_SERIES only'),
-                source_waveform=source_waveform,
-                sample_rate=sample_rate,
-                output_duration=output_duration,
-            )
-        source_waveform = self._require_timeseries_signal(
-            run_mode, source_waveform, sample_rate)
-        source_waveform = self._pad_waveform_to_duration(
-            source_waveform, sample_rate, output_duration,
-        )
-        frequencies = self._resolve_time_series_frequencies(
-            run_mode, frequencies, source_waveform, sample_rate,
-        )
-        return source_waveform, frequencies
-
-    def _setup_file_manager(self) -> FileManager:
-        """Build the FileManager. ``self.work_dir`` is used as-is (not a
-        parent); when ``None``, a fresh temp dir is created.
-
-        Auto-creates the user-pinned ``work_dir`` if it doesn't exist
-        yet, so callers can construct ``Model(work_dir='./out')`` without
-        a separate ``mkdir`` step.
-
-        ``self.cleanup`` drives the manager on both branches, so it stays the
-        single decision :meth:`_attach_output_paths` keys the ``*_file``
-        metadata on: a directory that survives the run always has valid paths
-        attached, and a wiped one never does.
-
-        A pinned ``work_dir`` is also *claimed* for this thread (see
-        :func:`_claim_work_dir`), so a second thread pointed at the same
-        directory raises instead of silently trading results with this one.
-        The claim comes back through the manager's release hook.
-        """
-        if self.work_dir is not None:
-            claim = _claim_work_dir(self.work_dir, self.model_name)
-            try:
-                # base_dir is the *parent*: FileManager validates that it
-                # exists, while ``adopt_work_dir`` keys ownership on whether
-                # work_dir itself already existed, so it has to do that mkdir
-                # itself.
-                parent = Path(self.work_dir).parent
-                parent.mkdir(parents=True, exist_ok=True)
-                if self.use_tmpfs:
-                    warnings.warn(
-                        f"{self.model_name}(use_tmpfs=True) is ignored for the "
-                        f"pinned work_dir {self.work_dir} — a named directory "
-                        f"cannot be relocated to /dev/shm. Drop work_dir= for "
-                        f"RAM-backed I/O, or point work_dir at a tmpfs mount.",
-                        UserWarning, skip_file_prefixes=USER_FRAME_SKIP,
-                    )
-                fm = FileManager(
-                    use_tmpfs=False,
-                    base_dir=parent,
-                    prefix=f'{self.model_name.lower()}_',
-                    cleanup=self.cleanup,
-                )
-                # Adopted, not owned: cleanup may remove only what this run adds.
-                fm.adopt_work_dir(self.work_dir)
-                # FileManager's own writability check validated ``base_dir``,
-                # i.e. the PARENT; the directory the decks actually go in is
-                # this one, and a read-only one otherwise surfaced as a raw
-                # PermissionError from the first writer.
-                if not os.access(fm.work_dir, os.W_OK):
-                    raise ConfigurationError(
-                        f"work_dir is not writable: {fm.work_dir}",
-                        remediation="Pass a writable work_dir= (or fix its "
-                                    "permissions); uacpy writes the model's "
-                                    "input and output files inside it.")
-            except BaseException:
-                # Nothing downstream can release a claim whose manager was
-                # never built.
-                _release_work_dir(claim)
-                raise
-            fm.on_release(lambda: _release_work_dir(claim))
-        else:
-            fm = FileManager(
-                use_tmpfs=self.use_tmpfs,
-                base_dir=None,
-                prefix=f'{self.model_name.lower()}_',
-                cleanup=self.cleanup,
-            )
-            fm.create_work_dir()
-
-        return fm
-
-    def _log(self, message: str, level: str = "info"):
-        """Emit a tagged line through :func:`uacpy._log.log_message`.
-        ``WARN`` / ``ERROR`` always print; ``INFO`` / ``DEBUG`` only when
-        ``self.verbose``."""
-        from uacpy._log import log_message
-        log_message(
-            self.model_name, message,
-            verbose=self.verbose, level=level,
-        )
-
-    def validate_inputs(
+    def run_settings(
         self,
         env: Environment,
         source: Source,
         receiver: Receiver,
-        run_mode: Optional['RunMode'] = None,
-    ):
-        """
-        Validate inputs against the environment + the resolved run mode.
+        run_mode: Optional[RunMode] = None,
+        *,
+        source_waveform: Optional[np.ndarray] = None,
+        sample_rate: Optional[float] = None,
+        output_duration: Optional[float] = None,
+        t_start: Optional[float] = None,
+    ) -> RunSettings:
+        """The settings :meth:`run` would use for this call, without running.
+
+        Takes exactly the arguments of :meth:`run` and runs the same code up
+        to the point where ``run`` would launch the engine: the argument
+        checks, :meth:`validate_inputs`, and the resolution of the run mode,
+        the frequency grid, the source-depth loop, the source weights and the
+        time-series request. It raises what ``run`` raises before launching,
+        and emits the warnings ``run`` emits up to that point. What only
+        writing the deck or running the engine finds comes from ``run``
+        alone: an absorption law's validity notice given while a deck writer
+        evaluates the law (RAM's water-attenuation table, the
+        Acoustics-Toolbox writers), a refusal a deck writer raises on its own
+        inputs (the OASES programs check theirs in stage 3, so those are
+        raised here too), the fold of a TIME_SERIES record and the engine's
+        own messages.
 
         Parameters
         ----------
         env : Environment
-            Environment to validate against.
+            The environment.
         source : Source
-            Source to validate.
+            The source.
         receiver : Receiver
-            Receiver to validate.
+            The receiver grid.
         run_mode : RunMode, optional
-            Resolved run mode. When passed, single-frequency modes
-            (``COHERENT_TL``, ``RAYS``, ``MODES``, …) refuse a Source
-            with more than one frequency.
+            Output type; ``None`` is the model's natural default, as
+            :meth:`run` resolves it (``BROADBAND`` for a ``Source`` listing
+            several frequencies on a model with that mode).
+        source_waveform : ndarray, optional
+            Source time series, sampled at ``sample_rate``.
+        sample_rate : float, optional
+            Sample rate (Hz) of ``source_waveform``.
+        output_duration : float, optional
+            Record length (s).
+        t_start : float, optional
+            Time (s after emission) of the first sample; ``None`` opens the
+            record just before the earliest arrival.
 
-        Raises
-        ------
-        InvalidDepthError
-            If source depths exceed the model's resolvable depth.
-        ConfigurationError
-            If source/receiver depths are negative, if ``run_mode`` is a
-            single-frequency mode and ``source`` carries multiple
-            frequencies, if ``source.source_type`` is outside
-            ``_supported_source_types``, or if ``source.beam_pattern`` is set
-            on a model that does not read one.
+        Returns
+        -------
+        RunSettings
+            Immutable; ``print()`` shows one line per setting. The result of
+            the matching ``run`` carries the settings it was produced with as
+            ``result.run_settings``. Where the engine's result is computed on
+            a frequency grid of its own (a lattice of its own, say),
+            ``result.run_settings`` records what the engine used and says so
+            in its ``notes``.
 
-        Notes
-        -----
-        The source/receiver geometry checks — including the source's angular
-        geometry, i.e. its beam pattern — live in :meth:`_validate_geometry`,
-        which a model that reads no geometry
-        (:class:`~uacpy.models.bounce.Bounce`) overrides to a no-op.
+        Examples
+        --------
+        >>> band = Source(depths=50.0, frequencies=[90.0, 100.0, 110.0])
+        >>> print(Kraken().run_settings(env, band, receiver))
         """
-        if (run_mode is not None
-                and run_mode in self._SINGLE_FREQUENCY_MODES
+        call = self._check_call(
+            env, source, receiver, run_mode,
+            source_waveform=source_waveform, sample_rate=sample_rate,
+            output_duration=output_duration, t_start=t_start)
+        call = self._check_carriers_of_call(env, source, receiver, call)
+        return self._resolve_settings(env, source, receiver, call)
+
+    def projected_environment(
+        self,
+        env: Environment,
+        source: Source,
+        receiver: Receiver,
+        run_mode: Optional[RunMode] = None,
+        *,
+        source_waveform: Optional[np.ndarray] = None,
+        sample_rate: Optional[float] = None,
+        output_duration: Optional[float] = None,
+        t_start: Optional[float] = None,
+    ) -> Environment:
+        """The environment :meth:`run` would run the engine on for this
+        call, without running.
+
+        An engine that cannot read a feature of ``env`` (range-dependent
+        bathymetry on Scooter, say) runs on a copy with that feature
+        collapsed, after a ``FallbackWarning``; the result keeps no record
+        of it. This method returns that copy, so whatever is read beside
+        the result afterwards — a seafloor drawn under a TL map, the
+        seafloor and seabed density a quantity derived from the field
+        reads — is the environment the engine used, not the one it was
+        given.
+
+        Takes exactly the arguments of :meth:`run`, because the projection
+        may depend on the call (its run mode: Kraken's ``MODES`` reduces a
+        range-dependent environment to one profile), and runs ``run``'s own
+        stages 1 and 2: the argument checks, the run
+        mode, the engine's reduction of the environment for that mode, the
+        projection onto what the engine reads, and the carriers checked
+        against it. It launches nothing and resolves no settings, and gives
+        the warnings and raises the refusals ``run`` gives in those stages:
+        one ``FallbackWarning`` per feature collapsed, in the same order. A
+        refusal only the settings find (stage 3) comes from ``run``,
+        :meth:`run_settings` and :meth:`validate_inputs`, and the
+        lossless-water notice, which states how a run will go, from ``run``
+        and ``run_settings`` alone.
+
+        When nothing is collapsed it returns a copy of ``env`` with the same
+        content, never ``env`` itself. On Bellhop's BOUNCE route the layered
+        seabed is kept as given: BOUNCE tabulates it in its place, and the
+        reductions of that table (one column of a range-dependent seabed,
+        say) are made and reported in stage 3, by ``run`` and
+        :meth:`run_settings`, not by this method. ``Bellhop.run_with_bounce``
+        has no preview here (see its docstring). Kraken's range segments
+        and RAM's profile updates step the range dependence this
+        environment keeps inside the run, so near a step the seafloor the
+        engine used can differ from this one's by up to one segment.
+
+        Parameters
+        ----------
+        env : Environment
+            The environment.
+        source : Source
+            The source.
+        receiver : Receiver
+            The receiver grid.
+        run_mode : RunMode, optional
+            Output type; ``None`` is the model's natural default, as
+            :meth:`run` resolves it (``BROADBAND`` for a ``Source`` listing
+            several frequencies on a model with that mode).
+        source_waveform : ndarray, optional
+            Source time series, sampled at ``sample_rate``.
+        sample_rate : float, optional
+            Sample rate (Hz) of ``source_waveform``.
+        output_duration : float, optional
+            Record length (s).
+        t_start : float, optional
+            Time (s after emission) of the first sample; ``None`` opens the
+            record just before the earliest arrival.
+
+        Returns
+        -------
+        Environment
+            A new environment, the one ``run`` hands the engine; editing it
+            never reaches ``env``.
+
+        Examples
+        --------
+        >>> env_run = model.projected_environment(env, source, receiver)
+        >>> tl = model.run(env, source, receiver)
+        >>> tl.plot(env=env_run)      # the seafloor the engine ran on
+        """
+        call = self._check_call(
+            env, source, receiver, run_mode,
+            source_waveform=source_waveform, sample_rate=sample_rate,
+            output_duration=output_duration, t_start=t_start, announce=False)
+        return self._check_carriers_of_call(env, source, receiver, call).env
+
+    # ── a producer another engine runs ──────────────────────────────────
+
+    def _producer_settings(self, env, source, receiver, mode):
+        """``(settings, notices)`` of this model run by another engine as a
+        producer (Bellhop's BOUNCE table, the OASES mean field): stages 1-3
+        of a call with no TIME_SERIES keywords, saying nothing; the band it
+        runs is ``source.frequencies``. The
+        lossless-water notice is skipped (``announce=False``), the notices
+        of the environment projection are returned for the caller to
+        record, and the stage-3 notices stay on ``settings.engine`` for the
+        caller's :meth:`_announce_engine_settings`. The projection is the
+        pure :meth:`_environment_projection`; no producer engine overrides
+        :meth:`_project_environment`."""
+        call = self._check_call(
+            env, source, receiver, mode,
+            source_waveform=None, sample_rate=None, output_duration=None,
+            t_start=None, announce=False)
+        normalised = self._normalise_env(env, call.mode)
+        self._check_time_series_keywords(call)
+        projected, notices = self._environment_projection(normalised)
+        self._check_carriers(projected, source, receiver, call.mode,
+                             request=call)
+        settings = self._resolve_settings(
+            env, source, receiver, dataclasses.replace(call, env=projected),
+            announce=False)
+        return settings, notices
+
+    def _run_producer_launch(self, inputs: StageInputs, deck):
+        """Stages 4-6 of a producer's launch after its binary: the output
+        read, the result assembled, checked against the output contract and
+        stamped with ``inputs.settings`` — what the producer's own
+        :meth:`run` returns for that launch."""
+        raw = self._read_output(inputs, deck)
+        result = self._to_result(inputs, deck, raw)
+        check_output_contract(self.model_name, result, inputs.settings)
+        return self._stamp_run_settings(result, inputs.settings)
+
+    # ── stages of a run ─────────────────────────────────────────────────
+
+    def _run_call(self, env, source, receiver, call: _RunCall):
+        """:meth:`run` after :meth:`_check_call`: stages 1-6 of ``call``.
+        An engine's own entry point (``Bellhop.run_with_bounce``) checks its
+        call with :meth:`_check_call`, sets its ``engine_request`` and runs
+        it here."""
+        call = self._check_carriers_of_call(env, source, receiver, call)
+        token = _INSIDE_RUN.set(True)
+        try:
+            settings = self._resolve_settings(env, source, receiver, call)
+            result, settings = self._execute_call(env, source, receiver,
+                                                  call, settings)
+            stamp_environment(result, env)
+            return self._stamp_run_settings(result, settings)
+        finally:
+            _INSIDE_RUN.reset(token)
+
+    def _check_carriers_of_call(self, env, source, receiver,
+                                call: _RunCall) -> _RunCall:
+        """Stages 1-2 after :meth:`_check_call`, for :meth:`run`,
+        :meth:`run_settings`, :meth:`validate_inputs` and
+        :meth:`projected_environment`: the engine's own
+        reduction of the environment for the mode (:meth:`_normalise_env`),
+        the TIME_SERIES keywords (:meth:`_check_time_series_keywords`), then
+        the projection of the environment and the carriers checked against
+        it, both handed ``request=call``. Returns ``call`` carrying the
+        projected environment. A ``collapse=`` key whose feature the
+        caller's ``env`` does not carry gets a ``FallbackWarning`` first
+        (:func:`~uacpy.models._projection.absent_feature_notices`): it
+        reduces nothing."""
+        for message in absent_feature_notices(
+                env, model_name=self.model_name,
+                user_collapse=self._user_collapse):
+            warnings.warn(message, FallbackWarning,
+                          skip_file_prefixes=USER_FRAME_SKIP)
+        env = self._normalise_env(env, call.mode)
+        self._check_time_series_keywords(call)
+        projected = self._project_environment(env, request=call)
+        self._check_carriers(projected, source, receiver, call.mode,
+                             request=call)
+        return dataclasses.replace(call, env=projected)
+
+    def _normalise_env(self, env, mode):
+        """Engine hook, stage 1: the environment ``mode`` reads, before the
+        shared projection. The base returns ``env``; Kraken's MODES reduces a
+        range-dependent environment to one profile by the collapse policy
+        (``kraken._checks.modes_single_profile``; by default the deepest
+        bathymetry, the median seabed, the SSP by its track mean, the
+        surface at r = 0)."""
+        return env
+
+    def _check_time_series_keywords(self, call: _RunCall) -> None:
+        """Stage 2 on a model that declares ``TIME_SERIES``: in
+        ``TIME_SERIES`` the pulse pair is refused when missing or unusable
+        (:meth:`_check_time_series_request`); in any other mode the
+        TIME_SERIES keywords are dropped with one warning, ``BROADBAND``
+        naming its own reason. Once per call, whatever the source-depth
+        loop."""
+        if RunMode.TIME_SERIES not in self._supported_modes:
+            return
+        kw = call.kwargs
+        if call.mode == RunMode.TIME_SERIES:
+            self._check_time_series_request(call)
+            return
+        reason = None
+        if call.mode == RunMode.BROADBAND:
+            reason = ('BROADBAND returns the transfer function H(f); the '
+                      'source pulse and time-axis keywords apply to '
+                      'TIME_SERIES only')
+        warn_ignored_run_kwargs(
+            self.model_name, call.mode, reason=reason,
+            source_waveform=kw['source_waveform'],
+            sample_rate=kw['sample_rate'],
+            output_duration=kw['output_duration'])
+
+    def _check_time_series_request(self, call: _RunCall) -> None:
+        """Engine hook, stage 2 of a ``TIME_SERIES`` call: refuse a missing
+        or unusable pulse pair
+        (:func:`~uacpy.models._checks.require_timeseries_signal`). SPARC,
+        which can march a pulse of its own, decides otherwise."""
+        kw = call.kwargs
+        require_timeseries_signal(
+            self.model_name, call.mode, kw['source_waveform'],
+            kw['sample_rate'])
+
+    def _check_call(self, env, source, receiver, run_mode, *,
+                    source_waveform, sample_rate, output_duration,
+                    t_start, announce: bool = True) -> _RunCall:
+        """Check a call's own arguments and resolve its run mode, once.
+
+        The part of a run that needs no environment projection: the carrier
+        types, the lossless-water notice, ``t_start`` / ``output_duration``,
+        the run mode (resolved here and nowhere else in the call, from the
+        ``Source``'s frequencies when ``run_mode`` is ``None``), the
+        ``output_duration`` beside a band the ``Source`` names, and the
+        one keyword rule (see :meth:`run`). Shared by :meth:`run`,
+        :meth:`run_settings`, :meth:`validate_inputs` and
+        :meth:`projected_environment`, so all of them refuse the same calls
+        with the same exceptions. ``announce=False`` (the
+        :meth:`validate_inputs` and :meth:`projected_environment` paths, and
+        the producers an engine runs itself) skips
+        the lossless-water notice, which states how a run will go rather than
+        refusing it.
+        """
+        check_carrier_types(
+            self.model_name, env, source, receiver,
+            allow_none_receiver=bool(self._traits.none_receiver_modes))
+        if announce and self._traits.consumes_volume_absorption:
+            _warn_if_volume_absorption_is_missing(env, source, receiver)
+        if t_start is not None:
+            # One real number by the package's rule (a bool or text is not).
+            if not (is_real_number(t_start)
+                    and np.isfinite(float(t_start))):
+                raise ConfigurationError(
+                    f"{self.model_name}.run: t_start must be a finite time in "
+                    f"seconds after emission; got {t_start!r}.",
+                    remediation=(
+                        "Pass the record's start in seconds, or None to "
+                        "place it from the arrivals. t_start='reduced' (each "
+                        "range its own record) belongs to "
+                        "Field.synthesize_time_series and "
+                        "Field.impulse_response on a BROADBAND result."))
+            t_start = float(t_start)
+        if output_duration is not None:
+            # A NaN, a non-positive duration, a bool or text is refused:
+            # padding only lengthens the pulse, so the record would come back
+            # shorter than asked with nothing said.
+            if not is_positive_finite(output_duration):
+                raise ConfigurationError(
+                    f"{self.model_name}.run: output_duration must be a "
+                    f"positive number of seconds; got {output_duration!r}.")
+        mode = self._resolve_run_mode(
+            run_mode, default=self._default_run_mode_for(source))
+        if receiver is None and mode not in self._traits.none_receiver_modes:
+            # The type check above admitted None for the modes that take
+            # it; any other mode refuses it as the wrong carrier.
+            check_carrier_types(self.model_name, env, source, receiver)
+        kwargs = dict(source_waveform=source_waveform,
+                      sample_rate=sample_rate, output_duration=output_duration,
+                      t_start=t_start)
+        never = self._run_keywords_never_consumed()
+        reject_unsupported_run_kwargs(
+            self.model_name,
+            **{name: value for name, value in kwargs.items() if name in never})
+        if (mode == RunMode.TIME_SERIES and output_duration is not None
+                and self._traits.synthesises_by_ifft):
+            # The trace is the inverse FFT of H(f) on the band: a band the
+            # Source names fixes its record, 1/Δf, as output_duration= does.
+            source_band = np.atleast_1d(source.frequencies)
+            if source_band.size > 1:
+                refuse_a_record_stated_twice(
+                    self.model_name, output_duration,
+                    f"Source.frequencies ({source_band.size} values)",
+                    grid=source_band,
+                    duration_route=("a single-frequency Source with "
+                                    "output_duration="))
+        if t_start is not None and mode != RunMode.TIME_SERIES:
+            warn_ignored_run_kwargs(
+                self.model_name, mode,
+                reason='it places the TIME_SERIES record', t_start=t_start)
+            kwargs['t_start'] = None
+        elif t_start is not None and not self._traits.consumes_run_t_start:
+            warn_ignored_run_kwargs(
+                self.model_name, mode,
+                reason=(f"{self.model_name} cannot place its output record; "
+                        f"it starts at emission"),
+                t_start=t_start)
+            kwargs['t_start'] = None
+        return _RunCall(mode=mode, kwargs=kwargs)
+
+    def _run_keywords_never_consumed(self) -> frozenset:
+        """The optional run keywords no mode of this model reads: the
+        TIME_SERIES keywords without ``TIME_SERIES``."""
+        consumed = set()
+        if RunMode.TIME_SERIES in self._supported_modes:
+            consumed |= _TIME_SERIES_KEYWORDS
+        return frozenset(_RUN_KEYWORDS) - consumed
+
+    def _check_carriers(self, env, source, receiver, mode, *,
+                        request=None) -> None:
+        """The carrier-level refusals and warnings of :meth:`validate_inputs`
+        for a resolved ``mode``: the source's frequencies and geometry type,
+        the source/receiver geometry (:meth:`_validate_geometry`), the
+        engine's knobs and the ``use_tmpfs`` / ``work_dir`` pair again
+        (:meth:`_check_knobs`,
+        :func:`~uacpy.models._host.refuse_tmpfs_beside_a_work_dir`: the
+        attributes can be reassigned after construction), and the engine's
+        own refusals (:meth:`_validate_engine`, handed ``request``)."""
+        if (mode in self._traits.single_frequency_modes
                 and len(source.frequencies) > 1):
-            raise ConfigurationError(
-                f"{self.model_name}.run(run_mode={run_mode.name}) takes a "
-                f"single source frequency; got {len(source.frequencies)}: "
-                f"{list(source.frequencies)}. For broadband H(f) use "
-                f"RunMode.BROADBAND, and for time-domain p(t) use "
-                f"RunMode.TIME_SERIES."
-            )
+            raise self._multi_frequency_refusal(mode, source)
 
         if source.source_type not in self._supported_source_types:
             # ``Source`` has already validated the geometry name, so what
@@ -1560,113 +1281,773 @@ class PropagationModel(ABC):
                 alternatives_label='source geometries',
             )
 
-        self._validate_geometry(env, source, receiver, run_mode)
+        self._validate_geometry(env, source, receiver, mode)
+        refuse_tmpfs_beside_a_work_dir(self.model_name,
+                                       use_tmpfs=self.use_tmpfs,
+                                       work_dir=self.work_dir)
+        self._check_knobs()
+        self._validate_engine(env, source, receiver, mode, request=request)
+
+    def _multi_frequency_refusal(self, mode, source) -> Exception:
+        """Engine hook: the exception :meth:`_check_carriers` raises for a
+        multi-frequency Source on a single-frequency ``mode``. The base
+        decides when the rule applies; this names the remedy for the
+        product ``mode`` gives — ``BROADBAND`` / ``TIME_SERIES`` for a field
+        or arrivals, one run per frequency for modes (with
+        :meth:`~uacpy.core.results.Modes.dispersion` across them) and for
+        rays — and an engine without those modes names its own
+        alternative."""
+        broadband = ("For broadband H(f) use RunMode.BROADBAND, and for "
+                     "time-domain p(t) use RunMode.TIME_SERIES.")
+        if mode is RunMode.MODES:
+            remedy = ("Run one MODES run per frequency; "
+                      "Modes.dispersion([modes_1, modes_2, ...]) gives the "
+                      "phase and group speeds against frequency.")
+        elif mode in (RunMode.RAYS, RunMode.EIGENRAYS):
+            remedy = f"Run one {mode.name} run per frequency."
+        elif mode is RunMode.ARRIVALS:
+            remedy = f"Run one ARRIVALS run per frequency. {broadband}"
+        else:
+            remedy = broadband
+        return ConfigurationError(
+            f"{self.model_name}.run(run_mode={mode.name}) takes a "
+            f"single source frequency; got {len(source.frequencies)}: "
+            f"{frequencies_text(source.frequencies)}. {remedy}"
+        )
+
+    def _check_knobs(self) -> None:
+        """Engine hook: refuse a knob no run could use. The engine's
+        constructor calls it, and :meth:`_check_carriers` calls it again on
+        every run, before :meth:`_validate_engine`, since the attributes can
+        be reassigned in between (shared validators:
+        :mod:`uacpy.models._knobs`). The base has no knob to check."""
+
+    def _validate_engine(self, env, source, receiver, run_mode, *,
+                         request=None) -> None:
+        """Engine hook: the refusals that need only the carriers and the
+        resolved ``run_mode`` — a bottom type the engine's deck cannot spell,
+        a configuration this engine cannot run. Called last by
+        :meth:`_check_carriers`, so a batch checked up front with
+        :meth:`validate_inputs` fails where ``run`` would. ``env`` is the
+        projected environment, and the checks that need the engine's
+        settings (its grid, its window) are refusals of
+        :meth:`_resolve_engine_settings`, which ``validate_inputs`` runs too.
+        ``request`` is the checked call (see :meth:`_resolve_engine_settings`),
+        ``None`` when the hook is called on its own. The base adds
+        nothing."""
+
+    def _resolve_settings(self, env, source, receiver, call: _RunCall, *,
+                          announce: bool = True) -> RunSettings:
+        """Resolve every setting of a checked call, once: the frequency grid,
+        the time-series request, the source-depth loop, the weights and the
+        speed bounds of the environment the engine runs on (``call.env``,
+        projected in stage 1). The output contract is the engine's
+        :attr:`outputs` entry for the mode, and the engine's own part comes
+        from :meth:`_resolve_engine_settings`, whose refusals come before the
+        weights-not-applied notice. ``announce=False`` (the
+        :meth:`validate_inputs` path) skips that notice, which states how a
+        run will go rather than refusing it.
+
+        First, on an engine whose TIME_SERIES ignores a band
+        (``spec.traits.time_series_ignores_frequencies``), the warning that a
+        Source listing several frequencies gives it no synthesis grid; then
+        the band, resolved once
+        (:meth:`_requested_frequencies`), whose notice is given on the modes
+        the engine announces (``spec.traits.announced_band_modes``) and
+        whose refusals come whatever ``announce`` says. Last, on an engine
+        that reads the water's absorption, the law evaluated over the
+        run's frequencies at the profile's depths, as its deck evaluates it
+        (:func:`~uacpy.models._checks.evaluate_absorption_over_the_band`),
+        so a value the law refuses is refused before anything launches."""
+        kw = call.kwargs
+        mode = call.mode
+        ignored = self._traits.time_series_ignores_frequencies
+        n_frequencies = int(np.atleast_1d(source.frequencies).size)
+        if (announce and mode == RunMode.TIME_SERIES and ignored
+                and n_frequencies > 1):
+            warnings.warn(
+                f"{self.model_name}.run(run_mode=TIME_SERIES) {ignored}; the "
+                f"Source's {n_frequencies} frequencies give it no synthesis "
+                f"grid. Use run_mode=BROADBAND for H(f) on them.",
+                FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP,
+            )
+        n_depths = int(source.depths.size)
+        if n_depths == 1:
+            depth_loop = 'single'
+        elif ((mode in self._FIELD_MODES
+               and mode not in self._traits.native_multi_depth_modes)
+              or mode in self._traits.python_stacked_modes):
+            depth_loop = 'per_depth'
+        else:
+            depth_loop = 'engine'
+        weighted = not source.has_unit_weights
+        weights_applied = mode in self._FIELD_MODES
+        time = None
+        if mode == RunMode.TIME_SERIES:
+            time = time_settings(
+                kw, pads_pulse=self._traits.pads_pulse_to_output_duration)
+        band = self._requested_frequencies(mode, source, time)
+        time, band = self._record_the_arrivals(call, source, receiver, time,
+                                               band)
+        if (announce and band.notice is not None
+                and mode in self._traits.announced_band_modes):
+            warnings.warn(band.notice, FallbackWarning,
+                          skip_file_prefixes=USER_FRAME_SKIP)
+        if announce and self._traits.surface_at_first_ssp_depth:
+            warn_if_the_surface_sits_above_0_m(self.model_name, call.env)
+        if receiver is not None and mode not in self._NO_RANGE_AXIS_MODES:
+            warn_receivers_within_a_wavelength(
+                self.model_name, call.env,
+                (source.frequencies if band.frequencies is None
+                 else band.frequencies), receiver)
+        level = getattr(source, 'source_level_dB', None)
+        settings = RunSettings(
+            model=self.model_name,
+            run_mode=mode,
+            frequencies=band.frequencies,
+            source_depths=source.depths,
+            source_type=source.source_type,
+            source_level_dB=None if level is None else float(level),
+            depth_loop=depth_loop,
+            source_weights=source.weights if weighted else None,
+            weights_applied=weights_applied,
+            time=time,
+            waveguide=WaveguideSpeeds(*speed_bounds(call.env)),
+            output=self.outputs.get(mode),
+        )
+        refuse_a_weight_the_output_cannot_take(source, settings,
+                                               model_name=self.model_name)
+        engine = self._resolve_engine_settings(
+            call.env, source, receiver, settings, given_env=env,
+            request=call)
+        if engine is not None:
+            engine = dataclasses.replace(
+                engine, knobs=self._given_knobs())
+            settings = settings._replace(engine=engine)
+            if announce:
+                # A rebuilt model's per-launch comparison is said by the
+                # first resolution that announces, so validate_inputs()
+                # leaves it to the run.
+                check_recorded_per_launch(self, engine)
+                self._announce_engine_settings(
+                    call.env, source, receiver, settings)
+        if announce and weighted and not weights_applied:
+            # Rays, arrivals, mode shapes, a reflection table: there is no
+            # pressure field for a complex amplitude to scale, and silently
+            # dropping the weights would let the same Source mean two things
+            # on two modes.
+            warnings.warn(
+                f"{self.model_name}: Source(weights="
+                f"{source.weights.tolist()}) is not applied in the "
+                f"{mode.name} mode — a weight scales a pressure field, "
+                f"and this mode returns none. Run a TL, BROADBAND or "
+                f"TIME_SERIES mode for a weighted field.",
+                FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
+        settings = settings._replace(
+            frequencies=self._marched_frequencies(settings))
+        # The IFFT synthesis of a TIME_SERIES trace reads the pulse and the
+        # marched grid, both fixed now, so its record-length refusal is
+        # raised before anything launches (an engine whose trace is its own
+        # — Bellhop's delay-and-sum, SPARC's march — synthesises nothing).
+        if self._traits.synthesises_by_ifft:
+            refuse_a_record_shorter_than_the_pulse(
+                settings, model_name=self.model_name)
+        if self._traits.consumes_volume_absorption:
+            evaluate_absorption_over_the_band(call.env, settings.frequencies)
+        return settings
+
+    def _record_the_arrivals(self, call, source, receiver,
+                             time: Optional[TimeSettings],
+                             band: BandResolution):
+        """``(time, band)`` of a TIME_SERIES call whose record the run
+        estimates: with ``output_duration`` unset, on an engine whose trace
+        is the inverse FFT of H(f), the pulse is zero-padded to
+        :data:`~uacpy.models._band.ARRIVALS_RECORD_FACTOR` times the record
+        that holds the arrivals the inputs bound
+        (:attr:`~uacpy.models._band.ArrivalsRecord.estimated_record`,
+        Jensen et al., *Computational Ocean Acoustics*, sect. 8.2.1.3),
+        ``time.output_duration`` records that length, and the band is
+        resolved again on it, its notice stating the record and the solves
+        (:func:`~uacpy.models._band.arrivals_record_notice`). The band of
+        the waveform sets the lead the synthesis places before the first
+        arrival, so the record is re-sized until the grid it derives no
+        longer lengthens it. The run is made once on that record.
+
+        Unchanged: another mode; a record the caller sized
+        (``output_duration=``), named by a band (a multi-element
+        ``source.frequencies``) or by an engine knob
+        (:meth:`_record_knob`); an engine whose trace is
+        not an inverse FFT (``spec.traits``); no usable pulse or grid; and
+        a pulse already longer than the record."""
+        kw = call.kwargs
+        if (call.mode != RunMode.TIME_SERIES or time is None
+                or kw['output_duration'] is not None
+                or not self._traits.synthesises_by_ifft
+                or np.atleast_1d(source.frequencies).size > 1
+                or time.source_waveform is None or time.sample_rate is None
+                or band.frequencies is None or receiver is None
+                or self._record_knob() is not None):
+            return time, band
+        pulse = np.asarray(time.source_waveform, dtype=float).ravel()
+        fs = float(time.sample_rate)
+        c_min, c_max = speed_bounds(call.env)
+        sized, frequencies = time, band.frequencies
+        settled = False
+        # One check more than the passes: the last record sized is checked
+        # against the band it derives, with no further pass.
+        for sizing in range(_RECORD_SIZING_PASSES + 1):
+            record = arrivals_record(
+                receiver.ranges, pulse_length(pulse, fs),
+                float(np.ptp(frequencies)) if np.size(frequencies) > 1
+                else 0.0,
+                c_max=c_max, c_min=c_min, t_start=time.t_start)
+            held = np.asarray(sized.source_waveform).size / fs
+            if record is None or record.estimated_record <= held:
+                settled = True
+                break
+            if sizing == _RECORD_SIZING_PASSES:
+                break
+            bounds = record
+            sized = dataclasses.replace(
+                time, output_duration=float(record.estimated_record),
+                output_duration_origin=ESTIMATED_RECORD_ORIGIN,
+                source_waveform=np.asarray(pad_waveform_to_duration(
+                    pulse, fs, record.estimated_record), dtype=float))
+            resized = self._requested_frequencies(call.mode, source, sized)
+            if resized.frequencies is None:
+                return time, band
+            frequencies, notice = resized.frequencies, resized.notice
+        if sized is time:
+            return time, band
+        text = arrivals_record_notice(self.model_name, bounds, frequencies)
+        if not settled:
+            text += (f" The estimate grew with its band on each of the "
+                     f"{_RECORD_SIZING_PASSES} passes; the last record is "
+                     f"used.")
+        return sized, BandResolution(
+            frequencies, text if notice is None else f"{text} {notice}")
+
+    def _record_knob(self) -> Optional[str]:
+        """Engine hook: the engine knob that fixes the TIME_SERIES record,
+        as the notices name it, so the run does not estimate the record
+        from the inputs (:meth:`_record_the_arrivals`); ``None`` when no
+        knob fixes it. An engine with such a knob refuses it beside
+        ``output_duration=`` in its :meth:`_check_time_series_request`
+        (:func:`~uacpy.models._band.refuse_a_record_stated_twice`). The base
+        has no such knob."""
+        return None
+
+    @classmethod
+    def from_run_settings(cls, run_settings) -> 'PropagationModel':
+        """The model that re-runs the run ``run_settings`` records.
+
+        Every knob the record states is taken as it was given, and every
+        value the run derived once (a phase-speed window, a grid step, a
+        backend) is pinned as an explicit knob, so the re-run does not
+        depend on the rules that derived them. A value derived per launch —
+        one per range segment or per frequency, which no single knob holds
+        — is left to the same rule; the model keeps the recorded values
+        and its first run warns (:class:`~uacpy.core.exceptions.
+        ProvenanceWarning`) naming each it now derives differently.
+
+        A few recorded values are not pinned, because the run takes them
+        from the call or composes them from other knobs, and as explicit
+        knobs they would conflict with what they come from; the re-run
+        derives them again from its own call:
+
+        - every OASES model's ``options``: the option line is composed from
+          the other knobs, which are pinned;
+        - OASR's ``reflection_type``: read from a raw ``options=`` line when
+          one was given;
+        - OASP's ``freq_min`` / ``freq_max`` / ``fc``: the band edges
+          follow a Source listing several frequencies and ``fc`` is the
+          centre of the Source's frequencies (a pinned ``fc`` beside a
+          band changes nothing computed and draws a notice);
+        - RAM's ``stability_range``: by default the farthest receiver of
+          the call;
+        - RAM's ``q_factor`` / ``record_duration``: the ``(fc, Q, T)`` sweep
+          follows the Source's frequencies, and a pinned pair is refused
+          beside a Source listing several;
+        - Kraken's ``mode_coupling``: ``'none'`` on a range-independent run,
+          which is no knob value;
+        - Bounce's ``n_angles``: the count the deck tabulates, which follows
+          from the recorded ``rmax``, as a knob it would re-derive ``rmax``;
+        - SPARC's ``n_mesh``: by default one count per medium, derived from
+          the call's environment and band top, which a pin would hold to
+          the recorded environment's media;
+        - OASS / OASSP's ``spectral_exponent``: by default OASES' own 2.5,
+          which as a pin under the Gaussian spectrum would draw the notice
+          that the run does not use it.
+
+        Kraken's ``c_high`` under ``leaky_modes`` is not pinned either: it
+        is recorded per launch, and the unbounded upper speed
+        ``leaky_modes`` sets is left to ``leaky_modes`` again. (Each engine
+        lists its own unpinned fields in ``_UNPINNED_FIELDS``, its per-launch
+        values in ``_per_launch_knob_values``.)
+
+        Parameters
+        ----------
+        run_settings : RunSettings
+            ``result.run_settings`` of the run to repeat (or a record read
+            back with ``RunSettings.from_dict``). Called on
+            ``PropagationModel``, it builds the engine the record names.
+
+        Returns
+        -------
+        PropagationModel
+            A new model of the engine that wrote the record. Host settings
+            that cannot change a result (``work_dir``, ``verbose``,
+            ``cleanup``, ``timeout``, the binary's path) are this machine's
+            defaults.
+
+        Raises
+        ------
+        ConfigurationError
+            A record of another engine, one with no engine settings, or one
+            naming a knob the engine does not take.
+
+        Examples
+        --------
+        >>> tl = Kraken().run(env, source, receiver)
+        >>> again = Kraken.from_run_settings(tl.run_settings).run(
+        ...     env, source, receiver)
+        """
+        return model_from_run_settings(cls, run_settings)
+
+    #: Settings fields named after a knob that :meth:`from_run_settings`
+    #: does not pin: values the run takes from the call itself (a band edge
+    #: the Source's frequencies set, a range from the receiver) or composes
+    #: from other knobs (an OASES option line), which as an explicit knob
+    #: would conflict with what they were derived from.
+    _UNPINNED_FIELDS: frozenset = frozenset()
+
+    @classmethod
+    def _per_launch_knob_values(cls, engine) -> Dict[str, list]:
+        """Engine hook: the values each knob the run derives per launch
+        took, in launch order, from the settings record ``engine``: one per
+        range segment (Kraken), one per frequency (RAM). A knob whose
+        values all agree is pinned as one; the base has none."""
+        return {}
+
+    #: The constructor knobs that name a binary's path. A path is the
+    #: machine's (the binary's kind is the settings' ``backend``), so it is
+    #: neither recorded in the settings nor shown by ``__repr__``; an engine
+    #: with a second binary declares it here too (Kraken's
+    #: ``field_executable``).
+    _BINARY_PATH_KNOBS = frozenset({'executable'})
+
+    @classmethod
+    def _unrecorded_knobs(cls) -> frozenset:
+        """The knobs a settings record leaves out: the host options
+        (:data:`_HOST_OPTIONS`), which cannot change a result — where
+        scratch files go, how loud the log is, the timeout — except
+        ``collapse``, which decides the environment the engine solves and so
+        is recorded; and this engine's binary paths
+        (:attr:`_BINARY_PATH_KNOBS`)."""
+        return ((frozenset(_HOST_OPTIONS) - {'collapse'})
+                | cls._BINARY_PATH_KNOBS)
+
+    def _caller_set(self, name) -> bool:
+        """Whether the caller set knob ``name``: given, and not a value a
+        model rebuilt from a run's record took from what that run derived
+        (``models/_replay.py``, ``_pinned_from_record``). A notice about
+        the caller's choice reads this, so a re-run says what the recorded
+        run said."""
+        return (getattr(self, name) is not None
+                and name not in getattr(self, '_pinned_from_record', ()))
+
+    def _given_knobs(self) -> Dict[str, Any]:
+        """Every constructor knob of this model by name, as given (``None``
+        where the run derives it), in plain types: the ``knobs`` its
+        settings record carries beside the resolved fields. The host options
+        and binary paths (:meth:`_unrecorded_knobs`) are left out."""
+        unrecorded = self._unrecorded_knobs()
+        return {name: _plain(getattr(self, name))
+                for name, _default in _collect_init_params(type(self))
+                if name not in unrecorded and hasattr(self, name)}
+
+    def _resolve_engine_settings(self, env, source, receiver,
+                                 settings: RunSettings, *, given_env,
+                                 request: Optional[_RunCall] = None):
+        """Engine hook: the engine's own resolved settings (its grids,
+        windows, beams, the binary it launches) as an
+        :class:`~uacpy.core.run_settings.EngineSettings`, computed from the
+        carriers and the shared ``settings``, and the refusals of settings
+        the engine cannot run (a grid with too few points, say). ``env`` is
+        the environment the engine runs on — projected in stage 1 — and
+        ``given_env`` the one the caller passed, for a rule that reads the
+        problem as given. ``request`` is the checked call (its run mode and
+        the keywords the user passed), the one way the hook sees what the
+        user asked for rather than what the base resolved from it. Pure:
+        writes no file and starts no process. ``None`` (the base) for an
+        engine with no settings of its own."""
+        return None
+
+    def _announce_engine_settings(self, env, source, receiver,
+                                  settings: RunSettings) -> None:
+        """Stage 3, after :meth:`_resolve_engine_settings`: one warning per
+        notice the engine's settings recorded, its ``message`` as the
+        ``category`` it carries (:class:`~uacpy.core.run_settings.Notice`)
+        (``settings.engine.notices``: a window that drops paths the geometry
+        needs, a knob the binary overrides). Called by :meth:`run` and
+        :meth:`run_settings`, never by :meth:`validate_inputs`, which states
+        only what is refused. The conditions themselves are decided by
+        :meth:`_resolve_engine_settings`; this hook only presents them. An
+        engine overrides it only to announce a nested producer's settings
+        before its own."""
+        for notice in settings.engine.notices:
+            warnings.warn(notice.message, notice.category,
+                          skip_file_prefixes=USER_FRAME_SKIP)
+
+    def _requested_frequencies(self, mode, source,
+                               time: Optional[TimeSettings]) -> BandResolution:
+        """Engine hook, stage 3: the frequency grid (Hz) the call asks for
+        and the notice that states it, as a
+        :class:`~uacpy.models._band.BandResolution` — by the base rules
+        (:func:`~uacpy.models._band.resolve_band`) on ``source.frequencies``
+        and the pulse, resolved once. Stage 3 gives the notice on the modes the
+        engine announces (``spec.traits.announced_band_modes``), resolves the
+        engine's own settings from the grid, and :meth:`_marched_frequencies`
+        records the grid the engine propagates. A TIME_SERIES grid's notice
+        names the solves of a large grid for the engines that solve each of
+        its bins, not for one whose TIME_SERIES is not synthesised from the
+        grid (``spec.traits.time_series_ignores_frequencies``),
+        and states no record of its own under a knob that pins the record
+        (:meth:`_record_knob`)."""
+        return resolve_band(
+            mode, source, time,
+            model_name=self.model_name,
+            solves_each_bin=(
+                self._traits.time_series_ignores_frequencies is None),
+            record_knob=self._record_knob())
+
+    def _marched_frequencies(self, settings: RunSettings):
+        """Engine hook, the end of stage 3: the frequency grid (Hz) the
+        engine propagates for the resolved ``settings`` — what
+        ``settings.frequencies`` records. The base returns the requested grid;
+        an engine that propagates a grid of its own (SPARC's deck frequency,
+        OASP's FFT ladder, OASSP's mean-field bins) returns that."""
+        return settings.frequencies
+
+    def _execute_call(self, env, source, receiver, call: _RunCall,
+                      settings: RunSettings):
+        """Stages 4-5 of a checked call with its resolved ``settings``, on
+        the projected environment: one :meth:`_run_engine` per call of the
+        engine, inside the source-depth loop and the weights of
+        :func:`~uacpy.models._stacking.run_depth_loop`. Returns the result
+        and the settings it ran with (the loop may sum every depth's trace
+        again at one record start, :meth:`_resynthesize_at`)."""
+        return run_depth_loop(
+            source, settings,
+            lambda single, ran: self._run_engine(call.env, single, receiver,
+                                                 ran),
+            pad_time_axes=call.kwargs.get('output_duration') is None,
+            model_name=self.model_name, verbose=self.verbose,
+            scratch_subdir=lambda name: scratch_subdir(self, name),
+            resynthesize_at=lambda i, trace, ran: self._resynthesize_at(
+                call.env, source.at_depth(i), receiver, trace, ran))
+
+    def _resynthesize_at(self, env, source, receiver, trace,
+                         settings: RunSettings):
+        """Engine hook, stage 5: the TIME_SERIES ``trace`` one depth's run
+        returned, summed again under ``settings`` (a common ``t_start`` the
+        source-depth loop chose, :func:`~uacpy.models._stacking.
+        run_per_source_depth`) from the output that run already holds, with
+        no launch; ``None`` when the engine cannot, which the loop refuses.
+        The base cannot."""
+        return None
+
+    def _run_engine(self, env, source, receiver, settings: RunSettings):
+        """Stages 4-5 for one call of the engine: in a fresh work directory
+        (a pinned one is claimed), for each of the :meth:`_n_launches`
+        launches write the deck, launch the binary and read its output —
+        launch ``i`` seeing the outputs of the launches before it as
+        ``inputs.earlier`` — then build the result and check it against the
+        declared output contract. Every launch shares the one directory,
+        which is let go once, on every exit path (wiped iff ``cleanup``).
+
+        ``_to_result`` receives the deck and the output of the one launch,
+        or the lists of every launch's when there are more; its ``inputs``
+        are the first launch's."""
+        n_launches = self._n_launches(settings)
+        prepared = self._prepare_launches(env, settings)
+        fm = self._setup_file_manager()
+        try:
+            first = StageInputs(work_dir=fm.work_dir, env=env, source=source,
+                                receiver=receiver, settings=settings,
+                                prepared=prepared)
+            decks, raws = [], []
+            for launch in range(n_launches):
+                inputs = dataclasses.replace(first, launch=launch,
+                                             earlier=tuple(raws))
+                deck = self._write_input(inputs)
+                self._launch(inputs, deck)
+                decks.append(deck)
+                raws.append(self._read_output(inputs, deck))
+            if n_launches == 1:
+                result = self._to_result(first, decks[0], raws[0])
+            else:
+                result = self._to_result(first, decks, raws)
+        finally:
+            fm.finish()
+        check_output_contract(self.model_name, result, settings)
+        return result
+
+    def _n_launches(self, settings: RunSettings) -> int:
+        """How many binary launches one call makes, all in one work
+        directory (:meth:`_run_engine`), decided from the resolved
+        ``settings`` — a band marched one frequency per launch, a producer
+        run and the run that reads its output. One by default."""
+        return 1
+
+    def _prepare_launches(self, env, settings: RunSettings):
+        """What every launch of the call reads and is built once, before
+        the first (a deck shared by a band's launches, say): handed to each
+        launch as ``inputs.prepared``. ``None`` by default."""
+        return None
+
+    @abstractmethod
+    def _write_input(self, inputs: StageInputs) -> Path:
+        """Stage 4: write the input deck(s) into ``inputs.work_dir`` with
+        the io writers, from ``inputs.settings``, and return the path of the
+        deck :meth:`_launch` hands the binary."""
+
+    @abstractmethod
+    def _launch(self, inputs: StageInputs, deck: Path) -> None:
+        """Stage 4: run the binary on ``deck`` in ``inputs.work_dir``,
+        as a :class:`~uacpy.models._launch.Launch` through
+        :func:`~uacpy.models._launch.run_launch`
+        (:func:`~uacpy.models._launch.run_prt_binary` for a binary that
+        writes a ``.prt``), with the engine's :meth:`_launch_context`."""
+
+    @abstractmethod
+    def _read_output(self, inputs: StageInputs, deck: Path):
+        """Stage 4: read what the binary wrote with the io readers and
+        return it as they return it; raise :class:`ModelExecutionError`
+        when the binary wrote nothing usable."""
+
+    @abstractmethod
+    def _to_result(self, inputs: StageInputs, deck: Path, raw):
+        """Stage 5: the result built from ``raw`` in the package's
+        conventions — its class and conventions those of
+        ``inputs.settings.output``, its identity from
+        :func:`~uacpy.models._extract.result_kwargs` — with the output paths
+        attached (:func:`~uacpy.models._extract.attach_output_paths`)."""
+
+    def _stamp_run_settings(self, result, settings: RunSettings):
+        """Stage 6: record on ``result`` (every slab of a ``ResultStack``)
+        the run mode and the settings this call ran with, and on a
+        ``Field`` the coherence its mode declares
+        (``settings.output.coherent``, ``None`` where the question has no
+        answer, as on a time trace). Returns ``result``.
+
+        Where the engine's body chose the frequency grid itself, the
+        stamped settings carry the grid the result was computed on, with a
+        note naming what the base rules had resolved; the notes stage 5 left
+        on the result (:func:`~uacpy.models._extract.add_run_note`) follow."""
+        slabs = _slabs_of(result)
+        if slabs:
+            settings = _settings_as_run(settings, slabs[0])
+            notes = run_notes_of(slabs)
+            if notes:
+                settings = settings._replace(notes=settings.notes + notes)
+        spec = settings.output
+        for slab in slabs:
+            slab.run_mode = settings.run_mode
+            slab._run_settings = settings
+            if spec is not None and spec.result_type == 'Field':
+                slab._coherent = (None if slab.kind != 'pressure'
+                                  or spec.coherent is None
+                                  else bool(spec.coherent))
+        return result
+
+    # Modes that evaluate nothing on the receiver range axis, so a receiver
+    # whose ranges are all 0 m is a legal input: mode shapes and plane-wave
+    # reflection coefficients read no receiver range, a ray fan is bounded
+    # by ``r_box`` (which falls back to 10 km), and the OASN array products
+    # ignore ``receiver.ranges`` outright.
+    _NO_RANGE_AXIS_MODES: 'frozenset[RunMode]' = frozenset({
+        RunMode.RAYS, RunMode.MODES, RunMode.REFLECTION,
+        RunMode.COVARIANCE, RunMode.REPLICA,
+    })
+
+    # Modes whose result is a gridded ``Field`` of pressure. A multi-depth
+    # ``Source`` in one of these runs once per depth through
+    # ``_stacking.run_per_source_depth`` and returns one ``Field`` over
+    # ``source_depth`` that ``Field.superpose`` sums; every other mode returns something
+    # (mode shapes, rays, a reflection table, an array product) that has no
+    # per-source linear sum, so ``_validate_geometry`` refuses the extra
+    # depths there unless the model stacks them itself.
+    _FIELD_MODES: 'frozenset[RunMode]' = frozenset({
+        RunMode.COHERENT_TL, RunMode.INCOHERENT_TL, RunMode.SEMICOHERENT_TL,
+        RunMode.BROADBAND, RunMode.TIME_SERIES,
+    })
+
+    def _default_run_mode(self) -> RunMode:
+        """The mode ``run(run_mode=None)`` resolves to: the first declared
+        mode (``spec.modes``)."""
+        return self._supported_modes[0]
+
+    def _default_run_mode_for(self, source) -> RunMode:
+        """The mode ``run(run_mode=None)`` resolves to for ``source``:
+        ``BROADBAND`` for a ``Source`` listing more than one frequency on an
+        engine that has that mode, else :meth:`_default_run_mode`."""
+        if (np.size(source.frequencies) > 1
+                and RunMode.BROADBAND in self._supported_modes):
+            return RunMode.BROADBAND
+        return self._default_run_mode()
+
+    def _stacks_source_depths(self, mode) -> bool:
+        """Whether a multi-depth ``Source`` is legal in ``mode``: a field
+        mode (the base loops, or the engine batches them), a mode the engine
+        batches into one deck, or one this model stacks by its own loop."""
+        return (mode in self._FIELD_MODES
+                or mode in self._traits.native_multi_depth_modes
+                or mode in self._traits.python_stacked_modes)
+
+    def scratch_policy(self) -> ScratchPolicy:
+        """Where this model's runs put their scratch files and what happens
+        to them: the pinned ``work_dir`` (``None`` for a fresh temporary
+        directory per run), whether the files are kept (``cleanup=False``)
+        and whether a RAM-backed directory was asked for (``use_tmpfs``).
+        ``run_parallel`` reads it to decide which work dirs a batch leaves
+        behind."""
+        return ScratchPolicy(
+            pinned_dir=(None if self.work_dir is None
+                        else Path(self.work_dir)),
+            keeps_files=self.cleanup is False,
+            on_tmpfs=bool(self.use_tmpfs))
+
+    def _setup_file_manager(self) -> FileManager:
+        """This run's :class:`~uacpy.models._workspace.FileManager`
+        (:func:`~uacpy.models._workspace.setup_file_manager`): the pinned
+        ``work_dir`` — or its per-depth subdirectory while a per-depth loop
+        is inside one depth (:func:`~uacpy.models._workspace.
+        _effective_work_dir`) — claimed for this thread, or a fresh temp dir,
+        wiped at the end iff ``cleanup``."""
+        return setup_file_manager(
+            _effective_work_dir(self), model_name=self.model_name,
+            use_tmpfs=self.use_tmpfs, cleanup=self.cleanup)
+
+    def _log(self, message: str, level: str = "info"):
+        """Emit a tagged line through :func:`uacpy._log.log_message`.
+        ``WARN`` / ``ERROR`` always print; ``INFO`` / ``DEBUG`` only when
+        ``self.verbose``."""
+        log_message(
+            self.model_name, message,
+            verbose=self.verbose, level=level,
+        )
+
+    def validate_inputs(
+        self,
+        env: Environment,
+        source: Source,
+        receiver: Receiver,
+        run_mode: Optional[Union['RunMode', str]] = None,
+        *,
+        source_waveform: Optional[np.ndarray] = None,
+        sample_rate: Optional[float] = None,
+        output_duration: Optional[float] = None,
+        t_start: Optional[float] = None,
+    ) -> None:
+        """
+        Raise what :meth:`run` would raise for this call before launching.
+
+        Takes exactly the arguments of :meth:`run` and runs the same checks,
+        in the same order: the carrier types, ``t_start`` and
+        ``output_duration``, the run mode (resolved as ``run()`` resolves it,
+        from the source's frequencies), the keyword rule, and then the carriers
+        against the resolved mode — the source's frequencies and geometry
+        type, the source/receiver geometry, and the engine's own refusals of
+        a carrier it cannot run (a bottom type its deck cannot spell, say).
+        So a batch checked with it up front fails where ``run`` would.
+
+        Parameters
+        ----------
+        env : Environment
+            Environment to validate against.
+        source : Source
+            Source to validate.
+        receiver : Receiver
+            Receiver to validate.
+        run_mode : RunMode or str, optional
+            Run mode, resolved as ``run()`` resolves it: ``None`` stands for
+            the model's default mode and a value string (``'coherent_tl'``)
+            for its enum member. Single-frequency modes (``COHERENT_TL``,
+            ``RAYS``, ``MODES``, …) refuse a Source with more than one
+            frequency.
+        source_waveform, sample_rate, output_duration, t_start
+            Keyword-only, as :meth:`run` takes them.
+
+        Raises
+        ------
+        UnsupportedFeatureError
+            If ``run_mode`` is not a mode this model runs, or a keyword is
+            one no mode of this model reads.
+        InvalidDepthError
+            If source depths exceed the model's resolvable depth.
+        ConfigurationError
+            If source/receiver depths are negative, if ``run_mode`` is a
+            single-frequency mode and ``source`` carries multiple
+            frequencies, if
+            ``source.source_type`` is outside ``_supported_source_types``,
+            or if ``source.beam_pattern`` is set on a model that does not
+            read one.
+
+        Notes
+        -----
+        The source/receiver geometry checks — including the source's angular
+        geometry, i.e. its beam pattern — live in :meth:`_validate_geometry`,
+        which checks none on a REFLECTION run (Bounce's and OASR's, whose
+        tables read no geometry); an engine's own refusals live in
+        :meth:`_validate_engine`.
+
+        The checks read the environment projected from ``env``, as
+        ``run()``'s do, and the run's settings are resolved too, so the
+        refusals of settings the engine cannot run (a grid too coarse, a
+        window too narrow) come from here as well. The warnings of that
+        projection and of the geometry checks (an environment collapsed to
+        what the engine can run, a source at the surface) fire as in
+        ``run()``; the notices of how the run will go (the resolved
+        settings', the band's, a rebuilt model's re-derived per-launch
+        values) are ``run()``'s and ``run_settings()``'s alone.
+        """
+        call = self._check_call(
+            env, source, receiver, run_mode,
+            source_waveform=source_waveform, sample_rate=sample_rate,
+            output_duration=output_duration, t_start=t_start, announce=False)
+        call = self._check_carriers_of_call(env, source, receiver, call)
+        self._resolve_settings(env, source, receiver, call, announce=False)
 
     def _validate_geometry(
         self,
         env: Environment,
         source: Source,
         receiver: Receiver,
-        run_mode: Optional['RunMode'] = None,
+        run_mode: 'RunMode',
     ) -> None:
-        """Check the source/receiver geometry against what the model resolves.
-
-        Split out of :meth:`validate_inputs` so a model that reads no
-        geometry at all can opt out wholesale. The source's angular geometry
-        (its beam pattern) belongs here for that reason: a reflection-only
-        engine never launches a ray fan, so rejecting a pattern it simply
-        ignores would break reusing one ``Source`` across models.
+        """Check the source/receiver geometry against what the model resolves
+        for the resolved ``run_mode``
+        (:func:`~uacpy.models._checks.validate_geometry`). A REFLECTION run
+        reads no geometry and checks none, so one ``Source`` — its depths
+        and its beam pattern included — can be reused across models.
         """
-        if (source.beam_pattern is not None
-                and not self._supports_source_beam_pattern):
-            raise ConfigurationError(
-                f"{self.model_name} does not read a source beam pattern; "
-                f"drop Source(beam_pattern=...) or use Bellhop or Kraken."
-            )
+        validate_geometry(self, env, source, receiver, run_mode)
 
-        if (not self._supports_multi_source_depth
-                and len(np.atleast_1d(source.depths)) > 1):
-            raise ConfigurationError(
-                f"{self.model_name} takes a single source depth per run; "
-                f"got {len(source.depths)}: {list(source.depths)}. Loop "
-                f"over Sources externally for multi-depth runs."
-            )
+    def _check_source_depths(self, env: 'Environment',
+                             source: 'Source') -> float:
+        """Refuse a source depth this model cannot resolve; return the
+        resolvable depth (:meth:`_max_receiver_depth`).
 
-        resolvable_depth = self._max_receiver_depth(env)
-
-        # The source injects energy into the medium, so it must sit within
-        # what the model resolves — placing it below is a hard error.
-        # Receivers are outputs: ones below the resolvable depth are
-        # accepted and return the model's below-domain value (transmitted /
-        # evanescent field, or NaN inside a PE absorbing layer); the
-        # warning helpers below surface that rather than rejecting it.
-        if np.any(source.depths > resolvable_depth):
-            exc = InvalidDepthError(
-                float(source.depths.max()), resolvable_depth, "Source",
-            )
-            note = self._source_below_domain_note(env, resolvable_depth)
-            if note:
-                # Message enrichment only. ``InvalidDepthError.__reduce__``
-                # rebuilds from the three constructor arguments, so a copy
-                # that crosses a process boundary (``run_parallel``) carries
-                # the base remediation.
-                exc.remediation = f"{exc.remediation}.\n\n{note}"
-            raise exc
-
-        if np.any(source.depths < 0):
-            raise ConfigurationError("Source depths must be non-negative")
-
-        # A source exactly at z = 0 sits on the pressure-release sea surface,
-        # where the boundary forces p ≈ 0: a field run then returns a
-        # degenerate result (a null / saturated-TL sentinel, or — in RAM — an
-        # unphysical normalisation) that a valid-looking ``Source(depths=0)``
-        # hides. Reflection coefficients and mode shapes don't propagate a
-        # source field, so the warning doesn't apply to those.
-        if (run_mode not in (RunMode.REFLECTION, RunMode.MODES)
-                and np.any(np.asarray(source.depths) == 0.0)):
-            warnings.warn(
-                f"{self.model_name}: a source at depth 0 m is on the "
-                f"pressure-release sea surface, where the field is ~0 — the "
-                f"result is degenerate (null / saturated TL, model-dependent). "
-                f"Use a small positive depth (e.g. 1 m).",
-                UserWarning, skip_file_prefixes=USER_FRAME_SKIP,
-            )
-
-        if receiver.depth_min < 0:
-            raise ConfigurationError("Receiver depths must be non-negative")
-
-        self._warn_receiver_below_resolvable(env, receiver, resolvable_depth)
-        self._check_per_range_receiver_depth(env, receiver)
-        self._warn_on_range_coverage(env, receiver)
-
-    def _warn_receiver_below_resolvable(
-        self, env: 'Environment', receiver: 'Receiver',
-        resolvable_depth: float,
-    ) -> None:
-        """Flat-bathymetry counterpart to
-        :meth:`_check_per_range_receiver_depth`: warn — never raise — when a
-        receiver lies below the depth this model resolves the field at.
-        Such receivers are accepted; what comes back is per-engine:
-        Bellhop, Scooter, SPARC and RAM return NaN there (their solvers
-        clamp the receiver onto the domain or stop meshing, so no field is
-        evaluated at the asked depth), while Kraken and the OASES models
-        compute a physical transmitted / evanescent field through the
-        sediment they mesh. The range-dependent case is handled per-range
-        by :meth:`_check_per_range_receiver_depth`.
+        The source injects energy into the medium, so it must sit within
+        what the model resolves — placing it below is a hard error, and so
+        is a negative depth. Receivers are outputs: ones below the
+        resolvable depth are accepted and return the model's below-domain
+        value (transmitted / evanescent field, or NaN inside a PE absorbing
+        layer); :meth:`_validate_geometry`'s warning helpers surface that
+        rather than rejecting it.
         """
-        if env.has_range_dependent_bathymetry:
-            return
-        if receiver.depth_max > resolvable_depth:
-            warnings.warn(
-                f"{self.model_name}: receiver depth "
-                f"{float(receiver.depth_max):.1f} m is below the model's "
-                f"resolvable depth ({resolvable_depth:.1f} m). It is "
-                f"accepted; the result there reflects the model's "
-                f"below-domain behaviour (a physical transmitted / "
-                f"evanescent field from Kraken and OASES; NaN from "
-                f"Bellhop, Scooter, SPARC and RAM).",
-                UserWarning, skip_file_prefixes=USER_FRAME_SKIP,
-            )
+        return check_source_depths(self, env, source)
 
     def _receiver_grid_is_paired(self, receiver: 'Receiver') -> bool:
         """Whether this model's deck pairs ``receiver.depths[i]`` with
@@ -1680,93 +2061,18 @@ class PropagationModel(ABC):
         """
         return False
 
-    def _check_per_range_receiver_depth(
-        self, env: 'Environment', receiver: 'Receiver',
-    ) -> None:
-        """Emit a ``UserWarning`` if any receiver sits below the local
-        seafloor in a range-dependent bathymetry. Below-seafloor receivers
-        are accepted, not rejected; the cells come back NaN from the
-        engines that evaluate no field there (Bellhop, Scooter, SPARC,
-        RAM) and as a physical transmitted field from the ones that mesh
-        the sediment (Kraken, OASES). The flat-bathy case is handled by
-        :meth:`_warn_receiver_below_resolvable`.
-
-        Which (depth, range) pairs the deck actually carries comes from
-        :meth:`_receiver_grid_is_paired`.
-        """
-        if not env.has_range_dependent_bathymetry:
-            return
-        depths = np.atleast_1d(receiver.depths).astype(float)
-        ranges = np.atleast_1d(receiver.ranges).astype(float)
-        seafloor = np.asarray(env.bathymetry.eval(range=ranges), dtype=float)
-
-        if self._receiver_grid_is_paired(receiver) and depths.size == ranges.size:
-            # Paired deck: depths[i] is evaluated only at ranges[i], so the
-            # Cartesian product below would report (depth, range) pairs that
-            # carry no receiver at all.
-            grid_depths, grid_ranges, grid_floors = depths, ranges, seafloor
-        else:
-            shape = (depths.size, ranges.size)
-            grid_depths = np.broadcast_to(depths[:, None], shape)
-            grid_ranges = np.broadcast_to(ranges[None, :], shape)
-            grid_floors = np.broadcast_to(seafloor[None, :], shape)
-
-        mask = grid_depths > grid_floors
-
-        if np.any(mask):
-            flat = int(np.argmax(mask))
-            r = float(grid_ranges.ravel()[flat])
-            z = float(grid_depths.ravel()[flat])
-            sf = float(grid_floors.ravel()[flat])
-            warnings.warn(
-                f"{self.model_name}: receiver at "
-                f"(range={r:.1f} m, depth={z:.1f} m) sits below the local "
-                f"seafloor ({sf:.1f} m). Results at that point will "
-                f"reflect the model's below-bottom behaviour (e.g. "
-                f"infinite TL, PE absorbing layer).",
-                UserWarning, skip_file_prefixes=USER_FRAME_SKIP,
-            )
-
-    def _warn_on_range_coverage(
-        self, env: 'Environment', receiver: 'Receiver',
-    ) -> None:
-        """Emit one ``UserWarning`` per range-dependent axis whose extent
-        falls short of ``receiver.range_max``. Constant extrapolation is
-        what every downstream writer / interpolator does in that case;
-        this surfaces it instead of leaving it silent.
-        """
-        r_target = float(receiver.range_max)
-        if r_target <= 0:
-            return
-
-        def _check(axis_name: str, axis_max: float) -> None:
-            if axis_max < r_target:
-                warnings.warn(
-                    f"{self.model_name}: {axis_name} extent "
-                    f"({axis_max:.1f} m) is shorter than receiver.range_max "
-                    f"({r_target:.1f} m); values beyond {axis_max:.1f} m are "
-                    f"constant-extrapolated from the last sample.",
-                    UserWarning, skip_file_prefixes=USER_FRAME_SKIP,
-                )
-
-        if env.has_range_dependent_bathymetry:
-            _check("env.bathymetry", float(env.bathymetry.ranges[-1]))
-        if env.ssp.is_range_dependent:
-            _check("env.ssp.ranges", float(env.ssp.ranges[-1]))
-        if env.bottom.is_range_dependent:
-            _check("env.bottom.ranges", float(env.bottom.ranges[-1]))
-        if env.altimetry is not None and env.altimetry.n_ranges > 1:
-            _check("env.altimetry ranges", float(env.altimetry.ranges[-1]))
-
-    def compute_tl(
+    def compute_field(
         self,
         env: Environment,
         source: Source,
         receiver: Receiver,
         *,
         run_mode: Optional['RunMode'] = None,
-    ) -> Union[Result, ResultStack]:
-        """Compute transmission loss (thin wrapper around ``run``).
+    ) -> Field:
+        """Compute the pressure field on the receiver grid (thin wrapper
+        around ``run``): the coherent complex pressure by default, whose
+        ``.tl`` / ``.dB`` give the transmission loss, or the real dB field
+        of an ``INCOHERENT_TL`` / ``SEMICOHERENT_TL`` run.
 
         Parameters
         ----------
@@ -1777,51 +2083,50 @@ class PropagationModel(ABC):
         receiver : Receiver
             Receiver grid. Required — depth/range resolution is a physical
             decision and is not auto-generated.
-        run_mode : RunMode, optional
+        run_mode : RunMode or str, optional
             ``COHERENT_TL`` (default), ``INCOHERENT_TL`` or
-            ``SEMICOHERENT_TL``. Other modes raise — call ``model.run()``
+            ``SEMICOHERENT_TL``, or its value string (``'coherent_tl'``)
+            as ``run()`` accepts. Other modes raise — call ``model.run()``
             directly for those.
 
         Returns
         -------
-        result : Result or ResultStack
-            Transmission loss field, or a stack of them over source depth.
-            The stacking is done by the readers, not by the caller: a multi-depth
-        ``.shd`` / ``.arr`` / ``.ray`` is split into one slab per source
-        depth and bundled (``uacpy/io/oalib_reader.py``), so a run over a
-        ``Source`` with more than one depth hands back a ``ResultStack``
-        over ``source_depth``. ``ResultStack`` is not a ``Result``
-        subclass, so a caller that annotates the result has to name both.
+        result : Field
+            The pressure field. A ``Source`` with more than one depth gives
+            one Field with a leading ``source_depth`` axis, from every
+            model: an engine whose ``spec.traits.native_multi_depth_modes``
+            lists the mode writes every depth into one deck; every other
+            engine runs once per depth
+            (:func:`~uacpy.models._stacking.run_per_source_depth`).
+            ``field.superpose()`` adds the sources' complex pressure with
+            ``source.weights``.
 
         Examples
         --------
         >>> bellhop = Bellhop()
         >>> rcv = uacpy.Receiver(depths=np.linspace(0, env.depth, 50),
         ...                       ranges=np.linspace(100, 10_000, 100))
-        >>> tl = bellhop.compute_tl(env, source, rcv)
+        >>> field = bellhop.compute_field(env, source, rcv)
         """
-        # Every ``compute_*`` names the models that declare its run mode.
-        # The list cannot be derived here — the mapping is mode -> models,
-        # and reading it needs every wrapper imported, which this module is
-        # imported *by*. It is instead checked against ``spec.modes`` by
-        # ``test_supported_modes.py``, sorted the way that gate sorts, so a
-        # model that gains or loses a mode fails there instead of quietly
-        # dropping out of the advice.
-        if not self.supports_mode(RunMode.COHERENT_TL):
-            raise UnsupportedFeatureError(
-                self.model_name,
-                "transmission loss computation",
-                alternatives=['Bellhop', 'Kraken', 'OASP', 'OAST', 'RAM',
-                              'Scooter'],
-            )
-        if run_mode is None:
-            run_mode = RunMode.COHERENT_TL
-        if run_mode not in (
+        # Every ``compute_*`` names the engines that run its mode, read from
+        # the engine registry when the refusal is raised (every engine module
+        # is importable by then), so a new engine joins the advice without
+        # an edit here.
+        self._require_mode(RunMode.COHERENT_TL, "pressure field computation")
+        tl_modes = (
             RunMode.COHERENT_TL, RunMode.INCOHERENT_TL, RunMode.SEMICOHERENT_TL,
-        ):
+        )
+        # ``run()``'s one reading of the argument (a RunMode, its value
+        # string, or None for COHERENT_TL), then the TL-only membership
+        # compute_field adds.
+        run_mode = self._resolve_run_mode(run_mode,
+                                          default=RunMode.COHERENT_TL)
+        if run_mode not in tl_modes:
+            got = run_mode.name
             raise ConfigurationError(
-                f"compute_tl() got run_mode={run_mode}; only COHERENT_TL / "
-                f"INCOHERENT_TL / SEMICOHERENT_TL are accepted. Call "
+                f"compute_field() got run_mode={got}; only COHERENT_TL / "
+                f"INCOHERENT_TL / SEMICOHERENT_TL (or their value strings "
+                f"{[m.value for m in tl_modes]}) are accepted. Call "
                 f"{self.model_name}.run(run_mode=…) for other modes."
             )
         return self.run(env, source, receiver, run_mode=run_mode)
@@ -1831,22 +2136,29 @@ class PropagationModel(ABC):
         env: Environment,
         source: Source,
         receiver: Receiver,
-    ) -> Union[Result, ResultStack]:
+    ) -> Union[Rays, ResultStack]:
         """Compute ray paths (thin wrapper around ``run``).
 
         ``receiver`` is required — the receiver grid defines the ray-box
         extent and recording locations and is not auto-generated.
 
+        Parameters
+        ----------
+        env : Environment
+            The environment.
+        source : Source
+            The source.
+        receiver : Receiver
+            The receiver grid.
+
         Returns
         -------
-        result : Result or ResultStack
-            Ray paths, or a stack of them over source depth.
-            The stacking is done by the readers, not by the caller: a multi-depth
-        ``.shd`` / ``.arr`` / ``.ray`` is split into one slab per source
-        depth and bundled (``uacpy/io/oalib_reader.py``), so a run over a
-        ``Source`` with more than one depth hands back a ``ResultStack``
-        over ``source_depth``. ``ResultStack`` is not a ``Result``
-        subclass, so a caller that annotates the result has to name both.
+        result : Rays or ResultStack
+            Ray paths, or a :class:`ResultStack` of them over source depth:
+            the reader splits a multi-depth ``.ray`` into one slab per
+            source depth (``uacpy/io/oalib_reader.py``), so a run over a
+            ``Source`` with more than one depth hands back a
+            ``ResultStack`` over ``source_depth``.
 
         Examples
         --------
@@ -1855,12 +2167,7 @@ class PropagationModel(ABC):
         ...                       ranges=np.linspace(0, 10_000, 50))
         >>> rays = bellhop.compute_rays(env, source, rcv)
         """
-        if not self.supports_mode(RunMode.RAYS):
-            raise UnsupportedFeatureError(
-                self.model_name,
-                "ray path computation",
-                alternatives=['Bellhop'],
-            )
+        self._require_mode(RunMode.RAYS, "ray path computation")
         return self.run(env, source, receiver, run_mode=RunMode.RAYS)
 
     def compute_arrivals(
@@ -1868,7 +2175,7 @@ class PropagationModel(ABC):
         env: Environment,
         source: Source,
         receiver: Receiver,
-    ) -> Union[Result, ResultStack]:
+    ) -> Union[Arrivals, ResultStack]:
         """
         Compute the arrival structure (convenience wrapper around ``run``).
 
@@ -1883,14 +2190,12 @@ class PropagationModel(ABC):
 
         Returns
         -------
-        result : Result or ResultStack
-            Arrival data, or a stack of it over source depth.
-            The stacking is done by the readers, not by the caller: a multi-depth
-        ``.shd`` / ``.arr`` / ``.ray`` is split into one slab per source
-        depth and bundled (``uacpy/io/oalib_reader.py``), so a run over a
-        ``Source`` with more than one depth hands back a ``ResultStack``
-        over ``source_depth``. ``ResultStack`` is not a ``Result``
-        subclass, so a caller that annotates the result has to name both.
+        result : Arrivals or ResultStack
+            Arrival data, or a :class:`ResultStack` of it over source depth:
+            the reader splits a multi-depth ``.arr`` into one slab per
+            source depth (``uacpy/io/oalib_reader.py``), so a run over a
+            ``Source`` with more than one depth hands back a
+            ``ResultStack`` over ``source_depth``.
 
         Raises
         ------
@@ -1902,20 +2207,14 @@ class PropagationModel(ABC):
         >>> bellhop = Bellhop()
         >>> arrivals = bellhop.compute_arrivals(env, source, receiver)
         """
-        if not self.supports_mode(RunMode.ARRIVALS):
-            raise UnsupportedFeatureError(
-                self.model_name,
-                "arrival computation",
-                alternatives=['Bellhop']
-            )
+        self._require_mode(RunMode.ARRIVALS, "arrival computation")
         return self.run(env, source, receiver, run_mode=RunMode.ARRIVALS)
 
     def compute_modes(
         self,
         env: Environment,
         source: Source,
-        n_modes: Optional[int] = None,
-    ) -> Result:
+    ) -> Modes:
         """
         Compute normal modes (convenience wrapper around ``run``).
 
@@ -1926,13 +2225,11 @@ class PropagationModel(ABC):
             independent (with a warning) before the mode solve.
         source : Source
             Acoustic source (used for frequency).
-        n_modes : int, optional
-            Number of modes to compute. If ``None``, all modes are computed.
 
         Returns
         -------
-        result : Result
-            :class:`Modes` instance.
+        result : Modes
+            The modes.
 
         Raises
         ------
@@ -1943,84 +2240,35 @@ class PropagationModel(ABC):
         -----
         This is the one ``compute_*`` wrapper that takes no ``receiver``:
         normal modes are receiver-independent depth eigenfunctions, so there is
-        nothing for the caller to position. A placeholder receiver is fabricated
-        internally only to satisfy the shared ``run()`` recipe (the Kraken
-        backend overrides it with its own dense depth grid).
+        nothing for the caller to position. It is ``run(env, source, None,
+        run_mode=RunMode.MODES)``: the engine builds the depth grid the modes
+        are tabulated on, and ``run_settings`` with the same arguments
+        previews it. How many modes are kept is the model's own setting
+        (``Kraken(n_modes=...)``), as every other run reads it.
 
         Examples
         --------
-        >>> kraken = Kraken()
-        >>> modes = kraken.compute_modes(env, source, n_modes=50)
+        >>> kraken = Kraken(n_modes=50)
+        >>> modes = kraken.compute_modes(env, source)
         >>> wavenumbers = modes.k
         >>> mode_shapes = modes.phi
         """
-        if not self.supports_mode(RunMode.MODES):
-            raise UnsupportedFeatureError(
-                self.model_name,
-                "normal mode computation",
-                alternatives=['Kraken']
-            )
-
-        if n_modes is not None and (
-                isinstance(n_modes, bool)
-                or not isinstance(
-                    n_modes, (int, float, np.integer, np.floating))):
-            raise ConfigurationError(
-                f"compute_modes: n_modes must be an int or None; got "
-                f"{type(n_modes).__name__}. Unlike the other compute_* "
-                f"wrappers, compute_modes takes no receiver (normal modes are "
-                f"receiver-independent) — its third argument is n_modes. Pass "
-                f"it by keyword: compute_modes(env, source, n_modes=...).")
-        # Refuse a cap that is not a whole number. The backend applies it as
-        # int(n_modes) — Kraken._compute_modes_impl copies the model with it —
-        # which truncates toward zero, so a fractional value would silently
-        # run a different cap than asked for and a non-finite one would raise
-        # from int() with no context.
-        if n_modes is not None and not (
-                np.isfinite(n_modes) and float(n_modes).is_integer()):
-            raise ConfigurationError(
-                f"compute_modes: n_modes must be a whole number of modes or "
-                f"None; got {n_modes!r}. The cap is applied as int(n_modes), "
-                f"which truncates toward zero.")
-
-        # The env is passed through as-is: the implementation's run() path
-        # projects it exactly once (Kraken's MODES path reduces a range-
-        # dependent env to its r=0 profile and then projects), so a second
-        # projection here would collapse and warn twice.
-        return self._compute_modes_impl(env, source, n_modes)
-
-    def _compute_modes_impl(self, env, source, n_modes):
-        """
-        Model-specific mode computation implementation.
-
-        Caller (compute_modes) already guaranteed RunMode.MODES is supported,
-        so a model reaching this base implementation declares the mode without
-        implementing the hook. There is no usable generic fallback: normal
-        modes are receiver-independent, so the depth grid is the solver's to
-        choose, and ``n_modes`` is not part of the ``run()`` contract
-        signature :meth:`__init_subclass__` enforces — a mode solver written
-        to that signature could not receive it.
-        """
-        raise NotImplementedError(
-            f"{self.model_name} declares RunMode.MODES but does not override "
-            f"_compute_modes_impl(env, source, n_modes). Implement it: pick "
-            f"the depth grid the mode solver needs and dispatch to the "
-            f"binary from there."
-        )
+        self._require_mode(RunMode.MODES, "normal mode computation")
+        return self.run(env, source, None, run_mode=RunMode.MODES)
 
     def compute_eigenrays(
         self,
         env: Environment,
         source: Source,
         receiver: Receiver,
-    ) -> Union[Result, ResultStack]:
+    ) -> Union[Rays, ResultStack]:
         """Compute eigenrays — rays that arrive at the receiver(s).
 
         Thin wrapper around ``run(run_mode=RunMode.EIGENRAYS)``. Returns
         the raw :class:`Rays` from the solver — or, for a multi-depth
-        ``Source`` on a model that loops the modes in Python rather than
-        stacking them itself (``Bellhop``), a ``ResultStack`` of them over
-        ``source_depth``. This is the one ``compute_*`` mode that stacks.
+        ``Source``, a ``ResultStack`` of them over ``source_depth``
+        (one eigenray deck per depth: the ``.ray`` file carries no
+        per-source boundary to split on).
         For a single-point target build a 1-point ``Receiver`` first:
 
         >>> receiver = uacpy.Receiver(depths=[30.0], ranges=[2000.0])
@@ -2028,34 +2276,45 @@ class PropagationModel(ABC):
         >>> close = rays.top_n_by_miss(8).truncate_at_receiver()
         >>> direct = rays.filter_by_bounces(kind='direct')
         >>> within = rays.filter_by_miss_distance(max_miss=15.0)
+
+        Parameters
+        ----------
+        env : Environment
+            The environment.
+        source : Source
+            The source.
+        receiver : Receiver
+            The receiver grid.
         """
-        if not self.supports_mode(RunMode.EIGENRAYS):
-            raise UnsupportedFeatureError(
-                self.model_name,
-                "eigenray computation",
-                alternatives=['Bellhop'],
-            )
+        self._require_mode(RunMode.EIGENRAYS, "eigenray computation")
         return self.run(env, source, receiver, run_mode=RunMode.EIGENRAYS)
 
     def compute_reflection(
         self,
         env: Environment,
         source: Source,
-        receiver: Receiver,
-    ) -> Result:
+        receiver: Optional[Receiver] = None,
+    ) -> ReflectionCoefficient:
         """Compute plane-wave reflection coefficients.
 
         Dispatches to ``run(run_mode=RunMode.REFLECTION)``. Models that
         do not declare ``RunMode.REFLECTION`` in ``supported_modes``
-        (everything except Bounce, OASR, OASES) raise
+        (everything except Bounce and OASR) raise
         :class:`UnsupportedFeatureError`.
+
+        Parameters
+        ----------
+        env : Environment
+            The environment.
+        source : Source
+            The source (its frequency).
+        receiver : Receiver, optional
+            Not read for its geometry: a reflection table is a plane-wave
+            quantity of the seabed. Bounce sizes its angular sampling for
+            the farthest range when one is given; without one (``None``,
+            the default) ``Bounce(rmax=)`` or ``n_angles=`` sizes it.
         """
-        if not self.supports_mode(RunMode.REFLECTION):
-            raise UnsupportedFeatureError(
-                self.model_name,
-                "reflection coefficient computation",
-                alternatives=['Bounce', 'OASR'],
-            )
+        self._require_mode(RunMode.REFLECTION, "reflection coefficient computation")
         return self.run(env, source, receiver, run_mode=RunMode.REFLECTION)
 
     def compute_time_series(
@@ -2067,30 +2326,74 @@ class PropagationModel(ABC):
         source_waveform: Optional[np.ndarray] = None,
         sample_rate: Optional[float] = None,
         output_duration: Optional[float] = None,
-    ) -> Result:
+        t_start: Optional[float] = None,
+    ) -> Field:
         """Compute time-domain pressure p(t) at the receiver(s).
 
-        Forwards ``source_waveform``, ``sample_rate`` and
-        ``output_duration`` to ``run(run_mode=RunMode.TIME_SERIES)``.
-        ``output_duration`` (seconds) sets the synthesised time window for
-        the broadband synthesizers (Bellhop / RAM / Scooter / Kraken /
-        OASP) — e.g. the length of an animation; SPARC ignores all three
-        (it builds p(t) from its native ``pulse_type`` and ``t_max``), and
-        every other TIME_SERIES model requires the waveform/rate.
+        Forwards ``source_waveform``, ``sample_rate``, ``output_duration``
+        and ``t_start`` to
+        ``run(run_mode=RunMode.TIME_SERIES)``. ``output_duration`` is the
+        record's length and ``t_start`` the time of its first sample
+        (seconds after emission; ``None`` opens it just before the earliest
+        arrival) — on every engine that can place its record.
+        A ``Source`` listing several frequencies sets the synthesis grid
+        outright — its spacing ``Δf`` makes the record ``1/Δf`` long, so on
+        the IFFT engines ``output_duration`` beside it is refused, naming
+        both. With a one-frequency ``Source`` and ``output_duration`` unset,
+        the IFFT engines
+        (RAM, Scooter, Kraken, OASP, OASSP) run once on a record estimated
+        from the inputs (see :meth:`run`), and the fold warning names a
+        longer ``output_duration=`` when the trace shows the record was
+        short. ``output_duration`` (seconds) sets the record: the IFFT
+        engines' synthesis window, and Bellhop's delay-and-sum window over
+        its arrivals — e.g. the length of an animation. SPARC marches
+        ``source_waveform`` when its ``pulse_type`` is unpinned (its own
+        pulse otherwise) and takes ``output_duration`` as the end of its
+        own record, ``time_max``; it cannot place ``t_start``. Every other
+        TIME_SERIES model requires the waveform/rate.
+
+        ``sample_rate`` is the rate of ``source_waveform`` (Hz) and of the
+        returned trace on every engine: Bellhop places each arrival on that
+        rate's samples, and the IFFT synthesizers (Kraken, Scooter, RAM,
+        OASP, OASSP) sum the band at ``t_start + n/sample_rate`` exactly,
+        ``sample_rate/Δf`` samples per record (the next whole number above
+        it when that is not whole). A record ``1/Δf`` shorter than the
+        waveform is refused rather than returned folded.
+
+        Parameters
+        ----------
+        env : Environment
+            The environment.
+        source : Source
+            The source.
+        receiver : Receiver
+            The receiver grid.
+        source_waveform : ndarray, optional
+            Source time series, sampled at ``sample_rate``.
+        sample_rate : float, optional
+            Sample rate (Hz) of ``source_waveform``.
+        output_duration : float, optional
+            Record length (s).
+        t_start : float, optional
+            Time (s after emission) of the first sample; ``None`` opens the
+            record just before the earliest arrival.
+
+        Returns
+        -------
+        result : Field
+            The time-domain ``Field``; for a multi-depth ``Source`` one
+            Field with a leading ``source_depth`` axis (one run per depth,
+            every trace on one time axis); ``field.superpose()`` sums the
+            traces with ``source.weights``.
         """
-        if not self.supports_mode(RunMode.TIME_SERIES):
-            raise UnsupportedFeatureError(
-                self.model_name,
-                "time-series computation",
-                alternatives=['Bellhop', 'Kraken', 'OASP', 'OASSP', 'RAM',
-                              'SPARC', 'Scooter'],
-            )
+        self._require_mode(RunMode.TIME_SERIES, "time-series computation")
         return self.run(
             env, source, receiver,
             run_mode=RunMode.TIME_SERIES,
             source_waveform=source_waveform,
             sample_rate=sample_rate,
             output_duration=output_duration,
+            t_start=t_start,
         )
 
     def compute_transfer_function(
@@ -2098,26 +2401,33 @@ class PropagationModel(ABC):
         env: Environment,
         source: Source,
         receiver: Receiver,
-        *,
-        frequencies: Optional[np.ndarray] = None,
-    ) -> Result:
+    ) -> Field:
         """Compute broadband complex transfer function H(f).
 
-        Dispatches to ``run(run_mode=RunMode.BROADBAND)``. Pass
-        ``frequencies=`` to override ``source.frequencies`` for the
-        sweep.
+        Dispatches to ``run(run_mode=RunMode.BROADBAND)``. The sweep is
+        ``source.frequencies`` when it lists several, else the engine's
+        default band around the one frequency.
+
+        Parameters
+        ----------
+        env : Environment
+            The environment.
+        source : Source
+            The source.
+        receiver : Receiver
+            The receiver grid.
+
+        Returns
+        -------
+        result : Field
+            The ``H(f)`` ``Field``; for a multi-depth ``Source`` one Field
+            with a leading ``source_depth`` axis (one run per depth);
+            ``field.superpose()`` adds them with ``source.weights``.
         """
-        if not self.supports_mode(RunMode.BROADBAND):
-            raise UnsupportedFeatureError(
-                self.model_name,
-                "broadband transfer-function computation",
-                alternatives=['Bellhop', 'Kraken', 'OASP', 'OASSP', 'RAM',
-                              'Scooter'],
-            )
+        self._require_mode(RunMode.BROADBAND, "broadband transfer-function computation")
         return self.run(
             env, source, receiver,
             run_mode=RunMode.BROADBAND,
-            frequencies=frequencies,
         )
 
     def compute_covariance(
@@ -2125,19 +2435,23 @@ class PropagationModel(ABC):
         env: Environment,
         source: Source,
         receiver: Receiver,
-    ) -> Result:
+    ) -> Covariance:
         """Compute hydrophone-array covariance matrix C(f, i, j).
 
         Dispatches to ``run(run_mode=RunMode.COVARIANCE)``. Two models
         declare this mode: OASN returns the noise-field covariance, OASS the
         reverberant-field covariance.
+
+        Parameters
+        ----------
+        env : Environment
+            The environment.
+        source : Source
+            The source.
+        receiver : Receiver
+            The receiver grid.
         """
-        if not self.supports_mode(RunMode.COVARIANCE):
-            raise UnsupportedFeatureError(
-                self.model_name,
-                "covariance-matrix computation",
-                alternatives=['OASN', 'OASS'],
-            )
+        self._require_mode(RunMode.COVARIANCE, "covariance-matrix computation")
         return self.run(env, source, receiver, run_mode=RunMode.COVARIANCE)
 
     def compute_replicas(
@@ -2145,24 +2459,54 @@ class PropagationModel(ABC):
         env: Environment,
         source: Source,
         receiver: Receiver,
-    ) -> Result:
+    ) -> Replicas:
         """Compute replica fields at the array elements per candidate
         source position (matched-field-processing templates).
 
-        Dispatches to ``run(run_mode=RunMode.REPLICA)``. Currently
-        OASN is the only model declaring this mode.
+        Dispatches to ``run(run_mode=RunMode.REPLICA)``. OASN is the one
+        model declaring this mode.
+
+        Parameters
+        ----------
+        env : Environment
+            The environment.
+        source : Source
+            The source.
+        receiver : Receiver
+            The receiver grid.
         """
-        if not self.supports_mode(RunMode.REPLICA):
-            raise UnsupportedFeatureError(
-                self.model_name,
-                "replica-field computation",
-                alternatives=['OASN'],
-            )
+        self._require_mode(RunMode.REPLICA, "replica-field computation")
         return self.run(env, source, receiver, run_mode=RunMode.REPLICA)
+
+    def compute_reverberation(
+        self,
+        env: Environment,
+        source: Source,
+        receiver: Receiver,
+    ) -> Field:
+        """Compute the scattered (reverberant) field from rough interfaces.
+
+        Dispatches to ``run(run_mode=RunMode.REVERBERATION)``; OASS is the
+        model declaring this mode. The environment must carry the rough
+        interface the scattering kernel acts on.
+
+        Parameters
+        ----------
+        env : Environment
+            The environment.
+        source : Source
+            The source.
+        receiver : Receiver
+            The receiver grid.
+        """
+        self._require_mode(RunMode.REVERBERATION, "reverberation computation")
+        return self.run(env, source, receiver,
+                        run_mode=RunMode.REVERBERATION)
 
     def _resolve_executable(self, executable, find, *,
                             label: Optional[str] = None) -> Path:
-        """Store the user's ``executable`` arg verbatim and return the binary.
+        """Store the user's ``executable`` arg verbatim and return the binary
+        as an absolute path.
 
         Keeps ``self.executable`` exactly as passed (``None`` when
         auto-detected) so ``copy()`` / ``__repr__`` — which read every
@@ -2176,782 +2520,120 @@ class PropagationModel(ABC):
             The user's constructor argument, verbatim.
         find : callable
             Zero-argument callable that locates the binary when
-            ``executable`` is ``None`` (typically a
-            :meth:`_find_executable_in_paths` closure).
+            ``executable`` is ``None`` (typically a :meth:`_find_binary`
+            closure).
         label : str, optional
             Model label for :class:`ExecutableNotFoundError`. Defaults to
             ``self.model_name``.
         """
         self.executable = Path(executable) if executable is not None else None
-        exe = self.executable if self.executable is not None else find()
+        # Every launch runs with ``cwd=`` a scratch directory, and POSIX
+        # resolves a relative program path against the child's cwd, so the
+        # returned launch path is absolute.
+        exe = (self.executable.expanduser().resolve()
+               if self.executable is not None else find())
         if not _is_runnable(exe):
-            raise ExecutableNotFoundError(
-                label or self.model_name, str(exe),
+            raise executable_not_found(
+                label or self.model_name, exe,
+                keyword='executable' if self.executable is not None else None,
                 reason=(None if not exe.exists() else
                         'not an executable file' if not exe.is_file() else
                         'the execute permission is not set'),
             )
         return exe
 
-    def _find_executable_in_paths(
-        self,
-        names,
-        bin_subdirs=None,
-        dev_subdir: Optional[str] = None,
-        try_exe_suffix: bool = True,
-    ) -> Path:
-        """
-        Find a model executable by searching standard locations.
+    def _find_binary(self, backend: str) -> Path:
+        """The binary of ``backend``, searched where :attr:`_BINARIES`
+        declares it (:meth:`~uacpy.models._launch.BinarySearch.find`)."""
+        return self._BINARIES[backend].find(self.model_name)
 
-        Search order:
-            1. uacpy/bin/<bin_subdir>/<name>[+.exe] for each combination
-            2. uacpy/third_party/<dev_subdir>/bin (development location)
-            3. System PATH
+    @classmethod
+    def _default_backend(cls) -> Optional[str]:
+        """The backend whose binary a construction with neither
+        ``backend=`` nor ``executable=`` resolves: the first entry of
+        :attr:`_BINARIES`, ``None`` for a class that declares none. Read
+        off the declaration; nothing is constructed."""
+        return next(iter(cls._BINARIES), None)
 
-        Parameters
-        ----------
-        names : str or list of str
-            Executable name(s) to try, in preference order.
-        bin_subdirs : str or list of str, optional
-            Subdirectory/ies under uacpy/bin/. Default 'oalib'.
-        dev_subdir : str, optional
-            Subdirectory under uacpy/third_party/ (e.g. 'Acoustics-Toolbox/Kraken',
-            'oases'). If given, also checks <dev_subdir>/bin and <dev_subdir>/.
-        try_exe_suffix : bool, optional
-            If True, also try "<name>.exe". Default True.
+    def _repr_backend(self) -> Optional[str]:
+        """The backend :meth:`__repr__` names when ``backend=`` was left
+        ``None``: ``None`` here, where the backend is chosen per
+        environment at run (Kraken, RAM) or the engine has one binary."""
+        return None
 
-        Raises
-        ------
-        ExecutableNotFoundError
-        """
-        if isinstance(names, str):
-            names = [names]
-        if bin_subdirs is None:
-            bin_subdirs = ['oalib']
-        elif isinstance(bin_subdirs, str):
-            bin_subdirs = [bin_subdirs]
-
-        base_dir = _PACKAGE_DIR
-        candidates = []
-        for name in names:
-            variants = [name]
-            if try_exe_suffix and not name.endswith('.exe'):
-                variants.append(name + '.exe')
-            for v in variants:
-                for sd in bin_subdirs:
-                    candidates.append(base_dir / 'bin' / sd / v)
-                if dev_subdir:
-                    candidates.append(base_dir / 'third_party' / dev_subdir / 'bin' / v)
-                    candidates.append(base_dir / 'third_party' / dev_subdir / v)
-
-        # A dud candidate is skipped rather than selected: an earlier search
-        # location holding an unexpanded LFS pointer or a half-extracted file
-        # must not shadow the working build further down the list.
-        for path in candidates:
-            if _is_runnable(path):
-                return path
-
-        for name in names:
-            variants = [name]
-            if try_exe_suffix and not name.endswith('.exe'):
-                variants.append(name + '.exe')
-            for v in variants:
-                found = shutil.which(v)
-                if found:
-                    return Path(found)
-
-        raise ExecutableNotFoundError(
-            self.model_name,
-            names[0],
-            search_paths=[str(p) for p in candidates],
-        )
+    def _launch_context(self) -> LaunchContext:
+        """This engine's side of a binary launch
+        (:class:`~uacpy.models._launch.LaunchContext`): its name, its launch
+        seam :meth:`_run_subprocess`, the child's stdout logged when the
+        ``debug`` level prints, and the ERROUT messages its traits call
+        benign (``spec.traits.benign_fortran_fatals``). An engine launches
+        with :func:`~uacpy.models._launch.run_launch` or, for a binary that
+        writes a ``.prt``, :func:`~uacpy.models._launch.run_prt_binary`."""
+        return LaunchContext(
+            model_name=self.model_name, run=self._run_subprocess,
+            log=self._log if _log_enabled(self.verbose, 'debug') else None,
+            benign_fatals=self._traits.benign_fortran_fatals,
+            prt_line_notes=self._traits.prt_line_notes)
 
     def _run_subprocess(
         self,
         cmd,
         cwd,
         timeout: Optional[float] = None,
-        stdin_input: Optional[str] = None,
         env: Optional[dict] = None,
-        check: bool = True,
     ):
+        """Run a binary through :func:`~uacpy.models._launch.run_subprocess`
+        with this model's name, verbosity and ``timeout`` (unless one is
+        given). Every launch of every engine passes here, the one place a
+        run can be stopped before its binary starts."""
+        return run_subprocess(
+            self.model_name, cmd, cwd,
+            timeout=self.timeout if timeout is None else timeout,
+            verbose=self.verbose, env=env)
+
+    def _project_environment(self, env: 'Environment', *,
+                             request=None) -> 'Environment':
+        """Return :meth:`_environment_projection`'s copy of ``env``, with
+        every unsupported feature collapsed, after one ``FallbackWarning`` per
+        dropped feature, in the order the features are collapsed.
+        ``request`` is the checked call (Bellhop reads its
+        ``engine_request``), ``None`` when the hook is called on its own.
+
+        A subclass that overrides this calls ``super()`` (Kraken) or warns
+        what :meth:`_environment_projection` returns (Bellhop, which says one
+        of those notices with the knob behind it), rather than reimplementing
+        the projection.
         """
-        Run an external binary and raise ModelExecutionError on failure.
+        projected, notices = self._environment_projection(env)
+        for message in notices:
+            warnings.warn(message, FallbackWarning,
+                          skip_file_prefixes=USER_FRAME_SKIP)
+        return projected
 
-        All Fortran acoustic binaries are spawned through this helper so that
-        failures surface as ``ModelExecutionError`` with stdout/stderr
-        attached, and so every child inherits a raised ``RLIMIT_STACK``.
-        Several Acoustics-Toolbox binaries (notably SPARC, whose ``MARCH``
-        declares twelve automatic ``COMPLEX(NTot1)`` arrays at
-        ``Scooter/sparc.f90:354-355``) put large working arrays on the stack;
-        the default 8 MB Linux soft stack segfaults them on first use.
-
-        Parameters
-        ----------
-        cmd : list
-            Command argv (str-able elements).
-        cwd : path-like
-            Working directory for the subprocess.
-        timeout : float, optional
-            Max seconds before raising.
-        stdin_input : str, optional
-            Text fed to the subprocess's stdin.
-        env : dict, optional
-            Environment variables for the subprocess.
-        check : bool, optional
-            If True (default), raise on non-zero return code.
-
-        Returns
-        -------
-        subprocess.CompletedProcess
-        """
-        if timeout is None:
-            timeout = getattr(self, 'timeout', 600.0)
-        cmd_str = ' '.join(str(c) for c in cmd)
-        self._log(f"Running: {cmd_str}", level='debug')
-
-        # start_new_session puts the child in its own process group so a
-        # timeout can SIGTERM the whole tree, not just the direct child.
-        proc = None
-        try:
-            proc = subprocess.Popen(
-                [str(c) for c in cmd],
-                cwd=str(cwd),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                stdin=subprocess.PIPE if stdin_input is not None else None,
-                text=True,
-                env=env,
-                start_new_session=(os.name == 'posix'),
-            )
-            stdout, stderr = proc.communicate(input=stdin_input, timeout=timeout)
-            result = subprocess.CompletedProcess(
-                proc.args, proc.returncode, stdout, stderr,
-            )
-        except OSError as e:
-            # ``Popen`` reports a failed chdir with ``filename`` set to the
-            # cwd, so a work directory deleted mid-run arrives here naming that
-            # directory. Matching on it keeps the failure from being announced
-            # as "Executable not found" quoting a path that was never a binary.
-            if e.filename is not None and Path(e.filename) == Path(cwd):
-                raise ModelExecutionError(
-                    self.model_name, return_code=-1, stdout=None,
-                    stderr=(f"Work directory is no longer usable: {e}. It was "
-                            f"deleted, moved or made inaccessible while the "
-                            f"run was in progress."),
-                ) from e
-            if isinstance(e, FileNotFoundError):
-                raise ModelExecutionError(
-                    self.model_name, return_code=-1,
-                    stdout=None, stderr=f"Executable not found: {e}",
-                ) from e
-            # A binary that is present but will not exec — permission denied,
-            # or ENOEXEC from an unexpanded LFS pointer, a wrong-architecture
-            # build or a half-extracted archive — is a broken install, and its
-            # remediation is the install script's, so it joins the
-            # missing-binary case instead of escaping as a bare OSError.
-            if isinstance(e, PermissionError) or e.errno == errno.ENOEXEC:
-                raise ExecutableNotFoundError(
-                    self.model_name, str(cmd[0]), reason=e.strerror,
-                ) from e
-            raise
-        except subprocess.TimeoutExpired as e:
-            # Kill the whole process group, not just the direct child.
-            if proc is not None:
-                self._terminate_process_group(proc)
-            raise ModelExecutionError(
-                self.model_name, return_code=-1,
-                stdout=(e.stdout.decode() if isinstance(e.stdout, bytes) else e.stdout),
-                stderr=f"Timed out after {timeout}s",
-                timed_out=True,
-            ) from e
-        except BaseException:
-            # start_new_session detaches the child from the terminal's signals,
-            # so an interrupt reaches this process alone and the binary would
-            # keep running. The wrapper owns the whole tree, so the group is
-            # reaped before the exception continues on its way.
-            if proc is not None and proc.poll() is None:
-                self._terminate_process_group(proc)
-            raise
-
-        if check and result.returncode != 0:
-            raise ModelExecutionError(
-                self.model_name,
-                return_code=result.returncode,
-                stdout=result.stdout,
-                stderr=result.stderr,
-            )
-        return result
-
-    @staticmethod
-    def _has_shear(boundary) -> bool:
-        """True if ``boundary`` carries any non-zero shear speed. Accepts a
-        :class:`Bottom` or a surface :class:`BoundaryProperties`."""
-        from uacpy.core.bottom import Bottom
-        from uacpy.core.surface import Surface
-        if boundary is None:
-            return False
-        if isinstance(boundary, (Bottom, Surface)):
-            return boundary.is_elastic
-        return getattr(boundary, 'shear_speed', 0.0) > 0
-
-    @staticmethod
-    def _collapse_elastic_boundary(boundary, method: str):
-        """Collapse elastic shear on ``boundary`` per ``method``.
-
-        ``'fluid'``  : zero shear_speed and shear_attenuation; keep cp / ρ / α.
-        ``'vacuum'`` : replace with a vacuum boundary.
-
-        Accepts a :class:`Bottom` (every column's layers + half-space) or a
-        surface :class:`BoundaryProperties`, returning the same kind.
-        """
-        from uacpy.core.bottom import BoundaryProperties, Bottom
-        from uacpy.core.surface import Surface
-
-        def _zero_shear(b):
-            if hasattr(b, 'shear_speed'):
-                b.shear_speed = 0.0
-            if hasattr(b, 'shear_attenuation'):
-                b.shear_attenuation = 0.0
-
-        if method not in ('fluid', 'vacuum'):
-            raise ConfigurationError(
-                f"Unknown elastic collapse method {method!r}. Use "
-                "'fluid' or 'vacuum'."
-            )
-        if isinstance(boundary, Bottom):
-            if method == 'vacuum':
-                return Bottom.from_halfspace(
-                    BoundaryProperties(acoustic_type='vacuum'))
-            b = _copy.deepcopy(boundary)
-            for col in b.columns:
-                for layer in col.layers:
-                    _zero_shear(layer)
-                _zero_shear(col.halfspace)
-            return b
-        if isinstance(boundary, Surface):
-            if method == 'vacuum':
-                return Surface(properties=[
-                    BoundaryProperties(acoustic_type='vacuum')])
-            b = _copy.deepcopy(boundary)
-            for p in b.properties:
-                _zero_shear(p)
-            return b
-        if method == 'vacuum':
-            return BoundaryProperties(acoustic_type='vacuum')
-        b = _copy.deepcopy(boundary)
-        _zero_shear(b)
-        return b
-
-    def _project_environment(self, env: 'Environment') -> 'Environment':
-        """Return a copy of ``env`` with every unsupported feature collapsed.
-
-        Each per-feature axis is checked against the matching
-        ``_supports_*`` flag and reduced via the matching key in the
-        configured ``collapse={…}`` dict. Emits one ``UserWarning`` per
-        dropped feature.
-
-        Notes
-        -----
-        The caller's ``env`` is never touched — everything happens on
-        ``env.copy()``, so a user can reuse one ``Environment`` across models
-        that project it differently. Only ``altimetry``, ``surface``,
-        ``bathymetry``, ``ssp`` and ``bottom`` are rewritten;
-        ``env.absorption`` and everything else pass through.
-
-        Every branch *narrows* — it removes range dependence, layering or
-        shear that the model cannot represent — with one deliberate
-        exception: collapsing the bathymetry can deepen the seafloor, and the
-        SSP is then extended to match (see below).
-
-        Order matters (the bottom's range axis is collapsed before its layer
-        axis), so a subclass that overrides this must call ``super()`` —
-        Kraken does — rather than reimplement the sequence.
-        """
-        e = env.copy()
-
-        if e.altimetry is not None and not self._supports_altimetry:
-            method = self._collapse["altimetry"]
-            # Defensive: unreachable through either entry point, since a
-            # user's ``collapse=`` and a subclass's ``ModelSpec.collapse`` are
-            # both checked against ``VALID_COLLAPSE_METHODS['altimetry']``,
-            # which holds only 'drop'. Only mutating the private
-            # ``_collapse`` gets here. Kept because it becomes live the day a
-            # second altimetry method is added, and raising (not asserting)
-            # keeps it under ``python -O``.
-            if method != 'drop':
-                raise ConfigurationError(
-                    f"Unknown collapse['altimetry']={method!r}. "
-                    "Currently only 'drop' is supported."
-                )
-            e.altimetry = None
-            warnings.warn(
-                f"{self.model_name} does not support sea-surface altimetry; "
-                f"using flat surface (collapse['altimetry']={method!r}).",
-                UserWarning, skip_file_prefixes=USER_FRAME_SKIP,
-            )
-
-        # No model consumes a range-dependent surface deck (the AT family
-        # takes one TopOpt boundary, RAM one attenuator, OASES one top
-        # half-space), so the collapse is unconditional; ``collapse['surface']``
-        # picks the reduction method.
-        if e.surface.is_range_dependent:
-            method = self._collapse["surface"]
-            e.surface = e.surface.collapse(method)
-            warnings.warn(
-                f"{self.model_name} does not support range-dependent surface "
-                f"properties (e.g. a marginal ice zone); collapsed to a single "
-                f"boundary (collapse['surface']={method!r}).",
-                UserWarning, skip_file_prefixes=USER_FRAME_SKIP,
-            )
-
-        surf_sigma = _max_roughness(e.surface.properties)
-        if surf_sigma and not self._supports_rough_surface:
-            e.surface = _smooth_surface(e.surface)
-            warnings.warn(
-                f"{self.model_name} does not carry a rough sea surface into "
-                f"its deck; env.surface.roughness={surf_sigma:g} m dropped. "
-                f"Use Kraken with a vacuum, rigid or half-space surface, an "
-                f"OASES model, or Scooter with a vacuum surface, to keep it.",
-                UserWarning, skip_file_prefixes=USER_FRAME_SKIP,
-            )
-
-        bot_sigma = _bottom_roughness(e.bottom)
-        if bot_sigma and not self._supports_rough_bottom:
-            e.bottom = _smooth_bottom(e.bottom)
-            warnings.warn(
-                f"{self.model_name} does not carry seabed interfacial "
-                f"roughness into its deck; env.bottom roughness="
-                f"{bot_sigma:g} m dropped. Use Kraken or an OASES model "
-                f"to keep it.",
-                UserWarning, skip_file_prefixes=USER_FRAME_SKIP,
-            )
-
-        if e.has_range_dependent_bathymetry and not self._supports_range_dependent_bathymetry:
-            method = self._collapse["bathymetry"]
-            new_depth = e.get_representative_depth(method)
-            min_d = float(e.bathymetry.depths.min())
-            max_d = float(e.bathymetry.depths.max())
-            e.bathymetry = Bathymetry(
-                ranges=np.array([0.0]), depths=np.array([new_depth]))
-            # A collapse method that picks a deeper column than the profile
-            # was tabulated for (``'max'``, the default, on a sloping bottom)
-            # leaves the SSP short of the new seafloor, which the AT writers
-            # reject. Constant-extrapolate the deepest sound speed down to it.
-            if e.ssp.depths[-1] < new_depth:
-                e.ssp = e.ssp.extend_to(new_depth)
-            warnings.warn(
-                f"{self.model_name} does not support range-dependent "
-                f"bathymetry; collapsed to {new_depth:.1f} m "
-                f"(method={method!r}, range {min_d:.1f}–{max_d:.1f} m). "
-                f"Override via `collapse={{'bathymetry': "
-                f"'min'|'median'|'mean'|'max'|'initial'}}`.",
-                UserWarning, skip_file_prefixes=USER_FRAME_SKIP,
-            )
-
-        if e.has_range_dependent_ssp and not self._supports_range_dependent_ssp:
-            method = self._collapse["ssp"]
-            e.ssp = e.ssp.collapse(method)
-            warnings.warn(
-                f"{self.model_name} does not support range-dependent SSP; "
-                f"collapsed to 1-D (collapse['ssp']={method!r}).",
-                UserWarning, skip_file_prefixes=USER_FRAME_SKIP,
-            )
-
-        # Bottom: two orthogonal axes. Collapse the range axis first (to a
-        # single column, keeping its layers), then flatten the layer axis if
-        # the model can't take layers — leaving, for a model that supports RD
-        # but not layers (Bellhop), a range-dependent half-space bottom.
-        if e.bottom.is_range_dependent and not self._supports_range_dependent_bottom:
-            method = self._collapse["bottom_range"]
-            e.bottom = e.bottom.select_range(method)
-            warnings.warn(
-                f"{self.model_name} does not support range-dependent bottoms; "
-                f"reduced to a single column "
-                f"(collapse['bottom_range']={method!r}).",
-                UserWarning, skip_file_prefixes=USER_FRAME_SKIP,
-            )
-
-        if e.bottom.is_layered and not self._supports_layered_bottom:
-            method = self._collapse["bottom_layers"]
-            e.bottom = e.bottom.collapse(layers=method)
-            warnings.warn(
-                f"{self.model_name} does not support layered (depth-dependent) "
-                f"bottoms; flattened each column to a half-space "
-                f"(collapse['bottom_layers']={method!r}).",
-                UserWarning, skip_file_prefixes=USER_FRAME_SKIP,
-            )
-
-        if not self._supports_elastic_media:
-            collapsed_at = []
-            if e.surface is not None and self._has_shear(e.surface):
-                e.surface = self._collapse_elastic_boundary(
-                    e.surface, self._collapse["elastic"],
-                )
-                collapsed_at.append('surface')
-            if e.bottom.is_elastic:
-                e.bottom = self._collapse_elastic_boundary(
-                    e.bottom, self._collapse["elastic"],
-                )
-                collapsed_at.append('bottom')
-            if collapsed_at:
-                method = self._collapse["elastic"]
-                where = '/'.join(collapsed_at)
-                warnings.warn(
-                    f"{self.model_name} does not support elastic media; "
-                    f"collapsed shear properties on {where} "
-                    f"(collapse['elastic']={method!r}).",
-                    UserWarning, skip_file_prefixes=USER_FRAME_SKIP,
-                )
-
-        return e
-
-    def _attach_output_paths(
-        self,
-        result: 'Result',
-        work_dir: Path,
-        base_name: str,
-        *,
-        primary_files: tuple = (),
-    ) -> None:
-        """Attach work-dir output paths to ``result.metadata``.
-
-        The paths are recorded iff the run's scratch survives, i.e. iff
-        ``self.cleanup`` is False. With ``cleanup=True`` the work dir is wiped
-        immediately after ``run()`` returns, so no keys are written: the
-        absence of a ``*_file`` / ``prt_file`` key is the documented signal
-        that the directory has been cleaned up (DOCUMENTATION.md §8).
-
-        ``primary_files`` must name only the outputs *this* run produces —
-        passing every suffix a model can emit would re-attach an earlier
-        run's leftovers in a pinned work dir.
-
-        Otherwise, for each ``(key, suffix)`` in ``primary_files`` set
-        ``result.metadata[key] = str(work_dir / f'{base_name}{suffix}')``
-        when the file exists. Also set ``'prt_file'`` from the binary's
-        diagnostic log when present.
-        """
-        if self.cleanup:
-            return
-        for key, suffix in primary_files:
-            path = work_dir / f'{base_name}{suffix}'
-            if path.exists():
-                result.metadata[key] = str(path)
-        prt_path = work_dir / f'{base_name}.prt'
-        if prt_path.exists():
-            result.metadata['prt_file'] = str(prt_path)
-
-    def _require_output(self, candidates, *, what: str, process=None,
-                        hint: str = '', prt_base: Optional[str] = None,
-                        work_dir=None) -> Path:
-        """Return the first of ``candidates`` that exists and is non-empty.
-
-        None of them means the binary failed without a usable exit status —
-        the OALIB/OASES/RAM engines routinely exit 0 after writing nothing.
-        The raised :class:`ModelExecutionError` names every checked path and
-        carries whatever diagnostics the engine family has:
-
-        * ``process`` — the binary's :class:`subprocess.CompletedProcess`;
-          its stdout/stderr tails are quoted (OASES and the RAM family write
-          no print file, so the streams are the only record of the failure).
-        * ``prt_base`` + ``work_dir`` — appends the tail of
-          ``<work_dir>/<prt_base>.prt`` (the Acoustics-Toolbox models log
-          fatal errors there rather than on their streams).
-        """
-        for candidate in candidates:
-            path = Path(candidate)
-            if path.exists() and path.stat().st_size > 0:
-                return path
-        checked = ', '.join(str(c) for c in candidates)
-        exc = ModelExecutionError(
-            self.model_name,
-            return_code=getattr(process, 'returncode', 0),
-            stdout=_tail(getattr(process, 'stdout', None)),
-            stderr=(
-                f"{self.model_name} did not produce {what}. Checked: "
-                f"{checked}." + (f" {hint}" if hint else "")
-                + _stream_block('binary stderr',
-                                getattr(process, 'stderr', None))
-            ),
-        )
-        if prt_base is not None and work_dir is not None:
-            self._attach_prt_tail(exc, work_dir, prt_base)
-        raise exc
-
-    @staticmethod
-    def _attach_prt_tail(exc, work_dir, base_name, tail_bytes: int = 2000):
-        """Append the tail of the binary's ``<base>.prt`` log to ``exc``.
-
-        Acoustics-Toolbox binaries dump fatal errors (``*** FATAL ERROR ***``)
-        to ``.prt`` instead of stderr; surface that tail on the raised
-        ``ModelExecutionError`` so the user sees the actual cause, not just a
-        "check the .prt file" pointer.
-
-        Updates ``exc.message`` (what ``UACPYError.__str__`` renders) **and**
-        ``exc.stderr`` (a constructor arg, so the tail survives the pickle
-        round-trip that ``run_parallel`` relies on — the rebuilt message is
-        re-derived from ``stderr``), keeping ``exc.args`` in sync.
-        """
-        tail = read_prt(Path(work_dir) / f"{base_name}.prt",
-                        tail_bytes=tail_bytes)
-        if tail is None:
-            return
-        block = f"\n\n.prt tail:\n{tail}"
-        if getattr(exc, 'message', None) is not None:
-            exc.message += block
-        if hasattr(exc, 'stderr'):
-            exc.stderr = (exc.stderr + block) if exc.stderr else f".prt tail:\n{tail}"
-        head = getattr(exc, 'message', None) or (
-            f"{exc.args[0]}{block}" if exc.args else f"{exc}{block}")
-        exc.args = (head,) + exc.args[1:]
-
-    # ERROUT messages that describe a physical outcome uacpy models
-    # explicitly, rather than a run failure. Empty here: which messages are
-    # benign is solver-specific, so each model declares its own.
-    _BENIGN_FORTRAN_FATALS: tuple = ()
-
-    def _raise_on_fortran_fatal(self, result, work_dir, base_name):
-        """Raise when a binary reported a fatal error but exited 0.
-
-        Acoustics-Toolbox errors funnel through ``ERROUT``
-        (``misc/FatalError.f90:18,30``), which writes ``*** FATAL ERROR ***``
-        to the ``.prt`` and then ends in ``STOP '<string>'`` — a *character*
-        stop code, which gfortran exits **0** for. A return-code test therefore
-        never fires, and the binary leaves its output file untouched: with a
-        pinned ``work_dir`` the previous run's ``.mod`` / ``.shd`` is still on
-        disk and would be read as this run's answer.
-
-        stderr is the authoritative signal because it belongs to this process;
-        the ``.prt`` is checked too since it names the actual cause.
-
-        The test is on the *form* of the stop, not on any banner text. A
-        character stop code is how both toolchains report an abnormal end, and
-        their banners do not share a marker: AT ends at
-        ``STOP 'Fatal Error: …'`` via ``ERROUT`` but also stops directly with
-        ``STOP 'ERROR IN KRAKENC: …'`` and ``STOP 'FATAL ERROR in BandPass: …'``,
-        while OASES uses 46 distinct banners of which only 19 carry ``***`` —
-        26 use ``>>> … <<<`` and one is bare ``'INVALID INPATCH'``. Matching
-        ``***`` caught well under half of them, and a missed stop is read as
-        success off whatever output file happens to be on disk.
-        """
-        stderr = result.stderr or ''
-        prt = read_prt(Path(work_dir) / f"{base_name}.prt")
-        fatal_stderr = bool(re.search(r'^\s*STOP\s+\S', stderr, re.MULTILINE))
-        if not fatal_stderr and (
-                prt is None or '*** FATAL ERROR ***' not in prt):
-            return
-        if prt and any(m in prt for m in self._BENIGN_FORTRAN_FATALS):
-            return
-        exc = ModelExecutionError(
-            self.model_name, return_code=0, stdout=result.stdout,
-            stderr=stderr or "binary reported a fatal error and exited 0",
-        )
-        self._attach_prt_tail(exc, work_dir, base_name)
-        raise exc
-
-    @staticmethod
-    def _terminate_process_group(proc) -> None:
-        """Reap ``proc`` and everything it spawned.
-
-        Binaries are launched with ``start_new_session``, so they sit in their
-        own process group and survive a signal delivered only to this process.
-        SIGTERM to the group first, escalating to SIGKILL if it does not exit.
-        """
-        if os.name == 'posix':
-            try:
-                pgid = os.getpgid(proc.pid)
-                os.killpg(pgid, signal.SIGTERM)
-                try:
-                    proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    os.killpg(pgid, signal.SIGKILL)
-                    proc.wait()
-                return
-            except (ProcessLookupError, PermissionError):
-                pass
-        proc.kill()
-        proc.wait()
-
-    def _run_and_attach_prt(self, cmd, work_dir, base_name, *,
-                            timeout: Optional[float] = None,
-                            env: Optional[dict] = None,
-                            stale_outputs: tuple = ()):
-        """Run a Fortran/AT binary via :meth:`_run_subprocess`, appending the
-        ``<base>.prt`` tail to a :class:`ModelExecutionError` on failure and
-        logging stdout when verbose. Returns the ``CompletedProcess``. Shared
-        by every model's binary-launch wrapper.
-
-        The AT engines hold the file root in ``CHARACTER(LEN=80)`` buffers,
-        so a root longer than 80 characters is silently truncated; launching
-        with ``work_dir`` as cwd and a short relative ``base_name`` keeps
-        every root far inside that limit.
-
-        ``stale_outputs`` lists the suffixes (``'.shd'``, ``'.arr'``, …) this
-        binary may write under ``base_name``. They are removed before launch
-        so a pinned work dir cannot hand an earlier run's output back as this
-        run's answer — the same reason the ``.prt`` is cleared.
-        """
-        # Anything left under base_name by an earlier run in a pinned work_dir
-        # would be read as this run's, so clear it before launching.
-        for suffix in ('.prt',) + tuple(stale_outputs):
-            Path(work_dir).joinpath(f"{base_name}{suffix}").unlink(missing_ok=True)
-        try:
-            result = self._run_subprocess(cmd, cwd=work_dir, timeout=timeout, env=env)
-        except ModelExecutionError as exc:
-            self._attach_prt_tail(exc, work_dir, base_name)
-            raise
-        self._raise_on_fortran_fatal(result, work_dir, base_name)
-        self._warn_on_prt_warnings(work_dir, base_name)
-        if result.stdout:
-            self._log(f"{self.model_name} output:\n{result.stdout}", level='debug')
-        return result
-
-    def _warn_on_prt_warnings(self, work_dir, base_name) -> None:
-        """Surface the binary's own non-fatal ``Warning in ...`` lines.
-
-        The AT binaries write both fatals and *non-fatal* diagnoses to the
-        ``.prt``. Only the fatals were read (``_attach_prt_tail``, on the
-        exception path), so a run the solver itself diagnosed came back at
-        exit 0 with a full-size result and nothing said — measured, BELLHOP
-        writes ``Warning in BELLHOP : Too few beams`` and uacpy emitted zero
-        warnings while returning a TL field the binary had just called
-        under-sampled.
-
-        These are the solver's words, not uacpy's, so they are passed through
-        verbatim rather than reinterpreted.
-        """
-        text = read_prt(Path(work_dir) / f"{base_name}.prt", tail_bytes=200000)
-        if not text:
-            return
-        seen, lines = set(), []
-        for raw in text.splitlines():
-            line = raw.strip()
-            if line.lower().startswith('warning in') and line not in seen:
-                seen.add(line)
-                lines.append(line)
-        if lines:
-            joined = "\n  ".join(lines)
-            warnings.warn(
-                f"{self.model_name} reported {len(lines)} non-fatal "
-                f"warning(s) in its .prt log:\n  {joined}",
-                UserWarning, skip_file_prefixes=USER_FRAME_SKIP)
-
-    def _result_kwargs(
-        self,
-        source: 'Source',
-        *,
-        backend: Optional[str] = None,
-        frequencies: Optional[Union[float, np.ndarray]] = None,
-        phase_reference: Optional[str] = None,
-        **extra,
-    ) -> dict:
-        """Pre-built kwargs for any :mod:`uacpy.core.results` constructor.
-
-        ``frequencies`` is auto-wrapped to a 1-D ndarray (length ≥ 1) when
-        scalar; every wrapper passes a value (broadband / time-series
-        results carry the full frequency grid their synthesis derived,
-        SPARC's native p(t) its pulse centre frequency), so ``None`` —
-        passed through unchanged — occurs only for a caller that opts out
-        of the stamp. Anything in ``extra`` is stored on the result's
-        ``metadata`` ad-hoc bag.
-
-        ``backend`` names the concrete binary that ran and is lowercase
-        across the package (``'scooter'``, ``'oast'``, ``'mpiramS'``, …), so
-        the default lowercases the class name rather than mixing conventions.
-
-        Identification only: this stamps who produced the result, never what
-        it means numerically. Nothing here — nor anywhere else in
-        :class:`PropagationModel` — rescales, normalises or re-references the
-        payload, so the amplitude a wrapper stores is whatever its reader
-        returned. The one cross-model *convention* the base class carries is
-        ``phase_reference`` (see
-        :class:`~uacpy.core.results._base.PhaseReference`), which is about
-        phase, not level; the absolute dB reference behind ``Field.db`` is a
-        per-model property and is not asserted here.
-        """
-        kw = dict(
-            model=self.model_name,
-            backend=backend or self.model_name.lower(),
-            source_depths=np.atleast_1d(np.asarray(
-                getattr(source, 'depths', []), dtype=float
-            )),
-            frequencies=(np.atleast_1d(np.asarray(frequencies, dtype=float))
-                         if frequencies is not None else None),
-            model_source=self.provenance,
-            metadata=dict(extra),
-        )
-        if phase_reference is not None:
-            # Coerced to the PhaseReference enum member, so wrapper-built
-            # results carry the same type as the synthesis helpers stamp.
-            kw['phase_reference'] = PhaseReference(phase_reference)
-        return kw
-
-    def _stamp_result(self, result, source: 'Source', *,
-                      backend: Optional[str] = None,
-                      frequencies: Optional[Union[float, np.ndarray]] = None,
-                      phase_reference: Optional[str] = None):
-        """Stamp the cross-model identification fields onto a ``Result`` that an
-        io reader already constructed (so it couldn't take them as kwargs).
-        Mirrors :meth:`_result_kwargs` for the reader-built path (Scooter,
-        SPARC); leaves ``result.metadata`` untouched. Returns ``result``."""
-        kw = self._result_kwargs(source, backend=backend,
-                                 frequencies=frequencies,
-                                 phase_reference=phase_reference)
-        for attr in ('model', 'backend', 'source_depths', 'frequencies',
-                     'model_source'):
-            setattr(result, attr, kw[attr])
-        if phase_reference is not None:
-            result.phase_reference = PhaseReference(phase_reference)
-        return result
-
-    @staticmethod
-    def _speed_bounds(env: 'Environment'):
-        """Slowest / fastest compressional speeds (m/s) anywhere in ``env``.
-
-        Water column plus every bottom layer and half-space that carries
-        geoacoustics. Returns ``None`` when the environment declares no
-        speeds at all.
-        """
-        # Every profile, not just the one at r=0: a range-dependent SSP can
-        # hold its extremes in any column.
-        speeds = [float(c) for c in np.asarray(env.ssp.data).ravel()
-                  if np.isfinite(c)]
-        speeds.extend(c for c in env.bottom.all_sound_speeds() if c)
-        if not speeds:
-            return None
-        return float(min(speeds)), float(max(speeds))
-
-    def _resolve_c_max(self, env: 'Environment') -> Optional[float]:
-        """Fastest compressional speed (m/s) anywhere in ``env`` — water
-        column plus sediment layers and geoacoustic half-spaces — or
-        ``None`` when the environment declares no speeds.
-
-        Wrappers stamp it on broadband / complex-pressure results as
-        ``c_max``: at long range the earliest arrival is the
-        bottom-refracted path travelling at the fastest *seabed* speed, and
-        ``Field.to_time_trace`` anchors its synthesis window at
-        ``r / c_max``, ahead of that arrival. The anchor contract there
-        admits only physical speeds — never an algorithmic reference such
-        as a PE expansion point.
-        """
-        bounds = self._speed_bounds(env)
-        return float(bounds[1]) if bounds else None
+    def _environment_projection(self, env: 'Environment'):
+        """``(projected, notices)``: :func:`~uacpy.models._projection.
+        environment_projection` of ``env`` for this model — its capabilities
+        (:attr:`supported_features`) and its resolved collapse policy. Pure:
+        warns nothing, so a nested model's projection can be computed again
+        without repeating what was said."""
+        return environment_projection(
+            env, model_name=self.model_name,
+            supported=frozenset(self.supported_features),
+            collapse=self._collapse, user_collapse=self._user_collapse)
 
     def _max_receiver_depth(self, env: 'Environment') -> float:
-        """Deepest receiver depth this model can resolve the field at.
-
-        Ray models stop at the seafloor; full-waveguide spectral solvers
-        override this to include the sediment layers they mesh through (see
-        :meth:`_total_media_depth`). RAM keeps the seafloor by an explicit
-        override even though its PE marches deeper — see
-        :meth:`RAM._max_receiver_depth` for why — so the default is not
-        derivable from ``_supports_layered_bottom``.
+        """Deepest receiver depth this model can resolve the field at: the
+        seafloor, or the deepest modelled interface when
+        ``spec.traits.receivers_reach_sediment``
+        (:func:`~uacpy.models._checks.total_media_depth`).
 
         The value gates source and receiver depths asymmetrically in
         :meth:`_validate_geometry`: a source below it raises, a receiver
-        below it only warns. Overriding this therefore changes which source
+        below it only warns. Changing it therefore changes which source
         placements are legal, not just which receivers warn.
         """
+        if self._traits.receivers_reach_sediment:
+            return total_media_depth(env)
         return float(env.depth)
 
     def _source_below_domain_note(self, env: 'Environment',
@@ -2966,257 +2648,42 @@ class PropagationModel(ABC):
         """
         return None
 
-    def _mask_unresolvable_depths(self, result, receiver, media_depth):
-        """Restore the caller's depth axis on ``result``, NaN below
-        ``media_depth``.
-
-        The finite-element / finite-difference mesh stops at the deepest
-        modelled interface, so the binary clamps any deeper receiver onto it.
-        Handing those cells back under the depth that was asked for would
-        misreport where the field was evaluated — they are no-data.
-
-        Used by the full-waveguide spectral solvers (Scooter, SPARC), which
-        mesh through the sediment stack the same way.
-        """
-        from uacpy.core.results import Field
-        depths = np.atleast_1d(np.asarray(receiver.depths, dtype=float))
-        d = result.to_dict()
-        data = d['data']
-        if data.shape[0] != depths.size:
-            raise ModelExecutionError(
-                self.model_name, return_code=0, stdout=None,
-                stderr=(f"{self.model_name} returned {data.shape[0]} depth "
-                        f"rows for {depths.size} requested receiver depths; "
-                        f"the depth axis cannot be reattached."),
-            )
-        data[depths > media_depth, ...] = np.nan
-        d['coords'] = {**d['coords'], 'depth': depths}
-        return Field.from_dict(d)
-
-    def _mask_zero_range_columns(self, data, ranges, singular_term: str):
-        """Return ``data`` with the range-axis (axis 1) columns at ``r = 0``
-        set to NaN, warning once with the model prefix.
-
-        The zero test mirrors ``abs( Rr ) < realmin`` from ``fieldsco.m:69``;
-        :class:`~uacpy.core.receiver.Receiver` rejects negative ranges, so it
-        is equivalent to ``r == 0`` for any constructible receiver.
-        ``singular_term`` names the 1/√r-type factor that has no value there
-        (it completes "... at r = 0, where <singular_term> is singular").
-        ``data`` is returned unchanged — and no warning is emitted — when no
-        column sits on the source axis. Used by the wrappers whose engine
-        returns a number there that belongs to no range (Kraken's field.exe,
-        SPARC's 'R'/'D' branches); every masked engine warns on every run.
-        """
-        ranges = np.atleast_1d(np.asarray(ranges, dtype=float))
-        zero = np.abs(ranges) < np.finfo(float).tiny
-        if not zero.any():
-            return data
-        warnings.warn(
-            f"{self.model_name}: {int(zero.sum())} receiver range(s) at "
-            f"r = 0, where {singular_term} is singular; those cells are "
-            f"returned as NaN (no data). Move the receiver off the source "
-            f"axis (e.g. r = 1 m) to get a field value.",
-            UserWarning, skip_file_prefixes=USER_FRAME_SKIP,
-        )
-        masked = np.array(data, copy=True)
-        if not np.issubdtype(masked.dtype, np.inexact):
-            masked = masked.astype(float)
-        masked[:, zero, ...] = np.nan
-        return masked
-
-    def _reject_malformed_irc_bottom(self, env: 'Environment') -> None:
-        """Refuse a ``'precalc'`` seabed whose table is not in ``.irc`` layout.
-
-        A ``'precalc'`` bottom is staged verbatim as ``<root>.irc``, which
-        ``misc/RefCoef.f90:94-107`` reads as: line 1 ``Title freq``, line 2
-        the record count ``NkTab``, then ``NkTab`` records written
-        ``(5G15.7,I5)`` — tangential wavenumber ``x``, the complex impedance
-        pair ``f`` / ``g``, and a power-of-ten exponent: five reals and an
-        integer per record. That is a different format from the
-        ``.brc`` / ``.trc`` angle tables (a bare count line, then
-        ``theta |R| phase`` rows), and the binary answers the mismatch with a
-        bare Fortran I/O abort. Checked on the wrappers that stage the file
-        (Kraken, Scooter) before any binary is launched; a missing or unset
-        ``reflection_file`` is left to the staging step's own typed errors.
-        """
-        def _numeric(token: str) -> bool:
-            try:
-                float(token.replace('D', 'E').replace('d', 'e'))
-            except ValueError:
-                return False
-            return True
-
-        def _reason(lines) -> Optional[str]:
-            if len(lines) < 3:
-                return (f"only {len(lines)} non-blank line(s); the layout is "
-                        f"a Title/freq line, a record count, and the records")
-            head = lines[0].split()
-            if all(_numeric(t) for t in head):
-                return ("line 1 is all-numeric — an .irc starts with "
-                        "'Title freq', while a bare record count or a "
-                        "theta/|R|/phase row starts a .brc/.trc angle table")
-            if not _numeric(head[-1]):
-                return ("line 1 carries no trailing frequency — an .irc "
-                        "starts with 'Title freq'")
-            count = lines[1].split()
-            if len(count) != 1 or not count[0].lstrip('+-').isdigit() \
-                    or int(count[0]) < 1:
-                return (f"line 2 is {lines[1].strip()!r} where the .irc "
-                        f"record count NkTab (a single positive integer) "
-                        f"belongs")
-            record = lines[2].split()
-            if len(record) < 6 or not all(_numeric(t) for t in record[:6]):
-                return (f"the first record {lines[2].strip()!r} does not "
-                        f"carry the (5G15.7,I5) x/f/g/iPow fields — a "
-                        f"3-column row is a theta/|R|/phase angle table")
-            return None
-
-        for column in env.bottom.columns:
-            hs = column.halfspace
-            if hs.acoustic_type != 'precalc':
-                continue
-            table = getattr(hs, 'reflection_file', None)
-            if not table or not Path(table).exists():
-                continue
-            with open(table, 'r', errors='replace') as fh:
-                lines = [ln for ln in (fh.readline() for _ in range(64))
-                         if ln.strip()][:3]
-            reason = _reason(lines)
-            if reason:
-                raise ConfigurationError(
-                    f"{self.model_name}: acoustic_type='precalc' stages "
-                    f"{table} as the .irc internal-reflection table, but "
-                    f"{reason}. An .irc (BOUNCE's f/g impedance format, "
-                    f"misc/RefCoef.f90:94-107) is not a .brc/.trc "
-                    f"angle-magnitude-phase table; the binary aborts with a "
-                    f"bare Fortran backtrace on the mismatch.",
-                    remediation=(
-                        "Pass a BOUNCE result.metadata['irc_file'] as "
-                        "reflection_file=, or use acoustic_type='file' for "
-                        "a theta/|R|/phase angle table (.brc/.trc)."
-                    ),
-                )
-
-    def _total_media_depth(self, env: 'Environment') -> float:
-        """
-        Deepest modelled interface (m): the water column plus all sediment
-        layer thicknesses. Below this lies the semi-infinite halfspace.
-
-        Full-waveguide spectral solvers (Scooter, SPARC) resolve the field
-        through the water and every fluid/elastic sediment layer, so the
-        valid receiver range extends to this depth — not merely to
-        ``env.depth`` (the seafloor).
-        """
-        depth = float(env.depth)
-        if env.bottom.is_layered:
-            depth += env.bottom.max_total_thickness()
-        return depth
+    def _require_mode(self, mode: RunMode, what: str) -> None:
+        """Refuse ``what``, a ``compute_*`` wrapper's task, on a model that
+        does not run ``mode``, naming the engines that do."""
+        if not self.supports_mode(mode):
+            raise UnsupportedFeatureError(
+                self.model_name, what, alternatives=engines_running(mode))
 
     def __repr__(self) -> str:
         """``ClassName(arg=val, …)`` showing only constructor params whose
-        current value differs from the constructor default.
+        current value differs from the constructor default. A ``backend=``
+        left ``None`` shows the backend the instance resolved at
+        construction (:meth:`_repr_backend`), when it resolves one.
 
-        Walks ``__init__`` along the MRO (subclasses forward to
-        ``super().__init__(**kwargs)``, so the union of named parameters
+        Walks ``__init__`` along the MRO (subclasses forward their host
+        options to ``super().__init__``, so the union of named parameters
         across the chain is the full configuration surface). Reads each
         param off ``self.<name>`` — the same contract that powers
         ``model.copy``. Ndarrays and long sequences are summarised so
         the result stays one-line-readable even when a model has many
         knobs.
         """
-        bits: List[str] = []
-        for name, default in _collect_init_params(type(self)):
-            if not hasattr(self, name):
-                continue
-            # Resolved binary paths are machine-specific and not copy-paste-
-            # portable — hide them regardless of value.
-            if name in ('executable', 'field_executable'):
-                continue
-            value = getattr(self, name)
-            # ``cleanup`` resolves to ``work_dir is None`` when left at its None
-            # default; hide it while it carries that auto value, matching
-            # ``copy()``, which hands the ``None`` sentinel back so the clone
-            # re-resolves against its own work_dir.
-            if name == 'cleanup' and not self._cleanup_explicit:
-                continue
-            if default is not _NO_DEFAULT and _values_equal(value, default):
-                continue
-            bits.append(f"{name}={_short_repr(value)}")
-        return f"{type(self).__name__}({', '.join(bits)})"
+        return model_repr(self)
 
 
-_NO_DEFAULT = object()
+#: The host options (:mod:`uacpy.models._host`): the keyword parameters of
+#: :meth:`PropagationModel.__init__`, their one declaration. Every engine's
+#: constructor repeats them (checked when its class is defined) and forwards
+#: them with :func:`_host_options`; :func:`~uacpy.models._host.
+#: set_host_options` validates and stores them.
+_HOST_OPTIONS = tuple(
+    inspect.signature(PropagationModel.__init__).parameters)[1:]
 
 
-def _collect_init_params(cls) -> List[tuple]:
-    """Walk ``cls.__mro__`` for every ``__init__`` and collect named
-    parameters (excluding ``self`` and ``**kwargs``) in declaration order,
-    deduplicated by name (subclass declaration wins).
-
-    Returns a list of ``(name, default_or_NO_DEFAULT)`` pairs. Used by
-    :meth:`PropagationModel.__repr__` and parallels what
-    :meth:`PropagationModel.copy` introspects.
-    """
-    import inspect as _inspect
-
-    seen: Dict[str, object] = {}
-    order: List[str] = []
-    for klass in cls.__mro__:
-        if klass is object:
-            continue
-        init = klass.__dict__.get('__init__')
-        if init is None:
-            continue
-        try:
-            sig = _inspect.signature(init)
-        except (TypeError, ValueError):
-            continue
-        for name, param in sig.parameters.items():
-            if name == 'self':
-                continue
-            if param.kind == _inspect.Parameter.VAR_KEYWORD:
-                continue
-            if param.kind == _inspect.Parameter.VAR_POSITIONAL:
-                continue
-            if name in seen:
-                continue
-            seen[name] = (
-                param.default if param.default is not _inspect.Parameter.empty
-                else _NO_DEFAULT
-            )
-            order.append(name)
-    return [(name, seen[name]) for name in order]
-
-
-def _values_equal(a, b) -> bool:
-    """Compare two configuration values, tolerating ndarray equality."""
-    if a is b:
-        return True
-    if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
-        try:
-            return bool(np.array_equal(np.asarray(a), np.asarray(b)))
-        except Exception:
-            return False
-    try:
-        return bool(a == b)
-    except Exception:
-        return False
-
-
-def _short_repr(value, *, list_limit: int = 6) -> str:
-    """Compact ``repr`` for a constructor value, summarising big arrays.
-
-    Used by :meth:`PropagationModel.__repr__` so ``print(model)`` stays
-    short even when a knob holds a large ndarray or list.
-    """
-    if isinstance(value, np.ndarray):
-        if value.size <= list_limit:
-            return repr(value.tolist())
-        return f"ndarray(shape={tuple(value.shape)}, dtype={value.dtype})"
-    if isinstance(value, (list, tuple)):
-        if len(value) <= list_limit:
-            return repr(value)
-        return f"{type(value).__name__}(len={len(value)})"
-    if isinstance(value, Path):
-        return repr(str(value))
-    return repr(value)
+def _host_options(namespace) -> Dict[str, Any]:
+    """The host options (:data:`_HOST_OPTIONS`) among ``namespace`` — an
+    engine constructor's ``locals()`` before its first statement — as
+    :meth:`PropagationModel.__init__` takes them:
+    ``super().__init__(**_host_options(locals()))``."""
+    return {name: namespace[name] for name in _HOST_OPTIONS}

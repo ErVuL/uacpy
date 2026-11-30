@@ -37,7 +37,8 @@ import uacpy
 from uacpy.core import Environment, BoundaryProperties
 from uacpy.core.environment import SoundSpeedProfile
 from uacpy.core.exceptions import ConfigurationError
-from uacpy.core.constants import BoundaryType
+from uacpy.core.boundary import BoundaryType
+from uacpy.models.kraken import _checks
 
 
 def _measured_env(**overrides):
@@ -63,9 +64,8 @@ def _src_rcv():
 def _write_kraken(path, env, **overrides):
     from uacpy.io.oalib_writer import write_kraken_env_file
     src, rcv = _src_rcv()
-    kwargs = dict(ssp_topopt='C', surface_type=BoundaryType.VACUUM,
-                  bottom_type=BoundaryType.HALF_SPACE, frequencies=None,
-                  n_mesh=0, rmax_m=5000.0, c_low=1400.0, c_high=2000.0)
+    kwargs = dict(interp_ssp='linear', frequencies=None,
+                  n_mesh=0, rmax=5000.0, c_low=1400.0, c_high=2000.0)
     kwargs.update(overrides)
     write_kraken_env_file(path, env, src, rcv, **kwargs)
     return path
@@ -90,13 +90,39 @@ class TestTopOptInterpolationLetters:
         ('linear', 'C'),
         ('n2linear', 'N'),
         ('pchip', 'P'),
-        ('cubic', 'S'),
         ('spline', 'S'),
         ('quad', 'Q'),
     ])
     def test_each_name_maps_to_its_documented_letter(self, name, letter):
         from uacpy.io.oalib_writer import resolve_ssp_topopt
         assert resolve_ssp_topopt(_measured_env(), name) == letter
+
+    @pytest.mark.parametrize('spelling', ['c-linear', 'clin', 'bilinear', 'cubic'])
+    def test_a_spelling_outside_the_canonical_names_is_refused(self, spelling):
+        from uacpy.io.oalib_writer import resolve_ssp_topopt
+        with pytest.raises(ConfigurationError, match='not recognised'):
+            resolve_ssp_topopt(_measured_env(), spelling)
+
+    @pytest.mark.parametrize('model', ['Kraken', 'Scooter', 'SPARC'])
+    def test_an_evaluate_ssp_deck_names_only_the_values_it_takes(self, model):
+        """The decks read through EvaluateSSP (misc/sspMod.f90:61-89) refuse
+        an unknown name with their own list, which leaves out Bellhop's
+        'quad'; every name on it passes."""
+        from uacpy.core.exceptions import UnsupportedFeatureError
+        from uacpy.io.oalib_writer import (
+            EVALUATE_SSP_INTERPS, reject_unsupported_ssp_interp)
+        assert EVALUATE_SSP_INTERPS == ('linear', 'n2linear', 'pchip',
+                                        'spline')
+        with pytest.raises(ConfigurationError,
+                           match="interp_ssp='cubic' not recognised") as info:
+            reject_unsupported_ssp_interp(model, 'cubic')
+        text = str(info.value)
+        assert text.startswith(f"{model}: interp_ssp='cubic' not recognised")
+        assert 'quad' not in text
+        for name in EVALUATE_SSP_INTERPS:
+            reject_unsupported_ssp_interp(model, name)
+        with pytest.raises(UnsupportedFeatureError, match="'quad'"):
+            reject_unsupported_ssp_interp(model, 'quad')
 
     def test_analytic_is_refused(self):
         # 'A' selects the hard-coded Munk curve in misc/munk.f90, which
@@ -122,11 +148,9 @@ class TestAttenuationUnitLetterIsW:
         src, rcv = _src_rcv()
         out = tmp_path / 's.env'
         write_scooter_env_file(
-            out, _measured_env(), src, rcv, ssp_topopt='C',
-            surface_type=BoundaryType.VACUUM,
-            bottom_type=BoundaryType.HALF_SPACE, frequencies=None,
-            topopt_extra='', n_mesh=0, rmax_m=5000.0, c_low=1400.0,
-            c_high=2000.0)
+            out, _measured_env(), src, rcv, interp_ssp='linear',
+            frequencies=None, topopt_extra='', n_mesh=0, rmax=5000.0,
+            c_low=1400.0, c_high=2000.0)
         assert _topopt(out.read_text().splitlines()[3])[2] == 'W'
 
     def test_sparc_deck(self, tmp_path):
@@ -138,8 +162,7 @@ class TestAttenuationUnitLetterIsW:
         src, _ = _src_rcv()
         out = tmp_path / 'b.env'
         write_bounce_input_file(
-            out, _measured_env(), src, ssp_topopt='C',
-            bottom_type=BoundaryType.HALF_SPACE, n_mesh=0,
+            out, _measured_env(), src, interp_ssp='linear', n_mesh=0,
             c_low=1400.0, c_high=2000.0, rmax=5000.0)
         assert _topopt(out.read_text().splitlines()[3])[2] == 'W'
 
@@ -162,14 +185,14 @@ class TestBiologicalLorentzianFormula:
         from uacpy.core.absorption import Biological
         a0, f0, Q, f = 0.1, 400.0, 5.0, 500.0
         bio = Biological(layers=[(10.0, 20.0, f0, Q, a0)])
-        expected_db_per_km = a0 / ((1.0 - f0**2 / f**2)**2 + 1.0 / Q**2)
-        got = bio.alpha_db_per_m(f, [15.0])[0] * 1000.0
-        assert got == pytest.approx(expected_db_per_km, rel=1e-12)
+        expected_dB_per_km = a0 / ((1.0 - f0**2 / f**2)**2 + 1.0 / Q**2)
+        got = bio._alpha_dB_per_m_at_frequency(f, [15.0])[0] * 1000.0
+        assert got == pytest.approx(expected_dB_per_km, rel=1e-12)
 
     def test_outside_the_layer_is_zero(self):
         from uacpy.core.absorption import Biological
         bio = Biological(layers=[(10.0, 20.0, 400.0, 5.0, 0.1)])
-        assert bio.alpha_db_per_m(500.0, [25.0])[0] == 0.0
+        assert bio._alpha_dB_per_m_at_frequency(500.0, [25.0])[0] == 0.0
 
     def test_stacked_layers_sum_on_a_shared_boundary(self):
         # AttenMod.f90:102-109 tests z >= Z1 .AND. z <= Z2 per layer and
@@ -178,8 +201,8 @@ class TestBiologicalLorentzianFormula:
         one = Biological(layers=[(10.0, 20.0, 400.0, 5.0, 0.1)])
         two = Biological(layers=[(10.0, 20.0, 400.0, 5.0, 0.1),
                                  (20.0, 30.0, 400.0, 5.0, 0.1)])
-        assert (two.alpha_db_per_m(500.0, [20.0])[0]
-                == pytest.approx(2.0 * one.alpha_db_per_m(500.0, [20.0])[0]))
+        assert (two._alpha_dB_per_m_at_frequency(500.0, [20.0])[0]
+                == pytest.approx(2.0 * one._alpha_dB_per_m_at_frequency(500.0, [20.0])[0]))
 
 
 class TestKrakenDeckBlockOrder:
@@ -253,11 +276,9 @@ class TestBroadbandFrequencyVectorTail:
         src, rcv = _src_rcv()
         out = tmp_path / 's.env'
         write_scooter_env_file(
-            out, _measured_env(), src, rcv, ssp_topopt='C',
-            surface_type=BoundaryType.VACUUM,
-            bottom_type=BoundaryType.HALF_SPACE, frequencies=self.FREQS,
-            topopt_extra='', n_mesh=0, rmax_m=5000.0, c_low=1400.0,
-            c_high=2000.0)
+            out, _measured_env(), src, rcv, interp_ssp='linear',
+            frequencies=self.FREQS, topopt_extra='', n_mesh=0,
+            rmax=5000.0, c_low=1400.0, c_high=2000.0)
         self._assert_tail(out.read_text().splitlines())
 
 
@@ -268,12 +289,10 @@ class TestFieldFlpFirstProfileRangeMustBeZero:
 
     def test_nonzero_first_profile_range_is_refused(self, tmp_path):
         from uacpy.io.oalib_writer import write_fieldflp
-        pos = {'s': {'z': np.array([25.0])},
-               'r': {'z': np.array([50.0]), 'r': np.array([1000.0])}}
         with pytest.raises(ConfigurationError, match='First profile range'):
-            write_fieldflp(tmp_path / 'f.flp', 'RA', pos,
-                           n_profiles=2,
-                           profile_ranges_m=np.array([1000.0, 5000.0]))
+            write_fieldflp(tmp_path / 'f.flp', 'RA', source_depths=[25.0],
+                           receiver_depths=[50.0], receiver_ranges=[1000.0],
+                           profile_ranges=np.array([1000.0, 5000.0]))
 
 
 class TestBellhopDeckGrammar:
@@ -305,9 +324,24 @@ class TestBellhopDeckGrammar:
         assert (tmp_path / 'bh.ati').exists()
 
     def test_run_type_is_seven_characters_and_box_units_split(self, tmp_path):
+        """Position 6 is blank, not '2'.
+
+        Position 6 is the dimensionality.  A blank means 2-D to both
+        engines: ``ReadEnvironmentBell.f90:422-429`` maps every character
+        other than '2'/'3' onto the 2-D/Nx2D branch, and bellhopcxx's
+        2-D default is ``"CG RR  "`` (``bellhopcuda/src/module/
+        runtype.hpp:36-41``).  A literal '2' does NOT mean the same thing
+        to bellhopcxx: it reads '2' as Nx2D, warns ``"Environment file
+        specifies dimensionality 2, which usually means Nx2D, but you
+        are running ... in 2D mode"`` and rewrites the character to ' '
+        (``runtype.hpp:92-100``).  That warning reaches stdout only
+        (``EXTWARN`` -> ``src/util/errors.cpp:26-36`` printf) and uacpy
+        logs the child's stdout at debug level, so the user never sees
+        it.  Writing ' ' says 2-D to both engines with no warning.
+        """
         lines = self._write(tmp_path, _measured_env())
-        run_type = next(ln for ln in lines if ln.startswith("'CB"))
-        assert run_type == "'CB RR2 '"
+        run_type = next(ln for ln in lines if ln.startswith("'CG"))
+        assert run_type == "'CG RR  '"
         idx = lines.index(run_type)
         assert int(lines[idx + 1]) == 0
         assert _floats(lines[idx + 2]) == [-80.0, 80.0]
@@ -325,11 +359,9 @@ def _write_sparc(path):
         surface=BoundaryProperties(acoustic_type='vacuum'),
         bottom=BoundaryProperties(acoustic_type='rigid'))
     write_sparc_env_file(
-        path, env, src, rcv, ssp_code='C',
-        surface_type=BoundaryType.VACUUM, bottom_type=BoundaryType.RIGID,
-        output_mode='S', n_mesh=0, rmax_m=5000.0, c_low=1400.0,
-        c_high=2000.0, pulse_type='P', f_min=50.0, f_max=400.0,
-        n_t_out=100, t_max=2.0, t_start=-0.1, t_mult=0.9)
+        path, env, src, rcv, interp_ssp='linear', output_mode='S', n_mesh=0, rmax=5000.0, c_low=1400.0,
+        c_high=2000.0, pulse_type='P', freq_min=50.0, freq_max=400.0,
+        n_time_samples=100, time_max=2.0, march_start=-0.1, courant_factor=0.9)
     return path
 
 
@@ -337,8 +369,8 @@ class TestSparcDeckTail:
     """``doc/sparc.htm``: OPT(5:5) selects the calculation type, and the
     deck ends with the documented extra blocks in order — PULSE (quoted),
     FMin FMax, NRr, Rr (km) '/', NTout, Tout '/', then
-    TSTART TMULT ALPHA BETA V, with ALPHA = BETA = V = 0 in uacpy's
-    fixed scheme (the doc's own sample deck ends the same way)."""
+    TSTART TMULT ALPHA BETA V, with ALPHA = BETA = V = 0 unless set (the
+    doc's own sample deck ends the same way)."""
 
     def test_output_mode_sits_in_topopt_position_five(self, tmp_path):
         lines = _write_sparc(tmp_path / 'sp.env').read_text().splitlines()
@@ -371,10 +403,10 @@ class TestReflectionTableDocExample:
                          "45.0  0.95  175.0\n"
                          "90.0  0.90  170.0\n")
         rc = read_reflection_coefficient(table)
-        assert rc['n_pts'] == 3
-        np.testing.assert_allclose(rc['theta'], [0.0, 45.0, 90.0])
-        np.testing.assert_allclose(rc['R'], [1.00, 0.95, 0.90])
-        np.testing.assert_allclose(rc['phi'],
+        assert len(rc.angles_deg) == 3
+        np.testing.assert_allclose(rc.angles_deg, [0.0, 45.0, 90.0])
+        np.testing.assert_allclose(rc.magnitude, [1.00, 0.95, 0.90])
+        np.testing.assert_allclose(rc.phase,
                                    np.deg2rad([180.0, 175.0, 170.0]))
 
 
@@ -412,6 +444,7 @@ class TestAtiFileFollowsTheBtyContract:
                                      [500.0, 1.0]]))
 
 
+@pytest.mark.requires_binary
 class TestElasticSubBottomReceiversArePartitioned:
     """``doc/index.htm`` (vendored AT tree): 'Internally KRAKENC replaces
     elastic layers by an equivalent reflection coefficent. For this
@@ -424,12 +457,12 @@ class TestElasticSubBottomReceiversArePartitioned:
         from uacpy.models import Kraken
         return Kraken(), _measured_env()
 
-    def test_sub_bottom_depths_are_split_out_with_a_warning(self):
+    def test_sub_bottom_depths_are_split_out_with_a_notice(self):
         model, env = self._model_env()
         rcv = uacpy.Receiver(depths=[50.0, 150.0], ranges=[1000.0])
-        with pytest.warns(UserWarning, match='elastic sub-bottom'):
-            compute_rcv, keep = model._partition_elastic_subbottom(
-                env, rcv, True)
+        compute_rcv, keep, notice = _checks.partition_elastic_subbottom(
+            env, rcv, True, model_name=model.model_name)
+        assert 'elastic sub-bottom' in notice[1]
         np.testing.assert_array_equal(keep, [True, False])
         np.testing.assert_allclose(compute_rcv.depths, [50.0])
 
@@ -439,9 +472,9 @@ class TestElasticSubBottomReceiversArePartitioned:
         # mask discards its column afterwards.
         model, env = self._model_env()
         rcv = uacpy.Receiver(depths=[150.0], ranges=[1000.0])
-        with pytest.warns(UserWarning, match='elastic sub-bottom'):
-            compute_rcv, keep = model._partition_elastic_subbottom(
-                env, rcv, True)
+        compute_rcv, keep, notice = _checks.partition_elastic_subbottom(
+            env, rcv, True, model_name=model.model_name)
+        assert 'elastic sub-bottom' in notice[1]
         assert not keep.any()
         assert len(np.atleast_1d(compute_rcv.depths)) == 1
         assert 0.0 < float(np.atleast_1d(compute_rcv.depths)[0]) < env.depth
@@ -449,8 +482,9 @@ class TestElasticSubBottomReceiversArePartitioned:
     def test_water_column_receivers_pass_through_untouched(self):
         model, env = self._model_env()
         rcv = uacpy.Receiver(depths=[50.0], ranges=[1000.0])
-        compute_rcv, keep = model._partition_elastic_subbottom(env, rcv, True)
-        assert compute_rcv is rcv and keep is None
+        compute_rcv, keep, notice = _checks.partition_elastic_subbottom(
+            env, rcv, True, model_name=model.model_name)
+        assert compute_rcv is rcv and keep is None and notice is None
 
 
 class TestFortranTitleQuoting:
@@ -494,10 +528,20 @@ class TestFortranTitleQuoting:
 
 
 class TestMediaCountBound:
-    """kraken/krakenc/scooter/sparc compile MaxMedium = 500
-    (misc/sspMod.f90); a deck with more media dies as a bare Fortran fatal,
-    so the env writers refuse first. 500 media (water + 499 layers) is the
-    densest legal deck."""
+    """kraken/krakenc/scooter/sparc compile MaxMedium = 500; a deck with
+    more media dies as a bare Fortran fatal, so the env writers refuse
+    first. 500 media (water + 499 layers) is the densest legal deck.
+
+    The bound is NOT misc/sspMod.f90:11 — that line declares
+    ``MaxSSP = 20001, MaxMedia = 501``, a different (unenforced) name.
+    The bound actually enforced is ``MaxMedium``, a dummy argument of
+    ``misc/ReadEnvironmentMod.f90:12``, tested at ``:63-66``; the value
+    500 is a PARAMETER in each calling program -- ``Kraken/KrakenMod.f90
+    :6``, ``Kraken/KrakencMod.f90:6``, ``Scooter/scooter.f90:32``,
+    ``Scooter/sparc.f90:31``.  ``ReadEnvironmentMod.f90:16`` carries an
+    upstream FIXME noting the two names are essentially the same thing,
+    which is how the wrong citation got written down here.
+    """
 
     def _env(self, n_layers):
         from uacpy.core.environment import SeabedColumn, SedimentLayer
@@ -527,3 +571,18 @@ class TestMediaCountBound:
     def test_501_media_raises_before_any_deck_is_written(self):
         with pytest.raises(ConfigurationError, match='MaxMedium = 500'):
             self._write(500)
+
+    def test_the_refusal_cites_the_line_that_enforces_the_bound(self):
+        """The message must address ReadEnvironmentMod, not sspMod.
+
+        sspMod.f90:11 declares ``MaxMedia = 501`` and nothing reads it for
+        this check, so a reader sent there finds the wrong name and the
+        wrong number.  ``ReadEnvironmentMod.f90:63-66`` is the ERROUT the
+        writer is pre-empting.
+        """
+        with pytest.raises(ConfigurationError,
+                           match='exceeds the compiled bound MaxMedium') as exc:
+            self._write(500)
+        text = str(exc.value)
+        assert 'ReadEnvironmentMod.f90:63-66' in text
+        assert 'sspMod' not in text

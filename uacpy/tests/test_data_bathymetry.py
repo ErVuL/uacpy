@@ -7,6 +7,7 @@ The unit tests stub the HTTP layer so they run fully offline; one
 
 import threading
 import time
+import warnings
 
 import numpy as np
 import pytest
@@ -14,7 +15,18 @@ import pytest
 import uacpy
 from uacpy.core.exceptions import ConfigurationError, DataFetchError
 from uacpy.data import bathymetry
-from uacpy.data.bathymetry import bathy_transect_plan, fetch_bathy_transect
+from uacpy.data.bathymetry import bathy_transect_sampling, fetch_bathy_transect
+
+
+@pytest.fixture(autouse=True)
+def _no_installed_cache(monkeypatch, tmp_path):
+    """The per-layer fetchers are cache-first; the stubbed network paths
+    these tests check must not be pre-empted by the workspace's installed
+    grids. A test that wants a cache points UACPY_DATA_CACHE at its own."""
+    monkeypatch.setenv('UACPY_DATA_CACHE', str(tmp_path / 'no_cache'))
+    from uacpy.data import _cache
+    _cache.invalidate_grids()
+
 
 
 def _ok(elevations):
@@ -32,7 +44,7 @@ def _no_rate_limit(monkeypatch):
 
     The throttle itself is exercised explicitly in ``test_rate_limit_*``.
     """
-    monkeypatch.setattr(bathymetry, 'OPENTOPODATA_MIN_INTERVAL_S', 0.0)
+    monkeypatch.setattr(bathymetry, 'OPENTOPODATA_MIN_INTERVAL', 0.0)
 
 
 @pytest.fixture
@@ -107,7 +119,7 @@ def test_transect_shape_and_range_axis(stub_http):
     np.testing.assert_allclose(bathy[:, 1], [-e for e in elevs])
     # Directly consumable as range-dependent bathymetry.
     env = uacpy.Environment(name='slope', bathymetry=bathy, ssp=1500)
-    assert env.has_range_dependent_bathymetry
+    assert env.bathymetry.varies_with_range
 
 
 def test_transect_range_matches_known_distance(stub_http):
@@ -148,10 +160,118 @@ def test_fetch_bathy_grid(stub_http):
     stub_http['elevations'] = [-1000, -1100, -1200,
                                -900, 50.0, -1300,
                                -800, -850, -950]
-    lats, lons, depth = bathymetry.fetch_bathy_grid((40, 42), (7, 9), n_lat=3, n_lon=3)
+    grid = bathymetry.fetch_bathy_grid((40, 42), (7, 9), n_lat=3, n_lon=3)
+    lats, lons, depth = grid.lats, grid.lons, grid.depths
+    assert grid.provenance.source.id == 'gebco'
     assert lats.shape == (3,) and lons.shape == (3,) and depth.shape == (3, 3)
     assert depth[0, 0] == 1000.0
     assert np.isnan(depth[1, 1])       # land cell → NaN (point fetchers would raise)
+
+
+@pytest.mark.parametrize('spelling', ['GEBCO', 'Gebco', ('GEBCO',)])
+def test_a_bathymetry_source_id_or_preset_matches_in_any_case(stub_http,
+                                                             spelling):
+    assert bathymetry.fetch_bathy((40.0, 7.0), source=spelling) == 2458.0
+
+
+def test_the_local_preset_matches_in_any_case(tmp_path, monkeypatch):
+    pytest.importorskip('netCDF4')
+    from uacpy.data import _cache
+    from uacpy.tests._cache_builders import _write_gebco
+    _write_gebco(tmp_path)
+    monkeypatch.setenv('UACPY_DATA_CACHE', str(tmp_path))
+    _cache.invalidate_grids()
+    assert bathymetry.fetch_bathy((40.0, 7.0), source='LOCAL') == 1500.0
+    grid = bathymetry.fetch_bathy_grid((40, 41), (7, 8), n_lat=2, n_lon=2,
+                                       source='Local')
+    assert grid.provenance.source.id == 'gebco'
+
+
+_MIRROR = 'https://topo.example.org/v1'
+
+
+@pytest.mark.parametrize('source, reads', [
+    ('local', 'no live service'),
+    ('auto', '3 live services'),
+    (('gmrt', 'emodnet_dtm'), '2 live services'),
+    (('gebco', 'gmrt'), '2 live services')])
+def test_a_base_url_without_one_live_service_to_read_is_refused(source,
+                                                                reads):
+    """``base_url=`` is one service's address: a source reading none or
+    several is refused rather than sent to the wrong host."""
+    with pytest.raises(ConfigurationError,
+                       match=f"base_url= is the address of the one live "
+                             f"service the source reads; .* reads {reads}"):
+        bathymetry.fetch_bathy((40.0, 7.0), source=source, base_url=_MIRROR)
+
+
+def test_the_default_base_url_is_not_refused_with_a_source_that_ignores_it():
+    # 'local' with no installed grid fails on the cache, not on base_url.
+    with pytest.raises(ConfigurationError, match='not found'):
+        bathymetry.fetch_bathy((40.0, 7.0), source='local')
+
+
+def test_a_base_url_reaches_gebcos_online_fallback(stub_http):
+    bathymetry.fetch_bathy((40.0, 7.0), source='gebco', base_url=_MIRROR)
+    assert stub_http['urls'] and stub_http['urls'][0].startswith(_MIRROR)
+
+
+def test_the_bathy_grid_records_the_online_gebco_vintage(stub_http):
+    stub_http['elevations'] = [-1000.0] * 4
+    grid = bathymetry.fetch_bathy_grid((40, 41), (7, 8), n_lat=2, n_lon=2)
+    assert grid.provenance.data_date == 'gebco2020 via OpenTopoData'
+
+
+def test_the_bathy_grid_records_the_installed_gebco_release(tmp_path,
+                                                            monkeypatch):
+    pytest.importorskip('netCDF4')
+    from uacpy.data import _cache
+    from uacpy.tests._cache_builders import _write_gebco
+    _write_gebco(tmp_path)
+    monkeypatch.setenv('UACPY_DATA_CACHE', str(tmp_path))
+    _cache.invalidate_grids()
+    for source in ('gebco', 'local'):
+        grid = bathymetry.fetch_bathy_grid((40, 41), (7, 8), n_lat=2,
+                                           n_lon=2, source=source)
+        assert grid.provenance.source.id == 'gebco'
+        assert grid.provenance.data_date == 'GEBCO_2025'
+
+
+def test_the_bathy_grid_is_labelled_on_its_lat_lon_axes(stub_http):
+    pytest.importorskip('xarray')
+    stub_http['elevations'] = [-1000, -1100, -1200,
+                               -900, 50.0, -1300,
+                               -800, -850, -950]
+    grid = bathymetry.fetch_bathy_grid((40, 42), (7, 9), n_lat=3, n_lon=3)
+    ds = grid.to_xarray()
+    assert ds['depth'].dims == ('lat', 'lon')
+    assert ds['depth'].attrs['units'] == 'm'
+    assert float(ds['depth'].sel(lat=40.0, lon=7.0)) == 1000.0
+    back = bathymetry.BathyGrid.from_xarray(ds)
+    np.testing.assert_array_equal(back.depths, grid.depths)
+    assert back.provenance.source.id == 'gebco'
+
+
+def test_fetch_bathy_grid_warns_when_the_eastward_lon_span_exceeds_180(
+        stub_http):
+    stub_http['elevations'] = [-100.0] * 9
+    with pytest.warns(UserWarning, match=r'355° eastward'):
+        bathymetry.fetch_bathy_grid((40, 42), (10, 5), n_lat=3, n_lon=3)
+
+
+@pytest.mark.parametrize('lon_range', [(0, 180), (179, -179), (7, 9)])
+def test_fetch_bathy_grid_eastward_span_up_to_180_is_silent(stub_http,
+                                                            lon_range):
+    stub_http['elevations'] = [-100.0] * 9
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', UserWarning)
+        bathymetry.fetch_bathy_grid((40, 42), lon_range, n_lat=3, n_lon=3)
+
+
+def test_fetch_bathy_grid_span_just_past_180_warns(stub_http):
+    stub_http['elevations'] = [-100.0] * 9
+    with pytest.warns(UserWarning, match='eastward'):
+        bathymetry.fetch_bathy_grid((40, 42), (0, -179), n_lat=3, n_lon=3)
 
 
 def test_fetch_bathy_grid_latitudes_ascend_for_descending_range(stub_http):
@@ -160,8 +280,8 @@ def test_fetch_bathy_grid_latitudes_ascend_for_descending_range(stub_http):
     stub_http['elevations'] = [-1000, -1100, -1200,
                                -900, -950, -1300,
                                -800, -850, -975]
-    lats, lons, depth = bathymetry.fetch_bathy_grid((42, 40), (7, 9),
-                                                    n_lat=3, n_lon=3)
+    grid = bathymetry.fetch_bathy_grid((42, 40), (7, 9), n_lat=3, n_lon=3)
+    lats, depth = grid.lats, grid.depths
     assert np.all(np.diff(lats) > 0)
     assert lats[0] == 40.0 and lats[-1] == 42.0
     assert depth[0, 0] == 1000.0          # first fetched row = southernmost
@@ -175,8 +295,8 @@ def test_fetch_grid_too_small_raises():
 def test_fetch_grid_allows_50x50(stub_http):
     # 50×50 = 2500 points (25 requests) is within budget; just check it runs.
     stub_http['elevations'] = [-1000.0] * 100   # any 100-long chunk reply
-    lats, lons, depth = bathymetry.fetch_bathy_grid((36, 44), (0, 10))   # defaults 50×50
-    assert depth.shape == (50, 50)
+    grid = bathymetry.fetch_bathy_grid((36, 44), (0, 10))   # defaults 50×50
+    assert grid.depths.shape == (50, 50)
 
 
 def test_fetch_grid_too_many_requests_raises():
@@ -186,7 +306,7 @@ def test_fetch_grid_too_many_requests_raises():
 
 def test_rate_limit_spaces_public_host_chunks(monkeypatch):
     # Two chunks against the public host must be spaced by the throttle.
-    monkeypatch.setattr(bathymetry, 'OPENTOPODATA_MIN_INTERVAL_S', 1.0)
+    monkeypatch.setattr(bathymetry, 'OPENTOPODATA_MIN_INTERVAL', 1.0)
     monkeypatch.setattr(bathymetry, '_last_request_monotonic', 0.0)
     sleeps = []
     monkeypatch.setattr(bathymetry.time, 'sleep', lambda s: sleeps.append(s))
@@ -199,7 +319,7 @@ def test_rate_limit_spaces_public_host_chunks(monkeypatch):
 
 def test_rate_limit_skipped_for_self_hosted(monkeypatch):
     # A self-hosted base_url lifts the limit → no throttle sleep.
-    monkeypatch.setattr(bathymetry, 'OPENTOPODATA_MIN_INTERVAL_S', 1.0)
+    monkeypatch.setattr(bathymetry, 'OPENTOPODATA_MIN_INTERVAL', 1.0)
     monkeypatch.setattr(bathymetry, '_last_request_monotonic', 0.0)
     sleeps = []
     monkeypatch.setattr(bathymetry.time, 'sleep', lambda s: sleeps.append(s))
@@ -224,7 +344,7 @@ def test_the_rate_limiter_serializes_concurrent_callers(monkeypatch):
     """Unguarded, every thread read the same stale timestamp and fired at once:
     eight calls at a 0.2 s interval left 0.2 ms between them."""
     from uacpy.data import bathymetry
-    monkeypatch.setattr(bathymetry, 'OPENTOPODATA_MIN_INTERVAL_S', 0.05)
+    monkeypatch.setattr(bathymetry, 'OPENTOPODATA_MIN_INTERVAL', 0.05)
     monkeypatch.setattr(bathymetry, '_last_request_monotonic', 0.0)
     stamps, guard = [], threading.Lock()
 
@@ -244,34 +364,32 @@ def test_the_rate_limiter_serializes_concurrent_callers(monkeypatch):
 
 
 class TestBathyTransectNPointsForms:
-    """``n_points`` has exactly the two documented forms — an integer
-    >= 2, or ``'auto'`` — and any other string raises a typed error
-    naming them, before any fetch happens (previously a raw
-    ``ValueError`` from ``int('lots')``)."""
+    """``n_points`` has exactly the documented forms — an integer >= 2,
+    ``'auto'``, or ``None`` for the default — and any other string raises a
+    typed error naming them, before any fetch happens."""
 
     def test_a_non_auto_string_raises_naming_the_valid_forms(self):
         with pytest.raises(ConfigurationError,
                            match=r"n_points='lots' is not a sample count"):
-            bathy_transect_plan((0.0, 0.0), (1.0, 0.0), n_points='lots')
+            bathy_transect_sampling((0.0, 0.0), (1.0, 0.0), n_points='lots')
 
     def test_fetch_bathy_transect_raises_the_same_error_before_fetching(self):
         with pytest.raises(ConfigurationError, match=r"'auto'"):
             fetch_bathy_transect((0.0, 0.0), (1.0, 0.0), n_points='lots')
 
-    def test_none_raises_a_typed_error(self):
-        with pytest.raises(ConfigurationError,
-                           match="is not a sample count"):
-            bathy_transect_plan((0.0, 0.0), (1.0, 0.0), n_points=None)
+    def test_none_is_the_unset_count(self):
+        assert bathy_transect_sampling(
+            (0.0, 0.0), (1.0, 0.0), n_points=None)['n_points'] == 50
 
-    def test_integer_and_auto_forms_resolve_the_plan(self):
-        assert bathy_transect_plan(
+    def test_integer_and_auto_forms_resolve_the_sampling(self):
+        assert bathy_transect_sampling(
             (0.0, 0.0), (1.0, 0.0), n_points=5)['n_points'] == 5
-        assert bathy_transect_plan(
+        assert bathy_transect_sampling(
             (0.0, 0.0), (1.0, 0.0), n_points='auto')['n_points'] >= 2
 
 
 @pytest.mark.parametrize('bad', [2.5, 'x'], ids=['non-integral', 'non-numeric'])
 def test_a_bad_sample_count_raises_the_typed_configuration_error(bad):
-    from uacpy.data.bathymetry import bathy_transect_plan
+    from uacpy.data.bathymetry import bathy_transect_sampling
     with pytest.raises(ConfigurationError, match='is not a sample count'):
-        bathy_transect_plan((45.0, -30.0), (46.0, -30.0), n_points=bad)
+        bathy_transect_sampling((45.0, -30.0), (46.0, -30.0), n_points=bad)

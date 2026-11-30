@@ -1,14 +1,23 @@
-"""Capability-flag harmonization tests.
+"""Every engine's capability surface, held to its saved record.
 
-Locks in the per-model `_supports_*` matrix. If a model gains or loses
-support for an Environment feature, the change must come with an update
-to this test so the public capability surface stays explicit.
+What each registered engine declares (``spec``: run modes, capability flags,
+source geometries, collapse defaults, ``EngineTraits``) and what a default
+instance resolves from it (its run modes, every ``_supports_*`` flag, its
+source geometries, its collapse policy, its default run mode, what a
+multi-depth ``Source`` meets in that mode) is saved in
+``tests/data/engine_specs.json``. ``python -m uacpy.tests._save_engine_specs``
+writes it; the tests below compare the live values with it field by field,
+so a capability that changes fails naming the engine and the field, and an
+intended change is recorded by rewriting the engine's record.
 
 Declaring a flag is a promise: ``_project_environment`` then leaves that
 feature in the env and warns about nothing, so the model's deck writer has to
-carry it — nothing downstream re-checks. A flag asserted here without a
+carry it — nothing downstream re-checks. A flag held here without a
 companion test that drives the writer is therefore only half the contract.
 """
+
+import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -16,185 +25,142 @@ import pytest
 import uacpy
 
 from uacpy.models.bellhop import Bellhop
-from uacpy.models.kraken import Kraken
 from uacpy.models.scooter import Scooter
 from uacpy.models.sparc import SPARC
 from uacpy.models.bounce import Bounce
-from uacpy.models.oases import OAST, OASN, OASR, OASP
 from uacpy.models.ram import RAM
+from uacpy.models._registry import ENGINES
 from uacpy.core.exceptions import (
     ConfigurationError, ExecutableNotFoundError, UnsupportedFeatureError,
 )
-from uacpy.models.base import VALID_SOURCE_TYPES
-
-
-_FEATURES = (
-    'altimetry',
-    'range_dependent_bathymetry',
-    'range_dependent_ssp',
-    'range_dependent_bottom',
-    'layered_bottom',
-    'elastic_media',
+from uacpy.core.source import VALID_SOURCE_TYPES
+from uacpy.tests._save_engine_specs import (
+    default_engine, instance_record, spec_record,
 )
+from uacpy.tests.conftest import build_engine, engine_entry, engine_params
 
 
-# (model factory, expected flags by feature). Use lambdas because every
-# constructor resolves its binary eagerly, so construction must stay behind
-# the markers ``_model_param`` attaches.
-_EXPECTED = {
-    'Bellhop': (
-        lambda: Bellhop(),
-        {'altimetry': True, 'range_dependent_bathymetry': True,
-         'range_dependent_ssp': True,
-         'range_dependent_bottom': True, 'layered_bottom': False,
-         'elastic_media': True},
-    ),
-    'Kraken': (
-        lambda: Kraken(),
-        {'altimetry': False, 'range_dependent_bathymetry': True,
-         'range_dependent_ssp': True,
-         'range_dependent_bottom': False, 'layered_bottom': True,
-         'elastic_media': True},
-    ),
-    'Scooter': (
-        lambda: Scooter(),
-        {'altimetry': False, 'range_dependent_bathymetry': False,
-         'range_dependent_ssp': False,
-         'range_dependent_bottom': False, 'layered_bottom': True,
-         'elastic_media': True},
-    ),
-    'SPARC': (
-        lambda: SPARC(),
-        {'altimetry': False, 'range_dependent_bathymetry': False,
-         'range_dependent_ssp': False,
-         'range_dependent_bottom': False, 'layered_bottom': True,
-         'elastic_media': False},
-    ),
-    'Bounce': (
-        lambda: Bounce(),
-        {'altimetry': False, 'range_dependent_bathymetry': False,
-         'range_dependent_ssp': False,
-         'range_dependent_bottom': False, 'layered_bottom': True,
-         'elastic_media': True},
-    ),
-    'OAST': (
-        lambda: OAST(),
-        {'altimetry': False, 'range_dependent_bathymetry': False,
-         'range_dependent_ssp': False,
-         'range_dependent_bottom': False, 'layered_bottom': True,
-         'elastic_media': True},
-    ),
-    'OASN': (
-        lambda: OASN(),
-        {'altimetry': False, 'range_dependent_bathymetry': False,
-         'range_dependent_ssp': False,
-         'range_dependent_bottom': False, 'layered_bottom': True,
-         'elastic_media': True},
-    ),
-    'OASR': (
-        lambda: OASR(),
-        {'altimetry': False, 'range_dependent_bathymetry': False,
-         'range_dependent_ssp': False,
-         'range_dependent_bottom': False, 'layered_bottom': True,
-         'elastic_media': True},
-    ),
-    'OASP': (
-        lambda: OASP(),
-        {'altimetry': False, 'range_dependent_bathymetry': False,
-         'range_dependent_ssp': False,
-         'range_dependent_bottom': False, 'layered_bottom': True,
-         'elastic_media': True},
-    ),
-    'RAM': (
-        lambda: RAM(),
-        {'altimetry': True, 'range_dependent_bathymetry': True,
-         'range_dependent_ssp': True,
-         'range_dependent_bottom': True, 'layered_bottom': True,
-         'elastic_media': True},
-    ),
-}
+#: Every registered engine's saved record (module docstring).
+_SAVED_SPECS = Path(__file__).parent / 'data' / 'engine_specs.json'
 
 
-_OASES_MODELS = {'OAST', 'OASN', 'OASR', 'OASP'}
+def _saved_records() -> dict:
+    """The saved records, by registry key."""
+    return json.loads(_SAVED_SPECS.read_text(encoding='utf-8'))
 
 
-def _model_param(name):
-    """Wrap parametrize values with the binary markers each model needs.
+def _field_differences(saved, live, path=''):
+    """``(field, saved value, live value)`` for every value where the two
+    records differ, the field a dotted path (``traits.consumes_run_t_start``);
+    a field on one side only reads ``'<absent>'`` on the other."""
+    if isinstance(saved, dict) and isinstance(live, dict):
+        out = []
+        for key in sorted(set(saved) | set(live)):
+            field = f'{path}.{key}' if path else key
+            if key not in saved:
+                out.append((field, '<absent>', live[key]))
+            elif key not in live:
+                out.append((field, saved[key], '<absent>'))
+            else:
+                out.extend(_field_differences(saved[key], live[key], field))
+        return out
+    return [] if saved == live else [(path, saved, live)]
 
-    Every model resolves (and existence-checks) its binary in ``__init__``,
-    so this test — which constructs the model to read its capability flags —
-    needs ``requires_binary`` for all, plus ``requires_oases`` for the
-    separately-licensed OASES family. Lets ``pytest -m 'not requires_binary'``
-    / ``'not requires_oases'`` deselect at collection time.
-    """
-    marks = [pytest.mark.requires_binary]
-    if name in _OASES_MODELS:
-        marks.append(pytest.mark.requires_oases)
-    return pytest.param(name, marks=marks, id=name)
+
+def _assert_matches_saved(key, part, live):
+    """Fail naming the engine and every field of ``part`` (``'spec'`` or
+    ``'instance'``) where ``live`` differs from engine ``key``'s saved
+    record, with the command that rewrites it."""
+    saved_by_key = _saved_records()
+    if key not in saved_by_key:
+        pytest.fail(f"no saved record for {key!r} in "
+                    f"tests/data/engine_specs.json: run python -m "
+                    f"uacpy.tests._save_engine_specs {key} "
+                    f"(docs/DEV.md section 3, step 5)")
+    saved = saved_by_key[key]
+    live = json.loads(json.dumps(live, sort_keys=True))
+    differences = _field_differences(saved[part], live)
+    assert not differences, (
+        f"{saved['class']} differs from its saved record "
+        f"(tests/data/engine_specs.json):\n"
+        + "\n".join(f"  {saved['class']}: {part}.{field}: saved {old!r}, "
+                    f"live {new!r}" for field, old, new in differences)
+        + f"\nIf the change is meant, rewrite the record: python -m "
+          f"uacpy.tests._save_engine_specs {key}")
 
 
-_MODEL_PARAMS = [_model_param(n) for n in _EXPECTED.keys()]
+#: One parameter per registered engine, by registry key, its class name as
+#: the id; the instance tests carry the markers of the installs the entry
+#: declares, since every constructor resolves its binary.
+_SPEC_KEYS = [pytest.param(key, id=entry.class_name)
+              for key, entry in ENGINES.items()]
+_INSTANCE_KEYS = [
+    pytest.param(key, id=entry.class_name,
+                 marks=[getattr(pytest.mark, f'requires_{install}')
+                        for install in entry.requires])
+    for key, entry in ENGINES.items()]
 
 
-@pytest.mark.parametrize('model_name', _MODEL_PARAMS)
-@pytest.mark.parametrize('feature', _FEATURES)
-def test_capability_flag(model_name, feature):
-    factory, expected = _EXPECTED[model_name]
+def test_the_saved_records_cover_the_registered_engines():
+    """A registered engine with no saved record would be compared with
+    nothing, and a record of an engine the registry no longer holds is a
+    stale one."""
+    saved = set(_saved_records())
+    missing = sorted(set(ENGINES) - saved)
+    stale = sorted(saved - set(ENGINES))
+    assert not missing and not stale, (
+        f"tests/data/engine_specs.json has no record for {missing} and stale "
+        f"records for {stale}: run python -m uacpy.tests._save_engine_specs "
+        f"(docs/DEV.md section 3, step 5)")
+
+
+@pytest.mark.parametrize('key', _SPEC_KEYS)
+def test_an_engine_declares_its_saved_spec(key):
+    """``spec`` — run modes in order, capability flags, source geometries,
+    collapse defaults and every ``EngineTraits`` field — equals the saved
+    one. Read off the class: nothing is constructed."""
+    cls = ENGINES[key].load()
+    assert _saved_records()[key]['class'] == cls.__name__
+    _assert_matches_saved(key, 'spec', spec_record(cls))
+
+
+@pytest.mark.parametrize('key', _INSTANCE_KEYS)
+def test_a_default_engine_resolves_its_saved_capabilities(key):
+    """What a default instance resolves — run modes, every capability flag
+    through ``supports_feature``, source geometries, collapse policy, default
+    run mode, and what a two-depth ``Source`` meets in that mode, asked of
+    ``validate_inputs`` — equals the saved record. Read off the instance,
+    because an engine may resolve a flag from its constructor arguments
+    (Bellhop carries ``range_dependent_ssp`` for the default ``interp_ssp``
+    without declaring it)."""
     try:
-        m = factory()
+        model = default_engine(key)
     except ExecutableNotFoundError:
-        pytest.skip(f"{model_name} binary not available")
-    flag = getattr(m, f'_supports_{feature}')
-    assert flag is expected[feature], (
-        f"{model_name}._supports_{feature} = {flag}, "
-        f"expected {expected[feature]}"
-    )
+        pytest.skip(f"{ENGINES[key].class_name} binary not available")
+    _assert_matches_saved(key, 'instance', instance_record(key, model))
 
 
-# (source geometries the model honours, whether it reads a .sbp beam pattern).
-# Every entry is read off a default-constructed model. SPARC's is the only
-# instance-dependent one: ``SPARC(output_mode='S')`` widens it to all three
-# (``SPARC.__init__``), so the ``{'point'}`` below pins the default
-# ``output_mode='R'`` and nothing here covers the snapshot mode.
-_EXPECTED_SOURCE_TYPES = {
-    'Bellhop': ({'point', 'line'}, True),
-    'Kraken':  ({'point', 'line', 'scaled'}, True),
-    'Scooter': ({'point', 'line', 'scaled'}, False),
-    'SPARC':   ({'point'}, False),
-    'Bounce':  ({'point', 'line', 'scaled'}, False),
-    'OAST':    ({'point'}, False),
-    'OASN':    ({'point'}, False),
-    # The one OASES class that widens past 'point': a plane-wave reflection
-    # coefficient does not depend on source geometry, and OASR's deck writer
-    # reads only source.frequencies — same reasoning as Bounce, same run mode.
-    'OASR':    ({'point', 'line', 'scaled'}, False),
-    'OASP':    ({'point'}, False),
-    'RAM':     ({'point'}, False),
-}
+_MODEL_PARAMS = engine_params(value='name')
 
 
-def _reference_environment():
+def _reference_environment(model_name=None):
+    """An isovelocity 200 m guide over the default half-space, or over the
+    seabed the engine's registry entry names (``EngineEntry.example_bottom``):
+    a rigid floor for SPARC, whose deck carries only vacuum / rigid seabeds,
+    and a rough one for OASSP and OASS, which scatter from it."""
+    kw = {}
+    bottom = dict(engine_entry(model_name).example_bottom) if model_name else {}
+    if bottom:
+        kw['bottom'] = uacpy.BoundaryProperties(**bottom)
     return uacpy.Environment(
         bathymetry=200.0,
-        ssp=uacpy.SoundSpeedProfile(depths=[0, 200], data=[1500, 1500]),
+        ssp=uacpy.SoundSpeedProfile(depths=[0, 200], sound_speed=[1500, 1500]),
+        **kw,
     )
 
 
 def _reference_receiver():
     return uacpy.Receiver(depths=100.0, ranges=np.linspace(100, 2000, 20))
-
-
-@pytest.mark.parametrize('model_name', _MODEL_PARAMS)
-def test_source_capability_matrix(model_name):
-    """Locks the per-model source-geometry / beam-pattern surface."""
-    factory = _EXPECTED[model_name][0]
-    try:
-        m = factory()
-    except ExecutableNotFoundError:
-        pytest.skip(f"{model_name} binary not available")
-    types, pattern = _EXPECTED_SOURCE_TYPES[model_name]
-    assert set(m._supported_source_types) == types
-    assert m._supports_source_beam_pattern is pattern
 
 
 def test_the_two_reflection_models_accept_the_same_source_types():
@@ -204,8 +170,6 @@ def test_the_two_reflection_models_accept_the_same_source_types():
     one must work on the other, or reusing it across models breaks for a
     reason no engine has."""
     from uacpy.models.oases import OASR as _OASR
-    assert (set(_EXPECTED_SOURCE_TYPES['OASR'][0])
-            == set(_EXPECTED_SOURCE_TYPES['Bounce'][0]))
     assert set(_OASR.spec.source_types) == set(Bounce.spec.source_types)
 
 
@@ -230,24 +194,27 @@ def test_oasr_returns_the_same_coefficient_for_every_source_type(source_type):
         env,
         uacpy.Source(depths=25.0, frequencies=100.0, source_type=source_type),
         receiver)
-    assert np.any(np.asarray(reference.R) != 0.0), (
+    assert np.any(np.asarray(reference.magnitude) != 0.0), (
         "the reference coefficient is identically zero — this fixture cannot "
         "tell an unchanged answer from an absent one")
-    assert np.array_equal(np.asarray(result.R), np.asarray(reference.R))
+    assert np.array_equal(np.asarray(result.magnitude), np.asarray(reference.magnitude))
 
 
-def test_every_declared_source_type_is_valid():
-    for types, _ in _EXPECTED_SOURCE_TYPES.values():
-        assert types <= VALID_SOURCE_TYPES
+def test_every_saved_source_type_is_valid():
+    """The geometries each record names — declared and resolved — are ones a
+    ``Source`` accepts."""
+    for record in _saved_records().values():
+        assert set(record['spec']['source_types']) <= VALID_SOURCE_TYPES
+        assert set(record['instance']['source_types']) <= VALID_SOURCE_TYPES
 
 
 @pytest.mark.requires_binary
 def test_sparc_honours_no_source_geometry():
     # A source geometry is a weighting inside the wavenumber->range Hankel
-    # transform, and only the snapshot mode runs one (``SPARC._run_snapshot``
-    # hands ``source_type`` to ``sparc_snapshot_to_time_field``). The default
-    # ``output_mode='R'`` and ``'D'`` are range- / depth-native and never
-    # reach it, so they honour no geometry beyond a point source.
+    # transform, and only the snapshot mode runs one (``SPARC._to_result``
+    # hands ``source_type`` to ``GreensFunction.snapshot_to_time_field``). The
+    # default ``output_mode='R'`` and ``'D'`` are range- / depth-native and
+    # never reach it, so they honour no geometry beyond a point source.
     try:
         assert set(SPARC()._supported_source_types) == {'point'}
     except ExecutableNotFoundError:
@@ -295,17 +262,15 @@ class TestPublicEnvShapeAccessors:
     """
 
     @pytest.mark.parametrize('model_name', _MODEL_PARAMS)
-    def test_the_accessors_agree_with_the_private_flags(self, model_name):
+    def test_the_accessors_agree_with_the_private_set(self, model_name):
         try:
-            m = _EXPECTED[model_name][0]()
+            m = build_engine(model_name)
         except ExecutableNotFoundError:
             pytest.skip(f"{model_name} binary not available")
-        from uacpy.models.base import _CAPABILITY_FLAGS
+        from uacpy.models._spec import _CAPABILITY_FLAGS
         for name in _CAPABILITY_FLAGS:
-            assert m.supports_feature(name) is bool(
-                getattr(m, f'_supports_{name}'))
-        assert m.supported_features == sorted(
-            n for n in _CAPABILITY_FLAGS if getattr(m, f'_supports_{n}'))
+            assert m.supports_feature(name) is (name in m._features)
+        assert m.supported_features == sorted(m._features)
 
     def test_an_unknown_feature_name_raises_rather_than_answering_no(self):
         """A typo answering ``False`` reads as a real "this model cannot do
@@ -314,7 +279,7 @@ class TestPublicEnvShapeAccessors:
             m = Bellhop()
         except ExecutableNotFoundError:
             pytest.skip("Bellhop binary not available")
-        with pytest.raises(ValueError, match='unknown capability'):
+        with pytest.raises(ConfigurationError, match='unknown capability'):
             m.supports_feature('range_dependant_ssp')
 
     def test_a_known_name_next_to_the_typo_answers(self):
@@ -330,45 +295,12 @@ class TestPublicEnvShapeAccessors:
         decides, and ``Bellhop.spec.supports`` cannot know it."""
         try:
             quad = Bellhop(interp_ssp='quad')
-            clinear = Bellhop(interp_ssp='c-linear')
+            linear = Bellhop(interp_ssp='linear')
         except ExecutableNotFoundError:
             pytest.skip("Bellhop binary not available")
         assert 'range_dependent_ssp' not in Bellhop.spec.supports
         assert quad.supports_feature('range_dependent_ssp') is True
-        assert clinear.supports_feature('range_dependent_ssp') is False
-
-
-_EXPECTED_ROUGH_SURFACE = {
-    'Bellhop': False, 'Kraken': True, 'Scooter': True, 'SPARC': False,
-    'Bounce': False, 'OAST': True, 'OASN': True,
-    # OASR's deck has no sea surface: its layer 1 is the water half-space
-    # the plane wave arrives through, whose RG INENVI discards
-    # (oaseun31.f:377), so surface roughness is collapsed with a warning.
-    'OASR': False,
-    'OASP': True, 'RAM': False,
-}
-
-
-@pytest.mark.parametrize('model_name', _MODEL_PARAMS)
-def test_rough_surface_capability_matrix(model_name):
-    """Only solvers that accept a non-zero SSP%sigma may declare it.
-
-    ``Scooter/sparc.f90:177`` ERROUTs on any non-zero ``SSP%sigma(1:NMedia)``
-    and ``Kraken/bounce.f90:104`` on a rough elastic interface, so those must
-    not receive ``env.surface.roughness``; Kraken and Scooter consume it
-    (Kraken via the Kuperman-Ingenito perturbation, on any top boundary whose
-    ``Kraken/kraken.f90:850-867`` branch leaves ``rho1`` non-zero — 'A', 'V'
-    and 'R'; Scooter at ``Scooter/scooter.f90:309``, where ``SSP%sigma(1)``
-    enters the vacuum-boundary impedance). The OASES family reads it as column 7 (RG) of
-    each layer record (``oases/src/oaseun31.f:54``,
-    ``oases/doc/oast.tex:48``) — except OASR, whose deck has no sea surface
-    at all (see the matrix entry).
-    """
-    try:
-        m = _EXPECTED[model_name][0]()
-    except ExecutableNotFoundError:
-        pytest.skip(f"{model_name} binary not available")
-    assert m._supports_rough_surface is _EXPECTED_ROUGH_SURFACE[model_name]
+        assert linear.supports_feature('range_dependent_ssp') is False
 
 
 @pytest.mark.requires_binary
@@ -382,7 +314,7 @@ def test_rough_surface_is_dropped_for_solvers_that_reject_it():
     env = _reference_environment()
     env.surface.roughness = 2.0
     try:
-        m = _EXPECTED['SPARC'][0]()
+        m = build_engine('SPARC')
     except ExecutableNotFoundError:
         pytest.skip("SPARC binary not available")
     with warnings.catch_warnings(record=True) as w:
@@ -394,82 +326,85 @@ def test_rough_surface_is_dropped_for_solvers_that_reject_it():
     assert env.surface.roughness == 2.0
 
 
-_EXPECTED_MULTI_SOURCE_DEPTH = {
-    'Bellhop': True, 'Kraken': False, 'Scooter': False, 'SPARC': False,
-    'Bounce': False, 'OAST': False, 'OASN': False, 'OASR': False,
-    'OASP': False, 'RAM': False,
-}
+@pytest.mark.parametrize('flag', ['rough_surface', 'rough_bottom',
+                                  'source_beam_pattern'])
+def test_the_engines_offered_for_a_feature_are_the_ones_declaring_it(flag):
+    """The advice a dropped or refused feature gives reads the registry
+    (``_registry.engines_supporting``), so a new engine's declaration
+    reaches it with no edit to shared code — adding an engine must need
+    none: exactly the engines whose ``spec.supports`` holds the flag. OASR,
+    whose deck has no sea surface, declares no ``rough_surface`` and is not
+    offered for one."""
+    from uacpy.models._registry import engine_classes, engines_supporting
+    declared = sorted(cls.__name__ for cls in engine_classes().values()
+                      if flag in cls.spec.supports)
+    assert engines_supporting(flag) == declared
+    assert ('OASR' in declared) is (flag == 'rough_bottom')
+
+
+@pytest.mark.requires_binary
+def test_a_dropped_rough_surface_names_the_engines_that_keep_it():
+    import warnings
+    env = _reference_environment()
+    env.surface.roughness = 2.0
+    from uacpy.models._registry import engines_supporting
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter('always')
+        RAM(verbose=False)._project_environment(env)
+    said = [str(x.message) for x in w if 'rough sea surface' in str(x.message)]
+    assert len(said) == 1
+    assert ', '.join(engines_supporting('rough_surface')) in said[0]
+    assert 'OASR' not in said[0]
 
 
 @pytest.mark.parametrize('model_name', _MODEL_PARAMS)
-def test_multi_source_depth_capability_matrix(model_name):
-    """Bellhop is the only model that runs a source-depth *grid* in one
-    binary call (``ModelSpec.supports`` carries ``'multi_source_depth'``);
-    for every other model ``_validate_geometry`` refuses a multi-depth
-    Source with 'single source depth' (pinned in test_input_validation.py),
-    telling the caller to loop over Sources externally. Bounce also reads
-    ``False``, but its geometry validation is a no-op so nothing enforces it.
+def test_the_multi_source_depth_flag_is_read_off_the_native_modes(model_name):
+    """``supports_feature('multi_source_depth')`` is True exactly for the models that
+    run a source-depth *grid* in one binary call, the modes being
+    ``spec.traits.native_multi_depth_modes``; the flag is the whole-model
+    statement the capability matrix in docs/models/README.md prints, and it
+    is never declared in ``spec.supports``. Every other model reads
+    ``False``: in a field mode ``PropagationModel.run`` loops over the depths
+    and stacks the slabs, and in any other mode ``_validate_geometry``
+    refuses a multi-depth Source with 'single source depth' (pinned in
+    test_protocol.py), except REFLECTION, which reads no source
+    geometry (Bounce, OASR).
     """
     try:
-        m = _EXPECTED[model_name][0]()
+        m = build_engine(model_name)
     except ExecutableNotFoundError:
         pytest.skip(f"{model_name} binary not available")
-    assert (m._supports_multi_source_depth
-            is _EXPECTED_MULTI_SOURCE_DEPTH[model_name])
+    assert m.supports_feature('multi_source_depth') is bool(
+        type(m).spec.traits.native_multi_depth_modes)
+    assert 'multi_source_depth' not in type(m).spec.supports
 
 
-@pytest.mark.parametrize('model_name', _MODEL_PARAMS)
-def test_a_multi_depth_source_raises_or_reaches_no_deck(model_name):
-    """What the flag costs a caller, per model.
+@pytest.mark.parametrize('flag', ['multi_source_depth',
+                                  'volume_attenuation'])
+def test_a_derived_flag_declared_in_the_spec_is_refused(flag):
+    """``multi_source_depth`` is read off ``spec.traits.native_multi_depth_modes``
+    and ``volume_attenuation`` mirrors ``spec.traits.consumes_volume_absorption``;
+    declaring either in ``spec.supports`` as well would give one question two
+    answers, so the declaration is refused when the class is defined (DEV.md
+    §2.5: a malformed declaration fails on import), before any instance."""
+    from uacpy.core.run_settings import RunMode
+    from uacpy.models.base import PropagationModel
+    from uacpy.models._spec import ModelSpec
 
-    Bellhop runs the grid. Bounce reads no source geometry and overrides
-    ``_validate_geometry`` to a no-op, so it accepts the extra depths and
-    they reach no deck. Every other model raises and names the loop the
-    caller has to write — nothing loops over source depths inside uacpy.
-    """
-    try:
-        m = _EXPECTED[model_name][0]()
-    except ExecutableNotFoundError:
-        pytest.skip(f"{model_name} binary not available")
-    source = uacpy.Source(depths=[30.0, 60.0], frequencies=100.0)
-    args = (_reference_environment(), source, _reference_receiver())
-    if model_name in ('Bellhop', 'Bounce'):
-        m.validate_inputs(*args)
-    else:
-        with pytest.raises(ConfigurationError,
-                           match='single source depth per run'):
-            m.validate_inputs(*args)
+    def _never_launched(self, *args):
+        raise AssertionError('refused at class definition')
 
-
-_EXPECTED_ROUGH_BOTTOM = {
-    'Bellhop': False, 'Kraken': True, 'Scooter': False, 'SPARC': False,
-    'Bounce': False, 'OAST': True, 'OASN': True, 'OASR': True,
-    'OASP': True, 'RAM': False,
-}
+    with pytest.raises(ConfigurationError, match=flag):
+        class _Declares(PropagationModel):
+            spec = ModelSpec(modes=(RunMode.COHERENT_TL,), supports={flag})
+            provenance_id = 'acoustics_toolbox'
+            _write_input = _launch = _read_output = _to_result = \
+                _never_launched
 
 
-@pytest.mark.parametrize('model_name', _MODEL_PARAMS)
-def test_rough_bottom_capability_matrix(model_name):
-    """Only solvers whose deck reaches a slot the binary reads may declare it.
-
-    Kraken does: ``Kraken/kraken.f90:902`` feeds ``SSP%sigma(Medium+1)`` to
-    ``KupIng``, which at ``Medium == LastAcoustic`` is the seabed interface.
-    Scooter does not — the writer puts the half-space sigma on the BotOpt line
-    (``write_bottom_section`` → ``SSP%sigma(NMedia+1)``) and no line in
-    ``Scooter/`` reads that slot, while a *layer* sigma lands in the
-    ``sigma(2:NMedia)`` range that ``Scooter/scooter.f90:63`` ERROUTs on. The
-    OASES family reads it as column 7 (RG) of each layer record
-    (``oases/src/oaseun31.f:54``).
-    """
-    try:
-        m = _EXPECTED[model_name][0]()
-    except ExecutableNotFoundError:
-        pytest.skip(f"{model_name} binary not available")
-    assert m._supports_rough_bottom is _EXPECTED_ROUGH_BOTTOM[model_name]
-
-
+@pytest.mark.requires_binary
 class TestRoughBottomCapability:
-    """``_supports_rough_bottom`` decides whether ``_project_environment``
+    """``supports_feature('rough_bottom')`` decides whether ``_project_environment``
     keeps the seabed sigma or drops it with a warning — symmetric with
     rough_surface, so a model that cannot deliver it never silently discards
     the caller's input.
@@ -525,7 +460,7 @@ class TestRoughBottomCapability:
         with pytest.warns(UserWarning, match="rough sea surface"):
             projected = m._project_environment(env)
         assert projected.surface.roughness == 0.0
-        assert projected.surface.properties[0].roughness == 0.0, (
+        assert projected.surface.nodes[0].roughness == 0.0, (
             "collapse only shadowed the delegating attribute")
         assert projected.surface.at(range=0.0).roughness == 0.0
 
@@ -559,7 +494,7 @@ class TestRoughBottomCapability:
                 uacpy.Receiver(depths=50.0,
                                ranges=np.linspace(500, 3000, 11)),
             )
-        assert np.all(np.isfinite(result.db))
+        assert np.all(np.isfinite(result.dB))
 
 
 @pytest.mark.requires_binary
@@ -600,7 +535,7 @@ class TestScooterRoughnessReachesTheSolver:
         except ExecutableNotFoundError:
             pytest.skip("Scooter binary not available")
         rough = self._run(2.0)
-        assert np.nanmax(np.abs(smooth.db - rough.db)) > 1.0
+        assert np.nanmax(np.abs(smooth.dB - rough.dB)) > 1.0
 
     def test_rigid_surface_roughness_is_dropped_with_a_warning(self):
         import uacpy

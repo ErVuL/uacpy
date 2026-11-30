@@ -17,10 +17,13 @@ import warnings
 import matplotlib.pyplot as plt
 import numpy as np
 
-from figure_scripts._common import deep_water, shallow_water
+from figure_scripts._common import (deep_water, shallow_water,
+                                    source_beam_pattern)
 
 import uacpy
 from uacpy.models import Bellhop, Kraken, RAM, RunMode
+from uacpy.metrics import tl_difference
+from uacpy.plot import compare, shared_colorbar
 
 # Write into docs/guide/figures/ rather than docs/models/figures/.
 GUIDE = True
@@ -29,31 +32,41 @@ GUIDE = True
 def geometry_to_grid():
     """The receiver lattice you draw is the grid the model fills in."""
     env, source, receiver = shallow_water()
-    tl = Bellhop(n_beams=3000).run(env, source, receiver).to_db()
+    tl = Bellhop(n_beams=3000).run(env, source, receiver).to_dB()
 
     fig, axes = plt.subplots(2, 1, figsize=(9.0, 7.0))
     env.plot(source=source, receiver=receiver, ax=axes[0],
              title='Geometry — source at 25 m, 100 × 250 receiver grid')
-    tl.plot(env=env, source=source, ax=axes[1],
-            title=f'Result — Field{tl.data.shape}, '
-                  f'coords={tuple(tl.coords)}')
+    im = tl.plot(env=env, source=source, ax=axes[1], show_colorbar=False,
+                 title=f'Result — Field{tl.data.shape}, '
+                       f'coords={tuple(tl.coords)}')[1].collections[0]
     fig.tight_layout()
+    # The whole point of the pair is that the lattice drawn on top is the grid
+    # filled in below, so a range must sit above the same range. env.plot puts
+    # its two speed bars in INSET axes precisely so a composite keeps its full
+    # width (environment.py), while the TL bar is taken out of its panel --
+    # which left the lower panel narrower than the one it is being compared
+    # with. The invisible bar takes the identical slice out of the top.
+    shared_colorbar(fig, axes[1], label='TL (dB)', fraction=0.046, pad=0.02)
+    fig.colorbar(im, ax=axes[0], fraction=0.046, pad=0.02).ax.set_visible(False)
     return fig
 
 
 def source_depth():
-    """One `Source`, three depths: a ResultStack and three different oceans."""
+    """One `Source`, three depths: one Field over source_depth and three
+    different oceans."""
     env, _, _ = deep_water()
     source = uacpy.Source(depths=[100.0, 1300.0, 3000.0], frequencies=50.0)
     receiver = uacpy.Receiver(depths=np.linspace(0.0, 5000.0, 140),
                               ranges=np.linspace(2000.0, 100_000.0, 320))
-    stack = Bellhop(n_beams=3000).run(env, source, receiver,
+    field = Bellhop(n_beams=3000).run(env, source, receiver,
                                       run_mode=RunMode.INCOHERENT_TL)
 
     fig, axes = plt.subplots(3, 1, figsize=(9.0, 9.5), sharex=True, sharey=True)
-    for ax, (depth, slab) in zip(axes, stack):
-        slab.plot(env=env, source=uacpy.Source(depths=depth, frequencies=50.0),
-                  ax=ax, show_colorbar=(ax is axes[0]))
+    for ax, depth in zip(axes, field.coords['source_depth']):
+        field.at(source_depth=depth).plot(
+            env=env, source=uacpy.Source(depths=depth, frequencies=50.0),
+            ax=ax, show_colorbar=False)
         ax.set_title(f'Source depth {depth:.0f} m',
                      fontweight='bold', fontsize=11)
         if ax is not axes[-1]:
@@ -61,6 +74,12 @@ def source_depth():
     fig.suptitle('Deep water, 50 Hz — only the source depth changed',
                  fontweight='bold', fontsize=13)
     fig.tight_layout()
+    # One bar for the whole column: drawn inside the first panel, it
+    # took that panel's width and left the same range sitting at two
+    # different x positions down a figure whose point is the comparison.
+    # After tight_layout, which would otherwise re-expand the panels
+    # back over the room it had just made for the bar.
+    shared_colorbar(fig, axes, label='TL (dB)')
     return fig
 
 
@@ -70,34 +89,28 @@ def spreading():
     ranges = np.linspace(100.0, 5000.0, 400)
     receiver = uacpy.Receiver(depths=60.0, ranges=ranges)
 
-    curves = {}
+    fields = {}
     for kind in ('point', 'line', 'scaled'):
         source = uacpy.Source(depths=25.0, frequencies=200.0, source_type=kind)
-        curves[kind] = Kraken().run(env, source, receiver).to_db().data.ravel()
+        fields[kind] = Kraken().run(env, source, receiver)
 
     fig, axes = plt.subplots(2, 1, figsize=(9.0, 6.4), sharex=True)
-    for kind in ('point', 'line', 'scaled'):
-        axes[0].plot(ranges, curves[kind], lw=1.2,
-                     label=f"source_type='{kind}'")
-    axes[0].set_ylabel('Transmission loss (dB)')
-    axes[0].invert_yaxis()
+    compare(list(fields.values()),
+            [f"source_type='{kind}'" for kind in fields], ax=axes[0], lw=1.2,
+            title='Source geometry — Kraken, 200 Hz, receiver at 60 m')
+    axes[0].title.set(fontweight='bold', fontsize=12)
     axes[0].legend(fontsize=9, loc='lower left')
-    axes[0].set_title('Source geometry — Kraken, 200 Hz, receiver at 60 m',
-                      fontweight='bold', fontsize=12)
+    axes[0].set_xlabel('')
 
-    axes[1].plot(ranges, 10.0 * np.log10(ranges), color='0.4', lw=5.0,
+    # The reference curve the differences are read against
+    axes[1].plot(ranges / 1e3, 10.0 * np.log10(ranges), color='0.4', lw=5.0,
                  alpha=0.35, solid_capstyle='butt', label=r'$10\log_{10} r$')
-    axes[1].plot(ranges, curves['point'] - curves['scaled'], lw=1.4,
-                 label='point − scaled')
-    axes[1].plot(ranges, curves['point'] - curves['line'], lw=1.2,
-                 label='point − line')
-    axes[1].set_xlabel('Range (m)')
-    axes[1].set_ylabel('Difference (dB)')
+    compare([tl_difference(fields['point'], fields['scaled']),
+             tl_difference(fields['point'], fields['line'])],
+            ['point − scaled', 'point − line'], ax=axes[1], lw=1.3,
+            title='The whole difference is the cylindrical-spreading term')
+    axes[1].title.set(fontweight='bold', fontsize=11)
     axes[1].legend(fontsize=9, loc='lower right')
-    axes[1].set_title('The whole difference is the cylindrical-spreading term',
-                      fontweight='bold', fontsize=11)
-    for ax in axes:
-        ax.grid(True, alpha=0.3)
     fig.tight_layout()
     return fig
 
@@ -109,8 +122,8 @@ def array_shapes():
     hla = uacpy.Receiver(depths=60.0, ranges=np.linspace(200.0, 5000.0, 240))
 
     model = Bellhop(n_beams=3000)
-    tl_v = model.run(env, source, vla).to_db()
-    tl_h = model.run(env, source, hla).to_db()
+    tl_v = model.run(env, source, vla).to_dB()
+    tl_h = model.run(env, source, hla).to_dB()
 
     fig, axes = plt.subplots(1, 2, figsize=(9.5, 4.2))
     tl_v.isel(range=0).plot(ax=axes[0])
@@ -135,20 +148,15 @@ def below_the_domain():
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         for model in (Bellhop(n_beams=4000), Kraken(), RAM()):
-            field = model.run(env, source, receiver).to_db()
-            cuts[model.model_name] = field.isel(range=0).data
+            cuts[model.model_name] = model.run(env, source,
+                                               receiver).isel(range=0)
 
-    fig, ax = plt.subplots(figsize=(6.6, 5.6))
-    for name, tl in cuts.items():
-        ax.plot(tl, receiver.depths, lw=1.3, label=name)
+    fig, ax = compare(list(cuts.values()), list(cuts), figsize=(6.6, 5.6),
+                      lw=1.3)
     ax.axhline(env.depth, color='saddlebrown', lw=2.0)
     ax.text(0.985, env.depth - 2.0, 'seabed, 100 m',
             transform=ax.get_yaxis_transform(), color='saddlebrown',
             fontsize=9, va='bottom', ha='right')
-    ax.set_xlabel('Transmission loss (dB)')
-    ax.set_ylabel('Receiver depth (m)')
-    ax.invert_yaxis()
-    ax.grid(True, alpha=0.3)
     ax.legend(fontsize=9)
     ax.set_title('Receivers below the seabed, 200 Hz at 3 km\n'
                  '(a source down there raises InvalidDepthError instead)',
@@ -160,26 +168,39 @@ def below_the_domain():
 def beam_pattern():
     """A directional source, staged as an .sbp and read by Bellhop."""
     env, _, receiver = shallow_water()
-    angles = np.linspace(-180.0, 180.0, 721)
-    levels = np.where(np.abs(angles) <= 15.0, 0.0, -30.0)
-    pattern = np.column_stack([angles, levels])
+    # 30 deg wide between its -3 dB points, so the beam covers about what a
+    # hand-drawn "+/-15 deg" table would, but with the skirt and the -13.3 dB
+    # sidelobes a smooth main lobe implies rather than a cliff.
+    pattern = source_beam_pattern(np.linspace(-90.0, 90.0, 721),
+                                  beamwidth_deg=30.0)
 
     omni = uacpy.Source(depths=25.0, frequencies=200.0)
     beamed = uacpy.Source(depths=25.0, frequencies=200.0, beam_pattern=pattern)
 
     model = Bellhop(n_beams=3000)
-    panels = [(omni, 'beam_pattern=None (omni)'),
-              (beamed, 'beam_pattern=±15°, −30 dB outside')]
-    fig, axes = plt.subplots(2, 1, figsize=(9.0, 7.0), sharex=True, sharey=True)
-    for ax, (src, label) in zip(axes, panels):
+    fig = plt.figure(figsize=(12.5, 6.6))
+    grid = fig.add_gridspec(2, 2, width_ratios=(1.0, 2.3))
+    ax_pattern = fig.add_subplot(grid[:, 0], projection='polar')
+    beamed.plot_beam_pattern(ax=ax_pattern, title='30° beam, aimed level')
+    ax_pattern.title.set_fontsize(11)
+
+    ax_omni = fig.add_subplot(grid[0, 1])
+    ax_beam = fig.add_subplot(grid[1, 1], sharex=ax_omni, sharey=ax_omni)
+    for ax, src, label in ((ax_omni, omni, 'beam_pattern=None (omni)'),
+                           (ax_beam, beamed, 'beam_pattern=30° beam')):
         model.run(env, src, receiver).plot(
-            env=env, source=src, ax=ax, show_colorbar=(ax is axes[0]))
+            env=env, source=src, ax=ax, show_colorbar=False)
         ax.set_title(label, fontweight='bold', fontsize=11)
-        if ax is not axes[-1]:
-            ax.set_xlabel('')
+    ax_omni.set_xlabel('')
     fig.suptitle('Source directivity — Bellhop, 200 Hz',
                  fontweight='bold', fontsize=13)
     fig.tight_layout()
+    # One bar for the pair, not a bar on the top panel only: these two are
+    # here to be compared, and a colourbar drawn inside one of them made that
+    # panel narrower than the other, so the same range sat at two different x
+    # positions down the figure. After tight_layout, which would otherwise
+    # re-expand the panels back over the bar it had just been given room for.
+    shared_colorbar(fig, (ax_omni, ax_beam), label='TL (dB)')
     return fig
 
 

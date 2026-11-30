@@ -13,8 +13,9 @@ reader hitting a mismatch should re-read the report before changing either side.
 
 import numpy as np
 import pytest
-from uacpy.noise import noise as N
+from uacpy.noise import ambient as N
 from uacpy.core.exceptions import ConfigurationError
+from uacpy.tests.conftest import recorded_warnings
 
 F = np.array([10.0, 100.0, 1000.0, 10000.0])
 
@@ -65,9 +66,11 @@ def test_resolve_submodel():
         return np.zeros_like(f)
     fn, name = N._resolve_submodel(custom, N.WIND_MODELS, 'merklinger', 'wind_model')
     assert name == 'custom' and fn is custom
-    with pytest.raises(ConfigurationError):
+    with pytest.raises(ConfigurationError,
+                       match="wind_model='nope' is not a known model"):
         N._resolve_submodel('nope', N.WIND_MODELS, 'merklinger', 'wind_model')
-    with pytest.raises(ConfigurationError):
+    with pytest.raises(ConfigurationError,
+                       match='wind_model must be None, a name'):
         N._resolve_submodel(123, N.WIND_MODELS, 'merklinger', 'wind_model')
 
 
@@ -102,7 +105,8 @@ def test_string_selector_equals_default():
 
 
 def test_bad_selector_raises():
-    with pytest.raises(ConfigurationError):
+    with pytest.raises(ConfigurationError,
+                       match="wind_model='nope' is not a known model"):
         N.WenzNoise(F, wind_speed_kn=15.0, wind_model='nope')
 
 
@@ -126,13 +130,75 @@ def test_components_namedtuple():
 
 def test_registry_extensible_and_exported():
     import uacpy.noise as pkg
-    pkg.WIND_MODELS['flat50'] = lambda f, **k: np.full_like(f, 50.0)
+    pkg.register_noise_model('wind', 'flat50',
+                             lambda f, **k: np.full_like(f, 50.0))
     try:
         w = N.WenzNoise(F, wind_speed_kn=15.0, wind_model='flat50')
         assert np.allclose(w.wind, 50.0) and w.models['wind'] == 'flat50'
+        assert 'flat50' in pkg.WIND_MODELS
     finally:
-        del pkg.WIND_MODELS['flat50']
+        N._SUBMODELS['wind'].pop('flat50')
     assert hasattr(pkg, 'NoiseComponents')
+
+
+class TestTheRegistriesHaveOneDoor:
+    """The submodel registries are read-only views; register_noise_model is
+    the one way to add a submodel, and it cannot replace a shipped one."""
+
+    @pytest.mark.parametrize('registry', ['WIND_MODELS', 'SHIPPING_MODELS',
+                                          'RAIN_MODELS', 'THERMAL_MODELS',
+                                          'TURBULENCE_MODELS'])
+    def test_assignment_and_deletion_name_the_door(self, registry):
+        view = getattr(N, registry)
+        name = next(iter(view))
+        with pytest.raises(ConfigurationError,
+                           match=f'{registry} is read-only'):
+            view['mine'] = lambda f, **k: f
+        with pytest.raises(ConfigurationError, match='register_noise_model'):
+            del view[name]
+        assert name in view and len(view) == len(N._SUBMODELS[
+            registry.split('_')[0].lower()])
+
+    def test_a_callers_name_is_replaced_and_a_shipped_one_refused(self):
+        first = lambda f, **k: np.full_like(f, 40.0)  # noqa: E731
+        second = lambda f, **k: np.full_like(f, 41.0)  # noqa: E731
+        N.register_noise_model('shipping', 'mine', first)
+        try:
+            N.register_noise_model('shipping', 'mine', second)
+            assert N.SHIPPING_MODELS['mine'] is second
+        finally:
+            N._SUBMODELS['shipping'].pop('mine')
+        with pytest.raises(ConfigurationError,
+                           match="'wenz' is the shipped shipping submodel"):
+            N.register_noise_model('shipping', 'wenz', second)
+        assert N.SHIPPING_MODELS['wenz'] is N._shipping_wenz
+
+    @pytest.mark.parametrize('kind, name, fn, match', [
+        ('ice', 'x', lambda f, **k: f, "kind='ice' is not a WenzNoise"),
+        ('wind', '', lambda f, **k: f, 'name must be a non-empty str'),
+        ('wind', 3, lambda f, **k: f, 'name must be a non-empty str'),
+        ('wind', 'x', 60.0, 'fn must be callable'),
+    ])
+    def test_a_bad_registration_is_refused(self, kind, name, fn, match):
+        with pytest.raises(ConfigurationError, match=match):
+            N.register_noise_model(kind, name, fn)
+        assert 'x' not in N.WIND_MODELS
+
+    def test_the_view_reads_like_a_dict(self):
+        assert sorted(N.WIND_MODELS) == ['coates', 'merklinger']
+        assert repr(N.WIND_MODELS) == "WIND_MODELS(['coates', 'merklinger'])"
+        assert N.WIND_MODELS.get('nope') is None
+
+
+def test_no_wind_model_rests_on_an_unsourced_wind_law():
+    """The wind models are published closed forms in wind speed
+    (Merklinger, Coates); a straight-line fit through Knudsen's per-force
+    curves, whose wind term no source states, is not offered."""
+    with pytest.raises(ConfigurationError,
+                       match=r"wind_model='knudsen' is not a known model; "
+                             r"choose from \['coates', 'merklinger'\]"):
+        N.WenzNoise(np.array([1000.0]), wind_speed_kn=10.0,
+                    wind_model='knudsen')
 
 
 def test_coates_alternatives_registered():
@@ -161,17 +227,19 @@ def test_total_finite_when_wind_zero_midband():
 
 
 def test_negative_wind_speed_rejected():
-    # N8: uniform guard so the Coates √(wind) model can't silently produce NaN.
-    with pytest.raises(ConfigurationError):
+    # A uniform guard, so the Coates √(wind) model cannot silently produce NaN.
+    with pytest.raises(ConfigurationError,
+                       match='wind_speed_kn must be non-negative'):
         N.WenzNoise(F, wind_speed_kn=-1.0)
 
 
 def test_custom_submodel_errors_are_typed():
-    # N9: a custom callable that raises, or returns a wrong-shaped array, is
+    # A custom callable that raises, or returns a wrong-shaped array, is
     # surfaced as a typed ConfigurationError, not a raw TypeError/broadcast error.
-    with pytest.raises(ConfigurationError):
+    with pytest.raises(ConfigurationError,
+                       match='wind model failed: ZeroDivisionError'):
         N.WenzNoise(F, wind_speed_kn=15.0, wind_model=lambda f, **k: 1 / 0)
-    with pytest.raises(ConfigurationError):
+    with pytest.raises(ConfigurationError, match='wind model returned shape'):
         N.WenzNoise(F, wind_speed_kn=15.0, wind_model=lambda f, **k: np.zeros(f.size + 1))
 
 
@@ -236,7 +304,7 @@ def test_wind_follows_drdc_annex_a_below_the_cutoff():
             l1w = l0w + (s1w / np.log10(2)) * np.log10(f / f0w)
             l2w = l0w + (s2w / np.log10(2)) * np.log10(f / f0w)
             lw = l1w * (1 + (l1w / l2w) ** (-a)) ** (1 / a)
-            assert np.allclose(N.compute_windnoise(f, u, depth),
+            assert np.allclose(N.wind_noise_level(f, wind_speed_kn=u, water_depth=depth),
                                10 * np.log10(10 ** (lw / 10)))
     assert f_wind == 2000.0
 
@@ -247,8 +315,8 @@ def test_wind_above_the_cutoff_does_not_depend_on_the_frequency_grid():
     uacpy implements that, so the result cannot depend on the caller's grid;
     the Annex A.2 listing instead anchors on the last in-grid sample below the
     cutoff, which makes it grid-dependent."""
-    coarse = N.compute_windnoise(np.array([100., 1000., 4000.]), 15.0, 'deep')
-    fine = N.compute_windnoise(np.array([100., 1999., 4000.]), 15.0, 'deep')
+    coarse = N.wind_noise_level(np.array([100., 1000., 4000.]), wind_speed_kn=15.0, water_depth='deep')
+    fine = N.wind_noise_level(np.array([100., 1999., 4000.]), wind_speed_kn=15.0, water_depth='deep')
     assert coarse[-1] == pytest.approx(fine[-1])
 
 
@@ -277,7 +345,9 @@ def test_wind_model_pair_delta_at_10_khz():
     """Coates minus Merklinger wind at 10 kHz, 25 kn, deep water: the two
     closed forms give 56.2155 dB (Coates, ``w = 25/1.9438445`` m/s) and
     51.4501 dB (DRDC eq. 18-19 from the 2 kHz anchor), a +4.765 dB delta —
-    the guide §5's "up to 4.8 dB louder at 10 kHz and 25 kn"."""
+    the guide §5's "at 25 kn Coates is 4.77 dB louder at 10 kHz". 10 kHz is
+    not where the pair separates most; see
+    ``test_the_wind_pair_separates_most_near_4_khz``."""
     f = np.array([10000.0])
     coates = N.WIND_MODELS['coates'](f, wind_speed_kn=25.0)[0]
     merk = N.WIND_MODELS['merklinger'](f, wind_speed_kn=25.0,
@@ -308,9 +378,9 @@ def test_wind_above_the_cutoff_matches_drdc_equations_18_19():
     f = np.array([2500.0, 4000.0, 8000.0, 20000.0])
     for u in (5.0, 15.0, 30.0):
         for depth in ('deep', 'shallow'):
-            lw2000 = N.compute_windnoise(np.array([2000.0]), u, depth)[0]
+            lw2000 = N.wind_noise_level(np.array([2000.0]), wind_speed_kn=u, water_depth=depth)[0]
             spec = (lw2000 - m0 * 10 * np.log10(2000.0)) + m0 * 10 * np.log10(f)
-            got = N.compute_windnoise(np.concatenate(([2000.0], f)), u, depth)[1:]
+            got = N.wind_noise_level(np.concatenate(([2000.0], f)), wind_speed_kn=u, water_depth=depth)[1:]
             assert np.allclose(got, spec)
 
 
@@ -381,3 +451,348 @@ class TestEveryRegistryEntryTakesTheSameFrequencyArgument:
                         wind_speed_kn=10.0).as_psd()
         assert np.shape(np.asarray(got)) == (3,)
         assert np.all(np.isfinite(np.asarray(got)))
+
+
+class TestAMisspeltRegistryKeyIsATypedError:
+    def test_shipping_and_rain_levels(self):
+        from uacpy.noise.ambient import _shipping_wenz, _shipping_coates, _rain_torres_costa
+        from uacpy.core.exceptions import ConfigurationError
+        f = np.array([100.0, 1000.0])
+        with pytest.raises(ConfigurationError, match='shipping_level'):
+            _shipping_wenz(f, shipping_level='moderat', water_depth='deep')
+        with pytest.raises(ConfigurationError, match='shipping_level'):
+            _shipping_coates(f, shipping_level='moderat')
+        with pytest.raises(ConfigurationError, match='rain_rate'):
+            _rain_torres_costa(f, rain_rate='heavvy')
+
+
+def test_the_wind_pair_separates_most_near_4_khz():
+    """The guide called 10 kHz the widest gap. Over its own 10 Hz - 100 kHz
+    grid the maximum is 5.14 dB near 4.3 kHz, and 10 kHz sits below it at
+    4.77 dB. Coates is also the *quieter* of the two below ~66 Hz, by 10.1 dB
+    at 10 Hz, which "up to 4.8 dB louder" did not say."""
+    f = np.logspace(1.0, 5.0, 800)
+    delta = (N.WIND_MODELS['coates'](f, wind_speed_kn=25.0)
+             - N.WIND_MODELS['merklinger'](f, wind_speed_kn=25.0,
+                                           water_depth='deep'))
+    peak = int(np.argmax(delta))
+    assert delta[peak] == pytest.approx(5.144, abs=5e-3)
+    assert 4.0e3 < f[peak] < 4.6e3
+    assert delta[peak] > np.interp(1.0e4, f, delta)      # 10 kHz is not the max
+    assert delta[0] == pytest.approx(-10.09, abs=0.01)   # Coates quieter at 10 Hz
+    assert f[delta < 0].max() == pytest.approx(66.0, rel=0.02)
+
+
+@pytest.mark.style
+def test_the_drdc_report_is_cited_by_its_own_year():
+    """The module header and the report itself say DRDC-RDDC-2022-D051, May
+    2022; three sites cited it as 2018."""
+    import inspect
+    src = inspect.getsource(N)
+    assert 'Tollefsen & Pecknold (2018)' not in src
+    assert 'Tollefsen & Pecknold 2018' not in src
+    assert src.count('2022') >= 4
+
+
+class TestAnEnvironmentKnobNoSubmodelReadsIsReported:
+    """A setting that is accepted, validated, and then has no effect.
+
+    ``water_depth='shallow'`` with the Coates submodels produced a spectrum
+    identical to the deep-water one: Coates carries no depth term and
+    swallowed the argument through ``**_``. Nothing here invents a depth
+    dependence — the warning reports that the knob did nothing, which is
+    the part the caller cannot otherwise see.
+    """
+
+    F = np.array([1000.0])
+
+    def _build(self, **kw):
+        return N.WenzNoise(self.F, wind_speed_kn=15.0, **kw)
+
+    def test_it_warns_when_no_selected_submodel_carries_the_term(self):
+        with pytest.warns(UserWarning, match="water_depth='shallow' was not"):
+            self._build(water_depth='shallow', wind_model='coates',
+                        shipping_model='coates')
+
+    def test_the_warning_is_true_the_spectrum_really_is_unchanged(self):
+        """Measured, not asserted: the two spectra are bit-identical."""
+        import warnings as _w
+        with _w.catch_warnings():
+            _w.simplefilter('ignore')
+            shallow = self._build(water_depth='shallow', wind_model='coates',
+                                  shipping_model='coates').total
+        deep = self._build(water_depth='deep', wind_model='coates',
+                           shipping_model='coates').total
+        assert np.array_equal(shallow, deep)
+
+    def test_it_stays_silent_when_a_submodel_does_carry_the_term(self):
+        with recorded_warnings() as caught:
+            self._build(water_depth='shallow', wind_model='merklinger')
+        assert not [c for c in caught if 'was not used' in str(c.message)]
+
+    def test_it_stays_silent_when_the_knob_is_left_at_its_default(self):
+        """Only a value the caller chose can be reported as ignored."""
+        with recorded_warnings() as caught:
+            self._build(water_depth='deep', wind_model='coates',
+                        shipping_model='coates')
+        assert not [c for c in caught if 'was not used' in str(c.message)]
+
+
+class TestTheWindScaleConversions:
+    """m/s to knots, and the Beaufort/sea-state scales, as callables.
+
+    The factor and the Beaufort table are callables, not prose in a
+    docstring, so a reading in either unit converts in one call.
+    """
+
+    def test_the_seam_these_close_costs_a_measured_5_7_db(self):
+        """Why the conversion is a function: passing a 10 m/s value as
+        knots understates the total by this much."""
+        from uacpy.core.units import mps_to_knots
+        f = np.array([1000.0])
+        kw = dict(water_depth='deep', shipping_level='medium')
+        wrong = N.WenzNoise(f, wind_speed_kn=10.0, **kw).total[0]
+        right = N.WenzNoise(f, wind_speed_kn=mps_to_knots(10.0), **kw).total[0]
+        assert 5.5 < right - wrong < 6.0, right - wrong
+
+    def test_knots_and_ms_round_trip(self):
+        from uacpy.core.units import mps_to_knots, knots_to_mps
+        for v in (0.0, 1.0, 7.3, 40.0):
+            assert np.isclose(knots_to_mps(mps_to_knots(v)), v)
+
+    def test_one_knot_is_the_standard_metres_per_second(self):
+        from uacpy.core.units import knots_to_mps
+        assert abs(float(knots_to_mps(1.0)) - 0.514444) < 1e-5
+
+    @pytest.mark.parametrize('force, low, high', [
+        (0, 0.0, 1.0), (3, 7.0, 10.0), (5, 17.0, 21.0), (8, 34.0, 40.0)])
+    def test_a_force_maps_inside_its_own_band(self, force, low, high):
+        from uacpy.core.units import beaufort_to_wind_speed
+        u = beaufort_to_wind_speed(force)
+        assert low <= u <= high
+
+    def test_the_scale_agrees_with_the_table_in_wenznoise_s_docstring(self):
+        """The table was prose; this pins the callable to it."""
+        from uacpy.core.units import BEAUFORT_SCALE
+        doc = N.WenzNoise.__doc__
+        for force, (_sea_state, (low, high)) in BEAUFORT_SCALE.items():
+            if force == 0:
+                continue
+            assert f'{low:g} – {high:g}' in doc, (force, low, high)
+
+    def test_sea_state_six_resolves_to_force_eight(self):
+        """Sea state 6 spans forces 7 and 8. The WMO sea-state code puts sea
+        state 6 at 37.5 kn (APL-UW TR 9407 Table 2), inside force 8's band,
+        which is the branch taken."""
+        from uacpy.core.units import (sea_state_to_wind_speed,
+                                      beaufort_to_wind_speed)
+        assert (sea_state_to_wind_speed(6)
+                == beaufort_to_wind_speed(8))
+
+    def test_wind_speed_to_beaufort_inverts_the_band(self):
+        from uacpy.core.units import (beaufort_to_wind_speed,
+                                      wind_speed_to_beaufort)
+        for force in range(9):
+            assert wind_speed_to_beaufort(
+                beaufort_to_wind_speed(force)) == force
+
+    def test_units_are_selectable_and_consistent(self):
+        from uacpy.core.units import beaufort_to_wind_speed, knots_to_mps
+        kn = beaufort_to_wind_speed(5, units='kn')
+        ms = beaufort_to_wind_speed(5, units='m/s')
+        assert np.isclose(knots_to_mps(kn), ms)
+
+    @pytest.mark.parametrize('bad', [-1, 9, 'gale'])
+    def test_a_force_off_the_table_is_refused(self, bad):
+        from uacpy.core.units import beaufort_to_wind_speed
+        with pytest.raises(ConfigurationError, match='force must be one of'):
+            beaufort_to_wind_speed(bad)
+
+    def test_an_unknown_unit_is_refused(self):
+        from uacpy.core.units import beaufort_to_wind_speed
+        with pytest.raises(ConfigurationError, match="units must be"):
+            beaufort_to_wind_speed(5, units='mph')
+
+    def test_a_record_converts_entry_by_entry(self):
+        """An array (a fetched wind record, a column of forces) gives an
+        array of the same shape, each entry as its scalar call gives it; a
+        scalar stays a scalar."""
+        from uacpy.core.units import (beaufort_to_wind_speed,
+                                      sea_state_to_wind_speed,
+                                      wind_speed_to_beaufort)
+        speeds = np.array([[5.0, 12.0], [0.2, 45.0]])
+        forces = wind_speed_to_beaufort(speeds)
+        assert forces.shape == (2, 2) and forces.dtype.kind == 'i'
+        assert forces.tolist() == [[2, 4], [0, 8]]
+        assert isinstance(wind_speed_to_beaufort(5.0), int)
+        np.testing.assert_array_equal(
+            beaufort_to_wind_speed(forces),
+            [[beaufort_to_wind_speed(int(f)) for f in row] for row in forces])
+        assert isinstance(beaufort_to_wind_speed(3), float)
+        states = np.array([0.5, 4.0, 6.0])
+        np.testing.assert_array_equal(
+            sea_state_to_wind_speed(states, units='m/s'),
+            [sea_state_to_wind_speed(s, units='m/s') for s in states])
+        with pytest.raises(ConfigurationError, match='force must be one of'):
+            beaufort_to_wind_speed(np.array([3, 9]))
+        with pytest.raises(ConfigurationError, match='must be >= 0'):
+            wind_speed_to_beaufort(np.array([3.0, -1.0]))
+
+
+class TestEverySubmodelUacpyShipsIsRecognisedAsItsOwn:
+    """`_is_builtin_submodel` decides whose signature may be trusted.
+
+    The "this knob was not used" warning only fires for submodels this
+    package wrote, because a caller's own callable can read a parameter its
+    signature never names — judging one by its signature produced a warning
+    claiming a 26.8 dB difference did not exist.
+
+    The test is `fn.__module__ == 'uacpy.noise.ambient'`, which is exact
+    today because every built-in lives there. It is also silent if that
+    stops being true: a submodel defined in or moved to another uacpy module
+    becomes "custom", the warning quietly stops covering it, and no existing
+    test notices. This is that notice.
+    """
+
+    def test_every_registered_submodel_is_recognised(self):
+        registries = (N.WIND_MODELS, N.SHIPPING_MODELS, N.RAIN_MODELS,
+                      N.THERMAL_MODELS, N.TURBULENCE_MODELS)
+        shipped = {f'{r_name}[{key!r}]': fn
+                   for r_name, registry in zip(
+                       ('WIND', 'SHIPPING', 'RAIN', 'THERMAL', 'TURBULENCE'),
+                       registries)
+                   for key, fn in registry.items()}
+        # Silence must mean "all recognised", never "none were found".
+        assert len(shipped) >= 7, sorted(shipped)
+        unrecognised = [name for name, fn in shipped.items()
+                        if not N._is_builtin_submodel(fn)]
+        assert not unrecognised, (
+            f'submodel(s) uacpy ships that _is_builtin_submodel does not '
+            f'recognise: {sorted(unrecognised)}. The unused-knob warning '
+            f'has silently stopped covering them — either move them back '
+            f'beside the registries or widen the test to the package.')
+
+    def test_a_callers_own_function_is_not_recognised(self):
+        """The other direction: whatever the caller passes stays theirs,
+        including one they registered by name, which is a documented route
+        (``register_noise_model('wind', 'mine', fn)``) and used to fail
+        this."""
+        def mine(f, **k):
+            return np.zeros_like(f)
+        assert not N._is_builtin_submodel(mine)
+        N.register_noise_model('wind', 'mine', mine)
+        try:
+            assert not N._is_builtin_submodel(N.WIND_MODELS['mine'])
+        finally:
+            N._SUBMODELS['wind'].pop('mine')
+
+    def test_a_registered_custom_model_draws_no_false_warning(self):
+        """End to end, on the shape that produced the false claim: a
+        ``(f, **k)`` submodel that reads the knob through its kwargs."""
+
+        def depth_aware(f, **k):
+            return np.full_like(
+                f, 60.0 if k['water_depth'] == 'shallow' else 55.0)
+
+        N.register_noise_model('wind', 'depth_aware', depth_aware)
+        try:
+            grid = np.array([1000.0])
+            with recorded_warnings() as caught:
+                shallow = N.WenzNoise(grid, wind_speed_kn=15.0,
+                                      water_depth='shallow',
+                                      wind_model='depth_aware',
+                                      shipping_model='coates').total[0]
+            deep = N.WenzNoise(grid, wind_speed_kn=15.0, water_depth='deep',
+                               wind_model='depth_aware',
+                               shipping_model='coates').total[0]
+        finally:
+            N._SUBMODELS['wind'].pop('depth_aware')
+        # The model demonstrably reads the knob...
+        assert abs(shallow - deep) > 1.0, (shallow, deep)
+        # ...so claiming it did not would be false.
+        assert not [c for c in caught if 'was not used' in str(c.message)]
+
+
+class TestTheKnotHasOneValueAndOneHome:
+    """One number, one declaration, and the SI definition as its source.
+
+    It had three homes and two values — `1.9438445` twice and
+    `1852.0/3600.0` once — which is the numeric case of the duplicate that
+    `test_no_vocabulary_is_declared_twice` catches for strings and does not
+    cover for constants. Nothing pinned any of them.
+    """
+
+    def test_it_is_the_si_definition(self):
+        from uacpy.core.units import KNOTS_PER_M_PER_S, knots_to_mps
+        # 1852 m in a nautical mile, 3600 s in an hour — not a rounded
+        # literal, so the one value in the package is the exact one.
+        assert KNOTS_PER_M_PER_S == 3600.0 / 1852.0
+        assert float(knots_to_mps(1.0)) == pytest.approx(0.5144444444, abs=1e-10)
+
+    def test_the_sonar_module_converts_with_it(self):
+        """`sonar.scattering` holds no copy of the factor: Chapman-Harris's
+        knots come from the one home's own function."""
+        from uacpy.core import units
+        from uacpy.sonar import scattering
+        assert scattering.mps_to_knots is units.mps_to_knots
+        assert not hasattr(scattering, '_KNOT_TO_MS')
+
+    def test_no_module_computes_with_a_copy_of_the_factor(self):
+        """The shape the duplicate took: a hand-rounded copy of the factor.
+
+        Parsed rather than grepped. The factor's digits legitimately appear
+        in prose — a comment recalling what the docs used to say, another
+        rescaling a different coefficient — and a text sweep flags those
+        while missing a literal written any other way. ``ast`` sees only
+        numbers the interpreter will use.
+        """
+        import ast
+        import pathlib
+        import uacpy
+        root = pathlib.Path(uacpy.__file__).parent
+        offenders, scanned = [], 0
+        for path in sorted(root.rglob('*.py')):
+            if 'third_party' in path.parts or 'tests' in path.parts:
+                continue
+            scanned += 1
+            tree = ast.parse(path.read_text(encoding='utf-8'))
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Constant)
+                        and isinstance(node.value, float)
+                        and abs(node.value - 1.9438444924406046) < 1e-4):
+                    offenders.append(
+                        f'{path.relative_to(root)}:{node.lineno}')
+        # Silence must mean "none found", never "nothing was parsed".
+        assert scanned > 50, scanned
+        assert not offenders, (
+            f'the knots factor computed from a copy at {offenders}; '
+            f'uacpy.core.units.KNOTS_PER_M_PER_S is its one home.')
+
+
+class TestTheForeignCarrierRefusalSaysWhatToDoInstead:
+    """The refusal's remedy has to be true for every carrier it can name,
+    including the public carriers with no ``.plot()`` (`NoiseComponents`,
+    `Snapshots`): "use that result's own .plot()" would be wrong for them.
+    """
+
+    def test_it_does_not_promise_a_plot_that_may_not_exist(self):
+        import matplotlib
+        matplotlib.use('Agg')
+        import matplotlib.pyplot as plt
+        from uacpy.acoustic_signal import snapshots
+        from uacpy.core.exceptions import ConfigurationError
+        from uacpy.plot import plot_spectrogram
+        record = np.random.default_rng(0).standard_normal((512, 4))
+        carrier = snapshots(record, 2000.0, 200.0, nperseg=256)
+        assert not hasattr(carrier, 'plot')
+        try:
+            with pytest.raises(ConfigurationError,
+                               match='plot_spectrogram needs 3') as caught:
+                plot_spectrogram(carrier)
+        finally:
+            plt.close('all')
+        message = str(caught.value)
+        # It names what it got and what the plotter wants...
+        assert 'Snapshots' in message and 'plot_spectrogram' in message
+        # ...and offers a remedy that exists for a carrier without .plot().
+        assert 'arrays' in message

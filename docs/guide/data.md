@@ -1,6 +1,6 @@
 # External data — building an Environment from the real ocean
 
-> `uacpy.data` · 96 public names · GPS coordinates (and a date) in, a
+> `uacpy.data` · 79 public names · GPS coordinates (and a date) in, a
 > ready-to-run [`Environment`](environment.md) out
 
 [Environment](environment.md) tells you how to *describe* the ocean. This page
@@ -41,7 +41,7 @@ def fetch_env():
         name='Celtic shelf break → Biscay abyssal plain',
         bathymetry_sources='local',      # cached GEBCO grid
         ssp_sources='local',             # cached WOA23 climatology
-        bottom_sources='local',          # cached EMODnet substrate
+        bottom_sources='local',          # cached seabed sources
         n_points=140, ssp_n_points='auto', bottom_n_points=10,
     )
 
@@ -54,9 +54,11 @@ env.plot()
 A 320 km transect off north-west France: 181 m of Celtic shelf, the continental
 slope from 50 to 125 km, then the Biscay abyssal plain at 4.8 km. The seafloor is GEBCO,
 the water column is the July WOA23 climatology sampled at each grid cell the
-track crosses, the three seabed bands are EMODnet Folk classes, and the grey
-footnote under the axes is the licence-required attribution for all three —
-drawn automatically, because the environment knows what it is made of.
+track crosses, the seabed is the `'local'` chain's answer at each waypoint —
+EMODnet's Folk classes on the shelf and the upper slope, the Diesing
+lithology map from 500 m down (§2) — and the grey footnote under the axes is
+the licence-required attribution for all four — drawn automatically, because
+the environment knows what it is made of.
 
 What comes back is an ordinary `Environment`. It has no special type, no
 deferred fetching and no hidden state; it drops straight into any model:
@@ -67,7 +69,7 @@ from uacpy.models import RAM, RunMode
 
 source = uacpy.Source(depths=100.0, frequencies=50.0)
 receiver = uacpy.Receiver(depths=np.linspace(1, env.depth, 150),
-                          ranges=np.linspace(100.0, env.max_range, 300))
+                          ranges=np.linspace(100.0, env.range_max, 300))
 tl = RAM().run(env, source, receiver, run_mode=RunMode.COHERENT_TL)
 tl.plot(env=env, source=source)
 ```
@@ -78,16 +80,19 @@ tl.plot(env=env, source=source)
 |---|---|---|
 | `bathymetry` | ✅ GEBCO | you must pass `bathymetry=` |
 | `ssp` | ✅ WOA23 | you must pass `ssp=` |
-| `bottom` | ❌ | uacpy's default half-space (1600 m/s, 1.5 g/cm³, 0.5 dB/λ) |
+| `bottom` | ❌ | uacpy's default half-space (1600 m/s, 1.5 g/cm³, 0.5 dB/λ; Jensen's 1984 downslope wedge, Etter §5.3.3.2) |
 | `surface` | ❌ | free (pressure-release) surface |
 | `altimetry` | ❌ | flat sea surface |
-| `absorption` | ❌ (`with_absorption=True`) | the model's default Thorp |
+| `absorption` | ❌ (`with_absorption=True`) | none: lossless water (pass `absorption=Thorp()` for a frequency-only law) |
+| `water_density` | with `with_absorption=True` (the T/S row at mid-depth of the column read at the point — the start on a transect — IES-80; a grain-size seabed takes its density ratio against it) | 1.027 g/cm³ |
 
 **Bathymetry and sound speed are mandatory axes**, so with neither a literal
 nor a `*_sources` list they are fetched from the default chains. The seabed,
 the surface and the sea state are **opt-in**: ask for them or you get uacpy's
-defaults, silently — which is the single most common surprise on this page. A
-fetched environment with no `bottom_sources=` has a *made-up* seabed.
+defaults — which is the single most common surprise on this page. A fetched
+environment with no `bottom_sources=` has a *made-up* seabed, and
+`fetch_environment` says so with a `FallbackWarning` whenever neither `bottom=` nor
+`bottom_sources=` is given.
 
 ### The full signature
 
@@ -108,30 +113,53 @@ fetched environment with no `bottom_sources=` has a *made-up* seabed.
 | `ssp=` | `ssp_sources=` | `'woa23'`, `'copernicus'`, `'argo'`, `'auto'`, `'local'` |
 | `bottom=` | `bottom_sources=` | `'emodnet'`, `'grainsize'`, `'diesing'`, `'mars'`, `'graw'`, `'crust1'`, `'pelagic'`, `'auto'`, `'local'` |
 | `surface=` | `surface_sources=` | `'seaice'`, `'auto'`, `'local'` |
-| `altimetry=` | `altimetry_sources=` | `'waves'`, `'wind'`, `'local'`, `'auto'` |
+| `altimetry=` | `altimetry_sources=` | `'waverys'`, `'ww3'`, `'nbs'`, `'local'`, `'auto'` (or a sequence) |
 
 **Range dependence and sampling**
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `n_points` | `50` | bathymetry samples along the transect; `'auto'` targets GEBCO native resolution |
-| `max_points` | `1000` | ceiling on points probed per axis — the fetch budget |
+| `n_points` | `None` | bathymetry samples along the transect: an int is used as given, `None` is 50 (uacpy guidance); `'auto'` targets GEBCO native resolution |
+| `max_points` | `None` | the sampling budget per axis: the points an `'auto'` count probes, and the ceiling of an unset count; `None` = 1000 for `'auto'` (uacpy guidance). An explicit count above an explicit `max_points` is refused, naming both |
 | `range_dependent_ssp` / `_bottom` / `_surface` | `None` | `None` = range-dependent on a transect, range-independent at a point |
-| `ssp_n_points` | `'auto'` | one column per distinct WOA23 cell crossed |
-| `bottom_n_points` | `6` | seabed samples; `'auto'` probes every waypoint |
-| `surface_n_points` | `'auto'` | ice/open-water zones collapsed to one boundary each |
-| `sea_surface_n_points`, `sea_surface_seed` | `None`, `None` | fetched sea-surface realisation; `n_points=None` sizes the grid from the sea state (8 samples per Pierson-Moskowitz peak wavelength, floored at 500), so a long transect resolves its waves instead of aliasing them flat |
+| `ssp_n_points` | `None` | `'auto'`: one column per distinct grid cell crossed (WOA23 1°, Copernicus 1/12°) |
+| `bottom_n_points` | `None` | seabed samples, `None` = 6 (uacpy guidance); `'auto'` probes every waypoint |
+| `surface_n_points` | `None` | `'auto'`: ice/open-water zones collapsed to one boundary each |
+| `altimetry_n_points`, `altimetry_rng` | `None`, `None` | fetched sea-surface realisation; `n_points=None` sizes the grid from the sea state (8 samples per Pierson-Moskowitz peak wavelength, floored at 500), so a long transect resolves its waves instead of aliasing them flat |
 
 **Tolerances and numerics**
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `with_absorption` | `False` | build `FrancoisGarrison` from the site's T/S column (and GLODAP pH) |
-| `max_distance_km` | `None` | distance guard for the **nearest-sample** sources (`argo`, `grainsize`, `mars`); ignored by grids and polygons |
-| `max_days` | `None` | staleness guard for the **time-specific** SSP sources (`argo`, `copernicus`); ignored by climatologies |
-| `formula` | `'unesco'` | sound-speed equation; `'delgrosso'` also available |
-| `resolution` | `'1.00'` | WOA23 grid spacing in degrees (`'0.25'` for the fine grid) |
+| `bottom_model` | `None` | `'hamilton'`: grain-size → geoacoustics relations behind every seabed that arrives as a ϕ (all sources but `crust1`, and a ϕ literal): `'apl-uw'` for 10–100 kHz work, see [§5](#the-grain-size-conversion) |
+| `bottom_hamilton_fit` | `None` | which Hamilton & Bachman fit `'hamilton'` evaluates (the per-layer fetchers' `hamilton_fit=`): `'continental-terrace'` when `None`, `'abyssal-hill'` or `'abyssal-plain'`; a deep-ocean site wants an abyssal fit, which nothing infers; refused beside `bottom_model='apl-uw'` |
+| `surface_threshold` | `None` | lowest sea-ice concentration (fraction 0–1) a fetched surface takes as ice cover; `None` = 0.15, NSIDC's ice edge, uacpy guidance as the acoustic switch (see [ice](#ice--a-different-top-boundary)) |
+| `with_absorption` | `False` | build a `FrancoisGarrison` profile from the site's T/S column (and its pH column: Copernicus BGC on that SSP branch, else GLODAP) |
+| `max_distance_km` | `None` | refuse data whose point (cast, sample, or cell centre) stands farther than this from the site, on every fetched axis; see [the offset rule](#the-offset-rule) |
+| `max_days` | `None` | staleness guard for every **time-specific** read: the SSP sources (`argo`, `copernicus`), the absorption's T/S and Copernicus BGC pH on those branches, the WAVERYS sea state; ignored by climatologies, WaveWatch III and live NBS wind |
+| `formula` | `'teos10'` | sound-speed equation; `'unesco'` (Chen–Millero 1977, ≈ 0.6 m/s high in deep water), `'delgrosso'` (open-ocean salinity only) and `'mackenzie'` (Mackenzie 1981's nine-term equation, also `formula='mackenzie'` on `SoundSpeedProfile.from_temperature_salinity`) also available, see [utilities](utilities.md) |
+| `resolution` | `None` | `'1.00'`: WOA23 grid spacing in degrees (`'0.25'` for the fine grid, read live: `--data woa23` installs the 1° grids only) |
 | `timeout`, `verbose` | `120.0`, `False` | forwarded to the fetchers |
+
+The named choices `bottom_model`, `bottom_hamilton_fit`, `formula` and every
+`*_sources` id match in any case (`'Hamilton'`, `'TEOS10'`, `'WOA23'`), as do
+the ids and presets the per-layer fetchers take as `source=`; unit
+strings stay exact, since there case carries meaning (`dB`).
+
+A setting you give that the run does not use is never dropped in silence: a
+`FallbackWarning` names it and why ("`n_points=30` was not used: no transect_to
+is given …"; `bottom_model` with no grain size converted, `resolution` with no
+WOA23 grid read, `max_days` with no time-specific source read). The per-layer
+fetchers do the same: `fetch_ssp` for `max_days` when WOA23 answers and for
+`month`, `resolution`, `decade` and `base_url` when Argo or Copernicus answers;
+every cache-first fetcher (`fetch_bathy*`, `fetch_ssp*`, `fetch_ts_profile`,
+`fetch_emodnet_substrate`) for the live service's `base_url` (and
+`fetch_bathy`'s OpenTopoData `dataset`, the substrate's WFS `layer`) when the
+installed data answer, so no live service was contacted; `fetch_bottom` for
+`model`, `hamilton_fit`, `water_sound_speed` and `water_density` when CRUST1.0
+answers and for `depth` when a source other than `'pelagic'` answers (a given
+depth still stands in for the wet-point check). A setting left at `None` says
+nothing.
 
 ---
 
@@ -142,8 +170,13 @@ identical.
 
 **A literal and a source are not alternatives — they are a value and a
 fallback.** Give both, and the source is fetched first; the literal is used
-only if the fetch yields nothing (no coverage, service down, cache missing).
-Give one, and it is the only thing tried.
+only if the fetch yields nothing (no coverage, service down, cache missing),
+and a `FallbackWarning` then says so and why. A source asked for without an
+argument it needs (`ssp_sources='copernicus'` or `surface_sources='seaice'`
+without `date=`, `altimetry_sources` without `transect_to=`) is refused with a
+`ConfigurationError` whether or not a literal is given: the literal stands in
+for missing data, not for a missing argument. Give one, and it is the only
+thing tried.
 
 ```python
 uacpy.data.fetch_environment(pt, bottom='sand')                  # literal only
@@ -158,25 +191,63 @@ you:
 
 | Preset | Bathymetry | SSP | Bottom |
 |---|---|---|---|
-| `'auto'` | `emodnet_dtm` → `gmrt` → `gebco` | `argo` → `copernicus` → `woa23` | `emodnet` → `diesing` → `mars` → `pelagic` |
+| `'auto'` | `emodnet_dtm` → `gmrt` → `gebco` | `argo` → `copernicus` → `woa23` | `emodnet` → `grainsize` → `diesing` → `mars` → `pelagic` |
 | `'local'` | `gebco` (cached) | `woa23` (cached) | `emodnet` → `grainsize` → `diesing` → `pelagic` (cached) |
 
 `'auto'` means *best available*: the finest regional product first, falling
 back to the global one. For sound speed it means real float → model →
 climatology, so `ssp_sources='auto'` without a `date=` or a Copernicus login
-falls through to WOA23 by itself.
+falls through to WOA23 by itself. For the bottom it means measured before
+modelled: EMODnet's mapped polygons, then the nearest NCEI grain-size sample,
+then the Diesing lithology map, then MARS, and only then the pelagic model.
+
+**Beyond the shelf the bottom presets start from the deep-sea map.** The order
+in the table is the one on the continental shelf. EMODnet's Folk classes are
+shelf sediments: its "Mud to muddy Sand" class is 96 % of what it maps below
+1000 m, and converts to a silt (ϕ = 5, speed ratio 1.06, 0.74 dB/λ) where the
+deep-sea sources give clay and ooze (ratio 0.99–1.01, 0.08–0.11 dB/λ). So where
+the water depth at the point is known and exceeds 200 m — the depth the shelf
+is taken to end at (Jensen et al., *Computational Ocean Acoustics*, §1.4.3) —
+`'auto'` is `diesing` → `grainsize` → `mars` → `emodnet` → `pelagic`, and
+`'local'` the same without `mars`. The Diesing map leads because it is read in
+the cell holding the point, where the nearest grain-size sample can stand up
+to 250 km away on the shelf; a sample answers where the map has no value,
+which is most of the upper slope (the map starts at 500 m), and EMODnet where
+neither has. `env.data_sources` names the source that did. `fetch_environment` knows the
+depth from its bathymetry, at each waypoint of a transect; `fetch_bottom` and
+`fetch_bottom_transect` know it only when given `depth=`, and keep the shelf
+order without it. A source you name, alone or in a sequence, is tried as you
+wrote it: `bottom_sources='emodnet'` is EMODnet at any depth.
 
 **Fetching is cache-first.** Within each source, an installed local dataset is
 sampled before any network call. `'local'` keeps *only* the cached backends —
 no network at all — so a source with no cached twin contributes nothing to the
 chain and is skipped. That is what makes every figure on this page reproducible
-offline.
+offline. One exception: the cached NBS wind is a monthly climatology, a mean
+state, not the day's, so for a dated request it is not the cache-first twin
+of the live NBS wind — `fetch_wind` and `fetch_wind_transect` read NBS live
+by default, the climatology with `source='local'`, and live then the
+climatology with `source='auto'` (at each waypoint on the transect), whose `ProvenanceWarning` states the time offset (the month's
+mean over the climatology's period instead of the date); `fetch_sea_surface`
+tries it last.
 
 **A failing source is not an error until the chain runs out.** Each source
 raises `DataFetchError` (no coverage, on land, service down) or
 `ConfigurationError` (cache not installed), the next is tried, and only if
 every attempt fails does the most substantive error surface — a coverage
 failure in preference to a missing-cache one.
+
+**A source that could not be asked is named.** "No data at this point" is an
+answer, and a chain passes over it quietly. A source whose installed copy is
+missing or unreadable, or whose live service was not reached or answered
+"unavailable" (HTTP 429 / 5xx) through every retry, has said nothing about
+the data: when a later source answers in its place, the fetch gives one
+note naming each such source and why — `source 'gmrt' (service not reached)
+was skipped, so 'gebco' answered` — as an item of its `ProvenanceWarning` (§8).
+An installed copy that is missing while the same source's live service answers
+gives none, since the data are the same. So with nothing installed and no
+network, `bottom_sources='auto'` still ends on the pelagic rule, and says
+which sources it could not ask on the way.
 
 ---
 
@@ -185,7 +256,7 @@ failure in preference to a missing-cache one.
 ```python
 depth  = uacpy.data.fetch_bathy((45.6, -6.2))               # float, m
 track  = uacpy.data.fetch_bathy_transect(A, B, n_points=140)  # (N, 2) [range, depth]
-grid   = uacpy.data.fetch_bathy_grid(lat_range, lon_range, n_lat=420, n_lon=420)
+grid   = uacpy.data.fetch_bathy_grid(lat_range, lon_range, n_lat=420, n_lon=420)  # BathyGrid
 length = uacpy.data.transect_length(A, B)                   # m
 ```
 
@@ -195,17 +266,22 @@ length = uacpy.data.transect_length(A, B)                   # m
 | `gmrt` | global | ~100 m where multibeam-surveyed, GEBCO/SRTM15+ elsewhere | CC-BY 4.0 | ❌ live |
 | `emodnet_dtm` | European seas + Caribbean | 1/16′ ≈ 115 m | CC-BY 4.0 | ❌ live |
 
+The per-layer fetchers take these same ids as `source=` (default `'gebco'`),
+plus `'local'` for the installed GEBCO grid only. `'gebco'` is cache-first, as
+`fetch_environment` is: the installed GEBCO 2025 grid when present, OpenTopoData's
+GEBCO_2020 online otherwise.
+
 Bathymetry is static, so these fetchers take coordinates only — `date=` enters
 the data layer at the sound-speed stage.
 
 ```python
-lats, lons, depth = uacpy.data.fetch_bathy_grid(
+grid = uacpy.data.fetch_bathy_grid(
     REGION_LAT, REGION_LON, n_lat=420, n_lon=420, source='local')
 
 uacpy.plot.plot_bathymetry_map(
-    lats, lons, depth, transect=(A, B), source=A,
+    grid.lats, grid.lons, grid.depths, transect=(A, B), source_point=A,
     contours=[200.0, 1000.0, 2000.0, 3000.0, 4000.0],
-    data_source=[uacpy.data.SOURCES['gebco']],
+    show_data_credit=[uacpy.data.SOURCES['gebco']],
     title='GEBCO 2025 — Celtic shelf break to the Biscay abyssal plain')
 ```
 
@@ -218,14 +294,17 @@ water column.
 
 Three notes that bite:
 
-- **`emodnet_dtm` is referenced to Lowest Astronomical Tide**, not mean sea
-  level, so it reads a few tenths of a metre to a couple of metres deeper than
-  GEBCO/GMRT in shallow water. Negligible offshore, not negligible on a beach.
+- **`emodnet_dtm` is referenced to Lowest Astronomical Tide** where the tide is
+  significant, not mean sea level (EMODnet Bathymetry DTM product metadata).
+  LAT, the lowest predicted tide, lies below MSL, so it reads *shallower* than
+  an MSL-referenced depth by the local MSL − LAT offset, which the local tide
+  sets: it matters in shallow water on tidal coasts, not offshore.
 - **The live GEBCO path is rate-limited.** OpenTopoData's public host allows
   ≤100 points per request, ≤1 request/s and ≤1000 requests/day, so a 50×50 grid
   is 25 requests. `source='local'` has no cap at all.
-- **`n_points='auto'`** targets GEBCO's native spacing and warns when
-  `max_points` truncates it, telling you the spacing you actually got.
+- **`n_points='auto'`** targets GEBCO's native spacing and warns when its
+  `max_points` budget truncates it, telling you the spacing you actually got.
+  An explicit `n_points` is sampled as given.
 
 ---
 
@@ -234,22 +313,85 @@ Three notes that bite:
 ```python
 ssp   = uacpy.data.fetch_ssp((45.6, -6.2), date='2026-07-15')
 ssp2d = uacpy.data.fetch_ssp_transect(A, B, date='2026-07-15')
-z, T, S = uacpy.data.fetch_ts_profile((45.6, -6.2), date='2026-07-15')
+ts    = uacpy.data.fetch_ts_profile((45.6, -6.2), date='2026-07-15')   # TSProfile
 ```
+
+`source='woa23'` (the default) is cache-first — the installed WOA23 grids,
+else the NCEI THREDDS server — and `source='local'` reads the installed grids
+only.
 
 | Source | Coverage | Resolution | Time | Licence | Offline |
 |---|---|---|---|---|---|
-| `woa23` | global | 1° (or 0.25°), 102 standard levels to 5500 m | monthly **climatology** | public domain (NOAA) | ✅ `--data woa23` |
+| `woa23` | global | 1° (or 0.25°), 102 standard levels to 5500 m | monthly **climatology** | public domain (NOAA) | ✅ `--data woa23` (1°; 0.25° live only) |
 | `copernicus` | global | operational model grid | date-specific (reanalysis / forecast) | Copernicus Marine Licence (commercial OK) | ❌ live, free login |
 | `argo` | ice-free ocean, float-dependent | one real cast | the nearest profile in space and time | free and unrestricted | ❌ live |
 | `glodap` | global | 1°, 33 levels | climatology | CC-BY 4.0 | ✅ `--data glodap` |
 | `copernicus_bgc` | global | model grid | date-specific | Copernicus Marine Licence | ❌ live |
 
-The first three feed `ssp`; the last two supply the **pH** that Francois–Garrison
-absorption needs and WOA23 does not carry. T and S come from WOA23 (or whichever
-SSP source resolved), and sound speed is computed with the UNESCO (Chen–Millero)
-or Del Grosso equation from [`uacpy.core.acoustics`](utilities.md) — the fetchers
-return physics, not a stored `c` field.
+A fetched profile stops where its source stops, which is rarely the seafloor:
+WOA23's deepest standard level is 5500 m, and a shelf cast can end hundreds of
+metres above the bottom. Three public helpers close that gap, and they are
+what `fetch_environment` uses itself (the third on a fetched Argo cast), so
+driving them by hand gives the same column, a WOA23 column that ends well
+above the seafloor apart (below the table):
+
+| Call | What it does |
+|---|---|
+| `extend_ssp_below_data(ssp, depth_max)` | Extend one profile down to `depth_max` along its own deep gradient, rather than holding the last value flat |
+| `extend_column_to_seafloor(...)` | The transect form: one column extended to the seafloor under a given range |
+| `deepen_with_climatology(ssp, point, *, date, month, source, max_distance_km)` | A cast of your own continued below its last level by the WOA23 column at that point and month, blended over its deepest 500 m (§7) |
+
+A WOA23 column gets one step before them, which they do not make. A column
+ends at its own cell's seafloor, and on a continental slope a 1° shelf cell
+can stand over two kilometres of water: at (47.1, −6.2) the July column ends
+at 175 m and the seafloor is at 2084 m, where the pressure-term extension of
+the 175 m water runs 31 m/s fast and removes the deep sound channel. So a
+column that ends more than 50 m above the seafloor (`fetch_environment`, or
+`fetch_ssp_transect` given `seafloor=`) first takes the levels below it from
+nearby cells, within two cells of the point's own, that hold deeper ones,
+blended in over the column's deepest 500 m as a cast is, and is extended along
+the pressure term only below the deepest level any of them has. Each cell used
+is cited in `ssp.data_sources` and named in the `ProvenanceWarning` with its
+distance and the depth it takes over at; a cell farther than `max_distance_km`
+is not read. `fetch_ssp`, which knows no seafloor, returns the cell's own
+column.
+
+The nearest deeper cell is not always the same water: a sill keeps the deep
+water of two basins apart, and a front does the same near the surface. At
+(5.5, 121.0), on the Celebes side of the Sulu ridge, a Sulu Sea cell and a
+Celebes Sea one stand equally far and differ by 19 m/s at the 849 m seafloor.
+So a cell is judged by how well its water agrees with the column's deepest
+100 m — the sound-speed effect of the temperature difference plus that of the
+salinity difference, on the annual mean. The cells are read nearest first, the
+adjacent ones before those two cells away, and the first that agrees within
+2 m/s is taken; the outer ring is read only when no adjacent cell agrees, and
+when none agrees anywhere the one that differs least is taken. A cell whose
+column cannot be read is passed over and named in the `ProvenanceWarning`;
+when no adjacent cell can be read because the service is down, the fetch
+fails with that error rather than extend the column.
+When a second cell continues the first, its blend starts no higher than the
+first join.
+
+On a transect each column is continued to the deepest seafloor between its
+neighbouring columns, not to the one under its own waypoint: the profile over
+a slope is interpolated from the shelf column and the deep one, and a shelf
+column held at its last value would put 10–20 m/s into it. A Copernicus
+column is the exception: it is extended along the pressure term to its own
+waypoint's seafloor only, and held below that.
+
+A model needs sound speed *at* the seabed — an SSP that stops short leaves the
+bottom boundary interpolating over a gap it cannot see.
+
+Of the sources in the table above, `woa23`, `copernicus` and `argo` feed `ssp`;
+`glodap` and `copernicus_bgc` supply the **pH** that Francois–Garrison
+absorption needs and WOA23 does not carry, on the total scale: a value from
+`fetch_ph` / `fetch_ph_operational` goes to
+`FrancoisGarrison(..., pH=value, ph_scale='total')`, since the law reads pH on
+the NBS scale by default. T and S come from WOA23 (or whichever
+SSP source resolved), and sound speed is computed from them with TEOS-10 by
+default (`formula='unesco'`, `'delgrosso'` or `'mackenzie'` choose another
+equation) from [`uacpy.acoustics`](utilities.md) — the fetchers return
+physics, not a stored `c` field.
 
 ```python
 months = [(2, 'February'), (5, 'May'), (8, 'August'), (11, 'November')]
@@ -278,26 +420,50 @@ truncated at the first level with no data, which is the seafloor.
 reproducible, global and free, and it is wrong about any particular day.
 `ssp_sources='copernicus'` gives the actual date; `'argo'` gives an actual
 measurement. Both need the network, and `'argo'` needs a float to have been
-nearby — `max_distance_km` (default 250 km) and `max_days` (default 15) decide
-how nearby, and raise so the chain falls through when nothing qualifies.
+nearby — a 250 km search radius (narrowed by `max_distance_km`) and
+`max_days` (default 15) decide how nearby, and raise so the chain falls
+through when nothing qualifies. A cast farther than 50 km still answers, with
+a `ProvenanceWarning` naming the distance.
 
 Absorption rides along:
 
 ```python
 env = uacpy.data.fetch_environment((45.6, -6.2), date='2026-07-15',
                                    with_absorption=True)
-env.absorption      # FrancoisGarrison built from the T/S row nearest the
-                    # column mid-depth — z_bar_m ≈ 2400 m for this ~4800 m
-                    # column, with its cold deep temperature, not the surface
+env.absorption      # a FrancoisGarrison profile over the fetched column's
+                    # depths: each depth evaluated with its own water
 ```
 
-One extra T/S request builds a site-specific `FrancoisGarrison` instead of the
-model-default Thorp, with pH from the cached GLODAP grid when installed and 8.1
-otherwise. The one row picked sets the temperature for the *whole* column (the
-models vary only depth), so the default reference is the T/S sample nearest the
-column mid-depth, and pH is read at that same depth — pairing a surface pH
-with a mid-column temperature would inflate the boric-acid relaxation term. The absorption is drawn from the same WOA23 cell and grid resolution
-as the SSP, so the two are consistent. See
+One extra T/S request builds a site-specific `FrancoisGarrison` *profile*
+instead of lossless water: every engine evaluates the formula at each depth
+with the temperature and salinity there
+(`FrancoisGarrison.from_temperature_salinity`; its `collapse_to_depth=` keeps
+the one row nearest that depth instead, whose water then stands for the whole
+column). pH is a column as `(depth, pH)` pairs on its own levels: on the
+Copernicus SSP branch the Copernicus BGC column is tried first; then the
+cached GLODAP column when installed (at a coastal point whose own GLODAP cell
+holds no column, the column of the cell the T/S came from, so the two share
+one location, the offset announced); and 8.0 (the package's reference sea
+water, announced in the call's notice with the reason) otherwise (a fetched pH is declared `ph_scale='total'` and converted to the
+NBS scale the formula was fitted on; see [environment](environment.md)). The
+mid-depth T/S row sets `env.water_density` (IES-80 at that T and S; uacpy guidance), the one
+density every deck's water column carries — see
+[Conventions](environment.md#8-conventions-and-gotchas). At a point the
+absorption is drawn from the same WOA23 cell and grid resolution as the SSP,
+so the two are consistent. An Argo SSP is the exception: the SSP is the cast
+continued below its deepest level by the WOA23 column (§7), but the absorption
+takes the cast's own T/S, so below the cast (about 2000 m) the law holds the
+cast's deepest row, and the water density is the cast's mid-depth row. On a
+transect the column is read at the start
+point, and when the track's deepest seafloor sample lies below that column's
+deepest level, the column read at that sample (one more request) continues it
+below — T/S rows, and the pH levels of the start's pH column's own dataset
+(Copernicus BGC or GLODAP) — so the deep water is not given the start's deepest row (the law holds a
+column's end rows past its depths). The added column is cited in
+`env.data_sources`; the water density stays the start column's; a column that
+cannot be read is named in the call's notice. The T/S and pH records are the
+law's own, `env.absorption.data_sources`, so `env.absorption.table(f)` carries
+them and its plot credits them. See
 [environment §6](environment.md#6-absorption--volume-attenuation) for what the
 absorption models do once attached.
 
@@ -314,41 +480,40 @@ through.
 
 | Source | Coverage | Resolution | Licence | Offline |
 |---|---|---|---|---|
-| `emodnet` | European seas | Folk 5-class polygons, 1:1M | CC-BY 4.0 | ✅ `--data emodnet` (~200 MB) |
-| `grainsize` | global but **sparse** | point samples (NCEI G00127 + DECK41) | public domain | ✅ `--data sediment` (~3 MB) |
+| `emodnet` | European seas + Caribbean | Folk 5-class polygons, 1:1M | CC-BY 4.0 | ✅ `--data emodnet` (~200 MB) |
+| `grainsize` | global but **sparse** | point samples (NCEI G00127 + a hand-placed DECK41 file) | public domain | ✅ `--data sediment` (~3 MB; DECK41 is never downloaded) |
 | `diesing` | deep sea only (> 500 m) | 10 km raster, 5 lithologies | CC-BY 4.0 | ✅ `--data diesing` (~40 MB) |
 | `mars` | Australian margin | ~100k point samples | CC-BY 4.0 | ❌ live WFS |
 | `graw` | global | 5′ predicted bulk density | CC-BY 4.0 | ✅ `--data graw` (~37 MB) |
 | `pelagic` | global | modelled from depth + latitude | public domain | ✅ no download |
 
 Each returns a **half-space** `BoundaryProperties`, so any model can consume it.
+For EMODnet there is also `fetch_emodnet_substrate((lat, lon))`, which
+answers with the substrate **record** at a point — the Folk class of the
+polygon holding it, with its provenance — rather than a converted half-space,
+for when you want to see what the map says before it becomes geoacoustics.
+It is cache-first like every fetcher: the installed polygons, then the live
+WFS when they are absent (`source='local'` stays offline). A record from the
+WFS adds the layer's text fields in `details`; one from the installed
+polygons leaves `details` empty, the index storing the Folk code only.
 
 ```python
-from uacpy.data import (
-    diesing_local, emodnet_local, graw_local, pelagic, sediment_db,
-)
-
 sources = [
-    ('emodnet', emodnet_local.fetch_bottom_local_transect(A, B, n_points=14)),
-    ('grainsize', sediment_db.fetch_bottom_local_transect(A, B, n_points=14)),
-    ('diesing', diesing_local.fetch_bottom_diesing_transect(A, B, n_points=14)),
-    ('graw', graw_local.fetch_bottom_graw_transect(A, B, n_points=14)),
-    ('pelagic', pelagic.fetch_bottom_pelagic_transect(
-        A, B, n_points=14, cache_only=True)),
+    (name, uacpy.data.fetch_bottom_transect(A, B, source=name, n_points=14))
+    for name in ('emodnet', 'grainsize', 'diesing', 'graw', 'pelagic')
 ]
 ```
 
-`emodnet_local` and `sediment_db` deliberately export the same
-`fetch_bottom_local` / `fetch_bottom_local_transect` names: that shared name is
-the per-module provider protocol `fetch_environment` resolves each
-`bottom_sources` keyword against. The package-level
-`uacpy.data.fetch_bottom_local` is `sediment_db`'s grain-size provider; the
-EMODnet one is reached through its module, as above.
+`fetch_bottom_transect` (and `fetch_bottom` at a point) takes the source by
+id, cache-first: `'emodnet'` reads the installed EMODnet substrate polygons,
+else the live WFS, and `'grainsize'` the nearest NCEI grain-size / DECK41
+sample — two datasets, told apart by their `source=` id. A chain such as
+`source='local'` is resolved at every waypoint, as `fetch_environment` does.
 
 ![Five seabed sources along one transect](figures/data_seabed_sources.png)
 
-Five sources, one track, and they disagree by **nearly 300 m/s** in
-compressional speed and 0.55 g/cm³ in density at every point along it — a
+Five sources, one track, and they disagree by **321-347 m/s** in
+compressional speed and 0.69-0.75 g/cm³ in density at every point along it — a
 spread that swamps most of the modelling decisions you will agonise over. Read
 the shapes, not just the values:
 
@@ -356,9 +521,11 @@ the shapes, not just the values:
   is the only mapped *polygon* product in European seas: it flips between two
   Folk classes as the track crosses substrate boundaries.
 - **`grainsize`** is flat because the whole 320 km resolves to a *single* NCEI
-  sample, ϕ = 1.4, which sits 249 km from the middle of the track and 261 km and
-  336 km from its two ends — so both ends fall outside the 250 km
-  `max_distance_km` guard entirely and are filled from the middle. Sparse point
+  sample, ϕ = 1.07: the track passes 245 km from it at its closest, 90 km from
+  the start, and it sits 261 km and 336 km from the two ends and 255 km from the
+  track's midpoint. Only the waypoints from about 50 km to 120 km along the track
+  lie inside the database's 250 km search radius, and the rest are filled from
+  them. Sparse point
   data does not become a map by being interpolated, and uacpy does not pretend
   otherwise: it returns the nearest sample and refuses one that is too far.
 - **`diesing`** covers deep sea only (> 500 m), so its shelf-end values are the
@@ -368,12 +535,20 @@ the shapes, not just the values:
   section can mean uniform seabed or no coverage, and only the source's
   documented footprint tells you which.
 - **`graw`** is the one continuous field, so it is the only curve that varies
-  smoothly. It is a machine-learning prediction of bulk *density*, with speed and
-  attenuation back-derived by inverting the same Hamilton table the other sources
-  use forwards.
-- **`pelagic`** is a first-principles rule (carbonate compensation depth and
-  latitude), so it steps exactly once, where the track crosses the CCD. It never
-  fails, which is why it is the last rung of every chain.
+  smoothly. It is a machine-learning prediction of bulk *density* trained on
+  drill-core measurements, with speed and attenuation back-derived from the grain
+  size that density gives — APL-UW TR 9407 §IV.A.5's route for a bulk value:
+  the inverted Hamilton-Bachman regression (its Eq. 12), then every other
+  input from the grain size. Under `bottom_model='apl-uw'` that includes the
+  density, APL-UW's surficial value at that grain size; under `'hamilton'` the
+  measured density travels as it is. Below 1.448 g/cm³ the grain size is held
+  at 9 ϕ, so the speed there does not follow the measured density.
+- **`pelagic`** is an empirical rule (carbonate compensation depth and
+  latitude, after Berger 1974 and Diesing 2020; its thresholds — CCD 4500 m,
+  the 50° siliceous belts, the 200 m shelf break — are uacpy guidance), so it
+  steps exactly once, where
+  the track crosses the CCD. Given a water depth it never fails, which is why it
+  is the last rung of every chain.
 
 None of these is *the* answer. Pick by coverage, and if the seabed matters to
 your result, run two of them and look at the spread.
@@ -381,28 +556,61 @@ your result, run two of them and look at the spread.
 ### The grain-size conversion
 
 Most of those sources report a **mean grain size** on the Wentworth ϕ scale, not
-geoacoustics. `grain_size_to_geoacoustics` is the conversion, and it is public
-so you can drive it yourself:
+geoacoustics. For the NCEI samples (`grainsize`) it is the mean the relations
+below were fitted on: `./install.sh --data sediment` takes each sample's
+Folk & Ward graphic mean (ϕ16 + ϕ50 + ϕ84)/3 off the cumulative curve of its
+surficial interval, or (ϕ25 + ϕ50 + ϕ75)/3 when ϕ84 lies in the open-ended
+fine class, as Hamilton & Bachman did "when the 84th percentile would have
+involved undue extrapolation" (1982, §I.A). `uacpy.data.grain_size_to_geoacoustics` is the
+conversion — `uacpy.BoundaryProperties.from_grain_size` wraps it into a
+half-space `BoundaryProperties` — and
+you can call it yourself, on one ϕ or on an array of them (a grain-size map,
+the samples of a survey), which returns arrays of the same shape and reports
+every substituted value in one warning. Its inverse,
+`uacpy.data.grain_size_from_density`, recovers
+ϕ from a measured bulk density — which is how a density-only source (`graw`)
+enters a model that wants a grain size:
 
 ```python
 phi = np.linspace(-0.5, 9.0, 381)
 water_c, water_rho = 1490.0, 1.03           # near-seabed seawater
 
 for model in ('hamilton', 'apl-uw'):
-    rows = [uacpy.data.grain_size_to_geoacoustics(
-        p, model=model, water_sound_speed=water_c, water_density=water_rho)
-        for p in phi]
+    geo = uacpy.data.grain_size_to_geoacoustics(
+        phi, model=model, water_sound_speed=water_c, water_density=water_rho)
 ```
 
 ![Grain size to geoacoustics](figures/data_grain_size.png)
 
-Two published models: `'hamilton'` (Hamilton & Bachman 1982 table plus the
-Hamilton 1980 `k_p` attenuation) is the **low-frequency** answer and the
-default; `'apl-uw'` (APL-UW TR 9407 §IV.A.4) is the **high-frequency** one. They
-agree on the shape — coarse sediment is fast, dense and lossy; fine mud is slow,
-light and quiet — and disagree at the coarse end: ~160 m/s at the ϕ = −0.5 edge
-of the plot, and 203 m/s for gravel-grade ϕ ≤ −1, where both tables have run out
-and each returns its clamped end value.
+Two published models, and they are **not independent**: `'hamilton'` (the
+Hamilton & Bachman 1982 continental-terrace **regressions** plus the Hamilton
+1972 `k_p` attenuation) is the default; `'apl-uw'` is APL-UW TR 9407 §IV.A.4. They return
+the *same* attenuation — TR 9407 p. IV-9 reproduces Hamilton's α₂/f
+parameterisation from that same 1972 paper — and the same density and sound
+speed ratios below 1 ϕ, where TR 9407's coarse branch is the Hamilton & Bachman
+regression divided by 1528 m/s and 1.026 g/cm³ ("The density and sound speed
+ratios agree with those of Hamilton and Bachman for −1 ≤ M_z < 1", p. IV-8).
+
+What separates them, on 1–9 ϕ only, is **the depth of sediment each describes**:
+TR 9407 fits "the upper few centimeters" with surficial values it derived by
+model fitting, Hamilton & Bachman measured the upper 30 cm. Frequency is a proxy
+for that depth, not a property of the relations: neither source states a rule
+for choosing, Hamilton's velocities were measured at ~200 kHz, and the
+10–100 kHz band TR 9407 declares belongs to the scattering models its ratios
+feed. **A third source states the rule.** Ainslie, *Principles of Sonar
+Performance Modelling* §4.4.1, tabulates both sets with a band and a depth on
+each: Table 4.17 is "Default HF geo-acoustic parameters (10–100 kHz).
+Near-surface sediment properties" — APL-UW's, "the top few centimeters" —
+and Table 4.18 is "Default MF geo-acoustic parameters (1–10 kHz). Bulk
+sediment properties" — Hamilton's and Bachman's, "the uppermost few meters".
+uacpy's tables reproduce his row for row: 0.004 % on speed and 0.04 % on
+density against Table 4.17, and against Table 4.18 exactly below 0.81 ϕ then
+within 0.15 % on speed and Bachman's own 7.5 % standard error on density.
+That rule is why `'hamilton'` is the default: a propagation run at kilohertz
+penetrates metres of sediment, so the bulk values are the ones it should see.
+Pass `'apl-uw'` above 10 kHz — which is also what makes a uacpy seabed
+identical to the Acoustics Toolbox's own `'G'` bottom. Coarse of 1 ϕ the two are one relation evaluated twice, agreeing to 0.03 m/s —
+the rounding of TR 9407's printed coefficients.
 
 Three things worth reading off the plot:
 
@@ -412,19 +620,78 @@ Three things worth reading off the plot:
   `fetch_environment` builds a bottom it passes the sound speed from the
   reconciled SSP at that seafloor, so the seabed is scaled to the water actually
   above it.
-- **Attenuation peaks at the sand–silt boundary** — ϕ = 4.05 for Hamilton,
-  ϕ = 4.5 for APL-UW — then falls by roughly an order of magnitude into clay
-  (8.6× and 14.6× respectively). The lossiest sediment is neither the coarsest
+- **Attenuation peaks at the sand–silt boundary** — ϕ = 4.5 for both
+  Hamilton and APL-UW, the same `k_p` regression under both — then falls by
+  roughly an order of magnitude into clay (15.3× and 14.6× respectively; they
+  differ only through each model's own sound speed, dB/λ being `k_p·c/1000`). The lossiest sediment is neither the coarsest
   nor the finest. Returned in dB/**wavelength**, which is frequency-independent.
-- **Hamilton flattens below ϕ ≈ 0.5.** That is the edge of its table, and ϕ is
-  clamped there. The clamp warns when it changes the numbers you get back, so
-  in practice only `'apl-uw'` warns: Hamilton is a table lookup whose
-  interpolation already holds the end rows flat, making the clamp a no-op at
-  any ϕ, while APL-UW's polynomials keep extrapolating and do move (1.8 m/s at
-  ϕ = 9.5, 47 m/s at ϕ = −1.5).
+- **Each returned quantity is reported against its own source.** Hamilton is two
+  sources: the (T) regressions for speed and density, evaluated over −1…9 ϕ
+  (1–9 on Hamilton & Bachman's own authority, coarse of 1 on TR 9407's, whose
+  branch is those same polynomials rescaled), and the `k_p` regression over
+  0–9.5 ϕ for attenuation. So at ϕ = −0.5 the speed and density are evaluated
+  while the attenuation's `k_p` is announced as its 0 ϕ value (the dB/λ still
+  moves, with the speed it is multiplied by). APL-UW is one equation
+  set over −1…9 ϕ, so its three answer together; outside that its polynomials
+  keep extrapolating and the clamp does move the numbers (1.8 m/s at ϕ = 9.5,
+  47 m/s at ϕ = −1.5), which the same warning reports.
 
-Two shortcuts wrap the conversion: `bottom_from_grain_size(phi)` and
-`bottom_from_class('sand')`, both returning a ready `BoundaryProperties`.
+Two constructors return a ready half-space: `BoundaryProperties.from_grain_size(phi)`
+(the conversion above) and `BoundaryProperties.from_preset('sand')` (a
+`uacpy.materials` preset, elastic unless `elastic=False`).
+
+**Your own samples along a transect.** Cores, grabs or a survey's mean grain
+sizes become a range-dependent bottom with `bottom_from_samples`: each
+waypoint of the geodesic takes its nearest sample (the great-circle nearest,
+the lookup the NCEI sample fetcher uses), converted once per distinct sample:
+
+```python
+bottom = uacpy.data.bottom_from_samples(
+    survey.lat, survey.lon, survey.phi, A, B, max_distance_km=25.0,
+    water_sound_speed=1490.0, water_density=1.025)
+env = uacpy.data.fetch_environment(A, transect_to=B, bottom=bottom,
+                                   ssp_sources='local')
+```
+
+With the default `n_points='auto'` the track is probed at `max_points`
+waypoints and each run that took one sample keeps its edge columns, so a
+change of seabed lands within one probe step of where the nearest sample
+changes. A waypoint with no sample within `max_distance_km` is a gap, filled
+from the nearest covered waypoint with a warning; without a limit every
+waypoint takes its nearest sample and one warning counts those farther than
+10 km. `model=`, `hamilton_fit=`, `water_sound_speed=` and `water_density=`
+(each water value a number, or a `(lat, lon)` callable read at each waypoint)
+reach the conversion — pass the deck's `env.water_density` to carry the density
+ratio against the site's water, as a fetched seabed is. `fetch_bottom` and
+`fetch_bottom_transect` take the same `water_sound_speed=` and `water_density=`
+(on the transect a number or a `(lat, lon)` callable) for every source that
+converts a grain size.
+
+**Choosing the conversion for a fetched seabed.** Every seabed source that
+reports a ϕ goes through this conversion, so the choice is one keyword away:
+
+```python
+env = uacpy.data.fetch_environment((43.2, 7.5), bottom_sources='auto',
+                                   bottom_model='apl-uw')
+```
+
+`bottom_model` reaches every source (point and transect, cached and live) and
+the ϕ literal `bottom=2.0` alike, and each seabed is still scaled to the
+water at its own seafloor. It does not touch what carries its own numbers: a
+class-name literal, a `BoundaryProperties`, the CRUST1.0 layers, and the
+presets EMODnet rock, DECK41 `'rock'` and DECK41 gravel route through — the
+last because gravel is coarser than either grain-size relation is fitted
+over. A preset keeps its shear, as every preset does, while a grain-size
+seabed is fluid (the grain-size relations give no shear speed);
+`env.without_shear()` gives the fluid run of either. The
+seabed keeps its `grain_size_phi` either way, which is what the
+high-frequency scattering model in `uacpy.sonar` reads back:
+`BottomParameters.from_environment(env)` (see the
+[sonar guide](sonar.md#the-high-frequency-boundary-models)) takes its
+roughness and volume terms off that grain size and ρ, ν and δ off the seabed's
+geoacoustics — the handbook's own relations when `bottom_model='apl-uw'`
+converted the grain size; `method='grain-size'` takes all six from them
+whichever model did.
 
 ### Deep structure — thickness, layers and shear
 
@@ -437,22 +704,23 @@ is* and *whether it supports shear* matter more than the top few centimetres.
 | `crust1` | global | 1°, 8 layers + mantle: Vp, Vs, ρ | **no formal licence — commercial use not confirmed** | ✅ `--data crust1` (~1 MB) |
 
 ```python
-from uacpy.data import crust1_local
-
-column = crust1_local.fetch_bottom_crust1(B)
+column = uacpy.data.fetch_bottom(B, source='crust1')
 z = np.linspace(0.0, column.total_thickness() * 1.4, 800)
 cp = [column.at(depth=zz).sound_speed for zz in z]
 ```
 
 ![A CRUST1.0 layered elastic column](figures/data_crust1_column.png)
 
-`fetch_bottom_crust1` returns a `SeabedColumn`: the sediment stack over the
+`fetch_bottom(source='crust1')` returns a `SeabedColumn`: the sediment stack over the
 crystalline-crust half-space, with `Vs` retained, so the bottom is **elastic**.
 Under the Biscay abyssal plain that is 2.1 km of upper sediment over 0.5 km of
 consolidated sediment over basement — and the shear speed is 550 m/s at the top
 of the column and 2700 m/s in the basement, a loss channel a fluid half-space
 simply does not have. Which models can take that honestly is the
 [shear table in environment §4](environment.md#what-shear_speed-changes).
+The raw column is `uacpy.data.fetch_crust1_profile(point)`, a `Crust1Profile`
+record (`water_depth`, `sediment_thickness`, and per layer `layer_names`,
+`thickness`, `sound_speed`, `shear_speed`, `density`, with its `provenance`).
 
 Three caveats, all real:
 
@@ -463,7 +731,7 @@ Three caveats, all real:
   thickness is far better resolved than CRUST1.0's 1° one. Both then appear in
   the provenance.
 - **CRUST1.0 ships with no formal licence.** It is the one source in the
-  catalogue with `commercial_use=False`, and fetching it emits a `UserWarning`
+  catalogue with `commercial_use=False`, and fetching it emits a `ProvenanceWarning`
   — see §8.
 
 ---
@@ -488,19 +756,41 @@ fram = ((81.0, -2.0), (76.5, 2.0))          # Fram Strait, marginal ice zone
 
 for month, label in ((3, 'March — winter maximum'),
                      (9, 'September — summer minimum')):
-    uacpy.plot.plot_sea_ice_map(
-        seaice_local.sea_ice_grid(month, hemi='N'), hemi='N',
-        transect=fram, title=label)
+    ice = uacpy.data.fetch_sea_ice_grid(month, hemi='N')   # SeaIceGrid
+    ice.plot(transect=fram, title=label)
 ```
 
 ![NSIDC sea-ice climatology](figures/data_sea_ice.png)
 
+`fetch_sea_ice_grid` returns a `SeaIceGrid`: the hemisphere's concentration
+(`ice.concentration`, also `np.asarray(ice)`; `NaN` is land), its `hemi` and
+`month`, the cell centres as projected `ice.x` / `ice.y` (m, `ice.crs`) and as
+`ice.lats` / `ice.lons`, and the climatology's `provenance`; `ice.to_xarray()`
+carries all of it. The record is read-only: `np.array(ice)` is a copy to mask
+or edit.
+
 `surface_sources='seaice'` reads the NSIDC concentration at the point for
-`date`'s month and, above the 15 % ice-edge, replaces the free surface with a
-homogeneous **elastic ice canopy** — c_p 3500 m/s, c_s 1800 m/s, ρ 0.9 g/cm³,
-α_p/α_s 0.4/1.0 dB/λ (*Computational Ocean Acoustics*). Below the ice edge it
-returns nothing and the free surface stands, with no provenance recorded: an
-ice-free point is not silently given an "ice" source.
+`date`'s month and, at or above `surface_threshold` (default 15 %), replaces the free surface with a
+homogeneous **elastic ice canopy** — c_p 3500 m/s, c_s 1800 m/s, α_p/α_s
+0.4/1.0 dB/λ (*Computational Ocean Acoustics* §4.10.4), ρ 0.9 g/cm³ (its
+§8.5.7 ice plate). Below the ice edge it returns nothing and the free surface
+stands, with no provenance recorded: an ice-free point is not silently given an
+"ice" source. The default 15 % is NSIDC's ice edge for extent statistics
+(Sea Ice Index G02135 user guide); taking it as the switch from open water to a
+full canopy is uacpy guidance — no acoustic source sets a concentration bound
+(Etter §2.4.2 separates pack ice, the marginal ice zone and open ocean with
+none), so a marginal-ice-zone point at 20 % is modelled as full canopy. Choose
+your own with `fetch_environment(..., surface_threshold=0.5)`;
+`sea_ice_surface(c, threshold=…)` and `fetch_sea_ice_surface(point, date=…,
+threshold=…)` take the same fraction.
+
+The canopy is an elastic **half-space**, infinitely thick ice with no air above
+it. *Computational Ocean Acoustics* §4.10.4 gives these values to a 4 m plate,
+and the half-space stands for that plate only where the ice is many shear
+wavelengths thick: well above c_s/h, about 450 Hz for 4 m of ice and 600 Hz for
+3 m. Below that the ice is a fraction of a wavelength thick (Medwin & Clay
+§2.6.3, Fig. 2.6.5), and the half-space does not reflect as the plate does. The model
+writers carry no top-layer thickness, so a plate cannot be given.
 
 On this transect A (81 °N) is 91 % ice in March and still 53 % in September, so
 it is canopy in both; B (76.5 °N) is open water year-round. On a transect,
@@ -518,25 +808,39 @@ realisation:
 ```python
 env = uacpy.data.fetch_environment(
     A, transect_to=B, date='2026-01-15',
-    altimetry_sources='local', sea_surface_seed=11)
+    altimetry_sources='local', altimetry_rng=np.random.default_rng(11))
 ```
 
-`'waves'` inverts an observed significant wave height to the effective PM wind
-(`U = √(Hs/0.0214)`), so the realisation reproduces the observed `Hs` whether or
-not the sea is fully developed; `'wind'` uses the live 10 m NBS wind under a
+`'waverys'` (Copernicus WAVERYS) and `'ww3'` (NOAA WaveWatch III) invert an
+observed significant wave height to the effective PM wind with `hs_to_pm_wind(hs)` (`U = √(Hs/0.0214)`, U in m/s, returned in knots at the
+19.5 m PM height so it goes straight into
+`generate_sea_surface(rmax, wind_speed_19_5m_kn)`), which is public so you can apply
+the same inversion to a wave height of your own, so the realisation reproduces
+the observed `Hs` whether or not the sea is fully developed; `'nbs'` uses the live 10 m NBS wind under a
 fully-developed assumption; `'local'` uses the cached NBS monthly climatology —
 network-free, but a *mean state*, which understates a storm. `'auto'` tries them
 in that order. Sea state is the one axis where the cached product is the last
 resort rather than the first: a monthly mean is exactly what a wave field is
 not.
 
-**A fetched altimetry needs both `transect_to=` and `date=`.** The realisation
-spans a range, and sea state is time-specific; a single point has neither, so
-point altimetry is not fetched. For a hand-built surface use
-`uacpy.generate_sea_surface` directly.
+Called on its own, `fetch_sea_surface(point, date=..., rmax=...)` returns the
+`Altimetry` carrier, with the sea state's provenance on `.data_sources` like
+every other fetched layer. The cached climatology's record reads
+`data_date='month MM, <period>'`, and a live fetch's record carries the
+`requested_date`, so the two can be told apart after the fact.
+
+**`fetch_environment` fetches an altimetry only with both `transect_to=` and
+`date=`.** The realisation spans a range, and sea state is time-specific; a
+single point has neither, so a point environment gets no altimetry.
+`fetch_sea_surface(point, date=, rmax=)` builds one from a point and a range
+of your choosing; for a hand-built surface use `uacpy.generate_sea_surface`
+directly.
 
 Wind is separately useful for [ambient noise](noise.md) — `fetch_wind` and
 `fetch_wind_transect` return the 10 m speed, which is the Wenz-curve input.
+`fetch_wind` returns the bare value; the cell and period it was read from are
+on `fetch_wind_transect`'s `.provenance` (one record per waypoint) or on the
+`.data_sources` of `fetch_sea_surface(point, date=, rmax=)`.
 
 ---
 
@@ -548,9 +852,9 @@ is what each axis does with it.
 
 | Axis | Sampling | Why |
 |---|---|---|
-| bathymetry | `n_points=50`, or `'auto'` at GEBCO native spacing | continuous field, nothing to collapse |
-| SSP | `ssp_n_points='auto'` — one column per **distinct WOA23 cell** crossed | the cell is the sample identity, found analytically, so no duplicate column is ever fetched |
-| bottom | `bottom_n_points=6`, explicit | the seabed sources expose no cheap identity, so `'auto'` must *fetch* at every probe point |
+| bathymetry | `n_points=None` (50), or `'auto'` at GEBCO native spacing | continuous field, nothing to collapse |
+| SSP | `ssp_n_points='auto'` — one column per **distinct grid cell** crossed (WOA23 1°, Copernicus 1/12°) | the cell is the sample identity (WOA23's found analytically, Copernicus's from the dataset's own axes), so no crossed cell is fetched twice — but a dry coastal WOA23 cell takes its nearest wet cell's column, which a neighbouring crossed cell may take too (each record names the cell read and its distance); each Copernicus column is one remote read, so a long transect makes many |
+| bottom | `bottom_n_points=None` (6) | the seabed sources expose no cheap identity, so `'auto'` must *fetch* at every probe point; CRUST1.0 is the exception — its 1° cell and GlobSed node are the identity, so `'auto'` builds only the columns that bracket each change |
 | surface | `surface_n_points='auto'` — consecutive ice/open zones collapsed | the marginal ice zone at native scale, no staircase |
 
 `bottom_n_points='auto'` is cheap on the local sample databases and expensive on
@@ -563,6 +867,13 @@ range-dependent unless you pass `range_dependent_*=False`, and
 nothing. Setting `range_dependent_bottom=True` with no `bottom_sources=` implies
 `'auto'`.
 
+`bathy_transect_sampling(A, B, n_points=...)` and `ssp_transect_sampling(A, B)`
+say how many samples each axis would take, and where, without fetching: the
+SSP sampling is the list of distinct WOA23 cells, so it is the number of columns
+a WOA23 transect will fetch. Each takes the defaults of its fetcher
+(`bathy_transect_sampling`: 50 points when `n_points` is unset), so the same
+arguments describe the same transect.
+
 Size a receiver grid off the same geodesic the fetch used:
 
 ```python
@@ -571,8 +882,45 @@ receiver = uacpy.Receiver(depths=np.linspace(1.0, env.depth, 150),
                           ranges=np.linspace(100.0, L, 300))
 ```
 
-`env.max_range` gives the same number once the environment is built, and
+`env.range_max` gives the same number once the environment is built, and
 `env.transect` carries the two endpoints so a plot can redraw the track.
+
+Data of your own goes on the same geodesic.
+`transect_waypoints(A, B, n_points=n)` returns the `(lats, lons, ranges)`
+the fetchers sample, so a regional
+multibeam grid or a set of CTD casts lands on the fetched range axis, and
+`SoundSpeedProfile.from_casts(ranges, casts)` stacks your own casts (`(depth,
+c)` rows, or 1-D `SoundSpeedProfile` columns as they are) into a 2-D profile on the
+union of their depths, keeping each column's `data_sources` (stamped with its
+range) and the `formula` the columns share, as a fetched transect does:
+
+```python
+lats, lons, r = uacpy.data.transect_waypoints(A, B, n_points=200)
+z = my_grid.interp(lat=xr.DataArray(lats), lon=xr.DataArray(lons)).values
+env = uacpy.data.fetch_environment(
+    A, transect_to=B, bathymetry=np.column_stack([r, z]), ssp_sources='local')
+```
+
+A cast of your own passed as `ssp=` is used as given, not deepened the way a
+fetched profile is: if it stops above the seafloor, `Environment` holds its
+deepest speed to the bottom and warns. `extend_ssp_below_data` continues it
+along the pressure term, which holds once the cast reaches the deep isothermal
+layer; a cast cut in the thermocline extends fast (30 m/s at 4.8 km for a
+1000 m cast in the Bay of Biscay). `deepen_with_climatology` continues it with
+the WOA23 column at the same point and month instead — the treatment a
+fetched Argo cast gets — blending the two over the cast's deepest 500 m so the
+join has no step and no kink, and citing both:
+
+```python
+deep = uacpy.data.deepen_with_climatology(my_cast, A, date='2026-07-15',
+                                          source='local')
+env = uacpy.data.fetch_environment(A, date='2026-07-15', ssp=deep)
+```
+
+The column is computed with the cast's own `formula` when the cast records
+one, so both sides of the join share one equation. Below the WOA23 cell's
+seafloor `fetch_environment` extends the result as it extends any fetched
+profile.
 
 Which models take a range-dependent environment natively, and which collapse
 it, is [environment §7](environment.md#7-collapse-policy). A fetched
@@ -586,6 +934,38 @@ tell you what they had to flatten.
 ## 8. Licensing and provenance
 
 This is the part that gets people into trouble, so uacpy makes it hard to lose.
+
+**Where the record lives depends on what a fetcher returns.**
+
+- A **carrier** (`SoundSpeedProfile`, `BoundaryProperties`, `Bottom`,
+  `Surface`, `Altimetry`, and every carrier `fetch_environment` builds) holds
+  its records on `.data_sources`.
+- An `ArgoProfile` (`fetch_argo_profile`) holds one on `.provenance`.
+- A `SeaStateRecord` (`fetch_waves`, `fetch_waves_operational`) holds one on
+  `.provenance`.
+- A `SeabedSample` (`fetch_emodnet_substrate`, `fetch_sediment_sample`,
+  `fetch_seafloor_lithology`, `fetch_mars_sediment`)
+  holds one on `.provenance`; `samples_table(*samples)` puts any of them in
+  one DataFrame.
+- A `TSProfile` (`fetch_ts_profile`, `fetch_ts_profile_operational`) or a
+  `PHProfile` (`fetch_ph_profile`) holds one on `.provenance`.
+- A `BathyGrid` (`fetch_bathy_grid`) and a `SeaIceGrid` (`fetch_sea_ice_grid`) hold one on `.provenance`.
+- An `AlongTrack` (the scalar transects: `fetch_sediment_thickness_transect`,
+  `fetch_seabed_density_transect`, `fetch_sea_ice_concentration_transect`,
+  `fetch_wind_transect`) holds a tuple of records on `.provenance`, one per
+  waypoint (the waypoints' lat/lon on `.lats` / `.lons`): each names the node
+  or cell its value was read from, so `.offset_km` and `.offset_days` are
+  known per waypoint, as for the SSP and bottom columns. Their `n_points`
+  takes `'auto'` too — one waypoint per grid cell crossed, probing
+  `max_points` waypoints (the live NBS wind answers per request, so its
+  `'auto'` needs `source='local'`).
+- A **raw value** (`fetch_bathy`, `fetch_bathy_transect`, `fetch_ph`,
+  `fetch_ph_operational`, `fetch_wind`, `fetch_seabed_density`,
+  `fetch_sediment_thickness`, `fetch_sea_ice_concentration`) holds none. Each
+  one's docstring names the carrier-level function that records it.
+
+A carrier built from a fetcher's record cites that record, so the two can
+never disagree.
 
 ### Two levels, one renderer
 
@@ -608,14 +988,140 @@ days away. `DataProvenance` records both, and derives the miss distance:
 ```python
 for prov in env.data_sources:
     print(prov.source.id, prov.data_date, prov.data_point, prov.offset_km)
-# gebco  None                     None          None
-# woa23  month 07 (climatology)   (48.5, -7.5)  49.8
-# emodnet None                    None          None
+# gebco   GEBCO_2025               (45.602, -6.198)  0.3
+# woa23   month 07 (climatology)   (45.5, -6.5)      25.9
+# emodnet None                     (45.6, -6.2)      0.0
 ```
 
+(Point B of §1 on the cached grids, `*_sources='local'`, coordinates and
+offsets rounded here: the GEBCO record carries the grid vintage as its date
+and the centre of the 15-arc-second cell read; a local WOA23 fetch snaps to
+the 1° cell centre; EMODnet substrate is a polygon lookup with no date, and
+the polygon holds the point itself.)
+
+### The offset rule
+
+Every fetcher records the point its value came from, so `offset_km` is always
+known, and judges it against a threshold of its own source:
+
+- a **gridded** source (GEBCO, WOA23, Copernicus, GLODAP, CRUST1.0, GlobSed,
+  GRAW, Diesing, NSIDC sea ice, NBS wind) warns when the cell read is not the
+  point's own cell. WOA23 and CRUST1.0 know it from the grid indices — WOA23's
+  hop from a dry cell to its closest wet neighbour is exactly such a read;
+  the others infer it from the offset, which then exceeds the great-circle
+  distance from the cell's centre to its farthest corner (an NSIDC unobserved
+  coastal cell taking its neighbour's value, a query clamped at the edge of a
+  regional grid);
+- a **sparse** source warns past a stated policy distance: 50 km for an Argo
+  cast, 10 km for a grain-size or MARS sample.
+
+The warning is a `ProvenanceWarning` naming the source, what the data point is
+— `the nearest wet 1° cell, centred 42.50 N, 4.50 E`, `the cast at …`,
+`the sample at …` — and the km. A point on a cell edge or corner (46 N, 4 W on
+the 1° WOA23 grid) lies between two or four cells, which can hold different
+water (a shelf cell beside a slope cell); the record names the one read, so
+pass the point you mean (45.99, −4.01) to choose it. `max_distance_km=` on any fetcher but the bathymetry ones (and once on
+`fetch_environment`, for every axis, bathymetry included) turns it into a
+refusal: data farther than that raise `DataFetchError`, and a chain falls
+through to its next source. `fetch_bathy`, `fetch_bathy_transect` and
+`fetch_bathy_grid` take no `max_distance_km` and return bare depths: their
+grids are 15″ or finer, so the cell read is within a few hundred metres of the
+point (0.28 km for GEBCO at the page's site), and `fetch_environment` records
+that offset on `env.bathymetry.data_sources`.
+
+**A time offset is judged like a distance.** `offset_days` is the requested
+date minus the data's date, in whole days (`None` when either is unknown or
+the data are a climatology period, which is no day). `citations()` prints it —
+`date 2025-02-09, 5 days from requested 2025-02-14` — and summarises a
+transect as `0–5 days from requested`. Each time-specific source warns past a
+threshold of its own:
+
+- an **Argo** cast more than 5 days from the requested date;
+- a **Copernicus daily** field (physics, the 3-hourly WAVERYS waves, the daily
+  BGC analysis) more than 3 days from it;
+- a **Copernicus monthly** field (the BGC reanalysis pH) from another calendar
+  month, however few days apart.
+
+The warning is a `ProvenanceWarning` naming the source, the data's date, the
+gap and the threshold; `max_days=` on the fetcher turns a gap past it into a
+refusal, as `max_distance_km=` does for distance. The km thresholds above and
+these day thresholds are the package's stated policy for "far", not physical
+bounds, and the warning quotes the one it crossed.
+
+**One call, one notice.** A transect samples its point fetcher at every
+waypoint, and each sample past a threshold has its own notice. One call of
+`fetch_environment` or of a transect fetcher (`fetch_bottom_transect`,
+`fetch_ssp_transect`, `fetch_ssp_transect_operational`,
+`fetch_sea_ice_concentration_transect`, `fetch_sea_ice_surface_transect`,
+`fetch_seabed_density_transect`, `fetch_sediment_thickness_transect`,
+`fetch_wind_transect`) gives one `ProvenanceWarning` listing them, the first
+sentence of each: `fetch_bottom_transect: 3 note(s) on where the seabed's data
+come from: (1) …; (2) …; (3) …`. A licence notice and a waypoint filled from
+its neighbour are listed the same way; any other warning passes on as it came.
+So inside such a call a substitution (a waypoint filled from its neighbour, a
+profile extended to the seafloor) reaches you in the `ProvenanceWarning`, not
+as a `FallbackWarning`: `filterwarnings('ignore', category=FallbackWarning)`
+leaves it shown, and ignoring `ProvenanceWarning` hides it with the rest of the
+summary. The same note from a fetcher called on its own, outside such a call,
+is a `FallbackWarning`.
+The point fetchers whose answer can carry more than one note — `fetch_ssp`,
+`fetch_ts_profile`, `deepen_with_climatology`, `fetch_bottom`,
+`fetch_sea_surface`, `fetch_waves`, `fetch_argo_profile`, `fetch_ssp_argo` and
+the `*_operational` Copernicus fetchers (a cast both far and stale gives a
+distance and a date note) — fold them the same way, under the name of the
+function called; the other point fetchers give their one notice as it is.
+A WOA23 month whose profile runs below 1500 m is spliced to the annual mean
+there (the monthly fields stop at 1500 m; the annual mean rather than the
+season is uacpy guidance, the installed grids holding the months and the
+annual mean only); the record says so in
+`split_depth` and `period_below`, and its citation reads `month 07
+(climatology) above 1500 m, annual mean below`.
+
+**A dry point is refused, not served from the nearest water.** `fetch_ssp`,
+`fetch_ts_profile` and `fetch_bottom` first read the GEBCO elevation at the
+point (the installed grid, else OpenTopoData, as `fetch_bathy` does) and raise
+`DataFetchError` when it is land: Paris would otherwise get a WOA23 cell
+227 km away and a grain-size sample 223 km away, each with only a warning.
+Without an installed GEBCO grid the check costs one request to the public
+OpenTopoData host per call, throttled to 1 request/s against its 1000
+requests/day, so a loop over many points with only WOA23 installed spends a
+second and a request per point; installing GEBCO (`./install.sh --data gebco`)
+or `source='local'` keeps it offline.
+`fetch_bottom(depth=...)` skips the check (you have said there is water), and
+when neither GEBCO route answers (no installed grid and `cache_only=True`, or
+OpenTopoData does not reply) the fetch goes on unchecked, with a
+`FallbackWarning` saying the check was skipped and why.
+
 Carriers carry provenance too — `env.ssp.data_sources`, `env.bathymetry.data_sources`
-— and `env.data_sources` is the de-duplicated union in axis order. It survives
-`env.copy()`.
+— and `env.data_sources` is their union in axis order, exact repeats removed. It
+survives `env.copy()`, `to_dict` and NetCDF.
+
+**A transect keeps one record per column.** Every waypoint of a
+range-dependent SSP, seabed or surface is its own fetch with its own offset,
+checked against the rule above (and `max_distance_km`) where it is read, so
+`env.ssp.data_sources` holds one record per column, each stamped with the
+column's along-track range as `range` — `[p for p in env.data_sources if
+p.range == r]` is what was read at range `r`. A seabed column filled from its
+nearest covered waypoint (a single source's gap, below) carries that sample's
+record with its own waypoint as `requested_point`, so its `offset_km` is the
+distance from the column to the data it took, and a cell read is marked
+`from_neighbour_cell`. Each record also says what its
+`data_point` is: `point_kind` (`'cell'`, `'cast'`, `'sample'`, or `None` for a
+value read at the point itself), `cell_size_deg` for a regular grid, and
+`from_neighbour_cell` when the fetcher knows whether the point's own cell was
+read. The bathymetry is the exception: a fetched transect's
+`env.bathymetry.data_sources` holds one record, for the start point — the
+centre of the local GEBCO cell read there, the node the EMODnet DTM's reply
+names, or the point itself for GMRT and OpenTopoData, which name none — and
+the other waypoints' depths are not recorded one by one (a point fetch's
+record is built the same way). `citations()` gives a source read at several
+points one block whose `Fetched:` line summarises them:
+
+```
+  Fetched:     date annual mean (climatology); 4 points along the transect, 0.0–78.3 km away (largest at range 0 km: nearest wet 1° cell, centred 42.50 N, 4.50 E)
+```
+
+and `provenance_table(env)` lists every record, one row each.
 
 ### Attribution, rendered
 
@@ -624,44 +1130,59 @@ print(uacpy.data.citations(env))
 ```
 
 ```
-GEBCO grid (served via OpenTopoData)  [Public domain (attribution requested)]
+GEBCO grid  [Public domain (attribution requested)]
   Attribution: GEBCO Compilation Group, GEBCO Grid
   Cite:        GEBCO Compilation Group, GEBCO Grid — cite the grid DOI for the vintage used (GEBCO 2025 offline; gebco.net).
+  Fetched:     date GEBCO_2025; at the 1/240° cell centred 45.60 N, 6.20 W, 0.3 km from requested
 
 World Ocean Atlas 2023 (NOAA NCEI)  [U.S. Government work — public domain]
   Attribution: NOAA World Ocean Atlas 2023 (NCEI)
   Cite:        Reagan, J.R., et al. (2024). World Ocean Atlas 2023. NOAA National Centers for Environmental Information.
-  Fetched:     date month 07 (climatology), requested 2026-07-15; at 48.500, -7.500, 50 km from requested
+  Fetched:     date month 07 (climatology) above 1500 m, annual mean below, requested 2026-07-15; at the 1° cell centred 45.50 N, 6.50 W, 25.9 km from requested
 
 EMODnet Geology — seabed substrate  [CC-BY 4.0]
   Attribution: EMODnet Geology seabed substrate (emodnet.ec.europa.eu), CC-BY 4.0
   Cite:        EMODnet Geology seabed substrate (1:1M).
+  Fetched:     at 45.60 N, 6.20 W, 0.0 km from requested
 ```
 
-`citations()` takes an `Environment`, a carrier, a list of ids or `DataSource`s,
-or nothing at all — in which case it renders the whole catalogue, which is the
+`citations()` takes an `Environment`, a carrier, a record a fetcher returned
+(a `TSProfile`, a `BathyGrid`, ...; its `.provenance`), a list of ids or
+`DataSource`s, or nothing at all — in which case it renders the whole catalogue, which is the
 quickest way to see what uacpy can pull and under what terms.
+`provenance_table(env, result)` gives the same records as a DataFrame, one row
+per record (per column on a transect), each with its distance `offset_km` and
+time offset `offset_days`, and one row for the engine that produced
+`result`; each
+`DataProvenance` also saves as plain types (`to_dict` / `from_dict`).
 
 ### Credit on every figure
 
-The plotters that own an environment draw its attribution as a grey footnote,
+The plotters that draw an environment add its attribution to a grey footnote,
 automatically. You have already seen it twice on this page — under the
 bathymetry map and under the environment cross-section:
 
 | Call | Footnote |
 |---|---|
 | `env.plot()` | `Data:` from `env.data_sources` |
-| `tl.plot(env=env)` | `Data:` from the env **and** `Model:` from the result |
+| `env.ssp.plot()` / `plot_ssp(env)` | `Data:` from `env.ssp.data_sources` |
+| `env.bathymetry.plot()` / `plot_range_profile(profile)` | `Data:` from the profile's `data_sources` |
+| `env.absorption.table(f).plot()` / `plot_absorption(table)` | `Data:` from the table's `data_sources`: the T/S and pH records of a `with_absorption=True` law |
+| `tl.plot(env=env)` | `Model:` from the result, above `Data:` from the env |
 | `plot_bottom_properties(env)` | `Data:` from `env.data_sources` |
-| `plot_bathymetry_map(..., data_source=...)` | whatever you hand it |
+| `plot_bathymetry_map(grid)` | `Data:` from the `BathyGrid`'s `.provenance`; bare arrays: whatever `show_data_credit=` hands it |
+| `plot_sea_ice_map(grid)` / `grid.plot()` | `Data:` from the `SeaIceGrid`'s `.provenance` (the NSIDC climatology and its reference period) |
 | `plot_overview(env, ...)` | both, centred under the map panel |
 
 The map is the exception that shows the rule: a bare `(lats, lons, depth)` grid
-carries no provenance of its own, which is why the figure in §3 passes
-`data_source=[SOURCES['gebco']]` explicitly. Only footnotes on standalone
-figures are drawn — a plotter given `ax=` leaves the composition to its caller.
+carries no provenance of its own, which is why the figure in §3, drawn from the
+grid's arrays, passes `show_data_credit=[SOURCES['gebco']]` explicitly; the
+`BathyGrid` `fetch_bathy_grid` returns, passed whole, credits itself. The credit
+follows the plot into any figure: a plotter given `ax=` adds its sources to the
+footnote of the figure that axes belongs to, each source once
+([plotting guide §5](plotting.md#5-composition-with-ax)).
 
-Pass `data_source=False` to suppress it, an `Environment` / `Result` / list of
+Pass `show_data_credit=False` to suppress it, an `Environment` / `Result` / list of
 `DataSource` / list of strings to override it. The default is `True`, which
 means *use the object's own provenance*.
 
@@ -669,13 +1190,19 @@ means *use the object's own provenance*.
 
 One catalogue entry has `commercial_use=False` — **CRUST1.0**, which ships with
 no formal licence at all; the only stated obligation is to cite Laske et al.
-(2013), and commercial terms are unspecified. Fetching it warns:
+(2013), and commercial terms are unspecified. Fetching it warns, inside the
+call's one provenance notice:
 
 ```
-UserWarning: fetch_environment: data source 'crust1' (CRUST1.0 global crustal
-model (UCSD)) does not permit commercial use without verification — see
-uacpy.data.citations(env) for its licence/attribution.
+ProvenanceWarning: fetch_environment: 1 note(s) on where this environment's
+data come from: (1) CRUST1.0 global crustal model (UCSD) ('crust1') does not
+permit commercial use without verification — licence: No formal licence — cite
+Laske et al. 2013; verify terms before commercial use. Each source's full
+record is in uacpy.data.citations(env).
 ```
+
+The CRUST1.0 fetchers and `fetch_environment` give this one wording, so a call
+that reaches the source both ways lists it once.
 
 The warning is driven off the catalogue flag, not off a hard-coded name, so any
 future restricted source is covered by the same rule. `citations()` marks the
@@ -710,6 +1237,64 @@ data.dataset_root('woa23')    # where WOA23 is expected
 data.is_installed('woa23')    # True / False, without catching an exception
 ```
 
+The GEBCO directory samples the newest file named `GEBCO_<year>.nc`; any other
+`.nc` placed there is not sampled (it would be cited as GEBCO) and is named in a
+warning. A grid of your own enters as a literal `bathymetry=` sampled on
+`transect_waypoints` (§7).
+
+### Fetching from somewhere else
+
+Every `download_*_db` fetcher takes the address it downloads from, so a
+publisher that moves, a site that answers 403 on every path, or a service that
+hangs is not the end of the road:
+
+```python
+from uacpy import data
+
+data.download_globsed_db(url='https://mirror.example.org/GlobSed-v3.nc')
+data.download_seaice_db(base_url='https://mirror.example.org/NOAA/G02135')
+```
+
+`url=` names one file; `base_url=` names the address that many requests are
+built on, and is what the two fetchers that page through a service take —
+`download_emodnet_db` (the WFS endpoint) and `download_seaice_db` (the NSIDC
+directory tree, whose `<hemisphere>/monthly/geotiff/<MM_Mon>/` layout a mirror
+has to keep). `download_crust1_db` already tries a published mirror of its own
+before failing, and verifies all four grids against their md5 before writing
+any, so what decides whether a download is CRUST1.0 is the data rather than the
+host it came from.
+
+Whatever the address, a download is installed only once the library that
+will read it has opened it — netCDF4 for a NetCDF grid, Pillow for the TIFF
+raster, `zipfile` or `tarfile` for an archive, and a WFS page has to be a JSON
+feature collection — so an error page that a server answers with status 200,
+or a file cut short, raises `DataFetchError` instead of becoming a file in the
+cache (`download_seaice_db` decodes each monthly grid and skips, with a
+warning, one that does not decode). A file already in the cache is not checked
+again: one that cannot be read is a `DataFetchError` where it is read, which a
+source chain names before going on to its next source, and the next download
+that succeeds replaces it.
+
+The live fetchers take the same keyword: `base_url=` is the address of the
+service the call reads, and left at its default it reads that service's
+exported module constant. On the bathymetry fetchers it is the root of
+whichever live service `source=` names — the OpenTopoData root `'gebco'`
+falls back to online, the GMRT services root (`PointServer` and `GridServer`
+hang under it; `uacpy.data.gmrt_live.POINT_URL`, `GRID_URL`) or the EMODnet
+DTM griddap root (`uacpy.data.emodnet_bathy_live.ERDDAP_URL`) — and is
+refused with a source that reads no live service (`'local'`) or several
+(`'auto'`); when the installed grid answers it is not read, and a notice says
+so. `fetch_wind` / `fetch_wind_transect` take the NBS griddap root
+(`uacpy.data.wind_live.ERDDAP_URL`; refused with `source='local'`), and
+`fetch_waves` the WaveWatch III one (`uacpy.data.ww3_live.ERDDAP_URL`;
+refused when `source=` holds no `'ww3'`, and noted as unused when WAVERYS
+answers).
+
+Only `http`/`https` are accepted, on both transports — a `file://` or `ftp://`
+address is refused rather than turned into a local-file read. And a dataset
+you have fetched by hand needs no download at all: drop it in the dataset's
+cache directory, which is where the reader looks.
+
 `is_installed` is the predicate behind the error below, for code that picks a
 source rather than failing on a missing one; it takes optional path parts
 (`data.is_installed('woa23', 'woa23_decav_s00_01.nc')`) to ask about one file
@@ -722,8 +1307,8 @@ A missing dataset raises a typed `ConfigurationError` naming the exact flag:
 Offline gebco data not found: GEBCO 2025 global bathymetry grid (~7.5 GB).
 
 How to fix:
-Run `./install.sh --data gebco` to download it, or set $UACPY_DATA_CACHE to a
-directory that has it.
+Run `./install.sh --data gebco` from the uacpy repository root to download it,
+or set $UACPY_DATA_CACHE to a directory that has it.
 ```
 
 Three reasons to install the cache even with a working network:
@@ -749,31 +1334,54 @@ no attribution required).
 
 **A fetched environment without `bottom_sources=` has a default seabed.**
 Bathymetry and sound speed are fetched by default; the bottom is not. The
-half-space you get is 1600 m/s / 1.5 g/cm³ / 0.5 dB/λ and it is uacpy's
-invention, not data. This is the mistake to check for first.
+half-space you get is 1600 m/s / 1.5 g/cm³ / 0.5 dB/λ, the fluid half-space of
+Jensen's 1984 downslope wedge (Etter §5.3.3.2), not data about the site;
+`fetch_environment` warns when it hands one back. This is
+the mistake to check for first.
 
 **`bottom=` is a material, `bottom_sources=` is a source.** `bottom='sand'` is a
 `uacpy.materials` preset; `bottom_sources='emodnet'` is a fetch. They are
-separate arguments precisely so a string can never mean both.
+separate arguments precisely so a string can never mean both. The preset keeps
+its shear, as `Environment(bottom='sand')` reads it;
+`bottom=uacpy.BoundaryProperties.from_preset('sand', elastic=False)` is the fluid
+one. A `bottom=`
+number is a grain size ϕ, not the sound speed `Environment(bottom=1800)`
+reads, and a number with |ϕ| > 20 is refused.
 
 **Climatology is a mean, not a day.** WOA23, the NSIDC ice grid and the cached
 NBS wind are all monthly climatologies. They are reproducible and they are not
 the conditions on your date.
 
-**Transect gaps fill from the nearest covered point.** A source with partial
-coverage gives each uncovered waypoint the value of the nearest covered one (by
-along-track distance) and raises only if *nothing* on the track is covered.
-Check the source's coverage before reading structure into a flat line.
+**A chain resolves each waypoint; a single source fills its gaps.** Under
+`bottom_sources='auto'`, `'local'` or a sequence, every transect waypoint takes
+the first source in the chain that covers it (a preset in the order its own
+water depth gives, §2), and each seabed column cites the
+source that supplied it, so a track leaving EMODnet's footprint continues on the
+next source rather than on a European shelf class. A single named source has no
+next source: it gives each uncovered waypoint the value of the nearest covered
+one (by along-track distance), warns, and raises only if *nothing* on the track
+is covered; the filled column's record gives its own distance to that sample
+(above). Check the source's coverage before reading structure into a flat
+line.
 
-**`max_distance_km` and `max_days` do not apply to everything.** They guard the
-nearest-sample sources (`argo`, `grainsize`, `mars`) and the time-specific ones
-(`argo`, `copernicus`). Grids, polygons and models ignore them, because "how far
-away was the data" is not a question a global grid can answer.
+**`max_days` does not apply to everything; `max_distance_km` does.**
+`max_days` guards the time-specific reads (`argo`, `copernicus` — its SSP and,
+with `with_absorption`, its T/S and BGC pH — and the WAVERYS sea state);
+climatologies, WaveWatch III and the live NBS wind ignore it. A monthly
+Copernicus product stamps its step once per month, so a `max_days` shorter than
+the date's distance to that stamp refuses the date's own month. `max_distance_km` reaches every fetched axis, grids
+included, and a grid cell's centre stands up to half its diagonal from any
+point inside it — about 79 km on the 1° WOA23 grid at the equator — so a
+limit below that refuses ordinary cells, not only far samples.
 
 **A ϕ outside a model's range is clamped.** It is not extrapolated, because
-neither published relation is valid there. You get a `UserWarning` whenever the
-clamp actually changes the returned values — which is `'apl-uw'` only; on
-`'hamilton'` the clamp cannot change anything and stays silent.
+neither published relation is valid there. Both models warn (`FallbackWarning`,
+the category of a substituted value) for every quantity read outside its own
+source's range, as §5 sets out: on
+`'hamilton'` at ϕ = −0.5 the attenuation's `k_p` is its ϕ = 0 value, and past
+ϕ = 9 the speed and density are their ϕ = 9 values; `'apl-uw'` adds what its
+unclamped polynomials would have given. A sweep across the range therefore
+warns once per out-of-range ϕ.
 
 **Bathymetry and SSP come from different products**, so their deepest points
 rarely agree. `fetch_environment` reconciles the profile to the fetched water
@@ -788,6 +1396,10 @@ service problem, or a cached file it cannot read — and `ConfigurationError` fo
 a missing cache or a bad argument, both subclasses of `UACPYError`. Catch that
 one type and fall back. The split is by *who can act*: a `DataFetchError` says
 try another source, a `ConfigurationError` says fix the call or the install.
+A cache-first fetch whose installed copy is missing and whose live service
+cannot be reached (offline, refused, unresolvable) raises the transport
+`DataFetchError` with both remedies: the network, and the `./install.sh
+--data …` that would answer offline.
 
 ---
 
@@ -800,7 +1412,7 @@ try another source, a `ConfigurationError` says fix the call or the install.
   seafloor; [RAM](../models/ram.md) for long range-dependent transects,
   [Bellhop](../models/bellhop.md) at mid-to-high frequency.
 - **[Plotting](plotting.md)** — `plot_overview`, the map plotters, and the
-  `data_source=` argument every plotter shares.
+  `show_data_credit=` argument every plotter shares.
 - **[Noise](noise.md)** — where the fetched wind speed becomes an ambient-noise
   level.
 - **[Utilities](utilities.md)** — the material presets and sound-speed equations

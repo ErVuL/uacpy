@@ -15,8 +15,6 @@ example's actual dependencies.
 from __future__ import annotations
 
 import ast
-import importlib
-import importlib.util
 import os
 import re
 import subprocess
@@ -28,23 +26,20 @@ import numpy as np
 import pytest
 
 import uacpy
+from uacpy.models._registry import ENGINES
 
 EXAMPLES_DIR = Path(uacpy.__file__).parent / "examples"
 
-# Model classes whose ``.run(...)`` spawns one of the OALIB / RAM
-# Fortran/C++ binaries shipped by ``install.sh``.
-_BINARY_MODEL_CLASSES = frozenset({
-    "Bellhop",
-    "Kraken",
-    "Scooter", "SPARC", "Bounce",
-    "RAM",
-})
-
-# Sub-classes of OASES — academic-licensed, downloaded by
-# ``install.sh --oases yes``. ``OASES`` is the factory.
-_OASES_MODEL_CLASSES = frozenset({
-    "OAST", "OASN", "OASR", "OASP", "OASS", "OASSP", "OASES",
-})
+# The engines whose ``.run(...)`` spawns a binary shipped by ``install.sh``,
+# and the OASES ones among them (academic-licensed, downloaded by
+# ``install.sh --oases yes``), read from the engine registry. ``OASES`` is
+# their common base, which an example can name too.
+_BINARY_MODEL_CLASSES = frozenset(
+    entry.class_name for entry in ENGINES.values()
+    if entry.requires == ('binary',))
+_OASES_MODEL_CLASSES = frozenset(
+    entry.class_name for entry in ENGINES.values()
+    if 'oases' in entry.requires) | {"OASES"}
 
 # Examples that need a noticeably longer subprocess timeout (deep-ocean /
 # multi-model / Lytaev-grid / live-fetch runs may take several minutes each).
@@ -52,7 +47,17 @@ _LONG_TIMEOUT_STEMS = {
     "example_02_sound_speed_profiles",
     "example_17_boundary_conditions_layered",
     "example_22_ram_lytaev_grid",
-    "example_37_realworld_environment",
+    # Two Bellhop broadband runs over 3923 frequencies (a 9 x 160 map and the
+    # 61 distances one receiver hears) plus the synthesis of each: measured
+    # 58 s standalone with two worker threads busy elsewhere, so a loaded
+    # session overruns the 120 s tier.
+    "example_47_moving_source_exposure",
+    # Four OASES programs on one elastic seabed: measured 93 s run alone
+    # (2026-11-22), and over the 120 s tier in two full-suite runs.
+    "example_13_oases_suite",
+    # Measured 45 s run alone and 69 s alone at a load of 16-23
+    # (2026-11-28), and over the 120 s tier in three full-suite runs.
+    "example_03_thermocline_models",
 }
 
 # The heaviest examples: GIF encoding across five solvers, and a broadband
@@ -62,6 +67,13 @@ _LONG_TIMEOUT_STEMS = {
 _EXTRA_LONG_TIMEOUT_STEMS = {
     "example_19_broadband_comparison",
     "example_26_wave_propagation",
+    # Measured 193 s alone on an idle machine from the installed cache, 120 s
+    # of it one Bellhop run (800 Hz over 374 km at Bellhop's own beam count,
+    # about 26 000 beams; the receiver grid does not move it: 122 s at
+    # 150x350, 118 s at 75x175). 10 000 beams take 20 s but move the coherent
+    # field by 2 dB median per cell, so the example keeps the beam count and
+    # this tier follows the measurement, as for the two above.
+    "example_37_realworld_environment",
 }
 
 # Examples that source live ocean databases. These are *cache-first*: with the
@@ -94,15 +106,44 @@ def _offline_cache_ready(datasets):
 ALL_EXAMPLES = sorted(EXAMPLES_DIR.glob("example_*.py"))
 
 
-def _referenced_names(path: Path) -> Set[str]:
+def _guarded_nodes(tree) -> set:
+    """Ids of every node inside a ``try`` body whose handlers catch
+    ``ExecutableNotFoundError``: a model constructed and run there degrades
+    to a printed precondition line when its binary is absent, so it is not a
+    requirement of the example."""
+    guarded = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Try):
+            continue
+        caught = []
+        for handler in node.handlers:
+            types = handler.type
+            if types is None:
+                continue
+            for t in (types.elts if isinstance(types, ast.Tuple) else [types]):
+                caught.append(t.attr if isinstance(t, ast.Attribute)
+                              else getattr(t, "id", None))
+        if "ExecutableNotFoundError" not in caught:
+            continue
+        for stmt in node.body:
+            guarded.update(id(n) for n in ast.walk(stmt))
+    return guarded
+
+
+def _referenced_names(path: Path, *, unguarded_only: bool = False) -> Set[str]:
     """Names an example can construct a model through: ``from X import Y``
     bindings plus attribute references rooted at ``uacpy`` / ``uacpy.models``
     (``uacpy.OASS(...)``, ``uacpy.models.RAM(...)``). Covers every model-class
-    reference pattern actually used by examples/.
+    reference pattern actually used by examples/. With ``unguarded_only``,
+    references inside an ``ExecutableNotFoundError`` guard (see
+    :func:`_guarded_nodes`) are left out.
     """
     tree = ast.parse(path.read_text())
+    guarded = _guarded_nodes(tree) if unguarded_only else set()
     names: Set[str] = set()
     for node in ast.walk(tree):
+        if id(node) in guarded:
+            continue
         if isinstance(node, ast.ImportFrom):
             for alias in node.names:
                 names.add(alias.asname or alias.name)
@@ -119,7 +160,11 @@ def _example_marks(example: Path):
     """Derive (requires_binary, slow, requires_oases?) from the names the
     example references."""
     referenced = _referenced_names(example)
-    needs_oases = bool(referenced & _OASES_MODEL_CLASSES)
+    # An OASES model built and run inside an ExecutableNotFoundError guard
+    # (examples 03, 07, 08, 19) prints a precondition line and the example
+    # carries on with its other models, so it does not require OASES.
+    unguarded = _referenced_names(example, unguarded_only=True)
+    needs_oases = bool(unguarded & _OASES_MODEL_CLASSES)
     needs_binary = needs_oases or bool(referenced & _BINARY_MODEL_CLASSES)
     # Every example is an end-to-end integration test that spawns a full
     # Python + matplotlib subprocess, so all are ``slow`` — otherwise the
@@ -236,8 +281,12 @@ _SWALLOW_MARKERS = ("! Warning: Could not", "✗ ", "Traceback (most recent call
 # "{label} ERROR: {e}" carry no ✗ marker at all. The lookbehind keeps
 # CamelCase exception-class names out — example 20 prints
 # "→ UnsupportedFeatureError: ..." every run as a deliberate gap
-# demonstration, and that must not read as a marker.
-_ERRORISH_LINE = re.compile(r"(?i)(?<![a-z0-9_])error\s*:|\[error\]")
+# demonstration, and that must not read as a marker. "skipped" is a marker
+# too: example 37's "[skipped] {e}" handlers print why a data fetch failed,
+# and a precondition report ("needs ./install.sh", "executable not found")
+# carries no defect signature.
+_ERRORISH_LINE = re.compile(
+    r"(?i)(?<![a-z0-9_])error\s*:|\[error\]|\bskipped\b")
 
 _TRACEBACK_HEADER = "Traceback (most recent call last)"
 
@@ -248,7 +297,8 @@ _REAL_DEFECT_SIGNATURES = (
     "TypeError", "AttributeError", "ValueError", "KeyError",
     "ModelExecutionError", "ConfigurationError", "UnboundLocalError",
     "IndexError", "NameError", "ZeroDivisionError",
-    "execution failed", "unexpected keyword", "has no attribute",
+    "execution failed", "output is unusable", "unexpected keyword",
+    "has no attribute",
     "object is not", "not enough values", "too many values",
     # ConfigurationError's deck-refusal shape, as rendered by str(exc)
     # (no class name on the line) in "RAM error: {e}"-style handlers.
@@ -324,10 +374,10 @@ class _FakeResult:
 
 _EXAMPLE = EXAMPLES_DIR / "example_05_ram_advanced.py"
 
-# Example 05's output before its handler was de-silenced: the status line
-# went to stdout with no ✗ marker and no class name, and print_exc() put the
-# traceback on stderr — the old stdout-only, marker-gated scan passed both.
-_OLD_SWALLOWED_STDOUT = """\
+# An example output whose broad handler swallows a real defect: the status
+# line goes to stdout with no ✗ marker and no class name, and print_exc() puts
+# the traceback on stderr — a stdout-only, marker-gated scan would pass both.
+_SWALLOWED_DEFECT_STDOUT = """\
 2. Running RAM (parabolic equation)...
   RAM error: mpiramS sediment file: cs profile(s) start with a negative \
 value (min -21.32), which the binary's profile counter reads as a '-1 \
@@ -337,7 +387,7 @@ range' header sentinel (peramx.f90:128-131) — the deck cannot express it.
 ✓ Example 05 complete
 """
 
-_OLD_SWALLOWED_STDERR = """\
+_SWALLOWED_DEFECT_STDERR = """\
 Traceback (most recent call last):
   File "example_05_ram_advanced.py", line 163, in <module>
     result_ram = ram.run(env, source, receiver)
@@ -351,21 +401,23 @@ profile counter reads as a '-1 range' header sentinel (peramx.f90:128-131) \
 
 
 def test_detector_fails_on_a_traceback_or_an_unmarked_ram_error_line():
-    """The exact output that once sailed through must now fail — via the
-    stderr traceback and via the unmarked stdout "RAM error:" line, each on
-    its own, so removing either print path cannot re-open the hole."""
+    """A swallowed defect fails the detector via the stderr traceback and via
+    the unmarked stdout "RAM error:" line, each on its own, so removing either
+    print path cannot open a hole."""
     with pytest.raises(AssertionError, match="swallowed|traceback"):
         _check_no_swallowed_failure(
             _EXAMPLE,
-            _FakeResult(_OLD_SWALLOWED_STDOUT, _OLD_SWALLOWED_STDERR),
+            _FakeResult(_SWALLOWED_DEFECT_STDOUT, _SWALLOWED_DEFECT_STDERR),
         )
-    with pytest.raises(AssertionError):
+    with pytest.raises(AssertionError,
+                       match='printed a traceback for a real defect'):
         _check_no_swallowed_failure(
-            _EXAMPLE, _FakeResult(stderr=_OLD_SWALLOWED_STDERR),
+            _EXAMPLE, _FakeResult(stderr=_SWALLOWED_DEFECT_STDERR),
         )
-    with pytest.raises(AssertionError):
+    with pytest.raises(AssertionError,
+                       match='a broad handler swallowed a real defect'):
         _check_no_swallowed_failure(
-            _EXAMPLE, _FakeResult(stdout=_OLD_SWALLOWED_STDOUT),
+            _EXAMPLE, _FakeResult(stdout=_SWALLOWED_DEFECT_STDOUT),
         )
 
 
@@ -407,7 +459,7 @@ def test_detector_accepts_the_suites_warning_stream():
     error-ish words without the error: shape and must pass."""
     _check_no_swallowed_failure(_EXAMPLE, _FakeResult(stderr=(
         "[2026/08/17 20:46:10 UTC] [WARN] [uacpy.examples.example_05:171] "
-        "RAM:mpiramS: raised dz from 0.385 m to 0.935 m for mpiramS runtime "
+        "RAM:mpirams: raised dz from 0.385 m to 0.935 m for mpiramS runtime "
         "cap (λ_p / 16). The Lytaev accuracy budget ε=1e-01 is not met on "
         "this grid — its predicted error is 4.30e-01.\n"
         "[2026/08/17 20:46:11 UTC] [WARN] [uacpy.examples.example_05:189] "
@@ -432,8 +484,33 @@ def test_detector_fails_unmarked_error_lines_with_defect_signatures():
     with pytest.raises(AssertionError, match="swallowed"):
         _check_no_swallowed_failure(_EXAMPLE, _FakeResult(stdout=(
             "    KrakenField       ERROR: 'Field' object has no attribute "
-            "'to_db'\n"
+            "'to_dB'\n"
         )))
+
+
+@pytest.mark.parametrize("line", [
+    "  SKIPPED: 'Field' object has no attribute 'to_dB'",        # example 19
+    "  Kraken skipped: run() got an unexpected keyword argument 'x'",  # ex 26
+    "  TL: [skipped] AttributeError: 'Bellhop' object has no attribute 'go'",
+])
+def test_detector_fails_a_skipped_line_carrying_a_defect_signature(line):
+    """'skipped' is a marker like 'error:': a handler that prints
+    'SKIPPED: {e}' / '{name} skipped: {e}' / '[skipped] {e}' (examples 19,
+    26, 37) is scanned for a defect signature like any other degradation
+    report, so a caught API drift fails the run."""
+    with pytest.raises(AssertionError, match="swallowed"):
+        _check_no_swallowed_failure(_EXAMPLE, _FakeResult(stdout=line + "\n"))
+
+
+def test_detector_accepts_a_skipped_precondition_report():
+    """Example 37's '[skipped] needs ./install.sh --data seaice' and a
+    'skipped: <binary> not found' line name a precondition, not a defect."""
+    _check_no_swallowed_failure(_EXAMPLE, _FakeResult(stdout=(
+        "  sea ice: [skipped] needs ./install.sh --data seaice\n"
+        "  Scooter skipped: scooter executable not found: install.sh\n"
+        "  OAST skipped: OASES executable not found (./install.sh --oases "
+        "yes)\n"
+    )))
 
 
 # ---------------------------------------------------------------------------
@@ -473,36 +550,50 @@ def test_example_39_is_marked_requires_oases():
     assert {"requires_oases", "requires_binary"} <= marks
 
 
-def test_every_example_puts_the_repo_root_on_sys_path():
-    """The bootstrap line has to name the directory that HOLDS the ``uacpy``
-    package, not the package itself.
-
-    ``Path(__file__).parent.parent`` from ``uacpy/examples/x.py`` is
-    ``uacpy/`` — so it never made ``import uacpy`` work from a checkout, and
-    what it did do was publish ``core``, ``models``, ``visualization`` and
-    ``io`` as top-level importable names (``io`` shadowing the stdlib module).
-    """
-    repo_root = EXAMPLES_DIR.parent.parent
-    assert (repo_root / "uacpy" / "__init__.py").is_file(), repo_root
-    offenders = []
-    for path in sorted(EXAMPLES_DIR.glob("*.py")):
-        for line in path.read_text().splitlines():
-            if "sys.path.insert" not in line:
-                continue
-            if "Path(__file__).parents[2]" not in line:
-                offenders.append(f"{path.name}: {line.strip()}")
-    assert not offenders, (
-        "examples put a directory other than the repo root on sys.path:\n"
-        + "\n".join(offenders)
+@pytest.mark.parametrize("guard, expect_oases", [
+    ("except uacpy.ExecutableNotFoundError:", False),
+    ("except ExecutableNotFoundError:", False),
+    ("except (RuntimeError, uacpy.ExecutableNotFoundError):", False),
+    ("except RuntimeError:", True),
+])
+def test_an_oases_model_guarded_by_its_missing_binary_does_not_require_oases(
+        guard, expect_oases, tmp_path):
+    """A ``try`` that catches ExecutableNotFoundError around the OASES
+    construction makes OASES optional; any other handler leaves the
+    requirement in place. Bellhop outside the guard keeps requires_binary."""
+    path = tmp_path / "example_synthetic.py"
+    path.write_text(
+        "import uacpy\n\nfields = {'Bellhop': uacpy.Bellhop().run(env)}\n"
+        "try:\n    fields['OAST'] = uacpy.OAST().run(env)\n"
+        f"{guard}\n    print('  OAST skipped: OASES executable not found')\n"
     )
+    marks = {m.name for m in _example_marks(path)}
+    assert ("requires_oases" in marks) is expect_oases
+    assert "requires_binary" in marks
 
 
-def test_the_path_expression_resolves_to_the_repo_root():
-    """Evaluated, not just pattern-matched: ``parents[2]`` has to be the
-    directory holding the package for any of the above to mean anything."""
-    example = next(EXAMPLES_DIR.glob("example_*.py"))
-    assert example.resolve().parents[2] == EXAMPLES_DIR.parent.parent.resolve()
-    assert (example.resolve().parents[2] / "uacpy" / "__init__.py").is_file()
+@pytest.mark.parametrize("stem", ["example_03", "example_07", "example_08",
+                                  "example_19"])
+def test_the_optional_oast_examples_are_not_marked_requires_oases(stem):
+    example, = EXAMPLES_DIR.glob(f"{stem}_*.py")
+    marks = {m.name for m in _example_marks(example)}
+    assert "requires_oases" not in marks
+    assert "requires_binary" in marks
+
+
+def test_examples_import_the_installed_uacpy_without_editing_sys_path():
+    """An example imports ``uacpy`` as the install made it importable
+    (README: ``pip install -e .`` then ``./install.sh``); no example edits
+    ``sys.path``, so the first lines a user copies are imports only."""
+    offenders = [
+        f"{path.name}: {line.strip()}"
+        for path in sorted(EXAMPLES_DIR.glob("example_*.py"))
+        for line in path.read_text().splitlines()
+        if "sys.path" in line
+    ]
+    assert not offenders, (
+        "examples edit sys.path:\n" + "\n".join(offenders)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -528,132 +619,6 @@ def test_harness_env_var_lands_example_pngs_in_the_workdir(tmp_path):
         "the PNG well-formedness gate would pass on an empty glob"
     )
     _check_pngs_well_formed(workdir)
-
-
-# ---------------------------------------------------------------------------
-# plotting_utils: the shared report panels.
-# ---------------------------------------------------------------------------
-
-
-def _plotting_utils():
-    """``uacpy/examples`` carries no ``__init__.py``, so the shared helper is
-    loaded straight from its path rather than imported by package name."""
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location(
-        "uacpy_examples_plotting_utils", EXAMPLES_DIR / "plotting_utils.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def _tl_field(ranges, level_db):
-    """A Field whose TL at every depth is ``level_db + 20·log10(r)``."""
-    import numpy as np
-    from uacpy.core.results import Field
-
-    depths = np.linspace(0.0, 200.0, 21)
-    tl = np.tile(level_db + 20.0 * np.log10(np.maximum(ranges, 1.0)),
-                 (depths.size, 1))
-    return Field(data=tl, coords={'depth': depths, 'range': ranges},
-                 model='test')
-
-
-def _rms_tiles(results):
-    """The numbers the RMS-error panel prints, keyed by ``(row, column)``."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    fig = _plotting_utils().plot_model_statistics(results, source_depth=100.0)
-    tiles = {(round(t.get_position()[1]), round(t.get_position()[0])):
-             t.get_text() for t in fig.axes[1].texts}
-    plt.close(fig)
-    return tiles
-
-
-def test_the_rms_panel_compares_only_ranges_both_models_computed():
-    """The panel is labelled "RMS Error (dB)". Two models on the same *count*
-    of ranges over different spans are a pairing ``uacpy.metrics.tl_rmse``
-    refuses outright, and differencing them cell-by-cell publishes a number for
-    ranges that never met."""
-    import numpy as np
-    import pytest as _pytest
-
-    a = _tl_field(np.linspace(50.0, 3000.0, 200), 60.0)
-    b = _tl_field(np.linspace(500.0, 8000.0, 200), 66.0)
-    with _pytest.raises(Exception):                 # the library's own metric
-        __import__('uacpy').metrics.tl_rmse(a, b)
-    # 500-3000 m is the shared span, where the two differ by exactly 6 dB
-    assert _rms_tiles({'A': a, 'B': b}) == {(0, 1): '6.0', (1, 0): '6.0'}
-
-
-def test_the_rms_panel_leaves_an_aligned_pair_untouched():
-    """The common-grid step must be an identity on a pair already sharing one
-    axis, and on the unequal-length pair the panel already interpolated."""
-    import numpy as np
-
-    span = np.linspace(50.0, 3000.0, 200)
-    assert _rms_tiles({'C': _tl_field(span, 60.0),
-                       'D': _tl_field(span, 70.5)}) == {(0, 1): '10.5',
-                                                        (1, 0): '10.5'}
-    assert _rms_tiles(
-        {'E': _tl_field(np.linspace(50.0, 3000.0, 40), 60.0),
-         'F': _tl_field(np.linspace(50.0, 3000.0, 25), 70.5)}) == {
-            (0, 1): '10.5', (1, 0): '10.5'}
-
-
-def test_the_rms_panel_reports_no_number_for_models_sharing_no_range():
-    """Two spans that do not touch have nothing to compare, so the tile carries
-    no figure and does not take the diagonal's zero-error colour."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import numpy as np
-    import matplotlib.pyplot as plt
-
-    results = {'G': _tl_field(np.linspace(50.0, 500.0, 30), 60.0),
-               'H': _tl_field(np.linspace(5000.0, 8000.0, 30), 60.0)}
-    assert _rms_tiles(results) == {(0, 1): 'n/a', (1, 0): 'n/a'}
-
-    fig = _plotting_utils().plot_model_statistics(results, source_depth=100.0)
-    im = fig.axes[1].get_images()[0]
-    rgba = im.cmap(im.norm(np.ma.filled(im.get_array(), np.nan)))
-    plt.close(fig)
-    assert tuple(rgba[0, 0]) == plt.get_cmap('RdYlGn_r')(0.0)   # the diagonal
-    assert tuple(rgba[0, 1]) != plt.get_cmap('RdYlGn_r')(0.0)
-
-
-@pytest.mark.parametrize("start_b, tile", [
-    (3000.0, '6.0'),      # the spans meet on one shared range: comparable
-    (3000.001, 'n/a'),    # a millimetre further apart and they share nothing
-])
-def test_the_smallest_overlap_the_rms_panel_will_compare(start_b, tile):
-    """Both sides of the boundary between a comparison and no comparison: the
-    two spans touching at a single range is still a range both models
-    computed."""
-    import numpy as np
-
-    a = _tl_field(np.linspace(50.0, 3000.0, 200), 60.0)
-    b = _tl_field(np.linspace(start_b, 8000.0, 200), 66.0)
-    assert _rms_tiles({'A': a, 'B': b})[(0, 1)] == tile
-
-
-def test_the_rms_panel_diagonal_keeps_the_colormaps_zero_tile():
-    """The diagonal is a true zero and must stay visually distinct from a
-    not-comparable tile."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import numpy as np
-    import matplotlib.pyplot as plt
-
-    span = np.linspace(50.0, 3000.0, 200)
-    fig = _plotting_utils().plot_model_statistics(
-        {'C': _tl_field(span, 60.0), 'D': _tl_field(span, 70.5)},
-        source_depth=100.0)
-    im = fig.axes[1].get_images()[0]
-    diagonal = im.cmap(im.norm(np.ma.filled(im.get_array(), np.nan)))[0, 0]
-    plt.close(fig)
-    assert tuple(diagonal) == plt.get_cmap('RdYlGn_r')(0.0)
 
 
 # ---------------------------------------------------------------------------
@@ -753,51 +718,390 @@ def test_an_example_opening_several_figures_closes_them():
     assert offenders == []
 
 
-def test_example_04_saves_through_the_figure_it_bound():
-    """Every save in this example names the figure the plotter returned rather
-    than pyplot's current one, so inserting a panel between a plotter call and
-    its save cannot silently write the wrong figure."""
-    source = (EXAMPLES_DIR / "example_04_bellhop_advanced.py").read_text()
-    saves = [node for node in ast.walk(ast.parse(source))
+def test_every_example_saves_through_the_figure_it_bound():
+    """Every save names the figure the plotter returned, never pyplot's
+    *current* one.
+
+    ``plt.savefig()`` writes whichever figure pyplot considers current, so
+    inserting a panel between a plotter call and its save silently writes the
+    wrong figure — and in a script that builds several, the wrong figure is
+    usually the last one touched. Binding the return value makes that
+    impossible to express. Checked across every example rather than in the one
+    that first got it wrong.
+    """
+    offenders = []
+    for example in sorted(EXAMPLES_DIR.glob("example_*.py")):
+        for node in ast.walk(ast.parse(example.read_text(encoding="utf-8"))):
+            if (isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "savefig"
+                    and getattr(node.func.value, "id", None) in ("plt",
+                                                                 "pyplot",
+                                                                 "matplotlib")):
+                offenders.append(f"{example.name}:{node.lineno}")
+    assert offenders == [], (
+        "these saves go through pyplot's current figure instead of a bound "
+        f"one: {offenders}")
+
+
+def test_the_bound_figure_check_can_see_a_pyplot_save(tmp_path):
+    """The sweep above passes trivially if the AST walk finds nothing."""
+    probe = tmp_path / "example_99_probe.py"
+    probe.write_text("import matplotlib.pyplot as plt\nplt.savefig('x.png')\n",
+                     encoding="utf-8")
+    found = [node for node in ast.walk(ast.parse(probe.read_text()))
              if isinstance(node, ast.Call)
              and isinstance(node.func, ast.Attribute)
-             and node.func.attr == "savefig"]
-    assert len(saves) == 5, len(saves)
-    assert [getattr(node.func.value, "id", None) for node in saves] == [
-        "fig1", "fig2", "fig3", "fig4", "fig5"]
+             and node.func.attr == "savefig"
+             and getattr(node.func.value, "id", None) == "plt"]
+    assert len(found) == 1
 
 
-def _load_example(stem):
-    spec = importlib.util.spec_from_file_location(
-        f'_examples_{stem}', EXAMPLES_DIR / f'{stem}.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def test_the_ambiguity_surfaces_are_drawn_through_the_library():
+    """Example 38 hands its ``sonar.bartlett`` / ``sonar.mvdr`` surfaces to
+    ``plot_matched_field`` rather than drawing them itself.
+
+    It used to build an ``imshow`` extent by hand, and an extent taken from the
+    outer grid CENTRES rather than the cell edges shifts the whole surface half
+    a cell — the peak is then reported at a position the processor never
+    scanned. It then routed each surface through a hand-built ``Field`` and
+    hand-drew the truth star and the estimate circle, which is exactly what
+    ``plot_matched_field`` draws from the candidate axes.
+    """
+    source = (EXAMPLES_DIR / 'example_38_matched_field.py').read_text(
+        encoding='utf-8')
+    assert 'plot_matched_field(' in source and 'true_position=' in source
+    for hand_rolled in ('imshow(', 'extent=', 'Field(', "'w*'"):
+        assert hand_rolled not in source, (
+            f"example 38 is back to placing the surface or its markers itself "
+            f"({hand_rolled}); plot_matched_field draws both from the "
+            f"candidate positions.")
 
 
-def test_example_38_extent_pads_half_a_cell_beyond_the_grid_centres(
-        monkeypatch, tmp_path):
-    monkeypatch.setenv('UACPY_EXAMPLE_OUTPUT', str(tmp_path))
-    ex38 = _load_example('example_38_matched_field')
-    extent = ex38._imshow_extent(np.linspace(500.0, 5000.0, 121),
-                                 np.linspace(5.0, 95.0, 91))
-    assert extent == pytest.approx([0.48125, 5.01875, 95.5, 4.5])
+def test_the_comparison_examples_use_the_librarys_tl_difference():
+    """The TL-difference panel is ``uacpy.metrics.tl_difference(...)``
+    drawn by its ``.plot()``, not a copy inside an example.
+
+    A local reimplementation pasted back into one example is the regression
+    this catches, because it would drift from the tagging that keeps a
+    signed residual off the TL colour scale.
+    """
+    for stem in ('example_05_ram_advanced',
+                 'example_15_elastic_boundaries_comparison',
+                 'example_16_bellhop_bounce_integration',
+                 'example_18_rd_bottom_krakenfield_vs_ram',
+                 'example_22_ram_lytaev_grid'):
+        source = (EXAMPLES_DIR / f'{stem}.py').read_text(encoding='utf-8')
+        assert 'tl_difference(' in source, stem
+
+    local = []
+    for path in sorted(EXAMPLES_DIR.glob('example_*.py')):
+        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+            if (isinstance(node, ast.FunctionDef)
+                    and 'difference' in node.name.lower()):
+                local.append(f'{path.name}:{node.name}')
+    assert not local, (
+        f"an example defines its own difference renderer: {local}. Use "
+        f"uacpy.metrics.tl_difference(field, reference).plot().")
 
 
-def test_the_three_comparison_examples_share_one_tl_difference_renderer(
-        monkeypatch, tmp_path):
-    monkeypatch.setenv('UACPY_EXAMPLE_OUTPUT', str(tmp_path))
-    monkeypatch.syspath_prepend(str(EXAMPLES_DIR))
-    fresh = 'plotting_utils' not in sys.modules
-    try:
-        plotting_utils = importlib.import_module('plotting_utils')
-        renderers = [
-            _load_example(stem)._plot_tl_difference
-            for stem in ('example_05_ram_advanced',
-                         'example_16_bellhop_bounce_integration',
-                         'example_18_rd_bottom_krakenfield_vs_ram')]
-        assert all(fn is plotting_utils._plot_tl_difference
-                   for fn in renderers)
-    finally:
-        if fresh:
-            sys.modules.pop('plotting_utils', None)
+def _module_constants(tree):
+    """Module-level ``NAME = literal`` and ``a, b = 1, 2`` assignments."""
+    consts = {}
+    for node in tree.body:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        try:
+            value = ast.literal_eval(node.value)
+        except ValueError:
+            continue
+        target = node.targets[0]
+        if isinstance(target, ast.Name):
+            consts[target.id] = value
+        elif (isinstance(target, ast.Tuple)
+                and all(isinstance(e, ast.Name) for e in target.elts)):
+            consts.update(zip((e.id for e in target.elts), value))
+    return consts
+
+
+def _first_call(tree, name):
+    """The first ``name(...)`` / ``x.name(...)`` call in ``tree``."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            f = node.func
+            if ((isinstance(f, ast.Name) and f.id == name)
+                    or (isinstance(f, ast.Attribute) and f.attr == name)):
+                return node
+    raise AssertionError(f"no call to {name}")
+
+
+def _literal_kwargs(call, consts):
+    """The keyword arguments of ``call`` that are literals or module
+    constants; the others (an axes, an array) are left out."""
+    out = {}
+    for kw in call.keywords:
+        v = kw.value
+        if isinstance(v, ast.Name) and v.id in consts:
+            out[kw.arg] = consts[v.id]
+        else:
+            try:
+                out[kw.arg] = ast.literal_eval(v)
+            except ValueError:
+                continue
+    return out
+
+
+def test_example_06_marks_the_profile_ranges_its_run_held():
+    """The dashed lines on the shelf TL panel sit at the ranges the adiabatic
+    run held its profiles at — the ``n_segments`` linspace
+    ``segment_environment_by_range`` builds over the same bathymetry — and
+    nowhere else. Lines at the midpoints between profiles annotate the figure
+    with switches the run never made."""
+    from uacpy.core.units import m_to_km
+    from uacpy.models.kraken._segments import segment_environment_by_range
+
+    source = (EXAMPLES_DIR / 'example_06_kraken_advanced.py').read_text(
+        encoding='utf-8')
+    tree = ast.parse(source)
+    n_segments = _module_constants(tree)['N_SEGMENTS']
+    bathymetry = next(
+        ast.literal_eval(node.value.args[0]) for node in tree.body
+        if isinstance(node, ast.Assign)
+        and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id == 'bathymetry')
+    env = uacpy.Environment(bathymetry=np.array(bathymetry, dtype=float))
+    profiles_km = m_to_km(np.array(
+        [r for r, _ in segment_environment_by_range(env, n_segments=n_segments)]))
+
+    marker_loop = next(
+        node for node in ast.walk(tree) if isinstance(node, ast.For)
+        and any(isinstance(c, ast.Call) and getattr(c.func, 'attr', '') == 'axvline'
+                for c in ast.walk(node)))
+    drawn_km = np.asarray(eval(ast.get_source_segment(source, marker_loop.iter),
+                               {'np': np, 'N_SEGMENTS': n_segments}), dtype=float)
+    np.testing.assert_allclose(drawn_km, profiles_km[1:-1], err_msg=(
+        f"the markers sit at {drawn_km} km; the run's profiles sit at "
+        f"{profiles_km} km"))
+
+
+def test_example_10_band_power_window_holds_the_sweep():
+    """The constant-Q band-power panel's y window contains the level of the
+    chirp it is titled for: the bulk of the in-band bins — their interquartile
+    band — sits inside it. A window under the sweep shows only the leakage
+    skirts, the curve climbing off the top edge between them."""
+    from uacpy.acoustic_signal import constant_q
+    from uacpy.acoustic_signal.generate import lfm_chirp
+    from uacpy.core.acoustics import power_to_dB
+
+    source = (EXAMPLES_DIR / 'example_10_signal_processing.py').read_text(
+        encoding='utf-8')
+    tree = ast.parse(source)
+    consts = _module_constants(tree)
+    chirp = _literal_kwargs(_first_call(tree, 'lfm_chirp'), consts)
+    _, lfm = lfm_chirp(**chirp)
+    # The panel is drawn from the example's own
+    # ``constant_q(..., scaling='spectrum', ...)`` call.
+    cq_call = _literal_kwargs(_first_call(tree, 'constant_q'), consts)
+    cq = constant_q(lfm, chirp['sample_rate'], **cq_call)
+    # The constant-Q panel's plot_psd call: the one handed ``cq_psd``.
+    cq_plot = next(node for node in ast.walk(tree)
+                   if isinstance(node, ast.Call)
+                   and getattr(node.func, 'attr', None) == 'plot_psd'
+                   and node.args and getattr(node.args[0], 'id', None) == 'cq_psd')
+    window = _literal_kwargs(cq_plot, consts)
+    in_band = (cq.frequencies >= chirp['freq_start']) & (cq.frequencies <= chirp['freq_end'])
+    levels = power_to_dB(cq.power, 1e-6)[in_band]     # as the plotter scales it
+    q1, q3 = np.percentile(levels, [25, 75])
+    assert window['ymin'] <= q1 and q3 <= window['ymax'], (
+        f"the in-band interquartile band {q1:.0f}..{q3:.0f} dB is not inside "
+        f"the panel's {window['ymin']}..{window['ymax']} dB window")
+
+
+#: Hand-rolled spellings of a computation the package exports, and the call
+#: that replaces each. An example is read as the way to use uacpy, so one that
+#: re-derives an exported formula teaches the reader to bypass it.
+_HAND_ROLLED = {
+    "/ 10 ** (snr_dB / 10)) * rng.standard_normal": "comms.awgn",
+    "np.arccos(": "uacpy.acoustics.critical_angle_deg / Modes.grazing_angles_deg",
+    ".k.real": "Modes.phase_speeds",
+    "record['delay']": "Arrivals.delays",
+    "marker='*'": "plot_field(source=)",
+    "np.asarray(f.data)": "Field.p",
+}
+
+#: example_34 refers its SNR to the clean beacon rather than to the echo-laden
+#: record it adds the noise to, which ``comms.awgn`` cannot express.
+_HAND_ROLLED_ALLOWED = {
+    ("example_34_janus_beacon", "/ 10 ** (snr_dB / 10)) * rng.standard_normal"),
+}
+
+
+def test_the_examples_call_the_package_for_what_it_exports():
+    """No example re-implements AWGN, the critical/modal grazing angle, modal
+    phase speeds, the arrival-delay list or the source marker.
+
+    Examples 32/33 hand-rolled AWGN beside example 31's ``comms.awgn``;
+    examples 15 and 41 spelled ``arccos(c/v)``, which the package keeps in one
+    home; 06 rebuilt ``phase_speeds`` and ``excitation``; 11 rebuilt
+    ``Arrivals.delays``; 04 and 06 drew source stars that
+    ``plot_field(source=)`` draws; 42, 43 and 44 stacked each source's
+    pressure by hand where the multi-depth run's ``Field.p`` returns it.
+    """
+    offences = []
+    for path in sorted(EXAMPLES_DIR.glob("example_*.py")):
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        for pattern, api in _HAND_ROLLED.items():
+            if (" ".join(pattern.split()) in text
+                    and (path.stem, pattern) not in _HAND_ROLLED_ALLOWED):
+                offences.append(f"{path.name}: {pattern!r} -> use {api}")
+    assert offences == [], "\n".join(offences)
+
+
+#: Deep imports an example may keep because the name has no public export
+#: yet, as ``(stem, module, name)``, each with the reason it stays.
+_PRIVATE_IMPORT_ALLOWED: set = {
+    # The example reads the JANUS standard's version and initial-band
+    # constants (JANUS_VERSION, FC_INITIAL, BW_INITIAL) from their module.
+    ("example_34_janus_beacon", "uacpy.comms", "janus"),
+}
+
+
+#: A public namespace deeper than ``uacpy.<package>``: the closed-form
+#: physics functions are documented as ``uacpy.core.acoustics``.
+_PUBLIC_NAMESPACE_EXTRAS = {"uacpy.core.acoustics"}
+
+
+def test_the_examples_import_from_the_public_namespaces():
+    """Every ``from uacpy… import name`` in an example imports from a public
+    namespace (``uacpy`` or ``uacpy.<package>``, plus
+    ``uacpy.core.acoustics``) whose ``__all__`` exports ``name``. A defining
+    module's own ``__all__`` does not count: ``core.exceptions`` and
+    ``core.results.metrics`` have one and are not where a reader imports from.
+
+    An example that imports a name the public namespaces export from its
+    defining module (``acoustic_signal.generate``, ``core.exceptions``,
+    ``core.results.metrics``, ``comms.constellations`` …) teaches readers an
+    import path that moves whenever the code is reorganised."""
+    import importlib
+    offences = []
+    for path in sorted(EXAMPLES_DIR.glob("example_*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.ImportFrom) and node.module
+                    and node.module.split(".")[0] == "uacpy"):
+                continue
+            public = (node.module in _PUBLIC_NAMESPACE_EXTRAS
+                      or (node.module.count(".") <= 1
+                          and node.module != "uacpy.core"))
+            exported = getattr(importlib.import_module(node.module),
+                               "__all__", ()) if public else ()
+            for alias in node.names:
+                if (alias.name not in exported and (
+                        path.stem, node.module, alias.name)
+                        not in _PRIVATE_IMPORT_ALLOWED):
+                    offences.append(f"{path.name}:{node.lineno} "
+                                    f"from {node.module} import {alias.name}")
+    assert offences == [], "\n".join(offences)
+
+
+# ── docs/figure_scripts: every documentation figure builds ─────────────────
+# docs/generate_model_figures.py regenerates the documentation figures and
+# exits non-zero when one fails. It runs here once per page module, with
+# UACPY_FIGURE_OUTPUT pointing the PNGs at the test's tmp_path, so the run
+# never rewrites docs/. A source checkout carries docs/; an installed package
+# does not, and then there is nothing to collect.
+DOCS_DIR = EXAMPLES_DIR.parent.parent / "docs"
+FIGURE_DRIVER = DOCS_DIR / "generate_model_figures.py"
+FIGURE_MODULES = sorted(
+    p for p in (DOCS_DIR / "figure_scripts").glob("*.py")
+    if not p.name.startswith("_"))
+
+# Wall clock measured on the 2026-10-03 figure baseline: the sonar page's
+# replica banks take 246 s; the SPARC page's six transients, marched at
+# 100 Hz, 130 s at a load of 9 and 440 s beside a full-suite run
+# (2026-11-28), over the 300 s tier; the
+# README's figure, a 374 km Fortran Bellhop run at 800 Hz, 126 s (measured
+# 2026-10-18); the validation page's eleven benchmark reruns 91 s, and 388 s in
+# another run the same day (2026-10-21); the OASES page went over 300 s in two
+# full-suite runs (2026-11-22) and builds within it alone; every other page
+# takes under 60 s.
+_LONG_FIGURE_MODULES = {"sonar", "sparc", "readme", "validation", "oases"}
+
+# The datasets the data page reads from the install-time cache. Each of its
+# figures pins source='local', so the network cannot stand in for them. The
+# README's figure reads the same cache first.
+_DATA_FIGURE_DATASETS = ("gebco", "woa23", "emodnet", "sediment", "diesing",
+                         "graw", "crust1", "globsed", "seaice", "coastline")
+_CACHE_FIGURE_MODULES = {"data", "readme"}
+
+
+def _figure_module_marks(module: Path):
+    """``slow`` always; ``requires_binary`` / ``requires_oases`` from the
+    engines the module names, as for an example; the data and README pages
+    are skipped when the install-time cache lacks one of its datasets."""
+    referenced = _referenced_names(module)
+    needs_oases = bool(referenced & _OASES_MODEL_CLASSES)
+    marks = [pytest.mark.slow]
+    if needs_oases or referenced & _BINARY_MODEL_CLASSES:
+        marks.append(pytest.mark.requires_binary)
+    if needs_oases:
+        marks.append(pytest.mark.requires_oases)
+    if module.stem in _CACHE_FIGURE_MODULES and not _offline_cache_ready(
+            _DATA_FIGURE_DATASETS):
+        marks.append(pytest.mark.skip(
+            reason=f"the {module.stem} page reads the install-time cache "
+                   f"(./install.sh --data all)"))
+    return marks
+
+
+@pytest.mark.parametrize("module", [
+    pytest.param(p, marks=_figure_module_marks(p), id=p.stem)
+    for p in FIGURE_MODULES])
+def test_every_documentation_figure_builds(module, tmp_path):
+    """Every figure of one docs/figure_scripts page builds through the
+    driver and writes a well-formed PNG."""
+    stems = _figure_stems(module)
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(EXAMPLES_DIR.parent.parent), env.get("PYTHONPATH", "")])
+    env.setdefault("MPLBACKEND", "Agg")
+    env["UACPY_FIGURE_OUTPUT"] = str(tmp_path)
+    result = subprocess.run(
+        [sys.executable, str(FIGURE_DRIVER), module.stem],
+        cwd=str(tmp_path), capture_output=True, text=True, env=env,
+        timeout=900 if module.stem in _LONG_FIGURE_MODULES else 300)
+    assert result.returncode == 0, (
+        f"{module.name}: a figure failed (rc={result.returncode}):\n"
+        f"--- stdout ---\n{result.stdout[-3000:]}\n"
+        f"--- stderr ---\n{result.stderr[-3000:]}")
+    assert f"[{module.stem}]" in result.stdout
+    written = {p.stem for p in tmp_path.glob("*.png")}
+    assert written == stems, (
+        f"{module.name}: FIGURES names {sorted(stems)}, the driver wrote "
+        f"{sorted(written)}")
+    _check_pngs_well_formed(tmp_path)
+
+
+def test_every_long_timeout_tier_names_a_real_example_or_page():
+    """A misspelled stem in a tier would leave its example on the default
+    timeout without a word; the OASES suite and its doc page sit near
+    their default limits and are in the long tiers."""
+    stems = {p.stem for p in ALL_EXAMPLES}
+    assert _LONG_TIMEOUT_STEMS | _EXTRA_LONG_TIMEOUT_STEMS <= stems
+    assert _LONG_FIGURE_MODULES <= {p.stem for p in FIGURE_MODULES}
+    assert "example_13_oases_suite" in _LONG_TIMEOUT_STEMS
+    assert "oases" in _LONG_FIGURE_MODULES
+
+
+def _figure_stems(module: Path) -> set:
+    """The stems a page's ``FIGURES`` mapping names, read from its source:
+    the keys of the dict literal assigned to ``FIGURES``."""
+    tree = ast.parse(module.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if (isinstance(node, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "FIGURES"
+                        for t in node.targets)
+                and isinstance(node.value, ast.Dict)):
+            return {k.value for k in node.value.keys
+                    if isinstance(k, ast.Constant)}
+    raise AssertionError(f"{module.name}: no FIGURES dict literal")

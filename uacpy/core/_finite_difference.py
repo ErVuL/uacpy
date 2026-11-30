@@ -2,7 +2,9 @@
 
 ``v_g = dω/dk_r`` is formed by differencing horizontal wavenumbers that a mode
 solver wrote to a file. KRAKEN's ``.mod`` record is ``COMPLEX*8``
-(``ReadModes.f90:243``), so ``k_r`` arrives with 24 mantissa bits and two
+(written as ``CMPLX( k )``, ``Kraken/kraken.f90:111``; read into a default
+``COMPLEX`` array, ``KrakenField/ReadModes.f90:203,216``), so ``k_r``
+arrives with 24 mantissa bits and two
 neighbouring frequencies differ by a whole number of float32 steps. The
 difference of two such values carries about one step of quantization noise
 whatever the arithmetic that follows is done in, so the *relative* error the
@@ -13,7 +15,7 @@ storage puts on ``dω/dk_r`` is
 and shrinking the frequency step raises it. Measured on an analytic Pekeris
 guide (D = 100 m, c 1500/1800 m/s, ρ 1.0/1.8, f₀ = 100 Hz) with exact
 longdouble roots and a complex-step reference, against
-``Modes.compute_group_velocity``:
+``Modes.group_speeds_between``:
 
     Δf (Hz)      steps      floor      measured error of v_g
        1.0      140844    7.1e-06                   7.29e-06
@@ -33,7 +35,10 @@ so the total has an interior optimum at
 
     Δf* = (spacing(k_r)·v_g / (2π·|d²k_r/dω²|))**(1/3)
 
-whose ``|d²k_r/dω²|`` no *pair* of frequencies can see. A remedy phrased on the
+whose ``|d²k_r/dω²|`` no *pair* of frequencies can see (a step that trades a
+truncation error growing with it against a round-off error falling with it is
+the standard balance of numerical differentiation: Press et al., *Numerical
+Recipes*, 3rd ed., §5.7 "Numerical Derivatives"). A remedy phrased on the
 floor alone — "use the step that puts the floor at 1e-5" — is therefore a
 recommendation for one waveguide, and on five ideal guides it made the answer
 **worse in 14 of 30 firings, by up to 16x** (measured). What a whole sweep
@@ -43,7 +48,8 @@ the answer still moves by less than the floor, and stopping one doubling before
 it moves by more, lands below the optimum without ever estimating
 ``|d²k_r/dω²|``. That is :func:`coarser_step_multiple`, and over the same 30
 firings it was **never worse than the step in hand** and 3.3x better at the
-median.
+median. The walk, and the floor below, are uacpy guidance set from these
+measurements: no published method gives them.
 
 Upcasting ``k_r`` recovers nothing here — the bits were never written — so this
 module measures the difference rather than changing its dtype. It reads the
@@ -52,7 +58,7 @@ arrived in, so a float32-sourced array that a caller has already promoted to
 float64 is still measured against the float32 spacing.
 
 This module sits in ``core`` because :meth:`uacpy.core.results.Modes.
-compute_group_velocity` and :func:`uacpy.acoustic_signal.modal_group_velocity`
+group_speeds_between` and :func:`uacpy.acoustic_signal.modal_group_speeds`
 both difference the same wavenumbers, from different layers.
 """
 
@@ -61,11 +67,12 @@ import warnings
 import numpy as np
 
 from uacpy.core._warn_frames import USER_FRAME_SKIP
+from uacpy.core.exceptions import NumericsWarning
 
 #: Relative accuracy above which the *storage* of ``k_r`` is worth reporting as
-#: a floor under ``dω/dk_r``. Placed at the optimum measured above: at 1e-5 the
-#: Pekeris control sits on its best achievable answer, at 1e-4 it is 6x worse
-#: than that, and at 1e-3 it is 85x worse. The comparison is a ratio of a
+#: a floor under ``dω/dk_r``; uacpy guidance, placed at the optimum measured
+#: above: at 1e-5 the Pekeris control sits on its best achievable answer, at
+#: 1e-4 it is 6x worse than that, and at 1e-3 it is 85x worse. The comparison is a ratio of a
 #: spacing to a difference of the same quantity, so it carries no unit and does
 #: not move with the wavenumber scale.
 GROUP_VELOCITY_REL_FLOOR = 1e-5
@@ -75,9 +82,9 @@ GROUP_VELOCITY_REL_FLOOR = 1e-5
 #: wavenumber a solver wrote are as good as random, so the chance that every
 #: one of ``_DYADIC_MIN_SIZE`` values is a multiple of this many spacings is
 #: ``16**-n``; an array built in float64 out of exact eighths is a multiple of
-#: every one of them. Without the test, ``1.0 + arange(64)/128`` — full float64
-#: precision — was reported as sitting on a 1.19e-07 grid, nine decades from
-#: the truth.
+#: every one of them. The test is what keeps ``1.0 + arange(64)/128`` — full
+#: float64 precision — from reading as a 1.19e-07 grid, nine decades from the
+#: truth.
 _DYADIC_LOW_BITS = 16
 _DYADIC_MIN_SIZE = 4
 
@@ -104,7 +111,7 @@ def storage_spacing(kr):
     return np.spacing(kr)
 
 
-def group_velocity_relative_floor(kr_ref, dk):
+def group_speed_relative_floor(kr_ref, dk):
     """Relative error the storage of ``kr_ref`` puts on ``dω/dk``.
 
     ``kr_ref`` is the wavenumber the difference ``dk`` was taken at (any
@@ -157,7 +164,7 @@ def coarser_step_multiple(omega, kr):
         near, far = v_k[k:k + m], v_2k[:m]
         with np.errstate(divide='ignore', invalid='ignore'):
             moved = np.abs(far - near) / np.abs(near)
-        floor = group_velocity_relative_floor(
+        floor = group_speed_relative_floor(
             kr[:m], kr[2 * k:2 * k + m] - kr[:m])
         moved = moved[np.isfinite(moved)]
         floor = floor[np.isfinite(floor)]
@@ -169,7 +176,7 @@ def coarser_step_multiple(omega, kr):
     return max(k // 2, 1)
 
 
-def warn_if_storage_under_resolves(kr_ref, dk, v_g, caller, *, grid=None):
+def warn_if_storage_under_resolves(kr_ref, dk, v_g, who, *, grid=None):
     """Warn when the stored ``k_r`` puts a floor under ``v_g`` worth reporting.
 
     Names the worst floor and the number of storage steps the difference spans.
@@ -180,7 +187,7 @@ def warn_if_storage_under_resolves(kr_ref, dk, v_g, caller, *, grid=None):
     prescribing a step, because a step prescribed from the floor alone is wrong
     more often than it is right (measured: worse in 14 of 30 firings).
     """
-    floor = group_velocity_relative_floor(kr_ref, dk)
+    floor = group_speed_relative_floor(kr_ref, dk)
     under = np.isfinite(np.asarray(v_g, dtype=float)) & (
         floor > GROUP_VELOCITY_REL_FLOOR)
     if not np.any(under):
@@ -217,10 +224,12 @@ def warn_if_storage_under_resolves(kr_ref, dk, v_g, caller, *, grid=None):
                 f"On this grid the answer stops moving by more than that "
                 f"floor once the frequency spacing is {multiple}x coarser "
                 f"(about {df:.3g} Hz), which is the widest step still on the "
-                f"storage-limited side of the optimum.")
+                f"storage-limited side of the optimum (uacpy guidance from "
+                f"measurement: never worse than the step in hand in 30 "
+                f"firings).")
 
     warnings.warn(
-        f"{caller}: the wavenumber difference spans as few as "
+        f"{who}: the wavenumber difference spans as few as "
         f"{1.0 / worst:.0f} steps of the coarsest grid these k_r could have "
         f"been stored on ({spacing:.3g} 1/m), so the storage puts a floor of "
         f"{worst:.1e} relative ({worst * speed:.3g} m/s) under "
@@ -229,5 +238,5 @@ def warn_if_storage_under_resolves(kr_ref, dk, v_g, caller, *, grid=None):
         f"truncation error of the difference is separate and may be larger or "
         f"smaller; the floor alone falls in proportion to the frequency step. "
         + remedy,
-        UserWarning, skip_file_prefixes=USER_FRAME_SKIP,
+        NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP,
     )

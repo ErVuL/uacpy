@@ -4,10 +4,15 @@ and matched-field localization.
 Builds on uacpy's propagation outputs (TL fields, normal modes) and noise
 spectra to assemble active/passive sonar performance: scattering-strength laws,
 cell-scattering reverberation, the sonar equation (signal excess, figure of
-merit, detection range), and detection-theory thresholds. The ``*_field``
+merit, detection range, with :class:`SonarBudget` holding one budget's
+terms), detection-theory thresholds, and target strength of simple shapes
+(:func:`ts_sphere`, :func:`ts_convex`, :func:`ts_ellipsoid`,
+:func:`ts_cylinder`, :func:`ts_plate`; the submodule ``target_strength``
+holds them and is not itself callable). The ``*_field``
 helpers map the sonar equation over a model TL
 :class:`~uacpy.core.results.Field` — signal-excess and detection-probability
-maps over ``(depth, range)``, plus the per-depth detection-range profile.
+maps over ``(depth, range)``, plus the detection ranges of such a map
+(:func:`detection_ranges_field`).
 
 ``matched_field`` adds source localization by matched-field processing:
 replica vectors synthesized directly from a KRAKEN
@@ -15,39 +20,57 @@ replica vectors synthesized directly from a KRAKEN
 :func:`replica_bank`) or assembled from the coherent pressure of *any* model
 run (:func:`replica_bank_from_field`), a cross-spectral density matrix from
 array snapshots (:func:`csdm`), and the Bartlett / MVDR ambiguity-surface
-processors (:func:`bartlett`, :func:`mvdr`). Self-contained — KRAKEN modes or a
-``Field``/``ResultStack`` plus numpy, no OASES dependency.
+processors (:func:`bartlett`, :func:`mvdr`), which return the surface as an
+ambiguity :class:`~uacpy.core.results.Field`; :func:`ambiguity_field` builds
+the same Field from a surface any other processor computed. Self-contained — KRAKEN modes
+or a ``Field`` plus numpy, no OASES dependency.
 """
 
+from .bottom_scattering import (
+    BottomParameters,
+    APL_UW_SEDIMENTS,
+    TABLE_WATER_SOUND_SPEED,
+    apl_uw_bottom_backscatter,
+    apl_uw_bottom_loss,
+)
 from .scattering import (
     LAMBERT_MU_DB,
+    apl_uw_surface_backscatter,
     chapman_harris_surface,
+    coherent_reflection_factor,
     column_scattering_strength,
     lambert_bottom,
+    perturbative_grazing_limit,
+    rayleigh_parameter,
 )
 from .reverberation import (
     boundary_reverberation,
-    total_reverberation,
     volume_reverberation,
 )
 from .sonar_equation import (
+    SonarBudget,
     active_signal_excess,
     active_signal_excess_field,
-    detection_range,
-    detection_range_by_depth,
+    detection_annuli,
+    detection_ranges,
+    detection_ranges_field,
     echo_level,
     figure_of_merit,
     noise_background,
     passive_signal_excess,
     passive_signal_excess_field,
-    probability_of_detection_field,
+    transition_probability_field,
+    transition_probability,
 )
 from .detection import (
     albersheim_snr,
     deflection_coefficient,
     detection_index,
     detection_threshold_energy,
+    per_look_false_alarm,
+    scan_false_alarm,
     probability_of_detection,
+    RocCurve,
     roc_curve,
 )
 from .target_strength import (
@@ -65,10 +88,14 @@ from .matched_field import (
     bartlett,
     mvdr,
 )
+# The ambiguity Field of a surface your own processor computed, the Field
+# bartlett and mvdr return; built where that result lives.
+from uacpy.core.results import ambiguity_field
 
-from . import (
-    scattering, reverberation, sonar_equation, detection, target_strength,
-    matched_field,
+# Imported so each submodule is reachable as an attribute; not in __all__.
+from . import (  # noqa: F401
+    scattering, bottom_scattering, reverberation, sonar_equation, detection,
+    target_strength, matched_field,
 )
 
 __all__ = [
@@ -76,9 +103,18 @@ __all__ = [
     "lambert_bottom",
     "chapman_harris_surface",
     "column_scattering_strength",
+    "rayleigh_parameter",
+    "coherent_reflection_factor",
+    "perturbative_grazing_limit",
+    "BottomParameters",
+    "APL_UW_SEDIMENTS",
+    "TABLE_WATER_SOUND_SPEED",
+    "apl_uw_bottom_backscatter",
+    "apl_uw_bottom_loss",
+    "apl_uw_surface_backscatter",
     "boundary_reverberation",
     "volume_reverberation",
-    "total_reverberation",
+    "SonarBudget",
     "echo_level",
     "noise_background",
     "passive_signal_excess",
@@ -86,15 +122,20 @@ __all__ = [
     "passive_signal_excess_field",
     "active_signal_excess_field",
     "figure_of_merit",
-    "detection_range",
-    "detection_range_by_depth",
-    "probability_of_detection_field",
+    "detection_annuli",
+    "detection_ranges",
+    "detection_ranges_field",
+    "transition_probability_field",
+    "transition_probability",
     "deflection_coefficient",
     "detection_index",
     "probability_of_detection",
     "roc_curve",
+    "RocCurve",
     "albersheim_snr",
     "detection_threshold_energy",
+    "per_look_false_alarm",
+    "scan_false_alarm",
     "ts_sphere",
     "ts_convex",
     "ts_ellipsoid",
@@ -106,10 +147,5 @@ __all__ = [
     "csdm",
     "bartlett",
     "mvdr",
-    "scattering",
-    "reverberation",
-    "sonar_equation",
-    "detection",
-    "target_strength",
-    "matched_field",
+    "ambiguity_field",
 ]

@@ -1,56 +1,70 @@
-"""Tests for ``uacpy.acoustic_signal``: waveform generators, noise synthesis,
-and the ``FRF`` system-identification estimators.
+"""``uacpy.acoustic_signal``: the generators, and the guards every door keeps.
 
-Covers that the public API is reachable and behaves on simple inputs, that
-each generator produces the waveform it documents rather than merely finite
-samples, and that the entry points refuse the inputs they cannot represent —
-a sweep bound below zero, a degenerate fit the criterion cannot report on.
+Two jobs in one file, because the second one only means anything swept across
+the whole surface:
+
+* **The generators produce what they document** — chirps, tone bursts, Ricker
+  and Gaussian pulses, the SPARC library, m-sequences and BPSK, and the noise
+  synthesised to a target spectrum — rather than merely returning finite
+  samples of the right length.
+* **Every entry point refuses what it cannot represent.** A sweep bound below
+  zero, a rate that is not positive or not finite, an empty axis, a generator
+  asked for a frequency above Nyquist, an estimator handed a ``Field``: the
+  guards are checked across all five sub-modules at once, so a new door that
+  forgets one is visible here rather than at a caller.
+
+The statistics themselves are in ``test_spectral_estimators.py``, the
+frequency-response fit in ``test_frequency_response.py``.
 """
 
+import re
 import warnings
 
 import numpy as np
 import pytest
 
-from uacpy.acoustic_signal.system_id import FRF
-from uacpy.acoustic_signal.waveforms import (
+from uacpy.acoustic_signal.frf import FRF
+from uacpy.acoustic_signal.generate import (
     gaussian_pulse, hfm_chirp, lfm_chirp, ricker_wavelet, tone_burst,
 )
-from uacpy.acoustic_signal.noise_synthesis import (
-    add_noise, fourier_synthesis, make_bandlimited_noise, make_noise_waveform,
-    synthesize_noise_from_psd,
+from uacpy.acoustic_signal.generate import (
+    make_bandlimited_noise, synthesize_noise_from_psd,
 )
-from uacpy.comms.modulation import (
-    fsk_demodulate as _fsk_demodulate,
-    fsk_modulate as _fsk_modulate,
+from uacpy.comms.constellations import (
+    fsk_demodulate as _fsk_demodulate, fsk_modulate as _fsk_modulate,
 )
 from uacpy.core.exceptions import ConfigurationError
 
 NAN = float('nan')
 #: The scalars every sample-rate / dimension guard must refuse.
 BAD_SCALARS = [0.0, -100.0, np.nan, np.inf]
-from uacpy.acoustic_signal.active import (ambiguity_function,
+from uacpy.acoustic_signal.detect import (ambiguity_function,
                                           pulse_compression)
-from uacpy.acoustic_signal.analysis import ppsd, psd, sel
-from uacpy.acoustic_signal.sequences import bpsk_modulate
-from uacpy.acoustic_signal.timefreq import (cwt, instantaneous_frequency,
-                                            spectrogram)
-from uacpy.acoustic_signal.transforms import (
-    fk_transform,
-    radon_transform as _radon_transform,
+from uacpy.acoustic_signal.spectral import probabilistic_welch, welch
+from uacpy.acoustic_signal.generate import bpsk_modulate
+from uacpy.acoustic_signal.timefreq import (
+    cwt, instantaneous_frequency, spectrogram,
+)
+from uacpy.acoustic_signal.gathers import (
+    fk_transform, radon_transform as _radon_transform,
     taup_transform as _taup_transform,
 )
 from uacpy.acoustic_signal.timefreq import (
-    cepstrum as _cepstrum,
-    envelope as _envelope,
+    cepstrum as _cepstrum, envelope as _envelope,
     wigner_ville as _wigner_ville,
 )
-from uacpy.acoustic_signal.constant_q import (
-    constant_q_psd as _constant_q_psd,
-)
-from uacpy.acoustic_signal.modal import (
-    warp_signal as _warp_signal,
-)
+from uacpy.acoustic_signal.spectral import constant_q as _constant_q_spectrum
+from uacpy.acoustic_signal.dispersion import warp_signal as _warp_signal
+
+
+def _band_exposure(data, sample_rate, **options):
+    """The ISO-band sound exposure: the estimator's ``'exposure'`` scaling
+    reported on a band ladder. Returns a ``SpectralEstimate`` whose ``power``
+    is Pa²·s per band and whose ``bands`` are the ``(low, centre, high)``
+    edges those values sit on.
+    """
+    from uacpy.acoustic_signal.spectral import sound_exposure
+    return sound_exposure(data, sample_rate, **options)
 
 
 class TestGenerators:
@@ -66,20 +80,29 @@ class TestGenerators:
         return np.diff(phase) / (2.0 * np.pi * dt)
 
     def test_gaussian_pulse_centred_at_delay(self):
-        # dt = 1e-4 s puts delay (index 500) and delay+duration (index 600)
+        # dt = 1e-4 s puts delay (index 500) and delay+half_width (index 600)
         # exactly on the grid, so the peak and the 1/e point are exact.
         time = np.linspace(0, 0.1, 1001)
-        s = gaussian_pulse(time, delay=0.05, duration=0.01)
+        s = gaussian_pulse(time, delay=0.05, half_width=0.01)
         assert len(s) == len(time)
         assert int(np.argmax(s)) == 500          # envelope peak at delay
         assert s[500] == 1.0
-        # exp(-((t-delay)/duration)^2): one duration off the peak is 1/e.
+        # exp(-((t-delay)/half_width)^2): one half_width off the peak is 1/e.
         assert s[600] == pytest.approx(np.exp(-1.0), rel=1e-12)
         assert s[400] == pytest.approx(np.exp(-1.0), rel=1e-12)
 
+    @pytest.mark.parametrize('delay', [np.nan, np.inf, -np.inf, True])
+    def test_gaussian_pulse_refuses_a_delay_that_is_no_finite_time(self,
+                                                                   delay):
+        """A NaN or infinite delay returned an all-NaN or all-zero pulse in
+        silence; it is refused by name."""
+        with pytest.raises(ConfigurationError, match=r"gaussian_pulse: delay"):
+            gaussian_pulse(np.linspace(0, 0.1, 11), delay=delay,
+                           half_width=0.01)
+
     def test_lfm_chirp_sweeps_fmin_to_fmax(self):
-        fs, fmin, fmax, T = 20_000.0, 500.0, 1500.0, 0.2
-        t, s = lfm_chirp(fmin=fmin, fmax=fmax, duration=T, sample_rate=fs)
+        fs, freq_start, freq_end, T = 20_000.0, 500.0, 1500.0, 0.2
+        t, s = lfm_chirp(freq_start=freq_start, freq_end=freq_end, duration=T, sample_rate=fs)
         assert len(t) == len(s)
         f_inst = self._instantaneous_frequency(s, 1.0 / fs)
         tm = 0.5 * (t[:-1] + t[1:])
@@ -88,26 +111,40 @@ class TestGenerators:
         # < 1e-4 Hz at both ends, so 1 Hz on a 1000 Hz sweep is generous.
         interior = (tm > 0.1 * T) & (tm < 0.9 * T)
         slope, intercept = np.polyfit(tm[interior], f_inst[interior], 1)
-        assert intercept == pytest.approx(fmin, abs=1.0)
-        assert slope * T + intercept == pytest.approx(fmax, abs=1.0)
+        assert intercept == pytest.approx(freq_start, abs=1.0)
+        assert slope * T + intercept == pytest.approx(freq_end, abs=1.0)
+
+    @pytest.mark.parametrize("chirp", [lfm_chirp, hfm_chirp])
+    @pytest.mark.parametrize("T,fs", [(0.29, 100.0), (0.007, 44100.0),
+                                      (0.1, 8000.0)])
+    def test_chirp_time_axis_is_sampled_at_the_requested_rate(self, chirp,
+                                                              T, fs):
+        # 0.29 * 100 evaluates to 28.999999999999996: the sample count is
+        # round(T * fs) and the spacing is 1/fs (tone_burst's rule), so the
+        # waveform played back at sample_rate lasts T and sweeps at the
+        # requested rate.
+        t, s = chirp(5.0, 20.0, T, sample_rate=fs)
+        assert t.size == s.size == round(T * fs)
+        assert t[0] == 0.0
+        assert np.allclose(np.diff(t), 1.0 / fs, rtol=1e-12, atol=0.0)
 
     def test_hfm_chirp_frequency_is_hyperbolic_in_time(self):
         # HFM == linear *period* modulation: 1/f_inst(t) is linear in t,
-        # running from 1/fmin to 1/fmax (Abraham §8.3.6's pulse).
-        fs, fmin, fmax, T = 20_000.0, 500.0, 1500.0, 0.2
-        t, s = hfm_chirp(fmin=fmin, fmax=fmax, duration=T, sample_rate=fs)
+        # running from 1/freq_min to 1/freq_max (Abraham §8.3.6's pulse).
+        fs, freq_start, freq_end, T = 20_000.0, 500.0, 1500.0, 0.2
+        t, s = hfm_chirp(freq_start=freq_start, freq_end=freq_end, duration=T, sample_rate=fs)
         period = 1.0 / self._instantaneous_frequency(s, 1.0 / fs)
         tm = 0.5 * (t[:-1] + t[1:])
         interior = (tm > 0.1 * T) & (tm < 0.9 * T)
         slope, intercept = np.polyfit(tm[interior], period[interior], 1)
         # Endpoint errors measured at 7e-8 s (P(0)) and 3e-8 s (P(T));
         # 1e-5 s against a 1.3e-3 s period span is generous.
-        assert intercept == pytest.approx(1.0 / fmin, abs=1e-5)
-        assert slope * T + intercept == pytest.approx(1.0 / fmax, abs=1e-5)
+        assert intercept == pytest.approx(1.0 / freq_start, abs=1e-5)
+        assert slope * T + intercept == pytest.approx(1.0 / freq_end, abs=1e-5)
         # Discriminating half: the period really is linear (residual < 2 %
         # of the span; an LFM period fitted the same way leaves ~20 %).
         resid = period[interior] - (slope * tm[interior] + intercept)
-        assert np.max(np.abs(resid)) < 0.02 * (1.0 / fmin - 1.0 / fmax)
+        assert np.max(np.abs(resid)) < 0.02 * (1.0 / freq_start - 1.0 / freq_end)
 
     def test_ricker_wavelet_peaks_at_requested_frequency(self):
         time = np.linspace(0, 0.1, 1024)
@@ -140,6 +177,22 @@ class TestGenerators:
         peak = freqs[np.argmax(np.abs(S))]
         assert abs(peak - f) < (fs / len(s)) * 2
 
+    @pytest.mark.parametrize('call', [
+        lambda w: tone_burst(1000.0, 1, sample_rate=3000.0, **w),
+        lambda w: __import__('uacpy').acoustic_signal.tone_phasor(
+            np.ones(3), np.arange(3) / 3000.0, 1000.0, **w)],
+        ids=['tone_burst', 'tone_phasor'])
+    def test_a_set_window_too_long_for_the_span_is_refused(self, call):
+        """A 3-sample span leaves a window no interior: a window the caller
+        set is refused naming the 4-sample minimum, 'boxcar' runs, and the
+        default falls back to no taper with its warning."""
+        with pytest.raises(ConfigurationError,
+                           match=r"window='blackman' needs at least 4"):
+            call({'window': 'blackman'})
+        call({'window': 'boxcar'})
+        with pytest.warns(UserWarning, match='too narrow to taper'):
+            call({})
+
     def test_tone_burst_dt_equals_inverse_sample_rate(self):
         """``tone_burst`` builds ``time`` so ``dt == 1 / sample_rate``
         exactly, which keeps round-trip Fourier identities
@@ -162,18 +215,16 @@ class TestGenerators:
 class TestProcessing:
     """Processing helpers don't blow up on synthetic signals."""
 
-    def test_add_noise_adds_band_limited_noise(self):
-        """The added term is noise inside the requested band.
+    def test_noise_at_a_level_is_band_limited(self):
+        """The noise ``psd_level_dB`` asks for sits inside the requested band.
 
-        A silent input makes the output the noise term alone, so the band
-        occupancy and the sample-to-sample correlation both describe the noise
-        directly. Variance alone cannot tell noise from any other waveform.
+        Band occupancy and the sample-to-sample correlation both describe
+        the noise directly; variance alone cannot tell noise from any other
+        waveform.
         """
         fs, fc, bw = 48_000.0, 10_000.0, 10_000.0
-        y = np.asarray(add_noise(
-            np.zeros(8192), sample_rate=fs, source_level=0.0,
-            noise_level=40.0, fc=fc, bandwidth=bw,
-        )).ravel()
+        _, y = make_bandlimited_noise(fc, bw, 8192 / fs, sample_rate=fs,
+                                      psd_level_dB=40.0)
 
         freqs = np.fft.rfftfreq(y.size, 1.0 / fs)
         power = np.abs(np.fft.rfft(y)) ** 2
@@ -184,28 +235,37 @@ class TestProcessing:
         # Any monotone or otherwise smooth waveform correlates ~1 at lag 1.
         assert abs(np.corrcoef(y[:-1], y[1:])[0, 1]) < 0.7
 
-    def test_add_noise_realisations_are_seeded_and_per_receiver(self):
-        """``rng`` selects the realisation, and receivers are independent.
+    def test_noise_realisations_are_seeded_and_per_channel(self):
+        """``rng`` selects the realisation, and channels are independent.
 
-        The docstring's array-gain contract needs zero cross-channel
-        correlation, so a shared realisation across columns is a defect.
+        Array-gain checks need zero cross-channel correlation, so a shared
+        realisation across columns is a defect.
         """
-        fs = 48_000.0
-        kw = dict(source_level=0.0, noise_level=40.0, fc=10_000.0,
-                  bandwidth=10_000.0)
-        x = np.zeros(4096)
-        first = np.asarray(add_noise(x, sample_rate=fs, **kw,
-                                     rng=np.random.default_rng(3)))
-        again = np.asarray(add_noise(x, sample_rate=fs, **kw,
-                                     rng=np.random.default_rng(3)))
-        other = np.asarray(add_noise(x, sample_rate=fs, **kw,
-                                     rng=np.random.default_rng(4)))
+        kw = dict(fc=10_000.0, bandwidth=10_000.0, duration=4096 / 48_000.0,
+                  sample_rate=48_000.0, psd_level_dB=40.0)
+        first = make_bandlimited_noise(**kw, rng=np.random.default_rng(3))[1]
+        again = make_bandlimited_noise(**kw, rng=np.random.default_rng(3))[1]
+        other = make_bandlimited_noise(**kw, rng=np.random.default_rng(4))[1]
         assert np.array_equal(first, again)
         assert not np.array_equal(first, other)
 
-        block = np.asarray(add_noise(np.zeros((4096, 4)), sample_rate=fs, **kw))
+        block = make_bandlimited_noise(**kw, n_channels=4)[1]
+        assert block.shape == (4096, 4)
         corr = np.corrcoef(block.T)
         assert np.max(np.abs(corr[~np.eye(4, dtype=bool)])) < 0.2
+
+    @pytest.mark.parametrize('bad', [0, -1, 1.5])
+    def test_n_channels_must_be_a_positive_integer(self, bad):
+        from uacpy.core.exceptions import ConfigurationError
+        with pytest.raises(ConfigurationError, match='n_channels'):
+            make_bandlimited_noise(1000.0, 500.0, 0.1, sample_rate=10_000.0,
+                                   n_channels=bad)
+
+    def test_one_channel_is_one_dimensional_and_two_is_a_column_pair(self):
+        kw = dict(fc=1000.0, bandwidth=500.0, duration=0.1,
+                  sample_rate=10_000.0)
+        assert make_bandlimited_noise(**kw, n_channels=1)[1].shape == (1000,)
+        assert make_bandlimited_noise(**kw, n_channels=2)[1].shape == (1000, 2)
 
     def test_make_bandlimited_noise_runs(self):
         # Returns (time, signal) like the other generators.
@@ -219,48 +279,21 @@ class TestProcessing:
         assert np.all(np.isfinite(n))
         assert t[0] == 0.0 and np.allclose(np.diff(t), 1.0 / fs)
 
-    def test_make_noise_waveform_is_1d_with_consistent_length(self):
-        fs, dur = 10_000.0, 0.1
-        t, n = make_noise_waveform(
-            fc=1000.0, bandwidth=500.0, duration=dur, sample_rate=fs)
-        # Returns (time, signal) like the tonal generators (tone_burst, …);
-        # 1-D, length int(duration*fs), with the time axis the same length
-        # (no carrier/noise mismatch from arange-vs-int float drift).
-        assert n.ndim == 1
-        assert n.shape == t.shape == (int(dur * fs),)
-        assert np.all(np.isfinite(n))
-        assert t[0] == 0.0 and np.allclose(np.diff(t), 1.0 / fs)
-
-    def test_both_band_noise_generators_take_one_shared_kwargs_dict(self):
-        """``make_noise_waveform`` and ``make_bandlimited_noise`` are siblings:
-        same argument order, same return shape, same purpose. They spell the
-        band and the length ``bandwidth`` and ``duration``, so one kwargs dict
-        drives both and a caller can swap one for the other in place."""
-        import inspect
-        kw = dict(fc=1000.0, bandwidth=500.0,
-                  duration=0.1, sample_rate=10_000.0)
-
-        t_w, n_w = make_noise_waveform(**kw)
-        t_b, n_b = make_bandlimited_noise(**kw)
-        assert n_w.shape == n_b.shape == t_w.shape == t_b.shape == (1000,)
-
-        assert (list(inspect.signature(make_noise_waveform).parameters)
-                == list(inspect.signature(make_bandlimited_noise).parameters)
-                == ['fc', 'bandwidth', 'duration', 'sample_rate', 'rng'])
-
-    def test_make_noise_waveform_unresolvable_duration_raises(self):
-        """``duration*bandwidth < 1`` gives a zero-length white-noise draw,
-        which scipy.signal.resample cannot consume. Reject it up front."""
-        from uacpy.core.exceptions import ConfigurationError
-        with pytest.raises(ConfigurationError):
-            make_noise_waveform(fc=1000.0, bandwidth=500.0, duration=1e-4,
-                                sample_rate=10_000.0)
+    def test_without_a_level_the_noise_is_unit_rms(self):
+        """``psd_level_dB=None`` is the unit-RMS contract, per channel."""
+        kw = dict(fc=1000.0, bandwidth=200.0, duration=1.0,
+                  sample_rate=8000.0)
+        assert np.std(make_bandlimited_noise(
+            **kw, rng=np.random.default_rng(0))[1]) == pytest.approx(1.0)
+        assert np.std(make_bandlimited_noise(
+            **kw, n_channels=3, rng=np.random.default_rng(0))[1],
+            axis=0) == pytest.approx(np.ones(3))
 
     def test_noise_generators_are_reproducible_from_a_seeded_rng(self):
         """Every noise generator takes an ``rng=``, like the ``uacpy.comms``
         side, so a realisation can be reproduced independently of global
         numpy state."""
-        from uacpy.acoustic_signal.noise_synthesis import (
+        from uacpy.acoustic_signal.generate import (
             synthesize_noise_from_psd)
         fs, dur = 10_000.0, 0.1
         kw = dict(fc=1000.0, bandwidth=500.0, duration=dur, sample_rate=fs)
@@ -269,23 +302,37 @@ class TestProcessing:
         c = make_bandlimited_noise(**kw, rng=np.random.default_rng(8))[1]
         assert np.array_equal(a, b) and not np.array_equal(a, c)
 
+        lkw = dict(kw, psd_level_dB=80.0, n_channels=2)
         assert np.array_equal(
-            make_noise_waveform(**kw, rng=np.random.default_rng(7))[1],
-            make_noise_waveform(**kw, rng=np.random.default_rng(7))[1])
-
-        nkw = dict(sample_rate=fs, source_level=120.0, noise_level=80.0,
-                   fc=1000.0, bandwidth=200.0)
-        assert np.array_equal(
-            add_noise(np.zeros(1024), **nkw, rng=np.random.default_rng(7)),
-            add_noise(np.zeros(1024), **nkw, rng=np.random.default_rng(7)))
+            make_bandlimited_noise(**lkw, rng=np.random.default_rng(7))[1],
+            make_bandlimited_noise(**lkw, rng=np.random.default_rng(7))[1])
 
         f = np.logspace(1, 3, 32)
-        pkw = dict(duration=0.05, n_fft=1024, sample_rate=fs)
+        pkw = dict(duration=0.05, nfft=1024, sample_rate=fs)
         assert np.array_equal(
             synthesize_noise_from_psd(1e-6 / (1 + (f / 100) ** 2), f, **pkw,
                                       rng=np.random.default_rng(7))[1],
             synthesize_noise_from_psd(1e-6 / (1 + (f / 100) ** 2), f, **pkw,
                                       rng=np.random.default_rng(7))[1])
+
+    def test_a_top_frequency_on_nyquist_by_rounding_is_on_it(self):
+        """``np.logspace(1, log10(24000), 500)[-1]`` is 24000.00000000002:
+        on a 48 kHz synthesis that endpoint is the Nyquist frequency, not
+        above it, so nothing is dropped and nothing warns; one part in 1e9
+        above it is power above Nyquist, named."""
+        from uacpy.acoustic_signal.generate import synthesize_noise_from_psd
+        f = np.logspace(1, np.log10(24000.0), 500)
+        assert f[-1] > 24000.0
+        psd = np.full(f.size, 1e-6)
+        kw = dict(duration=0.05, nfft=1024, sample_rate=48000.0,
+                  rng=np.random.default_rng(1))
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            synthesize_noise_from_psd(psd, f, **kw)
+        f_above = f.copy()
+        f_above[-1] = 24000.0 * (1.0 + 1e-9)
+        with pytest.warns(UserWarning, match='above the Nyquist frequency'):
+            synthesize_noise_from_psd(psd, f_above, **kw)
 
 
 class TestDecidecadeBands:
@@ -304,12 +351,13 @@ class TestDecidecadeBands:
         edges included. Integrating only the interior grid points under-reports
         by up to 2.6 dB on the low bands of this grid, and a band-to-band
         *difference* test cannot see it."""
-        from uacpy.acoustic_signal.bands import (decidecade_bands,
-                                                 decidecade_band_levels)
+        from uacpy.acoustic_signal.bands import (
+            decidecade_bands, band_levels,
+        )
         from uacpy.core.constants import REFERENCE_PRESSURE_WATER as REF
         f = np.linspace(1, 20000, 40000)
         psd = np.full_like(f, 1e-12)
-        c, lv = decidecade_band_levels(psd, f)
+        c, lv = band_levels(psd, frequencies=f)
         lo, _, hi = decidecade_bands(f.min(), f.max())
         exact = 10 * np.log10(1e-12 * (hi - lo) / REF ** 2)
         covered = (lo >= f.min()) & (hi <= f.max()) & np.isfinite(lv)
@@ -317,27 +365,93 @@ class TestDecidecadeBands:
         np.testing.assert_allclose(lv[covered], exact[covered], atol=0.01)
 
     def test_white_noise_band_levels_rise_1db_per_band(self):
-        from uacpy.acoustic_signal.bands import decidecade_band_levels
+        from uacpy.acoustic_signal.bands import band_levels
         f = np.linspace(1, 20000, 40000)
-        psd = np.ones_like(f) * 1e-12               # flat Pa^2/Hz
-        c, lv = decidecade_band_levels(psd, f)
+        psd = np.ones_like(f) * 1e-12               # flat Pa²/Hz
+        c, lv = band_levels(psd, frequencies=f)
         step = np.diff(lv[(c > 200) & (c < 5000)])
         assert np.allclose(step, 1.0, atol=0.05)    # each band 10^0.1 wider -> +1 dB
 
     def test_bands_validate_input(self):
         from uacpy.acoustic_signal.bands import decidecade_bands
         from uacpy.core.exceptions import ConfigurationError
-        with pytest.raises(ConfigurationError):
+        with pytest.raises(ConfigurationError,
+                           match='need 0 < freq_min <= freq_max'):
             decidecade_bands(1000, 100)
+        with pytest.raises(ConfigurationError,
+                           match='need 0 < freq_min <= freq_max'):
+            decidecade_bands(0.0, 0.0)
+
+    @pytest.mark.parametrize('ladder', ['decidecade_bands', 'octave_bands'])
+    def test_a_one_point_range_gives_the_band_holding_it(self, ladder):
+        """``ladder(f, f)`` is the band whose edges hold ``f``; at a computed
+        band edge, every band that edge bounds."""
+        import uacpy.acoustic_signal as sig
+        bands = getattr(sig, ladder)
+        for f in (50.0, 1000.0, 1.0e4, 3.7e3):
+            lo, c, hi = bands(f, f)
+            assert c.size == 1 and lo[0] <= f <= hi[0]
+            np.testing.assert_array_equal(
+                c, bands(f * 0.9999, f * 1.0001)[1])
+        edge = bands(900.0, 1100.0)[2][0]
+        lo, c, hi = bands(edge, edge)
+        assert 1 <= c.size <= 2 and np.all((lo <= edge) & (edge <= hi))
+        assert hi[0] == edge
+
+    def test_a_multichannel_psd_gives_one_band_row_per_channel(self):
+        """welch returns one spectrum per channel, frequency last; band_levels
+        bands every channel, bands last, each row the levels of its channel
+        alone, and ``axis=`` names a frequency axis that is not last."""
+        from uacpy.acoustic_signal import band_levels, welch
+        from uacpy.core.exceptions import ConfigurationError
+        x = np.random.default_rng(0).standard_normal((2, 8000))
+        x[1] = 3.0 * x[0]
+        est = welch(x, 8000.0, nperseg=1024)
+        both = band_levels(est.power, est.frequencies)
+        assert both.levels_dB.shape == (2, both.centers.size)
+        for i in range(2):
+            np.testing.assert_array_equal(
+                both.levels_dB[i],
+                band_levels(est.power[i], est.frequencies).levels_dB)
+        covered = np.isfinite(both.levels_dB[0])
+        np.testing.assert_allclose(
+            both.levels_dB[1][covered] - both.levels_dB[0][covered],
+            20 * np.log10(3.0), atol=1e-9)
+        np.testing.assert_array_equal(
+            band_levels(est.power.T, est.frequencies, axis=0).levels_dB,
+            both.levels_dB)
+        with pytest.raises(ConfigurationError,
+                           match=r'(?s)as long as psd along axis=0.*axis='):
+            band_levels(est.power, est.frequencies, axis=0)
+        with pytest.raises(ConfigurationError,
+                           match='is not an axis of psd'):
+            band_levels(est.power, est.frequencies, axis=2)
+
+    def test_a_multichannel_band_result_plots_the_row_asked_for(self):
+        import matplotlib.pyplot as plt
+        from uacpy.acoustic_signal import band_levels
+        from uacpy.core.exceptions import ConfigurationError
+        f = np.linspace(1.0, 4000.0, 4000)
+        psd = np.stack([np.full(f.size, 1e-10), np.full(f.size, 1e-8)])
+        result = band_levels(psd, f)
+        with pytest.raises(ConfigurationError, match='Pass channel=i'):
+            result.plot()
+        fig, ax = result.plot(channel=1)
+        heights = np.array([p.get_height() for p in ax.patches])
+        finite = np.isfinite(result.levels_dB[1])
+        np.testing.assert_allclose(heights[finite], result.levels_dB[1][finite])
+        plt.close(fig)
+        with pytest.raises(ConfigurationError, match='Drop channel='):
+            band_levels(psd[0], f).plot(channel=0)
 
     def test_coarse_grid_falls_back_not_nan(self):
         # A coarse, log-spaced grid leaves low bands with one sample; instead of
         # a silent NaN they get a rectangular estimate and a single warning.
-        from uacpy.acoustic_signal.bands import decidecade_band_levels
+        from uacpy.acoustic_signal.bands import band_levels
         f = np.logspace(np.log10(10), np.log10(2000), 25)
         psd = np.ones_like(f) * 1e-12
         with pytest.warns(UserWarning, match="too coarse"):
-            c, lv = decidecade_band_levels(psd, f)
+            c, lv = band_levels(psd, frequencies=f)
         # coarse-grid bands still resolve a finite level
         assert np.any(np.isfinite(lv[c < 100]))
 
@@ -351,9 +465,12 @@ def test_acoustic_signal_is_importable():
 def test_signal_symbols_resolve():
     import uacpy
     for name in ('lfm_chirp', 'hfm_chirp', 'tone_burst', 'gaussian_pulse',
-                 'ricker_wavelet', 'add_noise', 'make_bandlimited_noise',
-                 'psd', 'ppsd', 'sel', 'spectrogram',
-                 'SpectrogramResult', 'CWTResult', 'WignerVilleResult',
+                 'ricker_wavelet', 'make_bandlimited_noise',
+                 'synthesize_time_series',
+                 'welch', 'probabilistic_welch',
+                 'sound_exposure', 'constant_q', 'spectrogram', 'stft',
+                 'SpectrogramResult', 'STFTResult', 'CWTResult',
+                 'WignerVilleResult',
                  'FKResult', 'TauPResult', 'RadonResult'):
         assert hasattr(uacpy.acoustic_signal, name), \
             f"uacpy.acoustic_signal.{name} missing"
@@ -365,216 +482,51 @@ class TestSEL:
     and an impulse at a segment boundary annihilated)."""
 
     def test_tone_exposure_is_parseval_exact(self):
-        from uacpy.acoustic_signal.analysis import sel as sel_fn
         fs = 48000
         t = np.arange(fs) / fs
         x = 2.0 * np.sin(2 * np.pi * 1000.0 * t)   # exposure = A^2/2 * T = 2.0
-        sel, _ = sel_fn(x, fs, band_type='third_octave', fmin=10, fmax=20000,
-                        nfft=fs)
+        sel = _band_exposure(x, fs, band_type='octave', freq_min=10,
+                             freq_max=20000, nperseg=fs).power
         assert sel.sum() == pytest.approx(np.sum(x ** 2) / fs, rel=1e-6)
 
     def test_impulse_not_annihilated(self):
-        from uacpy.acoustic_signal.analysis import sel as sel_fn
         fs = 48000
         imp = np.zeros(fs)
         imp[0] = 10.0   # a Hann-windowed single segment would zero this out
-        sel, _ = sel_fn(imp, fs, band_type='linear', fmin=1.0, fmax=fs / 2,
-                        num_bands=240, nfft=fs)
+        sel = _band_exposure(imp, fs, band_type='linear', freq_min=1.0,
+                             freq_max=fs / 2, n_bands=240, nperseg=fs).power
         # full-band exposure ≈ Σx²/fs (only the excluded DC bin is dropped)
         assert sel.sum() == pytest.approx(np.sum(imp ** 2) / fs, rel=1e-3)
 
     def test_coarse_bands_do_not_double_count_bins(self):
-        # 1-Hz FFT bins (nfft=fs) against sub-bin-wide low third-octave bands:
+        # 1-Hz FFT bins (nfft=fs) against the narrow low decidecade bands:
         # each bin must contribute to exactly one band, so a flat tone's total
         # exposure is conserved (no bin double-counted across overlapping bands).
-        from uacpy.acoustic_signal.analysis import sel as sel_fn
         fs = 1000
         t = np.arange(fs) / fs
         x = np.sin(2 * np.pi * 50.0 * t)
-        sel, _ = sel_fn(x, fs, band_type='third_octave', fmin=8.9125, fmax=400,
-                        nfft=fs)
+        sel = _band_exposure(x, fs, band_type='decidecade', freq_min=8.9125,
+                             freq_max=400, nperseg=fs).power
         assert sel.sum() == pytest.approx(np.sum(x ** 2) / fs, rel=1e-6)
-
-
-class TestFRF:
-    """FRF automatic FIR-order selection (m='AIC'|'BIC'|'FPE'|'CP') must run,
-    not crash with 'count >= None' from an un-defaulted stop_count."""
-
-    @pytest.mark.parametrize("criterion", ['AIC', 'BIC', 'FPE', 'CP'])
-    def test_auto_order_runs_and_recovers_order(self, criterion):
-        from uacpy.acoustic_signal.system_id import FRF
-        rng = np.random.default_rng(1)
-        u = rng.standard_normal(2000)
-        g = np.array([1.0, -0.5, 0.25])                  # order-3 FIR
-        y = np.convolve(u, g)[:u.size] + 0.01 * rng.standard_normal(2000)
-        frf = FRF()
-        _, tf = frf.compute(u, y, 1000.0, method='ls_fir', m=criterion)
-        assert np.isfinite(tf).all()
-        # every criterion recovers the true order-3 FIR at this SNR; the
-        # chosen order is published on .selected_order so a reused FRF
-        # re-selects instead of pinning, and the per-call criterion leaves
-        # the object's own .m as the constructor set it.
-        assert frf.selected_order == 3
-        assert frf.m == FRF().m
-
-    def test_cp_recovers_order_six_fir(self):
-        """Mallows' Cp recovers the true order-6 FIR at moderate SNR. Cp scales
-        the residual sum of squares by σ̂², the residual variance of a low-bias
-        reference fit; this higher-order case exercises that estimate (order 3
-        at high SNR above is too easy to constrain it).
-        """
-        from uacpy.acoustic_signal.system_id import FRF
-        r = np.random.default_rng(2)
-        N, order = 3000, 6
-        u = r.standard_normal(N)
-        g = r.standard_normal(order)
-        g = g / np.linalg.norm(g)
-        clean = np.convolve(u, g)[:N]
-        y = clean + 0.1 * np.std(clean) * r.standard_normal(N)
-        frf = FRF()
-        _, tf = frf.compute(u, y, 1000.0, method='ls_fir', m='CP')
-        assert np.isfinite(tf).all()
-        assert frf.selected_order == order
-        assert frf.m == FRF().m
-
-    @pytest.mark.parametrize("criterion", ['AIC', 'BIC', 'FPE', 'CP'])
-    def test_order_selection_is_amplitude_scale_invariant(self, criterion):
-        """The selected order must depend on the data, not on its units: a
-        pressure record in Pa and the same record in MPa must give the same
-        FIR order. All four criteria compare log(sse) or sse ratios, so only
-        the exact-fit cutoff can break the invariance."""
-        from uacpy.acoustic_signal.system_id import FRF
-        rng = np.random.default_rng(0)
-        u = rng.standard_normal(400)
-        g = np.array([1.0, 0.5, -0.3])
-        y = np.convolve(u, g)[:u.size] + 0.01 * rng.standard_normal(400)
-        orders = []
-        for scale in (1.0, 1e-3, 1e-6, 1e-9):
-            frf = FRF()
-            frf.compute(scale * u, scale * y, 1000.0, method='ls_fir',
-                        m=criterion, m_max=60)
-            orders.append(frf.selected_order)
-        assert orders == [3, 3, 3, 3]
-
-    @pytest.mark.parametrize("criterion", ['AIC', 'BIC', 'FPE', 'CP'])
-    def test_exact_fit_selects_lowest_explaining_order(self, criterion):
-        """A pure-gain loopback y = 2*u is fitted exactly at order 1; the
-        search must return that order instead of discarding every candidate."""
-        from uacpy.acoustic_signal.system_id import FRF
-        rng = np.random.default_rng(3)
-        u = rng.standard_normal(400)
-        frf = FRF()
-        _, tf = frf.compute(u, 2.0 * u, 1000.0, method='ls_fir', m=criterion,
-                            m_max=60)
-        assert np.isfinite(tf).all()
-        assert frf.selected_order == 1
-        assert np.asarray(frf.g) == pytest.approx([2.0])
-
-    def test_unfittable_input_raises_configurationerror(self):
-        """An all-zero input is singular at every order: typed error, not a
-        ValueError out of scipy.signal.freqz on a None filter."""
-        from uacpy.acoustic_signal.system_id import FRF
-        from uacpy.core.exceptions import ConfigurationError
-        rng = np.random.default_rng(4)
-        y = rng.standard_normal(300)
-        with pytest.raises(ConfigurationError):
-            FRF().compute(np.zeros(300), y, 1000.0, method='ls_fir', m='AIC',
-                          m_max=40)
-
-    def test_zero_row_input_raises_configurationerror(self):
-        """A 2-D input with no measurement rows must not fall through the
-        per-measurement loop and hit an UnboundLocalError on the frequency
-        axis."""
-        from uacpy.acoustic_signal.system_id import FRF
-        from uacpy.core.exceptions import ConfigurationError
-        with pytest.raises(ConfigurationError):
-            FRF().compute(np.zeros((0, 100)), np.zeros((0, 100)), 1000.0,
-                          method='ls_fir', m=4)
-
-    def test_method_switch_clears_ls_fir_state(self):
-        """``selected_order``/``g`` are ls_fir-only and ``coh`` is welch-only;
-        a reused FRF must not report the previous method's values."""
-        from uacpy.acoustic_signal.system_id import FRF
-        rng = np.random.default_rng(11)
-        u = rng.standard_normal(4096)
-        y = np.convolve(u, [1.0, 0.5, -0.3])[:u.size]
-        frf = FRF()
-        frf.compute(u, y, 1000.0, method='ls_fir', m='AIC', m_max=40)
-        assert frf.selected_order is not None
-        assert frf.coh is None
-        frf.compute(u, y, 1000.0, method='welch', nperseg=512)
-        assert frf.selected_order is None and frf.g == 0
-        assert frf.coh is not None and frf.coh.shape == frf.frequencies.shape
 
 
 def test_degenerate_input_guards_raise_configurationerror():
     """Pre-production robustness: degenerate inputs raise a typed
     ConfigurationError, not a raw ValueError/ZeroDivisionError."""
     from uacpy.core.exceptions import ConfigurationError
-    from uacpy.acoustic_signal import sel, cwt, tone_burst
-    with pytest.raises(ConfigurationError):       # sel: empty data
-        sel(np.array([]), 48000.0)
-    with pytest.raises(ConfigurationError):       # sel: zero integration_time
-        sel(np.ones(2000), 48000.0, integration_time=0.0)
-    with pytest.raises(ConfigurationError):       # cwt: signal too short (n<8)
+    from uacpy.acoustic_signal import cwt, tone_burst
+    with pytest.raises(ConfigurationError,
+                       match='data is empty'):       # sel: empty data
+        _band_exposure(np.array([]), 48000.0)
+    with pytest.raises(ConfigurationError,
+                       match='integration_time must be > 0 s'):       # sel: zero integration_time
+        _band_exposure(np.ones(2000), 48000.0, integration_time=0.0)
+    with pytest.raises(ConfigurationError,
+                       match='signal too short'):       # cwt: signal too short (n<8)
         cwt(np.ones(5), 8000.0)
-    with pytest.raises(ConfigurationError):       # tone_burst: frequency 0
-        tone_burst(0.0, 5, 1000.0)
-
-
-class TestFRFEstimators:
-    """H1 and H2 differ only in which noise they reject (Bendat & Piersol):
-    ``H1 = Sxy/Sxx`` is unbiased when the noise is on the output, ``H2 =
-    Syy/Syx`` when it is on the input. Both recover the plant when there is no
-    noise at all."""
-
-    FS, N = 8000.0, 200_000
-    H = np.array([1.0, -0.7, 0.35, -0.1])
-
-    @classmethod
-    def _truth(cls, f):
-        n = np.arange(cls.H.size)
-        return (cls.H[None, :] * np.exp(-2j * np.pi * np.outer(f, n) / cls.FS)
-                ).sum(axis=1)
-
-    @classmethod
-    def _err(cls, estimator, x, y):
-        from uacpy.acoustic_signal.system_id import FRF
-        f, tf, coh = FRF(estimator=estimator,
-                         nperseg=4096).compute_welch(x, y, cls.FS)
-        band = (f > 100) & (f < 3500)
-        return (float(np.abs(tf[band] - cls._truth(f)[band]).max()),
-                float(coh[band].mean()))
-
-    def _signals(self, seed):
-        rng = np.random.default_rng(seed)
-        x = rng.standard_normal(self.N)
-        return rng, x, np.convolve(x, self.H)[: self.N]
-
-    def test_both_recover_the_plant_without_noise(self):
-        # Noise-free, so the residual is Welch segmentation/leakage only:
-        # measured max |tf - truth| is 4.6e-4 and the coherence is 1 - 4e-7.
-        # 1e-2 / 1e-3 are floors an order of magnitude above that.
-        _, x, y = self._signals(5)
-        for est in ('H1', 'H2'):
-            err, coh = self._err(est, x, y)
-            assert err < 1e-2 and coh == pytest.approx(1.0, abs=1e-3)
-
-    def test_h1_beats_h2_on_output_noise(self):
-        # H2 is biased UP by output noise: measured errors are H1 0.21 vs
-        # H2 0.91, a factor 4.3, so the required factor 3 leaves ~40 % margin
-        # on this seed.
-        rng, x, y = self._signals(6)
-        yn = y + 0.5 * rng.standard_normal(self.N)
-        assert self._err('H1', x, yn)[0] < self._err('H2', x, yn)[0] / 3
-
-    def test_h2_beats_h1_on_input_noise(self):
-        # The mirror case is weaker: measured H1 0.61 vs H2 0.39, a factor
-        # 1.57 against the required 1.5 — only ~5 % margin, so this assertion
-        # is seed-sensitive and the factor cannot be tightened.
-        rng, x, y = self._signals(7)
-        xn = x + 0.5 * rng.standard_normal(self.N)
-        assert self._err('H2', xn, y)[0] < self._err('H1', xn, y)[0] / 1.5
+    with pytest.raises(ConfigurationError,
+                       match='frequency must be > 0 Hz'):       # tone_burst: frequency 0
+        tone_burst(0.0, 5, sample_rate=1000.0)
 
 
 class TestBandLimitedNoiseLandsInTheRequestedBand:
@@ -598,7 +550,7 @@ class TestBandLimitedNoiseLandsInTheRequestedBand:
 
     @staticmethod
     def _spectrum(fc, bw, fs, seed):
-        _t, n = make_bandlimited_noise(fc, bw, 2.0, fs,
+        _t, n = make_bandlimited_noise(fc, bw, 2.0, sample_rate=fs,
                                        rng=np.random.default_rng(seed))
         freqs = np.fft.rfftfreq(n.size, 1.0 / fs)
         power = np.abs(np.fft.rfft(n)) ** 2
@@ -609,68 +561,164 @@ class TestBandLimitedNoiseLandsInTheRequestedBand:
     @pytest.mark.parametrize('fc,bw', [(100.0, 100.0), (250.0, 100.0),
                                        (1000.0, 200.0), (10_000.0, 10_000.0)])
     def test_most_power_lands_inside_the_request(self, fc, bw):
-        """Pre-fix, the 50-150 Hz request delivered 0.1 % of its power there."""
+        """Over 80 % of the power lands inside the request; a design clamped
+        in normalised frequency puts 0.1 % of a 50-150 Hz request there."""
         frac, peak = self._spectrum(fc, bw, self.FS, seed=0)
         assert frac > 0.8, f"only {frac:.1%} of power inside {fc}+/-{bw / 2}"
         assert fc - bw / 2 <= peak <= fc + bw / 2
 
     def test_the_request_is_honoured_at_both_sample_rates(self):
         """A clamp in *normalised* frequency makes the answer depend on the
-        sample rate: pre-fix this band was correct at 4 kHz and relocated to
-        252-457 Hz at 48 kHz. Both must now honour it, though the high-rate
-        design remains the harder one."""
+        sample rate: such a clamp keeps this band at 4 kHz and relocates it
+        to 252-457 Hz at 48 kHz. Both rates must honour it, the high-rate
+        design being the harder one."""
         for fs in (48_000.0, 4_000.0):
             frac, peak = self._spectrum(100.0, 100.0, fs, seed=0)
             assert frac > 0.8, f"{frac:.1%} in band at fs={fs:g}"
             assert 50.0 <= peak <= 150.0
 
-    def test_add_noise_realises_the_requested_level_in_band(self):
-        """Pre-fix this read 5.2 dB against a requested 40 dB, because the
-        level was scaled from the same relocated design and so was internally
-        self-consistent — which is why nothing downstream noticed."""
+    def test_the_requested_level_is_realised_in_band_in_pa(self):
+        """``psd_level_dB`` is the in-band density in dB re 1 µPa²/Hz of a
+        record in Pa. A design relocated in normalised frequency reads 5.2 dB
+        against a requested 40 dB and is internally self-consistent, so
+        only a measured level catches it."""
         fs, fc, bw, level = self.FS, 100.0, 100.0, 40.0
-        y = np.asarray(add_noise(np.zeros(int(2 * fs)), fs, 0.0, level, fc, bw,
-                                 rng=np.random.default_rng(0))).ravel()
+        _, y = make_bandlimited_noise(fc, bw, 2.0, sample_rate=fs, psd_level_dB=level,
+                                      rng=np.random.default_rng(0))
         freqs = np.fft.rfftfreq(y.size, 1.0 / fs)
         psd = np.abs(np.fft.rfft(y)) ** 2 * 2.0 / (fs * y.size)
         in_band = (freqs >= fc - bw / 2) & (freqs <= fc + bw / 2)
-        assert 10 * np.log10(psd[in_band].mean()) == pytest.approx(level, abs=3.0)
+        assert 10 * np.log10(psd[in_band].mean() / 1e-12) == pytest.approx(
+            level, abs=3.0)
 
     @pytest.mark.parametrize('fc,bw,fs', [(10.0, 100.0, 48_000.0),
                                           (23_990.0, 100.0, 48_000.0),
                                           (100.0, 100.0, 150.0)])
     def test_an_unrealisable_band_is_refused_not_moved(self, fc, bw, fs):
         from uacpy.core.exceptions import ConfigurationError
-        with pytest.raises(ConfigurationError, match='not realisable'):
-            make_bandlimited_noise(fc, bw, 0.5, fs)
+        with pytest.raises(ConfigurationError,
+                           match='make_bandlimited_noise: band .* not realisable'):
+            make_bandlimited_noise(fc, bw, 0.5, sample_rate=fs)
+        with pytest.raises(ConfigurationError,
+                           match='make_bandlimited_noise: band .* not realisable'):
+            make_bandlimited_noise(fc, bw, 0.5, sample_rate=fs, psd_level_dB=40.0)
+
+    def test_the_package_dir_lists_public_names_and_no_loader_internals(self):
+        """``dir(uacpy.acoustic_signal)`` is the index a user tab-completes:
+        every public name, and not the stdlib ``importlib`` or the loader's
+        private tables; the sub-modules stay importable as attributes and
+        out of ``__all__``."""
+        import types
+        import uacpy.acoustic_signal as sig
+        listed = set(dir(sig))
+        assert set(sig.__all__) <= listed
+        assert not {'importlib', '_importlib', '_EXPORTS', '_SUBMODULES',
+                    '_SUBMODULE_NAMES'} & listed
+        for name in sig._SUBMODULE_NAMES:
+            assert name not in sig.__all__
+            assert isinstance(getattr(sig, name), types.ModuleType)
+
+    def test_duration_noise_generators_match_the_chirp_sample_count(self):
+        """For ``duration = n/fs`` every duration-based generator returns the
+        ``n`` samples ``lfm_chirp`` returns; ``int(duration*fs)`` is ``n - 1``
+        for about 8 % of lengths at 48 kHz, and ``signal + noise`` then
+        raises a broadcast error."""
+        from uacpy.acoustic_signal.generate import (
+            lfm_chirp, synthesize_noise_from_psd)
+        fs = 48_000.0
+        # The lengths where int((n/fs)*fs) == n - 1, found rather than listed.
+        short = [n for n in range(1000, 2000) if int((n / fs) * fs) == n - 1]
+        assert len(short) >= 10
+        f = np.logspace(1, 3, 32)
+        for n in short[:10]:
+            dur = n / fs
+            assert lfm_chirp(1000.0, 2000.0, dur, sample_rate=fs)[1].size == n
+            assert make_bandlimited_noise(5000.0, 1000.0, dur, sample_rate=fs,
+                                          rng=np.random.default_rng(0)
+                                          )[1].size == n
+            assert synthesize_noise_from_psd(
+                1e-6 / (1 + (f / 100) ** 2), f, duration=dur, nfft=1024,
+                sample_rate=fs, rng=np.random.default_rng(0))[1].size == n
+
+    @pytest.mark.parametrize('fc,bw,fs', [(12_000.0, 5.0, 96_000.0),
+                                          (12_002.9, 5.0, 96_000.0),
+                                          (3_000.0, 2.0, 96_000.0)])
+    def test_the_neb_of_a_narrow_band_matches_a_converged_grid(self, fc, bw, fs):
+        """The noise-equivalent bandwidth sets the absolute level of
+        ``make_bandlimited_noise(psd_level_dB=...)``, so a
+        quadrature error in it is a level error of the same size in dB.
+
+        A uniform ``n_freq``-point grid over the whole ``[0, Nyquist]`` samples
+        a ``bw/fs = 5e-5`` band with a handful of points and reads it wrong by
+        an amount that depends on where the passband falls between two grid
+        points: +1.16 dB at ``fc=12000`` Hz and +3.65 dB at ``fc=12002.9`` Hz
+        for the same 5 Hz band, +5.14 dB at 2 Hz. A band-focused grid of the
+        same size is converged.
+        """
+        from scipy.signal import sosfreqz
+        from uacpy.acoustic_signal.generate import (
+            _bandpass_design, _noise_equivalent_bandwidth)
+
+        sos = _bandpass_design(fc, bw, fs, who='test')
+        # Reference: 2e6 points over fifty bandwidths of skirt each side.
+        w = np.linspace(max(0.0, fc - bw / 2 - 50 * bw),
+                        min(fs / 2, fc + bw / 2 + 50 * bw), 2_000_001)
+        f, h = sosfreqz(sos, worN=w, fs=fs)
+        power = np.abs(h) ** 4
+        reference = float(np.trapezoid(power, f) / power.max())
+
+        neb = _noise_equivalent_bandwidth(sos, fs, fc, bw)
+        error_dB = 10 * np.log10(neb / reference)
+        assert abs(error_dB) < 0.05, (
+            f"NEB of the {bw:g} Hz band at fc={fc:g} Hz, fs={fs:g} Hz is "
+            f"{neb:.6g} Hz against a converged {reference:.6g} Hz: "
+            f"{error_dB:+.3f} dB, which ``psd_level_dB`` turns into the same "
+            f"level error")
+
+    def test_a_wide_band_neb_is_unchanged_by_the_focused_grid(self):
+        """The focused window must not cost accuracy where the full-band grid
+        is converged: ten bandwidths of skirt puts the window edge
+        below 1e-18 of the peak, so the two agree to rounding."""
+        from scipy.signal import sosfreqz
+        from uacpy.acoustic_signal.generate import (
+            _bandpass_design, _noise_equivalent_bandwidth)
+
+        fs, fc, bw = 96_000.0, 12_000.0, 1_000.0
+        sos = _bandpass_design(fc, bw, fs, who='test')
+        f, h = sosfreqz(sos, worN=8192, fs=fs)
+        power = np.abs(h) ** 4
+        full_band = float(np.trapezoid(power, f) / power.max())
+        assert _noise_equivalent_bandwidth(sos, fs, fc, bw) == \
+            pytest.approx(full_band, rel=1e-9)
 
 
 class TestDecidecadePartialBandsAreNaN:
-    """A band the supplied grid does not fully cover was returned as the
-    integral over the *covered part*, which is not that band's level —
+    """A band the supplied grid does not fully cover reads NaN: the
+    integral over its *covered part* is not that band's level —
     measured 3.8 dB (first band) and 3.2 dB (last) off their own trend on a
-    flat PSD, and 5.5 dB low on the realistic ``psd() -> band_levels`` path.
-    The one warning the function emitted counted a different condition
-    (bands with <2 interior grid points), so it fired for bands that were
-    fine and stayed silent for the two that were wrong."""
+    flat PSD, and 5.5 dB low on the realistic ``welch() -> band_levels`` path.
+    The coarse-grid warning counts a different condition (bands with <2
+    interior grid points), so it can fire for bands that are fine and stay
+    silent for the partial ones; the NaN is their diagnostic."""
 
     @staticmethod
-    def _flat(fmin=1.0, fmax=25000.0, df=0.25):
-        f = np.arange(fmin, fmax, df)
+    def _flat(freq_min=1.0, freq_max=25000.0, df=0.25):
+        f = np.arange(freq_min, freq_max, df)
         return f, np.ones_like(f)
 
     def test_fully_covered_bands_are_exact_and_partial_ones_are_nan(self):
-        from uacpy.acoustic_signal.bands import (decidecade_band_levels,
-                                                 decidecade_bands)
+        from uacpy.acoustic_signal.bands import (
+            band_levels, decidecade_bands,
+        )
         f, psd_flat = self._flat()
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            _, levels = decidecade_band_levels(psd_flat, f)
+            _, levels = band_levels(psd_flat, frequencies=f)
         lo, _, hi = decidecade_bands(f.min(), f.max())
         covered = (lo >= f.min()) & (hi <= f.max())
         exact = 10.0 * np.log10((hi - lo) / 1e-6 ** 2)
-        # The discriminating half: the covered bands must stay exact, so the
-        # fix cannot have been "widen a tolerance".
+        # The discriminating half: the covered bands must stay exact, so a
+        # widened tolerance cannot pass for the NaN rule.
         assert np.nanmax(np.abs(levels[covered] - exact[covered])) < 1e-9
         assert np.all(np.isnan(levels[~covered]))
 
@@ -680,12 +728,13 @@ class TestDecidecadePartialBandsAreNaN:
         decidecade band edges — which no rfftfreq grid does. Their ``nan``
         level is the diagnostic; a warning about them fires on every
         well-formed call and cannot distinguish a short grid from a call."""
-        from uacpy.acoustic_signal.bands import (decidecade_band_levels,
-                                                 decidecade_bands)
+        from uacpy.acoustic_signal.bands import (
+            band_levels, decidecade_bands,
+        )
         f, psd_flat = self._flat()
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
-            _, levels = decidecade_band_levels(psd_flat, f)
+            _, levels = band_levels(psd_flat, frequencies=f)
         assert not any('extend past' in str(c.message) for c in caught)
         lo, _, hi = decidecade_bands(f.min(), f.max())
         partial = (lo < f.min()) | (hi > f.max())
@@ -695,21 +744,22 @@ class TestDecidecadePartialBandsAreNaN:
     def test_the_coarse_grid_warning_fires(self):
         """The negative control: the warning that qualifies *finite* levels is
         left in place."""
-        from uacpy.acoustic_signal.bands import decidecade_band_levels
+        from uacpy.acoustic_signal.bands import band_levels
         f = np.logspace(np.log10(10), np.log10(2000), 25)
         with pytest.warns(UserWarning, match='too coarse'):
-            decidecade_band_levels(np.ones_like(f) * 1e-12, f)
+            band_levels(np.ones_like(f) * 1e-12, frequencies=f)
 
     def test_arrays_stay_parallel_with_decidecade_bands(self):
         # Shape contract: callers index the levels against a separately
         # computed decidecade_bands() with one mask, so dropping unsupported
         # bands would break them. nan keeps the arrays the same length.
-        from uacpy.acoustic_signal.bands import (decidecade_band_levels,
-                                                 decidecade_bands)
+        from uacpy.acoustic_signal.bands import (
+            band_levels, decidecade_bands,
+        )
         f, psd_flat = self._flat()
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            centres, levels = decidecade_band_levels(psd_flat, f)
+            centres, levels = band_levels(psd_flat, frequencies=f)
         lo, ctr, hi = decidecade_bands(f.min(), f.max())
         assert centres.shape == levels.shape == ctr.shape
 
@@ -720,69 +770,78 @@ class TestWaveformDegenerateInputs:
 
     def test_hfm_chirp_degenerate_parameters_raise(self):
         from uacpy.core.exceptions import ConfigurationError
-        with pytest.raises(ConfigurationError):   # equal bounds divide by zero
-            hfm_chirp(1000.0, 1000.0, 0.1, 8000.0)
-        with pytest.raises(ConfigurationError):   # zero lower bound
-            hfm_chirp(0.0, 500.0, 0.1, 8000.0)
-        with pytest.raises(ConfigurationError):   # zero upper bound
-            hfm_chirp(500.0, 0.0, 0.1, 8000.0)
-        with pytest.raises(ConfigurationError):   # non-positive duration
-            hfm_chirp(100.0, 500.0, 0.0, 8000.0)
+        with pytest.raises(ConfigurationError,
+                           match='freq_start and freq_end must differ'):   # equal bounds divide by zero
+            hfm_chirp(1000.0, 1000.0, 0.1, sample_rate=8000.0)
+        with pytest.raises(ConfigurationError,
+                           match='freq_start must be > 0 Hz'):   # zero lower bound
+            hfm_chirp(0.0, 500.0, 0.1, sample_rate=8000.0)
+        with pytest.raises(ConfigurationError,
+                           match='freq_end must be > 0 Hz'):   # zero upper bound
+            hfm_chirp(500.0, 0.0, 0.1, sample_rate=8000.0)
+        with pytest.raises(ConfigurationError,
+                           match='duration must be > 0 s'):   # non-positive duration
+            hfm_chirp(100.0, 500.0, 0.0, sample_rate=8000.0)
 
     def test_hfm_chirp_down_sweep_allowed(self):
-        t, s = hfm_chirp(2000.0, 100.0, 0.1, 8000.0)
+        t, s = hfm_chirp(2000.0, 100.0, 0.1, sample_rate=8000.0)
         assert len(t) == len(s) > 0 and np.all(np.isfinite(s))
 
     def test_chirps_raise_instead_of_returning_empty(self):
         from uacpy.core.exceptions import ConfigurationError
-        with pytest.raises(ConfigurationError):
-            lfm_chirp(100.0, 500.0, -1.0, 8000.0)
-        with pytest.raises(ConfigurationError):   # under one sample long
-            lfm_chirp(100.0, 500.0, 1e-6, 8000.0)
-        with pytest.raises(ConfigurationError):
-            tone_burst(100.0, 0, 8000.0)
+        with pytest.raises(ConfigurationError, match='duration must be > 0 s'):
+            lfm_chirp(100.0, 500.0, -1.0, sample_rate=8000.0)
+        with pytest.raises(ConfigurationError,
+                           match='must cover at least one sample'):   # under one sample long
+            lfm_chirp(100.0, 500.0, 1e-6, sample_rate=8000.0)
+        with pytest.raises(ConfigurationError, match='n_cycles must be > 0'):
+            tone_burst(100.0, 0, sample_rate=8000.0)
 
     def test_lfm_equal_bounds_is_a_pure_tone(self):
-        t, s = lfm_chirp(500.0, 500.0, 0.1, 8000.0)
+        t, s = lfm_chirp(500.0, 500.0, 0.1, sample_rate=8000.0)
         np.testing.assert_allclose(s, np.sin(2 * np.pi * 500.0 * t))
 
     def test_pulses_reject_degenerate_parameters(self):
         from uacpy.core.exceptions import ConfigurationError
-        from uacpy.acoustic_signal.waveforms import nwave, sparc_pulse
+        from uacpy.acoustic_signal.generate import nwave, sparc_pulse
         time = np.linspace(0.0, 0.1, 64)
-        with pytest.raises(ConfigurationError):
+        with pytest.raises(ConfigurationError,
+                           match='nwave: frequency must be > 0'):
             nwave(time, 0.0)
-        with pytest.raises(ConfigurationError):
+        with pytest.raises(ConfigurationError,
+                           match='gaussian_pulse: half_width must be > 0'):
             gaussian_pulse(time, 0.05, 0.0)
-        with pytest.raises(ConfigurationError):
+        with pytest.raises(ConfigurationError,
+                           match='ricker_wavelet: frequency must be > 0'):
             ricker_wavelet(time, 0.0)
-        with pytest.raises(ConfigurationError):
+        with pytest.raises(ConfigurationError,
+                           match='sparc_pulse: frequency must be > 0'):
             sparc_pulse(time, 0.0, "R")
 
     def test_the_generators_use_the_shared_signal_layer_scalar_guard(self):
         """Every waveform scalar goes through
-        ``_signal_validate.require_positive_finite_scalar`` — the same guard
+        ``_validate.require_positive_finite_scalar`` — the same guard
         the other ``acoustic_signal`` modules apply — so the message names the
         parameter's unit and a non-finite value is refused, not only a
-        non-positive one. A private copy of the check inside ``waveforms``
+        non-positive one. A private copy of the check inside ``generate``
         gives neither: ``inf`` passes ``value > 0`` and produces silent
         garbage (an all-zero ``nwave``, a NaN chirp)."""
         from uacpy.core.exceptions import ConfigurationError
-        from uacpy.acoustic_signal.waveforms import nwave, sparc_pulse
+        from uacpy.acoustic_signal.generate import nwave, sparc_pulse
         time = np.linspace(0.0, 0.1, 64)
         for call, pattern in (
                 (lambda: sparc_pulse(time, np.inf, "R"),
-                 r"sparc_pulse: omega must be > 0 rad/s and finite"),
+                 r"sparc_pulse: frequency must be > 0 Hz and finite"),
                 (lambda: ricker_wavelet(time, np.inf),
                  r"ricker_wavelet: frequency must be > 0 Hz and finite"),
                 (lambda: gaussian_pulse(time, 0.05, np.nan),
-                 r"gaussian_pulse: duration must be > 0 s and finite"),
-                (lambda: lfm_chirp(100.0, 500.0, np.inf, 8000.0),
+                 r"gaussian_pulse: half_width must be > 0 s and finite"),
+                (lambda: lfm_chirp(100.0, 500.0, np.inf, sample_rate=8000.0),
                  r"lfm_chirp: duration must be > 0 s and finite"),
-                (lambda: tone_burst(100.0, np.inf, 8000.0),
+                (lambda: tone_burst(100.0, np.inf, sample_rate=8000.0),
                  r"tone_burst: n_cycles must be > 0 cycles and finite"),
-                (lambda: hfm_chirp(100.0, np.inf, 0.1, 8000.0),
-                 r"hfm_chirp: fmax must be > 0 Hz and finite"),
+                (lambda: hfm_chirp(100.0, np.inf, 0.1, sample_rate=8000.0),
+                 r"hfm_chirp: freq_end must be > 0 Hz and finite"),
                 (lambda: nwave(time, np.inf),
                  r"nwave: frequency must be > 0 Hz and finite"),
         ):
@@ -790,68 +849,72 @@ class TestWaveformDegenerateInputs:
                 call()
 
     def test_time_vector_functions_accept_lists(self):
-        from uacpy.acoustic_signal.waveforms import nwave, sparc_pulse
+        from uacpy.acoustic_signal.generate import nwave, sparc_pulse
         tl = [0.0, 0.001, 0.002, 0.005]
         assert ricker_wavelet(tl, 100.0).shape == (4,)
         assert gaussian_pulse(tl, 0.002, 0.001).shape == (4,)
         assert nwave(tl, 100.0).shape == (4,)
-        assert sparc_pulse(tl, 2 * np.pi * 100.0, "R")[0].shape == (4,)
+        assert sparc_pulse(tl, 100.0, "R")[0].shape == (4,)
 
 
-def test_synthesize_noise_returns_the_rate_the_time_axis_uses():
-    """The returned sample rate is the float rate the time axis was built
-    from, also when the default 2*Fxx[-1] is not an integer."""
-    from uacpy.acoustic_signal.noise_synthesis import synthesize_noise_from_psd
+def test_synthesize_noise_returns_time_and_signal_like_its_siblings():
+    """``(time, signal)``, the time axis at the default rate
+    ``2*frequencies[-1]`` also when that is not an integer."""
+    from uacpy.acoustic_signal.generate import synthesize_noise_from_psd
     f = np.array([1.0, 10.3])
-    t, x, fs = synthesize_noise_from_psd(
+    out = synthesize_noise_from_psd(
         np.array([1e-6, 1e-6]), f, duration=0.5,
         rng=np.random.default_rng(0))
-    assert isinstance(fs, float) and fs == 2 * 10.3
-    assert abs(1.0 / (t[1] - t[0]) - fs) < 1e-9
+    assert len(out) == 2
+    t, x = out
+    np.testing.assert_allclose(t, np.arange(x.size) / (2 * 10.3), rtol=1e-15)
+    assert x.size == int(round(0.5 * 2 * 10.3))
 
 
-class TestFRFReservedKwargs:
-    """Welch options that the FRF sets internally are rejected typed, not
-    left to die in scipy as a bare TypeError."""
+class TestSynthesizeNoiseNamesTheBandAboveNyquist:
+    """A flat 1e-4 Pa²/Hz target over 10 Hz - 20 kHz synthesised at 8 kHz
+    keeps only the band up to 4 kHz: 0.399 Pa² of the 1.999 asked for."""
 
-    def test_scaling_and_fs_raise_configurationerror(self):
-        from uacpy.core.exceptions import ConfigurationError
-        from uacpy.acoustic_signal.system_id import FRF
-        with pytest.raises(ConfigurationError, match="scaling"):
-            FRF(method="welch", scaling="spectrum")
-        with pytest.raises(ConfigurationError, match="fs"):
-            FRF(method="welch", fs=48_000.0)
+    f = np.array([10.0, 20000.0])
+    p = np.array([1e-4, 1e-4])
 
-    def test_legitimate_welch_kwargs_pass_through(self):
-        from uacpy.acoustic_signal.system_id import FRF
-        rng = np.random.default_rng(2)
-        x = rng.standard_normal(8192)
-        y = np.convolve(x, [1.0, 0.5], mode="same")
-        freqs, tf = FRF(method="welch", nperseg=1024,
-                        window="hamming").compute(x, y, 8000.0)
-        assert freqs.size == 513 and np.all(np.isfinite(tf))
+    def test_a_target_straddling_nyquist_warns_with_the_fraction_lost(self):
+        from uacpy.acoustic_signal.generate import synthesize_noise_from_psd
+        with pytest.warns(UserWarning, match=r"\(80 % of the band power\)"):
+            _, x = synthesize_noise_from_psd(
+                self.p, self.f, duration=4.0, sample_rate=8000.0,
+                rng=np.random.default_rng(0))
+        assert np.var(x) == pytest.approx(1e-4 * 3990.0, rel=0.05)
 
-    def test_etfe_grid_is_the_full_record_grid(self):
-        from uacpy.acoustic_signal.system_id import FRF
-        rng = np.random.default_rng(3)
-        x = rng.standard_normal(16384)
-        y = np.convolve(x, [1.0, 0.5], mode="same")
-        f_etfe, _ = FRF(method="etfe").compute(x, y, 8000.0)
-        f_welch, _ = FRF(method="welch").compute(x, y, 8000.0)
-        np.testing.assert_allclose(
-            f_etfe, np.fft.rfftfreq(x.size, d=1 / 8000.0))
-        assert f_welch.size == 8192 // 2 + 1      # the nperseg grid
+    def test_a_target_ending_at_nyquist_is_silent(self):
+        from uacpy.acoustic_signal.generate import synthesize_noise_from_psd
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            synthesize_noise_from_psd(self.p, np.array([10.0, 4000.0]),
+                                      duration=0.5, sample_rate=8000.0,
+                                      rng=np.random.default_rng(0))
+
+    def test_a_target_entirely_above_nyquist_raises(self):
+        from uacpy.acoustic_signal.generate import synthesize_noise_from_psd
+        with pytest.raises(ConfigurationError, match="entirely at or above"):
+            synthesize_noise_from_psd(self.p, np.array([4000.0, 20000.0]),
+                                      sample_rate=8000.0)
+
+    @pytest.mark.parametrize("rate", [-8000.0, 0.0, np.nan])
+    def test_a_bad_sample_rate_is_named(self, rate):
+        from uacpy.acoustic_signal.generate import synthesize_noise_from_psd
+        with pytest.raises(ConfigurationError, match="sample_rate must be"):
+            synthesize_noise_from_psd(self.p, self.f, sample_rate=rate)
 
 
-def test_mseq_polarity_matches_dsss_m_sequence():
-    """Both m-sequence generators use the standard BPSK mapping
-    s = 1 - 2*bit (bit 0 -> +1, bit 1 -> -1): a full period sums to -1
-    (2**(m-1) ones map to -1), and despreading with either family's code
-    keeps the symbol sign."""
-    from uacpy.acoustic_signal.sequences import mseq
-    from uacpy.comms.dsss import m_sequence, spread, despread
-    s = mseq(5)
-    d = m_sequence(5, [5, 2])
+def test_m_sequence_polarity_and_autocorrelation():
+    """The standard BPSK mapping s = 1 - 2*bit (bit 0 -> +1, bit 1 -> -1): a
+    full period sums to -1 (2**(m-1) ones map to -1), and despreading with
+    the same code keeps the symbol sign."""
+    from uacpy.acoustic_signal.generate import m_sequence
+    from uacpy.comms.coding import spread, despread
+    s = m_sequence(5)
+    d = m_sequence(5, [5, 3])
     assert s.sum() == -1 and d.sum() == -1
     # two-valued periodic autocorrelation survives the mapping
     ac = np.array([np.dot(s, np.roll(s, k)) for k in range(1, 31)])
@@ -865,28 +928,25 @@ def test_more_degenerate_inputs_raise_typed_errors():
     """Degenerate parameters raise ConfigurationError, not ZeroDivisionError /
     ValueError / silently empty output."""
     from uacpy.core.exceptions import ConfigurationError
-    from uacpy.acoustic_signal.sequences import bpsk_modulate
-    from uacpy.acoustic_signal.noise_synthesis import synthesize_noise_from_psd
-    from uacpy.acoustic_signal.system_id import FRF
-    with pytest.raises(ConfigurationError):       # chip rate of zero
-        bpsk_modulate(np.array([1, -1]), 100.0, 1000.0, 0.0)
-    with pytest.raises(ConfigurationError):       # zero-length realisation
+    from uacpy.acoustic_signal.generate import bpsk_modulate
+    from uacpy.acoustic_signal.generate import synthesize_noise_from_psd
+    from uacpy.acoustic_signal.frf import lsfir
+    with pytest.raises(ConfigurationError,
+                       match='chip_rate must be > 0'):       # chip rate of zero
+        bpsk_modulate(np.array([1, -1]), 100.0, sample_rate=1000.0, chip_rate=0.0)
+    with pytest.raises(ConfigurationError,
+                       match='must cover at least one sample'):       # zero-length realisation
         synthesize_noise_from_psd(np.ones(8), np.linspace(10, 100, 8),
                                   duration=0)
-    with pytest.raises(ConfigurationError):       # tone at/above Nyquist
-        tone_burst(1000.0, 1, 400.0)
+    with pytest.raises(ConfigurationError,
+                       match='is at or above the Nyquist frequency'):       # tone at/above Nyquist
+        tone_burst(1000.0, 1, sample_rate=400.0)
     rng = np.random.default_rng(5)
     u = rng.standard_normal(64)
     y = np.convolve(u, [1.0, 0.5], mode="full")[:64]
-    with pytest.raises(ConfigurationError, match="m .*must be <= N"):
-        FRF().compute_lsfir(y, u, 1000.0, m=100, N=64)
-
-
-def test_add_noise_accepts_a_plain_list():
-    out = add_noise([0.0] * 1000, 1000.0, 100.0, 50.0, 100.0, 50.0,
-                    rng=np.random.default_rng(6))
-    assert isinstance(out, np.ndarray) and out.shape == (1000,)
-    assert np.all(np.isfinite(out)) and np.std(out) > 0
+    with pytest.raises(ConfigurationError,
+                       match=r"FIR order \(100\) must be <= n_samples"):
+        lsfir(u, y, 1000.0, order=100)
 
 
 class TestSparcPulseLibraryShapes:
@@ -895,9 +955,9 @@ class TestSparcPulseLibraryShapes:
 
     @pytest.mark.parametrize('code', list('PRASHNMGTCE'))
     def test_all_eleven_shapes_accepted(self, code):
-        from uacpy.acoustic_signal.waveforms import sparc_pulse
+        from uacpy.acoustic_signal.generate import sparc_pulse
         t = np.linspace(-0.05, 0.1, 512)
-        s, title = sparc_pulse(t, 2 * np.pi * 100.0, code)
+        s, title = sparc_pulse(t, 100.0, code)
         assert s.shape == t.shape
         assert np.all(np.isfinite(s))
         assert isinstance(title, str) and title
@@ -909,12 +969,12 @@ class TestSparcPulseLibraryShapes:
 
     def test_unknown_code_raises(self):
         from uacpy.core.exceptions import ConfigurationError
-        from uacpy.acoustic_signal.waveforms import sparc_pulse
+        from uacpy.acoustic_signal.generate import sparc_pulse
         with pytest.raises(ConfigurationError, match='Unknown pulse type'):
-            sparc_pulse(np.linspace(0, 0.1, 64), 2 * np.pi * 100.0, 'Z')
+            sparc_pulse(np.linspace(0, 0.1, 64), 100.0, 'Z')
 
     def test_nwave_is_gated_to_one_period(self):
-        from uacpy.acoustic_signal.waveforms import nwave
+        from uacpy.acoustic_signal.generate import nwave
         f = 100.0
         t = np.linspace(-0.005, 0.02, 1001)
         s = nwave(t, f)
@@ -928,37 +988,52 @@ class TestSparcPulseLibraryShapes:
             atol=1e-12)
 
 
-class TestMseqBounds:
-    """``mseq`` order bounds and chip alphabet."""
+class TestMSequenceBounds:
+    """``m_sequence`` register bounds and chip alphabet."""
 
-    def test_mseq_rejects_out_of_range_order(self):
+    def test_m_sequence_rejects_an_out_of_range_register(self):
         from uacpy.core.exceptions import ConfigurationError
-        from uacpy.acoustic_signal.sequences import mseq
-        for bad in (0, 1, 16, -3):
-            with pytest.raises(ConfigurationError, match='between 2 and 15'):
-                mseq(bad)
+        from uacpy.acoustic_signal.generate import m_sequence
+        for bad in (0, 1, -3, 2.5):
+            with pytest.raises(ConfigurationError, match='integer >= 2'):
+                m_sequence(bad)
+        # The preset table ends at 15; a longer register needs its taps.
+        with pytest.raises(ConfigurationError, match='preset table covers'):
+            m_sequence(16)
+        assert m_sequence(16, [16, 15, 13, 4]).size == 2 ** 16 - 1
 
-    def test_mseq_chips_are_plus_minus_one_with_full_length(self):
-        from uacpy.acoustic_signal.sequences import mseq
+    def test_m_sequence_chips_are_plus_minus_one_with_full_length(self):
+        from uacpy.acoustic_signal.generate import m_sequence
         for m in (2, 7, 15):
-            s = mseq(m)
+            s = m_sequence(m)
             assert len(s) == 2 ** m - 1
             assert set(np.unique(s)) == {-1.0, 1.0}
 
 
 class TestMakeMseqProbe:
     """Structure of the channel-sounding probe (docs/guide/signal.md §8):
-    0.2 s zero leader, whole BPSK'd ``mseq(10)`` periods at chip rate
-    ``(fmax − fmin)/2`` on carrier ``(fmin + fmax)/2``, normalised to 0.95
-    full scale and zero-filled to exactly ``round(T_tot·fs)`` samples."""
+    0.2 s zero leader, whole BPSK'd ``m_sequence(10)`` periods at chip rate
+    ``(freq_max − freq_min)/2`` on carrier ``(freq_min + freq_max)/2``, normalised to 0.95
+    full scale and zero-filled to exactly ``round(duration·fs)`` samples."""
 
     FS = 10_000.0
     FMIN, FMAX = 1000.0, 2000.0    # fc = 1500 Hz, 500 chips/s → 20 smp/chip
-    N_PERIOD = 1023 * 20           # mseq(10) → 1023 chips
+    N_PERIOD = 1023 * 20           # m_sequence(10) → 1023 chips
 
-    def _probe(self, T_tot=5.0):
-        from uacpy.acoustic_signal.sequences import make_mseq_probe
-        return make_mseq_probe(self.FMIN, self.FMAX, self.FS, T_tot)
+    def _probe(self, duration=5.0):
+        from uacpy.acoustic_signal.generate import make_mseq_probe
+        return make_mseq_probe(self.FMIN, self.FMAX, duration,
+                               sample_rate=self.FS)
+
+    def test_duration_is_positional_as_on_the_chirps(self):
+        """``make_mseq_probe(freq_min, freq_max, duration, *, sample_rate)``
+        as ``lfm_chirp(freq_start, freq_end, duration, *, sample_rate)``; the
+        keyword spelling gives the same probe."""
+        from uacpy.acoustic_signal.generate import make_mseq_probe
+        np.testing.assert_array_equal(
+            self._probe(3.0),
+            make_mseq_probe(self.FMIN, self.FMAX, sample_rate=self.FS,
+                            duration=3.0))
 
     def test_length_is_exactly_the_requested_duration(self):
         assert self._probe().size == 50_000     # round(5.0 * 10 kHz)
@@ -984,8 +1059,8 @@ class TestMakeMseqProbe:
         freqs = np.fft.rfftfreq(probe.size, 1.0 / self.FS)
         power = np.abs(np.fft.rfft(probe)) ** 2
         in_band = (freqs >= self.FMIN) & (freqs <= self.FMAX)
-        # Chip rate (fmax − fmin)/2 puts the BPSK main lobe (first sinc
-        # nulls) exactly on [fmin, fmax]; measured in-band fraction 0.91.
+        # Chip rate (freq_max − freq_min)/2 puts the BPSK main lobe (first sinc
+        # nulls) exactly on [freq_min, freq_max]; measured in-band fraction 0.91.
         assert power[in_band].sum() / power.sum() > 0.85
         assert self.FMIN <= freqs[int(np.argmax(power))] <= self.FMAX
 
@@ -993,251 +1068,18 @@ class TestMakeMseqProbe:
         from uacpy.core.exceptions import ConfigurationError
         # One period lasts 2.046 s, so 1 s cannot hold leader + period.
         with pytest.raises(ConfigurationError, match='too short'):
-            self._probe(T_tot=1.0)
-
-
-class TestFourierSynthesis:
-    """AT ``stack.m`` translation: raw-DFT synthesis on the input frequency
-    grid with the one-sided spectrum doubled, plus the ``Tstart`` phase-ramp
-    warning (docs/guide/signal.md §9)."""
-
-    def test_single_bin_synthesises_the_expected_cosine(self):
-        N, df = 64, 10.0
-        freqs = np.arange(N) * df           # grid starts at DC: no warning
-        H = np.zeros(N, dtype=complex)
-        H[8] = 3.0                          # one 80 Hz bin, real amplitude
-        with warnings.catch_warnings():
-            warnings.simplefilter('error', UserWarning)
-            t, x = fourier_synthesis(H, freqs)
-        assert t[0] == 0.0 and t.size == x.size == N
-        # 2·Re{ifft}: a single one-sided bin of amplitude A comes back as
-        # (2A/N)·cos(2π f t) on the DFT time grid, exact to machine eps.
-        np.testing.assert_allclose(
-            x, (2.0 * 3.0 / N) * np.cos(2 * np.pi * 80.0 * t), atol=1e-12)
-
-    def test_offset_band_without_tstart_warns_of_phase_ramp(self):
-        freqs = np.arange(10.0, 100.0, 10.0)     # frequencies[0] > 0
-        H = np.ones(freqs.size, dtype=complex)
-        with pytest.warns(UserWarning, match='phase ramp'):
-            fourier_synthesis(H, freqs)
-
-    def test_tstart_silences_the_warning_and_anchors_the_time_axis(self):
-        freqs = np.arange(10.0, 100.0, 10.0)
-        H = np.ones(freqs.size, dtype=complex)
-        with warnings.catch_warnings():
-            warnings.simplefilter('error', UserWarning)
-            t, x = fourier_synthesis(H, freqs, Tstart=0.5)
-        assert t[0] == pytest.approx(0.5)
-        assert x.shape == freqs.shape
-
-
-class TestLsFirCpReferenceFitReportsDegenerateInput:
-    N = 256
-
-    def _degenerate(self, criterion):
-        return FRF(method='ls_fir').compute_lsfir(
-            np.zeros(self.N), np.ones(self.N), 1000.0, criterion, self.N)
-
-    def test_cp_raises_the_typed_error_the_other_criteria_reach(self):
-        # The Cp reference fit runs before the candidate loop's LinAlgError
-        # handling, so a constant input escaped as a raw LinAlgError.
-        with pytest.raises(ConfigurationError, match="criterion 'CP'"):
-            self._degenerate('CP')
-
-    @pytest.mark.parametrize("criterion", ['AIC', 'BIC', 'FPE'])
-    def test_the_other_criteria_return_a_non_empty_result_on_the_same_input(self, criterion):
-        assert self._degenerate(criterion)[0].size > 0
-
-
-class TestLsFirSolvesSingularNormalEquationsByMinimumNorm:
-    """``compute_lsfir`` fits through ``X.T @ X``, whose condition number is
-    ``cond(X)**2``, so a probe that leaves part of the Nyquist band unexcited
-    makes the system numerically singular at any FIR order longer than the
-    excited band supports. The shipped default ``m=512`` reaches it on an
-    ordinary 100 Hz - 20 kHz sweep at fs = 48 kHz (``cond(X) = 4.2e11``,
-    reciprocal condition number of the information matrix 1e-20): the LU
-    solve of that system carries no correct digit, and the coefficients come
-    back from a rank-revealing least-squares solve of the same equations
-    instead, with the order named in a warning.
-    """
-
-    fs = 48000.0
-    N = 8000
-    m = 512
-    h_true = np.array([1.0, -0.6, 0.3, 0.1])
-
-    def _fit(self):
-        import scipy.signal as sig
-        rng = np.random.default_rng(11)
-        u = sig.chirp(np.arange(self.N) / self.fs, 100.0,
-                      self.N / self.fs, 20000.0)
-        y = (np.convolve(u, self.h_true)[:self.N]
-             + 1e-8 * rng.standard_normal(self.N))
-        frf = FRF(method='ls_fir')
-        freqs, h, g = frf.compute_lsfir(y, u, self.fs, self.m, self.N,
-                                        nperseg=2048)
-        return frf, freqs, h, g
-
-    def _in_band_db_error(self, freqs, h):
-        import scipy.signal as sig
-        _, ht = sig.freqz(self.h_true, worN=freqs, fs=self.fs)
-        band = (freqs >= 100.0) & (freqs <= 20000.0)
-        return float(np.max(np.abs(20 * np.log10(np.abs(h[band]))
-                                   - 20 * np.log10(np.abs(ht[band])))))
-
-    def test_the_impulse_response_keeps_the_scale_of_the_channel_it_fits(self):
-        # The true channel peaks at 1.0; the LU solve of the same equations
-        # returns a peak of 16.9 on this record. The warning is pinned on its
-        # own below, so this asserts the coefficients and nothing else.
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            _, _, _, g = self._fit()
-        assert np.max(np.abs(g)) == pytest.approx(1.0, abs=0.05)
-
-    def test_the_frequency_response_matches_the_channel_across_the_swept_band(self):
-        # The LU solve of the same equations is 46.6 dB out here.
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            _, freqs, h, _ = self._fit()
-        assert self._in_band_db_error(freqs, h) < 0.05
-
-    def test_the_warning_names_the_order_and_the_condition_estimate(self):
-        with pytest.warns(UserWarning, match=r"FIR order 512 is numerically "
-                                             r"singular \(reciprocal condition "
-                                             r"number "):
-            frf, _, _, _ = self._fit()
-        assert frf.info_rcond < np.finfo(float).eps
-
-    #: Agreement demanded between the LU branch and a direct
-    #: ``np.linalg.solve`` on a well-conditioned system, as a multiple of eps
-    #: times the peak coefficient. numpy and scipy ship separate OpenBLAS
-    #: builds, so the two run the same LAPACK algorithm from different
-    #: binaries and bit-equality is a property of one machine's pairing, not
-    #: of this code: measured over 60 well-conditioned solves it holds in 30
-    #: and the worst disagreement is 2.75 eps of the peak. The fixtures below
-    #: keep ``rcond`` above 0.05, where the LU's own backward error bounds the
-    #: disagreement at roughly 20 eps, so this leaves 6x over the theory and
-    #: 46x over the measurement.
-    LU_AGREEMENT_EPS = 128.0
-
-    @pytest.mark.parametrize("order", [64, 128, 256])
-    def test_a_white_probe_takes_the_lu_branch_and_warns_about_nothing(self, order):
-        rng = np.random.default_rng(11)
-        u = rng.standard_normal(self.N)
-        y = (np.convolve(u, self.h_true)[:self.N]
-             + 1e-8 * rng.standard_normal(self.N))
-        frf = FRF(method='ls_fir')
-        with warnings.catch_warnings():
-            warnings.simplefilter('error')
-            _, _, g = frf.compute_lsfir(y, u, self.fs, order, self.N,
-                                        nperseg=2048)
-        assert frf.info_rcond > 0.05
-        # A well-conditioned fit is the LU solution of the normal equations,
-        # to the tolerance two builds of the same LAPACK routine can differ by.
-        g_lu = np.linalg.solve(frf.Minfo, frf.Vinfo)
-        tol = self.LU_AGREEMENT_EPS * np.finfo(float).eps * np.max(np.abs(g_lu))
-        assert np.max(np.abs(g - g_lu)) <= tol
-
-
-class TestLsFirInfoRcondFloorBoundary:
-    """``_solve_info_matrices`` switches to the minimum-norm solution exactly
-    at ``rcond <= _INFO_RCOND_FLOOR``. The fixtures are diagonal, where
-    LAPACK's 1-norm reciprocal condition estimate is the smallest diagonal
-    entry exactly, so the two sides of the threshold are reached by
-    construction rather than by a fit that happens to land there.
-    """
-
-    n = 8
-
-    def _system(self, delta):
-        d = np.ones(self.n)
-        d[-1] = delta
-        return np.diag(d), np.ones(self.n)
-
-    def test_above_the_floor_the_lu_coefficients_are_returned(self):
-        from uacpy.acoustic_signal.system_id import (
-            _INFO_RCOND_FLOOR, _solve_info_matrices)
-        delta = 2.0 * _INFO_RCOND_FLOOR
-        minfo, vinfo = self._system(delta)
-        with warnings.catch_warnings():
-            warnings.simplefilter('error')
-            g, rcond = _solve_info_matrices(minfo, vinfo, self.n)
-        assert rcond == pytest.approx(delta, rel=1e-12)
-        assert rcond > _INFO_RCOND_FLOOR
-        assert g[-1] == pytest.approx(1.0 / delta, rel=1e-12)
-
-    def test_at_the_floor_the_ill_conditioned_direction_is_dropped(self):
-        from uacpy.acoustic_signal.system_id import (
-            _INFO_RCOND_FLOOR, _solve_info_matrices)
-        delta = _INFO_RCOND_FLOOR
-        minfo, vinfo = self._system(delta)
-        with pytest.warns(UserWarning, match="numerically singular"):
-            g, rcond = _solve_info_matrices(minfo, vinfo, self.n)
-        assert rcond == pytest.approx(delta, rel=1e-12)
-        assert rcond <= _INFO_RCOND_FLOOR
-        assert g[-1] == 0.0
-        # The directions the product can still represent are untouched.
-        assert g[:-1] == pytest.approx(np.ones(self.n - 1))
-
-    def test_below_the_floor_the_ill_conditioned_direction_is_dropped(self):
-        from uacpy.acoustic_signal.system_id import (
-            _INFO_RCOND_FLOOR, _solve_info_matrices)
-        minfo, vinfo = self._system(0.5 * _INFO_RCOND_FLOOR)
-        with pytest.warns(UserWarning, match="numerically singular"):
-            g, rcond = _solve_info_matrices(minfo, vinfo, self.n)
-        assert rcond < _INFO_RCOND_FLOOR
-        assert g[-1] == 0.0
-
-    @pytest.mark.parametrize("scale", [1e-9, 1.0, 1e9])
-    def test_the_branch_does_not_move_with_the_amplitude_scale(self, scale):
-        """A record in Pa and the same record in uPa must be fitted the same
-        way: the threshold is on a reciprocal condition number, which both
-        norms scale out of."""
-        from uacpy.acoustic_signal.system_id import (
-            _INFO_RCOND_FLOOR, _solve_info_matrices)
-        minfo, vinfo = self._system(2.0 * _INFO_RCOND_FLOOR)
-        with warnings.catch_warnings():
-            warnings.simplefilter('error')
-            _, rcond = _solve_info_matrices(scale * minfo, scale * vinfo,
-                                            self.n)
-        assert rcond == pytest.approx(2.0 * _INFO_RCOND_FLOOR, rel=1e-12)
-
-    def test_the_floor_sits_where_the_lu_error_bound_reaches_the_answer(self):
-        """``cond(Minfo) * eps >= 1`` is the point at which the LU solution's
-        error bound is the size of the answer itself, so the floor is
-        float64's eps and not a tuned constant. The fixtures above move with
-        the constant; this pins where the constant is."""
-        from uacpy.acoustic_signal.system_id import _INFO_RCOND_FLOOR
-        assert _INFO_RCOND_FLOOR == np.finfo(float).eps
-
-    def test_an_exactly_singular_system_raises_the_error_the_order_search_skips_on(self):
-        from uacpy.acoustic_signal.system_id import _solve_info_matrices
-        with pytest.raises(np.linalg.LinAlgError):
-            _solve_info_matrices(np.zeros((4, 4)), np.zeros(4), 4)
-
-
-class TestFrfPublishesTheConditioningOfTheFitItReturns:
-    def test_info_rcond_is_none_until_an_ls_fir_run_and_after_a_welch_one(self):
-        rng = np.random.default_rng(11)
-        u = rng.standard_normal(4096)
-        y = np.convolve(u, [1.0, 0.5, -0.3])[:u.size]
-        frf = FRF()
-        assert frf.info_rcond is None
-        frf.compute(u, y, 1000.0, method='ls_fir', m=8)
-        assert 0.0 < frf.info_rcond <= 1.0
-        frf.compute(u, y, 1000.0, method='welch', nperseg=512)
-        assert frf.info_rcond is None
+            self._probe(duration=1.0)
 
 
 class TestLfmChirpRefusesNegativeSweepBounds:
-    @pytest.mark.parametrize("fmin,fmax", [(-500.0, 1000.0), (1000.0, -500.0),
+    @pytest.mark.parametrize("freq_start,freq_end", [(-500.0, 1000.0), (1000.0, -500.0),
                                            (NAN, 1000.0)])
-    def test_a_bound_below_zero_raises(self, fmin, fmax):
+    def test_a_bound_below_zero_raises(self, freq_start, freq_end):
         with pytest.raises(ConfigurationError, match="finite frequency >= 0"):
-            lfm_chirp(fmin, fmax, 0.1, 10000.0)
+            lfm_chirp(freq_start, freq_end, 0.1, sample_rate=10000.0)
 
     def test_a_zero_start_frequency_is_accepted(self):
-        _t, s = lfm_chirp(0.0, 1000.0, 0.1, 10000.0)
+        _t, s = lfm_chirp(0.0, 1000.0, 0.1, sample_rate=10000.0)
         assert np.all(np.isfinite(s))
 
 
@@ -1246,81 +1088,74 @@ def _flat_psd():
     return 1e-6 / (1.0 + (frequencies / 100.0) ** 2), frequencies
 
 
-def test_small_n_fft_warning_names_the_default_it_falls_back_to():
-    """The behaviour is deliberate and documented: below 16 the argument is
-    discarded for the 65536 default, not clamped up to 16. The message has to
-    say that, or a reader takes it as ``n_fft=16``."""
+@pytest.mark.parametrize('nfft', [4, 8, 1000, 300_000])
+def test_the_nfft_given_is_the_nfft_used(nfft):
+    """Any even nfft of at least 4 runs as given — no reset, clamp or
+    rounding: the realisation is the one a hand-built draw on that grid
+    gives, and it differs from the default's."""
+    import warnings as _w
     Pxx, frequencies = _flat_psd()
-    with pytest.warns(UserWarning,
-                      match=r'below the minimum 16; using the default 65536'):
-        _, small, _ = synthesize_noise_from_psd(
-            Pxx, frequencies, duration=0.05, n_fft=8, sample_rate=4000.0,
+    with _w.catch_warnings():
+        _w.simplefilter('error')
+        _, x = synthesize_noise_from_psd(
+            Pxx, frequencies, duration=0.05, nfft=nfft, sample_rate=4000.0,
             rng=np.random.default_rng(0))
-    _, default, _ = synthesize_noise_from_psd(
-        Pxx, frequencies, duration=0.05, n_fft=65536, sample_rate=4000.0,
+    # The first chunk is one irfft of nfft//2 - 1 interior draws.
+    rng = np.random.default_rng(0)
+    n = nfft // 2 - 1
+    vi, vq = rng.standard_normal(n), rng.standard_normal(n)
+    df = 4000.0 / nfft
+    grid = np.arange(1, n + 1) * df
+    v = np.interp(grid, frequencies, Pxx, left=0.0, right=0.0) * df / 4
+    spectrum = np.concatenate(([0.0], (vi + 1j * vq) * np.sqrt(v), [0.0]))
+    first = np.fft.irfft(spectrum, nfft) * nfft
+    head = min(x.size, nfft - nfft // 4)
+    np.testing.assert_allclose(x[:head], first[:head], rtol=1e-12, atol=1e-18)
+    _, default = synthesize_noise_from_psd(
+        Pxx, frequencies, duration=0.05, sample_rate=4000.0,
         rng=np.random.default_rng(0))
-    np.testing.assert_array_equal(small, default)
+    assert not np.array_equal(x, default)
+
+
+@pytest.mark.parametrize('nfft', [2, 3, 1001, 4.0, True])
+def test_an_nfft_the_synthesis_cannot_use_is_refused(nfft):
+    Pxx, frequencies = _flat_psd()
+    with pytest.raises(ConfigurationError,
+                       match='nfft must be an even integer of at least 4'):
+        synthesize_noise_from_psd(Pxx, frequencies, duration=0.05, nfft=nfft,
+                                  sample_rate=4000.0)
 
 
 class TestBpskModulateBipolarChips:
     def test_zero_one_bits_raise_a_typed_error(self):
         with pytest.raises(ConfigurationError, match='chip'):
-            bpsk_modulate(np.array([0, 1, 1, 0]), 100.0, 1000.0, 100.0)
+            bpsk_modulate(np.array([0, 1, 1, 0]), 100.0, sample_rate=1000.0, chip_rate=100.0)
 
     def test_bipolar_chips_emit_one_signed_carrier_block_per_chip(self):
         chips = np.array([1, -1, 1, 1, -1, 1])
         fc, fs, cps = 100.0, 1000.0, 100.0
-        s = bpsk_modulate(chips, fc, fs, cps)
+        s = bpsk_modulate(chips, fc, sample_rate=fs, chip_rate=cps)
         tone = np.sin(2 * np.pi * fc * np.arange(int(fs / cps)) / fs)
         np.testing.assert_allclose(
             s, np.concatenate([c * tone for c in chips]), atol=1e-12)
 
 
-class TestSelectedOrderContract:
-    def _fir_records(self, rows, seed=1):
-        rng = np.random.default_rng(seed)
-        u = rng.standard_normal((rows, 600))
-        g = np.array([1.0, -0.5, 0.25])
-        y = np.stack([np.convolve(u[i], g)[:600] for i in range(rows)])
-        return u, y + 0.01 * rng.standard_normal(y.shape)
-
-    def test_two_dimensional_input_publishes_one_order_per_row(self):
-        u, y = self._fir_records(rows=3)
-        frf = FRF()
-        frf.compute(u, y, 1000.0, method="ls_fir", m="AIC", m_max=40)
-        assert frf.selected_order == [3, 3, 3]
-
-    def test_one_dimensional_criterion_input_publishes_an_int(self):
-        u, y = self._fir_records(rows=1)
-        frf = FRF()
-        frf.compute(u[0], y[0], 1000.0, method="ls_fir", m="BIC", m_max=40)
-        assert isinstance(frf.selected_order, int)
-        assert frf.selected_order == 3
-
-    def test_explicit_order_publishes_no_selected_order(self):
-        u, y = self._fir_records(rows=1)
-        frf = FRF()
-        frf.compute(u[0], y[0], 1000.0, method="ls_fir", m=5)
-        assert frf.selected_order is None
-        assert len(np.asarray(frf.g)) == 5
-
-
 class TestWelchMasksDegenerateDenominators:
     def test_zero_input_masks_h1_and_coherence_to_nan_with_warning(self):
         rng = np.random.default_rng(0)
-        frf = FRF()
-        with pytest.warns(UserWarning, match="compute_welch"):
-            _, tf = frf.compute(np.zeros(2048), rng.standard_normal(2048),
-                                1000.0, method="welch", nperseg=256)
-        assert np.isnan(tf).all()
-        assert np.isnan(frf.coh).all()
+        frf = FRF(nperseg=256)
+        with pytest.warns(UserWarning, match="frf_welch"):
+            result = frf.compute(np.zeros(2048), rng.standard_normal(2048),
+                                 1000.0)
+        assert np.isnan(result.transfer_function).all()
+        assert np.isnan(result.coherence).all()
 
     def test_zero_output_masks_h2_to_nan_with_warning(self):
         rng = np.random.default_rng(1)
-        frf = FRF(estimator="H2")
+        frf = FRF(estimator="H2", nperseg=256)
         with pytest.warns(UserWarning, match="cross-spectral"):
             _, tf = frf.compute(rng.standard_normal(2048), np.zeros(2048),
-                                1000.0, method="welch", nperseg=256)
+                                1000.0)
         assert np.isnan(tf).all()
 
     def test_excited_records_give_finite_h1_h2_and_coherence_silently(self):
@@ -1329,26 +1164,27 @@ class TestWelchMasksDegenerateDenominators:
         y = np.convolve(x, [1.0, 0.4])[:4096]
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            frf1 = FRF()
-            _, tf1 = frf1.compute(x, y, 1000.0, method="welch", nperseg=512)
-            frf2 = FRF(estimator="H2")
-            _, tf2 = frf2.compute(x, y, 1000.0, method="welch", nperseg=512)
-        assert np.isfinite(tf1).all() and np.isfinite(tf2).all()
-        assert np.isfinite(frf1.coh).all()
+            result1 = FRF(nperseg=512).compute(x, y, 1000.0)
+            _, tf2 = FRF(estimator="H2", nperseg=512).compute(x, y, 1000.0)
+        assert np.isfinite(result1.transfer_function).all()
+        assert np.isfinite(tf2).all()
+        assert np.isfinite(result1.coherence).all()
 
 
 class TestSampleRateGuards:
     @pytest.mark.parametrize("bad", BAD_SCALARS)
     def test_psd_rejects_bad_sample_rate(self, bad):
         with pytest.raises(ConfigurationError,
-                           match="psd: sample_rate must be > 0 Hz and finite"):
-            psd(np.ones(64), bad)
+                           match="welch: sample_rate must "
+                                 "be > 0 Hz and finite"):
+            welch(np.ones(64), bad)
 
     @pytest.mark.parametrize("bad", BAD_SCALARS)
     def test_ppsd_rejects_bad_sample_rate(self, bad):
         with pytest.raises(ConfigurationError,
-                           match="ppsd: sample_rate must be > 0 Hz"):
-            ppsd(np.ones(64), bad, seg_duration=0.1)
+                           match="probabilistic_welch: "
+                                 "sample_rate must be > 0 Hz"):
+            probabilistic_welch(np.ones(64), bad, segment_duration=0.1)
 
     @pytest.mark.parametrize("bad", BAD_SCALARS)
     def test_pulse_compression_rejects_bad_sample_rate(self, bad):
@@ -1360,7 +1196,7 @@ class TestSampleRateGuards:
     def test_ambiguity_function_rejects_bad_sample_rate(self, bad):
         with pytest.raises(ConfigurationError,
                            match="ambiguity_function: sample_rate"):
-            ambiguity_function(np.ones(8), bad, n_doppler=3)
+            ambiguity_function(np.ones(8), bad, n_doppler_shifts=3)
 
     @pytest.mark.parametrize("bad", BAD_SCALARS)
     def test_instantaneous_frequency_rejects_bad_sample_rate(self, bad):
@@ -1393,12 +1229,12 @@ class TestSampleRateFiniteness:
             spectrogram(np.ones(256), bad)
 
     @pytest.mark.parametrize("bad", BAD_SCALARS)
-    def test_sel_rejects_nonpositive_or_nonfinite_rate(self, bad):
+    def test_band_exposure_rejects_nonpositive_or_nonfinite_rate(self, bad):
         # fs=inf reached nfft = int(sample_rate) and raised OverflowError.
         with pytest.raises(ConfigurationError,
-                           match="sel: sample_rate must be > 0 Hz and "
-                                 "finite"):
-            sel(np.ones(256), bad)
+                           match="sound_exposure: sample_rate must be > 0 "
+                                 "Hz and finite"):
+            _band_exposure(np.ones(256), bad)
 
     @pytest.mark.parametrize("bad", BAD_SCALARS)
     def test_cwt_rejects_nonpositive_or_nonfinite_rate(self, bad):
@@ -1414,52 +1250,57 @@ class TestSampleRateFiniteness:
         with pytest.raises(ConfigurationError,
                            match="bpsk_modulate: sample_rate must be > 0 Hz "
                                  "and finite"):
-            bpsk_modulate(np.array([1, -1]), 100.0, bad, 100.0)
+            bpsk_modulate(np.array([1, -1]), 100.0, sample_rate=bad, chip_rate=100.0)
 
     def test_bpsk_modulate_rejects_infinite_chip_rate(self):
-        # chips_per_sec=inf gave samples_per_chip = 0 and a silently empty
+        # chip_rate=inf gave samples_per_chip = 0 and a silently empty
         # waveform.
         with pytest.raises(ConfigurationError,
-                           match="bpsk_modulate: chips_per_sec must be > 0 "
+                           match="bpsk_modulate: chip_rate must be > 0 "
                                  "chips/s and finite"):
-            bpsk_modulate(np.array([1, -1]), 100.0, 1000.0, np.inf)
+            bpsk_modulate(np.array([1, -1]), 100.0, sample_rate=1000.0, chip_rate=np.inf)
 
 
-class TestAddNoiseMatchesTheRecordLengthExactly:
-    """``add_noise`` draws its noise by sample count, not by a duration.
+class TestBandlimitedNoiseMatchesTheRecordLengthExactly:
+    """``make_bandlimited_noise`` sizes its record as
+    ``round(duration*sample_rate)``, so ``duration = n/fs`` gives ``n``.
 
     ``int((n/fs)*fs)`` is ``n - 1`` for 7.02 % of lengths at 44100 Hz, 6.14 %
     at 48000 Hz and 5.16 % at 9600 Hz — always one short, never one long — so
-    a length routed through seconds and back produces a noise vector the
-    record cannot be added to.
+    a count routed through ``int`` produces a noise vector the record cannot
+    be added to.
     """
 
     @pytest.mark.parametrize('n, fs', [
         (1000, 8000.0), (1001, 8000.0), (5008, 9600.0), (44100, 44100.0),
         (30011, 48000.0),
     ])
-    @pytest.mark.parametrize('n_rcv', [None, 4])
-    def test_the_output_has_the_input_length(self, n, fs, n_rcv):
-        x = np.zeros(n) if n_rcv is None else np.zeros((n, n_rcv))
-        out = np.asarray(add_noise(x, fs, 0.0, 40.0, 1000.0, 500.0,
-                                   rng=np.random.default_rng(0)))
-        assert out.shape == x.shape
+    @pytest.mark.parametrize('n_channels', [1, 4])
+    def test_the_output_has_the_record_length(self, n, fs, n_channels):
+        _, out = make_bandlimited_noise(1000.0, 500.0, n / fs, sample_rate=fs,
+                                        psd_level_dB=40.0,
+                                        n_channels=n_channels,
+                                        rng=np.random.default_rng(0))
+        assert out.shape == ((n,) if n_channels == 1 else (n, n_channels))
 
     @pytest.mark.parametrize('n, fs', [(1001, 8000.0), (5008, 9600.0)])
-    def test_the_lengths_this_covers_are_the_ones_seconds_would_lose(
+    def test_the_lengths_this_covers_are_the_ones_int_would_lose(
             self, n, fs):
         assert int((n / fs) * fs) == n - 1
 
     def test_a_record_shorter_than_the_filter_padding_is_named(self):
-        with pytest.raises(ConfigurationError) as exc:
-            add_noise(np.zeros(20), 8000.0, 0.0, 40.0, 1000.0, 500.0,
-                      rng=np.random.default_rng(0))
+        with pytest.raises(
+                ConfigurationError,
+                match='is too short for the zero-phase bandpass') as exc:
+            make_bandlimited_noise(1000.0, 500.0, 20 / 8000.0, sample_rate=8000.0,
+                                   psd_level_dB=40.0,
+                                   rng=np.random.default_rng(0))
         message = str(exc.value)
-        assert 'add_noise' in message
+        assert 'make_bandlimited_noise' in message
         assert '20 sample(s)' in message
 
     def test_the_duration_taking_entry_point_sizes_by_duration(self):
-        _, noise = make_bandlimited_noise(1000.0, 500.0, 1.0, 8000.0,
+        _, noise = make_bandlimited_noise(1000.0, 500.0, 1.0, sample_rate=8000.0,
                                           rng=np.random.default_rng(0))
         assert noise.size == int(1.0 * 8000.0)
 
@@ -1479,14 +1320,14 @@ class TestSelRefusesANonPositiveIntegrationTime:
     def test_a_non_positive_or_non_finite_value_raises(self, bad):
         data, fs = self._record()
         with pytest.raises(ConfigurationError, match='integration_time'):
-            sel(data, fs, integration_time=bad)
+            _band_exposure(data, fs, integration_time=bad)
 
     @pytest.mark.parametrize('good, n_expected', [(4.0, 4000), (2.0, 2000)])
     def test_a_positive_value_truncates_from_the_start(
             self, good, n_expected):
         data, fs = self._record()
-        got = np.nansum(sel(data, fs, integration_time=good).sel_pa2s)
-        want = np.nansum(sel(data[:n_expected], fs).sel_pa2s)
+        got = np.nansum(_band_exposure(data, fs, integration_time=good).power)
+        want = np.nansum(_band_exposure(data[:n_expected], fs).power)
         assert got == pytest.approx(want, rel=1e-12)
 
     def test_the_smallest_admissible_value_is_one_sample_of_data(self):
@@ -1494,82 +1335,7 @@ class TestSelRefusesANonPositiveIntegrationTime:
         # the emptiness it can still produce is the other guard's message.
         data, fs = self._record()
         with pytest.raises(ConfigurationError, match='no samples to integrate'):
-            sel(data, fs, integration_time=1e-9)
-
-
-class TestFRFComputeKeywordsApplyToOneCallOnly:
-    """A per-call ``method=`` / ``estimator=`` / ``nperseg=`` configures that
-    run and nothing after it.
-
-    The sharpest face is the frequency grid: one
-    ``compute_periodic_etfe(nperseg=256)`` on a default ``FRF`` would move
-    every later plain ``compute()`` onto a 129-bin axis instead of 4097 — a
-    32x change in the axis two results are compared on, from a call that
-    returned its own result and looked finished.
-    """
-
-    @staticmethod
-    def _signals(n=16384):
-        rng = np.random.default_rng(0)
-        x = rng.standard_normal(n)
-        return x, np.convolve(x, np.ones(5) / 5)[:n]
-
-    def test_a_method_override_does_not_stick(self):
-        x, y = self._signals()
-        frf = FRF()
-        freqs_default, _ = frf.compute(x, y, 8000.0)
-        frf.compute(x, y, 8000.0, method='etfe')
-        assert frf.method == 'welch'
-        freqs_after, _ = frf.compute(x, y, 8000.0)
-        assert freqs_after.size == freqs_default.size
-
-    def test_an_estimator_override_does_not_stick(self):
-        x, y = self._signals()
-        frf = FRF()
-        frf.compute(x, y, 8000.0, estimator='H2')
-        assert frf.estimator == 'H1'
-
-    @pytest.mark.parametrize('key, value', [('nperseg', 1024),
-                                            ('noverlap', 64)])
-    def test_a_welch_parameter_override_does_not_stick(self, key, value):
-        x, y = self._signals()
-        frf = FRF()
-        frf.compute(x, y, 8000.0, **{key: value})
-        assert frf.params[key] == FRF().params[key]
-
-    def test_compute_periodic_etfe_does_not_move_the_shared_grid(self):
-        x, y = self._signals()
-        frf = FRF()
-        frf.compute_periodic_etfe(x, y, 8000.0, nperseg=256)
-        assert frf.params['nperseg'] == FRF().params['nperseg']
-        freqs, _ = frf.compute(x, y, 8000.0)
-        assert freqs.size == FRF().params['nperseg'] // 2 + 1
-
-    def test_compute_lsfir_does_not_move_the_shared_grid(self):
-        rng = np.random.default_rng(4)
-        u = rng.standard_normal(600)
-        y = np.convolve(u, np.array([1.0, -0.5, 0.25]))[:u.size]
-        frf = FRF()
-        frf.compute_lsfir(y, u, 1000.0, m=8, N=600, nperseg=128)
-        assert frf.params['nperseg'] == FRF().params['nperseg']
-
-    def test_the_override_reaches_the_run_it_was_given_to(self):
-        """The negative half: a per-call keyword must change *this* result."""
-        x, y = self._signals()
-        frf = FRF()
-        freqs_default, _ = frf.compute(x, y, 8000.0)
-        freqs_override, _ = frf.compute(x, y, 8000.0, nperseg=1024)
-        assert freqs_default.size == 4097
-        assert freqs_override.size == 513
-
-    def test_the_result_attributes_are_rewritten_by_every_run(self):
-        x, y = self._signals()
-        frf = FRF()
-        frf.compute(x, y, 8000.0)
-        assert frf.coh is not None
-        frf.compute(x, y, 8000.0, method='etfe')
-        assert frf.coh is None
-        assert frf.frequencies.size == x.size // 2 + 1
+            _band_exposure(data, fs, integration_time=1e-9)
 
 
 class TestNyquistGuardsSplitGeneratorsFromAnalysers:
@@ -1588,22 +1354,19 @@ class TestNyquistGuardsSplitGeneratorsFromAnalysers:
 
     @pytest.mark.parametrize('name, call', [
         ('tone_burst',
-         lambda f, fs: tone_burst(f, 5, fs)),
+         lambda f, fs: tone_burst(f, 5, sample_rate=fs)),
         ('lfm_chirp',
-         lambda f, fs: lfm_chirp(100.0, f, 0.1, fs)),
+         lambda f, fs: lfm_chirp(100.0, f, 0.1, sample_rate=fs)),
         ('hfm_chirp',
-         lambda f, fs: hfm_chirp(100.0, f, 0.1, fs)),
+         lambda f, fs: hfm_chirp(100.0, f, 0.1, sample_rate=fs)),
         ('bpsk_modulate',
-         lambda f, fs: bpsk_modulate(np.array([1, -1, 1, -1]), f, fs, 100.0)),
+         lambda f, fs: bpsk_modulate(np.array([1, -1, 1, -1]), f, sample_rate=fs, chip_rate=100.0)),
         ('fsk_modulate',
          lambda f, fs: _fsk_modulate(np.array([0, 1]), np.array([1000.0, f]),
-                                     0.01, fs)),
+                                     0.01, sample_rate=fs)),
         ('fsk_demodulate',
          lambda f, fs: _fsk_demodulate(np.zeros(1000),
-                                       np.array([1000.0, f]), 0.01, fs)),
-        ('make_noise_waveform',
-         lambda f, fs: make_noise_waveform(f - 100.0, 200.0, 1.0, fs,
-                                           rng=np.random.default_rng(0))),
+                                       fs, np.array([1000.0, f]), 0.01)),
     ])
     def test_a_generator_refuses_exactly_nyquist_and_accepts_just_below(
             self, name, call):
@@ -1612,53 +1375,46 @@ class TestNyquistGuardsSplitGeneratorsFromAnalysers:
             call(fs / 2, fs)
         call(fs / 2 - 1.0, fs)
 
-    @pytest.mark.parametrize('bad', [NAN, np.inf])
-    def test_a_generator_refuses_a_non_finite_frequency(self, bad):
-        with pytest.raises(ConfigurationError, match='Nyquist'):
-            make_noise_waveform(bad, 200.0, 1.0, self.FS,
-                                rng=np.random.default_rng(0))
-
-    def test_make_noise_waveform_refuses_a_band_straddling_dc(self):
-        with pytest.raises(ConfigurationError, match='lower band edge'):
-            make_noise_waveform(-1000.0, 200.0, 1.0, self.FS,
-                                rng=np.random.default_rng(0))
-
     @pytest.mark.parametrize('fc', [1000.0, 2000.0, 4000.0])
     def test_an_admitted_band_lands_where_it_was_asked_for(self, fc):
         """The negative half of the guard: below Nyquist the band is where the
         caller put it, so the guard is refusing folds and nothing else."""
-        _, x = make_noise_waveform(fc, 200.0, 1.0, self.FS,
-                                   rng=np.random.default_rng(0))
+        _, x = make_bandlimited_noise(fc, 200.0, 1.0, sample_rate=self.FS,
+                                      rng=np.random.default_rng(0))
         freqs = np.fft.rfftfreq(x.size, 1.0 / self.FS)
         peak = freqs[int(np.argmax(np.abs(np.fft.rfft(x))))]
         assert abs(peak - fc) < 150.0
 
     def test_the_analyser_side_admits_exactly_nyquist_and_refuses_above(self):
-        from uacpy.acoustic_signal import constant_q_psd
+        from uacpy.acoustic_signal import constant_q
         fs = self.FS
         x = np.random.default_rng(0).standard_normal(8000)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            constant_q_psd(x, fs, fmin=100.0, fmax=fs / 2)
+            constant_q(x, fs, scaling='spectrum', freq_min=100.0, freq_max=fs / 2)
         with pytest.raises(ConfigurationError, match='Nyquist'):
-            constant_q_psd(x, fs, fmin=100.0, fmax=fs / 2 + 1.0)
+            constant_q(x, fs, scaling='spectrum', freq_min=100.0, freq_max=fs / 2 + 1.0)
 
     def test_the_two_helpers_disagree_only_at_exactly_nyquist(self):
-        from uacpy.acoustic_signal._signal_validate import (
-            require_at_most_nyquist, require_below_nyquist)
+        from uacpy.core._validate import (
+            require_at_most_nyquist, require_below_nyquist,
+        )
         fs = self.FS
         require_below_nyquist(fs / 2 - 1e-9, fs, 'probe', 'f', 'it aliases')
         require_at_most_nyquist(fs / 2, fs, 'probe', 'f', 'it aliases')
-        with pytest.raises(ConfigurationError):
+        with pytest.raises(ConfigurationError) as strict:
             require_below_nyquist(fs / 2, fs, 'probe', 'f', 'it aliases')
-        with pytest.raises(ConfigurationError):
+        assert strict.value.code == 'frequency.above_nyquist'
+        with pytest.raises(ConfigurationError) as inclusive:
             require_at_most_nyquist(fs / 2 + 1e-9, fs, 'probe', 'f',
                                     'it aliases')
+        assert inclusive.value.code == 'frequency.above_nyquist'
 
     def test_an_array_valued_guard_names_the_offending_frequencies(self):
-        from uacpy.acoustic_signal._signal_validate import (
-            require_below_nyquist)
-        with pytest.raises(ConfigurationError) as exc:
+        from uacpy.core._validate import require_below_nyquist
+        with pytest.raises(
+                ConfigurationError,
+                match='are at or above the Nyquist frequency') as exc:
             require_below_nyquist(np.array([100.0, 9000.0, 7000.0]), self.FS,
                                   'probe', 'tone(s)', 'the tones alias')
         message = str(exc.value)
@@ -1683,19 +1439,41 @@ class TestPositiveScalarGuardsCoverEveryAcousticSignalEntryPoint:
     @pytest.mark.parametrize('bad', BAD_SCALARS)
     @pytest.mark.parametrize('name, call', [
         ('wigner_ville', lambda d, b: _wigner_ville(d, b)),
-        ('constant_q_psd',
-         lambda d, b: _constant_q_psd(d, b, fmin=20.0, fmax=100.0)),
+        ('constant_q',
+         lambda d, b: _constant_q_spectrum(d, b, freq_min=20.0, freq_max=100.0)),
         ('warp_signal', lambda d, b: _warp_signal(d, b, 1000.0)),
     ])
     def test_a_bad_sample_rate_raises_a_typed_error(self, name, call, bad):
         with pytest.raises(ConfigurationError, match='sample_rate'):
             call(self.DATA_1D, bad)
 
+    @pytest.mark.parametrize('bad', BAD_SCALARS + [True, '1000', 1j])
+    def test_snapshots_takes_its_rate_by_the_shared_rule(self, bad):
+        """``snapshots`` reads ``sample_rate`` as every sibling does: a
+        bool, text or a complex value is refused by name, not cast."""
+        from uacpy.acoustic_signal import snapshots
+        with pytest.raises(ConfigurationError, match='sample_rate'):
+            snapshots(self.DATA_2D, bad, 100.0, nperseg=16)
+
+    @pytest.mark.parametrize('freq, ok', [(0.0, True), (500.0, True),
+                                          (500.1, False), ('100', False),
+                                          (True, False)])
+    def test_snapshots_takes_any_frequency_up_to_nyquist(self, freq, ok):
+        """0 Hz to Nyquist is the range, both ends in; a frequency that is
+        not one real number is refused by name."""
+        from uacpy.acoustic_signal import snapshots
+        if ok:
+            snapshots(self.DATA_2D, 1000.0, freq, nperseg=16)
+        else:
+            with pytest.raises(ConfigurationError, match='frequency'):
+                snapshots(self.DATA_2D, 1000.0, freq, nperseg=16)
+
     @pytest.mark.parametrize('bad', BAD_SCALARS)
     @pytest.mark.parametrize('name, call', [
         ('taup_transform', lambda d, b: _taup_transform(d, b, 1.0)),
         ('radon_transform',
-         lambda d, b: _radon_transform(d, b, 1.0, np.array([1500.0]))),
+         lambda d, b: _radon_transform(d, b, 1.0, moveout=np.array([1500.0]),
+                                       kind='hyperbolic')),
     ])
     def test_a_bad_sample_rate_on_a_gather_raises(self, name, call, bad):
         with pytest.raises(ConfigurationError, match='sample_rate'):
@@ -1705,21 +1483,20 @@ class TestPositiveScalarGuardsCoverEveryAcousticSignalEntryPoint:
     @pytest.mark.parametrize('name, call', [
         ('taup_transform', lambda d, b: _taup_transform(d, 1000.0, b)),
         ('radon_transform',
-         lambda d, b: _radon_transform(d, 1000.0, b, np.array([1500.0]))),
+         lambda d, b: _radon_transform(d, 1000.0, b, moveout=np.array([1500.0]),
+                                       kind='hyperbolic')),
     ])
     def test_a_bad_sensor_spacing_raises(self, name, call, bad):
         with pytest.raises(ConfigurationError, match='dx'):
             call(self.DATA_2D, bad)
 
     @pytest.mark.parametrize('bad', BAD_SCALARS)
-    @pytest.mark.parametrize('arg', ['range_m', 'c'])
+    @pytest.mark.parametrize('arg', ['range', 'sound_speed'])
     def test_warp_signal_guards_its_range_and_sound_speed(self, arg, bad):
-        kwargs = {'range_m': 1000.0}
-        if arg == 'c':
-            kwargs['c'] = bad
-        else:
-            kwargs['range_m'] = bad
-        with pytest.raises(ConfigurationError, match=arg):
+        kwargs = {'range': 1000.0}
+        kwargs[arg] = bad
+        with pytest.raises(ConfigurationError,
+                           match=f"warp_signal: {arg} must be"):
             _warp_signal(self.DATA_1D, 1000.0, **kwargs)
 
     def test_wigner_ville_axes_are_finite_on_an_accepted_rate(self):
@@ -1729,6 +1506,105 @@ class TestPositiveScalarGuardsCoverEveryAcousticSignalEntryPoint:
         assert np.all(np.isfinite(result.frequencies))
         assert np.all(np.isfinite(result.times))
         assert np.all(np.diff(result.frequencies) > 0)
+
+
+class TestScalarArgumentsAreRefusedByName:
+    """NaN, non-positive and inverted scalar arguments come back as a typed
+    error naming the argument, never as numpy's own ValueError or IndexError."""
+
+    X = np.random.default_rng(0).standard_normal(4000)
+
+    @pytest.mark.parametrize('bad', [np.nan, -1.0, 0.0])
+    def test_make_bandlimited_noise_names_its_duration(self, bad):
+        with pytest.raises(ConfigurationError, match='duration must be'):
+            make_bandlimited_noise(1000.0, 200.0, bad, sample_rate=8000.0)
+
+    def test_make_bandlimited_noise_names_its_sample_rate(self):
+        with pytest.raises(ConfigurationError, match='sample_rate must be'):
+            make_bandlimited_noise(1000.0, 200.0, 1.0, sample_rate=np.nan)
+
+    @pytest.mark.parametrize('kwargs, name', [
+        (dict(segment_duration=np.nan), 'segment_duration must be'),
+        (dict(level_step_dB=np.nan), 'level_step_dB must be'),
+        (dict(level_step_dB=0.0), 'level_step_dB must be'),
+        (dict(level_min_dB=100, level_max_dB=50), 'level_min_dB < level_max_dB'),
+        (dict(level_min_dB=50, level_max_dB=50), 'level_min_dB < level_max_dB'),
+    ])
+    def test_the_histogram_scalars_are_named(self, kwargs, name):
+        from uacpy.acoustic_signal import probabilistic_welch
+        with pytest.raises(ConfigurationError, match=name):
+            probabilistic_welch(self.X, 2000.0, segment_duration=kwargs.pop(
+                'segment_duration', 0.5), nperseg=256, **kwargs)
+
+    def test_the_constant_q_histogram_takes_the_same_level_window_rule(self):
+        from uacpy.acoustic_signal import probabilistic_constant_q
+        with pytest.raises(ConfigurationError, match='level_min_dB < level_max_dB'):
+            probabilistic_constant_q(self.X, 2000.0, freq_min=100.0,
+                                     level_min_dB=100, level_max_dB=50)
+
+    def test_a_level_window_one_bin_wide_is_accepted(self):
+        from uacpy.acoustic_signal import probabilistic_welch
+        r = probabilistic_welch(self.X, 2000.0, segment_duration=0.5,
+                                nperseg=256, level_min_dB=50, level_max_dB=51)
+        assert r.level_edges_dB.tolist() == [50.0, 51.0]
+
+    def test_uniform_frequency_step_needs_two_frequencies(self):
+        from uacpy.acoustic_signal.channel import uniform_frequency_step
+        with pytest.raises(ConfigurationError, match='at least two'):
+            uniform_frequency_step([100.0])
+        assert uniform_frequency_step([100.0, 110.0]) == pytest.approx(10.0)
+
+    @pytest.mark.parametrize('method', ['welch', 'etfe', 'lsfir', 'periodic_etfe'])
+    def test_frf_refuses_records_of_different_lengths(self, method):
+        settings = {'periodic_etfe': {'period': 100},
+                    'lsfir': {'order': 4}}.get(method, {})
+        with pytest.raises(ConfigurationError, match='same length'):
+            FRF(method=method, **settings).compute(
+                self.X[:1000], self.X[:900], 1000.0)
+
+    @pytest.mark.parametrize('bad', [0.0, -1000.0, np.nan])
+    def test_frf_names_its_sample_rate(self, bad):
+        with pytest.raises(ConfigurationError, match='sample_rate must be'):
+            FRF(method='etfe').compute(self.X, self.X, bad)
+
+    @pytest.mark.parametrize('bad', ['', None, 5, 'sinc', 'Ricker', 'CC'])
+    def test_sparc_pulse_refuses_a_pulse_type_that_is_not_one_letter(self,
+                                                                    bad):
+        """AT selects the pulse on one character (cans.f90:15): a word is
+        refused, not keyed on its first letter ('sinc' would be 'S', the
+        single sine). One letter, either case, is accepted."""
+        from uacpy.acoustic_signal.generate import sparc_pulse
+        t = np.linspace(0, 0.01, 10)
+        with pytest.raises(ConfigurationError,
+                           match='pulse_type must be a single-letter code'):
+            sparc_pulse(t, 100.0, bad)
+        assert sparc_pulse(t, 100.0, 'c')[1] == sparc_pulse(t, 100.0, 'C')[1]
+
+    @pytest.mark.parametrize('bad', ['aic', 'Aic', 'foo'])
+    def test_lsfir_refuses_a_string_that_is_no_criterion(self, bad):
+        """A string that is not one of the criteria is refused typed,
+        naming them, not left to ``int()``'s bare ValueError."""
+        from uacpy.acoustic_signal import lsfir
+        x = np.random.default_rng(0).standard_normal(256)
+        with pytest.raises(ConfigurationError,
+                           match=rf"^lsfir: order='{bad}' is neither an FIR "
+                                 r"order nor a selection criterion") as e:
+            lsfir(x, x, 1000.0, order=bad)
+        assert "'AIC', 'BIC', 'FPE', 'CP'" in str(e.value)
+
+    def test_simulate_reception_matches_the_direct_convolution(self):
+        """A long transmit through a long channel takes scipy's FFT route; the
+        reception is the direct sum's to rounding."""
+        from uacpy.acoustic_signal.channel import (
+            impulse_response, simulate_reception,
+        )
+        fs = 48000.0
+        x = np.random.default_rng(1).standard_normal(9600)
+        amps, delays = [1.0, 0.5, 0.25], [0.01, 0.3, 1.0]
+        _, y = simulate_reception(amps, delays, source_waveform=x,
+                                  sample_rate=fs)
+        _, h = impulse_response(amps, delays, sample_rate=fs)
+        np.testing.assert_allclose(y, np.convolve(x, h), rtol=0, atol=1e-12)
 
 
 class TestDspEstimatorsNameTheBridgeWhenHandedAField:
@@ -1743,16 +1619,17 @@ class TestDspEstimatorsNameTheBridgeWhenHandedAField:
         return Field(data=np.sin(2 * np.pi * 100 * t), coords={'time': t})
 
     def test_psd_names_the_data_attribute(self):
-        with pytest.raises(ConfigurationError) as exc:
-            psd(self._trace(), 1600.0)
+        with pytest.raises(ConfigurationError,
+                           match=r'Pass Field\.data') as exc:
+            welch(self._trace(), 1600.0)
         message = str(exc.value)
-        assert 'psd:' in message
+        assert 'welch:' in message
         assert 'Field' in message
         assert 'Field.data' in message
 
     def test_the_bridge_the_message_names_actually_works(self):
         trace = self._trace()
-        freqs, power = psd(np.asarray(trace.data), 1600.0)
+        freqs, power = welch(np.asarray(trace.data), 1600.0)
         assert freqs.size == power.size
 
 
@@ -1760,7 +1637,7 @@ class TestSignalAxisGuardsRefuseAnEmptyAxis:
     """Three entry points validated axis monotonicity but not axis emptiness,
     so an empty frequency axis reached numpy and raised an untyped
     ``ValueError`` / ``IndexError`` naming no input the caller supplied — the
-    exact failure the canonical guard in ``core._carrier_validate`` says it
+    exact failure the canonical guard in ``core._validate`` says it
     exists to prevent.
 
     The monotonicity predicate itself agrees across all five copies of it in
@@ -1769,62 +1646,72 @@ class TestSignalAxisGuardsRefuseAnEmptyAxis:
 
     @staticmethod
     def _calls():
-        from uacpy.acoustic_signal.bands import decidecade_band_levels
+        from uacpy.acoustic_signal.bands import band_levels
         from uacpy.acoustic_signal.channel import (
-            impulse_response_from_transfer_function)
-        from uacpy.acoustic_signal.modal import modal_group_velocity
+            impulse_response_from_transfer_function,
+        )
+        from uacpy.acoustic_signal.dispersion import modal_group_speeds
         return {
             # A monotonic k_horizontal: a propagating mode's wavenumber
             # rises with frequency, and a flat one is refused (it divides the
             # group velocity by zero), so a constant axis would not exercise
             # the well-formed path this helper is shared with.
-            'modal_group_velocity':
-                lambda f, n: modal_group_velocity(f, np.linspace(0.5, 12.0, n)),
+            'modal_group_speeds':
+                lambda f, n: modal_group_speeds(f, k_horizontal=np.linspace(0.5, 12.0, n)),
             'impulse_response_from_transfer_function':
                 lambda f, n: impulse_response_from_transfer_function(
-                    np.ones(n, dtype=complex), f, 1000.0),
-            'decidecade_band_levels':
-                lambda f, n: decidecade_band_levels(np.ones(n), f),
+                    np.ones(n, dtype=complex), frequencies=f, sample_rate=1000.0),
+            'band_levels':
+                lambda f, n: band_levels(np.ones(n), frequencies=f),
         }
 
-    @pytest.mark.parametrize('name', ['modal_group_velocity',
-                                      'impulse_response_from_transfer_function',
-                                      'decidecade_band_levels'])
-    def test_an_empty_axis_raises_a_typed_error_naming_the_axis(self, name):
+    @pytest.mark.parametrize('name, need', [
+        ('modal_group_speeds', 'needs at least 2 samples'),
+        ('impulse_response_from_transfer_function',
+         'must contain at least one value'),
+        ('band_levels', 'needs at least 2 samples')])
+    def test_an_empty_axis_raises_a_typed_error_naming_the_axis(self, name,
+                                                                need):
+        """``modal_group_speeds`` and ``band_levels`` need two samples (a
+        derivative, a band width), so their own two-sample refusal names the
+        empty axis; the third takes the shared one-value guard."""
         call = self._calls()[name]
-        with pytest.raises(ConfigurationError) as exc:
+        with pytest.raises(ConfigurationError,
+                           match=f'frequencies {need}') as exc:
             call(np.array([], dtype=float), 0)
         message = str(exc.value)
         assert name in message
-        assert 'frequencies' in message
-        assert 'at least one value' in message
+        assert 'got 0' in message or 'got an empty axis' in message
 
-    @pytest.mark.parametrize('name', ['modal_group_velocity',
-                                      'decidecade_band_levels'])
+    @pytest.mark.parametrize('name', ['modal_group_speeds',
+                                      'band_levels'])
     def test_a_one_sample_axis_names_its_own_domain_minimum(self, name):
         call = self._calls()[name]
-        with pytest.raises(ConfigurationError) as exc:
+        with pytest.raises(
+                ConfigurationError,
+                match='frequencies needs at least 2 samples') as exc:
             call(np.array([100.0]), 1)
         message = str(exc.value)
         assert name in message
         assert 'at least 2 samples' in message
 
-    @pytest.mark.parametrize('name', ['modal_group_velocity',
+    @pytest.mark.parametrize('name', ['modal_group_speeds',
                                       'impulse_response_from_transfer_function',
-                                      'decidecade_band_levels'])
+                                      'band_levels'])
     def test_a_non_monotonic_axis_gets_the_domain_hint(self, name):
         """The negative control for the shared guard: it backstops the empty
         case without displacing the local message, which is where each
         function's own remediation lives."""
         call = self._calls()[name]
-        with pytest.raises(ConfigurationError) as exc:
+        with pytest.raises(ConfigurationError,
+                           match='frequencies must be .*increasing') as exc:
             call(np.array([1.0, 3.0, 2.0, 4.0]), 4)
         message = str(exc.value)
         assert 'increasing' in message
         hints = {
-            'modal_group_velocity': 'non-increasing step',
+            'modal_group_speeds': 'non-increasing step',
             'impulse_response_from_transfer_function': 'Sort the axis',
-            'decidecade_band_levels': 'fftfreq',
+            'band_levels': 'fftfreq',
         }
         assert hints[name] in message
 
@@ -1832,7 +1719,7 @@ class TestSignalAxisGuardsRefuseAnEmptyAxis:
         """Deliberately NOT routed through the shared guard: the shared guard
         accepts a one-sample axis and this function documents a two-point
         minimum, so routing it would relax a stated requirement."""
-        from uacpy.acoustic_signal.noise_synthesis import (
+        from uacpy.acoustic_signal.generate import (
             synthesize_noise_from_psd)
         for n in (0, 1):
             with pytest.raises(ConfigurationError, match='at least 2 points'):
@@ -1840,58 +1727,102 @@ class TestSignalAxisGuardsRefuseAnEmptyAxis:
                                           np.arange(n, dtype=float) + 1.0,
                                           sample_rate=1000.0)
 
+    @pytest.mark.parametrize('method', ['linear', 'log', 'pchip', 'nearest'])
+    @pytest.mark.parametrize('bad', [-1e-6, np.nan])
+    def test_synthesize_noise_from_psd_refuses_a_psd_that_is_not_one(
+            self, method, bad):
+        """A negative or NaN density is refused by every method, never
+        zeroed into the realisation."""
+        from uacpy.acoustic_signal.generate import (
+            synthesize_noise_from_psd)
+        psd = np.array([1e-6, bad, 1e-6, 1e-6])
+        with pytest.raises(ConfigurationError,
+                           match=rf"psd is a power spectral density, finite "
+                                 rf"and non-negative; got 1 value\(s\) that "
+                                 rf"are not, first {re.escape(repr(bad))} at "
+                                 rf"20 Hz\."):
+            synthesize_noise_from_psd(psd, np.array([10.0, 20.0, 40.0, 80.0]),
+                                      sample_rate=1000.0, method=method)
+
+    def test_the_pchip_resampling_of_a_non_negative_psd_stays_non_negative(
+            self):
+        """PCHIP evaluates this psd's last sample, 0, as -8.9e-16 in floating
+        point; the resampled density is clipped at 0 so that its square root
+        in the synthesis is not NaN."""
+        from scipy.interpolate import PchipInterpolator
+        from uacpy.acoustic_signal.generate import _resample_psd
+        F = np.array([0.0, 100.0, 200.0, 300.0])
+        psd = np.array([8.3, 8.9, 6.6, 0.0])
+        at = np.linspace(0.0, 300.0, 3001)
+        assert PchipInterpolator(F, psd, extrapolate=False)(at).min() < 0.0
+        resampled = _resample_psd(psd, F, at, 'pchip')
+        assert resampled.min() == 0.0 and resampled[-1] == 0.0
+
     def test_a_well_formed_axis_runs_through_all_three(self):
         f = np.linspace(100.0, 4000.0, 64)
         calls = self._calls()
-        assert calls['modal_group_velocity'](f, 64).shape == (64,)
+        assert calls['modal_group_speeds'](f, 64).shape == (64,)
         _t, h = calls['impulse_response_from_transfer_function'](f, 64)
         assert h.size > 0
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            assert calls['decidecade_band_levels'](f, 64) is not None
+            assert calls['band_levels'](f, 64) is not None
 
 
-class TestMseqAndDsssSequencesAreNotInterchangeable:
-    """``mseq`` and ``comms.dsss.m_sequence`` share the BPSK polarity but not
-    the register seed, so despreading one's output with the other's sequence
-    lands on the m-sequence's off-peak correlation ``-1/N`` rather than on the
-    symbol — the property ``mseq``'s docstring states."""
+class TestOneMSequenceGenerator:
+    """One generator serves the sonar probes and the spreading codes, with one
+    seed convention, so a spread and a despread built from the same
+    ``(n_register, taps)`` always line up, and the preset table reproduces
+    the Acoustics-Toolbox ``mseq.m`` recursion chip for chip."""
 
     SYMBOLS = np.array([1.0, -1.0, 1.0])
 
     @staticmethod
-    def _pair(n=5, taps=(5, 2)):
-        from uacpy.acoustic_signal.sequences import mseq
-        from uacpy.comms.dsss import m_sequence
-        return mseq(n), m_sequence(n, list(taps))
+    def _mseq_m(m):
+        """``mseq.m``'s shift-register recursion, with this package's BPSK
+        mapping (bit 0 -> +1): seed [1, 0, ..., 0], feedback dot(c, seed)."""
+        from uacpy.acoustic_signal.generate import _MSEQ_FEEDBACK
+        c = np.array(_MSEQ_FEEDBACK[m])
+        seed = np.zeros(m)
+        seed[0] = 1
+        out = np.zeros(2 ** m - 1)
+        for i in range(out.size):
+            seed = np.concatenate([seed[1:], [np.mod(np.dot(c, seed), 2)]])
+            out[i] = seed[0]
+        return 1.0 - 2.0 * out
 
-    def test_the_same_generator_at_both_ends_recovers_the_symbols(self):
-        from uacpy.comms.dsss import despread, spread
-        for seq in self._pair():
-            got = despread(spread(self.SYMBOLS, seq), seq)
-            np.testing.assert_allclose(np.real(got), self.SYMBOLS, atol=1e-9)
+    @pytest.mark.parametrize('m', range(2, 16))
+    def test_the_preset_table_reproduces_the_toolbox_recursion(self, m):
+        from uacpy.acoustic_signal.generate import m_sequence
+        np.testing.assert_array_equal(m_sequence(m), self._mseq_m(m))
 
-    @pytest.mark.parametrize('taps', [(5, 2), (5, 3)])
-    def test_crossing_the_two_generators_collapses_to_minus_one_over_n(
-            self, taps):
-        from uacpy.comms.dsss import despread, spread
-        a, b = self._pair(5, taps)
-        got = np.real(despread(spread(self.SYMBOLS, a), b))
-        np.testing.assert_allclose(got, -self.SYMBOLS / a.size, atol=1e-9)
+    def test_explicit_taps_of_the_preset_polynomial_give_the_same_sequence(
+            self):
+        from uacpy.acoustic_signal.generate import m_sequence
+        np.testing.assert_array_equal(m_sequence(5, [5, 2]), m_sequence(5))
+        np.testing.assert_array_equal(m_sequence(7, [7, 1]), m_sequence(7))
 
-    def test_the_seeds_are_what_differ_not_the_polarity(self):
-        a, b = self._pair()
-        assert set(np.unique(a)) == {-1.0, 1.0}
-        assert set(np.unique(np.asarray(b, dtype=float))) == {-1.0, 1.0}
-        assert not np.array_equal(a, np.asarray(b, dtype=float))
+    def test_comms_and_acoustic_signal_share_the_one_function(self):
+        import uacpy.acoustic_signal as sig
+        import uacpy.comms as comms
+        assert comms.m_sequence is sig.m_sequence
+        assert not hasattr(sig, 'mseq')
+        from uacpy.comms import coding
+        assert not hasattr(coding, 'm_sequence')
 
-    def test_even_the_same_cycle_is_only_a_shift_of_it(self):
-        a, b = self._pair(5, (5, 2))
-        b = np.asarray(b, dtype=float)
-        xcorr = np.array([float(np.dot(a, np.roll(b, k)))
-                          for k in range(a.size)])
-        assert xcorr.max() == a.size          # same cycle
-        assert xcorr[0] != a.size             # but not at zero lag
+    @pytest.mark.parametrize('taps', [None, (5, 3)])
+    def test_the_same_call_at_both_ends_recovers_the_symbols(self, taps):
+        from uacpy.acoustic_signal.generate import m_sequence
+        from uacpy.comms.coding import despread, spread
+        seq = m_sequence(5, taps)
+        got = despread(spread(self.SYMBOLS, seq), seq)
+        np.testing.assert_allclose(np.real(got), self.SYMBOLS, atol=1e-9)
+
+    def test_a_non_primitive_tap_set_is_refused(self):
+        from uacpy.core.exceptions import ConfigurationError
+        from uacpy.acoustic_signal.generate import m_sequence
+        with pytest.raises(ConfigurationError, match='not primitive'):
+            m_sequence(5, [5, 1])
 
 
 class TestEstimatorOutputDtypesMatchTheDocumentedSplit:
@@ -1906,7 +1837,7 @@ class TestEstimatorOutputDtypesMatchTheDocumentedSplit:
         return np.random.default_rng(0).standard_normal(4096).astype(dtype)
 
     @pytest.mark.parametrize('name, call, field', [
-        ('psd', lambda x, fs: psd(x, fs), 'power'),
+        ('psd', lambda x, fs: welch(x, fs), 'power'),
         ('spectrogram', lambda x, fs: spectrogram(x, fs), 'power'),
     ])
     def test_the_two_preserving_estimators_keep_float32(self, name, call,
@@ -1920,9 +1851,9 @@ class TestEstimatorOutputDtypesMatchTheDocumentedSplit:
     @pytest.mark.parametrize('name, call', [
         ('envelope', lambda x, fs: _envelope(x)),
         ('cepstrum', lambda x, fs: _cepstrum(x)),
-        ('constant_q_psd',
-         lambda x, fs: _constant_q_psd(x, fs, fmin=20.0, fmax=400.0)),
-        ('sel', lambda x, fs: sel(x, fs).sel_pa2s),
+        ('constant-Q spectrum',
+         lambda x, fs: _constant_q_spectrum(x, fs, freq_min=20.0, freq_max=400.0)),
+        ('band exposure', lambda x, fs: _band_exposure(x, fs).power),
         ('wigner_ville', lambda x, fs: _wigner_ville(x, fs).distribution),
     ])
     def test_the_promoting_estimators_return_float64(self, name, call):
@@ -1946,36 +1877,448 @@ class TestEstimatorOutputDtypesMatchTheDocumentedSplit:
         x = self._record(np.float64)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            assert psd(x, self.FS).power.dtype == np.float64
+            assert welch(x, self.FS).power.dtype == np.float64
             assert spectrogram(x, self.FS).power.dtype == np.float64
             assert _envelope(x).dtype == np.float64
 
 
-def test_the_signal_guide_states_the_per_call_frf_contract():
-    """``docs/guide/signal.md``'s FRF section documented ``frf.m`` reading back
-    as the criterion string, which is the behaviour the per-call resolution
-    removed. A prose page cannot be pinned wholesale, so this pins the one
-    sentence that went stale and the readback it demonstrated."""
-    import pathlib
-    page = (pathlib.Path(__file__).resolve().parents[2]
-            / 'docs' / 'guide' / 'signal.md')
-    if not page.is_file():
-        pytest.skip('docs/ is not present (source checkout only)')
-    text = page.read_text(encoding='utf-8')
-    assert 'Every `compute` argument applies to that call alone' in text
-    assert '**`m` holds the criterion' not in text
-    # The snippet must not show the criterion coming back off the object.
-    assert ">>> frf.m\n'CP'" not in text
-    # And the readback the page does show has to be what the code returns.
-    from uacpy.acoustic_signal.system_id import FRF
-    rng = np.random.default_rng(2)
-    n = 3000
-    u = rng.standard_normal(n)
-    g = rng.standard_normal(6)
-    g = g / np.linalg.norm(g)
-    clean = np.convolve(u, g)[:n]
-    y = clean + 0.1 * np.std(clean) * rng.standard_normal(n)
-    frf = FRF(method='ls_fir')
-    frf.compute(u, y, 1000.0, m='CP')
-    assert frf.selected_order == 6
-    assert frf.m == FRF(method='ls_fir').m == 512
+class TestRickerWaveletDelay:
+    """``delay=`` places the wavelet's centre, where the default keeps the
+    Acoustics-Toolbox offset. Its sibling ``gaussian_pulse`` always took a
+    delay; this one did not, so a gather needing one pulse per trace at a
+    moveout-dependent time had to reimplement the wavelet locally."""
+
+    def test_the_default_centring_is_unchanged(self):
+        """AT's ``u = 2πFt − 8`` puts the central lobe at 4/(pi*f)."""
+        frequency = 40.0
+        time = np.linspace(0, 0.2, 2001)
+
+        centre = time[np.argmin(ricker_wavelet(time, frequency))]
+        assert centre == pytest.approx(4 / (np.pi * frequency), abs=1e-4)
+
+    def test_the_equivalent_delay_reproduces_the_default(self):
+        """Algebraically the same expression, so the two agree to round-off —
+        about 1e-15 of the lobe, not bit-identical."""
+        frequency = 40.0
+        time = np.linspace(0, 0.2, 2001)
+
+        default = ricker_wavelet(time, frequency)
+        explicit = ricker_wavelet(time, frequency,
+                                  delay=4 / (np.pi * frequency))
+        assert np.allclose(default, explicit, rtol=1e-12, atol=1e-15)
+
+    @pytest.mark.parametrize('delay', [0.05, 0.10, 0.15])
+    def test_the_wavelet_lands_where_it_is_asked_to(self, delay):
+        time = np.linspace(0, 0.2, 2001)
+
+        wavelet = ricker_wavelet(time, 40.0, delay=delay)
+        assert time[np.argmin(wavelet)] == pytest.approx(delay, abs=1e-4)
+
+    def test_delay_broadcasts_into_a_gather(self):
+        """One call lays a pulse on every trace at that trace's own arrival
+        time — the shape a moveout gather needs."""
+        time = np.linspace(0, 0.2, 2001)
+        arrivals = np.array([0.05, 0.10, 0.15])
+
+        gather = ricker_wavelet(time[:, None], 40.0, delay=arrivals[None, :])
+        assert gather.shape == (time.size, arrivals.size)
+        for column, expected in enumerate(arrivals):
+            assert time[np.argmin(gather[:, column])] == pytest.approx(
+                expected, abs=1e-4)
+
+    def test_a_non_finite_delay_raises(self):
+        with pytest.raises(ConfigurationError, match='delay must be finite'):
+            ricker_wavelet(np.linspace(0, 0.1, 10), 40.0, delay=np.nan)
+
+
+@pytest.mark.parametrize('module, name', [
+    ('uacpy.acoustic_signal', n) for n in (
+        'transfer_function_from_impulse_response', 'arrival_transfer_function',
+        'broadband_loss', 'truncate_response',
+        'uniform_frequency_step', 'tone_phasor', 'simulate_arrival_reception',
+        'rms_delay_spread', 'energy_support', 'coherence_bandwidth',
+        'channel_regime')] + [
+    ('uacpy.comms', 'pulse_shaped_taps'),
+    ('uacpy.acoustics', 'modal_attenuation')])
+def test_the_delegation_label_lives_on_the_private_form(module, name):
+    """``who`` names the entry point in a refusal when a method delegates.
+    It is not physics, so the public signature does not carry it: the
+    private ``_name`` takes it, keyword-only, and the public form refuses
+    under its own name."""
+    import importlib
+    import inspect
+    func = getattr(importlib.import_module(module), name)
+    assert 'who' not in inspect.signature(func).parameters
+    assert 'who' not in (func.__doc__ or '').split('Returns')[0].split()
+    private = getattr(importlib.import_module(func.__module__), '_' + name)
+    param = inspect.signature(private).parameters['who']
+    assert param.kind is inspect.Parameter.KEYWORD_ONLY
+
+
+def _signal_results():
+    """One instance of every signal result tuple, with attributes set away
+    from their defaults so a copy that dropped one would show."""
+    from uacpy.acoustic_signal.beamforming import (
+        BeamformedField, Snapshots,
+    )
+    from uacpy.acoustic_signal.gathers import FKResult, RadonResult, TauPResult
+    from uacpy.acoustic_signal.detect import AmbiguityResult
+    from uacpy.acoustic_signal.dispersion import Warped
+    from uacpy.acoustic_signal.timefreq import (
+        Cepstrum, ComplexCepstrum, CWTResult, SpectrogramResult, STFTResult,
+        WignerVilleResult,
+    )
+    from uacpy.comms.janus import JanusDetection, JanusReception
+    from uacpy.comms.link import BerCurve
+    from uacpy.comms.sync import DopplerEstimate
+    from uacpy.acoustic_signal.cqt import CQSpectrogramResult, CQTResult
+    from uacpy.acoustic_signal.spectral import (
+        ProbabilisticSpectralEstimate, SpectralEstimate,
+    )
+    from uacpy.noise.ambient import NoiseComponents
+    from uacpy.acoustic_signal.bands import BandLevels
+    from uacpy.acoustic_signal.frf import FRFResult
+    from uacpy.comms.channel import ChannelTaps
+    from uacpy.acoustic_signal.channel import ChannelResponse
+    from uacpy.comms.metrics import BerTheory
+    from uacpy.sonar.detection import RocCurve
+    from uacpy.models.pe_grid import GridChoice, GrowthMargin
+    x = np.arange(4.0)
+    return {
+        'ChannelResponse': ChannelResponse(x, x + 1j),
+        'BerTheory': BerTheory(x, x / 10.0, scheme='16qam'),
+        'RocCurve': RocCurve(x / 4.0, x / 4.0, deflection=2.0),
+        'BandLevels': BandLevels(x + 1.0, x, lower=x, upper=x + 2.0,
+                                 band_type='octave', ref=1.0),
+        'FRFResult': FRFResult(x, x + 1j, method='etfe'),
+        'ChannelTaps': ChannelTaps(taps=x + 0j, delays=x, symbol_rate=10.0,
+                                   fc=None, sps=2, first_arrival=0.0),
+        'SpectralEstimate': SpectralEstimate(
+            x, x, scaling='exposure', method='constant_q',
+            bands=[(1.0, 2.0, 3.0)], band_type='octave'),
+        'ProbabilisticSpectralEstimate': ProbabilisticSpectralEstimate(
+            x, x, x, mean_dB=x, level_step_dB=0.5, ref=1.0, scaling='spectrum',
+            segment_levels_dB=np.ones((3, 4)), segment_times=x[:3]),
+        'CQTResult': CQTResult(x, x + 1j),
+        'CQSpectrogramResult': CQSpectrogramResult(x, x, x,
+                                                   scaling='spectrum'),
+        'WignerVilleResult': WignerVilleResult(x, x, x),
+        'CWTResult': CWTResult(x, x, x, sample_rate=1000.0, wavelet='paul',
+                               order=4),
+        'Cepstrum': Cepstrum(x, x, sample_rate=2.0),
+        'JanusReception': JanusReception(x, False, detected=True,
+                                         start=3, doppler_scale=1e-4,
+                                         statistic=x),
+        'JanusDetection': JanusDetection(3, x, times=x / 640.0,
+                                         detected=True),
+        'BerCurve': BerCurve(x, x, scheme='16qam', n_bits=10,
+                             channel=[1.0, 0.5], n_train=7),
+        'DopplerEstimate': DopplerEstimate(1e-3, x * 1e-3, x / 4.0),
+        'SpectrogramResult': SpectrogramResult(x, x, x, scaling='spectrum'),
+        'STFTResult': STFTResult(x, x, x + 0j, scaling='spectrum'),
+        'ComplexCepstrum': ComplexCepstrum(x, 2),
+        'AmbiguityResult': AmbiguityResult(x, x, x),
+        'Snapshots': Snapshots(100.0, np.ones((2, 3))),
+        'Warped': Warped(x, x, sample_rate=1000.0, range=500.0,
+                         sound_speed=1490.0, method='sinc'),
+        'BeamformedField': BeamformedField(np.ones((2, 3)), x[:2], np.ones(3),
+                                           None, grid_coords={'range': x[:3]}),
+        'RadonResult': RadonResult(x, x, x, kind='hyperbolic',
+                                   sample_rate=1000.0, dx=2.0, nx=4, x0=1.0),
+        'TauPResult': TauPResult(x, x, x, sample_rate=1000.0, dx=2.0, nx=4),
+        'FKResult': FKResult(x, x, x, x, scaling='raw'),
+        'NoiseComponents': NoiseComponents(x, x, x, x, x, x),
+        # The PE-grid measurements (uacpy.models), a None field included.
+        'GridChoice': GridChoice(
+            dr=10.0, dz=0.5, predicted_error=1e-3, growth=0.0, c0=1500.0,
+            kz_max=0.2, alpha=1.0 / 12.0, n_pade=8, xi_min=-0.5,
+            xi_max=0.1, xi_stab_min=-1.0, xi_stab_max=0.0,
+            trapped_end_binds=True),
+        'GrowthMargin': GrowthMargin(
+            floor=1e-5, floor_leak=2e-5, floor_xi=-0.3, floor_excess=-1e-5,
+            growth=3e-5, leak=None, xi=-0.2, grazing_deg=12.0, excess=1e-6),
+    }
+
+
+_RESULT_NAMES = sorted(_signal_results())
+
+
+class TestSignalResultsShareOneBehaviour:
+    """Every signal result tuple copies, pickles and replaces the same way,
+    keeping the attributes that say what it holds, and states the unit of
+    each field."""
+
+    @staticmethod
+    def _attrs(result):
+        return {name: getattr(result, name) for name in result._attrs}
+
+    @pytest.mark.parametrize('name', _RESULT_NAMES)
+    def test_a_pickle_round_trip_keeps_fields_and_attributes(self, name):
+        import pickle
+        r = _signal_results()[name]
+        back = pickle.loads(pickle.dumps(r))
+        assert type(back) is type(r)
+        for mine, theirs in zip(back, r):
+            np.testing.assert_array_equal(mine, theirs)
+        assert repr(self._attrs(back)) == repr(self._attrs(r))
+
+    @pytest.mark.parametrize('name', _RESULT_NAMES)
+    def test_replace_changes_one_field_and_keeps_the_attributes(self, name):
+        r = _signal_results()[name]
+        field = r._fields[0]
+        # Numeric and of the field's shape, so a carrier whose constructor
+        # casts its fields takes it as well as one that stores them as given.
+        value = np.full(np.shape(getattr(r, field)), 7.0)
+        new = r._replace(**{field: value})
+        assert type(new) is type(r)
+        np.testing.assert_array_equal(getattr(new, field), value)
+        assert repr(self._attrs(new)) == repr(self._attrs(r))
+
+    @pytest.mark.parametrize('name', _RESULT_NAMES)
+    def test_replace_refuses_an_unknown_name(self, name):
+        with pytest.raises(TypeError, match='unexpected field names'):
+            _signal_results()[name]._replace(no_such_field=1)
+
+    @pytest.mark.parametrize('name', _RESULT_NAMES)
+    def test_the_units_name_every_field(self, name):
+        r = _signal_results()[name]
+        assert list(r.units) == list(r._fields)
+
+    def test_the_units_follow_what_the_estimate_holds(self):
+        r = _signal_results()
+        assert r['SpectralEstimate'].units['power'] == 'Pa²·s'
+        assert r['SpectralEstimate']._replace(
+            scaling='density').units['power'] == 'Pa²/Hz'
+        assert r['ProbabilisticSpectralEstimate'].units['level_edges_dB'] == \
+            'dB re 1 Pa²'
+        assert r['ProbabilisticSpectralEstimate']._replace(
+            ref=1e-6, scaling='density').units['level_edges_dB'] == \
+            'dB re 1 µPa²/Hz'
+        assert r['SpectrogramResult'].units['power'] == 'Pa²'
+        assert r['STFTResult'].units['coefficients'] == 'Pa'
+        assert r['RadonResult'].units['moveout'] == 'm/s'
+        assert r['FKResult'].units['power'] is None
+        assert r['NoiseComponents'].units['wind'] == 'dB re 1 µPa²/Hz'
+
+    def test_only_a_carrier_with_a_plotter_has_a_plot(self):
+        r = _signal_results()
+        assert not hasattr(r['Snapshots'], 'plot')
+        assert not hasattr(r['NoiseComponents'], 'plot')
+        assert hasattr(r['FKResult'], 'plot')
+
+
+def _result_tuple_classes():
+    """Every ResultTuple subclass that is a result (has fields)."""
+    import importlib
+    import pkgutil
+    import uacpy
+    from uacpy.acoustic_signal._results import ResultTuple
+    for info in pkgutil.walk_packages(uacpy.__path__, 'uacpy.'):
+        if not any(part in info.name for part in
+                   ('.tests', '.examples', 'third_party')):
+            importlib.import_module(info.name)
+    found, todo = set(), [ResultTuple]
+    while todo:
+        for sub in todo.pop().__subclasses__():
+            todo.append(sub)
+            if hasattr(sub, '_fields'):
+                found.add(sub.__name__)
+    return found
+
+
+def _same_fields(a, b):
+    assert type(a) is type(b)
+    for name, mine, theirs in zip(a._fields, a, b):
+        if mine is None:
+            assert theirs is None, name
+        else:
+            np.testing.assert_array_equal(np.asarray(theirs),
+                                          np.asarray(mine), err_msg=name)
+
+
+def test_the_round_trip_fixture_holds_every_result_tuple():
+    assert set(_signal_results()) == _result_tuple_classes()
+
+
+class TestEveryResultTupleRoundTrips:
+    """Each signal result reads back from what ``to_dict``, ``np.savez`` and
+    ``to_xarray`` wrote, field for field, a ``None`` field included."""
+
+    @pytest.mark.parametrize('name', _RESULT_NAMES)
+    def test_the_dict_and_npz_round_trips(self, name, tmp_path):
+        r = _signal_results()[name]
+        _same_fields(r, type(r).from_dict(r.to_dict()))
+        np.savez(tmp_path / 'r.npz', **r.to_dict())
+        with np.load(tmp_path / 'r.npz', allow_pickle=True) as f:
+            _same_fields(r, type(r).from_dict(dict(f)))
+
+    @pytest.mark.parametrize('name', _RESULT_NAMES)
+    def test_the_xarray_round_trip(self, name):
+        pytest.importorskip('xarray')
+        r = _signal_results()[name]
+        with warnings.catch_warnings():
+            # An attribute a NetCDF attribute cannot hold is announced.
+            warnings.simplefilter('ignore')
+            ds = r.to_xarray()
+        assert ds.attrs['uacpy_result_fields'] == ','.join(r._fields)
+        _same_fields(r, type(r).from_xarray(ds))
+
+
+class TestASavedResultNamesWhatItLacks:
+    """A saved result that lacks a field is refused naming it — a field
+    read back as ``None`` would load silently and fail far from the file;
+    only a field the listing names and the file does not hold is ``None``."""
+
+    @staticmethod
+    def _bands():
+        return _signal_results()['BandLevels']
+
+    def test_a_dict_without_a_field_is_refused_naming_it(self):
+        from uacpy.acoustic_signal.bands import BandLevels
+        d = self._bands().to_dict()
+        BandLevels.from_dict(d)
+        del d['levels_dB']
+        with pytest.raises(ConfigurationError,
+                           match=r"^BandLevels\.from_dict: the saved result "
+                                 r"holds no 'levels_dB' field"):
+            BandLevels.from_dict(d)
+
+    def test_a_dict_with_a_none_field_loads_it(self):
+        r = _signal_results()['ChannelTaps']
+        assert r.fc is None
+        assert type(r).from_dict(r.to_dict()).fc is None
+
+    def test_an_xarray_object_lacking_a_field_it_does_not_list_is_refused(self):
+        pytest.importorskip('xarray')
+        from uacpy.acoustic_signal.bands import BandLevels
+        ds = self._bands().to_xarray().rename({'levels_dB': 'band_levels'})
+        ds.attrs['uacpy_result_fields'] = 'centers,band_levels'
+        with pytest.raises(ConfigurationError,
+                           match=r"^BandLevels\.from_xarray: the saved "
+                                 r"result holds no 'levels_dB' field"):
+            BandLevels.from_xarray(ds)
+
+    def test_an_xarray_field_listed_and_not_written_reads_back_none(self):
+        pytest.importorskip('xarray')
+        r = _signal_results()['ChannelTaps']
+        ds = r.to_xarray()
+        assert 'fc' not in ds.variables
+        assert type(r).from_xarray(ds).fc is None
+
+    def test_an_xarray_object_without_the_listing_lacking_a_field_is_refused(
+            self):
+        pytest.importorskip('xarray')
+        from uacpy.acoustic_signal.bands import BandLevels
+        ds = self._bands().to_xarray()
+        del ds.attrs['uacpy_result_fields']
+        _same_fields(self._bands(), BandLevels.from_xarray(ds))
+        with pytest.raises(ConfigurationError,
+                           match=r"^BandLevels\.from_xarray: the saved "
+                                 r"result holds no 'levels_dB' field"):
+            BandLevels.from_xarray(ds.drop_vars('levels_dB'))
+
+
+
+@pytest.mark.parametrize('call', [
+    lambda rng: synthesize_noise_from_psd(np.ones(8), np.linspace(0, 400, 8),
+                                          duration=0.1, sample_rate=1000.0,
+                                          rng=rng),
+    lambda rng: make_bandlimited_noise(100.0, 50.0, 0.5, sample_rate=1000.0,
+                                       rng=rng)])
+def test_rng_takes_a_generator_and_refuses_a_seed(call):
+    call(np.random.default_rng(0))
+    with pytest.raises(ConfigurationError,
+                       match=r'rng must be a numpy.random.Generator or None; '
+                             r'got int\.'):
+        call(0)
+
+
+@pytest.mark.parametrize('name', ['sound_exposure',
+                                  'probabilistic_sound_exposure'])
+def test_an_exposure_names_the_first_non_finite_sample(name):
+    """The band exposures refuse a NaN or inf as the level functions do,
+    naming the first sample and, of several records, its channel."""
+    import uacpy.acoustic_signal as signal
+    call = getattr(signal, name)
+    x = np.random.default_rng(0).standard_normal(48000)
+    x[30000] = np.inf
+    with pytest.raises(ConfigurationError,
+                       match=rf'^{name}: the record holds NaN or inf, the '
+                             rf'first at sample 30000;'):
+        call(x, 48000.0)
+    with pytest.raises(ConfigurationError,
+                       match=r'the first at sample 30000 of channel 1 '):
+        call(np.vstack([np.ones(48000), x]), 48000.0)
+
+
+@pytest.mark.parametrize('call', [
+    lambda w: __import__('uacpy').acoustic_signal.tone_burst(
+        1000.0, 5, sample_rate=48000.0, window=w)[1],
+    lambda w: __import__('uacpy').acoustic_signal.shading_taper(16, w),
+    lambda w: __import__('uacpy').acoustic_signal.constant_q_transform(
+        np.cos(2 * np.pi * 300.0 * np.arange(4096) / 8000.0), 8000.0,
+        freq_min=200.0, freq_max=400.0, window=w).coefficients,
+])
+def test_a_window_of_none_is_the_documented_hann(call):
+    """``window=None`` derives the documented default; no
+    taper is spelled ``'boxcar'``."""
+    np.testing.assert_array_equal(call(None), call('hann'))
+    assert not np.allclose(call('boxcar'), call('hann'))
+
+
+# ── the shared signal guards (core/_validate.py) ──────────────────────────────
+
+class TestTheRealSignalGuard:
+    """``require_real_signal`` refuses complex input before the float cast
+    that would drop its imaginary part, then a wrong dimension, then an empty
+    or non-finite signal; a real signal of the asked dimension comes back as
+    float."""
+
+    def test_complex_input_is_refused_with_the_callers_reason(self):
+        from uacpy.core._validate import require_real_signal
+        with pytest.raises(ConfigurationError,
+                           match=r"f: data must be real \(got complex "
+                                 r"input\); because") as exc:
+            require_real_signal(np.array([1.0, 1j]), "f", why="; because",
+                                remediation="Do this.")
+        assert 'Do this.' in str(exc.value)
+
+    @pytest.mark.parametrize('ndim, shape', [(1, (2, 3)), (2, (6,))])
+    def test_a_wrong_dimension_is_refused(self, ndim, shape):
+        from uacpy.core._validate import require_real_signal
+        with pytest.raises(ConfigurationError) as excinfo:
+            require_real_signal(np.ones(shape), "f", ndim=ndim,
+                                shape_hint=" (nt)")
+        assert excinfo.value.code == 'signal.wrong_dimension'
+        assert excinfo.value.parameter == 'data'
+
+    def test_a_nan_is_refused_and_a_real_signal_returns_as_float(self):
+        from uacpy.core._validate import require_real_signal
+        with pytest.raises(ConfigurationError) as excinfo:
+            require_real_signal(np.array([1.0, np.nan]), "f")
+        assert excinfo.value.code == 'signal.not_finite'
+        out = require_real_signal(np.array([1, 2, 3]), "f")
+        assert out.dtype == float and out.tolist() == [1.0, 2.0, 3.0]
+
+
+class TestTheAxisGuard:
+    """``normalize_axis`` returns the non-negative axis index, on both sides of
+    each end of the array's axes, and refuses a non-integer."""
+
+    @pytest.mark.parametrize('axis, index', [(-3, 0), (-1, 2), (0, 0), (2, 2)])
+    def test_every_axis_of_the_array_is_admitted(self, axis, index):
+        from uacpy.core._validate import normalize_axis
+        assert normalize_axis(np.ones((2, 3, 4)), axis, "f") == index
+
+    @pytest.mark.parametrize('axis', [-4, 3])
+    def test_an_axis_past_either_end_is_refused(self, axis):
+        from uacpy.core._validate import normalize_axis
+        with pytest.raises(ConfigurationError) as excinfo:
+            normalize_axis(np.ones((2, 3, 4)), axis, "f")
+        assert excinfo.value.code == 'array_axis.out_of_range'
+
+    def test_a_non_integer_axis_is_refused(self):
+        from uacpy.core._validate import normalize_axis
+        with pytest.raises(ConfigurationError,
+                           match="f: axis must be an integer; got 'x'"):
+            normalize_axis(np.ones(3), 'x', "f")

@@ -7,19 +7,22 @@ backend. Unlike the API, there is no per-request rate limit, so arbitrarily
 large grids and transects sample instantly once downloaded.
 """
 
+import re
 import warnings
 from pathlib import Path
 
 import numpy as np
 
-from uacpy.core.exceptions import ConfigurationError, DataFetchError
+from uacpy.core.exceptions import (
+    DataFetchError, FallbackWarning, IOWarning,
+)
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.data import _cache
-from uacpy.data._geo import as_coordinate, lon_linspace
+from uacpy.core.geo import as_coordinate
+from uacpy.data._geo import depth_from_elevation, lon_linspace
 from uacpy.data._netcdf import NetcdfGrid, netcdf_lock
 
 __all__ = ['point_depth', 'depths_along', 'region_grid']
-
 
 
 class _GebcoGrid(NetcdfGrid):
@@ -32,7 +35,7 @@ class _GebcoGrid(NetcdfGrid):
             super().__init__(path)
             self._elev = self.var('elevation', 'z')
         except KeyError as exc:
-            raise DataFetchError(
+            raise _cache.UnreadableCacheError(
                 f"GEBCO NetCDF {Path(path).name} is missing an expected "
                 f"variable ({exc}); its schema may have changed.",
                 remediation="Re-run ./install.sh --data gebco.",
@@ -84,45 +87,82 @@ class _GebcoGrid(NetcdfGrid):
         return lats, lons, np.hstack(blocks)
 
 
-def _grid():
+#: A GEBCO release file name, ``GEBCO_<year>.nc`` (any case).
+_RELEASE_NAME = re.compile(r'^gebco_(\d{4})\.nc$', re.IGNORECASE)
+
+
+#: The release files and other ``.nc`` files of a GEBCO cache directory, per
+#: ``(directory, its mtime)``: listed once while the directory is unchanged,
+#: so a point read does not glob it again; adding or removing a file changes
+#: the mtime and lists it afresh (a listed release that is gone is re-listed
+#: too, as a removal can fall inside the mtime's resolution).
+_LISTINGS = {}
+_cache.register_cache(_LISTINGS.clear)
+
+
+def _listing(path):
+    """``(releases, others)`` of the ``.nc`` files in ``path``: each
+    release as ``(year, name, path)``, every other file as its path."""
+    releases, others = [], []
+    for p in path.glob('*.nc'):
+        m = _RELEASE_NAME.match(p.name)
+        (releases.append((int(m.group(1)), p.name, p)) if m
+         else others.append(p))
+    return tuple(releases), tuple(others)
+
+
+def _grid_path():
+    """The cached GEBCO ``.nc`` this process samples: the newest release.
+
+    Only files named ``GEBCO_<year>.nc`` are GEBCO releases, ranked by year;
+    any other ``.nc`` in the directory is not sampled (and is named in a
+    warning), because provenance cites whatever is sampled as GEBCO. Your own
+    grid goes into an environment as a literal ``bathymetry=`` sampled with
+    :func:`uacpy.data.transect_waypoints`.
+    """
     path = _cache.require('gebco')
-    # Newest grid first: the files are named GEBCO_<year>.nc, so descending
-    # name order ranks releases; names are unique within the directory, and
-    # the warning below names the file chosen.
-    grids = sorted(path.glob('*.nc'), key=lambda p: p.name, reverse=True)
+    key = (str(path), path.stat().st_mtime_ns)
+    releases, others = _cache.memoize(_LISTINGS, key, lambda: _listing(path))
+    if not all(p.exists() for *_, p in releases):
+        _LISTINGS.pop(key, None)
+        releases, others = _cache.memoize(_LISTINGS, key,
+                                          lambda: _listing(path))
+    if others:
+        warnings.warn(
+            f"gebco: {', '.join(sorted(p.name for p in others))} in {path} "
+            f"is not named GEBCO_<year>.nc, so it is not sampled as GEBCO.",
+            IOWarning, skip_file_prefixes=USER_FRAME_SKIP)
+    # Newest release first; the name breaks a same-year tie deterministically.
+    grids = [p for *_, p in sorted(releases, key=lambda t: t[:2],
+                                   reverse=True)]
     nc = grids[0] if grids else None
     if len(grids) > 1:
         warnings.warn(
             f"gebco: {len(grids)} grids are cached in {path} "
             f"({', '.join(p.name for p in grids)}); sampling {nc.name}.",
-            UserWarning, skip_file_prefixes=USER_FRAME_SKIP)
+            FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
     if nc is None:
-        # The cache dir exists but holds no .nc grid: raise the same typed
-        # error require() gives for the canonical missing file.
-        ds = _cache.DATASETS['gebco']
-        raise ConfigurationError(
-            f"Offline gebco data not found: {ds.description} "
-            f"({path / 'GEBCO_2025.nc'}).",
-            remediation=f"Run `{ds.install_flag}` to download it, or set "
-                        f"$UACPY_DATA_CACHE to a directory that has it.",
-        )
-    return _cache.cached_grid_at(nc, _GebcoGrid, 'gebco')
+        # No GEBCO_<year>.nc in the cache dir, so the canonical file is
+        # absent too and require() raises its typed cache-miss error.
+        _cache.require('gebco', 'GEBCO_2025.nc')
+    return nc
 
 
-def _depth_from_elevation(elev, lat, lon):
-    if elev >= 0.0:
-        raise DataFetchError(
-            f"GEBCO reports land (elevation {elev:.0f} m) at "
-            f"({lat:.4f}, {lon:.4f}); no water column.",
-            remediation="Pick a location offshore, or supply a depth directly.",
-        )
-    return -elev
+def grid_name() -> str:
+    """Vintage of the local grid, from its file name (``'GEBCO_2025'``) — what
+    a provenance record cites, since the grid DOI is per release."""
+    return _grid_path().stem
+
+
+def _grid():
+    return _cache.cached_grid_at(_grid_path(), _GebcoGrid, 'gebco')
 
 
 def point_depth(point):
     """Water depth (m, positive down) at a single point from the GEBCO grid."""
     lat, lon = as_coordinate(point)
-    return _depth_from_elevation(_grid().elevation(lat, lon), lat, lon)
+    return depth_from_elevation(_grid().elevation(lat, lon), lat, lon,
+                                dataset='GEBCO')
 
 
 def depths_along(lats, lons):
@@ -130,7 +170,8 @@ def depths_along(lats, lons):
     g = _grid()
     out = np.empty(len(lats))
     for k, (la, lo) in enumerate(zip(lats, lons)):
-        out[k] = _depth_from_elevation(g.elevation(la, lo), la, lo)
+        out[k] = depth_from_elevation(g.elevation(la, lo), la, lo,
+                                      dataset='GEBCO')
     return out
 
 

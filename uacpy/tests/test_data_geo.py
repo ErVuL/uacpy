@@ -4,7 +4,93 @@ import numpy as np
 import pytest
 
 from uacpy.core.exceptions import ConfigurationError
-from uacpy.data._geo import as_coordinate, normalize_lon
+
+
+@pytest.mark.parametrize('valid, kept', [
+    ([True, True, False, True], [0.0, 10.0]),     # cut at the first gap
+    ([True, True, True, True], [0.0, 10.0, 20.0, 30.0]),
+    ([False, True, True, True], [])])             # a land cell
+def test_a_column_is_cut_at_its_first_invalid_level(valid, kept):
+    from uacpy.data._geo import cut_at_first_invalid
+    z = np.array([0.0, 10.0, 20.0, 30.0])
+    (cut,) = cut_at_first_invalid(valid, z)
+    assert cut.tolist() == kept
+
+
+def test_a_value_is_read_at_the_level_nearest_the_mid_depth():
+    from uacpy.data._geo import mid_depth, value_at_depth
+    depths, values = [0.0, 500.0, 2000.0], [8.1, 8.0, 7.9]
+    assert mid_depth(depths) == 1000.0
+    assert value_at_depth(depths, values) == 8.0          # 500 m is nearest
+    assert value_at_depth(depths, values, 1800.0) == 7.9
+
+
+@pytest.mark.parametrize('bad', [2.7, '5', 1])
+def test_a_max_points_that_is_no_whole_count_of_two_or_more_is_refused(bad):
+    from uacpy.data._geo import checked_max_points
+    with pytest.raises(ConfigurationError, match='max_points'):
+        checked_max_points(bad, 'fetch_x')
+
+
+@pytest.mark.parametrize('good', [2, 2.0, np.int64(1000)])
+def test_a_whole_max_points_of_two_or_more_is_accepted(good):
+    from uacpy.data._geo import checked_max_points
+    assert checked_max_points(good, 'fetch_x') == int(good)
+
+
+def _records(n):
+    from uacpy.data import SOURCES, DataProvenance
+    return tuple(DataProvenance(source=SOURCES['globsed'],
+                                requested_point=(30.0 + i, -40.0),
+                                data_point=(30.0 + i, -40.0))
+                 for i in range(n))
+
+
+def _track(provenance):
+    from uacpy.data import AlongTrack
+    return AlongTrack(ranges=[0.0, 1000.0], lats=[30.0, 31.0],
+                      lons=[-40.0, -40.0], data=[500.0, 400.0], unit='m',
+                      quantity='sediment_thickness', provenance=provenance)
+
+
+def test_an_along_track_holds_one_record_per_waypoint():
+    assert _track(_records(2)).provenance == _records(2)
+    assert _track(()).provenance == () and _track(None).provenance == ()
+    with pytest.raises(ConfigurationError, match='1 provenance records for 2'):
+        _track(_records(1))
+    with pytest.raises(ConfigurationError, match='not one record'):
+        _track(_records(1)[0])
+
+
+def test_the_per_waypoint_records_round_trip_through_every_writer(tmp_path):
+    from uacpy.data import AlongTrack
+    track = _track(_records(2))
+    assert AlongTrack.from_dict(track.to_dict()).provenance == track.provenance
+    pytest.importorskip('xarray')
+    assert AlongTrack.from_xarray(track.to_xarray()).provenance == \
+        track.provenance
+    import xarray
+    for engine, module in (('netcdf4', 'netCDF4'), ('h5netcdf', 'h5netcdf')):
+        pytest.importorskip(module)
+        path = tmp_path / f'track_{engine}.nc'
+        track.to_netcdf(path, engine=engine)
+        with xarray.open_dataset(path, engine=engine) as ds:
+            assert AlongTrack.from_xarray(ds).provenance == track.provenance
+
+
+def test_an_unset_max_points_budgets_auto_only():
+    from uacpy.data._geo import (DEFAULT_MAX_TRANSECT_POINTS, auto_budget,
+                                 checked_explicit_n_points,
+                                 checked_max_points)
+    assert checked_max_points(None, 'fetch_x') is None
+    assert auto_budget(None) == DEFAULT_MAX_TRANSECT_POINTS
+    assert auto_budget(40) == 40
+    assert checked_explicit_n_points(5000, None, 'fetch_x') == 5000
+    assert checked_explicit_n_points(40, 40, 'fetch_x') == 40
+    with pytest.raises(ConfigurationError,
+                       match=r'fetch_x: ssp_n_points=41 exceeds max_points=40'):
+        checked_explicit_n_points(41, 40, 'fetch_x', name='ssp_n_points')
+from uacpy.core.geo import as_coordinate, normalize_lon
 
 
 @pytest.mark.parametrize('given,expected', [
@@ -49,6 +135,33 @@ def test_as_coordinate_rejects_out_of_range_latitude(lat):
         as_coordinate((lat, 0.0))
 
 
+@pytest.mark.parametrize('lon', [360.0, -360.0])
+def test_as_coordinate_keeps_a_full_wrap_as_given(lon):
+    assert as_coordinate((0.0, lon)) == (0.0, lon)
+
+
+@pytest.mark.parametrize('lon', [360.001, -360.001])
+def test_as_coordinate_refuses_a_longitude_past_a_full_wrap(lon):
+    with pytest.raises(ConfigurationError,
+                       match=r"here: longitude must be in \[-360, 360\]"):
+        as_coordinate((0.0, lon), label="here")
+
+
+def test_the_great_circle_midpoint_lies_on_the_path():
+    from uacpy.core.geo import geodesic_waypoints, great_circle_midpoint
+    start, end = (75.0, 0.0), (77.0, 40.0)
+    lats, lons, _ = geodesic_waypoints(start, end, 3)
+    assert great_circle_midpoint(start, end) == pytest.approx(
+        (lats[1], lons[1]), abs=1e-12)
+    assert great_circle_midpoint(start, start) == start
+
+
+def test_the_great_circle_midpoint_refuses_antipodal_endpoints():
+    from uacpy.core.geo import great_circle_midpoint
+    with pytest.raises(ConfigurationError, match="antipodal"):
+        great_circle_midpoint((10.0, 20.0), (-10.0, -160.0))
+
+
 def test_as_coordinate_allows_unwrapped_longitude():
     # Longitude is cyclic and normalized downstream, so it is left as-is here.
     assert as_coordinate((0.0, 200.0)) == (0.0, 200.0)
@@ -57,7 +170,7 @@ def test_as_coordinate_allows_unwrapped_longitude():
 
 def test_transect_length_pins_the_documented_geodesic():
     # Guide endpoints (48.2, -8.0) → (45.6, -6.2): the spherical haversine on
-    # the shared EARTH_RADIUS_M (6 371 008.8 m) gives 319 797.92 m. The WGS84
+    # the shared EARTH_RADIUS (6 371 008.8 m) gives 319 797.92 m. The WGS84
     # ellipsoidal length is 319 906.6 m, 0.034 % longer — within the
     # documented few-parts-in-10³ spherical approximation.
     from uacpy.data.bathymetry import transect_length
@@ -70,7 +183,7 @@ def test_transect_length_pins_the_documented_geodesic():
 def test_geodesic_waypoints_round_trip_the_endpoints():
     # First/last waypoints equal the requested endpoints, and the range axis
     # runs 0 → transect_length, strictly increasing.
-    from uacpy.data._geo import geodesic_waypoints
+    from uacpy.core.geo import geodesic_waypoints
     from uacpy.data.bathymetry import transect_length
     A, B = (48.2, -8.0), (45.6, -6.2)
     lats, lons, ranges = geodesic_waypoints(A, B, 7)
@@ -81,18 +194,59 @@ def test_geodesic_waypoints_round_trip_the_endpoints():
     assert np.all(np.diff(ranges) > 0)
 
 
+def test_every_public_sample_count_is_keyword_only():
+    """One spelling for "sample N waypoints on the geodesic": ``n_points``
+    and ``max_points`` are keyword-only on every public data function."""
+    import inspect
+    import uacpy.data as data
+    checked = []
+    for name in data.__all__:
+        fn = getattr(data, name)
+        if not callable(fn) or isinstance(fn, type):
+            continue
+        for arg in ('n_points', 'max_points'):
+            param = inspect.signature(fn).parameters.get(arg)
+            if param is not None:
+                checked.append(name)
+                assert param.kind is param.KEYWORD_ONLY, f"{name}({arg})"
+    assert {'transect_waypoints', 'fetch_sediment_thickness_transect',
+            'fetch_seabed_density_transect', 'fetch_wind_transect',
+            'fetch_bottom_transect'} <= set(checked)
+
+
+def test_the_public_transect_waypoints_are_the_fetchers_geodesic():
+    import uacpy.data as data
+    from uacpy.data.bathymetry import bathy_transect_sampling
+    A, B = (48.2, -8.0), (45.6, -6.2)
+    lats, lons, ranges = data.transect_waypoints(A, B, n_points=9)
+    plan = bathy_transect_sampling(A, B, n_points=9)
+    np.testing.assert_array_equal(lats, plan['lats'])
+    np.testing.assert_array_equal(lons, plan['lons'])
+    np.testing.assert_array_equal(ranges, plan['ranges'])
+    assert data.transect_waypoints(A, B, n_points=2)[2][-1] == pytest.approx(
+        data.transect_length(A, B))
+    for bad in (1, 2.5, 'auto'):
+        with pytest.raises(
+                ConfigurationError,
+                match='n_points must be >= 2|is not a sample count'):
+            data.transect_waypoints(A, B, n_points=bad)
+    # The column stacker is the transect fetchers' own; a user's casts go
+    # through SoundSpeedProfile.from_casts.
+    assert 'assemble_range_dependent' not in data.__all__
+
+
 def test_env_max_range_matches_the_transect_length():
     # A bathymetry sampled on the A→B geodesic ranges makes env.max_range the
     # transect length, and env.transect carries the two endpoints.
     import uacpy
-    from uacpy.data._geo import geodesic_waypoints
+    from uacpy.core.geo import geodesic_waypoints
     from uacpy.data.bathymetry import transect_length
     A, B = (48.2, -8.0), (45.6, -6.2)
     _, _, ranges = geodesic_waypoints(A, B, 5)
     env = uacpy.Environment(
         bathymetry=np.column_stack([ranges, np.full(ranges.size, 4000.0)]),
         ssp=1500.0, transect=(A, B))
-    assert env.max_range == pytest.approx(transect_length(A, B))
+    assert env.range_max == pytest.approx(transect_length(A, B))
     assert env.transect == (A, B)
 
 
@@ -100,8 +254,8 @@ def test_geodesic_waypoints_rejects_antipodal_endpoints():
     # Antipodal endpoints are joined by infinitely many great circles, and the
     # slerp's 1/sin(ang) returned waypoints that did not lie on the ranges it
     # reported: (0, 0) → (0, 180) put waypoint 1 at 3921 km from the start
-    # while ranges_m called it 5004 km.
-    from uacpy.data._geo import geodesic_waypoints
+    # while ranges called it 5004 km.
+    from uacpy.core.geo import geodesic_waypoints
     antipodal = [((0.0, 0.0), (0.0, 180.0)),
                  ((45.0, 10.0), (-45.0, -170.0)),
                  ((10.0, 20.0), (-10.0, -160.0))]
@@ -110,27 +264,45 @@ def test_geodesic_waypoints_rejects_antipodal_endpoints():
             geodesic_waypoints(start, end, 5)
 
 
+@pytest.mark.parametrize('bad', [0, 1, -3, 2.5, 2.0, True, '5'])
+def test_geodesic_waypoints_refuses_a_count_that_is_no_whole_two_or_more(bad):
+    """Two waypoints are the fewest that define a path; an empty, a
+    one-point, a fractional or a non-integer count is refused, not returned
+    as empty arrays or numpy's TypeError."""
+    from uacpy.core.geo import geodesic_waypoints
+    with pytest.raises(ConfigurationError,
+                       match=r'n_points must be an integer of at least 2'):
+        geodesic_waypoints((43.0, 5.0), (43.5, 5.5), bad)
+    assert geodesic_waypoints((43.0, 5.0), (43.5, 5.5),
+                              np.int64(2))[2].size == 2
+
+
 def test_geodesic_waypoints_hold_their_ranges_just_short_of_antipodal():
     # Outside the guard the waypoints must still sit on the ranges reported
     # for them, well inside the spherical model's own accuracy.
-    from uacpy.data._geo import geodesic_waypoints, great_circle_km
+    from uacpy.core.geo import geodesic_waypoints, great_circle_km
     end = (0.0, 180.0 - np.degrees(1e-4))
-    lats, lons, ranges_m = geodesic_waypoints((0.0, 0.0), end, 5)
+    lats, lons, ranges = geodesic_waypoints((0.0, 0.0), end, 5)
     measured_m = great_circle_km(0.0, 0.0, lats, lons) * 1000.0
-    assert np.allclose(measured_m, ranges_m, atol=1.0)
+    assert np.allclose(measured_m, ranges, atol=1.0)
 
 
 def test_parse_date_accepts_iso_and_objects():
     import datetime as dt
-    from uacpy.data._time import parse_date
+    from uacpy.core.geo import parse_date
     assert parse_date('2026-06-14') == dt.date(2026, 6, 14)
     assert parse_date('2026-06-14T12:30:00') == dt.date(2026, 6, 14)
     assert parse_date(dt.date(2026, 6, 14)) == dt.date(2026, 6, 14)
     assert parse_date(dt.datetime(2026, 6, 14, 5)) == dt.date(2026, 6, 14)
+    assert parse_date(np.datetime64('2026-06-14T23:59')) == dt.date(2026, 6, 14)
+    assert parse_date(np.datetime64('2026-06-14', 'ns')) == dt.date(2026, 6, 14)
 
 
-@pytest.mark.parametrize('bad', ['2026-13-99', 'June 2026', '', 20260614, None])
+@pytest.mark.parametrize('bad', ['2026-13-99', 'June 2026', '', 20260614, None,
+                                 np.datetime64('NaT', 'D')])
 def test_parse_date_rejects_bad(bad):
-    from uacpy.data._time import parse_date
-    with pytest.raises(ConfigurationError):
+    from uacpy.core.geo import parse_date
+    with pytest.raises(
+            ConfigurationError,
+            match='could not parse date|date is NaT|date must be an ISO-8601'):
         parse_date(bad)
