@@ -273,7 +273,7 @@ def test_a_sloping_bottom_kraken_run_relays_a_handful_of_warnings():
 ])
 def test_the_near_range_warning_of_the_first_docs_example_is_short(
         engine, page, sentences, length):
-    """On the "Start here" grid of the README (ranges from 50 m) Kraken and
+    """On a flat 100 m waveguide sampled from 50 m in range, Kraken and
     RAM each warn once about the near range: the range the field is
     unreliable below (100 m of water, source 25 m, deepest receiver 99 m, a
     30.0 deg cut: 124 m / tan), the remedy and the docs page that holds the

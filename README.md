@@ -78,72 +78,43 @@ models — consistent `Environment` / `Source` / `Receiver` construction and
 - **Standards & metrics** — sound speed, decidecade bands, ship source levels (ISO 17208, or the Wales & Heitmeyer 2002 mean spectrum), marine‑mammal weighting.
 - **Visualization** — TL maps, rays, modes, fields, cross‑model comparisons.
 
-**Simplest example — 100 m of water, one model run, one plot:**
-
-``` python
-import numpy as np
-import uacpy
-
-env = uacpy.Environment(
-    bathymetry=100.0,                                    # flat 100 m seabed
-    ssp=1500.0,                                          # isovelocity water, m/s
-    bottom=uacpy.BoundaryProperties(
-        sound_speed=1650.0, density=1.8, attenuation=0.6,
-    ),
-)
-source   = uacpy.Source(depths=25.0, frequencies=200.0)
-receiver = uacpy.Receiver(depths=np.linspace(1, 99, 100),
-                          ranges=np.linspace(50, 5000, 250))
-
-field = uacpy.Bellhop().run(env, source, receiver)    # complex pressure, Pa
-field.plot(env=env, source=source)
-```
-
-Every model has that shape: swap `Bellhop` for `Kraken`, `RAM` or `Scooter` and
-the same environment, source and receiver run unchanged. A source at one
-frequency gives the pressure field and its transmission loss; a band of
-frequencies gives the broadband transfer function, from which uacpy synthesises
-the signal received from any waveform. The documentation's
-[quick start](./docs/index.md#quick-start) goes further.
+**Example — from GPS to a modelled field:** the figure below, from the core of
+[example 37](./uacpy/examples/example_37_realworld_environment.py)
+(`docs/figure_scripts/readme.py` draws it with the example's full settings).
 
 <div align="center">
   <img src="./docs/readme_realworld.png" alt="Real-world environment fetched from GPS, modelled, and plotted" width="820">
 </div>
-
-**Real-world example — from GPS to a modelled field**, the core of
-[example 37](./uacpy/examples/example_37_realworld_environment.py)
-(`docs/figure_scripts/readme.py` draws the figure above):
 
 ``` python
 import numpy as np, matplotlib.pyplot as plt
 import uacpy
 from uacpy import data
 
-# 1. Fetch a real range-dependent environment from GPS + date — GEBCO bathymetry,
-#    WOA23 sound speed, EMODnet seabed and the site's own Francois-Garrison water
-#    absorption — across the North Sea shelf down into the Norwegian Trench.
-A, B = (61.0, 2.0), (58.0, 5.0)           # (lat, lon): North Sea shelf → Norwegian Trench
-env  = data.fetch_environment(A, transect_to=B, date='2026-01-15', bottom_sources='auto',
-                              with_absorption=True)
+# A real range-dependent environment from GPS + date (bathymetry, sound speed,
+# seabed, absorption), across the North Sea shelf into the Norwegian Trench.
+A, B = (61.0, 2.0), (58.0, 5.0)                            # (lat, lon)
+env  = data.fetch_environment(A, transect_to=B, date='2026-01-15',
+                              bottom_sources='auto', with_absorption=True)
 grid = data.fetch_bathy_grid((56.5, 62.0), (-2.0, 9.0), n_lat=400, n_lon=400)
 
-# 2. Model transmission loss with Bellhop at 800 Hz, out to the transect length.
-src = uacpy.Source(depths=100, frequencies=800)
-rcv = uacpy.Receiver(depths=np.linspace(1, env.depth, 150),
-                     ranges=np.linspace(100, env.range_max, 350))  # env range extent
-tl  = uacpy.Bellhop().run(env, src, rcv, run_mode=uacpy.RunMode.COHERENT_TL)
+# Bellhop at 800 Hz, source at 100 m, receivers over the whole transect.
+src   = uacpy.Source(depths=100, frequencies=800)
+rcv   = uacpy.Receiver(depths=np.linspace(1, env.depth, 150),
+                       ranges=np.linspace(100, env.range_max, 350))
+field = uacpy.Bellhop().run(env, src, rcv)
 
-# 3. One call → the figure above: map · transmission loss · environment.
-#    The left map is pluggable (map_fn=); the default is the bathymetry map.
-uacpy.plot.plot_overview(env, grid, transect=(A, B), tl=tl, source=src, receiver=rcv,
-                         map_title="North Sea — Norwegian Trench (GEBCO)",
-                         tl_title="Transmission loss (Bellhop, 800 Hz)",
-                         env_title="Range-dependent environment A→B",
-                         title="uacpy — real-world environment from GPS, modelled & plotted",
-                         map_kwargs=dict(contours=True, aspect=1, coastline_resolution='50m',
-                                         graticule=2.0, graticule_minor=1.0))
+# Map · transmission loss · environment, in one call.
+uacpy.plot.plot_overview(env, grid, transect=(A, B), tl=field, source=src, receiver=rcv)
 plt.show()
 ```
+
+Every model has that shape: an environment, a source and a receiver in, one
+result out. Swap `Bellhop` for `Kraken`, `RAM` or `Scooter` and the same call
+runs unchanged; give the source a band of frequencies and it returns the
+broadband transfer function, from which uacpy synthesises the signal received
+from any waveform. The documentation's
+[quick start](./docs/index.md#quick-start) goes further.
 
 ## 📦 Installation
 
