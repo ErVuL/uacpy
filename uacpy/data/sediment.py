@@ -65,34 +65,52 @@ DEFAULT_BOTTOM_TRANSECT_POINTS = 6
 
 @dataclass(frozen=True, eq=False)
 class SeabedSample(ExportRecord):
-    """One seabed record at a point, as the raw seabed fetchers return it
-    (:func:`~uacpy.data.fetch_emodnet_substrate`,
-    :func:`~uacpy.data.fetch_sediment_sample`,
-    :func:`~uacpy.data.fetch_seafloor_lithology`,
-    :func:`~uacpy.data.fetch_mars_sediment`). Each source fills what it
-    holds; the rest is ``None``.
+    """One seabed record at a point, as the raw seabed fetchers return it.
 
-    Attributes
+    Each source fills what it holds; the rest is None.
+
+    Parameters
     ----------
     grain_size_phi : float or None
-        Mean grain size (ϕ).
+        Mean grain size, Wentworth ϕ.
     material : str or None
         A material or lithology word: a DECK41 preset (``'limestone'``,
         ``'gravel'``) or a Diesing lithology.
     folk_class : int or str or None
-        The Folk class, in the scheme ``folk_class_scheme`` names: an int
-        1-5 for EMODnet's ``folk_5cl``, a class string (``'sG'``) for Folk.
+        The Folk class: an int 1 to 5 for EMODnet's ``folk_5cl``, a class
+        string (``'sG'``) for Folk.
     folk_class_scheme : {'folk5', 'folk'} or None
-        Required whenever ``folk_class`` is set.
+        The scheme of ``folk_class``; required whenever it is set.
     sample_point : tuple or None
         The sample's own ``(lat, lon)``, for a point-sample database.
     distance_km : float or None
-        Its distance from the requested point.
+        Its distance from the requested point, km.
     provenance : DataProvenance
         The dataset the record came from.
-    details : mapping
+    details : mapping, optional
         What one source adds (EMODnet's ``folk_5cl_txt`` and
-        ``original_grain_size``; MARS's ``via``, the conversion that gave ϕ).
+        ``original_grain_size``; MARS's ``via``). Default is an empty dict.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a ``folk_class`` without a known scheme.
+
+    See Also
+    --------
+    fetch_sediment_sample : The nearest grain-size or DECK41 sample.
+    samples_table : Records as a table.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> sample = uacpy.data.SeabedSample(
+    ...     grain_size_phi=2.5, material=None, folk_class=None,
+    ...     folk_class_scheme=None, sample_point=None, distance_km=None,
+    ...     provenance=uacpy.data.DataProvenance(
+    ...         source=uacpy.data.SOURCES['grainsize']))
+    >>> sample.grain_size_phi
+    2.5
     """
 
     grain_size_phi: Optional[float]
@@ -116,11 +134,38 @@ class SeabedSample(ExportRecord):
 
 
 def samples_table(*samples: SeabedSample):
-    """The samples as a ``pandas.DataFrame`` (optional extra
-    ``uacpy[xarray]``), one row each: ``source`` (the provenance's catalogue
-    id), ``grain_size_phi``, ``material``, ``folk_class``,
-    ``folk_class_scheme``, ``sample_lat``, ``sample_lon`` and
-    ``distance_km``."""
+    """Return seabed records as a ``pandas.DataFrame``, one row each.
+
+    Needs the optional extra ``uacpy[xarray]``.
+
+    Parameters
+    ----------
+    *samples : SeabedSample
+        The records.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Columns ``source`` (the catalogue id), ``grain_size_phi``,
+        ``material``, ``folk_class``, ``folk_class_scheme``, ``sample_lat``,
+        ``sample_lon`` and ``distance_km``.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: pandas not installed.
+
+    See Also
+    --------
+    SeabedSample : One record.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> table = uacpy.data.samples_table()  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['grainsize'].commercial_use
+    True
+    """
     pandas = require_extra('pandas', 'samples_table')
     return pandas.DataFrame([{
         'source': s.provenance.source.id,

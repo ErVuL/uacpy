@@ -487,7 +487,8 @@ def test_a_level_in_dB_carries_its_suffix():
     named ``…_dB`` — ``BandLevels.levels_dB``,
     ``ProbabilisticSpectralEstimate.level_edges_dB``,
     ``OasnNoise.surface_noise_level_dB`` — as every dB input and result is
-    (DOCUMENTATION.md §15). Attenuation in dB per wavelength keeps its plain
+    (guide/conventions.md §1 "Every level a name carries, input or result").
+    Attenuation in dB per wavelength keeps its plain
     name: its unit is a rate, not a level."""
     offenders = sorted(_declared_level_fields(_package_trees()))
     assert not offenders, offenders

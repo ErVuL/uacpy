@@ -141,40 +141,62 @@ def _ocean_bits(parameters: Dict[str, Any]) -> List[str]:
 # eq=False: a dataclass __eq__ over ndarray fields raises; compare by identity.
 @dataclass(frozen=True, eq=False)
 class AbsorptionCoefficient(CarrierExport):
-    """alpha over frequency, and optionally over depth, in stated units.
+    """Absorption over frequency, and optionally depth, in a stated unit.
 
-    The carrier a law's :meth:`Absorption.table` returns. It is a
-    property of the **medium** that you supply, not something a propagation
-    model computed, so it is not a :class:`~uacpy.core.results.Field`. Its
-    shape follows
-    :class:`~uacpy.core.results.reflection.ReflectionCoefficient`, the other
-    coefficient-over-an-axis in the package.
+    What a law's :meth:`~uacpy.Absorption.table` returns; with ``model=None``,
+    a measured table, the one table an environment takes, linear in depth and
+    in log frequency between its values.
 
-    ``data`` is 1-D over frequency when no depth axis was asked for, and
-    ``(n_depths, n_frequencies)`` when one was — depth first, the convention
-    every other 2-D quantity here uses.
+    Parameters
+    ----------
+    frequencies : array_like, shape (n_frequencies,)
+        Frequencies, Hz; positive and increasing in a measured table.
+    data : array_like
+        Absorption in ``units``, shape ``(n_frequencies,)``, or
+        ``(n_depths, n_frequencies)`` with a depth axis.
+    units : str
+        ``'dB/km'``, ``'dB/m'``, ``'dB/wavelength'``, ``'Nepers/m'``, ``'Q'`` or ``'L'``.
+    model : str, optional
+        The law that computed it: ``'thorp'``, ``'francois_garrison'``,
+        ``'biological'`` or ``'constant'``. Default is None: a measured table.
+    depths : array_like, optional
+        Depth axis, m, increasing. Default is None: no depth axis, one curve
+        for every depth.
+    depth : float, optional
+        The one depth, m, a curve was evaluated at; None with a depth axis.
+        Default is None.
+    parameters : dict, optional
+        The law's values by field name: ``FrancoisGarrison(**a.parameters)`` is
+        the law again. Default is None: none (Thorp, a measured table).
+    data_sources : tuple of DataProvenance, optional
+        Where the water came from, copied from the law. Default is ``()``.
 
-    The carrier exists for :meth:`to_units` rather than for :meth:`plot`.
-    Three of the six conventions :func:`convert_attenuation_units` supports —
-    ``dB/wavelength``, ``Q`` and ``L`` — are frequency dependent, so they
-    cannot be evaluated once the frequency axis has been discarded. Returning
-    a bare array would mean the unit had to be known at the call; keeping the
-    axis means it can be changed after it. The unit is a value the result
-    carries, never a suffix in a name.
+    Raises
+    ------
+    ConfigurationError
+        ``data_sources`` entries that are not ``DataProvenance`` records. An
+        environment refuses a law's table (pass the law), checks a measured one
+        as :meth:`from_pairs` does, and refuses at run a frequency outside it.
 
-    **A measured table is an environment's absorption.** A law is one
-    object, and an environment takes the law itself; the table a law
-    returns is for looking at, and ``Environment(absorption=law.table(f))``
-    is refused (pass the law). A table with no law behind it — a measured
-    α(f, z), built directly with ``model=None`` (the default) — is the one
-    table an environment takes, used as tabulated: linear in depth between
-    its rows, holding the first and last row beyond them with a
-    ``ValidityWarning``, and linear in ``log f`` between its frequencies. A
-    frequency outside :attr:`frequencies` is refused
-    (``ConfigurationError``): a table carries no law to extrapolate with. A
-    1-D table (no depth axis) applies at every depth. ``env.absorption`` is
-    then this table (the environment's own copy), with its :meth:`plot`,
-    :attr:`data` and exports.
+    Warns
+    -----
+    ValidityWarning
+        In an environment, water past a measured table's first or last depth,
+        which takes that row.
+
+    See Also
+    --------
+    Absorption.table : Evaluates a law into this table.
+    uacpy.ReflectionCoefficient : The other coefficient over an axis, shaped alike.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> table = uacpy.AbsorptionCoefficient.from_pairs([(100.0, 0.001),
+    ...                                                 (10000.0, 1.0)])
+    >>> env = uacpy.Environment(bathymetry=100.0, ssp=1500.0, absorption=table)
+    >>> print(env.absorption.units, env.absorption.data.shape)
+    dB/km (2,)
     """
 
     frequencies: np.ndarray
@@ -244,25 +266,31 @@ class AbsorptionCoefficient(CarrierExport):
     @classmethod
     def from_pairs(cls, pairs, *, units: str = 'dB/km'
                    ) -> "AbsorptionCoefficient":
-        """A measured table from ``[(frequency, value), ...]`` pairs, the
-        absorption counterpart of :meth:`SoundSpeedProfile.from_pairs`.
+        """A measured table from ``(frequency, value)`` pairs.
 
-        ``pairs`` is either one spectrum, shape ``(N, 2)`` as ``(frequency
-        in Hz, value)`` rows, which applies at every depth; or a mapping
-        ``{depth: pairs}`` with one spectrum per depth, all on the same
-        frequencies (a depth on other frequencies is refused rather than
-        interpolated, which would invent data). The result is a measured
-        table (``model=None``), the one table ``Environment(absorption=...)``
-        takes, and is checked by the same rules: frequencies positive and
-        strictly increasing, values finite and non-negative, a known unit.
+        The absorption counterpart of ``SoundSpeedProfile.from_pairs``, checked as
+        an environment checks a measured table.
 
         Parameters
         ----------
-        pairs : array_like or mapping
-            ``(frequency, value)`` rows, or ``{depth: rows}``.
+        pairs : array_like or dict
+            One spectrum of shape ``(N, 2)``, for every depth; or
+            ``{depth: pairs}``, every depth on the same frequencies.
         units : str, optional
-            The values' unit: ``'dB/km'`` (default), ``'dB/m'``,
-            ``'dB/wavelength'``, ``'Nepers/m'``, ``'Q'`` or ``'L'``.
+            Unit of the values: ``'dB/km'``, ``'dB/m'``, ``'dB/wavelength'``, ``'Nepers/m'``, ``'Q'`` or ``'L'``. Default is ``'dB/km'``.
+
+        Returns
+        -------
+        AbsorptionCoefficient
+            The table, ``model=None``, with a depth axis for a mapping.
+
+        Raises
+        ------
+        ConfigurationError
+            ``value.not_finite``; without a code, pairs not of shape ``(N, 2)``,
+            an empty mapping, a depth on other frequencies (never interpolated), a
+            negative depth, frequencies not positive and increasing, a negative
+            value, an unknown unit.
         """
         who = "AbsorptionCoefficient.from_pairs"
 
@@ -310,19 +338,27 @@ class AbsorptionCoefficient(CarrierExport):
     def to_units(self, units: str, *,
                  sound_speed: float = DEFAULT_SOUND_SPEED
                  ) -> "AbsorptionCoefficient":
-        """The same alpha in another convention, converted per frequency.
-
-        Per frequency, not once for the array: ``dB/wavelength``, ``Q`` and
-        ``L`` all divide by the wavelength, so a single frequency applied to
-        the whole axis would be right at one bin and wrong at every other.
+        """The same absorption in another unit, converted at each frequency.
 
         Parameters
         ----------
         units : str
-            The target convention: ``'dB/km'``, ``'dB/m'``, ``'dB/wavelength'``,
-            ``'Nepers/m'``, ``'Q'`` or ``'L'``.
+            The unit wanted: ``'dB/km'``, ``'dB/m'``, ``'dB/wavelength'``, ``'Nepers/m'``, ``'Q'`` or ``'L'``.
         sound_speed : float, optional
-            Sound speed (m/s). Default :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`.
+            Sound speed of the ``'dB/wavelength'``, ``'Q'`` and ``'L'`` units, m/s.
+            Default is 1500.0.
+
+        Returns
+        -------
+        AbsorptionCoefficient
+            A new table, or this one when ``units`` is its own.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: an unknown unit; a ``sound_speed`` not positive for a
+            per-wavelength, ``'Q'`` or ``'L'`` unit; a ``'Q'`` table holding a value
+            not above 0.
         """
         if units == self.units:
             return self
@@ -341,16 +377,24 @@ class AbsorptionCoefficient(CarrierExport):
     _plotter = 'plot_absorption'
 
     def plot(self, ax=None, **kwargs):
-        """Draw alpha against frequency (log-log), or as a depth-frequency
-        heatmap when a depth axis is present, through
-        :func:`uacpy.plot.plot_absorption`.
+        """Draw the absorption against frequency on log-log axes.
+
+        A table with a depth axis is drawn as a depth-frequency map, by
+        :func:`~uacpy.plot.plot_absorption`.
 
         Parameters
         ----------
         ax : matplotlib.axes.Axes, optional
-            Existing axes; a new figure is made when omitted.
+            Axes to draw in. Default is None: a new figure.
         **kwargs
-            Keywords of :func:`uacpy.plot.plot_absorption`.
+            Keywords of :func:`~uacpy.plot.plot_absorption`.
+
+        Returns
+        -------
+        fig : matplotlib.figure.Figure
+            The figure.
+        ax : matplotlib.axes.Axes
+            The axes drawn in.
         """
         return plotter('plot_carrier')(self, ax=ax, **kwargs)
 
@@ -367,22 +411,35 @@ class AbsorptionCoefficient(CarrierExport):
 
 @carrier
 class Absorption(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
-    """Abstract base for water-column absorption models. Do not
-    instantiate directly — pick one of :class:`Thorp`,
-    :class:`FrancoisGarrison`, :class:`Biological`,
-    :class:`ConstantAbsorption`.
+    """Base class of the water-column absorption laws; never built itself.
 
-    Subclasses implement :meth:`_alpha_dB_per_m`, which evaluates
-    ``α(f, z)`` on a frequency axis and a depth axis at once, as an
-    ``(n_depths, n_frequencies)`` grid (used by the Kraken-class modal
-    perturbation kernel; the Acoustics-Toolbox writers read the model's
-    letter and records from :mod:`uacpy.io.at_codes` instead, or
-    :meth:`_alpha_dB_per_wavelength_at_frequency` per SSP row for a law with
-    no letter). :meth:`table` evaluates its whole grid in one call and is
-    the route to the law's values (``law.table(f, depths, units='dB/m')``,
-    a carrier to plot or export); an engine's one-frequency evaluation,
-    :meth:`_alpha_dB_per_m_at_frequency`, checks the frequency and delegates
-    to it.
+    Pass a :class:`Thorp`, :class:`FrancoisGarrison`, :class:`Biological` or
+    :class:`ConstantAbsorption` as ``Environment(absorption=...)``;
+    :meth:`table` evaluates one.
+
+    Parameters
+    ----------
+    data_sources : tuple of DataProvenance, optional
+        Where a fetched law's water came from, copied onto each :meth:`table`;
+        ``()`` for values typed by hand. Default is ``()``.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``Absorption()`` itself; ``data_sources`` entries that
+        are not ``DataProvenance`` records.
+
+    See Also
+    --------
+    AbsorptionCoefficient : The table a law evaluates to.
+    uacpy.Environment : Takes a law as ``absorption``.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> law = uacpy.FrancoisGarrison(temperature=10.0, salinity=35.0, pH=8.0)
+    >>> law.table([1000.0, 10000.0], depths=[0.0, 1000.0]).data.shape
+    (2, 2)
     """
 
     #: ``(low, high)`` Hz the model was fitted over, or ``None`` for a model
@@ -516,36 +573,46 @@ class Absorption(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         units: str = 'dB/km',
         sound_speed: float = DEFAULT_SOUND_SPEED,
     ) -> AbsorptionCoefficient:
-        """The law's alpha over frequency, and over depth if asked, as an
-        :class:`AbsorptionCoefficient` that records this law (its
-        :attr:`~AbsorptionCoefficient.model`,
-        :attr:`~AbsorptionCoefficient.parameters` and
-        :attr:`~AbsorptionCoefficient.data_sources`) — the table to look at,
-        plot or export. The law, not its table, is what an environment takes.
+        """The law's absorption over frequency, and over depth if asked.
 
-        Vectorised on **both** axes, so one call answers alpha(f, z): an
-        array of frequencies, an array of depths, or both together.
-
-        The depth argument decides the shape, the way a scalar and a
-        sequence decide it on :class:`~uacpy.core.receiver.Receiver`:
-
-        - ``depths=None`` — the surface (0 m), 1-D over frequency; for a
-          :class:`FrancoisGarrison` profile, the profile's own depths, an
-          axis.
-        - ``depths=50.0`` — a scalar: evaluate there, still 1-D. This is the
-          single-depth curve, not a one-row grid.
-        - ``depths=[0, 50, 100]`` — an axis: ``(n_depths, n_frequencies)``.
+        The table records this law; the law, not its table, is what an environment
+        takes.
 
         Parameters
         ----------
         frequencies : float or array_like
-            Frequencies (Hz), each > 0.
+            Frequencies, Hz, each above 0.
         depths : float or array_like, optional
-            The depth argument (see above).
+            Depths, m: a scalar evaluates there, 1-D over frequency; an array adds
+            a depth axis. Default is None: the surface, or a
+            :class:`FrancoisGarrison` profile's own depths as an axis.
         units : str, optional
-            Unit of the returned alpha. Default ``'dB/km'``.
+            Unit of the result: ``'dB/km'``, ``'dB/m'``, ``'dB/wavelength'``, ``'Nepers/m'``, ``'Q'`` or ``'L'``. Default is
+            ``'dB/km'``.
         sound_speed : float, optional
-            Sound speed (m/s). Default :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`.
+            Sound speed of the ``'dB/wavelength'``, ``'Q'`` and ``'L'`` units, m/s.
+            Default is 1500.0.
+
+        Returns
+        -------
+        AbsorptionCoefficient
+            Shape ``(n_frequencies,)``, or ``(n_depths, n_frequencies)`` with a
+            depth axis; its ``model``, ``parameters`` and ``data_sources`` are the
+            law's.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: no frequency, a frequency not above 0, an unknown
+            ``units``, a ``sound_speed`` not positive for a per-wavelength unit; on
+            :class:`FrancoisGarrison`, an absorption below 0 (a temperature given
+            in kelvin).
+
+        Warns
+        -----
+        ValidityWarning
+            On :class:`FrancoisGarrison`, once per call: frequencies outside 200 Hz
+            to 1 MHz, depths outside 0 to 5000 m.
         """
         f = np.atleast_1d(np.asarray(frequencies, dtype=float))
         if f.size == 0:
@@ -692,9 +759,24 @@ class Absorption(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
 @carrier
 class Thorp(Absorption):
-    """Thorp (1967) seawater volume attenuation. No parameters.
+    """Thorp (1967) seawater absorption, a function of frequency alone.
 
-    Frequency-only — α(f, z) is constant in depth.
+    It takes no water values and is the same at every depth.
+
+    Parameters
+    ----------
+    data_sources : tuple of DataProvenance, optional
+        Where the law came from. Default is ``()``.
+
+    See Also
+    --------
+    FrancoisGarrison : Absorption from the water's temperature, salinity and pH.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> round(float(uacpy.Thorp().table(1000.0).data[0]), 3)
+    0.069
     """
 
     def _alpha_dB_per_m(
@@ -750,104 +832,61 @@ def _outside(values, low: float, high: float) -> str:
 
 @carrier
 class FrancoisGarrison(Absorption):
-    """Francois–Garrison (1982) seawater absorption.
+    """Francois-Garrison (1982) seawater absorption from temperature, salinity, pH.
 
-    ``temperature``, ``salinity`` and ``pH`` are the water, with the names
-    and the reference-water defaults (10 °C, 35 PSU, pH 8) of
-    :func:`absorption_francois_garrison`. The formula's depth (pressure)
-    term varies down the column, so the
-    law has no depth of its own: every evaluation takes the depth it is
-    evaluated at — :meth:`table` at the depths asked or, given none, at the
-    surface (0 m) for one water row and at the profile's own depths for a
-    profile — and every engine sees the same α(z). ``data_sources``
-    (keyword-only) records where fetched water came from
-    (:attr:`Absorption.data_sources`); ``uacpy.data.fetch_environment``
-    sets it.
+    Each water value is a number or ``(depth, value)`` pairs, a profile linear
+    between its depths and held beyond them, kept as a record every water input
+    takes again; the formula's depth term takes each depth evaluated.
 
-    Notes
+    Parameters
+    ----------
+    data_sources : tuple of DataProvenance, optional
+        Where fetched water came from; ``uacpy.data.fetch_environment`` sets
+        it. Default is ``()``.
+    temperature : float or array_like, optional
+        In-situ temperature, °C (not kelvin), or ``(depth, value)`` pairs of
+        shape ``(M, 2)``. Default is 10.0.
+    salinity : float or array_like, optional
+        Practical salinity, PSU, non-negative, or ``(depth, value)`` pairs.
+        Default is 35.0.
+    pH : float or array_like, optional
+        The pH on ``ph_scale``, 0 to 14, or ``(depth, value)`` pairs. Default is
+        8.0.
+    ph_scale : {'nbs', 'total', 'seawater'}, optional
+        Scale of ``pH``, converted once to the NBS scale the formula is fitted
+        on, :attr:`ph_nbs`. Default is ``'nbs'``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_a_number``, ``value.not_finite``,
+        ``water_property.ragged``; for pairs, ``water_profile.wrong_shape``,
+        ``water_profile.negative_depth``, ``axis.not_increasing``. Without a
+        code: an array that is not pairs, an unknown ``ph_scale``, a negative
+        salinity, a temperature at or below -273 °C, a pH outside 0 to 14 on
+        its scale or on NBS.
+
+    Warns
     -----
-    The water is *refused* only where the formula itself has no
-    value there (see :func:`absorption_francois_garrison`): the
-    boric-acid relaxation takes ``sqrt(S/35)``, its temperature factor
-    is ``10**(4 - 1245/(T + 273))``, and all three mechanisms divide by
-    the sound speed ``c = 1412 + 3.21·T + 1.19·S + 0.0167·z``. Neither
-    ``misc/AttenMod.f90`` (``Franc_Garr``) nor ``Matlab/Misc/franc_garr.m``
-    — the two implementations this one follows — checks a validity
-    envelope, so none is enforced here either. An evaluated absorption
-    below zero, which the formula returns far outside its fitted
-    temperatures (a temperature given in kelvin), is refused when the law
-    is evaluated, as :class:`ConstantAbsorption` and the tabulated law
-    refuse one: absorption turns acoustic energy into heat (JKPS §1.5.2),
-    so a negative value is a gain.
+    ValidityWarning
+        Water outside the fitted envelope: temperature outside -1.8 to 30 °C,
+        salinity outside 30 to 41 PSU, NBS pH outside 7.7 to 8.3.
 
-    **Fitted envelope.** Outside the range the equation was fitted and
-    tabulated over, a ``ValidityWarning`` names the field and the range, and
-    the value is used as given. Francois & Garrison (1982, Part II, §III
-    "Recommended absorption equation") determined the boric-acid term from
-    measurements at 34–41 ‰ and 2–22 °C to 1500 m, tabulate the equation
-    (Table IV) for −1.8 to 30 °C, 0.4–1000 kHz, at 30 and 35 ‰, and state
-    that it "may not hold below 200 Hz, where the boric acid contribution
-    may be exceeded by a scattering loss"; the MgSO4 term comes from field
-    data at 30–35 ‰ and 2–22 °C (APL-UW TR 9407 §I.B). The constructor
-    therefore warns for ``temperature`` outside −1.8..30 °C,
-    ``salinity`` outside 30..41, the union of the two terms' data (a
-    Mediterranean 38.5 ‰ lies inside the boric-acid data though past the
-    MgSO4 term's 30–35 ‰; a Baltic 7 ‰ lies outside both, and the boric term
-    then extrapolates in ``sqrt(S/35)``), and ``pH``
-    outside 7.7..8.3 (the seawater range, Mellen et al. 1987; how much the pH
-    matters, TR 9407 §I.B: its pH-8 table used for waters of pH under 7.7 or
-    over 8.2 is off by "as high as 40% below 1 kHz"); :meth:`table` and every
-    engine's evaluation warn for a frequency under 200 Hz or over
-    1 MHz. The authors quote 5 % accuracy inside the measured range and
-    about 10 % outside their frequency range; TR 9407 §I.B adds that the
-    absorption in a particular area "may vary by ±10 % from the given
-    equation".
+    See Also
+    --------
+    FrancoisGarrison.from_temperature_salinity : The law from a T/S column.
+    uacpy.acoustics.absorption_francois_garrison : The formula on plain arrays.
+    Thorp : Absorption from frequency alone.
 
-    The water is passed by keyword (``FrancoisGarrison(temperature=10,
-    salinity=35, pH=8)``), so a temperature and a salinity cannot swap
-    places. The constructor is ``@carrier``'s (:mod:`uacpy.core._carrier`),
-    a package frame, so the envelope warning names the caller's line
-    whether the model is built by hand or by :meth:`from_temperature_salinity`
-    from a fetched T/S/pH column; a test pins its signature against the
-    fields.
-
-    **Every engine sees the same α(z)**: the formula at each depth, with the
-    water there. The Acoustics-Toolbox decks carry it in every water SSP
-    row's ``alphaI`` at the deck frequency
-    (:func:`uacpy.io.at_codes.writes_alpha_per_ssp_row`), RAM in its water
-    block, OASES averaged over each water layer. One exception, where the
-    rows would freeze the law at one frequency: a deck covering several
-    frequencies (a Kraken or Scooter broadband deck, ``TopOpt(6)='B'``)
-    carries one water row as AT's ``'F'``, exact in frequency, evaluated at
-    mid-water column and applied at every depth, and in the sediment too
-    (``misc/AttenMod.f90:84-110,148-160``); the writer warns when that one
-    depth departs from the formula by the band rule
-    (:func:`uacpy.io.oalib_writer.warn_if_francois_garrison_depth_frozen`).
-
-    **A T/S profile.** The law has no evaluation depth of its own, so
-    ``temperature``, ``salinity`` and ``pH`` each take, mixed freely, a
-    single value (constant water) or ``(depth, value)`` pairs, an
-    ``(M, 2)`` array — a profile on depths of its own (m, finite,
-    non-negative, strictly increasing), interpolated at each depth
-    evaluated, linear between its samples and held at its ends; the
-    formula's own depth term takes the depth asked. Any other array is
-    refused: a 1-D array of values has no depths to stand on.
-    :meth:`from_temperature_salinity` builds the law from a column of arrays
-    on one depth axis. Each profile is stored as a profile record, which the
-    law hands back (``law.temperature``) and every water-property input
-    takes again. The fitted-envelope warning is checked value by value,
-    once per law; :meth:`table` and every engine's evaluation also announce,
-    once per call, a frequency outside 200 Hz-1 MHz and a depth beyond the
-    5000 m the equation is stated for (Part II, §IV). RAM samples every
-    property's depths
-    (:attr:`profile_depths`).
-
-    **pH scale.** ``pH`` is taken on ``ph_scale`` — ``'nbs'`` (default, the
-    scale the equation was fitted on, so the number is used as given),
-    ``'total'`` or ``'seawater'`` — and converted once by :func:`ph_to_nbs`;
-    :attr:`ph_nbs` is what the formula is evaluated on. GLODAP and the
-    Copernicus BGC field are on the total scale, and the environment builder
-    says so; a hand-typed ``pH=8.0`` stays on NBS.
+    Examples
+    --------
+    >>> import uacpy
+    >>> law = uacpy.FrancoisGarrison(temperature=10.0, salinity=35.0, pH=8.0)
+    >>> round(float(law.table(10000.0).data[0]), 3)
+    0.963
+    >>> env = uacpy.Environment(bathymetry=100.0, ssp=1500.0, absorption=law)
+    >>> type(env.absorption).__name__
+    'FrancoisGarrison'
     """
     _FREQUENCY_RANGE_HZ = _FG_FREQUENCY_RANGE_HZ
     _FREQUENCY_RANGE_NOTE = (
@@ -1029,51 +1068,49 @@ class FrancoisGarrison(Absorption):
                                   pH=REFERENCE_PH, ph_scale: str = 'nbs',
                                   collapse_to_depth: Optional[float] = None
                                   ) -> 'FrancoisGarrison':
-        """The law from a temperature/salinity column, as the data fetchers
-        return one: the whole column as a profile, or the one water row
-        nearest ``collapse_to_depth``.
+        """The law from a temperature and salinity column, as the data fetchers give.
+
+        The whole column becomes a profile, or the row nearest
+        ``collapse_to_depth`` stands for it.
 
         Parameters
         ----------
-        depths : array-like
-            The column's depths (m), a non-empty 1-D array.
-        temperature, salinity : float or array-like
-            In-situ temperature (°C) and practical salinity (psu), each by
-            the water-property rule on ``depths``
-            (:func:`~uacpy.core._validate.water_property`): a single value,
-            an array of exactly ``depths``' shape (one value per depth), or
-            ``(depth, value)`` pairs of shape ``(M, 2)`` on depths of their
-            own. Depths where an array of values holds a missing value are
-            dropped, and repeated depths keep their first sample; each array
-            of values becomes the profile the law stores.
-        pH : float or array-like, optional
-            Seawater pH by the same rule: one number (default 8.0, the
-            package's reference sea water, on the formula's own NBS scale),
-            an array on ``depths``, or ``(depth, pH)`` pairs on their own
-            depths, as a GLODAP column gives them.
+        depths : array_like
+            The column's depths, m, a non-empty 1-D array.
+        temperature : float or array_like
+            In-situ temperature, °C: one value, one per depth, or
+            ``(depth, value)`` pairs of shape ``(M, 2)`` on depths of their own.
+        salinity : float or array_like
+            Practical salinity, PSU, by the same rule.
+        pH : float or array_like, optional
+            The pH by the same rule, as a GLODAP column gives it. Default is 8.0.
         ph_scale : {'nbs', 'total', 'seawater'}, optional
-            The scale ``pH`` is on. Francois & Garrison (1982, Part II) took
-            their pH from Lovett's (1980) charts of the Gorshkov (1978)
-            atlas, whose scale is not reported; Brewer & Hester (Oceanography
-            22(4), 2009, p. 91-92) judge it "probably" NBS and state that
-            "the sound absorption equations are based on the old NBS scale".
-            GLODAP and the Copernicus BGC field report the **total** scale,
-            about 0.1 lower for the same water; pass ``'total'`` for them and
-            the value is moved to NBS by :func:`ph_to_nbs` (Takahashi 1982
-            ``fH``: +0.10 at 4 °C, +0.15 at 25 °C at S = 35). The shift
-            raises the boric-acid term, and so the whole absorption below
-            1 kHz, by about 20 %: 1 dB per 100 km at 1 kHz, 5-6 dB over a
-            3000 km basin path at 300 Hz, under 2 dB per 100 km at any
-            frequency.
+            Scale of ``pH``; GLODAP and Copernicus BGC report ``'total'``. Default
+            is ``'nbs'``.
         collapse_to_depth : float, optional
-            Default ``None`` keeps the **whole column**: every engine
-            evaluates the formula at each depth with the water there. A
-            depth (m) instead keeps the T/S row nearest it, and the pH there:
-            that row's water then stands for the whole column (the formula's
-            depth term still takes each depth evaluated), which on a
-            mid-latitude column (22 °C surface, 4 °C at 2 km) moves the
-            absorption by tens of percent against the profile at the ends of
-            the column.
+            Depth, m, whose nearest row, with the pH there, stands for the whole
+            column. Default is None: the whole column, a profile.
+
+        Returns
+        -------
+        FrancoisGarrison
+            The law; depths where an array of values holds a missing value are
+            dropped, and a repeated depth keeps its first sample.
+
+        Raises
+        ------
+        ConfigurationError
+            ``value.not_a_number``, ``value.not_finite``,
+            ``water_property.ragged``, ``water_property.wrong_shape`` (an array
+            neither one per depth nor pairs), ``water_profile.wrong_shape``,
+            ``water_profile.negative_depth``, ``axis.not_increasing``. Without a
+            code: ``depths`` not a non-empty 1-D array, no depth finite in every
+            array given, and the constructor's refusals.
+
+        Warns
+        -----
+        ValidityWarning
+            Water outside the fitted envelope, as the constructor warns.
         """
         who = 'FrancoisGarrison.from_temperature_salinity'
         z = np.asarray(depths, dtype=float)
@@ -1121,24 +1158,26 @@ class FrancoisGarrison(Absorption):
 
     @property
     def is_profile(self) -> bool:
-        """Whether any water property varies with depth rather than the
-        water being one row."""
+        """Whether any water value varies with depth, rather than being one row.
+        """
         return any(isinstance(getattr(self, n), WaterProfile)
                    for n in self._WATER)
 
     @property
     def profile_depths(self) -> Optional[np.ndarray]:
-        """The union of the water properties' depths (m, increasing), or
-        ``None`` for one water row."""
+        """The union of the water profiles' depths, m, increasing; None for one row.
+        """
         axes = [getattr(self, n).depths for n in self._WATER
                 if isinstance(getattr(self, n), WaterProfile)]
         return np.unique(np.concatenate(axes)) if axes else None
 
     @property
     def ph_nbs(self) -> Union[float, np.ndarray]:
-        """``pH`` on the NBS scale — the value the equation is evaluated on;
-        for a profile, at each of :attr:`profile_depths` with the water
-        there."""
+        """The pH on the NBS scale, the value the formula takes.
+
+        For a profile, an array at each of :attr:`profile_depths`, converted with
+        the water there.
+        """
         if not self.is_profile:
             return float(ph_to_nbs(self.pH, self.ph_scale,
                                    temperature=self.temperature,
@@ -1206,42 +1245,51 @@ class FrancoisGarrison(Absorption):
 
 @carrier
 class BiologicalLayer(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
-    """Single fish-bladder resonance layer for :class:`Biological`.
+    """One fish-bladder resonance layer of a :class:`Biological` law.
+
+    Between ``z_top`` and ``z_bottom`` it adds ``a0 / ((1 - f0²/f²)² + 1/Q²)``
+    dB/km, the Acoustics Toolbox's formula, which peaks at ``a0·Q²`` on
+    ``f = f0``.
 
     Parameters
     ----------
-    z_top, z_bottom : float
-        Depth bounds (m) of the layer in the water column.
+    z_top : float
+        Top of the layer, m below the surface, non-negative.
+    z_bottom : float
+        Bottom of the layer, m below the surface, deeper than ``z_top``.
     f0 : float
-        Resonance frequency (Hz).
+        Resonance frequency, Hz, positive.
     Q : float
-        Quality factor (dimensionless).
+        Quality factor, dimensionless, positive.
     a0 : float
-        Acoustics-Toolbox resonance coefficient (dB/km): the absorption is
-        ``a0 / ((1 - f0²/f²)² + 1/Q²)``, so the peak at ``f = f0`` is
-        ``a0·Q²`` (see AttenMod.f90).
+        Resonance coefficient, dB/km, positive.
 
-    Notes
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_a_number`` and ``value.negative`` (the depths),
+        ``value.not_finite``; without a code, ``z_bottom`` not below ``z_top``,
+        and ``f0``, ``Q`` or ``a0`` not positive.
+
+    Warns
     -----
-    ``a0·Q²`` is checked against the AT solvers' ``CRCI`` ceiling and a
-    ``ValidityWarning`` names the limit when it is over. ``AttenMod.f90``'s
-    ``'B'`` branch (:105-106) adds ``a/8685.8896`` Nepers/m to ``alphaT``,
-    :113 scales by ``c²/ω`` and :116 aborts the run when the result exceeds
-    ``c`` — so a layer aborts once its dB/km absorption passes
-    ``8685.8896·2πf/c``, which is 3638 dB/km at 100 Hz in 1500 m/s water
-    (``a0 = 1, Q = 60`` gives 3600 and clears it; ``Q = 61`` gives 3721 and
-    warns). This warns rather than raises because
-    the peak is only reached when the run frequency sits on ``f0``, and the
-    ceiling scales with the true ``c(z)`` over the layer, which a layer on
-    its own does not carry — the check uses
-    :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`.
+    ValidityWarning
+        A peak ``a0·Q²`` past the Acoustics-Toolbox ceiling at ``f0`` in
+        1500 m/s water, 3638 dB/km at 100 Hz (``a0 = 1, Q = 60`` gives 3600 and
+        clears it; ``Q = 61`` gives 3721 and warns).
 
-    The ceiling warning names the line the *user* wrote, whether the layer
-    is built directly, from a tuple inside :class:`Biological`'s
-    constructor one frame further down, or rebuilt by an assignment: every
-    frame between the warning and the user is an ordinary package frame
-    (``@carrier``'s ``__init__`` included) that :data:`USER_FRAME_SKIP`
-    steps over.
+    See Also
+    --------
+    Biological : The law a list of layers makes.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> layer = uacpy.BiologicalLayer(z_top=10.0, z_bottom=20.0, f0=1000.0,
+    ...                               Q=5.0, a0=0.1)
+    >>> law = uacpy.Biological(layers=[layer])
+    >>> law.table(1000.0, depths=15.0).data.round(2).tolist()
+    [2.5]
     """
     _REPR_UNITS = {'z_top': 'm', 'z_bottom': 'm', 'f0': 'Hz'}
 
@@ -1336,17 +1384,41 @@ _LAYERS_NOT_GIVEN: Any = None
 @carrier(init_annotations=dict(
     layers='Optional[List[Union[BiologicalLayer, Tuple]]]'))
 class Biological(Absorption):
-    """Layered biological volume attenuation (fish-bladder resonance).
+    """Biological absorption: fish-bladder resonances in depth layers.
+
+    At each depth it sums the layers whose depths contain it.
 
     Parameters
     ----------
-    layers : list of BiologicalLayer or tuples
-        Each entry can be a :class:`BiologicalLayer` or a 5-tuple
-        ``(z_top, z_bottom, f0, Q, a0)``.
-    data_sources : tuple of DataProvenance, keyword-only
-        Where the layers' numbers came from (:attr:`Absorption.data_sources`).
-        Default ``()``.
+    layers : list of BiologicalLayer or tuple
+        Each a :class:`BiologicalLayer` or its five values
+        ``(z_top, z_bottom, f0, Q, a0)``. Default is None: refused, a law needs
+        at least one layer.
+    data_sources : tuple of DataProvenance, optional
+        Where the layers' values came from. Default is ``()``.
 
+    Raises
+    ------
+    ConfigurationError
+        A layer's refusals, ``value.negative`` and ``value.not_finite`` among
+        them; without a code, no layer, an entry neither a layer nor five
+        values.
+
+    Warns
+    -----
+    ValidityWarning
+        A layer's peak past the Acoustics-Toolbox ceiling.
+
+    See Also
+    --------
+    BiologicalLayer : One layer and its resonance.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> law = uacpy.Biological(layers=[(10.0, 20.0, 1000.0, 5.0, 0.1)])
+    >>> law.table(1000.0, depths=[0.0, 15.0]).data[:, 0].round(2).tolist()
+    [0.0, 2.5]
     """
     layers: List[BiologicalLayer] = _LAYERS_NOT_GIVEN
 
@@ -1414,33 +1486,39 @@ class Biological(Absorption):
 
 @carrier
 class ConstantAbsorption(Absorption):
-    """Frequency-independent baseline absorption written into the SSP
-    block's ``alphaI`` column at every depth (dB/wavelength).
+    """Absorption constant in dB per wavelength, the same at every depth.
+
+    An Acoustics-Toolbox deck carries it as given in every sound-speed row; in
+    dB/m it grows with frequency.
 
     Parameters
     ----------
-    value : float
-        Absorption coefficient (dB/wavelength). Non-negative.
-    data_sources : tuple of DataProvenance, keyword-only
-        Where the value came from (:attr:`Absorption.data_sources`). Default
-        ``()``.
+    value : float, optional
+        Absorption, dB/wavelength, non-negative. Default is 0.0.
+    data_sources : tuple of DataProvenance, optional
+        Where the value came from. Default is ``()``.
 
-    Notes
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_a_number``; without a code, a negative or NaN ``value``.
+
+    Warns
     -----
-    dB/wavelength is the unit the deck carries, so the value written to the
-    ``alphaI`` column is exact and the divergence is only in the law's dB/m
-    evaluation (:meth:`_alpha_dB_per_m_at_frequency`, what the modal
-    perturbation reads). That evaluation holds no SSP, so it converts to
-    dB/m at :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`, while the
-    solver converts at each SSP row's own ``c``
-    (``misc/AttenMod.f90:73``, the ``'W'`` branch: ``alphaT = alpha * freq /
-    (8.6858896 * c)``). Over sound speeds of 1450-1550 m/s that is a spread
-    of ±3.3 % between the two answers. :meth:`table` takes a
-    ``sound_speed`` and converts at it, so ``table(f,
-    units='dB/wavelength', sound_speed=c)`` returns the value exactly at any
-    ``c``; see
-    :meth:`uacpy.core.results.modes.Modes.with_attenuation` for where the
-    difference is felt.
+    ValidityWarning
+        A ``value`` past the Acoustics-Toolbox ceiling: Kraken, Scooter, SPARC,
+        Bounce and Bellhop refuse it at run, OASES and RAM take it.
+
+    See Also
+    --------
+    uacpy.acoustics.convert_attenuation_units : Converts between absorption units.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> law = uacpy.ConstantAbsorption(0.1)
+    >>> law.table([1000.0], units='dB/wavelength').data.round(3).tolist()
+    [0.1]
     """
     value: float = 0.0
 

@@ -45,28 +45,46 @@ _DEPTH_VARS = ('depth', 'depth_surface')
 
 def download_glodap_db(cache_dir=None, *, url: Optional[str] = None,
                        timeout=600.0, verbose=False):
-    """Download the GLODAPv2.2016b Mapped pH field into the cache.
+    """Download the GLODAPv2.2016b mapped pH field into the cache.
 
-    Fetches the mapped-product tarball (~211 MB), extracts only the in-situ pH
-    grid to ``<cache>/glodap/GLODAPv2.2016b.pHtsinsitutp.nc`` and discards the
-    rest, then returns the path (:func:`uacpy.data._http.download_member`:
-    curl first, then urllib).
-
-    ``url`` fetches that address instead of :data:`GLODAP_URL` — a mirror,
-    or a copy staged on an http server of your own. What is written and
-    how it is read are the same whatever address served it.
+    Fetches the mapped-product tarball (about 211 MB), keeps only
+    ``GLODAPv2.2016b.pHtsinsitutp.nc`` and discards the rest; curl first, then
+    urllib.
 
     Parameters
     ----------
-    cache_dir : str or Path, optional
-        Directory to write into; ``None`` is the dataset's own directory under
-        the cache root (:func:`dataset_root`).
+    cache_dir : str or path-like, optional
+        Directory to write into. Default is None: ``dataset_root('glodap')``.
     url : str, optional
-        The one address to fetch; ``None`` is :data:`GLODAP_URL`.
+        The one address to fetch (a mirror); the result is the same.
+        Default is None: ``uacpy.data.glodap_local.GLODAP_URL``.
     timeout : float, optional
-        Network timeout in seconds. Default 600.
+        Network timeout of the download, s. Default is 600.0.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
+
+    Returns
+    -------
+    pathlib.Path
+        The path: the pH grid written.
+
+    Raises
+    ------
+    DataFetchError
+        The download fails.
+
+    See Also
+    --------
+    fetch_ph_profile : Reads it.
+    dataset_root : Where it is written.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> path = uacpy.data.download_glodap_db()  # doctest: +SKIP
+    >>> uacpy.data.dataset_root('glodap').name
+    'glodap'
     """
     from uacpy.data._http import download_member
     dest = _cache.prepare_download(
@@ -142,19 +160,34 @@ def _grid():
 class PHProfile(ExportRecord):
     """A seawater pH column, as :func:`fetch_ph_profile` returns it.
 
-    Attributes
+    Parameters
     ----------
     depths : ndarray
-        The GLODAP standard levels (m), trimmed at the seafloor.
+        The GLODAP standard levels, m, trimmed at the seafloor.
     pH : ndarray
         In-situ pH at each level, on the scale ``ph_scale`` names.
     ph_scale : {'total'}
-        GLODAP's ``pHtsinsitutp`` is on the total scale;
-        :class:`~uacpy.core.absorption.FrancoisGarrison` takes
-        ``ph_scale='total'`` and converts it to the NBS scale it was fitted
-        on.
+        GLODAP's scale; :class:`~uacpy.FrancoisGarrison` takes
+        ``ph_scale='total'`` and converts to the NBS scale it was fitted on.
     provenance : DataProvenance
         The ``'glodap'`` record with the requested point.
+
+    See Also
+    --------
+    fetch_ph_profile : What returns it.
+    uacpy.FrancoisGarrison : Reads it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> column = uacpy.data.PHProfile(
+    ...     depths=np.array([0.0, 100.0]), pH=np.array([8.05, 7.95]),
+    ...     ph_scale='total',
+    ...     provenance=uacpy.data.DataProvenance(
+    ...         source=uacpy.data.SOURCES['glodap']))
+    >>> column.ph_scale
+    'total'
     """
 
     depths: np.ndarray
@@ -167,19 +200,50 @@ class PHProfile(ExportRecord):
 
 
 def fetch_ph_profile(point, *, max_distance_km=None) -> PHProfile:
-    """Seawater pH column (total scale, in-situ) at a ``(lat, lon)`` point.
+    """Fetch the seawater pH column at one point, total scale, in situ.
 
-    Returns a :class:`PHProfile` on the GLODAP standard levels, trimmed at
-    the seafloor. Raises ``DataFetchError`` where GLODAP has no column (land
-    or unmapped).
+    On the GLODAP standard levels, trimmed at the seafloor.
 
     Parameters
     ----------
-    point : (lat, lon)
-        Site coordinates in decimal degrees.
+    point : (float, float)
+        ``(lat, lon)``, decimal degrees (WGS84).
     max_distance_km : float, optional
-        Refuse a node farther than this (km) from ``point`` (the offset rule);
-        ``None`` (default) sets no limit beyond its ``ProvenanceWarning``.
+        Refuse a grid node farther than this, km. Default is None: no limit
+        beyond its ``ProvenanceWarning``.
+
+    Returns
+    -------
+    PHProfile
+        The column, with its ``'glodap'`` provenance.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a ``max_distance_km`` not None or positive; the
+        ``glodap`` cache not installed (``MissingCacheError``,
+        ``./install.sh --data glodap``).
+    DataFetchError
+        No column (land, unmapped); the node farther than
+        ``max_distance_km``; the cached file unreadable
+        (``UnreadableCacheError``).
+
+    Warns
+    -----
+    ProvenanceWarning
+        The node read stands off the point.
+
+    See Also
+    --------
+    PHProfile : The record returned.
+    fetch_ph : One representative value.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> column = uacpy.data.fetch_ph_profile((45.6, -6.2))  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['glodap'].license
+    'CC-BY 4.0'
     """
     return _ph_profile(point, max_distance_km=checked_max_distance(
         max_distance_km, 'fetch_ph_profile'), who='fetch_ph_profile')
@@ -207,31 +271,51 @@ def _ph_profile(point, *, max_distance_km, who, read_at=None) -> PHProfile:
 
 
 def fetch_ph(point, *, reference_depth=None, max_distance_km=None):
-    """Representative seawater pH at a ``(lat, lon)`` point, on the total
-    scale at in-situ temperature and pressure.
+    """Fetch a representative seawater pH at one point, total scale, in situ.
 
-    The value is a bare float on GLODAP's scale: pass ``ph_scale='total'``
-    with it to :class:`~uacpy.core.absorption.FrancoisGarrison`, which reads
-    pH on the NBS scale by default. Samples the GLODAP column and returns the value at ``reference_depth`` (m,
-    nearest level), or at the column's **mid-depth** when ``None``. The pH
-    column ends at the GLODAP seafloor level, which need not be another
-    column's; pass ``reference_depth`` to pin the row to that column's
-    mid-depth. :func:`uacpy.data.fetch_environment` (``with_absorption=True``)
-    does not read this one value: it takes the whole GLODAP column
-    (:func:`fetch_ph_profile`) as ``(depth, pH)`` pairs.
-
-    The value is raw and carries no provenance;
-    :func:`uacpy.data.fetch_environment` with ``with_absorption=True``
-    returns the carrier that records it in ``.data_sources``.
+    A bare float with no provenance: pass ``ph_scale='total'`` with it to
+    :class:`~uacpy.FrancoisGarrison`.
+    ``fetch_environment(with_absorption=True)`` reads the whole column
+    (:func:`fetch_ph_profile`) instead.
 
     Parameters
     ----------
-    point : (lat, lon)
-        Site coordinates in decimal degrees.
+    point : (float, float)
+        ``(lat, lon)``, decimal degrees (WGS84).
     reference_depth : float, optional
-        Depth (m) of the row returned; ``None`` is the column's mid-depth.
+        Depth of the row returned, m (nearest level); the GLODAP column ends
+        at its own seafloor level. Default is None: the column's mid-depth.
     max_distance_km : float, optional
-        As in :func:`fetch_ph_profile`.
+        As on :func:`fetch_ph_profile`. Default is None.
+
+    Returns
+    -------
+    float
+        The pH, total scale.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: as :func:`fetch_ph_profile`.
+    DataFetchError
+        As :func:`fetch_ph_profile`.
+
+    Warns
+    -----
+    ProvenanceWarning
+        The node read stands off the point.
+
+    See Also
+    --------
+    fetch_ph_profile : The column.
+    fetch_ph_operational : The dated Copernicus value.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> ph = uacpy.data.fetch_ph((45.6, -6.2))  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['glodap'].commercial_use
+    True
     """
     return _ph_at_depth(fetch_ph_profile(point, max_distance_km=max_distance_km),
                        reference_depth)

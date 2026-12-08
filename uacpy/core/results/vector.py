@@ -858,139 +858,104 @@ _SELECTIONS = ('isel', 'at', 'eval', 'window', 'reindex')
 
 
 class VectorField(Result):
-    """The components of a vector quantity — a particle velocity, an active
-    or a reactive intensity — as one ordinary :class:`Field` each, on one
-    grid, with the pressure beside a velocity.
+    """The components of a vector quantity, one :class:`~uacpy.Field` each on one grid, with the pressure beside a velocity.
 
-    Every part is a Field in its own right, its kind naming its component
-    (``velocity_radial``, ``intensity_z``, ...) and its unit (m/s, W/m²).
-    The vector passes each extraction a Field takes through to every part
-    and returns the vector of the results, rotates its cylindrical
-    components to a sensor's axes (:meth:`to_sensor_axes`), takes the
-    active and reactive intensity of a velocity beside its pressure
-    (:meth:`intensity`, :meth:`reactive_intensity`), gives its length
-    (:meth:`norm`), its angles (:meth:`declination`, :meth:`azimuth`) and
-    the energy density of a velocity (:meth:`energy_density`), saves and
-    loads as every result does, and draws itself by what it holds
-    (:meth:`_plotter_name`): a velocity section as its arrows, an intensity
-    section as its intensity map, a record at a few cells as a vector
-    sensor's traces, any other vector as one level map per part.
+    A particle velocity, an active or reactive intensity, or a velocity in
+    pressure units. Every Field selection runs on each part; ``plot()`` draws a
+    velocity section as arrows, an intensity section as its map, a few cells'
+    traces as a vector sensor's, anything else as one level map per part.
 
     Parameters
     ----------
     parts : mapping of str to Field
-        The parts by name. A ``frame='cylindrical'`` vector holds
-        ``'radial'`` (positive away from the source) and ``'vertical'``
-        (positive down, as depth is); a ``frame='sensor'`` vector holds
-        ``'x'`` and ``'y'`` (horizontal) and ``'z'`` (down). A velocity may
-        add ``'pressure'``; an intensity, the product of the two, holds
-        none. Every part is on one grid (the same axes, labels,
-        pinned coordinates and auxiliary labels), stored one way (all
-        complex or all real, all linear or all in dB) and taken from one
-        result (the same identity and derivation record); the components
-        are of one quantity, each of the kind its name says in that
-        frame, and the pressure part is a pressure.
+        The parts by name: ``'radial'`` (away from the source) and
+        ``'vertical'`` (down) in the cylindrical frame, ``'x'``, ``'y'`` and
+        ``'z'`` (down) in the sensor frame, and beside a velocity
+        ``'pressure'``. One grid, one storage, one result, one quantity.
     frame : {'cylindrical', 'sensor'}
         The axes the components are along.
-    average : {None, 'band', 'time'}, keyword-only
-        What an intensity's parts were averaged over, as
-        :meth:`intensity` states it: ``'band'``, the bins of a frequency
-        axis, or ``'time'``, the record of traces; the parts no longer
-        hold that axis. ``None`` (default) for values per sample, every
-        velocity's.
-    orientation : {None, 'north_east_down'}, float or tuple, keyword-only
-        Which axes a ``frame='sensor'`` vector is on, as the rotations
-        record it: ``'north_east_down'`` after :meth:`to_north_east_down`,
-        the bearing in degrees (a finite number, kept as a ``float`` in
-        [0, 360), a compass bearing's range) after
-        :meth:`to_sensor_axes`, the attitude ``(reference, yaw, pitch,
-        roll)`` after :meth:`rotate_axes` (``reference`` is
-        ``'north_east_down'`` or ``'propagation'``, the angles finite
-        numbers in degrees, kept as ``float`` as :meth:`rotate_axes`
-        records the same attitude: the yaw in [0, 360) as a bearing is, so
-        ``-90`` is kept as ``270.0``, the pitch in [-90, 90] (a pitch
-        beyond ±90° as the same rotation ``(yaw + 180, ±180 - pitch,
-        roll + 180)``), the roll in (-180, 180], and at a pitch of ±90° the
-        roll put into the yaw and kept as 0; a list of that shape is
-        accepted), and ``None`` (default) when it is not known, as for
-        measured data. The first two are shorthands:
-        ``'north_east_down'`` is ``('north_east_down', 0, 0, 0)`` and the
-        bearing β is ``('propagation', -β, 0, 0)``, and an attitude with no
-        pitch and no roll is recorded as its shorthand where it has one, so
-        one state has one record: ``('propagation', -30, 0, 0)`` is held as
-        the bearing ``30.0`` and ``('propagation', 90, 0, 0)`` as ``270.0``,
-        the bearing given as ``-90`` too. An angle below 1e-9° is recorded
-        as 0, what composing a tilt with its inverse leaves. A cylindrical vector has none.
-    density, sound_speed : float or array_like, keyword-only
-        The medium at the sensor, ρ in g/cm³ and c in m/s, given together
-        or not at all: one number, or an array that broadcasts to the
-        shape of the position axes (``depth`` and ``range``, those of them
-        that are axes of the parts, in the parts' order; a pinned position
-        is no axis). A 1-D array runs along the last of those axes
-        (``range`` when both are axes), so a profile over depth is shaped
-        ``(n_depth, 1)``; a 1-D array of another length is refused
-        (``velocity.shape_mismatch``). Every value is finite and positive;
-        NaN marks a cell
-        in no medium. ``None`` (default) records none. The record is read
-        back as :attr:`density` and :attr:`sound_speed`.
-        :meth:`Field.particle_velocity` records the medium of every cell it
-        derives; every vector derived from this one carries the record of
-        its cells, whatever it selects (see "The medium at the sensor").
+    average : {'band', 'time'}, optional
+        What an intensity's parts were averaged over, as :meth:`intensity`
+        records it, the parts no longer holding that axis. Default is None:
+        values per sample, every velocity's.
+    orientation : str, float or tuple, optional
+        The axes of a sensor-frame vector: ``'north_east_down'``, a bearing
+        (deg), or an attitude ``(reference, yaw, pitch, roll)``, kept as
+        :attr:`orientation` says. Default is None: not known, as for measured
+        data.
+    density : float or array_like, optional
+        Density ρ (g/cm³) of the medium at the sensor: one number or an array
+        broadcasting to the position axes, NaN a cell in no medium. Default is
+        None: no medium recorded.
+    sound_speed : float or array_like, optional
+        Sound speed c (m/s), on the cells of ``density`` and given with it.
+        Default is None.
 
     Raises
     ------
     ConfigurationError
-        ``parts`` that is not a mapping of part name to Field (code
-        ``vector.unnamed_parts``), a part name the frame has no place for
-        (``vector.unknown_part``), a component the frame needs missing
-        (``vector.missing_part``), a part that is not a Field or does not
-        match the others, or a pressure beside an intensity
-        (``vector.mismatched_parts``), an unknown frame or average
-        (``choice.unknown``), an orientation given to a cylindrical
-        vector (``vector.orientation_not_sensor``) or that is none of
-        ``'north_east_down'``, a finite number and a tuple ``(reference,
-        yaw, pitch, roll)`` of ``'north_east_down'`` or ``'propagation'``
-        and three finite angles (``vector.orientation_malformed``), a
-        ``density`` without a
-        ``sound_speed`` or the reverse (``vector.medium_incomplete``), a
-        medium that is not positive numbers (``value.not_positive``,
-        ``value.not_a_number``), a density in kg/m³
-        (``velocity.density_units``) or an array that does not broadcast to
-        the position axes (``velocity.shape_mismatch``), an average given to
-        a velocity or to parts that still hold the axis it averages over
-        (``intensity.average_mismatch``), ``average='band'`` given to
-        parts that carry no band pinned at its centre
-        (``intensity.not_a_band_average``: one frequency, a time average)
-        and ``average='time'`` to parts pinned at a frequency, the values
-        of one frequency or a band's mean, where the mean of traces pins
-        none (``intensity.not_a_time_average``).
+        ``vector.unnamed_parts`` (``parts`` not a mapping),
+        ``vector.unknown_part``, ``vector.missing_part``,
+        ``vector.mismatched_parts`` (a part not a Field or not matching the
+        others, a pressure beside an intensity), ``choice.unknown`` (``frame``,
+        ``average``), ``vector.orientation_not_sensor`` (an orientation on a
+        cylindrical vector), ``vector.orientation_malformed``,
+        ``vector.medium_incomplete`` (``density`` or ``sound_speed`` alone),
+        ``vector.medium_nan_mismatch`` (NaN at different cells),
+        ``value.not_positive``, ``value.not_a_number``,
+        ``velocity.density_units`` (a density in kg/m³),
+        ``velocity.shape_mismatch`` (not broadcasting to the position axes),
+        ``intensity.average_mismatch`` (an average on a velocity, or on parts
+        holding its axis), ``intensity.not_a_band_average`` (``'band'`` on
+        parts with no band pinned at its centre), ``intensity.not_a_time_average``
+        (``'time'`` on parts pinned at a frequency).
+
+    See Also
+    --------
+    uacpy.Field.particle_velocity : Derives a velocity vector from pressure.
+    uacpy.Field : The type of every part.
+    uacpy.acoustics.complex_intensity : The intensity of plain arrays.
 
     Notes
     -----
-    The identity of the vector (``model``, ``frequencies``,
-    ``run_settings``, ...) is the one its parts share; its ``metadata`` is
-    its first part's.
+    The parts are all complex or all real, all linear or all in dB, on the same
+    axes, labels, pinned and auxiliary coordinates, from one result: the
+    vector's identity is theirs, its ``metadata`` its first part's;
+    ``components`` keeps its :class:`~uacpy.Result` meaning.
 
-    **The medium at the sensor.** The record is stored over the position
-    axes only, not over frequency or time, and follows the data through
-    every selection: :meth:`isel`, :meth:`at`, :meth:`window` and
-    :meth:`reindex` select the cells of the medium they select of the
-    parts (a label :meth:`reindex` adds has no medium: NaN), and
-    :meth:`eval` takes the medium of the nearest cell, as :meth:`at` would:
-    a medium is never interpolated, since a blended ρ or c is the value of
-    neither medium. The pressure and the normal velocity are continuous at
-    a fluid interface, with no condition on the tangential one (Rossing
-    (ed.), *Springer Handbook of Acoustics*, §3.3.7, Eq. 3.110,
-    p.59-60). Euler's equation ``iωρv = -∇p``, with ``p`` continuous along
-    the interface, makes ``ρ·v`` along the interface (``ρ·v_radial`` on a
-    horizontal seafloor) continuous, so ``v_radial`` jumps there (water
-    over a 1.5-2 g/cm³ sediment: 3.5-6 dB); the normal component ``v·n``
-    is continuous. Data that :meth:`eval` interpolates across it belong to
-    neither medium. Operations along time
-    or frequency, the intensities, the rotations and :meth:`superpose`
-    carry it as it is. The name ``components`` keeps its meaning on every
-    result (:attr:`Result.components`, the results this one was built
-    from): the parts of a vector are :attr:`parts`.
+    The medium is held over the position axes ``depth`` and ``range``, those
+    that are axes, in the parts' order (a 1-D array runs along the last, so a
+    depth profile is ``(n_depth, 1)``). It follows every selection: a label
+    :meth:`reindex` adds has none, :meth:`eval` takes the nearest cell's, never
+    an interpolated one; every other operation carries it.
+
+    An orientation has one record per state: yaw in [0, 360), pitch in
+    [-90, 90] (beyond, the same turn ``(yaw + 180, ±180 - pitch, roll + 180)``),
+    roll in (-180, 180], at a pitch of ±90° the roll folded into the yaw, an
+    angle under 1e-9° 0; an attitude with no pitch or roll is held as its
+    shorthand, ``'north_east_down'`` for ``('north_east_down', 0, 0, 0)`` and
+    the bearing β for ``('propagation', -β, 0, 0)`` (so ``-90`` is ``270.0``).
+    A list is accepted for the tuple.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> grid = {'depth': [50.0], 'range': [100.0, 200.0]}
+    >>> p = uacpy.Field(data=np.array([[1.0, 0.5j]]), coords=grid)
+    >>> vr = uacpy.Field(data=np.array([[1e-3, 5e-4j]]), coords=grid,
+    ...                  kind='velocity_radial', unit='m/s')
+    >>> vz = uacpy.Field(data=np.zeros((1, 2), dtype=complex), coords=grid,
+    ...                  kind='velocity_vertical', unit='m/s')
+    >>> vf = uacpy.VectorField({'pressure': p, 'radial': vr, 'vertical': vz},
+    ...                        frame='cylindrical')
+    >>> vf.quantity, vf.axes
+    ('velocity', ['depth', 'range'])
+    >>> I = vf.intensity()
+    >>> I.quantity, I.radial.unit
+    ('intensity', 'W/m²')
+    >>> np.round(I.radial.data * 1e3, 3)
+    array([[0.5  , 0.125]])
     """
 
     _plotter = '_plot_vector_field'
@@ -1061,66 +1026,67 @@ class VectorField(Result):
 
     @property
     def parts(self) -> Mapping[str, Field]:
-        """The parts by name, the pressure first where there is one, then
-        the components in the frame's order, as a read-only mapping; the
-        values are the Field objects themselves."""
+        """The parts by name, a read-only mapping: the pressure first where there is one, then the components.
+
+        The components in the frame's order; the values are the Field objects
+        themselves.
+        """
         return MappingProxyType(self._parts)
 
     @property
     def frame(self) -> str:
-        """The axes the components are along: ``'cylindrical'`` (radial and
-        vertical) or ``'sensor'`` (x, y and z)."""
+        """The axes the components are along: ``'cylindrical'`` (radial, vertical) or ``'sensor'`` (x, y, z).
+        """
         return self._frame
 
     @property
     def quantity(self) -> str:
-        """What the components are components of: ``'velocity'``,
-        ``'intensity'``, ``'reactive_intensity'`` or ``'rho_c_velocity'`` (a
-        velocity in pressure units)."""
+        """What the components are of: ``'velocity'``, ``'intensity'``, ``'reactive_intensity'`` or ``'rho_c_velocity'``.
+
+        ``'rho_c_velocity'`` is a velocity in pressure units
+        (:meth:`in_pressure_units`).
+        """
         return self._quantity
 
     @property
     def average(self) -> Optional[str]:
-        """What an intensity was averaged over: ``'time'``, ``'band'``, or
-        ``None`` for values per sample (every velocity)."""
+        """What an intensity was averaged over: ``'time'``, ``'band'``, or None for values per sample (every velocity).
+        """
         return self._average
 
     @property
     def orientation(self) -> Union[None, str, float, Tuple]:
-        """Which axes a rotated vector is on: ``'north_east_down'`` (x
-        north, y east, z down) after :meth:`to_north_east_down`, the
-        bearing in degrees from the sensor's x axis, in [0, 360), after
-        :meth:`to_sensor_axes`, the attitude ``(reference, yaw, pitch,
-        roll)`` after :meth:`rotate_axes` (the axes tilted by those angles,
-        in degrees, from the reference ``'north_east_down'`` or
-        ``'propagation'``; see :meth:`rotate_axes`), ``None`` when nothing
-        was rotated (or the axes of a measured vector are not known). An
-        attitude with no pitch and no roll is held as its shorthand where
-        it has one: axes turned back to north, east, down are
-        ``'north_east_down'``, and a yaw from the propagation is the bearing
-        of the propagation from x. Every vector derived from this one has
-        it too."""
+        """The axes of a rotated vector: ``'north_east_down'``, a bearing, an attitude tuple, or None.
+
+        ``'north_east_down'`` (x north, y east, z down) after
+        :meth:`to_north_east_down`; the bearing (deg) of the propagation from x, in
+        [0, 360), after :meth:`to_sensor_axes`; the attitude ``(reference, yaw,
+        pitch, roll)`` (deg, reference ``'north_east_down'`` or ``'propagation'``)
+        after :meth:`rotate_axes`; None when nothing was rotated or the axes of a
+        measured vector are not known. Derived vectors inherit it; the class Notes
+        give the record of each state.
+        """
         return self._orientation
 
     @property
     def pressure(self) -> Optional[Field]:
-        """The pressure part, or ``None`` for a vector that holds none."""
+        """The pressure part, or None for a vector that holds none.
+        """
         return self._parts.get(_PRESSURE)
 
     @property
     def density(self) -> Optional[np.ndarray]:
-        """The density ρ of the medium at the sensor (g/cm³), one value per
-        cell of the position axes (``depth`` and ``range``, those of them
-        that are axes of the parts, in the parts' order; NaN a cell in no
-        medium), as a read-only view; ``None`` when the vector records no
-        medium. See "The medium at the sensor"."""
+        """Density ρ (g/cm³) of the medium at each cell of the position axes, a read-only view, or None.
+
+        Over ``depth`` and ``range``, those that are axes of the parts, in their
+        order; NaN a cell in no medium; None when no medium is recorded.
+        """
         return None if self._density is None else read_only(self._density)
 
     @property
     def sound_speed(self) -> Optional[np.ndarray]:
-        """The sound speed c of the medium at the sensor (m/s), on the cells
-        of :attr:`density`, as a read-only view; ``None`` when the vector
-        records no medium."""
+        """Sound speed c (m/s) of the medium on the cells of :attr:`density`, a read-only view, or None.
+        """
         return (None if self._sound_speed is None
                 else read_only(self._sound_speed))
 
@@ -1139,28 +1105,42 @@ class VectorField(Result):
 
     @property
     def radial(self) -> Field:
-        """The radial component (cylindrical frame), positive away from the
-        source."""
+        """The radial component (cylindrical frame), positive away from the source.
+
+        ``AttributeError`` in the sensor frame.
+        """
         return self._component('radial')
 
     @property
     def vertical(self) -> Field:
-        """The vertical component (cylindrical frame), positive down."""
+        """The vertical component (cylindrical frame), positive down.
+
+        ``AttributeError`` in the sensor frame.
+        """
         return self._component('vertical')
 
     @property
     def x(self) -> Field:
-        """The x component (sensor frame), horizontal."""
+        """The x component (sensor frame), horizontal.
+
+        ``AttributeError`` in the cylindrical frame.
+        """
         return self._component('x')
 
     @property
     def y(self) -> Field:
-        """The y component (sensor frame), horizontal."""
+        """The y component (sensor frame), horizontal.
+
+        ``AttributeError`` in the cylindrical frame.
+        """
         return self._component('y')
 
     @property
     def z(self) -> Field:
-        """The z component (sensor frame), positive down."""
+        """The z component (sensor frame), positive down.
+
+        ``AttributeError`` in the cylindrical frame.
+        """
         return self._component('z')
 
     @property
@@ -1169,14 +1149,15 @@ class VectorField(Result):
 
     @property
     def coords(self) -> Dict[str, np.ndarray]:
-        """The axes every part is on, ``{name: labels}`` in axis order, as
-        copies."""
+        """The axes every part is on, ``{name: labels}`` in axis order, as copies.
+        """
         return {name: values.copy()
                 for name, values in self._first.coords.items()}
 
     @property
     def axes(self) -> List[str]:
-        """The names of the axes every part is on, in axis order."""
+        """The names of the axes every part is on, in axis order.
+        """
         return list(self._first.coords)
 
     # ── extraction, passed through to every part ───────────────────────────
@@ -1285,129 +1266,221 @@ class VectorField(Result):
         return self._with_parts(parts, selected=(call, kwargs))
 
     def at(self, **kwargs) -> 'VectorField':
-        """:meth:`Field.at` on every part: the nearest sample along each
-        axis named, the axis dropped and its label pinned.
+        """:meth:`~uacpy.Field.at` on every part: the nearest sample on each axis named, the axis dropped and its label pinned.
 
         Parameters
         ----------
         **kwargs
             ``axis=label`` per axis to slice, each label finite.
+
+        Returns
+        -------
+        VectorField
+            With the medium of the cells selected.
+
+        Raises
+        ------
+        ConfigurationError
+            The refusals of :meth:`~uacpy.Field.at`, opening on
+            ``VectorField.at``.
+
+        Warns
+        -----
+        FallbackWarning
+            A label off its axis, said once for all the parts.
         """
         return self._each_said_once('at', kwargs)
 
     def isel(self, **kwargs) -> 'VectorField':
-        """:meth:`Field.isel` on every part: the sample at an integer
-        position along each axis named.
+        """:meth:`~uacpy.Field.isel` on every part: the sample at an integer position on each axis named.
 
         Parameters
         ----------
         **kwargs
             ``axis=index`` per axis to slice, each an integer.
+
+        Returns
+        -------
+        VectorField
+            With the medium of the cells selected.
+
+        Raises
+        ------
+        ConfigurationError
+            The refusals of :meth:`~uacpy.Field.isel`, opening on
+            ``VectorField.isel``.
         """
         return self._each('isel', **kwargs)
 
     def window(self, **bounds) -> 'VectorField':
-        """:meth:`Field.window` on every part: each axis named narrowed to
-        an inclusive ``(lo, hi)`` and kept.
+        """:meth:`~uacpy.Field.window` on every part: each axis named narrowed to an inclusive ``(lo, hi)``.
 
         Parameters
         ----------
         **bounds
-            ``axis=(lo, hi)`` per axis to narrow, inclusive; ``None`` leaves
-            that end alone.
+            ``axis=(lo, hi)`` per axis to narrow, inclusive; ``None`` leaves that
+            end alone.
+
+        Returns
+        -------
+        VectorField
+            With the medium of the cells kept.
+
+        Raises
+        ------
+        ConfigurationError
+            The refusals of :meth:`~uacpy.Field.window`, opening on
+            ``VectorField.window``.
         """
         return self._each('window', **bounds)
 
     def eval(self, **kwargs) -> 'VectorField':
-        """:meth:`Field.eval` on every part: each axis named interpolated
-        at one value and pinned there.
+        """:meth:`~uacpy.Field.eval` on every part: each axis named interpolated at one value and pinned there.
 
         Parameters
         ----------
         **kwargs
-            ``axis=value`` per axis to interpolate, and ``method=``:
-            ``'linear'`` (default), ``'nearest'`` or ``'cubic'``.
+            ``axis=value`` per axis, and ``method=``: ``'linear'`` (the default),
+            ``'nearest'`` or ``'cubic'``.
+
+        Returns
+        -------
+        VectorField
+            With the medium of the nearest cell, never an interpolated one.
+
+        Raises
+        ------
+        ConfigurationError
+            The refusals of :meth:`~uacpy.Field.eval`, opening on
+            ``VectorField.eval``.
+
+        Warns
+        -----
+        FallbackWarning
+            Those of :meth:`~uacpy.Field.eval`, each said once for all the parts.
+        NumericsWarning
+            Those of :meth:`~uacpy.Field.eval`, each said once for all the parts.
         """
         return self._each_said_once('eval', kwargs)
 
     def reindex(self, fill_value: float = np.nan, **axes) -> 'VectorField':
-        """:meth:`Field.reindex` on every part: each axis named widened to
-        the labels given, the added ones holding ``fill_value``.
+        """:meth:`~uacpy.Field.reindex` on every part: each axis named widened to the labels given.
 
         Parameters
         ----------
         fill_value : float, optional
-            Value at the added labels. Default NaN.
+            The value at the added labels, whose medium is NaN. Default is NaN.
         **axes
-            ``axis=labels`` per axis to widen, the labels including every
-            stored one.
+            ``axis=labels`` per axis to widen, the labels including every stored
+            one.
+
+        Returns
+        -------
+        VectorField
+            On the widened axes.
+
+        Raises
+        ------
+        ConfigurationError
+            The refusals of :meth:`~uacpy.Field.reindex`, opening on
+            ``VectorField.reindex``.
         """
         return self._each('reindex', fill_value, **axes)
 
     def shift(self, **offsets) -> 'VectorField':
-        """:meth:`Field.shift` on every part: each axis named translated by
-        a constant.
+        """:meth:`~uacpy.Field.shift` on every part: each axis named translated by a constant.
 
         Parameters
         ----------
         **offsets
             ``axis=offset`` per axis to translate, in the axis's units.
+
+        Returns
+        -------
+        VectorField
+            On the translated axes.
+
+        Raises
+        ------
+        ConfigurationError
+            The refusals of :meth:`~uacpy.Field.shift`, opening on
+            ``VectorField.shift``.
         """
         return self._each('shift', **offsets)
 
     def remove_delay(self, delay: Optional[float] = None, *,
                      sound_speed: Optional[float] = None) -> 'VectorField':
-        """:meth:`Field.remove_delay` on every part: ``H(f)·exp(+2πi·f·τ)``,
-        the same delay taken out of the pressure and of each component.
+        """:meth:`~uacpy.Field.remove_delay` on every part: ``H(f)·exp(+2πi·f·τ)``, one delay out of the pressure and each component.
 
         Parameters
         ----------
         delay : float, optional
-            Delay to remove (s), signed. Mutually exclusive with
-            ``sound_speed``.
+            Delay (s) to remove, signed; exclusive with ``sound_speed``. Default is
+            None.
         sound_speed : float, optional
-            Reference speed in m/s; the delay becomes ``r/c`` from the
-            parts' own range. Mutually exclusive with ``delay``.
+            Speed (m/s) making the delay ``r/c`` from the parts' own range;
+            exclusive with ``delay``. Default is None.
+
+        Returns
+        -------
+        VectorField
+            The parts with the delay removed.
+
+        Raises
+        ------
+        ConfigurationError
+            The refusals of :meth:`~uacpy.Field.remove_delay`, opening on
+            ``VectorField.remove_delay``.
         """
         return self._each('remove_delay', delay, sound_speed=sound_speed)
 
     def mask_below_seafloor(self, bathymetry) -> 'VectorField':
-        """:meth:`Field.mask_below_seafloor` on every part: the cells below
-        the seafloor set to NaN.
+        """:meth:`~uacpy.Field.mask_below_seafloor` on every part: the cells below the seafloor set to NaN.
 
         Parameters
         ----------
         bathymetry : Bathymetry, Environment or array_like
             The seafloor: a carrier, an environment's, or ``(N, 2)``
             ``(range, depth)`` rows.
+
+        Returns
+        -------
+        VectorField
+            The parts masked.
+
+        Raises
+        ------
+        ConfigurationError
+            The refusals of :meth:`~uacpy.Field.mask_below_seafloor`, opening on
+            ``VectorField.mask_below_seafloor``.
         """
         return self._each('mask_below_seafloor', bathymetry)
 
     def superpose(self, weights=None, *,
                   coherent: bool = True) -> 'VectorField':
-        """:meth:`Field.superpose` on every part: the vector of the sources
-        on the ``source_depth`` axis driven together, ``Σ wᵢ·vᵢ``.
+        """:meth:`~uacpy.Field.superpose` on every part: the vector of the sources on ``source_depth`` driven together, ``Σ wᵢ·vᵢ``.
 
         Parameters
         ----------
-        weights : array-like, optional
-            One coefficient per source depth; ``None`` reads the weights
-            the ``Source`` carried (the parts' ``source_weights``), else unit
-            weights.
-        coherent : bool, keyword-only
-            ``True`` (the default) adds the sources with a fixed relative
-            phase, as the elements of one array are driven. ``False`` is
-            refused (code ``vector.incoherent_superpose``): an incoherent
-            sum adds powers, and a component of a vector is a signed
-            quantity, not a power.
+        weights : array_like, optional
+            One coefficient per source depth. Default is None: the weights the
+            ``Source`` carried (the parts' ``source_weights``), else unit weights.
+        coherent : bool, optional
+            Must be True: the sources at a fixed relative phase, as one array's
+            elements; an incoherent sum adds powers, and a component is signed.
+            Default is True.
+
+        Returns
+        -------
+        VectorField
+            Without the ``source_depth`` axis.
 
         Raises
         ------
         ConfigurationError
-            An intensity, active or reactive, either way
-            (``intensity.not_additive``): it is a product of pressure and
-            velocity, and the intensity of sources driven together holds
-            their cross terms, which no sum of their intensities does.
+            ``intensity.not_additive`` (an intensity, active or reactive, whose sum
+            over sources leaves out their cross terms), ``vector.incoherent_superpose``
+            (``coherent=False``), and the refusals of :meth:`~uacpy.Field.superpose`.
         """
         if self._quantity in _quantities._INTENSITY_FAMILIES:
             raise ConfigurationError(
@@ -1439,57 +1512,36 @@ class VectorField(Result):
         return self._each('superpose', weights, coherent=True)
 
     def to_sensor_axes(self, bearing_deg: float) -> 'VectorField':
-        """The vector along a sensor's axes: x and y horizontal, z down.
+        """The vector on a sensor's axes, x and y horizontal and z down, given the bearing of the propagation from x.
 
-        A cylindrical vector gives ``x = radial·cos β``,
-        ``y = radial·sin β``, ``z = vertical``, each of the kind of the same
-        quantity for its new axis (``velocity_x``, ...), the pressure part
-        unchanged. It works on complex spectra and real traces alike, every
-        sample scaled by the same factor.
-
-        A vector already on a sensor's axes is turned when its
-        :attr:`orientation` is known. With no pitch and no roll in it, the
-        turn is about the vertical: the propagation sits at the angle α
-        from its x axis toward y (``'north_east_down'``: the transect's
-        bearing at the cell's range; a bearing: that bearing), the new x
-        axis sits at ``φ = α - β`` from the old one, and
-        ``x' = x·cos φ + y·sin φ``, ``y' = -x·sin φ + y·cos φ``,
-        ``z' = z``. A tilted attitude is first taken to its reference
-        axes, by its matrix ``C`` (see :meth:`rotate_axes`). The rotations
-        compose: any chain of them gives what the last one gives from the
-        cylindrical vector.
+        A cylindrical vector gives ``x = radial·cos β``, ``y = radial·sin β``,
+        ``z = vertical``; a sensor-frame vector of known :attr:`orientation` is
+        turned, so a chain of rotations gives what the last gives alone.
 
         Parameters
         ----------
         bearing_deg : float
-            β, the direction of horizontal propagation (source to sensor)
-            measured from the sensor's x axis toward its y axis, in degrees.
-            When x points north (y east), the compass bearing from the
-            source to the sensor; for a sensor whose x axis points at
-            heading h, bearing - h (no pitch or roll is applied).
+            The angle β (deg) of the horizontal propagation, source to sensor, from
+            the x axis toward y: with x north, the compass bearing; with x at
+            heading h, bearing - h (no pitch or roll applied).
 
         Returns
         -------
         VectorField
-            The ``frame='sensor'`` vector, its :attr:`orientation` the
-            ``bearing_deg`` given, as a ``float`` in [0, 360) (``-90`` is
-            held as ``270.0``).
+            ``frame='sensor'``, each component of the same quantity for its axis
+            (``velocity_x``, ...), the pressure unchanged, :attr:`orientation` the
+            bearing as a float in [0, 360); spectra and traces alike.
 
         Raises
         ------
         ConfigurationError
-            A bearing that is not one finite number
-            (``value.not_finite``); a sensor-frame vector whose
-            ``orientation`` is ``None`` (``vector.orientation_not_known``);
-            a vector whose reference is north, east, down and whose run
-            recorded no ``transect`` (``vector.no_transect``; the bearing is
-            needed only to change the reference); components
-            held as levels in dB (``vector.level_not_rotated``), whose
-            magnitudes carry no sign to project; such a vector with no
-            range, neither an axis nor pinned (``vector.no_range``); a
-            transect whose endpoints coincide
-            (``transect.coincident_endpoints``) or are antipodal
-            (``transect.antipodal_endpoints``).
+            ``value.not_a_number`` and ``value.not_finite`` (``bearing_deg``),
+            ``vector.orientation_not_known`` (a sensor-frame vector of no
+            orientation), ``vector.no_transect`` (a north-east-down vector whose run
+            recorded no ``transect``), ``vector.level_not_rotated`` (components in
+            dB, which carry no sign), ``vector.no_range`` (such a vector with no
+            range, axis or pinned), ``transect.coincident_endpoints``,
+            ``transect.antipodal_endpoints``.
         """
         who = 'VectorField.to_sensor_axes'
         bearing = require_real_scalar(bearing_deg, f"{who}: bearing_deg",
@@ -1506,63 +1558,31 @@ class VectorField(Result):
         return self._rotated(who, float(bearing))
 
     def to_north_east_down(self) -> 'VectorField':
-        """The whole 2-D vector field as north, east and down.
+        """The whole 2-D vector field on north, east and down axes, each range rotated by the transect's bearing there.
 
-        Each range is rotated by the compass bearing of the transect at that
-        range: ``x = radial·cos B(r)``, ``y = radial·sin B(r)``,
-        ``z = vertical``, so ``x`` is north, ``y`` east and ``z`` down, each
-        of the kind of the same quantity for its new axis (``velocity_x``,
-        ...), the pressure part unchanged. ``B(r)`` is the bearing, in
-        degrees from north toward east, of the great circle :attr:`transect`
-        (start to end, the transect of the run the vector comes from) at the
-        surface distance ``r`` from its start, on a sphere of radius
-        :data:`uacpy.core.geo.EARTH_RADIUS`, the geodesic of a fetched range
-        axis. The great circle's bearing changes along the path (the
-        meridians converge), so the rotation is not one angle for the whole
-        field. A range beyond the transect's length continues along the same
-        great circle. The result equals ``to_sensor_axes(B(r))`` cell by
-        cell, on complex spectra and real traces alike; its :meth:`azimuth`
-        is the compass bearing of the horizontal vector (kind ``'bearing'``,
-        in [0, 360)) and its :meth:`norm` and :meth:`declination` are those
-        of this vector.
-
-        A vector already on a sensor's axes, its :attr:`orientation` known,
-        is turned (see :meth:`to_sensor_axes`), so the rotations compose:
-        with no pitch and no roll in it, about the vertical by
-        ``φ = α - B(r)``, which leaves its :meth:`declination` as it is; a
-        tilted attitude is first taken to its reference by its matrix (see
-        :meth:`rotate_axes`), and the declination of the result is that of
-        the vector in north, east, down axes. Measured data in a sensor's
-        body frame is given its heading, pitch and roll as
-        ``orientation=('north_east_down', heading, pitch, roll)`` and
-        reaches north, east and down with no transect.
-
-        The source is taken at the transect's start (range 0), as in every
-        transect model, and only the horizontal rotation of a 2-D field is
-        applied. At a pole, where north
-        is undefined, the bearing is measured against the longitude-0
-        meridian.
+        ``x = radial·cos B(r)``, ``y = radial·sin B(r)``, ``z = vertical``, ``B(r)``
+        the bearing of the run's great-circle ``transect`` at range ``r`` (continued
+        past its end), the source at its start; ``to_sensor_axes(B(r))`` per cell.
 
         Returns
         -------
         VectorField
-            The ``frame='sensor'`` vector, x north, y east, z down, its
-            :attr:`orientation` ``'north_east_down'``.
+            ``frame='sensor'``, x north, y east, z down, :attr:`orientation`
+            ``'north_east_down'``, the pressure unchanged; its :meth:`azimuth` a
+            compass bearing. A sensor-frame vector of known orientation is turned;
+            measured data given ``orientation=('north_east_down', heading, pitch,
+            roll)`` needs no transect.
 
         Raises
         ------
         ConfigurationError
-            A sensor-frame vector whose ``orientation`` is ``None``
-            (``vector.orientation_not_known``); a cylindrical vector or one
-            on the propagation axes whose run recorded no :attr:`transect`
-            (``vector.no_transect``), set by
+            ``vector.orientation_not_known`` (a sensor-frame vector of no
+            orientation), ``vector.no_transect`` (a cylindrical or propagation-axes
+            vector whose run recorded no ``transect``, set by
             ``uacpy.data.fetch_environment(A, transect_to=B, ...)`` or
-            ``Environment(..., transect=(A, B))``; components held as
-            levels in dB (``vector.level_not_rotated``); such a vector with
-            no range, neither an axis nor pinned (``vector.no_range``); a
-            transect
-            whose endpoints coincide (``transect.coincident_endpoints``) or
-            are antipodal (``transect.antipodal_endpoints``).
+            ``Environment(..., transect=(A, B))``), ``vector.level_not_rotated``,
+            ``vector.no_range``, ``transect.coincident_endpoints``,
+            ``transect.antipodal_endpoints``.
         """
         return self._rotated('VectorField.to_north_east_down',
                              _NORTH_EAST_DOWN)
@@ -1699,80 +1719,34 @@ class VectorField(Result):
 
     def rotate_axes(self, *, yaw_deg: float = 0.0, pitch_deg: float = 0.0,
                     roll_deg: float = 0.0) -> 'VectorField':
-        """The vector on axes tilted from the ones it is on: a sensor's
-        attitude on top of its heading.
+        """The vector on axes tilted from its own by yaw, pitch and roll: a sensor's attitude on its heading.
 
-        The axes are x forward, y starboard, z down. The angles are
-        relative to the axes the vector is on and applied in the order yaw,
-        pitch, roll, each about an axis the previous one has already moved
-        (the intrinsic z-y'-x'' sequence of an inertial measurement unit;
-        Goldstein, Poole & Safko, Classical Mechanics, §4.4 p.173 and
-        Appendix A p.622, xyz convention, Eqs. A.10 and A.11, give the
-        order and the matrices; Goldstein's matrix ``A`` is the ``Cᵀ`` below,
-        his yaw ``φ`` and roll ``ψ`` swapped against ``ψ`` and ``φ`` here).
-        The directions follow from the right-hand rule on x forward, y
-        starboard, z down, which Goldstein does not fix: yaw turns x toward
-        y, pitch is positive nose up (x rises toward -z) and roll is
-        positive with the starboard side down. Naval architecture's frame
-        (x forward, y port, z up; Principles of Naval Architecture, Vol.
-        III, Fig. 37, p.29) has the same roll, but pitch positive bow down
-        and yaw positive bow to port, the negatives of these: it differs
-        by a half turn about x, so for data in that frame negate pitch and
-        yaw. With
-        ``Rz(ψ) = [[cψ, -sψ, 0], [sψ, cψ, 0], [0, 0, 1]]``,
-        ``Ry(θ) = [[cθ, 0, sθ], [0, 1, 0], [-sθ, 0, cθ]]`` and
-        ``Rx(φ) = [[1, 0, 0], [0, cφ, -sφ], [0, sφ, cφ]]``, the matrix
-        taking the new axes' components to the current ones is
-        ``C = Rz(ψ) Ry(θ) Rx(φ)`` and the new components are
-        ``C.T @ (x, y, z)``. A positive pitch and the :meth:`declination`,
-        positive down (the depression angle of sonar texts, Jackson &
-        Richardson, High-Frequency Seafloor Acoustics, App. G p.505), have
-        opposite positive senses: the x axis of a sensor pitched +10° has
-        a declination of -10° (its nose is up). A horizontal vector along
-        the old x axis is ``(cos θ, sin θ·sin φ, sin θ·cos φ)`` in the new
-        axes for pitch θ and roll φ, a declination of +θ at zero roll.
-
-        The attitude is recorded in :attr:`orientation` as ``(reference,
-        yaw, pitch, roll)``, the reference ``'north_east_down'`` for a
-        vector on north, east, down axes and ``'propagation'`` for one
-        on the axes of :meth:`to_sensor_axes` or of a cylindrical
-        vector (x radial, y 0, z vertical). A vector whose orientation is
-        already an attitude gets the composed one: ``C`` of the vector times
-        ``C`` of the angles, read back as angles in [0, 360) for yaw (as a
-        bearing), (-180, 180] for roll and [-90, 90] for pitch. At a pitch of ±90° yaw and roll turn
-        about one axis, so the roll is recorded as 0 and the rest folded
-        into the yaw: equivalent angles, not the ones given. An attitude
-        with no pitch and no roll left is recorded as its shorthand where
-        it has one: a yaw from the propagation as the bearing ``-yaw``
-        (``to_sensor_axes``'s record), and north, east, down turned and
-        turned back as ``'north_east_down'``.
-        :meth:`to_north_east_down` and :meth:`to_sensor_axes` read the
-        attitude back, so measured data given an attitude with
-        ``VectorField(..., frame='sensor', orientation=('north_east_down',
-        heading, pitch, roll))`` turns to north, east, down without a
-        transect.
+        Axes x forward, y starboard, z down; intrinsic z-y'-x'' turns, new
+        components ``C.T @ (x, y, z)``, ``C = Rz(yaw)·Ry(pitch)·Rx(roll)``.
 
         Parameters
         ----------
-        yaw_deg, pitch_deg, roll_deg : float
-            The angles, in degrees. All 0 (default) leaves a sensor-frame
-            vector as it is; a cylindrical one becomes the sensor-frame
-            vector on its own axes, the bearing ``0.0``.
+        yaw_deg : float, optional
+            Yaw (deg), turning x toward y. Default is 0.0.
+        pitch_deg : float, optional
+            Pitch (deg), positive nose up: x pitched +10° has a :meth:`declination`
+            of -10°. Default is 0.0.
+        roll_deg : float, optional
+            Roll (deg), positive starboard side down. Default is 0.0.
 
         Returns
         -------
         VectorField
-            The ``frame='sensor'`` vector on the tilted axes, each
-            component of the kind of the same quantity for its axis.
+            ``frame='sensor'``, each component of the same quantity for its axis,
+            :attr:`orientation` the composed attitude; all angles 0 leave a
+            sensor-frame vector as it is and give a cylindrical one its own axes,
+            the bearing 0.0.
 
         Raises
         ------
         ConfigurationError
-            An angle that is not one finite real number
-            (``value.not_a_number``, ``value.not_finite``); a sensor-frame
-            vector whose ``orientation`` is ``None``
-            (``vector.orientation_not_known``); components held as levels
-            in dB (``vector.level_not_rotated``).
+            ``value.not_a_number`` and ``value.not_finite`` (an angle),
+            ``vector.orientation_not_known``, ``vector.level_not_rotated``.
         """
         who = 'VectorField.rotate_axes'
         angles = []
@@ -1867,60 +1841,47 @@ class VectorField(Result):
         t_start: Union[float, str, None] = None,
         window: Optional[str] = 'boxcar',
     ) -> 'VectorField':
-        """Every part's received signal, all on one time axis: the
-        :meth:`Field.synthesize_time_series` of each part, the pressure
-        ``p(t)`` in Pa and each velocity component ``v(t)`` in m/s.
+        """Every part's received signal on one time axis: the pressure ``p(t)`` (Pa) and each velocity component ``v(t)`` (m/s).
 
-        ``source_waveform`` is the source pressure (Pa at 1 m), the
-        waveform a pressure synthesis takes; through the velocity's transfer
-        function ``H_v(f) = (i/(ωρ))·∇H(f)`` it gives the velocity the
-        source drives. One record placement is shared by every part, so the
-        channels of a vector sensor stay aligned sample for sample: the
-        pressure (else the first part) places it, as
-        :meth:`Field.synthesize_time_series` does, and the components are
-        synthesised on that record. Each diagnostic is said once: the
-        record's placement is checked on the pressure alone, and what the
-        components repeat of its band-edge and unsolved-bin warnings is not
-        said again; a warning only some parts raise (an unsolved bin of one
-        component) names them (``VectorField.synthesize_time_series, part
-        'vertical': ...``).
+        The pressure's record placement (else the first part's) is shared, so a
+        vector sensor's channels stay aligned; each warning is said once, naming the
+        parts when only some raise it.
 
         Parameters
         ----------
         source_waveform : ndarray
-            The 1-D source pressure (Pa at 1 m) sampled at
-            ``sample_rate``; the waveform generators return a
-            ``(time, signal)`` pair, so pass ``lfm_chirp(...)[1]``.
+            The 1-D source pressure (Pa at 1 m) at ``sample_rate``; of a waveform
+            generator's ``(time, signal)`` pair, pass ``[1]``.
         sample_rate : float
             Rate (Hz) of the waveform and of every trace.
-        t_start : float, 'reduced' or None
-            Where the record sits, as on
-            :meth:`Field.synthesize_time_series`. ``None`` (default): one
-            record placed from the cell nearest the source, its start then
-            given to every component. A number: that start (s) for every
-            part. ``'reduced'``: each range its own record on the reduced
-            time ``t − |r|/c``, placed from the range and the stated speeds
-            alone, so the same for every part.
+        t_start : float, 'reduced' or None, optional
+            As on :meth:`~uacpy.Field.synthesize_time_series`: a number (s) for
+            every part, ``'reduced'`` each range on ``t - |r|/c``. Default is None:
+            placed from the cell nearest the source, its start given to every part.
         window : str, optional
-            Spectral window across the whole band, as on
-            :meth:`Field.synthesize_time_series`; ``'boxcar'`` (default;
-            ``None`` takes it too) is no window.
+            Spectral window across the band; ``'boxcar'``, or None, is no window.
+            Default is ``'boxcar'``.
 
         Returns
         -------
         VectorField
-            The time-domain vector in this one's frame: every part on this
-            vector's axes with ``time`` in place of ``frequency``, real,
-            each of its own kind (``pressure`` in Pa, ``velocity_radial``,
-            ... in m/s).
+            In this frame, ``time`` in place of ``frequency``, real, each part of
+            its own kind.
 
         Raises
         ------
         ConfigurationError
-            The refusals of :meth:`Field.synthesize_time_series` (no
-            ``frequency`` axis, values with no phase, a record shorter than
-            the waveform, ...), opening on
+            The refusals of :meth:`~uacpy.Field.synthesize_time_series`, opening on
             ``VectorField.synthesize_time_series``.
+
+        Warns
+        -----
+        NumericsWarning
+            Those of :meth:`~uacpy.Field.synthesize_time_series`, each said once.
+        FallbackWarning
+            Those of :meth:`~uacpy.Field.synthesize_time_series`, each said once.
+        ValidityWarning
+            Unsolved normal-mode bins, said once.
         """
         return self._traces(
             self._parts, 'synthesize_time_series',
@@ -1937,53 +1898,49 @@ class VectorField(Result):
         window: Optional[str] = 'boxcar',
         t_start: Union[float, str, None] = None,
     ) -> 'VectorField':
-        """What one vector sensor receives: the signal of every part at one
-        cell, all on one time axis, as :meth:`Field.to_time_trace` gives the
-        pressure's.
+        """What one vector sensor receives: every part's signal at one cell, on one time axis.
 
-        The pressure (else the first part) picks the cell, the nearest
-        stored sample to ``depth`` and ``range``, and places its record, as
-        :meth:`Field.to_time_trace` does; each component is taken at that
-        cell and synthesised on that record, as
-        :meth:`synthesize_time_series` does on the grid. The traces are over
-        ``time`` (behind a ``source_depth`` axis for a multi-depth field),
-        the cell's ``depth`` and ``range`` in each part's
-        :attr:`~Field.pinned`. ``source_waveform`` is required: without one
-        a Field gives the impulse response, a trace of no velocity kind.
+        The pressure (else the first part) picks the nearest stored cell and places
+        the record, as :meth:`~uacpy.Field.to_time_trace` does; the components are
+        taken at that cell on that record.
 
         Parameters
         ----------
         sample_rate : float
             Rate (Hz) of the waveform and of every trace.
         source_waveform : ndarray
-            The 1-D source pressure (Pa at 1 m) sampled at
-            ``sample_rate``, as on :meth:`synthesize_time_series`.
-        depth, range : float, optional
-            The sensor, matched to the **nearest** stored sample as by
-            :meth:`at` (a FallbackWarning when it lies off the axis). Needed
-            on an axis holding several values; an axis of one value, or one
-            already pinned, takes none.
+            The 1-D source pressure (Pa at 1 m) at ``sample_rate``; required,
+            since without one a Field gives an impulse response, of no velocity
+            kind.
+        depth : float, optional
+            Sensor depth (m), the nearest sample taken; needed on an axis of
+            several values. Default is None.
+        range : float, optional
+            Sensor range (m), as ``depth``. Default is None.
         window : str, optional
-            Spectral window across the whole band, as on
-            :meth:`synthesize_time_series`; ``'boxcar'`` (default; ``None``
-            takes it too) is no window.
-        t_start : float, 'reduced' or None
-            Where the record sits, as on :meth:`Field.to_time_trace`:
-            ``None`` (default) placed from the cell's distance from the
-            source, on absolute time; a number, the time (s) of the first
-            sample; ``'reduced'``, the reduced time ``t − |r|/c``.
+            Spectral window across the band; ``'boxcar'``, or None, is no window.
+            Default is ``'boxcar'``.
+        t_start : float, 'reduced' or None, optional
+            As on :meth:`~uacpy.Field.to_time_trace`: the time (s) of the first
+            sample, or ``'reduced'``, ``t - |r|/c``. Default is None: placed from
+            the cell's distance from the source, on absolute time.
 
         Returns
         -------
         VectorField
-            The vector of the cell's traces, in this one's frame.
+            The cell's traces over ``time`` (behind ``source_depth`` for several
+            source depths), its ``depth`` and ``range`` pinned, in this frame.
 
         Raises
         ------
         ConfigurationError
-            The refusals of :meth:`Field.to_time_trace` (a field holding
-            several depths or ranges with no ``depth=`` / ``range=`` to
-            pick one, ...), opening on ``VectorField.to_time_trace``.
+            The refusals of :meth:`~uacpy.Field.to_time_trace`, opening on
+            ``VectorField.to_time_trace``.
+
+        Warns
+        -----
+        FallbackWarning
+            A sensor off its axis; and those of :meth:`synthesize_time_series`.
         """
         who = 'VectorField.to_time_trace'
         (lead_name, lead_part), *others = self._parts.items()
@@ -2010,103 +1967,79 @@ class VectorField(Result):
     # ── intensity, the product of the pressure and the velocity ────────────
 
     def intensity(self, *, average: Optional[str] = None) -> 'VectorField':
-        """The active intensity (W/m²), the flow of acoustic power, of each
-        component of this velocity, as a vector in its frame.
+        """The active intensity (W/m²), the flow of acoustic power, of each component of this velocity.
 
-        On a frequency-domain vector (complex amplitudes, per bin on a
-        ``frequency`` axis) it is ``Re(½·p·v*)``
-        (:func:`uacpy.acoustics.complex_intensity`): the phasors are peak
-        amplitudes, so the ½ makes it the mean over a cycle. It is
-        ``−|p|²·∇φ/(2ωρ)``, along the gradient of the pressure's phase
-        ``φ`` (Fahy, *Sound Intensity*, §4.4); a plane wave carries
-        ``|p|²/(2ρc)`` along its propagation (Butler & Sherman,
-        *Transducers and Arrays for Underwater Sound*, §6.5.7). On traces (a
-        ``time`` axis, or a time pinned) it is the instantaneous
-        ``p(t)·v(t)`` (:func:`uacpy.acoustics.instantaneous_intensity`),
-        whose mean over whole periods of a unit tone is the
-        ``Re(½·p·v*)`` of its phasors (Fahy, §4.7).
+        ``Re(½·p·v*)`` of complex amplitudes, the mean over a cycle; ``p(t)·v(t)``
+        of traces, instantaneous. On plain arrays,
+        :func:`~uacpy.acoustics.complex_intensity` and
+        :func:`~uacpy.acoustics.instantaneous_intensity`.
 
         Parameters
         ----------
-        average : {None, 'band', 'time'}, keyword-only
-            ``None`` (default): the intensity per sample, per bin of a
-            spectrum and per instant of traces. ``'band'``: the mean over
-            the ``frequency`` axis, every bin weighing the same, the mean
-            intensity of a source with equal amplitude in every bin
-            (band-limited white noise on an evenly spaced band); in a
-            waveguide such a map is far more legible than one
-            frequency's (Fahy, Fig. 4.16). The axis is pinned at
-            the band's centre and every part records the band
-            (:attr:`Field.band`), as :meth:`Field.broadband_loss` records
-            it; a bin a normal-mode model found no mode in
-            (:attr:`Field.no_mode_bins`) is the empty modal sum, taken as
-            zero and named in one warning. Narrow the band first with
-            ``window(frequency=(f0, f1))``. ``'time'``: the mean over the
-            ``time`` axis of traces, the mean intensity over the record
-            (Abraham, *Underwater Acoustic Signal Processing*, §3.2.1.3);
-            narrow it first with ``window(time=(t0, t1))``. Traces pinned
-            at a frequency (built by hand; no engine or synthesis gives
-            them) are refused (``intensity.not_a_time_average``): a pinned
-            frequency marks the values of one frequency or a band's mean.
+        average : {'band', 'time'}, optional
+            ``'band'``: the mean over the ``frequency`` axis, every bin weighing the
+            same, pinned at its centre, :attr:`~uacpy.Field.band` recorded;
+            ``'time'``: the mean over the ``time`` axis of traces. Default is None:
+            per sample.
 
         Returns
         -------
         VectorField
-            ``quantity='intensity'``, with no pressure part: real
-            components of kind ``intensity_radial``, ``intensity_vertical``
-            (``intensity_x``, ... in a sensor frame) in W/m² on this
-            vector's axes less the one averaged, and :attr:`average` set to
-            ``average``. A delay :meth:`remove_delay` took out of the
-            pressure and the velocity cancels in ``p·v*``, so none is
-            recorded.
+            ``quantity='intensity'``, no pressure part: real components
+            ``intensity_radial``, ``intensity_vertical`` (``intensity_x``, ...) in
+            W/m² on this vector's axes less the averaged one, :attr:`average` set;
+            no removed delay, which cancels in ``p·v*``.
 
         Raises
         ------
         ConfigurationError
-            A vector with no pressure part, an intensity among them
-            (``vector.no_pressure``); an ``average`` other than ``None``,
-            ``'band'`` and ``'time'`` (``choice.unknown``), or one whose
-            axis the vector does not have (``intensity.average_mismatch``);
-            parts with no phase, levels in dB or real values off a time
-            axis (``intensity.no_phase``), or complex values on a time axis
-            (``intensity.complex_trace``).
+            ``vector.no_pressure`` (no pressure part, an intensity among them),
+            ``vector.not_a_velocity`` (a velocity in pressure units),
+            ``choice.unknown`` (``average``), ``intensity.average_mismatch`` (an
+            axis the vector lacks), ``intensity.no_phase`` (levels in dB, or real
+            values off a time axis), ``intensity.complex_trace`` (complex values on
+            a time axis), ``intensity.not_a_time_average`` (``'time'`` on traces
+            pinned at a frequency).
+
+        Warns
+        -----
+        ValidityWarning
+            Under ``'band'``, the bins where a normal-mode model found no mode,
+            taken as zero.
         """
         return self._intensity('intensity', average)
 
     def reactive_intensity(self, *,
                            average: Optional[str] = None) -> 'VectorField':
-        """The reactive intensity (W/m²) of each component of this
-        frequency-domain velocity, as a vector in its frame:
-        ``Im(½·p·v*)`` (:func:`uacpy.acoustics.complex_intensity`).
+        """The reactive intensity (W/m²) of each component of this frequency-domain velocity: ``Im(½·p·v*)``.
 
-        It is the part of ``½·p·v*`` in quadrature, ``−∇|p|²/(4ωρ)``: it
-        points down the gradient of the mean-square pressure and carries no
-        power on average (Fahy, *Sound Intensity*, §4.4 and §4.6.1); a
-        point source of unit amplitude has ``1/(2ρωR³)``, outward (Butler &
-        Sherman, *Transducers and Arrays for Underwater Sound*, §13.3.5). The
-        sign is uacpy's ``exp(+iωt)`` convention's: in ``exp(−iωt)`` the
-        same field reads ``Im(½·p·v*)`` of the opposite sign.
+        It points down the gradient of the mean-square pressure and carries no
+        power on average; its sign is that of uacpy's ``exp(+iωt)`` convention.
 
         Parameters
         ----------
-        average : {None, 'band'}, keyword-only
-            ``None`` (default): per bin. ``'band'``: the mean over the
-            ``frequency`` axis, recorded as :meth:`intensity` records it.
+        average : {'band'}, optional
+            ``'band'``: the mean over the ``frequency`` axis, recorded as
+            :meth:`intensity` records it. Default is None: per bin.
 
         Returns
         -------
         VectorField
-            ``quantity='reactive_intensity'``, with no pressure part: real
-            components of kind ``reactive_intensity_radial``, ... in W/m²,
-            and :attr:`average` set to ``average``.
+            ``quantity='reactive_intensity'``, no pressure part: real components
+            ``reactive_intensity_radial``, ... in W/m², :attr:`average` set.
 
         Raises
         ------
         ConfigurationError
-            The refusals of :meth:`intensity`, and traces
-            (``intensity.reactive_time_domain``): on them the reactive part
-            is an oscillation at twice the frequency whose mean is zero,
-            with no value of its own per instant.
+            The refusals of :meth:`intensity`, and
+            ``intensity.reactive_time_domain`` (traces, whose reactive part has no
+            value per instant).
+
+        Warns
+        -----
+        ValidityWarning
+            Under ``'band'``, the bins where a normal-mode model found no mode,
+            taken as zero.
         """
         return self._intensity('reactive_intensity', average)
 
@@ -2247,35 +2180,23 @@ class VectorField(Result):
         return [self._parts[name].data for name in _FRAME_PARTS[self._frame]]
 
     def norm(self) -> Field:
-        """The length of the vector, ``√(Σ|cₖ|²)`` of its components, as a
-        Field of kind ``'<quantity>_magnitude'`` (``velocity_magnitude``,
-        ``intensity_magnitude``, ...) in the components' unit (m/s or W/m²),
-        on this vector's axes.
+        """The length of the vector, ``√(Σ|cₖ|²)`` of its components, as a Field of kind ``'<quantity>_magnitude'``.
 
-        It takes the vector it is given, so ``intensity(average='band')
-        .norm()`` is the length of the band's mean flow, which is not the
-        mean of the lengths: average first, then take the length. The
-        active and the reactive intensity are two vectors with a length
-        each, not the length of their sum (Fahy, *Sound Intensity*, §4.6.1,
-        Eq. 4.35, p.62-63). Of a complex velocity it is ``√2`` times the RMS
-        particle speed, not, in general, its largest speed (equal only when the
-        motion is linear): the tip of the vector traces an ellipse over a
-        cycle. On traces it is the instantaneous length.
-        The frame does not change it: a cylindrical vector and its
-        :meth:`to_sensor_axes` have one length.
+        Of the vector given: of a band-averaged intensity, the length of the mean
+        flow; of a complex velocity, √2 times the rms speed; of traces, the
+        instantaneous length. The frame does not change it.
 
         Returns
         -------
         Field
-            Real, with the vector's axes, pinned values and identity; no
-            phase reference and no removed delay.
+            Real, in the components' unit (m/s, W/m²), with the vector's axes,
+            pinned values and identity; no phase reference, no removed delay.
 
         Raises
         ------
         ConfigurationError
-            Parts in dB (``vector.level_no_magnitude``): a length is a sum
-            of squares of the linear components; the level of the length is
-            ``norm().to_dB()``.
+            ``vector.level_no_magnitude`` (parts in dB; the level of the length is
+            ``norm().to_dB()``).
         """
         who = 'VectorField.norm'
         first = self._parts[_FRAME_PARTS[self._frame][0]]
@@ -2291,37 +2212,23 @@ class VectorField(Result):
         return self._derived(data, _kind_of(self._quantity))
 
     def declination(self) -> Field:
-        """The declination of the vector in degrees: its angle from the
-        horizontal, positive down, in [−90, 90], as a Field of kind
-        ``'declination'`` and unit ``'deg'``, whatever the vector's
-        quantity (ρc·v has the declination of its velocity: ρc is a
-        positive scalar).
+        """The angle of the vector from the horizontal, in degrees, positive down, in [-90, 90].
 
-        It is ``arctan2(vertical, |horizontal|)``: the horizontal part is
-        the radial component of a cylindrical vector, of which only the
-        modulus counts (a return flow, ``I_r < 0``, still has a declination
-        from ``|I_r|``), or the length of ``(x, y)`` of a sensor-frame one.
-        The vertical component is positive down, so a vector that points up
-        has a negative declination. The source of an active flow lies at
-        ``−declination`` (and at ``azimuth + 180°`` mod 360°; Zotter &
-        Frank, *Ambisonics*, §A.6.2, p.210). A zero vector (every component
-        exactly 0) has no direction: NaN, as for NaN in a component.
-
-        A complex vector traces an ellipse over a cycle and has no one
-        direction; take that of its intensity, which is real. The
-        declination is the same in the cylindrical and the sensor frame.
+        ``arctan2(vertical, |horizontal|)``, the horizontal the radial modulus or the
+        length of ``(x, y)``; the same in either frame and for ρc·v. An active flow's
+        source lies at ``-declination``.
 
         Returns
         -------
         Field
-            Real, in degrees, with the vector's axes and identity; no phase
-            reference and no removed delay.
+            Kind ``'declination'``, unit ``'deg'``, real, on the vector's axes,
+            with its identity; NaN for a zero vector or a NaN component.
 
         Raises
         ------
         ConfigurationError
-            Parts in dB (``vector.level_no_direction``), which carry no
-            sign; complex parts (``vector.complex_direction``).
+            ``vector.level_no_direction`` (parts in dB), ``vector.complex_direction``
+            (complex parts, which trace an ellipse: take the intensity's).
         """
         who = 'VectorField.declination'
         parts = self._components_for_direction(who)
@@ -2332,38 +2239,24 @@ class VectorField(Result):
         return self._derived(angle, 'declination')
 
     def azimuth(self) -> Field:
-        """The azimuth of the vector in degrees: its horizontal direction
-        from the sensor's x axis toward its y axis, in (−180, 180], as a
-        Field of kind ``'azimuth'`` and unit ``'deg'``, whatever the
-        vector's quantity (ρc·v has the azimuth of its velocity). On north,
-        east, down axes (``orientation='north_east_down'``) it is the
-        compass bearing from north toward east, kind ``'bearing'``, in
-        [0, 360) as every bearing uacpy stores is.
+        """The horizontal direction of a sensor-frame vector, in degrees from x toward y, in (-180, 180].
 
-        It is ``arctan2(y, x)``, so a vector along −x is +180°, never
-        −180° (a bearing of 180° on north, east, down axes). The source of an active flow lies at ``azimuth + 180°`` mod
-        360°, a bearing in [0, 360) (Zotter & Frank, *Ambisonics*, §A.6.2,
-        p.210). A vector with no horizontal part (``x`` and ``y`` exactly 0)
-        has no direction: NaN, as for NaN in either. A complex vector traces
-        an ellipse and has no one direction; take that of its intensity
-        (Fahy, *Sound Intensity*, §4.6.1, p.64).
-
-        Only a sensor-frame vector has an azimuth: a cylindrical vector has
-        no horizontal direction but away from the source or toward it.
+        ``arctan2(y, x)``, so -x is +180°; on north, east, down axes the compass
+        bearing, kind ``'bearing'``, in [0, 360). An active flow's source lies at
+        ``azimuth + 180°`` mod 360°.
 
         Returns
         -------
         Field
-            Real, in degrees, with the vector's axes and identity; no phase
-            reference and no removed delay.
+            Kind ``'azimuth'`` or ``'bearing'``, unit ``'deg'``, real, on the
+            vector's axes, with its identity; NaN where ``x`` and ``y`` are 0 or NaN.
 
         Raises
         ------
         ConfigurationError
-            A cylindrical vector (``vector.not_sensor_frame``); then those
-            of :meth:`declination`: parts in dB
-            (``vector.level_no_direction``) and complex parts
-            (``vector.complex_direction``).
+            ``vector.not_sensor_frame`` (a cylindrical vector, whose only
+            horizontal direction is to or from the source), then
+            ``vector.level_no_direction`` and ``vector.complex_direction``.
         """
         who = 'VectorField.azimuth'
         if self._frame != 'sensor':
@@ -2389,65 +2282,42 @@ class VectorField(Result):
 
     def energy_density(self, *, part: str = 'total',
                        average: Optional[str] = None) -> Field:
-        """The acoustic energy density (J/m³) of this velocity beside its
-        pressure: potential ``|p|²/(4ρc²)`` plus kinetic ``ρ·Σ|vₖ|²/4`` of
-        complex amplitudes, the mean over a cycle (peak phasors; Fahy,
-        *Sound Intensity*, §4.6.2, Eq. 4.48, p.67); ``p²/(2ρc²)`` and
-        ``ρ·Σvₖ²/2`` of real traces, instantaneous (Zotter & Frank,
-        *Ambisonics*, §A.6.2, p.210; Kim, *Sound Propagation*, Eq. 5.1,
-        p.292).
+        """The acoustic energy density (J/m³) of this velocity beside its pressure, potential plus kinetic.
 
-        ``ρ`` and ``c`` are those the vector records for each cell
-        (:meth:`Field.particle_velocity` records the water's density and
-        the profile's sound speed at the cell's depth and range in the
-        water, and each seabed layer's own below the seafloor; a cell in no
-        medium, above the sea surface or in a vacuum or rigid basement,
-        holds no field: NaN). A vector selected from another carries the
-        record of the cells it holds, so no environment is passed and none
-        can differ from the one the field was computed in. The formulas
-        are a fluid's: in an elastic cell they leave out the shear energy
-        and the result there is not the total (the cell is not refused). A
-        plane wave splits its energy equally between the two parts, and the
-        length of its intensity over its energy density is ``c``:
-        ``I.norm().data / energy_density().data`` is the speed of energy
-        transport, at most ``c`` (Fahy, *Sound Intensity*, §4.6.2, p.69).
-        The level of an energy density, ``to_dB()``, is re 1 pJ/m³.
+        ``|p|²/(4ρc²) + ρ·Σ|vₖ|²/4`` of complex amplitudes, the mean over a cycle;
+        ``p²/(2ρc²) + ρ·Σvₖ²/2`` of traces; ρ and c the vector's record per cell,
+        a fluid's formulas (no shear energy in an elastic cell, not refused).
 
         Parameters
         ----------
-        part : {'total', 'potential', 'kinetic'}, keyword-only
-            The share to return: the sum (default), ``|p|²/(4ρc²)``, or
-            ``ρ·Σ|vₖ|²/4``.
-        average : {None, 'band', 'time'}, keyword-only
-            As :meth:`intensity`: ``None`` (default) per sample; ``'band'``
-            the mean over the ``frequency`` axis, every bin weighing the
-            same, a bin where a normal-mode model found no mode taken as
-            zero and named in one warning; ``'time'`` the mean over the
-            ``time`` axis of traces. The mean is of the energy per sample,
-            as the mean of an intensity is of its samples.
+        part : {'total', 'potential', 'kinetic'}, optional
+            The share to return. Default is ``'total'``.
+        average : {'band', 'time'}, optional
+            As on :meth:`intensity`: the mean of the energy over the ``frequency``
+            or the ``time`` axis. Default is None: per sample.
 
         Returns
         -------
         Field
             Kind ``'energy_density'``, ``'potential_energy_density'`` or
-            ``'kinetic_energy_density'``, unit ``'J/m³'``, real, on this
-            vector's axes less the one averaged; no phase reference and no
-            removed delay.
+            ``'kinetic_energy_density'``, unit ``'J/m³'`` (``to_dB()`` re
+            1 pJ/m³), real, on this vector's axes less the averaged one; NaN in a
+            cell in no medium. No phase reference, no removed delay.
 
         Raises
         ------
         ConfigurationError
-            An unknown ``part`` or ``average`` (``choice.unknown``); a
-            vector that is not a velocity (``vector.not_a_velocity``: ρc·v
-            holds the medium's factor already); a vector with no pressure
-            part, an
-            intensity among them (``vector.no_pressure``); a vector that
-            records no medium (``vector.no_medium``: derive it with
-            ``Field.particle_velocity(env)`` or build it with ``density=``
-            and ``sound_speed=``); parts in dB, or real values off a time
-            axis (``energy.no_phase``); complex values on a time axis
-            (``energy.complex_trace``); an ``average`` whose axis the parts
-            lack (``energy.average_mismatch``).
+            ``choice.unknown`` (``part``, ``average``), ``vector.not_a_velocity``
+            (ρc·v), ``vector.no_pressure``, ``vector.no_medium`` (derive with
+            ``Field.particle_velocity(env)`` or pass ``density=`` and
+            ``sound_speed=``), ``energy.no_phase`` (parts in dB, or real values off
+            a time axis), ``energy.complex_trace``, ``energy.average_mismatch``.
+
+        Warns
+        -----
+        ValidityWarning
+            Under ``'band'``, the bins where a normal-mode model found no mode,
+            taken as zero.
         """
         who = 'VectorField.energy_density'
         part = canonical_choice(part, ('total', 'potential', 'kinetic'),
@@ -2524,27 +2394,21 @@ class VectorField(Result):
         return 1000.0 * self._density * self._sound_speed
 
     def characteristic_impedance(self) -> Field:
-        """The characteristic impedance ``ρc`` (Pa·s/m) of the medium at
-        every cell, from the recorded density and sound speed, as a Field
-        of kind ``'characteristic_impedance'`` over the position axes
-        (``depth`` and ``range``, those the parts have as axes).
+        """The characteristic impedance ``ρc`` (Pa·s/m) of the medium at every cell: ``1000·ρ[g/cm³]·c``.
 
-        It is a property of the medium and no approximation: ``1000·ρ[g/cm³]
-        ·c``. It is the field's own ``p/v`` only for a plane progressive
-        wave along that component (Cochran, *Introduction to Sonar
-        Transducer Design*, §1.3.4, Eq. 1.3-12, p.28); for the field's own
-        ratio see :meth:`specific_impedance`.
+        A property of the medium; the field's own ``p/v`` equals it only for a
+        plane progressive wave along that component (:meth:`specific_impedance`).
 
         Returns
         -------
         Field
-            Real, in Pa·s/m, on the vector's position axes; a cell in no
-            medium is NaN. No phase reference, removed delay or band.
+            Kind ``'characteristic_impedance'``, real, over the position axes; NaN
+            a cell in no medium. No phase reference, removed delay or band.
 
         Raises
         ------
         ConfigurationError
-            A vector that records no medium (``vector.no_medium``).
+            ``vector.no_medium``.
         """
         who = 'VectorField.characteristic_impedance'
         self._require_medium(who)
@@ -2559,43 +2423,24 @@ class VectorField(Result):
             phase_reference=None, removed_delay=None, band=None)
 
     def in_pressure_units(self) -> 'VectorField':
-        """The velocity in pressure units: ``ρc·v`` of every component, in
-        Pa, with ρ and c the vector records for each cell, so it compares
-        with the hydrophone's pressure anywhere in the field (Jensen et
-        al., *Computational Ocean Acoustics*, §10.8, Eq. 10.65, p.770,
-        writes the ρc pre-weights that give the velocity the units of
-        pressure). For a plane progressive wave ``ρc·v`` along its
-        propagation equals the pressure; the check that holds on any axes
-        is ``abs(vf.pressure.data) / vf.in_pressure_units().norm().data``,
-        ``√(e_p/e_k)``, equal to 1 for one plane wave in any direction
-        (Fahy, *Sound Intensity*, §4.4, p.55: ``e_k = e_p`` in a
-        progressive plane wave). It is necessary, not sufficient: in a
-        spherical wave's near field it is below 1,
-        ``kr/√(1 + (kr)²)``.
+        """The velocity in pressure units: ``ρc·v`` (Pa) of every component, ρ and c the vector's own per cell.
 
-        Each component is a Field of kind ``'rho_c_velocity_<part>'``
-        (``rho_c_velocity_radial``, ..., ``rho_c_velocity_z``), unit
-        ``'Pa'``; the pressure part, the frame, the orientation, the
-        average and the medium are carried, so the rotations
-        (:meth:`to_sensor_axes`, :meth:`to_north_east_down`,
-        :meth:`rotate_axes`), :meth:`norm`, :meth:`declination`,
-        :meth:`azimuth`, :meth:`at` and the plots work on it, and scaling
-        before or after a rotation gives the same numbers (ρc is a
-        scalar), as do the angles, which are the velocity's (ρc is
-        positive). It works on complex spectra and real traces alike.
+        Comparable with the pressure anywhere: ``abs(vf.pressure.data) /
+        vf.in_pressure_units().norm().data`` is 1 for one plane wave in any
+        direction, below 1 in a near field. Spectra and traces alike.
 
         Returns
         -------
         VectorField
-            ``quantity='rho_c_velocity'``.
+            ``quantity='rho_c_velocity'``, components ``'rho_c_velocity_<part>'``
+            in Pa; pressure, frame, orientation, average and medium carried, so the
+            rotations, angles and plots work on it.
 
         Raises
         ------
         ConfigurationError
-            A vector that is not a velocity (``vector.not_a_velocity``: an
-            intensity, or a velocity already in pressure units); no
-            medium recorded (``vector.no_medium``); components in dB
-            (``vector.level_not_scaled``).
+            ``vector.not_a_velocity`` (an intensity, or already in pressure units),
+            ``vector.no_medium``, ``vector.level_not_scaled`` (components in dB).
         """
         who = 'VectorField.in_pressure_units'
         self._require_velocity(who, 'ρc·v')
@@ -2617,83 +2462,27 @@ class VectorField(Result):
         return self._with_parts(parts)
 
     def specific_impedance(self) -> Dict[str, Field]:
-        """The field's own ratio ``p / v_part`` of the pressure to each
-        component, cell by cell, complex, in Pa·s/m: the specific impedance
-        along the radial and the vertical direction (Fahy, *Sound
-        Intensity*, §3.7.3, p.39, defines the impedance of a single
-        direction), one Field per component,
-        ``{'radial': Field, 'vertical': Field}``. A ratio per component is
-        not a vector, so it is returned as the ratios, not as a
-        :class:`VectorField`: each is a Field of kind
-        ``specific_impedance_radial`` or ``specific_impedance_vertical``,
-        on the velocity's axes, which selects, saves and draws as any
-        Field does.
+        """The field's own ratio ``p / v`` (Pa·s/m) of the pressure to each component, cell by cell, complex.
 
-        The vector is complex spectra, or real traces over ``time``: the
-        ratio of the traces is taken of their spectra, ``numpy.fft.rfft`` of
-        the pressure and of each component along ``time``, per bin
-        ``k/(N·dt)`` of the record, the 0 Hz bin dropped, on a ``frequency``
-        axis in place of ``time`` (every other axis kept). The source
-        waveform, ``dt`` and the record's start are common to the parts and
-        cancel, so gating one arrival, ``traces.window(time=(t0, t1))
-        .specific_impedance()``, gives that arrival's own impedance per
-        frequency, and ``.window(frequency=(f0, f1))`` keeps the band the
-        pulse carries. A gate holding several arrivals gives the ratio of
-        their sum, not any one's.
-
-        The plot of a ratio is ``|p/v|`` in Pa·s/m on a log colour scale,
-        and ``plot(value='phase')`` draws ``arg(p/v)`` in rad, with no
-        check of the grid against the carrier, which cancels in the ratio.
-        The phase says how the energy moves: 0 is resistive (``p`` and ``v`` in phase, energy
-        carried), ±π/2 is reactive (a near field or standing waves). In
-        uacpy's ``exp(+iωt)`` convention an outgoing spherical wave has
-        ``arg(p/v_R) = π/2 − atan(kr)``, positive and tending to 0 in the
-        far field (Jacobsen & Juhl, *Fundamentals of General Linear
-        Acoustics*, §3.3, Eq. 3.40; Garrett, *Understanding Acoustics*,
-        §12.2.1, Eq. 12.13).
-
-        It equals :meth:`characteristic_impedance` only for a plane
-        progressive wave along that component (Cochran, *Introduction to
-        Sonar Transducer Design*, §1.3.4, Eq. 1.3-12, p.28). A spherical
-        wave gives ``ρc·jkr/(1 + jkr)`` radially (Garrett, *Understanding
-        Acoustics*, §12.2.1, Eq. 12.13, p.581). In a waveguide it is complex
-        and varies from cell to cell: for one mode ``p/v_r`` tends to
-        ``ρ·ω/k_rn`` (ρ at the receiver and ``k_rn`` the mode's horizontal
-        wavenumber), which differs from ρc: above ``c(z)`` near the channel
-        axis, below it in the mode's evanescent depths, and exactly so for a
-        duct mode (Fahy, §3.7.3, p.41); for the ocean this is derived from
-        the mode functions of Jensen et al., *Computational Ocean
-        Acoustics*, Eqs. 5.13-5.14, p.359, with Euler's equation. With
-        several modes it follows their interference along range. Where a
-        component is exactly 0 the ratio is inf or NaN, with no NumPy
-        warning.
-
-        Only a cylindrical vector is accepted, traces included. On the axes
-        of a sensor the ratio would depend on the turn of the axes: along an
-        axis at θ to a plane wave it is ``ρc/cos θ`` (not ρc; singular
-        across the wave, negative past 90°), so the ratios would describe
-        the sensor's orientation, not the field. Turn a recording's x to the
-        direction of the source first (:meth:`rotate_axes`), then take the
-        ratios of the ``rfft`` of its traces. The check that holds on any
-        axes is ``abs(vf.pressure.data) / vf.in_pressure_units().norm().data``
-        (:meth:`in_pressure_units`), 1 for one plane wave in any direction.
+        Of traces, the ratio of their ``rfft`` spectra on a ``frequency`` axis
+        without the 0 Hz bin: gating one arrival with :meth:`window` gives its own.
+        A component exactly 0 gives inf or NaN, with no NumPy warning.
 
         Returns
         -------
         dict of str to Field
-            ``{'radial': ..., 'vertical': ...}``: Fields of kind
-            ``specific_impedance_radial`` and ``specific_impedance_vertical``
-            in Pa·s/m (for traces, on the ``frequency`` axis).
+            ``{'radial': ..., 'vertical': ...}``, kinds ``specific_impedance_radial``
+            and ``specific_impedance_vertical``, on the velocity's axes; their
+            ``plot(value='phase')`` draws ``arg(p/v)`` in rad.
 
         Raises
         ------
         ConfigurationError
-            A vector that is not a velocity (``vector.not_a_velocity``); a
-            vector with no pressure part (``vector.no_pressure``); a
-            sensor-frame vector (``vector.not_cylindrical``); components
-            that are levels in dB, real with no ``time`` axis, at one
-            instant or traces on fewer than two samples or a non-uniform
-            time axis (``vector.not_a_spectrum``).
+            ``vector.not_a_velocity``, ``vector.no_pressure``,
+            ``vector.not_cylindrical`` (a sensor frame, whose ratio describes the
+            axes' turn, not the field), ``vector.not_a_spectrum`` (levels in dB,
+            real values off a time axis, one instant, under two samples, a
+            non-uniform time axis).
         """
         who = 'VectorField.specific_impedance'
         self._require_velocity(who, 'the ratio p/v')
@@ -2765,19 +2554,27 @@ class VectorField(Result):
                 for name, values in self._first.coords.items()}
 
     def to_xarray(self):
-        """This vector as an ``xarray.Dataset`` (optional extra
-        ``uacpy[xarray]``): one data variable per part, named after the
-        part, each the :meth:`Field.to_xarray` of that part (its ``kind``,
-        ``units`` and record as its attributes) on the axes they share. The
-        Dataset's attributes are the ``frame``; the :attr:`average` of an
-        averaged intensity; the :attr:`orientation` of a rotated vector, as
-        ``orientation`` for ``'north_east_down'`` and a bearing, and as
-        ``attitude_reference``, ``attitude_yaw_pitch_roll_deg`` and
-        ``attitude_convention`` for a tilt; ``axes``, in words, for a sensor
-        frame that is not north, east, down; and the identity the parts
-        share (each left out when it does not apply). A recorded medium is
-        written as the ``density`` and ``sound_speed`` coordinates over the
-        position axes. :meth:`from_xarray` reads it back."""
+        """Write the vector as an ``xarray.Dataset``; needs the ``uacpy[xarray]`` extra.
+
+        One data variable per part, named after it, each its
+        :meth:`~uacpy.Field.to_xarray`; a recorded medium as ``density`` and
+        ``sound_speed`` coordinates over the position axes. :meth:`from_xarray`
+        reads it back.
+
+        Returns
+        -------
+        xarray.Dataset
+            ``attrs``: ``frame``; an averaged intensity's ``average``;
+            ``orientation`` (``'north_east_down'`` or a bearing) or, for a tilt,
+            ``attitude_reference``, ``attitude_yaw_pitch_roll_deg`` and
+            ``attitude_convention``; ``axes`` in words for a sensor frame not on
+            north, east, down; the identity the parts share.
+
+        Raises
+        ------
+        ConfigurationError
+            xarray not installed.
+        """
         xarray = require_extra('xarray', 'VectorField.to_xarray')
         averaged = ({} if self._average is None
                     else {'average': self._average})
@@ -2834,25 +2631,28 @@ class VectorField(Result):
 
     @classmethod
     def from_xarray(cls, obj) -> 'VectorField':
-        """The vector :meth:`to_xarray` wrote, or ``xarray.open_dataset``
-        reads back from the root of the file :meth:`to_netcdf` wrote (its
-        complex values joined back): each data variable a part, read by
-        :meth:`Field.from_xarray`.
+        """Build the vector from an ``xarray.Dataset``, as :meth:`to_xarray` writes it.
+
+        Or as ``xarray.open_dataset`` reads the root of a ``to_netcdf`` file, its
+        complex values joined back; each data variable a part, read by
+        :meth:`~uacpy.Field.from_xarray`.
 
         Parameters
         ----------
         obj : xarray.Dataset
             A Dataset as :meth:`to_xarray` writes it.
 
+        Returns
+        -------
+        VectorField
+            The vector as it was written.
+
         Raises
         ------
         ConfigurationError
-            An object that is not a Dataset with a ``frame`` attribute
-            (code ``vector.not_a_vector``); an ``average`` attribute the
-            constructor refuses (``choice.unknown``,
-            ``intensity.average_mismatch``); an ``orientation`` attribute it
-            refuses (``vector.orientation_not_sensor``,
-            ``vector.orientation_malformed``).
+            ``vector.not_a_vector`` (not a Dataset with a ``frame`` attribute), and
+            the constructor's refusals of the attributes: ``choice.unknown``, ``intensity.average_mismatch``,
+            ``vector.orientation_not_sensor`` and ``vector.orientation_malformed``.
         """
         who = 'VectorField.from_xarray'
         if not hasattr(obj, 'data_vars') or 'frame' not in obj.attrs:
@@ -2938,21 +2738,20 @@ class VectorField(Result):
         return out
 
     def to_dict(self) -> Dict[str, Any]:
-        """This vector as plain data: ``frame``, ``average`` (the
-        :attr:`average`, ``None`` for values per sample), ``orientation``
-        (the :attr:`orientation`, left out when ``None``), ``parts`` (each
-        part its own :meth:`Field.to_dict` under ``'__class__'``, its public
-        class path) and the identity block every result writes.
-        ``np.savez(path, **vf.to_dict())`` stores it and :meth:`from_dict` of
-        ``dict(np.load(path, allow_pickle=True))`` reads it back; that load
-        unpickles, so use it only on files you wrote (:meth:`Result.save` /
-        :func:`uacpy.load` read and write without a pickle).
+        """Write the vector to plain data, for caching and a round trip.
+
+        ``frame``, ``average``, ``orientation`` (a rotated vector's only),
+        ``density`` and ``sound_speed`` when recorded, ``parts`` (each its
+        :meth:`~uacpy.Field.to_dict` with its public class path under
+        ``'__class__'``) and the identity.
 
         Returns
         -------
         dict
-            ``'frame'``, ``'average'``, ``'orientation'`` (a rotated vector's
-            only), ``'parts'`` and the identity keys.
+            ``np.savez(path, **d)`` stores it and :meth:`from_dict` of
+            ``dict(np.load(path, allow_pickle=True))`` reads it back, which
+            unpickles: load only files you wrote; ``save`` and :func:`~uacpy.load`
+            need no pickle.
         """
         return {
             'frame': self._frame,
@@ -2969,30 +2768,26 @@ class VectorField(Result):
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> 'VectorField':
-        """The vector :meth:`to_dict` wrote, each part rebuilt by its own
-        class's ``from_dict``, its :attr:`average`, and the vector's own
-        ``metadata`` as saved.
+        """Rebuild the vector from :meth:`to_dict` output, each part by its own class.
 
         Parameters
         ----------
         d : mapping
-            What :meth:`to_dict` returned, or the mapping ``np.load(path,
-            allow_pickle=True)`` returns for a file it was saved to (load
-            such a file only if you wrote it: that load unpickles).
+            :meth:`to_dict` output, or ``np.load(path, allow_pickle=True)`` of the
+            file it was saved to, which unpickles: load only files you wrote.
 
         Returns
         -------
         VectorField
+            With its :attr:`average` and its own ``metadata`` as saved.
 
         Raises
         ------
         ConfigurationError
-            A mapping without what :meth:`to_dict` writes, a part class
-            path that names no :class:`Field` of uacpy, or an ``average``
-            or ``orientation`` the constructor refuses
-            (``choice.unknown``, ``intensity.average_mismatch``,
-            ``vector.orientation_not_sensor``,
-            ``vector.orientation_malformed``).
+            A mapping without what :meth:`to_dict` writes, a part class path naming
+            no uacpy :class:`~uacpy.Field`, and the constructor's refusals:
+            ``choice.unknown``, ``intensity.average_mismatch``,
+            ``vector.orientation_not_sensor`` and ``vector.orientation_malformed``.
         """
         d = cls._unwrap_saved(dict(d), required=('frame', 'average',
                                                  'parts'))

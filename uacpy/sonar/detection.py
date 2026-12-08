@@ -52,64 +52,115 @@ from uacpy.core.exceptions import (
 
 
 def deflection_coefficient(pd: float, pf: float) -> float:
-    """Gaussian deflection ``d' = Phi^-1(P_D) - Phi^-1(P_F)``.
+    """Return the Gaussian deflection ``d' = Φ⁻¹(P_D) - Φ⁻¹(P_F)`` of an operating point.
 
-    The separation (in noise standard deviations) between the signal-present
-    and signal-absent decision statistics needed to achieve ``(P_D, P_F)``.
+    The separation, in noise standard deviations, of the signal-absent and
+    signal-present decision statistics that achieves ``(pd, pf)``.
 
     Parameters
     ----------
     pd : float
-        Probability of detection.
+        Probability of detection, in (0, 1) and above ``pf``.
     pf : float
-        Probability of false alarm.
+        Probability of false alarm, in (0, 1).
+
+    Returns
+    -------
+    float
+        The deflection ``d'``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``probability.out_of_range`` (NaN included), ``operating_point.below_chance`` (``pd`` not above ``pf``), ``value.not_a_number`` (a bool, complex value or text).
+
+    See Also
+    --------
+    probability_of_detection : Its inverse, ``P_D`` from ``d'``.
+    detection_index : Its square, Urick's detection index.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import deflection_coefficient
+    >>> round(deflection_coefficient(0.5, 1e-4), 3)
+    3.719
     """
     pd, pf = require_operating_point(pd, pf, "deflection_coefficient")
     return float(norm.ppf(pd) - norm.ppf(pf))
 
 
 def detection_index(pd: float, pf: float) -> float:
-    """Urick detection index ``d = (d')^2`` for ``(P_D, P_F)``.
+    """Return Urick's detection index ``d = (d')²`` of an operating point.
 
-    The square of the deflection: :func:`probability_of_detection` takes
-    ``d'``, so its inverse is :func:`deflection_coefficient`, and a ``d``
-    from here goes back as ``probability_of_detection(np.sqrt(d), pf)``.
+    The square of :func:`deflection_coefficient`: a ``d`` goes back to ``P_D``
+    as ``probability_of_detection(np.sqrt(d), pf)``.
 
     Parameters
     ----------
     pd : float
-        Probability of detection.
+        Probability of detection, in (0, 1) and above ``pf``.
     pf : float
-        Probability of false alarm.
+        Probability of false alarm, in (0, 1).
+
+    Returns
+    -------
+    float
+        The detection index ``d``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``probability.out_of_range`` (NaN included), ``operating_point.below_chance`` (``pd`` not above ``pf``), ``value.not_a_number`` (a bool, complex value or text).
+
+    See Also
+    --------
+    deflection_coefficient : The deflection it squares.
+    detection_threshold_energy : The threshold of an energy detector from it.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import detection_index
+    >>> round(detection_index(0.5, 1e-4), 2)
+    13.83
     """
     return deflection_coefficient(pd, pf) ** 2
 
 
 def probability_of_detection(deflection, pf):
-    """``P_D = Q(Q^-1(P_F) - d')`` for a given deflection and false-alarm rate.
+    """Return ``P_D = Q(Q⁻¹(P_F) - d')`` of a Gaussian detector.
 
-    Gaussian (Neyman-Pearson) detector model: signal-absent and
-    signal-present decision statistics are unit-variance Gaussians separated
-    by the deflection ``d'``, and the decision threshold is set by the
-    false-alarm constraint ``P_F``. ``pf`` may be a scalar or array;
-    ``deflection`` broadcasts against it.
-
-    This is **not** the scalar form of
-    :func:`uacpy.sonar.sonar_equation.transition_probability_field` —
-    that function evaluates a different model, Urick's transition curve
-    ``P_D = Phi(SE / sigma_dB)`` (log-normal signal-excess fluctuation,
-    ``P_D = 0.5`` pinned at ``SE = 0``, no ``P_F`` argument).
-
-    The inverse of :func:`deflection_coefficient`. A detection index
-    ``d = (d')^2`` from :func:`detection_index` is not a deflection: pass
-    ``np.sqrt(d)``.
+    Unit-variance Gaussian statistics separated by the deflection ``d'``, the
+    threshold set by ``pf``: the inverse of :func:`deflection_coefficient`.
 
     Parameters
     ----------
     deflection : float or array_like
-        Deflection ``d'`` (not the detection index ``d``).
+        Deflection ``d'``, finite; a detection index ``d`` goes in as
+        ``np.sqrt(d)``.
     pf : float or array_like
-        Probability of false alarm.
+        Probability of false alarm, each in (0, 1); broadcasts against
+        ``deflection``.
+
+    Returns
+    -------
+    float or ndarray
+        Probability of detection, the broadcast shape.
+
+    Raises
+    ------
+    ConfigurationError
+        ``probability.out_of_range`` (NaN included), ``value.not_a_number`` (a bool, complex value or text) (``pf``); without a code, a deflection not finite.
+
+    See Also
+    --------
+    roc_curve : ``P_D`` over a range of ``P_F``.
+    uacpy.sonar.transition_probability : Urick's transition curve, another model.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import probability_of_detection
+    >>> round(float(probability_of_detection(3.719, 1e-4)), 3)
+    0.5
     """
     # A NaN false-alarm rate is refused with the out-of-range ones: it would
     # otherwise give a silent NaN P_D.
@@ -130,14 +181,32 @@ def probability_of_detection(deflection, pf):
 
 
 class RocCurve(PlottedResult, namedtuple("RocCurve", "pfa pd")):
-    """A receiver operating characteristic: the detection probability
-    ``pd`` at each false-alarm probability ``pfa``, what :func:`roc_curve`
-    returns.
+    """Receiver operating characteristic: detection probability ``pd`` at each ``pfa``.
 
-    The tuple is the curve, so ``pfa, pd = roc_curve(2.0)`` unpacks it; the
-    ``deflection`` ``d'`` it was computed for rides on an attribute.
-    :meth:`plot` draws it with :func:`~uacpy.plot.plot_roc` (``P_D`` against
-    a log ``P_F`` axis); several curves share one axes through ``ax=``.
+    What :func:`roc_curve` returns. A named tuple, so ``pfa, pd = curve``
+    unpacks it; ``plot()`` draws ``pd`` against a log ``pfa`` axis.
+
+    Parameters
+    ----------
+    pfa : array_like
+        False-alarm probabilities.
+    pd : array_like
+        Detection probability at each ``pfa``.
+    deflection : float, optional
+        The deflection ``d'`` the curve was computed for, kept as
+        ``.deflection``. Default is None: not stated.
+
+    See Also
+    --------
+    roc_curve : Builds one for a Gaussian detector.
+    uacpy.plot.plot_roc : The plotter ``plot()`` calls; ``ax=`` shares an axes.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import RocCurve
+    >>> curve = RocCurve([1e-3, 1e-2], [0.5, 0.8], deflection=2.0)
+    >>> curve.pd.tolist(), curve.deflection
+    ([0.5, 0.8], 2.0)
     """
 
     _attrs = ("deflection",)
@@ -154,25 +223,38 @@ class RocCurve(PlottedResult, namedtuple("RocCurve", "pfa pd")):
 
 
 def roc_curve(deflection: float, n_points: int = 200) -> RocCurve:
-    """ROC ``(P_F, P_D)`` for a Gaussian detector of the given deflection.
+    """Return the ROC ``(P_F, P_D)`` of a Gaussian detector of the given deflection.
 
-    Samples ``P_F`` logarithmically over ``[1e-6, ~1]``, a display grid
-    (uacpy guidance): "much smaller values of Pf are of interest relative to
-    Pd so the abscissa is usually plotted logarithmically" (Abraham,
-    *Underwater Acoustic Signal Processing*, §6.2.2.1).
+    ``P_F`` is sampled logarithmically over ``[1e-6, ~1]``, a display grid.
 
     Parameters
     ----------
     deflection : float
-        Deflection ``d'``.
+        Deflection ``d'``, at least 0 and finite.
     n_points : int, optional
-        Points on the curve. Default 200 (uacpy guidance).
+        Points on the curve. Default is 200.
 
     Returns
     -------
     RocCurve
-        ``(pfa, pd)``, the deflection as ``.deflection``; ``.plot()`` draws
-        it.
+        ``(pfa, pd)``, the deflection as ``.deflection``.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a deflection negative or not finite.
+
+    See Also
+    --------
+    RocCurve : The curve returned, which plots itself.
+    probability_of_detection : ``P_D`` at each ``P_F``.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import roc_curve
+    >>> pfa, pd = roc_curve(2.0, n_points=5)
+    >>> pfa.shape
+    (5,)
     """
     # Negated admissible condition so a NaN deflection is refused instead of
     # returning an all-NaN curve. ``isfinite`` is the other half of the
@@ -191,36 +273,45 @@ def roc_curve(deflection: float, n_points: int = 200) -> RocCurve:
 
 
 def albersheim_snr(pd: float, pf: float, n_pulses: int = 1) -> float:
-    """Required per-sample SNR (dB) via Albersheim's equation.
+    """Return the per-sample SNR (dB) a detector needs, by Albersheim's equation.
 
-    Non-coherent integration of ``n_pulses`` samples through a linear/square-law
-    envelope detector (single sample for ``n_pulses=1``).
-
-    ``A = ln(0.62/P_F)``, ``B = ln(P_D/(1-P_D))`` and
-    ``SNR_dB = -5·log10(N) + (6.2 + 4.54/sqrt(N+0.44))·log10(A + 0.12·A·B + 1.7·B)``
-    (Richards 2014, eq. 1). Two accuracy
-    envelopes are published: Richards gives ~0.2 dB over
-    ``0.1 <= P_D <= 0.9``, ``1e-7 <= P_F <= 1e-3`` and ``1 <= N <= 8096``,
-    the box outside which a ``ValidityWarning`` is issued and the value is
-    an extrapolation of the fit; Abraham (*Underwater Acoustic Signal
-    Processing*, §2.3.5.2), after Tufts & Cann (1983), gives 0.2 dB "for at
-    least" ``0.3 <= P_D <= 0.95``, ``1e-8 <= P_F <= 1e-4`` and
-    ``1 <= N <= 16``.
+    The fit for ``n_pulses`` samples integrated non-coherently through an
+    envelope detector; a warning marks a point outside its accuracy envelope.
 
     Parameters
     ----------
     pd : float
-        Probability of detection.
+        Probability of detection, in (0, 1) and above ``pf``.
     pf : float
-        Probability of false alarm.
+        Probability of false alarm, in (0, 1).
     n_pulses : int, optional
-        Samples integrated non-coherently. Default 1.
+        Samples integrated non-coherently, at least 1. Default is 1.
 
-    Notes
+    Returns
+    -------
+    float
+        Required SNR per sample, dB.
+
+    Raises
+    ------
+    ConfigurationError
+        ``probability.out_of_range`` (NaN included), ``operating_point.below_chance`` (``pd`` not above ``pf``), ``value.not_a_number`` (a bool, complex value or text), ``count.not_whole`` (``n_pulses``).
+
+    Warns
     -----
-    Its exact square-law counterpart is
-    ``square_law_snr(pd, pf, fluctuation='deterministic', n_pulses=n_pulses)``;
-    the two are 0.002 dB apart at ``(pd, pf) = (0.5, 1e-4)``.
+    ValidityWarning
+        ``(pd, pf, n_pulses)`` outside ``0.1 <= pd <= 0.9``,
+        ``1e-7 <= pf <= 1e-3``, ``1 <= n_pulses <= 8096``.
+
+    See Also
+    --------
+    square_law_snr : The exact value for a square-law detector.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import albersheim_snr
+    >>> round(albersheim_snr(0.5, 1e-4), 2)
+    9.4
     """
     pd, pf = require_operating_point(pd, pf, "albersheim_snr")
     # A count is used as given: 2.7 is refused, not truncated to 2.
@@ -297,32 +388,39 @@ def _check_n_looks(n_looks, who: str) -> float:
 
 
 def per_look_false_alarm(pf_scan: float, n_looks: float) -> float:
-    """Per-look ``P_F`` that holds a whole scan's false-alarm rate at ``pf_scan``.
+    """Return the per-look ``P_F`` that holds a scan's false-alarm probability at ``pf_scan``.
 
-    A detector that forms many looks and reports the largest false-alarms if
-    *any* look does, so its rate is the scan's, not one look's. Abraham puts
-    it directly: "searching over N independent sonar resolution cells for a
-    signal results in an N-fold increase in the single-resolution-cell
-    probability of false alarm ... the single-resolution-cell probability of
-    false alarm must be set N times smaller than that desired"
-    (*Underwater Acoustic Signal Processing*, 8.2.11). Inverting
-    :func:`scan_false_alarm`::
-
-        pf_look = 1 - (1 - pf_scan) ** (1 / n_looks)
-
-    ``n_looks`` counts **independent** looks. For a line array scanning a
-    sector, one beam is ``lambda/L`` wide in ``sin(theta)``, so the sector
-    holds ``sin-span / (lambda/L)`` resolution cells however finely the
-    steering grid is sampled. Overlapping (shaded) beams are correlated, so
-    using the orthogonal-beam count is the conservative choice: it sets a
-    stricter threshold than the true dependence requires.
+    ``1 - (1 - pf_scan)**(1/n_looks)``, the inverse of :func:`scan_false_alarm`:
+    the one to set a threshold from a required scan-level rate.
 
     Parameters
     ----------
     pf_scan : float
-        The scan-level false-alarm probability.
+        False-alarm probability of the whole scan, in (0, 1).
     n_looks : float
-        Independent looks in the scan.
+        Independent looks in the scan (resolution cells of any kind), finite
+        and at least 1.
+
+    Returns
+    -------
+    float
+        False-alarm probability of one look.
+
+    Raises
+    ------
+    ConfigurationError
+        ``probability.out_of_range`` (NaN included), ``value.not_a_number`` (a bool, complex value or text); without a code, ``n_looks`` below 1 or not finite.
+
+    See Also
+    --------
+    scan_false_alarm : The scan's rate from one look's.
+    uacpy.acoustic_signal.independent_beams : The spatial factor of ``n_looks``.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import per_look_false_alarm
+    >>> round(per_look_false_alarm(1e-3, 100), 8)
+    1e-05
     """
     pf = require_probability_scalar(pf_scan, "per_look_false_alarm",
                                     "pf_scan")
@@ -334,31 +432,38 @@ def per_look_false_alarm(pf_scan: float, n_looks: float) -> float:
 
 
 def scan_false_alarm(pf_look: float, n_looks: float) -> float:
-    """False-alarm rate of a max-over-looks detector, ``1 - (1 - pf)**n``.
+    """Return the false-alarm probability of a max-over-looks scan, ``1 - (1 - pf_look)**n_looks``.
 
-    The rate a scan actually achieves when each of ``n_looks`` independent
-    looks is thresholded at ``pf_look``. This is Abraham's Equation (8.111),
-    the probability of one or more false alarms in N statistically
-    independent resolution cells,
-    ``Pr{at least one FA} = 1 - [1 - P_f]^N ~ N*P_f`` (*Underwater Acoustic
-    Signal Processing*, 8.2.11, "False-Alarm Rate"). Inverse of
-    :func:`per_look_false_alarm`,
-    which is the one to use when setting a threshold from a required
-    scan-level rate.
-
-    "Looks" are resolution cells of any kind, not only beams: Ainslie counts
-    "100 beams and 1000 frequencies ... 10^5 detection opportunities (and
-    therefore also 10^5 false alarm opportunities) every second"
-    (*Principles of Sonar Performance Modelling*, 7).
-    :func:`independent_beams <uacpy.acoustic_signal.independent_beams>`
-    counts only the spatial factor.
+    The rate a scan achieves when each of ``n_looks`` independent looks is
+    thresholded at ``pf_look``; the inverse of :func:`per_look_false_alarm`.
 
     Parameters
     ----------
     pf_look : float
-        The per-look false-alarm probability.
+        False-alarm probability of one look, in (0, 1).
     n_looks : float
-        Independent looks in the scan.
+        Independent looks in the scan (resolution cells of any kind), finite
+        and at least 1.
+
+    Returns
+    -------
+    float
+        False-alarm probability of the scan.
+
+    Raises
+    ------
+    ConfigurationError
+        ``probability.out_of_range`` (NaN included), ``value.not_a_number`` (a bool, complex value or text); without a code, ``n_looks`` below 1 or not finite.
+
+    See Also
+    --------
+    per_look_false_alarm : The per-look rate for a scan's.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import scan_false_alarm
+    >>> round(scan_false_alarm(1e-5, 100), 6)
+    0.001
     """
     pf = require_probability_scalar(pf_look, "scan_false_alarm", "pf_look")
     n = _check_n_looks(n_looks, "scan_false_alarm")
@@ -369,66 +474,54 @@ def detection_threshold_energy(
     pd: float, pf: float, bandwidth: float, integration_time: float,
     *, exact: bool = True,
 ) -> float:
-    """Detection threshold (dB) for an incoherent energy detector.
+    """Return the detection threshold (dB) of an incoherent energy detector.
 
-    By default the exact threshold of the noise-normalised energy detector,
-    ``DT = 10*log10(S)`` with ``S = Ginv(1-Pf; M)/Ginv(1-Pd; M) - 1``, where
-    ``M = w*t`` is the processing time-bandwidth product and ``Ginv`` the
-    Gamma(M) quantile (Abraham, *Underwater Acoustic Signal Processing*,
-    eq. 2.81). ``exact=False`` returns Abraham's large-``M`` form, eq. (2.77),
-    ``DT = 5*log10(d / M)`` with ``d`` the detection index (§9.2.3.1 /
-    §9.2.11): the textbook line, straight at −5 dB per decade of ``M``, which
-    the exact threshold approaches from above as ``M`` grows. Either way more
-    incoherent integration relaxes the required SNR. The exact threshold
-    equals ``square_law_snr(pd, pf, fluctuation='gaussian', n_pulses=M)``
-    when ``M = w*t`` is whole.
-
-    **Which reference to pair it with.** This ``DT`` is the required ratio
-    ``S0/N0`` of signal to noise *power spectral density*. A ratio of two PSDs
-    over the same band equals the ratio of the two band powers, so ``DT`` here
-    is a **unitless power ratio** (Abraham §2.3.5.5 / the ``DT`` vs ``DT_Hz``
-    distinction): it is correct whenever the source and noise levels in the
-    sonar equation share a reference — both spectral levels
-    (dB re 1 µPa²/Hz), or both band-integrated levels (dB re 1 µPa²). What it
-    must *not* be paired with is a mixed pair, e.g. a band-integrated source
-    level against a spectral-level noise.
-
-    That mixed case is Urick's form, ``DT = 5*log10(d*w/t)`` — signal band
-    power referenced to noise in a 1-Hz band (Abraham's ``DT_Hz``, units
-    dB re Hz). The two differ by ``10*log10(w)``, which is 20 dB at a 100 Hz
-    bandwidth, so the choice matters.
-
-    **The large-M form's validity envelope** (``exact=False``). Eq. (2.77) is
-    the central-limit Gaussian approximation, eq. (2.76), without its
-    ``1/sqrt(M)`` term; the exact threshold is eq. (2.81). It is optimistic (asks for less SNR than the exact
-    noise-normalised energy detector needs) at every operating point, and
-    accurate to ~1 dB only for ``M`` of order 100 and above — from
-    ``M`` ≈ 20–50 at ``Pd = 0.5``, the least demanding case. At ``Pf = 1e-6``
-    and ``M = 1`` (a single-look short pulse) it is optimistic by 6.0 dB at
-    ``Pd = 0.5``, 13.3 dB at ``Pd = 0.9`` and 22.9 dB at ``Pd = 0.99``; at
-    ``M = 10`` by 2.0, 3.5 and 4.9 dB. With ``exact=False`` the exact
-    threshold is still evaluated at the requested ``(Pd, Pf, M)``, and a
-    ``ValidityWarning`` names the error when, rounded to the 0.01 dB it is
-    printed with, it exceeds 1 dB.
-
-    Both forms are the same Gaussian-fluctuating-signal model and the same
-    unitless power ratio. Where the Gamma quantiles do not resolve a
-    threshold the exact form returns NaN with a warning rather than falling
-    back to the approximation.
+    A unitless power ratio, valid when the budget's source and noise levels
+    share one band reference; ``M = bandwidth * integration_time``.
 
     Parameters
     ----------
     pd : float
-        Probability of detection.
+        Probability of detection, in (0, 1) and above ``pf``.
     pf : float
-        Probability of false alarm.
+        Probability of false alarm, in (0, 1).
     bandwidth : float
-        Processing bandwidth ``w`` (Hz).
+        Processing bandwidth ``w``, Hz, above 0 and finite.
     integration_time : float
-        Integration time ``t`` (s).
+        Integration time ``t``, s, above 0 and finite.
     exact : bool, optional
-        ``True`` (default): the exact threshold. ``False``: eq. (2.77),
-        warning outside its 1 dB envelope.
+        ``True``: the exact threshold of the noise-normalised energy detector.
+        ``False``: Abraham's large-``M`` form ``5 log10(d/M)``. Default is
+        True.
+
+    Returns
+    -------
+    float
+        ``DT``, dB; NaN where the exact threshold does not resolve.
+
+    Raises
+    ------
+    ConfigurationError
+        ``probability.out_of_range`` (NaN included), ``operating_point.below_chance`` (``pd`` not above ``pf``), ``value.not_a_number`` (a bool, complex value or text); without a code, a ``bandwidth`` or ``integration_time``
+        not above 0 or not finite.
+
+    Warns
+    -----
+    NumericsWarning
+        The exact threshold does not resolve at ``(pd, pf, M)``: NaN.
+    ValidityWarning
+        ``exact=False`` more than 1 dB from the exact threshold.
+
+    See Also
+    --------
+    square_law_snr : The same threshold for a whole ``M``, other signal models.
+    uacpy.sonar.noise_background : The band rule the threshold pairs with.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import detection_threshold_energy
+    >>> round(detection_threshold_energy(0.5, 1e-4, 100.0, 1.0), 2)
+    -3.77
     """
     # Negated admissible condition so NaN is refused: a NaN bandwidth or
     # integration time would otherwise give a silent NaN threshold.
@@ -663,77 +756,65 @@ def square_law_detection_probability(
     snr_dB, pf, *, fluctuation, n_pulses=1, rice_ratio_dB=None,
     scintillation_index=None,
 ) -> np.ndarray:
-    """Detection probability of a square-law detector summing ``n_pulses``
-    samples incoherently, for a signal of one of four fluctuation models.
+    """Return the detection probability of a square-law detector summing ``n_pulses`` samples.
 
-    Notation (Abraham, *Underwater Acoustic Signal Processing*, §2.3.5 and
-    §7.5): ``snr_dB`` is ``10*log10(S)`` with ``S`` the SNR per sample at the
-    squared-envelope detector, the quantity :func:`albersheim_snr` and
-    :func:`detection_threshold_energy` return; ``M = n_pulses`` samples are
-    summed incoherently (not ``n_looks``, the scan count of
-    :func:`per_look_false_alarm`); the noise power is 1, so the noise-only
-    threshold is ``h = Ginv(1 - pf; M)`` (Abraham p.463).
-
-    ``fluctuation`` has no default: it is a physical claim about the signal.
-
-    - ``'deterministic'``: a steady signal, ``P_D = ncx2.sf(2h, 2M, 2MS)``
-      (Abraham Eqs. 7.206-7.210, p.462-463); for ``M = 1`` the Marcum
-      ``Q1(sqrt(2S), sqrt(2h))`` (Ainslie, *Principles of Sonar Performance
-      Modelling*, Eq. 7.92, p.360).
-    - ``'gaussian'``: a Rayleigh-fluctuating envelope (Gaussian signal),
-      ``P_D = Gbar(h/(1 + S); M)`` (Abraham Eqs. 7.215-7.216, §7.5.2.2,
-      p.464; Ainslie Eq. 7.127, p.370). For ``M = 1`` it is
-      ``pf**(1/(1 + S))``. The ``M`` samples fluctuate independently from
-      pulse to pulse (the Swerling 2 multi-pulse model, Abraham p.465; Ainslie
-      §7.2.2.2, p.370); slowly fluctuating (correlated) pulses differ by
-      several dB at ``M > 1`` and are not modelled.
-    - ``'rician'``: a steady plus a Gaussian part, with ``rice_ratio_dB`` the
-      steady-to-fluctuating power ratio (Abraham Eq. 7.221, p.466; §7.5.3.2,
-      p.467). Its limits are the deterministic (large ratio) and Gaussian
-      (small ratio) models. The fluctuating part is independent from pulse
-      to pulse (Abraham p.467); correlated pulses are not modelled.
-    - ``'gamma'``: a gamma-distributed signal intensity of scintillation
-      index ``scintillation_index`` (Abraham Eq. 7.231, p.469), one pulse only
-      (Abraham prints no ``M > 1`` formula, p.470). The sum for
-      ``P_D`` is evaluated reordered, an exact identity with a term count
-      that depends on ``-ln(pf)`` only; the truncation error is below 1e-30
-      relative. ``scintillation_index = 1`` is the Gaussian model and a small
-      one tends to the deterministic.
-
-    ``P_D`` is 1.0 wherever ``sqrt(nc) - sqrt(x) > 8.5`` for the non-central
-    chi-squared of the deterministic and ``'rician'`` models (the miss
-    probability is below 2**-53 there, and SciPy's survival function returns
-    NaN far beyond it) or ``10**(snr_dB/10)`` overflows (``snr_dB`` past
-    about 3082).
+    ``snr_dB`` is the SNR per sample at the squared-envelope detector, unit
+    noise power; the signal fluctuates by one of four models.
 
     Parameters
     ----------
     snr_dB : float or array_like
-        SNR per sample, dB. Broadcasts against ``pf``.
+        SNR per sample, dB, finite; broadcasts against ``pf``.
     pf : float or array_like
-        Probability of false alarm, each in (0, 1). Broadcasts against
-        ``snr_dB``.
+        Probability of false alarm, each in (0, 1).
     fluctuation : {'deterministic', 'gaussian', 'rician', 'gamma'}
-        Signal model, matched in any case.
+        Signal model, matched in any case; no default, it is a claim about the
+        signal.
     n_pulses : int, optional
         Samples ``M`` summed incoherently, at least 1; 1 for ``'gamma'``.
+        Default is 1.
     rice_ratio_dB : float, optional
-        Steady-to-fluctuating power ratio, dB; required for ``'rician'``,
-        any sign. Given with another model it is unused and warns.
+        Steady-to-fluctuating power ratio, dB, any sign; required by
+        ``'rician'``, unused by the others. Default is None.
     scintillation_index : float, optional
-        Variance of the signal intensity over its squared mean; required for
-        ``'gamma'``. Given with another model it is unused and warns.
+        Variance of the signal intensity over its squared mean, above 0;
+        required by ``'gamma'``, unused by the others. Default is None.
 
     Returns
     -------
     numpy.ndarray
-        Detection probability, float64, of the broadcast shape (a NumPy
-        scalar when both inputs are scalars).
+        Detection probability, float64, the broadcast shape (a NumPy scalar
+        for two scalars).
+
+    Raises
+    ------
+    ConfigurationError
+        ``choice.unknown`` (``fluctuation``),
+        ``count.not_whole`` (``n_pulses``), ``fluctuation.parameter_missing``,
+        ``fluctuation.single_pulse_only`` (``'gamma'`` with ``n_pulses > 1``),
+        ``value.not_finite`` (``rice_ratio_dB``), ``value.not_positive``
+        (``scintillation_index``), ``probability.out_of_range`` (``pf``),
+        ``value.not_finite`` and ``value.not_a_number`` (a bool, complex value or text) (``snr_dB``).
+
+    Warns
+    -----
+    FallbackWarning
+        ``rice_ratio_dB`` or ``scintillation_index`` given to a model that does
+        not read it.
+
+    See Also
+    --------
+    square_law_snr : Its inverse in ``snr_dB``.
+    RocCurve : Holds ``P_D`` against ``P_F`` for a plot.
 
     Examples
     --------
-    A receiver operating characteristic is
-    ``RocCurve(pf, square_law_detection_probability(snr_dB, pf, ...)).plot()``.
+    >>> import numpy as np
+    >>> from uacpy.sonar import square_law_detection_probability
+    >>> pd = square_law_detection_probability([5.0, 10.0, 15.0], 1e-4,
+    ...                                       fluctuation='deterministic')
+    >>> np.round(pd, 3).tolist()
+    [0.052, 0.616, 1.0]
     """
     who = 'square_law_detection_probability'
     model = _signal_model(fluctuation, n_pulses, rice_ratio_dB,
@@ -771,21 +852,10 @@ def square_law_snr(
     pd, pf, *, fluctuation, n_pulses=1, rice_ratio_dB=None,
     scintillation_index=None,
 ) -> float:
-    """SNR per sample (dB) a square-law detector needs for ``pd`` at ``pf``:
-    the inverse of :func:`square_law_detection_probability` in ``snr_dB``.
+    """Return the SNR per sample (dB) a square-law detector needs for ``pd`` at ``pf``.
 
-    The notation, the ``fluctuation`` models and their citations are those of
-    :func:`square_law_detection_probability`. ``'gaussian'`` is the closed
-    form of Abraham Eq. 2.81, p.111 (the same value as
-    :func:`detection_threshold_energy` with ``bandwidth = n_pulses`` and
-    ``integration_time = 1``). The other models are solved by root finding
-    in dB over [-150, 200] dB; where no SNR in that window reaches ``pd``
-    (gamma with scintillation index 10 at ``pd = 0.999`` needs about
-    300 dB) a ``NumericsWarning`` is issued and NaN returned.
-
-    For ``'deterministic'``, Hmam's equation (Abraham Eqs. 2.87-2.90, p.113)
-    is an approximation to this value; Albersheim's equation
-    (:func:`albersheim_snr`) is a fit for the envelope detector.
+    The inverse of :func:`square_law_detection_probability`: closed form for
+    ``'gaussian'``, root finding over -150 to 200 dB for the others.
 
     Parameters
     ----------
@@ -794,18 +864,50 @@ def square_law_snr(
     pf : float
         Probability of false alarm, in (0, 1).
     fluctuation : {'deterministic', 'gaussian', 'rician', 'gamma'}
-        Signal model, matched in any case.
+        Signal model, matched in any case; no default, it is a claim about the
+        signal.
     n_pulses : int, optional
         Samples ``M`` summed incoherently, at least 1; 1 for ``'gamma'``.
+        Default is 1.
     rice_ratio_dB : float, optional
-        Steady-to-fluctuating power ratio, dB; required for ``'rician'``.
+        Steady-to-fluctuating power ratio, dB, any sign; required by
+        ``'rician'``, unused by the others. Default is None.
     scintillation_index : float, optional
-        Required for ``'gamma'``.
+        Variance of the signal intensity over its squared mean, above 0;
+        required by ``'gamma'``, unused by the others. Default is None.
 
     Returns
     -------
     float
         SNR per sample, dB; NaN when no SNR in the window reaches ``pd``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``choice.unknown`` (``fluctuation``),
+        ``count.not_whole`` (``n_pulses``), ``fluctuation.parameter_missing``,
+        ``fluctuation.single_pulse_only`` (``'gamma'`` with ``n_pulses > 1``),
+        ``value.not_finite`` (``rice_ratio_dB``), ``value.not_positive``
+        (``scintillation_index``), ``probability.out_of_range`` (NaN included), ``operating_point.below_chance`` (``pd`` not above ``pf``), ``value.not_a_number`` (a bool, complex value or text).
+
+    Warns
+    -----
+    NumericsWarning
+        No SNR in the window reaches ``pd``: NaN.
+    FallbackWarning
+        ``rice_ratio_dB`` or ``scintillation_index`` given to a model that does
+        not read it.
+
+    See Also
+    --------
+    albersheim_snr : The envelope-detector fit.
+    detection_threshold_energy : The ``'gaussian'`` value from a band and a time.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import square_law_snr
+    >>> round(square_law_snr(0.5, 1e-4, fluctuation='deterministic'), 2)
+    9.4
     """
     who = 'square_law_snr'
     pd, pf = require_operating_point(pd, pf, who)
@@ -922,46 +1024,40 @@ def _k_log_false_alarm(h, shape) -> np.ndarray:
 
 
 def k_distribution_false_alarm(threshold_dB, *, shape) -> np.ndarray:
-    """Probability that K-distributed clutter exceeds a threshold: the
-    false-alarm probability of the squared envelope in K clutter.
+    """Return the probability that K-distributed clutter exceeds a threshold.
 
-    The intensity has unit mean and is the product of a Gamma-distributed
-    local mean of the given ``shape`` ``alpha`` (unit mean) and an
-    exponential speckle (Abraham, *Underwater Acoustic Signal Processing*,
-    Eq. 7.146, p.440), so that
-
-    ``P_f(h) = 2 / Gamma(alpha) * (alpha*h)**(alpha/2) * K_alpha(2*sqrt(alpha*h))``
-
-    (Eq. 7.144, p.438), ``h = 10**(threshold_dB/10)`` the threshold re the
-    mean intensity. The scintillation index is ``1 + 2/alpha`` (Eq. 7.151,
-    p.441); ``alpha -> inf`` is the exponential distribution of Rayleigh
-    clutter, ``exp(-h)``, and ``alpha = 0.5`` is the Weibull form
-    ``exp(-sqrt(2*h))`` (p.446).
-
-    The Bessel function is evaluated scaled (``scipy.special.kve``). Where
-    it is not finite — ``K_alpha`` overflows at a large shape and a small
-    threshold, and ``kve`` is NaN past an argument of about 1e9 — it is
-    replaced by its uniform large-order expansion (NIST
-    DLMF 10.41.4 through the term ``u2``, whose first omitted term is
-    ``139/(51840*alpha**3)`` relative). Near ``P_f = 1``, ``1 - P_f`` is
-    resolved down to the rounding of the terms of Eq. 7.144 (about 2e-14 at
-    shape 10) and, where the expansion stands in (from about shape 50, far
-    below the mean), down to that omitted term (2.7e-9 at shape 100, 1e-10
-    at 300, 3e-12 at 1000). The detection probability of a target in K
-    clutter is not computed (Abraham §7.5.5).
+    The false-alarm probability of the squared envelope in K clutter of unit
+    mean intensity; ``shape`` to infinity is Rayleigh clutter, ``exp(-h)``.
 
     Parameters
     ----------
     threshold_dB : float or array_like
-        Threshold, dB re the mean intensity.
+        Threshold, dB re the mean intensity, finite.
     shape : float
-        Shape parameter ``alpha`` of the K-distribution, finite and > 0.
+        Shape parameter ``alpha`` of the K-distribution, above 0 and finite.
 
     Returns
     -------
     numpy.ndarray
-        False-alarm probability, the shape of ``threshold_dB`` (a NumPy
-        float64 scalar for a scalar).
+        False-alarm probability, the shape of ``threshold_dB`` (a NumPy float64
+        scalar for a scalar).
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite`` (``shape``),
+        ``value.not_finite`` and ``value.not_a_number`` (a bool, complex value or text) (``threshold_dB``).
+
+    See Also
+    --------
+    k_distribution_threshold_dB : Its inverse.
+    rayleigh_mixture_false_alarm : Another heavy-tailed clutter model.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import k_distribution_false_alarm
+    >>> round(float(k_distribution_false_alarm(10.0, shape=1.0)), 6)
+    0.005968
     """
     who = 'k_distribution_false_alarm'
     alpha = require_positive_finite_scalar(shape, who, 'shape')
@@ -974,28 +1070,44 @@ def k_distribution_false_alarm(threshold_dB, *, shape) -> np.ndarray:
 
 
 def k_distribution_threshold_dB(pf, *, shape) -> float:
-    """Threshold (dB re the mean intensity) at which K-distributed clutter
-    exceeds with probability ``pf``: the inverse of
-    :func:`k_distribution_false_alarm`.
+    """Return the threshold (dB re the mean intensity) K clutter exceeds with probability ``pf``.
 
-    Solved on ``ln P_f`` by root finding in dB over [-1000, 1000] dB (a
-    small shape puts ``pf`` near 1 hundreds of dB below the mean: about
-    -895 dB at ``shape = 0.1``, ``pf = 1 - 1e-9``); where no threshold in
-    that window reaches ``pf`` a ``NumericsWarning`` is issued and NaN
-    returned. See :func:`k_distribution_false_alarm` for the model, and for
-    how close to 1 a ``pf`` is resolved.
+    The inverse of :func:`k_distribution_false_alarm`, by root finding over
+    -1000 to 1000 dB.
 
     Parameters
     ----------
     pf : float
         Probability of false alarm, in (0, 1).
     shape : float
-        Shape parameter of the K-distribution, finite and > 0.
+        Shape parameter of the K-distribution, above 0 and finite.
 
     Returns
     -------
     float
-        Threshold, dB re the mean intensity.
+        Threshold, dB re the mean intensity; NaN when none in the window
+        reaches ``pf``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``probability.out_of_range`` (NaN included), ``value.not_a_number`` (a bool, complex value or text) (``pf``), ``value.not_positive``, ``value.not_finite``
+        (``shape``).
+
+    Warns
+    -----
+    NumericsWarning
+        No threshold in the window reaches ``pf``: NaN.
+
+    See Also
+    --------
+    k_distribution_false_alarm : The model it inverts.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import k_distribution_threshold_dB
+    >>> round(k_distribution_threshold_dB(1e-4, shape=1.0), 2)
+    14.53
     """
     who = 'k_distribution_threshold_dB'
     alpha = require_positive_finite_scalar(shape, who, 'shape')
@@ -1012,26 +1124,39 @@ def k_distribution_threshold_dB(pf, *, shape) -> float:
 
 
 def lognormal_false_alarm(threshold_dB, *, sigma_dB) -> np.ndarray:
-    """Probability that log-normal clutter exceeds a threshold.
+    """Return the probability that log-normal clutter exceeds a threshold.
 
-    The intensity has unit mean and ``ln`` of it is normal with variance
-    ``gamma = (sigma_dB*ln(10)/10)**2`` (Abraham, *Underwater Acoustic
-    Signal Processing*, p.447, mean ``exp(mu + gamma/2) = 1``), so
-    ``P_f = Q((ln h + gamma/2)/sqrt(gamma))`` with ``h =
-    10**(threshold_dB/10)`` the threshold re the mean intensity.
+    The intensity has unit mean and its logarithm is normal, of standard
+    deviation ``sigma_dB`` in dB.
 
     Parameters
     ----------
     threshold_dB : float or array_like
-        Threshold, dB re the mean intensity.
+        Threshold, dB re the mean intensity, finite.
     sigma_dB : float
-        Standard deviation of the intensity in dB, finite and > 0.
+        Standard deviation of the intensity, dB, above 0 and finite.
 
     Returns
     -------
     numpy.ndarray
-        False-alarm probability, the shape of ``threshold_dB`` (a NumPy
-        float64 scalar for a scalar).
+        False-alarm probability, the shape of ``threshold_dB`` (a NumPy float64
+        scalar for a scalar).
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite`` (``sigma_dB``),
+        ``value.not_finite`` and ``value.not_a_number`` (a bool, complex value or text) (``threshold_dB``).
+
+    See Also
+    --------
+    lognormal_threshold_dB : Its inverse.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import lognormal_false_alarm
+    >>> round(float(lognormal_false_alarm(10.0, sigma_dB=5.6)), 4)
+    0.0075
     """
     who = 'lognormal_false_alarm'
     sigma = require_positive_finite_scalar(sigma_dB, who, 'sigma_dB', ' dB')
@@ -1046,23 +1171,38 @@ def lognormal_false_alarm(threshold_dB, *, sigma_dB) -> np.ndarray:
 
 
 def lognormal_threshold_dB(pf, *, sigma_dB) -> float:
-    """Threshold (dB re the mean intensity) at which log-normal clutter
-    exceeds with probability ``pf``: the inverse of
-    :func:`lognormal_false_alarm`, in closed form
-    ``(10/ln(10)) * (sqrt(gamma)*Q^-1(pf) - gamma/2)``.
+    """Return the threshold (dB re the mean) log-normal clutter exceeds with probability ``pf``.
+
+    The inverse of :func:`lognormal_false_alarm`, in closed form.
 
     Parameters
     ----------
     pf : float
         Probability of false alarm, in (0, 1).
     sigma_dB : float
-        Standard deviation of the intensity in dB, finite and > 0.
+        Standard deviation of the intensity, dB, above 0 and finite.
 
     Returns
     -------
     float
-        Threshold, dB re the mean intensity; ``-inf`` where it lies below
+        Threshold, dB re the mean intensity; ``-inf`` where it lies below the
         float range (``sigma_dB`` beyond about 1e153).
+
+    Raises
+    ------
+    ConfigurationError
+        ``probability.out_of_range`` (NaN included), ``value.not_a_number`` (a bool, complex value or text) (``pf``), ``value.not_positive``, ``value.not_finite``
+        (``sigma_dB``).
+
+    See Also
+    --------
+    lognormal_false_alarm : The model it inverts.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import lognormal_threshold_dB
+    >>> round(lognormal_threshold_dB(1e-4, sigma_dB=5.6), 2)
+    17.22
     """
     who = 'lognormal_threshold_dB'
     sigma = require_positive_finite_scalar(sigma_dB, who, 'sigma_dB', ' dB')
@@ -1099,32 +1239,47 @@ def _mixture_parameters(weights, powers_dB, who: str):
 
 def rayleigh_mixture_false_alarm(threshold_dB, *, weights,
                                  powers_dB) -> np.ndarray:
-    """Probability that a mixture of Rayleigh clutter components exceeds a
-    threshold: ``P_f = sum_i weights_i * exp(-h/lambda_i)`` (Abraham,
-    *Underwater Acoustic Signal Processing*, Eq. 7.179, p.452-453), each
-    component exponential in intensity with mean ``lambda_i``.
+    """Return the probability that a mixture of Rayleigh clutter exceeds a threshold.
 
-    The intensities ``lambda_i`` are the ``powers_dB`` relative to one
-    another, scaled so that the mixture has unit mean; the threshold
-    ``h = 10**(threshold_dB/10)`` is re the mixture's mean intensity, not
-    that of a component. A component of zero weight is ignored.
+    ``P_f = Σ w_i exp(-h/λ_i)``, the intensities ``λ_i`` scaled so the mixture
+    has unit mean; ``h`` is re the mixture's mean, not a component's.
 
     Parameters
     ----------
     threshold_dB : float or array_like
-        Threshold, dB re the mixture's mean intensity.
+        Threshold, dB re the mixture's mean intensity, finite.
     weights : array_like
-        Component weights, 1-D, non-negative, summing to 1 within 1e-9;
-        used as given.
+        Component weights, 1-D, non-negative and finite, summing to 1 within
+        1e-9; a zero weight drops its component.
     powers_dB : array_like
-        Component mean intensities in dB (only their differences matter),
-        1-D, of the length of ``weights``.
+        Component mean intensities, dB, finite, one per weight; only their
+        differences matter.
 
     Returns
     -------
     numpy.ndarray
-        False-alarm probability, the shape of ``threshold_dB`` (a NumPy
-        float64 scalar for a scalar).
+        False-alarm probability, the shape of ``threshold_dB`` (a NumPy float64
+        scalar for a scalar).
+
+    Raises
+    ------
+    ConfigurationError
+        ``weights.shapes_differ`` (not 1-D of one length),
+        ``weights.not_normalised``, ``value.negative`` (a weight),
+        ``value.not_finite``, ``value.not_a_number``, and those two for ``threshold_dB``.
+
+    See Also
+    --------
+    rayleigh_mixture_threshold_dB : Its inverse.
+    k_distribution_false_alarm : The K-distributed clutter model.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import rayleigh_mixture_false_alarm
+    >>> p = rayleigh_mixture_false_alarm(10.0, weights=[0.9, 0.1],
+    ...                                  powers_dB=[0.0, 10.0])
+    >>> round(float(p), 5)
+    0.01496
     """
     who = 'rayleigh_mixture_false_alarm'
     w, ln_lam = _mixture_parameters(weights, powers_dB, who)
@@ -1140,23 +1295,43 @@ def rayleigh_mixture_false_alarm(threshold_dB, *, weights,
 
 
 def rayleigh_mixture_threshold_dB(pf, *, weights, powers_dB) -> float:
-    """Threshold (dB re the mixture's mean intensity) at which a Rayleigh
-    mixture exceeds with probability ``pf``: the inverse of
-    :func:`rayleigh_mixture_false_alarm`, by root finding on ``ln P_f``.
+    """Return the threshold (dB re the mean) a Rayleigh mixture exceeds with probability ``pf``.
+
+    The inverse of :func:`rayleigh_mixture_false_alarm`, by root finding.
 
     Parameters
     ----------
     pf : float
         Probability of false alarm, in (0, 1).
     weights : array_like
-        Component weights, as for :func:`rayleigh_mixture_false_alarm`.
+        Component weights, 1-D, non-negative and finite, summing to 1 within
+        1e-9; a zero weight drops its component.
     powers_dB : array_like
-        Component mean intensities in dB.
+        Component mean intensities, dB, finite, one per weight; only their
+        differences matter.
 
     Returns
     -------
     float
         Threshold, dB re the mixture's mean intensity.
+
+    Raises
+    ------
+    ConfigurationError
+        ``weights.shapes_differ`` (not 1-D of one length),
+        ``weights.not_normalised``, ``value.negative`` (a weight),
+        ``value.not_finite``, ``value.not_a_number``, ``probability.out_of_range`` (NaN included), ``value.not_a_number`` (a bool, complex value or text) (``pf``).
+
+    See Also
+    --------
+    rayleigh_mixture_false_alarm : The model it inverts.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import rayleigh_mixture_threshold_dB
+    >>> round(rayleigh_mixture_threshold_dB(1e-4, weights=[0.9, 0.1],
+    ...                                     powers_dB=[0.0, 10.0]), 2)
+    15.61
     """
     who = 'rayleigh_mixture_threshold_dB'
     w, ln_lam = _mixture_parameters(weights, powers_dB, who)

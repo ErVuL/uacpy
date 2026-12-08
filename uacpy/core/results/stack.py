@@ -20,49 +20,46 @@ from uacpy.core.results._superposition import (_check_labels, _same_value,
 
 
 class ResultStack(Result):
-    """Results that share no grid, one per value of a coordinate.
+    """Results that share no grid, one slab per value of a coordinate.
 
-    A run over a ``Source`` with several depths returns one :class:`Field`
-    in every mode that returns a field (TL, ``BROADBAND`` H(f),
-    ``TIME_SERIES`` traces): the depths are its leading ``source_depth``
-    axis and :meth:`Field.superpose` sums them. The sparse results cannot
-    be one array — the :class:`Rays` of a ``RAYS`` / ``EIGENRAYS`` run and
-    the :class:`Arrivals` of an ``ARRIVALS`` run hold a different number of
-    paths per source — so a multi-depth run of those modes returns a
-    ``ResultStack``: one slab per source depth.
-    :meth:`ParallelResult.stack() <uacpy.parallel.ParallelResult.stack>`
-    bundles the non-Field results of a sweep the same way. A Field is never
-    a slab.
+    What a multi-depth run of ``RAYS``, ``EIGENRAYS`` or ``ARRIVALS`` returns,
+    one slab per source depth, and ``ParallelResult.stack`` of non-Field
+    results. A Field is never a slab; its depths are an axis.
 
-    Every slab has the same concrete type, ``model``, ``backend``,
-    ``run_mode``, ``phase_reference``, ``source_level_dB`` and
-    ``source_weights``, and the same identity along every axis *except* the
-    stacking one. The stack is a :class:`Result`: its identity is the one
-    its slabs share (the stacking axis excepted; :attr:`run_settings` is
-    ``None`` when their records differ, as are :attr:`location`,
-    :attr:`transect` and :attr:`date` when the slabs hold different ones,
-    and :attr:`data_sources` gathers every slab's records), and it saves and
-    loads as every result does —
-    :meth:`to_dict` / :meth:`from_dict` (npz), :meth:`to_netcdf` /
-    :meth:`~Result.from_netcdf` (each slab in its own NetCDF group), and
-    :meth:`~uacpy.core._export.Exportable.to_dataframe` (the slabs' tables
-    with the stacking coordinate as a column).
+    Parameters
+    ----------
+    slabs : list of Result
+        At least one, none a Field; of one concrete type and identity but the
+        stacking axis.
+    coordinate : array_like
+        The label of each slab: finite, each once, a slab's own value on
+        ``source_depth`` or ``frequency``.
+    coordinate_name : str, optional
+        The stacking axis. Default is ``'source_depth'``.
 
-    Construction
-    ------------
-    ``ResultStack(slabs, coordinate, coordinate_name='source_depth')``
-
-    The labels follow :func:`~uacpy.core.results.stack_fields`' rule:
-    finite, each used once, and on a ``source_depth`` or ``frequency`` axis
-    the slab's own value where it holds one — otherwise refused.
-
-    Access
+    Raises
     ------
-    ``stack[i]``                              i-th slab
-    ``for c, slab in stack: …``               iterate ``(coordinate, slab)`` pairs
-    ``stack.at(<coordinate_name>=value)``     nearest-label lookup
-    ``stack.isel(<coordinate_name>=index)``   positional lookup
-    ``len(stack)``                            number of slabs
+    ConfigurationError
+        Without a code: no slabs, a coordinate count other than one per slab,
+        a slab that is not a Result or is a Field, slabs of different types or
+        identities, labels not finite, used twice, or contradicting a slab's
+        own value.
+
+    See Also
+    --------
+    uacpy.stack_fields : The Field form, one array along a new axis.
+    uacpy.Arrivals : A slab of an ``ARRIVALS`` run.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> tables = [uacpy.ReflectionCoefficient(
+    ...     angles_deg=[10.0, 20.0], magnitude=[1.0, 0.5], phase=[0.0, 0.0],
+    ...     frequencies=f) for f in (100.0, 200.0)]
+    >>> stack = uacpy.ResultStack(tables, [100.0, 200.0],
+    ...                           coordinate_name='frequency')
+    >>> len(stack), stack.at(frequency=190.0) is tables[1], stack[0] is tables[0]
+    (2, True, True)
     """
 
     def __init__(
@@ -156,22 +153,29 @@ class ResultStack(Result):
     @classmethod
     def from_slabs(cls, slabs, coordinate, *,
                    coordinate_name: str = 'source_depth'):
-        """The lone slab when ``slabs`` holds one, else a
-        :class:`ResultStack` of them along ``coordinate``.
+        """Return the lone slab when ``slabs`` holds one, else a ResultStack of them.
 
-        The one rule for a sparse result that may vary along an axis: a
-        reader or a run that produced a single slab returns it as it is, and
-        several are stacked. An empty ``slabs`` is refused as the
-        constructor refuses it.
+        The rule for a sparse result that may vary along an axis: a single slab
+        comes back as it is.
 
         Parameters
         ----------
         slabs : sequence of Result
-            The slabs, at least one; none a :class:`Field`.
+            The slabs, at least one, none a Field.
         coordinate : array_like
             The stacking label of each slab.
         coordinate_name : str, optional
-            The stacking axis. Default ``'source_depth'``.
+            The stacking axis. Default is ``'source_depth'``.
+
+        Returns
+        -------
+        Result
+            The one slab, or a :class:`ResultStack`.
+
+        Raises
+        ------
+        ConfigurationError
+            No slabs, and the constructor's refusals.
         """
         slabs = list(slabs)
         if len(slabs) == 1:
@@ -198,14 +202,14 @@ class ResultStack(Result):
 
     @property
     def model_source(self):
-        """Engine provenance of the first slab — what the plotters read for the
-        model-credit footnote."""
+        """The engine provenance of the first slab, which the plotters credit.
+        """
         return self.slabs[0].model_source
 
     @property
     def model_source_id(self) -> Optional[Union[str, tuple]]:
-        """Engine provenance id of the first slab, which a slab keeps
-        through a NetCDF save without its record attached."""
+        """The engine id of the first slab, kept through a NetCDF save without its record.
+        """
         return self.slabs[0].model_source_id
 
     @property
@@ -218,39 +222,39 @@ class ResultStack(Result):
 
     @property
     def run_settings(self):
-        """The run record the slabs share, by the rule
-        :func:`~uacpy.core.results.stack_fields` gives a Field: the one record
-        when every slab holds the same (the slabs of one run); the
-        multi-depth record (``source_depths`` the axis, ``depth_loop=
-        'per_depth'``) when one-depth runs differ only in their source depth
-        and the stack is over ``'source_depth'``; ``None`` when the records
-        differ otherwise (a sweep over a knob), each slab keeping its own
-        (``stack[i].run_settings``)."""
+        """The run record the slabs share, or None when their records differ otherwise.
+
+        One record when every slab holds the same; the multi-depth record when
+        one-depth runs differ only in source depth along ``'source_depth'``; else
+        None, each slab keeping its own.
+        """
         return _stacked_record(self.slabs, self.coordinate,
                                self.coordinate_name)
 
     @property
     def frequencies(self) -> Optional[np.ndarray]:
-        """Frequencies (Hz) the stack covers: the stacking coordinate when
-        stacking by frequency, else the value every slab agrees on."""
+        """Frequencies (Hz): the coordinate when stacking by frequency, else the value every slab holds.
+        """
         return self._identity_axis('frequencies')
 
     @property
     def source_depths(self) -> np.ndarray:
-        """Source depths (m) the stack covers: the stacking coordinate when
-        stacking by source depth, else the value every slab agrees on."""
+        """Source depths (m): the coordinate when stacking by source depth, else the value every slab holds.
+        """
         return self._identity_axis('source_depths')
 
     @property
     def source_level_dB(self) -> Optional[float]:
-        """The drive level (dB re 1 µPa² m²) of the ``Source`` that
-        produced the stack, as every slab records it."""
+        """The ``Source`` drive level (dB re 1 µPa² m²), as every slab records it.
+        """
         return self.slabs[0].source_level_dB
 
     @property
     def source_weights(self) -> Optional[np.ndarray]:
-        """The ``Source`` weights, one per source depth, every slab records,
-        or ``None``. A sparse result has no sum to apply them to."""
+        """The ``Source`` weights every slab records, one per source depth, or None.
+
+        A sparse result has no sum to apply them to.
+        """
         return self.slabs[0].source_weights
 
     def _identity_axis(self, attr: str):
@@ -260,38 +264,42 @@ class ResultStack(Result):
 
     @property
     def metadata(self) -> Dict[str, Any]:
-        """Metadata of the first slab, as a copy. Slabs are not required to
-        agree on metadata — read a specific slab's dict via ``stack[i]``."""
+        """A copy of the first slab's metadata.
+
+        Slabs need not agree on it; read a slab's own as ``stack[i].metadata``.
+        """
         return dict(self.slabs[0].metadata)
 
     @property
     def components(self) -> Mapping[str, Result]:
-        """The components of the first slab (:attr:`Result.components`):
-        the results a run's slabs were built from, which one run puts on
-        every slab."""
+        """The components of the first slab, which one run puts on every slab.
+        """
         return self.slabs[0].components
 
     @property
     def location(self):
-        """The ``location`` every slab holds, else the midpoint of the
-        transect they share, else ``None`` — a sweep over sites (:func:`~uacpy.core.results._base.joint_environment_identity`;
-        each slab keeps its own)."""
+        """The location every slab holds, else the midpoint of the transect they share, else None.
+
+        None on a sweep over sites, each slab keeping its own.
+        """
         return joint_environment_identity(self.slabs)['location']
 
     @property
     def transect(self):
-        """The ``transect`` every slab holds, else ``None``."""
+        """The transect every slab holds, else None.
+        """
         return joint_environment_identity(self.slabs)['transect']
 
     @property
     def date(self):
-        """The ``date`` every slab holds, else ``None``."""
+        """The date every slab holds, else None.
+        """
         return joint_environment_identity(self.slabs)['date']
 
     @property
     def data_sources(self) -> tuple:
-        """Every slab's ``data_sources`` records, in slab order, each
-        once."""
+        """Every slab's ``data_sources`` records, in slab order, each once.
+        """
         return joint_environment_identity(self.slabs)['data_sources']
 
     def _part_sites(self) -> tuple:
@@ -315,12 +323,24 @@ class ResultStack(Result):
             yield float(c), slab
 
     def at(self, **kwargs) -> Result:
-        """Select the slab nearest a value on the stacking axis.
+        """Select the slab nearest a value of the stacking coordinate.
 
-        Pass exactly the stacking-axis keyword (``<coordinate_name>=<value>``);
-        returns the slab whose coordinate is closest to ``value``. The value
-        must be a finite scalar, the same label contract :meth:`Field.at`
-        applies.
+        Parameters
+        ----------
+        **kwargs
+            Exactly ``<coordinate_name>=value``, one finite real number, as
+            ``Field.at`` takes a label.
+
+        Returns
+        -------
+        Result
+            The slab.
+
+        Raises
+        ------
+        ConfigurationError
+            Another keyword or several, a value that is not one finite real
+            number.
         """
         if len(kwargs) != 1 or self.coordinate_name not in kwargs:
             raise ConfigurationError(
@@ -335,11 +355,22 @@ class ResultStack(Result):
         return self.slabs[idx]
 
     def isel(self, **kwargs) -> Result:
-        """Select a slab by integer position on the stacking axis.
+        """Select a slab by its position on the stacking axis, as ``stack[index]`` does.
 
-        Pass exactly the stacking-axis keyword (``<coordinate_name>=<index>``);
-        the positional counterpart of :meth:`at` (and of ``stack[index]``),
-        mirroring :meth:`Field.isel`, which also refuses a non-integer index.
+        Parameters
+        ----------
+        **kwargs
+            Exactly ``<coordinate_name>=index``, an integer.
+
+        Returns
+        -------
+        Result
+            The slab.
+
+        Raises
+        ------
+        ConfigurationError
+            Another keyword or several, an index that is not an integer.
         """
         if len(kwargs) != 1 or self.coordinate_name not in kwargs:
             raise ConfigurationError(
@@ -353,18 +384,17 @@ class ResultStack(Result):
     # ── export ─────────────────────────────────────────────────────────────
 
     def values(self, name: Optional[str] = None) -> np.ndarray:
-        """Refused: the slabs share no grid, so the stack holds no payload
-        of its own; read a slab's (``stack[i].values()``).
+        """Refuse: the slabs share no grid, so the stack holds no payload of its own.
 
         Parameters
         ----------
         name : str, optional
-            A payload name, as :meth:`Exportable.values` takes it.
+            A payload name, as ``Exportable.values`` takes it. Default is None.
 
         Raises
         ------
         ConfigurationError
-            Always.
+            Always; read a slab's, ``stack[i].values()``.
         """
         raise ConfigurationError(
             f"ResultStack.values: a stack holds one "
@@ -373,14 +403,13 @@ class ResultStack(Result):
             remediation="Read one slab's: stack[i].values().")
 
     def to_xarray(self):
-        """Refused: the slabs share no grid, so they are not one xarray
-        object. :meth:`to_netcdf` writes them, each in its own group, and
-        ``stack[i].to_xarray()`` is one slab.
+        """Refuse: the slabs share no grid, so they are not one xarray object.
 
         Raises
         ------
         ConfigurationError
-            Always.
+            Always; ``to_netcdf`` writes each slab in its own group, and
+            ``stack[i].to_xarray()`` is one slab.
         """
         raise ConfigurationError(
             f"ResultStack.to_xarray: a stack holds one "
@@ -393,8 +422,7 @@ class ResultStack(Result):
 
     @classmethod
     def from_xarray(cls, obj):
-        """Refused: a stack is not one xarray object; :meth:`from_netcdf`
-        reads the file :meth:`to_netcdf` wrote.
+        """Refuse: a stack is not one xarray object.
 
         Parameters
         ----------
@@ -404,7 +432,7 @@ class ResultStack(Result):
         Raises
         ------
         ConfigurationError
-            Always.
+            Always; ``from_netcdf`` reads the file ``to_netcdf`` wrote.
         """
         raise ConfigurationError(
             "ResultStack.from_xarray: a stack is not one xarray object.",
@@ -470,20 +498,17 @@ class ResultStack(Result):
         return cls(slabs, coordinate, coordinate_name=name)
 
     def to_dict(self) -> Dict[str, Any]:
-        """This stack as plain data: ``coordinate`` (copied),
-        ``coordinate_name`` and ``slabs``, each slab its own
-        :meth:`Result.to_dict` under ``'__class__'``, its public class path,
-        as :meth:`Result.to_dict` nests a component.
-        ``np.savez(path, **stack.to_dict())`` stores it; :meth:`from_dict` of
-        ``dict(np.load(path, allow_pickle=True))`` reads it back. That load
-        unpickles, so use it only on files you wrote; :meth:`to_netcdf` /
-        :meth:`~Result.from_netcdf` is the route for a file from elsewhere.
+        """Return this stack as plain data, each slab its own ``to_dict``.
+
+        ``np.savez(path, **stack.to_dict())`` stores it and :meth:`from_dict`
+        reads ``dict(np.load(path, allow_pickle=True))`` back, which unpickles:
+        load only files you wrote, and use ``to_netcdf`` for others.
 
         Returns
         -------
         dict
-            ``'__class__'``, ``'coordinate'``, ``'coordinate_name'`` and
-            ``'slabs'``.
+            ``'__class__'``, ``'coordinate'`` (a copy), ``'coordinate_name'`` and
+            ``'slabs'``, each slab under its public class path.
         """
         return {
             '__class__': saved_class_path(type(self)),
@@ -495,25 +520,23 @@ class ResultStack(Result):
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> 'ResultStack':
-        """The stack :meth:`to_dict` wrote, each slab rebuilt by its own
-        class's ``from_dict``.
+        """Rebuild the stack :meth:`to_dict` wrote, each slab by its own class.
 
         Parameters
         ----------
         d : mapping
-            What :meth:`to_dict` returned, or the mapping ``np.load(path,
-            allow_pickle=True)`` returns for a file it was saved to (load
-            such a file only if you wrote it: that load unpickles).
+            :meth:`to_dict` output, or ``np.load(path, allow_pickle=True)`` of its
+            file, which unpickles: load only files you wrote.
 
         Returns
         -------
         ResultStack
+            As it was written.
 
         Raises
         ------
         ConfigurationError
-            A slab class path outside uacpy, or one that names no
-            :class:`Result`; a :class:`Field` slab, which no stack holds.
+            A slab class path outside uacpy or naming no Result; a Field slab.
         """
         d = cls._unwrap_saved(
             dict(d), required=('coordinate', 'coordinate_name', 'slabs'),
@@ -528,8 +551,23 @@ class ResultStack(Result):
         return cls(slabs, coordinate, coordinate_name=name)
 
     def plot(self, **kwargs):
-        """Refused by :func:`uacpy.plot.plot_result`, naming this call and
-        the slab to pick: the slabs are drawn one at a time."""
+        """Refuse: the slabs are drawn one at a time.
+
+        Parameters
+        ----------
+        **kwargs
+            The plotter keywords a slab's ``plot`` takes.
+
+        Returns
+        -------
+        tuple
+            Nothing: the call raises.
+
+        Raises
+        ------
+        ConfigurationError
+            Always, naming this call and the slab to pick.
+        """
         return plotter('_draw_result')('ResultStack.plot', self, **kwargs)
 
     def __repr__(self) -> str:

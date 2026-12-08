@@ -94,7 +94,7 @@ def test_constant_absorption_adds_the_expected_loss(model_name):
 
 
 def test_unesco_and_delgrosso_documented_pair_at_15c_35psu_surface():
-    """DOCUMENTATION.md §14 quotes this pair as its worked example:
+    """reference/models/validation.md §1.7 lists this pair:
     ``sound_speed_unesco(15, 35, 0)`` = 1506.675 m/s and
     ``sound_speed_delgrosso(15, 35, 0)`` = 1506.678 m/s — the two standard
     algorithms (UNESCO/Chen & Millero; Del Grosso NRL II, σ = 0.05 m/s),

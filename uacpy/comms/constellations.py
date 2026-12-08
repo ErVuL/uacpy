@@ -60,15 +60,36 @@ def _qam_lut(order):
 
 
 def constellation(scheme):
-    """Unit-average-energy Gray-mapped constellation for ``scheme``.
-
-    ``scheme`` in {bpsk, qpsk, 8psk, 16psk, 16qam, 64qam, 256qam}. Returns a
-    complex array where index = the integer bit-label of that symbol.
+    """Unit-average-energy Gray-mapped constellation of ``scheme``.
 
     Parameters
     ----------
     scheme : str
-        A scheme of :data:`SCHEMES`, in any case.
+        A scheme of ``SCHEMES``, in any case: ``'bpsk'``, ``'qpsk'``,
+        ``'8psk'``, ``'16psk'``, ``'16qam'``, ``'64qam'``, ``'256qam'``.
+
+    Returns
+    -------
+    ndarray of complex
+        The points, indexed by the integer bit label of each.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown scheme.
+
+    See Also
+    --------
+    Modulator : Maps bits to these points and back.
+    slicer : Nearest point of a symbol set.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> c = comms.constellation('16qam')
+    >>> c.size, round(float(np.mean(np.abs(c) ** 2)), 6)
+    (16, 1.0)
     """
     s = scheme.lower() if isinstance(scheme, str) else None
     if s in SCHEMES:
@@ -140,39 +161,78 @@ def _labels_to_bits(labels, bits_per_symbol):
 
 
 def psk_qam_modulate(bits, scheme):
-    """Map a 1-D 0/1 bit array to the Gray-coded ``scheme`` symbols
-    (zero-padded to a whole symbol).
+    """Map 0/1 bits to Gray-coded ``scheme`` symbols, zero-padded to a whole symbol.
 
     Parameters
     ----------
     bits : array_like of int
         Information bits, 0/1.
     scheme : str
-        A scheme of :data:`SCHEMES` (see :func:`constellation`).
+        A scheme of ``SCHEMES``, in any case: ``'bpsk'``, ``'qpsk'``,
+        ``'8psk'``, ``'16psk'``, ``'16qam'``, ``'64qam'``, ``'256qam'``.
+
+    Returns
+    -------
+    ndarray of complex
+        The symbols, at unit average energy.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown scheme, bits not a sequence of 0/1.
+
+    See Also
+    --------
+    psk_qam_demodulate : The inverse.
+    Modulator : The same mapping, configured once.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> comms.psk_qam_modulate([1, 0, 1], 'qpsk').size
+    2
     """
     table = constellation(scheme)
     return _modulate(bits, table, "psk_qam_modulate")
 
 
 def psk_qam_demodulate(symbols, scheme):
-    """Hard minimum-distance decision against the Gray-coded ``scheme``
-    constellation: complex symbols -> 1-D bit array.
+    """Hard minimum-distance decision of symbols against a ``scheme`` constellation.
 
-    Slicing is against the constellation at its native unit average
-    energy: an amplitude-scaled QAM input decodes to the wrong rings
-    silently, so the caller must restore scale first — the package's
-    equalizer and OFDM chains already do; constant-modulus PSK is
-    unaffected by a common gain.
-
-    The nearest-point search is :func:`uacpy.comms.slicer`'s, which works in
-    blocks so its memory is bounded whatever the record length.
+    The decision is at the constellation's unit average energy: restore the
+    amplitude of a QAM input first.
 
     Parameters
     ----------
     symbols : array_like of complex
         Received symbols.
     scheme : str
-        A scheme of :data:`SCHEMES` (see :func:`constellation`).
+        A scheme of ``SCHEMES``, in any case: ``'bpsk'``, ``'qpsk'``,
+        ``'8psk'``, ``'16psk'``, ``'16qam'``, ``'64qam'``, ``'256qam'``.
+
+    Returns
+    -------
+    ndarray of int
+        The bits, ``log2(M)`` per symbol.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown scheme.
+
+    See Also
+    --------
+    psk_qam_modulate : The forward mapping.
+    slicer : The nearest-point search.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> s = comms.psk_qam_modulate([1, 1, 0, 1], '16qam')
+    >>> comms.psk_qam_demodulate(1.05 * s, '16qam').tolist()
+    [1, 1, 0, 1]
     """
     return _demodulate(symbols, constellation(scheme))
 
@@ -192,14 +252,37 @@ def _demodulate(symbols, table):
 
 
 class Modulator(SettingsRepr):
-    """Bit<->symbol mapper for a Gray-coded constellation, the
-    configure-once form of :func:`psk_qam_modulate` /
-    :func:`psk_qam_demodulate`.
+    """Bit-to-symbol mapper for one Gray-coded constellation.
+
+    :func:`psk_qam_modulate` and :func:`psk_qam_demodulate` configured once;
+    holds ``constellation``, ``order`` and ``bits_per_symbol``.
 
     Parameters
     ----------
-    scheme : str
-        Constellation name (see :func:`constellation`).
+    scheme : str, optional
+        Constellation name, as :func:`constellation` takes it. Default is
+        ``'qpsk'``.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown scheme.
+
+    See Also
+    --------
+    constellation : The points.
+    psk_qam_modulate : The same mapping as a function.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> mod = comms.Modulator('16qam')
+    >>> bits = np.random.default_rng(0).integers(0, 2, 40)
+    >>> mod.bits_per_symbol, mod.modulate(bits).size
+    (4, 10)
+    >>> bool(np.array_equal(mod.demodulate(mod.modulate(bits)), bits))
+    True
     """
 
     def __init__(self, scheme: str = "qpsk"):
@@ -209,11 +292,38 @@ class Modulator(SettingsRepr):
         self.bits_per_symbol = int(np.log2(self.order))
 
     def modulate(self, bits):
-        """:func:`psk_qam_modulate` of ``bits`` on this scheme."""
+        """:func:`psk_qam_modulate` of ``bits`` on this scheme.
+
+        Parameters
+        ----------
+        bits : array_like of int
+            Information bits, 0/1, zero-padded to a whole symbol.
+
+        Returns
+        -------
+        ndarray of complex
+            The symbols.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: bits not a sequence of 0/1.
+        """
         return _modulate(bits, self.constellation, "Modulator.modulate")
 
     def demodulate(self, symbols):
-        """:func:`psk_qam_demodulate` of ``symbols`` on this scheme."""
+        """:func:`psk_qam_demodulate` of ``symbols`` on this scheme.
+
+        Parameters
+        ----------
+        symbols : array_like of complex
+            Received symbols, at the constellation's unit average energy.
+
+        Returns
+        -------
+        ndarray of int
+            The bits, ``bits_per_symbol`` per symbol.
+        """
         return _demodulate(symbols, self.constellation)
 
 
@@ -247,19 +357,38 @@ def _dpsk_order(scheme, who: str) -> int:
 
 
 def dpsk_modulate(bits, scheme):
-    """Differential M-PSK: encode phase *differences* (no carrier-phase reference).
-
-    Robust to slow carrier-phase drift — common in non-coherent UW links.
-    ``scheme`` names the order as :func:`psk_qam_modulate` names its
-    schemes: ``'dpsk2'`` (binary), ``'dpsk4'``, ``'dpsk8'`` …, the order a
-    power of two >= 2, as in :func:`fsk_modulate`.
+    """Differential M-PSK: encode bits in phase differences, with no phase reference.
 
     Parameters
     ----------
     bits : array_like of int
         Information bits, 0/1.
     scheme : str
-        ``'dpsk<M>'``, M a power of two >= 2.
+        ``'dpsk<M>'``, M a power of two >= 2: ``'dpsk2'``, ``'dpsk4'`` ...
+
+    Returns
+    -------
+    ndarray of complex
+        Unit-modulus symbols, a reference symbol first.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a scheme not ``'dpsk<M>'``, an M not a power of
+        two >= 2, bits not a sequence of 0/1.
+
+    See Also
+    --------
+    dpsk_demodulate : The inverse.
+    ber_theory : ``'dpsk2'`` in closed form.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> s = comms.dpsk_modulate([0, 1, 1, 0], 'dpsk4')
+    >>> s.size, comms.dpsk_demodulate(s * 1j, 'dpsk4').tolist()
+    (3, [0, 1, 1, 0])
     """
     bits = _require_binary_bits("dpsk_modulate", bits)
     order = _dpsk_order(scheme, "dpsk_modulate")
@@ -273,14 +402,36 @@ def dpsk_modulate(bits, scheme):
 
 
 def dpsk_demodulate(symbols, scheme):
-    """Inverse of :func:`dpsk_modulate` (differential phase detection).
+    """Differential phase detection, the inverse of :func:`dpsk_modulate`.
 
     Parameters
     ----------
     symbols : array_like
         Received symbols, the reference symbol first.
     scheme : str
-        The ``'dpsk<M>'`` scheme :func:`dpsk_modulate` used.
+        ``'dpsk<M>'``, M a power of two >= 2: ``'dpsk2'``, ``'dpsk4'`` ...
+
+    Returns
+    -------
+    ndarray of int
+        The bits; empty below two symbols.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a scheme not ``'dpsk<M>'``, an M not a power of
+        two >= 2.
+
+    See Also
+    --------
+    dpsk_modulate : The forward mapping.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> comms.dpsk_demodulate([1, -1, -1], 'dpsk2').tolist()
+    [1, 0]
     """
     s = np.asarray(symbols, dtype=complex).ravel()
     order = _dpsk_order(scheme, "dpsk_demodulate")
@@ -308,22 +459,44 @@ def _whole_samples_per_symbol(who, duration, sample_rate) -> int:
 
 def fsk_modulate(bits, frequencies, symbol_duration: float, *,
                  sample_rate: float):
-    """Binary/M-FSK waveform: each symbol is a tone from ``frequencies``.
-
-    ``len(frequencies)`` must be a power of two (M-ary). Returns the real passband
-    waveform (continuous-phase not enforced).
+    """M-FSK waveform: each symbol a tone of ``frequencies``, phase not continuous.
 
     Parameters
     ----------
     bits : array_like of int
         Information bits, 0/1.
     frequencies : array_like
-        The M tone frequencies (Hz), M a power of two, below Nyquist.
+        The M tone frequencies, Hz, M a power of two, below the Nyquist
+        frequency.
     symbol_duration : float
-        Symbol duration (s).
-    sample_rate : float, keyword-only
-        Sample rate (Hz) of the waveform made, keyword-only as on every
-        function that creates samples.
+        Symbol duration, s; ``round(symbol_duration * sample_rate)`` samples.
+    sample_rate : float
+        Sample rate of the waveform made, Hz.
+
+    Returns
+    -------
+    ndarray
+        The real passband waveform.
+
+    Raises
+    ------
+    ConfigurationError
+        ``frequency.above_nyquist`` (a tone at or above ``sample_rate/2``);
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``symbol_duration``); without a code: an M not a power of
+        two >= 2, bits not a sequence of 0/1, a symbol shorter than half a sample.
+
+    See Also
+    --------
+    fsk_demodulate : The non-coherent detector.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> x = comms.fsk_modulate([0, 1, 1, 0], [1000.0, 2000.0], 0.01,
+    ...                        sample_rate=8000.0)
+    >>> x.size
+    320
     """
     f = np.atleast_1d(np.asarray(frequencies, dtype=float))
     M = f.size
@@ -370,29 +543,52 @@ def _warn_unless_orthogonal_tones(f, duration):
 
 def fsk_demodulate(signal, sample_rate: float, frequencies,
                    symbol_duration: float):
-    """Non-coherent M-FSK detection (per-symbol max tone energy) -> bit array.
+    """Non-coherent M-FSK detection: the tone of most energy in each symbol.
 
-    A trailing partial symbol (fewer than one symbol period of samples) is
-    dropped, so a signal shorter than one symbol demodulates to an empty
-    bit array.
-
-    The tones must be spaced by a multiple of ``1/symbol_duration`` (whole
-    cycles over the symbol as sampled, ``round(symbol_duration *
-    sample_rate)`` samples) for the correlators to be orthogonal, which is
-    what :func:`~uacpy.comms.ber_theory` ``'bfsk'`` assumes; any other
-    spacing warns.
+    A trailing partial symbol is dropped.
 
     Parameters
     ----------
     signal : array_like
         The real received waveform, starting on a symbol boundary.
     sample_rate : float
-        Its sample rate (Hz), right after the samples, as on every function
-        handed samples.
+        Its sample rate, Hz.
     frequencies : array_like
-        The tone frequencies :func:`fsk_modulate` used (Hz).
+        The M tone frequencies, Hz, M a power of two, below the Nyquist
+        frequency.
     symbol_duration : float
-        Symbol duration (s).
+        Symbol duration, s; ``round(symbol_duration * sample_rate)`` samples.
+
+    Returns
+    -------
+    ndarray of int
+        The bits; empty for a signal shorter than one symbol.
+
+    Raises
+    ------
+    ConfigurationError
+        ``frequency.above_nyquist`` (a tone at or above ``sample_rate/2``);
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``symbol_duration``); without a code: an M not a power of
+        two >= 2, a symbol shorter than half a sample.
+
+    Warns
+    -----
+    ValidityWarning
+        Tones not a whole, non-zero number of cycles apart over one symbol.
+
+    See Also
+    --------
+    fsk_modulate : The modulator.
+    ber_theory : ``'bfsk'``, orthogonal tones.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> f = [1000.0, 2000.0]
+    >>> x = comms.fsk_modulate([0, 1, 1, 0], f, 0.01, sample_rate=8000.0)
+    >>> comms.fsk_demodulate(x, 8000.0, f, 0.01).tolist()
+    [0, 1, 1, 0]
     """
     f = np.atleast_1d(np.asarray(frequencies, dtype=float))
     M = f.size
@@ -444,11 +640,7 @@ def _nearest_labels(x, constellation):
 
 
 def slicer(x, constellation):
-    """Nearest constellation point(s) to ``x``.
-
-    The same search :meth:`uacpy.comms.Modulator.demodulate` makes, in
-    blocks, so a long record of a large constellation stays in bounded
-    memory.
+    """Nearest constellation point to each symbol.
 
     Parameters
     ----------
@@ -456,6 +648,22 @@ def slicer(x, constellation):
         Symbols to decide.
     constellation : array_like
         The symbol set.
+
+    Returns
+    -------
+    ndarray of complex
+        The nearest point of each, in the shape of ``x``.
+
+    See Also
+    --------
+    psk_qam_demodulate : The same search, returning bits.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> comms.slicer([0.9, -0.2, 2.5], [-1, 1, 3]).real.tolist()
+    [1.0, -1.0, 3.0]
     """
     c = np.asarray(constellation, dtype=complex)
     x = np.atleast_1d(np.asarray(x, dtype=complex))

@@ -43,47 +43,43 @@ def bubble_resonance(
     p0: float = STANDARD_ATMOSPHERE,
     water_density: float = DEFAULT_WATER_DENSITY,
 ) -> Union[float, np.ndarray]:
-    """
-    Calculate resonance frequency of freely oscillating gas bubble in water.
+    """Return the breathing resonance frequency (Hz) of a free gas bubble in water.
 
-    Based on Medwin & Clay (1998). Ignores surface tension, thermal, viscous,
-    and acoustic damping effects. Assumes adiabatic pressure-volume relationship.
+    The adiabatic small-bubble resonance at the bubble's hydrostatic pressure,
+    without surface tension, thermal, viscous or radiation damping.
 
     Parameters
     ----------
     radius : float or array_like
-        Bubble radius in meters
+        Bubble radius, m.
     depth : float, optional
-        Depth of bubble in water in meters (default: 0.0)
+        Depth of the bubble, m. Default is 0.0.
     gamma : float, optional
-        Gas ratio of specific heats (default: 1.4 for air)
+        Ratio of specific heats of the gas, 1.4 for air. Default is 1.4.
     p0 : float, optional
-        Atmospheric pressure in Pa (default: the standard atmosphere,
-        101325)
+        Atmospheric pressure at the surface, Pa. Default is 101325.0.
     water_density : float, optional
-        Density of water in g/cm³, the package's density unit (default:
-        ``DEFAULT_WATER_DENSITY``, 1.027). A value above 20 is
-        refused as a kg/m³ number.
+        Water density, g/cm³. Default is 1.027.
 
     Returns
     -------
     float or ndarray
-        Resonance frequency in Hz
+        Resonance frequency, Hz, the shape of ``radius``.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``water_density`` above 20, a kg/m³ number.
+
+    See Also
+    --------
+    bubble_sound_speed : The speed of bubbly water well below this frequency.
 
     Examples
     --------
-    >>> f_res = bubble_resonance(100e-6)  # 100 micron radius
-    >>> print(f"Resonance frequency: {f_res:.2f} Hz")
-    Resonance frequency: 32397.97 Hz
-
-    >>> radii = np.logspace(-5, -3, 50)  # 10 to 1000 microns
-    >>> f_res = bubble_resonance(radii)
-
-    References
-    ----------
-    Medwin, H. & Clay, C. S. (1998). Fundamentals of Acoustical Oceanography,
-    eq. (8.2.13): ``f_h = (1/2πa)·√(3γ p_A/ρ_A)`` with ``p_A = p_A0 + ρ_A g z``.
-    Valid while ``ka ≲ 1``.
+    >>> from uacpy.acoustics import bubble_resonance
+    >>> round(float(bubble_resonance(100e-6)), 2)
+    32397.97
     """
     if water_density > DENSITY_UNITS_SUSPECT:
         raise ConfigurationError(
@@ -104,74 +100,45 @@ def bubble_surface_loss(
     frequency: Union[float, np.ndarray],
     grazing_deg: Union[float, np.ndarray],
 ) -> Union[float, np.ndarray]:
-    """
-    Calculate surface loss due to bubbles using APL model (1994).
+    """Return the surface-bubble loss of a surface bounce (APL-UW 1994) as an amplitude factor.
+
+    The loss of the near-surface bubble layer the wind makes, for one bounce at
+    ``grazing_deg``.
 
     Parameters
     ----------
     wind_speed_kn : float
-        Wind speed in knots (measured 10 m above sea surface), converted to
-        the handbook's m/s at entry. Non-negative.
+        Wind speed 10 m above the surface, knots, non-negative.
     frequency : float or array_like
-        Frequency in Hz. Positive.
+        Frequency, Hz, above 0.
     grazing_deg : float or array_like
-        Grazing angle of the surface-bounce path in degrees, measured from
-        the surface — ``0`` along it, ``90`` at normal incidence — the angle
-        the handbook writes the model against, and the convention of
-        :func:`~uacpy.core.acoustics.reflection_coeff` and the
-        :mod:`uacpy.sonar` scattering functions. Within ``[0, 90]``: below
-        0 ``sin`` turns negative and the formula returns a multiplier
-        greater than 1, a surface that amplifies.
+        Grazing angle of the surface-bounce path, degrees from the surface, 0
+        to 90.
 
     Returns
     -------
     float or ndarray
-        Surface reflection as a linear amplitude multiplier in ``[0, 1]``
-        (1.0 = no loss). To express the loss as a **positive** dB number,
-        consistent with :func:`bottom_loss_curve`, negate the log:
-        ``loss_dB = -20 * np.log10(multiplier)``. ``grazing_deg = 0`` is
-        the ``1/sin(theta) -> inf`` limit and returns 0.0.
+        Amplitude multiplier in ``[0, 1]``, 1.0 for no loss and 0.0 at
+        ``grazing_deg=0``; ``-20 * np.log10(multiplier)`` is the loss in
+        positive dB.
 
     Raises
     ------
     ConfigurationError
-        For a negative wind_speed_kn, a non-positive frequency or a
-        grazing angle outside ``[0, 90]`` degrees. Each has a formula branch that answers
-        anyway rather than failing: a negative wind_speed_kn takes the ``U < 6``
-        branch and reports ~1.0, i.e. no loss; a negative frequency raises a
-        negative base to 0.85 and returns a *complex* multiplier; and a zero
-        one reports no loss.
+        Without a code: a negative or non-finite ``wind_speed_kn``, a frequency
+        not above 0 or not finite, a grazing angle outside 0 to 90 degrees.
+
+    See Also
+    --------
+    uacpy.acoustics.reflection_coeff : The seabed's plane-wave reflection.
 
     Examples
     --------
-    >>> mult = bubble_surface_loss(3, 10000, grazing_deg=90)
-    >>> loss_dB = -20 * np.log10(mult)   # positive dB loss
-    >>> print(f"Surface loss: {loss_dB:.2f} dB")
-    Surface loss: 0.00 dB
-
-    Notes
-    -----
-    Surface bubble loss ``SBL`` (APL-UW TR 9407 §II.C.4 "Absorption Due to
-    Near-Surface Bubbles", eqs. 28a/28b, p. II-21):
-
-    ``SBL = 1.26e-3/sin(theta) * U**1.57 * f**0.85``   for ``U >= 6 m/s``,
-    ``SBL = SBL(U=6) * exp(1.2*(U-6))``                for ``U < 6 m/s``,
-
-    with ``U`` the wind speed 10 m above the surface, ``f`` in kHz and
-    ``theta`` the nominal grazing angle of the surface-bounce path (θ > 0°).
-    The 6 m/s break is the breaking-wave (Beaufort) threshold below which
-    bubbles are not produced. Eq. 27 (p. II-20) defines the loss as a power
-    ratio, ``RL(dB) = SBL(dB) = -10 log10(a_b)``, which the ``10**(-SBL/20)``
-    below turns into the amplitude multiplier ``sqrt(a_b)``. The handbook fits
-    20-40 kHz data to within +/-3 dB. It gives 30 dB as a nominal ceiling on
-    ``SBL`` (scattering off the underside of a uniform bubble layer), a bound
-    it reports as never observed in data, and recommends ``SBLmax = 15 dB``
-    in practice (p. II-21); no ceiling is imposed here.
-
-    References
-    ----------
-    APL-UW (1994). "APL-UW High-Frequency Ocean Environmental Acoustic Models
-    Handbook". Technical Report APL-UW TR 9407, sec. II.C.4.
+    >>> import numpy as np
+    >>> from uacpy.acoustics import bubble_surface_loss
+    >>> mult = bubble_surface_loss(20.0, 10000.0, grazing_deg=10.0)
+    >>> round(float(-20 * np.log10(mult)), 2)
+    2.0
     """
     if not np.isfinite(wind_speed_kn) or wind_speed_kn < 0:
         raise ConfigurationError(
@@ -219,68 +186,37 @@ def bubble_sound_speed(
     gas_sound_speed: float = 340,
     gas_density_ratio: float = 1000,
 ) -> Union[float, np.ndarray]:
-    """
-    Calculate speed of sound in 2-phase bubbly water.
+    """Return the low-frequency sound speed (m/s) of bubbly water, Wood's equation.
 
-    Wood's equation (Wood 1955, as Medwin & Clay give it, eq. 8.3.39).
+    Valid well below the bubbles' resonance (:func:`bubble_resonance`), for any
+    void fraction and bubble sizes; the function takes no frequency.
 
     Parameters
     ----------
     void_fraction : float or array_like
-        Void fraction (ratio of gas volume to total volume)
+        Gas volume over total volume.
     water_sound_speed : float, optional
-        Speed of sound in water in m/s (default: ``DEFAULT_SOUND_SPEED``,
-        the nominal 1500 m/s)
+        Sound speed of the water, m/s. Default is None: 1500 m/s.
     gas_sound_speed : float, optional
-        Speed of sound in the gas in m/s. Default 340, air's near 15 °C
-        (uacpy guidance): with ``gas_density_ratio`` it sets the gas modulus
-        ``E_b = rho_w gas_sound_speed² / gas_density_ratio``, 1.19e5 Pa at
-        the defaults and 1027 kg/m³ water (see Notes).
+        Sound speed of the gas, m/s, air's near 15 °C. Default is 340.
     gas_density_ratio : float, optional
-        Ratio of the water's density to the gas's, ``rho_w / rho_gas``.
-        Default 1000, a round ratio (uacpy guidance; surface air is about
-        1027/1.2 ≈ 860).
+        Water density over gas density, a round ratio (surface air is about
+        860). Default is 1000.
 
     Returns
     -------
     float or ndarray
-        Sound speed in bubbly water in m/s
+        Sound speed of the mixture, m/s, the shape of ``void_fraction``.
+
+    See Also
+    --------
+    bubble_resonance : The frequency the result holds well below.
 
     Examples
     --------
-    >>> c_bubbly = bubble_sound_speed(1e-5)
-    >>> print(f"Sound speed in bubbly water: {c_bubbly:.2f} m/s")
-    Sound speed in bubbly water: 1372.39 m/s
-
-    Notes
-    -----
-    Wood's equation as given by Medwin & Clay eq. (8.3.39): the mixture takes the
-    volume-averaged density ``rho_A = U·rho_b + (1-U)·rho_w`` and the
-    volume-averaged compressibility ``1/E_A = U/E_b + (1-U)/E_w``, with
-    ``c = sqrt(E_A/rho_A)``. It is the LOW-FREQUENCY limit: Medwin & Clay
-    give it for all void fractions and independent of the bubble size
-    distribution, but only at frequencies well below the bubbles' resonance
-    (:func:`bubble_resonance`). Near and above resonance the mixture is
-    dispersive and this speed does not apply; the function takes no
-    frequency, so staying below resonance is the caller's to check.
-
-    The gas enters only through ``E_b`` and its density. Medwin & Clay take
-    the adiabatic gas modulus ``E_b = gamma p_A`` (sect. 8.3.3), the bubble
-    pressure ``p_A`` growing with depth as in :func:`bubble_resonance`, so
-    the modulus and the gas density both rise with depth. The defaults
-    describe one fixed gas, ``E_b`` 16 % below surface air's
-    ``1.4 x 101325 Pa``: at a void fraction of 1e-5 they give 1372.4 m/s
-    where surface air (``E_b = gamma p_atm``, 1.2 kg/m³) gives 1391.0 m/s,
-    and at 1e-3 they give 331.8 m/s against 360.9 m/s. To model a depth,
-    set ``gas_sound_speed`` and ``gas_density_ratio`` from
-    ``E_b = gamma p_A`` and the gas density there.
-
-    References
-    ----------
-    Wood, A. B. (1955). A Textbook of Sound. Macmillan, New York (as cited
-    by Medwin & Clay).
-    Medwin, H. & Clay, C. S. (1998). Fundamentals of Acoustical
-    Oceanography, sect. 8.3.3, eq. (8.3.39).
+    >>> from uacpy.acoustics import bubble_sound_speed
+    >>> round(float(bubble_sound_speed(1e-5)), 2)
+    1372.39
     """
     if water_sound_speed is None:
         water_sound_speed = DEFAULT_SOUND_SPEED

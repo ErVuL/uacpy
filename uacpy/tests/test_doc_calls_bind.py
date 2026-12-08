@@ -1,8 +1,8 @@
 """Every uacpy call a reader can copy out of the documentation binds to the
 package's current signature.
 
-No test executes the guides' fenced Python blocks, the README, DOCUMENTATION.md
-or most docstring examples, so a rename that a word sweep misses leaves a call
+No test executes the guides' fenced Python blocks, the README or many
+docstring examples, so a rename that a word sweep misses leaves a call
 there that raises on first use: a keyword the callee no longer takes, a
 positional argument it has moved behind ``*``. This gate reads each such call
 and binds it, by name, against the signatures read from the package source.
@@ -115,8 +115,7 @@ def _python_blocks(text):
 
 def _units():
     """(path relative to the repo, first line, code) for every unit read."""
-    docs = [_REPO / 'README.md', _REPO / 'DOCUMENTATION.md',
-            *sorted((_REPO / 'docs').rglob('*.md'))]
+    docs = [_REPO / 'README.md', *sorted((_REPO / 'docs').rglob('*.md'))]
     for md in docs:
         if not md.is_file():
             continue

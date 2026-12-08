@@ -1465,9 +1465,9 @@ class TestSpectrumAndToneExtraction:
 
 class TestFieldDomainAccessorContracts:
     """The documented unit/domain guards on the value accessors
-    (docs/guide/results.md §4): ``.dB`` refuses a time-domain trace,
-    ``.p`` refuses real data, and ``.dt``/``.sample_rate`` are None when
-    no time step exists."""
+    (the ``Field.dB``, ``Field.p`` and ``Field.dt`` docstrings): ``.dB``
+    refuses a time-domain trace, ``.p`` refuses real data, and
+    ``.dt``/``.sample_rate`` are None when no time step exists."""
 
     def test_p_raises_on_a_real_dB_field(self):
         tl = Field(data=np.array([[60.0]]),

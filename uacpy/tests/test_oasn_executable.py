@@ -38,7 +38,7 @@ class TestOASNExecutableResolution:
 
 
 class TestExecutableSearchOrder:
-    """oases.md §9: uacpy prefers the ``<name>_bash`` wrapper OASES ships and
+    """uacpy prefers the ``<name>_bash`` wrapper OASES ships and
     falls back to the bare binary, searching ``uacpy/bin/oases/``,
     ``uacpy/bin/oalib/``, ``uacpy/third_party/oases/bin/`` and finally PATH.
     Both tests stub the filesystem — no binary is needed or launched."""

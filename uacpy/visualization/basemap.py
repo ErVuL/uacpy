@@ -87,29 +87,65 @@ def _local_path(resolution):
 
 
 def land_polygons(resolution='50m', *, url=None, timeout=40.0, verbose=False):
-    """Natural Earth land polygons (**public domain**) for a coastline backdrop.
+    """Return the Natural Earth land rings (public domain) for a coastline backdrop.
 
-    Returns a list of ``(N, 2)`` ``(lon, lat)`` exterior rings, or ``None`` if
-    no source is available. ``resolution`` is ``'110m'`` (coarse), ``'50m'``
-    (default) or ``'10m'`` (detailed, large). Reads the install-time cache first,
-    then the live GeoJSON. No attribution is required. Any other
-    ``resolution`` raises :class:`~uacpy.core.exceptions.ConfigurationError`.
-
-    The cache read is ``<cache root>/coastline/``, the directory
-    :func:`download_coastline` fills by default; the cache root is
-    ``$UACPY_DATA_CACHE`` when that is set, as for every ``uacpy.data`` reader.
+    Reads the offline cache ``<cache root>/coastline/`` first, the cache root
+    ``$UACPY_DATA_CACHE`` when set, then the live GeoJSON; no attribution is
+    required.
 
     Parameters
     ----------
     resolution : {'110m', '50m', '10m'}, optional
-        Natural Earth scale. Default ``'50m'``.
+        Natural Earth scale, coarse to detailed. Default is ``'50m'``.
     url : str, optional
         Live address with a ``{resolution}`` field; given, the cache is not
-        read. ``None`` is :data:`NATURAL_EARTH_URL`.
+        read. Default is None: ``NATURAL_EARTH_URL``.
     timeout : float, optional
-        Network timeout in seconds. Default 40.
+        Network timeout (s). Default is 40.0.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate handed to ``log_message``. Default is False.
+
+    Returns
+    -------
+    list of ndarray or None
+        The exterior ``(lon, lat)`` rings, each ``(N, 2)``; None when no source
+        answers.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a resolution Natural Earth does not publish, before any
+        I/O.
+
+    Warns
+    -----
+    IOWarning
+        A cached file present but unreadable; the live source is read instead.
+    FallbackWarning
+        No source available; the map is drawn without land.
+
+    See Also
+    --------
+    uacpy.visualization.download_coastline : Fill the offline cache.
+    uacpy.plot.plot_bathymetry_map : The map that draws the rings.
+
+    Examples
+    --------
+    >>> import json, os
+    >>> from pathlib import Path
+    >>> from uacpy.visualization import land_polygons
+    >>> island = {'features': [{'geometry': {'type': 'Polygon', 'coordinates':
+    ...           [[[0, 0], [1, 0], [1, 1], [0, 0]]]}}]}
+    >>> Path('cache/coastline').mkdir(parents=True)
+    >>> _ = Path('cache/coastline/ne_50m_land.geojson').write_text(json.dumps(island))
+    >>> previous = os.environ.get('UACPY_DATA_CACHE')
+    >>> os.environ['UACPY_DATA_CACHE'] = 'cache'
+    >>> [ring.shape for ring in land_polygons()]
+    [(4, 2)]
+    >>> if previous is None:
+    ...     del os.environ['UACPY_DATA_CACHE']
+    ... else:
+    ...     os.environ['UACPY_DATA_CACHE'] = previous
     """
     _check_resolution('land_polygons', resolution)
     local = _local_path(resolution)
@@ -158,39 +194,55 @@ def land_polygons(resolution='50m', *, url=None, timeout=40.0, verbose=False):
 def download_coastline(cache_dir=None, *, url=None,
                        resolutions=COASTLINE_RESOLUTIONS,
                        timeout=120.0, verbose=False):
-    """Download Natural Earth land polygons into the offline cache.
+    """Download the Natural Earth land polygons into the offline cache.
 
-    Saves ``ne_<res>_land.geojson`` for each requested ``resolutions`` directly
-    into ``cache_dir`` when given, else into the offline cache's ``coastline/``
-    dataset root (public domain — no attribution). Returns the list of written
-    paths.
-
-    ``cache_dir`` names the dataset directory itself, as ``cache_dir`` does
-    for every ``uacpy.data`` downloader. The map plotters read only
-    ``<cache root>/coastline/``, so files written anywhere else are staged
-    for copying there: to keep the cache in a directory of your own, set
-    ``UACPY_DATA_CACHE=<root>`` and leave ``cache_dir`` unset (or pass
-    ``<root>/coastline``).
-
-    ``url`` fetches that address instead of :data:`NATURAL_EARTH_URL` — a
-    mirror, or a copy staged on an http server of your own. It carries the
-    same ``{resolution}`` field, so one address serves every resolution, and
-    :func:`land_polygons` takes the same override when it reads live.
+    Writes ``ne_<res>_land.geojson`` per resolution into ``cache_dir``, else
+    into the cache's ``coastline/`` directory, the one the map plotters read.
 
     Parameters
     ----------
     cache_dir : str or Path, optional
-        The dataset directory to write into (see above).
+        The dataset directory written into; files elsewhere than
+        ``<cache root>/coastline`` are not read by the plotters. Default is
+        None: that directory.
     url : str, optional
-        Address with a ``{resolution}`` field; ``None`` is
-        :data:`NATURAL_EARTH_URL`.
+        Address with a ``{resolution}`` field, a mirror; :func:`land_polygons`
+        takes the same. Default is None: ``NATURAL_EARTH_URL``.
     resolutions : str or sequence of str, optional
-        Natural Earth scales to fetch, one (``'50m'``) or several. Default
-        all three.
+        Natural Earth scales to fetch, one or several. Default is
+        ('110m', '50m', '10m').
     timeout : float, optional
-        Network timeout in seconds. Default 120.
+        Network timeout (s). Default is 120.0.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate handed to ``log_message``. Default is False.
+
+    Returns
+    -------
+    list of Path
+        The files written.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a resolution Natural Earth does not publish, before any
+        I/O.
+    DataFetchError
+        A download that is not GeoJSON (a captive portal or proxy page), and
+        the network failures of the download.
+
+    See Also
+    --------
+    uacpy.visualization.land_polygons : Read the rings back.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> from uacpy.visualization import download_coastline
+    >>> try:
+    ...     download_coastline('coastline', resolutions='20m')
+    ... except uacpy.ConfigurationError as exc:
+    ...     print(type(exc).__name__)
+    ConfigurationError
     """
     if isinstance(resolutions, str):
         resolutions = (resolutions,)

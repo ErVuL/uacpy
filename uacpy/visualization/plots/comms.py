@@ -46,44 +46,61 @@ def _ber_curve_label(curve) -> str:
 @typed_plot_error
 def plot_channel(h, sample_rate=None, ax=None, *, delays=None, title=None,
                  figsize=(7, 4), **mpl_kw):
-    """The channel taps ``|h|`` against delay, one stem per tap.
+    """Stem-plot the channel taps ``|h|`` against delay; what ``taps.plot()`` draws.
 
-    Takes a :class:`~uacpy.comms.channel.ChannelTaps` — ``plot_channel(taps)``,
-    which is the call ``taps.plot()`` makes — or the taps and their sample
-    rate as arrays. From a carrier the delay axis is its ``delays``. The
-    frequency response is its own result:
-    ``uacpy.acoustic_signal.channel_response(taps).plot()``
-    (:func:`plot_channel_response`).
-
-    **The delay axis is not ``arange(n) / fs``.** ``Arrivals.channel_taps``
-    starts its grid ``span/2`` symbols before the first arrival, on the
-    leading skirt of the transmit pulse, so an axis rebuilt from the index
-    alone puts the first arrival at +80 ms on a span-8, 50 Bd channel instead
-    of at 0 — the whole tap structure drawn one pulse-length late, with
-    nothing on the figure to say so. ``delays`` places them; an array call
-    that omits it gets the index axis, which is what taps with no delay
-    reference have.
+    A ChannelTaps carries its delays, which need not start at zero (the grid
+    of ``Arrivals.channel_taps`` opens half a pulse before the first arrival);
+    array taps without ``delays`` get the index axis.
 
     Parameters
     ----------
     h : ChannelTaps or array_like
-        The channel, or its taps (then ``sample_rate`` is required).
+        The channel, or its taps (``sample_rate`` then required).
     sample_rate : float, optional
-        Tap rate (Hz) of array taps; a ChannelTaps carries its own
-        (``symbol_rate * sps``).
+        Tap rate (Hz) of array taps; a ChannelTaps carries its own. Default is
+        None.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     delays : array_like, optional
-        Delay (s) of each tap; ``None`` is the carrier's, else the index axis.
+        Delay (s) of each tap. Default is None: the carrier's, else the index.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(7, 4)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (7, 4).
     **mpl_kw
-        Matplotlib keywords: those of :meth:`~matplotlib.axes.Axes.stem`
-        (``markerfmt=``, ``linefmt=`` …) go to it, any other (``color=``,
-        ``alpha=`` …) is set on the stems and their markers.
+        Matplotlib keywords: those of ``Axes.stem`` (``markerfmt``,
+        ``linefmt``) go to it, any other (``color``) to the stems and markers.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: neither a ChannelTaps nor taps with a rate, not one
+        delay per tap, a keyword neither the stems nor their markers take,
+        and input or a keyword matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.plot.plot_channel_response : The frequency response of the taps.
+    uacpy.plot.plot_delay_profile : The power at each delay.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_channel(np.array([1.0, 0.5, 0.25]), 1000.0)
+    >>> ax.get_xlabel()
+    'Delay (ms)'
+    >>> plt.close(fig)
     """
     _unpacked = _carrier_or_arrays(
         h, (sample_rate,), count=1, who="plot_channel",
@@ -127,39 +144,62 @@ def plot_channel(h, sample_rate=None, ax=None, *, delays=None, title=None,
 @typed_plot_error
 def plot_delay_profile(delays, powers, ax=None, *, energy_span=None,
                        title=None, figsize=(7, 4), **mpl_kw):
-    """A power delay profile ``(delays, powers)``: the power arriving at
-    each delay, one stem per arrival — the input of :func:`~uacpy.acoustic_signal.rms_delay_spread`,
-    :func:`~uacpy.acoustic_signal.energy_support`,
-    :func:`~uacpy.acoustic_signal.coherence_bandwidth` and
-    :func:`~uacpy.acoustic_signal.channel_regime`::
+    """Stem-plot a power delay profile: the power arriving at each delay.
 
-        span = uacpy.acoustic_signal.energy_support(delays, powers, 0.99)
-        fig, ax = uacpy.plot.plot_delay_profile(delays, powers,
-                                                energy_span=span)
-
-    ``energy_span=`` (s), a span you computed, is shaded from the first
-    arrival, the point :func:`~uacpy.acoustic_signal.energy_support`
-    measures it from. Stems carry no baseline, as :func:`plot_channel`'s.
+    The input of :func:`uacpy.acoustic_signal.rms_delay_spread`,
+    :func:`uacpy.acoustic_signal.energy_support` and
+    :func:`uacpy.acoustic_signal.channel_regime`; ``energy_span`` is shaded
+    from the first arrival.
 
     Parameters
     ----------
     delays : array_like
-        Arrival delays (s), drawn in ms. Order does not matter.
+        Arrival delays (s), drawn in ms, in any order.
     powers : array_like
-        Power at each delay (linear, non-negative: ``|a|**2``), same length.
+        Power at each delay, linear and non-negative (``|a|**2``).
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     energy_span : float, optional
-        Delay span (s) to shade from the first arrival.
+        Delay span (s) shaded from the first arrival. Default is None.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(7, 4)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (7, 4).
     **mpl_kw
-        Matplotlib keywords: those of :meth:`~matplotlib.axes.Axes.stem`
-        (``markerfmt=``, ``linefmt=`` …) go to it, any other (``color=``,
-        ``alpha=`` …) is set on the stems and their markers.
+        Matplotlib keywords: those of ``Axes.stem`` (``markerfmt``,
+        ``linefmt``) go to it, any other (``color``) to the stems and markers.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: arrays not 1-D of one length, a negative power, an
+        ``energy_span`` not finite and non-negative, and input or a keyword
+        matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.acoustic_signal.energy_support : The span to shade.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_delay_profile(np.array([0.0, 0.002, 0.005]),
+    ...                                         np.array([1.0, 0.5, 0.1]),
+    ...                                         energy_span=0.004)
+    >>> ax.get_xlabel()
+    'Delay (ms)'
+    >>> plt.close(fig)
     """
     _require_nonempty('plot_delay_profile', delays=delays, powers=powers)
     t = np.asarray(delays, dtype=float)
@@ -205,33 +245,59 @@ def plot_delay_profile(delays, powers, ax=None, *, energy_span=None,
 def plot_channel_response(frequencies, response=None, ax=None, *,
                           dynamic_range_dB=None, title=None, figsize=(7, 4),
                           **mpl_kw):
-    """``|H(f)|`` in dB of a baseband channel, two-sided about 0 Hz.
+    """Plot ``|H(f)|`` in dB of a baseband channel, two-sided about 0 Hz; ``r.plot()``.
 
-    Draws the :class:`~uacpy.acoustic_signal.ChannelResponse`
-    :func:`uacpy.acoustic_signal.channel_response` returns —
-    ``plot_channel_response(r)``, the call ``r.plot()`` makes — or its two
-    arrays. The dB floor is this plotter's, a drawing decision: a null is
-    drawn ``dynamic_range_dB`` below the peak.
+    The ChannelResponse :func:`uacpy.acoustic_signal.channel_response`
+    returns, or its two arrays; a null is drawn on the floor.
 
     Parameters
     ----------
     frequencies : ChannelResponse or array_like
         The response, or its frequencies (Hz).
     response : array_like, optional
-        The complex response at each frequency, with array input.
+        The complex response at each frequency, with array input. Default is
+        None.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     dynamic_range_dB : float, optional
-        Depth (dB) below the peak of ``|H(f)|`` at which the response is
-        floored, a null drawn on the floor; ``None`` is 120 dB, as on
-        :func:`plot_subcarriers`.
+        Floor (dB) below the peak ``|H|``. Default is None: 120 dB.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(7, 4)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (7, 4).
     **mpl_kw
         Matplotlib keywords for the line.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: neither a ChannelResponse nor both arrays, and input
+        or a keyword matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.acoustic_signal.channel_response : The response drawn.
+    uacpy.plot.plot_subcarriers : The response per OFDM subcarrier.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_channel_response(np.array([-10.0, 0.0, 10.0]),
+    ...                                            np.array([0.5, 1.0, 0.5 + 0j]))
+    >>> ax.get_xlabel()
+    'Frequency (Hz)'
+    >>> plt.close(fig)
     """
     _unpacked = _carrier_or_arrays(
         frequencies, (response,), count=2, who="plot_channel_response",
@@ -260,24 +326,53 @@ def plot_channel_response(frequencies, response=None, ax=None, *,
 @typed_plot_error
 def plot_doppler_ambiguity(estimate, ax=None, *, title=None, figsize=(7, 4),
                            **mpl_kw):
-    """Doppler-scale ambiguity curve (peak correlation vs scale), with the
-    estimate marked.
+    """Plot a Doppler-scale ambiguity curve, peak correlation against scale, the estimate marked.
 
     Parameters
     ----------
     estimate : DopplerEstimate
-        What :func:`~uacpy.comms.estimate_doppler_scale` returns: the curve
-        is its ``peak_metric`` over its ``scales``, and the dashed line marks
-        its ``best_scale``, the estimator's own answer.
+        What :func:`uacpy.comms.estimate_doppler_scale` returns: its
+        ``peak_metric`` over ``scales``, a dashed line at ``best_scale``.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(7, 4)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (7, 4).
     **mpl_kw
         Matplotlib keywords for the curve.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not a DopplerEstimate, and input or a keyword
+        matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.comms.estimate_doppler_scale : The estimate drawn.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> estimate = uacpy.comms.DopplerEstimate(
+    ...     best_scale=1.001, scales=np.array([0.999, 1.0, 1.001, 1.002]),
+    ...     peak_metric=np.array([0.2, 0.5, 0.9, 0.4]))
+    >>> fig, ax = uacpy.plot.plot_doppler_ambiguity(estimate)
+    >>> len(ax.lines)
+    2
+    >>> plt.close(fig)
     """
     if not (hasattr(estimate, '_fields') and tuple(estimate._fields) == (
             'best_scale', 'scales', 'peak_metric')):
@@ -308,26 +403,54 @@ def plot_doppler_ambiguity(estimate, ax=None, *, title=None, figsize=(7, 4),
 @typed_plot_error
 def plot_convergence(mse, ax=None, *, label=None, title=None, figsize=(7, 4),
                      dynamic_range_dB=None, **mpl_kw):
-    """Equalizer learning curve (MSE vs symbol index, dB).
+    """Plot an equalizer's learning curve, MSE in dB against symbol index.
 
     Parameters
     ----------
     mse : array_like
         Squared error per symbol, linear (an equalizer's ``mse``).
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     label : str, optional
-        Legend label of the line.
+        Legend label, adding a legend. Default is None.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(7, 4)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (7, 4).
     dynamic_range_dB : float, optional
-        Depth (dB) below the largest MSE at which the curve is floored, a
-        zero error drawn on the floor; ``None`` is 120 dB.
+        Floor (dB) below the largest MSE, where a zero error is drawn. Default
+        is None: 120 dB.
     **mpl_kw
         Matplotlib keywords for the curve.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: input or a keyword matplotlib cannot take, leaving
+        no figure.
+
+    See Also
+    --------
+    uacpy.comms.DFE : An equalizer that records its ``mse``.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_convergence(np.array([1.0, 0.1, 0.01, 0.001]))
+    >>> ax.get_ylabel()
+    'MSE (dB)'
+    >>> plt.close(fig)
     """
     _require_nonempty('plot_convergence', mse=mse)
     m = np.asarray(mse, dtype=float)
@@ -346,26 +469,53 @@ def plot_convergence(mse, ax=None, *, label=None, title=None, figsize=(7, 4),
 @typed_plot_error
 def plot_sync_metric(metric, ax=None, *, threshold=None, title=None,
                      figsize=(8, 3.5), **mpl_kw):
-    """Synchronization metric vs sample index, or a JANUS detection
-    statistic vs its own time axis.
+    """Plot a synchronization metric against sample index, or a JANUS detection statistic against time.
 
     Parameters
     ----------
     metric : array_like or JanusDetection
-        The synchronization metric per sample, or what
-        :func:`~uacpy.comms.janus_detect` returns, whose GO-CFAR statistic is
-        drawn against its ``times`` (s).
+        The metric per sample, or what :func:`uacpy.comms.janus_detect`
+        returns, its GO-CFAR statistic against its ``times`` (s).
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     threshold : float, optional
-        Draw the detection threshold at this level.
+        A detection threshold drawn at this level. Default is None.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(8, 3.5)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (8, 3.5).
     **mpl_kw
         Matplotlib keywords for the metric line.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: input or a keyword matplotlib cannot take, leaving
+        no figure.
+
+    See Also
+    --------
+    uacpy.comms.janus_detect : A detection to draw.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_sync_metric(np.array([0.1, 0.2, 0.9, 0.3]),
+    ...                                       threshold=0.5)
+    >>> len(ax.lines)
+    2
+    >>> plt.close(fig)
     """
     # Deferred: the plotting layer loads comms only when handed its record.
     from uacpy.comms.janus import JanusDetection
@@ -400,33 +550,57 @@ def plot_sync_metric(metric, ax=None, *, threshold=None, title=None,
 @typed_plot_error
 def plot_subcarriers(response, ax=None, *, title=None, figsize=(8, 3.5),
                      dynamic_range_dB=None, **mpl_kw):
-    """Channel magnitude ``|H[k]|`` (dB) across the OFDM subcarriers.
+    """Plot the channel magnitude ``|H[k]|`` in dB across the OFDM subcarriers.
 
-    Draws the per-subcarrier response it is handed — what
-    :func:`uacpy.comms.subcarrier_response` returns for a channel, or a
-    channel estimate — against the subcarrier index ``k``, unshifted, so
-    ``k`` is the subcarrier ``ofdm_modulate`` / ``ofdm_demodulate`` address
-    as ``k``::
-
-        plot_subcarriers(comms.subcarrier_response(channel, 64))
+    Against the subcarrier index ``k``, unshifted, as ``ofdm_modulate``
+    addresses it: the response :func:`uacpy.comms.subcarrier_response`
+    returns, or a channel estimate.
 
     Parameters
     ----------
     response : array_like
         Complex (or magnitude) response, one value per subcarrier.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(8, 3.5)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (8, 3.5).
     dynamic_range_dB : float, optional
-        Depth (dB) below the peak ``|H|`` at which the response is floored,
-        a null subcarrier drawn on the floor; ``None`` is 120 dB, as on
-        :func:`plot_channel_response`.
+        Floor (dB) below the peak ``|H|``, where a null subcarrier is drawn.
+        Default is None: 120 dB.
     **mpl_kw
         Matplotlib keywords for the response line.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a subcarrier count passed as ``ax``
+        (``plot_subcarriers(channel, 64)``), and input or a keyword
+        matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.comms.subcarrier_response : The response drawn.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_subcarriers(np.array([1.0, 0.5, 0.25, 1.0 + 0j]))
+    >>> ax.get_xlabel()
+    'Subcarrier index'
+    >>> plt.close(fig)
     """
     if isinstance(ax, (int, np.integer)) and not isinstance(ax, bool):
         raise ConfigurationError(
@@ -487,24 +661,52 @@ def _iq_axes(ax) -> None:
 @typed_plot_error
 def plot_received_symbols(symbols, ax=None, *, ideal=None, title=None,
                           figsize=(5, 5), **mpl_kw):
-    """The received ``symbols`` scattered on the I/Q plane; optional
-    ``ideal`` constellation overlay.
+    """Scatter received symbols on the I/Q plane, the ideal constellation over them.
 
     Parameters
     ----------
     symbols : array_like
         Received complex symbols.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     ideal : array_like, optional
-        The constellation, overlaid as crosses.
+        The constellation, overlaid as crosses. Default is None.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(5, 5)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (5, 5).
     **mpl_kw
-        Matplotlib keywords for the scatter (``s`` 6 and ``alpha`` 0.4 by default).
+        Matplotlib keywords for the scatter, over ``s=6`` and ``alpha=0.4``.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: input or a keyword matplotlib cannot take, leaving
+        no figure.
+
+    See Also
+    --------
+    uacpy.plot.plot_constellation : The ideal points with their bits.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> qpsk = np.array([1 + 1j, -1 + 1j, -1 - 1j, 1 - 1j]) / np.sqrt(2)
+    >>> fig, ax = uacpy.plot.plot_received_symbols(1.1 * qpsk, ideal=qpsk)
+    >>> len(ax.collections)
+    2
+    >>> plt.close(fig)
     """
     _require_nonempty('plot_received_symbols', symbols=symbols)
     s = np.asarray(symbols, dtype=complex).ravel()
@@ -525,25 +727,54 @@ def plot_received_symbols(symbols, ax=None, *, ideal=None, title=None,
 @typed_plot_error
 def plot_constellation(constellation, ax=None, *, scheme="", annotate=True,
                        title=None, figsize=(5, 5), **mpl_kw):
-    """Plot an ideal Gray-labeled constellation.
+    """Plot an ideal Gray-labelled constellation, each point with its bits.
 
     Parameters
     ----------
     constellation : array_like
         The constellation points, indexed by bit label.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     scheme : str, optional
-        Scheme name for the default title.
+        Scheme name for the default title. Default is ``''``.
     annotate : bool, optional
-        Label each point with its bits. Default True.
+        Label each point with its bits. Default is True.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(5, 5)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (5, 5).
     **mpl_kw
         Matplotlib keywords for the points.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: input or a keyword matplotlib cannot take, leaving
+        no figure.
+
+    See Also
+    --------
+    uacpy.plot.plot_received_symbols : Received symbols against it.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> qpsk = np.array([1 + 1j, -1 + 1j, -1 - 1j, 1 - 1j]) / np.sqrt(2)
+    >>> fig, ax = uacpy.plot.plot_constellation(qpsk, scheme='QPSK')
+    >>> ax.get_title(), len(ax.texts)
+    ('QPSK constellation', 4)
+    >>> plt.close(fig)
     """
     _require_nonempty('plot_constellation', constellation=constellation)
     c = np.asarray(constellation, dtype=complex)
@@ -575,26 +806,54 @@ def plot_constellation(constellation, ax=None, *, scheme="", annotate=True,
 @typed_plot_error
 def plot_eye_diagram(signal, sps, ax=None, *, n_symbols=2,
                      title=None, figsize=(7, 4), **mpl_kw):
-    """Eye diagram: overlay ``n_symbols``-wide windows of the real signal.
+    """Draw an eye diagram: the real signal in overlaid windows of ``n_symbols`` symbols.
 
     Parameters
     ----------
     signal : array_like
         The sampled signal; its real part is drawn.
     sps : int
-        Samples per symbol, as ``pulse_shape`` and ``symbol_sync`` spell
-        it.
+        Samples per symbol, as ``pulse_shape`` and ``symbol_sync`` take it.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     n_symbols : int, optional
-        Symbols per overlaid window. Default 2.
+        Symbols per overlaid window. Default is 2.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(7, 4)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (7, 4).
     **mpl_kw
         Matplotlib keywords for every trace.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        ``count.not_whole`` (``sps`` or ``n_symbols`` not a whole number, at
+        least 1); without a code: input or a keyword matplotlib cannot take,
+        leaving no figure.
+
+    See Also
+    --------
+    uacpy.plot.plot_received_symbols : The symbols after sampling.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_eye_diagram(np.sin(np.arange(64) * np.pi / 4), 8)
+    >>> len(ax.lines)
+    7
+    >>> plt.close(fig)
     """
     _require_nonempty('plot_eye_diagram', signal=signal)
     x = np.real(np.asarray(signal)).ravel()
@@ -654,50 +913,72 @@ def _bound_ber_axis(ax) -> None:
 @typed_plot_error
 def plot_ber_curve(ebn0_dB, ber_measured=None, ax=None, *, label=None,
                    n_bits=None, title=None, figsize=(7, 5), **mpl_kw):
-    """BER vs Eb/N0 (semilog-y): a measured curve, or a theory curve.
+    """Plot bit error rate against Eb/N0 on a log axis: a measured curve, or a theory curve dashed.
 
-    Draws a :class:`~uacpy.comms.BerCurve` (``ber_sweep(...)``), its arrays,
-    or a :class:`~uacpy.comms.BerTheory` (``comms.ber_theory_curve(scheme,
-    ebn0_dB)``), which is drawn as a dashed black line. Each one's
-    ``.plot()`` is the same call; ``ax=`` overlays them::
-
-        fig, ax = comms.ber_sweep('qpsk', ebn0, 20000).plot()
-        comms.ber_theory_curve('qpsk', np.linspace(0, 10, 100)).plot(ax=ax)
-
-    A ``BerCurve`` supplies ``n_bits`` when ``n_bits=`` is unset. A point
-    with zero observed errors measured no BER: the run only shows the rate is
-    too low to resolve with the bits it sent. It is therefore not drawn on
-    the measured line. Given ``n_bits`` (the bits per point, a scalar or one
-    per point), each such point is marked with a downward caret at
-    ``1/n_bits``, the smallest rate that run could have resolved; without it,
-    the points are left out with a warning naming ``n_bits=``.
-
-    A theory curve keeps falling past anything a run could measure, so with
-    one on the axes the BER axis stops one decade below the lowest rate any
-    measured curve on the axes resolved: its lowest measured BER, or
-    ``1/n_bits`` when that is lower.
+    A BerCurve (``ber_sweep``), its arrays, or a BerTheory
+    (``ber_theory_curve``); ``ax`` overlays them. A point with no error
+    measured no rate: marked as a caret at ``1/n_bits`` given ``n_bits``,
+    else left out. Beside a theory curve the axis stops a decade under the
+    lowest measured rate.
 
     Parameters
     ----------
     ebn0_dB : BerCurve, BerTheory or array_like
-        The curve itself, or the Eb/N0 (dB) of each measured point.
+        The curve, or the Eb/N0 (dB) of each measured point.
     ber_measured : array_like, optional
-        Measured bit error rate at each point, with array input.
+        Measured bit error rate at each point, with array input. Default is
+        None.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     label : str, optional
-        Legend label of the line. ``None`` names a ``BerCurve`` by its
-        scheme and what its link carried (``'qpsk, channel, DFE'``), a
-        ``BerTheory`` ``'qpsk theory'``, and bare arrays ``'measured'``.
+        Legend label. Default is None: a BerCurve's scheme and link
+        (``'qpsk, channel, DFE'``), ``'qpsk theory'``, or ``'measured'``.
     n_bits : int or array_like, optional
-        Bits sent per point, to mark error-free points (see above).
+        Bits sent per point, to mark error-free points. Default is None: a
+        BerCurve's own.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(7, 5)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (7, 5).
     **mpl_kw
         Matplotlib keywords for the line.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``n_bits`` with a BerTheory, neither a curve nor
+        both arrays, and input or a keyword matplotlib cannot take, leaving
+        no figure.
+
+    Warns
+    -----
+    FallbackWarning
+        Error-free points without ``n_bits``: not drawn.
+
+    See Also
+    --------
+    uacpy.comms.ber_sweep : A measured curve.
+    uacpy.comms.ber_theory_curve : The theory to compare.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_ber_curve(np.array([0.0, 4.0, 8.0]),
+    ...                                     np.array([0.08, 0.01, 2e-4]))
+    >>> ax.get_yscale()
+    'log'
+    >>> plt.close(fig)
     """
     given = ebn0_dB
     _unpacked = _carrier_or_arrays(

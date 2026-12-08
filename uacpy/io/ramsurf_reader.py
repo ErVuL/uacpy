@@ -49,26 +49,33 @@ PE_QUANTITY_UNITS = {'transmission_loss': 'dB', 'pe_envelope': ''}
 
 @dataclass(frozen=True, eq=False)
 class PeGrid(ExportRecord):
-    """A Collins RAM output file as :func:`read_tl_line`,
-    :func:`read_tl_grid` or :func:`read_pcomplex_grid` reads it.
+    r"""A Collins RAM output file as the ``tl.line``, ``tl.grid`` and ``pcomplex.bin`` readers read it.
 
-    Attributes
+    Parameters
     ----------
     quantity : {'transmission_loss', 'pe_envelope'}
-        What ``data`` is: transmission loss (``tl.line``, ``tl.grid``),
-        or the complex PE envelope ``pcomplex.bin`` holds — the field the
-        march carries, *before* the RAM wrapper multiplies in the carrier
-        and the Hankel phase. An envelope is not a pressure.
+        Transmission loss, or the complex PE envelope (not a pressure).
     unit : str
-        ``'dB'`` for transmission loss; ``''`` for the envelope, which is
-        in the binary's own normalisation.
+        ``'dB'`` for transmission loss, ``''`` for the envelope.
     ranges : ndarray
-        The output ranges (m).
+        The output ranges, m.
     depths : ndarray or None
-        The output depths (m); ``None`` for ``tl.line``, whose single depth
-        is ``zr_line`` on row 2 of ``ram.in``, not in the file.
+        The output depths, m; None for ``tl.line``, whose depth is in ``ram.in``.
     data : ndarray
         Shape ``(n_depths, n_ranges)``, or ``(n_ranges,)`` for ``tl.line``.
+
+    See Also
+    --------
+    uacpy.io.read_tl_grid : Reads a ``tl.grid`` into this record.
+
+    Examples
+    --------
+    >>> from uacpy.io import read_tl_line
+    >>> with open('tl.line', 'w') as f:
+    ...     _ = f.write('10.0 40.0\n20.0 43.0\n')
+    >>> grid = read_tl_line('tl.line')
+    >>> grid.quantity, grid.unit, grid.data.shape
+    ('transmission_loss', 'dB', (2,))
     """
 
     quantity: str
@@ -102,50 +109,39 @@ class PeGrid(ExportRecord):
 
 @typed_format_error
 def read_tl_line(filepath: Union[str, Path]) -> PeGrid:
-    """
-    Read a Collins ``tl.line`` — the ASCII ``range  TL`` trace at the single
-    receiver depth ``zr_line`` from row 2 of ``ram.in``.
+    r"""Read a Collins ``tl.line``, the ``range TL`` rows at the ``ram.in`` line depth.
 
     Parameters
     ----------
     filepath : str or Path
-        Path to the file.
+        The ``tl.line`` file.
 
     Returns
     -------
-    tl : PeGrid
-        ``quantity='transmission_loss'`` in ``'dB'``, ``depths`` ``None``
-        (the depth is ``zr_line`` in ``ram.in``), ``ranges`` in **metres**
-        — the Fortran works in metres throughout and writes the range
-        verbatim (``rams0.5.f:253`` / ``ramsurf1.5.f:429``:
-        ``write(2,*) r, tl``), so no conversion is applied — and
-        ``data``, shape ``(N,)``.
+    PeGrid
+        ``quantity='transmission_loss'`` in ``'dB'``, ``ranges`` in m,
+        ``depths`` None (the depth is ``zr_line`` in ``ram.in``), ``data`` ``(n_ranges,)``.
 
     Raises
     ------
-    ~uacpy.core.exceptions.MissingFileError
+    MissingFileError
         The file is absent.
-    ~uacpy.core.exceptions.FileFormatError
-        The file holds no rows, or does not carry two columns.
-        An empty ``tl.line`` is what a run that died during setup, before
-        its starting field, leaves behind, so it is named rather than
-        indexed into.
-
-    Notes
-    -----
-    One row is written per **march** step, i.e. every ``dr``, while
-    ``tl.grid`` is written every ``ndr``-th step: the ``write(2,*)r,tl`` sits
-    above the ``if(mdr.eq.ndr)`` block that gates the grid record
-    (``ramgeo1.5.f:420-425``, ``rams0.5.f``, ``ramsurf1.5.f`` alike). So the
-    two share a starting range and a single-depth quantity but **not** a
-    range axis: with ``ndr=2`` on a 5 km run at ``dr=2`` m this file holds
-    2500 rows spaced 2 m against ``tl.grid``'s 1250 spaced 4 m. It is
-    unaffected by the ``-fdefault-real-8`` build the binary ``tl.grid``
-    reader has to account for: this file is text.
+    FileFormatError
+        The file holds no rows (a run that died during setup), or rows that are
+        not two columns.
 
     See Also
     --------
-    read_tl_grid : The full range-depth TL grid from the same run.
+    uacpy.io.read_tl_grid : The range-depth TL grid of the same run.
+
+    Examples
+    --------
+    >>> from uacpy.io import read_tl_line
+    >>> with open('tl.line', 'w') as f:
+    ...     _ = f.write('10.0 40.5\n20.0 43.0\n30.0 44.25\n')
+    >>> tl = read_tl_line('tl.line')
+    >>> tl.ranges.tolist(), tl.data.tolist(), tl.depths
+    ([10.0, 20.0, 30.0], [40.5, 43.0, 44.25], None)
     """
     filepath = Path(filepath)
     require_model_output(filepath, 'read_tl_line')
@@ -193,36 +189,64 @@ def read_tl_grid(
     depth_decimation: int,
     depth_index_offset: int = 0,
 ) -> PeGrid:
-    """
-    Read a Collins ``tl.grid`` (unformatted Fortran binary).
+    """Read a Collins ``tl.grid``, the range-depth transmission loss of a RAM run.
+
+    The file carries no axes: they are rebuilt from the ``ram.in`` steps and
+    strides passed here.
 
     Parameters
     ----------
     filepath : str or Path
-        Path to the file.
-    dr, range_decimation : float, int
-        Range step (m) and output stride from ``ram.in``. Output ranges
-        are at ``r = k * dr * range_decimation`` for ``k = 1, 2, ...``.
-    dz, depth_decimation : float, int
-        Depth step (m) and output stride from ``ram.in``. The PE grid maps
-        grid index ``i`` to depth ``(i - 1) * dz`` (from ``ri = 1 + zr/dz``
-        in the Collins binaries), so the ``k``-th stored sample sits at
-        ``z = (depth_index_offset + k * depth_decimation - 1) * dz`` for ``k = 1..lz``.
-    depth_index_offset : int
-        Grid-index marker of the first stored depth sample. ``ramsurf1.5``
-        and ``ramgeo1.5`` write from grid index ``depth_decimation`` (offset 0, first
-        sample at ``z = (depth_decimation-1)·dz``, i.e. the ``z = 0`` surface node only
-        when ``depth_decimation = 1``); ``rams0.5`` writes from ``1 + depth_decimation`` (offset 1,
-        first sample at ``z = depth_decimation·dz`` — it never stores ``z = 0``). See
-        the ``outpt`` loops in ``third_party/ramsurf/{rams0.5,ramsurf1.5}.f``
-        and ``third_party/ramgeo/ramgeo1.5.f``.
+        The ``tl.grid`` file (unformatted Fortran binary).
+    dr : float
+        Range step, m, from ``ram.in``; the k-th output range is ``k * dr * range_decimation``.
+    range_decimation : int
+        Output range stride, the deck's ``ndr``.
+    dz : float
+        Depth step, m, from ``ram.in``.
+    depth_decimation : int
+        Output depth stride, the deck's ``ndz``.
+    depth_index_offset : int, optional
+        Grid index of the first stored depth: 0 for ramsurf and ramgeo, 1 for rams. Default is 0.
 
     Returns
     -------
-    tl : PeGrid
-        ``quantity='transmission_loss'`` in ``'dB'``: the range axis (m),
-        the depth axis (m), and ``data`` of shape
-        ``(n_depths, n_ranges)``.
+    PeGrid
+        ``quantity='transmission_loss'`` in ``'dB'``, ``ranges`` and ``depths``
+        in m, ``data`` ``(n_depths, n_ranges)``. The k-th depth is
+        ``(depth_index_offset + k * depth_decimation - 1) * dz``.
+
+    Raises
+    ------
+    MissingFileError
+        The file is absent.
+    FileFormatError
+        A file too short for its header, no data record, a record of the wrong
+        length, or fewer range records than the run marched.
+
+    Warns
+    -----
+    IOWarning
+        Bytes after the last whole record, dropped as an incomplete range step.
+
+    See Also
+    --------
+    uacpy.io.read_tl_line : The TL at one depth, every march step.
+    uacpy.io.read_pcomplex_grid : The complex envelope of the same grid.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.io import read_tl_grid
+    >>> head = np.array([4, 5, 4], dtype='<i4').tobytes()     # record: lz = 5
+    >>> row = np.linspace(40.0, 44.0, 5).tobytes()            # one range step
+    >>> mark = np.array([len(row)], dtype='<i4').tobytes()
+    >>> with open('tl.grid', 'wb') as f:
+    ...     _ = f.write(head + 3 * (mark + row + mark))
+    >>> tl = read_tl_grid('tl.grid', dr=10.0, range_decimation=2, dz=2.0,
+    ...                   depth_decimation=1)
+    >>> tl.data.shape, tl.ranges.tolist(), tl.depths.tolist()
+    ((5, 3), [20.0, 40.0, 60.0], [0.0, 2.0, 4.0, 6.0, 8.0])
     """
     ranges, depths, tl = parse_tl_grid(
         filepath, dr=dr, range_decimation=range_decimation, dz=dz,
@@ -242,42 +266,61 @@ def read_pcomplex_grid(
     depth_decimation: int,
     depth_index_offset: int = 0,
 ) -> PeGrid:
-    """
-    Read a uacpy-patched ``pcomplex.bin`` (unformatted Fortran binary).
+    """Read a ``pcomplex.bin``, the complex PE envelope uacpy's Collins builds write.
 
-    Format (added to rams0.5 / ramsurf1.5 / ramgeo1.5 by uacpy — see
-    ``third_party/MODIFICATIONS.md``): record 1 holds a single int32 ``lz``
-    (number of stored depth points, identical to the ``tl.grid`` header).
-    Records 2..N each hold ``lz`` ``complex*16`` samples (8-byte reals — see
-    the module docstring on the double-precision build): whatever ``outpt``
-    takes the magnitude of for ``tl.grid``, divided by ``sqrt(r)``. That is
-    ``u·f3`` for the fluid codes (``ramsurf1.5.f:438``, ``ramgeo1.5.f:430``)
-    and the odd-indexed elastic component ``u(2i-1)`` for RAMS
-    (``rams0.5.f:263``), so the two grids stay consistent per backend.
-    The travelling-wave carrier differs per backend. The fluid codes
-    (ramsurf1.5 / ramgeo1.5) absorb it into the operator function, so
-    their envelope carries no ``exp(+i k0 r)`` and the RAM wrapper
-    multiplies ``exp(-i k0 r)`` back in; rams0.5's ``g0`` march step
-    bakes ``exp(+i k0 r*rot0)`` into ``u``, so its envelope arrives
-    with the carrier and the wrapper adds none. The wrapper conjugates
-    both and applies the shared ``exp(-i pi/4)`` Hankel phase
-    (``psi_to_travelling_wave`` in ``models/ram/_pe_phase.py``) before tagging
-    the result.
+    The envelope is what ``tl.grid`` takes the magnitude of, divided by
+    ``sqrt(r)``, before the carrier and Hankel phase the RAM model applies.
 
     Parameters
     ----------
     filepath : str or Path
-        Path to ``pcomplex.bin``.
-    dr, range_decimation, dz, depth_decimation, depth_index_offset : as in :func:`read_tl_grid`.
+        The ``pcomplex.bin`` file (unformatted Fortran binary).
+    dr : float
+        Range step, m, as in :func:`~uacpy.io.read_tl_grid`.
+    range_decimation : int
+        Output range stride, as in :func:`~uacpy.io.read_tl_grid`.
+    dz : float
+        Depth step, m, as in :func:`~uacpy.io.read_tl_grid`.
+    depth_decimation : int
+        Output depth stride, as in :func:`~uacpy.io.read_tl_grid`.
+    depth_index_offset : int, optional
+        Grid index of the first stored depth, as in :func:`~uacpy.io.read_tl_grid`. Default is 0.
 
     Returns
     -------
-    envelope : PeGrid
-        ``quantity='pe_envelope'`` (unit ``''``, the binary's own
-        normalisation): the range axis (m), the depth axis (m), and the
-        complex envelope of shape ``(n_depths, n_ranges)`` — *before* the
-        carrier and the Hankel phase the RAM wrapper applies, so not a
-        pressure.
+    PeGrid
+        ``quantity='pe_envelope'``, unit ``''`` (the binary's normalisation),
+        axes in m, complex ``data`` ``(n_depths, n_ranges)``; not a pressure.
+
+    Raises
+    ------
+    MissingFileError
+        The file is absent.
+    FileFormatError
+        As :func:`~uacpy.io.read_tl_grid`.
+
+    Warns
+    -----
+    IOWarning
+        Bytes after the last whole record, dropped as an incomplete range step.
+
+    See Also
+    --------
+    uacpy.io.read_tl_grid : The transmission loss on the same grid.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.io import read_pcomplex_grid
+    >>> head = np.array([4, 2, 4], dtype='<i4').tobytes()     # record: lz = 2
+    >>> row = np.array([1 + 1j, 2 - 1j]).tobytes()            # complex*16
+    >>> mark = np.array([len(row)], dtype='<i4').tobytes()
+    >>> with open('pcomplex.bin', 'wb') as f:
+    ...     _ = f.write(head + 2 * (mark + row + mark))
+    >>> env = read_pcomplex_grid('pcomplex.bin', dr=5.0, range_decimation=1,
+    ...                          dz=1.0, depth_decimation=1)
+    >>> env.quantity, env.data.shape, complex(env.data[1, 0])
+    ('pe_envelope', (2, 2), (2-1j))
     """
     ranges, depths, p = parse_pcomplex_grid(
         filepath, dr=dr, range_decimation=range_decimation, dz=dz,

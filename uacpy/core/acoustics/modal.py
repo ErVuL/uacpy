@@ -27,15 +27,34 @@ __all__ = [
 
 
 def modal_phase_speeds(k, frequency: float) -> np.ndarray:
-    """Mode phase speeds ``v_p = ω / Re(k)`` (m/s) of horizontal
-    wavenumbers ``k`` (rad/m) at ``frequency`` (Hz).
+    """Return the phase speeds (m/s) of mode wavenumbers at ``frequency``.
 
     Parameters
     ----------
     k : array_like
-        Horizontal wavenumbers (rad/m).
+        Horizontal wavenumbers, rad/m.
     frequency : float
-        Frequency (Hz).
+        Frequency, Hz, positive and finite.
+
+    Returns
+    -------
+    numpy.ndarray
+        Phase speeds, m/s, from the real part of each wavenumber.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a frequency not positive and finite.
+
+    See Also
+    --------
+    modal_grazing_angles_deg : The angle each speed makes.
+
+    Examples
+    --------
+    >>> from uacpy.acoustics import modal_phase_speeds
+    >>> modal_phase_speeds([0.4], 100.0).round(2).tolist()
+    [1570.8]
     """
     frequency = float(frequency)
     if not np.isfinite(frequency) or frequency <= 0.0:
@@ -48,23 +67,41 @@ def modal_phase_speeds(k, frequency: float) -> np.ndarray:
 
 def modal_grazing_angles_deg(k, frequency: float,
                              sound_speed: float) -> np.ndarray:
-    """Each mode's grazing angle in degrees against ``sound_speed``:
-    ``θ_m = arccos(c / v_m)``, ``v_m`` the phase speed
-    (:func:`modal_phase_speeds`).
+    """Return each mode's grazing angle (degrees) against ``sound_speed``.
 
-    The dictionary between the modal and ray pictures. A mode whose phase
-    speed is below ``c`` is evanescent there and has no real angle, so it
-    comes back ``nan``; clipping the ratio to 1.0 instead would stack those
-    modes on broadside, where a patterned source applies its notch to them.
+    The angle a mode's phase speed makes against the local speed; a mode
+    slower than ``sound_speed`` is evanescent there and has none.
 
     Parameters
     ----------
     k : array_like
-        Horizontal wavenumbers (rad/m).
+        Horizontal wavenumbers, rad/m.
     frequency : float
-        Frequency (Hz).
+        Frequency, Hz, positive and finite.
     sound_speed : float
-        The speed (m/s) the angles are measured against.
+        The speed the angles are measured against, m/s, above 0.
+
+    Returns
+    -------
+    numpy.ndarray
+        Grazing angles, degrees, one per mode; NaN for an evanescent mode.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a frequency not positive and finite, a
+        ``sound_speed`` not above 0.
+
+    See Also
+    --------
+    modal_phase_speeds : The phase speeds the angles come from.
+    critical_angle_deg : The same ratio seen from the boundary.
+
+    Examples
+    --------
+    >>> from uacpy.acoustics import modal_grazing_angles_deg
+    >>> modal_grazing_angles_deg([0.4], 100.0, 1500.0).round(2).tolist()
+    [17.27]
     """
     return _modal_grazing_angles_deg(k, frequency, sound_speed)
 
@@ -86,35 +123,38 @@ def _modal_grazing_angles_deg(k, frequency: float, sound_speed: float, *,
 
 def medium_density_at(depth: float, tops, densities, bottom_depth: float,
                       halfspace_density: float) -> float:
-    """``ρ(z)`` (g/cm³) of the medium holding ``depth`` (m) in a stack of
-    media.
+    """Return the density (g/cm³) of the medium holding ``depth`` in a stack of media.
 
-    Medium ``i`` spans ``tops[i]`` to the next top (to ``bottom_depth`` for
-    the last) at ``densities[i]``, and ``halfspace_density`` holds below the
-    stack. A depth on an interface belongs to the upper medium (the
-    convention of :meth:`~uacpy.core.bottom.SeabedColumn.at`). It is the
-    ``ρ(z_s)`` of the point-source modal sum (Jensen et al., *Computational
-    Ocean Acoustics*, eq. 5.14): a model run builds the stack from its
-    environment, and a mode set from the medium table its ``.mod`` recorded
-    (:meth:`~uacpy.core.results.MediaTable.density_at`).
+    A depth on an interface belongs to the upper medium. The source density of
+    the point-source modal sum.
 
     Parameters
     ----------
     depth : float
-        Depth (m) whose medium is wanted.
+        Depth, m.
     tops : sequence of float
-        Top depth (m) of each medium, increasing.
+        Top depth of each medium, m, increasing.
     densities : sequence of float
-        Density (g/cm³) of each medium, one per top.
+        Density of each medium, g/cm³, one per top.
     bottom_depth : float
-        Depth (m) of the bottom of the last medium.
+        Depth of the bottom of the last medium, m.
     halfspace_density : float
-        Density (g/cm³) below ``bottom_depth``.
+        Density below ``bottom_depth``, g/cm³.
 
     Returns
     -------
     float
-        The density (g/cm³) of the medium holding ``depth``.
+        The density, g/cm³.
+
+    See Also
+    --------
+    uacpy.MediaTable.density_at : The same lookup on a mode set's media.
+
+    Examples
+    --------
+    >>> from uacpy.acoustics import medium_density_at
+    >>> medium_density_at(150.0, [0.0, 100.0], [1.0, 1.5], 200.0, 2.0)
+    1.5
     """
     z = float(depth)
     tops = [float(t) for t in tops]
@@ -127,27 +167,37 @@ def medium_density_at(depth: float, tops, densities, bottom_depth: float,
 
 
 def modal_excitation(phi_at_sources, weights, directivity=None) -> np.ndarray:
-    """Complex modal excitation of a source array: ``Σₙ wₙ·φₘ(zₙ)``, times
-    the element response ``S(θₘ)`` when given.
+    """Return the complex modal excitation of a source array.
 
-    ``phi_at_sources`` is ``(n_sources, n_modes)``, the mode shapes at the
-    element depths (:func:`mode_shapes_at`); ``weights`` the ``n_sources``
-    complex drives. Each element drives every mode in proportion to the
-    mode's shape at its depth and the weights set the sum, so choosing them
-    chooses the modal content: the *mode filter* of Medwin & Clay §11.3.1.
-    ``directivity`` is the ``n_modes`` element response at each mode's
-    grazing angle: ``field.f90`` multiplies the modal excitation by it before
-    summing (``C = C * REAL(S)``), and elements sharing one pattern and one
-    mode angle factor it out of the array sum.
+    Each element drives every mode by its shape at the element's depth, the
+    weights setting the sum (a mode filter), times the element response at
+    each mode's angle when given.
 
     Parameters
     ----------
-    phi_at_sources : ndarray
-        ``(n_sources, n_modes)`` mode shapes at the element depths.
+    phi_at_sources : array_like
+        Mode shapes at the element depths, shape ``(n_sources, n_modes)``.
     weights : array_like
-        Complex drive of each element.
+        Complex drive of each element, ``n_sources`` long.
     directivity : array_like, optional
-        Element response at each mode's grazing angle.
+        Element response at each mode's grazing angle, ``n_modes`` long.
+        Default is None: omnidirectional.
+
+    Returns
+    -------
+    numpy.ndarray
+        Complex excitation of each mode, shape ``(n_modes,)``.
+
+    See Also
+    --------
+    mode_shapes_at : The shapes at the element depths.
+    uacpy.Modes.excitation : The same on a mode set.
+
+    Examples
+    --------
+    >>> from uacpy.acoustics import modal_excitation
+    >>> modal_excitation([[1.0, 0.5], [1.0, -0.5]], [1.0, 1.0]).real.tolist()
+    [2.0, 0.0]
     """
     weights = np.atleast_1d(np.asarray(weights, dtype=np.complex128))
     excited = weights @ np.asarray(phi_at_sources)
@@ -508,60 +558,76 @@ def modal_attenuation(k, phi, depths, alpha_dB_per_m, *, frequency,
                       sound_speed_z=None,
                       density_z=DEFAULT_WATER_DENSITY, bottom=None,
                       seafloor_depth=None):
-    """First-order modal attenuation ``alpha_m`` (Np/m), one per mode.
+    """Return the first-order modal attenuation (Np/m) of each mode.
 
-    For mode ``m`` with horizontal wavenumber ``k_rm`` and depth
-    eigenfunction ``psi_m``, perturbation theory gives
-
-    ``alpha_m = (omega / k_rm) * integral( alpha(z)/(c(z) rho(z)) *
-    Re(psi_m)^2 dz ) / integral( Re(psi_m)^2 / rho(z) dz )``
-
-    (Jensen, Kuperman, Porter & Schmidt, *Computational Ocean Acoustics*,
-    Eq. 5.176, with the normalisation of Eq. 5.169 written out as the
-    denominator). When a penetrable ``bottom`` is given, the half-space
-    below ``D`` adds the closed-form bottom term of Eq. 5.180,
-    ``delta_alpha_m = psi(D)^2 * alpha_b * omega / (2 k_rm gamma_m c_b rho_b)``
-    (``psi = psi(D) exp(-gamma_m (z - D))``, Eqs. 5.177-5.179), to the
-    numerator, and its tail ``integral_D^inf psi^2/rho_b dz =
-    psi(D)^2 / (2 gamma_m rho_b)`` to the normalisation.
+    Perturbation theory over the water column, plus the closed-form term of a
+    penetrable half-space ``bottom``.
 
     Parameters
     ----------
     k : array_like
-        Complex horizontal wavenumbers, one per mode (1/m).
+        Complex horizontal wavenumbers, 1/m, one per mode.
     phi : array_like
-        Mode shapes on ``depths``, shaped ``(n_depths, n_modes)`` — the
-        ``psi_m`` of the formula above.
+        Mode shapes on ``depths``, shape ``(n_depths, n_modes)``.
     depths : array_like
-        Tabulation depths (m), ascending.
+        Tabulation depths, m, ascending.
     alpha_dB_per_m : float or array_like
-        Volume attenuation, a scalar or one value per depth.
+        Volume attenuation, dB/m, a number or one per depth.
     frequency : float
-        Frequency (Hz). Required — the perturbation is ``omega``-scaled.
-    sound_speed_z : float or array_like
-        Sound speed (m/s) the modes were computed in, a scalar or one value
-        per depth. Required: the perturbation term is ``2iα(z)ω/c(z)``
-        (Jensen et al., *Computational Ocean Acoustics*, sect. 5.9.1), so at
-        a fixed ``α(z)`` every ``α_m`` scales as ``1/c`` (a 1480 m/s column
-        read at 1500 m/s is 1.3 % under-attenuated), and an unset speed is
-        refused rather than guessed. ``env.ssp.sound_speed_at(depths)`` gives
-        the profile on the tabulation.
-    density_z : float or array_like
-        Density (g/cm3), scalar or per depth. Default: the package's one
-        water density ``DEFAULT_WATER_DENSITY``.
-    bottom, seafloor_depth
-        A penetrable half-space (a ``BoundaryProperties``, or a
-        range-independent unlayered ``Bottom`` such as ``env.bottom``) and
-        where it starts; see the warnings the function raises when the
-        tabulation and the seabed disagree.
+        Frequency, Hz, positive and finite.
+    sound_speed_z : float or array_like, optional
+        Sound speed the modes were computed in, m/s, a number or one per
+        depth; required. Default is None: refused.
+    density_z : float or array_like, optional
+        Density, g/cm³, a number or one per depth. Default is 1.027.
+    bottom : BoundaryProperties or Bottom, optional
+        A penetrable half-space, or an unlayered range-independent ``Bottom``.
+        Default is None: the water column alone.
+    seafloor_depth : float, optional
+        Where ``bottom`` starts, m, positive; the tabulation must end there.
+        Default is None: the deepest tabulated depth.
 
     Returns
     -------
     ndarray
-        ``alpha_m`` per mode (Np/m). ``nan`` for a mode the perturbation
-        has no answer for — a non-positive ``Re k`` or a non-positive
-        shape normalisation — rather than a level that would then
-        propagate undamped through every field built from the set.
+        Attenuation per mode, Np/m; NaN for a mode with ``Re k <= 0`` or a
+        non-positive shape normalisation.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: no ``sound_speed_z``, a bad frequency or
+        ``seafloor_depth``, a per-depth array of another shape, a ``bottom``
+        that is not a boundary, a ``'file'``/``'precalc'``, layered or
+        range-dependent seabed, a tabulation not ending at the seafloor.
+
+    Warns
+    -----
+    NumericsWarning
+        A depth step too coarse for ``alpha/c``; shapes non-zero at the
+        deepest depth without ``bottom`` (an upper bound).
+    ValidityWarning
+        Modes returned as NaN; leaky modes, which get no bottom term.
+    FallbackWarning
+        A bottom term evaluated at the deepest depth, without
+        ``seafloor_depth``.
+
+    See Also
+    --------
+    uacpy.Modes.with_attenuation : The same perturbation on a mode set.
+    pekeris_root : The half-space decay of a trapped mode.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.acoustics import modal_attenuation
+    >>> z = np.linspace(0.0, 100.0, 201)
+    >>> phi = np.sin(np.pi * z / 100.0)[:, None]
+    >>> k = np.array([2 * np.pi * 100.0 / 1500.0])
+    >>> a = modal_attenuation(k, phi, z, 0.01, frequency=100.0,
+    ...                       sound_speed_z=1500.0)
+    >>> round(float(a[0] * 20 / np.log(10)), 4)
+    0.01
     """
     return _modal_attenuation(
         k,
@@ -681,33 +747,42 @@ def _mode_shapes_at(phi, depths, at_depths, *, outside, who):
 
 
 def mode_shapes_at(phi, depths, at_depths, *, outside='raise'):
-    """Mode shapes interpolated from their tabulation onto ``at_depths``.
+    """Return mode shapes interpolated from their tabulation onto ``at_depths``.
 
-    Linear in depth, real and imaginary parts separately for complex
-    (krakenc) shapes. Outside the tabulation there is no mode shape to
-    interpolate: ``np.interp`` would hold the end value flat, which is
-    neither the shape nor the evanescent tail the half-space carries, so a
-    depth there is refused (``outside='raise'``) or returned as NaN
-    (``outside='nan'``) — never extrapolated. :meth:`~uacpy.Modes.shapes_at`,
-    :meth:`~uacpy.Modes.excitation` and
-    :meth:`~uacpy.Modes.modal_pressure_field` all read their shapes
-    through this.
+    Linear in depth, real and imaginary parts apart; a depth outside the
+    tabulation is refused or NaN, never extrapolated.
 
     Parameters
     ----------
     phi : array_like
-        Mode shapes, ``(n_tabulated_depths, n_modes)`` (``Modes.phi``).
+        Mode shapes, shape ``(n_tabulated_depths, n_modes)``.
     depths : array_like
-        Increasing depths (m) ``phi`` is tabulated on (``Modes.depths``).
+        The increasing depths of ``phi``, m.
     at_depths : float or array_like
-        Depths (m) wanted.
-    outside : {'raise', 'nan'}, default 'raise'
-        What a depth outside the tabulation gets.
+        Depths wanted, m.
+    outside : {'raise', 'nan'}, optional
+        What a depth outside the tabulation gets. Default is ``'raise'``.
 
     Returns
     -------
     ndarray
-        ``(n_at_depths, n_modes)``, real or complex as ``phi`` is.
+        Shapes, ``(n_at_depths, n_modes)``, real or complex as ``phi`` is.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown ``outside``, a ``phi`` of another shape
+        than ``depths``, a depth outside the tabulation with ``'raise'``.
+
+    See Also
+    --------
+    uacpy.Modes.shapes_at : The same on a mode set.
+
+    Examples
+    --------
+    >>> from uacpy.acoustics import mode_shapes_at
+    >>> mode_shapes_at([[0.0], [1.0]], [0.0, 10.0], [5.0]).tolist()
+    [[0.5]]
     """
     return _mode_shapes_at(phi, depths, at_depths, outside=outside,
                            who='mode_shapes_at')
@@ -716,60 +791,50 @@ def mode_shapes_at(phi, depths, at_depths, *, outside='raise'):
 def modal_field(k, phi_zs, phi_zr, ranges, *,
                 source_density=DEFAULT_WATER_DENSITY,
                 form: str = 'asymptotic'):
-    """Coherent complex pressure from the modal sum.
+    """Return the coherent complex pressure of a modal sum.
 
-    .. math::
-        p(z_r, r) \\approx \\frac{e^{-i\\pi/4}}{\\rho_s}
-        \\sqrt{\\frac{2\\pi}{r}}\\sum_m
-        \\psi_m(z_s)\\,\\psi_m(z_r)\\,
-        \\frac{e^{-ik_m r}}{\\sqrt{k_m}}
-
-    the far-field form of the normal-mode solution (Jensen, Kuperman,
-    Porter & Schmidt, *Computational Ocean Acoustics*, sect. 5.3), which
-    ``form='asymptotic'`` (the default, the engines' form) evaluates.
-    ``form='hankel'`` evaluates the exact sum it approximates (JKPS
-    sect. 5.2.1), written in the same ``e^(i(omega t - k r))`` convention:
-    ``(-i pi / rho_s) sum psi_m(z_s) psi_m(z_r) H0^(2)(k_m r)``, whose
-    large-``k r`` limit is the asymptotic form term by term, for real and
-    complex (krakenc) mode shapes alike; it is what the closed-form reference
-    fields of :mod:`uacpy.analytic` sum, and it holds near the source. Give it
-    the mode shapes **already evaluated at the source and receiver
-    depths**: choosing how to get there from a tabulation — interpolating,
-    refusing to extrapolate, masking what lies outside — is the caller's
-    question, and :meth:`~uacpy.Modes.modal_pressure_field` answers it
-    one way.
+    The far-field form the engines use, or the exact Hankel-function sum, which
+    holds near the source; the shapes come already evaluated at the source and
+    receiver depths.
 
     Parameters
     ----------
     k : array_like
-        Complex horizontal wavenumbers, ``(n_modes,)``. Either sign of
-        ``Im k`` is accepted: a passive medium can only attenuate, so the
-        sign is forced.
+        Complex horizontal wavenumbers, rad/m, shape ``(n_modes,)``; either
+        sign of ``Im k`` is taken as attenuating.
     phi_zs : array_like
-        Mode shapes at the source depth, ``(n_modes,)``.
+        Mode shapes at the source depth, shape ``(n_modes,)``.
     phi_zr : array_like
-        Mode shapes at each receiver depth, ``(n_depths, n_modes)``.
+        Mode shapes at each receiver depth, shape ``(n_depths, n_modes)``.
     ranges : array_like
-        Ranges (m). ``r <= 0`` is outside the form's domain and comes back
-        ``nan``, not a number within a few dB of the 1 m answer.
-    source_density : float, default ``DEFAULT_WATER_DENSITY``
-        Density at the source (**g/cm3** — the unit KRAKEN normalises its
-        modes with, and the unit the ``.env`` file carries). The default is
-        the package's one water density (1.027), the water every deck
-        writes; pass 1.0 to leave the factor out, as ``field.exe`` does.
-        ``field.exe``'s prefactor ``i*sqrt(2*pi)*exp(i*pi/4)``
-        (``EvaluateMod.f90:34``) is the negative of this sum's
-        ``exp(-i*pi/4)*sqrt(2*pi)``, the conjugate of JKPS sect. 5.2.1's;
-        :class:`~uacpy.models.Kraken`'s reader removes both the sign and the
-        missing ``1/rho_s``, so a Kraken pressure Field equals this sum at
-        ``source_density=rho(z_s)``.
-    form : {'asymptotic', 'hankel'}
-        The far-field form, or the exact Hankel-function sum.
+        Ranges, m.
+    source_density : float, optional
+        Density at the source, g/cm³, the unit Kraken normalises its modes in;
+        1.0 leaves the factor out. Default is 1.027.
+    form : {'asymptotic', 'hankel'}, optional
+        The far-field form or the exact sum. Default is ``'asymptotic'``.
 
     Returns
     -------
     ndarray
-        Complex pressure, ``(n_depths, n_ranges)``.
+        Complex pressure, shape ``(n_depths, n_ranges)``; NaN at ``r <= 0``.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown ``form``.
+
+    See Also
+    --------
+    uacpy.Modes.modal_pressure_field : The sum on a mode set.
+    uacpy.Kraken : The engine whose pressure equals it.
+
+    Examples
+    --------
+    >>> from uacpy.acoustics import modal_field
+    >>> p = modal_field([0.4], [1.0], [[1.0]], [1000.0], source_density=1.0)
+    >>> p.shape, round(float(abs(p[0, 0])), 5)
+    ((1, 1), 0.12533)
     """
     if form not in ('asymptotic', 'hankel'):
         raise ConfigurationError(

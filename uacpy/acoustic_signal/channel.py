@@ -77,35 +77,37 @@ _MAX_DEFAULT_IR_SAMPLES = 1 << 22
 
 def fractional_delay_taps(frac: float, half_len: int = _FRAC_DELAY_HALF_LEN,
                           beta: float = _FRAC_DELAY_KAISER_BETA):
-    """Kaiser-windowed sinc taps that delay a signal by ``frac`` samples.
+    """Kaiser-windowed sinc taps that delay a signal by ``frac`` samples, at unit DC gain.
 
-    Returns ``2*half_len`` taps for offsets ``-half_len+1 .. half_len``
-    relative to the sample the delay floors to, normalised to unit DC gain
-    (windowing truncates the sinc, so the raw taps sum to a little under
-    one — 0.9999784 at worst over ``frac``, 0.99999579 at half a sample —
-    and an unnormalised constant would lose up to 1.9e-4 dB).
-
-    The kernel :func:`impulse_response` places each arrival with: a
-    two-tap linear split is NOT a fractional delay — its response
-    ``|(1-frac) + frac*e^{-jw}|`` is a lowpass whose attenuation depends on
-    ``frac``, with a full null at Nyquist for ``frac = 0.5``. The windowed
-    sinc is flat to ~0.01 dB below ``f/fs = 0.35`` and rolls off above it;
-    :func:`arrival_impulse_response`, the band-limited impulse of each path,
-    holds the band up to the Nyquist frequency.
-
-    The kernel is the window method of FIR design applied to a delayed
-    ideal low-pass (Abraham, *Underwater Acoustic Signal Processing*, sect.
-    4.9.2), with a Kaiser window (sect. 4.10.5).
+    Offsets ``-half_len+1 .. half_len`` from the sample the delay floors to;
+    the kernel :func:`impulse_response` places each arrival with.
 
     Parameters
     ----------
     frac : float
-        The fractional delay, in samples.
+        The fractional delay, samples.
     half_len : int, optional
-        Half the tap count. Default 8 (uacpy guidance: flat to ~0.01 dB
-        below ``f/fs = 0.35``, -0.58 dB at 0.40, -4.10 dB at 0.45).
+        Half the tap count. Default is 8.
     beta : float, optional
-        Kaiser window shape. Default 8 (uacpy guidance, with ``half_len``).
+        Kaiser window shape. Default is 8.0.
+
+    Returns
+    -------
+    ndarray
+        ``2*half_len`` taps.
+
+    See Also
+    --------
+    impulse_response : Places arrivals with these taps.
+    arrival_impulse_response : Holds the band up to the Nyquist frequency.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> taps = sig.fractional_delay_taps(0.5)
+    >>> taps.size, round(float(taps.sum()), 6)
+    (16, 1.0)
     """
     offsets = np.arange(-half_len + 1, half_len + 1) - float(frac)
     u = offsets / half_len
@@ -117,53 +119,59 @@ def fractional_delay_taps(frac: float, half_len: int = _FRAC_DELAY_HALF_LEN,
 
 def impulse_response(amplitudes, delays, *, sample_rate: float,
                      n_samples: Optional[int] = None, fractional: bool = True):
-    """Channel impulse response from discrete arrivals ``(amplitudes,
-    delays)``.
+    """Channel taps from discrete arrivals ``(amplitudes, delays)``.
 
-    Places each arrival ``amplitudes[i]`` at delay ``delays[i]``. With
-    ``fractional=True`` the arrival is placed with a windowed-sinc
-    fractional-delay kernel; otherwise it is quantised to the nearest sample.
-
-    The kernel matters because a two-tap linear split is **not** a fractional
-    delay: its response ``|(1-frac) + frac*e^{-jw}|`` is a lowpass whose
-    attenuation depends on ``frac``, with a full null at Nyquist for
-    ``frac = 0.5`` (-3.0 dB at ``f/fs = 0.25``, -10.2 dB at 0.40), so two
-    arrivals a propagation model reports as equal would differ by up to
-    10 dB, decided by the sub-sample part of their travel times — at the
-    right time, at the wrong level. The windowed sinc
-    (:func:`fractional_delay_taps`) is flat to ~0.01 dB below
-    ``f/fs = 0.35`` and rolls off above it (measured, worst fractional
-    delay: -0.58 dB at 0.40, -4.1 dB at 0.45, -11 dB at 0.48); keep the
-    band below ``0.35·fs``, or build the taps with
-    :func:`arrival_impulse_response`, which holds the band up to the
-    Nyquist frequency. Group delay is correct either way.
+    Each arrival is placed with a windowed-sinc fractional delay, or
+    rounded to the nearest sample.
 
     Parameters
     ----------
     amplitudes : 1-D array
-        Complex (or real) arrival amplitudes.
+        Arrival amplitudes, real or complex.
     delays : 1-D array
-        Arrival travel times (s), >= 0.
+        Arrival travel times, s, >= 0.
     sample_rate : float
-        Sample rate (Hz).
+        Sample rate, Hz.
     n_samples : int, optional
-        Length of the IR, a whole number of samples (at least 1; 2.7 is
-        refused, not truncated). Default: just past the latest arrival;
-        defaults above ``2**26`` taps (1 GiB as complex128) raise rather than
-        allocate. An explicit ``n_samples`` can end before an arrival: any
-        arrival falling entirely outside the window is dropped from ``h``,
-        with a ``NumericsWarning`` counting the drops (on both placement
-        paths).
-    fractional : bool
-        Windowed-sinc fractional-delay placement. ``False`` quantises the
-        delay to the nearest sample (+/- 0.5 sample of timing error).
+        Length of the response, a whole number >= 1. Default is None: just
+        past the latest arrival, refused above ``2**26`` taps.
+    fractional : bool, optional
+        Windowed-sinc placement; False quantises each delay to the nearest
+        sample. Default is True.
 
     Returns
     -------
     t : ndarray
-        Time axis (s).
+        Time axis, s.
     h : ndarray
-        Impulse response (complex if amplitudes are complex).
+        The taps, complex if ``amplitudes`` are.
+
+    Raises
+    ------
+    ConfigurationError
+        ``count.not_whole`` (``n_samples``), ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code:
+        amplitudes and delays not 1-D of one length, a negative delay, a
+        default length above ``2**26`` taps.
+
+    Warns
+    -----
+    NumericsWarning
+        Arrivals outside an explicit ``n_samples`` (dropped), or fractional
+        ones whose kernel an end cuts.
+
+    See Also
+    --------
+    arrival_impulse_response : Band-limited taps exact to the Nyquist frequency.
+    apply_impulse_response : Plays a waveform through the taps.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> t, h = sig.impulse_response([1.0, 0.5], [0.001, 0.003],
+    ...                             sample_rate=1000.0, fractional=False)
+    >>> h.tolist()
+    [0.0, 1.0, 0.0, 0.5]
     """
     a = np.asarray(amplitudes)
     d = np.asarray(delays, dtype=float)
@@ -264,35 +272,49 @@ def impulse_response(amplitudes, delays, *, sample_rate: float,
 
 def simulate_reception(amplitudes, delays, *, source_waveform,
                        sample_rate: float):
-    """Received signal = ``source_waveform`` convolved with the channel IR
-    of an arrival list ``(amplitudes, delays)``.
+    """Received ``(t, received)``: ``source_waveform`` convolved with the taps of an arrival list.
 
-    Returns ``(t, received)`` with ``t`` the output time axis (s, from the
-    emission) and ``received`` of length ``len(source_waveform) + len(h) -
-    1``: the taps of :func:`impulse_response` applied by
-    :func:`apply_impulse_response`.
-
-    The convolution multiplies ``source_waveform`` by each amplitude as given, so a
-    complex amplitude ``A·e^{iφ}`` rotates the phase of a complex (baseband
-    or analytic) ``source_waveform``, and the result is complex. A real passband
-    ``source_waveform`` with complex amplitudes is refused: multiplying a real
-    waveform by ``e^{iφ}`` is not a phase rotation, and the real part of
-    that product is not the reception. Pass ``analytic_signal(source_waveform)``
-    and take the real part of the result, or use
-    :func:`simulate_arrival_reception`, which applies ``Re{A·e^{iφ}·
-    hilbert(s)}`` itself and adds the volume absorption carried in the
-    imaginary travel times and an output window.
+    The taps of :func:`impulse_response` applied by
+    :func:`apply_impulse_response`; complex amplitudes need a complex
+    (analytic or baseband) waveform.
 
     Parameters
     ----------
     amplitudes : array_like
-        Arrival amplitudes, complex to carry a phase (see above).
+        Arrival amplitudes, complex to carry a phase.
     delays : array_like
-        Arrival delays (s).
+        Arrival delays, s.
     source_waveform : array_like
         The transmitted waveform.
     sample_rate : float
-        Sample rate (Hz).
+        Sample rate, Hz.
+
+    Returns
+    -------
+    t : ndarray
+        Time from the emission, s.
+    received : ndarray
+        ``len(source_waveform) + len(h) - 1`` samples.
+
+    Raises
+    ------
+    ConfigurationError
+        ``array_axis.not_an_integer``, ``array_axis.out_of_range``, ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: complex amplitudes with a real
+        waveform, a waveform not finite 1-D, the refusals of
+        :func:`impulse_response`.
+
+    See Also
+    --------
+    simulate_arrival_reception : Phase, absorption and window for a real waveform.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> t, y = sig.simulate_reception([1.0], [0.002], source_waveform=np.ones(3),
+    ...                               sample_rate=1000.0)
+    >>> y.shape
+    (13,)
     """
     x = np.asarray(source_waveform)
     if np.iscomplexobj(amplitudes) and not np.iscomplexobj(x):
@@ -329,45 +351,51 @@ _BLOCK_FFT_PER_TAP = 8
 
 def apply_impulse_response(h, *, source_waveform, sample_rate: float,
                            t_start: float = 0.0, axis: int = -1):
-    """A waveform played through sampled channel taps: the linear
-    convolution ``y[n] = sum_m h[m] x[n − m]``.
+    """A waveform played through channel taps: the linear convolution ``y[n] = sum h[m] x[n - m]``.
 
-    By FFT overlap-add (``scipy.signal.oaconvolve``; the direct sum for
-    fewer than 19 taps, Abraham sect. 4.9.4), so a long signal through a
-    long channel costs ``O((N + M) log M)``, not the ``N·M`` of the direct
-    form. The output is the whole convolution, ``N + M − 1`` samples at the
-    rate of both inputs, starting at ``t_start``, the time of ``h[0]``
-    (the waveform's first sample is the emission). Linear, not circular:
-    nothing folds, however long the waveform.
-
-    ``h`` is the discrete channel (the unscaled taps of
-    :func:`impulse_response` and
-    :func:`impulse_response_from_transfer_function`); a response stored as
-    a density in 1/s — a :class:`~uacpy.Field` of ``kind=
-    'impulse_response'`` — is ``data / sample_rate`` in taps, which
-    :meth:`~uacpy.Field.apply` does for you. A complex ``h`` or waveform
-    gives a complex output. For a signal too long to hold in memory, pass
-    it in blocks to :func:`apply_impulse_response_blocks`.
+    All ``N + M - 1`` samples, from ``t_start``; nothing folds. Taps stored as
+    a density in 1/s are ``data / sample_rate``.
 
     Parameters
     ----------
     h : array_like
-        Channel taps along ``axis``; every other axis is carried through
-        (one response per cell, all applied to the one waveform).
+        Channel taps along ``axis``; other axes carried through.
     source_waveform : array_like
-        The 1-D signal, sampled at ``sample_rate``.
+        The 1-D signal, at ``sample_rate``.
     sample_rate : float
-        Rate (Hz) of both ``h`` and ``source_waveform``.
-    t_start : float, default 0.0
-        Time (s) of ``h[0]``, and so of the output's first sample.
-    axis : int, default -1
-        Time axis of ``h``.
+        Rate of ``h`` and ``source_waveform``, Hz.
+    t_start : float, optional
+        Time of ``h[0]`` and of the first output sample, s. Default is 0.0.
+    axis : int, optional
+        Time axis of ``h``. Default is -1.
 
     Returns
     -------
-    (ndarray, ndarray)
-        ``(t, y)``: ``t = t_start + n/sample_rate`` and ``y`` of ``h``'s
-        shape with ``axis`` replaced by ``N + M − 1`` samples.
+    t : ndarray
+        ``t_start + n/sample_rate``, s.
+    y : ndarray
+        ``h``'s shape with ``axis`` replaced by ``N + M - 1`` samples.
+
+    Raises
+    ------
+    ConfigurationError
+        ``array_axis.not_an_integer``, ``array_axis.out_of_range``, ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: a scalar or empty ``h``, a
+        waveform not a non-empty finite 1-D signal, a non-finite ``t_start``.
+
+    See Also
+    --------
+    apply_impulse_response_blocks : The streaming form.
+    impulse_response_from_transfer_function : Taps from ``H(f)``.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> t, y = sig.apply_impulse_response(np.array([0.0, 1.0]),
+    ...                                   source_waveform=np.array([1.0, 2.0, 3.0]),
+    ...                                   sample_rate=1000.0)
+    >>> y.tolist()
+    [0.0, 1.0, 2.0, 3.0]
     """
     return _apply_impulse_response(h, source_waveform=source_waveform,
                                    sample_rate=sample_rate, t_start=t_start,
@@ -438,49 +466,49 @@ def _apply_impulse_response(h, *, source_waveform, sample_rate, t_start,
 
 def apply_impulse_response_blocks(h, blocks, *, block_size: Optional[int] = None,
                                   axis: int = -1):
-    """A signal arriving in blocks played through channel taps ``h``,
-    yielded in blocks: overlap-add in ``O(block + M)`` memory.
+    """A signal in blocks played through taps ``h``, yielded in blocks by overlap-add.
 
-    The streaming form of :func:`apply_impulse_response`: the yielded
-    blocks, concatenated along ``axis``, are its output — the whole linear
-    convolution, ``N + M − 1`` samples, the last ``M − 1`` (the channel's
-    ring after the signal ends) yielded once ``blocks`` is exhausted. Only
-    one transform block and the ``M − 1``-sample overlap are held, so a
-    recording of any length (read with ``uacpy.io.read_wav(start=,
-    frames=)``, say) goes through a long channel in a few megabytes.
-
-    The input is cut into segments of ``L`` samples and each is convolved
-    by an FFT of length ``n = L + M − 1``, its last ``M − 1`` samples added
-    to the start of the next (overlap-and-add, Abraham, *Underwater
-    Acoustic Signal Processing*, sect. 4.9.4). The optimal ``n`` grows with
-    the response length ``M`` (512 for ``M = 75``, 1024 for ``M = 100``
-    there); the default, ``n = next_fast_len(max(8·M, 65536))``, follows
-    that growth with a factor and a floor that are uacpy guidance, not
-    Abraham's numbers.
+    Concatenated along ``axis``, the blocks are :func:`apply_impulse_response`'s
+    output; memory stays ``O(block + M)``.
 
     Parameters
     ----------
     h : array_like
-        Channel taps along ``axis``; every other axis is carried through.
+        Channel taps along ``axis``; other axes carried through.
     blocks : iterable of array_like
         The signal, as 1-D blocks of any lengths, in order.
     block_size : int, optional
-        Input samples per transform, ``L``; default from the rule above.
-    axis : int, default -1
-        Time axis of ``h``, and of each yielded block.
+        Input samples per transform ``L``. Default is None:
+        ``next_fast_len(max(8*M, 65536)) - M + 1``.
+    axis : int, optional
+        Time axis of ``h`` and of each yielded block. Default is -1.
 
-    Yields
-    ------
-    ndarray
+    Returns
+    -------
+    iterator of ndarray
         ``h``'s shape with ``axis`` replaced by ``block_size`` samples (the
-        last block shorter), real when ``h`` and the signal are.
+        last shorter); the last ``M - 1`` after ``blocks`` ends.
 
     Raises
     ------
     ConfigurationError
-        An empty ``h`` or a ``block_size`` below 1, at the call; a block
-        that is not a finite 1-D signal, or a stream with no samples at
-        all, as the blocks are read.
+        ``array_axis.not_an_integer``, ``array_axis.out_of_range``; without a code: a scalar or empty ``h`` or a ``block_size``
+        below 1, at the call; a block not finite 1-D, or a stream with no
+        samples, as read.
+
+    See Also
+    --------
+    apply_impulse_response : The whole-signal form.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> out = sig.apply_impulse_response_blocks(
+    ...     np.array([0.0, 1.0]), [np.array([1.0, 2.0]), np.array([3.0])],
+    ...     block_size=2)
+    >>> np.round(np.concatenate(list(out)), 6).tolist()
+    [0.0, 1.0, 2.0, 3.0]
     """
     who = "apply_impulse_response_blocks"
     taps = np.asarray(h)
@@ -579,13 +607,29 @@ def apply_impulse_response_blocks(h, blocks, *, block_size: Optional[int] = None
 
 class ChannelResponse(PlottedResult,
                       namedtuple("ChannelResponse", "frequencies response")):
-    """The two-sided frequency response of a baseband channel: complex
-    ``response`` at each of ``frequencies`` (Hz, centred on 0 Hz), what
-    :func:`channel_response` returns.
+    """Two-sided frequency response of a baseband channel, as :func:`channel_response` returns it.
 
-    The tuple is the response, so ``f, H = channel_response(h, fs)`` unpacks
-    it. :meth:`plot` draws ``|H(f)|`` in dB with
+    Unpacks as ``f, H``; ``plot()`` draws ``|H(f)|`` in dB with
     :func:`~uacpy.plot.plot_channel_response`.
+
+    Parameters
+    ----------
+    frequencies : ndarray
+        Frequencies, Hz, centred on 0 Hz.
+    response : ndarray
+        Complex ``H`` at each frequency.
+
+    See Also
+    --------
+    channel_response : Builds it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> r = sig.channel_response(np.array([1.0, 0.5]), 1000.0)
+    >>> r.frequencies.shape == r.response.shape
+    True
     """
 
     _plotter = "plot_channel_response"
@@ -597,52 +641,46 @@ class ChannelResponse(PlottedResult,
 
 def channel_response(h, sample_rate: Optional[float] = None, *,
                      nfft: Optional[int] = None) -> ChannelResponse:
-    """Frequency response ``H(f)`` of a baseband impulse response ``h``.
+    """Two-sided complex frequency response ``H(f)`` of baseband taps ``h``, centred on 0 Hz.
 
-    Returns ``(frequencies, H)`` with ``H`` **complex** and both axes
-    centred on 0 Hz: a baseband channel response is two-sided and not
-    conjugate symmetric, so the negative half carries information the
-    positive half does not, and ``rfft`` rejects complex input outright.
-    ``h`` may be a :class:`~uacpy.comms.ChannelTaps`, whose taps sit at
-    ``symbol_rate * sps`` samples per second; ``sample_rate`` is then
-    that rate and is not passed.
-
-    This is the direction :func:`impulse_response_from_transfer_function`
-    does not go, but the two are not exact inverses and composing them is
-    not a no-op. That one models a **real** channel from a one-sided
-    ``H(f)`` sampled anywhere, so it resamples onto its own DFT grid and
-    zeroes every bin outside the band it was handed — including Nyquist,
-    which this function's grid reaches and its does not. Measured: a
-    40-tap real ``h`` taken here at ``nfft=1024``, half-band sliced and
-    passed back, returns with a peak error of 1.8e-4 and the same 1.8e-4
-    smeared past the original support.
-
-    ``nfft`` defaults to ``max(1024, 2 * h.size)``. Zero-padding
-    **interpolates** between DFT bins — it draws the shape between the
-    nulls, it does not resolve anything the ``h.size / sample_rate`` record
-    cannot. The floor of 1024 is there so a short tap set still plots as a
-    curve rather than a polygon; the factor of two puts a sample between
-    every pair of natural bins. Pass ``nfft`` to pin it.
-
-    Magnitude in dB is the caller's: ``20 * log10(abs(H))`` is ``-inf`` at a
-    perfect null, so whoever renders it picks the floor that sets how deep a
-    null is drawn, rather than inheriting one chosen here.
+    Not an exact inverse of :func:`impulse_response_from_transfer_function`;
+    the dB view and its floor are the caller's.
 
     Parameters
     ----------
     h : array_like or ChannelTaps
-        Baseband impulse response (taps).
-    sample_rate : float
-        Sample rate (Hz); required for array taps.
+        Baseband taps, 1-D; a :class:`~uacpy.comms.ChannelTaps` carries its
+        rate.
+    sample_rate : float, optional
+        Sample rate, Hz; required for array taps, refused with a
+        ``ChannelTaps``. Default is None.
     nfft : int, optional
-        Transform length, a whole number of bins no shorter than ``h``;
-        ``None`` is ``max(1024, 2 * len(h))``.
+        Transform length, whole, no shorter than ``h``; zero-padding
+        interpolates. Default is None: ``max(1024, 2*len(h))``.
 
     Returns
     -------
     ChannelResponse
-        ``(frequencies, response)``, each of length ``nfft``; ``.plot()``
-        draws ``|H(f)|`` in dB.
+        ``(frequencies, response)``, ``nfft`` each.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``sample_rate``); without a code: ``h`` not 1-D or empty,
+        ``nfft`` not whole >= 1 or shorter than ``h``, ``sample_rate`` with a
+        ``ChannelTaps`` or missing for an array.
+
+    See Also
+    --------
+    ChannelResponse : The result.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> f, H = sig.channel_response(np.array([1.0, 0.5]), 1000.0)
+    >>> f.size, round(float(abs(H[np.argmin(abs(f))])), 6)
+    (1024, 1.5)
     """
     if all(hasattr(h, name) for name in ('taps', 'symbol_rate', 'sps')):
         if sample_rate is not None:
@@ -694,104 +732,63 @@ def transfer_function_from_impulse_response(h, sample_rate: float, *,
                                             t_start: float = 0.0, band=None,
                                             frequencies=None,
                                             axis: int = -1):
-    """One-sided ``H(f)`` from a real impulse response — the inverse of
-    :func:`impulse_response_from_transfer_function`.
+    """One-sided ``H(f)`` of real taps, the inverse of :func:`impulse_response_from_transfer_function`.
 
-    For an ``h`` whose first sample sits at ``t_start``::
-
-        H(f) = rfft(h) * exp(-2j pi f t_start)
-
-    Returns ``(frequencies, H)``, both 1-D, with ``frequencies`` running
-    from 0 to the Nyquist frequency unless ``band`` narrows it.
-
-    **Pass the synthesis grid as** ``frequencies`` **for an exact inverse
-    on any grid.** The ``rfft`` bins are the multiples of
-    ``sample_rate/len(h)``. A grid whose first frequency is not one — most
-    ``linspace`` grids, and every default BROADBAND grid — is synthesised
-    with a common bin offset, so its lines fall between those bins and an
-    ``rfft`` returns them leaked, on a shifted axis — off by tens of per
-    cent at the band edges of a two-path ``H``. ``frequencies=`` returns ``H`` at
-    exactly those frequencies, the offset rotated out and the mirror image
-    at the negative frequencies removed, to rounding. Within a bin of 0 Hz
-    or of the Nyquist frequency a line and its image barely differ in one
-    record: a line within about 0.0025 of a bin of either comes back with a
-    warning stating its accuracy, and a band of more than 1024 bins reaching
-    there comes back approximate, with a warning. A real record holds only
-    the cosine of a line exactly on the Nyquist frequency: an even-length
-    record returns its real part there (the quadrature
-    :func:`impulse_response_from_transfer_function` warns it drops), and an
-    odd-length record, whose Nyquist frequency falls half a bin off its
-    lattice, refuses a grid ending on it.
-
-    **The rotation is what makes it an inverse.** A record starting at
-    ``t_start`` carries that offset in every sample, so a bare ``rfft`` returns
-    ``H`` multiplied by ``exp(+2j pi f t_start)`` — right in magnitude, wrong in
-    phase. Checked against a two-path ``H``: with the rotation the round
-    trip reproduces it to ``max|err| = 0.0000``; without it, 3.16. Magnitude
-    alone looks perfect either way, which is why this is easy to get wrong
-    and hard to notice — the error only shows once two such spectra
-    interfere.
-
-    **Unscaled, because its counterpart is.**
-    :func:`impulse_response_from_transfer_function` is a plain
-    ``irfft`` — no ``df``, no ``fs`` — so this is a plain ``rfft`` and the
-    pair round-trips to floating point. A ``1/sample_rate`` here, to make
-    it a spectral density, would put the round trip a factor of ``fs``
-    short with the PHASE still perfect, which is the hardest kind of error
-    to notice.
-    ``Field.impulse_response`` and :meth:`Field.to_transfer_function` use the
-    density convention instead, and that pair round-trips too — the two
-    conventions each close, and must not be mixed.
-
-    **What it cannot recover.** Only what the record holds: an ``h`` that
-    was itself band-limited carries no information outside that band, and
-    the bins there come back as whatever the synthesis left — near zero for
-    a clean record, and the edge artefacts of the original transform
-    otherwise. Pass ``band`` to keep the span the data actually supports.
-    Nor can it undo a fold: an arrival later than the record wrapped before
-    it ever reached these samples.
+    ``H(f) = rfft(h) * exp(-2j*pi*f*t_start)``, unscaled. Pass the synthesis
+    grid as ``frequencies`` for an exact inverse off the ``rfft`` bins.
 
     Parameters
     ----------
     h : array_like
-        Real impulse response, 1-D. A complex array's real part is used —
-        a pressure history is real, and transforming an analytic signal as
-        though it were one would double the positive-frequency content.
+        Real impulse response; a complex array's real part is used.
     sample_rate : float
-        Rate (Hz) ``h`` is sampled at, positive and finite.
-    t_start : float, default 0.0
-        Time (s) of ``h[0]``. Leave at 0 for a response that starts at the
-        origin; pass the record's start for one that does not, e.g.
-        ``Field.to_time_trace``'s ``times[0]``.
+        Rate ``h`` is sampled at, Hz.
+    t_start : float, optional
+        Time of ``h[0]``, s. Default is 0.0.
     band : (float, float), optional
-        ``(low, high)`` in Hz to keep, of the ``rfft`` bins.
+        ``(low, high)`` Hz of the ``rfft`` bins to keep. Default is None: 0 Hz
+        to the Nyquist frequency.
     frequencies : array_like, optional
-        The grid ``h`` was synthesised from (Hz): uniform with spacing
-        ``sample_rate/len(h)``, from 0 Hz up to the Nyquist frequency. ``H``
-        is returned at exactly these frequencies (see above). Not with
-        ``band``.
-    axis : int, default -1
-        Time axis of ``h``. Every other axis is carried through untouched,
-        so a ``(depth, range, time)`` block of responses transforms in one
-        call — which is how :meth:`~uacpy.Field.to_transfer_function` uses
-        this.
+        The synthesis grid, Hz, spaced ``sample_rate/len(h)`` within
+        ``[0, sample_rate/2]``; ``H`` is returned exactly there. Not with
+        ``band``. Default is None: the ``rfft`` bins.
+    axis : int, optional
+        Time axis of ``h``; other axes are carried through. Default is -1.
 
     Returns
     -------
-    (ndarray, ndarray)
-        ``(frequencies, H)``. ``H`` keeps ``h``'s shape with ``axis``
-        replaced by the kept bins.
+    frequencies : ndarray
+        Frequencies kept, Hz.
+    H : ndarray
+        ``h``'s shape with ``axis`` replaced by them.
 
     Raises
     ------
     ConfigurationError
-        A zero-dimensional ``h`` or one with fewer than two samples along
-        ``axis``, an ``axis`` the array does not have, a non-positive or
-        non-finite ``sample_rate``, a non-finite ``t_start``, a ``band``
-        keeping no bin, ``band`` and ``frequencies`` together, or a
-        ``frequencies`` outside ``[0, sample_rate/2]``, not spaced
-        ``sample_rate/len(h)``, or ending on the Nyquist frequency of an
-        odd-length ``h``.
+        ``array_axis.not_an_integer``, ``array_axis.out_of_range``, ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``sample_rate``); without a code: a scalar ``h`` or
+        fewer than two samples, a non-finite ``t_start``, a ``band`` keeping
+        no bin, ``band`` with ``frequencies``, ``frequencies`` not finite 1-D,
+        outside ``[0, sample_rate/2]``, off the record's spacing, or ending on
+        the Nyquist frequency of an odd-length ``h``.
+
+    Warns
+    -----
+    NumericsWarning
+        ``frequencies`` within a bin of 0 Hz or the Nyquist frequency, or
+        starting a fraction of a bin off the lattice (approximate).
+
+    See Also
+    --------
+    impulse_response_from_transfer_function : The forward transform.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> f, H = sig.transfer_function_from_impulse_response(
+    ...     np.r_[1.0, np.zeros(999)], 1000.0)
+    >>> f.size, bool(np.allclose(H, 1.0))
+    (501, True)
     """
     return _transfer_function_from_impulse_response(
         h,
@@ -1023,91 +1020,68 @@ def impulse_response_from_transfer_function(H, *, frequencies, sample_rate: floa
                                             t_start=0.0,
                                             n_samples: Optional[int] = None,
                                             axis: int = -1):
-    """Real impulse response (taps) from a one-sided transfer function
-    ``H(f)``, at exactly ``sample_rate``.
+    """Real channel taps from a one-sided transfer function ``H(f)``, at exactly ``sample_rate``.
 
-    .. math::
-        h[n] = \\frac{\\Delta f}{f_s}\\, 2\\,\\mathrm{Re} \\sum_k w_k\\,
-               H(f_k)\\, e^{2\\pi i f_k (t_0 + n/f_s)}
-
-    with ``t_0 = t_start``, ``w_k = 1/2`` for a line at 0 Hz or on the
-    Nyquist frequency (a sampled record holds those once) and 1 otherwise —
-    an unscaled ``irfft`` when ``frequencies`` are the multiples of
-    ``sample_rate/n``, so ``H ≡ 1`` gives ``h = δ[n]``. Out of band the
-    response is zero: a band-limited model ``H(f)`` carries no energy there
-    (holding the edge value would fabricate a DC or high-frequency plateau).
-
-    **The record is** ``[t_start, t_start + n_samples/fs)``. A uniform
-    ``frequencies`` of spacing ``Δf`` makes the response periodic with
-    period ``1/Δf``: an arrival outside the record lands at its delay
-    modulo ``1/Δf`` and is then indistinguishable from a genuine one —
-    measured, ``Δf = 62.5`` Hz (a 16 ms record) puts a 20 ms delay at 4.000
-    ms, and nothing in the returned ``h`` reveals it. No check here can
-    catch it, so the caller places the record: ``t_start`` a little before
-    the first arrival (``range/c_max`` for a propagation model), and ``Δf <
-    1/τ_spread`` for the spread of arrivals behind it. ``t_start`` moves the
-    record so a model's bulk delay need not be held in leading zeros: a
-    5 km channel on a 0.25 Hz grid is 83 % pure delay from ``t_start=0``.
-    ``n_samples`` defaults to one record, ``fs/Δf`` samples when that is a
-    whole number and the next whole number above it otherwise (the smallest
-    spacing for a non-uniform ``frequencies``); defaults above ``2**22``
-    samples raise rather than allocate.
-
-    **Samples of H are used where they are, never interpolated between.**
-    A uniform ``frequencies`` is summed at exactly ``t_start + n/fs``,
-    whatever its spacing against ``fs`` and wherever its first sample sits
-    against a multiple of it: an inverse FFT when ``fs/Δf`` is a whole
-    number, a chirp-z evaluation of the same sum otherwise
-    (:func:`~uacpy.acoustic_signal._synthesis.band_sum`). Interpolating ``H``
-    between its samples instead averages two phasors of every arrival: at
-    delay ``tau`` it attenuates by ``|cos(pi tau df)|``, 10.3 dB at ``tau df
-    = 0.4``. Only a non-uniform ``frequencies`` has no exact placement; it
-    is interpolated onto the ``n_samples`` grid, with a ``NumericsWarning``.
-    A real response holds only the cosine of a line exactly on the Nyquist
-    frequency (the sine there is zero at every sample); when ``H`` there,
-    taken at the record's start, has an imaginary part, a
-    ``NumericsWarning`` says it is dropped.
-
-    **Taps, not a received signal.** ``h`` is the discrete channel (the
-    unscaled convention) that :func:`apply_impulse_response` convolves a
-    waveform with. For the pressure a transmitted waveform produces through
-    a model's ``H(f)`` on the record ``1/Δf`` — ``H`` read as a spectral
-    density — use :func:`synthesize_time_series`; the two differ by the
-    factor ``sample_rate``.
+    The unscaled convention: ``H = 1`` gives ``h = delta[n]``. The record is
+    ``[t_start, t_start + n_samples/sample_rate)`` and periodic in ``1/df``;
+    ``H`` is zero out of band.
 
     Parameters
     ----------
     H : array_like
-        One-sided complex transfer function; ``axis`` is frequency and
-        every other axis is carried through (one response per cell).
+        One-sided complex transfer function; ``axis`` is frequency, other
+        axes are carried through.
     frequencies : array_like
-        The frequency (Hz) of each sample of ``H`` along ``axis``,
-        non-negative and increasing, at least two: one line states no
-        spacing, so it has no record and no impulse response.
+        Frequency of each sample of ``H``, Hz, non-negative, increasing, at
+        least two.
     sample_rate : float
-        Sample rate (Hz) of the response.
-    t_start : float or array_like, default 0.0
-        Time (s) of ``h[0]``: a number for every cell, or one per cell
-        (an array broadcasting against ``H`` without ``axis``).
+        Sample rate of the response, Hz.
+    t_start : float or array_like, optional
+        Time of ``h[0]``, s: one number, or one per cell broadcasting against
+        ``H`` without ``axis``. Default is 0.0.
     n_samples : int, optional
-        Length of the response; ``None`` is one record (see above). A
-        longer one on a uniform ``frequencies`` is the periodic
-        continuation of the record, the exact sum at every instant: each
-        arrival appears again every ``1/Δf`` (rotated in phase when the
-        band does not start on a multiple of ``Δf``), not zeros, and taps
-        that long played through :func:`apply_impulse_response` repeat
-        the waveform once per record. A ``NumericsWarning`` says so; a
-        longer response needs a finer ``Δf``.
-    axis : int, default -1
-        Frequency axis of ``H``.
+        Length of the response. Default is None: one record, ``fs/df``
+        samples rounded up, refused above ``2**22``.
+    axis : int, optional
+        Frequency axis of ``H``. Default is -1.
 
     Returns
     -------
-    (ndarray, ndarray)
-        ``(t, h)``: ``h`` is ``H``'s shape with ``axis`` replaced by time,
-        and ``t`` the time (s) of each sample, ``t_start + n/fs`` — 1-D for
-        a number ``t_start``, and ``t_start``'s shape plus a trailing time
-        axis for one start per cell.
+    t : ndarray
+        Time of each sample, s; 1-D, or ``t_start``'s shape plus time.
+    h : ndarray
+        ``H``'s shape with ``axis`` replaced by time.
+
+    Raises
+    ------
+    ConfigurationError
+        ``axis.empty``, ``axis.not_increasing``, ``axis.step_too_small``
+        (``frequencies``), ``array_axis.not_an_integer``, ``array_axis.out_of_range``, ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: a scalar ``H``,
+        ``frequencies`` not 1-D, not one per sample, fewer than two or all
+        above the Nyquist frequency, ``n_samples`` below 1, a ``t_start``
+        that does not broadcast, a default record above ``2**22`` samples.
+
+    Warns
+    -----
+    NumericsWarning
+        Frequencies above the Nyquist frequency (dropped), a non-uniform grid
+        (interpolated), ``n_samples`` past one record (periodic), or an
+        imaginary ``H`` at the Nyquist frequency (dropped).
+
+    See Also
+    --------
+    transfer_function_from_impulse_response : The inverse.
+    synthesize_time_series : The received pressure, density convention.
+    apply_impulse_response : Plays a waveform through the taps.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> t, h = sig.impulse_response_from_transfer_function(
+    ...     np.ones(501), frequencies=np.arange(501.0), sample_rate=1000.0)
+    >>> h.size, round(float(h[0]), 6)
+    (1000, 1.0)
     """
     return _impulse_response_from_transfer_function(
         H, frequencies=frequencies, sample_rate=sample_rate, t_start=t_start,
@@ -1301,76 +1275,60 @@ def arrival_transfer_function(frequencies, amplitudes, delays, *,
                               delays_imag=None, phases=None,
                               phase_offset: float = 0.0, trace_frequency=None,
                               absorption=None):
-    """``H(f)`` of a discrete multipath arrival list, as
-    ``(frequencies, amplitudes, delays)``.
+    """``H(f)`` of a discrete multipath arrival list ``(amplitudes, delays)``.
 
-    .. math::
-        H(f) = \\sum_i A_i\\,e^{i\\varphi_i}\\,
-               e^{\\omega\\,\\mathrm{Im}\\tau_i}\\,
-               e^{-i\\omega\\,\\mathrm{Re}\\tau_i}
-
-    The absorption term is separate because ray codes put volume absorption
-    in the **imaginary travel time**, not in the amplitude: Bellhop writes
-    ``delay_imag`` as its own field (``ArrMod.f90:118-125``), so the
-    received amplitude is ``A·exp(ω·Im τ)`` at the frequency the arrivals
-    were traced at. Scoring on ``A`` alone treats a late, heavily absorbed
-    path as though the water were lossless. Across a band, ``Im τ`` is
-    scaled by :func:`~uacpy.core.absorption.arrival_absorption_exponent`:
-    with ``trace_frequency`` and a Thorp or Francois-Garrison
-    ``absorption`` the exponent follows the law, ``ω_t Im τ · α(f)/α(f_t)``
-    (exact); without them it is ``ω · Im τ``, linear in frequency (exact for
-    a :class:`~uacpy.core.absorption.ConstantAbsorption`).
+    Each path contributes ``A e^(i phi) e^(omega Im tau) e^(-i omega Re tau)``;
+    the volume absorption rides in the imaginary travel time.
 
     Parameters
     ----------
     frequencies : array_like
-        Frequencies (Hz) to evaluate at. With ``trace_frequency`` and a
-        Thorp or Francois-Garrison ``absorption`` they must be non-negative
-        (the law has no value at a negative frequency); a 0 Hz bin, the
-        first of ``np.fft.rfftfreq``, carries no absorption.
+        Frequencies to evaluate at, Hz; non-negative with ``trace_frequency``
+        and a Thorp or Francois-Garrison ``absorption``.
     amplitudes : array_like
-        Arrival amplitudes, as **non-negative magnitudes**. A sign belongs
-        in ``phases`` as ``pi``, not here — see below.
+        Arrival magnitudes, non-negative (a sign is pi in ``phases``).
     delays : array_like
-        Real travel times (s), same length as ``amplitudes``.
+        Real travel times, s.
     delays_imag : array_like, optional
-        Imaginary travel times (s). ``None`` means a lossless list, i.e.
-        zeros — which is what a hand-built arrival set without the field
-        carries.
+        Imaginary travel times, s. Default is None: lossless.
     phases : array_like, optional
-        Per-arrival phase (radians). ``None`` means zeros.
-    phase_offset : float, default 0
-        Added to every ``phases``.
+        Phase of each arrival, rad. Default is None: zeros.
+    phase_offset : float, optional
+        Added to every phase, rad. Default is 0.0.
     trace_frequency : float, optional
-        Frequency (Hz) the arrivals were traced at, where ``Im τ`` is exact.
+        Frequency the arrivals were traced at, Hz, where ``Im tau`` is exact.
+        Default is None: ``Im tau`` linear in frequency.
     absorption : Absorption or AbsorptionCoefficient, optional
-        The water-column law ``Im τ`` carries (the traced environment's
-        ``absorption``: a law, or a measured table). With
-        ``trace_frequency`` it sets how the absorption scales across
-        ``frequencies``.
+        The water-column law of ``Im tau``; a Thorp or Francois-Garrison one
+        scales it by ``alpha(f)/alpha(trace_frequency)``. Default is None:
+        linear in frequency.
 
     Returns
     -------
     ndarray
-        Complex ``H(f)``, one entry per frequency. An empty arrival list
-        returns zeros, the empty sum: a receiver no path reaches is
-        silent, here and in a cell of
-        :func:`arrival_grid_transfer_function`.
+        Complex ``H``, one per frequency; zeros for an empty list.
 
     Raises
     ------
     ConfigurationError
-        Mismatched lengths, a complex or negative amplitude, or a
-        non-finite delay.
+        Without a code: ``delays``, ``delays_imag`` or ``phases`` not one per
+        amplitude, a complex, negative or non-real amplitude, a non-finite
+        delay or ``phase_offset``.
 
-    Notes
-    -----
-    **A negative amplitude is refused.** An amplitude here is a magnitude
-    and the phase column carries the sign, so a negative value means the
-    caller has mixed the two conventions: reading it as ``abs`` drops a
-    ``pi`` of phase and reading it signed keeps one, two spectra that differ
-    by decibels per bin. :func:`received_amplitudes` and
-    :func:`simulate_arrival_reception` refuse it the same way.
+    See Also
+    --------
+    arrival_grid_transfer_function : One list per receiver of a grid.
+    received_amplitudes : The per-arrival amplitudes at one frequency.
+    arrival_impulse_response : The same channel as taps.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> H = sig.arrival_transfer_function([0.0, 250.0], [1.0, 1.0],
+    ...                                   [0.0, 0.002])
+    >>> np.round(np.abs(H), 6).tolist()
+    [2.0, 0.0]
     """
     return _arrival_transfer_function(
         frequencies,
@@ -1499,37 +1457,54 @@ def arrival_grid_transfer_function(frequencies, cells, *,
                                    phase_offset: float = 0.0,
                                    trace_frequency=None,
                                    absorption=None) -> np.ndarray:
-    """``H(f)`` of every receiver of a grid, each from its own arrival list
-    (:func:`arrival_transfer_function` per cell).
+    """``H(f)`` of every receiver of a grid, each from its own arrival list.
 
     Parameters
     ----------
     frequencies : array_like
-        Frequencies (Hz) to evaluate at.
+        Frequencies to evaluate at, Hz.
     cells : sequence of sequences of mappings
-        ``cells[i][j]``, the arrival list of receiver ``(i, j)``, as
-        :func:`simulate_arrival_grid` takes it: ``n_arrivals``,
-        ``amplitudes``, ``delays`` (s), ``delays_imag`` (s), ``phases``
-        (rad); without ``n_arrivals`` the count is the length of
-        ``delays``. Every row holds the same number of cells: an empty grid
-        and a ragged one are refused.
-    phase_offset : float, default 0
-        Added to every arrival's phase.
-    trace_frequency, absorption : optional
-        The frequency the arrivals were traced at and the water-column law
-        their ``Im tau`` carries, as :func:`arrival_transfer_function` takes
-        them.
+        ``cells[i][j]``, the arrival list of receiver ``(i, j)``: ``amplitudes``
+        and ``delays`` (s), optional ``delays_imag`` (s), ``phases`` (rad) and
+        ``n_arrivals``, as :class:`~uacpy.Arrivals` keeps them.
+    phase_offset : float, optional
+        Added to every arrival's phase, rad. Default is 0.0.
+    trace_frequency : float, optional
+        Frequency the arrivals were traced at, Hz, where ``Im tau`` is exact.
+        Default is None: ``Im tau`` linear in frequency.
+    absorption : Absorption or AbsorptionCoefficient, optional
+        The water-column law of ``Im tau``; a Thorp or Francois-Garrison one
+        scales it by ``alpha(f)/alpha(trace_frequency)``. Default is None:
+        linear in frequency.
 
     Returns
     -------
     ndarray
-        Complex, shape ``(n_i, n_j, n_frequencies)``. A cell whose arrival
-        list is empty holds zeros, the empty sum, as
-        :func:`arrival_transfer_function` returns for it; its dB view is
-        the ``+inf`` loss of no energy, which plots and metrics leave out
-        of their scales and statistics. A cell the engine
-        never evaluated is the model wrapper's to mark NaN (Bellhop's
-        ``r = 0`` column).
+        Complex, ``(n_i, n_j, n_frequencies)``; zeros in a cell with no
+        arrival.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a cell that is not a mapping, holds two
+        counts, misstates ``n_arrivals`` or lacks a column; an empty or ragged
+        grid; and per cell, ``delays``, ``delays_imag`` or ``phases`` not one per
+        amplitude, a complex, negative or non-real amplitude, a non-finite
+        delay or ``phase_offset``.
+
+    See Also
+    --------
+    arrival_transfer_function : One cell.
+    simulate_arrival_grid : The received waveforms of the same grid.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> cells = [[{'amplitudes': [1.0], 'delays': [0.001]},
+    ...           {'amplitudes': [], 'delays': []}]]
+    >>> sig.arrival_grid_transfer_function([100.0, 200.0], cells).shape
+    (1, 2, 2)
     """
     return _arrival_grid_transfer_function(
         frequencies,
@@ -1567,49 +1542,50 @@ def _arrival_grid_transfer_function(frequencies, cells, *,
 def received_amplitudes(frequency: float, amplitudes, *, delays_imag=None,
                         phases=None, trace_frequency: Optional[float] = None,
                         absorption=None) -> np.ndarray:
-    """Complex amplitude each ray arrival delivers at ``frequency`` (Hz):
-    ``|A| · exp(e) · exp(i·phase)``.
+    """Complex amplitude each ray arrival delivers at ``frequency``: ``|A| exp(e) exp(i phase)``.
 
-    ``amplitudes`` is a ray code's GEOMETRIC amplitude, which carries no
-    volume absorption: Bellhop keeps that in the imaginary travel time
-    ``delays_imag``, and ``e`` is its exponent at ``frequency``
-    (:func:`~uacpy.core.absorption.arrival_absorption_exponent`, scaled from
-    the ``trace_frequency`` the arrivals were traced at by the
-    ``absorption`` law). ``phases`` are in radians. Use this, not the
-    geometric column, whenever arrivals are compared or summed: on a 1 km
-    near-bottom link at 40 kHz a 3161 m surface-bounce path reads 20 dB
-    stronger than a 1000 m bottom bounce on the geometric column and 7.5 dB
-    weaker once its 41 dB of absorption is applied.
+    ``e`` is the absorption exponent of ``delays_imag`` at ``frequency``;
+    use these, not the geometric column, to compare or sum arrivals.
 
     Parameters
     ----------
     frequency : float
-        Frequency (Hz) to evaluate at — first, as on
-        :func:`arrival_transfer_function`.
+        Frequency to evaluate at, Hz.
     amplitudes : array_like
-        Geometric arrival amplitudes, as non-negative magnitudes (a sign
-        belongs in ``phases`` as ``pi``; a negative entry is refused, as
-        :func:`arrival_transfer_function` refuses it).
+        Geometric amplitudes, non-negative; a sign belongs in ``phases``.
     delays_imag : array_like, optional
-        Imaginary travel times (s); ``None`` is no absorption (zeros).
+        Imaginary travel times, s. Default is None: no absorption.
     phases : array_like, optional
-        Arrival phases (rad); ``None`` is zero phase.
+        Arrival phases, rad. Default is None: zeros.
     trace_frequency : float, optional
-        Frequency (Hz) the arrivals were traced at; ``None`` is
+        Frequency the arrivals were traced at, Hz. Default is None:
         ``frequency``.
     absorption : Absorption or AbsorptionCoefficient, optional
-        The traced water-column law (or measured table), which scales the
-        absorption between the two frequencies.
+        The traced water-column law, scaling the absorption between the two
+        frequencies. Default is None: linear in frequency.
 
     Returns
     -------
-    ndarray, complex, shape (n_arrivals,)
+    ndarray
+        Complex, ``(n_arrivals,)``.
 
     Raises
     ------
     ConfigurationError
-        A negative amplitude, and ``delays_imag`` or ``phases`` not holding
-        one entry per amplitude.
+        Without a code: a complex, negative or non-real amplitude,
+        ``delays_imag`` or ``phases`` not one per amplitude.
+
+    See Also
+    --------
+    arrival_transfer_function : The sum over a band.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> np.round(sig.received_amplitudes(1000.0, [2.0],
+    ...                                  phases=[np.pi / 2]), 6).tolist()
+    [2j]
     """
     who = "received_amplitudes"
     amplitude = _arrival_magnitudes(amplitudes, who)
@@ -1633,35 +1609,47 @@ def received_amplitudes(frequency: float, amplitudes, *, delays_imag=None,
 
 
 def remove_delay(H, frequencies, delay, *, axis: int = -1) -> np.ndarray:
-    """Advance a transfer function by ``delay`` seconds:
-    ``H(f) · exp(+2πi·f·τ)``.
+    """Advance a transfer function by ``delay``: ``H(f) exp(+2 pi i f delay)``, magnitude untouched.
 
-    The frequency-domain counterpart of shifting a time axis by ``-τ``. The
-    phase of a delay wraps at ``1/τ`` in frequency, so on a grid of spacing
-    ``Δf`` it is unambiguous only for ``τ < 1/(2·Δf)``; removing the bulk
-    delay leaves the multipath residual, which the grid does resolve. The
-    magnitude is untouched.
+    Removing the bulk delay leaves the multipath residual, which a grid of
+    spacing ``df`` resolves only below ``1/(2 df)``.
 
     Parameters
     ----------
-    H : array_like, complex
-        The transfer function, with its frequency axis on ``axis``.
+    H : array_like
+        Complex transfer function, frequency on ``axis``.
     frequencies : float or array_like
-        Hz: one per sample of ``axis``, or one value for an ``H`` collapsed
-        onto a single frequency (``axis`` is then not read).
+        Hz, one per sample of ``axis``, or one value for an ``H`` at a single
+        frequency (``axis`` is then not read).
     delay : float or array_like
-        Seconds, signed (a negative one adds delay); an array broadcasts
-        against ``H`` with numpy's rules, the frequency axis kept: one
-        delay per range of a ``(depth, range, frequency)`` ``H`` is
-        ``delays[:, None]`` (shape ``(n_range, 1)``), for reduced time.
-        A 1-D array lines up with the LAST axis, which is the frequency
-        axis there.
-    axis : int, keyword-only
-        The frequency axis of ``H``.
+        Seconds, signed; an array broadcasts against ``H`` (``delays[:, None]``
+        for one per range of a ``(depth, range, frequency)`` ``H``).
+    axis : int, optional
+        Frequency axis of ``H``. Default is -1.
 
     Returns
     -------
-    ndarray, complex
+    ndarray
+        Complex, ``H``'s shape.
+
+    Raises
+    ------
+    ConfigurationError
+        ``array_axis.not_an_integer``, ``array_axis.out_of_range``; without a code: a real ``H``, a non-finite delay,
+        ``frequencies`` not one per sample, a delay that does not broadcast.
+
+    See Also
+    --------
+    arrival_transfer_function : An ``H`` carrying travel time.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> f = np.array([100.0, 200.0])
+    >>> H = np.exp(-2j * np.pi * f * 0.01)
+    >>> bool(np.allclose(sig.remove_delay(H, f, 0.01), 1.0))
+    True
     """
     H = np.asarray(H)
     if not np.iscomplexobj(H):
@@ -1703,69 +1691,42 @@ def remove_delay(H, frequencies, delay, *, axis: int = -1) -> np.ndarray:
 
 
 def broadband_loss(H, weights=None, *, axis: int = -1):
-    """Propagation loss of a signal with bandwidth — Ainslie Eq. 11.46.
+    """Propagation loss of a signal with bandwidth, ``10 log10(sum w / sum w |H|^2)`` in dB.
 
-    .. math::
-        \\mathrm{PL} = 10\\log_{10}
-        \\frac{\\sum_f w(f)}{\\sum_f w(f)\\,|H(f)|^2}
-
-    with ``w(f) = |S(f)|²`` the source's power spectrum. This is **the**
-    transmission loss of a transient: the frequency average of the
-    *coherent* ``|H|²``, weighted by the spectrum the signal actually puts
-    on each bin (Ainslie, *Principles of Sonar Performance Modelling*,
-    sect. 11.3.3, Eq. 11.46 and its footnote 13 for the coloured-spectrum
-    form). The
-    same quantity appears as Abraham's pulse loss
-    ``∫|U|²df / ∫|H|²|U|²df`` (sect. 3.2.4.2) and as Ainslie's total path
-    loss (sect. 3.3.2.1).
-
-    Do not confuse it with an engine's **incoherent** TL
-    (``RunMode.INCOHERENT_TL``), which sums intensities over paths rather
-    than averaging ``|H|²`` over frequency. Bellhop's sums its ray
-    arrivals: Ainslie's Eq. 11.47, "incoherent" in his "ray sense", which
-    he marks invalid when the sonar or target is within a few wavelengths
-    of the sea surface. Kraken's sums its modes (Jensen et al.,
-    *Computational Ocean Acoustics*, Eq. 5.18), the "mode sense" Eq. 11.47
-    is not, which they and the KRAKEN manual offer to simulate data
-    averaged over frequency. Both approximate the band average computed
-    here.
+    The frequency average of the coherent ``|H|^2`` weighted by the source
+    power spectrum ``w``; not an engine's incoherent TL.
 
     Parameters
     ----------
     H : array_like
-        Complex transfer function. Any shape; ``axis`` is the frequency
-        axis, and the others are carried through, so a
-        ``(depth, range, frequency)`` grid returns a map.
+        Complex transfer function, any shape; ``axis`` is frequency.
     weights : array_like, optional
-        ``w(f) = |S(f)|²`` on the same grid, one per frequency. ``None``
-        weights every bin equally — the flat-spectrum case, which is the
-        band average of ``|H|²``.
-    axis : int, default -1
-        Frequency axis of ``H``.
+        ``|S(f)|^2``, one per frequency. Default is None: flat.
+    axis : int, optional
+        Frequency axis of ``H``. Default is -1.
 
     Returns
     -------
     ndarray
-        Loss in dB, ``H``'s shape without ``axis``. A cell with a NaN at
-        any weighted frequency stays NaN: a no-data bin must not average
-        away into a finite level. A cell with no energy in any weighted bin
-        is ``+inf``, as :func:`~uacpy.core.acoustics.transmission_loss_dB`
-        reports a zero pressure.
+        Loss, dB, ``H``'s shape without ``axis``; NaN where a weighted bin is
+        NaN, ``+inf`` where no weighted bin carries energy.
 
     Raises
     ------
     ConfigurationError
-        A ``weights`` of the wrong length, non-finite, or carrying no
-        energy at all.
+        ``array_axis.not_an_integer``, ``array_axis.out_of_range``; without a code: a scalar ``H``, ``weights`` not 1-D, of the
+        wrong length, non-finite or carrying no energy.
 
-    Notes
-    -----
-    Accumulated one frequency at a time rather than as
-    ``sum(w * |H|**2, axis)``: that spelling materialises a temporary the
-    size of the whole broadband grid, on top of the grid itself. Measured
-    on 120 x 400 cells over 401 frequencies (a 0.29 GiB grid), peak extra
-    allocation is 0.001 GiB against 0.287 GiB for the one temporary, and
-    the two agree to 1e-14 dB.
+    See Also
+    --------
+    arrival_transfer_function : An ``H`` from an arrival list.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> round(float(sig.broadband_loss(np.array([0.1, 0.1, 0.1]))), 3)
+    20.0
     """
     return _broadband_loss(H, weights, axis=axis)
 
@@ -1823,81 +1784,70 @@ def _broadband_loss(H, weights=None, *, axis: int = -1,
 def synthesize_time_series(H, *, frequencies, source_waveform, sample_rate: float,
                            t_start, window: Optional[str] = 'boxcar',
                            axis: int = -1):
-    """The received pressure signal: ``source_waveform`` through ``H(f)``,
-    at exactly ``sample_rate``.
+    """The received pressure: ``source_waveform`` through ``H(f)``, at exactly ``sample_rate``.
 
-    .. math::
-        p(t) = 2\\,\\mathrm{Re} \\sum_k H(f_k)\\,S(f_k)\\,
-               e^{2\\pi i f_k t}\\,\\Delta f
-
-    with ``S(f)`` the waveform's exact DTFT on ``frequencies``
-    (:func:`~uacpy.acoustic_signal.waveform_spectrum_at`). A Riemann sum of
-    the continuous inverse transform, so the amplitude does not depend on
-    the sampling: with ``H ≡ 1`` over the waveform's band it returns the
-    waveform itself. ``H`` is a transfer function in the package's
-    travelling-wave convention — ``exp(-2πifτ)`` for a delay τ — so an
-    arrival at τ lands at ``t = τ`` when τ lies in the record
-    ``[t_start, t_start + 1/Δf)``, and folded into it otherwise.
-
-    The record is sampled at ``t_start + n/sample_rate``: ``sample_rate/Δf``
-    samples when that is a whole number (an inverse FFT on that lattice),
-    else the next whole number above it (the same sum by chirp-z), so the
-    result is on the waveform's own time grid. A record shorter than the
-    waveform is refused: sampled every ``Δf``, the waveform's spectrum is
-    that of the waveform folded with period ``1/Δf``, and the result would
-    be that fold. :func:`apply_impulse_response` convolves instead, which
-    holds a signal of any length.
-
-    The plain-array form of :meth:`uacpy.Field.synthesize_time_series`
-    (same grid, same windowing, same warnings); that method adds a start
-    time estimated from the model's range and sound speed, per-cell
-    warnings named by depth and range, and the Field re-wrap.
-
-    **Received signal, not taps.** This is the DENSITY convention: ``H`` is
-    a spectral density (pressure per hertz per unit source spectrum), so
-    the result is a pressure history in the waveform's units.
-    :func:`impulse_response_from_transfer_function` answers the other
-    question — the discrete channel taps, which
-    :func:`apply_impulse_response` convolves — and the two are not
-    interchangeable.
+    ``p(t) = 2 Re sum H(f) S(f) e^(2 pi i f t) df``, the density convention:
+    ``H = 1`` over the waveform's band returns the waveform. The record
+    ``[t_start, t_start + 1/df)`` is periodic; a later arrival folds into it.
 
     Parameters
     ----------
     H : array_like
-        Complex transfer function; ``axis`` is frequency, every other axis
-        is carried through (one trace per cell).
+        Complex transfer function; ``axis`` is frequency, other axes give one
+        trace per cell.
     frequencies : array_like
-        The uniform, ascending frequency axis of ``H`` (Hz). Its spacing
-        ``Δf`` sets the record length ``1/Δf``.
+        Uniform ascending frequency axis of ``H``, Hz.
     source_waveform : array_like
-        The real 1-D transmitted waveform.
+        Real 1-D transmitted waveform, at least two samples.
     sample_rate : float
-        Rate (Hz) ``source_waveform`` is sampled at, and the rate of the
-        result.
+        Rate of the waveform and of the result, Hz.
     t_start : float
-        Time (s) of the first output sample; 0 is the emission. Required:
-        the record is periodic with period ``1/Δf``, so an arrival outside
-        ``[t_start, t_start + 1/Δf)`` wraps, and nothing in the output
-        shows it — ``H`` sampled every ``Δf`` is the same for a delay τ and
-        τ + 1/Δf, so a record folded onto ``t_start`` reads exactly like an
-        arrival at ``t_start``. An ``H`` from a model at range ``r`` has
-        its arrivals near ``r/c``, usually many records past 0: pass a
-        start a little before ``r/c_max``, or use
-        :meth:`uacpy.Field.synthesize_time_series`, which estimates one
-        (``t_start=None``) or gives each range its own record
-        (``'reduced'``); here either word is refused, as is an array.
-    window : {'boxcar', 'hann', 'hamming', 'blackman', 'tukey'} or None
-        Spectral window across the band; ``'boxcar'`` (default; ``None``
-        takes it too) leaves the received spectrum, source spectrum ×
-        channel transfer function, unfiltered.
-    axis : int, default -1
-        Frequency axis of ``H``.
+        Time of the first output sample, s; 0 is the emission.
+    window : {'boxcar', 'hann', 'hamming', 'blackman', 'tukey'} or None, optional
+        Spectral window across the band; None is ``'boxcar'``, the received
+        spectrum unfiltered. Default is ``'boxcar'``.
+    axis : int, optional
+        Frequency axis of ``H``. Default is -1.
 
     Returns
     -------
-    (ndarray, ndarray)
-        ``(t, p)``: the time axis (s) and the pressure, ``H``'s shape with
-        ``axis`` replaced by time.
+    t : ndarray
+        Time axis, s.
+    p : ndarray
+        Pressure, ``H``'s shape with ``axis`` replaced by time.
+
+    Raises
+    ------
+    ConfigurationError
+        ``frequencies.not_equispaced``, ``array_axis.not_an_integer``, ``array_axis.out_of_range``, ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: a
+        scalar ``H`` or one not one sample per frequency, a ``t_start`` that
+        is not one finite number, a record ``1/df`` shorter than the waveform
+        or too large, fewer than two or negative frequencies, an unknown
+        window.
+
+    Warns
+    -----
+    NumericsWarning
+        NaN bins, an untapered band edge cutting the source spectrum, or a
+        band too narrow to taper.
+
+    See Also
+    --------
+    impulse_response_from_transfer_function : The taps, unscaled convention.
+    apply_impulse_response : Convolves a waveform of any length.
+    waveform_spectrum_at : The source spectrum it uses.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> w = np.hanning(16) * np.sin(np.arange(16))
+    >>> f = np.arange(0.0, 501.0, 10.0)
+    >>> t, p = sig.synthesize_time_series(np.ones(f.size), frequencies=f,
+    ...                                   source_waveform=w, sample_rate=1000.0,
+    ...                                   t_start=0.0)
+    >>> p.shape, bool(np.allclose(p[:16], w))
+    ((100,), True)
     """
     who = "synthesize_time_series"
     data = np.asarray(H)
@@ -1932,16 +1882,34 @@ def synthesize_time_series(H, *, frequencies, source_waveform, sample_rate: floa
 
 
 def uniform_frequency_step(frequencies) -> float:
-    """The step of a uniformly-spaced ascending frequency axis, or a refusal.
-
-    Bin placement presumes such a grid: off one, frequencies land at the
-    wrong bins and can collide (the later value overwrites). Every routine
-    that turns an ``H(f)`` into a time record asks this first.
+    """The step of a uniform ascending frequency axis, Hz, or a refusal.
 
     Parameters
     ----------
     frequencies : array_like
-        The frequency axis (Hz).
+        The frequency axis, Hz.
+
+    Returns
+    -------
+    float
+        The step, Hz.
+
+    Raises
+    ------
+    ConfigurationError
+        ``frequencies.not_equispaced``; without a code: not a 1-D axis of at
+        least two.
+
+    See Also
+    --------
+    synthesize_time_series : Asks it first.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> sig.uniform_frequency_step([100.0, 110.0, 120.0])
+    10.0
     """
     return _uniform_frequency_step(frequencies)
 
@@ -2054,53 +2022,61 @@ def _response_peak_times(flat, record):
 
 def truncate_response(H, *, frequencies, duration: float, origin='peak',
                       window: Optional[str] = 'boxcar', axis: int = -1):
-    """Keep only the part of a channel's impulse response within ``duration``
-    of its centre, and return the ``H(f)`` of what is left.
+    """``H(f)`` of the impulse response gated to ``duration`` either side of its centre.
 
-    Transform the band to its own baseband response, gate it, transform
-    back. It answers "what would this channel look like if only the paths
-    arriving within ±``duration`` existed?" — the separability question a
-    pulse of that length asks, since a pulse only interferes with the paths
-    it can overlap.
-
-    The record the gate lives in is ``1/df`` long and wraps, so the window
-    is applied on **circular** distance: one centred near an end reaches
-    round to the other, which is where a path near the record edge actually
-    sits.
+    Answers which paths a pulse of that length can overlap. The gate is
+    circular on the ``1/df`` record.
 
     Parameters
     ----------
     H : array_like
-        Complex transfer function on a uniform ascending frequency grid.
+        Complex transfer function on a uniform ascending grid.
     frequencies : array_like
-        That grid (Hz). Its spacing sets the record length ``1/df``.
+        That grid, Hz; its spacing sets the record ``1/df``.
     duration : float
-        Half-width of the gate (s). It reaches ``duration`` either side of
-        the centre, so ``2*duration`` must fit inside the record.
-    origin : {'peak'} or float
-        ``'peak'`` centres the gate on each cell's own ``argmax|h|``, found
-        on the response interpolated to an eighth of a sample, so a strong
-        path between samples is not outranked by a weaker one on the grid;
-        a number centres every cell on that fixed time (s) from the start
-        of the record, which is what comparing cells requires.
-    window : {'boxcar', 'hann'}, optional
-        ``'boxcar'`` (the default, a rectangular gate, which ``None`` also
-        selects) is the separability criterion stated plainly; ``'hann'`` is
-        the same cut, tapered.
-    axis : int, default -1
-        Frequency axis of ``H``.
+        Half-width of the gate, s; ``2*duration`` fits the record.
+    origin : {'peak'} or float, optional
+        ``'peak'`` centres each cell on its own ``argmax|h|`` (found to an
+        eighth of a sample); a number is a fixed time, s, from the record's
+        start. Default is ``'peak'``.
+    window : {'boxcar', 'hann'} or None, optional
+        Rectangular or tapered gate; None is ``'boxcar'``. Default is
+        ``'boxcar'``.
+    axis : int, optional
+        Frequency axis of ``H``. Default is -1.
 
     Returns
     -------
     ndarray
-        Gated ``H(f)``, same shape as ``H``.
+        Gated ``H``, same shape.
+
+    Raises
+    ------
+    ConfigurationError
+        ``frequencies.not_equispaced``, ``array_axis.not_an_integer``, ``array_axis.out_of_range``; without a code: fewer than
+        two frequencies, an unknown window, a non-positive ``duration`` or one
+        the record cannot hold, ``H`` not one sample per frequency, an origin
+        outside the record or neither ``'peak'`` nor a number.
 
     Warns
     -----
     NumericsWarning
-        When the response is still live in the half of the record furthest
-        from the window — either a genuinely late path or a fold, which
-        ``H(f)`` alone cannot distinguish.
+        Response still live in the half of the record furthest from the gate
+        (a late path or a fold), or NaN bins.
+
+    See Also
+    --------
+    uniform_frequency_step : The grid check it applies.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> f = np.arange(0.0, 1000.0, 5.0)
+    >>> H = sig.arrival_transfer_function(f, [1.0, 0.5], [0.01, 0.05])
+    >>> gated = sig.truncate_response(H, frequencies=f, duration=0.02)
+    >>> round(float(np.abs(gated).min()), 3), round(float(np.abs(H).min()), 3)
+    (1.0, 0.664)
     """
     return _truncate_response(
         H,
@@ -2363,88 +2339,78 @@ def arrival_impulse_response(amplitudes, delays, *, sample_rate: float,
                              phase_offset: float = 0.0, trace_frequency=None,
                              absorption=None, t_start=None, n_samples=None,
                              band=None):
-    """Real impulse response (taps) of a discrete multipath arrival list
-    ``(amplitudes, delays)``, at exactly ``sample_rate``: the channel :func:`apply_impulse_response`
-    plays a waveform through.
+    """Real taps of an arrival list ``(amplitudes, delays)`` at exactly ``sample_rate``.
 
-    The taps of :func:`arrival_transfer_function` — each path's amplitude,
-    phase and ``Im τ`` absorption, scaled to every frequency by
-    ``trace_frequency`` and ``absorption`` — on the record: every path is a
-    band-limited impulse at its delay, at its phase, filtered by its
-    absorption. A phase other than 0 or pi makes that impulse
-    ``cos φ·sinc − sin φ·(Hilbert sinc)``: the in-phase part of every path
-    is built on a record of its own about it (:func:`_arrival_kernels`, at
-    most 8193 samples, so a list costs its arrivals and not its span), and
-    the quadrature part is rotated once on the whole record, by
-    ``−i·sign(f)`` on its ``rfft`` grid, the Nyquist line's cosine kept on
-    an even record. The Hilbert part falls only as ``1/(π n)`` over ``n``
-    samples, so the record keeps a margin either side of the arrivals —
-    their delay span, and at least 256 samples — and tapers it to zero with
-    a half Hann window from the first and last arrival out to the record's
-    ends. A record that ``t_start`` or ``n_samples`` states with less margin
-    than that is built padded to the margin and cut back to its own
-    samples, so its taps are the response's samples there; it then costs
-    the padded record, up to the record sized from its arrivals — a window
-    cut tight about 1000 arrivals over 20 s at 48 kHz takes about what the
-    default record takes (195 against 241 MB, 2.7 s each). A path on a
-    sample at phase 0 is one tap.
-
-    **A finite record cannot rotate the phase of content below about
-    ``1/margin``.** The Hilbert part of a path is the kernel ``1/(π t)``,
-    and cut to the record it is a filter whose ``−i·sign(f)`` is reached
-    only above a transition about ``1/margin`` wide at 0 Hz (the window
-    method of FIR design, Abraham sect. 4.9.2) — 188 Hz at the 256-sample
-    margin at 48 kHz. Played through these taps
-    (:func:`apply_impulse_response`) and measured against the exact
-    product ``X·H``: a 20 ms 10 kHz pulse through 20 paths over 50 ms at
-    48 kHz within 5.1e-8 of the peak when each path loses up to about 1 dB
-    at 10 kHz (``|Im τ|`` up to 2e-6 s), within 1.9e-7 when it loses up to
-    about 11 dB (2e-5 s; six random lists each, Thorp's law or linear in
-    frequency), white noise to the Nyquist frequency through three paths
-    over 110 ms within 6e-4 to 2.5e-3 (five lists, on samples or between),
-    but a 4-cycle 50 Hz pulse through a lone quarter-turn arrival 0.55 of
-    the peak off. For a
-    waveform with content that low, :func:`simulate_arrival_reception` (or
-    :meth:`Arrivals.synthesize_time_series <uacpy.core.results.Arrivals.
-    synthesize_time_series>`) gives the reception itself, the phase rotation taken
-    on the waveform, exactly.
+    The taps of :func:`arrival_transfer_function`, with a tapered margin of
+    one delay span (at least 256 samples) either side; it cannot rotate
+    phases below about ``1/margin``.
 
     Parameters
     ----------
-    amplitudes, delays : array_like
-        Arrival magnitudes (non-negative; a sign belongs in ``phases``
-        as ``pi``) and real travel times (s).
+    amplitudes : array_like
+        Arrival magnitudes, non-negative (a sign is pi in ``phases``).
+    delays : array_like
+        Real travel times, s.
     sample_rate : float
-        Rate (Hz) of the taps.
-    delays_imag, phases, phase_offset, trace_frequency, absorption
-        As :func:`arrival_transfer_function` takes them.
+        Rate of the taps, Hz.
+    delays_imag : array_like, optional
+        Imaginary travel times, s. Default is None: lossless.
+    phases : array_like, optional
+        Phase of each arrival, rad. Default is None: zeros.
+    phase_offset : float, optional
+        Added to every phase, rad. Default is 0.0.
+    trace_frequency : float, optional
+        Frequency the arrivals were traced at, Hz, where ``Im tau`` is exact.
+        Default is None: ``Im tau`` linear in frequency.
+    absorption : Absorption or AbsorptionCoefficient, optional
+        The water-column law of ``Im tau``; a Thorp or Francois-Garrison one
+        scales it by ``alpha(f)/alpha(trace_frequency)``. Default is None:
+        linear in frequency.
     t_start : float, optional
-        Time (s) of ``h[0]``; ``None`` is the first arrival less the margin.
+        Time of ``h[0]``, s. Default is None: the first arrival less the
+        margin.
     n_samples : int, optional
-        Length of the record; ``None`` reaches the last arrival plus the
-        margin. An arrival outside the record that ``t_start`` and
-        ``n_samples`` state is left out — on the record it would leave only
-        a cut fragment of its impulse, its phase rotation wrapped round the
-        record — and a ``NumericsWarning`` names the share of the received
-        energy left out.
+        Record length. Default is None: to the last arrival plus the margin.
     band : (float, float), optional
-        ``(low, high)`` in Hz: ``H`` is kept there and zero outside it.
-        ``None``: 0 Hz to the Nyquist frequency.
+        ``(low, high)`` Hz where ``H`` is kept, zero outside. Default is
+        None: 0 to Nyquist.
 
     Returns
     -------
-    (ndarray, ndarray)
-        ``(t, h)``: the time (s) of each tap and the taps. An empty list
-        returns zeros from ``t_start`` (0 when not given): a receiver no
-        path reaches is silent.
+    t : ndarray
+        Time of each tap, s.
+    h : ndarray
+        The taps; zeros for an empty list.
 
     Raises
     ------
     ConfigurationError
-        The refusals of :func:`arrival_transfer_function`, a non-positive
-        ``sample_rate`` or ``n_samples``, a non-finite ``t_start``, and a
-        ``band`` outside ``[0, sample_rate/2]`` or keeping fewer than two
-        bins of the record's grid.
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: ``delays``, ``delays_imag`` or ``phases`` not one per
+        amplitude, a complex, negative or non-real amplitude, a non-finite
+        delay or ``phase_offset``, a non-finite amplitude;
+        ``n_samples`` not whole >= 1, a ``t_start`` non-finite or after the
+        last arrival and its margin, a ``band`` outside
+        ``[0, sample_rate/2]`` or keeping fewer than two bins.
+
+    Warns
+    -----
+    NumericsWarning
+        Arrivals outside a stated record, left out, with the energy share
+        lost.
+
+    See Also
+    --------
+    simulate_arrival_reception : The reception, exact at low frequency.
+    apply_impulse_response : Plays a waveform through the taps.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> t, h = sig.arrival_impulse_response([1.0], [0.01],
+    ...                                     sample_rate=1000.0)
+    >>> h.shape, round(float(h.max()), 6), round(float(t[np.argmax(h)]), 6)
+    ((513,), 1.0, 0.01)
     """
     who = "arrival_impulse_response"
     columns = _arrival_columns(amplitudes, delays, delays_imag,
@@ -2466,36 +2432,69 @@ def arrival_grid_impulse_response(cells, *, sample_rate: float,
                                   phase_offset: float = 0.0,
                                   trace_frequency=None, absorption=None,
                                   t_start=None, n_samples=None, band=None):
-    """The impulse response (taps) of every receiver of a grid, each from
-    its own arrival list (:func:`arrival_impulse_response` per cell).
+    """The taps of every receiver of a grid, each from its own arrival list.
 
     Parameters
     ----------
     cells : sequence of sequences of mappings
-        ``cells[i][j]``, the arrival list of receiver ``(i, j)``, as
-        :func:`arrival_grid_transfer_function` takes it.
+        ``cells[i][j]``, the arrival list of receiver ``(i, j)``: ``amplitudes``
+        and ``delays`` (s), optional ``delays_imag`` (s), ``phases`` (rad) and
+        ``n_arrivals``, as :class:`~uacpy.Arrivals` keeps them.
     sample_rate : float
-        Rate (Hz) of the taps.
-    phase_offset, trace_frequency, absorption
-        As :func:`arrival_grid_transfer_function` takes them.
+        Rate of the taps, Hz.
+    phase_offset : float, optional
+        Added to every arrival's phase, rad. Default is 0.0.
+    trace_frequency : float, optional
+        Frequency the arrivals were traced at, Hz, where ``Im tau`` is exact.
+        Default is None: ``Im tau`` linear in frequency.
+    absorption : Absorption or AbsorptionCoefficient, optional
+        The water-column law of ``Im tau``; a Thorp or Francois-Garrison one
+        scales it by ``alpha(f)/alpha(trace_frequency)``. Default is None:
+        linear in frequency.
     t_start : float or array_like, optional
-        Time (s) of ``h[0]``: one number for every cell, one per cell
-        (``(n_i, n_j)``), or ``None`` for each cell's first arrival less
-        its margin.
+        Time of ``h[0]``, s: one number, or one per cell ``(n_i, n_j)``.
+        Default is None: each cell's first arrival less its margin.
     n_samples : int, optional
-        Length of every cell's record; ``None`` reaches the latest cell's
-        last arrival plus its margin.
+        Length of every record. Default is None: to the latest cell's last
+        arrival plus its margin.
     band : (float, float), optional
-        As on :func:`arrival_impulse_response`.
+        As on :func:`arrival_impulse_response`. Default is None.
 
     Returns
     -------
-    (ndarray, ndarray)
-        ``(t, h)``: ``h`` of shape ``(n_i, n_j, n_samples)``, zeros in a
-        cell whose arrival list is empty (the empty sum, as
-        :func:`arrival_impulse_response` returns for it); ``t`` the time of
-        each tap, 1-D for a number ``t_start`` and ``(n_i, n_j, n_samples)``
-        otherwise.
+    t : ndarray
+        Time of each tap, s; 1-D for a number ``t_start``, else
+        ``(n_i, n_j, n_samples)``.
+    h : ndarray
+        ``(n_i, n_j, n_samples)``; zeros for an empty cell.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: a cell that is not a mapping, holds two
+        counts, misstates ``n_arrivals`` or lacks a column; an empty or ragged
+        grid; a ``t_start`` neither one number
+        nor one per cell; and per cell the refusals of
+        :func:`arrival_impulse_response`.
+
+    Warns
+    -----
+    NumericsWarning
+        Arrivals outside a stated record, left out.
+
+    See Also
+    --------
+    arrival_impulse_response : One cell.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> cells = [[{'amplitudes': [1.0], 'delays': [0.001]},
+    ...           {'amplitudes': [], 'delays': []}]]
+    >>> t, h = sig.arrival_grid_impulse_response(cells, sample_rate=1000.0)
+    >>> h.shape
+    (1, 2, 513)
     """
     t, h = _arrival_cells_impulse_response(
         cells, sample_rate=sample_rate, phase_offset=phase_offset,
@@ -2831,117 +2830,81 @@ def simulate_arrival_reception(amplitudes, delays, *,
                                phase_offset: float = 0.0,
                                fractional: bool = True,
                                absorption=None) -> Tuple[np.ndarray, np.ndarray]:
-    """
-    Received waveform from a sparse arrival list ``(amplitudes, delays)``,
-    with carrier and absorption.
+    """Received waveform of an arrival list ``(amplitudes, delays)``.
 
-    Every arrival delivers the source waveform at its delay, rotated by its
-    phase from caustics and boundary reflections and filtered by its volume
-    absorption — ``A_r S(t − τ) − A_i Ŝ(t − τ)`` with ``Ŝ`` the Hilbert
-    transform (JKPS eq. 8.30; the Bellhop User Guide, Sec. 9). ``Ŝ`` is
-    taken in the frequency domain, ``−i·sign(f)·S(f)``, on a record padded
-    four waveform lengths either side (at least 256 samples, at most
-    2**20), and ``S`` and ``Ŝ`` go through the arrival list's in-phase and
-    quadrature taps — every path's ``A_r`` and ``−A_i`` as a band-limited
-    impulse at its delay, filtered by its absorption — in one linear
-    convolution (:func:`apply_impulse_response`), placed on the output
-    window. Each path's impulse is built on a record of its own of at most
-    8193 samples about it (:func:`_arrival_kernels`), so a list costs its
-    arrivals and not its delay span: 1000 arrivals over 4 s at 48 kHz take
-    about 1 s. The phase rotation is the waveform's, exact at every
-    frequency it holds, not a finite response's (which cannot rotate
-    content below about one over its length; see
-    :func:`arrival_impulse_response`). Measured against the exact product
-    ``X·H`` on a 2**21-sample record at 48 kHz: a 20 ms 10 kHz pulse
-    through 20 paths over 50 ms within 1.2e-8 of the peak when each path
-    loses up to about 1 dB at 10 kHz (``|Im τ|`` up to 2e-6 s), within
-    9.6e-8 when it loses up to about 11 dB (2e-5 s; six random lists each,
-    Thorp's law or linear in frequency); a 4-cycle
-    50 Hz pulse through a lone quarter-turn arrival 1.7e-5, through two
-    paths 5 ms apart 3.3e-5; a 2-cycle 20 Hz pulse 1.7e-4; white noise to
-    the Nyquist frequency through a path on a sample at phase 0 to
-    rounding, through 3 or 50 paths between samples 1.4e-3 or 4.4e-3 (the
-    impulses' kernels near the Nyquist frequency). What is left at low
-    frequency is ``Ŝ``'s own tail beyond the padding, which falls the
-    faster the less content the waveform has near 0 Hz. An echo the window
-    omits — no sample of its waveform on it, as the window notice counts —
-    is left out whole, the precursor and tail of its ``Ŝ`` with it.
+    Each path delivers ``A_r S(t - tau) - A_i H[S](t - tau)`` (``H``: Hilbert
+    transform), exact in phase at every frequency.
 
     Parameters
     ----------
-    amplitudes, delays : array_like
-        Arrival magnitudes (non-negative; a sign belongs in ``phases``
-        as ``pi``) and real travel times (s).
-    delays_imag : array_like, optional
-        Imaginary travel times (s), carrying the volume absorption as
-        ``exp(omega * Im tau)`` at ``trace_frequency``. ``None`` is a
-        lossless list. Each arrival is filtered by that absorption at every
-        frequency, scaled from ``trace_frequency`` by
-        :func:`~uacpy.core.absorption.arrival_absorption_exponent` — the
-        same law :func:`arrival_transfer_function` applies, so a pulse and a
-        transfer function built from one arrival list agree.
-    phases : array_like, optional
-        Per-arrival phase (radians) from caustics and boundary reflections.
-        ``None`` is zeros.
+    amplitudes : array_like
+        Arrival magnitudes, non-negative (a sign is pi in ``phases``).
+    delays : array_like
+        Real travel times, s.
     source_waveform : ndarray
-        Source waveform (1-D), used as-is.
+        Source waveform, used as is.
     sample_rate : float
-        Sample rate in Hz.
+        Sample rate, Hz.
     trace_frequency : float, optional
-        Frequency (Hz) the arrivals were traced at, where ``Im tau`` is
-        exact (Bellhop's carrier). Required when ``delays_imag`` holds a
-        non-zero value (refused without it); a lossless list needs none.
-    absorption : Absorption or AbsorptionCoefficient, optional
-        The water-column law ``Im tau`` carries (or a measured table). A
-        Thorp or Francois-Garrison law scales the absorption as
-        ``α(f)/α(trace_frequency)`` (exact); otherwise it scales linearly
-        in ``f``.
+        Frequency the arrivals were traced at, Hz. Default is None.
+    delays_imag : array_like, optional
+        Imaginary travel times, s (volume absorption). Default is None:
+        lossless.
+    phases : array_like, optional
+        Phase of each arrival, rad. Default is None: zeros.
     output_duration : float, optional
-        Output time window in seconds.  If *None*, it runs to the latest
-        arrival plus one source duration, where the last copy of the
-        waveform ends, plus a quiet tail of one source duration capped at
-        the arrivals' delay span.
+        Output length, s. Default is None: the last echo's end plus the
+        shorter of a waveform length and the delay span.
     t_start : float, optional
-        Start time for the output.  If *None*, set to just before the
-        earliest arrival.
+        First sample time, s. Default is None: a tenth of the waveform before
+        the first arrival, at least 0.
     phase_offset : float, optional
-        Constant phase (radians) added to every arrival. ``0.0`` (default):
-        a :class:`Bellhop` ARRIVALS result already carries the line-source
-        ``exp(-i*pi/4)`` in its ``phases``.
+        Phase added to every arrival, rad. Default is 0.0.
     fractional : bool, optional
-        Place each echo at its exact delay (default: the band-limited
-        impulse at that delay). ``False`` rounds every delay to the nearest
-        sample of the output: an error up to half a sample, which is tens
-        of degrees of carrier phase at any frequency a modem uses, summed
-        coherently into the interference pattern. Continuous placement is
-        what the formulation asks for — COA eq. 8.30 shifts the waveform by
-        ``t - tau(s)``, not by a whole number of samples.
-
-    Warns
-    -----
-    NumericsWarning
-        When an echo falls outside the window or straddles one of its edges
-        — the window cuts such an echo off rather than folding it, and the
-        record reads as complete.
+        Exact echo delays; False rounds each to the nearest sample. Default
+        is True.
+    absorption : Absorption or AbsorptionCoefficient, optional
+        As on :func:`arrival_transfer_function`. Default is None: linear in
+        frequency.
 
     Returns
     -------
     time_vector : ndarray
-        Time of each sample (s).
+        Time of each sample, s.
     rts : ndarray
-        Received time series, shape ``(n_samples,)``. An empty arrival
-        list returns zeros: a receiver no path reaches is silent, here and
-        in a cell of :func:`simulate_arrival_grid`.
+        Received series, ``(n_samples,)``; zeros for an empty list.
 
-    The axis comes FIRST, as it does from ``impulse_response``,
-    ``simulate_reception``, :func:`delayandsum` and the two transform
-    pairs. Both are real arrays of the same length, so the wrong order is
-    silent — which is why the package has one order.
+    Raises
+    ------
+    ConfigurationError
+        ``signal.not_an_array``, ``signal.empty``, ``signal.not_finite``, ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: a waveform not real 1-D, a ``t_start``
+        non-finite or after the last echo ends, a non-zero ``delays_imag``
+        without ``trace_frequency``; ``delays``, ``delays_imag`` or ``phases`` not one per
+        amplitude, a complex, negative or non-real amplitude, a non-finite
+        delay or ``phase_offset``, a
+        non-finite amplitude.
 
-    References
-    ----------
-    Bellhop User Guide, Section 9.3
-    Original MATLAB code: delayandsum.m by M. B. Porter, 8/96
+    Warns
+    -----
+    NumericsWarning
+        An echo outside the window or straddling an edge, cut off, not
+        folded.
+
+    See Also
+    --------
+    simulate_arrival_grid : One list per receiver, on one clock.
+    delayandsum : From a Bellhop arrival record.
+    arrival_transfer_function : The same channel in frequency.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> w = np.hanning(16) * np.sin(np.arange(16))
+    >>> t, rts = sig.simulate_arrival_reception(
+    ...     [1.0, 0.5], [0.01, 0.02], source_waveform=w, sample_rate=1000.0)
+    >>> rts.shape
+    (38,)
     """
     return _simulate_arrival_reception(
         amplitudes,
@@ -3223,48 +3186,75 @@ def delayandsum(
     fractional: bool = True,
     absorption=None,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Convolve a source waveform with the channel a Bellhop arrival record
-    describes: ``(time, signal)``, the axis first as from every sibling.
+    """Received ``(time, signal)`` of one receiver's Bellhop arrival record, given a source waveform.
 
-    ``trace_frequency`` is the frequency the arrivals were traced at and
-    ``absorption`` the traced environment's law, which together scale the
-    volume absorption across the waveform's band.
-
-    The reader's per-receiver dict unpacked into
-    :func:`~uacpy.acoustic_signal.simulate_arrival_reception`, which is the
-    same synthesis over plain arrays — use that one for an arrival list from
-    anywhere else.
-
-    ``rcv_arrivals`` carries ``amplitudes`` and ``delays``, and optionally
-    ``delays_imag`` and ``phases`` (zeros when absent) and ``n_arrivals``
-    (else the length of ``delays``), as every arrival-cell function takes
-    them; an empty record returns a silent trace
-    of the requested window, as :func:`simulate_arrival_reception` and a
-    cell of :func:`simulate_arrival_grid` do: a receiver no path reaches
-    is silent.
+    The record's ``amplitudes``, ``delays`` and optional ``delays_imag``,
+    ``phases``, ``n_arrivals``, through :func:`simulate_arrival_reception`.
 
     Parameters
     ----------
     rcv_arrivals : dict
-        One receiver's arrival record (see above).
+        One receiver's arrival record; empty gives a silent trace.
     source_waveform : ndarray
-        The source waveform.
+        The source waveform, real, 1-D.
     sample_rate : float
-        Sample rate (Hz).
+        Sample rate, Hz.
     trace_frequency : float, optional
-        Frequency (Hz) the arrivals were traced at; required when the
-        record carries a non-zero ``delays_imag``.
+        Frequency the arrivals were traced at, Hz; required by a non-zero
+        ``delays_imag``. Default is None.
     output_duration : float, optional
-        Output duration (s); ``None`` covers the latest arrival.
-    t_start, phase_offset, fractional, absorption : optional
-        As on :func:`~uacpy.acoustic_signal.simulate_arrival_reception`.
+        Output length, s. Default is None: the last echo's end plus the
+        shorter of a waveform length and the delay span.
+    t_start : float, optional
+        First sample time, s. Default is None: a tenth of the waveform before
+        the first arrival, at least 0.
+    phase_offset : float, optional
+        Phase added to every arrival, rad. Default is 0.0 (a Bellhop
+        ARRIVALS result already carries its line-source phase).
+    fractional : bool, optional
+        Exact echo delays; False rounds each to the nearest sample. Default
+        is True.
+    absorption : Absorption or AbsorptionCoefficient, optional
+        As on :func:`simulate_arrival_reception`. Default is None.
 
     Returns
     -------
     time_vector : ndarray
-        Time of each sample (s).
+        Time of each sample, s.
     rts : ndarray
         Received time series.
+
+    Raises
+    ------
+    ConfigurationError
+        ``signal.not_an_array``, ``signal.empty``, ``signal.not_finite``, ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: a cell that is not a mapping, holds two
+        counts, misstates ``n_arrivals`` or lacks a column; an empty or ragged
+        grid; a waveform not real 1-D, a ``t_start``
+        non-finite or after the last echo ends, a non-zero ``delays_imag``
+        without ``trace_frequency``;
+        ``delays``, ``delays_imag`` or ``phases`` not one per
+        amplitude, a complex, negative or non-real amplitude, a non-finite
+        delay or ``phase_offset``, a non-finite amplitude.
+
+    Warns
+    -----
+    NumericsWarning
+        An echo outside the window or straddling an edge, cut off, not
+        folded.
+
+    See Also
+    --------
+    simulate_arrival_reception : The same over plain arrays.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> w = np.hanning(16) * np.sin(np.arange(16))
+    >>> record = {'amplitudes': np.array([1.0]), 'delays': np.array([0.01])}
+    >>> t, rts = sig.delayandsum(record, source_waveform=w, sample_rate=1000.0)
+    >>> rts.shape
+    (26,)
     """
     if _arrival_count(rcv_arrivals, 'delayandsum') == 0:
         amps = delays = imag = phases = np.zeros(0)
@@ -3371,56 +3361,78 @@ def simulate_arrival_grid(cells, *, source_waveform: np.ndarray,
                           phase_offset: float = 0.0,
                           fractional: bool = True,
                           absorption=None) -> Tuple[np.ndarray, np.ndarray]:
-    """Received waveforms over a grid of receivers, each from its own arrival
-    list, on ONE clock.
+    """Received waveforms of a grid of receivers, each from its own arrival list, on one clock.
 
-    :func:`simulate_arrival_reception` per cell, with the window every cell
-    shares: a window taken from a single cell covers only that cell's
-    delays, and every farther receiver — whose energy lands later — would
-    convolve to exactly zero. Left ``None``, ``t_start`` and
-    ``output_duration`` are the reception's own auto-window rule over the delay span of the
-    whole grid (the earliest arrival less a tenth of the pulse; the latest
-    arrival plus one pulse length, plus a quiet tail of one pulse length
-    capped at the grid's delay span). An echo the window omits is left out
-    whole, the precursor and tail of its Hilbert transform with it, as in
-    :func:`simulate_arrival_reception`.
+    :func:`simulate_arrival_reception` per cell, with a window covering the
+    delay span of the whole grid.
 
     Parameters
     ----------
     cells : sequence of sequences of mappings
-        ``cells[i][j]``, the arrival list of receiver ``(i, j)``: a mapping
-        with ``amplitudes`` and ``delays`` (s), and optionally
-        ``delays_imag`` (s) and ``phases`` (rad), zeros when absent, and
-        ``n_arrivals`` (else the length of ``delays``) — the record
-        :class:`~uacpy.Arrivals` keeps per receiver. Every row holds the
-        same number of cells: an empty grid and a ragged one are refused.
+        ``cells[i][j]``, the arrival list of receiver ``(i, j)``: ``amplitudes``
+        and ``delays`` (s), optional ``delays_imag`` (s), ``phases`` (rad) and
+        ``n_arrivals``, as :class:`~uacpy.Arrivals` keeps them.
     source_waveform : ndarray
-        Source waveform (1-D, real).
+        Source waveform, real, 1-D.
     sample_rate : float
-        Sample rate in Hz.
+        Sample rate, Hz.
     trace_frequency : float, optional
-        Frequency (Hz) the arrivals were traced at; required when a cell
-        carries a non-zero ``delays_imag``.
-    output_duration, t_start : float, optional
-        The shared window (s); see above.
-    phase_offset, fractional : optional
-        As on :func:`simulate_arrival_reception`, for every cell:
-        ``phase_offset`` (radians) added to every arrival's phase (a
-        Bellhop ARRIVALS result already carries the line-source phase),
-        ``fractional=False`` rounding every delay to a sample.
+        As on :func:`simulate_arrival_reception`. Default is None.
+    output_duration : float, optional
+        Output length, s. Default is None: the last echo's end plus the
+        shorter of a waveform length and the delay span.
+    t_start : float, optional
+        First sample time, s. Default is None: a tenth of the waveform before
+        the first arrival, at least 0.
+    phase_offset : float, optional
+        Phase added to every arrival, rad. Default is 0.0.
+    fractional : bool, optional
+        Exact echo delays; False rounds each to the nearest sample. Default
+        is True.
     absorption : Absorption or AbsorptionCoefficient, optional
-        The water-column law ``Im tau`` carries, as
-        :func:`simulate_arrival_reception` takes it.
+        As on :func:`simulate_arrival_reception`. Default is None.
 
     Returns
     -------
     time_vector : ndarray
-        Time of each sample (s).
+        Time of each sample, s.
     traces : ndarray
-        Shape ``(n_i, n_j, n_samples)``. A cell whose arrival list is
-        empty holds a silent trace, as :func:`simulate_arrival_reception`
-        returns for it. A cell the engine never evaluated is the model
-        wrapper's to mark NaN (Bellhop's ``r = 0`` column).
+        ``(n_i, n_j, n_samples)``; a silent trace for an empty cell.
+
+    Raises
+    ------
+    ConfigurationError
+        ``signal.not_an_array``, ``signal.empty``, ``signal.not_finite``, ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: a cell that is not a mapping, holds two
+        counts, misstates ``n_arrivals`` or lacks a column; an empty or ragged
+        grid; a waveform not real 1-D, a ``t_start``
+        non-finite or after the last echo ends, a non-zero ``delays_imag``
+        without ``trace_frequency``;
+        ``delays``, ``delays_imag`` or ``phases`` not one per
+        amplitude, a complex, negative or non-real amplitude, a non-finite
+        delay or ``phase_offset``, a non-finite amplitude.
+
+    Warns
+    -----
+    NumericsWarning
+        An echo outside the window or straddling an edge, cut off, not
+        folded.
+
+    See Also
+    --------
+    simulate_arrival_reception : One cell.
+    arrival_grid_impulse_response : The same grid as taps.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> cells = [[{'amplitudes': [1.0], 'delays': [0.001]},
+    ...           {'amplitudes': [], 'delays': []}]]
+    >>> w = np.hanning(16) * np.sin(np.arange(16))
+    >>> t, traces = sig.simulate_arrival_grid(cells, source_waveform=w,
+    ...                                       sample_rate=1000.0)
+    >>> traces.shape
+    (1, 2, 25)
     """
     return _simulate_arrival_grid(
         cells,

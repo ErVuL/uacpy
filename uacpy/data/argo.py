@@ -145,29 +145,46 @@ def _no_profile_error(max_distance_km, max_days, lat, lon, date):
 
 @dataclass(frozen=True, eq=False)
 class ArgoProfile(ExportRecord):
-    """One Argo cast, as :func:`fetch_argo_profile` returns it: good-QC
-    levels only, sorted by strictly increasing pressure.
+    """One Argo cast, good-QC levels only, by strictly increasing pressure.
 
-    Attributes
+    What :func:`fetch_argo_profile` returns; ``to_dataframe`` gives one row
+    per level.
+
+    Parameters
     ----------
-    platform, cycle, direction
-        The float's WMO number, its cycle and the cast direction
-        (``'A'`` ascending, ``'D'`` descending).
+    platform : str
+        The float's WMO number.
+    cycle : int
+        Its cycle.
+    direction : str
+        ``'A'`` ascending or ``'D'`` descending.
     lat, lon : float
-        The cast's position (decimal degrees).
+        The cast's position, decimal degrees.
     distance_km : float
-        Its distance from the requested point.
+        Its distance from the requested point, km.
     time : str or None
         The cast's ISO time.
     data_mode : str
-        ``'R'``, ``'A'`` or ``'D'`` (``'/'``-joined when levels mix modes).
+        ``'R'``, ``'A'`` or ``'D'``, ``'/'``-joined when levels mix modes.
     pressure_dbar, temperature, salinity : ndarray
-        The measured columns, read-only; :meth:`to_dataframe` gives one row
-        per level.
+        The measured columns, read-only: dbar, °C, practical salinity.
     provenance : DataProvenance
         The ``'argo'`` record: the cast's date and position, the request,
         and the values read (real-time or adjusted, with the mode) as
         ``product``.
+
+    See Also
+    --------
+    fetch_argo_profile : What returns it.
+    fetch_ssp_argo : The cast as a sound-speed profile.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> cast = uacpy.data.fetch_argo_profile(
+    ...     (45.6, -6.2), date='2024-07-15')  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['argo'].license
+    'Free and unrestricted (Argo data policy)'
     """
 
     platform: str
@@ -201,56 +218,67 @@ def fetch_argo_profile(
     timeout: float = 60.0,
     verbose: Union[bool, str] = False,
 ) -> ArgoProfile:
-    """Nearest Argo T/S profile to ``(lat, lon)`` and ``date``.
+    """Fetch the Argo cast nearest a point and date.
 
-    Among the good-QC profiles within ``max_distance_km`` (or
-    :data:`ARGO_SEARCH_RADIUS_KM` without one) and ``max_days`` (a
-    cast is kept only where its ``position_qc`` is good or probably good), the
-    one nearest in **combined space-time** is returned — each axis normalised by
-    its own tolerance and added in quadrature, so a slightly farther but fresher
-    float is preferred over a marginally closer but staler one.
-
-    Each level is read according to the cast's ``data_mode``: in delayed mode
-    (``'D'``) and real-time-adjusted mode (``'A'``) the ``*_adjusted`` pressure,
-    temperature and salinity with their ``*_adjusted_qc`` flags; in real-time
-    mode (``'R'``) the raw values with their raw flags. A level is kept when
-    its flags are good or probably good and its values are finite, so a
-    salinity the delayed-mode operator rejected is dropped even where its raw
-    flag passed.
-
-    Returns an :class:`ArgoProfile` (arrays sorted
-    by strictly increasing pressure, good-QC levels only; a negative surface
-    pressure is floored at 0 dbar and an exactly repeated level keeps its first
-    sample). ``data_mode`` is the cast's mode (``'R'``, ``'A'`` or ``'D'``).
-    ``provenance`` is the ``'argo'`` :class:`~uacpy.data.DataProvenance`: the
-    cast's date and position as ``data_date``/``data_point``, the request as
-    ``requested_date``/``requested_point``, and the values read (real-time or
-    adjusted, with the mode) as ``product``. Raises
-    ``DataFetchError`` when no float profile is within ``max_distance_km`` /
-    ``max_days``. A cast farther than :data:`ARGO_OFFSET_WARN_KM` is returned
-    with a ``ProvenanceWarning`` (the offset rule). ``max_distance_km`` must be
-    ``None`` or positive; ``max_days`` is a
-    whole number of days ``>= 0`` (``0`` = the requested day only, ranked on
-    distance alone).
+    Nearest in space and time, each axis scaled by its tolerance and added in
+    quadrature; casts whose ``position_qc`` is good or probably good.
 
     Parameters
     ----------
-    point : (lat, lon)
-        Site coordinates in decimal degrees.
+    point : (float, float)
+        ``(lat, lon)``, decimal degrees (WGS84).
     date : str or datetime.date
         Calendar date of interest.
     max_distance_km : float, optional
-        Farthest cast accepted (km), > 0; ``None`` (default) searches
-        :data:`ARGO_SEARCH_RADIUS_KM` and warns past
-        :data:`ARGO_OFFSET_WARN_KM`.
+        Farthest cast accepted, km, above 0. Default is None: a 250 km search
+        (``ARGO_SEARCH_RADIUS_KM``), warning past 50 km.
     max_days : int, optional
-        Farthest cast accepted in time (whole days, >= 0). Default 15.
+        Farthest cast accepted in time, whole days at least 0 (0: the day
+        asked, ranked on distance). Default is 15.
     base_url : str, optional
-        The ERDDAP ``ArgoFloats`` table address. Default Ifremer's.
+        The ERDDAP ``ArgoFloats`` table. Default is
+        ``'https://erddap.ifremer.fr/erddap/tabledap/ArgoFloats.csv'``.
     timeout : float, optional
-        Per-request network timeout in seconds.
+        Network timeout of each request, s. Default is 60.0.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
+
+    Returns
+    -------
+    ArgoProfile
+        Temperature and salinity, adjusted values in ``'D'`` and ``'A'`` mode,
+        raw in ``'R'``, finite; sorted by pressure (a negative surface pressure
+        floored at 0, a repeated level kept once), with its ``'argo'``
+        provenance.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a ``max_distance_km`` not None or positive; a
+        ``max_days`` not a whole number at least 0.
+    DataFetchError
+        No good-QC cast within ``max_distance_km`` and ``max_days``.
+    FileFormatError
+        The table's columns are not the ones expected.
+
+    Warns
+    -----
+    ProvenanceWarning
+        A cast farther than 50 km (``ARGO_OFFSET_WARN_KM``) or days away.
+
+    See Also
+    --------
+    ArgoProfile : The record returned.
+    fetch_ssp_argo : The cast as a sound-speed profile.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> cast = uacpy.data.fetch_argo_profile(
+    ...     (45.6, -6.2), date='2024-07-15')  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['argo'].commercial_use
+    True
     """
     lat, lon = as_coordinate(point)
     limit, max_days = _checked_tolerances(max_distance_km, max_days)
@@ -392,34 +420,65 @@ def fetch_ssp_argo(
     timeout: float = 60.0,
     verbose: Union[bool, str] = False,
 ) -> SoundSpeedProfile:
-    """Real in-situ sound-speed profile from the nearest Argo float.
+    """Fetch a measured sound-speed profile from the nearest Argo cast.
 
-    Finds the nearest good-QC Argo T/S profile (:func:`fetch_argo_profile`) and
-    converts it with ``formula`` (``'teos10'``, the default, or ``'unesco'``
-    / ``'delgrosso'`` / ``'mackenzie'`` — the same table
-    :func:`uacpy.data.sound_speed.fetch_ssp` reads).
-    Raises
-    ``DataFetchError`` when no profile is close enough.
+    :func:`fetch_argo_profile` converted with ``formula``.
 
     Parameters
     ----------
-    point : (lat, lon)
-        Site coordinates in decimal degrees.
+    point : (float, float)
+        ``(lat, lon)``, decimal degrees (WGS84).
     date : str or datetime.date
         Calendar date of interest.
     formula : {'teos10', 'unesco', 'delgrosso', 'mackenzie'}, optional
-        Sound-speed equation. Default ``'teos10'``.
+        Sound-speed equation. Default is ``'teos10'``.
     max_distance_km : float, optional
-        Farthest cast accepted (km), > 0; ``None`` (default) as in
-        :func:`fetch_argo_profile`.
+        Farthest cast accepted, km, above 0. Default is None: a 250 km search
+        (``ARGO_SEARCH_RADIUS_KM``), warning past 50 km.
     max_days : int, optional
-        Farthest cast accepted in time (whole days, >= 0). Default 15.
+        Farthest cast accepted in time, whole days at least 0 (0: the day
+        asked, ranked on distance). Default is 15.
     base_url : str, optional
-        The ERDDAP ``ArgoFloats`` table address. Default Ifremer's.
+        The ERDDAP ``ArgoFloats`` table. Default is
+        ``'https://erddap.ifremer.fr/erddap/tabledap/ArgoFloats.csv'``.
     timeout : float, optional
-        Per-request network timeout in seconds.
+        Network timeout of each request, s. Default is 60.0.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
+
+    Returns
+    -------
+    SoundSpeedProfile
+        One column down to the cast's deepest level.
+
+    Raises
+    ------
+    ConfigurationError
+        ``choice.unknown`` (``formula``); without a code: a ``max_distance_km``
+        not None or positive; a ``max_days`` not a whole number at least 0.
+    DataFetchError
+        No good-QC cast within ``max_distance_km`` and ``max_days``.
+    FileFormatError
+        The table's columns are not the ones expected.
+
+    Warns
+    -----
+    ProvenanceWarning
+        A cast farther than 50 km (``ARGO_OFFSET_WARN_KM``) or days away.
+
+    See Also
+    --------
+    fetch_argo_profile : The cast.
+    deepen_with_climatology : Continues it to the seafloor.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> ssp = uacpy.data.fetch_ssp_argo(
+    ...     (45.6, -6.2), date='2024-07-15')  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['argo'].id
+    'argo'
     """
     formula = canonical_formula(formula, 'fetch_ssp_argo')
     prof = fetch_argo_profile(point, date=date, max_distance_km=max_distance_km,

@@ -74,53 +74,53 @@ def _frequency_coord(result) -> dict:
 
 def ambiguity_field(surface, candidates, *, reference_unit: str,
                     frequencies=None, model: str = ''):
-    """A matched-field ambiguity surface as a
-    :class:`~uacpy.core.results.Field`, in dB re its own maximum.
+    """A matched-field ambiguity surface as a Field, in dB re its own maximum.
 
-    ``surface`` is a linear processor output —
-    :func:`uacpy.acoustic_signal.bartlett` or
-    :func:`~uacpy.acoustic_signal.mvdr` over a replica bank — indexed by the
-    ``candidates`` mapping in order: one named coordinate per surface axis,
-    in the Field's vocabulary (``'frequency'``, ``'depth'``, ``'range'``,
-    ``'x'``, ``'y'``). The Field carries ``kind='ambiguity'``, so a
-    ``(depth, range)`` or ``(depth, x)`` surface plots with ``.plot()``
-    through :func:`~uacpy.plot.plot_matched_field` (any other through
-    :func:`~uacpy.plot.plot_field`, on the ambiguity colormap), and
-    ``.max()`` returns the estimate as a slice with its coordinates.
-
-    The linear power the dB values are relative to is kept on the Field as
-    :attr:`~uacpy.core.results.Field.reference` in ``reference_unit`` (the
-    covariance's unit for an unnormalised surface, ``'1'`` for a trace- or
-    max-normalised one), so ``field.reference * 10**(field.data / 10)`` is
-    the linear surface again.
-
-    A candidate with zero power is ``-inf`` dB, as
-    :func:`~uacpy.core.acoustics.power_to_dB` gives a silent sample: it
-    stands for a zero of the linear surface. One :func:`mvdr` could not
-    evaluate stays NaN. The levels are not floored, since a floor is a
-    display choice (``plot_matched_field``'s ``dynamic_range_dB``, or
-    ``vmin=`` on :func:`~uacpy.plot.plot_field`).
-    :meth:`~uacpy.core.results.Field.eval` at a zero-power candidate
-    returns ``-inf``, and between candidates it interpolates the energy.
+    ``kind='ambiguity'``: ``.plot()`` draws it, ``.max()`` returns the estimate
+    with its coordinates. Zero power is ``-inf`` dB, never floored: a floor is
+    a display choice, ``plot_matched_field``'s ``dynamic_range_dB``.
 
     Parameters
     ----------
     surface : ndarray
-        The linear processor output.
+        Linear processor output (:func:`~uacpy.acoustic_signal.bartlett`,
+        :func:`~uacpy.acoustic_signal.mvdr`), NaN where MVDR failed.
     candidates : mapping
-        One named coordinate per surface axis, in order.
+        One named coordinate per surface axis, in order (``'frequency'``,
+        ``'depth'``, ``'range'``, ``'x'``, ``'y'``).
     reference_unit : str
-        Unit of the linear power the dB values are relative to.
+        Unit of the linear peak kept as ``field.reference``: the covariance's,
+        or ``'1'`` for a normalised surface.
     frequencies : array_like, optional
-        Frequencies (Hz) stamped on the Field.
+        Frequencies stamped on the Field, Hz. Default is None.
     model : str, optional
-        Model name stamped on the Field.
+        Model name stamped on the Field. Default is ``''``.
+
+    Returns
+    -------
+    Field
+        ``10 log10(surface / peak)``; ``field.reference * 10**(field.data /
+        10)`` is the linear surface again.
 
     Raises
     ------
     ConfigurationError
-        When the surface's shape is not the candidate grid's, or it has no
-        finite positive peak to be relative to.
+        Without a code: a surface not shaped as the candidate grid, or with no
+        finite positive peak.
+
+    See Also
+    --------
+    uacpy.plot.plot_matched_field : Draws a depth-range surface.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.core.results import ambiguity_field
+    >>> amb = ambiguity_field(np.array([[1.0, 4.0], [2.0, 0.5]]),
+    ...                       {'depth': [10.0, 20.0], 'range': [100.0, 200.0]},
+    ...                       reference_unit='1')
+    >>> amb.kind, amb.data.round(2).tolist()
+    ('ambiguity', [[-6.02, 0.0], [-3.01, -9.03]])
     """
     # Imported here: this module is loaded with the results package, which
     # must not load field.py's dependencies before a Field is built.
@@ -147,27 +147,50 @@ def ambiguity_field(surface, candidates, *, reference_unit: str,
 
 
 class Covariance(Result):
-    """Spatial covariance matrix ``C(f, i, j)``, as OASN writes it.
+    """Spatial covariance matrix ``C(f, i, j)`` of an array, as OASN writes it.
 
-    Hydrophone × hydrophone correlation per frequency, written by OASN with
-    option ``N`` to a ``.xsm`` file. The eigenvectors of ``C[ifreq]`` are
-    matched-field-processing replica vectors used for signal-subspace
-    detection and localization.
+    Hydrophone x hydrophone correlation per frequency (OASN option ``N``, a
+    ``.xsm`` file); its eigenvectors, ``np.linalg.eigh(cov.covariance[i])``,
+    are the signal-subspace replicas of matched-field processing.
 
-    Attributes
+    Parameters
     ----------
-    covariance : ndarray, shape ``(n_frequencies, n_receivers, n_receivers)``
-        Complex covariance matrices.
-    receiver_positions : ndarray, optional, shape ``(n_receivers, 3)``
-        ``(x, y, z)`` positions in metres.
-    unit : str
-        The unit of ``covariance`` (``'Pa²/Hz'`` from OASN); ``''`` when
-        the producer states none.
+    covariance : array_like
+        Complex matrices, shape ``(n_frequencies, n_receivers, n_receivers)``;
+        copied.
+    receiver_positions : array_like, optional
+        ``(x, y, z)`` of each receiver (m), shape ``(n_receivers, 3)``. Default
+        is None.
+    unit : str, optional
+        The unit of ``covariance``, ``'Pa²/Hz'`` from OASN, ``''`` for none
+        stated. Default is ``''``.
+    **kwargs
+        The identity keywords of :class:`~uacpy.Result` (``model``,
+        ``frequencies``, ``source_depths``, ``metadata``, ...).
 
-    Notes
-    -----
-    To extract MFP signal-subspace eigenvectors call
-    ``np.linalg.eigh(cov.covariance[ifreq])`` directly.
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a ``covariance`` not ``(n_f, n, n)``, a ``frequencies``
+        count other than ``n_f``, ``receiver_positions`` of another shape;
+        and the refusals of :class:`~uacpy.Result`.
+
+    See Also
+    --------
+    uacpy.Replicas : The replicas a covariance is matched against.
+    uacpy.sonar.mvdr : MVDR of one frequency, scaled to its own peak.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> cov = uacpy.Covariance(covariance=np.ones((1, 4, 4), complex),
+    ...                        frequencies=100.0)
+    >>> replicas = uacpy.Replicas(replicas=np.ones((1, 3, 4), complex),
+    ...                           candidates={'depth': [10.0, 20.0, 30.0]},
+    ...                           frequencies=100.0)
+    >>> cov.n_receivers, cov.bartlett(replicas).shape
+    (4, (1, 3))
     """
 
     #: The plotter that draws this result (``.plot()``).
@@ -198,9 +221,8 @@ class Covariance(Result):
 
     @property
     def n_frequencies(self) -> int:
-        """Frequency slices held, ``covariance.shape[0]``; equal to
-        ``len(frequencies)`` whenever ``frequencies`` is set (checked at
-        construction), and still the slice count when it is not."""
+        """The frequency slices held, ``covariance.shape[0]``, equal to ``len(frequencies)`` when that is set.
+        """
         return int(self.covariance.shape[0])
 
     @property
@@ -211,13 +233,17 @@ class Covariance(Result):
         return [count(self.n_receivers, 'receiver')]
 
     def to_dict(self) -> dict:
-        """Serialise this covariance to plain arrays: ``covariance``
-        ``(n_f, n_rcv, n_rcv)``, ``receiver_positions`` (``None`` when not
-        recorded) and the identity, as :meth:`Field.to_dict` writes it.
-        ``np.savez(f, **d)`` stores it; read it back with
-        ``np.load(f, allow_pickle=True)`` into :meth:`from_dict`. That load
-        unpickles, so use it only on files you wrote; :meth:`to_netcdf` /
-        :meth:`from_netcdf` is the route for a file from elsewhere."""
+        """Return this covariance as plain arrays and the identity, as ``Field.to_dict`` writes it.
+
+        ``covariance`` ``(n_f, n_rcv, n_rcv)`` and ``receiver_positions``
+        (None when not recorded). ``np.savez(f, **d)`` stores it; ``np.load(f, allow_pickle=True)``
+        unpickles, so load only files you wrote, and use ``to_netcdf`` for others.
+
+        Returns
+        -------
+        dict
+            Rebuilt by :meth:`from_dict`.
+        """
         return {
             'covariance': self.covariance.copy(),
             'receiver_positions': _copy_or_none(self.receiver_positions),
@@ -249,15 +275,18 @@ class Covariance(Result):
 
     @classmethod
     def from_dict(cls, d: dict) -> "Covariance":
-        """Reconstruct a :class:`Covariance` from :meth:`to_dict` output, or
-        from the mapping ``np.load(f, allow_pickle=True)`` returns for a file
-        written with ``np.savez(f, **cov.to_dict())``. Load such a file only
-        if you wrote it: ``allow_pickle=True`` unpickles.
+        """Rebuild a Covariance from :meth:`to_dict` output.
 
         Parameters
         ----------
         d : mapping
-            :meth:`to_dict` output, or the mapping ``np.load`` returns for it.
+            :meth:`to_dict` output, or ``np.load(f, allow_pickle=True)`` of its
+            ``np.savez`` file, which unpickles: load only files you wrote.
+
+        Returns
+        -------
+        Covariance
+            As it was written.
         """
         d = cls._unwrap_saved(d, payload=('covariance',),
                               required=('receiver_positions', 'unit'))
@@ -311,29 +340,29 @@ class Covariance(Result):
         return field.replace(**identity)
 
     def bartlett(self, replicas: "Replicas"):
-        """Conventional Bartlett MFP ambiguity surface of ``replicas``
-        against this covariance, per frequency:
-        :func:`uacpy.acoustic_signal.bartlett` with ``normalize=None``.
+        """Return the Bartlett ambiguity surface of ``replicas`` against this covariance.
 
-        ``B(f, c) = w(f, c)ᴴ · C(f) · w(f, c)``, with ``w`` the replica
-        vector at each candidate point ``c`` scaled to unit length. A
-        zero-norm replica — a candidate position the forward model put no
-        energy at — scores a genuine zero ("nothing matches here"), the
-        ``-inf`` dB of :func:`ambiguity_field`; :meth:`mvdr` instead leaves
-        it undefined, NaN.
+        Per frequency, :func:`uacpy.acoustic_signal.bartlett` with
+        ``normalize=None``: ``wᴴ C w`` with ``w`` each candidate's replica at unit
+        length; a zero-norm replica scores 0, ``-inf`` dB.
 
         Parameters
         ----------
         replicas : Replicas
-            The candidate replica set.
+            The candidate replica set, of this frequency and receiver count.
 
         Returns
         -------
         Field
-            ``kind='ambiguity'``, in dB re the surface's peak over every
-            frequency and candidate, on
-            ``('frequency', *replicas.candidates)``.
-            ``reference`` is that peak power, in this covariance's unit.
+            ``kind='ambiguity'``, dB re the peak over every frequency and candidate,
+            on ``('frequency', *replicas.candidates)``; ``reference`` the peak power,
+            in ``unit``.
+
+        Raises
+        ------
+        ConfigurationError
+            Replicas of another frequency or receiver count, frequencies recorded
+            by neither, a surface with no finite positive peak.
         """
         from uacpy.acoustic_signal.beamforming import bartlett
         candidates = self._ambiguity_candidates(replicas)
@@ -342,44 +371,35 @@ class Covariance(Result):
 
     def mvdr(self, replicas: "Replicas", *,
              diagonal_loading: float = MVDR_DIAGONAL_LOADING):
-        """Minimum-Variance Distortionless-Response (Capon) MFP ambiguity
-        surface of ``replicas`` against this covariance, per frequency:
-        :func:`uacpy.acoustic_signal.mvdr` with ``normalize=None``.
+        """Return the MVDR (Capon) ambiguity surface of ``replicas`` against this covariance.
 
-        ``M(f, c) = 1 / (wᴴ · (C(f) + δ·I)⁻¹ · w)`` with
-        ``δ = diagonal_loading · trace(C(f))/N``. Small loading stabilises a
-        rank-deficient covariance for sharp Capon peaks; larger loading
-        (~0.1+) flattens the surface toward Bartlett for mismatch
-        robustness. Adding ``γI`` to ``K`` is the white-noise-constraint
-        processor of Jensen et al., *Computational Ocean Acoustics*, sect.
-        10.3.4.1, which sets ``γ`` from the white-noise gain it allows ("A
-        typical constraint might be 3-dB down, with trial and error being an
-        excellent starting guide") rather than as a fixed fraction.
-
-        Each frequency's slice is :func:`uacpy.sonar.mvdr` of that
-        frequency's covariance and replicas, at the same default loading,
-        up to that frequency's constant: ``sonar.mvdr`` scales each surface
-        to its own peak, while this keeps the MVDR power across the
-        frequencies, in the covariance's unit, as :meth:`bartlett` does. A
-        frequency bin carrying no power is NaN throughout, with a warning,
-        and so is a candidate with a zero-norm replica.
+        Per frequency, :func:`uacpy.acoustic_signal.mvdr` with ``normalize=None``:
+        ``1 / (wᴴ (C + δI)⁻¹ w)``, ``δ = diagonal_loading · trace(C)/N``; a
+        zero-norm replica is NaN.
 
         Parameters
         ----------
         replicas : Replicas
-            The candidate replica set.
+            The candidate replica set, of this frequency and receiver count.
         diagonal_loading : float, optional
-            Loading as a fraction of ``trace(C)/N``. Default 1e-2
-            (``MVDR_DIAGONAL_LOADING``, uacpy guidance, the one default the
-            package's MVDR processors share): Stergiopoulos (*Advanced
-            Signal Processing Handbook*, §4.2.3) says only to "add some
-            small quantity to the diagonal", and JKPS §10.3.4.1 sets it from
-            an allowed white-noise-gain drop; neither gives a fixed value.
+            Loading as a fraction of ``trace(C)/N``, finite and non-negative; more
+            flattens toward Bartlett. Default is 0.01.
 
         Returns
         -------
         Field
-            As :meth:`bartlett`.
+            As :meth:`bartlett` returns it, in the power of each frequency.
+
+        Raises
+        ------
+        ConfigurationError
+            A negative or non-finite ``diagonal_loading``, and the refusals of
+            :meth:`bartlett`.
+
+        Warns
+        -----
+        ValidityWarning
+            A frequency bin carrying no power: NaN throughout.
         """
         from uacpy.acoustic_signal.beamforming import mvdr
         candidates = self._ambiguity_candidates(replicas)
@@ -390,33 +410,47 @@ class Covariance(Result):
 
 
 class Replicas(Result):
-    """Matched-field-processing replicas: the array response to a source at
-    every candidate position.
+    """Matched-field replicas: the array response to a source at every candidate position.
 
-    Frequency-domain Green's-function samples at every array element for
-    every candidate source position — written by OASN with option ``R`` to a
-    ``.rpo`` file, or built by :func:`uacpy.sonar.replica_bank` /
-    :func:`~uacpy.sonar.replica_bank_from_field`.
+    OASN's option ``R`` (a ``.rpo`` file), or :func:`uacpy.sonar.replica_bank`;
+    :meth:`Covariance.bartlett` and :meth:`Covariance.mvdr` contract them with a
+    covariance across the element axis.
 
-    Attributes
+    Parameters
     ----------
-    replicas : ndarray, shape ``(n_frequencies, *candidate_grid, n_receivers)``
-        Complex array responses, the element axis last: one row of element
-        weights per candidate, the layout
-        :func:`uacpy.acoustic_signal.bartlett` takes.
+    replicas : array_like
+        Complex responses, shape ``(n_frequencies, *candidate_grid,
+        n_receivers)``, the element axis last; copied.
     candidates : dict
-        The candidate grid, one named coordinate (m) per grid axis in order:
-        ``{'depth', 'x', 'y'}`` for OASN, ``{'depth', 'range'}`` for a
-        vertical-array replica bank.
-    receiver_positions : ndarray, optional, shape ``(n_receivers, 3)``
-        ``(x, y, z)`` positions in metres.
+        Candidate axis name to coordinates (m), one per grid axis in order:
+        ``depth, x, y`` from OASN, ``depth, range`` from a replica bank.
+    receiver_positions : array_like, optional
+        ``(x, y, z)`` of each receiver (m), shape ``(n_receivers, 3)``. Default
+        is None.
+    **kwargs
+        The identity keywords of :class:`~uacpy.Result` (``model``,
+        ``frequencies``, ``source_depths``, ``metadata``, ...).
 
-    Notes
-    -----
-    Feed these to :meth:`Covariance.bartlett` / :meth:`Covariance.mvdr` or
-    :func:`uacpy.sonar.bartlett` / :func:`~uacpy.sonar.mvdr` for an
-    ambiguity surface; each contracts a covariance against the replicas
-    across the element axis.
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``candidates`` not a non-empty dict, ``replicas`` of
+        another dimension or grid, a ``frequencies`` count other than ``n_f``,
+        ``receiver_positions`` of another shape; and the refusals of :class:`~uacpy.Result`.
+
+    See Also
+    --------
+    uacpy.Covariance : The covariance they are matched against.
+    uacpy.sonar.replica_bank_from_field : Replicas from a computed field.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> replicas = uacpy.Replicas(replicas=np.ones((1, 3, 4), complex),
+    ...                           candidates={'depth': [10.0, 20.0, 30.0]})
+    >>> replicas.n_replica_points, replicas.n_receivers
+    (3, 4)
     """
 
     #: The plotter that draws this result (``.plot()``).
@@ -460,9 +494,8 @@ class Replicas(Result):
 
     @property
     def n_frequencies(self) -> int:
-        """Frequency slices held, ``replicas.shape[0]``; equal to
-        ``len(frequencies)`` whenever ``frequencies`` is set (checked at
-        construction), and still the slice count when it is not."""
+        """The frequency slices held, ``replicas.shape[0]``, equal to ``len(frequencies)`` when that is set.
+        """
         return int(self.replicas.shape[0])
 
     @property
@@ -479,14 +512,17 @@ class Replicas(Result):
                 count(self.n_receivers, 'receiver')]
 
     def to_dict(self) -> dict:
-        """Serialise these replicas to plain arrays: ``replicas``
-        ``(n_f, *candidate_grid, n_rcv)``, ``candidates`` (a dict of
-        coordinate arrays, metres), ``receiver_positions`` (``None`` when
-        not recorded) and the identity, as :meth:`Field.to_dict` writes it.
-        ``np.savez(f, **d)`` stores it; read it back with
-        ``np.load(f, allow_pickle=True)`` into :meth:`from_dict`. That load
-        unpickles, so use it only on files you wrote; :meth:`to_netcdf` /
-        :meth:`from_netcdf` is the route for a file from elsewhere."""
+        """Return these replicas as plain arrays and the identity, as ``Field.to_dict`` writes it.
+
+        ``replicas`` ``(n_f, *candidate_grid, n_rcv)``, ``candidates`` (m)
+        and ``receiver_positions`` (None when not recorded). ``np.savez(f, **d)`` stores it; ``np.load(f, allow_pickle=True)``
+        unpickles, so load only files you wrote, and use ``to_netcdf`` for others.
+
+        Returns
+        -------
+        dict
+            Rebuilt by :meth:`from_dict`.
+        """
         return {
             'replicas': self.replicas.copy(),
             'candidates': {name: values.copy()
@@ -507,14 +543,20 @@ class Replicas(Result):
 
     @classmethod
     def from_xarray(cls, obj) -> "Replicas":
-        """:class:`Replicas` from the ``xarray.Dataset`` :meth:`to_xarray`
-        writes: the candidate axes are the dimensions between ``frequency``
-        and ``receiver``, in order.
+        """Build Replicas from the ``xarray.Dataset`` that ``to_xarray`` writes.
+
+        The candidate axes are the dimensions between ``frequency`` and
+        ``receiver``, in order.
 
         Parameters
         ----------
         obj : xarray.Dataset
-            A dataset as :meth:`to_xarray` writes it.
+            A dataset as ``to_xarray`` writes it.
+
+        Returns
+        -------
+        Replicas
+            The replicas it holds.
         """
         from uacpy.core._export import join_complex
         obj = join_complex(obj)
@@ -529,15 +571,18 @@ class Replicas(Result):
 
     @classmethod
     def from_dict(cls, d: dict) -> "Replicas":
-        """Reconstruct :class:`Replicas` from :meth:`to_dict` output, or from
-        the mapping ``np.load(f, allow_pickle=True)`` returns for a file
-        written with ``np.savez(f, **replicas.to_dict())``. Load such a file
-        only if you wrote it: ``allow_pickle=True`` unpickles.
+        """Rebuild a Replicas from :meth:`to_dict` output.
 
         Parameters
         ----------
         d : mapping
-            :meth:`to_dict` output, or the mapping ``np.load`` returns for it.
+            :meth:`to_dict` output, or ``np.load(f, allow_pickle=True)`` of its
+            ``np.savez`` file, which unpickles: load only files you wrote.
+
+        Returns
+        -------
+        Replicas
+            As it was written.
         """
         d = cls._unwrap_saved(d, payload=('replicas',),
                               required=('candidates', 'receiver_positions'))

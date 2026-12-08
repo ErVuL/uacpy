@@ -450,8 +450,8 @@ def _warn_on_dB_interpolation(native_ranges, source, receiver, env, *,
             f"\"decreases exponentially in both media with distance from the "
             f"interface\" (§3.4.2), makes the field vary on its wavelength "
             f"rather than the water's, which interpolation between OAST's "
-            f"samples does not follow (docs/models/oases.md, \"OAST's native "
-            f"range grid\"). Use OAST's own grid: {remedy}",
+            f"samples does not follow (docs/reference/models/oases.md "
+            f"§Gotchas). Use OAST's own grid: {remedy}",
             NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
         return
@@ -466,7 +466,7 @@ def _warn_on_dB_interpolation(native_ranges, source, receiver, env, *,
         f"{frequency:g} Hz), so TL is linearly interpolated IN dB "
         f"between samples more than a wavelength apart, where interference "
         f"structure between them is not seen (one wavelength is uacpy's "
-        f"guidance; docs/models/oases.md shows measured errors). The step "
+        f"guidance; docs/reference/models/oases.md §Gotchas shows measured errors). The step "
         f"is 2*pi over the phase-speed window: widen c_low/c_high to "
         f"refine it, or {remedy}",
         NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP,
@@ -531,182 +531,131 @@ def _oast_on_receiver_grid(native: Field, native_ranges, receiver, source,
 
 
 class OAST(OASES):
-    """
-    OAST - OASES Transmission Loss Model
+    """Transmission loss by wavenumber integration: the OASES program OAST.
 
-    Computes transmission loss using wavenumber integration. Best for
-    range-independent environments with depth-dependent sound speed profiles.
+    ``run`` returns a real :class:`~uacpy.Field` of transmission loss in dB
+    (``COHERENT_TL``), interpolated in dB onto the receiver ranges from OAST's own
+    range grid, which ``components['native']`` keeps.
 
     Parameters
     ----------
-    executable : Path, optional
-        Path to OAST binary. Auto-detected if ``None``.
+    executable : str or Path, optional
+        The ``oast`` binary, made absolute at construction. Default is None: the
+        installed one.
     compute_contour : bool, optional
-        ``True`` is refused (``ConfigurationError``): option ``'C'`` writes
-        range-depth contour files on units 28/29 (``unoast31.f:332-334``)
-        holding, decimated in range, the TL the returned Field already holds
-        (``unoast31.f:776-797``), and uacpy reads none of them. ``None`` or
-        ``False`` adds no ``'C'``.
+        Option ``'C'``, contour files uacpy reads none of: True is refused.
+        Default is None: no ``'C'``.
     compute_depth_average : bool, optional
-        Add the ``'A'`` option: OAST also computes the depth-averaged TL,
-        ``-10·log10`` of ``|p|²`` averaged with equal weights over every
-        receiver depth (``oasfun22.f:209-242``; "the averaging is performed
-        over the specified number of receivers", oast.tex:144-146), returned
-        as ``result.components['depth_average']``, a real dB Field on
-        ``{'range'}`` over OAST's native range grid. Effective default
-        ``False``.
+        Option ``'A'``: also the TL of ``|p|^2`` averaged over the receiver
+        depths, ``components['depth_average']``, dB over range. Default is None:
+        False.
     complex_contour : bool, optional
-        ``'J'`` option (complex integration contour). Effective default
-        ``True``.
+        Option ``'J'``, the complex integration contour. Default is None: True.
     options : str, optional
-        Raw OASES options string (e.g. ``'K J T A'``), written verbatim;
-        ``None`` derives it from ``compute_contour`` /
-        ``compute_depth_average`` / ``complex_contour``. Combining a raw
-        string with any of those three flags raises
-        ``ConfigurationError`` — the string replaces the whole option
-        line, so a flag passed alongside it would be discarded. A raw
-        string without ``'T'`` is refused: OAST writes the TL table uacpy
-        reads only under ``'T'`` (``unoast31.f:1036-1038``, ``:629``).
-    integration_offset : float
-        Wavenumber-integration contour offset (dB/wavelength). Default 0, which
-        under the 'J' option of the default option line is not "no offset":
-        OASES takes any value below 1e-10 as a request for its own default,
-        60*c/(f*R_max) dB/wavelength with R_max the FFT range
-        (unoast31.f:499-501), the value oast.tex:293-303 recommends ("This
-        value is the default which is applied if COFF is specified to
-        0.0"). A value above 1e-10 is used as given.
+        Raw option line, written as given; it must carry ``'T'`` and excludes
+        the three flags above; a line Source adds ``'P'``. Default is None:
+        ``'K T J'``, from the flags.
+    integration_offset : float, optional
+        Contour offset, dB per wavelength; below 1e-10 OASES applies its own,
+        ``60 c/(f R_max)``. Default is 0.0.
     n_wavenumbers : int, optional
-        Number of wavenumber samples; ``None`` lets OASES choose: NW = -1,
-        the automatic sampling the manual offers "to obtain correct answers
-        in the first attempt without the usual convergence testing"
-        (oast.tex:543-550). The manual requires a power of two
-        (``NW = 2^M``, oast.tex:73), and another count is refused naming the
-        two neighbouring powers: OAST cuts the integral at the deck's count
-        before rounding its grid up (unoast31.f:441-458). A pinned count is
-        written as given, with an info-level note (``verbose='info'``) that
-        the manual leaves it to the convergence test.
+        Wavenumber samples, a power of two up to 65536. Default is None: OASES's
+        automatic sampling (``NW = -1``).
     integration_window : (int, int), optional
-        ``(IC1, IC2)``, the first and last wavenumber samples integrated:
-        the samples outside are zeroed and the edge smoothed
-        (oast.tex:528-538). Two whole numbers with ``1 <= IC1 <= IC2 <=
-        n_wavenumbers`` (oast.tex:74-75); it applies with a pinned
-        ``n_wavenumbers``, and under automatic sampling, where "the
-        parameters IC1 and IC2 have no effect" (oast.tex:548-549), the run
-        says so. ``None`` integrates the whole window.
-    c_low, c_high : float, optional
-        ``CMIN``/``CMAX`` (m/s), Block VII's phase-speed window
-        (``unoast31.f:213``). ``None`` derives the pair
-        (:func:`oases_wavenumber_bounds`): ``c_low`` is 0.90 × the slowest
-        wave of the problem — every medium's speed, shear speeds included,
-        and every Scholte wave a liquid carries against a solid,
-        solved from Brekhovskikh & Lysanov §3.4.2, eq. 3.4.29 — the margin of
-        ``scooter.f90:258``
-        (:func:`~uacpy.core.engine_defaults.default_c_low`), so an elastic
-        seabed's shear and interface branches enter the integral; ``c_high``
-        is 1e8. A pinned window whose lower edge — the ``CMIN`` OAST's
-        automatic sampling (AUTSAM) reaches on the deck's ``c_low``, range
-        axis and frequency
-        (:func:`~uacpy.models.oases._sampling.oases_integration_edge`), or
-        ``c_low`` itself with a pinned ``n_wavenumbers`` — lies above a
-        Scholte wave is
-        noticed when the source or a receiver lies within one of its
-        wavelengths of that interface
-        (:func:`~uacpy.models._window.scholte_wave_notice`).
-        The window is held to c_ref, the larger of the slowest sound speed at
-        the source depths and the slowest at the receivers (each the
-        compressional speed of the medium holding the depth): a field run that
-        cuts or weakens a wavenumber propagating at a source and a receiver
-        gives a ``ValidityWarning`` naming the pair that sets it
-        (:func:`~uacpy.models._window.c_low_floor_notice`, which states the
-        rule and its physics). A pinned count stops at ``WKMAX = 2πf/c_low``
-        (``unoast31.f:462``) and warns when ``c_low`` is above c_ref. Automatic
-        sampling (``n_wavenumbers`` unset) runs on under a Hann taper to zero
-        at AUTSAM's ``CMIN`` (``unoast31.f:1202-1224``; CALIN3,
-        ``oaseun31.f:2157-2158``), which weakens what lies in it, and is held
-        to the taper's weight at c_ref, which warns under 0.9, about 1 dB
-        (:func:`~uacpy.models._window.taper_weight`): on the Pekeris guide at
-        100 Hz over 1500 m/s water, ``c_low=1600`` moves the TL 0.15 dB and is
-        silent, 1620-3000 m/s move it 21-56 dB and are told. At or below c_ref
-        the run is silent, the window approximately safe, with a margin kept
-        under it for a source and a receiver at nearly the same depth (Jensen
-        et al., *Computational Ocean Acoustics*, §4.5.2).
-    range_min, range_max : float, optional
-        First and last range (m) of OAST's native TL grid, ``XLEFT`` /
-        ``XRIGHT`` (unoast31.f:482-490); ``None`` → 0, the manual's worked
-        deck (oast.tex:489), and ``receiver.range_max``, the range OAST's
-        automatic sampling sizes its wavenumber step against
-        (unoast31.f:427-430).
-    vrec : float
-        Receiver velocity (m/s) for OAST's source/receiver **dynamics**
-        option, the fifth token of the frequency line. The binary reads it
-        only when the option string carries lowercase ``'d'``
-        (``unoast31.f:125-127``), which the derived option line never
-        emits — so a non-zero ``vrec`` without a raw ``options`` string
-        containing ``'d'`` raises ``ConfigurationError`` (the same
-        contract as ``dip_angle_deg``, whose value is read only under
-        ``'4'``). Default 0.
-
-        Despite the binary's own "Doppler compensation" wording
-        (``unoast31.f:1097-1098``), ``oast.tex:215-222`` is explicit that source
-        and receiver move *at the same speed and direction*, so **there is
-        no Doppler shift** — only a Green's function different from the
-        static one. OASP's ``'d'`` is the real radial-Doppler option and
-        carries three tokens (``IT VS VR``, ``oasp.tex:227-234``).
+        ``(IC1, IC2)``, the first and last samples integrated, ``1 <= IC1 <= IC2
+        <= n_wavenumbers``; no effect under automatic sampling. Default is None:
+        the whole window.
+    c_low : float, optional
+        ``CMIN``, the lowest phase speed integrated, m/s. Default is None: 0.90
+        x the slowest wave of the problem, shear and Scholte waves included.
+    c_high : float, optional
+        ``CMAX``, the highest phase speed integrated, m/s, above ``c_low``.
+        Default is None: 1e8.
+    range_min : float, optional
+        First range of OAST's own TL grid (``XLEFT``), m. Default is None: 0.
+    range_max : float, optional
+        Last range of OAST's own TL grid (``XRIGHT``), m. Default is None: the
+        farthest receiver range.
+    vrec : float, optional
+        Receiver speed, m/s, of the moving source/receiver option ``'d'`` (no
+        Doppler shift); non-zero needs a raw ``options`` with ``'d'``. Default
+        is 0.0.
     dip_angle_deg : float, optional
-        Fault dip angle (degrees) for the dip-slip moment source that
-        option ``'4'`` selects (``unoast31.f:1117-1122``). INSRC reads it
-        from the source record — as the second token without ``'L'``
-        (``oaseun31.f:1114``), as the seventh with it
-        (``oaseun31.f:1089``). ``None`` writes 0 when ``'4'`` is present
-        and nothing when it is not; a value set without ``'4'`` is
-        refused.
-    use_tmpfs, verbose, work_dir, cleanup, timeout, collapse : optional
-        Standard plumbing (see :class:`PropagationModel`).
+        Dip angle, degrees, of the dip-slip source option ``'4'``; refused
+        without it. Default is None: 0 under ``'4'``.
+    use_tmpfs : bool, optional
+        Work in a RAM-backed directory; refused beside ``work_dir``. Default is
+        False.
+    verbose : bool or str, optional
+        Log level: ``True`` or ``'info'``, or ``'debug'``. Default is False:
+        warnings and errors only.
+    work_dir : str or Path, optional
+        Directory for the run's files. Default is None: a temporary one per
+        run.
+    cleanup : bool, optional
+        Delete the run's files when it returns. Default is None: only a
+        directory uacpy created.
+    timeout : float or None, optional
+        Wall-clock limit per launch, s; None for none. Default is 600.0.
+    collapse : dict, optional
+        Collapse method per feature the program does not read (range
+        dependence, altimetry), over the package defaults. Default is None.
 
-    Notes
+    Raises
+    ------
+    ConfigurationError
+        A knob out of range: ``value.not_a_number``, ``knob.not_finite``,
+        ``knob.not_positive``, ``knob.not_a_whole_count``, ``knob.not_boolean``,
+        ``c_low.not_below_c_high``, ``wavenumbers.not_power_of_two``,
+        ``wavenumbers.above_bound``, ``integration_window.out_of_bounds``,
+        ``options.no_table_letter``, ``vrec.without_dynamics_option``; at run,
+        ``dip_angle.without_dip_source``, and the shared deck refusals of
+        :class:`OASES`. Without a code: ``compute_contour=True``; a raw
+        ``options`` beside a flag, or asking for a field other than the
+        pressure (``'V'``, ``'H'``, ``'R'``, ``'S'``, ``'N'`` with ``'K'``); at
+        run, a raw ``'P'`` beside a point Source.
+    UnsupportedFeatureError
+        ``feature.unsupported``, at run: a Source of several frequencies (OASP
+        sweeps them).
+    ExecutableNotFoundError
+        ``executable.not_found``: the binary missing or not executable.
+    ModelExecutionError
+        The binary fails, writes no output or exceeds ``timeout``.
+
+    Warns
     -----
-    Range-independent wavenumber integration; consumes layered seabed
-    columns natively. **Collapse defaults.** The package's
-    (:data:`DEFAULT_COLLAPSE`: the SSP by its track mean); the layer stack
-    is kept.
+    FallbackWarning
+        A feature collapsed; an ``integration_window`` or
+        ``integration_offset`` that has no effect.
+    ValidityWarning
+        ``c_low``, or the automatic sampling's taper edge, above the slowest
+        speed at a source and at a receiver.
+    NumericsWarning
+        TL interpolated in dB from a grid coarser than a water wavelength, or
+        near an interface a Scholte wave runs on; receiver ranges outside
+        OAST's grid, returned NaN; a window edge above a Scholte wave near the
+        geometry.
 
-    ``COHERENT_TL`` here returns a **real dB Field** — ``kind='pressure'``,
-    ``unit='dB'``, real dtype (transmission loss is the ``unit`` axis of a
-    pressure field, not a registered ``kind``) — where :class:`OASP` returns
-    complex Pa pressure for the same run mode: OAST's ``.plt`` carries only
-    real TL, so there is no complex pressure to hand back and no phase
-    reference to tag. Use :class:`OASP` when the consumer needs complex
-    pressure — coherent array processing, phase, or off-grid receiver
-    ranges through sharp interference nulls.
-
-    The derived option line asks for OASES' output parameter ``'K'``, the
-    bulk pressure: the acoustic pressure in a fluid (``oasaun31.f:1448-1449``,
-    ``:1471-1472``) and, for a receiver inside an elastic layer, the bulk
-    pressure of the compressional potential alone (``oasaun31.f:1509-1513``,
-    oasp.tex:178-183). A raw ``options`` string may ask for the normal stress
-    ``'N'`` instead: σzz, ``-p`` in a fluid (oasp.tex:185), so its TL in the
-    water is the pressure's, but inside an elastic layer the kernel builds
-    it from both the compressional and the shear potentials
-    (``oasaun31.f:1489-1491``) and it is not a pressure there. A raw line
-    asking for a velocity or another stress (``'V'``, ``'H'``, ``'R'``,
-    ``'S'``), or for ``'N'`` and ``'K'`` together, is refused: its TL would
-    be labelled ``kind='pressure'``.
-
-    ``Source(source_type='line')`` runs OAST's plane geometry (option
-    ``'P'``, written for it); a raw ``options`` string carrying ``'P'`` with
-    a point Source is refused, since the binary would compute a line source.
-
-    ``OAST().run_settings(env, source, receiver).engine`` is the
-    :class:`OASTSettings` a run would write its deck from — the option line,
-    the phase-speed window and where it came from, the wavenumber count, the
-    range window — without launching anything; every result carries its own
-    as ``result.run_settings.engine``.
+    See Also
+    --------
+    OASP : Complex pressure on the receiver ranges, and frequency sweeps.
+    OASES : The knobs and refusals every program shares.
+    Scooter : Wavenumber integration from the Acoustics Toolbox.
 
     Examples
     --------
-    >>> from uacpy.models import OAST
-    >>> oast = OAST()
-    >>> result = oast.run(env, source, receiver)
+    >>> import numpy as np
+    >>> import uacpy
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1600.0, density=1.5,
+    ...                                     attenuation=0.5))
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> receiver = uacpy.Receiver(depths=np.linspace(5, 95, 10),
+    ...                           ranges=np.linspace(1000, 5000, 5))
+    >>> oast = uacpy.OAST()
+    >>> oast.run_settings(env, source, receiver).engine.options
+    'K T J'
     """
 
     # Declarative metadata (see PropagationModel / ModelSpec). OAST:

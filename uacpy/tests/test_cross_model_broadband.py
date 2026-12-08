@@ -357,7 +357,7 @@ def test_synthesize_time_series_honors_user_sample_rate():
 
 @pytest.mark.parametrize('model_cls', [Bellhop, Kraken, Scooter])
 def test_single_frequency_broadband_auto_expands_the_band(model_cls):
-    """source-receiver.md §6 "expands to the engine's default band":
+    """source_receiver.md §Gotchas "One frequency on a broadband mode is a band":
     for BROADBAND a single-element frequency
     is a *centre* frequency, expanded to ``fc·(1 ± bandwidth_factor/2)`` — 128
     uniform bins over ``[0.75·fc, 1.25·fc]`` with the shared defaults

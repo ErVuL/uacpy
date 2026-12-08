@@ -278,32 +278,71 @@ def _absorption_from(saved):
 
 
 class Arrivals(Result):
-    """Ray arrivals from Bellhop — one table, one row per arrival event.
+    """Ray arrivals from Bellhop: one table, one row per arrival at each receiver cell.
 
-    The table is the single store; :attr:`arrivals` (one record dict per
-    arrival), :attr:`by_receiver` (the nested per-receiver cells) and the
-    bulk accessors (:attr:`delays`, :attr:`amplitudes`, ...) are read from
-    it, and :meth:`to_dataframe` returns it. Each arrival record has:
-    ``delay`` (s), ``delay_imag`` (s),
-    ``amplitude``, ``phase`` (**radians** — the ``.arr`` reader converts
-    the file's degree column once; :attr:`phases` returns it as stored),
-    ``n_top_bounces``, ``n_bot_bounces``, ``source_angle_deg``, ``receiver_angle_deg``,
-    ``kind`` ('direct' / 'surface' / 'bottom' / 'both'), plus the cell of
-    origin (``src_idx``, ``depth_idx``, ``range_idx``) so multi-cell runs
-    can be filtered back to one cell if needed.
+    The table is the single store: :attr:`arrivals`, :attr:`by_receiver` and the
+    column properties are read-only views of it, and ``to_dataframe`` returns
+    it. The filters and sorts return new ``Arrivals``, as those of :class:`Rays`.
 
-    ``delay_imag`` is Bellhop's volume-absorption term, the imaginary part
-    of the travel time (``ArrMod.f90:118-125`` writes it as its own field).
-    :attr:`received_amplitudes` applies it as ``exp(omega * Im tau)`` and
-    defaults it to 0 when it is absent, so an object assembled by hand
-    without the key carries the LOSSLESS amplitude — frequency-dependently
-    too loud, silently.
+    Parameters
+    ----------
+    arrivals : list of dict, optional
+        One record per arrival, keyed as :attr:`arrivals` lists them, ``phase``
+        in radians. Default is None: the rows come from ``by_receiver``.
+    by_receiver : list, optional
+        The nested ``[src][depth][range] -> cell`` form ``read_arr_file``
+        builds, each cell holding ``'amplitudes'`` and ``'delays'`` (s) per
+        arrival, the other columns optional (``'phases'`` zero); with
+        ``arrivals`` given, read for its grid shape only. Default is None.
+    receiver_depths : array_like
+        The receiver depth axis (m) the cell indices refer to.
+    receiver_ranges : array_like
+        The receiver range axis (m); on an irregular grid the i-th receiver is
+        ``(receiver_depths[i], receiver_ranges[i])``.
+    absorption : Absorption or AbsorptionCoefficient, optional
+        The water-column absorption the ``delays_imag`` column was traced
+        with; an attribute, refused inside ``metadata``. Default is None:
+        lossless water.
+    **kwargs
+        The identity keywords of :class:`~uacpy.Result`; ``frequencies``
+        gives ``f0``, the frequency the arrivals were traced at.
 
-    :attr:`absorption` is the water-column absorption (a law, or a
-    measured table) the ``Im tau`` column was traced with, an attribute of
-    the arrivals (a ``metadata`` carrying ``absorption`` is refused).
+    Attributes
+    ----------
+    receiver_depths : ndarray
+        The receiver depth axis (m), 1-D.
+    receiver_ranges : ndarray
+        The receiver range axis (m), 1-D.
 
-    Mirrors the :class:`Rays` API surface: filter / chain / sort.
+    Raises
+    ------
+    ConfigurationError
+        ``metadata.restates_field`` (``absorption`` inside ``metadata``);
+        without a code, a cell holding arrivals but no ``'amplitudes'`` or no
+        ``'delays'``, and the refusals of :class:`~uacpy.Result`.
+
+    See Also
+    --------
+    uacpy.Rays : The ray paths of the same kind of run.
+    uacpy.Bellhop : The engine whose ``ARRIVALS`` run returns them.
+    uacpy.io.read_arr_file : Reads a Bellhop ``.arr`` file into the cells.
+    uacpy.acoustic_signal.arrival_transfer_function : ``H(f)`` of a plain list.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> cell = {'delays': [0.100, 0.116], 'amplitudes': [1e-3, 5e-4],
+    ...         'phases': [0.0, np.pi], 'n_top_bounces': [0, 1],
+    ...         'n_bot_bounces': [0, 0]}
+    >>> arr = uacpy.Arrivals(by_receiver=[[[cell]]], receiver_depths=[50.0],
+    ...                      receiver_ranges=[150.0], frequencies=1000.0)
+    >>> arr.n_arrivals, list(arr.kinds)
+    (2, ['direct', 'surface'])
+    >>> round(arr.rms_delay_spread() * 1e3, 1)
+    6.4
+    >>> arr.transfer_function(np.arange(0.0, 101.0, 10.0)).shape
+    (1, 1, 11)
     """
 
     #: The plotter that draws this result (``.plot()``).
@@ -411,25 +450,25 @@ class Arrivals(Result):
 
     @property
     def arrivals(self) -> List[Dict[str, Any]]:
-        """The arrivals as a list of records, one dict per arrival, built
-        from the table: ``delay`` (s), ``delay_imag`` (s), ``amplitude``,
-        ``phase`` (rad), ``n_top_bounces``, ``n_bot_bounces``,
-        ``source_angle_deg`` / ``receiver_angle_deg`` (deg), ``kind`` and the cell of origin
-        ``src_idx`` / ``depth_idx`` / ``range_idx`` — each key the table
-        holds. Built on every call and read-only: the list and its records
-        refuse an edit, which could change nothing here."""
+        """The arrivals as a read-only list of record dicts, one per arrival, built on each call.
+
+        Each key the table holds: ``delay`` and ``delay_imag`` (s), ``amplitude``
+        (Pa), ``phase`` (rad), ``n_top_bounces``, ``n_bot_bounces``,
+        ``source_angle_deg`` and ``receiver_angle_deg`` (deg), ``kind``, and the
+        cell ``src_idx``, ``depth_idx``, ``range_idx``.
+        """
         return FrozenList(FrozenDict(record) for record in
                           _records_from_columns(self._columns))
 
     @property
     def by_receiver(self) -> Any:
-        """The nested ``[src][depth][range] -> cell`` view, each cell the
-        record ``read_arr_file`` builds (``amplitudes``, ``phases``,
-        ``delays``, ``delays_imag``, ``source_angles_deg``, ``receiver_angles_deg``,
-        ``n_top_bounces``, ``n_bot_bounces`` and the count ``n_arrivals``),
-        regrouped from the table on every call and read-only (the nesting,
-        the cells and their arrays refuse an edit); ``None`` for arrivals
-        built without a receiver grid."""
+        """The nested ``[src][depth][range] -> cell`` view, or None for arrivals built without a receiver grid.
+
+        Each cell a read-only dict as ``read_arr_file`` builds it: ``amplitudes``,
+        ``phases``, ``delays``, ``delays_imag``, ``source_angles_deg``,
+        ``receiver_angles_deg``, the bounce counts and ``n_arrivals``; regrouped
+        from the table on each call.
+        """
         if self._grid_shape is None:
             return None
         return _cells_from_columns(self._columns, self._grid_shape)
@@ -442,7 +481,8 @@ class Arrivals(Result):
 
     @property
     def n_arrivals(self) -> int:
-        """How many arrivals the table holds."""
+        """How many arrivals the table holds.
+        """
         return int(len(self._columns.get('delays', ())))
 
     def _repr_bits(self) -> list:
@@ -462,32 +502,38 @@ class Arrivals(Result):
 
     @property
     def delays(self) -> np.ndarray:
-        """Travel times (s) of every arrival in the list."""
+        """Travel time (s) of every arrival.
+        """
         return read_only(np.asarray(self._column('delays'), dtype=float))
 
     @property
     def delays_imag(self) -> np.ndarray:
-        """Imaginary travel times (s), Bellhop's volume-absorption term
-        (``ArrMod.f90:118-125``); 0 for arrivals built without it."""
+        """Imaginary travel time (s) of every arrival, Bellhop's volume absorption; 0 where not given.
+        """
         return self._column('delays_imag', 0.0)
 
     @property
     def amplitudes(self) -> np.ndarray:
-        """Amplitudes (linear) of every arrival in the list.
+        """Geometric amplitude (Pa) of every arrival, with no volume absorption in it.
 
-        The GEOMETRIC amplitude, with no volume absorption in it. Use
-        :attr:`received_amplitudes` for what each path actually delivers.
+        What each path delivers is :attr:`received_amplitudes`.
         """
         return read_only(np.asarray(self._column('amplitudes'), dtype=float))
 
     @property
     def n_top_bounces(self) -> np.ndarray:
-        """Surface reflections of every arrival."""
+        """Surface reflections of every arrival.
+
+        Refused when the arrivals carry no bounce counts.
+        """
         return self._bounce_column('n_top_bounces')
 
     @property
     def n_bot_bounces(self) -> np.ndarray:
-        """Bottom reflections of every arrival."""
+        """Bottom reflections of every arrival.
+
+        Refused when the arrivals carry no bounce counts.
+        """
         return self._bounce_column('n_bot_bounces')
 
     def _bounce_column(self, name: str,
@@ -502,9 +548,10 @@ class Arrivals(Result):
 
     @property
     def kinds(self) -> np.ndarray:
-        """The multipath class of every arrival, from its bounce counts:
-        ``'direct'``, ``'surface'``, ``'bottom'`` or ``'both'``; refused
-        when the arrivals carry no counts."""
+        """The multipath class of every arrival: ``'direct'``, ``'surface'``, ``'bottom'`` or ``'both'``.
+
+        From its bounce counts; refused when the arrivals carry none.
+        """
         top = self._bounce_column('n_top_bounces', 'Arrivals.kinds')
         bot = self._bounce_column('n_bot_bounces', 'Arrivals.kinds')
         return read_only(np.array(
@@ -513,17 +560,18 @@ class Arrivals(Result):
 
     @property
     def receiver_depth(self) -> np.ndarray:
-        """The receiver depth (m) each arrival reaches, from its cell. On
-        an irregular grid, whose one depth block pairs ``receiver_depths[i]``
-        with ``receiver_ranges[i]`` (``bellhop.f90:202-206``), the depth is
-        the range cell's partner."""
+        """The receiver depth (m) each arrival reaches, from its cell.
+
+        On an irregular grid, the depth paired with the arrival's range.
+        """
         index = self._cell_index('range_idx' if self._paired_grid
                                  else 'depth_idx')
         return read_only(self.receiver_depths[index])
 
     @property
     def receiver_range(self) -> np.ndarray:
-        """The receiver range (m) each arrival reaches, from its cell."""
+        """The receiver range (m) each arrival reaches, from its cell.
+        """
         return read_only(self.receiver_ranges[self._cell_index('range_idx')])
 
     def _cell_index(self, name: str) -> np.ndarray:
@@ -543,32 +591,12 @@ class Arrivals(Result):
 
     @property
     def received_amplitudes(self) -> np.ndarray:
-        """Complex amplitude each arrival delivers to the receiver.
+        """Complex amplitude (Pa) each arrival delivers, absorption included: ``A·exp(ω·Im τ)·exp(i·phase)``.
 
-        Use this, not :attr:`amplitudes`, whenever the numbers are going to be
-        compared or summed. ``amplitudes`` is the GEOMETRIC amplitude and
-        carries no volume absorption — Bellhop keeps that in the imaginary
-        travel time — so on that column a long, heavily absorbed path stands
-        at its lossless height. The error is not a detail: on a 1 km
-        near-bottom link at 40 kHz, a 3161 m surface-bounce path reads 20 dB
-        **stronger** than a 1000 m bottom bounce on ``amplitudes`` and 7.5 dB
-        **weaker** once the 41 dB it loses to absorption is applied, so the
-        two paths change places.
-
-        The value is ``A * exp(omega * Im tau) * exp(1j * phase)``, the
-        convention ``read_arr_file`` documents for ``delays_imag`` and
-        ``arrival_grid_transfer_function`` applies, so it drops straight into a
-        coherent sum or into
-        :func:`~uacpy.acoustic_signal.impulse_response` (whose fractional-delay
-        taps are flat only below ``0.35·fs``; :meth:`impulse_response` holds
-        the band up to the Nyquist frequency).
-        :meth:`_arrival_power` is its squared magnitude. On plain columns
-        this is :func:`~uacpy.acoustic_signal.received_amplitudes`.
-
-        A result with no frequency (:attr:`f0` ``None``, an ``Arrivals``
-        built by hand) whose arrivals carry absorption (a non-zero
-        ``delays_imag``) is refused: ``Im tau`` states the loss at the
-        frequency the arrivals were traced at, as the receptions refuse it.
+        What to compare or sum, not :attr:`amplitudes`; at ``f0``. On plain
+        columns, :func:`~uacpy.acoustic_signal.received_amplitudes`. Refused
+        (``ConfigurationError``) when a result with no ``f0`` carries a non-zero
+        ``delays_imag``.
         """
         if self._absorption_has_no_frequency():
             raise ConfigurationError(
@@ -589,13 +617,13 @@ class Arrivals(Result):
 
     @property
     def absorption(self):
-        """The water-column absorption the arrivals' ``Im tau`` carries —
-        the traced environment's ``absorption`` as it holds it (a law, or a
-        measured :class:`~uacpy.core.absorption.AbsorptionCoefficient`),
-        which :class:`Bellhop` records — or ``None`` (lossless water, or a
-        list built by hand without ``absorption=``). With :attr:`f0` it sets
-        how the absorption scales to another frequency
-        (:func:`~uacpy.core.absorption.arrival_absorption_exponent`)."""
+        """The water-column absorption the ``delays_imag`` column was traced with, or None.
+
+        The traced environment's law or measured
+        :class:`~uacpy.AbsorptionCoefficient`, as Bellhop records it; with ``f0`` it
+        scales the loss to another frequency. None for lossless water or a list
+        built without ``absorption=``.
+        """
         return self._absorption
 
     def _received_amplitudes_at(self, frequency: float) -> np.ndarray:
@@ -627,12 +655,11 @@ class Arrivals(Result):
 
     @property
     def phases(self) -> np.ndarray:
-        """Phases (rad) of every arrival in the list.
+        """Phase (rad) of every arrival, ready for ``exp(1j * phase)``.
 
-        The Bellhop ``.arr`` file stores phase in degrees (``ArrMod.f90:120``
-        writes ``RadDeg * Phase``); ``read_arr_file`` converts once, so the
-        per-arrival ``'phase'`` is already **radians** and drops straight
-        into ``exp(1j * phase)`` for phase-coherent synthesis."""
+        The ``.arr`` file's degrees are converted once on reading. Refused
+        (``AttributeError``) when the arrivals carry no phase.
+        """
         return self._required_column('phase', 'phases')
 
     def _required_column(self, key: str, name: str) -> np.ndarray:
@@ -648,31 +675,20 @@ class Arrivals(Result):
 
     @property
     def source_angles_deg(self) -> np.ndarray:
-        """Declination angle each arrival LEFT the source at, in **degrees**.
+        """Declination (deg) at which each arrival left the source, positive down.
 
-        Degrees, not radians — unlike :attr:`phases`, which is radians because
-        its consumer is ``exp(1j * phase)``. These angles are reported for
-        reading and for geometry (a Doppler projection, a grazing-angle
-        filter), so they keep the unit Bellhop makes them in
-        (``bellhop.f90:263``, ``SrcDeclAngle = RadDeg * ...``), which the
-        ``.arr`` write (``ArrMod.f90:123``) passes on and ``read_arr_file``
-        documents. Call ``np.deg2rad`` yourself before
-        feeding a trigonometric function.
-
-        Sign follows Bellhop's convention: positive is downward-declined.
+        Degrees, not radians: take ``np.deg2rad`` before a trigonometric function.
+        Refused (``AttributeError``) when the arrivals carry none.
         """
         return self._required_column('source_angle_deg', 'source_angles_deg')
 
     @property
     def receiver_angles_deg(self) -> np.ndarray:
-        """Declination angle each arrival ARRIVED at the receiver at, in **degrees**.
+        """Declination (deg) at which each arrival reached the receiver.
 
-        The companion to :attr:`source_angles_deg`, and the one a Doppler
-        calculation wants: a platform closing at speed ``v`` shifts each path
-        by ``f * v * cos(theta) / c`` with ``theta`` the arrival angle, so the
-        SPREAD of this column across the arrivals is the channel's Doppler
-        spread. Degrees, as the ``.arr`` write (``ArrMod.f90:124``) holds
-        them.
+        A platform closing at ``v`` shifts each path by ``f·v·cos θ / c``, so the
+        spread of this column is the Doppler spread. Refused (``AttributeError``)
+        when the arrivals carry none.
         """
         return self._required_column('receiver_angle_deg', 'receiver_angles_deg')
 
@@ -761,21 +777,18 @@ class Arrivals(Result):
                                        ('grid_shape', 'absorption')))
 
     def to_dict(self) -> Dict[str, Any]:
-        """Serialise these arrivals to plain arrays, one column per record key.
+        """Write the arrivals to plain arrays, one 1-D column per record key.
 
-        Every column the table holds is one 1-D array named as in
-        :attr:`_COLUMNS` (``delays`` s, ``phases`` rad, ``amplitudes``, the
-        bounce counts, ``source_angles_deg`` / ``receiver_angles_deg``, ``kinds``, and the
-        cell indices ``src_idx`` / ``depth_idx`` / ``range_idx``), so the
-        columns load straight into a table or a CSV. The receiver grid, the
-        shape of the nested :attr:`by_receiver` view (``None`` without one),
-        the :attr:`absorption` (law or table) as its own ``to_dict``
-        (``None`` without one) and the identity follow, the enums as their string
-        values.
-        ``np.savez(f, **d)`` stores it; read it back with
-        ``np.load(f, allow_pickle=True)`` into :meth:`from_dict`. That load
-        unpickles, so use it only on files you wrote; :meth:`to_netcdf` /
-        :meth:`from_netcdf` is the route for a file from elsewhere.
+        The columns as :attr:`by_receiver` names them (``delays``, ``phases``, ...,
+        ``kinds``, ``src_idx``, ``depth_idx``, ``range_idx``), then
+        ``receiver_depths``, ``receiver_ranges``, ``by_receiver_shape``,
+        ``absorption`` (its ``to_dict``, or None) and the identity, enums as strings.
+
+        Returns
+        -------
+        dict
+            ``np.savez(f, **d)`` stores it and :meth:`from_dict` reads it back; for
+            a file from elsewhere use ``to_netcdf``.
         """
         d: Dict[str, Any] = {name: np.asarray(values).copy()
                              for name, values in self._columns.items()}
@@ -793,17 +806,27 @@ class Arrivals(Result):
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> 'Arrivals':
-        """Reconstruct :class:`Arrivals` from :meth:`to_dict` output, or from
-        the mapping ``np.load(f, allow_pickle=True)`` returns for a file
-        written with ``np.savez(f, **arrivals.to_dict())`` (its 0-d entries
-        are unwrapped; load such a file only if you wrote it:
-        ``allow_pickle=True`` unpickles). The nested :attr:`by_receiver` view
-        is regrouped from the cell indices when the source carried one.
+        """Rebuild arrivals from :meth:`to_dict` output.
+
+        The :attr:`by_receiver` view is regrouped from the cell indices when the
+        saved set had one.
 
         Parameters
         ----------
         d : mapping
-            :meth:`to_dict` output, or the mapping ``np.load`` returns for it.
+            :meth:`to_dict` output, or ``np.load(f, allow_pickle=True)`` of
+            ``np.savez(f, **d)``, which unpickles: load only files you wrote.
+
+        Returns
+        -------
+        Arrivals
+            The arrivals as they were written.
+
+        Raises
+        ------
+        ConfigurationError
+            An entry missing, or arrival columns without ``delays`` and
+            ``amplitudes``.
         """
         d = cls._unwrap_saved(
             d, required=('receiver_depths', 'receiver_ranges',
@@ -829,13 +852,17 @@ class Arrivals(Result):
             **identity)
 
     def filter(self, predicate) -> 'Arrivals':
-        """Return a new ``Arrivals`` keeping arrivals for which
-        ``predicate(arrival_dict)`` returns true.
+        """Keep the arrivals for which ``predicate(record)`` is true.
 
         Parameters
         ----------
         predicate : callable
-            ``predicate(arrival_dict) -> bool``.
+            ``predicate(record) -> bool``, ``record`` one dict of :attr:`arrivals`.
+
+        Returns
+        -------
+        Arrivals
+            The rows kept, in order, on the same receiver grid.
         """
         return self._rows(np.asarray(
             [i for i, a in enumerate(self.arrivals) if predicate(a)],
@@ -847,19 +874,30 @@ class Arrivals(Result):
         top: Optional[Union[int, Tuple[Optional[int], Optional[int]]]] = None,
         bot: Optional[Union[int, Tuple[Optional[int], Optional[int]]]] = None,
     ) -> 'Arrivals':
-        """Subset by multipath component — same semantics as
-        :meth:`Rays.filter_by_bounces`. ``kind`` ∈
-        ``{'direct', 'surface', 'bottom', 'both'}``; ``top`` / ``bot`` are
-        an int (exact) or ``(lo, hi)`` tuple (closed range, ``None`` =
-        unbounded).
+        """Keep the arrivals of one multipath class or bounce count.
+
+        The rule of :meth:`Rays.filter_by_bounces`.
 
         Parameters
         ----------
         kind : {'direct', 'surface', 'bottom', 'both'}, optional
-            Bounce class to keep; ``None`` keeps every class.
-        top, bot : int or (int, int), optional
-            Surface / bottom bounce count: exact, or a closed ``(lo, hi)`` range
-            with ``None`` for an open end; ``None`` is any count.
+            The bounce class to keep. Default is None: every class.
+        top : int or (int, int), optional
+            Surface bounce count: exact, or a closed ``(lo, hi)`` range, ``None``
+            an open end. Default is None: any count.
+        bot : int or (int, int), optional
+            Bottom bounce count, as ``top``. Default is None: any count.
+
+        Returns
+        -------
+        Arrivals
+            The arrivals kept, in order.
+
+        Raises
+        ------
+        ConfigurationError
+            An unknown ``kind``, a count neither an integer nor a pair, and
+            arrivals that carry no bounce counts.
         """
         pred = _bounce_predicate(kind, top, bot)
         who = 'Arrivals.filter_by_bounces'
@@ -870,15 +908,26 @@ class Arrivals(Result):
             dtype=bool)))
 
     def window(self, *, delay) -> 'Arrivals':
-        """Keep the arrivals whose ``delay`` (s) falls inside the inclusive
-        ``(lo, hi)`` pair, either end ``None`` to leave it open — the window
-        rule of :meth:`Field.window`. An empty window keeps no arrival: a
-        delay span with no path in it is an answer about the channel.
+        """Keep the arrivals whose delay falls in an inclusive window.
+
+        An empty window keeps no arrival: an answer about the channel, not a
+        refusal.
 
         Parameters
         ----------
         delay : (float, float)
-            Inclusive delay window (s); ``None`` leaves that end open.
+            ``(lo, hi)`` in s, inclusive; ``None`` leaves that end open, as on
+            :meth:`~uacpy.Field.window`.
+
+        Returns
+        -------
+        Arrivals
+            The arrivals kept, in order.
+
+        Raises
+        ------
+        ConfigurationError
+            ``delay`` not a pair, or inverted.
         """
         low, high = _window_pair('Arrivals.window', 'delay', delay)
         delays = self.delays
@@ -890,22 +939,25 @@ class Arrivals(Result):
         return self._rows(np.flatnonzero(keep))
 
     def sorted_by_amplitude(self, descending: bool = True) -> 'Arrivals':
-        """Return a copy sorted by received amplitude (descending by default).
+        """Sort the arrivals by received amplitude, absorption included.
 
-        Ranked on what reaches the receiver, not on the ``amplitude`` column
-        alone: Bellhop keeps volume absorption in the imaginary travel time
-        (see :meth:`_arrival_power`), so a long path can carry the larger
-        geometric amplitude and still arrive far quieter. At 40 kHz a 6 km
-        bounce path with three times the direct path's amplitude lands 55 dB
-        below it, and ranking on the column alone puts it first.
-
-        With no frequency on the result the absorption factor is 1 and this
-        is the column order, unchanged.
+        Ranked on :attr:`received_amplitudes`, not on the geometric
+        :attr:`amplitudes`; where no absorption is carried, the column's order.
 
         Parameters
         ----------
         descending : bool, optional
-            Loudest first. Default True.
+            Loudest first. Default is True.
+
+        Returns
+        -------
+        Arrivals
+            The arrivals, reordered.
+
+        Raises
+        ------
+        ConfigurationError
+            The refusal of :attr:`received_amplitudes`.
         """
         # argsort on power: monotone in received amplitude, so it orders the
         # same way without the square root, and it is the same quantity
@@ -916,16 +968,23 @@ class Arrivals(Result):
         return self._rows(order)
 
     def top_n_by_amplitude(self, n: int) -> 'Arrivals':
-        """Keep the ``n`` arrivals that reach the receiver loudest.
-
-        "Loudest" is the received level, absorption included — see
-        :meth:`sorted_by_amplitude` for why the amplitude column alone
-        answers a different question.
+        """Keep the ``n`` arrivals that reach the receiver loudest, absorption included.
 
         Parameters
         ----------
         n : int
-            Arrivals to keep.
+            How many arrivals to keep, at least 1.
+
+        Returns
+        -------
+        Arrivals
+            Loudest first.
+
+        Raises
+        ------
+        ConfigurationError
+            ``n`` not an integer or below 1, and the refusal of
+            :attr:`received_amplitudes`.
         """
         n = _count(n, 'Arrivals.top_n_by_amplitude')
         order = np.argsort(self._arrival_power(), kind='stable')[::-1]
@@ -961,50 +1020,31 @@ class Arrivals(Result):
         return cell.delays, cell._arrival_power()
 
     def rms_delay_spread(self, *, receiver=None) -> float:
-        """Energy-weighted spread of the arrival delays, in seconds.
+        """Energy-weighted rms spread (s) of one receiver's arrival delays.
 
-        The second central moment of the power delay profile: delays weighted
-        by the power each arrival delivers, absorption included (the received
-        amplitude squared, not the amplitude column's — see
-        :meth:`sorted_by_amplitude`), about their weighted mean. It measures how much
-        the arrival pattern smears a pulse in time — the width the multipath
-        gives an impulse — so it bounds the time resolution any processing of
-        this channel can have, whatever the processing is for: the smearing
-        of a transmitted pulse, the length a replica or matched filter has to
-        cover, the interval a symbol would have to exceed to avoid
-        overlapping its neighbour.
-
-        Prefer it to the peak-to-peak spread ``ptp(delays)``, which is set by
-        whichever ray arrives last no matter how faint: on a 1 km
-        bottom-to-bottom path in 1000 m of water at 40 kHz the two differ by
-        more than two orders of magnitude, because a path tens of dB down
-        lands seconds late while almost all the energy arrives within a
-        millisecond of the first.
-
-        Returns ``0.0`` for a single arrival, and for arrivals carrying no
-        energy at all. A non-finite delay or amplitude propagates: the result
-        is ``nan``, not a spread computed from whatever else was finite.
+        The second central moment of the power delay profile, each arrival weighted
+        by its received power; on plain arrays,
+        :func:`~uacpy.acoustic_signal.rms_delay_spread`.
 
         Parameters
         ----------
         receiver : (float, float), optional
-            ``(depth, range)`` of the cell whose channel this is. A
-            channel is one receiver's: arrivals spanning several cells are
-            refused without it, as :meth:`transfer_function` refuses them,
-            because pooling them would read the travel-time differences
-            between receivers as multipath spread.
+            ``(depth, range)`` (m) of the cell, on the receiver axes. Default is
+            None: the arrivals must sit in one cell.
 
-        Notes
-        -----
-        Its reciprocal is the frequency scale over which the transfer
-        function decorrelates: a widely dispersed arrival pattern fades over
-        a narrow band, which is why a broadband view of such a channel shows
-        structure far finer than the band. The constant relating the two is a
-        correlation-threshold convention rather than a law, so it is left to
-        the caller to state.
+        Returns
+        -------
+        float
+            Seconds; 0.0 for one arrival or none carrying energy, NaN when a delay
+            or an amplitude is not finite.
 
-        On a power delay profile from anywhere else this is
-        :func:`~uacpy.acoustic_signal.rms_delay_spread(delays, powers)`.
+        Raises
+        ------
+        ConfigurationError
+            The cell refusals: arrivals spanning several cells without ``receiver=``, several
+            source depths, a ``receiver`` that is not a pair or not on the axes, a
+            cell with no arrivals; and the refusal of
+            :attr:`received_amplitudes`.
         """
         # Deferred: acoustic_signal pulls scipy, and uacpy's public
         # surface is imported without it (test_lazy_imports).
@@ -1015,38 +1055,31 @@ class Arrivals(Result):
 
     def energy_support(self, fraction: float = 0.999, *,
                        receiver=None) -> float:
-        """Delay span holding ``fraction`` of the arrival energy, in seconds.
+        """Delay span (s) from the first arrival to the one by which ``fraction`` of the energy has arrived.
 
-        Measured from the first arrival to the one by which ``fraction`` of
-        the received energy has arrived. It answers the question a synthesis
-        window asks — how long does the response have to be? — which neither
-        of the other two measures does: ``ptp(delays)`` is an extremum, moved
-        by one faint straggler however little it carries, and
-        :meth:`rms_delay_spread` is a second moment, a width rather than a
-        span the energy fits inside.
+        How long a synthesis record must be; ``fraction=1`` is the peak-to-peak
+        span. On plain arrays, :func:`~uacpy.acoustic_signal.energy_support`.
 
         Parameters
         ----------
-        fraction : float, default 0.999
-            Share of the total energy the span must hold, in ``(0, 1]``.
-            ``1.0`` is the peak-to-peak span. The default leaves a thousandth
-            of the energy — 30 dB down — outside.
+        fraction : float, optional
+            Share of the received energy the span holds, in (0, 1]; the default
+            leaves a thousandth, 30 dB down, outside. Default is 0.999.
         receiver : (float, float), optional
-            ``(depth, range)`` of the cell whose channel this is. A
-            channel is one receiver's: arrivals spanning several cells are
-            refused without it, as :meth:`transfer_function` refuses them,
-            because pooling them would read the travel-time differences
-            between receivers as multipath spread.
+            ``(depth, range)`` (m) of the cell, on the receiver axes. Default is
+            None: the arrivals must sit in one cell.
 
         Returns
         -------
         float
-            Seconds. ``0.0`` for a single arrival and for arrivals carrying
-            no energy at all; ``nan`` if a delay or amplitude is non-finite,
-            rather than a span computed from whatever else was finite.
+            Seconds; 0.0 for one arrival or none carrying energy, NaN when a delay
+            or an amplitude is not finite.
 
-        On a power delay profile from anywhere else this is
-        :func:`~uacpy.acoustic_signal.energy_support`.
+        Raises
+        ------
+        ConfigurationError
+            A ``fraction`` outside (0, 1], and the cell refusals of
+            :meth:`rms_delay_spread`.
         """
         # Deferred: acoustic_signal pulls scipy, and uacpy's public
         # surface is imported without it (test_lazy_imports).
@@ -1066,115 +1099,62 @@ class Arrivals(Result):
         t_start: Optional[str] = None,
         reduction_speed: Optional[float] = None,
     ) -> np.ndarray:
-        """Frequency grid wide enough to synthesise these arrivals un-aliased.
+        """Frequency grid whose ``1/df`` record holds these arrivals unaliased.
 
-        A record built by an inverse FFT is ``1/df`` long, so the frequency
-        spacing — not the bandwidth — decides how much multipath the trace
-        can hold. Choose it without looking at the arrivals and the late
-        paths wrap onto the early ones, which reads as extra arrivals rather
-        than as a mistake.
-
-        The reasoning, the literature and the measurements behind this method
-        are in ``docs/theory/broadband_products.md``, section "The synthesis
-        band of an arrival set".
-
-        **This budgets the ARRIVALS only.** A transmitted pulse has length
-        too, and it is not visible here — a 20 ms waveform through a 2.7 ms
-        channel can be handed a 5 ms record by the default call, which stays
-        silent because the arrivals do fit. Pass ``output_duration`` with
-        the whole budget instead, remembering that it bypasses ``margin`` so
-        the headroom is the caller's::
-
-            span = arrivals.energy_support(0.999) + len(waveform) / fs
-            f = arrivals.synthesis_band(bandwidth=B, fc=f0,
-                                        output_duration=6.0 * span)
-
-        Several times over rather than a token factor: the pulse has to fit
-        and the band edge's precursor needs somewhere to sit. Measured on
-        one geometry (example_45's), energy arriving before the first path
-        could ran 1.9 % at 1.5x that span and 0.18 % from 4x onwards.
+        The spacing, not the bandwidth, decides how much multipath a synthesised
+        trace holds. Only the arrivals are budgeted: add the pulse through
+        ``output_duration``.
 
         Parameters
         ----------
         bandwidth : float
-            Width of the band to synthesise (Hz), centred on ``fc``.
+            Width (Hz) of the band, centred on ``fc``.
         fc : float, optional
-            Band centre frequency (Hz); defaults to this result's own
-            frequency.
+            Band centre (Hz). Default is None: the result's ``f0``.
         output_duration : float, optional
-            Length of the record to synthesise (s), stated rather than
-            derived. Passing it with ``energy_fraction`` is refused — they
-            are two answers to one question.
+            Record length (s), stated rather than derived; ``margin`` then does not
+            apply. Default is None: derived from the arrivals.
         energy_fraction : float, optional
-            Share of the arrival energy the derived window must hold
-            (default 0.999). Lower it for a shorter record and a coarser
-            grid; whatever falls outside wraps, at a level this reports.
+            Share of the arrival energy the derived record holds; the rest wraps, at
+            a level this reports. Default is None: 0.999.
         margin : float, optional
-            Headroom on the derived span (unset: 1.2), so the last arrival
-            inside it lands within the record rather than on its final
-            sample. It is also the number of frequency samples per
-            interference fringe: two paths ``dtau`` apart beat in ``|H(f)|``
-            with period ``1/dtau``, and a record ``margin * dtau`` long
-            samples that at ``df = 1/(margin * dtau)`` — ``margin`` points
-            per fringe. 1.2 is enough for the inverse FFT, which needs only
-            that the record hold the arrivals; it is not enough to LOOK at
-            the transfer function, whose curve between samples is then the
-            plotter's, not the model's. Raise it to 8 or so for a drawn
-            ``|H(f)|``. An energy product (:meth:`Field.broadband_loss`,
-            :meth:`Field.sound_exposure_level`) needs 2 or more, the record
-            beating twice the delay spread (``dtau·df < 0.5``,
-            ``docs/theory/broadband_products.md``), and enough samples
-            across the band: on two paths 5-50 ms apart the band loss was
-            off by up to 2.6 dB over 900-1100 Hz at 1.2 (0.34 dB over
-            25 Hz-4 kHz); at 2, 0.11 dB over 25 Hz-4 kHz, but 1.6 dB where
-            the 200 Hz band held 3 samples. Not used when
-            ``output_duration`` is given: a given one then gets a
-            ``FallbackWarning``.
+            Headroom, at least 1, on the derived span; also the frequency samples
+            per interference fringe. Default is None: 1.2.
         t_start : {None, 'reduced'}, optional
-            Which record the band is for. ``None``: one record every cell
-            shares, as :meth:`Field.synthesize_time_series
-            <uacpy.core.results.Field.synthesize_time_series>` places by
-            default, so the window holds every cell's arrivals at once.
-            ``'reduced'``: each range its own record on the reduced time
-            ``t − |r|/c``, as :meth:`Field.impulse_response
-            <uacpy.core.results.Field.impulse_response>` places by default
-            (Jensen et al., *Computational Ocean Acoustics*, sect. 8.2.1.3,
-            eq. 8.15, the "running" time window): the window holds each
-            arrival's reduced delay ``τ − |r|/c`` from the reduced time 0
-            on, and the record also the lead the running window opens
-            before ``|r|/c``, so across a range grid it holds the
-            dispersion, not the travel time across the section. A path
-            faster than ``c`` arrives before its range's record opens, so
-            ``c`` is the field's own reduction speed (below).
+            ``None``: one record every cell shares, as
+            :meth:`~uacpy.Field.synthesize_time_series` places it; ``'reduced'``:
+            each range its own record on ``t - |r|/c``, as
+            :meth:`~uacpy.Field.impulse_response` places it. Default is None.
         reduction_speed : float, optional
-            The ``c`` (m/s) of ``t_start='reduced'``, required there (and
-            not used, with a ``FallbackWarning``, otherwise): the speed the synthesised field is reduced
-            by — its :attr:`~uacpy.core.results.Field.reduction_speed`, the
-            fastest stamped speed of the BROADBAND run (a Bellhop run
-            stamps the environment's fastest water sound speed).
+            The ``c`` (m/s) of ``t_start='reduced'``, required there: the field's
+            :attr:`~uacpy.Field.reduction_speed`. Default is None.
 
         Returns
         -------
         ndarray
-            Ascending frequencies to hand to a broadband run.
+            Ascending frequencies (Hz) to hand to a broadband run.
+
+        Raises
+        ------
+        ConfigurationError
+            ``value.not_positive`` and ``value.not_finite`` (``bandwidth``, ``fc``,
+            ``output_duration``, ``reduction_speed``), ``value.not_a_number``
+            (``reduction_speed``); without a code, no ``fc`` and no ``f0``, a band
+            reaching 0 Hz, ``output_duration`` with ``energy_fraction``, an
+            ``energy_fraction`` outside (0, 1], a ``margin`` below 1, an unknown
+            ``t_start``, ``'reduced'`` without ``reduction_speed`` or with arrivals
+            indexing ranges the result does not hold, a non-finite energy span, and
+            the refusal of :attr:`received_amplitudes`.
 
         Warns
         -----
         NumericsWarning
-            When the record does not reach the last arrival, giving how many
-            arrivals fold back and the level they fold in at.
-
-        Notes
-        -----
-        Sizing the window to the last arrival however faint is what makes
-        this expensive, because the peak-to-peak span is an extremum: on a
-        1 km bottom-mounted link at 40 kHz it asks for some 440 000 bins to
-        hold one ray around 200 dB down, where 0.999 of the energy is spanned
-        by a few milliseconds. Trading that tail for a shorter record is a
-        choice rather than an approximation, so it is made explicitly and its
-        cost is reported instead of absorbed. Filtering the arrivals first
-        (:meth:`window`, :meth:`top_n_by_amplitude`) drops the tail
-        outright rather than folding it."""
+            The record does not reach the last arrival: how many fold back, and at
+            what level.
+        FallbackWarning
+            ``margin`` given with ``output_duration``, or ``reduction_speed`` given
+            without ``t_start='reduced'``.
+        """
         who = "Arrivals.synthesis_band"
         if fc is None:
             fc = self.f0
@@ -1214,19 +1194,24 @@ class Arrivals(Result):
     # Communications view -------------------------------------------------
 
     def at_receiver(self, receiver=None) -> 'Arrivals':
-        """The arrivals of one receiver cell, as ``Arrivals``.
-
-        ``receiver=(depth, range)`` picks the cell by its coordinates on
-        the result's receiver axes; ``None`` is accepted only when every
-        arrival already sits in one cell. A multi-cell set without
-        ``receiver=`` and a multi-source set are refused, as the channel
-        methods refuse them; a cell nothing reaches is an empty
-        ``Arrivals``.
+        """The arrivals of one receiver cell.
 
         Parameters
         ----------
         receiver : (float, float), optional
-            ``(depth, range)`` of the cell.
+            ``(depth, range)`` (m) of the cell, on the receiver axes. Default is
+            None: accepted only when every arrival sits in one cell.
+
+        Returns
+        -------
+        Arrivals
+            Empty for a cell nothing reaches.
+
+        Raises
+        ------
+        ConfigurationError
+            Several cells without ``receiver=``, several source depths, a
+            ``receiver`` that is not a pair or not on the axes.
         """
         return self._one_cell(receiver, 'Arrivals.at_receiver',
                               allow_empty=True)
@@ -1299,73 +1284,38 @@ class Arrivals(Result):
         return self._rows(picked)
 
     def transfer_function(self, frequencies, *, receiver=None) -> "Field":
-        """``H(f)`` of these arrivals, as a single-cell broadband
-        :class:`~uacpy.core.results.Field`.
+        """The transfer function ``H(f)`` of these arrivals, as a Field over frequency.
 
-        The channel frequency response is "the weighted sum over the paths of
-        a complex phase term depending on each path's delay" (Abraham,
-        *Underwater Acoustic Signal Processing*, sect. 3.2.3.2)::
-
-            H(f) = sum_i a_i(f) exp(i phi_i) exp(-i 2 pi f tau_i)
-
-        ``a_i(f)`` is :attr:`received_amplitudes` evaluated at ``f``: the
-        volume absorption Bellhop keeps in ``Im tau`` is exact at :attr:`f0`
-        and scaled to each ``f`` by :attr:`absorption`
-        (:func:`~uacpy.core.absorption.arrival_absorption_exponent`) — as
-        ``alpha(f)/alpha(f0)`` for Thorp and Francois-Garrison, which is
-        exact; linearly in ``f`` for a constant dB/wavelength law (also
-        exact), for a Biological layer (an approximation) and for a list
-        with no law. It is the same expression ``arrival_grid_transfer_function``
-        uses, and a ``RunMode.BROADBAND`` run on the same grid reproduces
-        this to floating-point.
-
-        The reasoning, the literature and the measurements behind this method
-        are in ``docs/theory/broadband_products.md``, section "H(f) of an
-        arrival set".
+        Each path adds ``a_i(f)·exp(i·φ_i)·exp(-2πi·f·τ_i)``, ``a_i(f)`` its
+        received amplitude with the absorption scaled from ``f0`` by
+        :attr:`absorption`; on a plain list,
+        :func:`~uacpy.acoustic_signal.arrival_transfer_function`.
 
         Parameters
         ----------
         frequencies : array_like
-            Frequency grid (Hz), finite and non-negative: a 0 Hz bin (the
-            first of ``np.fft.rfftfreq``) carries no absorption, as
-            :func:`~uacpy.acoustic_signal.arrival_transfer_function` reads
-            it.
+            Frequencies (Hz), finite and non-negative; a 0 Hz bin carries no
+            absorption.
         receiver : (float, float), optional
-            ``(depth, range)`` of the cell to take, on the result's
-            receiver axes. ``None`` takes every cell of the per-receiver
-            grid (``by_receiver``), zero where a cell's arrival list is
-            empty (the empty sum); a picked cell nothing reaches is zero
-            too; a list with no such grid must hold a single cell.
+            ``(depth, range)`` (m) of one cell, zero if nothing reaches it. Default
+            is None: every cell of :attr:`by_receiver` (an empty one zero), or the
+            one cell of a list without a grid.
 
         Returns
         -------
         Field
-            Complex ``H`` with canonical ``['depth', 'range', 'frequency']``
-            coords — a single depth and range for ``receiver=``, the
-            receiver axes for every cell (a paired grid's receivers on
-            ``'range'``, their depths on ``aux_coords['receiver_depth']``) —
-            so
-            :meth:`~uacpy.core.results.Field.remove_delay`,
-            :meth:`~uacpy.core.results.Field.synthesize_time_series` and
-            :meth:`~uacpy.core.results.Field.plot_transfer_function` all
-            take it. Its :attr:`~uacpy.core.results.Field.speeds` state as
-            ``water_max`` the fastest mean horizontal speed ``r/tau`` of a
-            cell's first arrival, so the synthesis windows anchored on
-            ``r/water_max`` open at or before every cell's first arrival.
-            An arrival list carries no sound-speed profile; no path's mean
-            horizontal speed exceeds the water's fastest speed, so this
-            stands in for it from below.
+            Complex ``H`` on ``(depth, range, frequency)``, a paired grid's
+            receivers on ``range`` with their depths in
+            ``aux_coords['receiver_depth']``; ``speeds.water_max`` is the fastest
+            ``r/τ`` of a cell's first arrival, at most the water's fastest speed.
 
         Raises
         ------
         ConfigurationError
-            An empty, non-finite or negative grid; every cell of arrivals
-            from several source depths; several cells of a list with no
-            per-receiver grid without ``receiver=``; a picked cell nothing
-            reaches.
-
-        On a plain arrival list this is
-        :func:`~uacpy.acoustic_signal.arrival_transfer_function`.
+            An empty, non-finite or negative grid, a non-finite delay, several
+            source depths, several cells of a list without a grid and no
+            ``receiver=``, an empty list, and a ``receiver`` that is not a pair or
+            not on the axes.
         """
         who = "Arrivals.transfer_function"
         freqs = np.atleast_1d(np.asarray(frequencies, dtype=float)).ravel()
@@ -1484,60 +1434,47 @@ class Arrivals(Result):
                                output_duration: Optional[float] = None,
                                t_start: Optional[float] = None,
                                receiver=None) -> "Field":
-        """The waveform every receiver of these arrivals receives, on one
-        clock, as a time-domain :class:`~uacpy.core.results.Field`
-        (:func:`~uacpy.acoustic_signal.simulate_arrival_grid`, at
-        :attr:`f0` with :attr:`absorption`).
+        """The pressure every receiver of these arrivals receives from ``source_waveform``, on one shared time axis.
 
-        Each arrival delivers a phase-rotated copy of the waveform at its
-        delay, filtered by its absorption at every frequency, exactly at
-        ``sample_rate``: each cell's own reception
-        (:func:`~uacpy.acoustic_signal.simulate_arrival_reception` — the
-        waveform and its Hilbert transform through the cell's in-phase and
-        quadrature taps, by FFT convolution), placed on the one window every
-        cell shares. The phase rotation is taken on the waveform, so it
-        holds down to the waveform's lowest frequency, where the taps of
-        :meth:`impulse_response` cannot rotate content below about one over
-        their margin. An echo a stated window omits is left out whole, the
-        precursor and tail of its Hilbert transform with it.
+        Each arrival delivers the waveform at its delay, phase-rotated and filtered
+        by its absorption at every frequency, exactly at ``sample_rate``
+        (:func:`~uacpy.acoustic_signal.simulate_arrival_grid`, at ``f0``).
 
         Parameters
         ----------
         source_waveform : ndarray
-            Source waveform (1-D, real).
+            The 1-D real source waveform, sampled at ``sample_rate``.
         sample_rate : float
-            Sample rate in Hz.
-        output_duration, t_start : float, optional
-            The shared window (s); left ``None``, the window spans every
-            cell's arrivals (the earliest less a tenth of the pulse, the
-            latest plus one pulse length and a quiet tail of one pulse
-            length capped at the delay span). On a range grid that window
-            holds the travel time across the section; for each range on its
-            own reduced-time record (Jensen et al., *Computational Ocean
-            Acoustics*, sect. 8.2.1.3), play the waveform through
-            :meth:`impulse_response`, reduced by default:
-            ``arr.impulse_response(sample_rate=fs).apply(source_waveform=w,
-            sample_rate=fs)`` (its low-frequency limit is stated there).
+            Rate (Hz) of the waveform and of the traces.
+        output_duration : float, optional
+            Length (s) of the shared window; an echo it omits is left out whole.
+            Default is None: to the latest arrival plus one pulse length and a
+            quiet tail of one pulse length, capped at the delay span.
+        t_start : float, optional
+            Start (s) of the shared window. Default is None: the earliest arrival
+            less a tenth of the pulse.
         receiver : (float, float), optional
-            ``(depth, range)`` of one cell, as on :meth:`impulse_response`;
-            ``None`` takes every cell of the per-receiver grid, and a list
-            with no such grid must hold a single cell.
+            ``(depth, range)`` (m) of one cell. Default is None: every cell of
+            :attr:`by_receiver`, or the one cell of a list without a grid.
 
         Returns
         -------
         Field
-            ``p(t)`` on ``(depth, range, time)`` over ``by_receiver``'s
-            grid — a paired grid's receivers on ``'range'``, their depths
-            on ``aux_coords['receiver_depth']`` — at ``sample_rate``, or on
-            the one cell ``receiver=`` picks. A cell whose arrival list is
-            empty is a silent trace.
+            ``p(t)`` in Pa on ``(depth, range, time)``, a paired grid's receivers on
+            ``range`` with their depths in ``aux_coords['receiver_depth']``; an
+            empty cell is a silent trace.
 
         Raises
         ------
         ConfigurationError
-            The refusals of :meth:`transfer_function` for the cells, and
-            those of :func:`~uacpy.acoustic_signal.simulate_arrival_grid`
-            for the waveform and the window.
+            The cell refusals of :meth:`transfer_function`, and those of
+            :func:`~uacpy.acoustic_signal.simulate_arrival_grid` for the waveform
+            and the window.
+
+        Warns
+        -----
+        NumericsWarning
+            A stated window that omits echoes, with how many and their energy.
         """
         who = "Arrivals.synthesize_time_series"
         single = None
@@ -1580,96 +1517,53 @@ class Arrivals(Result):
                          t_start='reduced',
                          output_duration: Optional[float] = None,
                          band=None, receiver=None) -> "Field":
-        """The impulse response ``h(t)`` of every receiver these arrivals
-        reach, at exactly ``sample_rate`` — it wraps
-        :func:`~uacpy.acoustic_signal.arrival_impulse_response`, not the comms
-        tap placer :func:`~uacpy.acoustic_signal.impulse_response`: the
-        channel a signal of any length is played through by :meth:`Field.apply
-        <uacpy.core.results.Field.apply>`.
+        """The impulse response ``h(t)`` (1/s) of every receiver these arrivals reach, at exactly ``sample_rate``.
 
-        Real passband taps of :meth:`transfer_function`
-        (:func:`~uacpy.acoustic_signal.arrival_impulse_response` per cell):
-        each path's :attr:`received_amplitudes` — its phase, and its volume
-        absorption scaled to every frequency by :attr:`absorption`, never
-        the lossless geometric :attr:`amplitudes` — as a band-limited impulse
-        at its delay, up to the Nyquist frequency: the in-phase part of every
-        path built on a record of its own about it, the quadrature part
-        rotated once on the whole record. Stored as the
-        density in 1/s (``taps·sample_rate``), ``kind='impulse_response'``,
-        as :meth:`Field.impulse_response
-        <uacpy.core.results.Field.impulse_response>` returns it.
-
-        The record of each range opens at ``|r|/c`` less a margin, ``c``
-        the fastest mean horizontal speed of any cell's first arrival
-        (``r/τ`` — no path's exceeds the water's fastest speed), so every
-        first arrival lies inside it; the ``time`` axis is the reduced time
-        ``t − |r|/c`` (Jensen et al., *Computational Ocean Acoustics*,
-        sect. 8.2.1.3, eq. 8.15) and ``c`` the result's
-        :attr:`~uacpy.core.results.Field.reduction_speed`. It closes after
-        every cell's last arrival plus the same margin: the arrivals' delay
-        span either side, and at least 256 samples, for the tail of a
-        phase-rotated arrival (a band-limited impulse decaying as
-        ``1/(π n)`` over ``n`` samples) to fall away before the record
-        ends. That tail is also the response's limit: a record of finite
-        length cannot rotate the phase of content below about one over its
-        margin (188 Hz at 256 samples at 48 kHz) — a 4-cycle 50 Hz pulse
-        played through a lone quarter-turn arrival this way is 0.55 of its
-        peak off (:func:`~uacpy.acoustic_signal.arrival_impulse_response`).
-        For a waveform with content that low, :meth:`synthesize_time_series` gives
-        the reception with the rotation taken on the waveform itself.
+        Each path's received amplitude as a band-limited impulse at its delay, up to
+        the Nyquist frequency, for :meth:`~uacpy.Field.apply`; on plain lists,
+        :func:`~uacpy.acoustic_signal.arrival_impulse_response`.
 
         Parameters
         ----------
         sample_rate : float
             The rate (Hz) of ``h``.
-        t_start : 'reduced', float or None, default 'reduced'
-            ``'reduced'``: each range its own record, as above (one shared
-            record when no cell has a positive range and first delay to
-            define ``c``). A number: one shared record starting there (s),
-            on absolute time. ``None``: one shared record from the earliest
-            arrival less the margin.
+        t_start : 'reduced', float or None, optional
+            ``'reduced'``: each range its own record on ``t - |r|/c``, ``c`` the
+            fastest ``r/τ`` of a cell's first arrival (one shared record if none
+            defines it); a number: one shared record from there (s); ``None``: one
+            from the earliest arrival less the margin. Default is ``'reduced'``.
         output_duration : float, optional
-            Length (s) of each record, from the same start; ``None`` sizes
-            it from the arrivals as above. A record that does not reach an
-            arrival leaves that arrival out — on the record it would leave
-            only a cut fragment of its impulse, its phase rotation wrapped
-            round the record — and a ``NumericsWarning`` names the share of
-            the received energy left out. A record that this length, or a
-            number ``t_start``, brings closer to its arrivals than the
-            margin is built padded to the margin and cut back, so its taps
-            are the response's own samples there; it then costs the padded
-            record, up to the record sized from the arrivals.
+            Length (s) of each record; one that misses an arrival leaves it out.
+            Default is None: the arrivals, their delay span either side and at
+            least 256 samples.
         band : (float, float), optional
-            ``(low, high)`` in Hz: the response keeps ``H`` there and is
-            zero outside it. ``None``: 0 Hz to the Nyquist frequency.
+            ``(low, high)`` (Hz) where ``H`` is kept, zero outside. Default is None:
+            0 Hz to the Nyquist frequency.
         receiver : (float, float), optional
-            ``(depth, range)`` of one cell; ``None`` takes every cell of
-            the per-receiver grid, and a list with no such grid must hold
-            a single cell.
+            ``(depth, range)`` (m) of one cell. Default is None: every cell of
+            :attr:`by_receiver`, or the one cell of a list without a grid.
 
         Returns
         -------
         Field
-            ``kind='impulse_response'`` in 1/s on ``(depth, range, time)``
-            (a paired grid's receivers on ``'range'``), zeros in a cell
-            whose arrival list is empty. A picked ``receiver=`` nothing
-            reaches, or a grid no cell of which is reached, is the array
-            function's empty sum: one zero tap at ``t_start`` (0 s when not
-            a number), or zeros over ``output_duration``.
+            ``kind='impulse_response'`` on ``(depth, range, time)``, a paired grid's
+            receivers on ``range``, ``reduction_speed`` set under ``'reduced'``;
+            zeros in an empty cell, one zero tap at ``t_start`` (0 s unless a number)
+            or zeros over ``output_duration`` where nothing is reached.
 
         Raises
         ------
         ConfigurationError
-            A non-positive ``sample_rate``, a ``band`` outside ``[0,
-            sample_rate/2]`` or keeping no bin, a non-positive
-            ``output_duration``, an unknown ``t_start``, or the refusals of
+            ``value.not_positive``, ``value.not_finite`` and ``value.not_a_number``
+            (``sample_rate``, ``output_duration``); without a code, an unknown
+            ``t_start``, a ``band`` outside ``[0, sample_rate/2]`` or keeping no
+            bin, a non-finite delay, and the cell refusals of
             :meth:`transfer_function`.
 
-        On a plain arrival list this is
-        :func:`~uacpy.acoustic_signal.arrival_impulse_response` (and
-        :func:`~uacpy.acoustic_signal.arrival_grid_impulse_response` over a
-        grid); what the method adds is the reduced-time placement from the
-        receiver ranges and the Field.
+        Warns
+        -----
+        NumericsWarning
+            A record that leaves arrivals out, with the share of the energy lost.
         """
         who = "Arrivals.impulse_response"
         from uacpy.core._validate import (real_scalar_or_none,
@@ -1831,90 +1725,38 @@ class Arrivals(Result):
         receiver=None,
         normalize: bool = False,
     ) -> ChannelTaps:
-        """Baseband channel taps of these arrivals at a symbol rate.
+        """Baseband channel taps of these arrivals for a modem at carrier ``fc``.
 
-        The discrete-time channel a modem at carrier ``fc`` sees between its
-        pulse shaper and its receiver, at ``sps`` samples per symbol
-        (``T = 1 / (sps * symbol_rate)``)::
-
-            h[k] = sum_i a_i exp(i phi_i) exp(-i 2 pi f_c tau_i) g(k T - tau_i)
-
-        ``a_i exp(i phi_i)`` is the received complex amplitude at the
-        carrier, ``a_i`` its magnitude with the absorption included and
-        ``phi_i`` the arrival phase (:attr:`received_amplitudes` evaluated at
-        ``fc`` rather than at the result's own frequency, the absorption
-        scaled from :attr:`f0` by :attr:`absorption`), ``tau_i`` the travel
-        time, and ``g`` the transmit pulse. The tap grid starts
-        at the earliest arrival (``first_arrival`` records it), but the
-        rotation keeps the absolute ``tau_i``: the taps are what a receiver
-        mixing with the transmitter's carrier sees, common phase
-        ``exp(-i 2 pi f_c tau_first)`` included.
-
-        ``pulse`` names ``g``, and ``None`` (the default) infers it from
-        ``sps``:
-
-        - ``'rc'`` — the raised cosine (:func:`~uacpy.comms.rc_pulse`, unit
-          peak): transmit root-raised-cosine times its matched filter, so
-          the taps are the channel at the receiver's decision instants —
-          what :func:`~uacpy.comms.simulate_link` and a symbol-spaced
-          equaliser consume. The default at ``sps=1``. Measured against the
-          ``sps=16`` root-raised-cosine taps matched-filtered and decimated,
-          it agrees to an NMSE of 1e-4 on- and off-grid; the
-          root-raised-cosine half alone is 1.7e-2 to 2.4e-2 off, so it is
-          not offered as a symbol-spaced default.
-        - ``'rrc'`` — the transmit root-raised-cosine alone
-          (:func:`~uacpy.comms.rrc_pulse`), normalised as
-          :func:`~uacpy.comms.rrc_filter` is (unit energy on the ``sps``
-          grid), so an arrival on a sample instant reproduces that filter's
-          taps and ``comms.apply_channel(upsampled_symbols, h)`` is the
-          pulse-shaped waveform through the channel, for a receiver that
-          applies its own matched filter. The default at ``sps > 1``.
-        - ``'nearest'`` — no pulse; each arrival on its nearest sample,
-          which is :func:`~uacpy.comms.multipath_channel` on the rotated
-          gains ``a_i exp(i phi_i) exp(-i 2 pi f_c tau_i)`` (taken at
-          ``fc``, as above) and the re-referenced delays, tap for tap.
-
-        **Sign of the carrier rotation.** The package's time convention is
-        ``exp(+i omega t)``: ``arrival_grid_transfer_function`` writes each arrival
-        into ``H(f)`` as ``A exp(i(phi - 2 pi f tau))``, and
-        :func:`~uacpy.acoustic_signal.delayandsum` places ``a Re{x_a(t - tau)
-        exp(i phi)}`` with ``x_a`` the analytic source signal. For a
-        passband burst ``x(t) = Re{b(t) exp(i 2 pi f_c t)}`` the analytic
-        signal is ``b(t) exp(i 2 pi f_c t)``, so the received passband is
-        ``Re{sum_i a_i exp(i phi_i) b(t - tau_i) exp(i 2 pi f_c (t - tau_i))}``
-        and demodulating with the same carrier leaves
-        ``sum_i a_i exp(i phi_i) exp(-i 2 pi f_c tau_i) b(t - tau_i)``: the
-        rotation is ``exp(-i 2 pi f_c tau_i)``, as written above. Under the
-        opposite convention it would be the conjugate.
+        ``h[k] = Σ a_i·exp(iφ_i)·exp(-2πi·f_c·τ_i)·g(kT - τ_i)``,
+        ``T = 1/(sps·symbol_rate)``, ``a_i·exp(iφ_i)`` the received amplitude at
+        ``fc``; the grid starts at the first arrival, the rotation keeps absolute
+        delays.
 
         Parameters
         ----------
         symbol_rate : float
             Symbol rate (Bd).
         fc : float
-            Carrier frequency (Hz) the modem mixes with. It sets both the
-            per-path rotation and the absorption applied to the amplitudes.
-            It is the modem's setting, not the frequency the arrivals were
-            traced at (:attr:`f0`), so it has no default: a modem on another
-            carrier than the trace sees other rotations.
-        sps : int, default 1
-            Samples per symbol the taps are spaced at. ``1`` is the
-            symbol-spaced channel :func:`~uacpy.comms.simulate_link` takes.
-        pulse : {'rc', 'rrc', 'nearest', None}, default None
-            The pulse ``g``, as listed above; ``None`` takes ``'rc'`` at
-            ``sps=1`` and ``'rrc'`` above it.
-        rolloff, span : float, int
-            The pulse's excess bandwidth and length in symbols. Ignored
-            for ``pulse='nearest'``.
+            Carrier (Hz) the modem mixes with; it sets the rotations and the
+            absorption, so it has no default.
+        sps : int, optional
+            Samples per symbol; 1 is the symbol-spaced channel
+            :func:`~uacpy.comms.simulate_link` takes. Default is 1.
+        pulse : {'rc', 'rrc', 'nearest'}, optional
+            ``g``: the raised cosine (the channel at the decision instants), the
+            transmit root-raised-cosine alone, or no pulse, each arrival on its
+            nearest sample. Default is None: ``'rc'`` at ``sps=1``, else ``'rrc'``.
+        rolloff : float, optional
+            Excess bandwidth of the pulse; ignored for ``'nearest'``. Default is
+            0.25.
+        span : int, optional
+            Pulse length in symbols; ignored for ``'nearest'``. Default is 8.
         receiver : (float, float), optional
-            ``(depth, range)`` of the cell to take, on the result's
-            receiver axes. Required when the arrivals span several cells.
-        normalize : bool, default False
-            Scale the taps to unit energy (``sum |h|^2 = 1``), so the
-            received symbols keep the constellation's scale and a slicer
-            with no equalizer in front of it decides QAM on the right
-            rings. :func:`~uacpy.comms.simulate_link` sets its noise from
-            the received power, so the SNR does not depend on this.
+            ``(depth, range)`` (m) of the cell. Default is None: the arrivals must
+            sit in one cell.
+        normalize : bool, optional
+            Scale the taps to unit energy, ``sum |h|^2 = 1``, for a slicer with no
+            equaliser. Default is False.
 
         Returns
         -------
@@ -1924,23 +1766,11 @@ class Arrivals(Result):
         Raises
         ------
         ConfigurationError
-            Non-positive ``symbol_rate`` or ``fc``, ``sps`` below 1, an
-            unknown ``pulse``, several cells without ``receiver=``, or a
-            non-finite arrival.
-
-        References
-        ----------
-        Stojanovic, M. and Preisig, J., "Underwater acoustic communication
-        channels: propagation models and statistical characterization",
-        IEEE Commun. Mag. 47(1), 2009, sect. II — the sparse tap-delay
-        line with per-path gains and delays this samples.
-        Proakis, J. G. and Salehi, M., *Digital Communications*, 5th ed.,
-        sect. 13.5-1 — the tapped-delay-line model of a frequency-selective
-        channel, its taps spaced ``1/W`` for a signal of bandwidth ``W``.
-
-        The pulse-shaped placement on plain arrays is
-        :func:`~uacpy.comms.pulse_shaped_taps`; ``pulse='nearest'`` is
-        :func:`~uacpy.comms.multipath_channel`.
+            ``value.not_positive`` and ``value.not_finite`` (``symbol_rate``,
+            ``fc``); without a code, ``sps`` not a whole number of at least 1, an
+            unknown ``pulse``, a non-finite delay or amplitude, ``normalize`` with
+            every tap zero, the refusals of :func:`~uacpy.comms.pulse_shaped_taps`,
+            and the cell refusals of :meth:`rms_delay_spread`.
         """
         who = "Arrivals.channel_taps"
         symbol_rate = float(symbol_rate)
@@ -2000,38 +1830,35 @@ class Arrivals(Result):
     def coherence_bandwidth(self, *, convention: Optional[str] = None,
                             factor: Optional[float] = None,
                             receiver=None) -> float:
-        """Bandwidth over which the channel's transfer function stays
-        correlated, in Hz, as ``1 / (k * tau_rms)`` with ``tau_rms`` the
-        :meth:`rms_delay_spread`.
+        """Bandwidth (Hz) over which one receiver's transfer function stays correlated: ``1/(k·τ_rms)``.
 
-        The default ``k = 1`` is the convention APL-UW and Abraham state:
-        "the inverse [of the elongation time] in hertz is a measure of the
-        coherence bandwidth of the channel" (APL-UW TR 9407, sect. II.7.b,
-        p. II-32) and ``W < 1 / sigma_t = W_c`` (Abraham, *Underwater
-        Acoustic Signal Processing*, sect. 8.8.1, Fig. 8.34): a 33 ms
-        spread gives 1/(33 ms) = 30 Hz. The named options ``'rappaport_0.5'``
-        (``k = 5``) and ``'rappaport_0.9'`` (``k = 50``) are the
-        0.5- and 0.9-correlation rules of Rappaport, *Wireless
-        Communications*, 2nd ed., sect. 5.4.3, eqs 5.39-5.40.
-        ``factor=k`` sets any other ``k > 0``. ``inf`` for a single arrival
-        (no spread, a flat channel), ``nan`` when the spread is.
+        ``τ_rms`` the :meth:`rms_delay_spread`; inf for a single arrival, NaN when
+        the spread is. On plain arrays,
+        :func:`~uacpy.acoustic_signal.coherence_bandwidth`.
 
         Parameters
         ----------
-        convention : {'inverse_spread', 'rappaport_0.5', 'rappaport_0.9'}
-            Which ``k`` to use. Unset, ``'inverse_spread'``.
+        convention : {'inverse_spread', 'rappaport_0.5', 'rappaport_0.9'}, optional
+            ``k`` = 1, 5 (0.5 correlation) or 50 (0.9 correlation). Default is
+            None: ``'inverse_spread'``.
         factor : float, optional
-            Explicit ``k > 0``, in place of ``convention``; refused together
-            with a ``convention``.
+            An explicit ``k > 0`` in place of ``convention``, refused together with
+            one. Default is None.
         receiver : (float, float), optional
-            ``(depth, range)`` of the cell whose channel this is. A
-            channel is one receiver's: arrivals spanning several cells are
-            refused without it, as :meth:`transfer_function` refuses them,
-            because pooling them would read the travel-time differences
-            between receivers as multipath spread.
+            ``(depth, range)`` (m) of the cell, on the receiver axes. Default is
+            None: the arrivals must sit in one cell.
 
-        On a power delay profile from anywhere else this is
-        :func:`~uacpy.acoustic_signal.coherence_bandwidth`.
+        Returns
+        -------
+        float
+            Hz.
+
+        Raises
+        ------
+        ConfigurationError
+            ``value.not_positive``, ``value.not_finite`` and ``value.not_a_number``
+            (``factor``); without a code, ``factor`` with ``convention``, an unknown
+            ``convention``, and the cell refusals of :meth:`rms_delay_spread`.
         """
         # Deferred: acoustic_signal pulls scipy, and uacpy's public
         # surface is imported without it (test_lazy_imports).
@@ -2046,37 +1873,41 @@ class Arrivals(Result):
                        factor: Optional[float] = None,
                        rolloff: float = 0.0,
                        receiver=None) -> ChannelRegime:
-        """Whether a modem at ``symbol_rate`` sees this channel as flat or
-        frequency-selective.
+        """Whether a modem at ``symbol_rate`` sees this channel as flat or frequency-selective.
 
-        Compares the signal bandwidth ``(1 + rolloff) * symbol_rate`` with
-        :meth:`coherence_bandwidth` under ``convention`` / ``factor``:
-        selective when the signal is the wider (Proakis and Salehi,
-        *Digital Communications*, 5th ed., sect. 13.1-1 and 13.2;
-        Stojanovic and Preisig 2009, sect. II). ``isi_symbols`` is the rms delay spread in symbol
-        periods, a width rather than the span an equaliser has to cover
-        (:meth:`energy_support`). The result
-        records the convention it was judged under (``factor=k`` is
-        recorded as ``'factor=k'``).
+        Selective when the signal bandwidth ``(1 + rolloff)·symbol_rate`` exceeds
+        :meth:`coherence_bandwidth`; on plain arrays,
+        :func:`~uacpy.acoustic_signal.channel_regime`.
 
         Parameters
         ----------
         symbol_rate : float
             Symbol rate (Bd).
-        convention, factor
-            As on :meth:`coherence_bandwidth`.
-        rolloff : float, default 0.0
-            Excess bandwidth of the pulse; ``0`` takes the Nyquist bandwidth
-            equal to the symbol rate.
+        convention : str, optional
+            As on :meth:`coherence_bandwidth`. Default is None: ``'inverse_spread'``.
+        factor : float, optional
+            As on :meth:`coherence_bandwidth`. Default is None.
+        rolloff : float, optional
+            Excess bandwidth of the pulse, in [0, 1]; 0 takes the Nyquist bandwidth,
+            the symbol rate. Default is 0.0.
         receiver : (float, float), optional
-            ``(depth, range)`` of the cell whose channel this is. A
-            channel is one receiver's: arrivals spanning several cells are
-            refused without it, as :meth:`transfer_function` refuses them,
-            because pooling them would read the travel-time differences
-            between receivers as multipath spread.
+            ``(depth, range)`` (m) of the cell, on the receiver axes. Default is
+            None: the arrivals must sit in one cell.
 
-        On a power delay profile from anywhere else this is
-        :func:`~uacpy.acoustic_signal.channel_regime`.
+        Returns
+        -------
+        ChannelRegime
+            ``frequency_selective``, both bandwidths, the rms spread, the symbol
+            duration, ``isi_symbols`` (the rms spread in symbols, a width, not the
+            span an equaliser covers: :meth:`energy_support`) and the ``convention``
+            judged under, ``'factor=k'`` for a factor.
+
+        Raises
+        ------
+        ConfigurationError
+            ``value.not_positive``, ``value.not_finite`` and ``value.not_a_number``
+            (``symbol_rate``, ``factor``); without a code, a ``rolloff`` outside
+            [0, 1], and the refusals of :meth:`coherence_bandwidth`.
         """
         # Deferred: acoustic_signal pulls scipy, and uacpy's public
         # surface is imported without it (test_lazy_imports).
@@ -2142,35 +1973,67 @@ _RAY_COLUMN_UNITS = {'launch_angle_deg': 'deg', 'miss_distance': 'm'}
 
 
 class Rays(Result):
-    """Ray paths from Bellhop (any backend).
+    """Ray paths from Bellhop (any backend): ray polylines and the run's receiver geometry.
 
-    Pure data container: a list of ray polylines plus the geometric
-    context of the run. Filtering helpers return new ``Rays`` objects;
-    none of them call back into a solver. To compute "rays at a
-    receiver" use :meth:`uacpy.models.PropagationModel.compute_eigenrays`, which
-    runs Bellhop's eigenray solver (``RunType='E'``).
+    A pure data container: its filters return new ``Rays`` and call no solver.
+    Rays at a receiver come from
+    :meth:`~uacpy.PropagationModel.compute_eigenrays`, Bellhop's eigenray run.
+
+    Parameters
+    ----------
+    rays : list of dict
+        One dict per ray: ``r`` and ``z`` (m), the polyline's ranges and
+        depths, ``launch_angle_deg``, ``n_top_bounces``, ``n_bot_bounces``.
+    is_eigen : bool, optional
+        True for eigenrays (Bellhop ``RunType='E'``), False for a ray fan
+        (``'R'``), set by the wrapper from the run type. Default is False.
+    receiver_depths : array_like, optional
+        The receiver depths (m) the run targeted. Default is None: no receiver
+        context, as from a standalone reader call.
+    receiver_ranges : array_like, optional
+        The receiver ranges (m) the run targeted. Default is None.
+    **kwargs
+        The identity keywords of :class:`~uacpy.Result`.
 
     Attributes
     ----------
-    rays : list
-        Ray dicts with ``r``, ``z``, ``launch_angle_deg``, ``n_top_bounces``,
-        ``n_bot_bounces``. **Polyline coordinates ``r`` (range) and
-        ``z`` (depth) are in metres**; ``launch_angle_deg`` is the launch angle
-        in degrees. Bellhop writes the polyline as ``ray2D%x`` in metres
-        (``Bellhop/WriteRay.f90:45``) behind a take-off angle already
-        converted to degrees (``Bellhop/bellhop.f90:263``), and the reader
-        (:func:`uacpy.io.oalib_reader.read_ray_file`) passes both through
-        unconverted — so downstream helpers such as
-        :meth:`filter_by_miss_distance` work in metres without any
-        unit detection.
+    rays : list of dict
+        The rays, as given.
     is_eigen : bool
-        ``True`` for output of Bellhop's eigenray solver (``RunType='E'``),
-        ``False`` for a regular ray fan (``RunType='R'``). Set by the
-        wrapper from the run type, not by post-processing.
-    receiver_depths, receiver_ranges : ndarray or None
-        Receiver geometry the run targeted, when available. ``None``
-        when the ``Rays`` came from a standalone reader call without
-        receiver context.
+        Whether these are eigenrays.
+    receiver_depths : ndarray or None
+        The receiver depths (m), 1-D.
+    receiver_ranges : ndarray or None
+        The receiver ranges (m), 1-D.
+
+    Raises
+    ------
+    ConfigurationError
+        The refusals of :class:`~uacpy.Result`.
+
+    See Also
+    --------
+    uacpy.Arrivals : The arrival table of an ``ARRIVALS`` run.
+    uacpy.Bellhop : The engine whose ``RAYS`` and ``EIGENRAYS`` runs return them.
+    uacpy.io.read_ray_file : Reads a Bellhop ``.ray`` file.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fan = [{'r': np.array([0.0, 500.0, 1000.0]),
+    ...         'z': np.array([50.0, 100.0, 50.0]), 'launch_angle_deg': 5.7,
+    ...         'n_top_bounces': 0, 'n_bot_bounces': 1},
+    ...        {'r': np.array([0.0, 1000.0]), 'z': np.array([50.0, 50.0]),
+    ...         'launch_angle_deg': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}]
+    >>> rays = uacpy.Rays(rays=fan, receiver_depths=[50.0],
+    ...                   receiver_ranges=[1000.0])
+    >>> rays.n_rays, list(rays.kinds)
+    (2, ['bottom', 'direct'])
+    >>> np.round(rays.lengths, 1)
+    array([1005., 1000.])
+    >>> rays.window(launch_angle_deg=(1.0, None)).n_rays
+    1
     """
 
     #: The plotter that draws this result (``.plot()``).
@@ -2201,19 +2064,18 @@ class Rays(Result):
         )
 
     def to_dict(self) -> Dict[str, Any]:
-        """Serialise these rays to plain arrays.
+        """Write the rays to plain arrays, the ragged polylines concatenated.
 
-        The polylines are ragged, so they are concatenated: ``r`` and ``z``
-        (metres) hold every vertex of every ray in order, and
-        ``ray_lengths`` says how many belong to each. Every scalar key that
-        EVERY ray carries (``launch_angle_deg``, ``n_top_bounces``, ``n_bot_bounces``,
-        and ``miss_distance`` after a miss sort) becomes one column in
-        ``columns``. Then ``is_eigen``, the receiver geometry and the
-        identity, as :meth:`Field.to_dict` writes it. ``np.savez(f, **d)``
-        stores it; read it back with ``np.load(f, allow_pickle=True)`` into
-        :meth:`from_dict`. That load unpickles, so use it only on files you
-        wrote; :meth:`to_netcdf` / :meth:`from_netcdf` is the route for a
-        file from elsewhere.
+        ``r`` and ``z`` (m) hold every vertex in order, ``ray_lengths`` the count
+        per ray, ``columns`` each scalar key every ray carries (``launch_angle_deg``,
+        the bounce counts, ``miss_distance`` after a miss sort); then ``is_eigen``,
+        the receiver geometry and the identity.
+
+        Returns
+        -------
+        dict
+            ``np.savez(f, **d)`` stores it and :meth:`from_dict` reads it back; for
+            a file from elsewhere use ``to_netcdf``.
         """
         rays = self.rays
         common = [key for key in (rays[0] if rays else {})
@@ -2244,15 +2106,23 @@ class Rays(Result):
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> 'Rays':
-        """Reconstruct :class:`Rays` from :meth:`to_dict` output, or from the
-        mapping ``np.load(f, allow_pickle=True)`` returns for a file written
-        with ``np.savez(f, **rays.to_dict())``. Load such a file only if you
-        wrote it: ``allow_pickle=True`` unpickles.
+        """Rebuild rays from :meth:`to_dict` output.
 
         Parameters
         ----------
         d : mapping
-            :meth:`to_dict` output, or the mapping ``np.load`` returns for it.
+            :meth:`to_dict` output, or ``np.load(f, allow_pickle=True)`` of
+            ``np.savez(f, **d)``, which unpickles: load only files you wrote.
+
+        Returns
+        -------
+        Rays
+            The rays as they were written.
+
+        Raises
+        ------
+        ConfigurationError
+            An entry missing.
         """
         d = cls._unwrap_saved(d, payload=('r', 'z', 'ray_lengths'),
                               required=('columns', 'is_eigen',
@@ -2294,7 +2164,8 @@ class Rays(Result):
 
     @property
     def n_rays(self) -> int:
-        """How many rays (or eigenrays) these are."""
+        """How many rays (or eigenrays) these are.
+        """
         return len(self.rays)
 
     # Per-ray bulk views ----------------------------------------------------
@@ -2305,29 +2176,35 @@ class Rays(Result):
 
     @property
     def launch_angles_deg(self) -> np.ndarray:
-        """Launch angle (deg) of every ray; NaN for a ray without one."""
+        """Launch angle (deg) of every ray; NaN for a ray without one.
+        """
         return self._ray_column('launch_angle_deg')
 
     @property
     def n_top_bounces(self) -> np.ndarray:
-        """Surface reflections of every ray; refused when a ray carries no
-        bounce counts."""
+        """Surface reflections of every ray.
+
+        Refused when a ray carries no bounce counts.
+        """
         self._require_bounces('Rays.n_top_bounces')
         return self._ray_column('n_top_bounces', 0, int)
 
     @property
     def n_bot_bounces(self) -> np.ndarray:
-        """Bottom reflections of every ray; refused when a ray carries no
-        bounce counts."""
+        """Bottom reflections of every ray.
+
+        Refused when a ray carries no bounce counts.
+        """
         self._require_bounces('Rays.n_bot_bounces')
         return self._ray_column('n_bot_bounces', 0, int)
 
     @property
     def kinds(self) -> np.ndarray:
-        """The multipath class of every ray, from its bounce counts:
-        ``'direct'``, ``'surface'``, ``'bottom'`` or ``'both'``, the rule
-        :attr:`Arrivals.kinds` and :meth:`filter_by_bounces` use; refused
-        when a ray carries no counts."""
+        """The multipath class of every ray: ``'direct'``, ``'surface'``, ``'bottom'`` or ``'both'``.
+
+        From its bounce counts, the rule of :attr:`Arrivals.kinds` and
+        :meth:`filter_by_bounces`; refused when a ray carries none.
+        """
         self._require_bounces('Rays.kinds')
         top, bot = self.n_top_bounces, self.n_bot_bounces
         return read_only(np.array(
@@ -2336,8 +2213,8 @@ class Rays(Result):
 
     @property
     def lengths(self) -> np.ndarray:
-        """Path length (m) of every ray: the summed lengths of its polyline
-        segments."""
+        """Path length (m) of every ray, the summed lengths of its polyline segments.
+        """
         return read_only(np.array([
             float(np.sum(np.hypot(np.diff(np.asarray(ray['r'], dtype=float)),
                                   np.diff(np.asarray(ray['z'], dtype=float)))))
@@ -2345,8 +2222,8 @@ class Rays(Result):
 
     @property
     def miss_distances(self) -> np.ndarray:
-        """Each ray's miss distance (m) to the target a miss filter or
-        sort measured it against; NaN for a ray none has measured."""
+        """Miss distance (m) of every ray to the target a miss filter or sort measured it against; NaN where none did.
+        """
         return self._ray_column('miss_distance')
 
     def _table(self):
@@ -2422,12 +2299,17 @@ class Rays(Result):
     # ------------------------------------------------------------------
 
     def filter(self, predicate) -> 'Rays':
-        """Return a new ``Rays`` keeping rays for which ``predicate(ray)`` is true.
+        """Keep the rays for which ``predicate(ray)`` is true.
 
         Parameters
         ----------
         predicate : callable
-            ``predicate(ray) -> bool``.
+            ``predicate(ray) -> bool``, ``ray`` one dict of ``rays``.
+
+        Returns
+        -------
+        Rays
+            The rays kept, in order.
         """
         kept = [r for r in self.rays if predicate(r)]
         return self._spawn(kept)
@@ -2438,28 +2320,31 @@ class Rays(Result):
         top: Optional[Union[int, Tuple[Optional[int], Optional[int]]]] = None,
         bot: Optional[Union[int, Tuple[Optional[int], Optional[int]]]] = None,
     ) -> 'Rays':
-        """Subset by multipath component.
+        """Keep the rays of one multipath class or bounce count.
 
-        ``kind`` ∈ ``{'direct', 'surface', 'bottom', 'both'}`` keeps a
-        qualitative bounce class.
-
-        ``top`` / ``bot`` further constrain the exact bounce count on
-        each boundary:
-
-        * ``None``       — any count
-        * ``int``        — exact match (e.g. ``top=2``)
-        * ``(lo, hi)``   — closed range; ``None`` on either end is
-                           unbounded. ``bot=(1, None)`` keeps rays with
-                           at least one bottom bounce; ``top=(0, 1)``
-                           keeps 0–1 surface bounces.
+        ``bot=(1, None)`` keeps the rays with at least one bottom bounce,
+        ``top=(0, 1)`` those with at most one surface bounce.
 
         Parameters
         ----------
         kind : {'direct', 'surface', 'bottom', 'both'}, optional
-            Bounce class to keep; ``None`` keeps every class.
-        top, bot : int or (int, int), optional
-            Surface / bottom bounce count: exact, or a closed ``(lo, hi)`` range
-            with ``None`` for an open end; ``None`` is any count.
+            The bounce class to keep. Default is None: every class.
+        top : int or (int, int), optional
+            Surface bounce count: exact, or a closed ``(lo, hi)`` range, ``None``
+            an open end. Default is None: any count.
+        bot : int or (int, int), optional
+            Bottom bounce count, as ``top``. Default is None: any count.
+
+        Returns
+        -------
+        Rays
+            The rays kept, in order.
+
+        Raises
+        ------
+        ConfigurationError
+            An unknown ``kind``, a count neither an integer nor a pair, and rays
+            that carry no bounce counts.
         """
         self._require_bounces('Rays.filter_by_bounces')
         pred = _bounce_predicate(kind, top, bot)
@@ -2475,14 +2360,28 @@ class Rays(Result):
             _refuse_no_bounces(who, missing, len(self.rays), 'rays')
 
     def window(self, *, launch_angle_deg) -> 'Rays':
-        """Keep the rays whose launch angle ``launch_angle_deg`` (degrees) falls inside
-        the inclusive ``(lo, hi)`` pair, either end ``None`` to leave it
-        open — the window rule of :meth:`Field.window`.
+        """Keep the rays whose launch angle falls in an inclusive window.
 
         Parameters
         ----------
         launch_angle_deg : (float, float)
-            Inclusive launch-angle window (deg); ``None`` leaves that end open.
+            ``(lo, hi)`` in degrees, inclusive; ``None`` leaves that end open, as
+            on :meth:`~uacpy.Field.window`.
+
+        Returns
+        -------
+        Rays
+            The rays kept, in order; a ray without a launch angle is dropped.
+
+        Raises
+        ------
+        ConfigurationError
+            ``launch_angle_deg`` not a pair, or inverted.
+
+        Warns
+        -----
+        FallbackWarning
+            No ray carries a launch angle, so none is kept.
         """
         low, high = _window_pair('Rays.window', 'launch_angle_deg',
                                  launch_angle_deg)
@@ -2501,23 +2400,27 @@ class Rays(Result):
         return self.filter(pred)
 
     def first_n(self, n: int) -> 'Rays':
-        """Keep only the first ``n`` rays, in the order currently held.
+        """Keep the first ``n`` rays, in the order held.
 
-        Meaningful after a sort: ``sorted_by_miss(...).first_n(n)`` is
-        the ``n`` closest rays, which is what :meth:`top_n_by_miss` wraps.
-
-        On an untouched fan the order is launch angle, so this keeps one EDGE
-        of the fan rather than a spread across it — measured, 41 rays of a
-        5001-ray ±76.6° fan span 1.2°, which plots as a narrow beam aimed one
-        way rather than as the fan. For a slice of the fan use
-        :meth:`window`; for the ``n`` nearest a receiver,
-        :meth:`top_n_by_miss`.
+        After :meth:`sorted_by_miss`, the ``n`` closest (:meth:`top_n_by_miss`); on
+        an untouched fan, ordered by launch angle, one edge of it: slice a fan with
+        :meth:`window`.
 
         Parameters
         ----------
         n : int
-            Rays to keep, as :meth:`Modes.first_n` and :meth:`top_n_by_miss`
-            take it.
+            How many rays to keep, at least 1, as ``Modes.first_n`` and
+            :meth:`top_n_by_miss` take it.
+
+        Returns
+        -------
+        Rays
+            The rays kept.
+
+        Raises
+        ------
+        ConfigurationError
+            ``n`` not an integer or below 1.
         """
         return self._spawn(self.rays[:_count(n, 'Rays.first_n')])
 
@@ -2556,48 +2459,30 @@ class Rays(Result):
         target_depth: Optional[float] = None,
         target_range: Optional[float] = None,
     ) -> 'Rays':
-        """One ray per physical path: the closest-approaching of each.
+        """Keep one eigenray per physical path, the one passing closest to the target.
 
-        With the default beam (geometric, hat-shaped), Bellhop writes both
-        bracketing rays of the ray tube that encloses the receiver: "When we
-        use the default beam type, the rays that are written will be only
-        the bracketing rays for the receiver location" (Bellhop User Guide,
-        §3 "Eigenray plots"; other beam types write "lots of additional
-        rays") — so a dense fan reports one path once per bracketing ray. On
-        a 1 km near-bottom link at 40 kHz a 2.56M-beam fan returns 40 rays
-        for 20 paths, never more than 2 per path. For the ARRIVALS list the
-        same beam gives "arrivals [that] come in pairs", and "there is also
-        logic inside BELLHOP to try and combine such pairs into a single
-        arrival" (ibid., §9.3 "Generating a receiver timeseries"); the ray
-        output keeps both, because a picture wants the tube while a count
-        wants the path.
-
-        A path is keyed by its bounce counts and the direction it left the
-        source: over a flat seabed those identify it, and the four members of
-        one surface order — ``(n, n-1, down)``, ``(n, n, down)``,
-        ``(n, n, up)``, ``(n, n+1, up)`` — differ only by whether a 1 m detour
-        to the bed happens at each end. The survivor of each group is the ray
-        passing closest to the target, so the kept geometry is the best the
-        fan resolved.
-
-        ``target_range`` / ``target_depth`` default to the single-point
-        receiver this ``Rays`` was built for, as in :meth:`sorted_by_miss`.
+        A path is keyed by its bounce counts and whether it left the source
+        downward; Bellhop's default beam writes both bracketing rays of a path.
 
         Parameters
         ----------
-        target_depth, target_range : float, optional
-            The target point (m); ``None`` is the receiver this result was built
-            for.
+        target_depth : float, optional
+            Target depth (m), keyword-only as on every miss helper. Default is
+            None: the single receiver depth this result was built for.
+        target_range : float, optional
+            Target range (m). Default is None: the single receiver range.
+
+        Returns
+        -------
+        Rays
+            Closest first, each ray with its ``miss_distance``.
 
         Raises
         ------
         ConfigurationError
-            For a ray fan (``is_eigen`` false). A fan's rays are samples of a
-            continuum rather than paths that reach a receiver, so grouping
-            them by bounce count would collapse the picture to a handful of
-            rays; use :meth:`window` to subset one instead. Rays that carry
-            no bounce counts (built by hand without them), which a path is
-            told apart by.
+            A ray fan (``is_eigen`` false), whose rays sample a continuum: subset it
+            with :meth:`window`; rays that carry no bounce counts; no target given
+            where the receiver geometry is not one point.
         """
         if not self.is_eigen:
             raise ConfigurationError(
@@ -2651,20 +2536,27 @@ class Rays(Result):
         target_depth: Optional[float] = None,
         target_range: Optional[float] = None,
     ) -> 'Rays':
-        """Keep rays whose closest approach to the target is ``≤ max_miss``.
-
-        Each kept ray gets a ``miss_distance`` entry attached. Target
-        defaults to the single-point receiver this ``Rays`` was built for.
-        The target is keyword-only on every miss-distance helper, so a
-        range and a depth cannot be swapped by position.
+        """Keep the rays whose closest approach to the target is at most ``max_miss``.
 
         Parameters
         ----------
         max_miss : float
             Largest miss distance (m) kept.
-        target_depth, target_range : float, optional
-            The target point (m); ``None`` is the receiver this result was built
-            for.
+        target_depth : float, optional
+            Target depth (m), keyword-only as on every miss helper. Default is
+            None: the single receiver depth this result was built for.
+        target_range : float, optional
+            Target range (m). Default is None: the single receiver range.
+
+        Returns
+        -------
+        Rays
+            The rays kept, each with its ``miss_distance``.
+
+        Raises
+        ------
+        ConfigurationError
+            No target given where the receiver geometry is not one point.
         """
         tr, td = self._resolve_target(target_range, target_depth)
         kept = []
@@ -2682,18 +2574,28 @@ class Rays(Result):
         target_depth: Optional[float] = None,
         target_range: Optional[float] = None,
     ) -> 'Rays':
-        """Return rays sorted by ascending miss-distance to the target.
+        """Sort the rays by ascending miss distance to the target.
 
-        Each ray gets ``miss_distance`` attached. Target defaults to
-        the single-point receiver this ``Rays`` was built for. Compose
-        with ``first_n`` to cap, or ``truncate_at_receiver`` to
-        clip polylines.
+        Compose with :meth:`first_n` to cap, or :meth:`truncate_at_receiver` to
+        clip the polylines.
 
         Parameters
         ----------
-        target_depth, target_range : float, optional
-            The target point (m); ``None`` is the receiver this result was built
-            for.
+        target_depth : float, optional
+            Target depth (m), keyword-only as on every miss helper. Default is
+            None: the single receiver depth this result was built for.
+        target_range : float, optional
+            Target range (m). Default is None: the single receiver range.
+
+        Returns
+        -------
+        Rays
+            Every ray, each with its ``miss_distance``.
+
+        Raises
+        ------
+        ConfigurationError
+            No target given where the receiver geometry is not one point.
         """
         tr, td = self._resolve_target(target_range, target_depth)
         scored = []
@@ -2712,19 +2614,30 @@ class Rays(Result):
         target_depth: Optional[float] = None,
         target_range: Optional[float] = None,
     ) -> 'Rays':
-        """Return the ``n`` rays with smallest miss-distance to the target.
+        """Keep the ``n`` rays passing closest to the target.
 
-        Equivalent to ``self.sorted_by_miss(...).first_n(n)``.
-        Target defaults to the single-point receiver this ``Rays`` was
-        built for.
+        ``sorted_by_miss(...).first_n(n)``.
 
         Parameters
         ----------
         n : int
-            Rays to keep.
-        target_depth, target_range : float, optional
-            The target point (m); ``None`` is the receiver this result was built
-            for.
+            How many rays to keep, at least 1.
+        target_depth : float, optional
+            Target depth (m), keyword-only as on every miss helper. Default is
+            None: the single receiver depth this result was built for.
+        target_range : float, optional
+            Target range (m). Default is None: the single receiver range.
+
+        Returns
+        -------
+        Rays
+            Closest first, each ray with its ``miss_distance``.
+
+        Raises
+        ------
+        ConfigurationError
+            ``n`` not an integer or below 1, and no target given where the
+            receiver geometry is not one point.
         """
         n = _count(n, 'Rays.top_n_by_miss')
         return self.sorted_by_miss(
@@ -2737,17 +2650,27 @@ class Rays(Result):
         target_depth: Optional[float] = None,
         target_range: Optional[float] = None,
     ) -> 'Rays':
-        """Clip each ray polyline at its closest-approach index.
+        """Clip each ray's polyline at its closest approach to the target.
 
-        Target defaults to the single-point receiver this ``Rays`` was
-        built for. Useful before plotting eigenrays so each path stops
-        at the receiver instead of running off to its full extent.
+        So that drawn eigenrays stop at the receiver instead of running on.
 
         Parameters
         ----------
-        target_depth, target_range : float, optional
-            The target point (m); ``None`` is the receiver this result was built
-            for.
+        target_depth : float, optional
+            Target depth (m), keyword-only as on every miss helper. Default is
+            None: the single receiver depth this result was built for.
+        target_range : float, optional
+            Target range (m). Default is None: the single receiver range.
+
+        Returns
+        -------
+        Rays
+            Every ray, clipped, each with its ``miss_distance``.
+
+        Raises
+        ------
+        ConfigurationError
+            No target given where the receiver geometry is not one point.
         """
         tr, td = self._resolve_target(target_range, target_depth)
         clipped = []

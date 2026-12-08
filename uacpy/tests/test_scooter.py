@@ -538,7 +538,7 @@ def test_a_derived_band_deck_is_written_at_its_lowest_bin(tmp_path,
 
 class TestScooterDeckResolution:
     """Deck-level checks of the documented ``None`` resolutions
-    (``docs/models/scooter.md`` constructor table): the spectral
+    (the ``Scooter`` docstring, ``rmax_factor`` and ``c_low``): the spectral
     ``RMax = receiver.ranges.max() × rmax_factor`` with the multiplier
     defaulting to 2.0 in every run mode, and ``c_low`` = 0.9 × the slowest
     speed of every medium (the 1500 m/s water over this fluid seabed) when
@@ -628,7 +628,7 @@ class TestScooterDeckResolution:
                     if 'interface' in n.message]
 
     def test_documented_factor_is_the_code_factor(self):
-        # scooter.md and DOCUMENTATION.md state 0.90 as a literal; this
+        # the Scooter docstring states 0.90; this
         # pins the constant so doc-vs-code drift fails a test.
         # scooter.f90:258 is the factor.
         from uacpy.core.engine_defaults import C_LOW_FACTOR
@@ -637,7 +637,7 @@ class TestScooterDeckResolution:
 
 class TestScooterSpectrumOption:
     """``wavenumber_spectrum`` names the wavenumber branch the k→r transform integrates
-    (``docs/models/scooter.md`` constructor table), in the words
+    (the ``Scooter`` docstring), in the words
     ``hankel_transform`` takes as ``spectrum``."""
 
     @pytest.mark.parametrize('name', ['positive', 'negative', 'both'])
@@ -658,7 +658,8 @@ class TestScooterSpectrumOption:
 class TestNMeshSilentFloor:
     """``scooter.f90:110`` floors ``n_mesh`` at 100 points per medium without
     any echo of the override, so sub-100 values change nothing
-    (``docs/models/scooter.md`` §7): 40 and 100 give bit-identical TL and only
+    (reference/models/scooter.md §Gotchas "below 100 does nothing"):
+    40 and 100 give bit-identical TL and only
     a value above the floor moves the answer."""
 
     @staticmethod

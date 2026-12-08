@@ -10,28 +10,40 @@ __all__ = ['polyline_miss_distance']
 
 def polyline_miss_distance(ranges, depths, target_range: float,
                            target_depth: float) -> Tuple[float, int]:
-    """Closest approach (m) of the polyline ``(ranges, depths)`` to the point
-    ``(target_range, target_depth)``, and the vertex index there.
+    """Return the closest approach (m) of a polyline to a point, and the vertex index there.
 
-    Measured to the polyline's SEGMENTS, not to its vertices. The difference
-    is the difference between geometry and sampling: a ray that passes
-    exactly through the receiver still has its nearest stored point half a
-    step away, so a vertex-only distance reports the ray step rather than
-    the miss. Measured on a flat 1500 m case at 40 kHz with a 0.5 m step, the
-    single-surface-bounce eigenray came back 0.188 m from a receiver it
-    passes through.
-
-    The index returned is a VERTEX index — the one nearest the closest
-    approach — so a caller can clip the polyline there. An empty polyline is
-    ``inf`` away (index 0); a single point is measured to directly. Ranges
-    and depths are in metres.
+    Measured to the segments, not the vertices, so a ray through the point
+    misses it by 0, not by half its step.
 
     Parameters
     ----------
-    ranges, depths : array_like
-        The polyline's vertices (m).
-    target_range, target_depth : float
-        The point (m).
+    ranges : array_like
+        Ranges of the polyline's vertices, m.
+    depths : array_like
+        Depths of the polyline's vertices, m.
+    target_range : float
+        Range of the point, m.
+    target_depth : float
+        Depth of the point, m.
+
+    Returns
+    -------
+    distance : float
+        The closest approach, m; ``inf`` for an empty polyline, the distance
+        to it for a single point.
+    index : int
+        The vertex nearest the closest approach, where a caller can clip the
+        polyline; 0 for an empty one.
+
+    See Also
+    --------
+    uacpy.Rays : The ray paths it measures.
+
+    Examples
+    --------
+    >>> from uacpy.acoustics import polyline_miss_distance
+    >>> polyline_miss_distance([0.0, 100.0, 200.0], [0.0, 10.0, 0.0], 50.0, 5.0)
+    (0.0, 0)
     """
     r = np.asarray(ranges, dtype=float)
     z = np.asarray(depths, dtype=float)

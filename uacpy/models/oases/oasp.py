@@ -712,47 +712,133 @@ def _write_oasp_deck(deck: Path, inputs, name: str) -> None:
 
 
 class OASP(OASES):
-    """
-    OASP - OASES Pulse / Broadband Transfer-Function Model
+    """Complex pressure, transfer functions and pulses: the OASES program OASP.
 
-    Computes broadband acoustic transfer functions via wavenumber integration
-    followed by FFT to produce time-series / pulse responses. OASP is the
-    "Pulse" variant of SAFARI, using the same wavenumber-integration kernel
-    as OAST but evaluated across a frequency sweep.
+    ``run`` returns a :class:`~uacpy.Field` of complex pressure in Pa at the
+    source frequency (``COHERENT_TL``), on OASP's own frequency ladder
+    (``BROADBAND``), or synthesised from it in time (``TIME_SERIES``).
 
-    Notes
+    Parameters
+    ----------
+    executable : str or Path, optional
+        The ``oasp`` binary, made absolute at construction. Default is None: the
+        installed one.
+    n_time_samples : int, optional
+        FFT length ``NX``, a power of two up to 131072; it fixes the
+        ``TIME_SERIES`` record. Default is None: 4096 for one carrier's band,
+        else the least power of two reaching the requested spacing.
+    freq_min : float, optional
+        Lower sweep edge, Hz, at least 0, below ``freq_max``; refused beside a
+        Source listing a band. Default is None: 0, or the band the run derives.
+    freq_max : float, optional
+        Upper sweep edge, Hz, not below the requested band; refused beside a
+        Source listing a band. Default is None: 2.5 x the centre frequency.
+    fc : float, optional
+        Carrier frequency, Hz, written as ``FRC`` and setting the derived
+        ``freq_max``. Default is None: the centre of the run's band.
+    integrand_plot_step : int, optional
+        ``INTF``, how often OASES plots the wavenumber integrand, at least 0;
+        the frequency axis is never decimated. Default is None: 0, no plot.
+    options : str, optional
+        Raw option line; ``'J'`` keeps the frequency axis real, and a line
+        Source adds ``'P'``. Default is None: ``'K J'``.
+    integration_offset : float, optional
+        Contour offset, dB per wavelength; below 1e-10 OASES applies its own,
+        ``60 c (1/c_min - 1/c_max) / N_k`` (40 for Bessel integration). Default
+        is 0.0.
+    n_wavenumbers : int, optional
+        Wavenumber samples, at most 65536. Default is None: OASES's automatic
+        sampling (``NW = -1``).
+    integration_window : (int, int), optional
+        ``(IC1, IC2)``, the samples integrated, Hann-windowed outside, ``1 <=
+        IC1 <= IC2 <= n_wavenumbers``; no effect under automatic sampling.
+        Default is None: the whole window.
+    c_low : float, optional
+        ``CMIN``, the lowest phase speed integrated, m/s. Default is None: 0.90
+        x the slowest wave of the problem, shear and Scholte waves included.
+    c_high : float, optional
+        ``CMAX``, the highest phase speed integrated, m/s, above ``c_low``.
+        Default is None: 1e8.
+    dip_angle_deg : float, optional
+        Dip angle, degrees, of the dip-slip source option ``'4'``; refused
+        without it. Default is None: 0 under ``'4'``.
+    use_tmpfs : bool, optional
+        Work in a RAM-backed directory; refused beside ``work_dir``. Default is
+        False.
+    verbose : bool or str, optional
+        Log level: ``True`` or ``'info'``, or ``'debug'``. Default is False:
+        warnings and errors only.
+    work_dir : str or Path, optional
+        Directory for the run's files. Default is None: a temporary one per
+        run.
+    cleanup : bool, optional
+        Delete the run's files when it returns. Default is None: only a
+        directory uacpy created.
+    timeout : float or None, optional
+        Wall-clock limit per launch, s; None for none. Default is 600.0.
+    collapse : dict, optional
+        Collapse method per feature the program does not read (range
+        dependence, altimetry), over the package defaults. Default is None.
+
+    Raises
+    ------
+    ConfigurationError
+        A knob out of range: ``value.not_a_number``, ``knob.not_finite``,
+        ``knob.not_positive``, ``knob.negative``, ``knob.not_a_whole_count``,
+        ``knob.not_boolean``, ``c_low.not_below_c_high``,
+        ``freq_min.not_below_freq_max``, ``time_samples.not_power_of_two``,
+        ``time_samples.above_bound``, ``wavenumbers.above_bound`` (also after a
+        run whose automatic sampling passed it),
+        ``integration_window.out_of_bounds``; at run,
+        ``band_knob.beside_source_band``, ``receiver.ranges_not_uniform``,
+        ``receiver.too_many_ranges``, ``receiver.too_many_outputs``,
+        ``range_step.not_positive``, ``range_step.does_not_tile``,
+        ``dip_angle.without_dip_source``, and the shared deck refusals of
+        :class:`OASES`. Without a code, at run: a raw ``options`` asking for a
+        field other than the pressure, with ``'O'`` or ``'t'``, or without
+        ``'J'`` under automatic sampling; a raw ``'P'`` beside a point Source;
+        a ``freq_max`` below the requested band; ``n_time_samples`` beside
+        ``output_duration``.
+    ExecutableNotFoundError
+        ``executable.not_found``: the binary missing or not executable.
+    ModelExecutionError
+        The binary fails, writes no output or exceeds ``timeout``.
+
+    Warns
     -----
-    ``RunMode.COHERENT_TL`` returns the complex pressure at the source
-    frequency: the sweep is narrowed to the one bin OASP's ladder puts on it
-    (``FR1 = f``, ``unoasp22.f:237-248``), so the run integrates one or two
-    bins rather than the whole default sweep. ``RunMode.BROADBAND`` returns
-    the transfer function on OASP's own frequency ladder — for a single
-    source frequency ``fc``, the bins of
-    ``0 .. 2.5·fc``, a wider band than the ``fc·(1 ± 0.25)`` the other
-    broadband engines expand one carrier to — and ``RunMode.TIME_SERIES``
-    its synthesis (``synthesize_time_series``). The bins are
-    ``run_settings(...).frequencies``. For a single-cell trace use
-    ``tf.to_time_trace(depth=…, range=…, sample_rate=…)``. A line Source runs in OASP's plane
-    geometry (option ``'P'``). For range-dependent problems, RAM is
-    recommended.
+    FallbackWarning
+        A feature collapsed; the source frequency off OASP's ladder, the
+        nearest bin returned; the ladder or record replacing the one asked;
+        ``fc``, ``freq_min`` or ``freq_max`` not used; an
+        ``integration_window`` or ``integration_offset`` that has no effect.
+    ValidityWarning
+        ``c_low``, or the automatic sampling's taper edge, above the slowest
+        speed at a source and at a receiver, above a frequency it states.
+    NumericsWarning
+        ``n_time_samples`` bins coarser than the requested spacing; a window
+        edge above a Scholte wave near the geometry; the water absorption held
+        linear in frequency across the band.
 
-    The returned field is OASES' output parameter ``'K'``, the bulk
-    pressure: the acoustic pressure in a fluid (``oasaun31.f:1448-1449``,
-    ``:1471-1472``) and, for a receiver inside an elastic layer, the bulk
-    pressure of the compressional potential alone (``oasaun31.f:1509-1513``,
-    oasp.tex:178-183). A raw ``options`` line with the normal stress ``'N'``
-    instead returns ``-σzz`` (oasp.tex:185), the pressure in a fluid but,
-    inside an elastic layer, a stress built from both the compressional and
-    the shear potentials (``oasaun31.f:1489-1491``).
-
-    **Collapse defaults.** The package's (:data:`DEFAULT_COLLAPSE`: the
-    SSP by its track mean); the layer stack is kept.
+    See Also
+    --------
+    OAST : Real transmission loss in dB.
+    OASSP : The field a rough interface scatters, from an OASP mean field.
+    OASES : The knobs and refusals every program shares.
 
     Examples
     --------
-    >>> from uacpy.models import OASP
-    >>> oasp = OASP(n_time_samples=256, freq_max=120)
-    >>> result = oasp.run(env, source, receiver)
+    >>> import numpy as np
+    >>> import uacpy
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1600.0, density=1.5,
+    ...                                     attenuation=0.5))
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> receiver = uacpy.Receiver(depths=np.linspace(5, 95, 10),
+    ...                           ranges=np.linspace(1000, 5000, 5))
+    >>> oasp = uacpy.OASP()
+    >>> oasp.run_settings(env, source, receiver).engine.options
+    'K J'
     """
 
     # Declarative metadata (see PropagationModel / ModelSpec). OASP:
@@ -838,134 +924,7 @@ class OASP(OASES):
         timeout: Optional[float] = DEFAULT_RUN_TIMEOUT,
         collapse: Optional[Dict[str, str]] = None,
     ):
-        """
-        Parameters
-        ----------
-        executable : Path, optional
-            Path to OASP binary. Auto-detected if ``None``.
-        n_time_samples : int, optional
-            FFT length NX (samples per receiver trace, a power of two).
-            ``None`` (default) takes 4096 for the default
-            sweep of a one-carrier BROADBAND run (uacpy guidance: OASES
-            requires only ``NT = 2^M``, oasp.tex:129; its worked decks use
-            2048, oasp.tex:583, and 1024, oasp.tex:773), and for a requested
-            band —
-            a TIME_SERIES pulse, a multi-element
-            ``source.frequencies``, the source frequency of a COHERENT_TL
-            run — the smallest power of two whose bins are as fine as the
-            requested spacing, so the TIME_SERIES record is the
-            ``output_duration`` asked for, rounded up to that power of two.
-            A value given is written as given in every case, and must be a
-            power of two (oasp.tex:129 ``NT = 2^M``); a notice says when
-            its bins are coarser than a requested spacing. It fixes the
-            TIME_SERIES record, so the run does not size the record to the
-            arrivals, and a TIME_SERIES call that also passes
-            ``output_duration=`` is refused naming both
-            (:meth:`_record_knob`).
-        freq_min : float, optional
-            Lower edge of the OASP broadband sweep (Hz), at least 0 and
-            below ``freq_max`` when that is pinned. ``None`` (default) is
-            0, the manual's worked deck (oasp.tex:583). A pinned edge beside
-            a band the call names (a
-            multi-frequency Source) is refused whatever its value
-            (``code='band_knob.beside_source_band'``): the band is given
-            once, on the Source. Beside a band
-            the run derives (a TIME_SERIES pulse, COHERENT_TL's source
-            frequency) the run says it is not used. ``freq_max`` follows the
-            same rule.
-        freq_max : float, optional
-            Upper edge of the OASP broadband sweep (Hz). ``None``
-            (default) derives ``2.5 ×`` the centre frequency at
-            ``run()`` time; a pinned value below the centre frequency
-            or the top of the requested band raises at ``run()``.
-        fc : float, optional
-            Carrier frequency for the pulse (Hz). ``None`` defaults to
-            the centre (midpoint) of the run's frequency band at
-            ``run()`` time — a single ``source.frequencies`` entry is
-            its own centre: the manual's FRC, "Center frequency of
-            source" (oasp.tex:84). OASP itself only records it
-            (oasp.tex:278-280); uacpy derives the default ``freq_max``
-            from it.
-        integrand_plot_step : int, optional
-            OASP's ``INTF`` (Block VII, ``unoasp22.f:160``). It gates how
-            often the wavenumber *integrand* is plotted
-            (``unoasp22.f:591``: ``IF (MOD(JJ-LXP1,INTF).EQ.0) KPLOT=1``,
-            consumed at ``unoasp22.f:678``) and does **not** decimate the
-            ``.trf`` frequency axis, which always carries every bin
-            ``LXP1..MX``. A whole number >= 0 (``IF >= 0``, oasp.tex:125).
-            ``None`` → 0, the manual's worked deck (oasp.tex:582;
-            :data:`~uacpy.core.engine_defaults.OASP_INTEGRAND_PLOT_STEP`),
-            which plots no integrand and writes none of the plot files a
-            value > 0 turns on (``unoasp22.f:173``).
-        options : str, optional
-            Raw OASES option string. ``None`` takes ``'K J'`` (the bulk
-            pressure, :data:`~uacpy.core.engine_defaults.
-            OASES_PRESSURE_LETTER`); the ``'J'``
-            forces a real frequency axis (OMEGIM=0) so the broadband
-            ``.trf`` synthesis stays valid. A line Source adds ``'P'``;
-            ``'P'`` given here with a point Source is refused.
-        integration_offset : float, optional
-            Wavenumber-contour offset (dB/wavelength). Default 0, which under
-            the 'J' option of the default option line is not "no offset": OASES
-            takes any value below 1e-10 as a request for its own default,
-            60*c*(1/c_min - 1/c_max)/N_k dB/wavelength (unoasp22.f:354-361; 40
-            in place of 60 for Bessel integration). A value above 1e-10 is used
-            as given.
-        n_wavenumbers : int, optional
-            Wavenumber sample count. ``None`` lets OASP auto-pick (NW = -1,
-            the automatic sampling oasp.tex:671-674 offers "without the
-            usual convergence testing"). A pinned count is written as given,
-            with an info-level note (``verbose='info'``) that the manual
-            leaves it to the convergence test.
-        integration_window : (int, int), optional
-            ``(IC1, IC2)``, the first and last wavenumber samples
-            integrated: the transform is Hanning-windowed outside them
-            (oasp.tex:652-660). Two whole numbers with ``1 <= IC1 <= IC2 <=
-            n_wavenumbers`` (oasp.tex:123-124); it applies with a pinned
-            ``n_wavenumbers``, and under automatic sampling, where they
-            "have no effect" (oasp.tex:677-678), the run says so. ``None``
-            integrates the whole window.
-        c_low, c_high : float, optional
-            ``CMIN``/``CMAX`` (m/s), Block VII's phase-speed window.
-            ``None`` derives the pair as :class:`OAST` does — ``c_low``
-            0.90 × the slowest wave of the problem, shear speeds and
-            Scholte waves included; ``c_high`` 1e8. A window whose edge at
-            the band top (:func:`_oasp_scholte_notice`) lies above a
-            Scholte wave the source or a receiver is within one
-            wavelength of is noticed.
-            The window is held to c_ref, the larger of the slowest sound speed
-            at the source depths and the slowest at the receivers (each the
-            compressional speed of the medium holding the depth): a field run
-            that cuts or weakens a wavenumber propagating at a source and a
-            receiver gives a ``ValidityWarning`` naming the pair that sets it
-            (:func:`~uacpy.models._window.c_low_floor_notice`, which states the
-            rule and its physics). A pinned count stops at ``WKMAX =
-            2π·FREQM/c_low`` at the band top (``unoasp22.f:394``) and warns
-            when ``c_low`` is above c_ref. Automatic sampling runs on by
-            AUTSAM's ``taperk`` under a Hann taper to zero
-            (``unoasp22.f:1125``; CALIN3, ``oaseun31.f:2157-2158``), which
-            weakens what lies in it, and is held to the taper's weight at
-            c_ref, which warns under 0.9, about 1 dB
-            (:func:`~uacpy.models._window.taper_weight`): receivers at 10 and
-            90 m under a 50 m source on the Pekeris guide, 0.9 dB at
-            ``c_low=1580``, silent, 4.5 and 22.5 dB at 1650 and 2000 m/s, told.
-            In wavenumber integration the window is fixed for the band, so the
-            warning holds above a frequency, which it states. At or below c_ref
-            the run is silent, the window approximately safe, with a margin
-            kept under it for a source and a receiver at nearly the same depth
-            (Jensen et al., *Computational Ocean Acoustics*, §4.5.2).
-        dip_angle_deg : float, optional
-            Fault dip angle (degrees) for the dip-slip moment source that
-            option ``'4'`` selects (``unoasp22.f:993-995``). INSRC reads it
-            from the source record — as the second token without ``'L'``
-            (``oaseun31.f:1114``), as the seventh with it
-            (``oaseun31.f:1089``). ``None`` writes 0 when ``'4'`` is
-            present and nothing when it is not; a value set without
-            ``'4'`` is refused.
-        use_tmpfs, verbose, work_dir, cleanup, timeout, collapse : optional
-            Standard plumbing (see :class:`PropagationModel`).
-        The receiver ranges are ``receiver.ranges``: Block VIII's
-        ``R0 RSPACE NPLOTS`` are read from them.
+        """Store and check the knobs; the class docstring documents them.
         """
         super().__init__(**_host_options(locals()))
         self.n_time_samples = n_time_samples

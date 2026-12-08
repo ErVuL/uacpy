@@ -139,78 +139,56 @@ def write_wav(
     normalize: bool = False,
     metadata: Optional[dict] = None,
 ) -> None:
-    """Write a real signal to a ``.wav`` file.
+    """Write a real signal to a ``.wav`` file, PCM or IEEE float.
 
     Parameters
     ----------
     filepath : str or Path
-        Destination. Overwritten if it exists.
+        Destination, overwritten if it exists.
     signal : ndarray
-        Real samples, ``(n,)`` mono or ``(n, n_channels)`` — one column per
-        channel, written interleaved. Must be finite.
+        Finite real samples, ``(n,)`` mono or ``(n, n_channels)``.
     sample_rate : float
-        Sample rate in Hz, rounded to the nearest integer for the header;
-        a rate that is not an integer warns with the relative error.
-    encoding : {'pcm16', 'pcm24', 'pcm32', 'float32', 'float64'}
-        Sample format. The integer encodings map ±1.0 to ±(``2**(b-1) -
-        1``), the symmetric full scale :func:`read_wav` divides by, and
-        hold one more code below, ``-2**(b-1)`` (−1.0000305 under
-        ``pcm16``), so a saturated recording read back writes back to the
-        code it came from; the float encodings write the values themselves.
-        Default ``'pcm16'``.
+        Sample rate, Hz, positive; rounded to the integer the header holds.
+    encoding : {'pcm16', 'pcm24', 'pcm32', 'float32', 'float64'}, optional
+        Sample format; ``pcm*`` maps ±1 to ±(2**(b-1) - 1), float writes the values. Default is ``'pcm16'``.
     normalize : bool, optional
-        Divide by the peak absolute value before writing, so the peak
-        lands on full scale. Default ``False``: the samples are written as
-        given, so a calibrated signal keeps its level (full scale is ±1 in
-        its units under ``pcm*``). A ``pcm*`` encoding cannot hold a sample
-        above 1 or below its most negative code, so such samples are
-        clipped with a warning naming
-        ``normalize=True``; a ``float*`` encoding holds any value. With
-        ``normalize=True`` a signal whose peak is ``p`` is scaled by
-        ``-20·log10(p)`` dB. An all-zero signal is written as silence rather
-        than divided.
+        Scale the peak to full scale; otherwise ``pcm*`` clips past ±1. Default is False.
     metadata : dict, optional
-        Any of ``title``, ``artist``, ``comment``, ``date``, ``software``,
-        ``copyright``, ``engineer``, ``source``, ``subject``, ``keywords``,
-        written as a ``LIST``/``INFO`` chunk. An unknown key raises.
+        ``LIST``/``INFO`` text under ``title``, ``artist``, ``comment``,
+        ``date``, ``software``, ``copyright``, ``engineer``, ``source``,
+        ``subject``, ``keywords``. Default is None: no chunk.
 
     Raises
     ------
     ConfigurationError
-        Unknown ``encoding`` or metadata key, empty, complex or >2-D
-        ``signal``, a 2-D ``signal`` with more channels than frames and more
-        than 64 channels (a channel-first array: pass its ``.T``), non-finite
-        samples, a non-positive ``sample_rate``, or a file past the about
-        4 GiB a WAV header's 32-bit RIFF size can count.
+        Without a code: an unknown encoding or metadata key; an empty,
+        complex, more than 2-D or non-finite signal; a channel-first array
+        (more channels than frames, over 64); a rate not positive; a file past
+        the 4 GiB a RIFF header counts.
 
-    Notes
+    Warns
     -----
-    Writing a signal to a ``pcm*`` encoding without ``normalize=True``
-    clips anything past full scale and warns with the number of samples
-    affected.
+    FallbackWarning
+        A rate that is not an integer (with the relative error); samples
+        clipped past full scale under ``pcm*``.
+
+    See Also
+    --------
+    uacpy.io.read_wav : Reads the file back.
 
     Examples
     --------
-    A 10 ms tone at 48 kHz (peak 1, full scale under ``pcm16``), written to
-    a temporary directory so running the example leaves nothing behind:
-
     >>> import os, tempfile
-    >>> t = np.arange(0, 0.01, 1 / 48000)
-    >>> tone = np.sin(2 * np.pi * 1000 * t)
-    >>> with tempfile.TemporaryDirectory() as d:
-    ...     write_wav(os.path.join(d, 'tone.wav'), tone, 48000)
-    ...     print(open(os.path.join(d, 'tone.wav'), 'rb').read(4).decode())
-    RIFF
-
-    The same signal at a calibrated level, exported without rescaling so the
-    absolute values survive:
-
+    >>> import numpy as np
+    >>> from uacpy.io import read_wav, write_wav
+    >>> tone = np.sin(2 * np.pi * 1000.0 * np.arange(480) / 48000.0)
     >>> with tempfile.TemporaryDirectory() as d:
     ...     path = os.path.join(d, 'level.wav')
     ...     write_wav(path, 12.5 * tone, 48000, encoding='float32',
-    ...               metadata={'comment': 'modelled receive level, Pa'})
-    ...     print(os.path.getsize(path) > 4 * tone.size)
-    True
+    ...               metadata={'comment': 'receive level, Pa'})
+    ...     x, fs = read_wav(path)
+    >>> x.shape, fs, round(float(x.max()), 3)
+    ((480,), 48000.0, 12.5)
     """
     if encoding not in _ENCODINGS:
         raise ConfigurationError(
@@ -554,75 +532,61 @@ def _decode(handle, layout: _WavLayout, n_samples: int) -> np.ndarray:
 
 
 def read_wav(filepath: Union[str, Path], *, start=0, frames=None):
-    """Read a PCM or IEEE-float ``.wav``, such as :func:`write_wav` writes,
-    or the ``frames`` frames of it from frame ``start``.
+    """Read a PCM or IEEE-float ``.wav``, or ``frames`` frames of it from ``start``.
 
-    A ``WAVE_FORMAT_EXTENSIBLE`` header (format tag ``0xFFFE``, what most
-    24-bit and multichannel recorders write) is read through the format tag
-    its SubFormat GUID carries.
-
-    Only the headers and the frames asked for are read: the chunk walk seeks
-    past every payload it does not need, and the samples are decoded block by
-    block into the output, so the memory a read takes is its float64 output
-    (8 bytes per sample) plus under 0.5 MiB (:data:`_BLOCK_SAMPLES` samples
-    of at most 7 bytes each), whatever the file's length and encoding. An excerpt of an hour-long recording is
-    ``read_wav(path, start=int(600 * fs), frames=int(10 * fs))``.
+    ``WAVE_FORMAT_EXTENSIBLE`` headers are read. Only the headers and the frames
+    asked for are read, so an excerpt of a long recording costs its own size.
 
     Parameters
     ----------
     filepath : str or Path
         The file to read.
     start : int, optional
-        The first frame read (0-based; one frame holds one sample of every
-        channel). Default 0. A float with an integral value is accepted.
+        First frame read, 0-based; a float with an integral value is accepted. Default is 0.
     frames : int, optional
-        How many frames to read from ``start``. ``None`` (default) reads to
-        the end of the file.
+        Frames to read from ``start``. Default is None: to the end of the file.
 
     Returns
     -------
     signal : ndarray
-        ``(n,)`` for mono, ``(n, n_channels)`` de-interleaved otherwise. An
-        integer encoding comes back divided by its full scale
-        ``2**(b-1) - 1``, so it lands in ±1 whatever its bit depth (the most
-        negative code just below, −1.0000305 for 16 bits, which
-        :func:`write_wav` writes back unclipped) and a round trip through
-        ``pcm16`` and ``pcm24`` gives the same numbers to within their
-        quantisation. A float encoding comes back as written — that is the
-        point of it, so nothing rescales a calibrated signal on the way in. The time axis is the
-        first, as in scipy and soundfile: pass ``axis=0`` to the spectral
-        functions (``uacpy.welch`` …), whose default is the last axis and
-        which refuse a multichannel ``(n, n_channels)`` array without it.
+        ``(n,)`` mono or ``(n, n_channels)``; integer encodings divided by
+        ``2**(b-1) - 1``, float encodings as written. Time is axis 0.
     sample_rate : float
-        Hz. The argument order mirrors ``write_wav(filepath, signal, sample_rate)``.
+        Hz.
 
     Raises
     ------
+    MissingFileError
+        ``filepath`` names no file (a ``ConfigurationError``).
     ConfigurationError
-        ``filepath`` names no file, or ``start`` / ``frames`` is not a whole
-        number of frames inside the file (``start`` in ``[0, n_frames]``,
-        ``start + frames <= n_frames``).
+        Without a code: ``start`` or ``frames`` not a whole number of frames inside the file.
     FileFormatError
-        Not a RIFF/WAVE file, no ``fmt ``/``data`` chunk, a ``fmt `` chunk
-        shorter than a format block, a ``data`` chunk that is not a whole
-        number of frames, or a format this module does not read
-        (compressed, or an encoding outside the five :func:`write_wav`
-        writes: 16-, 24- and 32-bit PCM, 32- and 64-bit float).
+        Not RIFF/WAVE, no ``fmt `` or ``data`` chunk, a short ``fmt `` chunk, a
+        ``data`` chunk not whole frames, an encoding outside the five
+        :func:`~uacpy.io.write_wav` writes, a file that ends while read.
 
     Warns
     -----
     IOWarning
-        The ``data`` chunk holds fewer bytes than its header declares (an
-        interrupted copy or recording). The file's frames are then the
-        whole frames present, and the warning names declared and available
-        bytes. Likewise a header never finalised: a ``data`` chunk declaring
-        0 bytes with samples after it past the declared RIFF size is read to
-        the end of the file.
+        A ``data`` chunk shorter than declared (the whole frames present are
+        read), or a header never finalised (read to the end of the file).
 
     See Also
     --------
-    read_wav_info : The encoding, channel count, rate and length, from the
-        headers alone.
+    uacpy.io.read_wav_info : The encoding and length, from the headers.
+
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> import numpy as np
+    >>> from uacpy.io import read_wav, write_wav
+    >>> stereo = np.zeros((1000, 2))
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'stereo.wav')
+    ...     write_wav(path, stereo, 8000)
+    ...     x, fs = read_wav(path, start=100, frames=50)
+    >>> x.shape, fs
+    ((50, 2), 8000.0)
     """
     filepath = _wav_path(filepath, 'read_wav')
     layout = _wav_layout(filepath, 'read_wav')
@@ -642,22 +606,31 @@ def read_wav(filepath: Union[str, Path], *, start=0, frames=None):
 
 @dataclass(frozen=True, eq=False)
 class WavInfo(ExportRecord):
-    """A ``.wav``'s encoding and length, as :func:`read_wav_info` reads them
-    from its headers.
+    """A ``.wav``'s encoding and length, as :func:`~uacpy.io.read_wav_info` reads them.
 
-    Attributes
+    Parameters
     ----------
     encoding : {'pcm16', 'pcm24', 'pcm32', 'float32', 'float64'}
-        The sample format, in :func:`write_wav`'s own keys.
+        The sample format, in :func:`~uacpy.io.write_wav`'s keys.
     bits : int
         Bits per sample.
     n_channels : int
         Channels per frame.
     sample_rate : float
-        Frames per second (Hz).
+        Frames per second, Hz.
     n_frames : int
-        The whole frames the file holds: what :func:`read_wav` returns, and
-        the bound of its ``start`` / ``frames``.
+        The whole frames the file holds, the bound of ``read_wav``'s ``start`` and ``frames``.
+
+    See Also
+    --------
+    uacpy.io.read_wav_info : Reads the headers into this record.
+
+    Examples
+    --------
+    >>> from uacpy.io import WavInfo
+    >>> info = WavInfo('pcm16', 16, 1, 48000.0, 96000)
+    >>> info.n_frames / info.sample_rate
+    2.0
     """
 
     encoding: str
@@ -670,25 +643,7 @@ class WavInfo(ExportRecord):
 
 
 def read_wav_info(filepath: Union[str, Path]) -> WavInfo:
-    """The encoding, channel count, sample rate and length of a ``.wav``,
-    read from its headers without reading its samples.
-
-    The bit depth is what turns :func:`read_wav`'s output back into ADC
-    counts. ``read_wav`` divides an integer encoding by its symmetric full
-    scale ``2**(bits-1) - 1``; ``uacpy.acoustics.pressure_from_recording``
-    takes that output with ``x_scale='read_wav'`` and the bit depth, and
-    applies the ADC convention exactly. So a recording calibrated by its ADC
-    reference reads as::
-
-        x, fs = read_wav(path)
-        p = uacpy.acoustics.pressure_from_recording(
-            x, sensitivity_dB, gain_dB,
-            volt_params=(read_wav_info(path).bits, v_ref), x_scale='read_wav')
-
-    A float encoding (``info.encoding`` ``'float32'`` / ``'float64'``)
-    carries the values themselves and has no counts: pass its samples to
-    ``pressure_from_recording`` as volts, ``x * v_ref``, with no
-    ``volt_params``.
+    """Read the encoding, channel count, sample rate and length of a ``.wav`` from its headers.
 
     Parameters
     ----------
@@ -698,21 +653,35 @@ def read_wav_info(filepath: Union[str, Path]) -> WavInfo:
     Returns
     -------
     WavInfo
-        ``encoding``, ``bits``, ``n_channels``, ``sample_rate`` (Hz) and
-        ``n_frames``.
+        ``encoding``, ``bits``, ``n_channels``, ``sample_rate`` (Hz) and ``n_frames``.
 
     Raises
     ------
-    ConfigurationError
-        ``filepath`` names no file.
+    MissingFileError
+        ``filepath`` names no file (a ``ConfigurationError``).
     FileFormatError
-        As :func:`read_wav`.
+        As :func:`~uacpy.io.read_wav`.
 
     Warns
     -----
     IOWarning
-        As :func:`read_wav`: a ``data`` chunk cut short, or a header never
-        finalised; ``n_frames`` counts the whole frames present.
+        As :func:`~uacpy.io.read_wav`; ``n_frames`` counts the whole frames present.
+
+    See Also
+    --------
+    uacpy.acoustics.pressure_from_recording : Takes ``bits`` to calibrate a recording.
+
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> import numpy as np
+    >>> from uacpy.io import read_wav_info, write_wav
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'x.wav')
+    ...     write_wav(path, np.zeros(800), 8000, encoding='pcm24')
+    ...     info = read_wav_info(path)
+    >>> info.encoding, info.bits, info.n_frames
+    ('pcm24', 24, 800)
     """
     layout = _wav_layout(filepath, 'read_wav_info')
     return WavInfo(encoding=layout.encoding, bits=layout.bits,
@@ -721,15 +690,39 @@ def read_wav_info(filepath: Union[str, Path]) -> WavInfo:
 
 
 def read_wav_metadata(filepath: Union[str, Path]) -> dict:
-    """The ``LIST``/``INFO`` metadata of a ``.wav``, as :func:`write_wav` keys.
-
-    Returns an empty dict when the file carries no ``INFO`` block, which is the
-    common case: most recorders write none.
+    """Read the ``LIST``/``INFO`` metadata of a ``.wav``, under :func:`~uacpy.io.write_wav`'s keys.
 
     Parameters
     ----------
     filepath : str or Path
         The file to read.
+
+    Returns
+    -------
+    dict
+        The text per key; empty when the file has no ``INFO`` block, as most recordings.
+
+    Raises
+    ------
+    MissingFileError
+        ``filepath`` names no file.
+    FileFormatError
+        Not a RIFF/WAVE file.
+
+    See Also
+    --------
+    uacpy.io.write_wav : Writes the metadata.
+
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> import numpy as np
+    >>> from uacpy.io import read_wav_metadata, write_wav
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'x.wav')
+    ...     write_wav(path, np.zeros(10), 8000, metadata={'title': 'test'})
+    ...     print(read_wav_metadata(path))
+    {'title': 'test'}
     """
     by_tag = {tag: key for key, tag in _INFO_TAGS.items()}
     path = _wav_path(filepath, 'read_wav_metadata')

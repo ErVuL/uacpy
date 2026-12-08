@@ -30,38 +30,53 @@ from uacpy.core.constants import DEFAULT_WATER_DENSITY
 
 @dataclass(frozen=True, eq=False)
 class MediaTable(FrozenRecord):
-    """The densities a mode set was normalised in: the water column's and,
-    from a ``.mod``, those of every medium below it (``kraken.f90:595-596``
-    writes the density at the top of every medium the file tabulates, the
-    water column first).
+    """The densities a mode set was normalised in: the water column's and each medium's below.
 
-    Attributes
+    A ``.mod`` file records the density at the top of every medium it
+    tabulates, the water first, and the half-space under them.
+
+    Parameters
     ----------
     water_density : float
-        g/cm³ of the water column.
+        Density of the water column (g/cm³).
     tops : tuple of float, optional
-        Top depth (m) of every tabulated medium, the water column first.
+        Top depth (m) of every tabulated medium, the water first. Default is
+        None.
     densities : tuple of float, optional
-        g/cm³ of every tabulated medium, in the order of ``tops``. The
-        first entry is the file's water density; :meth:`density_at` answers
-        :attr:`water_density` there.
+        Density (g/cm³) of every medium, in the order of ``tops``. Default is
+        None.
     bottom_depth : float, optional
-        Depth (m) of the base of the last tabulated medium, where the bottom
-        half-space starts.
+        Depth (m) of the last medium's base, where the half-space starts.
+        Default is None.
     halfspace_density : float, optional
-        g/cm³ of the bottom half-space.
+        Density of the bottom half-space (g/cm³). Default is None.
     halfspace_sound_speed : float, optional
-        Compressional speed (m/s) of a fluid bottom half-space, the speed a
-        mode's phase speed must stay under to be trapped in the duct
-        rather than radiate into the seabed; ``None`` when the seabed has no
-        single such speed (an elastic, vacuum, rigid or tabulated one) or
-        the table was built without it (a ``.moa``, a hand-built mode set).
+        Speed (m/s) of a fluid bottom half-space, the bound of a trapped mode's
+        phase speed. Default is None: the seabed has no single one.
     halfspace_attenuation : float, optional
-        The seabed's own compressional attenuation (dB/wavelength) in that
-        fluid half-space, the deck's volume law taken out of what the solver
-        applied (:func:`~uacpy.io.read_modes`); ``None`` when the speed is,
-        and when no deck beside the ``.mod`` says which volume law that
-        was.
+        The seabed's own attenuation (dB/λ) in it, the deck's volume law taken
+        out. Default is None.
+
+    Raises
+    ------
+    ConfigurationError
+        ``tops`` and ``densities`` not both given, one per medium; a
+        ``halfspace_sound_speed`` not positive, a ``halfspace_attenuation``
+        negative or not finite.
+
+    See Also
+    --------
+    uacpy.Modes : The mode set that records it.
+    uacpy.acoustics.medium_density_at : The lookup on plain arrays.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> table = uacpy.MediaTable(water_density=1.0, tops=(0.0, 100.0),
+    ...                          densities=(1.0, 1.8), bottom_depth=120.0,
+    ...                          halfspace_density=2.0)
+    >>> table.density_at(50.0), table.density_at(110.0), table.density_at(150.0)
+    (1.0, 1.8, 2.0)
     """
 
     water_density: float
@@ -113,27 +128,36 @@ class MediaTable(FrozenRecord):
 
     @classmethod
     def from_dict(cls, d) -> 'MediaTable':
-        """The table :meth:`to_dict` wrote.
+        """Rebuild the table that ``to_dict`` wrote.
 
         Parameters
         ----------
         d : mapping
             The table's fields by name.
+
+        Returns
+        -------
+        MediaTable
+            The table.
         """
         return cls(**d)
 
     def density_at(self, depth: float) -> float:
-        """``ρ(z)`` (g/cm³) of the medium holding ``depth`` (m)
-        (:func:`~uacpy.acoustics.medium_density_at`): :attr:`water_density` down to the
-        seafloor, each deeper medium's own density below its top, and
-        :attr:`halfspace_density` below the last medium's base. A table with
-        no tabulated media (a ``.moa``, or one built by hand) answers the
-        water density for every depth.
+        """Return the density ``ρ(z)`` (g/cm³) of the medium holding ``depth``.
+
+        ``water_density`` to the seafloor, each deeper medium's below its top,
+        ``halfspace_density`` below the last base; a table with no media answers
+        the water's everywhere.
 
         Parameters
         ----------
         depth : float
             Depth (m) below the surface.
+
+        Returns
+        -------
+        float
+            The density (g/cm³).
         """
         if not self.tops or len(self.tops) < 2:
             return self.water_density
@@ -189,72 +213,63 @@ def _copied_tails(tails):
 
 
 class Modes(Result):
-    """Kraken normal modes — depth eigenfunctions of the Helmholtz operator.
+    """Normal modes of a waveguide: horizontal wavenumbers and depth shapes.
 
-    Attributes
+    What ``Kraken.compute_modes`` and :func:`uacpy.analytic.pekeris_modes`
+    return. Decay is ``Im k < 0`` from every producer, the ``e^{+iωt}``,
+    ``e^{-ikr}`` convention Kraken writes; the modal sums decay a mode by
+    ``|Im k|``.
+
+    Parameters
     ----------
-    k : ndarray, shape ``(n_modes,)`` complex
-        Modal horizontal wavenumbers (rad/m). A nonzero imaginary part
-        means an attenuating mode — leaky modes from ``backend='krakenc'``,
-        or the perturbation :meth:`with_attenuation` applies. Decay is
-        ``Im k < 0`` from every producer (the ``e^{+iωt}``, ``e^{-ikr}``
-        convention Kraken writes); the modal sums decay each mode by
-        ``|Im k|``.
-    phi : ndarray, shape ``(n_depths, n_modes)``
-        Mode shapes sampled at ``depths``.
-    depths : ndarray, shape ``(n_depths,)``
-        Depths (m below the surface) the mode shapes are tabulated at —
-        KRAKEN's ``zTab``, the merged, sorted, duplicate-free union of the
-        run's source and receiver depths (``Kraken/kraken.f90:573`` builds
-        it, ``:598`` writes it to the ``.mod``). The modes are known
-        nowhere else; past the span, a mode set read from a ``.mod``
-        carries the evanescent tail into each acoustic half-space in
-        :attr:`halfspace_tails`.
-    media : MediaTable or None
-        The densities the modes were normalised in, from which
-        :meth:`modal_pressure_field` takes ``ρ(z_s)`` and
-        :meth:`with_attenuation` its water density; ``None`` when no
-        density is recorded (a ``.moa``, or a mode set built by hand).
-        A ``metadata`` carrying ``water_density``, ``media_depths``,
-        ``media_densities``, ``media_bottom_depth`` or ``halfspace_density``
-        is refused.
-    group_speeds : ndarray, shape ``(n_modes,)``, or None
-        Group speed (m/s) each mode was reported at by the solver, from a
-        SINGLE run — ``None`` when the binary did not supply one.
+    k : array_like
+        Horizontal wavenumbers (rad/m), complex, shape ``(n_modes,)``; a
+        nonzero ``Im k`` attenuates (``krakenc``, :meth:`with_attenuation`).
+    phi : array_like
+        Mode shapes on ``depths``, shape ``(n_depths, n_modes)``.
+    depths : array_like
+        Depths (m) the shapes are tabulated at, KRAKEN's ``zTab``: the sorted
+        union of the run's source and receiver depths.
+    group_speeds : array_like, optional
+        Group speed (m/s) of each mode as the solver reported it, NaN where it
+        skipped one. Default is None: none reported.
+    media : MediaTable, optional
+        The densities the modes were normalised in. Default is None: none
+        recorded (a ``.moa``, a hand-built set).
+    halfspace_tails : dict, optional
+        Each mode's continuation into an acoustic half-space: ``'top'`` /
+        ``'bottom'`` dicts of ``'k2'``, ``'gamma'``, ``'phi'``, as
+        :func:`uacpy.io.read_modes` sets them. Default is None.
+    **kwargs
+        The identity keywords of :class:`~uacpy.Result` (``frequencies``,
+        ``model``, ...).
 
-        Only ``backend='krakenc'`` supplies it. KRAKENC computes it in its
-        perturbation pass (``krakenc.f90:819``, ``VG = 1/Slow``) and prints
-        it. KRAKEN allocates and prints the same column but never fills it:
-        the assignment is commented out at ``kraken.f90:815-819``, so the
-        column reads 0.00000 for every mode, and this attribute is ``None``
-        there rather than an array of zeros.
+    Raises
+    ------
+    ConfigurationError
+        ``metadata.restates_field`` (``water_density``, ``media_depths``,
+        ``media_densities``, ``media_bottom_depth`` or ``halfspace_density`` in
+        ``metadata``); without a code, a ``media`` that is not a MediaTable,
+        ``phi`` or ``group_speeds`` of another shape, malformed
+        ``halfspace_tails``, and the refusals of :class:`~uacpy.Result`.
 
-        Entries are ``NaN`` for any mode the print file skipped.
-        ``kraken.f90:101`` prints ``MAX(1, M/30)``-stride, so a run with
-        more than 30 modes reports only about 30 of them.
+    See Also
+    --------
+    uacpy.Kraken : The mode solver.
+    uacpy.analytic.pekeris_modes : The modes of a Pekeris guide, closed form.
 
-        Use :meth:`group_speeds_between` instead when this is ``None``, or
-        when every mode is needed from a large set. The perturbation caveat
-        the source states at ``kraken.f90:772`` applies either way: "group
-        speeds will be wrong for leaky modes".
-    halfspace_tails : dict or None
-        The analytic continuation of each mode into an acoustic (``'A'``)
-        half-space, as OALIB ``read_modes.m`` computes it for ``evalcm.m``:
-        keys ``'top'`` / ``'bottom'`` for the half-spaces that are acoustic,
-        each a dict of ``'k2'`` (complex, rad²/m², ``(2πf/c_p)²`` with the
-        file's complex ``c_p``), ``'gamma'`` (complex, ``(n_modes,)``,
-        1/m, ``sqrt(k_m² − k2)`` with ``Re ≥ 0``, from ``Re(k)`` for KRAKEN
-        and the full ``k`` for KRAKENC, ``KrakenField/ReadModes.f90:79``,
-        ``:254-272``) and ``'phi'`` (``(n_modes,)``, the mode at the
-        interface when the tabulation reaches it: the first or last
-        tabulated row). Below the half-space interface ``D`` the file
-        records (``metadata['bottom_halfspace']['depth']``) a mode continues
-        as ``phi * exp(-gamma * (z - D))``, and above the top interface the
-        same way (``KrakenField/ReadModes.f90:275-279``). Set by
-        :func:`~uacpy.io.read_modes` from a ``.mod``, and so on
-        the mode sets :class:`~uacpy.Kraken` returns (an empty dict when no
-        half-space is acoustic); ``None`` otherwise, and on the set
-        :meth:`with_attenuation` returns, whose ``k`` it no longer matches.
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> from uacpy.analytic import pekeris_modes
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
+    ...                                     attenuation=0.0))
+    >>> modes = pekeris_modes(env, 100.0)
+    >>> modes.n_modes, modes.first_n(2).n_modes, modes.phase_speeds.round().tolist()[:2]
+    (6, 2, [1504.0, 1515.0])
     """
 
     #: The plotter that draws this result (``.plot()``).
@@ -321,27 +336,22 @@ class Modes(Result):
 
     @property
     def n_modes(self) -> int:
-        """Number of modes — always ``len(k)`` (single source of truth).
+        """The number of modes, always ``len(k)``.
 
-        Derived rather than stored so it can never desync from ``k``/``phi``;
-        to use fewer modes, slice via :meth:`first_n` (which trims ``k`` and
-        ``phi`` together).
+        Derived, so it never desyncs from ``k`` and ``phi``; :meth:`first_n` keeps
+        fewer.
         """
         return len(self.k)
 
     @property
     def trapped(self) -> Optional[np.ndarray]:
-        """Which modes are trapped in the duct: a boolean mask, one per
-        mode, True where the mode's phase speed is below the fluid seabed's
-        compressional speed :attr:`media` ``.halfspace_sound_speed``
-        (``Re k_r > ω/c_b``, the discrete spectrum, evanescent in the
-        bottom) and False at or above it, a mode in the continuous spectrum
-        that radiates into the seabed (Jensen et al., *Computational Ocean
-        Acoustics*, sect. 2.4.5.1, Fig. 2.26). The default phase-speed
-        window reaches 5 % past that speed (kraken.md §6.1), so a Kraken set
-        can hold such modes. ``None`` when the media table records no such
-        speed (an elastic, vacuum, rigid or tabulated seabed, a ``.moa``, a
-        hand-built set) or the set has no frequency."""
+        """A mask, True where a mode's phase speed is below the fluid seabed's, or None.
+
+        True is the discrete spectrum (``Re k_r > ω/c_b``,
+        ``media.halfspace_sound_speed``), False a mode radiating into the seabed;
+        None without that speed (an elastic, vacuum, rigid or tabulated seabed, a
+        ``.moa``, a hand-built set) or without a frequency.
+        """
         c_bottom = (None if self.media is None
                     else self.media.halfspace_sound_speed)
         if c_bottom is None or self.f0 is None:
@@ -380,15 +390,18 @@ class Modes(Result):
         return [modes, coordinate_axis('depth', self.depths)]
 
     def to_dict(self) -> dict:
-        """Serialise these modes to plain arrays: ``k``, ``phi`` (depth ×
-        mode), ``depths``, ``group_speeds`` (``None`` when the solver
-        reported none), ``media`` (the :class:`MediaTable` as its plain
-        dict, or ``None``), ``halfspace_tails`` (``None`` or its dict of
-        plain arrays) and the identity, as :meth:`Field.to_dict` writes it.
-        ``np.savez(f, **d)`` stores it; read it back with
-        ``np.load(f, allow_pickle=True)`` into :meth:`from_dict`. That load
-        unpickles, so use it only on files you wrote; :meth:`to_netcdf` /
-        :meth:`from_netcdf` is the route for a file from elsewhere."""
+        """Return these modes as plain arrays and the identity, as ``Field.to_dict`` writes it.
+
+        ``k``, ``phi``, ``depths``, ``group_speeds``, ``media`` (as a plain dict)
+        and ``halfspace_tails``, None where unset. ``np.savez(f, **d)`` stores
+        it; ``np.load(f, allow_pickle=True)`` unpickles, so load only files you
+        wrote, and use ``to_netcdf`` for others.
+
+        Returns
+        -------
+        dict
+            Rebuilt by :meth:`from_dict`.
+        """
         return {
             'k': self.k.copy(),
             'phi': self.phi.copy(),
@@ -502,15 +515,18 @@ class Modes(Result):
 
     @classmethod
     def from_dict(cls, d: dict) -> "Modes":
-        """Reconstruct :class:`Modes` from :meth:`to_dict` output, or from
-        the mapping ``np.load(f, allow_pickle=True)`` returns for a file
-        written with ``np.savez(f, **modes.to_dict())`` (load such a file
-        only if you wrote it: ``allow_pickle=True`` unpickles).
+        """Rebuild a Modes from :meth:`to_dict` output.
 
         Parameters
         ----------
         d : mapping
-            :meth:`to_dict` output, or the mapping ``np.load`` returns for it.
+            :meth:`to_dict` output, or ``np.load(f, allow_pickle=True)`` of its
+            ``np.savez`` file, which unpickles: load only files you wrote.
+
+        Returns
+        -------
+        Modes
+            As it was written.
         """
         d = cls._unwrap_saved(d, payload=('k', 'phi', 'depths'),
                               required=('group_speeds', 'media',
@@ -525,16 +541,25 @@ class Modes(Result):
                    **identity)
 
     def first_n(self, n: int) -> "Modes":
-        """Return a new :class:`Modes` containing only the first ``n`` modes.
+        """Return a Modes holding only the first ``n`` modes.
 
-        No-op when ``n >= self.n_modes``. ``k`` is sliced as ``k[:n]`` and
-        ``phi`` as ``phi[:, :n]``; depths and identification metadata are
-        preserved.
+        ``k[:n]`` and ``phi[:, :n]``, the depths and identity kept; an ``n`` past
+        :attr:`n_modes` keeps them all.
 
         Parameters
         ----------
         n : int
-            Modes to keep.
+            The modes to keep, at least 1.
+
+        Returns
+        -------
+        Modes
+            The first ``n`` modes.
+
+        Raises
+        ------
+        ConfigurationError
+            An ``n`` that is not an integer, or below 1.
         """
         n = _count(n, 'Modes.first_n')
         if n >= len(self.k):
@@ -557,15 +582,13 @@ class Modes(Result):
 
     @property
     def phase_speeds(self) -> np.ndarray:
-        """Mode phase speeds ``v_p = ω / Re(k_r)`` in m/s.
+        """The phase speed ``ω / Re(k)`` of each mode (m/s).
 
         Raises
         ------
         ConfigurationError
-            If this :class:`Modes` instance has no frequency context
-            (``self.f0 is None``); without a frequency the phase speed
-            is undefined. Pass ``frequencies=…`` to the wrapper that
-            built this object, or set it on the instance, before reading it.
+            A set without a frequency (``f0`` None): give ``frequencies=`` to what
+            built it.
         """
         if self.f0 is None:
             raise ConfigurationError(
@@ -574,40 +597,27 @@ class Modes(Result):
         return modal_phase_speeds(self.k, self.f0)
 
     def group_speeds_between(self, other: "Modes") -> np.ndarray:
-        """Approximate group speed ``v_g = dω/dk`` using a second
-        :class:`Modes` instance at a nearby frequency.
+        """Return the group speed ``dω/dk`` of each mode by a finite difference with ``other``.
+
+        Second-order accurate at the midpoint frequency, not at either end; the
+        step has an accuracy optimum, not the smallest one.
 
         Parameters
         ----------
         other : Modes
-            Modes computed at a slightly different frequency.
+            The modes at a nearby, distinct frequency.
 
         Returns
         -------
-        v_g : ndarray, shape ``(min(self.n_modes, other.n_modes),)``
-            Mode-by-mode group speed in m/s. Modes that exist in only
-            one of the two results are dropped (the array is truncated to
-            the shared count). The estimate is second-order accurate at the
-            **midpoint** frequency ``(f0_self + f0_other)/2``, not at either
-            endpoint, and it inherits the dtype of ``k`` — float32 for the
-            complex64 wavenumbers a ``.mod`` file carries.
+        ndarray
+            Group speed (m/s) of the first ``min(self.n_modes, other.n_modes)``
+            modes, in the dtype of ``k`` (float32 from a ``.mod`` file).
 
-        Notes
-        -----
-        **There is an accuracy-optimal Δf, and it is not the smallest one.**
-        The truncation error falls as Δf², but ``k`` arrives quantized —
-        KRAKEN's ``.mod`` record is ``COMPLEX*8`` — so the difference carries
-        about one float32 step of noise however small Δf is, and the storage
-        contributes ``spacing(k_r)/|Δk_r|`` relative. The two balance at
-
-        .. math:: \\Delta f \\approx \\left(
-            \\frac{\\mathrm{spacing}(k_r)\\, v_g}
-                 {2\\pi\\,|\\mathrm{d}^2 k_r/\\mathrm{d}\\omega^2|}
-            \\right)^{1/3}
-
-        The reasoning, the literature and the measurements behind this method
-        are in ``docs/theory/broadband_products.md``, section "The
-        finite-difference group velocity"."""
+        Raises
+        ------
+        ConfigurationError
+            A set without a frequency, or both at one frequency.
+        """
         f0_self, f0_other = self.f0, other.f0
         if f0_self is None or f0_other is None:
             raise ConfigurationError(
@@ -641,76 +651,61 @@ class Modes(Result):
             k_horizontal=np.stack([np.asarray(lo.k)[:n], np.asarray(hi.k)[:n]]))[0]
 
     def shapes_at(self, depths, *, outside: str = 'raise') -> np.ndarray:
-        """Mode shapes interpolated onto ``depths``, ``(n_depths, n_modes)``.
+        """Return the mode shapes interpolated onto ``depths``, ``(n_depths, n_modes)``.
 
-        A depth outside this result's tabulation is refused
-        (``outside='raise'``) or returned as NaN (``outside='nan'``), never
-        extrapolated. On plain arrays this is
-        :func:`~uacpy.core.acoustics.mode_shapes_at`.
+        Never extrapolated; on plain arrays, :func:`uacpy.acoustics.mode_shapes_at`.
 
         Parameters
         ----------
         depths : float or array_like
             Depths (m).
         outside : {'raise', 'nan'}, optional
-            What a depth outside the tabulation gets. Default ``'raise'``.
+            What a depth outside the tabulation gets. Default is ``'raise'``.
+
+        Returns
+        -------
+        ndarray
+            The shapes, NaN outside the tabulation under ``'nan'``.
+
+        Raises
+        ------
+        ConfigurationError
+            A depth outside the tabulation under ``'raise'``; another ``outside``.
         """
         return _mode_shapes_at(self.phi, self.depths, depths,
                                outside=outside, who='Modes.shapes_at')
 
     def excitation(self, source, *, sound_speed=None) -> np.ndarray:
-        """Complex modal excitation of a ``Source``: ``Σₙ wₙ·φₘ(zₙ)``.
+        """Return the complex excitation of each mode by a Source, ``Σₙ wₙ·φₘ(zₙ)``.
 
-        What a source array actually does in a waveguide. Each element
-        drives every mode in proportion to the mode's shape at that
-        element's depth, and the array's weights set the sum — so choosing
-        the weights chooses the modal content. That is the *mode filter* of
-        Medwin & Clay §11.3.1 ("Arrays of sources and receivers in a
-        waveguide: mode filters"), and the reason JKPS poses the vertical
-        array as a "modal, rather than plane-wave beamformer": drive the
-        elements with a mode's own shape and that mode dominates.
-
-        This is exact in the channel, unlike the free-field
-        :meth:`~uacpy.Source.array_factor`, which describes the same array
-        as an angular pattern. The two agree only while that pattern is
-        symmetric in ±θ — a trapped mode is a standing wave, equal up- and
-        down-going halves, so a steered array is not a scaling of any single
-        source. Mode shapes are interpolated onto the source depths from
-        this result's tabulation.
-
-        A directional element shades this too: each mode's excitation is
-        multiplied by the element pattern at its grazing angle, ``S(θₘ)``,
-        and every element of a uacpy ``Source`` shares one ``beam_pattern``
-        and one mode angle, so ``S`` factors straight out of the array sum —
-        the product theorem again, in the modal domain. This method reads
-        the pattern at ``θₘ = arccos(c / vₚ,ₘ)`` against the
-        ``sound_speed`` given: the physical angle at the source when that is
-        the speed there. Kraken's ``field.exe`` applies the same shading
-        (``C = C * REAL(S)``, ``KrakenField/field.f90:211``) but against a
-        hard-coded ``c0 = 1500`` m/s (``:203``), and shades every mode
-        slower than that at ``S(0°)`` (``:206``; see
-        :class:`~uacpy.models.Kraken`, Note): ``sound_speed=1500.0``
-        reproduces the engine's angles for the modes faster than 1500 m/s,
-        while this method returns NaN for the slower ones. A source that
-        carries a pattern and is given no speed raises rather than silently
-        returning the omnidirectional answer.
+        Exact in the channel, unlike the free-field ``Source.array_factor``; a
+        beam pattern multiplies each mode by ``S(θₘ)``,
+        ``θₘ = arccos(c / vₚ,ₘ)``.
 
         Parameters
         ----------
         source : Source
-            Its ``depths`` and complex ``weights``. A single-depth source
-            gives that depth's mode shapes scaled by its one weight.
+            Its ``depths`` and complex ``weights``; one depth gives its shapes times
+            its weight.
         sound_speed : float, optional
-            Reference speed (m/s) for the mode grazing angles
-            ``θₘ = arccos(c / vₚ,ₘ)`` the element pattern is sampled at: the
-            speed at the source depth for the physical angle, 1500.0 for
-            the angles Kraken's ``field.exe`` uses (see above). Required
-            when ``source.beam_pattern`` is set, unused otherwise.
+            Reference speed (m/s) of the mode angles: the speed at the source, or
+            1500.0 as Kraken's ``field.exe``. Default is None: needed with a pattern.
 
         Returns
         -------
-        ndarray, shape ``(n_modes,)``, complex
-            One amplitude per mode, in the mode shapes' own normalisation.
+        ndarray
+            Complex, shape ``(n_modes,)``, in the shapes' own normalisation.
+
+        Raises
+        ------
+        ConfigurationError
+            A source with a ``beam_pattern`` and no ``sound_speed``; the refusals of
+            :meth:`shapes_at` and :meth:`grazing_angles_deg`.
+
+        Warns
+        -----
+        ValidityWarning
+            Modes slower than ``sound_speed``, with no real angle: NaN.
         """
         at_source = _mode_shapes_at(self.phi, self.depths, source.depths,
                                     outside='raise', who='Modes.excitation')
@@ -745,21 +740,26 @@ class Modes(Result):
         return np.where(undefined, np.nan, weighted)
 
     def grazing_angles_deg(self, sound_speed: float) -> np.ndarray:
-        """Each mode's grazing angle in degrees against ``sound_speed``.
+        """Return each mode's grazing angle (deg) against ``sound_speed``.
 
-        ``theta_m = arccos(c / v_m)``, the dictionary between the modal and
-        ray pictures, and the one home for that formula — every caller asks
-        here rather than spelling it again. A mode whose phase speed is below
-        ``c`` is evanescent there and has no real angle, so it comes back
-        ``nan``; clipping the ratio to 1.0 instead would stack those modes on
-        broadside, where a patterned source applies its notch to them. On
-        plain arrays this is
-        :func:`~uacpy.core.acoustics.modal_grazing_angles_deg`.
+        ``arccos(c / v_m)``; a mode slower than ``c`` is evanescent there and NaN,
+        not clipped onto broadside. On plain arrays,
+        :func:`uacpy.acoustics.modal_grazing_angles_deg`.
 
         Parameters
         ----------
         sound_speed : float
-            The speed (m/s) the angles are measured against.
+            The speed (m/s) the angles are measured against, positive.
+
+        Returns
+        -------
+        ndarray
+            Angles (deg), shape ``(n_modes,)``.
+
+        Raises
+        ------
+        ConfigurationError
+            A set without a frequency, a ``sound_speed`` not positive.
         """
         if self.f0 is None:
             raise ConfigurationError(
@@ -771,35 +771,27 @@ class Modes(Result):
 
     @classmethod
     def dispersion(cls, modes_by_frequency) -> "ModeDispersion":
-        """Phase and group speed of every mode against frequency — the
-        dispersion diagram's numbers — from mode sets at several
-        frequencies.
+        """Return the phase and group speed of every mode against frequency, from sets at several frequencies.
 
-        Both speeds start at the seabed speed at a mode's cutoff and tend to
-        the water speed at high frequency, the phase speed falling
-        monotonically while the group speed passes through a minimum — the
-        frequency of that minimum arrives last in a transient, the Airy
-        phase (JKPS Sect. 2.4.5.2).
-
-        The phase speed is each set's :attr:`phase_speeds`. The group speed
-        is a set's own :attr:`group_speeds` where the solver supplied it
-        (``backend='krakenc'``), placed at that set's frequency; elsewhere it
-        is :meth:`group_speeds_between` the set and the next, a finite
-        difference that belongs at the **midpoint** of the pair (that
-        method's own docstring), placed there. Both carry the caveat the
-        KRAKEN source states at ``kraken.f90:772``: group speeds are wrong
-        for leaky modes.
+        Phase speeds are each set's :attr:`phase_speeds`; group speeds a set's own
+        ``group_speeds`` where the solver gave them, else
+        :meth:`group_speeds_between` of neighbours, placed at their midpoint.
 
         Parameters
         ----------
         modes_by_frequency : sequence of Modes
-            At least two mode sets at distinct frequencies (``f0``), in any
-            order.
+            At least two sets at distinct frequencies (``f0``), in any order.
 
         Returns
         -------
         ModeDispersion
-            ``.plot()`` draws the diagram.
+            ``.plot()`` draws the dispersion diagram.
+
+        Raises
+        ------
+        ConfigurationError
+            Fewer than two sets, an item that is not a Modes, a set without a
+            frequency, two at one frequency.
         """
         who = 'Modes.dispersion'
         sets = list(modes_by_frequency)
@@ -852,44 +844,37 @@ class Modes(Result):
 
     def excitation_pattern(self, source, *, sound_speed=None,
                            env=None) -> "ExcitationPattern":
-        """What a source array drives, both ways, on one grazing-angle axis:
-        each mode's excitation at its grazing angle, and the array's
-        free-field pattern folded over ±θ.
+        """Return what a source array drives, per mode and in free field, on one grazing-angle axis.
 
-        The excitation is :meth:`excitation` (``|Σₙ wₙ·φₘ(zₙ)|``, the *mode
-        filter* of Medwin & Clay §11.3.1) at :meth:`grazing_angles_deg`
-        ``θₘ = arccos(c / vₚ,ₘ)``. The pattern is the same array described
-        in free field: its **array beam pattern** ``P(θ) = f(θ)·A(θ)`` when
-        the elements are directional, the bare array factor ``A(θ)`` when
-        they are not (Butler & Sherman §7.1.1;
-        :meth:`~uacpy.Source.array_beam_pattern`), folded as
-        ``max(|P(+θ)|, |P(−θ)|)``: a trapped mode is a standing wave with
-        equal up- and down-going halves, so the free-field quantity
-        comparable to a mode is the larger of the two. The two agree while
-        the pattern is symmetric in ±θ and part company once steering
-        breaks that symmetry.
+        :meth:`excitation` at :meth:`grazing_angles_deg`, beside
+        ``max(|P(+θ)|, |P(−θ)|)``, ``P`` the array beam pattern
+        (``Source.array_beam_pattern``), or the array factor for omnidirectional
+        elements.
 
         Parameters
         ----------
         source : Source
             The array: its ``depths`` and complex ``weights``.
         sound_speed : float, optional
-            Reference speed (m/s) the grazing angles are measured against.
-            ``None`` reads it from ``env`` at the first source depth — the
-            depth at which the array factor's ``θ`` is a launch angle. With
-            neither, the call is refused: the angle axis is measured
-            against this speed, so defaulting it would move every mode (up
-            to 5.3° on a 1545 m/s environment). A mode whose phase speed is
-            below it has no real grazing angle at that depth: its angle is
-            NaN, with a warning naming how many.
+            Reference speed (m/s) of the grazing angles. Default is None: read
+            from ``env`` at the first source depth.
         env : Environment, optional
-            Supplies ``sound_speed`` at the source depth when it is not
-            given.
+            Supplies ``sound_speed`` when it is not given. Default is None.
 
         Returns
         -------
         ExcitationPattern
             ``.plot()`` draws both, each in dB re its own maximum.
+
+        Raises
+        ------
+        ConfigurationError
+            Neither ``sound_speed`` nor ``env``.
+
+        Warns
+        -----
+        ValidityWarning
+            Modes slower than the reference, counted: their angle is NaN.
         """
         who = 'Modes.excitation_pattern'
         if sound_speed is None:
@@ -942,149 +927,53 @@ class Modes(Result):
         bottom=None,
         seafloor_depth: Optional[float] = None,
     ) -> "Modes":
-        """First-order modal attenuation perturbation.
+        """Return these modes with the first-order volume-attenuation perturbation as ``Im k``.
 
-        For mode ``m`` with horizontal wavenumber ``k_rm`` and depth
-        eigenfunction ``ψ_m``, the imaginary part becomes ``−α_m``, with
-
-        ``α_m = (ω / k_rm) · ∫ α(z)/(c(z) ρ(z)) · Re(ψ_m)² dz / ∫ Re(ψ_m)² / ρ(z) dz``
-
-        replacing any prior ``k.imag``: decay written ``Im k < 0``, the sign
-        Kraken writes (the ``e^{+iωt}``, ``e^{-ikr}`` convention). The ``1/ρ``-weighted denominator
-        matches the Kraken-class normalisation ``∫|ψ|²/ρ dz = 1``.
-
-        Both integrals run ``0 → ∞`` (JKPS Eq. 5.169, and the text after
-        Eq. 5.176, which extends the interval into the bottom so the
-        half-space evanescent tail is counted). The tabulated ``ψ`` stops
-        at the seabed, so the tail is added in closed form —
-        ``ψ(D)²/(2 γ_m ρ_b)`` for a trapped mode — which needs ``γ_m`` and
-        ``ρ_b``, and the seabed-loss term beside it needs the seabed's
-        attenuation. They come from ``bottom=`` or, without it, from the
-        fluid half-space the mode set records (``media.halfspace_sound_speed``,
-        ``halfspace_density`` and ``halfspace_attenuation``, from a Kraken
-        ``.mod``) when it lies directly under the water column and the
-        tabulation reaches it (``media.bottom_depth``): on Kraken's modes of
-        a 100 m Pekeris guide over a 0, 0.1, 0.5 or 0.8 dB/λ seabed the
-        recorded half-space returns the ``bottom=env.bottom`` result to
-        rounding, on kraken and krakenc, with any volume law. **With neither, the normalisation
-        stops at the seabed, no seabed-loss term is added, and every
-        returned ``Im(k)`` is an upper bound on the water-column term**: the
-        omitted tail is positive and only ever lowers ``α_m``. Measured in
-        that case on an analytic Pekeris guide (D = 100 m, c 1500/1800 m/s,
-        ρ 1.0/1.8 g/cm³, lossless seabed, 50 Hz, uniform α in the water) the
-        water-only normalisation returns 0.7 %, 2.4 %, 5.1 % and 17 % high
-        for modes 1-4 (0.7 %, 2.4 %, 5.2 % and 18 % on Kraken's modes of
-        the same guide) — the near-cutoff mode, which dominates at long
-        range, is over-attenuated the most because its shallow ``γ_m``
-        pushes the most energy into the bottom.
-
-        A trapped mode gets its tail term however weakly it is bound; a
-        leaky mode (``k_r <= k_b``) gets none, its tail integral diverging,
-        and the leaky warning names ``k_b``.
+        ``Im k = -α_m`` replaces any prior value; the normalisation runs into the
+        seabed when a half-space is known, from ``bottom`` or the media table.
 
         Parameters
         ----------
         alpha_dB_per_m : float or ndarray
-            Per-depth volume attenuation in dB/m, sampled on
-            :attr:`depths`. Scalar broadcasts to every depth. Build one
-            from an :class:`~uacpy.core.absorption.Absorption` via
-            ``absorption.table(modes.f0, modes.depths, units='dB/m').data[:, 0]``.
-
-            **It need not be the same number the solver used.** A law the
-            SSP rows carry (Francois-Garrison, a table) is the law's
-            value at each SSP node, interpolated by the solver between
-            nodes, so a perturbation sampled between nodes is applied on top
-            of a run that absorbed a slightly different alpha there. Both
-            routes are correct for what they are; the divergence is worth
-            knowing before the two are differenced.
-
-            For :class:`~uacpy.core.absorption.ConstantAbsorption`,
-            ``table`` converts dB/wavelength at its ``sound_speed``
-            (:data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED` unless
-            given), while the deck converts at each SSP row's own ``c``
-            (``AttenMod.f90:73``), a spread of ±3.3 % across sound speeds of
-            1450-1550 m/s.
-
-            To make the two agree, pass a scalar alpha you computed at the
-            same argument the deck used: the SSP's own sound speed for a
-            constant absorption.
-
-            A **depth-varying** alpha needs a depth axis fine enough to
-            carry ``psi²``: the two trapezoids below cancel exactly while
-            ``alpha(z)/c(z)`` is constant, so a scalar alpha is right on any
-            grid, and a structured one is only as good as the sampling.
-            :attr:`depths` is the merged source/receiver vector, which is
-            often 8-20 points, so this is checked against the shortest
-            vertical wavelength in the set and a coarse axis raises a
-            ``NumericsWarning`` naming the measured and wanted spacing. It
-            *warns* rather than raises: the error is continuous in the
-            spacing (1-3 % at 51 depths, up to 104 % at 5 on a step alpha),
-            the threshold is a calibration rather than a physical boundary,
-            and the integrals still return the best value the given samples
-            support — unlike the ``seafloor_depth`` mismatch below, which
-            reads ``psi(D)`` at a depth that is simply not the seabed.
+            Volume attenuation (dB/m) on ``depths``; a scalar for every depth.
         sound_speed_z : float or ndarray
-            ``c(z)`` in m/s, sampled on :attr:`depths`: the profile the
-            modes were computed on, a scalar for an isovelocity column or
-            one value per depth (``env.ssp.sound_speed_at(modes.depths)``).
-            Required: the perturbation term is ``2iα(z)ω/c(z)`` (Jensen et
-            al., *Computational Ocean Acoustics*, sect. 5.9.1), so at a
-            fixed ``α(z)`` every ``α_m`` scales as ``1/c`` — a 1480 m/s
-            column read at 1500 m/s is 1.3 % under-attenuated — and a
-            :class:`Modes` records no water sound speed to take it from, so
-            an unset speed is refused rather than guessed.
+            ``c(z)`` (m/s) on ``depths``, the profile the modes were computed on, a
+            scalar for isovelocity; required, as every ``α_m`` scales as ``1/c``.
         density_z : float or ndarray, optional
-            ``ρ(z)`` in **g/cm³** (matches :class:`BoundaryProperties`).
-            ``None`` reads the water density the producing model recorded
-            (``media.water_density``), and the package's one water
-            density ``DEFAULT_WATER_DENSITY`` when none is recorded.
-            A uniform water density cancels from the water-column integrals;
-            it matters against ``bottom.density`` in the seabed tail.
+            ``ρ(z)`` (g/cm³) on ``depths``. Default is None: ``media.water_density``,
+            else ``DEFAULT_WATER_DENSITY``.
         bottom : BoundaryProperties or Bottom, optional
-            Half-space below the water column; ``None`` takes the
-            half-space the media table records, where it applies (above).
-            ``env.bottom`` is accepted
-            when it is range-independent and unlayered (its half-space is
-            read); otherwise pass ``env.bottom.halfspace_at(range=0.0)``. When supplied, adds an
-            evanescent-tail bottom-attenuation contribution proportional
-            to ``ψ²(D)`` **and** completes the ``0 → ∞`` normalisation with
-            the matching tail term, so numerator and denominator span the
-            same domain; ``bottom.attenuation`` is read in dB/λ_p and
-            ``bottom.density`` in g/cm³.
-
-            ``ψ(D)`` is read at the **deepest tabulated depth**
-            ``depths[-1]``, so the tabulation must reach the seafloor: a
-            grid stopping 20 m short of a 100 m guide was measured to
-            inflate the bottom term by 2–4×. Pass ``seafloor_depth`` so
-            this is checked. The water-column integrals likewise want the
-            full column — a truncated span perturbs the ``∫ψ²/ρ``
-            normalisation by the missing tail.
+            The half-space under the water (``env.bottom`` when range-independent
+            and unlayered), adding the tail and seabed-loss terms. Default is None:
+            the media table's.
         seafloor_depth : float, optional
-            The seafloor depth D in metres. When given with ``bottom``,
-            ``depths[-1]`` is validated against it (0.1 % tolerance) and a
-            short tabulation raises instead of silently mis-evaluating
-            ``ψ(D)``. When omitted, a ``FallbackWarning`` states which depth
-            the bottom term was evaluated at; the recorded half-space takes
-            ``media.bottom_depth``.
+            Seafloor depth (m) ``depths[-1]`` is checked against (0.1 %) with
+            ``bottom``. Default is None: unchecked, with a warning.
 
         Returns
         -------
         Modes
-            New :class:`Modes` instance with updated complex ``k``.
+            A new set with the perturbed ``k`` and no ``halfspace_tails``.
 
-        Notes
+        Raises
+        ------
+        ConfigurationError
+            ``sound_speed_z`` missing; a set without a positive finite frequency;
+            an argument not one per depth; a ``bottom`` that is no half-space (a
+            layered or range-dependent Bottom, a reflection-table seabed); a
+            ``seafloor_depth`` not positive and finite or past the tabulation.
+
+        Warns
         -----
-        The perturbed ``k`` is consumed by uacpy's Python-side modal
-        synthesis (:meth:`modal_pressure_field`). It is **not**
-        consumed by Acoustics-Toolbox ``field.exe`` / ``fieldS.exe``:
-        uacpy has no ``.mod`` writer, and ``field.exe`` reads
-        attenuation natively from the environment passed to its field
-        run rather than from ``Im(k)`` of the ``.mod`` file. To get the
-        perturbed TL from ``field.exe``, attach an :class:`Absorption`
-        to the :class:`Environment` and run :class:`Kraken`.
-
-        On plain ``k`` / ``phi`` arrays this is
-        :func:`~uacpy.core.acoustics.modal_attenuation`.
+        NumericsWarning
+            A depth-varying ``α/c`` on a depth axis coarse for the shortest
+            vertical wavelength; shapes non-zero at the deepest depth with no
+            half-space known (the water term alone, an upper bound).
+        FallbackWarning
+            ``bottom`` without ``seafloor_depth``: the depth its term was read at.
+        ValidityWarning
+            Leaky modes, which get no tail term (naming ``k_b``); modes with
+            ``Re k <= 0`` or a non-positive normalisation, NaN.
         """
         # The whole perturbation — the integrals, the seabed tail, the
         # trapped/leaky split and its three warnings — is
@@ -1142,90 +1031,43 @@ class Modes(Result):
         source_density: Optional[float] = None,
         form: str = 'asymptotic',
     ) -> "Field":
-        """Coherent complex pressure field built from the modal sum.
+        """Return the coherent complex pressure of the modal sum.
 
-        By default the asymptotic far-field form of the cylindrical-source
-        modal expansion (large ``k_m·r``), written in the ``e^{i(ωt − k r)}``
-        convention AT propagates under (``EvaluateMod.f90:34,42``):
-
-        ``P(r, z_r) ≈ exp(−iπ/4)·√(2π/r) / ρ_s · Σ_m
-        ψ_m(z_s)·ψ_m(z_r) · exp(−i k_m r) / √(k_m)``
-
-        consistent with the ``∫|ψ|²/ρ dz = 1`` normalisation that Kraken
-        and the analytic Pekeris helper use. Honors any imaginary
-        ``k.imag`` set via :meth:`with_attenuation`.
-
-        ``√(k_m)`` is the **complex** square root (principal branch), not
-        ``√|k_m|`` — it carries a ``−arg(k_m)/2`` phase that
-        phase-sensitive consumers (MFP, coherent integration) need.
-
-        The reasoning, the literature and the measurements behind this method
-        are in ``docs/theory/broadband_products.md``, section "The modal-sum
-        prefactor".
+        The asymptotic far-field sum the engines use, or the exact Hankel sum;
+        an ``Im k`` from :meth:`with_attenuation` is honoured, and ``√k`` is the
+        complex root.
 
         Parameters
         ----------
-        source_depth, receiver_depths, ranges
-            Source location and the target sample grid (m, m, m).
+        source_depth : float
+            Source depth (m), inside the tabulation.
+        receiver_depths : array_like
+            Receiver depths (m); NaN outside the tabulation.
+        ranges : array_like
+            Ranges (m).
         source_density : float, optional
-            Density at the source depth in **g/cm³** (matches
-            :class:`BoundaryProperties`) — the ``ρ(z_s)`` of the modal sum,
-            which must be the density the modes were normalised against.
-            ``None`` reads it off the medium table the mode set records: the
-            water density (``media.water_density``) for a source in
-            the water column, the density of the sediment medium holding a
-            deeper source (``media.tops`` / ``media.densities``, from the
-            ``.mod``; :meth:`MediaTable.density_at`), and
-            ``DEFAULT_WATER_DENSITY`` when nothing is recorded — the
-            ``ρ(z_s)`` :class:`~uacpy.models.Kraken`'s own field divides by.
-            Pass 1.0 to reproduce ``field.exe``'s own output, which omits
-            the factor.
+            ``ρ(z_s)`` (g/cm³) the modes were normalised in; 1.0 reproduces
+            ``field.exe``. Default is None: the media table's, else the water's.
         form : {'asymptotic', 'hankel'}, optional
-            ``'asymptotic'`` (default, the engines' form) is the sum above;
-            ``'hankel'`` the exact sum it approximates,
-            ``(−iπ/ρ_s) Σ ψ_m(z_s) ψ_m(z_r) H0^(2)(k_m r)`` (JKPS
-            sect. 5.2.1), which holds near the source, where the
-            asymptotic form's large-argument replacement of the Hankel
-            function (JKPS eq. 2.39, valid for ``k_m r ≫ 1``) does not.
-            Passed to
-            :func:`~uacpy.core.acoustics.modal_field`, which refuses any
-            other value.
+            The far-field sum, or the exact one, which holds near the source.
+            Default is ``'asymptotic'``.
 
         Returns
         -------
         Field
-            Complex narrowband ``Field`` with
-            ``coords={'depth': receiver_depths, 'range': ranges}``, tagged
-            ``phase_reference='travelling_wave'`` like the Kraken
-            ``COHERENT_TL`` field the same modes produce.
+            Complex pressure on ``(depth, range)``, ``'travelling_wave'``, as
+            Kraken's ``COHERENT_TL`` of the same modes.
 
-        Notes
+        Raises
+        ------
+        ConfigurationError
+            An empty mode set, a ``source_depth`` outside the tabulation, another
+            ``form``.
+
+        Warns
         -----
-        **The bottom of an interference null is where a complex64 ``k``
-        shows**, which is how a ``.mod`` file stores it. The float32 spacing of
-        ``k`` is 3e-8 rad/m, so the *phase* error ``3e-8·r`` reaches one radian
-        only near r = 3e4 km — but this sum is itself a cancellation, and where
-        the modes cancel the relative error of the total is not bounded by the
-        phase error of a term. Measured on a 7-mode 100 Hz Pekeris guide
-        (D = 100 m, c 1500/1800 m/s, ρ 1.0/1.8) with exact longdouble roots
-        stored both ways, over 1-50 km at ``z_s`` = 20 m, ``z_r`` = 50 m:
-
-        * median 6.9e-04 dB, 0.050 dB at the 99.9th percentile, and 0.004 dB
-          over the brightest half of the field. Each of these is stable to
-          three digits across range steps from 0.49 m down to 0.024 m; at
-          ``z_r`` = 35 m they are 8.5e-04, 0.065 and 0.004 dB.
-        * the interference *structure* is unaffected: no null moved by more
-          than 0.25 m, at any of those range steps.
-        * **the depth of the deepest null does not converge.** It is of order
-          1 dB and grows as the range grid is refined — 1.11 dB at a 0.49 m
-          step, 1.25 dB at 0.245 m and at 0.122 m, 3.00 dB at 0.024 m —
-          because a finer grid samples closer to the bottom of the
-          cancellation. Read it as "the deepest nulls are worth about a dB and
-          their floor is not determined", not as a number.
-
-        On plain arrays the sum itself is
-        :func:`~uacpy.core.acoustics.modal_field`, which takes the mode
-        shapes already evaluated at the source and receiver depths.
+        ValidityWarning
+            Receiver depths outside the tabulation, returned as NaN.
         """
         if self.n_modes == 0:
             raise ConfigurationError(
@@ -1294,28 +1136,49 @@ class Modes(Result):
 
 @dataclass(frozen=True, eq=False)
 class ModeDispersion(ExportRecord):
-    """Phase and group speed of every mode against frequency, what
-    :meth:`Modes.dispersion` returns; ``.plot()`` draws the dispersion
-    diagram with :func:`uacpy.plot.plot_dispersion`.
+    """Phase and group speed of every mode against frequency, what :meth:`uacpy.Modes.dispersion` returns.
 
-    Attributes
+    Parameters
     ----------
-    frequencies : ndarray, shape ``(n_f,)``
-        The mode sets' frequencies (Hz), increasing.
-    phase_speeds : ndarray, shape ``(n_f, n_modes)``
-        Phase speed (m/s) of mode ``m`` (column ``m - 1``) at each
-        frequency; NaN where the set holds no such mode (below its cutoff).
-    group_frequencies : ndarray, shape ``(n_g,)``
-        Where the group speeds sit (Hz): a set's frequency for a speed the
-        solver reported, the midpoint of a pair for a finite difference.
-    group_speeds : ndarray, shape ``(n_g, n_modes)``
-        Group speed (m/s); NaN where none is known.
-    model, backend, model_source_id : str or None
-        The engine the mode sets came from, for the figure's credit.
-    data_sources : tuple of DataProvenance
-        The ``data_sources`` records of every mode set (the environments
-        their runs read), each once; ``()`` when they hold none. The
-        figure credits them.
+    frequencies : ndarray
+        The sets' frequencies (Hz), increasing, shape ``(n_f,)``.
+    phase_speeds : ndarray
+        Phase speed (m/s) of mode ``m`` in column ``m - 1``, shape
+        ``(n_f, n_modes)``; NaN below the mode's cutoff.
+    group_frequencies : ndarray
+        Where the group speeds sit (Hz), shape ``(n_g,)``: a set's frequency,
+        or a pair's midpoint.
+    group_speeds : ndarray
+        Group speed (m/s), shape ``(n_g, n_modes)``; NaN where none is known.
+    model : str, optional
+        The engine the modes came from, for the figure's credit. Default is
+        ``''``.
+    backend : str, optional
+        Its backend, for the credit. Default is None.
+    model_source_id : str, optional
+        Its engine id, for the credit. Default is None.
+    data_sources : tuple of DataProvenance, optional
+        Every set's data records, each once, which the figure credits. Default
+        is ().
+
+    See Also
+    --------
+    uacpy.Modes.dispersion : What builds it.
+    uacpy.plot.plot_dispersion : The diagram.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> from uacpy.analytic import pekeris_modes
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
+    ...                                     attenuation=0.0))
+    >>> dispersion = uacpy.Modes.dispersion(
+    ...     [pekeris_modes(env, f) for f in (100.0, 120.0)])
+    >>> dispersion.phase_speeds.shape, dispersion.group_frequencies.tolist()
+    ((2, 8), [110.0])
     """
 
     frequencies: np.ndarray
@@ -1357,25 +1220,34 @@ class ModeDispersion(ExportRecord):
         return int(self.phase_speeds.shape[1])
 
     def plot(self, **kwargs):
-        """Draw this diagram with :func:`uacpy.plot.plot_dispersion`;
-        ``kwargs`` reach it. Returns ``(fig, ax)``."""
+        """Draw the dispersion diagram with :func:`uacpy.plot.plot_dispersion`.
+
+        Parameters
+        ----------
+        **kwargs
+            Passed to it.
+
+        Returns
+        -------
+        fig : matplotlib.figure.Figure
+            The figure.
+        ax : matplotlib.axes.Axes
+            Its axes.
+        """
         return plotter('plot_dispersion')(self, **kwargs)
 
 
 @dataclass(frozen=True, eq=False)
 class ExcitationPattern(ExportRecord):
-    """A source array's modal excitation at each mode's grazing angle, and
-    its free-field pattern folded over ±θ, what
-    :meth:`Modes.excitation_pattern` returns; ``.plot()`` draws both with
-    :func:`uacpy.plot.plot_mode_excitation`.
+    """A source array's modal excitation and folded free-field pattern, what :meth:`uacpy.Modes.excitation_pattern` returns.
 
-    Attributes
+    Parameters
     ----------
-    grazing_angles_deg : ndarray, shape ``(n_modes,)``
-        Each mode's grazing angle (deg); NaN for a mode evanescent at the
-        reference speed.
-    excitation : ndarray, shape ``(n_modes,)``
-        ``|Σₙ wₙ·φₘ(zₙ)|`` per mode, in the mode shapes' normalisation.
+    grazing_angles_deg : ndarray
+        Each mode's grazing angle (deg), shape ``(n_modes,)``; NaN for a mode
+        evanescent at the reference speed.
+    excitation : ndarray
+        ``|Σₙ wₙ·φₘ(zₙ)|`` per mode, in the shapes' normalisation.
     pattern_angles_deg : ndarray
         Grazing angles (deg) of the free-field pattern, from 0.
     pattern : ndarray
@@ -1384,16 +1256,40 @@ class ExcitationPattern(ExportRecord):
     directional : bool
         Whether the elements carry a beam pattern.
     sound_speed : float
-        The reference speed (m/s) the angles are measured against.
+        The reference speed (m/s) of the angles.
     n_sources : int
-        Elements in the array.
+        The elements in the array.
     aperture : float
         The array's vertical extent (m).
-    model, backend, model_source_id : str or None
-        The engine the modes came from, for the figure's credit.
-    data_sources : tuple of DataProvenance
-        The modes' ``data_sources`` records (the environment their run
-        read); ``()`` when they hold none. The figure credits them.
+    model : str, optional
+        The engine the modes came from, for the figure's credit. Default is
+        ``''``.
+    backend : str, optional
+        Its backend, for the credit. Default is None.
+    model_source_id : str, optional
+        Its engine id, for the credit. Default is None.
+    data_sources : tuple of DataProvenance, optional
+        The modes' data records, which the figure credits. Default is ().
+
+    See Also
+    --------
+    uacpy.Modes.excitation_pattern : What builds it.
+    uacpy.plot.plot_mode_excitation : The figure.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> from uacpy.analytic import pekeris_modes
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
+    ...                                     attenuation=0.0))
+    >>> modes = pekeris_modes(env, 100.0, depths=np.linspace(0.0, 100.0, 201))
+    >>> array = uacpy.Source(depths=[40.0, 60.0], frequencies=100.0)
+    >>> pattern = modes.excitation_pattern(array, sound_speed=1500.0)
+    >>> pattern.n_sources, pattern.aperture, pattern.excitation.shape
+    (2, 20.0, (6,))
     """
 
     grazing_angles_deg: np.ndarray
@@ -1433,6 +1329,18 @@ class ExcitationPattern(ExportRecord):
                 'pattern_angle_deg': (self.pattern_angles_deg, 'deg')}
 
     def plot(self, **kwargs):
-        """Draw this with :func:`uacpy.plot.plot_mode_excitation`; ``kwargs``
-        reach it. Returns ``(fig, ax)``."""
+        """Draw the excitation and the pattern with :func:`uacpy.plot.plot_mode_excitation`.
+
+        Parameters
+        ----------
+        **kwargs
+            Passed to it.
+
+        Returns
+        -------
+        fig : matplotlib.figure.Figure
+            The figure.
+        ax : matplotlib.axes.Axes
+            Its axes.
+        """
         return plotter('plot_mode_excitation')(self, **kwargs)

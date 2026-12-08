@@ -1016,8 +1016,7 @@ FIGURE_MODULES = sorted(
     p for p in (DOCS_DIR / "figure_scripts").glob("*.py")
     if not p.name.startswith("_"))
 
-# Wall clock measured on the 2026-10-03 figure baseline: the sonar page's
-# replica banks take 246 s; the SPARC page's six transients, marched at
+# Wall clock measured on the 2026-10-03 figure baseline: the SPARC page's six transients, marched at
 # 100 Hz, 130 s at a load of 9 and 440 s beside a full-suite run
 # (2026-11-28), over the 300 s tier; the
 # README's figure, a 374 km Fortran Bellhop run at 800 Hz, 126 s (measured
@@ -1025,20 +1024,18 @@ FIGURE_MODULES = sorted(
 # another run the same day (2026-10-21); the OASES page went over 300 s in two
 # full-suite runs (2026-11-22) and builds within it alone; every other page
 # takes under 60 s.
-_LONG_FIGURE_MODULES = {"sonar", "sparc", "readme", "validation", "oases"}
+_LONG_FIGURE_MODULES = {"sparc", "readme", "validation", "oases"}
 
-# The datasets the data page reads from the install-time cache. Each of its
-# figures pins source='local', so the network cannot stand in for them. The
-# README's figure reads the same cache first.
+# The install-time cache the README's figure reads first.
 _DATA_FIGURE_DATASETS = ("gebco", "woa23", "emodnet", "sediment", "diesing",
                          "graw", "crust1", "globsed", "seaice", "coastline")
-_CACHE_FIGURE_MODULES = {"data", "readme"}
+_CACHE_FIGURE_MODULES = {"readme"}
 
 
 def _figure_module_marks(module: Path):
     """``slow`` always; ``requires_binary`` / ``requires_oases`` from the
-    engines the module names, as for an example; the data and README pages
-    are skipped when the install-time cache lacks one of its datasets."""
+    engines the module names, as for an example; the README's figure is
+    skipped when the install-time cache lacks one of these datasets."""
     referenced = _referenced_names(module)
     needs_oases = bool(referenced & _OASES_MODEL_CLASSES)
     marks = [pytest.mark.slow]

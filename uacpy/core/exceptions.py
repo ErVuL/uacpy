@@ -115,13 +115,38 @@ def _stream_quote(text: str, attribute: str) -> str:
 
 
 class UACPYError(Exception):
-    """Base exception for all UACPY errors.
+    """Base class of every error uacpy raises.
 
-    ``code`` identifies the refusal, as ``'<subject>.<problem>'`` in
-    lowercase words (``'knob.not_positive'``); it stays the same when the
-    message is reworded, so a caller or a test tells refusals apart by it.
-    ``parameter`` names the offending argument, knob or field (``'dz'``).
-    Each is ``None`` where the raise site gives none."""
+    ``code`` names the refusal as ``'<subject>.<problem>'`` and stays the same
+    when the message is reworded; ``parameter`` names the argument at fault.
+    Each is None where the raise site gives none.
+
+    Parameters
+    ----------
+    message : str
+        What was refused, and why.
+    remediation : str, optional
+        How to fix it, printed under "How to fix:". Default is None.
+    code : str, optional
+        The refusal's identifier, over the class's own. Default is None: the
+        class attribute ``code``.
+    parameter : str, optional
+        The argument, knob or field at fault, such as ``'dz'``. Default is None.
+
+    See Also
+    --------
+    ConfigurationError : The error of an input refused.
+    UACPYWarning : Base class of every warning uacpy emits.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> try:
+    ...     uacpy.Receiver(depths=[-1.0], ranges=[100.0])
+    ... except uacpy.UACPYError as exc:
+    ...     print(type(exc).__name__, exc.code)
+    ConfigurationError value.negative
+    """
 
     #: A class that names one situation by its type sets its code here.
     code: Optional[str] = None
@@ -156,17 +181,35 @@ class UACPYError(Exception):
 
 
 class ExecutableNotFoundError(UACPYError):
-    """Raised when a compiled model executable cannot be located, or is
-    there but cannot be run.
+    """A model binary is missing, or is there and cannot be run.
 
-    ``reason`` distinguishes the second case — a directory, an unexpanded LFS
-    pointer, a wrong-architecture build, a lost execute bit. The file is
-    present, so "not found" would send the user looking for something that is
-    already on disk, and the remedy is to replace it. A missing one is named
-    in one of two ways: a bare name, which was searched for in the package
-    and on ``PATH``, is installed or its directory put on ``PATH``; a path
-    is installed. The site that raises for a path a constructor keyword
-    gave says to check that keyword's path, in ``remediation``."""
+    Its ``code`` is ``executable.not_found``. The remediation says to install
+    it, to put a bare name's directory on ``PATH``, to replace a file that
+    cannot run, or to check the constructor keyword that gave a path.
+
+    Parameters
+    ----------
+    model_name : str
+        The engine that needs the binary.
+    executable : str
+        A bare name, searched in the package and on ``PATH``, or a path.
+    search_paths : list of str, optional
+        Directories searched, listed in the remediation. Default is None.
+    reason : str, optional
+        Why a file that is there cannot run: a directory, an LFS pointer,
+        another architecture, no execute bit. Default is None: it is missing.
+
+    See Also
+    --------
+    ModelExecutionError : A binary that ran and failed.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> exc = uacpy.ExecutableNotFoundError('Kraken', 'kraken.exe')
+    >>> print(exc.code, isinstance(exc, uacpy.UACPYError))
+    executable.not_found True
+    """
 
     code = 'executable.not_found'
 
@@ -204,11 +247,36 @@ class ExecutableNotFoundError(UACPYError):
 
 
 class ModelExecutionError(UACPYError):
-    """Raised when a model binary failed: it exited non-zero or was killed
-    by a signal, exited 0 without the output it owes, timed out, or never
-    launched (:attr:`NEVER_LAUNCHED`). Keeps ``stdout``, ``stderr`` and
-    ``return_code``; the message quotes the end of stdout and the first and
-    last lines of stderr, the attributes hold them whole."""
+    """A model binary failed, was killed, left no output, timed out or never ran.
+
+    Its ``code`` is ``engine.failed``. The message quotes the end of stdout and
+    both ends of stderr; the attributes of the same names hold them whole.
+
+    Parameters
+    ----------
+    model_name : str
+        The engine whose binary failed.
+    return_code : int or None
+        Exit status, negative for a signal; ``NEVER_LAUNCHED`` (-1) when it never
+        ran or timed out; None when unknown (a lost ``run_parallel`` worker).
+    stdout : str, optional
+        The binary's standard output. Default is None.
+    stderr : str, optional
+        The binary's standard error. Default is None.
+    timed_out : bool, optional
+        Stopped at the engine's ``timeout`` while working. Default is False.
+
+    See Also
+    --------
+    ExecutableNotFoundError : A binary that could not be started.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> exc = uacpy.ModelExecutionError('Kraken', -1, timed_out=True)
+    >>> print(exc.code, '|', exc.message)
+    engine.failed | Kraken execution timed out
+    """
 
     #: What uacpy itself passes as ``return_code`` when the binary never ran at
     #: all — it would not exec, the work directory was gone, the run timed out.
@@ -302,12 +370,31 @@ class ModelExecutionError(UACPYError):
 
 
 class InvalidDepthError(UACPYError):
-    """Raised when a source or receiver depth exceeds the depth a model can
-    resolve. For most models that is the water depth; for a solver that
-    computes the field in the sediment (an engine whose traits set
-    ``receivers_reach_sediment``: Kraken, Scooter, SPARC, RAM and the OASES
-    models) it includes the sediment column, so the message says
-    "resolvable depth" rather than "environment depth"."""
+    """A source or receiver depth lies below the deepest point the model resolves.
+
+    Its ``code`` is ``depth.beyond_domain``. That point is the seafloor, or the
+    sediment's bottom on Kraken, Scooter, SPARC, RAM and OASES.
+
+    Parameters
+    ----------
+    depth : float
+        The depth refused, m.
+    depth_max : float
+        The deepest depth the model resolves, m.
+    context : str
+        What the depth belongs to, such as ``'Receiver'``.
+
+    See Also
+    --------
+    ConfigurationError : The error of other refused inputs.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> exc = uacpy.InvalidDepthError(120.0, 100.0, 'Receiver')
+    >>> print(exc.code, exc.depth_max)
+    depth.beyond_domain 100.0
+    """
 
     code = 'depth.beyond_domain'
 
@@ -326,12 +413,38 @@ class InvalidDepthError(UACPYError):
 
 
 class UnsupportedFeatureError(UACPYError):
-    """Raised when a model cannot satisfy the requested feature.
+    """An engine cannot satisfy a requested feature.
 
-    ``alternatives_label`` controls the wording of the remediation line;
-    use ``'models'`` (default) when the suggestions are other model
-    classes, or ``'run modes'`` when they are :class:`RunMode` values.
-    A raise site may pass a narrower ``code`` than the class's.
+    Its ``code`` is ``feature.unsupported`` unless the raise site passes a
+    narrower one; the remediation lists the alternatives.
+
+    Parameters
+    ----------
+    model_name : str
+        The engine refusing.
+    feature : str
+        The feature refused, as the message names it.
+    alternatives : list of str, optional
+        Engines or run modes that can, listed in the remediation. Default is
+        None.
+    alternatives_label : str, optional
+        What the alternatives are, ``'models'`` or ``'run modes'``. Default is
+        ``'models'``.
+    code : str, optional
+        A narrower code than the class's. Default is None.
+    parameter : str, optional
+        The argument at fault. Default is None.
+
+    See Also
+    --------
+    uacpy.PropagationModel.supports_feature : Whether an engine reads a feature.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> exc = uacpy.UnsupportedFeatureError('Bounce', 'a sea surface', ['RAM'])
+    >>> print(exc.code, exc.alternatives)
+    feature.unsupported ['RAM']
     """
 
     code = 'feature.unsupported'
@@ -364,124 +477,345 @@ class UnsupportedFeatureError(UACPYError):
 
 
 class ConfigurationError(UACPYError):
-    """Raised when user-supplied inputs to a model wrapper or core class
-    fail validation (bad parameter values, illegal combinations of
-    flags, missing required kwargs, malformed envs, etc.). The generic
-    "bad inputs" exception across the package. Catch via
-    ``except ConfigurationError`` or, more broadly, ``except UACPYError``."""
+    """An input refused: a value, a combination of arguments or an environment.
+
+    The error of every argument a call cannot take, a missing one included,
+    across the package; its ``code`` and ``parameter`` say which.
+
+    Parameters
+    ----------
+    message : str
+        What was refused, and why.
+    remediation : str, optional
+        How to fix it, printed under "How to fix:". Default is None.
+    code : str, optional
+        The refusal's identifier, over the class's own. Default is None.
+    parameter : str, optional
+        The argument at fault. Default is None.
+
+    See Also
+    --------
+    UACPYError : The base class, which a broader ``except`` catches.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> try:
+    ...     uacpy.Bathymetry(ranges=[0.0, 1000.0], depths=[100.0, 0.0])
+    ... except uacpy.ConfigurationError as exc:
+    ...     print(exc.code)
+    value.not_positive
+    """
     pass
 
 
 class MissingFileError(ConfigurationError, FileNotFoundError):
-    """Raised by every reader handed a path that names no file: a deck or a
-    recording the user wrote, or the output a model run should have left.
-    The path is the argument's fault, so it is a
-    :class:`ConfigurationError`; it is also a :class:`FileNotFoundError`, so
-    ``except FileNotFoundError`` and ``except OSError`` written the standard
-    Python way catch it too."""
+    """A reader was handed a path that names no file, input or run output.
+
+    Its ``code`` is ``file.missing``. A :class:`ConfigurationError` and a
+    ``FileNotFoundError``: ``except FileNotFoundError`` or ``OSError`` catch it.
+
+    Parameters
+    ----------
+    message : str
+        What was refused, and why.
+    remediation : str, optional
+        How to fix it, printed under "How to fix:". Default is None.
+    code : str, optional
+        The refusal's identifier, over the class's own. Default is None.
+    parameter : str, optional
+        The argument at fault. Default is None.
+
+    See Also
+    --------
+    FileFormatError : A file that is there and cannot be parsed.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> try:
+    ...     uacpy.io.read_bathymetry('missing.bty')
+    ... except FileNotFoundError as exc:
+    ...     print(type(exc).__name__, exc.code)
+    MissingFileError file.missing
+    """
     code = 'file.missing'
 
 
 class UnavailableViewError(ConfigurationError, AttributeError):
-    """Raised when a result is asked for a view of its values that it does
-    not have: the dB form of a field with none (a time trace, a kind with no
-    level and no dB unit, real data in a linear unit), wherever that form is
-    read (``Field.dB``, ``Field.to_dB``, ``Field.view``, a plot's
-    ``value=``), or the transmission loss ``Field.tl`` of a field that holds
-    none. The request is the caller's to change, so it is a
-    :class:`ConfigurationError`; it is also an :class:`AttributeError`, so a
-    view read as an attribute behaves as a missing attribute does:
-    ``hasattr(field, 'dB')`` is ``False`` for a field with no dB form."""
+    """A result was asked for a view of its values that it does not have.
+
+    The dB form of a field with none (a time trace, a kind with no level and no
+    dB unit, real data in a linear unit), or ``Field.tl`` with no loss held.
+
+    Parameters
+    ----------
+    message : str
+        What was refused, and why.
+    remediation : str, optional
+        How to fix it, printed under "How to fix:". Default is None.
+    code : str, optional
+        The refusal's identifier, over the class's own. Default is None.
+    parameter : str, optional
+        The argument at fault. Default is None.
+
+    See Also
+    --------
+    ConfigurationError : Its base: the request is the caller's to change.
+
+    Notes
+    -----
+    Raised wherever the form is read: ``Field.dB``, ``Field.to_dB``,
+    ``Field.view``, a plot's ``value=``. It is also an ``AttributeError``, so
+    ``hasattr(field, 'dB')`` is False for a field with no dB form.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> print(issubclass(uacpy.UnavailableViewError, AttributeError))
+    True
+    """
     pass
 
 
 class DataFetchError(UACPYError):
-    """Raised when the data layer cannot supply an environment value
-    (bathymetry, SSP, sediment, wind, …) for the requested location: the
-    exception of ``uacpy.data`` when the answer to *can this source give a
-    value here?* is no.
+    """The data layer cannot give an environment value for the place asked.
 
-    That covers a remote service being unreachable or returning an error
-    or malformed payload, and equally a local read that cannot answer — the
-    ``*_local.py`` readers raise it without touching the network: a point
-    with no coverage, a grid cell masked or over land, a cached dataset
-    file that is present but cannot be read. The remedy is the same for
-    each: try another source, or supply the value.
+    A service unreachable or answering an error or a malformed payload, or a
+    local read with no answer: no coverage, a masked or land cell, an
+    unreadable cached file. Try another source, or pass the value.
 
-    A dataset that is not installed in the cache, or a source asked for
-    without an argument it needs (``date=``), is a
-    :class:`ConfigurationError` instead: the call or the install has to
-    change. The split is by who can act (``docs/guide/data.md``, "Live
-    sources fail; that is normal").
+    Parameters
+    ----------
+    message : str
+        What was refused, and why.
+    remediation : str, optional
+        How to fix it, printed under "How to fix:". Default is None.
+    code : str, optional
+        The refusal's identifier, over the class's own. Default is None.
+    parameter : str, optional
+        The argument at fault. Default is None.
 
-    Catch via ``except DataFetchError`` or, to cover both, ``except
-    UACPYError``.
+    See Also
+    --------
+    ConfigurationError : A dataset not installed, or a source without an
+        argument it needs (``date=``).
+    UACPYError : Catches both.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> print(issubclass(uacpy.DataFetchError, uacpy.ConfigurationError))
+    False
     """
     pass
 
 
 class FileFormatError(UACPYError):
-    """Raised when a file (``.shd``, ``.mod``, ``.grn``, …) is malformed,
-    truncated, or otherwise cannot be parsed — for a model output, typically
-    a sign the run failed or produced corrupt/unexpected output. A path that
-    names no file is a :class:`MissingFileError` instead. Catch via
-    ``except FileFormatError`` or, more broadly, ``except UACPYError``."""
+    r"""A file is malformed or truncated, so it cannot be parsed.
+
+    For a model output (``.shd``, ``.mod``, ``.grn``), usually a sign the run
+    failed. A path naming no file is a :class:`MissingFileError` instead.
+
+    Parameters
+    ----------
+    message : str
+        What was refused, and why.
+    remediation : str, optional
+        How to fix it, printed under "How to fix:". Default is None.
+    code : str, optional
+        The refusal's identifier, over the class's own. Default is None.
+    parameter : str, optional
+        The argument at fault. Default is None.
+
+    See Also
+    --------
+    UACPYError : The base class, which a broader ``except`` catches.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> with open('broken.bty', 'w') as f:
+    ...     _ = f.write('garbage\n')
+    >>> try:
+    ...     uacpy.io.read_bathymetry('broken.bty')
+    ... except uacpy.FileFormatError as exc:
+    ...     print(type(exc).__name__)
+    FileFormatError
+    """
     pass
 
 
 class OutputContractError(UACPYError):
-    """Raised when a model's result is not what its run settings
-    declare (``settings.output``): another result class, or another
-    ``kind`` / ``unit`` / ``phase_reference``. The fault is in the
-    engine's wrapper (its ``_to_result``), never in the call, so it is
-    a defect to report. Catch via ``except UACPYError``."""
+    """A model's result is not what its run settings declare.
+
+    Another result class, or another ``kind``, ``unit`` or ``phase_reference``,
+    than ``settings.output``. Its ``code`` is ``output.contract_broken``.
+
+    Parameters
+    ----------
+    message : str
+        What was refused, and why.
+    remediation : str, optional
+        How to fix it, printed under "How to fix:". Default is None.
+    code : str, optional
+        The refusal's identifier, over the class's own. Default is None.
+    parameter : str, optional
+        The argument at fault. Default is None.
+
+    See Also
+    --------
+    UACPYError : The base class, which catches it.
+
+    Notes
+    -----
+    The fault is in the engine's wrapper (its ``_to_result``), never in the
+    call: a defect to report.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> print(uacpy.OutputContractError('Kraken: Field expected').code)
+    output.contract_broken
+    """
     code = 'output.contract_broken'
 
 
 class UACPYWarning(UserWarning):
-    """Base class of every warning uacpy emits; uacpy never emits it itself,
-    only one of its subclasses, each naming a cause. A ``UserWarning``
-    subclass, so a filter or ``pytest.warns`` on ``UserWarning`` still catches
-    every uacpy warning; ``warnings.filterwarnings('ignore',
-    category=uacpy.FallbackWarning)`` silences one cause and keeps the
-    others. Inside one data fetch, the notes on where its data come from —
-    a value substituted from a neighbour included — travel in that fetch's
-    one :class:`ProvenanceWarning` (:mod:`uacpy.data`), so they follow that
-    category's filter."""
+    """Base class of every warning uacpy emits; uacpy emits only its subclasses.
+
+    A ``UserWarning``, so a filter on ``UserWarning`` catches every uacpy
+    warning; a filter on one subclass, such as ``FallbackWarning``, one cause.
+
+    See Also
+    --------
+    FallbackWarning : Something other than what was asked was used.
+    ProvenanceWarning : Where what was used came from.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> print(issubclass(uacpy.FallbackWarning, uacpy.UACPYWarning),
+    ...       issubclass(uacpy.UACPYWarning, UserWarning))
+    True True
+    """
 
 
 class NumericsWarning(UACPYWarning):
-    """The discretisation or the numerical solution limits the answer: a grid,
-    step, window, record or sample count that cannot resolve what is asked of
-    it (aliasing, wrap-around, Nyquist, truncation, leakage, an under-resolved
-    axis, a capacity reached), a solve that did not converge, or a run sized
-    past its budget. The remedy is a finer, longer or smaller computation."""
+    """The discretisation or the numerical solution limits the answer.
+
+    A grid, step, window, record or sample count that cannot resolve what is
+    asked (aliasing, wrap-around, Nyquist, truncation, leakage, a capacity
+    reached), a solve that did not converge, a run past its budget.
+
+    See Also
+    --------
+    ValidityWarning : The inputs are outside where the model holds.
+
+    Notes
+    -----
+    The remedy is a finer, longer or smaller computation.
+
+    Examples
+    --------
+    >>> import warnings
+    >>> import numpy as np
+    >>> import uacpy
+    >>> with warnings.catch_warnings(record=True) as caught:
+    ...     warnings.simplefilter('always')
+    ...     eta = uacpy.generate_sea_surface(10000.0, 20.0, 64,
+    ...                                      rng=np.random.default_rng(0))
+    >>> print({w.category.__name__ for w in caught})
+    {'NumericsWarning'}
+    """
 
 
 class ValidityWarning(UACPYWarning):
-    """The problem lies outside where the physics, the formula, the fit or the
-    approximation holds, or the quantity is undefined there: an input outside
-    a fitted range, an implausible value, a singular, evanescent or leaky
-    point, an approximation outside its regime. The value is computed as
-    asked; whether it means anything is the caller's call."""
+    """The inputs lie outside where the physics, formula, fit or approximation holds.
+
+    An input outside a fitted range, an implausible value, a singular,
+    evanescent or leaky point, a quantity undefined there. The value is
+    computed as asked; whether it means anything is the caller's call.
+
+    See Also
+    --------
+    NumericsWarning : The computation, not the physics, limits the answer.
+
+    Examples
+    --------
+    >>> import warnings
+    >>> import uacpy
+    >>> with warnings.catch_warnings(record=True) as caught:
+    ...     warnings.simplefilter('always')
+    ...     rock = uacpy.BoundaryProperties(sound_speed=1700.0, density=1.8,
+    ...                                     shear_speed=1800.0)
+    >>> print({w.category.__name__ for w in caught})
+    {'ValidityWarning'}
+    """
 
 
 class FallbackWarning(UACPYWarning):
-    """uacpy uses something other than what was asked: an input ignored,
-    clamped, rounded, capped or replaced; a default or the nearest available
-    value taken; a feature the model cannot carry dropped or collapsed. The
-    message names what was used instead."""
+    """Something other than what was asked was used; the message names it.
+
+    An input ignored, clamped, rounded, capped or replaced; a default or the
+    nearest available value taken; a feature the model cannot carry dropped
+    or collapsed.
+
+    See Also
+    --------
+    uacpy.PropagationModel : Its ``collapse`` knob picks how a feature is
+        collapsed.
+
+    Examples
+    --------
+    >>> import warnings
+    >>> import uacpy
+    >>> ssp = uacpy.SoundSpeedProfile.from_pairs([(0.0, 1500.0), (100.0, 1490.0)])
+    >>> with warnings.catch_warnings(record=True) as caught:
+    ...     warnings.simplefilter('always')
+    ...     speed = ssp.sound_speed_at([150.0])
+    >>> print(caught[0].category.__name__, float(speed[0]))
+    FallbackWarning 1490.0
+    """
 
 
 class ProvenanceWarning(UACPYWarning):
-    """Where what was used came from: a fetched value's source, distance
-    and age, a value a data fetch substituted from a neighbour (listed in
-    that fetch's one summary notice); and the licence, attribution or
-    calibration status of what was used: a dataset or engine with a use
-    restriction, a level with no absolute calibration."""
+    """Where what was used came from, and what restricts its use.
+
+    A fetched value's source, distance and age, a value substituted from a
+    neighbour; a licence, attribution or calibration status: a dataset or
+    engine with a use restriction, a level with no absolute calibration.
+
+    See Also
+    --------
+    IOWarning : Something irregular delivered by a file or a service.
+
+    Notes
+    -----
+    One data fetch gathers its notes, the substituted values included, in one
+    ProvenanceWarning, so they follow this category's filter.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> print(issubclass(uacpy.ProvenanceWarning, uacpy.UACPYWarning))
+    True
+    """
 
 
 class IOWarning(UACPYWarning):
-    """A file, an engine's own log or output, or a data service delivered
-    something irregular: a file cut short or in an unvalidated encoding, a
-    non-fatal warning the engine reported, a partial reply."""
+    """Something irregular from a file, an engine's log or output, or a service.
+
+    A file cut short or in an unvalidated encoding, a non-fatal warning the
+    engine reported, a partial reply.
+
+    See Also
+    --------
+    FileFormatError : A file that cannot be parsed at all.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> print(issubclass(uacpy.IOWarning, uacpy.UACPYWarning))
+    True
+    """

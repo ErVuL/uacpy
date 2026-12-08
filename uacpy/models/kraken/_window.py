@@ -46,7 +46,8 @@ _TABLE_BOTTOM_C_HIGH_FACTOR = 10.0
 #: 200 -> 150 m wedge solves at 5100 and 15000. The near field it is for is
 #: unchanged: 100 m over 1650 m/s, 200 Hz, against Scooter, 1e9, 1e5 and
 #: 15000 all sit -0.029 / -0.017 dB at 200 / 400 m (5000: -0.071), and the
-#: 27 leaky modes of docs/models/kraken.md section 6.5 are the same 27.
+#: 27 leaky modes the Kraken reference page cites are the same 27
+#: (reference/models/kraken.md §Gotchas "asking for leaky ones finds 27").
 #: uacpy guidance (doc/kraken.htm asks only for CHIGH above the half-space
 #: speed: "KRAKENC will attempt to compute leaky modes if CHIGH exceeds the
 #: phase velocity of either the S-wave or P-wave speed in the half-space";
@@ -228,7 +229,7 @@ def steep_path_notice(env, source, receiver, c_high: float, *,
     ``arccos(c/c_p)``, so the modal sum leaves out every steeper path, as
     Scooter's wavenumber integral does at the same cut. The limit is the
     trapped-mode sum's; this says when the geometry reaches it, and
-    ``docs/models/kraken.md`` §6.4 holds a measured illustration. A pinned
+    ``docs/reference/models/kraken.md`` §Gotchas holds a measured illustration. A pinned
     ``c_high`` and ``leaky_modes=True`` are refused together, so the
     remedy for a pinned one raises it or drops it first."""
     remediation = 'Pass leaky_modes=True to include them, or use Scooter.'
@@ -238,7 +239,7 @@ def steep_path_notice(env, source, receiver, c_high: float, *,
     return _steep_path_notice(
         env, source, receiver, c_high, model_name='Kraken',
         kept='modes carrying paths', summed_in='modal sum',
-        evidence='docs/models/kraken.md §6.4',
+        evidence='docs/reference/models/kraken.md §Gotchas',
         remediation=remediation, pinned=pinned)
 
 

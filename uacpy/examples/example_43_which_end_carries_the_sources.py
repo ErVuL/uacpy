@@ -10,7 +10,7 @@ range-dependent section of example_42. Three runs per separation:
 (b) vs (c) is what the mirror arrangement costs, (a) vs (c) the solver's own
 departure from reciprocity, and on a flat bottom (a) and (b) agree. With the
 sources on the array, a ``Source(beam_pattern=)`` is the elements' receive
-directivity. docs/guide/source-receiver.md §5 and §7 give the reasoning.
+directivity.
 
 Uses: Environment.plot(source_marker_range=) · Kraken(mode_coupling=) ·
 Bathymetry.eval · Field.p over source_depth ·

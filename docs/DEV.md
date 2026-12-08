@@ -6,7 +6,8 @@ protocol, the I/O layer, the shared support systems, the gates that hold the
 structure, and the recipes for extending any of it. It is a complement to:
 
 - `README.md` — user-facing intro + quick start.
-- `DOCUMENTATION.md` — public API reference (signatures, kwargs, units).
+- `docs/index.md` and the API reference under `docs/reference/`
+  (signatures, keywords, units, refusals, warnings).
 
 If you want to add a model, hook a new I/O format, or change shared
 plumbing, start here; the table below says which section to read.
@@ -26,7 +27,7 @@ plumbing, start here; the table below says which section to read.
 | Collapse methods and defaults | `uacpy/models/_projection.py` (§2.6) |
 | Carriers (`Environment`, `Source`, ...) | `uacpy/core/` (§5) |
 | Results (`Field`, `Arrivals`, ...) | `uacpy/core/results/` (§5) |
-| Particle velocity, vector sensors, intensity | the derivation `Field.particle_velocity` in `uacpy/core/results/_velocity_derivation.py`, its array form and the intensity products in `uacpy/core/acoustics/velocity.py`, `VectorField` in `uacpy/core/results/vector.py` (a sensor's yaw, pitch and roll in `_attitude.py` beside it), the stencil `Receiver.with_gradient_stencil` in `uacpy/core/receiver.py`, the engine limits `EngineSettings._derivative_limits` (§2.3), the plotters in `uacpy/visualization/plots/vectors.py` (the vector-sensor traces and hodographs in `vector_traces.py`); the physics in `docs/theory/particle_velocity_and_intensity.md` |
+| Particle velocity, vector sensors, intensity | the derivation `Field.particle_velocity` in `uacpy/core/results/_velocity_derivation.py`, its array form and the intensity products in `uacpy/core/acoustics/velocity.py`, `VectorField` in `uacpy/core/results/vector.py` (a sensor's yaw, pitch and roll in `_attitude.py` beside it), the stencil `Receiver.with_gradient_stencil` in `uacpy/core/receiver.py`, the engine limits `EngineSettings._derivative_limits` (§2.3), the plotters in `uacpy/visualization/plots/vectors.py` (the vector-sensor traces and hodographs in `vector_traces.py`) |
 | Save / load / xarray / NetCDF | the export protocol, `uacpy/core/_export.py` (§5.1) |
 | A file format | `uacpy/io/` (§4) |
 | Plotters | `uacpy/visualization/plots/`; each drawable class names its plotter in `_plotter` (§7) |
@@ -47,14 +48,14 @@ plumbing, start here; the table below says which section to read.
 
 ```
 uacpy/
-├── docs/                    Guide pages (guide/, models/, theory/), figure_scripts/,
+├── docs/                    Entry page, API reference (reference/), guides,
+│                            figure_scripts/,
 │                            doc checkers (check_links.py, check_structure.py),
 │                            generate_tables.py, generate_model_figures.py,
 │                            this file
 ├── conftest.py              The BLAS thread count of the test suite (§8)
 ├── install.sh               Native-binary build script (Fortran/C/CUDA)
 ├── pyproject.toml           Package + pytest config (default `-n logical`)
-├── DOCUMENTATION.md         Public API reference
 └── uacpy/
     ├── core/                Carriers, run records, physics helpers, invariants
     │   ├── results/         Result classes (Field, Arrivals, Rays, Modes, ...)
@@ -180,7 +181,7 @@ reflection table a single call consumes. It has no preview: `run_settings`,
 so a call that pins them, or forces BOUNCE on a bottom that is not layered or
 on `Bellhop(auto_bounce=False)`, states its BOUNCE settings only in
 `result.run_settings.engine.bounce` after it runs (the method's docstring and
-docs/models/bellhop.md §3 say so).
+docs/reference/models/bellhop.md §Gotchas "has no preview" say so).
 
 Model configuration is the **constructor's knobs** — `RAM(dr=2.0, dz=0.5)`,
 `Bellhop(beam_type='B', n_beams=500)` — each stored as an attribute of the
@@ -625,16 +626,11 @@ it is skipped.
    letter code) declared in two places, so a second engine reuses the first
    one's constant rather than restating it.
 7. **The docs.** Run `python docs/generate_tables.py` (§8): it adds the
-   engine's row to the `DOCUMENTATION.md` §7 capability table and its column
-   to the two matrices of `docs/models/README.md`, from the `spec` and the
-   saved record of step 5. Then write what the code cannot say: a
-   `### <Engine> parameters` table in `DOCUMENTATION.md` §18 and a model
-   page `docs/models/<engine>.md`, each table of defaults opened by a
-   `<!-- generated: defaults <Engine> -->` line (`complete` after the name
-   in §18) and closed by `<!-- /generated -->`; run the generator again to
-   fill the Default cells and the rows the §18 table lacks.
-   `test_every_table_of_code_facts_is_a_generated_region` fails while an
-   engine has no such table.
+   engine's row to the capability table and its column to the two matrices
+   of `docs/reference/models/index.md`, from the `spec` and the saved record
+   of step 5. The knobs and their defaults are the class docstring; what the
+   code cannot say (a worked example, the gotchas, the theory) goes on the
+   engine's page `docs/reference/models/<engine>.md`.
 8. **The metadata keys.** Declare every key the engine writes into
    `result.metadata` as a `('<ModelName>', '<key>')` row of
    `_DOCUMENTED_METADATA` in `uacpy/core/results/_base.py`
@@ -911,8 +907,8 @@ These are the physics-agnostic primitives every model consumes:
   `UnsupportedFeatureError`, `InvalidDepthError`, `FileFormatError`,
   `DataFetchError`, `OutputContractError` (an engine's result broke its
   declared output contract). Use these instead of bare `ValueError` /
-  `TypeError`; see DOCUMENTATION §4 for which one each situation calls
-  for. The warnings are `UACPYWarning` subclasses by cause
+  `TypeError`; the [errors and warnings reference](reference/exceptions.md)
+  says which one each situation calls for. The warnings are `UACPYWarning` subclasses by cause
   (`NumericsWarning`, `ValidityWarning`, `FallbackWarning`,
   `ProvenanceWarning`, `IOWarning`); a `warnings.warn` passes the one
   that names its cause, never a bare `UserWarning`.
@@ -1640,21 +1636,19 @@ keyword argument used by a documented sample or an example script, and the
 generated regions below. Pure-Python, a few seconds, no marker.
 
 **Generated tables.** The cells that state a fact of the code are written by
-`docs/generate_tables.py`, never by hand: the §7 capability table, the §18
-Default columns and the §17 examples index of `DOCUMENTATION.md`, the two
-matrices of `docs/models/README.md` and the Default column of every table on
-a model page. A region sits between a `<!-- generated: KIND -->` line and
+`docs/generate_tables.py`, never by hand: the capability table and the two
+matrices of `docs/reference/models/index.md`, and the examples index of
+`docs/examples.md`. A region sits between a `<!-- generated: KIND -->` line and
 `<!-- /generated -->`; the script's docstring lists the kinds.
 
 ```bash
-python docs/generate_tables.py           # after changing a default, a mode, a flag, an example
+python docs/generate_tables.py           # after changing a mode, a flag, an example
 python docs/generate_tables.py --check   # what the docs gate runs; writes nothing
 ```
 
 It rewrites only the value a cell opens with and keeps the note after it and
 every prose cell, adds a row or a column the code has and the table lacks,
-and reports — never deletes — a row whose parameter, engine or script is
-gone. A cell that opens with no value (`—`) is hand-written and left alone.
+and reports — never deletes — a row whose engine or script is gone. A cell that opens with no value (`—`) is hand-written and left alone.
 Capability flags come from the saved engine records (§3, step 5), so the
 script needs no binary. `tests/test_docs_generated_tables.py` tests the
 script on synthetic pages.
@@ -1721,15 +1715,15 @@ names what to change; the table says where to look first.
 | `test_architecture.py`, plotter declarations | a drawable class whose `_plotter` (or a name its `_plotter_name()` returns) is not a plotter of `uacpy.visualization.plots`; `_draws_env` disagreeing with the plotter's `env` parameter | declare `_plotter` / `_draws_env` on the class (§13.3) |
 | `test_architecture.py::test_every_refusal_pin_names_its_refusal` | a `pytest.raises` with neither `match=` nor, after its block, an `assert excinfo.value.code == '<code>'` (or `.parameter`; a class-level code does not count) | assert on the code, or match the load-bearing fragment (§8) |
 | `test_refusal_codes.py` | a `code=` that is not a string literal `'<subject>.<problem>'`, one code raised by two exception classes, a shared validator raising another code or parameter | §6.5 |
-| `test_refusal_codes.py::test_every_refusal_code_has_a_row_in_the_documentation` | a code the package raises with no row in a `\| Code \| Refused \|` table of `DOCUMENTATION.md`, or such a row for a code no longer raised | add a row in the section of the raising function, or delete the stale one (§6.5) |
+| `test_refusal_codes.py::test_every_refusal_code_is_named_in_a_raises_section` | a code the package raises that no Raises section of a reference entry names, or a Raises section naming a code no longer raised | name the code in the Raises section of the public call that raises it, or delete the stale one (§6.5) |
 | `test_architecture.py::test_every_deck_writer_names_a_knob_as_its_model_does` | a writer parameter spelled as the deck spells it rather than as the knob | rename the parameter to the knob name |
 | `test_harmonisation_gates.py` | API spelling: `max_range` instead of `range_max`, two keywords for one argument, a dB reference not called `ref`, a writer default the model resolves, a user error that is not a `UACPYError`, package code reading a metadata key | rename or reword as the message says |
 | `test_packaging.py` | an unexpected or missing package (`_EXPECTED_PACKAGES`), the wheel's contents, the type contract `py.typed` promises | the message names the list to update |
 | `test_citations.py` | a vendored citation that does not resolve or lands on a bare block-ender, an own-doc anchor whose quote is not in its section, a `MODIFICATIONS.md` diff line the vendored source lacks | §9.1, §10 |
 | `test_install_script.py`, `test_dependencies.py` | an `install.sh` function that misbehaves run alone, the bellhopcuda pin and its gitlink apart; a dependency floor no wheel serves on an advertised Python, an extra imported at module level | fix the script or the floor |
 | `test_documentation.py` | a dead link or anchor, a sample that does not parse or names something the package lacks, sections out of order | fix the page; the code is the reference |
-| `test_documentation.py::test_the_generated_regions_say_what_the_code_says` | a capability or run-mode cell, a documented default or the examples index differs from the code; a row names a parameter, an engine or a script the code lacks | `python docs/generate_tables.py`, then settle what it reports (§8) |
-| `test_documentation.py::test_every_table_of_code_facts_is_a_generated_region` | an engine with no table of defaults in a region, a table of defaults outside one | put the table between the markers (§3, step 7) |
+| `test_documentation.py::test_the_generated_regions_say_what_the_code_says` | a capability or run-mode cell or the examples index differs from the code; a row names an engine or a script the code lacks | `python docs/generate_tables.py`, then settle what it reports (§8) |
+| `test_documentation.py::test_every_table_of_code_facts_is_a_generated_region` | a capability, matrix or examples region missing from `docs/reference/models/index.md` or `docs/examples.md` | restore its markers (§8) |
 | `test_export_protocol.py` | a result that does not round-trip, a record with an array field outside `_ARRAY_FIELDS`, a saved class whose home `_SAVED_CLASS_HOMES` does not list (a new engine package, a record in a new module) | §5.1, §13.3; the message names the entry to add |
 | `test_methods_delegate_to_array_level_computation.py` | a method that computes something generic inline instead of wrapping an exported array-level function | move the arithmetic into a function and call it |
 
@@ -1887,7 +1881,7 @@ Worth knowing:
   unit suffix only when its unit is not SI (`_km`, `_deg`, `_kn`, `_dbar`,
   `_dB`); an SI unit (m, s, Hz, m/s, rad) goes unsaid, and density (g/cm³),
   attenuation (dB/λ), latitude/longitude, temperature and salinity keep plain
-  names (DOCUMENTATION §15). `TestNoPublicNameCarriesAnSIUnitSuffix`
+  names ([conventions](guide/conventions.md) §1). `TestNoPublicNameCarriesAnSIUnitSuffix`
   (`tests/test_architecture.py`) refuses `_m`, `_s`, `_rad` and the other SI
   suffixes on a public name or constant (`EARTH_RADIUS`, `DEFAULT_RUN_TIMEOUT`).
 - Model configuration is constructor knobs (reassignable, re-checked at the
@@ -2038,13 +2032,9 @@ step is skipped.
 2. Document it, with its default, in the engine's one Parameters section:
    the class docstring or the `__init__` docstring, whichever the engine
    uses (`test_every_model_constructor_parameter_is_documented` reads both).
-   Then run `python docs/generate_tables.py` (§8): it adds the knob's row to
-   the engine's `DOCUMENTATION.md` §18 table and restates every Default
-   cell. Write that row's unit and meaning, and add the knob's row to a
-   table of `docs/models/<engine>.md` by hand (name and meaning; the
-   generator fills its default): the model pages group knobs by topic, so
-   the generator cannot place a row there, and a row absent from them is
-   not reported.
+   That entry is the knob's only documentation, and
+   `test_every_documented_default_equals_the_signature_default` holds its
+   `Default is` line to the signature.
 3. If the run derives it when it is `None`, resolve it in
    `_resolve_engine_settings` and add a field of the **same name** to the
    engine's Settings record: the record then states the derived value, and
@@ -2139,10 +2129,11 @@ and take the change of default as its own decision.
    `IOWarning`.
    The record also implements the export hooks (`_payload`, `_coords`, §5.1);
    nothing checks that a record exports.
-4. Export it from `io/__init__.py`, and update `docs/guide/io.md`: the
-   public-name count in its subtitle line and one reference-table row per
-   new public name (the reader *and* its record class).
-   `tests/test_documentation.py` holds both to the export list.
+4. Export it from `io/__init__.py`; `docs/api_map.py` places each new public
+   name (the reader *and* its record class) on a `docs/reference/io/` page by
+   its defining module (a new module needs a rule there), and
+   `test_every_public_name_is_on_exactly_one_reference_page` holds every
+   exported name to exactly one page.
 5. Cite the format's vendored source as `file.f90:NNN` (checked); never a line
    of a uacpy file (§10).
 

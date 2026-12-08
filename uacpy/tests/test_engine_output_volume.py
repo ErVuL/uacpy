@@ -268,8 +268,8 @@ def test_a_sloping_bottom_kraken_run_relays_a_handful_of_warnings():
 @pytest.mark.parametrize('engine, page, sentences, length', [
     # Kraken's notice has one sentence more than RAM's, on the paths the
     # seabed reflects.
-    ('Kraken', 'docs/models/kraken.md', 3, 500),
-    ('RAM', 'docs/models/ram.md', 2, 360),
+    ('Kraken', 'docs/reference/models/kraken.md', 3, 500),
+    ('RAM', 'docs/reference/models/ram.md', 2, 360),
 ])
 def test_the_near_range_warning_of_the_first_docs_example_is_short(
         engine, page, sentences, length):

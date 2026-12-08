@@ -2110,7 +2110,8 @@ def test_the_ofdm_passband_band_refusal_names_the_method():
         np.ones(80, complex), 48000.0, 12000.0),
 ])
 def test_a_function_that_creates_samples_takes_its_rate_by_keyword(make):
-    """DOCUMENTATION §15: a function that creates samples takes
+    """guide/conventions.md §1 "a function that creates samples takes":
+    a function that creates samples takes
     ``sample_rate=`` keyword-only, as lfm_chirp, bpsk_modulate and
     janus_modulate do; a rate passed by position is a TypeError."""
     with pytest.raises(TypeError, match='positional argument'):

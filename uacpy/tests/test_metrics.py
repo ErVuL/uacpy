@@ -81,7 +81,7 @@ class TestTLRmseBasic:
     def test_window_selecting_no_finite_cells_raises(self):
         """A window past the grid's edge (or one that lands only on NaN
         no-data cells) selects nothing: an empty comparison is a bug, not a
-        zero (docs/guide/utilities.md)."""
+        zero."""
         d = np.linspace(5, 95, 10)
         r = np.linspace(100, 5000, 20)
         a = _tl_field(np.zeros((10, 20)), d, r)

@@ -839,8 +839,8 @@ def require_finite_signal(data, who: str, name: str = "data"):
         # np.isfinite as an object array and raises
         # "ufunc 'isfinite' not supported for the input types", which names
         # nothing the caller passed. The estimators here are array-in /
-        # array-out by design (DOCUMENTATION.md calls acoustic_signal and
-        # comms "pure computation"); `.data` is the documented bridge.
+        # array-out by design (acoustic_signal and comms are pure
+        # computation); `.data` is the documented bridge.
         what = type(data).__name__
         coords = getattr(data, "coords", None)
         if hasattr(data, "data") and coords is not None and "time" in coords:

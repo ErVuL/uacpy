@@ -8,8 +8,7 @@ binary.
 Sources per pin: Mackenzie (1981) validity ranges; Fofonoff EOS-80
 one-atmosphere check values; Medwin & Clay eq. (8.2.13) (the Minnaert
 breathing frequency); APL-UW TR 9407 eqs. 28a/28b; Jensen et al. §4.10.1's
-Scholte poles (Brekhovskikh & Lysanov eq. 3.4.29); the worked numbers in
-docs/guide/environment.md §5.
+Scholte poles (Brekhovskikh & Lysanov eq. 3.4.29).
 """
 
 import re
@@ -224,7 +223,7 @@ class TestBubbleResonance:
 
 class TestBubbleSoundspeed:
     def test_documented_void_fraction_drop(self):
-        """environment.md §5: a void fraction of only 1e-6 drops
+        """A void fraction of only 1e-6 drops
         ``bubble_sound_speed`` by 14.4 m/s (1500.0 → 1485.6) at its default,
         the nominal 1500 m/s — Wood's equation is that sensitive to entrained
         gas."""

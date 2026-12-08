@@ -24,43 +24,46 @@ __all__ = [
 
 def steering_vectors(positions, angles_deg, frequency: float,
                      sound_speed: float = DEFAULT_SOUND_SPEED):
-    """Unit plane-wave steering vectors for a line array.
+    """Return unit plane-wave steering vectors for a line array.
 
-    ``e_n(theta) = exp(-j*k*z_n*sin(theta)) / sqrt(N)`` with
-    ``k = 2*pi*f/sound_speed``,
-    ``theta`` measured from broadside and positive downward (the declination
-    sign of ``Bellhop/bellhop.f90:453``). ``positions`` are element
-    coordinates along the array axis (m). On any line array a wave at
-    ``+theta`` reaches the element with the smallest coordinate first (its
-    delay grows as ``z_n*sin(theta)/sound_speed``): on a vertical array with
-    ``z`` down, a downward-travelling wave.
-
-    The ``-j`` is the conjugate of Acoustics-Toolbox ``planewave_rep.m:32``
-    because every consumer here applies the vector in Hermitian form —
-    ``e**H p`` for ``beamform_field``, ``e**H R e`` for the spectra — whereas
-    ``Matlab/beamform.m:20`` applies its ``+j`` vector as ``e p``. Under AT's
-    ``exp(+i*omega*t)`` convention (``KrakenField/EvaluateMod.f90:42``) an
-    arrival at declination ``+theta`` carries depth phase
-    ``exp(-i*k*z*sin(theta))``, so ``e**H p`` peaks at ``+theta`` only with
-    this sign.
+    ``exp(-i k z_n sin θ)/√N``, ``θ`` from broadside: a wave at ``+θ`` reaches
+    the smallest coordinate first, a downward-travelling wave on a vertical
+    array with ``z`` down.
 
     Parameters
     ----------
     positions : array_like
-        Element coordinates along the array axis (m).
+        Element coordinates along the array axis, m, 1-D.
     angles_deg : array_like
-        Angles from broadside (deg); ``+theta`` reaches the smallest
-        coordinate first (positive downward on a vertical array).
+        Look angles from broadside, degrees, positive down.
     frequency : float
-        Frequency (Hz).
+        Frequency, Hz, positive and finite.
     sound_speed : float, optional
-        Sound speed (m/s). Default
-        :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`.
+        Sound speed, m/s, positive and finite. Default is 1500.0.
 
     Returns
     -------
-    ndarray
-        Shape ``(n_angles, n_elements)``, unit-norm per row.
+    numpy.ndarray
+        ``(n_angles, n_elements)``, complex, each row of unit norm.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite`` (``frequency``,
+        ``sound_speed``). Without a code: positions not 1-D.
+
+    See Also
+    --------
+    bartlett : The power of each look.
+    uacpy.acoustics.array_factor : The same phases seen from the source.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.acoustic_signal import steering_vectors
+    >>> e = steering_vectors([0.0, 0.5], [0.0, 30.0], 1500.0)
+    >>> e.shape, np.linalg.norm(e, axis=1).round(6).tolist()
+    ((2, 2), [1.0, 1.0])
     """
     z = np.atleast_1d(np.asarray(positions, dtype=float))
     if z.ndim != 1:
@@ -89,36 +92,49 @@ def steering_vectors(positions, angles_deg, frequency: float,
 
 def array_factor(positions, weights, angles_deg, frequency: float,
                  sound_speed: float = DEFAULT_SOUND_SPEED) -> np.ndarray:
-    """Complex free-field array factor of a line of point sources.
+    """Return the complex free-field array factor of a line of point sources.
 
-    ``AF(θ) = Σₙ wₙ·exp(i·k·(zₙ - z̄)·sin θ)``, with ``θ`` in degrees from
-    the horizontal (positive downward) and ``z̄`` the **mean** of the element
-    positions, the array's phase centre. It is :func:`steering_vectors` seen
-    from the source::
-
-        AF(θ) = sqrt(N) * conj(steering_vectors(z - z.mean(), θ, f, c)) @ w
-
-    and this function is that line: the replica is the conjugate convention
-    measured from zero, the factor the radiated field measured from the phase
-    centre, and ``sqrt(N)`` undoes the replica's unit norm.
+    Measured from the array's phase centre, the mean of the element positions,
+    at angles from the horizontal; :func:`uacpy.acoustic_signal.steering_vectors` seen
+    from the source.
 
     Parameters
     ----------
     positions : array_like
-        Element positions along the array axis (m), 1-D.
+        Element positions along the array axis, m, 1-D.
     weights : array_like
         Complex element weights, one per position.
     angles_deg : array_like
-        Angles from the horizontal, in degrees.
+        Angles from the horizontal, degrees, positive down.
     frequency : float
-        Hz.
-    sound_speed : float
-        Reference speed (m/s) setting the wavenumber. Default 1500.
+        Frequency, Hz, positive and finite.
+    sound_speed : float, optional
+        Reference speed setting the wavenumber, m/s. Default is 1500.0.
 
     Returns
     -------
-    ndarray
-        Complex ``AF(θ)``, one entry per angle.
+    numpy.ndarray
+        The complex array factor, one entry per angle.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite`` (``frequency``,
+        ``sound_speed``). Without a code: positions not 1-D.
+
+    See Also
+    --------
+    uacpy.acoustic_signal.steering_vectors : The replica it conjugates.
+    element_directivity : The element pattern it multiplies.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.acoustics import array_factor
+    >>> af = array_factor([0.0, 0.75, 1.5, 2.25], np.ones(4), [0.0, 30.0],
+    ...                   1000.0)
+    >>> np.abs(af).round(3).tolist()
+    [4.0, 0.0]
     """
     positions = np.atleast_1d(np.asarray(positions, dtype=float))
     offsets = positions - positions.mean()
@@ -127,23 +143,39 @@ def array_factor(positions, weights, angles_deg, frequency: float,
 
 
 def element_directivity(beam_pattern, angles_deg) -> np.ndarray:
-    """A tabulated element beam pattern as a linear amplitude at
-    ``angles_deg`` — ``f(θ)`` in the product theorem.
+    """Return a tabulated element beam pattern as a linear amplitude at ``angles_deg``.
 
-    ``beam_pattern`` is the ``(N, 2)`` ``[angle_deg, level_dB]`` table of an
-    ``.sbp`` file, or ``None`` for an omnidirectional element (ones
-    everywhere). Levels are converted to amplitude (``10**(dB/20)``,
-    ``beampattern.f90:59``) *before* interpolating between samples, as the
-    engines read the table, so a coarsely sampled table gives the same
-    numbers here as in the run.
+    The element factor of the product theorem, interpolated in amplitude as
+    the engines read the table.
 
     Parameters
     ----------
-    beam_pattern : ndarray or None
-        ``(N, 2)`` ``[angle_deg, level_dB]`` table, or ``None`` for an
-        omnidirectional element.
+    beam_pattern : numpy.ndarray or None
+        The ``(N, 2)`` ``[angle_deg, level_dB]`` table of an ``.sbp`` file,
+        or None for an omnidirectional element (ones everywhere).
     angles_deg : array_like
-        Angles (deg) to evaluate at.
+        Angles to evaluate at, degrees.
+
+    Returns
+    -------
+    numpy.ndarray
+        Linear amplitude at each angle.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a table that is not ``(N, 2)``.
+
+    See Also
+    --------
+    array_factor : The array factor it multiplies.
+    uacpy.Source : Carries the beam pattern to the engines.
+
+    Examples
+    --------
+    >>> from uacpy.acoustics import element_directivity
+    >>> element_directivity([[0.0, 0.0], [90.0, -20.0]], [0.0, 90.0]).tolist()
+    [1.0, 0.1]
     """
     angles = np.atleast_1d(np.asarray(angles_deg, dtype=float))
     if beam_pattern is None:

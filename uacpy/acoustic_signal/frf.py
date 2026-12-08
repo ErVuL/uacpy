@@ -202,37 +202,56 @@ _ORDER_CRITERIA = ("AIC", "BIC", "FPE", "CP")
 
 class FRFResult(PlottedResult,
                 namedtuple("FRFResult", "frequencies transfer_function")):
-    """A transfer-function estimate: the complex ``transfer_function`` on
-    ``frequencies`` (Hz), so ``frequencies, transfer_function = ...``
-    unpacks it; :meth:`plot` draws it with
-    :func:`~uacpy.plot.plot_frf`.
+    """A transfer-function estimate: complex ``transfer_function`` on ``frequencies`` (Hz).
 
-    What else the estimate holds rides on attributes, each ``None`` where
-    its method produces no such value:
+    Unpacks as ``frequencies, transfer_function``; ``plot()`` draws it with
+    ``uacpy.plot.plot_frf``. The other attributes are None where the method
+    gives no such value.
 
-    ``method``
-        The estimator that ran, by its :class:`FRF` name: ``'welch'``
-        (:func:`frf_welch`), ``'etfe'`` (:func:`etfe`), ``'periodic_etfe'``
-        (:func:`periodic_etfe`) or ``'lsfir'`` (:func:`lsfir`).
-    ``estimator``
-        ``'H1'`` or ``'H2'`` (``'welch'``).
-    ``coherence``
-        The magnitude-squared coherence on ``frequencies`` (``'welch'``).
-    ``impulse_response``, ``order``, ``criterion``
-        The fitted FIR, its order, and the criterion that selected the order
-        (``None`` when the order was given) (``'lsfir'``).
-    ``rcond``, ``information_matrix``, ``information_vector``
-        The normal equations the FIR was solved from and their reciprocal
-        condition number: small means the fit is poorly determined, and at
-        or below ``2.2e-16`` it is a minimum-norm choice (``'lsfir'``).
+    Parameters
+    ----------
+    frequencies : ndarray
+        Frequency axis, Hz.
+    transfer_function : ndarray
+        Complex transfer function on ``frequencies``.
+    method : {'welch', 'etfe', 'periodic_etfe', 'lsfir'}
+        The :class:`FRF` name of the estimator that ran.
+    estimator : {'H1', 'H2'}, optional
+        ``'welch'`` only. Default is None.
+    coherence : ndarray, optional
+        Magnitude-squared coherence on ``frequencies``, ``'welch'`` only.
+    impulse_response : ndarray, optional
+        Fitted FIR taps, ``'lsfir'`` only.
+    order : int, optional
+        The FIR order, ``'lsfir'`` only.
+    criterion : str, optional
+        The criterion that chose the order, None for a given order.
+    rcond : float, optional
+        Reciprocal condition number of the normal equations; at or below
+        2.2e-16 the FIR is a minimum-norm choice.
+    information_matrix : ndarray, optional
+        The normal-equation matrix the FIR was solved from.
+    information_vector : ndarray, optional
+        Its right-hand side.
 
-    From :meth:`FRF.compute` on a 2-D block, ``transfer_function`` and
-    ``coherence`` come from the measurements' spectra averaged first
-    (``Σ X*·Y / Σ |X|²`` for ``'etfe'`` and ``'periodic_etfe'``, the averaged Welch
-    spectra for ``'welch'``); for ``'lsfir'`` the transfer function is the
-    mean of the measurements' FIR responses, and each ``'lsfir'`` attribute
-    is a tuple with one entry per measurement: fits of different orders have
-    no mean.
+    See Also
+    --------
+    FRF : Runs an estimator on records.
+    uacpy.plot.plot_frf : Draws it.
+
+    Notes
+    -----
+    From :meth:`FRF.compute` on a block, ``transfer_function`` and
+    ``coherence`` come from the averaged spectra; for ``'lsfir'`` each
+    ``'lsfir'`` attribute is a tuple of one entry per measurement.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.acoustic_signal import FRFResult
+    >>> result = FRFResult(np.array([0.0, 1.0]), np.ones(2, complex), method='etfe')
+    >>> result.method, result.coherence is None
+    ('etfe', True)
     """
 
     _attrs = ("method", "estimator", "coherence", "impulse_response",
@@ -329,62 +348,68 @@ def _paired_block(x, y, measurements_axis, who):
 
 def frf_welch(x, y, sample_rate, *, estimator="H1", nperseg=None,
               noverlap=None, measurements_axis=None, **welch_options):
-    """The H1 or H2 transfer function, and the coherence, from Welch
-    spectra of one input/output record pair or of a block of them.
+    """Return the H1 or H2 transfer function and the coherence from Welch spectra.
 
-    Dedicated to stationary signals. Under the scipy convention ``Sxy =
-    csd(x, y) = E[X*·Y]``::
-
-        H1(f) = Sxy(f) / Sxx(f)      unbiased by noise on the output
-        H2(f) = Syy(f) / Syx(f)      unbiased by noise on the input
-
-    and the coherence ``|Sxy|² / (Sxx·Syy)`` says how much of the output is
-    linearly explained by the input at each frequency. Bins where a
-    denominator spectrum (``Sxx`` for H1, ``Syx`` for H2, ``Sxx·Syy`` for the
-    coherence) is numerically zero relative to its peak are returned as nan
-    with a warning, as in :func:`etfe`.
+    ``H1 = Sxy/Sxx`` is unbiased by output noise, ``H2 = Syy/Syx`` by input
+    noise, ``Sxy = E[X*·Y]`` (scipy's convention); for stationary signals.
 
     Parameters
     ----------
     x, y : array_like
-        Input (reference) and output records, 1-D, of one length; or 2-D
+        Real input (reference) and output records, 1-D, of one length; or 2-D
         blocks of them with ``measurements_axis``.
     sample_rate : float
-        Sampling frequency (Hz).
-    estimator : {'H1', 'H2'}
+        Sample rate, Hz, positive and finite.
+    estimator : {'H1', 'H2'}, optional
+        The estimator, case-sensitive. Default is ``'H1'``.
     nperseg : int, optional
-        Welch segment length; the frequency grid is its rfft grid. Unset, it
-        is 8192 samples (uacpy guidance), or the whole record when that is
-        shorter, or an array ``window``'s own length, as on
-        :func:`uacpy.acoustic_signal.welch`; a given one is used as given,
-        and refused when longer than the record.
+        Welch segment length, no longer than the record; the grid is its rfft
+        grid. Default is None: 8192, the record if shorter, an array window's length.
     noverlap : int, optional
-        Unset is the window's overlap, as on
-        :func:`uacpy.acoustic_signal.welch`: half a segment under scipy's
-        default hann, the flat-top overlap under ``window='flattop'``.
-        Overlapping averages about twice as many Hann segments from the same
-        record, so the random error of H1 and of the coherence falls (to
-        about three quarters of the unoverlapped error on a known FIR
-        system).
+        Segment overlap, 0 to ``nperseg - 1``. Default is None: the window's
+        overlap, as on :func:`welch`.
     measurements_axis : int, optional
-        Unset, ``x`` and ``y`` are one record pair, 1-D. Given, they are 2-D
-        blocks of record pairs and this is the axis that runs over the
-        measurements (time along the other): the measurements' Welch
-        spectra ``Sxx``, ``Syy`` and ``Sxy`` are averaged first and H1, H2
-        and the coherence formed from the averages, as a two-channel
-        analyser does (Jacobsen & Juhl, *Fundamentals of General Linear
-        Acoustics*, App. B.7.3).
+        The axis over the measurements of 2-D blocks; its Welch spectra are averaged before H and the coherence are formed. Default is None:
+        one 1-D record pair.
     **welch_options
-        Further :func:`scipy.signal.welch` / :func:`scipy.signal.csd`
-        keywords (``window``, ``detrend``, ...). ``fs`` and ``scaling`` are
-        refused: the sample rate is ``sample_rate``, and the scaling is
-        fixed to ``'density'`` — the transfer function is a spectral ratio,
-        so a common scaling cancels.
+        Further ``scipy.signal.welch`` / ``csd`` keywords (``window``,
+        ``detrend``, ...); ``fs`` and ``scaling`` are refused.
 
     Returns
     -------
     FRFResult
         ``method='welch'``, with ``estimator`` and ``coherence``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``,
+        ``value.not_a_number``; without a code: records complex, not 1-D (or
+        2-D with ``measurements_axis``), of two lengths or empty, blocks of two
+        measurement counts, an unknown estimator, ``fs`` or ``scaling``, an
+        ``nperseg`` or array window longer than the record or disagreeing,
+        ``noverlap`` out of range.
+
+    Warns
+    -----
+    ValidityWarning
+        Bins whose denominator is under 1e-12 of its peak, returned as NaN.
+
+    See Also
+    --------
+    lsfir : A parametric FIR fit on the same grid.
+    etfe : The raw spectral ratio.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from scipy.signal import lfilter
+    >>> from uacpy import acoustic_signal as sig
+    >>> x = np.random.default_rng(0).standard_normal(4096)
+    >>> y = lfilter([1.0, 0.5], [1.0], x)
+    >>> result = sig.frf_welch(x, y, 1000.0, nperseg=256)
+    >>> result.frequencies.shape, round(float(abs(result.transfer_function[0])), 2)
+    ((129,), 1.48)
     """
     estimator = _require_estimator(estimator, "frf_welch")
     reserved = {"fs", "scaling"} & set(welch_options)
@@ -443,42 +468,53 @@ def _welch_frf(x, y, sample_rate, estimator, params, who):
 
 
 def etfe(x, y, sample_rate, *, measurements_axis=None):
-    """The empirical transfer function estimate ``rfft(y) / rfft(x)`` of one
-    input/output record pair, or the averaged estimate of a block of them.
+    """Return the empirical transfer function estimate ``rfft(y) / rfft(x)``.
 
-    The ETFE is unbiased but **not consistent**: it spends one complex
-    datum per frequency bin, so its variance does not fall as the record
-    grows and the estimate stays noisy bin to bin no matter how much data
-    is supplied. Measured on a known 4-tap FIR driven by white noise, its
-    worst-case error over 100-3500 Hz is ~0.6 where :func:`frf_welch`
-    reaches 5e-4. Use it for a quick look or on a clean swept/periodic
-    excitation; use :func:`periodic_etfe` (averages over periods),
-    :func:`frf_welch` or :func:`lsfir` when the estimate has to be accurate.
+    Unbiased but not consistent: its variance does not fall as the record
+    grows. On the rfft grid of the whole record, finer than :func:`frf_welch`'s.
 
     Parameters
     ----------
     x, y : array_like
-        Input (reference) and output records, 1-D, of one length; or 2-D
+        Real input (reference) and output records, 1-D, of one length; or 2-D
         blocks of them with ``measurements_axis``.
     sample_rate : float
-        Sampling frequency (Hz).
+        Sample rate, Hz, positive and finite.
     measurements_axis : int, optional
-        Unset, ``x`` and ``y`` are one record pair, 1-D. Given, they are 2-D
-        blocks of record pairs and this is the axis that runs over the
-        measurements (time along the other): the estimate is
-        ``Σ X*·Y / Σ |X|²`` over the measurements, the averaged transient
-        estimate of Jacobsen & Juhl, *Fundamentals of General Linear
-        Acoustics*, App. B.6.2 (the mean of the ratios ``Y/X`` is not it;
-        see :func:`_pooled_etfe`).
+        The axis over the measurements of 2-D blocks; the estimate is ``sum(X*·Y) / sum(|X|**2)`` over them. Default is None:
+        one 1-D record pair.
 
     Returns
     -------
     FRFResult
-        ``method='etfe'``, on the rfft grid of the whole record,
-        ``k * sample_rate / len(x)`` up to Nyquist. That is finer than the
-        ``nperseg`` grid :func:`frf_welch` and :func:`lsfir` share (and
-        :func:`periodic_etfe`'s at ``period=nperseg``): the ETFE spends one
-        raw rfft bin per frequency, so its grid is set by the record length.
+        ``method='etfe'``, on ``k * sample_rate / len(x)`` up to Nyquist.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``,
+        ``value.not_a_number``; without a code: records complex, not 1-D (or
+        2-D with ``measurements_axis``), of two lengths or empty, blocks of two
+        measurement counts.
+
+    Warns
+    -----
+    ValidityWarning
+        Bins whose denominator is under 1e-12 of its peak, returned as NaN.
+
+    See Also
+    --------
+    periodic_etfe : Consistent on a periodic excitation.
+    frf_welch : Consistent on a stationary one.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.acoustic_signal import etfe
+    >>> x = np.random.default_rng(0).standard_normal(64)
+    >>> result = etfe(x, 2.0 * x, 1000.0)
+    >>> result.frequencies.shape, bool(np.allclose(result.transfer_function, 2.0))
+    ((33,), True)
     """
     x, y = _paired_block(x, y, measurements_axis, "etfe")
     sample_rate = require_positive_finite_scalar(
@@ -492,37 +528,56 @@ def etfe(x, y, sample_rate, *, measurements_axis=None):
 
 
 def periodic_etfe(x, y, sample_rate, *, period, measurements_axis=None):
-    """The ETFE of one input/output record pair (or of a block of them)
-    averaged over whole periods of a periodic excitation.
+    """Return the ETFE of records averaged over whole periods of a periodic excitation.
 
-    Coherently averaging the *time records* over whole periods (not their
-    spectra) is what buys back the consistency the raw :func:`etfe` lacks:
-    the periodic part adds in phase while independent noise averages down.
-    Samples after the last whole period are not used.
+    Averaging the time records over periods makes it consistent; samples after
+    the last whole period are not used.
 
     Parameters
     ----------
     x, y : array_like
-        Input (reference) and output records, 1-D, of one length; or 2-D
+        Real input (reference) and output records, 1-D, of one length; or 2-D
         blocks of them with ``measurements_axis``.
     sample_rate : float
-        Sampling frequency (Hz).
+        Sample rate, Hz, positive and finite.
     period : int
-        The excitation's period in samples, a whole number of at least 1
-        (2.5, ``True`` or ``'64'`` is refused); the frequency grid is its
-        rfft grid, ``k * sample_rate / period`` up to Nyquist.
+        Excitation period, samples, whole and at least 1; the grid is its rfft
+        grid, ``k * sample_rate / period``.
     measurements_axis : int, optional
-        Unset, ``x`` and ``y`` are one record pair, 1-D. Given, they are 2-D
-        blocks of record pairs and this is the axis that runs over the
-        measurements (time along the other): each measurement is
-        period-averaged, then the estimate is ``Σ X*·Y / Σ |X|²`` over the
-        measurements, as :func:`etfe` forms it (Jacobsen & Juhl, App.
-        B.6.2).
+        The axis over the measurements of 2-D blocks; each is period-averaged, then pooled as :func:`etfe` pools. Default is None:
+        one 1-D record pair.
 
     Returns
     -------
     FRFResult
         ``method='periodic_etfe'``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``count.not_whole`` (``period``), ``value.not_positive``, ``value.not_finite``,
+        ``value.not_a_number``; without a code: records complex, not 1-D (or
+        2-D with ``measurements_axis``), of two lengths or empty, blocks of two
+        measurement counts, records shorter
+        than one period.
+
+    Warns
+    -----
+    ValidityWarning
+        Bins whose denominator is under 1e-12 of its peak, returned as NaN.
+
+    See Also
+    --------
+    etfe : One period, the whole record.
+    uacpy.acoustic_signal.m_sequence : A periodic excitation.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.acoustic_signal import periodic_etfe
+    >>> x = np.tile(np.random.default_rng(0).standard_normal(64), 8)
+    >>> periodic_etfe(x, 2.0 * x, 1000.0, period=64).frequencies.shape
+    (33,)
     """
     x, y = _paired_block(x, y, measurements_axis, "periodic_etfe")
     sample_rate = require_positive_finite_scalar(
@@ -576,47 +631,34 @@ def _pooled_etfe(X, Y, who):
 
 def lsfir(x, y, sample_rate, *, order, n_samples=None, max_order=4096,
           stop_count=50, nperseg=None, measurements_axis=None):
-    """A least-squares FIR fit of one input/output record pair (or of each
-    pair of a block), with its frequency response.
+    """Return a least-squares FIR fit of a record pair, with its frequency response.
 
-    The fit solves the covariance-method normal equations (information
-    matrix and vector) for the FIR taps; given a criterion instead of an
-    order it selects the order.
+    Solves the covariance-method normal equations; given a criterion instead
+    of an order, selects the order.
 
     Parameters
     ----------
     x, y : array_like
-        System input (reference) and output, 1-D, of one length; or 2-D
+        Real input (reference) and output records, 1-D, of one length; or 2-D
         blocks of them with ``measurements_axis``.
     sample_rate : float
-        Sampling rate in Hz.
+        Sample rate, Hz, positive and finite.
     order : int or {'AIC', 'BIC', 'FPE', 'CP'}
-        The FIR order, or the criterion that selects it: Akaike's AIC,
-        Schwarz's BIC, Akaike's FPE, or Mallows' Cp (see Notes).
+        FIR order (taps), at least 1 and at most ``n_samples``, or the
+        criterion selecting it.
     n_samples : int, optional
-        The leading samples the fit uses (``order <= n_samples``); all of
-        them when unset.
-    max_order : int
-        Highest order a criterion search tries; 4096 by default (uacpy
-        guidance).
-    stop_count : int
-        A criterion search stops after this many consecutive orders with no
-        improvement; 50 by default (uacpy guidance).
+        Leading samples the fit uses, 1 to the record length. Default is None:
+        all of them.
+    max_order : int, optional
+        Highest order a criterion search tries. Default is 4096.
+    stop_count : int, optional
+        Consecutive orders without improvement that end a search. Default is 50.
     nperseg : int, optional
-        The frequency response is evaluated on the rfft grid of ``nperseg``
-        samples, so it lines up bin for bin with :func:`frf_welch`, and
-        with :func:`periodic_etfe` at ``period=nperseg``. Unset, it is
-        :func:`frf_welch`'s own: 8192 samples (uacpy guidance), or the
-        whole record when that is shorter. A given one is used as given:
-        any grid samples the FIR's response.
+        The response's rfft grid length, to line up with :func:`frf_welch`.
+        Default is None: :func:`frf_welch`'s, 8192 or the record if shorter.
     measurements_axis : int, optional
-        Unset, ``x`` and ``y`` are one record pair, 1-D. Given, they are 2-D
-        blocks of record pairs and this is the axis that runs over the
-        measurements (time along the other): each pair is fitted on its own
-        (``n_samples`` and ``order`` apply to each) and the result is the
-        mean of their FIR responses, which is linear in each output record;
-        each ``lsfir`` attribute is then a tuple with one entry per
-        measurement, since fits of different orders have no mean.
+        The axis over the measurements of 2-D blocks; each pair is fitted alone and the responses averaged; the fit attributes become tuples. Default is None:
+        one 1-D record pair.
 
     Returns
     -------
@@ -625,34 +667,39 @@ def lsfir(x, y, sample_rate, *, order, n_samples=None, max_order=4096,
         ``criterion``, ``rcond``, ``information_matrix`` and
         ``information_vector``.
 
-    Notes
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``,
+        ``value.not_a_number``; without a code: records complex, not 1-D (or
+        2-D with ``measurements_axis``), of two lengths or empty, blocks of two
+        measurement counts, ``n_samples`` or ``order`` out of range, an unknown
+        criterion, every order or the ``'CP'`` reference fit singular.
+    numpy.linalg.LinAlgError
+        A given order whose normal equations are exactly singular (an all-zero
+        or constant input).
+
+    Warns
     -----
-    The criteria score each order ``m`` (the number of taps) on its fit's
-    loss ``V = SSE/N``, the mean squared residual over the ``N`` output
-    samples, in their published forms:
+    NumericsWarning
+        Normal equations numerically singular at the order fitted, so the FIR
+        is a minimum-norm choice.
 
-    * AIC ``log(V) + 2m/N`` (Akaike, "A new look at the statistical model
-      identification", *IEEE Trans. Automat. Control* 19, 716-723, 1974);
-    * FPE ``V·(1 + m/N)/(1 - m/N)`` (Akaike, "Fitting autoregressive models
-      for prediction", *Ann. Inst. Statist. Math.* 21, 243-247, 1969);
-    * BIC ``log(V) + m·log(N)/N`` (Schwarz, "Estimating the dimension of a
-      model", *Ann. Statist.* 6, 461-464, 1978);
+    See Also
+    --------
+    frf_welch : The nonparametric estimate on the same grid.
+    FRF : Runs it with fixed settings.
 
-    the three as Ljung gives them for a model of ``m`` parameters fitted to
-    ``N`` data (*System Identification: Theory for the User*, 2nd ed.,
-    1999, §16.4); and Mallows' Cp ``SSE/σ² - N + 2(m + 1)`` (Mallows, "Some
-    comments on Cp", *Technometrics* 15, 661-675, 1973), with ``σ²`` the
-    residual variance of a reference fit at order ``max(2, N // 4)``
-    (capped at ``max_order`` and ``N - 1``; the reference order is uacpy
-    guidance — Mallows takes the full set of regressors).
-
-    The fit solves the normal equations ``X.T @ X`` of the covariance
-    design matrix, whose condition number is ``cond(X)**2``. The result's
-    ``rcond`` is the reciprocal condition number of the system the
-    returned impulse response came out of; a warning names the order when
-    it falls to where the equations are numerically singular, which an
-    order longer than the excited band can support reaches easily — a
-    100 Hz - 20 kHz sweep at fs = 48 kHz does it at order 512.
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from scipy.signal import lfilter
+    >>> from uacpy import acoustic_signal as sig
+    >>> x = np.random.default_rng(0).standard_normal(4096)
+    >>> y = lfilter([1.0, 0.5], [1.0], x)
+    >>> result = sig.lsfir(x, y, 1000.0, order=2)
+    >>> np.round(result.impulse_response, 6).tolist(), result.criterion
+    ([1.0, 0.5], None)
     """
     u, y = _paired_block(x, y, measurements_axis, "lsfir")
     sample_rate = require_positive_finite_scalar(
@@ -889,70 +936,61 @@ def _whole_period(period, who):
 
 
 class FRF(SettingsRepr):
-    """A frequency-response estimator's configuration, set once and run on
-    each record pair or block :meth:`compute` is given.
+    """A frequency-response estimator's configuration, run on each record pair :meth:`compute` is given.
 
-    The estimation itself is :func:`frf_welch`, :func:`etfe`,
-    :func:`periodic_etfe` and :func:`lsfir`, which take one record pair, or
-    a 2-D block of them with ``measurements_axis=``, and return an
-    :class:`FRFResult`; this class holds which one runs and with what
-    settings. It keeps no result: every :meth:`compute` returns its own.
+    The estimation is :func:`frf_welch`, :func:`etfe`, :func:`periodic_etfe`
+    or :func:`lsfir`; the object keeps no result. A setting the method does
+    not read is refused, naming the method that reads it.
+
+    Parameters
+    ----------
+    method : {'welch', 'lsfir', 'etfe', 'periodic_etfe'}, optional
+        The estimator function that runs. Default is ``'welch'``.
+    estimator : {'H1', 'H2'}, optional
+        ``'welch'`` only. Default is None: ``'H1'``.
+    order : int or {'AIC', 'BIC', 'FPE', 'CP'}, optional
+        ``'lsfir'`` FIR order, or the criterion selecting it. Default is None:
+        512, one fit at a fixed length.
+    period : int, optional
+        Excitation period, samples, whole; required by ``'periodic_etfe'``,
+        refused by the others.
+    max_order : int, optional
+        Highest order a ``'lsfir'`` criterion search tries. Default is None:
+        4096.
+    stop_count : int, optional
+        Orders without improvement that end a ``'lsfir'`` criterion search.
+        Default is None: 50.
+    **kwargs
+        Welch options (``nperseg``, ``noverlap``, ``window``, ...) as on
+        :func:`frf_welch`; ``nperseg`` is also the ``'lsfir'`` grid.
+
+    Raises
+    ------
+    ConfigurationError
+        ``count.not_whole`` (``period``); without a code: an unknown method or
+        estimator, ``fs`` or ``scaling`` or a non-Welch keyword, a setting the
+        method does not read, ``'periodic_etfe'`` without ``period``.
+
+    See Also
+    --------
+    FRFResult : What :meth:`compute` returns.
+    frf_welch : The default estimator.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from scipy.signal import lfilter
+    >>> from uacpy import acoustic_signal as sig
+    >>> x = np.random.default_rng(0).standard_normal(4096)
+    >>> y = lfilter([1.0, 0.5], [1.0], x)
+    >>> result = sig.FRF('lsfir', order=2).compute(x, y, 1000.0)
+    >>> result.method, np.round(result.impulse_response, 6).tolist()
+    ('lsfir', [1.0, 0.5])
     """
 
     def __init__(self, method="welch", estimator=None, order=None, *,
                  period=None, max_order=None, stop_count=None, **kwargs):
-        """
-        Parameters
-        ----------
-        method : str
-            Estimation method. One of:
-
-            - ``'welch'`` -- :func:`frf_welch`, dedicated to stationary
-              signals, with coherence.
-            - ``'lsfir'`` -- :func:`lsfir`, a least-squares impulse
-              response.
-            - ``'etfe'`` -- :func:`etfe` over the whole signal.
-            - ``'periodic_etfe'`` -- :func:`periodic_etfe` over whole periods of
-              ``period`` samples.
-        estimator : str, optional
-            Estimator type for ``'welch'``. One of:
-
-            - ``'H1'`` -- minimizes the effect of noise introduced at the system output.
-            - ``'H2'`` -- minimizes the effect of noise introduced at the system input.
-
-            Unset, ``'H1'`` (:func:`frf_welch`'s default).
-        order : int or str, optional
-            FIR order for ``'lsfir'``, or the criterion that selects it
-            (``'AIC'``, ``'BIC'``, ``'FPE'``, ``'CP'``) — :func:`lsfir`'s
-            ``order``. Unset, 512 (uacpy guidance): one fit at a fixed
-            length per record, where a criterion fits order after order up
-            to ``max_order``; no source sets an FIR order apart from the
-            system measured, so match it to the response length and the
-            excited band (an order the band cannot support is singular:
-            :func:`lsfir` warns).
-        period : int, optional
-            The excitation's period in samples, which ``'periodic_etfe'`` requires
-            and averages the records over (:func:`periodic_etfe`'s
-            ``period``); its rfft grid is the result's. Refused under
-            another method.
-        max_order : int, optional
-            Highest order an ``'lsfir'`` criterion search tries
-            (:func:`lsfir`'s ``max_order``). Unset, :func:`lsfir`'s 4096.
-        stop_count : int, optional
-            An ``'lsfir'`` criterion search stops after this many
-            consecutive orders with no improvement (:func:`lsfir`'s
-            ``stop_count``). Unset, :func:`lsfir`'s 50.
-        **kwargs
-            Welch options (``nperseg``, ``noverlap``, ``window``, ...), as on
-            :func:`frf_welch`, with its defaults; ``nperseg`` is also the
-            ``'lsfir'`` grid (unset, the segment :func:`frf_welch` derives:
-            8192 samples, or the whole record when shorter).
-
-        A setting the chosen method does not read is refused, naming the
-        method that reads it: ``estimator`` and the Welch options are
-        ``'welch'``'s (``nperseg`` also ``'lsfir'``'s), ``order``,
-        ``max_order`` and ``stop_count`` are ``'lsfir'``'s (the last two
-        with an order criterion only), ``period`` is ``'periodic_etfe'``'s.
+        """Set the estimator and its settings; the parameters are the class's.
         """
         # 'fs' and 'scaling' are set internally at every welch/csd call site:
         # the sample rate is compute()'s sample_rate argument, and the spectral
@@ -997,33 +1035,30 @@ class FRF(SettingsRepr):
         self.stop_count = stop_count
 
     def compute(self, x, y, sample_rate):
-        """
-        Estimate the frequency response of one record pair, or the average
-        over the measurements (rows) of a 2-D block, with the estimator and
-        settings the constructor set.
+        """Return the frequency response of one record pair, or of a 2-D block of them.
+
+        A block's spectra are averaged first, as a two-channel analyser does; for
+        ``'lsfir'``, its FIR responses are averaged.
 
         Parameters
         ----------
         x : array_like
-            Input signal array (reference) as 1D (single measurement) or 2D (rows = measurements).
+            Input (reference) record, 1-D, or 2-D with one measurement per row.
         y : array_like
-            Output signal array, the shape of ``x``.
+            Output record, the shape of ``x``.
         sample_rate : float
-            Sampling frequency (Hz).
+            Sample rate, Hz.
 
         Returns
         -------
         FRFResult
-            The one record pair's estimate. For a 2-D block, the estimate
-            from the measurements' spectra averaged first, as a two-channel
-            analyser averages them (Jacobsen & Juhl, App. B.6.2 and B.7.3):
-            ``Σ X*·Y / Σ |X|²`` for ``'etfe'`` and ``'periodic_etfe'`` (each row
-            period-averaged first), H1 or H2 and the coherence from the
-            averaged Welch spectra for ``'welch'``. For ``'lsfir'``, the
-            mean of the measurements' FIR responses, with each ``'lsfir'``
-            attribute a tuple of one entry per measurement. It is the
-            estimator function's result, a block passed with
+            The estimator function's result, a block passed with
             ``measurements_axis=0``.
+
+        Raises
+        ------
+        ConfigurationError
+            The refusals of the estimator function.
         """
         method, period, params = self.method, self.period, dict(self.params)
         estimator = "H1" if self.estimator is None else self.estimator

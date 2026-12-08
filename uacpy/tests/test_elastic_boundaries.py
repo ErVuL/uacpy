@@ -198,8 +198,8 @@ class TestElasticBoundaryAutoDetection:
 
     def test_elastic_env_resolves_to_the_krakenc_backend(self, fluid_env,
                                                          elastic_env):
-        """environment.md ('Models and shear'): shear auto-routes Kraken to
-        ``backend='krakenc'``; the shear-free sibling stays on kraken.exe."""
+        """Shear auto-routes Kraken to ``backend='krakenc'``; the
+        shear-free sibling stays on kraken.exe."""
         m = Kraken(verbose=False)
         assert m.select_backend(elastic_env) == 'krakenc'
         assert m.select_backend(fluid_env) == 'kraken'

@@ -368,63 +368,57 @@ def collapse_axis(arr, axis_values, value, method='linear', *, axis=0,
 
 def resample_along_axis(values, coords, new_coords, *, axis=-1,
                         method='linear', dB=False):
-    """``values`` along one axis, resampled from its coordinates ``coords``
-    onto ``new_coords``.
+    """Return ``values`` with one axis resampled from ``coords`` onto ``new_coords``.
 
-    Each new sample is interpolated from the stored samples around it:
-    ``method='linear'`` (default), ``'nearest'`` (the stored sample nearest
-    each new coordinate, nothing interpolated) or ``'cubic'`` (a cubic
-    spline along the axis, at least 4 samples). Complex values are
-    interpolated as their real and imaginary parts; every other axis of
-    ``values`` is carried through. A new coordinate past either end of
-    ``coords`` takes the end sample (constant extrapolation), as
-    ``numpy.interp`` does. :meth:`uacpy.Field.eval` is this on a Field, one
-    coordinate per axis; :func:`resample_depth_range` resamples a
-    ``(depth, range)`` grid in one call.
-
-    A cell no energy reached has an infinite level or loss (``-inf`` dB a
-    level, ``+inf`` a loss), no dB value to interpolate. ``dB=True`` says
-    ``values`` are such dB values: a new sample next to a no-energy cell is
-    interpolated in energy (the cell counting as zero) and converted back,
-    so halfway between an 80 dB loss and a no-energy cell reads 83.01 dB;
-    one between two no-energy cells is infinite too, and every other sample
-    is the dB interpolation unchanged. ``method='cubic'`` is refused on dB
-    values that hold a no-energy cell. ``dB=False`` (default) interpolates
-    the numbers as they are.
+    Complex values are interpolated as their parts; past either end the end
+    sample is taken, as ``numpy.interp`` does. :meth:`uacpy.Field.eval` is
+    this on a Field.
 
     Parameters
     ----------
     values : array_like
-        Real or complex samples; ``axis`` is the one resampled.
+        Real or complex samples, at least 1-D; ``axis`` is resampled.
     coords : array_like
-        The stored coordinates of that axis, 1-D, one per sample, finite,
-        ascending or descending (monotonic for ``'linear'`` and
-        ``'cubic'``).
+        Stored coordinates of that axis, 1-D, finite, one per sample,
+        monotonic for an interpolating method.
     new_coords : float or array_like
-        The coordinates to resample onto: a 1-D array replaces the axis by
-        ``len(new_coords)`` samples; a scalar removes it.
+        Coordinates to resample onto: a 1-D array replaces the axis, a scalar
+        removes it.
     axis : int, optional
-        The axis of ``values`` to resample. Default ``-1``.
+        The axis of ``values`` to resample. Default is -1.
     method : {'linear', 'nearest', 'cubic'}, optional
-        Interpolation scheme. Default ``'linear'``.
+        Interpolation, the nearest stored sample, or a cubic spline (at least
+        4 samples). Default is ``'linear'``.
     dB : bool, optional
-        ``values`` are real dB levels or losses; interpolate the energy next
-        to a no-energy cell (above). Default ``False``.
+        ``values`` are real dB levels or losses: next to a no-energy
+        (infinite) cell, interpolate the energy. Default is False.
 
     Returns
     -------
-    ndarray
+    numpy.ndarray
         ``values`` with ``axis`` resampled.
 
     Raises
     ------
     ConfigurationError
-        An axis ``values`` does not have, ``coords`` that are not one finite
-        coordinate per sample, ``new_coords`` that are not finite or not at
-        most 1-D, an unknown ``method``, ``coords`` that are not monotonic
-        for an interpolating method, ``'cubic'`` on fewer than 4 samples, or
-        with ``dB=True``: complex values, ``'cubic'`` over a no-energy cell
-        (an infinite dB value), or both ``+inf`` and ``-inf`` cells.
+        ``array_axis.not_an_integer``, ``array_axis.out_of_range`` (``axis``);
+        ``value.not_a_number`` (``coords``, ``new_coords``). Without a code: a
+        0-d ``values``, ``coords`` not one finite coordinate per sample,
+        ``new_coords`` not finite or above 1-D, an unknown ``method``,
+        ``coords`` not monotonic, ``'cubic'`` on fewer than 4 samples.
+        With ``dB=True``: complex values, ``'cubic'`` over a no-energy cell,
+        both ``+inf`` and ``-inf`` in one grid.
+
+    See Also
+    --------
+    resample_depth_range : A ``(depth, range)`` grid in one call.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.acoustics import resample_along_axis
+    >>> resample_along_axis([80.0, np.inf], [0.0, 1.0], [0.5], dB=True).round(2)
+    array([83.01])
     """
     who = "resample_along_axis"
     arr = np.asarray(values)
@@ -599,70 +593,57 @@ class _RangeProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 def resample_depth_range(values, depths, ranges, new_depths, new_ranges, *,
                          method: str = 'linear', axis=(-2, -1),
                          dB: bool = False) -> np.ndarray:
-    """``values`` on a ``(depth, range)`` grid, resampled onto the grid
-    ``(new_depths, new_ranges)``.
+    """Return ``values`` on a ``(depth, range)`` grid, resampled onto ``(new_depths, new_ranges)``.
 
-    Each new point is interpolated from the stored samples around it
-    (``scipy.interpolate.RegularGridInterpolator``); complex values are
-    interpolated as their real and imaginary parts. A new point outside
-    the stored grid is NaN, and so is one whose stencil touches a NaN
-    sample: a sample nothing computed is no data, not a value to average
-    against its neighbours. Every other axis of ``values`` is carried
+    Complex values are interpolated as their parts; a point outside the grid,
+    or whose stencil touches a NaN, is NaN. Every other axis is carried
     through. :meth:`uacpy.Field.resample_to` is this on a Field.
-
-    A cell no energy reached has an infinite level or loss (``-inf`` dB a
-    level, ``+inf`` a loss), no dB value to interpolate. ``dB=True`` says
-    ``values`` are such dB values: a new point whose stencil holds a
-    no-energy cell is interpolated in energy (the cell counting as zero)
-    and converted back, so halfway between an 80 dB loss and a no-energy
-    cell reads 83.01 dB; a point whose stencil holds no energy at all is
-    infinite too, and every other point is the dB interpolation unchanged.
-    ``method='cubic'`` is refused on dB values that hold a no-energy cell:
-    the spline couples every sample of an axis, so the cell would reach
-    every new point. ``dB=False`` (default) interpolates the numbers as
-    they are: a new point whose stencil holds an infinite sample is
-    infinite, or NaN where that sample's weight is zero.
-
-    Interpolating a coherent field is only faithful while its carrier is
-    resolved: samples under a quarter wavelength apart on both axes (the
-    check :meth:`uacpy.Field.resample_to` makes; this function, which may
-    be handed a field with its carrier taken out, makes none). Take the
-    level first if only the level is wanted.
 
     Parameters
     ----------
     values : array_like
         Real or complex samples; ``axis`` names their depth and range axes.
-    depths, ranges : array_like
-        The stored axes (m), strictly increasing.
-    new_depths, new_ranges : array_like
-        The axes (m) to resample onto.
+    depths : array_like
+        The stored depths, m, strictly increasing.
+    ranges : array_like
+        The stored ranges, m, strictly increasing.
+    new_depths : array_like
+        Depths to resample onto, m.
+    new_ranges : array_like
+        Ranges to resample onto, m.
     method : {'linear', 'nearest', 'cubic'}, optional
-        Interpolation scheme. Default ``'linear'``.
+        Interpolation scheme. Default is ``'linear'``.
     axis : (int, int), optional
-        The depth and range axes of ``values``. Default ``(-2, -1)``.
+        The depth and range axes of ``values``. Default is (-2, -1).
     dB : bool, optional
-        ``values`` are real dB levels or losses; interpolate the energy next
-        to a no-energy cell (above). Default ``False``.
+        ``values`` are real dB levels or losses: next to a no-energy
+        (infinite) cell, interpolate the energy. Default is False.
 
     Returns
     -------
-    ndarray
+    numpy.ndarray
         ``values`` with those two axes replaced by ``len(new_depths)`` and
         ``len(new_ranges)`` samples, in place.
 
     Raises
     ------
     ConfigurationError
-        An unknown ``method``, ``'cubic'`` on an axis of fewer than 4
-        samples, two axes that are not two distinct axes of ``values``,
-        stored axes that do not match ``values``, or with ``dB=True``:
-        complex values, ``'cubic'`` over a no-energy cell, or both ``+inf``
-        and ``-inf`` in one grid.
+        ``array_axis.not_an_integer``, ``array_axis.out_of_range`` (``axis``).
+        Without a code: an unknown ``method``,
+        ``'cubic'`` on fewer than 4 samples, two axes that are not two
+        distinct axes, stored axes that do not match ``values``.
+        With ``dB=True``: complex values, ``'cubic'`` over a no-energy cell,
+        both ``+inf`` and ``-inf`` in one grid.
+
+    See Also
+    --------
+    resample_along_axis : One axis at a time.
+    uacpy.Field.resample_to : The same on a Field, with its resolution check.
 
     Examples
     --------
     >>> import numpy as np
+    >>> from uacpy.acoustics import resample_depth_range
     >>> loss = [[80.0, np.inf, 90.0]]
     >>> resample_depth_range(loss, [10], [100, 200, 300], [10], [150, 250],
     ...                      dB=True).round(2)

@@ -38,11 +38,7 @@ from uacpy.core.exceptions import FileFormatError
 
 @typed_format_error
 def read_grn_file(filepath: Union[str, Path]) -> GreensFunction:
-    """
-    Read a SCOOTER / SPARC Green's function file (``.grn``).
-
-    The format is the same Fortran direct-access binary as ``.shd`` (record
-    length stored in 4-byte words; see ``misc/RWSHDFile.f90``).
+    """Read a SCOOTER or SPARC Green's-function file (``.grn``).
 
     Parameters
     ----------
@@ -52,19 +48,30 @@ def read_grn_file(filepath: Union[str, Path]) -> GreensFunction:
     Returns
     -------
     GreensFunction
-        ``data`` is the complex64 ``G`` of shape ``(nfreq, nsd, nrd, nk)``
-        as stored; ``phase_speeds`` the grid in REC=10 (the ``Pos%Rr``
-        slot), monotonically decreasing; ``source_depths`` and
-        ``receiver_depths`` in metres; ``stabilizing_attenuation`` the REC=3
-        ``atten`` (for SCOOTER ``Δk`` unless TopOpt(7)='0', then 0; for a
-        SPARC snapshot 0, ``sparc.f90:313``); ``title`` the title line.
-        A SCOOTER file carries the record-4 vector as ``frequencies``; a
-        SPARC snapshot carries it as ``times`` and its REC=3 source
-        frequency ``freq0`` as ``frequencies``. ``model`` is empty (the
-        file, not a model run, is the source), as on every ``uacpy.io``
-        reader, and ``backend`` names the solver the title records
-        (``'sparc'``, ``'scooter'`` or ``''``), as on
-        :func:`~uacpy.io.modes_reader.read_modes`.
+        Complex ``G`` ``(nfreq, nsd, nrd, nk)`` as stored, ``phase_speeds``
+        (decreasing), depths in m; a SPARC snapshot carries ``times`` and its
+        source frequency. ``model`` is empty, ``backend`` the solver the title records.
+
+    Raises
+    ------
+    MissingFileError
+        No file at the path.
+    FileFormatError
+        A truncated record, or a SPARC snapshot declaring several source depths.
+
+    See Also
+    --------
+    uacpy.Scooter : The model that writes and reads the file.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> from uacpy.io import read_grn_file
+    >>> try:
+    ...     read_grn_file('run.grn')
+    ... except uacpy.MissingFileError as err:
+    ...     print(type(err).__name__)
+    MissingFileError
     """
     filepath = path_with_default_suffix(filepath, '.grn')
     require_model_output(filepath, 'read_grn_file')

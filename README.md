@@ -80,7 +80,7 @@ models — consistent `Environment` / `Source` / `Receiver` construction and
 - **Communications** (`uacpy.comms`) — digital modems (PSK/QAM/OFDM…), equalization, FEC, and the **NATO JANUS** standard.
 - **Modelled channels for modems** — a Bellhop arrivals result becomes symbol-spaced baseband taps (`ChannelTaps`) that the link simulator runs directly, with its coherence bandwidth and channel regime to say whether the link is flat or frequency-selective.
 - **Multi-source superposition** — a source with several depths and weights runs on every field model and returns one `Field` with a leading `source_depth` axis; its superposition is the sum Σ wᵢ·pᵢ with complex weights, so a phased vertical array is one run and one call.
-- **Particle velocity and intensity** — the velocity a vector sensor measures, derived from the pressure field of a Bellhop, Kraken, Scooter, RAM or OASP run, with the active and reactive intensity and the characteristic and specific impedances, one arrival of a transient included. The channels can be taken in north, east and down along the run's transect, or along a sensor's own axes from its IMU heading, pitch and roll, and as time series. The medium recorded with the velocity gives pressure units, and a sensor's recording can be compared with the model ([theory](./docs/theory/particle_velocity_and_intensity.md), examples 51 and 52).
+- **Particle velocity and intensity** — the velocity a vector sensor measures, derived from the pressure field of a Bellhop, Kraken, Scooter, RAM or OASP run, with the active and reactive intensity and the characteristic and specific impedances, one arrival of a transient included. The channels can be taken in north, east and down along the run's transect, or along a sensor's own axes from its IMU heading, pitch and roll, and as time series. The medium recorded with the velocity gives pressure units, and a sensor's recording can be compared with the model (examples 51 and 52).
 - **Ambient noise** (`uacpy.noise`) — Wenz spectra (turbulence / wind / shipping / rain / thermal).
 - **Noise impact** — auditory-weighted SEL against the Southall et al. (2019) `EXPOSURE_THRESHOLDS`, and the cumulative exposure along a moving source's track.
 - **Standards & metrics** — sound speed, decidecade bands, a ship's monopole source level from a measured radiated noise level (ISO 17208) or, without one, the mean merchant-ship spectrum of Wales & Heitmeyer (2002, no speed term), marine‑mammal weighting.
@@ -113,8 +113,8 @@ the same environment, source and receiver run unchanged. A source at one
 frequency gives the pressure field and its transmission loss; give it a band of
 frequencies and the same call returns the broadband transfer function, from
 which uacpy synthesises the signal received from any waveform. The
-documentation's [Start here](./docs/README.md#start-here) walks through this
-program step by step.
+documentation's [quick start](./docs/index.md#quick-start) runs a program
+like this one.
 
 <div align="center">
   <img src="./docs/readme_realworld.png" alt="Real-world environment fetched from GPS, modelled, and plotted" width="820">
@@ -333,31 +333,24 @@ rm -rf uacpy
 
 ## 📚 Documentation & Examples
 
-Three entry points, depending on what you need:
+Two entry points, depending on what you need:
 
-- **[`docs/`](./docs/README.md) — the guided documentation.** 23 pages (25
-  counting the two index READMEs) with 144
-  generated figures: one per model (Bellhop, Kraken, RAM, Scooter, SPARC,
-  Bounce, OASES), a [validation page](./docs/models/validation.md) with each
-  engine's measured agreement with the published benchmarks, plus guides to
-  environments, sources and receivers, results,
-  plotting, signal processing, arrays, communications, noise, sonar, external
-  data, I/O, utilities and reproducibility, and two theory pages: the
-  [broadband products](./docs/theory/broadband_products.md), with the
-  literature and measurements behind the time-domain methods, and
-  [particle velocity and intensity](./docs/theory/particle_velocity_and_intensity.md),
-  with the equations, sources and error budget behind the vector-sensor
-  derivation. Each page covers the physics, when
-  to reach for the model, its limits, and a worked example whose code is the
-  code that generates the page's figures.
-- **[`DOCUMENTATION.md`](./DOCUMENTATION.md) — the API reference.** Every
-  signature, keyword and unit in a single file, plus quick start, environment
-  setup and troubleshooting.
+- **[`docs/`](./docs/index.md) — the guided documentation.** An
+  [entry page](./docs/index.md) with installation and a quick start; the API
+  reference under `docs/reference/`, one page per class or family, each with
+  a worked example, the gotchas and the theory, among them one page per
+  model (Bellhop, Kraken, RAM, Scooter, SPARC, Bounce, OASES) and a
+  [validation page](./docs/reference/models/validation.md) with each engine's
+  measured agreement with the published benchmarks; guides to conventions,
+  environments, sources and receivers, results, plotting, signal processing,
+  arrays, communications, noise, sonar, external data, I/O, utilities and
+  reproducibility.
 - **[`docs/DEV.md`](./docs/DEV.md) — internals**, for extending the package or
   adding a model wrapper.
 
 Inside `uacpy/examples/` you will find numbered example scripts
-(`example_01_*.py` onwards; the list is in DOCUMENTATION §17) — from a first TL
+(`example_01_*.py` onwards; the [examples index](./docs/examples.md)
+describes each one) — from a first TL
 field to communications modems, a standards-based noise-impact assessment, a
 GPS-to-modelled-field real-world pipeline, matched-field source
 localization, and end-to-end chains from a source array to a detection map.
@@ -368,14 +361,12 @@ active (the form `uacpy/examples/run_all_examples.py` and the test suite use):
 python uacpy/examples/example_01_basic_shallow_water.py
 ```
 
-The module form, `python -m uacpy.examples.example_01_…`, works too. See the
-[examples index](./DOCUMENTATION.md#17-examples-index) for a description
-of each one.
+The module form, `python -m uacpy.examples.example_01_…`, works too.
 
 ## 📏 Validation at a glance
 
 The engines measured against closed forms and published benchmarks, as the tests
-state them; [docs/models/validation.md](./docs/models/validation.md) gives the
+state them; [docs/reference/models/validation.md](./docs/reference/models/validation.md) gives the
 cases, bounds, null controls and known limits. The plots under the table, in
 its order, rerun each row's case and draw the row's engines over the reference,
 at the receiver depth in each title (click for full size).
@@ -485,7 +476,7 @@ live in [MODIFICATIONS.md](./uacpy/third_party/MODIFICATIONS.md).
 
 - **🔎 Audit & human validation** — the code was LLM‑bootstrapped. It is audited line by
   line and every engine is checked against closed forms and published benchmarks
-  ([validation page](./docs/models/validation.md)), but it still needs review and
+  ([validation page](./docs/reference/models/validation.md)), but it still needs review and
   validation by human experts, for the models and regimes they use. Issues and PRs welcome.
 
 > **If you are evaluating UACPY for a project: do not trust any specific number it

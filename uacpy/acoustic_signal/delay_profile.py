@@ -57,15 +57,38 @@ _SYNTHESIS_MARGIN = 1.2
 class ChannelRegime(FieldsRepr, CarrierExport):
     """Verdict of :func:`channel_regime` for one symbol rate.
 
-    ``frequency_selective`` is
-    ``signal_bandwidth > coherence_bandwidth``:
-    the symbol band spans more than one fade of the channel, so the symbols
-    overlap their neighbours and a flat gain cannot describe the link.
-    ``isi_symbols`` is the rms delay spread in symbol periods, a width: an
-    equaliser spans the whole response, not ``isi_symbols`` symbols.
+    ``to_dict`` / ``from_dict`` go through the constructor; ``to_xarray`` /
+    ``to_netcdf`` store the fields as JSON.
 
-    On the export protocol: ``to_dict`` / ``from_dict`` through the
-    constructor, ``to_xarray`` / ``to_netcdf`` with the fields as JSON.
+    Parameters
+    ----------
+    coherence_bandwidth : float
+        Coherence bandwidth, Hz.
+    signal_bandwidth : float
+        ``(1 + rolloff) * symbol_rate``, Hz.
+    rms_delay_spread : float
+        Rms delay spread, s.
+    symbol_duration : float
+        One symbol period, s.
+    frequency_selective : bool
+        ``signal_bandwidth > coherence_bandwidth``.
+    isi_symbols : float
+        Rms delay spread in symbol periods, a width, not the span an
+        equaliser covers.
+    convention : str
+        The ``k`` judged under, by name or as ``'factor=k'``.
+
+    See Also
+    --------
+    channel_regime : Builds it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> r = sig.channel_regime([0.0, 0.002], [1.0, 1.0], 2000.0)
+    >>> r.frequency_selective, r.isi_symbols, r.convention
+    (True, 2.0, 'inverse_spread')
     """
     _REPR_UNITS = {'coherence_bandwidth': 'Hz', 'signal_bandwidth': 'Hz',
                    'rms_delay_spread': 's', 'symbol_duration': 's'}
@@ -105,43 +128,41 @@ def _profile(delays, powers, who):
 
 
 def rms_delay_spread(delays, powers) -> float:
-    """Energy-weighted spread of a power delay profile ``(delays, powers)``,
-    in seconds.
+    """Energy-weighted rms spread of a power delay profile ``(delays, powers)``, s.
 
-    The second central moment of the profile: delays weighted by ``powers``,
-    about their weighted mean. It measures how much the arrival pattern
-    smears a pulse in time, so it bounds the time resolution any processing
-    of the channel can have — the smearing of a transmitted pulse, the
-    length a replica or matched filter has to cover, the interval a symbol
-    would have to exceed to avoid overlapping its neighbour.
-
-    Prefer it to the peak-to-peak spread ``ptp(delays)``, which is set by
-    whichever path arrives last no matter how faint: on a 1 km
-    bottom-to-bottom path in 1000 m of water at 40 kHz the two differ by
-    more than two orders of magnitude, because a path tens of dB down lands
-    seconds late while almost all the energy arrives within a millisecond
-    of the first.
+    The second central moment; unlike ``ptp(delays)``, a faint late straggler
+    barely moves it.
 
     Parameters
     ----------
     delays : array_like
-        Arrival delays (s). Order does not matter.
+        Arrival delays, s, in any order.
     powers : array_like
-        Power at each delay, same length. Non-negative: pass ``|a|**2``.
-        Any consistent scaling works — the result is scale-invariant.
+        Power at each delay, non-negative (``|a|**2``), any scale.
 
     Returns
     -------
     float
-        Seconds. ``0.0`` for a single arrival and for a profile carrying no
-        energy at all; ``nan`` if a delay or power is non-finite, rather
-        than a spread computed from whatever else was finite.
+        Seconds; 0.0 for one arrival or no energy, NaN for a non-finite
+        delay or power.
 
-    Notes
-    -----
-    Its reciprocal is the frequency scale over which the transfer function
-    decorrelates — see :func:`coherence_bandwidth`, which states the
-    constant relating the two.
+    Raises
+    ------
+    ConfigurationError
+        Without a code: delays and powers of two lengths, a negative
+        power.
+
+    See Also
+    --------
+    energy_support : The span holding a share of the energy.
+    coherence_bandwidth : Its reciprocal, with a constant.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> sig.rms_delay_spread([0.0, 0.002], [1.0, 1.0])
+    0.001
     """
     return _rms_delay_spread(delays, powers)
 
@@ -159,30 +180,43 @@ def _rms_delay_spread(delays, powers, *,
 
 
 def energy_support(delays, powers, fraction: float = 0.999) -> float:
-    """Delay span holding ``fraction`` of the energy of a power delay
-    profile ``(delays, powers)``, in seconds.
+    """Delay span holding ``fraction`` of a power delay profile's energy, s, from the first arrival.
 
-    Measured from the first arrival to the one by which ``fraction`` of the
-    energy has arrived. It answers the question a synthesis window asks —
-    how long does the response have to be? — which neither of the other two
-    measures does: ``ptp(delays)`` is an extremum, moved by one faint
-    straggler however little it carries, and :func:`rms_delay_spread` is a
-    second moment, a width rather than a span the energy fits inside.
+    The window a synthesis needs, which neither ``ptp(delays)`` nor
+    :func:`rms_delay_spread` gives.
 
     Parameters
     ----------
-    delays, powers : array_like
-        The profile, as for :func:`rms_delay_spread`.
-    fraction : float, default 0.999
-        Share of the total energy the span must hold, in ``(0, 1]``. ``1.0``
-        is the peak-to-peak span. The default leaves a thousandth of the
-        energy — 30 dB down — outside (uacpy guidance).
+    delays : array_like
+        Arrival delays, s, in any order.
+    powers : array_like
+        Power at each delay, non-negative (``|a|**2``), any scale.
+    fraction : float, optional
+        Share of the energy held, in ``(0, 1]``; 1.0 is the peak-to-peak
+        span. Default is 0.999.
 
     Returns
     -------
     float
-        Seconds. ``0.0`` for a single arrival and for a profile carrying no
-        energy at all; ``nan`` if a delay or power is non-finite.
+        Seconds; 0.0 for one arrival or no energy, NaN for a non-finite
+        delay or power.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``fraction`` outside ``(0, 1]``, delays and powers of two lengths, a negative
+        power.
+
+    See Also
+    --------
+    synthesis_band : Sizes a record from it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> sig.energy_support([0.0, 0.002, 1.0], [1.0, 1.0, 1e-6])
+    0.002
     """
     return _energy_support(delays, powers, fraction)
 
@@ -273,74 +307,76 @@ def synthesis_band(delays, powers, *, bandwidth: float, fc: float,
                    t_start: Optional[str] = None,
                    reduction_speed: Optional[float] = None,
                    ranges=None) -> np.ndarray:
-    """Frequency grid wide enough to synthesise a power delay profile
-    ``(delays, powers)`` un-aliased.
+    """Frequency grid over ``fc +- bandwidth/2`` whose record ``1/df`` holds a power delay profile un-aliased.
 
-    A record built by an inverse FFT is ``1/df`` long, so the frequency
-    spacing — not the bandwidth — decides how much multipath the trace can
-    hold. The window is the primitive and the spacing follows from it
-    (Jensen, Kuperman, Porter and Schmidt, *Computational Ocean Acoustics*,
-    sect. 8.2). Pass ``output_duration`` to state that window; leave it out
-    and it is
-    the span holding ``energy_fraction`` of the profile's energy
-    (:func:`energy_support`), times ``margin``, and never shorter than
-    ``1/bandwidth``.
+    The record is ``output_duration`` when given, else the
+    :func:`energy_support` of ``energy_fraction`` times ``margin``, never
+    shorter than ``1/bandwidth``.
 
     Parameters
     ----------
-    delays, powers : array_like
-        The profile, as for :func:`energy_support`, pooled over every cell
-        the synthesis shares one record across.
-    bandwidth : float, keyword-only
-        Width of the band (Hz), centred on ``fc``.
-    fc : float, keyword-only
-        Band centre frequency (Hz). The band must start above 0 Hz.
+    delays : array_like
+        Arrival delays, s, in any order.
+    powers : array_like
+        Power at each delay, non-negative (``|a|**2``), any scale.
+    bandwidth : float
+        Width of the band, Hz.
+    fc : float
+        Centre frequency, Hz; the band starts above 0 Hz.
     output_duration : float, optional
-        Length of the record (s), stated rather than derived. Refused with
-        ``energy_fraction``: they are two answers to one question.
+        The record, s, stated; refused with ``energy_fraction``. Default is
+        None: derived.
     energy_fraction : float, optional
-        Share of the energy the derived window must hold (default 0.999).
+        Share of the energy the derived record holds. Default is None: 0.999.
     margin : float, optional
-        Headroom on the derived span (unset: 1.2, uacpy guidance; at least
-        1). It is also
-        the number of frequency samples per interference fringe of two
-        paths the span apart. An energy product (a band loss, an exposure)
-        needs 2 or more, the record beating twice the delay spread
-        (``dtau·df < 0.5``, ``docs/theory/broadband_products.md``), and
-        enough samples across the band. Not used when ``output_duration``
-        is given: a given one then gets a ``FallbackWarning``.
+        Headroom on the derived span, at least 1; 2 or more for an energy
+        product. Default is None: 1.2.
     t_start : {None, 'reduced'}, optional
-        Which record the band is for. ``None``: one record every arrival
-        shares, so the window holds the delays as given. ``'reduced'``:
-        each range its own record on the reduced time ``t − |r|/c`` (Jensen
-        et al., *Computational Ocean Acoustics*, sect. 8.2.1.3, eq. 8.15,
-        the "running" time window): the window holds each delay reduced to
-        ``τ − |r|/c`` from the reduced time 0 on, and the record also the
-        lead the running window opens before ``|r|/c``, so across a range
-        grid it holds the dispersion, not the travel time across the
-        section.
+        None: one record every arrival shares. ``'reduced'``: each range its
+        own record on ``t - |r|/c``. Default is None.
     reduction_speed : float, optional
-        The ``c`` (m/s) of ``t_start='reduced'``, required there: the speed
-        the synthesised field is reduced by (its ``Field.reduction_speed``).
-        A path faster than ``c`` arrives before its range's record opens.
+        The ``c`` of ``'reduced'``, m/s, required there. Default is None.
     ranges : array_like, optional
-        The receiver range (m) of each delay, required with
-        ``t_start='reduced'``. With ``t_start=None`` a ``reduction_speed``
-        or ``ranges`` given is not used, with a ``FallbackWarning``.
+        Receiver range of each delay, m, required with ``'reduced'``. Default
+        is None.
 
     Returns
     -------
     ndarray
-        Ascending frequencies, ``max(ceil(bandwidth * output_duration) + 1,
-        2)`` of
-        them over ``fc ± bandwidth / 2``.
+        Ascending frequencies, Hz, ``max(ceil(bandwidth*record) + 1, 2)`` of
+        them.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.complex``, ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: a band reaching 0 Hz,
+        ``output_duration`` with ``energy_fraction``, a ``margin`` below 1, a
+        non-finite profile without ``output_duration``, an unknown
+        ``t_start``, ``'reduced'`` without ``reduction_speed`` or one range
+        per delay, ``energy_fraction`` outside ``(0, 1]``, delays and powers of two lengths, a negative
+        power.
 
     Warns
     -----
+    FallbackWarning
+        ``margin`` with ``output_duration``, or ``reduction_speed`` or
+        ``ranges`` with ``t_start=None``: not used.
     NumericsWarning
-        When the record does not reach the last arrival, giving how many
-        arrivals fold back and the level they fold in at
-        (:func:`_fold_notice`).
+        A record that does not reach the last arrival: how many fold back,
+        at what level.
+
+    See Also
+    --------
+    energy_support : The span it derives.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> f = sig.synthesis_band([0.0, 0.002], [1.0, 1.0], bandwidth=1000.0,
+    ...                        fc=2000.0)
+    >>> f.size, float(f[0]), float(f[-1])
+    (4, 1500.0, 2500.0)
     """
     return _synthesis_band(
         delays,
@@ -550,38 +586,43 @@ def _coherence_factor(convention, factor, *, who: str) -> float:
 def coherence_bandwidth(delays, powers, *,
                         convention: Optional[str] = None,
                         factor=None) -> float:
-    """Bandwidth over which a channel's transfer function stays correlated,
-    in Hz, from its power delay profile ``(delays, powers)``, as
-    ``1 / (k * tau_rms)`` with ``tau_rms`` the :func:`rms_delay_spread` of
-    the profile.
+    """Bandwidth over which a channel's transfer function stays correlated, ``1/(k*tau_rms)`` Hz.
 
-    The default ``k = 1`` is the convention the underwater-acoustics
-    sources state: "the inverse
-    [of the elongation time] in hertz is a measure of the coherence
-    bandwidth of the channel" (APL-UW TR 9407, sect. II.7.b, p. II-32) and
-    ``W < 1 / sigma_t = W_c`` (Abraham, *Underwater Acoustic Signal
-    Processing*, sect. 8.8.1, Fig. 8.34; 1/(33 ms) = 30 Hz). The
-    named options ``'rappaport_0.5'`` (``k = 5``) and ``'rappaport_0.9'``
-    (``k = 50``) are the 0.5- and 0.9-correlation rules of Rappaport,
-    *Wireless Communications*, 2nd ed., sect. 5.4.3, eqs 5.39-5.40 — a
-    radio-channel text, so they are options and not the
-    default.
-
-    Returns ``inf`` for a single arrival (no spread, a flat channel), and
-    ``nan`` when the spread is.
+    ``tau_rms`` is the :func:`rms_delay_spread`; ``inf`` for one arrival.
 
     Parameters
     ----------
     delays : array_like
-        Arrival delays (s).
+        Arrival delays, s, in any order.
     powers : array_like
-        Arrival powers.
-    convention : str, optional
-        A named ``k`` of :data:`COHERENCE_BANDWIDTH_FACTORS`. Unset,
-        ``'inverse_spread'`` (``k = 1``).
+        Power at each delay, non-negative (``|a|**2``), any scale.
+    convention : {'inverse_spread', 'rappaport_0.5', 'rappaport_0.9'}, optional
+        Named ``k``: 1, 5 or 50. Default is None: ``'inverse_spread'``.
     factor : float, optional
-        An explicit ``k > 0``, in place of ``convention``; refused together
-        with a ``convention``.
+        An explicit ``k > 0``, not with ``convention``. Default is None.
+
+    Returns
+    -------
+    float
+        Hz; ``inf`` with no spread, NaN when the spread is.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``factor``); without a code: ``convention`` with
+        ``factor``, an unknown convention, delays and powers of two lengths, a negative
+        power.
+
+    See Also
+    --------
+    channel_regime : Compares it with a modem's band.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> sig.coherence_bandwidth([0.0, 0.002], [1.0, 1.0])
+    1000.0
     """
     return _coherence_bandwidth(
         delays,
@@ -612,29 +653,51 @@ def _coherence_from_spread(spread: float, k: float) -> float:
 def channel_regime(delays, powers, symbol_rate: float, *,
                    convention: Optional[str] = None, factor=None,
                    rolloff: float = 0.0) -> ChannelRegime:
-    """Whether a modem at ``symbol_rate`` sees the power delay profile
-    ``(delays, powers)`` as flat or frequency-selective.
+    """Whether a modem at ``symbol_rate`` sees a power delay profile as flat or frequency-selective.
 
-    Compares the signal bandwidth ``(1 + rolloff) * symbol_rate`` with
-    :func:`coherence_bandwidth` under ``convention`` / ``factor``:
-    selective when the signal is the wider (Proakis and Salehi, *Digital
-    Communications*, 5th ed., sect. 13.1-1 and 13.2; Stojanovic and
-    Preisig 2009, sect. II). ``isi_symbols`` is the rms delay spread in symbol periods,
-    a width rather than the span an equaliser has to cover. The result
-    records the convention it was judged under (``factor=k`` is recorded as
-    ``'factor=k'``).
+    Selective when ``(1 + rolloff) * symbol_rate`` exceeds the
+    :func:`coherence_bandwidth`.
 
     Parameters
     ----------
-    delays, powers : array_like
-        The profile, as for :func:`rms_delay_spread`.
+    delays : array_like
+        Arrival delays, s, in any order.
+    powers : array_like
+        Power at each delay, non-negative (``|a|**2``), any scale.
     symbol_rate : float
-        Symbol rate (Bd).
-    convention, factor
-        As on :func:`coherence_bandwidth`.
-    rolloff : float, default 0.0
-        Excess bandwidth of the pulse; ``0`` takes the Nyquist bandwidth
-        equal to the symbol rate.
+        Symbol rate, Bd.
+    convention : str, optional
+        As on :func:`coherence_bandwidth`. Default is None:
+        ``'inverse_spread'``.
+    factor : float, optional
+        As on :func:`coherence_bandwidth`. Default is None.
+    rolloff : float, optional
+        Excess bandwidth of the pulse, in ``[0, 1]``; 0 is the Nyquist
+        bandwidth. Default is 0.0.
+
+    Returns
+    -------
+    ChannelRegime
+        The verdict and the quantities behind it.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: ``rolloff`` outside ``[0, 1]``,
+        ``convention`` with ``factor``, an unknown convention,
+        delays and powers of two lengths, a negative
+        power.
+
+    See Also
+    --------
+    ChannelRegime : The result.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> sig.channel_regime([0.0, 0.002], [1.0, 1.0], 2000.0).frequency_selective
+    True
     """
     return _channel_regime(
         delays,

@@ -197,38 +197,46 @@ def _graphic_mean_phi(classes):
 
 def download_sediment_db(cache_dir=None, *, url: Optional[str] = None,
                          timeout=180.0, verbose=False):
-    """Download + normalize the NCEI grain-size database into ``grainsize.csv``.
+    """Download the NCEI grain-size database into ``grainsize.csv``.
 
-    Fetches the public-domain G00127 tarball, joins each sample's lat/lon with
-    the graphic mean ϕ of its surficial grain-size distribution, and writes
-    ``<cache>/sediment/grainsize.csv`` (``latitude, longitude, mean_phi``) —
-    the file the local sediment backend reads. Returns the written path.
-
-    A sample is the archive's ``(mggid, cruise, sample, device_code)``; its
-    surficial distribution is the shallowest interval's, one subcore and one
-    replicate (split) of it, the lowest numbered. The mean is Folk & Ward's
-    graphic mean (ϕ16 + ϕ50 + ϕ84)/3, the statistic the grain-size relations
-    were fitted on, with Hamilton & Bachman's (ϕ25 + ϕ50 + ϕ75)/3 when ϕ84
-    lies in an open-ended fine class (Hamilton & Bachman 1982, §I.A); see
-    :func:`_graphic_mean_phi`.
-
-    ``cache_dir`` defaults to the offline cache's ``sediment`` directory.
-
-    ``url`` fetches that address instead of :data:`GRAINSIZE_TARBALL_URL` — a mirror,
-    or a copy staged on an http server of your own. What is written and
-    how it is read are the same whatever address served it.
+    The public-domain G00127 tarball; each sample's position joined with the
+    graphic mean ϕ of its surficial distribution (``latitude, longitude,
+    mean_phi``), the file the local sediment backend reads.
 
     Parameters
     ----------
-    cache_dir : str or Path, optional
-        Directory to write into; ``None`` is the dataset's own directory under
-        the cache root (:func:`dataset_root`).
+    cache_dir : str or path-like, optional
+        Directory to write into. Default is None: ``dataset_root('sediment')``.
     url : str, optional
-        The one address to fetch; ``None`` is :data:`GRAINSIZE_TARBALL_URL`.
+        The one address to fetch (a mirror); the result is the same.
+        Default is None: ``uacpy.data.sediment_db.GRAINSIZE_TARBALL_URL``.
     timeout : float, optional
-        Network timeout in seconds. Default 180.
+        Network timeout of the download, s. Default is 180.0.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
+
+    Returns
+    -------
+    pathlib.Path
+        The path: the CSV written.
+
+    Raises
+    ------
+    DataFetchError
+        The download fails.
+
+    See Also
+    --------
+    fetch_sediment_sample : Reads it.
+    dataset_root : Where it is written.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> path = uacpy.data.download_sediment_db()  # doctest: +SKIP
+    >>> uacpy.data.dataset_root('sediment').name
+    'sediment'
     """
     dest = _cache.prepare_download(
         'sediment', "downloading NCEI grain-size DB (G00127, ~3 MB)",
@@ -510,41 +518,55 @@ def _prefers_grain_size(grainsize, lithology) -> bool:
 
 
 def fetch_sediment_sample(point, *, max_distance_km=None):
-    """Nearest local sediment sample to ``point``.
+    """Fetch the nearest local sediment sample to a point.
 
-    Returns a :class:`~uacpy.data.SeabedSample` — the sample's own
-    coordinates travel with it as ``sample_point``, and ``provenance`` is the
-    :class:`~uacpy.data.DataProvenance` of the index the sample came from
-    (``'grainsize'`` or ``'deck41'``) with the sample as its ``data_point``,
-    so ``offset_km`` measures the hop. A grain-size sample carries
-    ``grain_size_phi`` and ``material=None``. A DECK41 lithology the
-    grain-size relations cannot evaluate carries ``grain_size_phi=None`` and
-    a material preset instead: 'rock'
-    takes ``'limestone'``, the same preset the EMODnet substrate route uses for
-    hard substrata, and 'gravel' / 'gravel and coarser' take ``'gravel'``,
-    being coarser than either relation is fitted over.
-
-    The two files hold separate indices and are compared, not merged: a
-    quantitative grain-size sample is preferred over a lithology description
-    at *comparable* range (see :func:`_prefers_grain_size` and the constants
-    above it), and the nearer sample wins once they are far enough apart to be
-    describing different seabed. One merged tree would let a marginally
-    nearer class beat a better sample; preferring the sample unconditionally
-    would let one a hundred times farther away beat a class next door.
-
-    A sample farther than :data:`SAMPLE_OFFSET_WARN_KM` is returned with a
-    ``ProvenanceWarning`` (the offset rule: sparse point data, no nearby
-    ground truth); ``DataFetchError`` refuses one farther than
-    ``max_distance_km``, or than :data:`SAMPLE_SEARCH_RADIUS_KM` without one.
+    The grain-size and DECK41 indices are compared, not merged: a grain-size
+    sample wins at comparable range, the nearer one once they are far apart. A
+    DECK41 lithology without a ϕ carries a material preset instead.
 
     Parameters
     ----------
-    point : (lat, lon)
-        Site coordinates in decimal degrees.
+    point : (float, float)
+        ``(lat, lon)``, decimal degrees (WGS84).
     max_distance_km : float, optional
-        Farthest sample accepted (km); ``None`` (default) searches
-        :data:`SAMPLE_SEARCH_RADIUS_KM` and warns past
-        :data:`SAMPLE_OFFSET_WARN_KM`.
+        Farthest sample accepted, km. Default is None: a 250 km search
+        (``SAMPLE_SEARCH_RADIUS_KM``), warning past 10 km.
+
+    Returns
+    -------
+    SeabedSample
+        ``grain_size_phi`` (``material`` None), or for ``'rock'`` the
+        ``'limestone'`` preset and for ``'gravel'`` / ``'gravel and coarser'``
+        the ``'gravel'`` one; ``sample_point``; the ``'grainsize'`` or
+        ``'deck41'`` provenance, so ``offset_km`` measures the hop.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a ``max_distance_km`` not None or positive; the
+        ``sediment`` cache not installed (``MissingCacheError``, ``./install.sh
+        --data sediment``).
+    DataFetchError
+        No sample within ``max_distance_km``; the cached file unreadable
+        (``UnreadableCacheError``).
+
+    Warns
+    -----
+    ProvenanceWarning
+        A sample farther than 10 km (``SAMPLE_OFFSET_WARN_KM``).
+
+    See Also
+    --------
+    download_sediment_db : Installs the grain-size index.
+    fetch_bottom : The sample as a seabed.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> record = uacpy.data.fetch_sediment_sample(
+    ...     (45.6, -6.2))  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['deck41'].commercial_use
+    True
     """
     limit = checked_max_distance(max_distance_km, 'fetch_sediment_sample')
     radius = SAMPLE_SEARCH_RADIUS_KM if limit is None else limit
@@ -690,87 +712,75 @@ def bottom_from_samples(lats, lons, phis, start, end, *, n_points='auto',
                         model=DEFAULT_GRAIN_SIZE_MODEL, hamilton_fit=None,
                         water_sound_speed=None, water_density=None,
                         roughness=0.0):
-    """A range-dependent bottom along the geodesic ``start`` → ``end`` from
-    seabed samples of your own (cores, grabs, a survey's mean grain sizes).
+    """Build a range-dependent bottom from seabed samples of your own.
 
-    Each transect waypoint takes the grain size of its nearest sample — the
-    great-circle nearest, through the unit-sphere KD-tree
-    :func:`fetch_sediment_sample` uses — converted to a fluid half-space by
-    :func:`~uacpy.data.grain_size_to_geoacoustics`, once per distinct
-    sample; the samples whose ϕ lies outside the relations' data are named in
-    one ``FallbackWarning`` under this function's name, counted in samples.
-    The waypoints are those of
-    :func:`~uacpy.data.sediment.range_dependent_bottom_along`, which builds
-    the :class:`~uacpy.core.environment.Bottom`: with ``n_points='auto'``
-    the transect is probed at ``max_points`` waypoints and each run of
-    waypoints that took the same sample becomes the columns at its edges, so
-    a change of nearest sample lands within one probe step of where it
-    happens. Each column carries its sample's ``grain_size_phi`` and no
-    ``data_sources`` (the samples are yours, not a catalogued dataset).
+    Each waypoint takes its nearest sample's ϕ as a fluid half-space, with
+    no ``data_sources``.
 
     Parameters
     ----------
     lats, lons : array_like
-        The samples' positions (decimal degrees), one entry per sample.
+        Sample positions, decimal degrees.
     phis : array_like
-        The samples' mean grain sizes on the Wentworth ϕ scale.
-    start, end : (lat, lon)
-        The transect's endpoints, ranges measured from ``start``.
-    n_points : int or 'auto', optional
-        Waypoints sampled along the transect; ``'auto'`` (default) probes
-        ``max_points`` and keeps the edges of each run of one sample.
+        Sample mean grain sizes, ϕ.
+    start, end : (float, float)
+        Transect endpoints ``(lat, lon)``, decimal degrees; ranges run from
+        ``start``.
+    n_points : int or {'auto'}, optional
+        Waypoints; ``'auto'`` probes ``max_points`` and keeps the edges of
+        each one-sample run. Default is ``'auto'``.
     max_points : int, optional
-        The probe count of ``'auto'``; ``None`` (default) is 1000 (uacpy
-        guidance). An explicit ``n_points`` above an explicit
-        ``max_points`` is refused.
+        The waypoints ``'auto'`` probes; an explicit ``n_points`` above an
+        explicit ``max_points`` is refused. Default is None: 1000 for
+        ``'auto'`` (uacpy guidance).
     max_distance_km : float, optional
-        Farthest sample (km) a waypoint takes. A waypoint with no sample
-        that close is a gap, filled from the nearest covered waypoint with a
-        ``FallbackWarning``; no covered waypoint at all raises. ``None``
-        (default) sets no limit: every waypoint takes its nearest sample,
-        and one ``ProvenanceWarning`` counts the waypoints whose sample is
-        farther than ``SAMPLE_OFFSET_WARN_KM`` (10 km); a limit you set is
-        the distance you accept, and gives no such warning.
+        Farthest sample a waypoint takes, km; one with none is filled from
+        the nearest covered one. Default is None: no limit.
     model : {'hamilton', 'apl-uw'}, optional
-        The grain-size relations (see
-        :func:`~uacpy.data.grain_size_to_geoacoustics`).
+        Grain-size relations converting a ϕ. Default is ``'hamilton'``.
     hamilton_fit : str, optional
-        Which Hamilton & Bachman fit ``'hamilton'`` evaluates; ``None`` takes
-        the continental-terrace default.
+        Hamilton & Bachman's fit. Default is None: ``'continental-terrace'``.
     water_sound_speed : float or callable, optional
-        The near-seabed water speed (m/s) the velocity ratios scale by, or a
-        ``(lat, lon) -> m/s`` callable evaluated at each waypoint. ``None``
-        uses the package's one water (1500 m/s).
+        Water speed at the seabed, m/s, or ``(lat, lon) -> value`` per column.
+        Default is None: 1500 m/s.
     water_density : float or callable, optional
-        The near-seabed water density (g/cm³) the density ratios are carried
-        against, or a ``(lat, lon) -> g/cm³`` callable evaluated at each
-        waypoint, as every other grain-size converter takes it (a deck's
-        site water: ``env.water_density`` of a
-        ``fetch_environment(with_absorption=True)``). ``None`` uses the
-        package's one water (1.027 g/cm³).
+        Water density at the seabed, g/cm³, or ``(lat, lon) -> value`` per
+        column. Default is None: 1.027 g/cm³.
     roughness : float, optional
-        RMS interface roughness (m) of every column. Default 0.
+        RMS seabed roughness, m. Default is 0.0.
 
     Returns
     -------
     Bottom
-        Range-dependent, one fluid half-space column per kept waypoint.
+        One fluid half-space column per kept waypoint.
 
     Raises
     ------
     ConfigurationError
-        Samples that are not one finite latitude, longitude and ϕ each, or
-        a ``model`` / ``hamilton_fit`` / ``n_points`` / ``max_distance_km``
-        the conversion or the transect refuses.
+        ``choice.unknown`` (``model``, ``hamilton_fit``),
+        ``transect.coincident_endpoints``, ``transect.antipodal_endpoints``
+        (``end``); without a code, samples that are not one finite latitude,
+        longitude and ϕ each, a fit the model refuses, an ``n_points`` or
+        ``max_distance_km`` the transect refuses.
     DataFetchError
-        No waypoint has a sample within ``max_distance_km``; the refusal names
-        the distance that would reach the nearest one.
+        No waypoint has a sample within ``max_distance_km``.
+
+    Warns
+    -----
+    FallbackWarning
+        Samples whose ϕ lies outside the relations' data, counted; waypoints
+        filled from a neighbour.
+    ProvenanceWarning
+        Without ``max_distance_km``, the count of waypoints whose sample is
+        farther than 10 km (``SAMPLE_OFFSET_WARN_KM``).
+
+    See Also
+    --------
+    fetch_bottom_transect : The same from the catalogued sources.
+    grain_size_to_geoacoustics : The conversion.
 
     Examples
     --------
-    Three grabs along a 79 km track, five columns, each waypoint within
-    25 km of a grab:
-
     >>> import uacpy
     >>> bottom = uacpy.data.bottom_from_samples(
     ...     lats=[45.00, 45.01, 45.00], lons=[-6.00, -5.60, -5.10],

@@ -5193,8 +5193,8 @@ def _is_wrapped(fn) -> bool:
 
 def test_every_plotter_entry_point_is_wrapped_by_typed_plot_error():
     """Every public ``plots.__all__`` plotter and every private per-type
-    renderer carries the ``typed_plot_error`` wrapper, so plotting.md's
-    "ConfigurationError + no figure left behind" claim holds package-wide."""
+    renderer carries the ``typed_plot_error`` wrapper, so a refused plot
+    raises ``ConfigurationError`` and leaves no figure behind, package-wide."""
     unwrapped = []
     for name in plots.__all__:
         obj = getattr(plots, name)
@@ -9300,7 +9300,6 @@ class TestSoundSpeedDiagnosticsPlot:
             plt.close(fig)
 
 
-
 class TestMatchedFieldSurface:
     """``plot_matched_field`` — the ambiguity Field a replica bank scores."""
 
@@ -10381,86 +10380,6 @@ class TestALinePlotLeavesANoEnergySampleOut:
             assert ax.get_ylabel() == f'Cumulative SEL (dB re {spelled})'
         finally:
             plt.close(fig)
-
-
-def test_the_plotting_guide_signature_rows_state_the_live_defaults():
-    """Every ``| `plotter(arg=literal, …)` |`` row of the plotting guide's
-    tables names a real argument with its real default.
-
-    A row is the reader's copy of the signature: one taught
-    ``plot_mode_excitation(sound_speed=1500.0)`` against a ``None`` default the
-    code refuses to fill in, one named a ``plot_result_stack`` that does not
-    exist, and one gave a band plotter a ``'decidecade'`` default it does not
-    have.
-    """
-    import ast
-    import uacpy.plot as vis
-
-    guide = (Path(__file__).resolve().parents[2] / 'docs' / 'guide'
-             / 'plotting.md')
-    problems, rows, compared = [], 0, 0
-    for line in guide.read_text(encoding='utf-8').splitlines():
-        match = re.match(r'\| `(\w+)\((.*?)\)` \|', line)
-        if not match:
-            continue
-        name, args = match.groups()
-        # A plotter's home is uacpy.plot; the coastline calls the guide
-        # also lists are uacpy.visualization's.
-        fn = getattr(vis, name, None) or getattr(uacpy.visualization, name, None)
-        if fn is None:
-            problems.append(f"{name}: not in uacpy.plot or uacpy.visualization")
-            continue
-        # The rows elide with '…' and mark keyword-only with a bare '*'.
-        args = re.sub(r',?\s*…', '', args)
-        args = re.sub(r'(^|,)\s*\*\s*(?=,|$)', '', args).strip(', ')
-        try:
-            call = ast.parse(f"f({args})", mode='eval').body
-        except SyntaxError:
-            continue          # a row joining two signatures with ' / '
-        rows += 1
-        params = inspect.signature(fn).parameters
-        for kw in call.keywords:
-            try:
-                claimed = ast.literal_eval(kw.value)
-            except ValueError:
-                continue      # a symbolic default such as REFERENCE_PRESSURE
-            compared += 1
-            param = params.get(kw.arg)
-            if param is None:
-                # A plotter taking **kwargs forwards the names it lacks.
-                if not any(p.kind is p.VAR_KEYWORD for p in params.values()):
-                    problems.append(f"{name}: no argument {kw.arg!r}")
-            elif param.default != claimed:
-                problems.append(f"{name}: {kw.arg}={claimed!r} in the guide, "
-                                f"{param.default!r} in the code")
-    assert rows > 50 and compared > 100, (rows, compared)
-    assert not problems, "\n".join(problems)
-
-
-def test_the_plotting_guide_field_method_rows_name_their_own_keywords():
-    """Every ``| `H.method(kw=…, …)` |`` (or ``ir.``) row of the plotting
-    guide names a keyword the ``Field`` method itself declares. Its
-    ``**kwargs`` reach
-    matplotlib, so a misnamed keyword there is no forward but a crash: the
-    guide's ``axes=(ax_mag, ax_phase)`` met ``Axes.plot``'s own ``axes``
-    argument as a raw ``TypeError``."""
-    import ast
-    guide = (Path(__file__).resolve().parents[2] / 'docs' / 'guide'
-             / 'plotting.md')
-    rows, problems = 0, []
-    for line in guide.read_text(encoding='utf-8').splitlines():
-        match = re.match(r'\| `(?:H|ir)\.(\w+)\((.*?)\)` \|', line)
-        if not match:
-            continue
-        name, args = match.groups()
-        args = re.sub(r',?\s*…', '', args).strip(', ')
-        call = ast.parse(f"f({args})", mode='eval').body
-        params = inspect.signature(getattr(Field, name)).parameters
-        rows += 1
-        problems += [f"H.{name}: {kw.arg}= is not a keyword of it"
-                     for kw in call.keywords if kw.arg not in params]
-    assert rows >= 2, rows
-    assert not problems, "\n".join(problems)
 
 
 def test_the_deepest_water_cell_reaches_the_seabed_line():
@@ -11913,7 +11832,7 @@ class TestAnAxesPassedAfterACarrierIsRefusedNamingAx:
 class TestEverySingleArtistPlotterTakesStyleKeywords:
     """The thirteen single-artist plotters forward the matplotlib keywords
     they do not name to the artist they draw, as the rest of the family
-    does (plotting.md lists the multi-panel ones that do not)."""
+    does but for the multi-panel ones."""
 
     @staticmethod
     def _calls():

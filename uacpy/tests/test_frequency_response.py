@@ -634,21 +634,14 @@ class TestThePeriodicEtfeTakesItsOwnPeriod:
                 FRF(method='periodic_etfe', period=period)
 
 
-def test_the_signal_guide_states_the_constructor_frf_contract():
-    """``docs/guide/signal.md``'s FRF section states that every setting is
-    the constructor's, and shows the order a criterion selects read off the
-    result while the object keeps the criterion; this pins that sentence and
-    the readback it demonstrates."""
-    import pathlib
-    page = (pathlib.Path(__file__).resolve().parents[2]
-            / 'docs' / 'guide' / 'signal.md')
-    if not page.is_file():
-        pytest.skip('docs/ is not present (source checkout only)')
-    text = page.read_text(encoding='utf-8')
-    assert "**Every setting is the constructor's.**" in text
-    assert '**`m` holds the criterion' not in text
-    # And the readback the page does show has to be what the code returns.
+def test_the_frf_docstring_states_the_object_keeps_no_result():
+    """The ``FRF`` docstring states that the object keeps its configuration
+    and no result: the order a criterion selects is read off the result
+    while the object keeps the criterion."""
+    import inspect
     from uacpy.acoustic_signal.frf import FRF
+    assert 'the object keeps no result' in ' '.join(
+        inspect.getdoc(FRF).split())
     rng = np.random.default_rng(2)
     n = 3000
     u = rng.standard_normal(n)

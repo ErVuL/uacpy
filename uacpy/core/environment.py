@@ -310,157 +310,92 @@ _RESOLVED_DEFAULT: Any = None
     metadata=Optional[Mapping[str, Any]],
 ))
 class Environment(DeepCopyMixin, CarrierExport):
-    """
-    Ocean environment definition.
+    """Ocean environment: the water column and its boundaries, every engine's input.
 
-    Combines a sound-speed profile, bathymetry, optional surface
-    altimetry, and surface/bottom acoustic properties into the input
-    object every propagation model consumes.
-
-    The environment holds its own copy of every carrier it is given, so
-    editing the caller's object afterwards leaves the environment as it was
-    built. An assignment (``env.bathymetry = 500``) is checked and completed
-    as the constructor checks and completes the same argument, copying only
-    the assigned value: the profile is extended to span a deeper seafloor, a
-    derived ``location`` follows a reassigned ``transect``, and a refused
-    value leaves the environment as it was. An assignment to a name that is
-    not one of its settings is refused: nothing would read it.
+    It holds its own copy of each carrier given. An assignment such as
+    ``env.bathymetry = 500`` is checked and completed as the same constructor
+    argument is; an attribute that is no setting is refused.
 
     Parameters
     ----------
-    bathymetry : float, array-like or Bathymetry
-        Either a scalar water depth in metres (flat bottom), a
-        range-dependent bathymetry as ``[(range, depth), …]``, or a
-        :class:`Bathymetry` (copied).
-        The maximum depth in this argument defines the water column
-        extent; ``env.depth`` exposes it as a read-only property.
-    ssp : scalar (m/s), list of (depth, sound_speed) pairs, or SoundSpeedProfile, optional
-        Sound-speed profile.
-
-        * Scalar — isovelocity at the given speed.
-        * List/array of ``(depth, sound_speed)`` pairs — linear-interp
-          ``SoundSpeedProfile`` built via :meth:`SoundSpeedProfile.from_pairs`.
-        * ``SoundSpeedProfile`` instance — copied (1-D or 2-D).
-        * ``None`` (default) — isovelocity at 1500 m/s.
-
-        A profile that ends above the deepest seafloor is extended to it
-        (:meth:`SoundSpeedProfile.extend_to`); one that reaches past the
-        seabed is kept whole. Depths are metres, positive down: a profile
-        may start above 0 m when it also runs below it (its first depth is
-        the top boundary, as in an Acoustics Toolbox deck); one whose
-        samples all sit at or above 0 m, a z-up axis, is refused.
-    altimetry : Altimetry or array-like, optional
-        Surface altimetry as ``[(range, height), …]`` (height
-        positive up), or an :class:`Altimetry`. Default ``None`` (flat
-        surface).
-    bottom : Bottom, SeabedColumn, BoundaryProperties, float, or str, optional
-        Seabed. Coerced to a :class:`Bottom`: a scalar is a half-space sound
-        speed (``bottom=1800``), a string is a material preset
-        (``bottom='sand'``, elastic as
-        :meth:`BoundaryProperties.from_preset` builds it; :meth:`without_shear`
-        gives its fluid copy), and a ``BoundaryProperties`` /
-        ``SeabedColumn`` / ``Bottom`` is copied into one. Default is a
-        generic fluid half-space
-        (``sound_speed=1600`` m/s, ``density=1.5`` g/cm³,
-        ``attenuation=0.5`` dB/wavelength: the seabed of Jensen's 1984
-        downslope wedge, Etter §5.3.3.2, whose density *ratio* 1.5 is
-        stored as an absolute 1.5 g/cm³; it matches no preset). For a
-        perfectly reflecting bottom,
-        pass ``BoundaryProperties(acoustic_type='rigid')``.
-    surface : Surface, BoundaryProperties, or list, optional
-        Top boundary. Coerced to a :class:`Surface`: a single
-        ``BoundaryProperties`` is a uniform surface, a
-        ``[(range, BoundaryProperties), …]`` list is a range-dependent one
-        (e.g. a marginal ice zone), and a ``Surface`` is copied.
-        Default vacuum (pressure release).
+    bathymetry : float, array_like or Bathymetry
+        Seafloor: one depth in m (flat), ``[(range, depth), ...]`` in m, or a
+        :class:`Bathymetry`; its deepest point is :attr:`depth`.
+    ssp : float, array_like or SoundSpeedProfile, optional
+        Sound speed: one speed in m/s, ``[(depth, speed), ...]`` pairs or a
+        :class:`SoundSpeedProfile`; extended down to the deepest seafloor, its
+        last speed held. Default is None: isovelocity at 1500 m/s.
+    altimetry : Altimetry or array_like, optional
+        Sea-surface height, ``[(range, height), ...]`` in m, positive up, or an
+        :class:`Altimetry`. Default is None: a flat surface.
+    bottom : Bottom, SeabedColumn, BoundaryProperties, float or str, optional
+        Seabed: a half-space sound speed in m/s, a material preset name (elastic,
+        as ``BoundaryProperties.from_preset`` builds it) or a seabed carrier.
+        Default is None: a fluid half-space, 1600 m/s, 1.5 g/cm³, 0.5 dB/λ.
+    surface : Surface, BoundaryProperties or list, optional
+        Top boundary: one boundary, ``[(range, boundary), ...]`` nodes, or a
+        :class:`Surface`. Default is None: vacuum (pressure release).
     absorption : Absorption or AbsorptionCoefficient, optional
-        Water-column volume-absorption model — one of
-        :class:`uacpy.core.absorption.Thorp`,
-        :class:`uacpy.core.absorption.FrancoisGarrison` (one water row or a
-        T/S profile), :class:`uacpy.core.absorption.Biological`, or
-        :class:`uacpy.core.absorption.ConstantAbsorption` — or a measured
-        α(f, z): an :class:`~uacpy.core.absorption.AbsorptionCoefficient`
-        with ``model=None``, used as tabulated (that class's docstring has
-        the rules); ``env.absorption`` is then that table, the environment's
-        copy, whose ``.plot()`` draws it. The table a law computes
-        (``law.table(f)``) is refused: pass the law. Default ``None`` (no
-        volume absorption). Models inspect this
-        field to set ``TopOpt`` position 4 and write the supporting
-        per-formula lines, or α per SSP row for a law with no letter.
-        Replacing a Francois-Garrison law with one on the reference water
-        that clearly differs from it gives a ``ValidityWarning``; the
-        check sees only the water such a law carries, never the water
-        behind a plain sound-speed profile.
-    water_density : float, keyword-only
-        Sea-water density in g/cm³. The decks that carry a water density
-        write it (the Acoustics Toolbox and Bellhop SSP rows, the OASES
-        water layers);
-        the engines that fix the water at 1 and read seabed densities as
-        ratios — the RAM codes and BOUNCE — receive each seabed density
-        divided by it. Default ``None`` is
-        :data:`~uacpy.core.constants.DEFAULT_WATER_DENSITY` (1.027);
-        ``uacpy.acoustics.density(T, S)`` (g/cm³) gives the value of one
-        T/S point. Seabed densities stay absolute g/cm³ (Hamilton's
-        tables), so the impedance contrast the engines see is ρ_b/ρ_w
-        rather than ρ_b/1 — 2.7 % less, a few tenths of a dB per bottom
-        bounce. Pass ``water_density=1.0`` to reproduce a textbook
-        benchmark that takes ρ_w = 1 by convention.
-    name : str, keyword-only
-        Environment identifier. Default ``'unnamed'``.
-    location : (float, float), keyword-only
-        Representative site as ``(lat, lon)`` in WGS84 decimal degrees.
-        Default ``None``; falls back to the great-circle midpoint of the
-        ``transect`` when only a transect is given, and follows the transect
-        when one is assigned. Stamped by ``uacpy.data.fetch_environment``.
-        Stored as given: the longitude in either sign convention within one
-        full wrap (``|lon| <= 360``); a lookup wraps it
-        (:func:`uacpy.core.geo.normalize_lon`).
-    transect : ((float, float), (float, float)), keyword-only
-        Great-circle path as ``((lat, lon) start, (lat, lon) end)`` in WGS84
-        decimal degrees, for a range-dependent environment fetched along a
-        track, stored as given. Default ``None``.
-    date : str, datetime.date, datetime.datetime or numpy.datetime64, keyword-only
-        The time this environment represents, stored as its UTC calendar date
-        (:func:`uacpy.core.geo.parse_date`): no data source reads a finer
-        time. Default ``None``.
-    extra_data_sources : tuple of DataProvenance, keyword-only
-        Provenance records that belong to no carrier (a fetched absorption's
-        temperature, salinity and pH are the law's own
-        ``absorption.data_sources``). Default ``()``. :attr:`data_sources`
-        merges them with the carriers' own records.
-    metadata : dict, keyword-only
-        Your own entries about this environment, kept as a copy. uacpy reads
-        one key: ``metadata['global_attrs']``, the file's global attributes
-        :meth:`to_netcdf` writes and :meth:`from_netcdf` reads back. A key
-        naming a setting of the environment (``location``, ``date`` …) is
-        refused. Default ``None`` (empty).
+        Volume absorption: a law, or a measured table (``model=None``) kept as
+        a checked copy; a table a law computed is refused. Default is None.
+    name : str, optional
+        Identifier; control characters and single quotes are removed. Default is
+        ``'unnamed'``.
+    location : tuple of float, optional
+        Site ``(lat, lon)``, WGS84 degrees, ``|lon| <= 360``, stored as given.
+        Default is None: the transect's great-circle midpoint, if one is set.
+    transect : tuple of tuple of float, optional
+        Great-circle path ``((lat, lon), (lat, lon))``, start then end, WGS84
+        degrees, stored as given. Default is None.
+    date : str, datetime.date, datetime.datetime or numpy.datetime64, optional
+        The time represented, stored as its UTC calendar date. Default is None.
+    water_density : float, optional
+        Sea-water density, g/cm³, positive; seabed densities stay absolute.
+        Default is None: ``DEFAULT_WATER_DENSITY``, 1.027.
+    extra_data_sources : tuple of DataProvenance, optional
+        Provenance records that belong to no carrier. Default is ``()``.
+    metadata : dict, optional
+        Your own entries, copied; ``metadata['global_attrs']`` is the NetCDF
+        file's global attributes. Default is None: empty.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_a_number``, ``value.complex``, ``value.not_finite``,
+        ``value.not_positive``, ``value.negative``, ``axis.not_increasing``,
+        ``axis.step_too_small`` (the carriers' numbers); ``table.two_columns``
+        (``bathymetry``, ``ssp`` or ``altimetry`` as two columns);
+        ``transect.not_a_pair``, ``transect.antipodal_endpoints``;
+        ``metadata.restates_field`` (a key naming a setting, such as
+        ``'date'``). Without a code: an argument of another form, a z-up
+        profile, an unknown preset, a ``water_density`` above 20 (kg/m³), a
+        coordinate out of range, a date that does not parse.
+
+    Warns
+    -----
+    FallbackWarning
+        A profile (not isovelocity) held constant more than 306.7 m below its
+        last sample; a measured absorption table short of the water column.
+    ValidityWarning
+        A speed under 10 m/s (km/s typed); the seabed's own checks; an
+        assigned reference-water Francois-Garrison law replacing a law on water
+        more than 2 °C or 1 psu away.
+
+    See Also
+    --------
+    SoundSpeedProfile : The sound-speed carrier.
+    uacpy.Bottom : The seabed carrier.
+    uacpy.data.fetch_environment : An environment built from ocean databases.
 
     Examples
     --------
-    Isovelocity:
-
-    >>> env = Environment(name='shallow', bathymetry=100, ssp=1500)
-
-    Linear SSP:
-
-    >>> env = Environment(
-    ...     name='test', bathymetry=200,
-    ...     ssp=SoundSpeedProfile.from_pairs(
-    ...         [(0, 1520), (200, 1480)]),
-    ... )
-
-    Munk:
-
-    >>> env = Environment(
-    ...     name='deep', bathymetry=5000,
-    ...     ssp=SoundSpeedProfile.from_munk(5000),
-    ... )
-
-    Range-dependent bathymetry:
-
-    >>> env = Environment(
-    ...     name='wedge', bathymetry=[(0, 100), (10000, 200)],
-    ... )
+    >>> import uacpy
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0,
+    ...     ssp=[(0.0, 1520.0), (100.0, 1500.0)],
+    ...     bottom='sand')
+    >>> print(env.depth, env.is_range_dependent, env.surface.acoustic_type)
+    100.0 False vacuum
     """
 
     bathymetry: Bathymetry
@@ -564,51 +499,32 @@ class Environment(DeepCopyMixin, CarrierExport):
     def to_netcdf(self, path, *, global_attrs=None, **kwargs) -> None:
         """Save this environment to one NetCDF file, one group per carrier.
 
-        Each of ``bathymetry``, ``ssp``, ``altimetry``, ``bottom``,
-        ``surface`` and ``absorption`` that is set is written by its own
-        ``to_xarray()`` as the group of that name — gridded values as
-        variables with CF ``units``, everything else as JSON in the group's
-        ``uacpy_fields`` attribute, the JSON :meth:`from_netcdf` rebuilds
-        from. The ``bottom`` and ``surface`` groups also hold their numbers
-        for any NetCDF reader: the table ``env.bottom.to_dataframe()`` /
-        ``env.surface.to_dataframe()`` gives, one variable per column on a
-        ``row`` dimension, with CF ``units``; they are not read back. The
-        environment's remaining fields
-        (name, location, transect, date, water density, extra provenance) go
-        in the root group's ``uacpy_fields``. :meth:`from_netcdf` reads it
-        back. The file's global attributes also state the site and date as
-        ACDD 1.3 discovery attributes (external: Attribute Convention for
-        Data Discovery 1.3), for any NetCDF reader:
-        ``geospatial_lat_min`` / ``_max`` and ``geospatial_lon_min`` /
-        ``_max`` with their units, from the location and the transect's end
-        points, and ``time_coverage_start``, the ISO date, each only when
-        the value is set, with ``Conventions='ACDD-1.3'`` beside them
-        (:func:`~uacpy.core._export.acdd_attrs`); :meth:`from_netcdf` reads
-        the fields from ``uacpy_fields``, not from them. The user's global
-        attributes — ``metadata['global_attrs']`` (what :meth:`from_netcdf`
-        read from a file's root), updated by the ``global_attrs`` given
-        here — are written beside them. The other ``metadata`` entries go in
-        the root's ``uacpy_fields``; one it cannot hold as it is (an object
-        of your own, a numpy date or duration scalar) is left out with a
-        ``FallbackWarning`` naming it. ``kwargs`` go to xarray's
-        ``to_netcdf`` (a groups-capable engine is needed: netCDF4 or
-        h5netcdf). ``np.savez(path,
-        **env.to_dict())`` is the other save format.
+        :meth:`from_netcdf` reads it back. It needs xarray and the netCDF4 or
+        h5netcdf engine; ``np.savez(path, **env.to_dict())`` is the other format.
 
         Parameters
         ----------
         path : str or Path
             Output file.
         global_attrs : dict, optional
-            Global attributes of the file, ``{'title': 'Site A',
-            'institution': 'My lab'}``: text, numbers, or lists of numbers
-            or of text; a boolean or a nested dict is
-            refused, NetCDF holding neither. A ``Conventions`` among them is the file's list, ``'ACDD-1.3'``
-            appended when the file states the site or date; an ACDD
-            attribute uacpy writes from the location, transect and date is
-            refused.
+            Global attributes, over ``metadata['global_attrs']``: text, numbers, or
+            lists of numbers or of text. Default is None.
         **kwargs
-            Keywords of xarray's ``to_netcdf``.
+            Keywords of xarray's ``Dataset.to_netcdf``.
+
+        Raises
+        ------
+        ConfigurationError
+            ``metadata.restates_field``: a setting added to ``metadata`` in place.
+            Without a code: xarray missing; ``global_attrs`` not a dict, a name
+            empty, ``uacpy_``-prefixed or an ACDD attribute uacpy writes, a value
+            NetCDF cannot hold (a bool, a nested dict).
+
+        Warns
+        -----
+        FallbackWarning
+            A ``metadata`` entry the JSON record cannot hold (an object of your
+            own, a numpy date or duration scalar), left out of the file.
         """
         from uacpy.core._export import (
             GLOBAL_ATTRS_KEY, acdd_attrs, checked_global_attrs, require_extra,
@@ -665,13 +581,10 @@ class Environment(DeepCopyMixin, CarrierExport):
 
     @classmethod
     def from_netcdf(cls, path, **kwargs) -> 'Environment':
-        """The environment :meth:`to_netcdf` wrote to ``path``, rebuilt
-        through the constructor, and the file's global attributes other than
-        the ones uacpy writes itself (the ACDD site and date, the
-        ``'ACDD-1.3'`` of ``Conventions``) in ``metadata['global_attrs']``:
-        those ``to_netcdf(global_attrs=)`` wrote and any a catalogue added to
-        the root afterwards. ``to_netcdf`` writes them again. ``kwargs`` go
-        to ``xarray.open_dataset``.
+        """The environment :meth:`to_netcdf` wrote, rebuilt through the constructor.
+
+        The file's other global attributes (its own and any a catalogue added, not
+        the ACDD ones uacpy writes) come back in ``metadata['global_attrs']``.
 
         Parameters
         ----------
@@ -680,12 +593,16 @@ class Environment(DeepCopyMixin, CarrierExport):
         **kwargs
             Keywords of ``xarray.open_dataset``.
 
+        Returns
+        -------
+        Environment
+            The rebuilt environment.
+
         Raises
         ------
         ConfigurationError
-            The file holds something other than an Environment (a result,
-            another carrier); the refusal names it and the call that reads
-            it.
+            Without a code: the file holds something else (a result, another
+            carrier), named with the call that reads it; xarray missing.
         """
         from uacpy.core._export import (GLOBAL_ATTRS_KEY, CarrierExport,
                                         _from_json, netcdf_holding,
@@ -767,12 +684,12 @@ class Environment(DeepCopyMixin, CarrierExport):
 
     @property
     def data_sources(self) -> tuple:
-        """Provenance of this environment (read-only): each carrier's own
-        ``data_sources`` in the order bathymetry → ssp → bottom → surface →
-        absorption, then :attr:`extra_data_sources`, then the altimetry's,
-        exact repeats removed: a transect keeps one record per column read,
-        each with its ``range``. It is read from the carriers each time, so a
-        reassigned carrier brings its own records."""
+        """Provenance of this environment, read from its carriers on each access.
+
+        The records of bathymetry, ssp, bottom, surface and absorption, then
+        ``extra_data_sources``, then the altimetry's, exact repeats removed; a
+        transect keeps one record per column, each with its ``range``.
+        """
         return dedupe_records(
             dedupe_provenance((self.bathymetry, self.ssp, self.bottom,
                                self.surface, self.absorption))
@@ -783,39 +700,37 @@ class Environment(DeepCopyMixin, CarrierExport):
     _plotter = 'plot_environment'
 
     def plot(self, ax=None, **kwargs):
-        """Plot the water column + seafloor cross-section.
-
-        Water column (SSP) + seafloor cross-section, with optional
-        ``source=`` / ``receiver=`` markers. The carrier counterpart of
-        :meth:`Result.plot` — any uacpy object you plot on its own has
-        ``.plot()``. ``ax`` draws into an existing Axes, spelled the way every
-        other uacpy plot method spells it; the remaining ``kwargs`` are
-        forwarded to :func:`uacpy.plot.plot_environment`.
+        """Draw the water column and the seafloor cross-section.
 
         Parameters
         ----------
         ax : matplotlib.axes.Axes, optional
-            Existing axes; a new figure is made when omitted.
+            Axes to draw into. Default is None: a new figure.
         **kwargs
-            Keywords of :func:`uacpy.plot.plot_environment`.
+            Keywords of :func:`~uacpy.plot.plot_environment`, such as ``source=``
+            and ``receiver=`` markers.
+
+        Returns
+        -------
+        fig : matplotlib.figure.Figure
+            The figure drawn in.
+        ax : matplotlib.axes.Axes
+            The axes drawn on.
         """
         return plotter('plot_carrier')(self, ax=ax, **kwargs)
 
     @property
     def depth(self) -> float:
-        """Maximum water depth in metres (derived from bathymetry)."""
+        """Deepest seafloor depth, m, from the bathymetry.
+        """
         return self.bathymetry.depth
 
     @property
     def range_max(self) -> float:
-        """Range extent in metres across the environment's range-dependent axes.
+        """Farthest range, m, any carrier holds; 0.0 when none has a range axis.
 
-        The largest range coordinate carried by the bathymetry, SSP, bottom,
-        surface or altimetry; ``0.0`` for a range-independent environment.
-        Derived (read-only), symmetric with :attr:`depth`. For an environment
-        fetched along a transect this equals the transect's great-circle
-        length, so it sizes a receiver range grid without recomputing the
-        geodesic.
+        Over the bathymetry, ssp, bottom, surface and altimetry, a one-node axis
+        included; on a fetched transect, its great-circle length.
         """
         # Any carrier with a ranged axis contributes, including a single-node
         # one (ranges=[r] is a coordinate at range r even though
@@ -832,17 +747,12 @@ class Environment(DeepCopyMixin, CarrierExport):
 
     @property
     def is_range_dependent(self) -> bool:
-        """True when the bathymetry varies with range or the SSP, bottom or
-        surface is range-dependent: the bathymetry counts when its depths
-        change (:attr:`Bathymetry.varies_with_range`; a flat multi-point
-        bathymetry does not), the ssp / bottom / surface when they carry
-        more than one node on a ranged axis, identical or not.
+        """Whether the seafloor varies with range or a carrier has several nodes.
 
-        Altimetry is not consulted: a non-flat sea surface varies with range
-        by nature, but it is boundary geometry that the models reading it
-        take directly (Bellhop from its ``.ati`` file, RAM's ramsurf backend
-        from its surface block), so it never triggers the segmented-profile
-        machinery this flag selects for the four carriers above."""
+        The bathymetry counts when its depths differ; the ssp, bottom and surface
+        when they hold more than one range node, equal or not. The altimetry does
+        not count.
+        """
         return (
             self.bathymetry.varies_with_range
             or self.ssp.is_range_dependent
@@ -851,18 +761,15 @@ class Environment(DeepCopyMixin, CarrierExport):
         )
 
     def without_shear(self) -> 'Environment':
-        """A copy of this environment with no shear anywhere: every shear
-        speed and shear attenuation set to 0 — in each seabed column's layers
-        and half-space, and in the surface (an elastic sea-ice cover becomes
-        a fluid one) — with the compressional speeds, densities and
-        attenuations kept. This environment is not changed.
+        """A copy of this environment with every shear speed and attenuation 0.
 
-        The fluid counterpart of an elastic environment, at run time:
-        ``Environment(bottom='limestone')`` keeps the preset's shear
-        (:meth:`BoundaryProperties.from_preset`), and
-        ``env.without_shear()`` is the same seabed as a fluid, the
-        comparison that shows what the shear changes on one engine. At load
-        time the same choice is ``from_preset(name, elastic=False)``.
+        Every seabed layer and half-space and every surface node loses its shear
+        (an elastic ice cover becomes a fluid); this environment is not changed.
+
+        Returns
+        -------
+        Environment
+            The fluid copy, compressional speeds, densities and attenuations kept.
         """
         env = self.copy()
         media = [*(layer for column in env.bottom.columns

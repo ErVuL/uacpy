@@ -33,37 +33,50 @@ __all__ = ['SSPDiagnostics', 'ssp_diagnostics']
 
 @dataclass(frozen=True, eq=False)
 class SSPDiagnostics(ExportRecord):
-    """What :func:`ssp_diagnostics` reads off a sound-speed profile.
+    """The channel axis, sonic layer, duct cutoff, critical depth and convergence zone of a profile.
 
-    A field that does not apply to the profile is ``None``.
+    What :func:`ssp_diagnostics` returns; a field that does not apply is None.
 
-    Attributes
+    Parameters
     ----------
     axis_depth : float
-        Depth of the channel axis (m): the shallowest node of the minimum
-        sound speed.
+        Depth of the channel axis, m: the shallowest node of the minimum speed.
     axis_sound_speed : float
-        Sound speed on the axis (m/s).
+        Sound speed on the axis, m/s.
     sonic_layer_depth : float
-        Depth (m) of the deepest node of the maximum sound speed above the
-        axis: the bottom of the sonic layer, 0 m when the speed only falls.
+        Depth of the deepest node of the maximum speed above the axis, m; 0
+        when the speed only falls.
     layer_sound_speed : float
-        Sound speed at the sonic layer depth (m/s).
-    surface_duct_cutoff : float or None
-        Frequency (Hz) below which the surface duct no longer traps sound;
-        ``None`` without a positive gradient above the layer depth.
-    critical_depth : float or None
-        Depth (m) below the axis where the sound speed returns to
-        ``layer_sound_speed``; ``None`` when the layer speed is the axis
-        speed or is never reached above the seafloor.
-    depth_excess : float or None
-        ``seafloor_depth - critical_depth`` (m); ``None`` without both.
-    convergence_zone_range : float or None
-        Horizontal distance (m) of one loop of the ray that is horizontal at
-        the sonic layer depth, from that depth down to the critical depth
-        and back; ``None`` without a critical depth.
-    seafloor_depth : float or None
-        The seafloor depth the profile was cut at (m), as given.
+        Sound speed at the sonic layer depth, m/s.
+    surface_duct_cutoff : float, optional
+        Frequency below which the surface duct traps no sound, Hz. Default is
+        None: no positive gradient above the layer depth.
+    critical_depth : float, optional
+        Depth below the axis where the speed returns to the layer speed, m.
+        Default is None: the layer speed is the axis speed or is not reached
+        above the seafloor.
+    depth_excess : float, optional
+        ``seafloor_depth - critical_depth``, m. Default is None: without both.
+    convergence_zone_range : float, optional
+        Loop range of the ray horizontal at the sonic layer depth, m. Default
+        is None: no critical depth.
+    seafloor_depth : float, optional
+        The seafloor depth the profile was cut at, m. Default is None.
+
+    See Also
+    --------
+    ssp_diagnostics : Builds it.
+    uacpy.plot.plot_ssp_diagnostics : Draws the marks over the profile.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.acoustics import ssp_diagnostics
+    >>> depths = np.array([0.0, 300.0, 1200.0, 2000.0, 5000.0])
+    >>> speeds = np.array([1522.0, 1501.0, 1514.0, 1496.0, 1545.0])
+    >>> d = ssp_diagnostics(depths, speeds, seafloor_depth=5000.0)
+    >>> round(d.convergence_zone_range / 1000.0, 1)
+    65.9
     """
 
     axis_depth: float
@@ -80,10 +93,23 @@ class SSPDiagnostics(ExportRecord):
     _plotter = 'plot_ssp_diagnostics'
 
     def plot(self, ax=None, **kwargs):
-        """Draw the marks over the profile with
-        :func:`uacpy.plot.plot_ssp_diagnostics`; ``ax`` is the axes the
-        profile is on (``ssp.plot()``), a new figure when omitted, and
-        ``kwargs`` reach the plotter. Returns ``(fig, ax)``."""
+        """Draw the marks over the profile.
+
+        Parameters
+        ----------
+        ax : matplotlib.axes.Axes, optional
+            The axes the profile is drawn on (``ssp.plot()``). Default is None: a
+            new figure.
+        **kwargs
+            Passed to :func:`uacpy.plot.plot_ssp_diagnostics`.
+
+        Returns
+        -------
+        fig : matplotlib.figure.Figure
+            The figure.
+        ax : matplotlib.axes.Axes
+            Its axes.
+        """
         return plotter('plot_ssp_diagnostics')(self, ax=ax, **kwargs)
 
     def __repr__(self) -> str:
@@ -236,84 +262,48 @@ def _ssp_diagnostics(depths, sound_speed, *, seafloor_depth,
 
 def ssp_diagnostics(depths, sound_speed, *,
                     seafloor_depth: Optional[float] = None) -> SSPDiagnostics:
-    """The channel axis, sonic layer, duct cutoff, critical depth, depth
-    excess and convergence-zone range of a sound-speed profile.
+    """Return the channel axis, sonic layer, duct cutoff, critical depth, depth excess and convergence-zone range of a profile.
 
-    The profile is read on its linear interpolant over ``[0, z_end]``, with
-    ``z_end`` the seafloor depth or the last depth, whichever is shallower. A
-    profile starting below 0 m holds its first speed up to the surface; one
-    starting above it is read from its interpolated value at 0 m. Water below
-    the seafloor is not read: a seafloor above the channel axis makes the
-    axis the minimum of the water above it, and leaves no critical depth.
-
-    * The **axis** is the shallowest node of the minimum speed.
-    * The **sonic layer depth** is the deepest node of the maximum speed
-      above the axis (Etter, §3.7, p.122-123); a profile whose speed only
-      falls has layer depth 0 m, an isovelocity one has no channel (axis and
-      layer at 0 m).
-    * The **surface duct cutoff** is ``c / lambda_max`` with ``c`` the layer
-      speed and ``lambda_max`` the longest wavelength trapped by the duct
-      above the layer depth (Etter, §3.7.3, Eq. 3.9, p.130-131), integrated
-      exactly over the profile's segments.
-    * The **critical depth** is the first depth below the axis where the
-      speed returns to the layer speed, by linear crossing (Etter, §3.8,
-      p.132; Hodges, §5.5, p.96); ``None`` when the layer speed is the axis speed
-      (polar case) or is not reached above the seafloor.
-    * The **depth excess** is the seafloor depth minus the critical depth
-      (Etter, §3.9, p.133; Hodges, §5.5, p.96).
-    * The **convergence-zone range** is the loop range of the ray horizontal
-      at the layer depth, down to the critical depth and back (Jensen et
-      al., Eq. 1.34, p.42), summed over every segment.
+    The profile is read on its linear interpolant from 0 m to the seafloor or
+    its last depth, whichever is shallower.
 
     Parameters
     ----------
-    depths : array_like, shape ``(n,)``
-        Depths (m), positive down, strictly increasing.
-    sound_speed : array_like, shape ``(n,)``
-        Sound speed (m/s) at each depth, positive and finite.
+    depths : array_like
+        Depths, m, positive down, strictly increasing, shape ``(n,)``.
+    sound_speed : array_like
+        Sound speed at each depth, m/s, positive and finite, shape ``(n,)``.
     seafloor_depth : float, optional
-        Seafloor depth (m), positive. Default ``None``: the last depth is
-        the bottom of the water, and no depth excess is given.
+        Seafloor depth, m, positive. Default is None: the last depth, and no
+        depth excess.
 
     Returns
     -------
     SSPDiagnostics
-        A field that does not apply is ``None``.
+        The diagnostics; a field that does not apply is None.
 
     Raises
     ------
     ConfigurationError
-        ``ssp.shape_mismatch`` for arrays that are not 1-D of one length;
-        ``value.not_a_number`` for a value that is not a real number;
-        ``value.not_finite`` for a NaN or infinite depth or speed;
-        ``axis.empty`` or ``axis.not_increasing`` for the depths;
-        ``value.not_positive`` for a speed or the seafloor depth that is not
-        positive.
+        ``ssp.shape_mismatch`` (arrays not 1-D of one length),
+        ``value.not_a_number``, ``value.not_finite``, ``axis.empty``,
+        ``axis.not_increasing`` (``depths``), ``value.not_positive`` (a speed
+        or ``seafloor_depth``).
 
-    Notes
-    -----
-    Validity limits, not refused. The axis and the layer depth are read on
-    the profile's nodes: a smooth profile is as fine as its sampling, and an
-    axis between two nodes is read at the lower-speed node. The critical
-    depth is a linear crossing between nodes.
-    The cutoff is a not-sharp transition (Etter, §3.7.3), a guide to the
-    frequencies that stay in the duct. The convergence-zone formula holds
-    for the gradients the profile's segments make, every one taken constant;
-    it is Jensen's two-gradient result extended to any number of segments.
-    Two conventions are fixed: the critical depth is measured from the
-    maximum above the axis (the layer speed), not from the surface speed;
-    and the convergence-zone range is that of the ray horizontal at the
-    layer depth.
+    See Also
+    --------
+    SSPDiagnostics : The result.
+    uacpy.SoundSpeedProfile : A profile carrier.
 
     Examples
     --------
     >>> import numpy as np
     >>> from uacpy.acoustics import ssp_diagnostics
-    >>> d = ssp_diagnostics(np.array([0.0, 300.0, 5000.0]),
-    ...                     np.array([1522.0, 1501.0, 1545.0]),
-    ...                     seafloor_depth=5000.0)
-    >>> d.axis_depth
-    300.0
+    >>> depths = np.array([0.0, 300.0, 1200.0, 2000.0, 5000.0])
+    >>> speeds = np.array([1522.0, 1501.0, 1514.0, 1496.0, 1545.0])
+    >>> d = ssp_diagnostics(depths, speeds, seafloor_depth=5000.0)
+    >>> d.axis_depth, d.sonic_layer_depth
+    (2000.0, 0.0)
     """
     return _ssp_diagnostics(depths, sound_speed,
                             seafloor_depth=seafloor_depth,

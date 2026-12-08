@@ -118,7 +118,7 @@ class TestWithAttenuation:
 
 class TestComputeGroupVelocity:
     """``Modes.group_speeds_between`` is the finite difference dω/dk from
-    two solves at nearby frequencies (kraken.md §4). The synthetic modes
+    two solves at nearby frequencies (its docstring). The synthetic modes
     carry the exact ideal-waveguide dispersion k(ω) = sqrt((ω/c)² − kz²),
     whose group velocity is v_g = c²k/ω; the 1 Hz difference at 50 Hz
     reproduces the midpoint value to better than 1e-5 relative."""

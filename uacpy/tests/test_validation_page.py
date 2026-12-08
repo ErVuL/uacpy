@@ -1,4 +1,4 @@
-"""``docs/models/validation.md`` quotes the benchmarks' measured agreement;
+"""``docs/reference/models/validation.md`` quotes the benchmarks' measured agreement;
 this gate ties every number on it to the source that states it.
 
 The page is read in units: a table row, a list item or a paragraph (fenced
@@ -28,7 +28,7 @@ from pathlib import Path
 _TESTS = Path(__file__).resolve().parent
 _REPO = _TESTS.parents[1]
 _DOCS = _REPO / 'docs'
-PAGE = _DOCS / 'models' / 'validation.md'
+PAGE = _DOCS / 'reference' / 'models' / 'validation.md'
 
 _spec = importlib.util.spec_from_file_location('_docs_check_links',
                                                _DOCS / 'check_links.py')
@@ -188,7 +188,8 @@ def benchmark_tests():
 def test_every_number_on_the_validation_page_is_stated_by_its_source():
     problems = unbacked_numbers(PAGE.read_text(encoding='utf-8'))
     assert not problems, (
-        'docs/models/validation.md quotes a number its cited test, table or '
+        'docs/reference/models/validation.md quotes a number its cited test, '
+        'table or '
         'section does not state:\n  ' + '\n  '.join(problems))
 
 
@@ -197,4 +198,5 @@ def test_every_benchmark_test_is_on_the_validation_page():
              _TEST_ID.findall(PAGE.read_text(encoding='utf-8'))}
     missing = [t for t in benchmark_tests() if t not in named]
     assert not missing, ('benchmarks with no entry on '
-                         'docs/models/validation.md:\n  ' + '\n  '.join(missing))
+                         'docs/reference/models/validation.md:\n  '
+                         + '\n  '.join(missing))

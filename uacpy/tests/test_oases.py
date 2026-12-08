@@ -808,7 +808,8 @@ class TestContourOffsetUnderAutomaticSampling:
 @pytest.mark.requires_oases
 class TestLicenceWarningIsOncePerProcess:
     """Constructing any OASES sub-model emits a one-time licence/citation
-    UserWarning (oases.md §9; ``base.py`` ``_warn_restricted_provenance`` dedupes
+    UserWarning (reference/models/oases.md §Gotchas "warns its licence terms";
+    ``base.py`` ``_warn_restricted_provenance`` dedupes
     per provenance id per process). This suite's config filters UserWarnings
     and any earlier test in the worker may already have absorbed the one
     emission, so the once-and-only-once contract is only observable in a
@@ -836,7 +837,8 @@ class TestLicenceWarningIsOncePerProcess:
 
 @pytest.mark.requires_oases
 class TestOASPSweepDerivation:
-    """The Block III/VIII sweep the deck is written from (oases.md §10), read
+    """The Block III/VIII sweep the deck is written from (the ``OASP``
+    docstring, ``freq_min`` and ``freq_max``), read
     from ``run_settings(...).engine`` — the settings the writer receives:
     the default sweep of a one-carrier BROADBAND run is ``0 .. 2.5·fc`` on
     4096 samples; a requested band (a Source band, a TIME_SERIES pulse,

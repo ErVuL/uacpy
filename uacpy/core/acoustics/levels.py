@@ -83,73 +83,58 @@ def pressure_from_recording(
     volt_params: Optional[Tuple[int, float]] = None,
     x_scale: str = 'counts',
 ) -> np.ndarray:
-    """
-    Convert a recorded signal to acoustic pressure in **pascals**.
+    """Return the acoustic pressure (Pa) a recording stands for.
 
-    ``p = 1e-6 · x / (10**(SH/20) · 10**(G/20))`` — the hydrophone sensitivity
-    is quoted against a micropascal, so the division lands in µPa and the
-    factor carries it to Pa. Pascals because that is what the rest of uacpy
-    reads: every level helper and every plotter defaults to
-    ``REFERENCE_PRESSURE_WATER`` (1e-6, one µPa written in Pa), so a chain
-    that starts here needs no reference argument anywhere downstream. Handing
-    µPa to those defaults reads 120 dB high and nothing in the numbers says
-    so.
+    Volts or ADC counts through the hydrophone sensitivity and the gain, in the
+    pascals every level function and plotter of the package reads.
 
     Parameters
     ----------
-    x : ndarray
-        Signal in voltage or bit depth
+    x : array_like
+        The recording: volts, or with ``volt_params`` ADC counts or fractions
+        of full scale.
     sensitivity_dB : float
-        Receiving sensitivity SH in dB re 1 V/µPa (hydrophone data sheets
-        quote it this way; a typical value is -180). A positive value (more
-        than 1 V per µPa) gives a ``ValidityWarning``: it is usually a sign
-        slip.
+        Receiving sensitivity of the hydrophone, dB re 1 V/µPa, negative (a
+        typical value is -180).
     gain_dB : float
-        Preamplifier gain in dB
+        Preamplifier gain, dB.
     volt_params : tuple of (int, float), optional
-        If provided, (nbits, v_ref) where nbits is number of bits per sample
-        and v_ref is the ADC's full-scale (0-peak) voltage, the voltage of
-        count ``2**(nbits-1)``. Used to convert bits to voltage: counts are
-        divided by ``2**(nbits-1)``, the ADC convention.
+        ``(nbits, v_ref)``: bits per sample and the ADC's full-scale (0-peak)
+        voltage, that of count ``2**(nbits-1)``. Default is None: volts.
     x_scale : {'counts', 'read_wav'}, optional
-        What ``x`` holds when ``volt_params`` is given. ``'counts'``
-        (default): ADC counts, the signed integers of a PCM WAV.
-        ``'read_wav'``: the output of :func:`uacpy.io.read_wav`, which
-        divides those integers by the symmetric full scale
-        ``2**(nbits-1) - 1`` (so ±1.0 round-trips through
-        :func:`~uacpy.io.write_wav`); they are multiplied back before the
-        ADC conversion, so the pressure is exact. Pass ``nbits =
-        uacpy.io.read_wav_info(path).bits``. The two full scales differ by
-        ``20·log10(2**(b-1) / (2**(b-1) - 1))``, 0.00027 dB at 16 bits.
+        With ``volt_params``: ADC counts, or the fractions of full scale
+        :func:`uacpy.io.read_wav` returns. Default is ``'counts'``.
 
     Returns
     -------
     ndarray
-        Acoustic pressure signal in pascals
+        Acoustic pressure, Pa, the shape of ``x``.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown ``x_scale``, ``'read_wav'`` without
+        ``volt_params``.
+
+    Warns
+    -----
+    ValidityWarning
+        A positive ``sensitivity_dB`` (more than 1 V per µPa), usually a sign
+        slip.
+
+    See Also
+    --------
+    recording_from_pressure : The inverse.
+    spl : The level of the pressure.
 
     Examples
     --------
-    With ``sensitivity_dB=0`` and ``gain_dB=0`` both scale factors are unity, so the
-    voltage is carried across by the µPa-to-Pa factor alone:
-
-    >>> x_volt = np.array([0.0, 0.5, -0.5])
-    >>> pressure_from_recording(x_volt, sensitivity_dB=0, gain_dB=0)
-    array([ 0.e+00,  5.e-07, -5.e-07])
-
-    A bit-depth input is divided by the full-scale count first, so half of
-    full scale on a signed 16-bit sample (2**15) against a 1 V reference lands
-    on the same 0.5 V:
-
-    >>> x_bits = np.array([0, 16384, -16384])
-    >>> pressure_from_recording(x_bits, sensitivity_dB=0, gain_dB=0, volt_params=(16, 1.0))
-    array([ 0.e+00,  5.e-07, -5.e-07])
-
-    A 16-bit WAV as :func:`uacpy.io.read_wav` returns it, straight in:
-
-    >>> x_wav = x_bits / (2**15 - 1)
-    >>> pressure_from_recording(x_wav, sensitivity_dB=0, gain_dB=0,
-    ...                         volt_params=(16, 1.0), x_scale='read_wav')
-    array([ 0.e+00,  5.e-07, -5.e-07])
+    >>> import numpy as np
+    >>> from uacpy.acoustics import pressure_from_recording
+    >>> counts = np.array([0, 16384, -16384])
+    >>> pressure_from_recording(counts, sensitivity_dB=0, gain_dB=0,
+    ...                         volt_params=(16, 1.0)).tolist()
+    [0.0, 5e-07, -5e-07]
     """
     who = 'pressure_from_recording'
     _check_recording_scale(volt_params, x_scale, who)
@@ -179,55 +164,57 @@ def recording_from_pressure(
     volt_params: Optional[Tuple[int, float]] = None,
     x_scale: str = 'counts',
 ) -> np.ndarray:
-    """
-    Acoustic pressure in **pascals** → what the recorder reads: volts, or ADC
-    counts. The inverse of :func:`pressure_from_recording`.
+    """Return what a recorder reads from an acoustic pressure: volts or ADC counts.
 
-    ``x = 1e6 · p · 10**(SH/20) · 10**(G/20)``: the receiving voltage
-    sensitivity ``M`` (V/µPa) gives the hydrophone voltage ``V = M·p``, with
-    ``SH = 20·log10|M|`` dB re 1 V/µPa (Butler & Sherman, *Transducers and
-    Arrays for Underwater Sound*, §6.1.1), so the pressure goes in µPa —
-    the ``1e6`` — and the preamplifier gain multiplies the voltage.
-    ``10**(SH/20)`` without the µPa step reads 120 dB off.
+    The inverse of :func:`pressure_from_recording`, unrounded and unclipped.
 
     Parameters
     ----------
     p : array_like
-        Acoustic pressure (Pa).
+        Acoustic pressure, Pa.
     sensitivity_dB : float
-        Receiving sensitivity SH in dB re 1 V/µPa (negative; e.g. -165). A
-        positive value gives a ``ValidityWarning``, as on
-        :func:`pressure_from_recording`.
+        Receiving sensitivity of the hydrophone, dB re 1 V/µPa, negative (a
+        typical value is -180).
     gain_dB : float
-        Preamplifier gain in dB.
+        Preamplifier gain, dB.
     volt_params : tuple of (int, float), optional
-        ``(nbits, v_ref)``, as on :func:`pressure_from_recording`: the
-        volts become ADC counts, ``V · 2**(nbits-1) / v_ref``. Without it
-        the result is in volts.
+        ``(nbits, v_ref)``: bits per sample and the ADC's full-scale (0-peak)
+        voltage, that of count ``2**(nbits-1)``. Default is None: volts.
     x_scale : {'counts', 'read_wav'}, optional
-        With ``volt_params``: ``'counts'`` (default) returns counts;
-        ``'read_wav'`` returns them as fractions of the symmetric full
-        scale ``2**(nbits-1) - 1``, the form :func:`uacpy.io.read_wav`
-        returns and :func:`uacpy.io.write_wav` takes.
+        With ``volt_params``: ADC counts, or the fractions of full scale
+        :func:`uacpy.io.read_wav` returns. Default is ``'counts'``.
 
     Returns
     -------
     ndarray
-        Volts, counts or fractions of full scale, unrounded and unclipped:
-        an entry past the converter's full scale is one the recorder would
-        clip.
+        Volts, counts or fractions of full scale, the shape of ``p``; an entry
+        past full scale is one the recorder would clip.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown ``x_scale``, ``'read_wav'`` without
+        ``volt_params``.
+
+    Warns
+    -----
+    ValidityWarning
+        A positive ``sensitivity_dB`` (more than 1 V per µPa), usually a sign
+        slip.
+
+    See Also
+    --------
+    pressure_from_recording : The inverse.
+    uacpy.io.write_wav : Writes fractions of full scale.
 
     Examples
     --------
-    0.5 µPa (5e-7 Pa) through a unity hydrophone and gain is 0.5 V, half of a
-    16-bit full scale against a 1 V reference:
-
+    >>> import numpy as np
+    >>> from uacpy.acoustics import recording_from_pressure
     >>> p = np.array([0.0, 5e-7, -5e-7])
-    >>> recording_from_pressure(p, sensitivity_dB=0, gain_dB=0)
-    array([ 0. ,  0.5, -0.5])
     >>> recording_from_pressure(p, sensitivity_dB=0, gain_dB=0,
-    ...                         volt_params=(16, 1.0))
-    array([     0.,  16384., -16384.])
+    ...                         volt_params=(16, 1.0)).tolist()
+    [0.0, 16384.0, -16384.0]
     """
     who = 'recording_from_pressure'
     _check_recording_scale(volt_params, x_scale, who)
@@ -322,61 +309,50 @@ def _peak_amplitude(x, complex_record, who):
 
 def spl(x: np.ndarray, ref: float = REFERENCE_PRESSURE_WATER,
         *, axis=None, complex_record: Optional[str] = None):
-    """
-    Calculate Sound Pressure Level (SPL) of acoustic pressure signal.
+    """Return the sound pressure level (dB re ``ref``) of a pressure record.
+
+    The level of its root-mean-square pressure; ``-inf`` for a silent record.
 
     Parameters
     ----------
-    x : ndarray
-        Acoustic pressure signal in pascals, as :func:`pressure_from_recording` returns. A
-        complex record needs ``complex_record=``.
+    x : array_like
+        Pressure record, Pa.
     ref : float, optional
-        Reference pressure in the same unit as ``x`` (default:
-        ``REFERENCE_PRESSURE_WATER``, one µPa written in Pa). For air in Pa,
-        ``20e-6``.
+        Reference pressure, Pa, one µPa in water; ``20e-6`` in air. Default is
+        1e-06.
     axis : int or tuple of int, optional
-        Axes to average over. ``None`` (the default) averages everything and
-        returns a scalar; ``-1`` gives one level per row of a block of
-        records, which is what a gridded result needs.
+        Axes averaged over; ``-1`` gives one level per record of a block.
+        Default is None: every axis, a scalar.
     complex_record : {'analytic', 'baseband'}, optional
-        Required for a complex record, ignored for a real one: what the
-        complex numbers are (see the module docstring). A complex record
-        without it is refused, since the two readings give different
-        levels.
+        Required for a complex record, ignored for a real one: an analytic
+        signal (pressure its real part) or a complex envelope. Default is
+        None.
 
     Returns
     -------
     float or ndarray
-        SPL in dB re reference pressure — a scalar for ``axis=None``, and
-        ``x``'s shape without ``axis`` otherwise.
+        Level, dB re ``ref``: a scalar for ``axis=None``, else ``x``'s shape
+        without ``axis``.
 
     Raises
     ------
     ConfigurationError
-        The record holds a NaN or inf: the first is named by its sample
-        (and channel, in a block of records). A level of a record with a
-        missing sample is undefined. The record holds no sample along the
-        reduced axis (:func:`_refuse_an_empty_record`).
+        ``array_axis.not_an_integer``, ``array_axis.out_of_range``,
+        ``array_axis.repeated`` (``axis``); ``signal.not_finite`` (a NaN or inf
+        sample, named by its sample and channel). Without a code: an empty
+        record, a complex record without ``complex_record``.
+
+    See Also
+    --------
+    peak_level : The level a peak sets.
+    sound_exposure_level : The level of the energy.
 
     Examples
     --------
-    A 100 µPa-rms white signal — 1e-4 Pa — sits at ``20*log10(100) = 40`` dB
-    re 1 µPa²; the seed makes the sampling scatter around that reproducible.
-
-    >>> rng = np.random.default_rng(0)
-    >>> pressure_signal = rng.standard_normal(1000) * 100e-6
-    >>> spl_dB = spl(pressure_signal)
-    >>> print(f"SPL: {spl_dB:.2f} dB re 1 µPa²")
-    SPL: 39.81 dB re 1 µPa²
-
-    A silent (all-zero) signal carries no energy, and its level is
-    ``-inf`` for every ``ref``, without a warning: the level
-    :func:`power_to_dB`, :func:`peak_level` and :func:`sound_exposure_level`
-    give a silent record too, and the level view of the ``+inf`` loss
-    :func:`transmission_loss_dB` gives a zero pressure.
-
-    >>> float(spl(np.zeros(16)))
-    -inf
+    >>> import numpy as np
+    >>> from uacpy.acoustics import spl
+    >>> round(float(spl(np.full(100, 1e-4))), 2)
+    40.0
     """
     axis = normalize_axes(np.asarray(x), axis, 'spl')
     _refuse_an_empty_record(x, 'spl', axis)
@@ -388,29 +364,34 @@ def spl(x: np.ndarray, ref: float = REFERENCE_PRESSURE_WATER,
 
 
 def power_to_dB(power, ref: float = REFERENCE_PRESSURE_WATER):
-    """Mean-square / power-like pressure quantity → level in dB re ``ref``.
+    """Return the level (dB re ``ref``) of a squared-pressure quantity.
 
-    For a *squared* quantity (PSD in Pa²/Hz, SEL in Pa²·s, mean-square
-    pressure, an f-k spectrum, …) the level is ``10·log10(power / ref²)``,
-    the single conversion every spectral estimator uses. A silent (zero)
-    sample carries no energy and reads ``-inf`` whatever ``ref`` is, without
-    a warning: the level :func:`spl`, :func:`peak_level` and
-    :func:`sound_exposure_level` give a silent record. A ``NaN`` (no data)
-    stays ``NaN``.
+    For a PSD, an exposure or a mean square; a zero reads ``-inf``, a NaN stays
+    NaN.
 
     Parameters
     ----------
     power : array_like
-        Squared-pressure quantity (e.g. PSD, SEL, |p|²); same units as
-        ``ref**2``.
+        Squared-pressure quantity in the units of ``ref**2`` (Pa², Pa²/Hz,
+        Pa²·s).
     ref : float, optional
-        Reference pressure (default: 1 µPa, water). Use
-        ``REFERENCE_PRESSURE_AIR`` for air.
+        Reference pressure, Pa, one µPa in water; ``20e-6`` in air. Default is
+        1e-06.
 
     Returns
     -------
     numpy.ndarray
-        Level in dB re ``ref``.
+        Level, dB re ``ref``, the shape of ``power``.
+
+    See Also
+    --------
+    spl : The level of a pressure record.
+
+    Examples
+    --------
+    >>> from uacpy.acoustics import power_to_dB
+    >>> round(float(power_to_dB(1.0)), 1)
+    120.0
     """
     power = np.asarray(power, dtype=float)
     with np.errstate(divide='ignore'):
@@ -419,45 +400,50 @@ def power_to_dB(power, ref: float = REFERENCE_PRESSURE_WATER):
 
 def peak_level(x, ref: float = REFERENCE_PRESSURE_WATER, *, axis=None,
                complex_record: Optional[str] = None):
-    """Peak pressure level of a record — ``20·log10(max|x| / ref)``.
+    """Return the peak pressure level (dB re ``ref``) of a record.
 
-    The other half of the dual metric: a level that a *peak* sets, where
-    :func:`spl` is set by the rms and :func:`power_to_dB` by an energy.
-    Southall et al. (2019) state their impulsive criteria as a pair, peak
-    SPL beside an exposure, because a short transient can reach a damaging
-    peak while carrying little energy and a long one can do the reverse —
-    neither number implies the other. Their non-impulsive criteria are the
-    exposure alone: "For impulsive exposures, both criteria are defined
-    for all marine mammal groups. However, for non-impulsive exposures,
-    only frequency-weighted SEL criteria are given here".
+    The level its largest absolute pressure sets, beside the rms of
+    :func:`spl`; ``-inf`` for a silent record.
 
     Parameters
     ----------
     x : array_like
-        Pressure record (Pa). A complex record needs ``complex_record=``:
-        an analytic one peaks at ``max|Re x|``, a baseband one at
-        ``max|x|``.
+        Pressure record, Pa; a complex record peaks at ``max|Re x|``
+        (analytic) or ``max|x|`` (baseband).
     ref : float, optional
-        Reference pressure (default 1 µPa in water).
+        Reference pressure, Pa, one µPa in water; ``20e-6`` in air. Default is
+        1e-06.
     axis : int or tuple of int, optional
-        Axes to take the maximum over. ``None`` reduces everything to a
-        scalar; ``-1`` gives one level per record of a block.
+        Axes the maximum is taken over. Default is None: every axis, a scalar.
     complex_record : {'analytic', 'baseband'}, optional
-        Required for a complex record, ignored for a real one; as on
-        :func:`spl`.
+        Required for a complex record, ignored for a real one: an analytic
+        signal (pressure its real part) or a complex envelope. Default is
+        None.
 
     Returns
     -------
     float or ndarray
-        dB re ``ref``; ``-inf`` for a silent record, as :func:`spl`.
+        Level, dB re ``ref``: a scalar for ``axis=None``, else ``x``'s shape
+        without ``axis``.
 
     Raises
     ------
     ConfigurationError
-        The record holds a NaN or inf: the first is named by its sample
-        (and channel, in a block of records). A level of a record with a
-        missing sample is undefined. The record holds no sample along the
-        reduced axis (:func:`_refuse_an_empty_record`).
+        ``array_axis.not_an_integer``, ``array_axis.out_of_range``,
+        ``array_axis.repeated`` (``axis``); ``signal.not_finite`` (a NaN or inf
+        sample, named by its sample and channel). Without a code: an empty
+        record, a complex record without ``complex_record``.
+
+    See Also
+    --------
+    spl : The rms level.
+    sound_exposure_level : The exposure a peak is paired with.
+
+    Examples
+    --------
+    >>> from uacpy.acoustics import peak_level
+    >>> round(float(peak_level([0.0, 1.0, -2.0])), 2)
+    126.02
     """
     axis = normalize_axes(np.asarray(x), axis, 'peak_level')
     _refuse_an_empty_record(x, 'peak_level', axis)
@@ -473,70 +459,68 @@ def sound_exposure_level(pressure, sample_rate: float,
                          axis: int = -1,
                          complex_record: Optional[str] = None,
                          weighting=None):
-    """Sound exposure level of a pressure record —
-    ``10·log10( Σ p² / sample_rate / ref² )``, in dB re ``ref²``·s.
+    """Return the sound exposure level (dB re ref²·s) of a pressure record.
 
-    The energy flux density of the record (Abraham, *Underwater Acoustic
-    Signal Processing*, sect. 3.2.1.5; ISO 18405). Unlike an rms level it
-    does not divide by the duration, so it is the quantity that accumulates
-    over a transient and the one exposure criteria are written in: doubling
-    the duration of a steady signal adds 3 dB here and nothing to
-    :func:`spl`.
-
-    For the same energy split into standard bands and left linear (Pa²·s),
-    see :func:`~uacpy.acoustic_signal.sound_exposure`. This one is the
-    total, in dB. Its build-up over a long record is
-    :func:`cumulative_sound_exposure_level`, and the exposure several events
-    deliver together is the energy sum of theirs, :func:`sum_levels_dB`
-    (N identical events add ``10·log10(N)``).
-
-    ``weighting=`` gives the frequency-weighted SEL: the integral of the
-    squared frequency-weighted pressure
-    (:func:`~uacpy.acoustics.weighted_pressure`), the metric of Southall et
-    al. (2019). It runs block by block and never holds the weighted record.
-    The integral includes the little the weighting spreads past the record's
-    ends, so an event's weighted SEL does not depend on how much silence
-    surrounds it.
+    The level of its energy, the time integral of the squared pressure,
+    frequency-weighted with ``weighting``; ``-inf`` for a silent record.
 
     Parameters
     ----------
     pressure : array_like
-        Pressure record (Pa). A complex record needs ``complex_record=``
-        (an analytic one contributes its real part, a baseband one
-        ``|x|²/2``).
+        Pressure record, Pa, time along ``axis``.
     sample_rate : float
-        Sample rate (Hz), as everywhere in the package —
-        :meth:`Field.sound_exposure_level`, the estimators, the generators.
-        A value below 1 Hz is refused as a sample interval passed by
-        mistake: ``1/fs`` read as a rate puts the level ``20·log10(fs)``
-        high (93.6 dB at 48 kHz).
+        Sample rate, Hz, at least 1.
     ref : float, optional
-        Reference pressure (default 1 µPa in water).
-    axis : int, default -1
-        Time axis. Every other axis is carried through, so a
-        ``(depth, range, time)`` block returns a map.
+        Reference pressure, Pa, one µPa in water; ``20e-6`` in air. Default is
+        1e-06.
+    axis : int, optional
+        Time axis; every other axis is carried through. Default is -1.
     complex_record : {'analytic', 'baseband'}, optional
-        Required for a complex record, ignored for a real one; as on
-        :func:`spl`. A weighted level refuses a baseband record, whose
-        frequencies are offsets from a carrier it does not carry.
+        Required for a complex record, ignored for a real one: an analytic
+        signal (pressure its real part) or a complex envelope. Default is
+        None. A weighted level refuses a baseband record.
     weighting : str, callable or (array_like, array_like), optional
-        Frequency weighting, unweighted by default: a hearing group of
-        :data:`~uacpy.noise.HEARING_GROUPS` (Southall et al. 2019), your own
-        function ``W(frequency) -> dB``, or a ``(frequencies, W_dB)``
-        table (see :func:`~uacpy.acoustics.weighted_pressure`).
+        A hearing group of :data:`~uacpy.noise.HEARING_GROUPS`, a function
+        ``W(frequency) -> dB`` or a ``(frequencies, W_dB)`` table. Default is
+        None: unweighted.
 
     Returns
     -------
     float or ndarray
-        dB re ``ref²``·s; ``-inf`` for a silent record, as :func:`spl`.
+        Level, dB re ref²·s: a float for one record, else the shape of
+        ``pressure`` without ``axis``.
 
     Raises
     ------
     ConfigurationError
-        The record holds a NaN or inf: the first is named by its sample
-        (and channel, in a block of records). A level of a record with a
-        missing sample is undefined. The record holds no sample along the
-        reduced axis (:func:`_refuse_an_empty_record`).
+        ``value.not_positive``, ``value.not_finite`` (``sample_rate``);
+        ``array_axis.not_an_integer``, ``array_axis.out_of_range``;
+        ``signal.not_finite`` (a NaN or inf sample); ``weighting.not_a_gain``
+        (a weighting of NaN or ``+inf`` dB). Without a code: a ``sample_rate``
+        below 1 Hz (an interval passed as a rate), an empty record, a
+        complex record without ``complex_record``, an unknown hearing group or
+        malformed weighting, a weighted baseband record.
+
+    Warns
+    -----
+    ValidityWarning
+        An in-air hearing group (``'PCA'``, ``'OCA'``) on the underwater
+        reference; a weighting table that leaves more than half of the energy
+        outside its span.
+
+    See Also
+    --------
+    cumulative_sound_exposure_level : Its build-up over a record.
+    sum_levels_dB : The exposure of several events.
+    uacpy.acoustic_signal.sound_exposure : The same energy in standard bands.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.acoustics import sound_exposure_level
+    >>> p = np.sqrt(2) * np.sin(2 * np.pi * 100.0 * np.arange(8000) / 8000)
+    >>> round(float(sound_exposure_level(p, 8000.0)), 2)
+    120.0
     """
     who = 'sound_exposure_level'
     fs = _exposure_rate(sample_rate, who)
@@ -622,69 +606,71 @@ def cumulative_sound_exposure_level(pressure, sample_rate: float,
                                     reset: Optional[float] = None,
                                     weighting=None, axis: int = -1,
                                     complex_record: Optional[str] = None):
-    """The sound exposure level accumulated over a record, at the end of
-    every ``step`` seconds.
+    """Return the sound exposure level accumulated over a record, every ``step`` seconds.
 
-    ``SEL(t_k) = 10·log10( ∫₀^{t_k} p(t)² dt / ref² )``. The curve rises as
-    energy arrives, and its last value is
-    :func:`sound_exposure_level` of the whole record. It answers when an
-    exposure criterion is crossed, not only whether.
-
-    ``reset`` restarts the sum every ``reset`` seconds: an accumulation period,
-    such as the 24 h after which Southall et al. (2007) proposed to "reset"
-    the accumulation. Southall et al. (2019) keep that period as a
-    precautionary choice and note that a shorter one may suit some cases.
-    The period is therefore yours to set, and unset means no reset.
-
-    The record is read one block at a time, weighted or not, so a
-    ``np.memmap`` of a multi-hour record is never loaded whole. Only the
-    curve, one value per step and channel, is held. A weighting's spread
-    past the record's ends counts in the first and last step, so the last
-    value is the weighted :func:`sound_exposure_level` exactly.
+    It ends at :func:`sound_exposure_level` of the record; a ``np.memmap``
+    is read in blocks.
 
     Parameters
     ----------
     pressure : array_like
-        Pressure record (Pa), time along ``axis``; a ``np.memmap`` streams.
+        Pressure record, Pa, time along ``axis``.
     sample_rate : float
-        Sample rate (Hz). A value below 1 Hz is refused as a sample interval
-        passed by mistake, as on :func:`sound_exposure_level`.
+        Sample rate, Hz, at least 1.
     ref : float, optional
-        Reference pressure (default 1 µPa in water).
-    step : float, default 1.0
-        Seconds between curve values; the last step may be partial. The
-        1 s default is uacpy guidance (a reporting resolution).
+        Reference pressure, Pa, one µPa in water; ``20e-6`` in air. Default is
+        1e-06.
+    step : float, optional
+        Seconds between values, at least a sample; the last may be partial.
+        Default is 1.0.
     reset : float, optional
-        Accumulation period in seconds, a whole number of ``step``.
+        Accumulation period, s, a whole number of ``step``, after which the
+        sum restarts. Default is None: no reset.
     weighting : str, callable or (array_like, array_like), optional
-        As on :func:`sound_exposure_level`.
-    axis : int, default -1
-        Time axis; the curve replaces it, one value per step.
+        A hearing group of :data:`~uacpy.noise.HEARING_GROUPS`, a function
+        ``W(frequency) -> dB`` or a ``(frequencies, W_dB)`` table. Default is
+        None: unweighted.
+    axis : int, optional
+        Time axis; the curve replaces it. Default is -1.
     complex_record : {'analytic', 'baseband'}, optional
-        As on :func:`sound_exposure_level`.
+        Required for a complex record, ignored for a real one: an analytic
+        signal (pressure its real part) or a complex envelope. Default is
+        None.
 
     Returns
     -------
     CumulativeExposure
-        ``(times, levels_dB)`` — it unpacks as the two arrays: the end of each
-        step (s from the first sample) and the accumulated SEL at each time,
-        dB re ``ref²``·s, the curve on ``axis``; ``.plot()`` draws it.
+        Step end times, s from the first sample, and the accumulated level
+        there, dB re ref²·s.
 
     Raises
     ------
     ConfigurationError
-        The record holds a NaN or inf: the first is named by its sample
-        (and channel, in a block of records). A level of a record with a
-        missing sample is undefined. The record holds no sample along the
-        reduced axis (:func:`_refuse_an_empty_record`).
+        ``value.not_positive``, ``value.not_finite`` (``sample_rate``);
+        ``array_axis.not_an_integer``, ``array_axis.out_of_range``;
+        ``signal.not_finite`` (a NaN or inf sample); ``weighting.not_a_gain``
+        (a weighting of NaN or ``+inf`` dB). Without a code: a ``sample_rate``
+        below 1 Hz (an interval passed as a rate), an empty record, a
+        complex record without ``complex_record``, an unknown hearing group or
+        malformed weighting, a weighted baseband record. Also ``value.not_positive`` (``step``, ``reset``);
+        a ``step`` under a sample, a ``reset`` not whole steps.
+
+    Warns
+    -----
+    ValidityWarning
+        An in-air hearing group (``'PCA'``, ``'OCA'``) on the underwater
+        reference; a weighting table that leaves more than half of the energy
+        outside its span.
+
+    See Also
+    --------
+    sound_exposure_level : The level of the whole record.
+    uacpy.plot.plot_cumulative_exposure : Draws the curve.
 
     Examples
     --------
-    One second of a 1 Pa rms tone, accumulated over 0.25 s steps: each
-    quarter second adds the same energy, so the curve rises by 3.01 dB,
-    then 1.76 dB, then 1.25 dB, and ends at the whole record's 120 dB:
-
     >>> import numpy as np
+    >>> from uacpy.acoustics import cumulative_sound_exposure_level
     >>> p = np.sqrt(2) * np.sin(2 * np.pi * 100.0 * np.arange(8000) / 8000)
     >>> t, sel = cumulative_sound_exposure_level(p, 8000.0, step=0.25)
     >>> [round(float(v), 2) for v in sel]
@@ -745,11 +731,33 @@ def cumulative_sound_exposure_level(pressure, sample_rate: float,
 
 @dataclass(frozen=True, eq=False)
 class CumulativeExposure(ExportRecord):
-    """The sound exposure level accumulated over a record, what
-    :func:`cumulative_sound_exposure_level` returns: ``levels_dB`` (dB re
-    ``ref²``·s) at each of ``times`` (s), the curve on ``axis`` of
-    ``levels_dB``. ``times, levels_dB = ...`` unpacks it; ``.plot()`` draws it
-    with :func:`uacpy.plot.plot_cumulative_exposure`.
+    """The sound exposure level accumulated over a record, as a curve.
+
+    What :func:`cumulative_sound_exposure_level` returns;
+    ``times, levels_dB = curve`` unpacks it.
+
+    Parameters
+    ----------
+    times : numpy.ndarray
+        End of each step, s from the first sample.
+    levels_dB : numpy.ndarray
+        Accumulated level, dB re ref²·s, the curve on ``axis``.
+    ref : float
+        Reference pressure, Pa.
+    axis : int, optional
+        The axis of ``levels_dB`` the curve runs along. Default is -1.
+
+    See Also
+    --------
+    cumulative_sound_exposure_level : Builds it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.acoustics import cumulative_sound_exposure_level
+    >>> curve = cumulative_sound_exposure_level(np.ones(16000), 8000.0)
+    >>> curve.times.tolist()
+    [1.0, 2.0]
     """
 
     times: np.ndarray
@@ -772,8 +780,20 @@ class CumulativeExposure(ExportRecord):
         return {'time': (self.times, 's')}
 
     def plot(self, **kwargs):
-        """Draw the running SEL with :func:`uacpy.plot.plot_cumulative_exposure`;
-        ``kwargs`` reach it. Returns ``(fig, ax)``."""
+        """Draw the accumulated level against time.
+
+        Parameters
+        ----------
+        **kwargs
+            Passed to :func:`uacpy.plot.plot_cumulative_exposure`.
+
+        Returns
+        -------
+        fig : matplotlib.figure.Figure
+            The figure.
+        ax : matplotlib.axes.Axes
+            Its axes.
+        """
         return plotter('plot_cumulative_exposure')(self, **kwargs)
 
 
@@ -784,107 +804,60 @@ _UNWEIGHTED_BLOCK = 2 ** 20
 def track_exposure(sel_dB, ranges, positions, *, closest_approach,
                    along=None, axis: int = -1, event_duration=None,
                    per_event: bool = False):
-    """Cumulative SEL of a source moving along a straight track: the energy
-    sum, over every event on the track, of one event's SEL at that event's
-    distance.
+    """Return the cumulative SEL a receiver takes from events along a straight track.
 
-    ``sel_dB`` is the SEL one event delivers as a function of horizontal
-    range — a model's single-shot exposure map, for instance. Events sit on
-    a straight line at along-track positions ``x_i``. A receiver at
-    along-track coordinate ``a`` and distance ``d`` from the line (its
-    closest approach) is ``r_i = √(d² + (x_i − a)²)`` from event ``i``,
-    so::
-
-        SEL_cum(a, d) = 10·log10 Σ_i 10^(SEL(r_i)/10)
-
-    with ``SEL(r_i)`` interpolated linearly in range. This assumes the
-    environment is the same along the track (range-independent, or one
-    bearing standing for all). The interpolation is in dB, except next to a
-    no-energy cell of ``sel_dB`` (``-inf``), which holds no level: there the
-    energy is interpolated, the cell counting as zero, so an event halfway
-    between a 150 dB cell and a no-energy one counts 146.99 dB. An event
-    between two no-energy cells contributes nothing; a receiver all of
-    whose events do reads ``-inf``.
-
-    This is the computation impact studies of survey lines make. Etter
-    (*Underwater Acoustic Modeling and Simulation*, sect. 6.16.3) summarises
-    Breitzke and Bohlen (2010), who model "cumulative sound-exposure levels
-    of multiple shots fired along a seismic line" with marine mammals as
-    "static receivers", and Lurton (2016), who integrates the received
-    intensity of an echo sounder moving along a survey line and reports the
-    ranges at which impact thresholds are reached. Breitzke and Bohlen's
-    two scalings follow from the sum. A threshold's distance from the line
-    grows as ``10·log10 r`` (cylindrical) for many shots, against
-    ``20·log10 r`` for one. Doubling the shot interval costs 3 dB.
-
-    Pulses fired every ``Δt`` from a platform at speed ``v`` sit at
-    ``positions = np.arange(-L, L, v * Δt)``. A continuous source (a vessel,
-    a vibrator) is the same sum with one event per ``Δt``, positions ``v·Δt``
-    apart, whose SEL is the received level held over it plus
-    ``10·log10(Δt / 1 s)`` — the energy of a constant-power interval
-    (Ainslie, *Principles of Sonar Performance Modelling*, sect. 3.3,
-    Eq. 3.155): pass that level map as ``sel_dB`` with
-    ``event_duration=Δt``. ``Δt`` short against the passage keeps each
-    event's range nearly constant over its interval. Several distinct events
-    at one place are :func:`sum_levels_dB`.
+    The energy sum over every event of one event's SEL at its distance from the
+    receiver, interpolated in range; the environment is the same along the
+    track.
 
     Parameters
     ----------
     sel_dB : array_like
-        Single-event SEL (dB re 1 µPa²·s) along ``axis``, one value per
-        range; any other axes (depth, …) are carried through. With
-        ``event_duration``, the received level (dB re 1 µPa²) the source
-        holds over each event instead.
+        Single-event SEL, dB re 1 µPa²·s, one value per range along ``axis``;
+        with ``event_duration``, a received level (dB re 1 µPa²) instead.
     ranges : array_like
-        The strictly increasing horizontal ranges (m) of ``sel_dB``.
+        The horizontal ranges of ``sel_dB``, m, strictly increasing.
     positions : array_like
-        Along-track position of each event (m), measured from the point of
-        closest approach.
+        Along-track position of each event, m, 1-D.
     closest_approach : float or array_like
-        Horizontal distance(s) (m) of the receiver from the track.
+        Horizontal distance of the receiver from the track, m, non-negative.
     along : float or array_like, optional
-        Along-track coordinate(s) (m) of the receiver, in the frame of
-        ``positions``; 0 by default, so ``positions`` are measured from the
-        receiver's point of closest approach. An array gives the plan view
-        ``SEL_cum(along, closest_approach)``: a receiver abeam of the
-        track's end gets less than one abeam of its middle.
-    axis : int, default -1
-        The range axis of ``sel_dB``. It is replaced by an ``along`` axis
-        (when ``along`` is an array) followed by a ``closest_approach`` axis
-        (when that is an array), and with ``per_event`` by an event axis; a
-        scalar adds no axis.
+        Along-track coordinate of the receiver, m, in the frame of
+        ``positions``. Default is None: 0.
+    axis : int, optional
+        The range axis of ``sel_dB``, replaced by the ``along`` and
+        ``closest_approach`` axes of array arguments. Default is -1.
     event_duration : float, optional
-        Seconds each event lasts, for a continuous source: ``sel_dB`` is then
-        a received level, and each event's SEL is that level plus
-        ``10·log10(event_duration / 1 s)``; a no-energy cell stays
-        ``-inf``. ``None`` (default) reads ``sel_dB`` as single-event SELs.
-    per_event : bool, default False
-        ``True`` returns each event's SEL at the receiver — the summands of
-        the cumulative SEL, interpolated as the sum interpolates them — on a
-        trailing event axis, one value per entry of ``positions``, instead
-        of their energy sum. With ``event_duration`` they include its
-        ``10·log10(event_duration / 1 s)``; subtract it for the received
-        level along the passage.
+        Seconds each event of a continuous source lasts; ``sel_dB`` is then a
+        received level. Default is None: ``sel_dB`` holds SELs.
+    per_event : bool, optional
+        Return each event's SEL at the receiver on a trailing event axis
+        instead of their sum. Default is False.
 
     Returns
     -------
     float or ndarray
-        Cumulative SEL, dB re 1 µPa²·s; with ``per_event``, each event's
-        SEL (an array with the event axis last of the added axes).
+        Cumulative SEL, dB re 1 µPa²·s; ``-inf`` where no event delivers
+        energy. With ``per_event``, each event's SEL.
 
     Raises
     ------
     ConfigurationError
-        An event lies outside ``[ranges[0], ranges[-1]]`` of a receiver. Its
-        exposure is unknown, and dropping it would understate the sum.
+        ``value.not_positive``, ``value.not_finite`` (``event_duration``).
+        Without a code: ``ranges`` not 1-D with one value per sample or not
+        increasing, malformed or non-finite ``positions``,
+        ``closest_approach`` or ``along``, a negative ``closest_approach``, an
+        event closer or farther than ``ranges`` reaches.
+
+    See Also
+    --------
+    sum_levels_dB : Several events at one place.
+    sound_exposure_level : One event's SEL from its record.
 
     Examples
     --------
-    Spherical spreading from a 200 dB re 1 µPa²·s·m² event, one every 10 m
-    along a 20 km track, receiver 100 m off it. The sum approaches the
-    closed form ``200 + 10·log10(π / (Δx·d))`` = 174.97 dB:
-
     >>> import numpy as np
+    >>> from uacpy.acoustics import track_exposure
     >>> r = np.geomspace(1.0, 20e3, 4000)
     >>> x = np.arange(-10e3, 10e3 + 1, 10.0)
     >>> round(float(track_exposure(200 - 20 * np.log10(r), r, x,
@@ -962,75 +935,73 @@ def track_exposure(sel_dB, ranges, positions, *, closest_approach,
 
 
 def transmission_loss_dB(pressure):
-    """Complex pressure → transmission loss in dB — ``-20·log10(|p|)``.
+    """Return the transmission loss (dB) of a complex pressure.
 
-    The canonical conversion every uacpy result uses for a TL view
-    (:attr:`~uacpy.Field.dB`, :meth:`~uacpy.Field.to_dB`, the metrics in
-    :mod:`uacpy.metrics`, and the RAM and ray plotters), exposed so a
-    complex field from anywhere else converts the same way.
-
-    Note the **minus**: this is a loss, so a quiet cell is a LARGE number,
-    the opposite sign to :func:`spl` and :func:`power_to_dB`. It also takes
-    the pressure itself, not its square.
-
-    An exactly-zero sample — a cell no energy reached — has the loss
-    ``+inf``, without a warning: the loss view of the ``-inf`` level the
-    level helpers give a silent record. A ``NaN`` (no data) stays ``NaN``.
-    Shape is preserved; nothing is squeezed.
+    The conversion every TL view of the package uses: a loss, so a quiet cell
+    is a large number. A zero pressure reads ``+inf``, a NaN stays NaN.
 
     Parameters
     ----------
     pressure : array_like
-        Complex (or real) pressure, in whatever unit the 1 m reference is
-        expressed in. There is no ``ref``: a loss is a ratio to the 1 m
-        reference the pressure already carries, so there is nothing to
-        divide by.
+        Complex or real pressure, re the 1 m reference it carries.
 
     Returns
     -------
     ndarray
-        Loss in dB, same shape as ``pressure``.
+        Loss, dB, the shape of ``pressure``.
+
+    See Also
+    --------
+    uacpy.Field.to_dB : The same view of a Field.
+    received_level_dB : The level a source sets through it.
+
+    Examples
+    --------
+    >>> from uacpy.acoustics import transmission_loss_dB
+    >>> float(transmission_loss_dB(0.001))
+    60.0
     """
     with np.errstate(divide='ignore'):
         return -20.0 * np.log10(np.abs(pressure))
 
 
 def sum_levels_dB(*levels_dB, axis=None):
-    """Incoherent (power) sum of dB levels — ``10·log10(Σ 10^(Lᵢ/10))``.
+    """Return the incoherent (power) sum of dB levels.
 
-    The sum of uncorrelated contributions to one level: ambient-noise
-    components, reverberation from several scatterers, the paths of an
-    incoherent TL. Evaluated through ``np.logaddexp`` so a very loud term
-    cannot overflow ``10**(L/10)`` (float64 overflows past ~3080 dB), and a
-    ``-inf`` level (a switched-off source) contributes nothing. Every
-    argument must carry the same reference; the result carries it too.
-
-    The levels are the separate arguments, ``sum_levels_dB(L1, L2, L3)``:
-    one array argument is one level (each element its own cell), so
-    ``sum_levels_dB([100, 100, 100])`` returns the three levels unchanged.
-    To sum the entries of one array, name the axis they run along:
-    ``sum_levels_dB([100, 100, 100], axis=0)`` is 104.77 dB, or pass
-    ``*levels``.
+    Without overflow, a ``-inf`` level adding nothing. Each argument is one
+    level, so one array argument is summed only along ``axis``.
 
     Parameters
     ----------
     *levels_dB : float or array_like
-        One or more levels, broadcast together.
+        One or more levels of one reference, broadcast together.
     axis : int, optional
-        With exactly one argument, sum its levels along this axis.
+        With exactly one argument, sum its levels along this axis. Default is
+        None.
 
     Returns
     -------
     float or ndarray
-        The summed level, in the broadcast shape; a float for scalars.
+        The summed level in the arguments' reference, the broadcast shape; a
+        float for scalars.
+
+    Raises
+    ------
+    ConfigurationError
+        ``array_axis.not_an_integer``, ``array_axis.out_of_range``. Without a
+        code: no level, ``axis`` beside several arguments, levels that do not
+        broadcast.
+
+    See Also
+    --------
+    received_level_dB : One level through a loss.
 
     Examples
     --------
-    Two equal levels add 3.01 dB:
-
-    >>> round(float(sum_levels_dB(60.0, 60.0)), 2)
+    >>> from uacpy.acoustics import sum_levels_dB
+    >>> round(sum_levels_dB(60.0, 60.0), 2)
     63.01
-    >>> round(float(sum_levels_dB([100.0, 100.0, 100.0], axis=0)), 2)
+    >>> round(sum_levels_dB([100.0, 100.0, 100.0], axis=0), 2)
     104.77
     """
     if not levels_dB:
@@ -1067,48 +1038,56 @@ def sum_levels_dB(*levels_dB, axis=None):
 
 def integrate_psd(psd, frequencies, freq_min=None, freq_max=None, *,
                   axis: int = -1):
-    """The power a one-sided power spectral density carries in the band
-    ``[freq_min, freq_max]`` Hz: ``∫ psd df``, in ``psd`` units × Hz (Pa²/Hz →
-    Pa²).
+    """Return the power a one-sided PSD carries in the band ``[freq_min, freq_max]``.
 
-    The samples are bins, summed: each is one constant density over the
-    band between the midpoints to its neighbours (``f ± df/2`` on an FFT
-    grid), an end sample reaching as far past the grid as toward its
-    neighbour and nothing reaching below 0 Hz, and the band takes each bin
-    by the part of it inside ``[freq_min, freq_max]``. A sample at 0 Hz is
-    a record's mean, in no band. It is the one rule by which the package
-    integrates a spectral density, an estimate's or a model curve's, the sum
-    :func:`uacpy.acoustic_signal.band_levels` and
-    :func:`uacpy.acoustic_signal.sound_exposure` make. With both edges on
-    samples it weights each sample as the trapezoid rule does; an edge
-    between samples takes its bin's constant density.
-
-    An unset edge is the end of the bins: the whole spectrum is the sum of
-    every bin, from the lower edge of the first (clipped at 0 Hz) to the
-    upper edge of the last; a band from 0 Hz is inside the bins of a grid
-    that holds a 0 Hz sample, which adds nothing to it. ``frequencies`` is
-    strictly increasing and the band lies inside the bins: a band reaching
-    past them would integrate only the covered part, which is not that
-    band's power, so it is refused. ``psd`` is non-negative.
+    Each sample is a bin of constant density between the midpoints to its
+    neighbours; the band takes each bin by the part of it inside. The
+    package's one rule for integrating a spectral density.
 
     Parameters
     ----------
     psd : array_like
-        One-sided power spectral density, non-negative: one spectrum, or
-        one per cell of the other axes (a spectrogram, a PSD per depth).
+        One-sided power spectral density, non-negative: one spectrum, or one
+        per cell of the other axes.
     frequencies : array_like
-        Strictly increasing frequencies (Hz), one per sample of ``psd``
-        along ``axis``.
-    freq_min, freq_max : float, optional
-        The band (Hz); an unset edge is the end of the bins.
-    axis : int, default -1
-        The frequency axis of ``psd``.
+        Frequencies, Hz, strictly increasing, one per sample along ``axis``.
+    freq_min : float, optional
+        Lower edge of the band, Hz. Default is None: the lower edge of the
+        first bin, clipped at 0 Hz.
+    freq_max : float, optional
+        Upper edge of the band, Hz. Default is None: the upper edge of the
+        last bin.
+    axis : int, optional
+        The frequency axis. Default is -1.
 
     Returns
     -------
     float or ndarray
-        The band power: a float for one spectrum, ``psd``'s shape without
-        ``axis`` otherwise.
+        Band power in ``psd`` units × Hz (Pa²/Hz gives Pa²): a float for one
+        spectrum, else ``psd``'s shape without ``axis``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``psd.shape_mismatch`` (a spectrum and an axis that do not fit),
+        ``frequencies.no_band`` (fewer than two samples, none above 0 Hz),
+        ``axis.not_increasing``, ``value.negative`` (a negative density),
+        ``freq_min.not_below_freq_max``, ``band.not_covered`` (a band past the
+        bins, or inside the 0 Hz bin alone), ``array_axis.not_an_integer``,
+        ``array_axis.out_of_range``.
+
+    See Also
+    --------
+    band_level : The same band sum on a level density.
+    uacpy.acoustic_signal.band_levels : Standard bands of a record.
+
+    Examples
+    --------
+    >>> from uacpy.acoustics import integrate_psd
+    >>> integrate_psd([1.0, 1.0, 1.0, 1.0], [10.0, 20.0, 30.0, 40.0])
+    40.0
+    >>> integrate_psd([1.0, 1.0, 1.0, 1.0], [10.0, 20.0, 30.0, 40.0], 15.0, 35.0)
+    20.0
     """
     return _integrate_psd(psd, frequencies, freq_min, freq_max, axis,
                           who="integrate_psd")
@@ -1193,31 +1172,52 @@ def _integrate_psd(psd, frequencies, freq_min, freq_max, axis, *, who,
 
 def band_level(level_density_dB, frequencies, freq_min=None,
                freq_max=None, *, axis: int = -1):
-    """Band level (dB re ref²) of a level density (dB re ref²/Hz) over
-    ``[freq_min, freq_max]`` Hz: ``10·log10 ∫ 10^(L/10) df``, the bin sum of
-    :func:`integrate_psd` (an unset edge is the end of the bins).
+    """Return the band level (dB re ref²) of a level density (dB re ref²/Hz).
 
-    A band whose every level is ``-inf`` (a silent record's spectrum, a
-    switched-off source, a weighting that counts no frequency) carries no
-    power and is ``-inf``.
+    The bin sum of :func:`integrate_psd` on the linear density; a band whose
+    every level is ``-inf`` is ``-inf``.
 
     Parameters
     ----------
     level_density_dB : array_like
-        Level density (dB re ref²/Hz): one spectrum, or one per cell of the
+        Level density, dB re ref²/Hz: one spectrum, or one per cell of the
         other axes.
     frequencies : array_like
-        Strictly increasing frequencies (Hz), one per sample along ``axis``.
-    freq_min, freq_max : float, optional
-        The band (Hz); an unset edge is the end of the bins.
-    axis : int, default -1
-        The frequency axis of ``level_density_dB``.
+        Frequencies, Hz, strictly increasing, one per sample along ``axis``.
+    freq_min : float, optional
+        Lower edge of the band, Hz. Default is None: the lower edge of the
+        first bin, clipped at 0 Hz.
+    freq_max : float, optional
+        Upper edge of the band, Hz. Default is None: the upper edge of the
+        last bin.
+    axis : int, optional
+        The frequency axis. Default is -1.
 
     Returns
     -------
     float or ndarray
-        The band level: a float for one spectrum, the input's shape without
-        ``axis`` otherwise.
+        Band level, dB re ref²: a float for one spectrum, else the input's
+        shape without ``axis``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``psd.shape_mismatch`` (a spectrum and an axis that do not fit),
+        ``frequencies.no_band`` (fewer than two samples, none above 0 Hz),
+        ``axis.not_increasing``, ``value.negative`` (a negative density),
+        ``freq_min.not_below_freq_max``, ``band.not_covered`` (a band past the
+        bins, or inside the 0 Hz bin alone), ``array_axis.not_an_integer``,
+        ``array_axis.out_of_range``.
+
+    See Also
+    --------
+    integrate_psd : The band sum on a linear density.
+
+    Examples
+    --------
+    >>> from uacpy.acoustics import band_level
+    >>> round(band_level([60.0, 60.0, 60.0, 60.0], [10.0, 20.0, 30.0, 40.0]), 2)
+    76.02
     """
     return _band_level(level_density_dB, frequencies, freq_min, freq_max,
                        axis, who="band_level")
@@ -1240,32 +1240,32 @@ def _band_level(level_density_dB, frequencies, freq_min, freq_max, axis, *,
 
 
 def received_level_dB(source_level_dB, tl_dB):
-    """Received level ``SL - TL`` (dB re 1 µPa²).
+    """Return the received level ``SL - TL`` (dB re 1 µPa²).
 
-    The propagation term of the sonar equation: a transmission loss is
-    referenced to a unit source at 1 m, and subtracting it from the level
-    the source is driven at gives what a hydrophone there reads. A cell no
-    energy reached has the loss ``+inf`` and receives ``-inf``; a ``NaN``
-    (no data) stays ``NaN``.
+    A loss of ``+inf`` receives ``-inf``; a NaN stays NaN.
 
     Parameters
     ----------
     source_level_dB : float or array_like
         Source level, dB re 1 µPa² m².
     tl_dB : float or array_like
-        Transmission loss, dB re 1 m; broadcast against the source level.
+        Transmission loss, dB re 1 m, broadcast against the source level.
 
     Returns
     -------
     float or ndarray
-        The received level, in the broadcast shape; a float for scalars.
+        Received level, dB re 1 µPa², in the broadcast shape; a float for
+        scalars.
+
+    See Also
+    --------
+    transmission_loss_dB : The loss of a complex pressure.
 
     Examples
     --------
-    >>> float(received_level_dB(180.0, 60.0))
+    >>> from uacpy.acoustics import received_level_dB
+    >>> received_level_dB(180.0, 60.0)
     120.0
-    >>> float(received_level_dB(180.0, np.inf))
-    -inf
     """
     sl = np.asarray(source_level_dB, dtype=float)
     tl = np.asarray(tl_dB, dtype=float)

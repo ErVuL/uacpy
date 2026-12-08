@@ -39,8 +39,8 @@ mirror = analytic.lloyd_mirror(source, line, sound_speed=c)
 # Gaussian beams (beam_type='B') floor each beam's width at up to pi*lambda,
 # 23.6 m at 200 Hz from about 0.9 km, wider than the 18 m between the source
 # and its surface image, and read about 2 dB too much loss here
-# (docs/models/bellhop.md, the beam types): the floor that keeps a caustic
-# finite costs accuracy elsewhere.
+# (docs/reference/models/bellhop.md, the beam types): the floor that keeps
+# a caustic finite costs accuracy elsewhere.
 beams = {
     'Bellhop, hat beams': uacpy.Bellhop(
         backend='fortran', beam_type='G', n_beams=5001,

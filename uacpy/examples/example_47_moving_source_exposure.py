@@ -7,7 +7,7 @@ track sum accumulates the shots a receiver hears at each distance from the
 line, against the impulsive TTS-onset thresholds of Southall Table 7. The
 last panel follows one receiver's record during a passage. The source
 signature is illustrative: a Ricker wavelet at 2.8 kHz with an energy source
-level of 180 dB re 1 µPa²·s·m². docs/guide/noise.md gives the reasoning.
+level of 180 dB re 1 µPa²·s·m².
 
 Uses: RunMode.BROADBAND · Field.sound_exposure_level(weighting=) ·
 Field.track_exposure(along=) · plot_track_exposure ·

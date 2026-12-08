@@ -64,125 +64,107 @@ _BASE_NAME = 'bounce_run'
 
 
 class Bounce(PropagationModel):
-    """
-    BOUNCE - Reflection Coefficient Model (Acoustics Toolbox)
+    """Plane-wave reflection model: BOUNCE tabulates a layered seabed's reflection coefficient.
 
-    Computes plane wave reflection coefficients for a stack of acoustic/elastic
-    layers. The reflection coefficient is written to both .BRC (Bottom Reflection
-    Coefficient) and .IRC (Internal Reflection Coefficient) files.
+    ``run`` (``REFLECTION``, the only mode) returns a
+    :class:`~uacpy.ReflectionCoefficient` over grazing angle at the Source's one
+    frequency, and writes the ``.brc`` / ``.irc`` tables that a pinned
+    ``work_dir`` keeps (``result.metadata['brc_file']``).
 
-    Model Support:
-    - .BRC files: BELLHOP, SCOOTER, KRAKENC
-    - .IRC files: KRAKENC, SCOOTER (BELLHOP has no 'P' branch)
-    - SPARC: does not support reflection files
+    Parameters
+    ----------
+    executable : str or Path, optional
+        The ``bounce`` binary, made absolute at construction. Default is None:
+        the one in ``uacpy/bin``.
+    c_low : float, optional
+        Lowest phase speed tabulated, m/s, positive, below ``c_high``; above the
+        seafloor water speed the table starts above 0°. Default is None:
+        ``min(1400, min(env.ssp))``.
+    c_high : float, optional
+        Highest phase speed tabulated, m/s; a finite value stops the table at
+        ``acos(c0 / c_high)``. Default is None: 1e9 m/s, the full 0-90° span.
+    rmax : float, optional
+        Range, m, positive, the angular sampling is sized for; refused beside
+        ``n_angles``. Default is None: ``receiver.range_max``, or 10 km at 0.
+    n_angles : int, optional
+        Angles the deck tabulates (``NkTab``), at least 2; it sets ``rmax``.
+        Default is None: the count ``rmax`` gives.
+    n_mesh : int or sequence of int, optional
+        Points per sediment medium, one count or one per medium; 0 is the
+        reader's 20 per wavelength. Default is None: 100 per wavelength of each
+        medium's slowest wave, at least 100.
+    interp_ssp : {'linear', 'n2linear', 'pchip', 'spline'}, optional
+        Sound-speed interpolation of the sediment media; ``'quad'`` is refused.
+        Default is None: ``'linear'``.
+    use_tmpfs : bool, optional
+        Work in a RAM-backed directory; refused beside ``work_dir``. Default is
+        False.
+    verbose : bool or str, optional
+        Log level: ``True`` or ``'info'`` (logs the resolved ``rmax``), or
+        ``'debug'``. Default is False: warnings and errors only.
+    work_dir : str or Path, optional
+        Directory for the run's files; pin it to keep the tables. Default is
+        None: a temporary one per run, removed with its tables.
+    cleanup : bool, optional
+        Delete the run's files when it returns. Default is None: only a
+        directory uacpy created.
+    timeout : float or None, optional
+        Wall-clock limit per launch, s; None for none. Default is 600.0.
+    collapse : dict, optional
+        Collapse method per feature Bounce does not read (range dependence),
+        over the package defaults. Default is None.
 
-    Notes
+    Raises
+    ------
+    ConfigurationError
+        A knob out of range: ``value.not_a_number``, ``knob.not_finite``,
+        ``knob.not_positive``, ``knob.not_a_whole_count``, ``knob.not_boolean``,
+        ``c_low.not_below_c_high`` (again at run, against a derived bound).
+        Without a code: ``n_angles`` beside ``rmax``; at run, a Source of
+        several frequencies, ``receiver=None`` with neither ``rmax`` nor
+        ``n_angles``, an ``n_angles`` no ``RMax`` the deck carries gives, fewer
+        than two angles, an ``n_mesh`` under the reader's floor or not one per
+        medium.
+    UnsupportedFeatureError
+        ``feature.unsupported``: ``interp_ssp='quad'``; at run, a ``'precalc'``
+        seabed.
+    ExecutableNotFoundError
+        ``executable.not_found``: the binary missing or not executable.
+    ModelExecutionError
+        The binary fails or exceeds ``timeout``.
+
+    Warns
     -----
-    Only emits ``RunMode.REFLECTION``. The result always carries the
-    in-memory reflection coefficient as typed attributes
-    (``.angles_deg``, ``.magnitude``, ``.phase``); the standalone Python user does not
-    need the on-disk files.
+    FallbackWarning
+        A feature collapsed (a range-dependent bottom to its median column); a
+        water-row ``env.absorption``, which a BOUNCE deck has no rows for;
+        ``n_mesh`` or ``interp_ssp`` over a bare half-space.
+    ValidityWarning
+        ``c_low`` above the water speed at the seafloor, naming the first
+        tabulated angle.
 
-    To **chain to another model** (Bellhop / Scooter / Kraken reading
-    ``acoustic_type='file'`` or ``'precalc'``), pin ``work_dir=`` so the
-    ``.brc`` / ``.irc`` files outlive the call. The same uniform
-    ``(work_dir, cleanup)`` rule every other model uses applies here:
-
-    - ``Bounce(work_dir='./bounce_out')`` ⇒ files persist there
-      (``cleanup=False`` because the user owns the dir);
-      ``result.metadata['brc_file']`` is a valid path.
-    - ``Bounce()`` (no ``work_dir``) ⇒ uacpy uses a temp dir,
-      ``cleanup=True`` ⇒ files are removed when ``run()`` returns;
-      ``result.metadata`` does not carry the (now stale) file paths.
-
-    **Collapse defaults.** The global :data:`DEFAULT_COLLAPSE`: BOUNCE
-    produces ONE BRC consumed across the whole receiver-range axis, from
-    the median seabed column (the layer stack is kept since BOUNCE consumes
-    layered seabed columns natively).
-
-    Model characteristics:
-
-    - BOUNCE uses the same environmental file format as KRAKEN
-    - The reflection coefficient depends on impedance contrast
-    - Supports acoustic and elastic layers
-    - Tabulated reflection coefficients cover angles from phase velocities [c_low, c_high]
-    - Both tables go through the standard AT reflection-coefficient path:
-      ``.brc`` via ``acoustic_type='file'``, ``.irc`` via
-      ``acoustic_type='precalc'``. Kraken routes either to krakenc.exe.
-
-    Defaults auto-derived at ``run()`` time:
-
-    - ``rmax=None`` → ``receiver.range_max`` (or 10 km if 0).
-    - ``c_low=None`` → ``min(DEFAULT_C_MIN, min(env.ssp))``, AT's
-      ``bounce.htm`` rule "the lowest speed in the problem"; with
-      ``c_high=None`` → ``DEFAULT_C_MAX_UNBOUNDED`` this tabulates the full
-      0–90° grazing span in cold and brackish water as well as ordinary sea
-      water. Lower ``c_high`` to concentrate the samples on a narrower
-      angular band. A ``c_low`` above the water sound speed at the seafloor
-      runs as given: the table then starts above 0° grazing, and the run
-      says at which angle.
-    - TopOpt position 4 reads ``env.absorption``; AT adds a lettered volume
-      term (Thorp, Biological) to the sediment media BOUNCE tabulates. A law
-      the water SSP rows carry (Francois-Garrison, a constant, a table)
-      does not reach it: a BOUNCE deck holds no water rows, and the run
-      says so (``FallbackWarning``). ``supports_feature(
-      'volume_attenuation')`` still answers ``False`` (see
-      ``consumes_volume_absorption`` below).
-
-    With ``verbose='info'`` the resolved ``rmax`` is logged.
-    ``Bounce().run_settings(env, source, receiver).engine`` is the
-    :class:`BounceSettings` a run would use — ``c_low``, ``rmax`` and
-    where each came from, the ``NkTab`` count, the mesh — without launching
-    anything; every result carries its own as
-    ``result.run_settings.engine``.
+    See Also
+    --------
+    uacpy.PropagationModel.run : The run protocol and the refusals every engine shares.
+    uacpy.OASR : Reflection over a band of frequencies, and transmission.
+    Bellhop : Reads the ``.brc`` table, and runs BOUNCE itself over a layered seabed.
+    uacpy.ReflectionCoefficient : The ``REFLECTION`` result.
 
     Examples
     --------
-    Compute reflection coefficients for use in other models:
-
-    >>> from uacpy.models import Bounce
-    >>> from uacpy.core import Environment, Source, Receiver, BoundaryProperties
-    >>> import numpy as np
-    >>>
-    >>> # Define environment with elastic bottom
-    >>> bottom = BoundaryProperties(
-    ...     acoustic_type='half-space',
-    ...     sound_speed=1600,
-    ...     shear_speed=400,
-    ...     density=1.8,
-    ...     attenuation=0.2,
-    ...     shear_attenuation=0.5
-    ... )
-    >>> env = Environment(name="test", bathymetry=100, bottom=bottom)
-    >>> source = Source(depths=50, frequencies=50)
-    >>> receiver = Receiver(depths=[50.0],
-    ...                     ranges=np.linspace(100.0, 5000.0, 50))
-    >>>
-    >>> # Pin work_dir so the .brc/.irc files persist for the consumer; a
-    >>> # temporary directory keeps them out of the caller's own tree. The
-    >>> # files are removed when the ``with`` block exits, so the consumer
-    >>> # runs inside it.
-    >>> import tempfile
-    >>> from uacpy.models import Scooter
-    >>> with tempfile.TemporaryDirectory() as d:
-    ...     bounce = Bounce(c_low=1400, rmax=10000, work_dir=d)
-    ...     result = bounce.run(env, source, receiver)
-    ...     # Output files can be used by different models:
-    ...     # - .brc file → Bellhop, Scooter, Kraken (run as krakenc)
-    ...     # - .irc file → Kraken (run as krakenc), Scooter
-    ...     bottom_with_rc = BoundaryProperties(
-    ...         acoustic_type='file',
-    ...         reflection_file=result.metadata['brc_file'],
-    ...     )
-    ...     env_with_rc = Environment(name="test", bathymetry=100,
-    ...                               bottom=bottom_with_rc)
-    ...     field = Scooter().compute_field(env_with_rc, source, receiver)
-
-    References
-    ----------
-    - Porter, M.B., "The KRAKEN Normal Mode Program", SACLANT Undersea Research
-      Centre, 2001
-    - Acoustics Toolbox: http://oalib.hlsresearch.com/
+    >>> import uacpy
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1600.0, shear_speed=400.0,
+    ...                                     density=1.8, attenuation=0.2,
+    ...                                     shear_attenuation=0.5))
+    >>> source = uacpy.Source(depths=50.0, frequencies=50.0)
+    >>> receiver = uacpy.Receiver(depths=[50.0], ranges=[5000.0])
+    >>> bounce = uacpy.Bounce()
+    >>> bounce.run_settings(env, source, receiver).engine.n_angles
+    178
+    >>> type(bounce.run(env, source, receiver)).__name__
+    'ReflectionCoefficient'
     """
 
     # ``consumes_volume_absorption`` stays at the default False although
@@ -253,78 +235,7 @@ class Bounce(PropagationModel):
         timeout: Optional[float] = DEFAULT_RUN_TIMEOUT,
         collapse: Optional[Dict[str, str]] = None,
     ):
-        """
-        Parameters
-        ----------
-        executable : Path, optional
-            Path to bounce executable. Auto-detected if None.
-        c_low : float, optional
-            Minimum phase velocity (m/s) for tabulation. ``None`` (default)
-            derives it from the environment at ``run()`` time as
-            ``min(DEFAULT_C_MIN, min(env.ssp))`` — AT's ``bounce.htm`` asks
-            for "the lowest speed in the problem (say 1400.0)", and 1400 is
-            that sentence's example, not its rule, so a column with any water
-            slower than 1400 m/s needs the lower value.
-            Must be strictly positive (BOUNCE rejects ``c_low <= 0`` — the
-            angular grid is derived from ``kx = omega/c``). Above the water
-            sound speed at the seafloor, which BOUNCE takes as its reference
-            speed (``bounce.f90:186-190``), the table starts at
-            ``atan2(sqrt(k0**2 - kMax**2), kMax)`` rather than 0 deg and a
-            consumer reads ``R = 0`` below it (``misc/RefCoef.f90:137-141``);
-            the run tabulates it as given with a ``ValidityWarning`` naming
-            that angle.
-        c_high : float, optional
-            Maximum phase velocity (m/s) for tabulation. ``None`` (default)
-            resolves at ``run()`` time to ``DEFAULT_C_MAX_UNBOUNDED``, 1e9, which
-            trips ``bounce.f90:47``'s ``IF ( cHigh > 1.0E6 ) kMin = 0.0`` and
-            so tabulates the full 0–90° grazing span. A finite ``c_high``
-            stops the table at ``acos(c0 / c_high)`` and every consumer
-            silently returns ``R = 0, phi = 0`` above the last tabulated
-            angle (``misc/RefCoef.f90:144-149``, both of whose warning WRITEs
-            are commented out). Must be strictly greater than c_low.
-        rmax : float, optional
-            Maximum range (m) for angular sampling. ``None`` (default)
-            auto-derives from ``receiver.range_max`` at ``run()`` time,
-            falling back to 10000 m when no receiver range is available.
-            Refused beside ``n_angles``, which sets it. (Internally
-            converted to km because BOUNCE's input format is in km.)
-        n_angles : int, optional
-            The number of angular samples (``NkTab`` in AT's bounce). If
-            None (default), bounce computes NkTab internally from
-            ``rmax``. When provided, uacpy sets ``rmax`` such that
-            bounce's internal formula (``bounce.f90:49``) yields exactly
-            ``n_angles`` samples, and refuses a count the deck's RMax cannot
-            give, naming the one it gives. A whole number, at least 2.
-        n_mesh : int or sequence of int, optional
-            Finite-difference mesh points per sediment medium (``NPTS`` of
-            the deck's medium lines), written as given: one count for every
-            medium, or one per medium. ``0`` asks the reader for its
-            automatic 20 points per wavelength (``doc/bounce.htm``: "If you
-            set the number of finite-difference grid points (NPTS) to zero,
-            then BOUNCE automatically calculates a value to have 20 points
-            per wavelength"). ``None`` (default): 100 points per wavelength
-            of each medium's slowest wave, at least 100 per medium — the
-            manual's "perhaps 100 points/wavelength as a good balance between
-            run time and accuracy" (:func:`~uacpy.models.bounce._plan.resolve_n_mesh`).
-            Refused where the reader would stop ("Mesh is too coarse",
-            ``ReadEnvironmentMod.f90:110-112``); not used over a bare
-            half-space, which has no medium to mesh (a notice).
-        interp_ssp : str, optional
-            Sample-connection scheme written into ``TopOpt(1)``. A BOUNCE deck
-            carries only the seabed stack — its media are 2-point linear slabs —
-            so this rarely changes the answer, and ``'quad'`` is rejected
-            outright with :class:`UnsupportedFeatureError` (no water column
-            means no ``.ssp`` for it to read).
-        use_tmpfs, verbose, work_dir, cleanup, timeout, collapse : optional
-            Standard plumbing (see :class:`PropagationModel`).
-
-        Raises
-        ------
-        ConfigurationError
-            For a knob no run could use: a value that is not a number, a
-            non-positive speed or range, ``c_high <= c_low``, an
-            ``n_angles`` that is not a whole number of at least 2, or
-            ``n_angles`` and ``rmax`` both pinned.
+        """Store and check the knobs; the class docstring documents them.
         """
         super().__init__(**_host_options(locals()))
         self.interp_ssp = interp_ssp

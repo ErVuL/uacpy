@@ -1035,74 +1035,63 @@ def read_modes(
     component: Optional[str] = None,
     water_density: Optional[float] = None,
 ) -> Modes:
-    """Read a KRAKEN mode file as a :class:`~uacpy.core.results.Modes` result.
+    """Read a KRAKEN mode file (binary ``.mod`` or ASCII ``.moa``) as Modes.
 
-    The carrier ``Kraken`` returns — plotting,
-    :meth:`~uacpy.core.results.Modes.first_n`, the modal sums — from a
-    ``.mod`` of any run, or an ASCII ``.moa``. ``model`` is empty (the file,
-    not a model run, is the source) and ``backend`` names the solver the
-    file's title records.
+    ``model`` is empty; ``backend`` is the solver the file's title records.
 
     Parameters
     ----------
     filepath : str or Path
-        A binary ``.mod`` (a path with no suffix that names no file is read
-        as ``<path>.mod``) or an ASCII ``.moa``. Any other extension raises
-        :class:`~uacpy.core.exceptions.FileFormatError`.
+        A ``.mod`` (a suffix-less path naming no file reads ``<path>.mod``) or a ``.moa``.
     frequency : float, optional
-        Hz; the closest entry of a multi-frequency ``.mod`` is read, with a
-        ``FallbackWarning`` when the file holds none at it. ``None``
-        (default) reads a single-frequency file and raises
-        :class:`~uacpy.core.exceptions.ConfigurationError` naming the
-        frequencies of a multi-frequency one. A ``.mod`` or ``.moa`` holding
-        one frequency returns it whatever is asked (it is the closest), with
-        a ``FallbackWarning`` naming both when the file holds none at the
-        frequency asked; the result's ``frequencies`` says which.
+        Frequency, Hz: the nearest entry is read. Default is None: the file's
+        only one (a multi-frequency file raises).
     modes : int, list or ndarray, optional
-        Mode numbers to keep, **1-based** as in the file and in
-        ``read_modes_bin.m``; out-of-range numbers are dropped. ``None``
-        keeps all. Whole numbers given as floats (``np.arange(1., 4.)``)
-        are those modes; a fraction or a non-number raises
-        :class:`~uacpy.core.exceptions.ConfigurationError`.
+        Mode numbers to keep, 1-based, whole; out-of-range ones dropped. Default is None: all.
     profile : int, optional
-        Profile of a multi-profile ``.mod``, 1-based (``Kraken/kraken.f90:42``).
-        A ``.moa`` holds one profile and refuses any other.
+        Profile of a multi-profile ``.mod``, 1-based; a ``.moa`` holds one. Default is 1.
     component : {'H', 'V', 'T', 'N'}, optional
-        The stress-displacement component to keep inside an **elastic**
-        medium (horizontal / vertical displacement, tangential / normal
-        stress, ``Matlab/ReadWrite/get_component.m``); acoustic rows pass
-        through as pressure. Needed for a file with elastic media, whose
-        rows otherwise stack four components per depth.
+        Stress-displacement component kept in elastic media, needed when the file has them. Default is None.
     water_density : float, optional
-        g/cm³ the modes were normalised in, stored as
-        ``media.water_density`` for
-        :meth:`~uacpy.core.results.Modes.modal_pressure_field`. ``None``
-        stores the density a ``.mod`` records for its first medium, the
-        water column (``kraken.f90:595-596``); a ``.moa`` records none.
+        Density the modes are normalised in, g/cm³. Default is None: the
+        ``.mod``'s first medium (a ``.moa`` records none).
 
     Returns
     -------
     Modes
-        ``k`` (rad/m, complex), ``phi`` ``(n_depths, n_modes)``, ``depths``
-        (m), ``frequencies`` = the entry read. ``media`` is the
-        :class:`~uacpy.core.results.MediaTable` of a ``.mod``: the top
-        depth (m) and density (g/cm³) of every acoustic medium (the ones
-        the ``.mod`` lists, ``Medium = FirstAcoustic, LastAcoustic``,
-        ``kraken.f90:594-596``), the base of the last
-        medium, the density below it (``None`` for a vacuum or rigid floor,
-        which has no half-space medium), the water density and, for a fluid
-        bottom half-space (boundary ``'A'`` with no shear speed), its
-        compressional speed (m/s) and its own attenuation (dB/wavelength:
-        the imaginary part of its complex speed less the volume law the
-        ``.env`` beside the file names, :func:`_seabed_attenuation`;
-        ``None`` without that deck); ``media`` is ``None`` for a ``.moa`` read with
-        no ``water_density``. ``halfspace_tails`` holds, for each acoustic
-        half-space of a ``.mod``, the ``k2``, ``gamma`` and ``phi`` its
-        evanescent tail continues with
-        (:attr:`~uacpy.core.results.Modes.halfspace_tails`); ``None`` for a
-        ``.moa``. ``metadata`` carries the file's ``title``, the ``.mod``'s
-        ``top_halfspace`` / ``bottom_halfspace`` records (boundary code,
-        ``cp``/``cs``/``rho`` as the file holds them) and ``media_types``.
+        ``k`` (rad/m, complex), ``phi`` ``(n_depths, n_modes)``, ``depths`` (m),
+        ``media`` and ``halfspace_tails`` of a ``.mod`` (None for a ``.moa``),
+        the header records in ``metadata``.
+
+    Raises
+    ------
+    MissingFileError
+        No file at the path.
+    FileFormatError
+        Another extension, or a malformed, truncated or implausible file.
+    ConfigurationError
+        Without a code: no ``frequency`` for a multi-frequency file, mode
+        numbers not whole, ``profile`` below 1 (or not 1 on a ``.moa``), no
+        ``component`` with elastic media or an unknown one.
+
+    Warns
+    -----
+    FallbackWarning
+        No entry at the frequency asked: the nearest is read.
+
+    See Also
+    --------
+    uacpy.Kraken : ``compute_modes`` returns the same result from a run.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> from uacpy.io import read_modes
+    >>> try:
+    ...     read_modes('run.mod')
+    ... except uacpy.MissingFileError as err:
+    ...     print(type(err).__name__)
+    MissingFileError
     """
     filepath = path_with_default_suffix(filepath, '.mod')
     root, ext = os.path.splitext(os.fspath(filepath))

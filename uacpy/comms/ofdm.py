@@ -76,19 +76,43 @@ def _require_cp_len(cp_len, nsc: int, who: str) -> int:
 
 
 def ofdm_modulate(symbols, n_subcarriers, cp_len):
-    """Map symbols onto ``n_subcarriers`` and prepend a cyclic prefix.
+    """Map symbols onto ``n_subcarriers`` per block and prepend a cyclic prefix.
 
-    Symbols are zero-padded to a whole number of OFDM blocks. Returns the
-    complex time-domain signal (blocks concatenated).
+    Symbols are zero-padded to a whole number of blocks.
 
     Parameters
     ----------
     symbols : array_like
         Subcarrier symbols, filled block by block.
     n_subcarriers : int
-        Subcarriers per OFDM block (the FFT length).
+        Subcarriers per OFDM block, the FFT length, >= 1.
     cp_len : int
-        Cyclic-prefix length in samples.
+        Cyclic-prefix length in samples, in ``0..n_subcarriers``.
+
+    Returns
+    -------
+    ndarray of complex
+        The time-domain blocks, concatenated.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an ``n_subcarriers`` below 1, a ``cp_len``
+        outside ``0..n_subcarriers``.
+
+    See Also
+    --------
+    ofdm_demodulate : The inverse.
+    ofdm_symbol : One block from its subcarrier values.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> s = comms.psk_qam_modulate(np.random.default_rng(0).integers(0, 2, 256),
+    ...                            'qpsk')
+    >>> comms.ofdm_modulate(s, 64, 16).size
+    160
     """
     s = np.asarray(symbols, dtype=complex).ravel()
     nsc = _require_subcarrier_count(n_subcarriers, "ofdm_modulate")
@@ -103,66 +127,68 @@ def ofdm_modulate(symbols, n_subcarriers, cp_len):
 
 def ofdm_demodulate(received, n_subcarriers, cp_len, channel=None, snr_linear=None,
                     *, channel_response=None):
-    """Recover symbols: strip CP, FFT, and optionally equalize per subcarrier.
+    """Recover symbols: strip the cyclic prefix, FFT, and equalize each subcarrier if asked.
 
-    The channel is given one of two ways, never both:
-
-    ``channel``
-        The channel **impulse response** — its taps, as
-        :func:`multipath_channel` or :meth:`Arrivals.channel_taps` give them.
-        It is transformed to each subcarrier's response
-        (:func:`subcarrier_response`).
-    ``channel_response``
-        The channel **frequency response** on the subcarrier grid, one value
-        per subcarrier — what :func:`estimate_channel` returns from pilots.
-        Used as it is.
-
-    Each subcarrier is then divided by its response (zero-forcing), or by
-    the MMSE weight when ``snr_linear`` is also set. Handing a frequency
-    response to ``channel`` transforms it a second time: measured on a
-    4-tap 16-QAM link, symbol error rate 0.66 against 0 as
-    ``channel_response``. Note that with the hard-decision slicer this package decodes with,
-    the per-subcarrier MMSE output is the zero-forcing output times a positive
-    real factor ``|H|^2 / (|H|^2 + N/S)``: every PSK decision is identical and
-    QAM decisions are slightly WORSE (the estimate is biased toward zero, so
-    outer points fall inward). It earns its keep only with soft decisions or
-    bias removal, which this receiver does not do. Returns the flat complex
-    symbol array.
-
-    A channel longer than ``n_subcarriers`` raises. One carrying more than
-    1 % of its energy in the taps beyond the cyclic prefix (ISI-to-signal
-    above about -20 dB) is accepted with a ``NumericsWarning`` — an under-CP
-    study is legitimate but the result carries inter-block interference no
-    equalizer or SNR removes. The criterion is the tail's *energy*, not the
-    tap count, so a full-length representation of a short channel (e.g.
-    ``np.fft.ifft(H_est)``) passes silently.
-
-    A multipath channel can put a spectral null on a subcarrier. Both equalizers
-    are written as ``conj(H)/(|H|^2 + eps)`` so such a subcarrier comes back as
-    zero rather than inf/NaN; for MMSE ``eps`` is the physical noise-to-signal
-    ratio ``mean(|H|^2)/snr_linear``, for zero-forcing it is only a floor at
-    ``1e-12`` of the peak ``|H|^2``, and the subcarrier is unrecoverable either
-    way. Both scale with the channel, so equalizing the same link with the
-    channel expressed in any amplitude unit gives the same symbols; a channel
-    normalized to unit peak (ZF) or unit mean (MMSE) power reproduces the
-    plain ``1e-12`` / ``1/snr_linear`` offsets exactly.
+    The channel is given as taps (``channel``) or as a response
+    (``channel_response``), never both; zero-forcing, or MMSE with ``snr_linear``.
 
     Parameters
     ----------
     received : array_like
-        The received CP-prefixed blocks, starting on a block boundary.
+        The CP-prefixed blocks, starting on a block boundary.
     n_subcarriers : int
-        Subcarriers per OFDM block (the FFT length).
+        Subcarriers per OFDM block, the FFT length, >= 1.
     cp_len : int
-        Cyclic-prefix length in samples.
+        Cyclic-prefix length in samples, in ``0..n_subcarriers``.
     channel : array_like or ChannelTaps, optional
-        The channel impulse response (see above).
+        The channel impulse response, no longer than ``n_subcarriers``.
+        Default is None: no equalization, unless ``channel_response``.
     snr_linear : float, optional
-        SNR at the equalizer input, a linear power ratio; set, it selects the
-        MMSE weight. Without ``channel`` or ``channel_response`` nothing is
-        equalized, and a given one gets a ``FallbackWarning``.
+        SNR at the equalizer input, a linear power ratio, selecting MMSE.
+        Default is None: zero-forcing.
     channel_response : array_like, optional
-        The channel frequency response on the subcarrier grid (see above).
+        The frequency response, one value per subcarrier, as
+        :func:`estimate_channel` gives it. Default is None.
+
+    Returns
+    -------
+    ndarray of complex
+        The symbols of every whole block, flat; unequalized without a channel.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an ``n_subcarriers`` below 1, a ``cp_len``
+        outside ``0..n_subcarriers``, fewer samples than one block,
+        ``channel`` and ``channel_response`` both given, a
+        ``channel_response`` not one value per subcarrier, an empty
+        ``channel`` or one longer than ``n_subcarriers``.
+
+    Warns
+    -----
+    FallbackWarning
+        ``snr_linear`` without a channel: not used.
+    NumericsWarning
+        More than 1 % of the channel energy beyond the cyclic prefix.
+
+    See Also
+    --------
+    ofdm_modulate : The forward mapping.
+    subcarrier_response : What ``channel`` is turned into.
+    equalize_subcarriers : The per-subcarrier division.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> s = comms.psk_qam_modulate(np.random.default_rng(0).integers(0, 2, 256),
+    ...                            'qpsk')
+    >>> h = [1.0, 0.5j]
+    >>> x = comms.ofdm_modulate(s, 64, 16)
+    >>> y = comms.ofdm_demodulate(comms.apply_channel(x, h)[:x.size], 64, 16,
+    ...                           channel=h)
+    >>> bool(np.allclose(y[:s.size], s))
+    True
     """
     nsc = _require_subcarrier_count(n_subcarriers, "ofdm_demodulate")
     cp = _require_cp_len(cp_len, nsc, "ofdm_demodulate")
@@ -229,28 +255,41 @@ def ofdm_demodulate(received, n_subcarriers, cp_len, channel=None, snr_linear=No
 
 
 def subcarrier_response(channel, n_subcarriers):
-    """Channel response ``H`` sampled on the OFDM subcarrier grid.
+    """Channel response ``H`` on the OFDM subcarrier grid, unshifted.
 
-    ``H[k]`` is the gain the subcarrier :func:`ofdm_modulate` and
-    :func:`ofdm_demodulate` address as ``k``: an ``n_subcarriers``-point DFT
-    of the impulse response, **unshifted**, so the index is the subcarrier
-    number and not a position on a two-sided frequency axis. That is what
-    separates this from
-    :func:`uacpy.acoustic_signal.channel_response`, which centres its grid on
-    0 Hz and returns a frequency axis with it — the right answer for a
-    spectrum, the wrong indexing for a subcarrier.
-
-    Public because it is the equalizer's input: ``ofdm_demodulate(...,
-    channel=h)`` computes it internally, and a caller who wants to see which
-    subcarriers the channel has nulled — or to supply an estimate rather than
-    an impulse response — needs the same grid, by the same convention.
+    ``H[k]``, the ``n_subcarriers``-point DFT of the taps, is the gain of the
+    subcarrier :func:`ofdm_modulate` addresses as ``k``.
 
     Parameters
     ----------
     channel : array_like or ChannelTaps
         The channel impulse response, no longer than ``n_subcarriers``.
     n_subcarriers : int
-        Subcarriers per OFDM block (the FFT length).
+        Subcarriers per OFDM block, the FFT length, >= 1.
+
+    Returns
+    -------
+    ndarray of complex
+        ``n_subcarriers`` gains.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an ``n_subcarriers`` below 1, an empty channel or one
+        longer than ``n_subcarriers``.
+
+    See Also
+    --------
+    ofdm_demodulate : Equalizes by it.
+    uacpy.acoustic_signal.channel_response : The response on a centred frequency axis.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> H = comms.subcarrier_response([1.0, 0.5j], 64)
+    >>> H.shape, complex(H[0])
+    ((64,), (1+0.5j))
     """
     nsc = _require_subcarrier_count(n_subcarriers, "subcarrier_response")
     h = np.asarray(_channel_array(channel), dtype=complex).ravel()
@@ -268,15 +307,10 @@ def subcarrier_response(channel, n_subcarriers):
 
 
 def equalize_subcarriers(spectra, H, snr_linear=None):
-    """One-tap-per-subcarrier equalisation of block spectra ``spectra``
-    (``(..., n_subcarriers)``) by the channel response ``H``: the
-    ``conj(H)/(|H|^2 + eps)`` form with ``eps`` from :func:`~uacpy.comms.equalize._regularizer` —
-    zero-forcing with a floor, or the MMSE weight when ``snr_linear`` is
-    given. A channel with no power anywhere returns zeros: every subcarrier
-    is unrecoverable, which is what the epsilon form tends to. ``eps`` scales
-    with ``|H|^2`` so a pilot estimate at any receive amplitude is used: a
-    fixed offset would give 16-QAM over a 4-tap channel a BER of 0.24 at an
-    amplitude of 1e-12 (MMSE at 1e-9), measured.
+    """One-tap-per-subcarrier equalization of block spectra by a channel response ``H``.
+
+    ``conj(H) / (|H|**2 + eps)``: ``eps`` a floor at ``1e-12`` of the peak
+    ``|H|**2`` (zero-forcing), or ``mean(|H|**2)/snr_linear`` (MMSE).
 
     Parameters
     ----------
@@ -285,8 +319,27 @@ def equalize_subcarriers(spectra, H, snr_linear=None):
     H : ndarray
         The channel response per subcarrier.
     snr_linear : float, optional
-        SNR at the equalizer input, a linear power ratio; ``None`` is
+        SNR at the equalizer input, a linear power ratio. Default is None:
         zero-forcing.
+
+    Returns
+    -------
+    ndarray of complex
+        The equalized spectra; zeros for a channel of no power.
+
+    See Also
+    --------
+    estimate_channel : ``H`` from a pilot block.
+    ofdm_demodulate : Calls it with a channel.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> H = comms.subcarrier_response([1.0, 0.5j], 8)
+    >>> d = np.exp(0.25j * np.pi * np.arange(8))
+    >>> bool(np.allclose(comms.equalize_subcarriers(d * H, H), d))
+    True
     """
     h2 = np.abs(H) ** 2
     eps = _regularizer(h2, snr_linear)
@@ -296,17 +349,39 @@ def equalize_subcarriers(spectra, H, snr_linear=None):
 
 
 def ofdm_symbol(subcarrier_values, n_subcarriers, cp_len):
-    """One CP-prefixed OFDM time-domain symbol from a length-``n_subcarriers``
-    spectrum ``subcarrier_values`` (the subcarrier values).
+    """One CP-prefixed OFDM time-domain block from its ``n_subcarriers`` subcarrier values.
 
     Parameters
     ----------
     subcarrier_values : array_like
-        The ``n_subcarriers`` subcarrier values.
+        The ``n_subcarriers`` values.
     n_subcarriers : int
-        Subcarriers per OFDM block (the FFT length).
+        Subcarriers per OFDM block, the FFT length, >= 1.
     cp_len : int
-        Cyclic-prefix length in samples.
+        Cyclic-prefix length in samples, in ``0..n_subcarriers``.
+
+    Returns
+    -------
+    ndarray of complex
+        ``cp_len + n_subcarriers`` samples.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an ``n_subcarriers`` below 1, a ``cp_len``
+        outside ``0..n_subcarriers``, values not ``n_subcarriers``.
+
+    See Also
+    --------
+    ofdm_modulate : Any number of symbols, padded to whole blocks.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> b = comms.ofdm_symbol(np.ones(64), 64, 16)
+    >>> b.size, bool(np.allclose(b[:16], b[-16:]))
+    (80, True)
     """
     nsc = _require_subcarrier_count(n_subcarriers, "ofdm_symbol")
     cp = _require_cp_len(cp_len, nsc, "ofdm_symbol")
@@ -331,23 +406,44 @@ _PREAMBLE_PN_SEED = 0x5C0FFEE
 
 
 def schmidl_cox_preamble(n_subcarriers, cp_len, *, rng=None):
-    """Schmidl & Cox training symbol — two identical time-domain halves.
+    """Schmidl & Cox training block: two identical time-domain halves.
 
-    Even subcarriers carry a PN-QPSK sequence, odd subcarriers are null, so the
-    IFFT produces two identical halves of length ``n_subcarriers/2``. Returns the
-    CP-prefixed complex time-domain preamble.
+    Even subcarriers carry a PN-QPSK sequence and odd ones are null.
 
     Parameters
     ----------
     n_subcarriers : int
-        Subcarriers per OFDM block (the FFT length), even.
+        Subcarriers per OFDM block, the FFT length, even.
     cp_len : int
-        Cyclic-prefix length in samples.
+        Cyclic-prefix length in samples, in ``0..n_subcarriers``.
     rng : numpy.random.Generator, optional
-        The generator the PN-QPSK sequence is drawn from; the receiver needs
-        a generator in the same state. ``None`` (default) draws the fixed
-        sequence of ``np.random.default_rng(0x5C0FFEE)``, so two calls that
-        leave it unset return the same preamble.
+        The generator of the PN sequence; the receiver needs one in the same
+        state. Default is None: the fixed sequence of
+        ``np.random.default_rng(0x5C0FFEE)``.
+
+    Returns
+    -------
+    ndarray of complex
+        The CP-prefixed preamble, ``cp_len + n_subcarriers`` samples.
+
+    Raises
+    ------
+    ConfigurationError
+        ``rng.not_a_generator``; without a code: an ``n_subcarriers`` below 1, a ``cp_len``
+        outside ``0..n_subcarriers``, an odd
+        ``n_subcarriers``.
+
+    See Also
+    --------
+    schmidl_cox_sync : Finds it in a record.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> p = comms.schmidl_cox_preamble(64, 16)
+    >>> p.size, bool(np.allclose(p[16:48], p[48:]))
+    (80, True)
     """
     nsc = _require_subcarrier_count(n_subcarriers, "schmidl_cox_preamble")
     cp_len = _require_cp_len(cp_len, nsc, "schmidl_cox_preamble")
@@ -430,31 +526,41 @@ def _schmidl_cox_terms(r, nsc):
 
 
 def schmidl_cox_metric(received, n_subcarriers):
-    """Schmidl & Cox timing metric ``M(d) = |P(d)|^2 / R(d)^2`` over a record.
+    """Schmidl & Cox timing metric ``M(d) = |P(d)|**2 / R(d)**2`` over a record.
 
-    ``P`` and ``R`` are the length-``n_subcarriers/2`` sliding correlation and
-    energy sums of Schmidl & Cox (1997) eqs. (5), (7) and (8); two exactly
-    identical halves give ``M = 1``, and the preamble shows as a plateau as
-    long as its cyclic prefix. Entry ``d`` scores the window starting at
-    sample ``d``, for ``d = 0 .. len(received) - n_subcarriers - 1`` (empty when the
-    record is shorter than one symbol). A window reads 0 where its second
-    half carries no energy (``R(d) = 0``, the ratio is undefined) or less
-    than a quarter of its first half's: since ``M(d)`` is at most the ratio
-    of the first half's energy to ``R(d)``, those windows — the trailing edge
-    of a loud stretch into a quiet one — could otherwise outscore the
-    preamble (uacpy guidance; the paper has no gate). The gate compares the
-    two halves of each window, so the metric depends on no sample outside the
-    window, whatever else the capture holds, and not on the record's units.
-    A tone, or any content periodic in ``n_subcarriers/2`` samples, scores
-    near 1 like the preamble. This is the curve :func:`schmidl_cox_sync`
-    searches.
+    Entry ``d`` scores the window starting at sample ``d``; two identical
+    halves score 1.
 
     Parameters
     ----------
     received : array_like
         The record to score.
     n_subcarriers : int
-        Subcarriers per OFDM block (the FFT length).
+        Subcarriers per OFDM block, the FFT length, >= 1.
+
+    Returns
+    -------
+    ndarray
+        ``len(received) - n_subcarriers`` values, empty for a shorter record;
+        0 where the second half carries under a quarter of the first's energy.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an ``n_subcarriers`` below 1.
+
+    See Also
+    --------
+    schmidl_cox_sync : Searches it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> p = comms.schmidl_cox_preamble(64, 16)
+    >>> m = comms.schmidl_cox_metric(np.r_[np.zeros(30), p, np.zeros(40)], 64)
+    >>> m.size, round(float(m.max()), 6)
+    (86, 1.0)
     """
     r = np.asarray(received, dtype=complex).ravel()
     nsc = _require_subcarrier_count(n_subcarriers, "schmidl_cox_metric")
@@ -558,54 +664,48 @@ def _plateau_peak(r, nsc, metric):
 
 
 def schmidl_cox_sync(received, n_subcarriers, threshold=_SCHMIDL_COX_THRESHOLD):
-    """Locate the Schmidl & Cox preamble and estimate the fractional CFO.
+    """Locate the Schmidl & Cox preamble and estimate the fractional carrier frequency offset.
 
-    Returns ``(start, cfo)`` — ``start`` is the index where the preamble's
-    cyclic prefix begins, less a margin of ``ceil((1 - sqrt(0.9))·n/2)``
-    samples (about ``n_subcarriers/40``, 7 at 256) that the search leaves
-    on purpose. The timing metric is flat across the cyclic prefix (the
-    plateau of Schmidl & Cox 1997, Fig. 3), so its argmax wanders along it
-    under noise; the search walks left from the argmax to where the metric
-    falls to 90 % of its peak, which sits that margin before the frame
-    boundary and keeps the FFT window inside the cyclic prefix under
-    multipath (measured: clean-frame yield at 20 dB, delay spread 6
-    samples, 100 % against 50 % for a fixed one-prefix step back).
-    :class:`OFDMReceiver` caps the margin at half the cyclic prefix, which
-    this function does not know. ``cfo`` the normalized carrier
-    frequency offset (cycles/sample) from the half-symbol phase. ``start`` is ``None`` when the peak of the timing
-    metric (:func:`schmidl_cox_metric`) is below ``threshold``. The metric
-    depends only on the two identical ``n_subcarriers/2`` halves, so the
-    cyclic-prefix length plays no part in the search.
-
-    The peak is the metric's maximum on the stretch of the record that
-    ranks first when the half-window correlation is taken over the LARGER
-    of the two halves' energies. The metric alone reads above a plateau
-    wherever the level falls across the window, so its maximum over a whole
-    record can sit on a burst fading out (1.9 on a tone ramping down,
-    against 0.98 on the plateau of a frame at 20 dB beside it); over the
-    larger energy the same stretch reads below a plateau, and a stretch
-    whose level rises reads as the metric reads it. On a record holding a
-    frame and noise both pick the same plateau, and the peak is the
-    metric's own maximum.
-
-    Noise lowers the plateau: with per-sample SNR ``g`` each half carries
-    signal power ``g/(1+g)`` of its total, so the plateau sits near
-    ``(g/(1+g))**2``, 0.25 at 0 dB. The default ``threshold=0.5`` (uacpy
-    guidance) therefore loses frames below a few dB; measured over 20 frames at 256
-    subcarriers it found 0/20 at 0 dB, 11/20 at 2 dB and 20/20 at 4 dB. Lower
-    it to sync a coded link that decodes below that, keeping it above the
-    peak a noise-only record of the same length reaches: 0.093 at most over
-    20 white-noise records of 3000 samples at 256 subcarriers (measured).
+    ``start`` is where the preamble's cyclic prefix begins, less a margin of
+    ``ceil((1 - sqrt(0.9)) * n_subcarriers/2)`` samples left on purpose.
 
     Parameters
     ----------
     received : array_like
         The record to search.
     n_subcarriers : int
-        Subcarriers per OFDM block (the FFT length).
+        Subcarriers per OFDM block, the FFT length, >= 1.
     threshold : float, optional
-        Lowest timing-metric peak taken as a preamble, in ``(0, 1]``.
-        Default 0.5.
+        Lowest timing-metric peak taken as a preamble, in ``(0, 1]``; uacpy
+        guidance. Default is 0.5.
+
+    Returns
+    -------
+    start : int or None
+        The start; None when the metric peak is below ``threshold``.
+    cfo : float
+        Carrier frequency offset, cycles/sample, from the half-symbol phase.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an ``n_subcarriers`` below 1, a ``threshold``
+        outside ``(0, 1]``.
+
+    See Also
+    --------
+    schmidl_cox_metric : The curve searched.
+    remove_cfo : Takes ``cfo``.
+    OFDMReceiver : Caps the margin at half the cyclic prefix.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> p = comms.schmidl_cox_preamble(64, 16)
+    >>> x = np.r_[np.zeros(30), p, comms.ofdm_symbol(np.ones(64), 64, 16)]
+    >>> comms.schmidl_cox_sync(x, 64)[0]
+    28
     """
     r = np.asarray(received, dtype=complex).ravel()
     nsc = _require_subcarrier_count(n_subcarriers, "schmidl_cox_sync")
@@ -645,17 +745,33 @@ def schmidl_cox_sync(received, n_subcarriers, threshold=_SCHMIDL_COX_THRESHOLD):
 
 
 def remove_cfo(signal, cfo):
-    """Remove a carrier frequency offset ``cfo`` (cycles/sample) from a
-    baseband signal: ``x * e^{-j2pi cfo n}``, the de-rotation
-    :func:`schmidl_cox_sync`'s estimate is fed back into. To put an offset
-    ``cfo`` on ``x``, call ``remove_cfo(x, -cfo)``.
+    """Remove a carrier frequency offset from a baseband signal: ``x * exp(-2j*pi*cfo*n)``.
+
+    ``remove_cfo(x, -cfo)`` puts an offset on.
 
     Parameters
     ----------
     signal : array_like
         Complex baseband samples.
     cfo : float
-        The offset to remove (cycles/sample).
+        The offset to remove, cycles/sample.
+
+    Returns
+    -------
+    ndarray of complex
+        The de-rotated samples.
+
+    See Also
+    --------
+    schmidl_cox_sync : Estimates ``cfo``.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> x = np.exp(2j * np.pi * 0.01 * np.arange(4))
+    >>> bool(np.allclose(comms.remove_cfo(x, 0.01), 1.0))
+    True
     """
     x = np.asarray(signal, dtype=complex)
     n = np.arange(x.size)
@@ -663,28 +779,48 @@ def remove_cfo(signal, cfo):
 
 
 def estimate_channel(rx_pilot_symbol, pilot_values, n_subcarriers, cp_len):
-    """Per-subcarrier LS channel estimate ``H`` from one known pilot OFDM symbol.
+    """Per-subcarrier least-squares channel estimate ``H`` from one known pilot block.
 
-    ``rx_pilot_symbol`` is the received CP-prefixed pilot block; ``pilot_values``
-    the transmitted subcarrier values. Returns ``H`` of length ``n_subcarriers``.
-
-    A pilot symbol need not load every subcarrier — a Schmidl & Cox training
-    block nulls the odd ones — and an unloaded subcarrier excites nothing, so
-    its channel is undefined and comes back as **zero**, the same value the
-    equalizers give an unrecoverable subcarrier. The threshold is
-    ``1e-12`` of the peak pilot magnitude rather than an absolute level, so it
-    means the same thing whatever amplitude the pilot constellation is in.
+    A subcarrier the pilot does not load (below ``1e-12`` of its peak
+    magnitude) comes back as zero.
 
     Parameters
     ----------
     rx_pilot_symbol : array_like
-        The received CP-prefixed pilot block.
+        The received CP-prefixed pilot block, ``cp_len + n_subcarriers``
+        samples.
     pilot_values : array_like
         The transmitted subcarrier values of the pilot.
     n_subcarriers : int
-        Subcarriers per OFDM block (the FFT length).
+        Subcarriers per OFDM block, the FFT length, >= 1.
     cp_len : int
-        Cyclic-prefix length in samples.
+        Cyclic-prefix length in samples, in ``0..n_subcarriers``.
+
+    Returns
+    -------
+    ndarray of complex
+        ``H``, ``n_subcarriers`` values.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an ``n_subcarriers`` below 1, a ``cp_len``
+        outside ``0..n_subcarriers``, a block of the wrong length.
+
+    See Also
+    --------
+    ofdm_demodulate : Takes ``H`` as ``channel_response``.
+    equalize_subcarriers : Divides by it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> pilot = np.exp(0.5j * np.pi * np.arange(64))
+    >>> rx = comms.apply_channel(comms.ofdm_symbol(pilot, 64, 16), [1.0, 0.5j])
+    >>> H = comms.estimate_channel(rx[:80], pilot, 64, 16)
+    >>> bool(np.allclose(H, comms.subcarrier_response([1.0, 0.5j], 64)))
+    True
     """
     nsc = _require_subcarrier_count(n_subcarriers, "estimate_channel")
     cp = _require_cp_len(cp_len, nsc, "estimate_channel")

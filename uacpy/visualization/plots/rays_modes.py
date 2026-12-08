@@ -103,48 +103,78 @@ def plot_rays(
     alpha: float = 0.55,
     **mpl_kw,
 ):
-    """Plot a Bellhop ray fan or eigenray set.
-
-    ``color_by='bounces'`` colours rays by direct/surface/bottom/both
-    multipath class (red / green / blue / black); ``None`` paints every
-    ray in the same colour, the bottom-class blue unless ``color=`` names
-    another. ``color=`` alone paints the whole fan that colour, which is
-    ``color_by=None``: one colour has no classes to tell apart. The legend
-    reports per-class ray counts when the fan is coloured by class. A fan
-    whose rays do not all carry bounce counts has no class to colour by:
-    ``color_by='bounces'`` draws it grey, keyed 'unclassified'; the class is
-    not read at all with ``color_by=None`` or ``color=``.
+    """Plot a ray fan or an eigenray set, coloured by multipath class.
 
     Parameters
     ----------
     rays : Rays
         The ray fan or eigenray set.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     env : Environment, optional
-        Draws the surface and seafloor under the fan.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(12, 6)`` by default; unused when
-        ``ax`` is given.
+        Draws the surface and seafloor. Default is None.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (12, 6).
     color_by : {'bounces', None}, optional
-        Colour by multipath class (default), or one colour.
-    color : optional
-        The one colour of the fan (see above).
-    show_receivers, show_source, show_legend : bool, optional
-        Mark the receivers, the source, and draw the legend. Default True.
-    receiver_depth_decimation, receiver_range_decimation : int, optional
-        A marker on every n-th receiver depth / range from the first
-        (``1``: every one), the rule the vector plotters'
-        ``arrow_depth_decimation`` / ``arrow_range_decimation`` take.
-        ``None`` (default) thins that axis to what the panel holds, first
-        and last receiver included. Refused where no receiver is marked
-        (``show_receivers=False``, or rays that hold none).
+        Colour by multipath class, or None for one. Default is ``'bounces'``.
+    color : color, optional
+        One colour for the fan; sets ``color_by=None``. Default is None: blue under ``color_by=None``.
+    show_receivers : bool, optional
+        Mark the receivers. Default is True.
+    receiver_depth_decimation : int, optional
+        Mark every n-th receiver depth. Default is None: thinned to fit.
+    receiver_range_decimation : int, optional
+        Mark every n-th receiver range. Default is None: thinned to fit.
+    show_source : bool, optional
+        Mark the source. Default is True.
+    show_legend : bool, optional
+        Draw the legend. Default is True.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    linewidth, alpha : float, optional
-        Line width and opacity of the rays. Default 1.0 and 0.55.
+        Axes title, ``''`` for none. Default is None: automatic.
+    linewidth : float, optional
+        Ray line width (points). Default is 1.0.
+    alpha : float, optional
+        Ray opacity. Default is 0.55.
     **mpl_kw
         Matplotlib keywords for the ray lines.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        ``plot.keyword_unused`` (a decimation with no receiver marked),
+        ``count.not_whole`` (a decimation below 1 or not whole); without a
+        code: not Rays, an unknown ``color_by``, ``source`` or ``receiver``
+        keywords, and input or a keyword matplotlib cannot take, leaving no
+        figure.
+
+    See Also
+    --------
+    uacpy.Rays : The carrier; ``rays.plot()`` is this call.
+    uacpy.plot.plot_arrivals : The arrivals of an eigenray run.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fan = [{'r': np.array([0.0, 500.0, 1000.0]), 'z': np.array([50.0, 100.0, 50.0]),
+    ...         'launch_angle_deg': 5.7, 'n_top_bounces': 0, 'n_bot_bounces': 1},
+    ...        {'r': np.array([0.0, 1000.0]), 'z': np.array([50.0, 50.0]),
+    ...         'launch_angle_deg': 0.0, 'n_top_bounces': 0, 'n_bot_bounces': 0}]
+    >>> rays = uacpy.Rays(rays=fan, receiver_depths=[50.0], receiver_ranges=[1000.0])
+    >>> fig, ax = uacpy.plot.plot_rays(rays)
+    >>> [text.get_text() for text in ax.get_legend().get_texts()]
+    ['direct (1)', 'bottom (1)']
+    >>> plt.close(fig)
     """
     return _plot_rays(rays, ax, who='plot_rays', env=env, figsize=figsize,
                       color_by=color_by, color=color,
@@ -343,74 +373,71 @@ def plot_arrivals(
     dynamic_range_dB: Optional[float] = None,
     **mpl_kw,
 ):
-    """Stem plot of arrivals: received level vs delay, by multipath class.
+    """Stem-plot the arrivals of one receiver: received level against delay, by multipath class.
 
-    Colour palette matches :func:`plot_rays`: direct = red,
-    surface = green, bottom = blue, both = black; arrivals that carry no
-    bounce counts have no class and are drawn grey, keyed 'unclassified'.
-    Each arrival is drawn as a vertical stem plus a head marker.
-
-    Stem height is the level that reaches the receiver, absorption
-    included: Bellhop keeps the volume loss in the imaginary travel time,
-    so the amplitude column alone stands an absorbed path at its lossless
-    height. The delay axis spans the energy
-    (:meth:`Arrivals.energy_support`), which one faint straggler cannot
-    stretch the way it stretches the first-to-last range, and the legend
-    counts the arrivals past the end and names how far they run — off the
-    axis they leave no sign of themselves, where an outlier on a colour
-    scale at least still paints a pixel.
-
-    The axis reads in milliseconds while it ends under
-    :data:`_DELAY_AXIS_SECONDS_FROM` seconds, in seconds from there: the
-    arrivals of a 60 km link come 40 s after the ping, not 40000 ms.
-
-    The per-class counts are every arrival the model returned, drawn or
-    not, so a qualifier entry reads ``N of M`` and is a **subset** of them:
-    with ``bottom (27)`` and ``both (255)``, ``41 of 282 beyond 3.58 s``
-    leaves 241 on screen, not 323.
-
-    ``value='dB'`` draws ``20·log10`` of that same received level instead —
-    dB re unit source, the negative of the transmission loss along the
-    path — and bounds the axis at ``dynamic_range_dB`` dB under the loudest
-    arrival (:data:`_ARRIVALS_DYNAMIC_RANGE_DB` when unset). The bound is
-    what makes the view readable: a level axis has no zero for a stem to
-    stand on, and a path hundreds of dB down would otherwise set the scale
-    and squeeze every arrival carrying energy onto one pixel. Arrivals
-    under the floor are counted in the legend rather than dropped in
-    silence, for the reason the ones past the end of the delay axis are.
-
-    ``dynamic_range_dB`` without ``value='dB'`` raises: the linear axis is
-    not clipped to it, and accepting it would look as though it were.
-
-    One receiver's channel is drawn: ``receiver=(depth, range)`` picks
-    the cell (:meth:`Arrivals.at_receiver`), and a set spanning several
-    cells without it is refused, as the channel methods refuse it.
-
-    The default title names the receiver when the set holds one.
+    Colours as on :func:`~uacpy.plot.plot_rays`; a stem's height includes
+    absorption. The delay axis spans the energy (``Arrivals.energy_support``),
+    in ms when it ends under 2 s; arrivals past its end or under the dB floor are
+    counted in the legend, ``N of M``.
 
     Parameters
     ----------
     arrivals : Arrivals
         The arrivals to draw.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     receiver : (float, float), optional
-        ``(depth, range)`` of the cell to draw, as
-        :meth:`Arrivals.at_receiver` takes it; needed when the set spans
-        several cells.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(10, 4)`` by default; unused when
-        ``ax`` is given.
+        ``(depth, range)`` of the cell, as ``Arrivals.at_receiver`` takes it;
+        needed when the set spans several cells. Default is None.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (10, 4).
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
+        Axes title, ``''`` for none. Default is None: automatic.
     value : {'magnitude', 'dB'}, optional
-        The received amplitude (default), or its level in dB re unit
-        source.
+        The received amplitude, or its level in dB re unit source. Default is
+        ``'magnitude'``.
     dynamic_range_dB : float, optional
         With ``value='dB'``, how far under the loudest arrival the axis
-        reaches.
+        reaches. Default is None: 60 dB.
     **mpl_kw
         Matplotlib keywords for the stems (``Axes.vlines``).
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not Arrivals, an unknown ``value``,
+        ``dynamic_range_dB`` without ``value='dB'``, a set of several cells
+        without ``receiver``, and input or a keyword matplotlib cannot take,
+        leaving no figure.
+
+    See Also
+    --------
+    uacpy.Arrivals : The carrier; ``arrivals.plot()`` is this call.
+    uacpy.plot.plot_rays : The eigenrays behind the arrivals.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> cell = {'delays': [0.100, 0.116], 'amplitudes': [1e-3, 5e-4],
+    ...         'phases': [0.0, np.pi], 'n_top_bounces': [0, 1],
+    ...         'n_bot_bounces': [0, 0]}
+    >>> arrivals = uacpy.Arrivals(by_receiver=[[[cell]]], receiver_depths=[50.0],
+    ...                           receiver_ranges=[150.0], frequencies=1000.0)
+    >>> fig, ax = uacpy.plot.plot_arrivals(arrivals)
+    >>> ax.get_xlabel(), [text.get_text() for text in ax.get_legend().get_texts()]
+    ('Delay (ms)', ['direct (1)', 'surface (1)'])
+    >>> plt.close(fig)
     """
     return _plot_arrivals(arrivals, ax, who='plot_arrivals', receiver=receiver,
                           figsize=figsize, title=title, value=value,
@@ -695,56 +722,74 @@ def plot_mode_shapes(
     color=None,
     **mpl_kw,
 ):
-    """The mode shapes ``ψ_m(z)`` as overlaid 1-D curves against depth:
-    what ``modes.plot()`` draws.
+    """Plot the mode shapes ``ψ_m(z)`` as curves against depth; what ``modes.plot()`` draws.
 
-    ``n_modes`` draws the first N modes; ``mode_numbers`` draws chosen ones
-    (1-based, as the legend numbers them: ``mode_numbers=[1, 3, 4]``, or
-    ``np.flatnonzero(modes.phase_speeds < 1550.0) + 1`` for the modes a
-    criterion picks); passing both is refused. ``show_imaginary`` overlays
-    ``Im(ψ_m)`` as a dashed line in the matching colour — meaningful only
-    for a complex-arithmetic solve (``backend='krakenc'``), where leaky
-    modes carry a non-zero imaginary part.
-
-    ``color=`` draws every curve in one colour and ``label=`` names the set
-    with one legend entry, so two mode sets overlay on one ``ax=``; without
-    them each mode takes its own colour and an ``m=…`` entry. ``**mpl_kw``
-    styles every curve.
-
-    A mode that is not trapped (:attr:`Modes.trapped` False: its phase speed
-    at or above the fluid seabed's speed, a mode of the continuous spectrum
-    that radiates into the seabed, Jensen et al., *Computational Ocean
-    Acoustics*, sect. 2.4.5.1) is drawn dotted, its legend entry reads
-    ``m=8 (not trapped)`` and the default caption counts it; a
-    ``linestyle=`` in ``**mpl_kw`` takes over the dotted line. The seabed —
-    the top of the first medium below the water column in the mode set's
-    :attr:`Modes.media` table, the depths the engine solved in — is drawn
-    as the dashed seafloor line, the depth axis reaching past it; a set
-    whose table records no such depth (a hand-built set) draws none.
+    A mode not trapped (``Modes.trapped`` False) is dotted and marked so in
+    the legend; the seafloor recorded in ``modes.media`` is a dashed line.
+    ``color`` and ``label`` make one legend entry, to overlay two sets.
 
     Parameters
     ----------
     modes : Modes
         The mode set to draw.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     n_modes : int, optional
-        Draw the first ``n_modes``; exclusive with ``mode_numbers``.
+        Draw the first ``n_modes``; not with ``mode_numbers``. Default is None.
     mode_numbers : sequence of int, optional
-        The modes to draw, 1-based.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(8, 6)`` by default; unused when
-        ``ax`` is given.
+        The modes to draw, 1-based (``[1, 3, 4]``); not with ``n_modes``.
+        Default is None: every mode.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (8, 6).
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
+        Axes title, ``''`` for none. Default is None: automatic.
     show_imaginary : bool, optional
-        Overlay ``Im(ψ_m)`` dashed (a complex-arithmetic solve).
+        Overlay ``Im(ψ_m)`` dashed, for complex modes (``backend='krakenc'``).
+        Default is False.
     label : str, optional
-        One legend entry for the whole set.
-    color : optional
-        One colour for every curve.
+        One legend entry for the whole set. Default is None: ``m=...`` per mode.
+    color : color, optional
+        One colour for every curve. Default is None: a colour per mode.
     **mpl_kw
-        Matplotlib keywords for every curve.
+        Matplotlib keywords for every curve; ``linestyle`` overrides the dots.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not Modes, both ``n_modes`` and ``mode_numbers``,
+        mode numbers not distinct integers from 1 to the modes held,
+        ``show_imaginary`` on real modes, and input or a keyword matplotlib
+        cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.plot.plot_modes_heatmap : The same shapes as one image.
+    uacpy.Modes : The carrier; ``modes.plot()`` is this call.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> from uacpy.analytic import pekeris_modes
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
+    ...                                     attenuation=0.0))
+    >>> modes = pekeris_modes(env, 100.0)
+    >>> fig, ax = uacpy.plot.plot_mode_shapes(modes, n_modes=2)
+    >>> ax.get_title()
+    'Mode functions at 100 Hz (n=2)'
+    >>> plt.close(fig)
     """
     return _plot_mode_shapes(modes, ax, who='plot_mode_shapes',
                              n_modes=n_modes, mode_numbers=mode_numbers,
@@ -845,21 +890,55 @@ def plot_mode_wavenumbers(
     title: Optional[str] = None,
     **mpl_kw,
 ):
-    """Scatter ``Re(k_m)`` vs mode index; overlay imaginary part if non-zero.
+    """Plot ``Re(k_m)`` against mode index, ``Im(k_m)`` over it when not zero.
 
     Parameters
     ----------
     modes : Modes
         The modes to draw.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(8, 5)`` by default; unused when
-        ``ax`` is given.
+        Target axes. Default is None: a new figure.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (8, 5).
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
+        Axes title, ``''`` for none. Default is None: automatic.
     **mpl_kw
-        Matplotlib keywords for the Re(k_m) curve.
+        Matplotlib keywords for the ``Re(k_m)`` curve.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not Modes, and input or a keyword matplotlib cannot
+        take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.plot.plot_mode_speeds : What the eigenvalues mean, as speeds.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> from uacpy.analytic import pekeris_modes
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
+    ...                                     attenuation=0.0))
+    >>> modes = pekeris_modes(env, 100.0)
+    >>> fig, ax = uacpy.plot.plot_mode_wavenumbers(modes)
+    >>> ax.get_title()
+    'Modal wavenumbers'
+    >>> plt.close(fig)
     """
     if not isinstance(modes, Modes):
         raise ConfigurationError(
@@ -935,31 +1014,54 @@ def plot_wavenumber_sampling(
     title: Optional[str] = None,
     **mpl_kw,
 ):
-    """Draw the wavenumber axis a Hankel transform is being sampled on: the
-    :class:`~uacpy.acoustics.WavenumberSampling` record
-    :func:`uacpy.acoustics.wavenumber_sampling` returns (``ws.plot()`` is
-    this call), which computes the window, the alias period and whether the
-    farthest range fits it, and states why each matters.
+    """Draw the wavenumber window a Hankel transform is sampled on; ``ws.plot()``.
 
-    The window ``[omega/c_high, omega/c_low]`` is drawn against the
-    wavenumbers that matter — ``omega/c`` in the water and in the seabed,
-    whose interval is the trapped band — and the title gives the alias
-    period and, with ``rmax``, whether the requested ranges fit inside it
-    (in red when they do not).
+    The window ``[omega/c_high, omega/c_low]`` against ``omega/c`` in water and
+    seabed (the trapped band); the title gives the alias period and whether
+    ``rmax`` fits, in red when not.
 
     Parameters
     ----------
     sampling : WavenumberSampling
         What :func:`uacpy.acoustics.wavenumber_sampling` returned.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(9, 3.2)`` by default; unused when
-        ``ax`` is given.
+        Target axes. Default is None: a new figure.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (9, 3.2).
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
+        Axes title, ``''`` for none. Default is None: automatic.
     **mpl_kw
-        Matplotlib keywords for the sampled-window band (Axes.axvspan).
+        Matplotlib keywords for the window band (``Axes.axvspan``).
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not a WavenumberSampling, and input or a keyword
+        matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.acoustics.wavenumber_sampling : The record drawn.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import uacpy
+    >>> ws = uacpy.acoustics.wavenumber_sampling(100.0, c_low=1400.0, c_high=1e9,
+    ...                                          delta_k=1e-4)
+    >>> fig, ax = uacpy.plot.plot_wavenumber_sampling(ws)
+    >>> ax.get_xlabel()
+    'Horizontal wavenumber $k_r$ (rad/m)'
+    >>> plt.close(fig)
     """
     if not isinstance(sampling, WavenumberSampling):
         raise ConfigurationError(
@@ -1046,61 +1148,77 @@ def plot_greens_function(
     show_colorbar: Optional[bool] = None,
     **mpl_kw,
 ):
-    """Image the depth-separated Green's function ``|G(k_r, z)|`` of a ``.grn``.
+    """Image the depth-separated Green's function ``|G(k_r, z)|`` in dB, or cut it at one depth.
 
-    ``G(k_r, z)`` is what a wavenumber-integration solver actually computes
-    before the Hankel transform to range: the response of the stratified
-    column, at one frequency, to a source driven at horizontal wavenumber
-    ``k_r`` (JKPS Sect. 4). It is the most instructive object in the method,
-    because the sharp ridges in ``k_r`` ARE the normal modes — Kraken finds
-    those poles by a root search and sums their residues, while Scooter
-    integrates straight through them. Pass ``modes`` to overlay Kraken's
-    eigenvalues and see the two methods land on the same poles.
-
-    Feed it the :class:`~uacpy.core.results.GreensFunction`
-    :func:`uacpy.io.read_grn_file` returns (``.plot()`` on it draws the
-    same). Scooter records the path in ``result.metadata['grn_file']`` when
-    ``work_dir`` is pinned, so the file survives the run::
-
-        fld = Scooter(work_dir=tmp).run(env, source, receiver)
-        read_grn_file(fld.metadata['grn_file']).plot()
-
-    With ``depth`` the view becomes a cut: ``|G|`` in dB against wavenumber at
-    the stored depth nearest the one asked for, which is where the poles are
-    easiest to read off individually. The cut has no colour axis, so
-    ``cmap=`` and ``show_colorbar=`` are refused with it rather than
-    ignored.
+    The :class:`~uacpy.GreensFunction` :func:`uacpy.io.read_grn_file` returns
+    (``.plot()`` draws the same); ``modes`` overlays Kraken's ``Re(k_m)`` on
+    the poles. A cut has no colour axis, so ``cmap`` and ``show_colorbar`` are
+    refused with ``depth``.
 
     Parameters
     ----------
     greens_function : GreensFunction
-        What :func:`~uacpy.io.read_grn_file` returns.
-    frequency_index, source_index : int, optional
-        Which frequency and source depth of ``data`` (shape
-        ``(nfreq, nsd, nrd, nk)``) to draw. Default the first of each.
-    depth : float, optional
-        Draw the cut at this receiver depth (m) instead of the 2-D image.
-    modes : Modes, optional
-        Overlay ``Re(k_m)`` from a Kraken solve of the same environment; its
-        model joins the figure's credit footnote, with the Green's
-        function's own when it carries one (``model_source``).
-    dynamic_range_dB : float, optional
-        How far below the panel maximum the dB scale reaches; ``None``
-        (default) is 60 dB (uacpy guidance).
+        What :func:`uacpy.io.read_grn_file` returns.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
+    frequency_index : int, optional
+        Which frequency of ``data`` ``(nfreq, nsd, nrd, nk)``. Default is 0.
+    source_index : int, optional
+        Which source depth. Default is 0.
+    depth : float, optional
+        Cut at the stored receiver depth (m) nearest this one. Default is None:
+        the image.
+    modes : Modes, optional
+        ``Re(k_m)`` overlaid, its model joining the credit footnote. Default is
+        None.
+    dynamic_range_dB : float, optional
+        Reach (dB) of the scale below the panel maximum. Default is None: 60 dB.
     cmap : str, optional
-        Colormap of the 2-D panel. ``None`` is ``style.MAGNITUDE_COLORMAP``
-        (viridis).
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(9, 6)`` by default; unused when
-        ``ax`` is given.
+        Colormap. Default is None: ``'viridis'``.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (9, 6).
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
+        Axes title, ``''`` for none. Default is None: automatic.
     show_colorbar : bool, optional
-        Draw the colorbar of the 2-D panel. ``None`` draws it.
+        Draw the colorbar of the image. Default is None: drawn.
     **mpl_kw
-        Matplotlib keywords for the mesh, or the line of a depth cut.
+        Matplotlib keywords for the mesh, or the line of a cut.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not a GreensFunction, a SPARC snapshot, an index
+        past the data, ``modes`` not Modes, ``cmap`` or ``show_colorbar``
+        with ``depth``, and input or a keyword matplotlib cannot take,
+        leaving no figure.
+
+    See Also
+    --------
+    uacpy.GreensFunction : The record drawn.
+    uacpy.plot.plot_wavenumber_sampling : The wavenumber window it is sampled on.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> gf = uacpy.GreensFunction(data=np.ones((1, 1, 2, 3), complex),
+    ...                           phase_speeds=[3000.0, 2000.0, 1500.0],
+    ...                           receiver_depths=[10.0, 20.0],
+    ...                           source_depths=[50.0], frequencies=100.0)
+    >>> fig, ax = uacpy.plot.plot_greens_function(gf)
+    >>> ax.get_ylabel()
+    'Depth (m)'
+    >>> plt.close(fig)
     """
     unused = [name for name, value in (('cmap', cmap),
                                        ('show_colorbar', show_colorbar))
@@ -1216,37 +1334,67 @@ def plot_mode_attenuation(
     title: Optional[str] = None,
     **mpl_kw,
 ):
-    """Modal attenuation ``|Im k_m|`` (1/m) against phase speed, log-log.
+    """Plot the modal attenuation ``|Im k_m|`` (1/m) against phase speed, log-log.
 
-    A trapped mode decays only through the media's absorption; past the
-    seabed sound speed a mode radiates into the bottom and its attenuation
-    jumps (JKPS Sect. 2.4.5.1), so the seabed speed is drawn as a dashed
-    rule: the result's own (``modes.media.halfspace_sound_speed``), or
-    ``seabed_sound_speed`` when given. ``label=``, ``color=`` and
-    ``**mpl_kw`` style the points, so two mode sets (a default and a
-    ``leaky_modes=True`` run) overlay on one ``ax=``. A mode with no
-    attenuation has no place on the log axis.
+    The seabed speed is a dashed rule; a mode with no attenuation has no place
+    on the log axis. ``label`` and ``color`` let two mode sets overlay.
 
     Parameters
     ----------
     modes : Modes
         The mode set to draw.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     seabed_sound_speed : float, optional
-        Seabed sound speed (m/s), drawn as given; ``None`` is the result's
-        own, when it records one.
+        Seabed sound speed (m/s) ruled as the trapped/leaky boundary. Default
+        is None: ``modes.media.halfspace_sound_speed``, none when unrecorded.
     label : str, optional
-        Legend label of the points; a labelled set adds a legend.
-    color : optional
-        Colour of the points.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(7, 5.5)`` by default; unused when
-        ``ax`` is given.
+        Legend label, adding a legend. Default is None.
+    color : color, optional
+        Colour of the points. Default is None: the next of the cycle.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (7, 5.5).
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
+        Axes title, ``''`` for none. Default is None: automatic.
     **mpl_kw
-        Matplotlib keywords for the points (``marker='s'``, …).
+        Matplotlib keywords for the points (``marker='s'``).
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not Modes, and input or a keyword matplotlib cannot
+        take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.plot.plot_mode_speeds : The phase speeds by mode index.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> from uacpy.analytic import pekeris_modes
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
+    ...                                     attenuation=0.0))
+    >>> modes = pekeris_modes(env, 100.0)
+    >>> lossy = uacpy.Modes(k=modes.k + 1e-5j, phi=modes.phi, depths=modes.depths,
+    ...                     frequencies=100.0)
+    >>> fig, ax = uacpy.plot.plot_mode_attenuation(lossy)
+    >>> ax.get_xscale(), ax.get_yscale()
+    ('log', 'log')
+    >>> plt.close(fig)
     """
     if not isinstance(modes, Modes):
         raise ConfigurationError(
@@ -1294,41 +1442,63 @@ def plot_mode_speeds(
     title: Optional[str] = None,
     **mpl_kw,
 ):
-    """Phase speed of every mode against mode index, with group speed if known.
+    """Plot each mode's phase speed against mode index, its group speed over it when known.
 
-    ``plot_mode_wavenumbers`` draws the raw eigenvalue ``Re(k_m)``; this draws
-    what the eigenvalue means. The phase speed ``omega / Re(k_m)`` rises with
-    mode number, and where it crosses the seabed sound speed the mode stops
-    being trapped and starts radiating into the bottom (JKPS Sect. 2.4.5.1).
-    That boundary is drawn, with the trapped count, at the seabed speed the
-    result records (``modes.media.halfspace_sound_speed``, KRAKEN's fluid
-    half-space), or at ``seabed_sound_speed`` when given; a result
-    recording none (an elastic seabed, a hand-built mode set) draws no
-    boundary unless ``seabed_sound_speed`` is given.
-
-    The group speed is overlaid when the result carries one. Only
-    ``backend='krakenc'`` reports it from a single run
-    (:attr:`~uacpy.core.results.Modes.group_speeds`); on the real backend
-    it is ``None`` and only the phase speed is drawn. Gaps are left where the
-    print file strided over a mode rather than interpolated across them.
+    The seabed speed is ruled with the trapped count; group speeds come from
+    ``backend='krakenc'`` (``Modes.group_speeds``), and a mode the print file
+    skipped leaves a gap.
 
     Parameters
     ----------
     modes : Modes
         The mode set to draw.
-    seabed_sound_speed : float, optional
-        Seabed sound speed (m/s), drawn as the trapped/leaky boundary as
-        given; ``None`` is the result's own
-        (``modes.media.halfspace_sound_speed``), when it records one.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(8, 5)`` by default; unused when
-        ``ax`` is given.
+        Target axes. Default is None: a new figure.
+    seabed_sound_speed : float, optional
+        Seabed sound speed (m/s) ruled as the trapped/leaky boundary. Default
+        is None: ``modes.media.halfspace_sound_speed``, none when unrecorded.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (8, 5).
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
+        Axes title, ``''`` for none. Default is None: automatic.
     **mpl_kw
         Matplotlib keywords for both curves.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not Modes, and input or a keyword matplotlib cannot
+        take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.plot.plot_mode_wavenumbers : The raw eigenvalues.
+    uacpy.plot.plot_dispersion : The speeds against frequency.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> from uacpy.analytic import pekeris_modes
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
+    ...                                     attenuation=0.0))
+    >>> modes = pekeris_modes(env, 100.0)
+    >>> fig, ax = uacpy.plot.plot_mode_speeds(modes)
+    >>> ax.get_title()
+    'Modal speeds at 100 Hz'
+    >>> plt.close(fig)
     """
     if not isinstance(modes, Modes):
         raise ConfigurationError(
@@ -1404,35 +1574,68 @@ def plot_dispersion(
     title: Optional[str] = None,
     **mpl_kw,
 ):
-    """Phase and group speed against frequency — the dispersion diagram of
-    the :class:`~uacpy.core.results.ModeDispersion`
-    :meth:`Modes.dispersion <uacpy.core.results.Modes.dispersion>` returns
-    (``dispersion.plot()`` draws the same picture).
+    """Plot phase and group speed against frequency: the dispersion diagram of a ModeDispersion.
 
-    Mode ``m``'s phase speed is drawn solid and its group speed dashed, in
-    one colour, each through the frequencies where the record holds it. The
-    frequency of the group-speed minimum arrives last in a transient, the
-    Airy phase (JKPS Sect. 2.4.5.2).
+    What ``Modes.dispersion`` returns (``dispersion.plot()``): a mode's phase
+    speed solid, its group speed dashed, one colour, where the record holds
+    them.
 
     Parameters
     ----------
     dispersion : ModeDispersion
         The speeds to draw.
-    n_modes : int, optional
-        Draw the first ``n_modes``; exclusive with ``mode_numbers``. With
-        neither given, the first 3 (uacpy guidance); the default caption
-        then says how many of the record's modes are drawn.
-    mode_numbers : sequence of int, optional
-        The modes to draw, 1-based.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(8, 5)`` by default; unused when
-        ``ax`` is given.
+        Target axes. Default is None: a new figure.
+    n_modes : int, optional
+        Draw the first ``n_modes``; not with ``mode_numbers``. Default is None:
+        the first 3, the caption counting them.
+    mode_numbers : sequence of int, optional
+        The modes to draw, 1-based; not with ``n_modes``. Default is None.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (8, 5).
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
+        Axes title, ``''`` for none. Default is None: automatic.
     **mpl_kw
-        Matplotlib keywords for every curve.
+        Matplotlib keywords for every line.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not a ModeDispersion, both ``n_modes`` and
+        ``mode_numbers``, mode numbers not distinct integers from 1 to the
+        modes held, and input or a keyword matplotlib cannot take, leaving
+        no figure.
+
+    See Also
+    --------
+    uacpy.Modes.dispersion : The record drawn.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> from uacpy.analytic import pekeris_modes
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
+    ...                                     attenuation=0.0))
+    >>> modes = pekeris_modes(env, 100.0)
+    >>> dispersion = uacpy.Modes.dispersion(
+    ...     [pekeris_modes(env, f) for f in (100.0, 120.0)])
+    >>> fig, ax = uacpy.plot.plot_dispersion(dispersion)
+    >>> ax.get_title()
+    'Modal dispersion (3 of 8 modes)'
+    >>> plt.close(fig)
     """
     if type(dispersion).__name__ != 'ModeDispersion':
         raise ConfigurationError(
@@ -1490,44 +1693,76 @@ def plot_modes_heatmap(
     show_colorbar: bool = True,
     **mpl_kw,
 ):
-    """Heatmap of ``ψ_m(z)`` over (depth, mode index).
+    """Draw ``ψ_m(z)`` as one image over depth and mode index.
 
-    ``n_modes`` draws the first N modes; ``mode_numbers`` draws chosen ones
-    (1-based, as :func:`plot_mode_shapes` takes them: ``range(4, 8)`` for
-    modes 4 to 7); passing both is a
-    :class:`~uacpy.core.exceptions.ConfigurationError`. Chosen modes that do
-    not run consecutively are drawn side by side, each column labelled with
-    its mode number.
-    ``normalize=True`` (default) rescales each column to peak ``±1`` so
-    high-order modes don't disappear next to the dominant low-order ones.
+    Modes chosen out of order sit side by side, each column labelled with its
+    number; ``normalize`` scales each to peak ±1 so high orders stay visible.
 
     Parameters
     ----------
     modes : Modes
         The modes to draw.
-    n_modes : int, optional
-        Draw the first ``n_modes``; exclusive with ``mode_numbers``.
-    mode_numbers : sequence of int, optional
-        The modes to draw, 1-based; exclusive with ``n_modes``.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(8, 6)`` by default; unused when
-        ``ax`` is given.
+        Target axes. Default is None: a new figure.
+    n_modes : int, optional
+        Draw the first ``n_modes``; not with ``mode_numbers``. Default is None.
+    mode_numbers : sequence of int, optional
+        The modes to draw, 1-based (``[1, 3, 4]``); not with ``n_modes``.
+        Default is None: every mode.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (8, 6).
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
+        Axes title, ``''`` for none. Default is None: automatic.
     normalize : bool, optional
-        Scale each mode to peak ±1. Default True.
+        Scale each mode to peak ±1. Default is True.
     cmap : str, optional
-        Colormap. ``None`` (default) is the house style's mode-shape map,
-        ``'RdBu_r'``.
-    vmin, vmax : float, optional
-        Colour limits; ``None`` is ``∓1`` when ``normalize`` and the largest
-        ``|ψ|`` drawn, symmetric, otherwise.
+        Colormap. Default is None: ``'RdBu_r'``.
+    vmin : float, optional
+        Lower colour limit. Default is None: -1 with ``normalize``, else minus
+        the largest ``|ψ|``.
+    vmax : float, optional
+        Upper colour limit. Default is None: 1 with ``normalize``, else the
+        largest ``|ψ|``.
     show_colorbar : bool, optional
-        Draw the colorbar. Default True.
+        Draw the colorbar. Default is True.
     **mpl_kw
-        Matplotlib keywords for the mesh.
+        Matplotlib keywords for ``pcolormesh``.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not Modes, both ``n_modes`` and ``mode_numbers``,
+        mode numbers not distinct integers from 1 to the modes held, and
+        input or a keyword matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.plot.plot_mode_shapes : The shapes as curves.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> from uacpy.analytic import pekeris_modes
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
+    ...                                     attenuation=0.0))
+    >>> modes = pekeris_modes(env, 100.0)
+    >>> fig, ax = uacpy.plot.plot_modes_heatmap(modes)
+    >>> ax.get_xlabel(), ax.get_ylabel()
+    ('Mode index', 'Depth (m)')
+    >>> plt.close(fig)
     """
     if not isinstance(modes, Modes):
         raise ConfigurationError(
@@ -1659,77 +1894,78 @@ def plot_reflection_coefficient(
     show_colorbar: Optional[bool] = None,
     **mpl_kw,
 ):
-    """A reflection coefficient: a line ``|R|(θ)`` for a narrowband table,
-    a heatmap ``|R|(θ, f)`` for a broadband one. ``rc.plot()`` draws the
-    same picture.
-
-    ``value='loss'`` draws ``-20 log10 |R|`` in decibels instead of the
-    linear magnitude — the form a reflection is read in against grazing
-    angle, where the critical angle is the knee and the plateau is the loss
-    per bounce. ``value='magnitude'`` (the default) keeps ``|R|``, and
-    ``value='phase'`` draws the phase ``φ(θ)`` (radians) as the line of a
-    narrowband table, so several tables' phases overlay on one ``ax=``.
-
-    On the narrowband line: ``show_phase=True`` overlays the phase ``φ(θ)``
-    (radians) on a twin y-axis; ``mark_critical=True`` rules the table's
-    :attr:`~uacpy.core.results.ReflectionCoefficient.critical_angle_deg` in the
-    line's colour (a seabed slower than the water has none and gets no rule;
-    a table that does not know its critical angle is refused); ``label=``,
-    ``color=`` and ``**mpl_kw`` style the line, so several tables overlay on
-    one ``ax=`` — every line takes the colour cycle unless ``color=`` is
-    given, so an overlay takes the next colour, labelled or not; labelled
-    lines add a legend, and a single unlabelled line colours the y axis::
-
-        fig, ax = bottom_loss_curve('clay').plot(value='loss', label='clay')
-        bottom_loss_curve('sand').plot(value='loss', label='sand', ax=ax)
-
-    For the broadband map, ``angle_on_x=True`` puts grazing angle on the
-    abscissa so the map can sit beside a narrowband ``|R|(θ)`` panel on a
-    shared axis, and ``frequency_unit='Hz'`` labels the other axis in hertz --
-    a band of tens to thousands of hertz reads as 0.02-2 on a kHz axis.
-    ``show_colorbar=False`` leaves the bar to the caller. ``cmap`` (default
-    ``style.MAGNITUDE_COLORMAP``, viridis), ``vmin`` and ``vmax`` style the map.
-
-    Each of these knobs belongs to one branch, and a knob the drawn branch
-    cannot use is refused rather than ignored: a line knob on a broadband
-    result, or any map knob on a narrowband one.
+    """Plot a reflection coefficient: a line ``|R|(θ)`` if narrowband, a map ``|R|(θ, f)`` if broadband.
 
     Parameters
     ----------
     rc : ReflectionCoefficient
         The table to draw.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(8, 5)`` by default; unused when
-        ``ax`` is given.
+        Target axes. Default is None: a new figure.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (8, 5).
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
+        Axes title, ``''`` for none. Default is None: automatic.
     value : {'magnitude', 'loss', 'phase'}, optional
-        ``|R|`` (default), ``-20 log10 |R|`` in dB, or the phase (rad) —
-        the last on the line only.
+        ``|R|``, ``-20 log10 |R|`` (dB), or the phase (rad). Default is
+        ``'magnitude'``.
     show_phase : bool, optional
-        Line only: overlay the phase (rad) on a twin axis.
+        Line: overlay the phase (rad) on a twin axis. Default is None: off.
     mark_critical : bool, optional
-        Line only: rule the table's critical angle.
+        Line: rule the critical angle. Default is None: off.
     label : str, optional
-        Line only: legend label of the line, which adds a legend; unset, the
-        line is named by the model that computed the table (``rc.model``,
-        ``'Bounce'``), else by the quantity, and no legend is drawn.
-    color : optional
-        Line only: colour of the line.
+        Line: legend label, adding a legend. Default is None: ``rc.model``,
+        else the quantity, no legend.
+    color : color, optional
+        Line: its colour. Default is None: the next of the cycle.
     angle_on_x : bool, optional
-        Map only: grazing angle on the abscissa.
+        Map: grazing angle on the abscissa. Default is None: on the ordinate.
     frequency_unit : {'kHz', 'Hz'}, optional
-        Map only: unit of the frequency axis (kHz by default).
+        Map: unit of the frequency axis. Default is None: ``'kHz'``.
     cmap : str, optional
-        Map only: colormap.
-    vmin, vmax : float, optional
-        Map only: colour limits.
+        Colormap. Default is None: ``'viridis'``.
+    vmin : float, optional
+        Lower colour limit. Default is None: autoscaled.
+    vmax : float, optional
+        Upper colour limit. Default is None: autoscaled.
     show_colorbar : bool, optional
-        Map only: draw the colorbar (default True).
+        Map: draw the colorbar. Default is None: drawn.
     **mpl_kw
-        Line only: matplotlib keywords for the line.
+        Line: matplotlib keywords for the line.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not a ReflectionCoefficient, an unknown ``value``,
+        ``value='phase'`` with ``show_phase`` or on a map, ``mark_critical``
+        without a critical angle, a keyword of the other branch, an unknown
+        ``frequency_unit``, and input or a keyword matplotlib cannot take,
+        leaving no figure.
+
+    See Also
+    --------
+    uacpy.ReflectionCoefficient : The table drawn.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import uacpy
+    >>> table = uacpy.ReflectionCoefficient(angles_deg=[10.0, 20.0, 30.0],
+    ...                                     magnitude=[0.5, 0.1, 0.01],
+    ...                                     phase=[0.0, 0.0, 0.0])
+    >>> fig, ax = uacpy.plot.plot_reflection_coefficient(table, value='loss')
+    >>> len(ax.lines), ax.get_ylabel()
+    (1, 'Reflection loss (dB)')
+    >>> plt.close(fig)
     """
     return _plot_reflection_coefficient(rc, ax,
                                         who='plot_reflection_coefficient',
@@ -1963,37 +2199,65 @@ def plot_covariance(
     show_colorbar: bool = True,
     **mpl_kw,
 ):
-    """Heatmap of one covariance slice ``|C[frequency_index, :, :]|``.
+    """Draw one covariance slice ``|C[frequency_index, :, :]|`` as a heatmap.
 
-    A line array whose ``receiver_positions`` run along one coordinate (a
-    vertical array in depth, a horizontal one in x or y) is drawn against
-    that coordinate, depth increasing downward; any other array is drawn
-    against the receiver index. ``cmap`` (default
-    ``style.MAGNITUDE_COLORMAP``, viridis), ``vmin`` / ``vmax`` fix the colour
-    map and limits (``None`` autoscales each) and ``show_colorbar=False`` leaves the bar to
-    :func:`~uacpy.plot.shared_colorbar`, as on :func:`~uacpy.plot.plot_field`.
+    A line array along one coordinate is drawn against it, depth downward;
+    any other against the receiver index.
 
     Parameters
     ----------
     covariance : Covariance
         The covariance to draw.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     frequency_index : int, optional
-        Which frequency of the covariance (default the first).
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(6, 5)`` by default; unused when
-        ``ax`` is given.
+        Which frequency slice. Default is 0.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (6, 5).
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
+        Axes title, ``''`` for none. Default is None: automatic.
     cmap : str, optional
-        Colormap (see above).
-    vmin, vmax : float, optional
-        Colour limits (see above).
+        Colormap. Default is None: ``'viridis'``.
+    vmin : float, optional
+        Lower colour limit. Default is None: autoscaled.
+    vmax : float, optional
+        Upper colour limit. Default is None: autoscaled.
     show_colorbar : bool, optional
-        Draw the colorbar. Default True.
+        Draw the colorbar. Default is True.
     **mpl_kw
         Matplotlib keywords for the image.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not a Covariance, and input or a keyword matplotlib
+        cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.Covariance : The record drawn.
+    uacpy.plot.plot_replicas : The replicas it is matched against.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> cov = uacpy.Covariance(covariance=np.ones((1, 4, 4), complex),
+    ...                        frequencies=100.0)
+    >>> fig, ax = uacpy.plot.plot_covariance(cov)
+    >>> ax.get_xlabel(), len(fig.axes)
+    ('Receiver j', 2)
+    >>> plt.close(fig)
     """
     return _plot_covariance(covariance, ax, who='plot_covariance',
                             frequency_index=frequency_index, figsize=figsize,
@@ -2072,43 +2336,74 @@ def plot_replicas(
     show_colorbar: bool = True,
     **mpl_kw,
 ):
-    """Magnitude of one element's replica response over the candidate
-    (depth, range) grid, at one frequency and one ``y`` node.
+    """Draw one element's replica magnitude over the candidate ``(depth, range)`` grid.
 
-    The candidate horizontal axis (``range``, or OASN's ``x``, named as such)
-    is drawn in km and depth in m, the axes
-    :func:`~uacpy.plot.plot_matched_field` draws the ambiguity
-    surface on, so a replica panel and the surface built from it line up.
-    ``y_index`` picks the plane of an OASN ``(depth, x, y)`` candidate grid
-    (the first by default) and the default title names it, with the
-    frequency and the element; a ``(depth, range)`` bank has no ``y``.
-    ``cmap`` (default ``style.REPLICA_COLORMAP``, magma), ``vmin`` / ``vmax``
-    fix the colour map and limits (``None`` autoscales each) and
-    ``show_colorbar=False`` leaves the bar to
-    :func:`~uacpy.plot.shared_colorbar`, as on :func:`~uacpy.plot.plot_field`.
+    Range (or OASN's ``x``) in km, depth in m: the axes
+    :func:`~uacpy.plot.plot_matched_field` draws the ambiguity surface on, so
+    the panels line up. The default title names the frequency, element and
+    ``y`` plane.
 
     Parameters
     ----------
     replicas : Replicas
         The replica bank to draw.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
-    frequency_index, sensor_index, y_index : int, optional
-        Which frequency, element and ``y`` plane (each the first by
-        default).
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(8, 5)`` by default; unused when
-        ``ax`` is given.
+        Target axes. Default is None: a new figure.
+    frequency_index : int, optional
+        Which frequency. Default is 0.
+    sensor_index : int, optional
+        Which array element. Default is 0.
+    y_index : int, optional
+        Which ``y`` plane of an OASN ``(depth, x, y)`` grid. Default is 0.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (8, 5).
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
+        Axes title, ``''`` for none. Default is None: automatic.
     cmap : str, optional
-        Colormap (see above).
-    vmin, vmax : float, optional
-        Colour limits (see above).
+        Colormap. Default is None: ``'magma'``.
+    vmin : float, optional
+        Lower colour limit. Default is None: autoscaled.
+    vmax : float, optional
+        Upper colour limit. Default is None: autoscaled.
     show_colorbar : bool, optional
-        Draw the colorbar. Default True.
+        Draw the colorbar. Default is True.
     **mpl_kw
         Matplotlib keywords for the mesh.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not Replicas, candidates not a ``(depth, range)`` or
+        ``(depth, x)`` grid, a ``y_index`` past the grid, and input or a
+        keyword matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.Replicas : The bank drawn.
+    uacpy.plot.plot_matched_field : The ambiguity surface built from it.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> replicas = uacpy.Replicas(replicas=np.ones((1, 3, 2, 4), complex),
+    ...                           candidates={'depth': [10.0, 20.0, 30.0],
+    ...                                       'range': [1000.0, 2000.0]},
+    ...                           frequencies=100.0)
+    >>> fig, ax = uacpy.plot.plot_replicas(replicas)
+    >>> ax.get_xlabel(), ax.get_ylabel()
+    ('Candidate range (km)', 'Candidate depth (m)')
+    >>> plt.close(fig)
     """
     return _plot_replicas(replicas, ax, who='plot_replicas',
                           frequency_index=frequency_index,
@@ -2331,42 +2626,68 @@ def plot_mode_excitation(
     title: Optional[str] = None,
     **mpl_kw,
 ):
-    """What a source array drives, both ways, on one angle axis: the
-    :class:`~uacpy.core.results.ExcitationPattern`
-    :meth:`Modes.excitation_pattern
-    <uacpy.core.results.Modes.excitation_pattern>` returns
-    (``pattern.plot()`` draws the same picture).
+    """Plot what a source array drives: a stem per mode at its grazing angle, the array's pattern over it.
 
-    A stem per mode at that mode's grazing angle, whose height is the modal
-    excitation — what the array actually does in the waveguide, the *mode
-    filter* of Medwin & Clay §11.3.1. Over it, optionally, the free-field
-    pattern of the same array folded over ±θ: its array beam pattern
-    ``P = f·A`` when the elements are directional, the bare array factor
-    ``A`` when they are not (Butler & Sherman §7.1.1). Both are drawn in dB
-    re their own maximum, so the figure compares *shapes*: the two agree
-    while the pattern is symmetric in ±θ and part company once steering
-    breaks that symmetry, because a trapped mode is a standing wave with
-    equal up- and down-going halves. A mode with no grazing angle (NaN) or
-    no excitation has no stem.
+    The ExcitationPattern ``Modes.excitation_pattern`` returns
+    (``pattern.plot()``): the stems are the mode filter, the curve the
+    free-field pattern folded over ±θ, both in dB re their own maximum. A mode
+    with no grazing angle or no excitation has no stem.
 
     Parameters
     ----------
     pattern : ExcitationPattern
         What to draw.
-    show_array_factor : bool
-        Draw the free-field curve. ``False`` leaves the mode filter alone.
-    dynamic_range_dB : float, optional
-        How far below 0 dB the axis reaches, both curves being dB re their
-        own max; ``None`` (default) is 40 dB (uacpy guidance).
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(8.0, 4.5)`` by default; unused when
-        ``ax`` is given.
+        Target axes. Default is None: a new figure.
+    show_array_factor : bool, optional
+        Draw the free-field curve. Default is True.
+    dynamic_range_dB : float, optional
+        How far below 0 dB the axis reaches. Default is None: 40 dB.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (8.0, 4.5).
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
+        Axes title, ``''`` for none. Default is None: automatic.
     **mpl_kw
         Matplotlib keywords for the excitation stems.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not an ExcitationPattern, no mode with both a
+        grazing angle and an excitation, and input or a keyword matplotlib
+        cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.Modes.excitation_pattern : The record drawn.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> from uacpy.analytic import pekeris_modes
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
+    ...                                     attenuation=0.0))
+    >>> modes = pekeris_modes(env, 100.0)
+    >>> deep = pekeris_modes(env, 100.0, depths=np.linspace(0.0, 100.0, 201))
+    >>> array = uacpy.Source(depths=[40.0, 60.0], frequencies=100.0)
+    >>> pattern = deep.excitation_pattern(array, sound_speed=1500.0)
+    >>> fig, ax = uacpy.plot.plot_mode_excitation(pattern)
+    >>> ax.get_xlabel()
+    'Mode grazing angle (°)'
+    >>> plt.close(fig)
     """
     if type(pattern).__name__ != 'ExcitationPattern':
         raise ConfigurationError(
@@ -2422,63 +2743,74 @@ def plot_beam_power(angles_deg, power=None, ax=None, *, at=None,
                     dynamic_range_dB: Optional[float] = None,
                     title: Optional[str] = None,
                     figsize: Tuple[float, float] = (8, 5), **mpl_kw):
-    """Beam power against look angle: a :class:`BeamformedField`, or an
-    angular spectrum as arrays (what ``bartlett`` / ``mvdr`` /
-    ``music_spectrum`` give for each look angle).
+    """Plot beam power against look angle, from a BeamformedField or from arrays.
 
-    The RECEIVE dual of :func:`plot_beam_pattern`, and deliberately not that
-    function: a source beam pattern is a launch fan, so it labels its axis
-    'Launch angle' and warns when a table does not span the +/-90 deg
-    Bellhop can steer into. A scanned beam is neither — it is what the array
-    heard, over whatever sector was scanned. ``beams.plot()`` is
-    ``plot_beam_power(beams)``; ``label=`` and ``ax=`` overlay several
-    processors on one axes.
+    The receive dual of :func:`~uacpy.plot.plot_beam_pattern`, over the
+    sector scanned; ``beams.plot()`` is this call, and ``label`` with ``ax``
+    overlays several processors (``bartlett``, ``mvdr``, ``music_spectrum``).
 
     Parameters
     ----------
     angles_deg : BeamformedField or array_like
-        What :func:`uacpy.acoustic_signal.beamform_field` returned, or the
-        look angles (deg) of ``power``.
+        What :func:`uacpy.acoustic_signal.beamform_field` returned, or the look
+        angles (deg) of ``power``.
     power : array_like, optional
-        The beam power at each look angle, with array input. A MVDR or
-        MUSIC output carries no absolute reference, which is what
-        ``reference='peak'`` is for.
-    at : int, tuple or dict, optional
-        Which point of the grid to draw, when the beamformer ran over one.
-        A ``(n_elements, n_ranges)`` field gives ``power`` of shape
-        ``(n_angles, n_ranges)``, and a single curve needs one range; a
-        broadband run needs its frequency bin the same way. An index (int,
-        or a tuple over the axes after the angle one), or a dict of
-        coordinates, ``{'range': 4000.0}``, read at the nearest sample of
-        the ``grid_coords`` the result carries (``'frequency'`` for the
-        frequency axis of a band). The title names the point drawn. Not
-        needed when the beamformer ran on a single point, a grid whose
-        axes all have length 1 included; refused with array input.
-    reference : {'peak', None}, default 'peak'
-        ``'peak'`` draws the curve relative to its peak, which is how a beam
-        is read (the re-peak spelling of :func:`plot_spectrogram`,
-        :func:`plot_cwt` and :func:`plot_ambiguity`); ``None`` keeps the
-        absolute power.
-    value : {'dB', 'power'}, default 'dB'
-        Draw ``10*log10`` of the power, or the power itself (linear).
-    label : str, optional
-        Legend label of the line; a labelled line adds a legend.
-    dynamic_range_dB : float, optional
-        With ``value='dB'``, the depth below the peak at which the curve is
-        floored, a null drawn on the floor; ``None`` is 120 dB.
+        The beam power per look angle, with array input. Default is None.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
+    at : int, tuple or dict, optional
+        The grid point of a BeamformedField run over a grid: an index, or
+        nearest coordinates ``{'range': 4000.0}``; refused with arrays.
+        Default is None.
+    reference : {'peak', None}, optional
+        Draw relative to the peak, or None for absolute power. Default is
+        ``'peak'``.
+    value : {'dB', 'power'}, optional
+        ``10*log10`` of the power, or the linear power. Default is ``'dB'``.
+    label : str, optional
+        Legend label, adding a legend. Default is None.
+    dynamic_range_dB : float, optional
+        With ``value='dB'``, the floor below the peak where a null is drawn.
+        Default is None: 120 dB.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(8, 5)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (8, 5).
     **mpl_kw
         Matplotlib keywords for the line.
 
     Returns
     -------
-    (fig, ax)
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown ``reference`` or ``value``,
+        ``dynamic_range_dB`` without dB, arrays without ``power``, a grid
+        result without ``at``, ``at`` with arrays or naming no grid axis,
+        and input or a keyword matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.acoustic_signal.beamform_field : The beams drawn.
+    uacpy.plot.plot_beam_pattern : A source's launch pattern.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> angles = np.linspace(-60.0, 60.0, 121)
+    >>> fig, ax = uacpy.plot.plot_beam_power(angles, np.cos(np.radians(angles)) ** 8)
+    >>> ax.get_ylabel()
+    'Beam power (dB re peak)'
+    >>> plt.close(fig)
     """
     where = ''
     if reference not in (None, 'peak'):
@@ -2633,64 +2965,75 @@ def plot_beam_pattern(
     rmin: Optional[float] = None,
     **mpl_kw,
 ):
-    """Plot a source beam pattern — the ``.sbp`` directivity table.
+    """Plot a source beam pattern, the ``.sbp`` directivity table, in dB against launch angle.
+
+    The angle is Bellhop's launch declination, positive downward, 0° along
+    increasing range; levels are drawn as the table gives them, not
+    normalised. Both renderings draw the table as the engine interpolates it.
 
     Parameters
     ----------
-    pattern : ndarray, BeamPatternTable, path-like or None
-        What :attr:`uacpy.Source.beam_pattern` takes: an ``(N, 2)``
-        ``[angle_deg, level_dB]`` table, the
-        :class:`~uacpy.io.BeamPatternTable` that
-        :func:`~uacpy.io.read_source_beam_pattern` returns, a ``.sbp`` file,
-        or ``None`` for an omnidirectional source (drawn as the flat 0 dB
-        circle Bellhop itself substitutes).
-    polar : bool, default True
-        Draw on polar axes oriented like the field: 0° along increasing
-        range, positive angles downward. ``False`` draws level against angle
-        on rectilinear axes, where a dB scale is linear and so the deep end
-        of the pattern is easier to read off. Both renderings draw the same
-        curve — the table interpolated the way the engine reads it.
-    mirror : bool, default False
-        Reflect a one-sided table through 0° before drawing. Off by default
-        because no engine mirrors: ``ReadPat``
-        (``misc/beampattern.f90:43-46``) reads the table verbatim, and
-        ``bellhop.f90:269-274`` interpolates it with the index clamped but the
-        weight unclamped, so the angles a half table omits are extrapolated
-        rather than reflected.
-    fill : bool, default True
-        Shade the area between the curve and the radial floor, so a lobe reads
-        as a lobe rather than as the spokes a top-hat pattern degenerates to.
-        Polar only.
-    rmin : float, optional
-        Inner radius of the polar axes in dB. Defaults to just below the
-        table's own minimum, so the whole pattern is visible.
+    pattern : ndarray, BeamPatternTable, path-like or None, optional
+        An ``(N, 2)`` ``[angle_deg, level_dB]`` table, what
+        :func:`uacpy.io.read_source_beam_pattern` returns, or a ``.sbp`` file.
+        Default is None: omnidirectional, the flat 0 dB circle.
     ax : matplotlib.axes.Axes, optional
-        Existing axes, a polar one when ``polar`` is True; a new figure is
-        made when omitted.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(6.5, 6.5)`` by default; unused when
-        ``ax`` is given.
+        Target axes. Default is None: a new figure.
+    polar : bool, optional
+        Polar axes oriented like the field, else level against angle.
+        Default is True.
+    mirror : bool, optional
+        Reflect a one-sided table through 0°; no engine does. Default is
+        False.
+    fill : bool, optional
+        Shade between the curve and the radial floor, polar only. Default is
+        True.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (6.5, 6.5).
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
+        Axes title, ``''`` for none. Default is None: automatic.
+    rmin : float, optional
+        Inner radius (dB) of the polar axes. Default is None: just below the
+        table's minimum.
     **mpl_kw
         Matplotlib keywords for the pattern's line.
 
-    Notes
-    -----
-    The angle axis is Bellhop's launch declination ``alpha``, in degrees —
-    the same convention and the same units the fan is spelled in, which is
-    why a Bellhop run can refuse, angle for angle, a pattern that does not
-    span its ``launch_angles_deg`` fan. ``ray2D(1)%t = [COS(alpha), SIN(alpha)]/c``
-    (``Bellhop/bellhop.f90:453``) over a depth axis that is positive downward
-    sends ``alpha > 0`` deeper, so the polar axes run clockwise from due east
-    and a lobe drawn below the horizontal is a lobe that ensonifies the
-    depths below the source in the field plot.
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
 
-    Levels are drawn as the table gives them, in dB, and labelled so: nothing
-    here normalises the table to its peak, and neither does the engine —
-    Bellhop applies each level as an *amplitude* factor ``10**(dB/20)``
-    (``misc/beampattern.f90:59``), despite its print header calling the
-    column "Power" — so a table peaking at +6 dB launches 6 dB of gain.
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a table not ``(N, 2)``, under 2 rows, or spanning no
+        angle, ``polar`` with a rectilinear ``ax``, and input or a keyword
+        matplotlib cannot take, leaving no figure.
+
+    Warns
+    -----
+    FallbackWarning
+        A table not covering [-90, 90]°: Bellhop extrapolates past its ends.
+    ValidityWarning
+        The table's strongest level outside the launch fan, off the plot.
+
+    See Also
+    --------
+    uacpy.plot.plot_beam_power : A receive beam against look angle.
+    uacpy.Source : ``beam_pattern`` takes the same table.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_beam_pattern(polar=False)
+    >>> ax.get_xlabel(), ax.get_ylabel()
+    ('Launch angle (°)', 'Level (dB)')
+    >>> plt.close(fig)
     """
     table = _resolve_beam_pattern(pattern)
     angles, levels = table[:, 0], table[:, 1]

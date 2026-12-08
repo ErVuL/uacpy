@@ -125,34 +125,55 @@ def _to_fraction(arr):
 
 def download_seaice_db(cache_dir=None, *, years=None, base_url: str = _BASE_URL,
                        timeout=120.0, verbose=False):
-    """Build the monthly sea-ice climatology and cache it.
+    """Build the monthly sea-ice climatology from NSIDC grids and cache it.
 
-    Averages the NSIDC monthly concentration grids over ``years`` (default: the
-    five most recent complete calendar years, uacpy guidance) per hemisphere and
-    calendar month, writing ``<cache>/seaice/seaice_climatology.npz`` — one ``(12, H, W)``
-    float32 array per hemisphere, under the keys ``'N'`` and ``'S'``. Missing
-    months are skipped.
-
-    ``base_url`` is the address the per-month GeoTIFF paths hang off (default
-    the NSIDC G02135 tree), so a mirror that keeps NSIDC's own
-    ``<hemisphere>/monthly/geotiff/<MM_Mon>/`` layout builds the same
-    climatology.
+    Averages the monthly concentration GeoTIFFs over ``years`` per hemisphere
+    and month into ``seaice_climatology.npz``: one ``(12, H, W)`` float32 array
+    under ``'N'`` and ``'S'``. A month missing from a year is skipped.
 
     Parameters
     ----------
-    cache_dir : str or Path, optional
-        Directory to write into; ``None`` is the dataset's own directory under
-        the cache root (:func:`dataset_root`).
+    cache_dir : str or path-like, optional
+        Directory to write into. Default is None: ``dataset_root('seaice')``.
     years : iterable of int, optional
-        Calendar years to average; ``None`` is the five most recent complete
-        years.
+        Calendar years to average. Default is None: the five most recent
+        complete years (uacpy guidance).
     base_url : str, optional
-        The address the per-month GeoTIFF paths hang off. Default the NSIDC
-        G02135 tree.
+        The root the per-month paths hang off, in NSIDC's own layout (a
+        mirror). Default is ``'https://noaadata.apps.nsidc.org/NOAA/G02135'``.
     timeout : float, optional
-        Network timeout in seconds. Default 120.
+        Network timeout of each grid request, s. Default is 120.0.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
+
+    Returns
+    -------
+    pathlib.Path
+        The climatology file written.
+
+    Raises
+    ------
+    DataFetchError
+        No grid of a hemisphere's first year answers (the server is taken as
+        down); a month with no grid at all.
+
+    Warns
+    -----
+    IOWarning
+        A month averaged over fewer years than asked; a grid skipped.
+
+    See Also
+    --------
+    fetch_sea_ice_concentration : Reads it.
+    dataset_root : Where it is written.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> path = uacpy.data.download_seaice_db()  # doctest: +SKIP
+    >>> uacpy.data.dataset_root('seaice').name
+    'seaice'
     """
     import tifffile
     if years is None:
@@ -460,30 +481,58 @@ def _sea_ice_at(point: Coordinate, *, date=None, month: Optional[int] = None,
 def fetch_sea_ice_concentration(point: Coordinate, *, date=None,
                                 month: Optional[int] = None,
                                 max_distance_km: Optional[float] = None) -> float:
-    """Climatological sea-ice concentration (0-1) at ``(lat, lon)`` for a month.
+    """Fetch the climatological sea-ice concentration at one point, 0 to 1.
 
-    Pass ``date`` (its month is used) or ``month`` (1-12). Points outside the
-    polar grids return 0.0 (ice-free). A cell NSIDC leaves unobserved because of
-    coastal land spillover takes its nearest observed ocean neighbour's value,
-    with the offset rule's ``ProvenanceWarning`` naming that cell and the km
-    (``max_distance_km`` refuses it instead); a point with no observed cell within
-    :data:`_OBSERVED_CELL_SEARCH_RINGS` is inland and raises ``DataFetchError``.
-
-    The value is raw and carries no provenance;
-    :func:`fetch_sea_ice_surface` returns the carrier that records it in
-    ``.data_sources``.
+    Outside the polar grids 0.0 (ice-free). A cell NSIDC leaves unobserved
+    (coastal spillover) takes its nearest observed neighbour's value. Raw: no
+    provenance (:func:`fetch_sea_ice_surface` records it).
 
     Parameters
     ----------
-    point : (lat, lon)
-        Site coordinates in decimal degrees.
+    point : (float, float)
+        ``(lat, lon)``, decimal degrees (WGS84).
     date : str or datetime.date, optional
-        A date whose month selects the climatology.
+        A date whose month selects the climatology; not with ``month``.
+        Default is None.
     month : int, optional
-        The month, 1-12. Pass ``date`` or ``month``, not both.
+        The month, 1 to 12; not with ``date``. Default is None.
     max_distance_km : float, optional
-        Refuse a cell standing farther than this (km) from ``point``;
-        ``None`` (default) sets no limit beyond the warning.
+        Refuse the cell read farther than this, km. Default is None: no limit
+        beyond the warning.
+
+    Returns
+    -------
+    float
+        The concentration, 0 to 1.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: both ``date`` and ``month``, or neither; a month not an
+        integer 1 to 12; a ``max_distance_km`` not None or positive; the
+        ``seaice`` cache not installed (``MissingCacheError``, ``./install.sh
+        --data seaice``).
+    DataFetchError
+        No observed cell near the point (inland); the neighbour farther than
+        ``max_distance_km``.
+
+    Warns
+    -----
+    ProvenanceWarning
+        The value is a neighbouring cell's, with its distance.
+
+    See Also
+    --------
+    fetch_sea_ice_surface : The concentration as a top boundary.
+    fetch_sea_ice_grid : A whole hemisphere.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> c = uacpy.data.fetch_sea_ice_concentration(
+    ...     (80.0, 0.0), month=3)  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['seaice'].commercial_use
+    True
     """
     return _sea_ice_at(point, date=date, month=month,
                       max_distance_km=checked_max_distance(
@@ -506,64 +555,46 @@ def sea_ice_surface(
     threshold: float = SEA_ICE_EDGE_CONCENTRATION,
     roughness: float = 0.0,
 ) -> Optional[BoundaryProperties]:
-    """Ice concentration (0-1) → the elastic surface the canopy presents.
+    """Return the elastic top boundary an ice concentration presents.
 
-    Above ``threshold`` (default the NSIDC 15 % ice edge — an extent
-    statistic; using it as the acoustic switch is uacpy guidance), returns a
-    half-space :class:`~uacpy.core.environment.BoundaryProperties` for a
-    homogeneous Arctic pack-ice canopy — compressional 3500 m/s, shear 1800
-    m/s, attenuations 0.4 / 1.0 dB/λ (Jensen, Kuperman, Porter & Schmidt,
-    *Computational Ocean Acoustics* §4.10.4), density 0.9 g/cm³ (the same
-    book's §8.5.7 ice plate). Below the threshold the
-    surface is open water, so the function returns ``None`` (leave the
-    free-surface default in place). The canopy is treated as a single
-    homogeneous elastic boundary regardless of concentration; partial cover is
-    reduced to the present/absent ice-edge decision rather than a mixed surface.
-
-    The canopy is an elastic **half-space**: infinitely thick ice with no
-    air above it. Computational Ocean Acoustics §4.10.4 gives these
-    parameters to a 4 m thick plate: the speeds in the Figs. 4.22 and 4.24
-    captions, the attenuations with Fig. 4.23. The half-space is that
-    plate's thick-ice limit, so it stands for the plate only where the ice is
-    many shear wavelengths thick: well above f = c_s/h, about 450 Hz for 4 m
-    of ice and 600 Hz for 3 m. Below that the ice is a fraction of a
-    wavelength thick (Medwin & Clay, *Fundamentals of Acoustical
-    Oceanography* §2.6.3, Fig. 2.6.5), and the half-space's reflection is
-    not the plate's. The model writers emit the top boundary as one
-    half-space line with no thickness field, so a plate cannot be given
-    here.
-
-    ``roughness`` is the RMS interface roughness (m), 0 by default — the
-    smooth homogeneous ice the source above tabulates these parameters for.
-    **That smooth ice is known to under-predict the loss**: Computational Ocean
-    Acoustics §4, on this exact 0.4 / 1.0 dB/λ environment, records that "it
-    has been demonstrated that the loss computed for such an environment is too
-    low ... the ice cover is extremely inhomogeneous ... characterized by
-    significant roughness as well as many discrete features such as ridges with
-    keels". The default is kept at 0 so the returned properties stay the
-    published ones; pass :data:`SEA_ICE_TYPICAL_ROUGHNESS` (or a site value)
-    to have the solvers scatter off the canopy.
-
-    A non-finite concentration (``NaN`` land/coast/out-of-grid cell) is treated
-    as open water and returns ``None`` — never silently as ice, since
-    ``NaN < threshold`` is False.
+    At or above ``threshold``, a homogeneous pack-ice half-space: 3500 m/s,
+    shear 1800 m/s, 0.4 and 1.0 dB/λ, 0.9 g/cm³. Below it, or for a NaN
+    concentration, open water.
 
     Parameters
     ----------
     concentration : float
-        Ice concentration, 0-1.
+        Ice concentration, 0 to 1.
     threshold : float, optional
-        Lowest concentration taken as ice cover, a fraction 0-1. Default 0.15,
-        NSIDC's ice edge for its extent statistics, used as the acoustic
-        switch as uacpy guidance.
+        Lowest concentration taken as ice cover, a fraction 0 to 1 (NSIDC's
+        ice edge, uacpy guidance). Default is 0.15.
     roughness : float, optional
-        RMS roughness (m) of the ice underside. Default 0.
+        RMS roughness of the ice underside, m;
+        :data:`~uacpy.data.SEA_ICE_TYPICAL_ROUGHNESS` scatters. Default is 0.0.
+
+    Returns
+    -------
+    BoundaryProperties or None
+        The ice half-space, or None: keep the free-surface default.
 
     Raises
     ------
     ConfigurationError
-        ``threshold`` is not a fraction in [0, 1] (a percentage such as 15
-        is refused, not rescaled).
+        Without a code: ``threshold`` not a fraction in [0, 1] (15 is refused,
+        not rescaled).
+
+    See Also
+    --------
+    fetch_sea_ice_surface : From a fetched concentration.
+    SEA_ICE_TYPICAL_ROUGHNESS : A starting roughness.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> uacpy.data.sea_ice_surface(0.8).shear_speed
+    1800.0
+    >>> uacpy.data.sea_ice_surface(0.1) is None
+    True
     """
     if not (np.isfinite(threshold) and 0.0 <= threshold <= 1.0):
         raise ConfigurationError(
@@ -590,34 +621,60 @@ def fetch_sea_ice_surface(
     roughness: float = 0.0,
     max_distance_km: Optional[float] = None,
 ) -> Optional[BoundaryProperties]:
-    """Fetch the climatological ice concentration and convert it to a surface.
+    """Fetch the climatological ice cover at one point as a top boundary.
 
-    Combines :func:`fetch_sea_ice_concentration` and :func:`sea_ice_surface`:
-    returns the elastic ice ``BoundaryProperties`` where the point is
-    ice-covered (concentration ≥ ``threshold``) for the given month, or ``None``
-    for open water. ``roughness`` passes through to :func:`sea_ice_surface`,
-    whose docstring records why the 0 default under-predicts the loss. The
-    ice is an elastic half-space, the thick-ice limit of the 4 m plate the
-    parameters are tabulated for, which holds well above c_s/h (about 450 Hz
-    for 4 m of ice; see :func:`sea_ice_surface`). Used by
-    ``fetch_environment(surface_sources='seaice')``.
+    :func:`fetch_sea_ice_concentration` then :func:`sea_ice_surface`; what
+    ``fetch_environment(surface_sources='seaice')`` uses.
 
     Parameters
     ----------
-    point : (lat, lon)
-        Site coordinates in decimal degrees.
+    point : (float, float)
+        ``(lat, lon)``, decimal degrees (WGS84).
     date : str or datetime.date, optional
-        A date whose month selects the climatology.
+        A date whose month selects the climatology; not with ``month``.
+        Default is None.
     month : int, optional
-        The month, 1-12. Pass ``date`` or ``month``, not both.
+        The month, 1 to 12; not with ``date``. Default is None.
     threshold : float, optional
-        Lowest concentration taken as ice cover, a fraction 0-1. Default
-        0.15, NSIDC's ice edge, used as the acoustic switch as uacpy
-        guidance (see :func:`sea_ice_surface`).
+        Lowest concentration taken as ice cover, a fraction 0 to 1 (NSIDC's
+        ice edge, uacpy guidance). Default is 0.15.
     roughness : float, optional
-        RMS roughness (m) of the ice underside. Default 0.
+        RMS roughness of the ice underside, m. Default is 0.0.
     max_distance_km : float, optional
-        As in :func:`fetch_sea_ice_concentration`.
+        As on :func:`fetch_sea_ice_concentration`. Default is None.
+
+    Returns
+    -------
+    BoundaryProperties or None
+        The elastic ice half-space of :func:`sea_ice_surface` where the
+        concentration is at least ``threshold``; None for open water.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: both ``date`` and ``month``, or neither; a month not an
+        integer 1 to 12; a ``threshold`` not a fraction; the ``seaice`` cache
+        not installed (``MissingCacheError``, ``./install.sh --data seaice``).
+    DataFetchError
+        An inland point; the cell farther than ``max_distance_km``.
+
+    Warns
+    -----
+    ProvenanceWarning
+        The value is a neighbouring cell's.
+
+    See Also
+    --------
+    sea_ice_surface : The conversion.
+    fetch_sea_ice_surface_transect : Along a great circle.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> ice = uacpy.data.fetch_sea_ice_surface(
+    ...     (80.0, 0.0), month=3)  # doctest: +SKIP
+    >>> uacpy.data.sea_ice_surface(0.05) is None
+    True
     """
     conc, prov = _sea_ice_at(point, date=date, month=month,
                             max_distance_km=checked_max_distance(
@@ -642,36 +699,44 @@ def _provenance(requested_point=None):
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class SeaIceGrid(ExportRecord):
-    """Sea-ice concentration on an NSIDC polar-stereographic grid, as
-    :func:`fetch_sea_ice_grid` returns it.
+    """Sea-ice concentration on an NSIDC polar-stereographic grid.
 
-    The grid's coordinates follow from ``hemi`` (the fixed 25 km NSIDC grid
-    of that hemisphere): :attr:`x` and :attr:`y`, the projected position of
-    each cell centre, :attr:`lats` and :attr:`lons`, its latitude and
-    longitude, and :attr:`crs`, the projection. ``np.asarray(grid)`` is the
-    concentration; ``.plot()`` draws the map
-    (:func:`uacpy.plot.plot_sea_ice_map`).
+    What :func:`fetch_sea_ice_grid` returns. The coordinates follow from
+    ``hemi``'s fixed 25 km grid; ``np.asarray(grid)`` is the concentration.
 
-    Attributes
+    Parameters
     ----------
     concentration : ndarray
-        Concentration (0-1; ``NaN`` is land or coast), shape ``(rows,
-        columns)``: 448 x 304 north, 332 x 316 south. Row 0 is the grid's
-        northernmost (largest-``y``) row.
+        Concentration, 0 to 1, NaN on land or coast; shape 448 x 304 north,
+        332 x 316 south, row 0 the northernmost.
     hemi : {'N', 'S'}
         The hemisphere whose grid it is.
     month : int
-        The calendar month (1-12) of the climatology.
-    provenance : DataProvenance or None
-        The catalogue record of the climatology (its reference period in
-        ``data_date``), which :func:`fetch_sea_ice_grid` always sets. ``None`` is
-        user-supplied data: no catalogue source, so no credit is drawn.
+        The calendar month of the climatology, 1 to 12.
+    provenance : DataProvenance, optional
+        The climatology's record (its period in ``data_date``), which
+        :func:`fetch_sea_ice_grid` always sets. Default is None: data of your
+        own, no credit drawn.
 
     Raises
     ------
     ConfigurationError
-        ``hemi`` is not ``'N'`` / ``'S'``, ``month`` is not 1-12, or the
-        concentration is not that hemisphere's grid shape.
+        Without a code: ``hemi`` not ``'N'`` or ``'S'``; ``month`` not 1 to
+        12; a concentration not that hemisphere's grid shape.
+
+    See Also
+    --------
+    fetch_sea_ice_grid : What builds it.
+    uacpy.plot.plot_sea_ice_map : Its figure.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> grid = uacpy.data.SeaIceGrid(concentration=np.zeros((448, 304)),
+    ...                              hemi='N', month=3)
+    >>> grid.crs, grid.x.shape
+    ('EPSG:3411', (304,))
     """
 
     concentration: np.ndarray
@@ -715,21 +780,27 @@ class SeaIceGrid(ExportRecord):
 
     @property
     def crs(self) -> str:
-        """The grid's projection: ``'EPSG:3411'`` north, ``'EPSG:3412'``
-        south (NSIDC Sea Ice Polar Stereographic)."""
+        """The grid's projection, NSIDC Sea Ice Polar Stereographic.
+
+        ``'EPSG:3411'`` north, ``'EPSG:3412'`` south.
+        """
         return _GRID[self.hemi]['epsg']
 
     @property
     def x(self) -> np.ndarray:
-        """Projected easting (m) of each column's cell centres, shape
-        ``(columns,)``."""
+        """Projected easting of each column's cell centres, m.
+
+        Shape ``(columns,)``.
+        """
         g = _GRID[self.hemi]
         return read_only(g['x0'] + (np.arange(g['shape'][1]) + 0.5) * g['px'])
 
     @property
     def y(self) -> np.ndarray:
-        """Projected northing (m) of each row's cell centres, shape
-        ``(rows,)``, decreasing: row 0 is the northernmost."""
+        """Projected northing of each row's cell centres, m, shape ``(rows,)``.
+
+        Decreasing: row 0 is the northernmost.
+        """
         g = _GRID[self.hemi]
         return read_only(g['y0'] - (np.arange(g['shape'][0]) + 0.5) * g['px'])
 
@@ -743,24 +814,40 @@ class SeaIceGrid(ExportRecord):
 
     @property
     def lats(self) -> np.ndarray:
-        """Latitude (decimal degrees) of each cell centre, the
-        concentration's shape."""
+        """Latitude of each cell centre, decimal degrees.
+
+        The concentration's shape.
+        """
         return self._cell_lat_lon[0]
 
     @property
     def lons(self) -> np.ndarray:
-        """Longitude (decimal degrees, -180 to 180) of each cell centre,
-        the concentration's shape."""
+        """Longitude of each cell centre, decimal degrees, -180 to 180.
+
+        The concentration's shape.
+        """
         return self._cell_lat_lon[1]
 
     def plot(self, ax=None, **kwargs):
-        """Draw the grid as a polar map; returns ``(fig, ax)``.
+        """Draw the grid as a polar map.
 
-        The record's own view, :func:`uacpy.plot.plot_sea_ice_map` handed
-        the record whole (its hemisphere places the graticule, transect and
-        zoom; its credit names ``provenance``). ``ax`` draws into an
-        existing Axes; the remaining ``kwargs`` are that plotter's
-        (``transect=``, ``source_point=``, ``contours=`` …).
+        With :func:`uacpy.plot.plot_sea_ice_map`: its hemisphere places the
+        graticule, transect and zoom; its credit names ``provenance``.
+
+        Parameters
+        ----------
+        ax : matplotlib.axes.Axes, optional
+            Axes to draw into. Default is None: a new figure.
+        **kwargs
+            Keywords of :func:`~uacpy.plot.plot_sea_ice_map`, such as
+            ``transect=``, ``source_point=``, ``contours=``.
+
+        Returns
+        -------
+        fig : matplotlib.figure.Figure
+            The figure.
+        ax : matplotlib.axes.Axes
+            The axes drawn in.
         """
         return plotter('plot_carrier')(self, ax=ax, **kwargs)
 
@@ -774,21 +861,42 @@ class SeaIceGrid(ExportRecord):
 
 
 def fetch_sea_ice_grid(month: int, *, hemi: str = 'N') -> SeaIceGrid:
-    """Monthly climatology concentration (0-1, ``NaN`` = land) of a whole
-    hemisphere, for mapping: a :class:`SeaIceGrid` on the NSIDC
-    polar-stereographic grid (North EPSG:3411, South EPSG:3412, 25 km), with
-    its coordinates and the climatology's provenance; ``.plot()`` draws it.
+    """Fetch a whole hemisphere's monthly sea-ice climatology, for mapping.
 
-    The record holds its own copy of the month's grid, read-only:
-    ``np.array(grid)`` is a writeable copy to mask or edit, which leaves the
-    climatology every later fetch reads untouched.
+    On the 25 km NSIDC polar-stereographic grid (north EPSG:3411, south
+    EPSG:3412). The record holds its own read-only copy: ``np.array(grid)`` is
+    a writeable copy, which leaves the climatology untouched.
 
     Parameters
     ----------
     month : int
-        The month, 1-12.
+        The month, 1 to 12.
     hemi : {'N', 'S'}, optional
-        Hemisphere. Default ``'N'``.
+        Hemisphere. Default is ``'N'``.
+
+    Returns
+    -------
+    SeaIceGrid
+        Concentration 0 to 1, NaN on land, with the climatology's provenance.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a month not an integer 1 to 12; ``hemi`` not ``'N'`` or
+        ``'S'``; the ``seaice`` cache not installed (``MissingCacheError``,
+        ``./install.sh --data seaice``).
+
+    See Also
+    --------
+    SeaIceGrid : The record returned.
+    sea_ice_pixel : A point's cell on the grid.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> grid = uacpy.data.fetch_sea_ice_grid(3)  # doctest: +SKIP
+    >>> uacpy.data.dataset_root('seaice').name
+    'seaice'
     """
     month = require_month(month, 'fetch_sea_ice_grid')
     if hemi not in _GRID:
@@ -799,19 +907,39 @@ def fetch_sea_ice_grid(month: int, *, hemi: str = 'N') -> SeaIceGrid:
 
 
 def sea_ice_pixel(point: Coordinate, *, hemi: str = 'N'):
-    """``(row, col)`` of a point in the NSIDC polar grid, or ``None`` if outside.
+    """Return the ``(row, col)`` of a point in the NSIDC polar grid.
 
-    Companion to :func:`fetch_sea_ice_grid` for overlaying markers on the grid: it
-    shares its cell arithmetic with the value lookup, so a marker lands on
-    exactly the cell whose concentration
-    :func:`fetch_sea_ice_concentration` reads.
+    Shares its cell arithmetic with the value lookup, so a marker lands on the
+    cell :func:`fetch_sea_ice_concentration` reads.
 
     Parameters
     ----------
-    point : (lat, lon)
-        Site coordinates in decimal degrees.
+    point : (float, float)
+        ``(lat, lon)``, decimal degrees (WGS84).
     hemi : {'N', 'S'}, optional
-        Hemisphere grid. Default ``'N'``.
+        Hemisphere grid. Default is ``'N'``.
+
+    Returns
+    -------
+    tuple of int or None
+        ``(row, col)``, or None outside the grid.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: the ``seaice`` cache not installed
+        (``MissingCacheError``, ``./install.sh --data seaice``).
+
+    See Also
+    --------
+    fetch_sea_ice_grid : The grid it indexes.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> uacpy.data.sea_ice_pixel((80.0, 0.0))  # doctest: +SKIP
+    >>> uacpy.data.SEA_ICE_TYPICAL_ROUGHNESS
+    1.0
     """
     lat, lon = as_coordinate(point)
     return _rowcol(_model(), hemi, lat, lon)
@@ -824,31 +952,66 @@ def fetch_sea_ice_concentration_transect(start: Coordinate, end: Coordinate, *,
                                          n_points=None, max_points=None,
                                          max_distance_km: Optional[float] = None,
                                          ) -> AlongTrack:
-    """Sea-ice concentration (0-1) sampled along ``start`` → ``end``, as an
-    :class:`~uacpy.data.AlongTrack` (``'sea_ice_concentration'``) with one
-    ``'seaice'`` record per waypoint (the cell read and its offset; at a land
-    waypoint, the requested point alone); ``NaN`` at a land waypoint.
+    """Fetch the sea-ice concentration along ``start`` to ``end``, 0 to 1.
+
+    One ``'seaice'`` record per waypoint (the cell read and its offset; at a
+    land waypoint the requested point alone, and a NaN value).
 
     Parameters
     ----------
-    start, end : (lat, lon)
-        Transect endpoints in decimal degrees.
+    start, end : (float, float)
+        Transect endpoints ``(lat, lon)``, decimal degrees; ranges run from
+        ``start``.
     date : str or datetime.date, optional
-        A date whose month selects the climatology.
+        A date whose month selects the climatology; not with ``month``.
+        Default is None.
     month : int, optional
-        The month, 1-12. Pass ``date`` or ``month``, not both.
-    n_points : int or 'auto', optional
-        Waypoints along the great circle, used as given; ``None`` (default)
-        is 6 (uacpy guidance), within ``max_points`` when that is set.
-        ``'auto'`` probes ``max_points`` waypoints and keeps one per 25 km
-        NSIDC cell crossed, endpoints anchored.
+        The month, 1 to 12; not with ``date``. Default is None.
+    n_points : int or {'auto'}, optional
+        Waypoints, at least 2; ``'auto'`` probes ``max_points`` and keeps one
+        per 25 km NSIDC cell crossed, ends anchored. Default is None: 6 (uacpy
+        guidance), within ``max_points``.
     max_points : int, optional
-        The waypoints ``'auto'`` probes; ``None`` (default) is 1000 (uacpy
-        guidance). An explicit ``n_points`` above an explicit
-        ``max_points`` is refused.
+        The waypoints ``'auto'`` probes; an explicit ``n_points`` above an
+        explicit ``max_points`` is refused. Default is None: 1000 for
+        ``'auto'`` (uacpy guidance).
     max_distance_km : float, optional
-        Refuse a waypoint whose cell stands farther than this (km) from it;
-        ``None`` (default) sets no limit beyond the per-waypoint warning.
+        Refuse a waypoint whose cell stands farther than this, km. Default is
+        None: no limit beyond the per-waypoint warning.
+
+    Returns
+    -------
+    AlongTrack
+        ``quantity='sea_ice_concentration'``, one record per waypoint.
+
+    Raises
+    ------
+    ConfigurationError
+        ``transect.coincident_endpoints``, ``transect.antipodal_endpoints``
+        (``end``); without a code: an ``n_points`` not a count of at least 2,
+        or above an explicit ``max_points``; both ``date`` and ``month``, or
+        neither; a month not an integer 1 to 12; the ``seaice`` cache not
+        installed (``MissingCacheError``, ``./install.sh --data seaice``).
+    DataFetchError
+        A waypoint's cell farther than ``max_distance_km``.
+
+    Warns
+    -----
+    ProvenanceWarning
+        One per call, listing the waypoints read from a neighbouring cell.
+
+    See Also
+    --------
+    fetch_sea_ice_concentration : One point.
+    fetch_sea_ice_surface_transect : The ice as a range-dependent surface.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> track = uacpy.data.fetch_sea_ice_concentration_transect(
+    ...     (75.0, -10.0), (80.0, 0.0), month=3)  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['seaice'].id
+    'seaice'
     """
     who = 'fetch_sea_ice_concentration_transect'
     limit = checked_max_distance(max_distance_km, who)
@@ -885,54 +1048,73 @@ def fetch_sea_ice_surface_transect(start: Coordinate, end: Coordinate, *,
                                    threshold: float = SEA_ICE_EDGE_CONCENTRATION,
                                    roughness: float = 0.0,
                                    max_distance_km: Optional[float] = None):
-    """Range-dependent ice surface along ``start`` → ``end`` as a ``Surface``.
+    """Fetch the ice cover along ``start`` to ``end`` as a ``Surface``.
 
-    Each waypoint becomes the elastic ice canopy where the concentration is
-    ≥ ``threshold`` (see :func:`sea_ice_surface`), else open water (a vacuum
-    boundary). The resulting :class:`~uacpy.core.surface.Surface` carries the
-    marginal ice zone (open water → pack → open water) for inspection and
-    plotting. The propagation solvers all carry a single global top boundary,
-    so every model collapses a range-dependent surface to one boundary (with a
-    ``FallbackWarning``); use the carrier to study / visualise the zone.
-
-    With ``n_points='auto'`` (default) the transect is probed at ``max_points``
-    points (cheap — the NSIDC climatology is a local cached grid) and each run
-    of identical zones (ice canopy vs open water) collapses to the probe
-    samples bracketing its edges, endpoints anchored — the ``Surface`` reads
-    nearest-node, so every reconstructed ice edge lands within one probe step
-    of the edge the probe observed, without an oversampled staircase. An
-    integer samples exactly that many evenly-spaced waypoints. ``roughness``
-    passes through to :func:`sea_ice_surface` for every ice node. Each node
-    carries the record of the cell its concentration was read from.
-
-    A waypoint where the climatology has no value (land / unobserved along
-    the track) becomes an open-water node, and one item of the call's
-    provenance notice reports how many waypoints were classified that way
-    without a measurement.
+    Each node is the ice where covered, else open water (vacuum), with the
+    record of the cell read; the solvers collapse it, with a
+    ``FallbackWarning``.
 
     Parameters
     ----------
-    start, end : (lat, lon)
-        Transect endpoints in decimal degrees.
+    start, end : (float, float)
+        Transect endpoints ``(lat, lon)``, decimal degrees; ranges run from
+        ``start``.
     date : str or datetime.date, optional
-        A date whose month selects the climatology.
+        A date whose month selects the climatology; not with ``month``.
+        Default is None.
     month : int, optional
-        The month, 1-12. Pass ``date`` or ``month``, not both.
-    n_points : int or 'auto', optional
-        Waypoints, or ``'auto'`` for the zone-edge sampling described below.
-        Default ``'auto'``.
+        The month, 1 to 12; not with ``date``. Default is None.
+    n_points : int or {'auto'}, optional
+        Waypoints, used as given; ``'auto'`` probes ``max_points`` and keeps
+        the samples bracketing each ice or open-water run, ends anchored.
+        Default is ``'auto'``.
     max_points : int, optional
-        Probe count of ``'auto'``; ``None`` (default) is 1000 (uacpy
-        guidance). An explicit ``n_points`` above an explicit
-        ``max_points`` is refused.
+        The waypoints ``'auto'`` probes; an explicit ``n_points`` above an
+        explicit ``max_points`` is refused. Default is None: 1000 for
+        ``'auto'`` (uacpy guidance).
     threshold : float, optional
-        Lowest concentration taken as ice cover, a fraction 0-1. Default
-        0.15, NSIDC's ice edge, used as the acoustic switch as uacpy
-        guidance (see :func:`sea_ice_surface`).
+        Lowest concentration taken as ice cover, a fraction 0 to 1 (NSIDC's
+        ice edge, uacpy guidance). Default is 0.15.
     roughness : float, optional
-        RMS roughness (m) of the ice underside. Default 0.
+        RMS roughness of the ice underside, m. Default is 0.0.
     max_distance_km : float, optional
-        As in :func:`fetch_sea_ice_concentration_transect`.
+        As on :func:`fetch_sea_ice_concentration_transect`. Default is None.
+
+    Returns
+    -------
+    Surface
+        One node per kept waypoint, ranges from ``start``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``transect.coincident_endpoints``, ``transect.antipodal_endpoints``
+        (``end``); without a code: an ``n_points`` not a count of at least 2,
+        or above an explicit ``max_points``; both ``date`` and ``month``, or
+        neither; a month not an integer 1 to 12; a ``threshold`` not a
+        fraction; the ``seaice`` cache not installed (``MissingCacheError``,
+        ``./install.sh --data seaice``).
+    DataFetchError
+        A waypoint's cell farther than ``max_distance_km``.
+
+    Warns
+    -----
+    ProvenanceWarning
+        One per call: the waypoints read from a neighbouring cell, and the
+        count of land waypoints taken as open water without a measurement.
+
+    See Also
+    --------
+    fetch_sea_ice_surface : One point.
+    fetch_sea_ice_concentration_transect : The concentrations alone.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> surface = uacpy.data.fetch_sea_ice_surface_transect(
+    ...     (75.0, -10.0), (80.0, 0.0), month=3)  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['seaice'].id
+    'seaice'
     """
     from uacpy.core.surface import Surface
     max_points = checked_max_points(max_points, 'fetch_sea_ice_surface_transect')

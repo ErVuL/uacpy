@@ -25,10 +25,10 @@ __all__ = [
 # 35 psu, at the surface (0 m, one atmosphere), pH 8.0. One state for every
 # function, so a default density, sound speed, absorption and bubble
 # resonance all describe the same water.
-REFERENCE_TEMPERATURE = 10.0
-REFERENCE_SALINITY = 35.0
-REFERENCE_DEPTH = 0.0
-REFERENCE_PH = 8.0
+REFERENCE_TEMPERATURE = 10.0  #: Reference sea-water temperature, °C.
+REFERENCE_SALINITY = 35.0  #: Reference sea-water salinity, psu.
+REFERENCE_DEPTH = 0.0  #: Reference depth, m: the surface.
+REFERENCE_PH = 8.0  #: Reference sea-water pH.
 
 # The pH scale: a value outside it is no water's.
 PH_MIN = 0.0
@@ -38,6 +38,8 @@ PH_MAX = 14.0
 # the Acoustics-Toolbox test decks). Deliberately not the reference water's
 # own speed (TEOS-10 gives 1489.8 m/s there): it is the conventional value
 # every function that needs "a" water sound speed defaults to.
+#: Nominal water sound speed every default reads, m/s; not the reference
+#: water's own (1489.8 m/s).
 DEFAULT_SOUND_SPEED = 1500.0
 
 # g/cm³ — the reference sea water's density: IES-80 (Fofonoff 1985,
@@ -48,6 +50,8 @@ DEFAULT_SOUND_SPEED = 1500.0
 # seabed density RATIO (Jensen et al. Table 1.3, Hamilton, APL-UW) is
 # multiplied by to become an absolute density — so a default run sees
 # exactly the published ratio.
+#: Reference sea-water density, g/cm³: the water column of every deck
+#: unless ``Environment(water_density=...)`` sets it.
 DEFAULT_WATER_DENSITY = 1.027
 
 # SPL reference pressures for dB conversion (levels are dB re ref²).

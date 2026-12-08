@@ -420,7 +420,7 @@ class TestStagedTableGetsTheSameTreatment:
 
 
 def _lossless_sand_env():
-    """The doc's reference case (bounce.md §4): 1650 m/s / 1.9 g/cm³ lossless
+    """The reference page's case (reference/models/bounce.md §Example "lossless sand"): 1650 m/s / 1.9 g/cm³ lossless
     sand under 100 m of 1500 m/s water."""
     return _halfspace_env(sound_speed=1650.0, density=1.9, attenuation=0.0,
                           shear_speed=0.0, shear_attenuation=0.0)
@@ -446,11 +446,11 @@ def _steepest_descent_deg(rc):
 
 class TestLosslessSandRayleighAnalytics:
     """COA §2.4's fluid-fluid Rayleigh reflection, on the doc's lossless sand
-    half-space (bounce.md §4): total reflection below
+    half-space (reference/models/bounce.md §Example): total reflection below
     ``θc = arccos(c1/c2) = 24.62°``, the normal-incidence impedance-ratio
     plateau ``(ρ2c2−ρ1c1)/(ρ2c2+ρ1c1) ≈ 0.353``, and a phase walking from
     −180° at grazing to 0 at the critical angle (``e^{−iωt}`` convention,
-    bounce.md §2), flat at 0 above it. All expectations are closed-form."""
+    reference/models/bounce.md §Theory), flat at 0 above it. All expectations are closed-form."""
 
     @pytest.fixture(scope='class')
     def rc(self):
@@ -491,7 +491,7 @@ class TestLosslessSandRayleighAnalytics:
         # np.angle reports it as +180.
         assert abs(phi_deg[i0]) == pytest.approx(180.0, abs=2.0)
         band = (theta > 0.5) & (theta < _SAND_THETA_C - 0.5)
-        # rc.phase is BOUNCE's raw .brc phase (bounce.md: R*exp(1j*phi) is
+        # rc.phase is BOUNCE's raw .brc phase (reference/models/bounce.md §Theory: R*exp(1j*phi) is
         # exactly the coefficient BOUNCE computed): measured, it rides the
         # positive branch — +180 deg at grazing falling monotonically to 0
         # at the critical angle. Textbooks quoting the conjugate convention
@@ -507,7 +507,7 @@ class TestLosslessSandRayleighAnalytics:
 
 
 class TestAttenuationSagsThePlateauNotTheCriticalAngle:
-    """bounce.md §4 ('What absorption does to it'): the evanescent field
+    """The evanescent field
     samples the lossy sediment, so at α = 1.5 dB/λ a 10° ray gives up ~14 %
     per bounce (closed-form Rayleigh with the AT dB/λ convention: 0.860) —
     while the critical angle, set by the speed contrast alone, stays put."""
@@ -544,7 +544,7 @@ class TestAttenuationSagsThePlateauNotTheCriticalAngle:
 
 
 class TestElasticGraniteShearWindow:
-    """bounce.md §4 ('Shear'): between the shear (60°) and compressional
+    """Between the shear (60°) and compressional
     (75°) critical angles the elastic granite radiates a shear wave and |R|
     drops to ~0.75 (closed-form fluid-solid coefficient: 0.72-0.77 across
     62-72°), while the shear-dropped fluid preset still reflects ~0.999."""
@@ -628,7 +628,7 @@ class TestTheTableCarriesItsCriticalAngle:
 
 
 class TestSandOverGraniteEtalonNulls:
-    """bounce.md §4 ('A layer turns a mirror into a filter'): 8 m of sand on
+    """Eight metres of sand on
     granite interferes its two returns into nulls near 34° and 60° at 200 Hz
     (closed-form two-interface recursion: |R| 0.178 at 34.0° and 0.609 at
     59.4°). Bounds, not exact values — the binary meshes the layer while the
@@ -664,7 +664,8 @@ class TestSandOverGraniteEtalonNulls:
 
 class TestHalfspaceReflectionIsFrequencyInvariant:
     """A half-space has no length scale, so R(θ) carries no frequency
-    dependence (bounce.md §6): two runs at different frequencies must overlay.
+    dependence (reference/models/bounce.md §Gotchas "has no length scale"):
+    two runs at different frequencies must overlay.
     The angle grids differ (NkTab scales with ω), so both are interpolated
     onto one axis before comparing."""
 
@@ -683,7 +684,8 @@ class TestHalfspaceReflectionIsFrequencyInvariant:
 
 
 class TestAngleGridIsUniformInCosTheta:
-    """bounce.md §7: the grid comes from a uniform sweep in horizontal
+    """reference/models/bounce.md §Gotchas "uniform sweep in horizontal": the
+    grid comes from a uniform sweep in horizontal
     slowness, so it is uniform in cos θ — coarse at grazing, dense at normal
     incidence."""
 
@@ -700,7 +702,7 @@ class TestAngleGridIsUniformInCosTheta:
 
 
 class TestRmaxResolutionAndReceiverInertness:
-    """bounce.md §5/§7: ``rmax=None`` auto-derives from
+    """The ``Bounce`` docstring, ``rmax``: ``rmax=None`` auto-derives from
     ``receiver.range_max`` (10 km when no positive range is available), and
     that single number is all the receiver contributes — the deck writer
     takes no receiver at all. The resolved value is read off
@@ -744,7 +746,8 @@ class TestRmaxResolutionAndReceiverInertness:
 
 
 class TestGradientSSPAnchorsTheTopHalfspaceAtTheSeabed:
-    """bounce.md §7: the critical angle uses the water speed at the seabed.
+    """reference/models/bounce.md §Gotchas "references the water speed at":
+    the critical angle uses the water speed at the seabed.
     The deck's top half-space row (the incident medium) must carry
     ``env.ssp.sound_speed_at(seafloor)``, not the surface speed."""
 

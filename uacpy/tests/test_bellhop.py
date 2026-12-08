@@ -2361,15 +2361,15 @@ class TestTLModeRelationships:
         assert not np.allclose(semi, inc, atol=0.1)
 
     def test_incoherent_payload_is_a_real_level(self, tl_fields):
-        # docs/guide/results.md §9 "An incoherent field has no phase": the
-        # incoherent sum is stored as real dB TL on every engine.
+        # An incoherent field has no phase (``Field.p`` refuses real data):
+        # the incoherent sum is stored as real dB TL on every engine.
         data = np.asarray(tl_fields[RunMode.INCOHERENT_TL].data)
         assert not np.iscomplexobj(data)
 
 
 class TestBeamShiftRunTypePosition7:
     """``beam_shift=True`` writes 'S' into RunType position 7
-    (bellhop.md §3 "turns on BELLHOP's own beam-displacement correction");
+    (reference/models/bellhop.md §Gotchas "displacement but `beam_shift`");
     ``ReadEnvironmentBell.f90:159`` copies that
     position into ``Beam%Type(4:4)``, which is what enables the
     beam-displacement correction on boundary reflections. Deck-token test —
@@ -2402,7 +2402,7 @@ class TestCervenyKnobsOnNonCervenyBeams:
     """The Cerveny beam knobs exist in the deck only for ``beam_type`` 'C' /
     'R' (``ReadEnvironmentBell.f90`` reads the two extra lines for those
     alone). On any other beam type a non-default knob warns at construction
-    (bellhop.md §5 "written to the env file only for the two") and the writer
+    (the ``Bellhop`` docstring, the Cerveny knobs) and the writer
     emits no Cerveny rows at all."""
 
     def test_non_cerveny_beam_warns_on_a_set_knob(self):
@@ -2447,7 +2447,7 @@ class TestCervenyKnobsOnNonCervenyBeams:
 
 
 class TestAGaussianBeamBandWarnsPastHalfOfFc:
-    """bellhop.md §6 "whether that costs anything": a
+    """reference/models/bellhop.md §Gotchas "bins do not": a
     Gaussian beam (``'B'``) takes its width from the one trace at fc, so its
     bins drift away from fc (measured +1.41 /
     -0.88 dB of mean energy at +/-50 % on a 30 m sand guide); the hat beams
@@ -2527,12 +2527,13 @@ class TestBroadbandFrequencyGridResolution:
 def test_a_broadband_run_states_its_surface_speed_and_its_arrivals():
     """One broadband run, two documented contracts:
     ``speeds.surface`` is the sea-surface sound speed of the first profile
-    (DOCUMENTATION.md §8 "the sea-surface sound speed of the first profile" —
-    a physical speed, deliberately not 1500), and
+    (the ``SoundSpeeds`` docstring, ``surface`` — a physical speed,
+    deliberately not 1500), and
     ``components['arrivals']`` keeps the :class:`Arrivals` the band was
     synthesised from so a different waveform needs no re-run, and no nested
     result rides in ``metadata``.
-    results.md §8 "`components['arrivals']`, so you can re-synthesise"
+    (the ``Result`` docstring, ``components``: the results a result was
+    built from)
     """
     from uacpy.core.ssp import SoundSpeedProfile
     env = Environment(
@@ -2550,8 +2551,7 @@ def test_a_broadband_run_states_its_surface_speed_and_its_arrivals():
 
 class TestBackendAutoSelectionPriority:
     """``backend=None`` auto-selects cuda > cxx > fortran, silently
-    (DOCUMENTATION.md §7 "auto-selects the fastest installed binary",
-    bellhop.md §5 "auto-picks in the order cuda"). ``_find_bellhop_executable``
+    (the ``Bellhop`` docstring, ``backend``). ``_find_bellhop_executable``
     expresses the priority as the name order handed to
     ``_launch.find_executable_in_paths``, which returns the first name that
     resolves; the fake below reproduces exactly that first-name-wins search
@@ -2586,7 +2586,7 @@ class TestBackendAutoSelectionPriority:
             stub.chmod(0o755)
         monkeypatch.setattr(bellhop_backend, 'find_executable_in_paths',
                             self._fake_find(tmp_path))
-        # bellhop.md §7 "picks the first installed binary" — without a
+        # the ``Bellhop`` docstring, ``backend`` — without a
         # warning.
         with warnings.catch_warnings():
             warnings.simplefilter('error', UserWarning)
@@ -2625,7 +2625,7 @@ class TestBackendAutoSelectionPriority:
 
 @pytest.mark.requires_binary
 def test_gaussian_beams_picket_the_arrivals_and_hat_beams_do_not():
-    """bellhop.md §6 "every physical path is resolved into a picket":
+    """reference/models/bellhop.md §Example "resolved into a picket":
     with ``beam_type='B'`` every physical path
     resolves into a picket of neighbouring beams inside the beam window
     (2639 entries against 61 in the doc's 4000-beam example), while 'G'
@@ -2649,8 +2649,8 @@ class TestBellhopStatesNoRayValidityThreshold:
     """Bellhop's run carries no water-depth-in-wavelengths warning: no source
     gives an a-priori ray-theory criterion (JKPS §3.4.2), and the one that
     gives numbers, Stergiopoulos §10.2.2 (rays accurate at D/λ ≥ 100, modes
-    used at ≲ 30), lives in the guidance of docs/models/bellhop.md and
-    docs/models/README.md."""
+    used at ≲ 30), lives in the guidance of
+    docs/reference/models/index.md."""
 
     @pytest.mark.requires_binary   # constructs Bellhop (resolves its binary)
     def test_a_guide_one_wavelength_deep_runs_without_a_validity_notice(
@@ -3873,7 +3873,8 @@ def _layered_bottom_env(name='layered'):
 class TestBroadbandOverALayeredBottomWarnsOfTheFcTable:
     """BROADBAND/TIME_SERIES trace once at fc, and a layered bottom routes
     that trace through BOUNCE, which tabulates R(theta) at fc alone — while a
-    layer stack's R(theta) moves with frequency (bounce.md). The run says so;
+    layer stack's R(theta) moves with frequency
+    (reference/models/bounce.md §Gotchas "nulls move with"). The run says so;
     a half-space bottom, or auto_bounce=False, takes no BOUNCE table."""
 
     def _warnings(self, env, auto_bounce=True, run_mode=RunMode.BROADBAND):
@@ -4687,7 +4688,8 @@ class TestAPinnedRayBoxInsideTheDomainRunsWithANotice:
     """``bellhop.f90:571-572`` drops a ray whose depth exceeds ``z_box`` or
     whose range exceeds ``r_box``. The box is the caller's control, and
     BELLHOP honours it, so a pinned box inside the domain runs as given
-    and a notice says which paths it drops (bellhop.md §7 "Ray-box fitting");
+    and a notice says which paths it drops
+    (reference/models/bellhop.md §Gotchas "BELLHOP drops a ray leaving it");
     the boundary is pinned on both sides."""
 
     @staticmethod

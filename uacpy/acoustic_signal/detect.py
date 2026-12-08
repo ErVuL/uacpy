@@ -41,10 +41,33 @@ from uacpy.acoustic_signal.spectral import _time_axis_last
 
 class AmbiguityResult(PlottedResult,
                       namedtuple("AmbiguityResult", "delays doppler_shifts amplitude")):
-    """Ambiguity surface ``|chi|`` over ``delays`` and ``doppler_shifts``.
+    """Ambiguity surface ``|chi|`` over delay and Doppler shift.
 
-    The tuple is the measurement, so ``delays, doppler_shifts, amplitude = ...``
-    keeps working; :meth:`plot` is the one obvious way to draw it.
+    A named tuple, so ``delays, doppler_shifts, amplitude = result`` unpacks
+    it; ``plot()`` draws it.
+
+    Parameters
+    ----------
+    delays : ndarray
+        Delay axis, s, length ``2*N - 1`` for an ``N``-sample waveform.
+    doppler_shifts : ndarray
+        Doppler axis, Hz.
+    amplitude : ndarray
+        ``|chi|``, shape ``(len(doppler_shifts), len(delays))``, 1 at the
+        matched peak.
+
+    See Also
+    --------
+    ambiguity_function : Builds it.
+    uacpy.plot.plot_ambiguity : The plotter ``plot()`` calls.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.acoustic_signal import ambiguity_function
+    >>> result = ambiguity_function(np.ones(8), 1000.0, n_doppler_shifts=5)
+    >>> result.amplitude.shape
+    (5, 15)
     """
 
     __slots__ = ()
@@ -58,41 +81,56 @@ class AmbiguityResult(PlottedResult,
 
 def matched_filter(received, replica, *, mode: str = "full", normalize: bool = True,
                    axis=None):
-    """Matched-filter (replica-correlation) output = pulse compression.
+    """Return the matched-filter (replica-correlation) output, pulse compression.
 
-    The sonar operation: correlate against a known transmit waveform. The
-    comms receive filter that completes a Nyquist pulse is
-    :func:`uacpy.comms.rrc_matched_filter`, a different thing under a name
-    that is standard in its own field.
-
-    Cross-correlates ``received`` with ``replica`` by convolving against the
-    conjugated, time-reversed replica. For an LFM/HFM/m-sequence transmit, the
-    output peaks at each echo delay with main-lobe width ~ ``1/B``. Complex
-    inputs are supported (pass analytic signals for bandpass data).
+    Correlates ``received`` with the conjugated, time-reversed replica; complex
+    inputs are kept (pass analytic signals for bandpass data). The comms
+    receive filter is :func:`uacpy.comms.rrc_matched_filter`.
 
     Parameters
     ----------
     received : array_like
-        Received record, time along ``axis``; every other axis is a channel
-        (an array recording), each filtered with the one replica.
-    replica : 1-D array
-        The transmitted replica.
-    mode : {'full', 'same', 'valid'}
-        Output length convention (see ``scipy.signal.fftconvolve``).
-    normalize : bool
-        Divide by the replica energy so a perfectly matched, unit-amplitude
-        echo compresses to unit peak.
+        Received record, time along ``axis``; every other axis is a channel,
+        each filtered with the one replica.
+    replica : array_like
+        Transmitted replica, 1-D and non-empty.
+    mode : {'full', 'same', 'valid'}, optional
+        Output length, as in ``scipy.signal.fftconvolve``. Default is ``'full'``.
+    normalize : bool, optional
+        Divide by the replica energy, so a matched unit-amplitude echo peaks at
+        1. Default is True.
     axis : int, optional
-        The time axis of a multichannel ``received``, as on
-        :func:`~uacpy.acoustic_signal.welch`: unset, the last axis, and a 2-D
-        record shaped like ``read_wav``'s ``(n_samples, n_channels)`` is
-        refused rather than filtered across its channels — pass ``axis=0``.
+        Time axis of a multichannel ``received``; a 2-D array shaped
+        ``(n_samples, n_channels)`` is refused without ``axis=0``. Default is
+        None: the last axis.
 
     Returns
     -------
     ndarray
-        Matched-filter output (complex if either input is complex): the
-        channel axes first, the lag axis last.
+        The output, complex if either input is; channel axes first, lag axis
+        last.
+
+    Raises
+    ------
+    ConfigurationError
+        ``signal.not_an_array``, ``axis.ambiguous``,
+        ``array_axis.not_an_integer``, ``array_axis.out_of_range``; without a code: a replica not 1-D, empty, or with no
+        energy under ``normalize``, a scalar ``received``.
+
+    See Also
+    --------
+    pulse_compression : The same output with a lag axis in seconds.
+    uacpy.comms.rrc_matched_filter : The comms receive filter.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.acoustic_signal import matched_filter
+    >>> replica = np.array([1.0, -1.0, 1.0, 1.0])
+    >>> received = np.concatenate([np.zeros(5), replica, np.zeros(3)])
+    >>> y = matched_filter(received, replica)
+    >>> int(np.argmax(y)) - (replica.size - 1), round(float(y.max()), 6)
+    (5, 1.0)
     """
     h = np.asarray(replica)
     if h.ndim != 1:
@@ -122,26 +160,54 @@ def matched_filter(received, replica, *, mode: str = "full", normalize: bool = T
 
 def pulse_compression(received, replica, sample_rate: float, *, normalize: bool = True,
                       axis=None):
-    """Matched filter returning a lag axis in seconds.
+    """Return the matched-filter output with its lag axis in seconds.
 
-    Returns ``(lags, compressed)`` where ``lags`` is the echo-delay axis in
-    seconds (lag 0 = replica aligned with the start of ``received``).
+    Lag 0 is the replica aligned with the start of ``received``.
 
     Parameters
     ----------
     received : array_like
-        The received record.
+        Received record, time along ``axis``.
     replica : array_like
-        The transmitted waveform.
+        Transmitted waveform, 1-D.
     sample_rate : float
-        Sample rate (Hz).
+        Sample rate, Hz, positive and finite.
     normalize : bool, optional
-        Divide by the replica energy, so a matched unit-amplitude echo
-        compresses to unit peak. Default True.
+        Divide by the replica energy, so a matched unit-amplitude echo peaks at
+        1. Default is True.
     axis : int, optional
-        The time axis of a multichannel ``received``, as on
-        :func:`matched_filter`; ``compressed`` then carries the channel axes
-        first and the lag axis last.
+        Time axis of a multichannel ``received``; a 2-D array shaped
+        ``(n_samples, n_channels)`` is refused without ``axis=0``. Default is
+        None: the last axis.
+
+    Returns
+    -------
+    lags : ndarray
+        Echo-delay axis, s.
+    compressed : ndarray
+        The ``'full'`` output of :func:`matched_filter`, channel axes first,
+        lag axis last.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``
+        (``sample_rate``), and the refusals of :func:`matched_filter`.
+
+    See Also
+    --------
+    matched_filter : The output on a sample axis, any ``mode``.
+    processing_gain_dB : The gain it gives.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.acoustic_signal import pulse_compression
+    >>> replica = np.array([1.0, -1.0, 1.0, 1.0])
+    >>> received = np.concatenate([np.zeros(5), replica, np.zeros(3)])
+    >>> lags, y = pulse_compression(received, replica, 1000.0)
+    >>> float(lags[np.argmax(y)])
+    0.005
     """
     h = np.asarray(replica)
     fs = require_positive_finite_scalar(
@@ -153,18 +219,38 @@ def pulse_compression(received, replica, sample_rate: float, *, normalize: bool 
 
 
 def processing_gain_dB(bandwidth: float, duration: float) -> float:
-    """Matched-filter processing gain (dB) = ``10*log10(B*T)``.
+    """Return the matched-filter processing gain ``10*log10(B*T)``, dB.
 
-    For a spreading code the same gain is ``10*log10(N)`` with ``N`` the chip
-    count (``N = B*T`` for chips of duration ``1/B``); that form, taking the
-    code itself, is :func:`uacpy.comms.spreading_gain_dB`.
+    The same gain for a spreading code of ``N`` chips is
+    :func:`uacpy.comms.spreading_gain_dB`.
 
     Parameters
     ----------
     bandwidth : float
-        Signal bandwidth (Hz).
+        Signal bandwidth ``B``, Hz, positive and finite.
     duration : float
-        Signal duration (s).
+        Signal duration ``T``, s, positive and finite.
+
+    Returns
+    -------
+    float
+        The gain, dB.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``bandwidth`` or ``duration`` not positive and finite.
+
+    See Also
+    --------
+    uacpy.comms.spreading_gain_dB : The gain from a chip count.
+    pulse_compression : The compression that realises it.
+
+    Examples
+    --------
+    >>> from uacpy.acoustic_signal import processing_gain_dB
+    >>> round(processing_gain_dB(1000.0, 0.1), 3)
+    20.0
     """
     # Each factor on its own: two negatives make a positive product, and a
     # NaN fails every comparison.
@@ -196,32 +282,52 @@ _AMBIGUITY_DOPPLER_SPAN_DIVISOR = 20.0
 
 def ambiguity_function(waveform, sample_rate: float, *, doppler_shifts=None,
                        n_doppler_shifts: Optional[int] = None):
-    """Narrowband range-Doppler ambiguity surface ``|chi(tau, nu)|``.
+    """Return the narrowband range-Doppler ambiguity surface ``|chi(tau, nu)|``.
 
-    ``chi(tau, nu) = sum_t s(t) conj(s(t - tau)) exp(j*2*pi*nu*t)``, normalised
-    so the matched peak at ``(0, 0)`` is 1: the narrowband ambiguity function
-    (Abraham, *Underwater Acoustic Signal Processing*, §8.3.2.1).
+    Normalised so the matched peak at ``(0, 0)`` is 1.
 
     Parameters
     ----------
-    waveform : 1-D array
-        Complex (or real) baseband transmit waveform.
+    waveform : array_like
+        Baseband transmit waveform, 1-D, complex or real, with energy.
     sample_rate : float
-        Sample rate (Hz).
-    doppler_shifts : array, optional
-        Doppler shifts (Hz) to evaluate. Default: ``n_doppler_shifts`` points spanning
-        ``+/- sample_rate/20`` (uacpy guidance).
+        Sample rate, Hz, positive and finite.
+    doppler_shifts : array_like, optional
+        Doppler shifts to evaluate, Hz. Default is None: ``n_doppler_shifts``
+        points over ``+/- sample_rate/20``.
     n_doppler_shifts : int, optional
-        Number of Doppler bins when ``doppler_shifts`` is None; unset, 101
-        (uacpy guidance). Given with ``doppler_shifts`` it is not used and
-        gets a ``FallbackWarning``.
+        Doppler bin count when ``doppler_shifts`` is None. Default is None: 101.
 
     Returns
     -------
     AmbiguityResult
-        Namedtuple ``(delays, doppler_shifts, amplitude)``: the delay axis (s,
-        length ``2*N-1``), the Doppler axis (Hz), and ``|chi|`` with shape
-        ``(n_doppler_shifts, 2*N-1)``.
+        ``(delays, doppler_shifts, amplitude)``: delays in s, shifts in Hz,
+        ``|chi|`` of shape ``(n_doppler_shifts, 2*N - 1)``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``
+        (``sample_rate``); without a code: a waveform not 1-D or empty, or with
+        no energy, a surface past 2**27 cells (1 GiB).
+
+    Warns
+    -----
+    FallbackWarning
+        ``n_doppler_shifts`` given with ``doppler_shifts``, and not used.
+
+    See Also
+    --------
+    uacpy.plot.plot_ambiguity : Draws the surface.
+    matched_filter : Its zero-Doppler cut, against a received record.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.acoustic_signal import ambiguity_function
+    >>> result = ambiguity_function(np.ones(8), 1000.0, n_doppler_shifts=5)
+    >>> result.amplitude.shape, round(float(result.amplitude.max()), 6)
+    ((5, 15), 1.0)
     """
     s = np.asarray(waveform, dtype=complex)
     if s.ndim != 1 or s.size == 0:
@@ -343,55 +449,53 @@ def _cfar_threshold(pf, n_independent, *, method, rank, who):
 
 def cfar_threshold(pf, *, n_independent, method='cell_averaging',
                    rank=None) -> float:
-    """Threshold ``h`` on the CFAR statistic ``T = Y / lambda_hat`` for a
-    false-alarm probability ``pf``, in noise whose training cells are
-    independent and exponentially distributed (a squared envelope of
-    Gaussian noise).
+    """Return the threshold ``h`` on the CFAR statistic for a false-alarm probability.
 
-    ``T`` is what :func:`cfar_normalize` returns: the test cell's intensity
-    over the background estimate. ``'cell_averaging'`` divides by the mean of
-    the ``L`` training cells, and ``P_f = (1 + h/L)**(-L)`` (Abraham,
-    *Underwater Acoustic Signal Processing*, Eq. 8.336, p.596; Barkat,
-    *Signal Detection and Estimation*, Eqs. 11.17-11.18, p.658, who
-    thresholds the sum, hence ``h = L*T`` there), solved as
-    ``h = L*expm1(-ln(pf)/L)``. It tends to ``-ln(pf)``, the threshold on a
-    known noise power, as ``L`` grows (p.596). ``'order_statistic'`` divides
-    by the ``k``-th smallest training cell, and
-    ``P_f = prod_{l=1..k} [1 + h/(L - l + 1)]**(-1)`` (Eq. 8.372, p.606),
-    solved by root finding on its logarithm; ``k = 1`` is the closed form
-    ``h = L*expm1(-ln(pf))``.
-
-    ``L`` is ``n_independent``, the number of independent training cells,
-    not the window :func:`cfar_normalize` averages (its ``n_training``). An
-    oversampled window holds fewer: pass the equivalent count
-    ``L_eq = 2*T_half*W + 2`` for a split window of ``T_half`` seconds a
-    side at bandwidth ``W`` (Eq. 8.339, p.597), which cell averaging accepts
-    non-integer. The thresholds hold for a background that is stationary
-    over the window and free of interferers; neither is checked.
+    For independent, exponentially distributed training cells (a squared
+    envelope of Gaussian noise); the statistic is :func:`cfar_normalize`'s.
 
     Parameters
     ----------
     pf : float
         Probability of false alarm, in (0, 1).
     n_independent : float or int
-        Independent training cells ``L``, above 0; a whole number for
-        ``'order_statistic'``.
+        Independent training cells ``L``, positive; whole for
+        ``'order_statistic'``, an equivalent count otherwise.
     method : {'cell_averaging', 'order_statistic'}, optional
-        Background estimate, matched in any case; default cell averaging.
+        Background estimate, the mean or the ``k``-th smallest training cell,
+        matched in any case. Default is ``'cell_averaging'``.
     rank : int, optional
-        Order-statistic rank ``k``, 1 to ``n_independent``; unset,
-        ``ceil(3L/4)`` (Abraham p.610). Given with cell averaging it is not
-        used and gets a ``FallbackWarning``.
+        Order-statistic rank ``k``, 1 to ``n_independent``. Default is None:
+        ``ceil(3L/4)``.
 
     Returns
     -------
     float
-        The threshold ``h`` on ``T``, linear (not dB). It is ``inf`` where
-        its closed form passes the largest float ``DBL_MAX`` (about
-        1.8e308): under cell averaging for ``pf < (L/DBL_MAX)**L``, which a
-        float ``pf`` reaches only for ``n_independent`` below about 1.05
-        (``pf=1e-200`` at ``n_independent=0.5``); under the order statistic
-        with ``rank=1`` for ``pf < L/DBL_MAX``.
+        The threshold ``h``, linear; ``inf`` where its closed form passes the
+        largest float.
+
+    Raises
+    ------
+    ConfigurationError
+        ``probability.out_of_range``, ``rank.out_of_range``,
+        ``choice.unknown``, ``count.not_whole``, ``value.not_positive``,
+        ``value.not_finite``, ``value.not_a_number``, ``value.complex``.
+
+    Warns
+    -----
+    FallbackWarning
+        ``rank`` given with ``'cell_averaging'``, which does not use it.
+
+    See Also
+    --------
+    cfar_normalize : The statistic it thresholds.
+    cfar_loss_dB : The SNR cost of this threshold.
+
+    Examples
+    --------
+    >>> from uacpy.acoustic_signal import cfar_threshold
+    >>> round(cfar_threshold(1e-2, n_independent=8), 3)
+    6.226
     """
     pf = require_real_scalar(pf, 'cfar_threshold: pf', parameter='pf')
     return float(_cfar_threshold(pf, n_independent, method=method,
@@ -400,27 +504,10 @@ def cfar_threshold(pf, *, n_independent, method='cell_averaging',
 
 def cfar_loss_dB(pd, pf, *, n_independent, method='cell_averaging',
                  rank=None) -> float:
-    """SNR (dB) a CFAR detector needs beyond a detector that knows the
-    noise power, for the same ``pd`` at ``pf``: the cost of estimating the
-    background from ``n_independent`` independent cells.
+    """Return the extra SNR (dB) a CFAR detector needs over one that knows the noise power.
 
-    The signal is Gaussian-fluctuating and one pulse; the deterministic
-    signal is close to it (Abraham, *Underwater Acoustic Signal
-    Processing*, p.601) but is not computed. With either normaliser, ``P_D``
-    at signal-to-noise ratio ``S`` is the false-alarm probability at the
-    threshold ``h/(1 + S)`` (Eq. 8.354 for cell averaging, Eq. 8.376 for the
-    order statistic, p.600 and p.607), so the SNR needed is
-    ``S = h_f/h_d - 1`` with ``h_f`` and ``h_d`` the thresholds of
-    :func:`cfar_threshold` at ``pf`` and ``pd``. A known background needs
-    ``S_inf = ln(pf)/ln(pd) - 1`` (Eq. 2.75, p.110), and
-
-    ``loss = 10*log10((h_f/h_d - 1) / (ln(pf)/ln(pd) - 1))``.
-
-    For cell averaging this is Eq. 8.356 (p.601), bounded by Eq. 8.357. The
-    loss falls under 1 dB from ``n_independent = 11`` at ``pf = 1e-2`` and
-    from 32 at ``pf = 1e-6`` (p.601, ``pd = 0.9``). Cell averaging takes a
-    non-integer equivalent count for an oversampled window (Abraham
-    Eq. 8.339, p.597), as :func:`cfar_threshold` does.
+    For the same ``pd`` at ``pf``, a Gaussian-fluctuating signal and one
+    pulse: the cost of estimating the background from ``n_independent`` cells.
 
     Parameters
     ----------
@@ -431,17 +518,39 @@ def cfar_loss_dB(pd, pf, *, n_independent, method='cell_averaging',
     n_independent : float or int
         Independent training cells, as for :func:`cfar_threshold`.
     method : {'cell_averaging', 'order_statistic'}, optional
-        Background estimate; default cell averaging.
+        Background estimate, the mean or the ``k``-th smallest training cell,
+        matched in any case. Default is ``'cell_averaging'``.
     rank : int, optional
-        Order-statistic rank; unset, ``ceil(3L/4)``. Given with cell
-        averaging it is not used and gets a ``FallbackWarning``.
+        Order-statistic rank. Default is None: ``ceil(3L/4)``.
 
     Returns
     -------
     float
-        CFAR loss, dB; ``inf`` where the threshold at ``pf`` overflows and
-        the one at ``pd`` does not, NaN where both do (where a threshold
-        overflows: :func:`cfar_threshold`).
+        The loss, dB; ``inf`` where the threshold at ``pf`` overflows and the
+        one at ``pd`` does not, NaN where both do.
+
+    Raises
+    ------
+    ConfigurationError
+        ``operating_point.below_chance``, ``probability.out_of_range``, ``rank.out_of_range``,
+        ``choice.unknown``, ``count.not_whole``, ``value.not_positive``,
+        ``value.not_finite``, ``value.not_a_number``, ``value.complex``.
+
+    Warns
+    -----
+    FallbackWarning
+        ``rank`` given with ``'cell_averaging'``, which does not use it.
+
+    See Also
+    --------
+    cfar_threshold : The thresholds it compares.
+    uacpy.sonar.square_law_detection_probability : P_D with a known noise power.
+
+    Examples
+    --------
+    >>> from uacpy.acoustic_signal import cfar_loss_dB
+    >>> round(cfar_loss_dB(0.9, 1e-2, n_independent=11), 2)
+    0.94
     """
     who = 'cfar_loss_dB'
     pd, pf = require_operating_point(pd, pf, who)
@@ -454,57 +563,66 @@ def cfar_loss_dB(pd, pf, *, n_independent, method='cell_averaging',
 
 def cfar_normalize(intensity, *, n_training, n_guard=0, method='cell_averaging',
                    rank=None, axis=None) -> np.ndarray:
-    """Intensity over the background estimated from the cells around each
-    one: ``Y / lambda_hat``, the statistic a CFAR detector compares with
-    :func:`cfar_threshold` (Hodges, *Underwater Acoustics: Analysis, Design
-    and Performance of Sonar*, §13.1.3.4, p.231).
+    """Return the intensity over the background of the cells around each one.
 
-    The training cells are the ``n_training/2`` cells on each side of the
-    test cell, outside ``n_guard`` guard cells a side that keep the target's
-    own energy out of the estimate (Hodges' "4-3-4" window is
-    ``n_training=8, n_guard=1``). ``'cell_averaging'`` takes the mean of the
-    training cells; ``'order_statistic'`` takes the ``k``-th smallest, not
-    rescaled (its scale is in the order-statistic threshold of
-    :func:`cfar_threshold`, Abraham, *Underwater Acoustic Signal Processing*,
-    p.604).
-
-    The first and last ``n_training/2 + n_guard`` cells have no full window
-    and are NaN, rather than one-sided or wrapped (Hodges p.231 names both).
-    A window of zero training power gives ``inf`` for a test cell above zero
-    and NaN for a zero one, without a warning; under ``'order_statistic'``
-    the same holds whenever the ``k``-th smallest training cell is zero,
-    i.e. ``k`` or more training cells are zero.
-
-    The thresholds assume training cells that are independent, exponential
-    and share the test cell's mean. Oversampled data hold fewer independent
-    cells than ``n_training``: pass the equivalent count to
-    :func:`cfar_threshold` as its ``n_independent``, not here. Interferers in the training cells mask
-    a target, and a background that varies across the window raises the
-    false-alarm rate (Abraham §8.6.2, p.602-603). None of this is checked.
+    ``Y / lambda_hat``, the statistic :func:`cfar_threshold` thresholds. The
+    training cells are ``n_training/2`` a side, outside ``n_guard`` guard
+    cells a side; the order statistic is not rescaled.
 
     Parameters
     ----------
-    intensity : array
-        Real, non-negative ``|matched-filter output|**2``; pass
-        ``np.abs(z)**2`` for a complex output.
+    intensity : array_like
+        Real, non-negative ``|matched-filter output|**2``; pass ``np.abs(z)**2``
+        for a complex output.
     n_training : int
-        Total training cells ``L``, an even whole number.
+        Training cells ``L`` in all, even and whole.
     n_guard : int, optional
-        Guard cells per side, 0 or more; default 0.
+        Guard cells per side, whole and non-negative. Default is 0.
     method : {'cell_averaging', 'order_statistic'}, optional
-        Background estimate, matched in any case; default cell averaging.
+        Background estimate, the mean or the ``k``-th smallest training cell,
+        matched in any case. Default is ``'cell_averaging'``.
     rank : int, optional
-        Order-statistic rank ``k``, 1 to ``n_training``; unset,
-        ``ceil(3L/4)``. Given with cell averaging it is not used and gets a
-        ``FallbackWarning``.
+        Order-statistic rank ``k``, 1 to ``n_training``. Default is None:
+        ``ceil(3L/4)``.
     axis : int, optional
-        Axis of the cells; unset, the last. A 2-D array shaped like
-        ``(n_samples, n_channels)`` is refused without ``axis=0``.
+        Axis of the cells; a 2-D ``(n_samples, n_channels)`` array is refused
+        without ``axis=0``. Default is None: the last axis.
 
     Returns
     -------
     numpy.ndarray
-        Float64, the shape of ``intensity``.
+        Float64, the shape of ``intensity``. The first and last
+        ``n_training/2 + n_guard`` cells, with no full window, are NaN; a
+        window of zero background gives ``inf`` (NaN for a zero test cell).
+
+    Raises
+    ------
+    ConfigurationError
+        ``count.not_even``, ``count.not_whole``, ``value.negative``,
+        ``signal.too_short``, ``rank.out_of_range``, ``choice.unknown``,
+        ``signal.complex``, ``signal.wrong_dimension``, ``signal.empty``,
+        ``signal.not_finite``, ``signal.not_an_array``, ``axis.ambiguous``,
+        ``array_axis.not_an_integer``, ``array_axis.out_of_range``.
+
+    Warns
+    -----
+    FallbackWarning
+        ``rank`` given with ``'cell_averaging'``, which does not use it.
+
+    See Also
+    --------
+    cfar_threshold : The threshold on this statistic for a false-alarm rate.
+    cfar_loss_dB : What estimating the background costs.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.acoustic_signal import cfar_normalize
+    >>> intensity = np.ones(21)
+    >>> intensity[10] = 9.0
+    >>> t = cfar_normalize(intensity, n_training=8, n_guard=1)
+    >>> float(t[10]), int(np.isnan(t).sum())
+    (9.0, 10)
     """
     who = 'cfar_normalize'
     length = require_whole_count(n_training, who, 'n_training', 'cells')

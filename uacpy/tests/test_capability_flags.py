@@ -362,7 +362,7 @@ def test_the_multi_source_depth_flag_is_read_off_the_native_modes(model_name):
     """``supports_feature('multi_source_depth')`` is True exactly for the models that
     run a source-depth *grid* in one binary call, the modes being
     ``spec.traits.native_multi_depth_modes``; the flag is the whole-model
-    statement the capability matrix in docs/models/README.md prints, and it
+    statement the capability matrix in docs/reference/models/index.md prints, and it
     is never declared in ``spec.supports``. Every other model reads
     ``False``: in a field mode ``PropagationModel.run`` loops over the depths
     and stacks the slabs, and in any other mode ``_validate_geometry``

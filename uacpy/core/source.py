@@ -49,115 +49,71 @@ VALID_SOURCE_TYPES: frozenset = frozenset({'point', 'line', 'scaled'})
     source_level_dB=Optional[float],
 ))
 class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
-    """
-    Acoustic source definition
+    """Acoustic sources at one or more depths, and the frequencies of the run.
 
-    Represents one or more acoustic sources with specified depths and
-    frequencies.
+    Every depth holds a source of the same geometry and beam pattern.
+    ``frequencies`` is the only place a run's frequencies are given.
 
     Parameters
     ----------
-    depths : float or array-like
-        Source depth(s) in meters. Positive down from surface.
-    frequencies : float or array-like
-        Source frequency or frequencies in Hz
-    source_type : str, optional
-        Source *geometry*. 'point' (default) is a point source, solved in
-        cylindrical coordinates (it spreads spherically); 'line' is an
-        infinite coherent line source, solved in Cartesian coordinates (it
-        spreads cylindrically); 'scaled' is a point source with the
-        cylindrical spreading factor removed. Support is per-model — see each model's
-        ``spec.source_types``.
-    beam_pattern : ndarray, BeamPatternTable or Path, optional
-        Source directivity: an ``(N, 2)`` array of ``[angle_deg, level_dB]``
-        with strictly increasing angles, the
-        :class:`~uacpy.io.BeamPatternTable` that
-        :func:`~uacpy.io.read_source_beam_pattern` returns (stored as its
-        ``(N, 2)`` array), or a path to an existing ``.sbp`` file. ``None``
-        (default) is omnidirectional. Read by Bellhop and
-        Kraken. The engines convert levels to linear amplitude
-        (``10**(dB/20)``, ``beampattern.f90:59``) *before* interpolating
-        between samples, so a coarsely sampled pattern interpolates in
-        amplitude rather than in dB — sample finely across steep roll-offs.
-        Angles are degrees from the horizontal, **positive downward**
-        (Bellhop's declination: ``SrcDeclAngle``, ``bellhop.f90:267``), the
-        opposite of the positive-up elevation many sonar datasheets use — a
-        pattern written in elevation comes out mirrored about the horizontal,
-        with no error. Angles should span the full range the model queries:
-        Bellhop uses launch angles (the reference ``shaded.sbp`` covers
-        ±180°), Kraken uses mode angles in [0°, 90°], which carry no up/down
-        sign.
-    weights : complex or array-like, optional
-        Complex amplitude of each source: a scalar broadcasts to every
-        depth, otherwise exactly one weight per depth (a length-1 array
-        on a multi-depth source is a length mismatch); ``None`` (default)
-        is unit weight everywhere. The engines never read it: each plane
-        of a multi-depth run's field (its ``source_depth`` axis) is the
-        unit-amplitude field of one source, and the weights become the
-        coefficients of :meth:`Field.superpose`, which adds the sources'
-        complex pressure as ``Σ wᵢ·pᵢ``; a single-depth run scales its field by
-        the one weight. ``[1, -1]`` drives two sources in antiphase;
-        ``[1, 1j]`` puts them in quadrature. Every weight must be finite.
+    depths : float or array_like
+        Source depths, m, positive down from the surface, strictly increasing.
+    frequencies : float or array_like
+        Frequencies, Hz, positive, each once, in any order: one for a
+        single-frequency mode, several for a band.
+    source_type : {'point', 'line', 'scaled'}, optional
+        A point (spherical spreading), an infinite coherent line (cylindrical),
+        or a point without the cylindrical spreading factor; an engine's
+        ``spec.source_types`` lists those it runs. Default is ``'point'``.
+    beam_pattern : ndarray, BeamPatternTable or path-like, optional
+        Directivity, ``(N, 2)`` rows of ``[angle_deg, level_dB]``, angles
+        increasing, from the horizontal and positive downward; or a ``.sbp``
+        file the engine reads. Read by Bellhop and Kraken. Default is None:
+        omnidirectional.
+    weights : complex or array_like, optional
+        Complex amplitude, one per depth or one for all, finite; the engines
+        never read it, ``Field.superpose`` sums with it. Default is None: 1.
     source_level_dB : float, optional
-        How hard a unit-weight element is driven, in dB re 1 µPa² m².
-        ``None`` (default) leaves it unstated, which is what transmission
-        loss assumes -- TL is referenced to a *unit* source, so a run
-        without this says how much quieter each cell is than the source
-        rather than how loud it is. Giving it records it as every result's
-        ``source_level_dB`` attribute, and
-        :meth:`~uacpy.core.results.Field.at_source_level` then turns a loss
-        into the absolute level a hydrophone there would read, with no
-        argument to repeat at the call site. The engines never consume it:
-        like ``weights`` it is applied to the field afterwards, so a run's
-        TL is unchanged by setting it.
+        Level of a unit-weight source, dB re 1 µPa² m², finite; recorded as
+        each result's ``source_level_dB``, not read by the engines. Default is
+        None: unstated, results are re a unit source.
 
     Attributes
     ----------
-    depths : ndarray
-        Source depth(s)
-    frequencies : ndarray
-        Source frequency/frequencies
-    source_type : str
-        Source geometry
-    beam_pattern : ndarray or Path or None
-        Source directivity
+    depths, frequencies : ndarray
+        The axes as float64 arrays.
+    beam_pattern : ndarray, Path or None
+        The ``(N, 2)`` table, a ``BeamPatternTable``'s included, or the path.
     weights : ndarray
-        Complex amplitude per depth, shape ``(n_sources,)``
+        Complex weight per depth, shape ``(n_sources,)``.
 
-    Notes
-    -----
-    ``frequencies`` is the single source of truth for the frequency content.
-    How it is consumed depends on the run mode:
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_a_number``, ``value.complex``, ``value.not_finite``,
+        ``value.negative`` (depths), ``value.not_positive`` (frequencies),
+        ``axis.not_increasing`` and ``axis.step_too_small`` (depths and
+        beam-pattern angles), ``frequencies.duplicated``; without a code: an
+        empty or 2-D axis, an unknown ``source_type``, a ``beam_pattern`` not
+        ``(N, 2)`` or of one row, ``weights`` not numbers, not finite or not
+        one per depth, a ``source_level_dB`` not finite, and assigning
+        ``depths`` of another count to a source whose weights differ.
 
-    * Single-frequency modes (``COHERENT_TL`` / ``INCOHERENT_TL`` / rays /
-      ``ARRIVALS`` / ``MODES``) require a length-1 ``frequencies``.
-    * Broadband modes (``BROADBAND`` / ``TIME_SERIES``) use it as the grid:
-      a multi-element array *is* the band, listed in any order (a run
-      marches it ascending, so a result's frequency axis ascends); a
-      single value
-      expands to the engine's default band — on Bellhop, Kraken, Scooter
-      and RAM 128 bins over ``fc·(1 ± 0.25)`` (any other band is a
-      ``Source`` listing it); each model's guide states its own.
-
-    ``source.frequencies`` is the one place a run's frequencies are given:
-    ``run()`` takes no frequency keyword, and with ``run_mode=None`` a
-    ``Source`` listing several frequencies runs ``BROADBAND`` on an engine
-    that has that mode.
+    See Also
+    --------
+    Receiver : The receiver grid a run pairs with the source.
+    uacpy.PropagationModel.run : One run per Source, one result plane per depth.
+    uacpy.io.read_source_beam_pattern : Reads a ``.sbp`` table.
 
     Examples
     --------
-    Single source at 50m depth, 100 Hz:
-
-    >>> source = Source(depths=50, frequencies=100)
-
-    Vertical source array:
-
-    >>> source = Source(depths=[10, 20, 30], frequencies=200)
-
-    Two sources in antiphase, summed after the run:
-
-    >>> source = Source(depths=[40, 60], frequencies=200, weights=[1, -1])
-    >>> field = model.run(env, source, receiver).superpose()
+    >>> import uacpy
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> print(source.n_sources, source.n_frequencies, source.source_type)
+    1 1 point
+    >>> band = uacpy.Source(depths=50.0, frequencies=[90.0, 100.0, 110.0])
+    >>> band.frequencies.tolist()
+    [90.0, 100.0, 110.0]
     """
 
     depths: np.ndarray
@@ -352,23 +308,26 @@ class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
     @property
     def has_unit_weights(self) -> bool:
-        """True when every weight is exactly 1, so a superposition is a
-        plain sum of the sources' fields."""
+        """Whether every weight is exactly 1, so a superposition is a plain sum.
+        """
         return bool(np.all(self.weights == 1.0))
 
     def at_depth(self, index: int) -> 'Source':
-        """A single-depth copy of this source: ``depths[index]`` alone,
-        unit weight, everything else shared.
+        """A copy holding ``depths[index]`` alone, at unit weight.
 
-        The per-depth loop in :meth:`PropagationModel.run` runs one of
-        these per depth, so each plane of the returned field's
-        ``source_depth`` axis is the field of one unit-amplitude source; the
-        weight is applied at :meth:`Field.superpose`.
+        :meth:`~uacpy.PropagationModel.run` runs one per depth, so each plane of a
+        result's ``source_depth`` axis is the field of one unit source.
 
         Parameters
         ----------
         index : int
             Index into ``depths``.
+
+        Returns
+        -------
+        Source
+            The single-depth source, with the frequencies, type, beam pattern and
+            level of this one.
         """
         return Source(
             depths=float(self.depths[index]),
@@ -380,60 +339,32 @@ class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
     def array_factor(self, angles_deg, *, frequency=None,
                      sound_speed: float = DEFAULT_SOUND_SPEED) -> np.ndarray:
-        """Complex free-field array factor ``AF(θ)`` of this source array.
+        """Complex free-field array factor ``A(θ)`` of this source array.
 
-        ``AF(θ) = Σₙ wₙ·exp(i·k·(zₙ - z̄)·sin θ)``, with ``θ`` in degrees
-        from the horizontal (positive downward) and ``z̄`` the **mean** of
-        the element depths — the array's phase centre, which for an
-        unevenly spaced array is not its mid-depth. A caller composing
-        this complex factor with a single element's field has to place
-        that element at the same mean depth.
-        By the product theorem the array's far field is the field of one
-        element at that centre times this factor (Balanis, *Antenna Theory*,
-        eq. 6-5).
-
-        **Its relation to** :func:`~uacpy.acoustic_signal.steering_vectors`,
-        which is the same geometry seen from the beamformer::
-
-            AF(θ) = sqrt(N) * conj(steering_vectors(z - z.mean(), θ, f, c)) @ w
-
-        which :func:`~uacpy.core.acoustics.arrays.array_factor` computes for
-        this source's depths and weights. Two things differ and neither shows in
-        the modulus, so composing the two without them agrees in level and
-        can be more than a radian out in phase: ``steering_vectors`` returns
-        the **conjugate** convention (``exp(-ikz sinθ)``, the replica you
-        correlate against), and it measures depth from **zero** where this
-        measures it from the array's phase centre. The ``sqrt(N)`` undoes
-        the replica's unit-norm scaling. The theorem is stated for arrays of **identical**
-        elements — which a uacpy ``Source`` satisfies, since one
-        ``beam_pattern`` and one ``source_type`` describe every depth —
-        and within that it holds for any magnitudes, phases and spacings.
-
-        **This is a free-field quantity, and a waveguide is not free field.**
-        A trapped mode is a standing wave — equal up- and down-going halves —
-        so what the array actually does in a channel is set each mode's
-        amplitude, ``Σₙ wₙ·φₘ(zₙ)``: the *mode filter* of Medwin & Clay
-        §11.3.1, which :meth:`~uacpy.core.results.Modes.excitation` computes
-        and which is exact there. Use this one for design intuition — where
-        the lobes point, how steering moves them — and that one for what
-        reaches the receiver. The two agree only while the pattern stays
-        symmetric in ±θ, which steering is precisely what breaks.
+        Depths are measured from their mean, the array's phase centre, which an
+        unevenly spaced array does not have at its mid-depth.
 
         Parameters
         ----------
-        angles_deg : array-like
-            Angles from the horizontal, in degrees.
+        angles_deg : array_like
+            Angles from the horizontal, deg, positive downward.
         frequency : float, optional
-            Hz. Defaults to this source's single frequency, and is required
-            when it carries a band.
-        sound_speed : float
-            Reference speed (m/s) setting the wavenumber. Default 1500.
+            Frequency, Hz, positive. Default is None: the source's one frequency,
+            required for a source with several.
+        sound_speed : float, optional
+            Speed setting the wavenumber, m/s, positive. Default is 1500.0.
 
         Returns
         -------
-        ndarray
-            Complex ``AF(θ)``, one entry per angle. A single-depth source
-            returns its own weight at every angle.
+        ndarray of complex
+            ``A(θ)``, one entry per angle; a single-depth source gives its weight
+            at every angle.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: no ``frequency`` for a source with several; a
+            ``frequency`` or ``sound_speed`` not positive and finite.
         """
         angles = np.atleast_1d(np.asarray(angles_deg, dtype=float))
         if frequency is None:
@@ -458,20 +389,25 @@ class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
                             sound_speed)
 
     def element_directivity(self, angles_deg) -> np.ndarray:
-        """This source's ``beam_pattern`` as a linear amplitude at
-        ``angles_deg`` — ``f(θ)`` in the product theorem.
+        """The beam pattern as a linear amplitude ``f(θ)`` at each angle.
 
-        Interpolated the way the engines read the ``.sbp``: levels are
-        converted to amplitude (``10**(dB/20)``, ``beampattern.f90:59``)
-        *before* interpolating between samples, so a coarsely sampled table
-        gives the same numbers here as in the run. Ones everywhere when the
-        source is omnidirectional; a table given as a path is not read, and
-        raises.
+        Interpolated as the engines read the ``.sbp``, in amplitude; ones for an
+        omnidirectional source.
 
         Parameters
         ----------
         angles_deg : array_like
-            Angles (deg).
+            Angles from the horizontal, deg, positive downward.
+
+        Returns
+        -------
+        ndarray
+            Amplitude per angle, 1 at 0 dB.
+
+        Raises
+        ------
+        ConfigurationError
+            A ``beam_pattern`` given as a file path, which only the engine reads.
         """
         if isinstance(self.beam_pattern, Path):
             raise ConfigurationError(
@@ -484,39 +420,30 @@ class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
     def array_beam_pattern(self, angles_deg, *, frequency=None,
                            sound_speed: float = DEFAULT_SOUND_SPEED) -> np.ndarray:
-        """Complex **array beam pattern** ``P(θ) = f(θ)·A(θ)`` — what this
-        source array actually radiates in the far field.
+        """Complex far-field beam pattern ``f(θ) A(θ)`` this source array radiates.
 
-        The product theorem in the form Butler & Sherman state it for
-        underwater arrays (*Transducers and Arrays for Underwater Sound*,
-        §7.1.1): ``P(θ,φ) = f(θ,φ)·A(θ,φ)``, where ``f`` is the beam pattern
-        of the identical elements — this source's :attr:`beam_pattern`, via
-        :meth:`element_directivity` — and ``A`` is the beam pattern of the
-        array of point sources at their centres, :meth:`array_factor`.
-
-        The theorem needs the elements to be identical and *co-aligned*; it
-        "does not apply to arrays on curved surfaces where the transducer
-        axes do not all point in the same direction" (ibid.). A uacpy
-        ``Source`` satisfies both by construction — one ``beam_pattern`` and
-        one ``source_type`` describe every depth.
-
-        This is the quantity to compare against a measurement or a
-        specification. :meth:`array_factor` is the geometry alone, which is
-        what the theorem isolates and what stays the same when the elements
-        are swapped; it is **not** what a shaded array radiates. As with
-        ``array_factor``, this is a free-field pattern: in a waveguide the
-        array's effect is its modal excitation
-        (:meth:`~uacpy.core.results.Modes.excitation`).
+        The element pattern, :meth:`element_directivity`, times the array factor,
+        :meth:`array_factor`: the pattern to compare with a measurement.
 
         Parameters
         ----------
         angles_deg : array_like
-            Angles (deg).
+            Angles from the horizontal, deg, positive downward.
         frequency : float, optional
-            Frequency (Hz); ``None`` is the source's single frequency, and is
-            required when it has several.
+            Frequency, Hz, positive. Default is None: the source's one frequency,
+            required for a source with several.
         sound_speed : float, optional
-            Sound speed (m/s). Default :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`.
+            Speed setting the wavenumber, m/s, positive. Default is 1500.0.
+
+        Returns
+        -------
+        ndarray of complex
+            The pattern, one entry per angle.
+
+        Raises
+        ------
+        ConfigurationError
+            As :meth:`element_directivity` and :meth:`array_factor` refuse.
         """
         angles = np.atleast_1d(np.asarray(angles_deg, dtype=float))
         return (self.element_directivity(angles)
@@ -524,37 +451,39 @@ class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
                                     sound_speed=sound_speed))
 
     def plot_beam_pattern(self, ax=None, **kwargs):
-        """Plot this source's directivity — the ``.sbp`` beam pattern.
+        """Plot the source's beam pattern, its ``.sbp`` directivity table.
 
-        Dispatches to :func:`uacpy.plot.plot_beam_pattern`. Named for
-        the attribute it draws rather than spelled ``plot()`` like the other
-        carriers, because a source's other rendering is the marker
-        ``env.plot(source=...)`` / ``field.plot(source=...)`` draw, which needs
-        an environment to sit in; ``.plot()`` would not say which of the two
-        was meant. ``beam_pattern=None`` draws the flat 0 dB circle rather
-        than raising, so the method answers "is this source directional?" for
-        every source. ``ax`` draws into an existing Axes — a polar one unless
-        ``polar=False`` — spelled the way every other uacpy plot method spells
-        it; the remaining ``kwargs`` are forwarded.
+        No pattern draws the flat 0 dB circle. The source's position is drawn by
+        ``env.plot(source=...)`` or ``field.plot(source=...)``.
 
         Parameters
         ----------
         ax : matplotlib.axes.Axes, optional
-            Existing axes; a new figure is made when omitted.
+            Axes to draw in, polar unless ``polar=False``. Default is None: a new
+            figure.
         **kwargs
-            Keywords of :func:`uacpy.plot.plot_beam_pattern`.
+            Keywords of :func:`~uacpy.plot.plot_beam_pattern`.
+
+        Returns
+        -------
+        fig : matplotlib.figure.Figure
+            The figure.
+        ax : matplotlib.axes.Axes
+            The axes drawn in.
         """
         return plotter('plot_beam_pattern')(self.beam_pattern, ax=ax,
                                             **kwargs)
 
     @property
     def n_sources(self) -> int:
-        """Number of sources."""
+        """Number of source depths.
+        """
         return len(self.depths)
 
     @property
     def n_frequencies(self) -> int:
-        """Number of frequencies."""
+        """Number of frequencies.
+        """
         return len(self.frequencies)
 
     def __repr__(self) -> str:

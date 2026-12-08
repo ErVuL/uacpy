@@ -53,16 +53,32 @@ from uacpy.core.results import Field
 
 
 def echo_level(source_level_dB, tl_dB, target_strength_dB):
-    """Active echo level at the receiver: ``SL - 2*TL + TS`` (dB).
+    """Return the active echo level ``SL - 2*TL + TS`` at the receiver, dB.
 
     Parameters
     ----------
     source_level_dB : float or array_like
-        Source level (dB).
+        Source level SL, dB re 1 µPa² m², in the band reference of the noise
+        and reverberation levels.
     tl_dB : float or array_like
-        One-way transmission loss (dB).
+        One-way transmission loss TL, dB.
     target_strength_dB : float or array_like
-        Target strength (dB).
+        Target strength TS, dB re 1 m².
+
+    Returns
+    -------
+    float or ndarray
+        Echo level, dB, the broadcast shape.
+
+    See Also
+    --------
+    active_signal_excess : The echo level against its background.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import echo_level
+    >>> float(echo_level(200.0, 60.0, 10.0))
+    90.0
     """
     return (np.asarray(source_level_dB, float)
             - 2.0 * np.asarray(tl_dB, float)
@@ -70,39 +86,41 @@ def echo_level(source_level_dB, tl_dB, target_strength_dB):
 
 
 def noise_background(noise_level_dB, directivity_index_dB=None, *, array_gain_dB=None):
-    """Noise masking background: ``NL - DI`` (dB), or ``NL - AG``.
+    """Return the noise masking background ``NL - DI``, or ``NL - AG``, dB.
 
-    **Band convention (this module's single statement of it).** ``NL`` has to
-    share its reference with the ``SL`` (and ``RL``) it is differenced against:
-    either *all* spectral levels (dB re 1 µPa²/Hz, SL dB re 1 µPa² m²/Hz) or
-    *all* band levels over the processing band (dB re 1 µPa², SL dB re
-    1 µPa² m²). The two differ by ``10*log10(w)`` — 20 dB at a 100 Hz band —
-    and the ``DT`` from
-    :func:`uacpy.sonar.detection.detection_threshold_energy` is a unitless
-    power ratio valid only for a matched pair. The two :mod:`uacpy.noise`
-    products sit on opposite sides: :attr:`uacpy.noise.WenzNoise.total` is
-    spectral, :func:`uacpy.noise.radiated_noise_level` is a decidecade band
-    level; convert one before combining them.
-
-    ``array_gain_dB`` replaces the directivity index when given — AG is the
-    measured/estimated gain of the receiver against the *actual* noise
-    field (AG = DI only for isotropic noise; anisotropic noise or signal
-    coherence loss across the array makes AG < DI). ``directivity_index_dB``
-    defaults to ``None`` (treated as 0 dB); passing both an explicit
-    ``directivity_index_dB`` and ``array_gain_dB`` raises — they are alternative
-    parametrisations of the same term. ``None`` distinguishes "not supplied"
-    from a legitimate per-angle DI array that happens to contain a 0.
+    ``NL`` shares its band reference with the ``SL`` and ``RL`` it is
+    differenced against: all spectral levels, or all band levels.
 
     Parameters
     ----------
     noise_level_dB : float or array_like
-        Noise level (dB), in the band reference of the source level
-        (see :func:`noise_background`).
+        Noise level NL, dB, in the band reference of the source level.
     directivity_index_dB : float or array_like, optional
-        Directivity index (dB); ``None`` is 0 dB.
+        Receiving directivity index DI, dB. Default is None: 0 dB.
     array_gain_dB : float or array_like, optional
-        Array gain (dB) in place of the directivity index; passing both
-        is refused.
+        Array gain AG, dB, replacing DI against noise (never against RL);
+        refused beside a DI. Default is None: DI is used.
+
+    Returns
+    -------
+    float or ndarray
+        The background, dB.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: both ``directivity_index_dB`` and ``array_gain_dB``.
+
+    See Also
+    --------
+    uacpy.noise.WenzNoise.band_level : A band level from a spectral noise model.
+    detection_threshold_energy : A threshold valid for a matched pair.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import noise_background
+    >>> float(noise_background(70.0, 15.0)), float(noise_background(70.0, array_gain_dB=12.0))
+    (55.0, 58.0)
     """
     if array_gain_dB is not None:
         if directivity_index_dB is not None:
@@ -121,43 +139,52 @@ def passive_signal_excess(
     source_level_dB, tl_dB, noise_level_dB, directivity_index_dB=None, *,
     detection_threshold_dB, array_gain_dB=None, processing_loss_dB=0.0,
 ):
-    """Passive signal excess ``SE = SL - TL - (NL - DI) - DT - L_sp`` (dB).
+    """Return the passive signal excess ``SE = SL - TL - (NL - DI) - DT - L_sp``, dB.
 
-    ``source_level_dB`` is the *target* radiated level, in the same band
-    reference as ``noise_level_dB`` (see :func:`noise_background`). ``SE >= 0``
-    means the detector achieves its design ``(P_D, P_F)`` operating point.
-    ``array_gain_dB`` replaces ``directivity_index_dB`` for non-isotropic
-    noise (see :func:`noise_background`); ``processing_loss_dB`` is the
-    implementation/system loss ``L_sp`` (windowing, scalloping,
-    beam-pattern, integration mismatch) subtracted from the budget.
-    ``detection_threshold_dB`` is required here and in every budget of this
-    module: it is the detector's own number, and a budget run without it
-    reports ``SNR = 0 dB`` rather than any ``(P_D, P_F)``; pass ``0.0`` when
-    that bare boundary is what you want.
+    ``SE >= 0`` means the detector achieves the ``(P_D, P_F)`` its DT was
+    designed at; ``source_level_dB`` is the target's radiated level.
 
     Parameters
     ----------
     source_level_dB : float or array_like
-        Source level (dB). The target's radiated level.
+        Source level SL, dB re 1 µPa² m², in the band reference of the noise
+        and reverberation levels.
     tl_dB : float or array_like
-        One-way transmission loss (dB).
+        One-way transmission loss TL, dB.
     noise_level_dB : float or array_like
-        Noise level (dB), in the band reference of the source level
-        (see :func:`noise_background`).
+        Noise level NL, dB, in the band reference of the source level.
     directivity_index_dB : float or array_like, optional
-        Directivity index (dB); ``None`` is 0 dB.
+        Receiving directivity index DI, dB. Default is None: 0 dB.
     detection_threshold_dB : float
-        The detector's threshold (dB); ``0.0`` for the bare SNR boundary.
+        Detection threshold DT, dB, the detector's own; ``0.0`` for the bare
+        ``SNR = 0 dB`` boundary.
     array_gain_dB : float or array_like, optional
-        Array gain (dB) in place of the directivity index; passing both
-        is refused.
+        Array gain AG, dB, replacing DI against noise (never against RL);
+        refused beside a DI. Default is None: DI is used.
     processing_loss_dB : float, optional
-        Implementation loss ``L_sp`` (dB). Default 0.
+        Implementation loss L_sp, dB, subtracted from the budget. Default is
+        0.0.
+
+    Returns
+    -------
+    float or ndarray
+        Signal excess, dB, the broadcast shape.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: both ``directivity_index_dB`` and
+        ``array_gain_dB``; a Field in place of an array (the ``*_field``
+        function takes it).
+
+    See Also
+    --------
+    passive_signal_excess_field : The same over a model TL Field.
+    SonarBudget : The terms held once, evaluated on any TL.
 
     Examples
     --------
-    ``SE = SL − TL − NL + DI − DT``, here with no array (``DI = 0``):
-
+    >>> from uacpy.sonar import passive_signal_excess
     >>> float(passive_signal_excess(160.0, 70.0, 60.0, detection_threshold_dB=10.0))
     20.0
     """
@@ -185,46 +212,63 @@ def active_signal_excess(
     array_gain_dB=None,
     processing_loss_dB=0.0,
 ):
-    """Active signal excess (dB), noise- or reverberation-limited.
+    """Return the active signal excess, dB, noise- or reverberation-limited.
 
-    Provide ``noise_level_dB`` (noise-limited), ``reverberation_level_dB``
-    (reverb-limited), or both — in which case their incoherent (power) sum
-    is the background at each range.
-
-        noise-limited:  ``SE = SL - 2*TL + TS - (NL - DI) - DT``
-        reverb-limited: ``SE = SL - 2*TL + TS - RL - DT``
-
-    ``directivity_index_dB`` / ``array_gain_dB`` is **not** applied against
-    ``RL`` (Urick Ch. 8): a beamformed receiver offers no gain against
-    in-beam reverberation, whose level is already beam-limited through
-    the scattering-cell size (``horizontal_beamwidth`` in
-    :func:`uacpy.sonar.reverberation.boundary_reverberation`).
-    ``array_gain_dB`` replaces ``directivity_index_dB`` for non-isotropic
-    noise; ``processing_loss_dB`` is the implementation loss
-    ``L_sp`` subtracted from the budget. ``SL``, ``NL`` and ``RL``
-    share one band reference — see :func:`noise_background`.
+    ``SE = SL - 2*TL + TS - B - DT - L_sp``, ``B`` the noise background
+    ``NL - DI``, the reverberation level ``RL``, or their incoherent sum.
 
     Parameters
     ----------
     source_level_dB : float or array_like
-        Source level (dB).
+        Source level SL, dB re 1 µPa² m², in the band reference of the noise
+        and reverberation levels.
     tl_dB : float or array_like
-        One-way transmission loss (dB).
+        One-way transmission loss TL, dB.
     target_strength_dB : float or array_like
-        Target strength (dB).
+        Target strength TS, dB re 1 m².
     detection_threshold_dB : float
-        The detector's threshold (dB); ``0.0`` for the bare SNR boundary.
+        Detection threshold DT, dB, the detector's own; ``0.0`` for the bare
+        ``SNR = 0 dB`` boundary.
     noise_level_dB : float or array_like, optional
-        Noise level (dB), for the noise-limited budget.
+        Noise level NL, dB: the noise-limited budget; with RL the two add
+        incoherently. Default is None: none.
     directivity_index_dB : float or array_like, optional
-        Directivity index (dB); ``None`` is 0 dB.
+        Receiving directivity index DI, dB. Default is None: 0 dB.
     reverberation_level_dB : float or array_like, optional
-        Reverberation level (dB), for the reverberation-limited budget.
+        Reverberation level RL, dB: the reverberation-limited budget. Default
+        is None: none.
     array_gain_dB : float or array_like, optional
-        Array gain (dB) in place of the directivity index; passing both
-        is refused.
+        Array gain AG, dB, replacing DI against noise (never against RL);
+        refused beside a DI. Default is None: DI is used.
     processing_loss_dB : float, optional
-        Implementation loss ``L_sp`` (dB). Default 0.
+        Implementation loss L_sp, dB, subtracted from the budget. Default is
+        0.0.
+
+    Returns
+    -------
+    float or ndarray
+        Signal excess, dB, the broadcast shape.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: both ``directivity_index_dB`` and
+        ``array_gain_dB``; a Field in place of an array (the ``*_field``
+        function takes it). Neither ``noise_level_dB`` nor
+        ``reverberation_level_dB``; either of length zero.
+
+    See Also
+    --------
+    active_signal_excess_field : The same over a model TL Field.
+    uacpy.sonar.boundary_reverberation : An RL per range.
+    echo_level : The echo term.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import active_signal_excess
+    >>> round(float(active_signal_excess(220.0, 70.0, 10.0, detection_threshold_dB=10.0,
+    ...                                  noise_level_dB=70.0, directivity_index_dB=20.0)), 2)
+    30.0
     """
     _reject_field(tl_dB, 'active_signal_excess', 'tl_dB',
                   'active_signal_excess_field')
@@ -262,29 +306,50 @@ def figure_of_merit(
     source_level_dB, noise_level_dB, directivity_index_dB=None, *,
     detection_threshold_dB, array_gain_dB=None, processing_loss_dB=0.0,
 ):
-    """Figure of merit ``FOM = SL - (NL - DI) - DT - L_sp`` (dB).
+    """Return the figure of merit ``FOM = SL - (NL - DI) - DT - L_sp``, dB.
 
-    Equals the maximum allowable one-way TL (passive), or two-way TL when
-    ``TS = 0`` (active). ``array_gain_dB`` / ``processing_loss_dB`` as in
-    :func:`passive_signal_excess`; ``source_level_dB`` and ``noise_level_dB`` share
-    one band reference — see :func:`noise_background`.
+    The largest one-way TL a passive sonar tolerates, or two-way TL an active
+    one does when ``TS = 0``.
 
     Parameters
     ----------
     source_level_dB : float or array_like
-        Source level (dB).
+        Source level SL, dB re 1 µPa² m², in the band reference of the noise
+        level.
     noise_level_dB : float or array_like
-        Noise level (dB), in the band reference of the source level
-        (see :func:`noise_background`).
+        Noise level NL, dB, in the band reference of the source level.
     directivity_index_dB : float or array_like, optional
-        Directivity index (dB); ``None`` is 0 dB.
+        Receiving directivity index DI, dB. Default is None: 0 dB.
     detection_threshold_dB : float
-        The detector's threshold (dB); ``0.0`` for the bare SNR boundary.
+        Detection threshold DT, dB, the detector's own; ``0.0`` for the bare
+        ``SNR = 0 dB`` boundary.
     array_gain_dB : float or array_like, optional
-        Array gain (dB) in place of the directivity index; passing both
-        is refused.
+        Array gain AG, dB, replacing DI against noise (never against RL);
+        refused beside a DI. Default is None: DI is used.
     processing_loss_dB : float, optional
-        Implementation loss ``L_sp`` (dB). Default 0.
+        Implementation loss L_sp, dB, subtracted from the budget. Default is
+        0.0.
+
+    Returns
+    -------
+    float or ndarray
+        FOM, dB.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: both ``directivity_index_dB`` and ``array_gain_dB``.
+
+    See Also
+    --------
+    SonarBudget.figure_of_merit : The FOM of a held budget, active included.
+    detection_ranges : Where a TL curve crosses it.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import figure_of_merit
+    >>> float(figure_of_merit(160.0, 60.0, 10.0, detection_threshold_dB=10.0))
+    100.0
     """
     return (
         np.asarray(source_level_dB, float)
@@ -578,58 +643,65 @@ def _level_span(values: np.ndarray, unit: str = 'dB') -> str:
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class SonarBudget(ExportRecord):
-    """The terms of one sonar-equation budget: everything but the
-    transmission loss it is evaluated against.
+    """The terms of one sonar-equation budget: everything but the transmission loss.
 
-    ``mode='passive'`` is ``SE = SL - TL - (NL - DI) - DT - L_sp``;
-    ``mode='active'`` is ``SE = SL - 2*TL + TS - B - DT - L_sp`` with ``B``
-    the noise background ``NL - DI``, the reverberation level ``RL``, or
-    their incoherent sum (see :func:`active_signal_excess`). All terms are dB
-    and share one band reference (see :func:`noise_background`).
+    ``'passive'`` is ``SE = SL - TL - (NL - DI) - DT - L_sp``, ``'active'``
+    ``SE = SL - 2*TL + TS - B - DT - L_sp`` as :func:`active_signal_excess`.
+    Every term is dB, in one band reference, checked when the budget is built.
 
-    Attributes
+    Parameters
     ----------
     mode : {'passive', 'active'}
+        The equation.
     source_level_dB : float
-        SL at 1 m: the target's radiated level (passive) or the projector's
-        (active).
+        SL at 1 m: the target's radiated level, or the projector's.
     detection_threshold_dB : float
-        DT, the detector's own number; ``0.0`` for the bare ``SNR = 0 dB``
-        boundary.
-    noise_level_dB : float or None
-        NL. Required for a passive budget; an active one needs it and/or
-        ``reverberation_level_dB``.
-    target_strength_dB : float or None
-        TS. Required for an active budget, refused by a passive one.
-    reverberation_level_dB : float, ndarray or None
-        RL, active only: a scalar or a read-only 1-D per-range array.
-    directivity_index_dB : float or None
-        DI; ``None`` (not supplied) counts as 0 dB.
-    array_gain_dB : float, ndarray or None
-        AG, replacing DI against noise (never against RL): one number, or a
-        read-only grid of the realised gain over the TL grid.
-    processing_loss_dB : float
-        Implementation loss ``L_sp``.
+        Detection threshold DT, dB, the detector's own; ``0.0`` for the bare
+        ``SNR = 0 dB`` boundary.
+    noise_level_dB : float, optional
+        NL; required by a passive budget, an active one needs it or RL or
+        both. Default is None.
+    target_strength_dB : float, optional
+        TS; required by an active budget, refused by a passive one. Default is
+        None.
+    reverberation_level_dB : float or array_like, optional
+        RL, active only: a scalar or a 1-D per-range array, stored read-only.
+        Default is None.
+    directivity_index_dB : float, optional
+        DI. Default is None: 0 dB.
+    array_gain_dB : float or array_like, optional
+        AG, replacing DI against noise: one number, or a grid over the TL grid,
+        stored read-only. Default is None.
+    processing_loss_dB : float, optional
+        Implementation loss L_sp, dB, subtracted from the budget. Default is
+        0.0.
 
-    The terms are checked when the budget is built. :meth:`signal_excess`
-    evaluates it on TL arrays, :meth:`signal_excess_field` on a model TL
-    :class:`~uacpy.core.results.Field`; the Field records
-    :meth:`to_dict` as its ``sonar_budget``, and
-    :meth:`from_dict` rebuilds the budget from it. The exports are every
-    record's (:class:`~uacpy.core._export.ExportRecord`): ``to_dict`` /
-    ``from_dict`` (``'__class__'`` and every term, an array term as an
-    array), ``to_xarray`` / ``from_xarray`` and ``to_netcdf`` /
-    ``from_netcdf`` (the terms as the dataset's ``uacpy_fields``
-    attribute).
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown ``mode``; a term missing or not belonging
+        to the mode; a term ``None``, not finite or not a scalar where a scalar
+        is due; an RL array not 1-D.
+
+    See Also
+    --------
+    passive_signal_excess : The passive budget on arrays.
+    active_signal_excess : The active budget on arrays.
+
+    Notes
+    -----
+    It exports as every record does: ``to_dict`` / ``from_dict`` (an array
+    term as an array), ``to_xarray`` / ``from_xarray``, ``to_netcdf`` /
+    ``from_netcdf`` (the terms as the ``uacpy_fields`` attribute). A
+    signal-excess Field records ``to_dict()`` as its ``sonar_budget``.
 
     Examples
     --------
+    >>> from uacpy.sonar import SonarBudget
     >>> budget = SonarBudget('passive', source_level_dB=160.0,
     ...                      noise_level_dB=60.0, detection_threshold_dB=10.0)
-    >>> float(budget.signal_excess(70.0))
-    20.0
-    >>> float(budget.figure_of_merit())
-    90.0
+    >>> float(budget.signal_excess(70.0)), float(budget.figure_of_merit())
+    (20.0, 90.0)
     """
 
     mode: str
@@ -673,12 +745,30 @@ class SonarBudget(ExportRecord):
                 value.setflags(write=False)
 
     def signal_excess(self, tl_dB, *, range_axis=-1):
-        """Signal excess (dB) at each one-way TL of ``tl_dB``:
-        :func:`passive_signal_excess` or :func:`active_signal_excess` with
-        this budget's terms.
+        """Return the signal excess (dB) at each one-way TL of ``tl_dB``.
 
-        A per-range ``reverberation_level_dB`` runs along ``range_axis`` of
-        ``tl_dB``; an ``array_gain_dB`` grid broadcasts against ``tl_dB``.
+        :func:`passive_signal_excess` or :func:`active_signal_excess` with this
+        budget's terms; an ``array_gain_dB`` grid broadcasts against ``tl_dB``.
+
+        Parameters
+        ----------
+        tl_dB : float or array_like
+            One-way transmission loss TL, dB.
+        range_axis : int, optional
+            The axis of ``tl_dB`` a per-range ``reverberation_level_dB`` runs
+            along. Default is -1.
+
+        Returns
+        -------
+        float or ndarray
+            Signal excess, dB.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: both ``directivity_index_dB`` and
+            ``array_gain_dB``; a Field in place of an array (the ``*_field``
+            function takes it). A ``range_axis`` outside ``tl_dB``.
         """
         _reject_field(tl_dB, 'SonarBudget.signal_excess', 'tl_dB',
                       'SonarBudget.signal_excess_field')
@@ -712,13 +802,20 @@ class SonarBudget(ExportRecord):
         )
 
     def figure_of_merit(self):
-        """The largest loss (dB) this budget tolerates: the TL at which
-        ``SE = 0``.
+        """Return the largest loss (dB) this budget tolerates, the TL at which ``SE = 0``.
 
-        Passive, the one-way TL: :func:`figure_of_merit`. Active, the
-        two-way loss ``2*TL``, which is ``SL + TS - B - DT - L_sp``: the
-        echo budget at ``TL = 0``, per range when ``reverberation_level_dB``
-        is. An ``array_gain_dB`` grid gives a grid.
+        Passive, the one-way TL; active, the two-way ``2*TL``, which is
+        ``SL + TS - B - DT - L_sp``, per range when RL is.
+
+        Returns
+        -------
+        float or ndarray
+            FOM, dB; a grid for an ``array_gain_dB`` grid.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: both ``directivity_index_dB`` and ``array_gain_dB``.
         """
         if self.mode == 'passive':
             return figure_of_merit(
@@ -731,16 +828,47 @@ class SonarBudget(ExportRecord):
         return self.signal_excess(0.0)
 
     def signal_excess_field(self, tl_field) -> Field:
-        """This budget over a model TL :class:`~uacpy.core.results.Field`:
-        the map :func:`passive_signal_excess_field` or
-        :func:`active_signal_excess_field` gives, at this budget's own
-        ``source_level_dB`` whatever level ``tl_field`` carries."""
+        """Return this budget over a model TL Field, at this budget's own source level.
+
+        The map :func:`passive_signal_excess_field` or
+        :func:`active_signal_excess_field` gives, whatever level ``tl_field`` carries.
+
+        Parameters
+        ----------
+        tl_field : Field
+            One-way TL of any model run.
+
+        Returns
+        -------
+        Field
+            Signal excess, dB, ``kind='signal_excess'``, on the TL field's grid;
+            ``SE >= 0`` is detectable. ``sonar_budget`` is the budget's
+            ``to_dict()``, ``source_level_dB`` its SL.
+
+        Raises
+        ------
+        ConfigurationError
+            ``field.not_pressure``; without a code: not a Field, a time-domain
+            Field, an RL that does not run along the field's range axis.
+
+        Warns
+        -----
+        ValidityWarning
+            A coherent ``tl_field``: its interference fringes move the detection
+            range.
+        """
         who = 'SonarBudget.signal_excess_field'
         return _signal_excess_map(
             tl_field, _tl_array_from_field(tl_field, who), self, who)
 
     def summary(self) -> str:
-        """One line naming each supplied term; an array term by its span."""
+        """Return one line naming each supplied term, an array term by its span.
+
+        Returns
+        -------
+        str
+            ``'<mode>: SL 160 dB, NL 60 dB, ...'``.
+        """
         labels = (('source_level_dB', 'SL'), ('noise_level_dB', 'NL'),
                   ('target_strength_dB', 'TS'),
                   ('reverberation_level_dB', 'RL'),
@@ -818,56 +946,73 @@ def passive_signal_excess_field(
     array_gain_dB=None,
     processing_loss_dB=0.0,
 ) -> Field:
-    """Passive signal excess over a model TL grid: ``SE = SL - TL - (NL - DI) - DT``.
+    """Return the passive signal excess over a model TL grid, ``SL - TL - (NL - DI) - DT``.
 
-    Grid counterpart of :func:`passive_signal_excess`: takes the
-    :class:`~uacpy.core.results.Field` a propagation model returned
-    (real dB TL, or complex pressure — converted via ``Field.dB``) and
-    evaluates the sonar equation at every ``(depth, range)`` sample.
-
-    The target's radiated level SL (at 1 m) is not an argument: it is the
-    :attr:`~uacpy.core.results.Field.source_level_dB` that ``tl_field``
-    carries, the ``Source(source_level_dB=...)`` of the run. A field that
-    carries none is refused (``code='field.no_source_level'``). For a level
-    other than the run's, build a :class:`SonarBudget` with it and call
-    :meth:`SonarBudget.signal_excess_field`.
+    The sonar equation at every sample of ``tl_field`` (real dB TL, or complex
+    pressure), SL being the source level the field carries.
 
     Parameters
     ----------
     tl_field : Field
-        One-way TL field from any model run, carrying its source level; a
-        budget wants ``run_mode=RunMode.INCOHERENT_TL`` or
-        ``Field.broadband_loss()`` (a coherent field is accepted with a
-        warning, since its fringes move the detection range).
+        One-way TL of any model run, carrying its source level; a budget wants
+        ``RunMode.INCOHERENT_TL`` or ``Field.broadband_loss()``.
     noise_level_dB : float
-        Ambient noise level NL at the array, in the same band reference as
-        the source level — see :func:`noise_background`.
-    directivity_index_dB : float, optional
-        Receiving directivity index DI (dB); ``None`` (default) is 0 dB.
+        Noise level NL, dB, in the band reference of the source level.
     detection_threshold_dB : float
-        Detection threshold DT (dB) — see
-        :func:`uacpy.sonar.detection.detection_threshold_energy`. Required:
-        it is a statement about the detector, and ``SE = 0`` means its
-        ``(P_D, P_F)`` operating point only when DT is that detector's.
-        Pass ``0.0`` explicitly for a bare ``SNR = 0 dB`` boundary.
+        Detection threshold DT, dB, the detector's own; ``0.0`` for the bare
+        ``SNR = 0 dB`` boundary.
+    directivity_index_dB : float, optional
+        Receiving directivity index DI, dB. Default is None: 0 dB.
     array_gain_dB : float or array_like, optional
-        Replaces ``directivity_index_dB`` for non-isotropic noise (see
-        :func:`noise_background`). May be one number, or a grid
-        broadcasting to the TL field: the gain a beamformer *realises*
-        varies over the grid, because a waveguide delivers a sum of modes
-        rather than the single plane wave a scalar AG assumes. The budget
-        metadata records the grid in full.
+        Array gain AG, dB, replacing DI: one number or a grid broadcasting to
+        the TL grid, recorded in full. Default is None: DI is used.
     processing_loss_dB : float, optional
-        Implementation/system loss ``L_sp`` (dB). Default 0.
+        Implementation loss L_sp, dB, subtracted from the budget. Default is
+        0.0.
 
     Returns
     -------
     Field
-        Signal excess (dB) on the same coords/pinned grid; ``SE >= 0``
-        marks the detectable region. ``result.sonar_budget`` is
-        the :meth:`SonarBudget.to_dict` of the budget evaluated, and
-        ``result.source_level_dB`` its SL. Plot with
-        :func:`uacpy.visualization.plots.plot_signal_excess`.
+        Signal excess, dB, ``kind='signal_excess'``, on the TL field's grid;
+        ``SE >= 0`` is detectable. ``sonar_budget`` is the budget's
+        ``to_dict()``, ``source_level_dB`` its SL.
+
+    Raises
+    ------
+    ConfigurationError
+        ``field.no_source_level`` (no source level on
+        ``tl_field``), ``field.not_pressure`` (a field that is not a
+        propagation loss: a level, a signal excess); without a code: not a
+        Field, a time-domain Field, the budget refusals of
+        :class:`SonarBudget`, an ``array_gain_dB`` grid that does not broadcast
+        to the TL grid.
+
+    Warns
+    -----
+    ValidityWarning
+        A coherent ``tl_field``: its interference fringes move the detection
+        range.
+
+    See Also
+    --------
+    SonarBudget.signal_excess_field : The map at another source level.
+    transition_probability_field : The map as a detection probability.
+    detection_ranges_field : The detection range per depth.
+    uacpy.plot.plot_signal_excess : Draws it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> tl = uacpy.Field(data=np.array([[60.0, 70.0, 95.0], [62.0, 72.0, 100.0]]),
+    ...                  coords={'depth': [10.0, 50.0],
+    ...                          'range': [1000.0, 2000.0, 3000.0]},
+    ...                  unit='dB', source_level_dB=160.0)
+    >>> from uacpy.sonar import passive_signal_excess_field
+    >>> se = passive_signal_excess_field(tl, noise_level_dB=60.0,
+    ...                                  detection_threshold_dB=10.0)
+    >>> se.data.tolist()
+    [[30.0, 20.0, -5.0], [28.0, 18.0, -10.0]]
     """
     who = 'passive_signal_excess_field'
     tl_dB = _tl_array_from_field(tl_field, who)
@@ -892,56 +1037,79 @@ def active_signal_excess_field(
     array_gain_dB=None,
     processing_loss_dB=0.0,
 ) -> Field:
-    """Active (monostatic) signal excess over a model TL grid.
+    """Return the active (monostatic) signal excess over a model TL grid.
 
-    Grid counterpart of :func:`active_signal_excess`, with the same
-    noise- / reverberation-limited background handling:
-
-        noise-limited:  ``SE = SL - 2*TL + TS - (NL - DI) - DT``
-        reverb-limited: ``SE = SL - 2*TL + TS - RL - DT``
-
-    ``tl_field`` carries the one-way TL; the two-way path assumes a
-    monostatic geometry (same TL out and back). It also carries the
-    projector's source level SL (at 1 m), its
-    :attr:`~uacpy.core.results.Field.source_level_dB` — see
-    :func:`passive_signal_excess_field`.
+    :func:`active_signal_excess` at every sample, the same TL out and back, SL
+    being the projector's source level the field carries.
 
     Parameters
     ----------
     tl_field : Field
-        One-way TL field from any model run, carrying its source level.
-    target_strength_dB : float
-        Target strength TS (dB).
-    noise_level_dB : float, optional
-        Ambient noise level NL, in the same band reference as
-        the source level and ``reverberation_level_dB`` (see
-        :func:`noise_background`). Provide this and/or
-        ``reverberation_level_dB``.
-    reverberation_level_dB : float or array, optional
-        Reverberation level RL (dB) — a scalar, or a 1-D per-range array
-        matching the field's ``'range'`` axis (e.g. from
-        :func:`uacpy.sonar.reverberation.boundary_reverberation` on
-        ``tl_field.coords['range']``).
-    directivity_index_dB : float, optional
-        Receiving directivity index DI (dB); ``None`` (default) is 0 dB.
+        One-way TL of any model run, carrying its source level; a budget wants
+        ``RunMode.INCOHERENT_TL`` or ``Field.broadband_loss()``.
+    target_strength_dB : float or array_like
+        Target strength TS, dB re 1 m².
     detection_threshold_dB : float
-        Detection threshold DT (dB). Required — see
-        :func:`passive_signal_excess_field`.
+        Detection threshold DT, dB, the detector's own; ``0.0`` for the bare
+        ``SNR = 0 dB`` boundary.
+    noise_level_dB : float, optional
+        Noise level NL, dB, in the band reference of SL and RL; this or
+        ``reverberation_level_dB`` or both. Default is None.
+    reverberation_level_dB : float or array_like, optional
+        Reverberation level RL, dB: a scalar, or 1-D along the field's
+        ``range`` axis. Default is None.
+    directivity_index_dB : float, optional
+        Receiving directivity index DI, dB. Default is None: 0 dB.
     array_gain_dB : float or array_like, optional
-        Replaces ``directivity_index_dB`` against the noise background
-        (never against ``RL`` — see :func:`active_signal_excess`). One
-        number, or a grid broadcasting to the TL field — see
-        :func:`passive_signal_excess_field`.
+        Array gain AG, dB, replacing DI against noise, never against RL: one
+        number or a grid over the TL grid. Default is None: DI is used.
     processing_loss_dB : float, optional
-        Implementation/system loss ``L_sp`` (dB). Default 0.
+        Implementation loss L_sp, dB, subtracted from the budget. Default is
+        0.0.
 
     Returns
     -------
     Field
-        Signal excess (dB) on the same coords/pinned grid;
-        ``result.sonar_budget`` is the
-        :meth:`SonarBudget.to_dict` of the budget evaluated, and
-        ``result.source_level_dB`` its SL.
+        Signal excess, dB, ``kind='signal_excess'``, on the TL field's grid;
+        ``SE >= 0`` is detectable. ``sonar_budget`` is the budget's
+        ``to_dict()``, ``source_level_dB`` its SL.
+
+    Raises
+    ------
+    ConfigurationError
+        ``field.no_source_level`` (no source level on
+        ``tl_field``), ``field.not_pressure`` (a field that is not a
+        propagation loss: a level, a signal excess); without a code: not a
+        Field, a time-domain Field, the budget refusals of
+        :class:`SonarBudget`, an ``array_gain_dB`` grid that does not broadcast
+        to the TL grid, an RL that does not run along the field's range
+        axis.
+
+    Warns
+    -----
+    ValidityWarning
+        A coherent ``tl_field``: its interference fringes move the detection
+        range.
+
+    See Also
+    --------
+    passive_signal_excess_field : The passive map.
+    uacpy.sonar.boundary_reverberation : RL on ``tl_field.coords['range']``.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> tl = uacpy.Field(data=np.array([[60.0, 70.0, 95.0], [62.0, 72.0, 100.0]]),
+    ...                  coords={'depth': [10.0, 50.0],
+    ...                          'range': [1000.0, 2000.0, 3000.0]},
+    ...                  unit='dB', source_level_dB=160.0)
+    >>> from uacpy.sonar import active_signal_excess_field
+    >>> se = active_signal_excess_field(tl, target_strength_dB=10.0,
+    ...                                 detection_threshold_dB=10.0,
+    ...                                 noise_level_dB=0.0)
+    >>> se.data[:, 0].tolist()
+    [40.0, 36.0]
     """
     who = 'active_signal_excess_field'
     tl_dB = _tl_array_from_field(tl_field, who)
@@ -958,35 +1126,42 @@ def active_signal_excess_field(
 
 
 def transition_probability(signal_excess_dB, *, sigma_dB):
-    """Urick's transition curve ``P_D = Phi(SE / sigma_dB)`` on an array of
-    signal excess (dB).
+    """Return Urick's transition curve ``P_D = Φ(SE / sigma_dB)`` on signal excess (dB).
 
-    ``Phi`` is the standard normal CDF: the detector statistic is taken
-    log-normal under signal-plus-noise, Gaussian in dB with mean ``DT + SE``
-    and standard deviation ``sigma_dB`` (Urick Fig. 12.10; Abraham §2.3.7.1).
-    ``P_D = 0.5`` on ``SE = 0``. What that curve does and does not model is
-    set out at :func:`transition_probability_field`, its Field form. For one
-    pulse in noise, a fluctuating-signal ``P_D`` from the detector statistics
-    is ``square_law_detection_probability(..., fluctuation='gamma',
-    scintillation_index=...)`` in :mod:`uacpy.sonar.detection`.
+    ``Φ`` the standard normal CDF: the detector statistic taken log-normal,
+    ``P_D = 0.5`` on ``SE = 0``.
 
     Parameters
     ----------
     signal_excess_dB : array_like
-        Signal excess (dB); NaN stays NaN.
+        Signal excess, dB; NaN stays NaN.
     sigma_dB : float
-        Standard deviation of the signal-excess fluctuation (dB), > 0. No
-        default: it is a physical claim about the channel.
+        Standard deviation of the signal-excess fluctuation, dB, above 0 and
+        finite; no default, it is a claim about the channel.
 
     Returns
     -------
     ndarray
         ``P_D`` in [0, 1], the shape of ``signal_excess_dB``.
 
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``
+        (``sigma_dB``); without a code, a Field (the ``_field`` function
+        takes it).
+
+    See Also
+    --------
+    transition_probability_field : Its Field form.
+    uacpy.sonar.square_law_detection_probability : ``P_D`` from the detector statistics.
+
     Examples
     --------
-    >>> float(transition_probability(0.0, sigma_dB=5.6))
-    0.5
+    >>> import numpy as np
+    >>> from uacpy.sonar import transition_probability
+    >>> np.round(transition_probability([-5.6, 0.0, 5.6], sigma_dB=5.6), 3).tolist()
+    [0.159, 0.5, 0.841]
     """
     from scipy.stats import norm
     if isinstance(signal_excess_dB, Field):
@@ -1000,64 +1175,53 @@ def transition_probability(signal_excess_dB, *, sigma_dB):
 
 
 def transition_probability_field(se_field, *, sigma_dB) -> Field:
-    """Detection-probability field from a signal-excess field: the Field form
-    of :func:`transition_probability`.
+    """Return the detection-probability Field of a signal-excess Field.
 
-    Urick's transition curve (Fig. 12.10; Abraham §2.3.7.1): the detector
-    decision statistic is taken log-normal under signal-plus-noise, so
-    in dB it is Gaussian with mean ``DT + SE`` and standard deviation
-    ``sigma_dB``, giving
-
-        ``P_D = Phi(SE / sigma_dB)``
-
-    with ``Phi`` the standard normal CDF. ``P_D = 0.5`` exactly on the
-    ``SE = 0`` contour, so the surface is an absolute ``P_D`` only when the
-    budget's ``detection_threshold_dB`` was designed at ``P_D = 0.5`` (the
-    minimum detectable level). For a DT designed at any other ``P_D`` read
-    it as a relative surface: its ``SE = 0`` contour still reports 0.5, and
-    shifting the curve by ``Phi^-1(P_D)`` does not repair it, because
-    ``sigma_dB`` is the channel's fluctuation, not the width of the
-    detector's own transition. For an exact energy detector (``M = 100``,
-    ``P_F = 1e-4``) with DT designed at ``P_D = 0.9`` and ``sigma_dB = 5.6``,
-    averaging the detector's ``P_D`` over the log-normal channel gives
-    0.624 at ``SE = 0``, where this function returns 0.500 and the shifted
-    curve 0.900 (measured).
-
-    This is **not** the field form of
-    :func:`uacpy.sonar.detection.probability_of_detection` — that function
-    evaluates a different model, the Gaussian (Neyman-Pearson) detector
-    ``P_D = Q(Q^-1(P_F) - d')``, parameterised by a false-alarm rate and a
-    deflection rather than by signal excess and a fluctuation spread.
+    :func:`transition_probability` at every sample: an absolute ``P_D`` only
+    when the budget's DT was designed at ``P_D = 0.5``.
 
     Parameters
     ----------
     se_field : Field
-        Signal excess (dB) from :func:`passive_signal_excess_field` /
-        :func:`active_signal_excess_field`. Any coords shape — the
-        transform is elementwise.
+        Signal excess, dB, from :func:`passive_signal_excess_field` or
+        :func:`active_signal_excess_field`, any axes.
     sigma_dB : float
-        Standard deviation of the signal-excess fluctuation (dB).
-        Dyer's saturated-multipath result gives ``sigma_dB ≈ 5.6``
-        (Abraham §2.3.7.1); another channel takes its own measured value.
-        No default — it is a physical claim about the channel, not a
-        processing knob.
+        Standard deviation of the signal-excess fluctuation, dB, above 0 and
+        finite; no default, it is a claim about the channel.
 
     Returns
     -------
     Field
-        ``P_D`` in [0, 1] on the same coords/pinned grid;
-        ``result.sigma_dB`` records the fluctuation model. Plot
-        with :func:`uacpy.visualization.plots.plot_detection_probability`.
+        ``P_D`` in [0, 1], ``kind='probability_of_detection'``, on the same
+        grid; ``sigma_dB`` records the fluctuation.
 
-    Notes
-    -----
-    The log-normal approximation is most accurate near ``SE = 0`` and
-    optimistic in the tails; as ``sigma_dB → 0`` it degenerates to a
-    step at ``SE = 0`` rather than the deterministic-signal ROC
-    (Abraham §2.3.7.1). For fluctuation statistics beyond Gaussian-in-dB
-    (e.g. the gamma-fluctuating-intensity model), one pulse's ``P_D`` is
-    ``square_law_detection_probability(..., fluctuation='gamma',
-    scintillation_index=...)`` in :mod:`uacpy.sonar.detection`.
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``
+        (``sigma_dB``); without a code, not a Field, a field not real signal
+        excess in dB.
+
+    See Also
+    --------
+    uacpy.plot.plot_detection_probability : Draws it.
+    uacpy.sonar.probability_of_detection : The Gaussian detector, another model.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> tl = uacpy.Field(data=np.array([[60.0, 70.0, 95.0], [62.0, 72.0, 100.0]]),
+    ...                  coords={'depth': [10.0, 50.0],
+    ...                          'range': [1000.0, 2000.0, 3000.0]},
+    ...                  unit='dB', source_level_dB=160.0)
+    >>> from uacpy.sonar import passive_signal_excess_field
+    >>> se = passive_signal_excess_field(tl, noise_level_dB=60.0,
+    ...                                  detection_threshold_dB=10.0)
+    >>> from uacpy.sonar import transition_probability_field
+    >>> pd = transition_probability_field(se, sigma_dB=5.6)
+    >>> pd.kind, round(float(pd.data[1, 2]), 3)
+    ('probability_of_detection', 0.037)
     """
     if isinstance(se_field, Field) and se_field.is_complex:
         raise ConfigurationError(
@@ -1092,29 +1256,55 @@ def transition_probability_field(se_field, *, sigma_dB) -> Field:
 
 
 def detection_ranges_field(se_field, *, crossing='outermost'):
-    """Detection ranges (m) of a signal-excess :class:`Field`.
+    """Return the detection ranges (m) of a signal-excess Field.
 
-    The Field form of :func:`detection_ranges`: the range axis and the data
-    are read from the Field, so neither has to be pulled out by hand. A
-    ``['range']`` Field (one depth, ``se.at(depth=z)``) gives one float; a
-    ``['depth', 'range']`` map gives one range per depth, on
-    ``se_field.coords['depth']``. ``crossing``, the ``inf`` / ``nan`` returns
-    and the no-data handling are :func:`detection_ranges`'.
+    :func:`detection_ranges` reading the range axis and data off the Field:
+    one float for a ``['range']`` Field, one per depth for a map.
 
     Parameters
     ----------
     se_field : Field
-        A signal-excess Field (``passive_signal_excess_field`` /
-        ``active_signal_excess_field``) with a ``range`` axis.
+        A signal-excess Field with a ``range`` axis.
     crossing : {'outermost', 'first'}, optional
-        Which zero-crossing to report (:func:`detection_ranges`). Default
-        ``'outermost'``.
+        The largest range still detectable, or the first loss of detection
+        from the nearest range. Default is ``'outermost'``.
 
     Returns
     -------
     float or ndarray
-        The detection range (m): a float for a ``['range']`` Field, one per
-        cell of the other axes otherwise.
+        Detection range, m, per cell of the other axes; ``inf`` beyond the
+        grid, NaN where never detectable.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not a signal-excess Field, no ``range`` axis, the
+        refusals of :func:`detection_ranges`.
+
+    Warns
+    -----
+    NumericsWarning
+        An ``inf`` where the excess went negative inside the grid.
+
+    See Also
+    --------
+    detection_ranges : The same on arrays.
+    detection_annuli : Every detectable interval.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> tl = uacpy.Field(data=np.array([[60.0, 70.0, 95.0], [62.0, 72.0, 100.0]]),
+    ...                  coords={'depth': [10.0, 50.0],
+    ...                          'range': [1000.0, 2000.0, 3000.0]},
+    ...                  unit='dB', source_level_dB=160.0)
+    >>> from uacpy.sonar import passive_signal_excess_field
+    >>> se = passive_signal_excess_field(tl, noise_level_dB=60.0,
+    ...                                  detection_threshold_dB=10.0)
+    >>> from uacpy.sonar import detection_ranges_field
+    >>> np.round(detection_ranges_field(se), 1).tolist()
+    [2800.0, 2642.9]
     """
     who = 'detection_ranges_field'
     _require_se_field(
@@ -1138,81 +1328,62 @@ def detection_ranges_field(se_field, *, crossing='outermost'):
 
 def detection_ranges(ranges, *, signal_excess_dB, axis=-1,
                      crossing='outermost'):
-    """Detection range (m) from signal excess versus range, along one axis.
+    """Return the detection range (m) of each signal-excess-versus-range curve along ``axis``.
 
-    Each 1-D slice of ``signal_excess_dB`` along ``axis`` is one
-    signal-excess-versus-range curve over ``ranges``; the result holds its
-    detection range: a float for one curve, the shape of
-    ``signal_excess_dB`` without ``axis`` otherwise.
-
-    ``crossing='outermost'`` (default) is the largest range at which the
-    signal excess is still non-negative; ``crossing='first'`` is the range
-    of first loss of detection — the first downward crossing from the
-    nearest range. In deep water the convergence zones give detection zones
-    separated by shadows (Etter, *Underwater Acoustic Modeling and
-    Simulation*, §3.9; §6.8.1, Fig. 6.3, shades them for a 90 dB figure of
-    merit), so the outermost range says nothing about the shadow before it.
-    :func:`detection_annuli` returns every interval.
-
-    ``'outermost'`` finds the outermost zero-crossing by linear
-    interpolation, and returns ``np.nan`` if SE < 0 everywhere. Whenever that
-    crossing lies **beyond** the sampled ranges — SE >= 0 at the last sampled
-    range with data — it returns ``np.inf``: the grid holds no crossing to
-    report, and any finite number would be the grid's own edge, moving with
-    ``receiver.ranges``. ``np.isfinite`` on the result therefore separates a
-    modelled crossing from "beyond the grid". When SE >= 0 at the edge but
-    went negative inside the grid (a shadow zone before a convergence zone),
-    the ``inf`` comes with a ``NumericsWarning`` naming the in-grid shadow
-    (once per call, with the count of such curves and the first one's
-    shadow), since "beyond the grid" is then not "detected everywhere";
-    :func:`detection_annuli` and ``crossing='first'`` give that structure.
-    When the outermost positive sample and the next sample with data are
-    separated by no-data (NaN) cells, the positive sample's range is returned
-    as-is — a crossing inside a no-data hole has no modelled location to
-    interpolate. A ``-inf`` excess (a cell no energy reached) is data, and
-    undetectable: a crossing beside it lies at the finite sample.
-
-    The same call gives the range an exposure criterion is reached at: pass
-    the level minus the criterion as the excess, e.g.
-    ``signal_excess_dB=sel - EXPOSURE_THRESHOLDS['VHF']['impulsive']['TTS']['SEL']``
-    (the impact recipe of the noise guide).
+    Each slice along ``axis`` is one curve over ``ranges``: a float for one
+    curve, the shape of ``signal_excess_dB`` without ``axis`` otherwise.
 
     Parameters
     ----------
-    ranges : array_like, shape ``(n_r,)``
-        Strictly increasing ranges (m); any other order is refused.
+    ranges : array_like
+        Ranges, m, 1-D and strictly increasing, shape ``(n_r,)``.
     signal_excess_dB : array_like
-        Signal excess (dB) with ``n_r`` samples along ``axis``.
-    axis : int
-        The range axis of ``signal_excess_dB``. Default -1.
-    crossing : {'outermost', 'first'}
-        Which crossing to report, as above.
+        Signal excess, dB, ``n_r`` samples along ``axis``; NaN is no data,
+        ``-inf`` a cell no energy reached.
+    axis : int, optional
+        The range axis of ``signal_excess_dB``. Default is -1.
+    crossing : {'outermost', 'first'}, optional
+        The largest range still detectable, or the first loss of detection
+        from the nearest range. Default is ``'outermost'``.
 
     Returns
     -------
     float or ndarray
-        Detection range (m) per curve.
+        Detection range, m, the zero crossing by linear interpolation: ``inf``
+        when SE >= 0 at the last range with data, NaN when SE < 0 everywhere.
+
+    Raises
+    ------
+    ConfigurationError
+        ``array_axis.not_an_integer``, ``array_axis.out_of_range``; without a
+        code: ``ranges`` not 1-D or not strictly increasing, a scalar
+        ``signal_excess_dB`` or one of another length, an unknown ``crossing``.
+
+    Warns
+    -----
+    NumericsWarning
+        An ``inf`` where the excess went negative inside the grid (a shadow
+        before a convergence zone), once per call with the count of such
+        curves.
+
+    See Also
+    --------
+    detection_annuli : Every detectable interval.
+    detection_ranges_field : The same on a Field.
 
     Examples
     --------
-    A convergence-zone return at 7 km: the first loss of detection is at
-    4.5 km, the outermost at 7.25 km:
+    A convergence-zone return: first loss of detection at 4.5 km, outermost
+    detection at 7.25 km.
 
     >>> import numpy as np
+    >>> from uacpy.sonar import detection_ranges
     >>> ranges = np.linspace(0.0, 10_000.0, 11)
     >>> se = np.array([10, 8, 6, 3, 1, -1, -2, 1, -3, -4, -5.0])
     >>> detection_ranges(ranges, signal_excess_dB=se, crossing='first')
     4500.0
     >>> detection_ranges(ranges, signal_excess_dB=se)
     7250.0
-
-    Several curves at once, one per row:
-
-    >>> ranges = np.linspace(0.0, 4000.0, 5)
-    >>> se = np.array([[3.0, 1.0, -1.0, -2.0, -3.0],
-    ...                [5.0, 4.0, 3.0, 2.0, -2.0]])
-    >>> detection_ranges(ranges, signal_excess_dB=se).tolist()
-    [1500.0, 3500.0]
     """
     return _detection_ranges(ranges, signal_excess_dB, axis, crossing,
                              who='detection_ranges')
@@ -1287,25 +1458,39 @@ def _detection_ranges(ranges, signal_excess_dB, axis, crossing, *, who,
 
 
 def detection_annuli(ranges, *, signal_excess_dB):
-    """Every range interval (m) over which the signal excess is >= 0.
+    """Return every range interval (m) over which the signal excess is at least 0.
 
-    A deep-water signal excess is typically + (direct path), - (shadow),
-    + (convergence zone), - …: transmission loss is well below spherical
-    spreading within the convergence zones and well above it between them
-    (Etter, *Underwater Acoustic Modeling and Simulation*, §3.9), and the
-    detection zones of §6.8.1, Fig. 6.3, are such annuli. So a detection
-    range is a set of annuli, not one number. Returns a list of ``(start, end)`` pairs (m), the edges
-    placed by linear interpolation between samples (a sample's own range at a
-    no-data hole or at the grid's edge). No-data (NaN) samples are skipped,
-    as :func:`detection_ranges` skips them.
+    ``(start, end)`` pairs, the edges by linear interpolation between samples,
+    a sample's own range at a no-data hole or the grid's edge.
 
     Parameters
     ----------
     ranges : array_like
-        Strictly increasing ranges (m); any other order is refused.
+        Ranges, m, strictly increasing.
     signal_excess_dB : array_like
-        Signal excess (dB) at each range; NaN is no data, ``-inf`` a cell
-        no energy reached (undetectable).
+        Signal excess, dB, at each range, the shape of ``ranges``; NaN is no
+        data (skipped), ``-inf`` a cell no energy reached.
+
+    Returns
+    -------
+    list of tuple of float
+        The detectable intervals, m, in increasing range.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``ranges`` not strictly increasing, shapes that differ.
+
+    See Also
+    --------
+    detection_ranges : One range per curve.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import detection_annuli
+    >>> detection_annuli([0.0, 1000.0, 2000.0, 3000.0, 4000.0],
+    ...                  signal_excess_dB=[2.0, -2.0, -1.0, 1.0, -1.0])
+    [(0.0, 500.0), (2500.0, 3500.0)]
     """
     r = np.asarray(ranges, dtype=float)
     se = np.asarray(signal_excess_dB, dtype=float)

@@ -361,88 +361,73 @@ def plot_environment(
     x_max=None,
     source_marker_range: float = 0.0,
 ):
-    """Single-panel water column + bottom structure with two colorbars.
-
-    The water column is colour-mapped by SSP (Blues) and the bottom
-    rendering depends on ``env.bottom``:
-
-    * half-space column — half-space fill.
-    * layered column — coloured per-layer fills (earthy ground
-      colormap) + hatched half-space.
-    * range-dependent half-space — Voronoi-tiled solid-colour bands
-      under the seafloor, one per range node, each switching midway between
-      two nodes; a dot on the seafloor and a grey dashed vertical line mark
-      each node itself.
-    * range-dependent layered — one column per profile, each column
-      drawing the layer stack at that range, a dashed line between columns.
-
-    Everything is coloured by ``sound_speed`` (water ``c``, seabed ``cp``); for
-    the seabed's other geoacoustic properties (cs, ρ, αp, αs) use
-    :func:`plot_bottom_properties`.
-
-    Two colorbars, so neither is washed out by the other: ``Water c`` (Blues)
-    on the profile's own speed range, and ``Bottom cp`` (earthy brown) on the
-    seabed's own cp range for a layered or range-dependent bottom, or on a
-    fixed 1450–2300 m/s display scale for a single half-space, so different
-    half-spaces read differently. A half-space faster or slower than that
-    scale takes its end colour and the bar ends in an arrow on that side.
-
-    Pass ``ax=`` to draw into an existing axis (for composite figures); returns
-    ``(fig, ax)``. The two colorbars are insets just right of the panel and
-    take none of its width, so the panel keeps the full width of its slot and
-    lines up with its neighbours; they therefore need the room a layout pass
-    gives them — create the figure with ``layout='constrained'`` or call
-    ``fig.tight_layout()`` — or they print over the panel to the right.
-    ``show_bottom_colorbar=False`` drops the second (bottom cp) colorbar —
-    useful in narrow/composite panels.
-
-    ``show_data_credit`` adds a licence-required data-source credit to the
-    footnote of the figure the environment is drawn in (its own, or the one
-    ``ax`` belongs to): ``True`` (default) uses ``env.data_sources`` (nothing
-    shown if the env carries none); ``None`` / ``False`` hides it; or pass an
-    ``Environment`` / ``Result`` / list of ``DataSource`` / strings.
-
-    ``sea_ice`` overlays a (symbolic, not-to-scale) ice cover at the surface — a
-    concentration 0–1 (uniform), or the ``AlongTrack``
-    ``uacpy.data.fetch_sea_ice_concentration_transect`` returns (range-varying,
-    ranges in metres).
-
-    ``title`` overrides the default ``"<env.name> — seabed: <shape>"`` panel
-    title (``"Environment — …"`` for an unnamed environment).
-
-    ``x_max`` is a further range (m) the panel must reach — the span of a
-    TL field it is drawn beside — for an environment that carries no range
-    vector of its own.
+    """Draw an environment: the water coloured by sound speed over its seabed.
 
     Parameters
     ----------
     env : Environment
         The environment to draw.
-    source, receiver : Source / Receiver, optional
-        Draw the run geometry.
-    receiver_depth_decimation, receiver_range_decimation : int, optional
-        A marker on every n-th receiver depth / range from the first
-        (``1``: every one), the rule the vector plotters'
-        ``arrow_depth_decimation`` / ``arrow_range_decimation`` take.
-        ``None`` (default) thins that axis to what the panel holds, first
-        and last receiver included. Refused without ``receiver``.
     ax : matplotlib.axes.Axes, optional
-        Existing axes (see above); a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
+    source : Source, optional
+        Sources to mark. Default is None.
+    receiver : Receiver, optional
+        Receivers to mark. Default is None.
+    receiver_depth_decimation : int, optional
+        Mark every n-th receiver depth. Default is None: thinned to fit.
+    receiver_range_decimation : int, optional
+        Mark every n-th receiver range. Default is None: thinned to fit.
     show_bottom_colorbar : bool, optional
-        Draw the seabed ``cp`` colorbar. Default True.
+        Draw the seabed ``cp`` colorbar. Default is True.
     show_data_credit : bool, Environment, Result or sequence, optional
-        The data-source credit of the figure's footnote (see above).
+        Footnote credit: True: ``env.data_sources``; None or False: none; or an
+        Environment, Result, or list of DataSource or str. Default is True.
     sea_ice : float or AlongTrack, optional
-        Ice cover drawn at the surface (see above).
+        Surface ice, not to scale: a concentration 0 to 1 or a fetched
+        transect. Default is None.
     title : str, optional
-        Axes title; ``None`` draws the default (see above).
-    figsize : tuple, optional
-        Size (inches) of the new figure. Default ``(10, 5)``.
+        Axes title. Default is None: ``'<env.name> — seabed: <shape>'``.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (10, 5).
     x_max : float, optional
-        A range (m) the panel must reach (see above).
+        A range (m) the panel must reach, for an environment with no range
+        axis of its own. Default is None.
     source_marker_range : float, optional
-        Range (m) the source star is drawn at; a drawing coordinate only.
-        Default 0.
+        Range (m) the source star is drawn at, a drawing coordinate only.
+        Default is 0.0.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        ``plot.keyword_unused`` (a decimation without ``receiver``),
+        ``count.not_whole`` (a decimation below 1 or not whole); without a
+        code: input or a keyword matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.plot.plot_bottom_properties : Every seabed property, one panel each.
+    uacpy.plot.plot_ssp : The sound-speed profile as a line.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import uacpy
+    >>> env = uacpy.Environment(bathymetry=[(0.0, 100.0), (10000.0, 200.0)],
+    ...                         ssp=[(0.0, 1520.0), (200.0, 1495.0)],
+    ...                         bottom='sand')
+    >>> fig, ax = uacpy.plot.plot_environment(env)
+    >>> type(ax).__name__, ax.get_ylabel()
+    ('Axes', 'Depth (m)')
+    >>> plt.close(fig)
     """
     if not isinstance(env, Environment):
         raise ConfigurationError(
@@ -687,8 +672,8 @@ def plot_environment(
     # the water-column margin in charge whenever the bottom is thin.
     # A profile may start above z = 0 (a sensor offset); the
     # Acoustics-Toolbox engines and OASES put the surface at that first
-    # depth (environment.md §3) and the water column is painted from it, so
-    # the panel starts there.
+    # depth and the water column is painted from it, so the panel starts
+    # there (reference/environment.md §Gotchas "its first depth is the top").
     top = min(0.0, float(np.min(ssp.depths)))
     ax_bathy.set_ylim(top, max(_panel_floor(seafloor_depth), z_max_layer))
     if not ax_bathy.get_xlabel():
@@ -758,67 +743,70 @@ def plot_ssp(env_or_ssp, ax=None, *, depths=None, ranges=None,
              title: Optional[str] = None,
              figsize=(5, 6), label: Optional[str] = None, color=None,
              show_legend: Optional[bool] = None, **mpl_kw):
-    """Plot the sound-speed profile ``c(z)`` as a depth-down line.
+    """Plot a sound-speed profile ``c(z)``, depth increasing downward.
 
-    Accepts an :class:`~uacpy.core.environment.Environment`, a
-    :class:`~uacpy.core.environment.SoundSpeedProfile`, or bare sound speeds
-    ``c`` (m/s) on ``depths=``: shaped ``(n_depth,)``, or ``(n_depth,
-    n_range)`` with ``ranges=``. A range-independent
-    profile draws a single line; a range-dependent profile draws one line per
-    range column, coloured by range with a colorbar. Depth increases downward.
-    Pass ``ax=`` to draw into an existing axis; returns ``(fig, ax)``.
-
-    **Overlaying several profiles on one axis.** Pass the same ``ax=`` to
-    successive calls, each with its own ``label=``, to compare profiles from
-    different sites or different model runs; a range-independent profile
-    takes the axes' next colour, and ``color=`` sets one::
-
-        fig, ax = ligurian.ssp.plot(label='Ligurian', color='C0')
-        norwegian.ssp.plot(ax=ax, label='Norwegian', color='C1')
-
-    An explicit ``color`` selects overlay mode: every range column is drawn in
-    that one colour and the range colorbar is suppressed, because a colorbar
-    describes one profile's range axis and means nothing once a second profile
-    shares the axis. Without ``color`` a range-dependent profile keeps its
-    per-column viridis colouring and its colorbar, unchanged.
-
-    ``label`` names the profile as a whole, so on a range-dependent profile it
-    is attached to the first column only — one legend entry per profile rather
-    than one per range column. ``show_legend`` forces the legend on or off;
-    the default (``None``) draws one exactly when some artist on the axis
-    carries a label. Remaining ``mpl_kw`` (``linestyle``, ``alpha``, ``zorder`` ...)
-    are forwarded to ``ax.plot``.
-
-    The profile's data sources (``ssp.data_sources``, a fetched profile's
-    dataset) are credited in the footnote of the figure it is drawn in, as
-    :func:`plot_environment` credits an environment's.
+    A range-dependent profile draws one line per range column, coloured by
+    range with a colorbar; an explicit ``color`` draws every column in it with
+    no colorbar, to overlay profiles on one ``ax``.
 
     Parameters
     ----------
     env_or_ssp : Environment, SoundSpeedProfile or array_like
-        The profile, the environment holding it, or bare sound speeds (m/s).
-    depths : array_like, optional
-        The depth axis (m) of bare sound speeds; required for them, refused
-        otherwise.
-    ranges : array_like, optional
-        The range axis (m) of 2-D bare sound speeds.
+        The profile, the environment holding it, or bare sound speeds (m/s),
+        ``(n_depth,)`` or ``(n_depth, n_range)``.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
+    depths : array_like, optional
+        Depth axis (m) of bare sound speeds; required for them, refused
+        otherwise. Default is None.
+    ranges : array_like, optional
+        Range axis (m) of 2-D bare sound speeds. Default is None.
     title : str, optional
-        Axes title. ``None`` draws the default caption, "Sound-speed
-        profile"; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(5, 6)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (5, 6).
     label : str, optional
-        Legend label of the profile (see above).
-    color : str, optional
-        One colour for every column; selects overlay mode (see above).
+        Legend label of the profile, on its first column only. Default is None.
+    color : color, optional
+        One colour for every column, no range colorbar. Default is None: the
+        axes' next colour, or by range.
     show_legend : bool, optional
-        Force the legend on or off; ``None`` draws one when an artist is
+        Force the legend on or off. Default is None: drawn when an artist is
         labelled.
     **mpl_kw
         Matplotlib keywords for every line.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``depths`` missing for bare sound speeds or given
+        for a carrier, and input or a keyword matplotlib cannot take,
+        leaving no figure.
+
+    See Also
+    --------
+    uacpy.plot.plot_ssp_diagnostics : What the profile traps, over it.
+    uacpy.SoundSpeedProfile : The profile.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import uacpy
+    >>> ssp = uacpy.SoundSpeedProfile.from_pairs(
+    ...     [(0.0, 1520.0), (50.0, 1500.0), (200.0, 1495.0)])
+    >>> fig, ax = uacpy.plot.plot_ssp(ssp, label='site A')
+    >>> len(ax.lines), bool(ax.yaxis_inverted())
+    (1, True)
+    >>> plt.close(fig)
     """
     ssp = _ssp_to_draw(env_or_ssp, depths, ranges)
 
@@ -874,46 +862,63 @@ def plot_ssp(env_or_ssp, ax=None, *, depths=None, ranges=None,
 @typed_plot_error
 def plot_ssp_diagnostics(diagnostics, ax=None, *, title=None, figsize=(5, 6),
                          show_legend: Optional[bool] = None):
-    """Mark what a sound-speed profile traps: the
-    :class:`~uacpy.acoustics.SSPDiagnostics` record that
-    ``ssp.diagnostics(...)`` returns (``diagnostics.plot()`` is this call).
+    """Mark what a sound-speed profile traps, over the profile; ``diagnostics.plot()``.
 
-    Depth increases downward and sound speed runs across, as on
-    :func:`plot_ssp`, so the marks lay over the profile. The seafloor is the
-    one under the column read, at its range ``r`` (``env.depth`` is the
-    deepest point of the environment, the seafloor everywhere only when it
-    is flat)::
-
-        fig, ax = env.ssp.plot()
-        env.ssp.diagnostics(
-            range=r, seafloor_depth=env.bathymetry.eval(range=r)).plot(ax=ax)
-
-    Each mark carries its value in its legend label: the channel axis and the
-    sonic layer depth (a marker each); when there is a critical depth, a
-    dotted line at the layer speed from the layer depth down to it and a
-    marker there; when there is a seafloor, a horizontal line at it, and the
-    depth excess as a bracket between the critical depth and the seafloor.
-    The duct cutoff (Hz) and the convergence-zone range (km) have no place on
-    a depth-speed axis and are legend entries only. A field that is ``None``
-    draws nothing.
+    The channel axis, sonic layer, critical depth, seafloor and depth excess
+    are drawn, each with its value in the legend; the duct cutoff (Hz) and
+    convergence-zone range (km) are legend entries only; a None field draws
+    nothing.
 
     Parameters
     ----------
     diagnostics : SSPDiagnostics
-        What ``ssp.diagnostics(...)`` or
-        :func:`uacpy.acoustics.ssp_diagnostics` returned.
+        What ``ssp.diagnostics(...)`` or :func:`uacpy.acoustics.ssp_diagnostics`
+        returned.
     ax : matplotlib.axes.Axes, optional
-        Existing axes, typically the one :func:`plot_ssp` drew the profile
-        on; a new figure is made when omitted.
+        Axes to draw into, typically the one :func:`~uacpy.plot.plot_ssp` drew.
+        Default is None: a new figure.
     title : str, optional
-        Axes title. ``None`` draws the default caption on a new figure and
-        leaves an existing axes' title as it is; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(5, 6)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none; None keeps an existing axes' title.
+        Default is None: the default caption on a new figure.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (5, 6).
     show_legend : bool, optional
-        Force the legend on or off; ``None`` draws one when an artist is
+        Force the legend on or off. Default is None: drawn when an artist is
         labelled.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        ``plot.not_ssp_diagnostics`` (``diagnostics`` of another type);
+        without a code: input or a keyword matplotlib cannot take, leaving
+        no figure.
+
+    See Also
+    --------
+    uacpy.plot.plot_ssp : The profile the marks lay over.
+    uacpy.acoustics.ssp_diagnostics : The record drawn.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import uacpy
+    >>> ssp = uacpy.SoundSpeedProfile.from_pairs(
+    ...     [(0.0, 1520.0), (50.0, 1500.0), (200.0, 1495.0)])
+    >>> fig, ax = uacpy.plot.plot_ssp(ssp)
+    >>> fig, ax = uacpy.plot.plot_ssp_diagnostics(
+    ...     ssp.diagnostics(seafloor_depth=200.0), ax=ax)
+    >>> ax.get_legend() is not None
+    True
+    >>> plt.close(fig)
     """
     if not isinstance(diagnostics, SSPDiagnostics):
         raise ConfigurationError(
@@ -1050,52 +1055,66 @@ def _seabed_property_grid(bottom, prop, r_km, z, seafloor_r):
 def plot_bottom_properties(env, *, properties=None, title: Optional[str] = None,
                            figsize=None, n_ranges=240, n_depths=200,
                            show_data_credit=True, fig=None):
-    """Small-multiples cross-sections of the **seabed geoacoustic properties**.
+    """Draw the seabed's geoacoustic properties, one range-by-depth panel each.
 
-    One range × depth heatmap per property present in
-    ``env.bottom`` — sound speed ``cp``, shear speed ``cs``, density ``ρ``,
-    compressional / shear attenuation ``αp`` / ``αs`` — each with its own
-    colorbar. Properties that are uniformly zero or absent (e.g. shear for a
-    fluid seabed) are skipped. Complements :func:`plot_environment`, which
-    colours the seabed by ``cp`` alone; this is where ``cs`` and friends live.
-
-    Works for every ``Bottom`` shape (half-space, layered, range-dependent
-    half-space, range-dependent layered); for layered
-    seabeds the layers track the bathymetry. The depth axis is absolute but
-    spans the seabed only — from a margin above the shallowest seafloor to
-    a margin below the deepest layer stack — and every layer thinner than
-    the depth step gets samples of its own, so no layer falls between
-    samples however deep the water. Pass ``properties=`` to restrict
-    the panels, naming each by its attribute (``'sound_speed'``,
-    ``'shear_speed'``, ``'density'``, ``'attenuation'``,
-    ``'shear_attenuation'``) or its symbol (``'cp'``, ``'cs'``, ``'ρ'``,
-    ``'αp'``, ``'αs'``); any other name is refused with the list. ``title=``
-    overrides the figure title. ``fig=`` draws the panels into an existing
-    ``Figure`` or ``SubFigure`` (a panel of a larger figure) whose size and
-    layout are then the caller's; the data credit joins that figure's
-    footnote. Returns ``(fig, axes)``.
+    ``cp``, ``cs``, ``ρ``, ``αp`` and ``αs`` each get a heatmap and colorbar; a
+    property absent or zero everywhere is skipped. The depth axis spans the
+    seabed only, and each thin layer gets samples of its own.
 
     Parameters
     ----------
     env : Environment
         The environment whose seabed is drawn.
     properties : sequence of str, optional
-        Panels to draw, by attribute or symbol (see above); ``None`` is every
-        property present.
+        Panels to draw, by attribute (``'sound_speed'``, ``'shear_speed'``,
+        ``'density'``, ``'attenuation'``, ``'shear_attenuation'``) or symbol
+        (``'cp'``, ``'cs'``, ``'ρ'``, ``'αp'``, ``'αs'``). Default is None: all.
     title : str, optional
-        Figure title. ``None`` draws the default caption ("Seabed properties
-        — <seabed shape>"); ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure; ``None`` sizes it from the panel
-        grid.
-    n_ranges, n_depths : int, optional
-        Samples of each heatmap along range and depth (plus the samples
-        each thin layer adds, see above). Default 240 and 200.
+        Figure title, ``''`` for none. Default is None: ``'Seabed properties —
+        <shape>'``.
+    figsize : (float, float), optional
+        Size (inches) of a new figure. Default is None: from the panel grid.
+    n_ranges : int, optional
+        Samples of each heatmap along range. Default is 240.
+    n_depths : int, optional
+        Samples along depth, besides those thin layers add. Default is 200.
     show_data_credit : bool, Environment, Result or sequence, optional
-        The data-source credit of the figure's footnote, as on
-        :func:`plot_environment`.
-    fig : Figure or SubFigure, optional
-        Draw the panels into this (see above).
+        Footnote credit: True: ``env.data_sources``; None or False: none; or an
+        Environment, Result, or list of DataSource or str. Default is True.
+    fig : matplotlib.figure.Figure or SubFigure, optional
+        Figure the panels are drawn into. Default is None: a new figure.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure drawn in.
+    axes : numpy.ndarray of matplotlib.axes.Axes
+        The panels, 2-D ``(nrows, ncols)``.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a property name not listed, ``figsize`` beside
+        ``fig``, a ``fig`` that is not a Figure or SubFigure, and input or a
+        keyword matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.plot.plot_environment : The seabed coloured by ``cp`` alone.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import uacpy
+    >>> env = uacpy.Environment(bathymetry=[(0.0, 100.0), (10000.0, 200.0)],
+    ...                         ssp=[(0.0, 1520.0), (200.0, 1495.0)],
+    ...                         bottom='sand')
+    >>> fig, axes = uacpy.plot.plot_bottom_properties(env, properties=['cp', 'ρ'])
+    >>> axes.size >= 2
+    True
+    >>> plt.close(fig)
     """
     # A caller holding the Bottom itself reaches for this first, so the type
     # is checked here and the refusal says why. The seabed has no ``.plot()``
@@ -1260,50 +1279,72 @@ def _absorption_to_draw(coefficient, frequencies, depths):
 def plot_absorption(coefficient, ax=None, *, frequencies=None, depths=None,
                     label=None, title=None, figsize=(7.5, 4.5),
                     show_colorbar=True, **mpl_kw):
-    """Draw an :class:`~uacpy.core.absorption.AbsorptionCoefficient`, or a
-    bare alpha array in dB/km on the ``frequencies`` (and ``depths``) given.
+    """Draw an absorption coefficient against frequency, log-log; a depth axis makes a heatmap.
 
-    Log-log against frequency for a 1-D carrier: absorption spans four
-    decades across the band this package works in, so a linear axis shows one
-    end of it or the other and never both. A carrier that carries a depth
-    axis draws as a depth-frequency heatmap instead.
-
-    This function draws data and computes nothing: a law (``Thorp()``,
-    ``FrancoisGarrison(...)``, …) is refused — evaluate it first,
-    ``law.table(f, depths).plot()`` or ``plot_absorption(law.table(f))``.
-    Choosing a formula, and the ocean Francois-Garrison is evaluated in, is
-    the caller's job; the carrier records that ocean in ``parameters``, and
-    where a fetched ocean came from in ``data_sources``, which are credited
-    in the footnote of the figure it is drawn in.
-
-    Call repeatedly with ``ax=`` to overlay several models.
+    A carrier or a bare alpha array (dB/km) is drawn as it is; a law
+    (``Thorp()``, ``FrancoisGarrison(...)``) is refused, its ``table(f)`` drawn
+    instead. Call again with ``ax`` to overlay models.
 
     Parameters
     ----------
     coefficient : AbsorptionCoefficient or array_like
-        The carrier to draw, or alpha in dB/km shaped ``(n_freq,)``, or
-        ``(n_depth, n_freq)`` with ``depths``.
+        The carrier, or alpha (dB/km) shaped ``(n_freq,)`` or
+        ``(n_depth, n_freq)``.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     frequencies : array_like, optional
-        The frequency axis (Hz) of a bare array; required for one, refused
-        for a carrier, which holds its own.
+        Frequency axis (Hz) of a bare array; required for one, refused for a
+        carrier. Default is None.
     depths : array_like, optional
-        The depth axis (m) of a 2-D bare array; refused for a carrier.
+        Depth axis (m) of a 2-D bare array; refused for a carrier. Default is
+        None.
     label : str, optional
-        Legend label of a 1-D curve; ``None`` is the law's name
-        (``'Thorp'``, ``'Francois-Garrison'`` for the carrier's model id
-        ``'thorp'``, ``'francois_garrison'``), a measured table's own model
-        name as it is.
+        Legend label of a curve. Default is None: the law's name
+        (``'Thorp'``), or a measured table's model name.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(7.5, 4.5)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (7.5, 4.5).
     show_colorbar : bool, optional
-        Draw the colorbar of a depth-frequency heatmap. Default True.
+        Draw the colorbar of a depth-frequency heatmap. Default is True.
     **mpl_kw
         Matplotlib keywords for the curve or the heatmap.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a law (evaluate its ``table`` first),
+        ``frequencies`` or ``depths`` missing for a bare array or given for
+        a carrier, and input or a keyword matplotlib cannot take, leaving no
+        figure.
+
+    Warns
+    -----
+    FallbackWarning
+        Alpha non-positive everywhere: the log axis draws blank.
+
+    See Also
+    --------
+    uacpy.AbsorptionCoefficient : The carrier drawn.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import uacpy
+    >>> table = uacpy.Thorp().table([100.0, 1000.0, 10000.0])
+    >>> fig, ax = uacpy.plot.plot_absorption(table)
+    >>> len(ax.lines), ax.get_xscale(), ax.get_yscale()
+    (1, 'log', 'log')
+    >>> plt.close(fig)
     """
     coefficient = _absorption_to_draw(coefficient, frequencies, depths)
     freqs = np.asarray(coefficient.frequencies, dtype=float)
@@ -1373,29 +1414,53 @@ _RANGE_PROFILE_DECLARATIONS = ('_values', '_VALUE_LABEL', '_VALUE_UNIT',
 @typed_plot_error
 def plot_range_profile(profile, ax=None, *, title=None, figsize=(10, 4),
                        **mpl_kw):
-    """Render a 1-D ``value(range)`` carrier — :class:`Bathymetry` or
-    :class:`Altimetry`; ``profile.plot()`` is the method form.
+    """Plot a ``value(range)`` carrier, a Bathymetry or an Altimetry; ``profile.plot()``.
 
-    The carrier declares what it holds: ``_values``, ``_VALUE_LABEL`` /
-    ``_VALUE_UNIT`` for the axis label, and ``_AXIS_DOWN`` for the
-    orientation. A new range-profile carrier is drawn correctly without
-    touching this function. Its data sources (``profile.data_sources``, a
-    fetched profile's dataset) are credited in the footnote of the figure it
-    is drawn in.
+    The carrier names its value, unit and orientation; its data sources are
+    credited in the figure's footnote.
 
     Parameters
     ----------
     profile : Bathymetry or Altimetry
         The carrier to draw.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     title : str, optional
-        Axes title. ``None`` draws the default caption.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(10, 4)`` by default; unused when
-        ``ax`` is given.
+        Axes title. Default is None: the default caption.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (10, 4).
     **mpl_kw
         Matplotlib keywords for the line.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: input or a keyword matplotlib cannot take, leaving
+        no figure.
+
+    See Also
+    --------
+    uacpy.plot.plot_environment : The whole environment.
+    uacpy.Bathymetry : The seafloor depth along range.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import uacpy
+    >>> bathy = uacpy.Bathymetry(ranges=[0.0, 5000.0], depths=[100.0, 200.0])
+    >>> fig, ax = uacpy.plot.plot_range_profile(bathy)
+    >>> len(ax.lines), bool(ax.yaxis_inverted())
+    (1, True)
+    >>> plt.close(fig)
     """
     # Read by what the carrier declares, not by its class, so a new
     # range-profile carrier needs no change here.

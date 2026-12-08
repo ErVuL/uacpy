@@ -46,58 +46,68 @@ _NED_PLANES = (('x', 'y', 'Top (north–east)'),
 def plot_vector_traces(vf, ax=None, *, show_hodograph: bool = False,
                        title: Optional[str] = None,
                        figsize: Tuple[float, float] = (10, 6)):
-    """What a vector sensor records: every part of a
-    :class:`~uacpy.core.results.VectorField` over ``time`` stacked on one
-    time axis, the pressure first, then the components in the frame's
-    order (Akal & Berkson, *Ocean Seismo-Acoustics*, p.630, Fig. 2: a
-    hydrophone and three geophones). One line per cell: black for one
-    sensor, a colour each, named in a legend, for a few. What ``vf.plot()``
-    draws of a record of at most four cells.
+    """Draw what a vector sensor records: every part of a VectorField over ``time`` on one time axis.
 
-    Each part is drawn as it holds its values, in its own unit: a velocity
-    in m/s on a value axis of its own beside the pressure's, a velocity in
-    pressure units (:meth:`VectorField.in_pressure_units`, ``ρc·v``) in Pa
-    on the pressure's one value axis. To see the velocity channels on the
-    pressure's scale, plot ``vf.in_pressure_units()`` (Jensen et al.,
-    *Computational Ocean Acoustics*, eq. 10.65 pre-weights them by
-    ``ρ0·c``).
-
-    ``show_hodograph=True`` adds the particle motion beside the traces,
-    over the whole record (window it first with ``vf.window(time=…)``): in
-    the sensor frame three views, the layout of that figure — the top
-    (x across, y down), the side (x across, z down) and the front (y
-    across, z down), the right-handed views of axes with z down — and in
-    the cylindrical frame the side view (radial across, vertical down)
-    alone, an axisymmetric field having no transverse motion. The views
-    share one scale and an equal aspect, so a motion's shape is its true
-    one, and an arrow at its largest excursion marks its sense. For a
-    ``to_north_east_down`` field the top view is north–east, with x north,
-    y east and z down.
+    The pressure first, then the components; one line per cell, a legend for
+    a few. Each part keeps its own unit and value axis
+    (``vf.in_pressure_units()`` puts the velocities on the pressure's).
 
     Parameters
     ----------
     vf : VectorField
-        A vector over ``time`` (``vf.to_time_trace(...)`` for one sensor,
+        A vector over ``time`` (``vf.to_time_trace(...)``, or
         ``vf.synthesize_time_series(...)`` sliced to a few cells).
     ax : sequence of matplotlib.axes.Axes, optional
-        One Axes per part, then, with ``show_hodograph=True``, one per view
-        (three in the sensor frame, one in the cylindrical frame); a new
-        figure when omitted.
+        One Axes per part, then one per hodograph view. Default is None: a
+        new figure.
     show_hodograph : bool, optional
-        Draw the particle-motion views beside the traces. Default
-        ``False``.
+        Draw the particle motion beside the traces: three views in the sensor
+        frame, the side view in the cylindrical one. Default is False.
     title : str, optional
-        Titles the whole figure. ``None`` titles a figure this plotter
-        opens with the coordinates the record is pinned at (``Depth = 50
-        m, Range = 1 km``); ``''`` draws no title.
-    figsize : tuple, optional
-        Size (inches) of a new figure. Default ``(10, 6)``.
+        Figure title, ``''`` for none. Default is None: the coordinates the
+        record is pinned at, on a new figure.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (10, 6).
 
     Returns
     -------
-    fig, axes : Figure, ndarray of Axes
-        The figure and its panels: the traces, in the order of
-        ``vf.parts``, then the views.
+    fig : matplotlib.figure.Figure
+        The figure.
+    axes : numpy.ndarray of matplotlib.axes.Axes
+        The traces, in the order of ``vf.parts``, then the views.
+
+    Raises
+    ------
+    ConfigurationError
+        ``plot.not_traces`` (a vector not over ``time``),
+        ``plot.axes_count`` (``ax`` not one per panel); without a code: not
+        a VectorField, and input or a keyword matplotlib cannot take,
+        leaving no figure.
+
+    See Also
+    --------
+    uacpy.plot.plot_vector_field : A vector over space.
+    uacpy.VectorField.to_time_trace : One sensor's record.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> t = np.arange(64) / 1000.0
+    >>> s = np.sin(2 * np.pi * 50.0 * t)
+    >>> parts = {'pressure': uacpy.Field(data=s, coords={'time': t}),
+    ...          'radial': uacpy.Field(data=1e-3 * s, coords={'time': t},
+    ...                                kind='velocity_radial', unit='m/s'),
+    ...          'vertical': uacpy.Field(data=5e-4 * s, coords={'time': t},
+    ...                                  kind='velocity_vertical', unit='m/s')}
+    >>> record = uacpy.VectorField(parts, frame='cylindrical')
+    >>> fig, axes = uacpy.plot.plot_vector_traces(record)
+    >>> [ax.get_ylabel() for ax in axes]
+    ['p (Pa)', '$v_r$ (m/s)', '$v_z$ (m/s)']
+    >>> plt.close(fig)
     """
     return _plot_vector_traces(vf, ax, who='plot_vector_traces',
                                show_hodograph=show_hodograph, title=title,

@@ -15,7 +15,7 @@ from uacpy.tests._doc_gate import (
     _DOC_ANCHOR,
     _MIN_DOC_ANCHORS_RESOLVED,
     _MIN_QUOTED_DOC_ANCHORS,
-    _NOT_DOCUMENTATION,
+    _NOT_DOCS,
     _REPO_ROOT,
     _repo_markdown,
     _resolve_markdown,
@@ -120,9 +120,9 @@ def _cites_the_absent_oases_tree(cited_path):
 def _citing_sources():
     """Every file of uacpy's own that may carry a vendored address.
 
-    The package's Python, plus uacpy's own Markdown: ``DOCUMENTATION.md``, the
-    ``README.md`` beside it, the guide / model / dev pages under ``docs/``, and
-    the ``MODIFICATIONS.md`` that records the local patches to the vendored
+    The package's Python, plus uacpy's own Markdown: the repo-root
+    ``README.md``, the reference / guide / dev pages under ``docs/``, and the
+    ``MODIFICATIONS.md`` that records the local patches to the vendored
     tree. Prose cites ``ram.f90:169`` exactly the way a docstring does, and the
     address resolves — or fails to — by the same rule, so reading only the
     Python left those addresses unchecked.
@@ -136,12 +136,11 @@ def _citing_sources():
     package = Path(_REPO_ROOT) / "uacpy"
     paths = [path for path in package_python_files(package)
              if "third_party" not in path.parts]
-    markdown = [Path(_REPO_ROOT) / "DOCUMENTATION.md",
-                Path(_REPO_ROOT) / "README.md",
+    markdown = [Path(_REPO_ROOT) / "README.md",
                 package / "third_party" / "MODIFICATIONS.md"]
     markdown += sorted((Path(_REPO_ROOT) / "docs").rglob("*.md"))
     paths += [path for path in markdown
-              if path.is_file() and not set(path.parts) & _NOT_DOCUMENTATION]
+              if path.is_file() and not set(path.parts) & _NOT_DOCS]
     return paths
 
 
@@ -167,8 +166,8 @@ def test_vendored_citations_resolve_and_single_line_targets_carry_code():
 
     The walk covers uacpy's Markdown as well as its Python — see
     :func:`_citing_sources`. Prose cites the Fortran the way a docstring does,
-    and 76 of the single-line targets read here live in ``DOCUMENTATION.md``,
-    the pages under ``docs/`` and ``third_party/MODIFICATIONS.md``.
+    and the pages under ``docs/`` and ``third_party/MODIFICATIONS.md`` carry
+    single-line targets of their own.
 
     Five groups are skipped rather than guessed at, and the counts ride along
     in every failure message so the coverage stays visible:
@@ -371,9 +370,9 @@ def test_the_citation_walk_reads_the_projects_own_markdown():
     """The citation gates read uacpy's prose as well as its Python.
 
     Every file kind that carries a vendored address has to be in the walk, and
-    each of the four Markdown homes is here for its own reason:
-    ``DOCUMENTATION.md`` is the parameter reference, the pages under ``docs/``
-    are the guide and the per-model notes, ``MODIFICATIONS.md`` records the
+    each of the three Markdown homes is here for its own reason: the pages
+    under ``docs/`` are the reference, the guides and the per-model notes,
+    ``MODIFICATIONS.md`` records the
     local patches address by address, and the working notes under
     ``docs/superpowers`` argue from the Fortran the same way — that tree is
     an untracked dev-checkout companion, so its participation is asserted
@@ -383,9 +382,8 @@ def test_the_citation_walk_reads_the_projects_own_markdown():
     sources = _citing_sources()
     relative = {str(path.relative_to(_REPO_ROOT)) for path in sources}
 
-    assert "DOCUMENTATION.md" in relative
     assert "uacpy/third_party/MODIFICATIONS.md" in relative
-    assert "docs/models/kraken.md" in relative
+    assert "docs/reference/models/kraken.md" in relative
     if (_REPO_ROOT / "docs" / "superpowers").is_dir():
         assert any(name.startswith("docs/superpowers/")
                    for name in relative)
@@ -628,7 +626,7 @@ def test_the_oases_citation_list_is_the_set_the_tree_resolves():
 # somewhere other than their evidence, two onto blank lines).
 #
 # So an own-doc citation names a numbered section and quotes the sentence it
-# leans on: ``docs/models/kraken.md §6.5 "asking for leaky ones finds 27"``.
+# leans on: ``reference/models/kraken.md §Gotchas "asking for leaky ones finds 27"``.
 # The quote is the address — it moves with the text instead of away from it —
 # and the section is how a reader gets there. This is the Markdown form of the
 # rule DEV.md §10 gives for Python: name the symbol, not the line.
@@ -645,8 +643,9 @@ def test_every_doc_section_anchor_resolves_and_carries_its_quote():
     somewhere above, which is what broke the line pins this replaced, moves
     nothing.
 
-    The quote is optional — a bare ``ram.md §5`` gets the first two checks
-    only — but ``_MIN_QUOTED_DOC_ANCHORS`` keeps the third from quietly
+    The quote is optional — a bare ``reference/models/ram.md §Gotchas`` gets
+    the first two checks only — but ``_MIN_QUOTED_DOC_ANCHORS`` keeps the
+    third from quietly
     emptying out. It has to sit on one source line here *and* match within one
     line of the document, so keep the phrase short and expect an inline
     ``**bold**`` or ``` `code` ``` marker to sit between two words that read
@@ -661,9 +660,10 @@ def test_every_doc_section_anchor_resolves_and_carries_its_quote():
       §N. ``test_kraken.py``'s range-dependent-BROADBAND test was converted
       that way and ended up citing a sentence about sub-cutoff bins. Convert
       from the **claim**, never from the address.
-    * **Coarse sections.** ``DOCUMENTATION.md §7`` is 373 lines and ``§18`` is
-      322, so "the phrase is somewhere in §N" is a weak constraint there. It
-      is the quote, not the section, doing the work in those files.
+    * **Coarse sections.** A named section of a reference page
+      (``§Gotchas``) can run to dozens of bullets, so "the phrase is
+      somewhere in §N" is a weak constraint there. It is the quote, not the
+      section, doing the work in those files.
     * **A quote that wrapped** onto the next source line: it degrades to a
       bare section reference, silently. That is what ``_MIN_QUOTED_DOC_ANCHORS``
       watches for in aggregate — it cannot name the one that slipped.

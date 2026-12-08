@@ -336,50 +336,108 @@ def _oasr_settings(*, options, reflection_type, angles_deg, angle_type,
 
 
 class OASR(OASES):
-    """
-    OASR - OASES Reflection Coefficients Model
+    """Plane-wave reflection coefficients of the seabed: the OASES program OASR.
 
-    Computes plane wave reflection coefficients at the bottom interface.
+    ``run`` returns a :class:`~uacpy.ReflectionCoefficient` (``REFLECTION``):
+    ``magnitude`` and ``phase`` of shape ``(n_angles, n_frequencies)``, 1-D for
+    one frequency, over grazing ``angles_deg`` whatever ``angle_type``.
 
-    Notes
+    Parameters
+    ----------
+    executable : str or Path, optional
+        The ``oasr`` binary, made absolute at construction. Default is None: the
+        installed one.
+    angles_deg : array_like, optional
+        Uniformly spaced angle grid, degrees; a non-uniform one is refused.
+        Default is None: ``np.linspace(0, 90, 181)``.
+    angle_type : {'grazing', 'incidence'}, optional
+        Whether ``angles_deg`` are grazing angles, or incidence angles written
+        as ``90 - incidence``. Default is ``'grazing'``.
+    reflection_type : {'P-P', 'transmission', 'P-SV transmission', 'P-SV'}, optional
+        Coefficient computed, options ``'N'``, ``'t'``, ``'S t'``, ``'S'``;
+        exclusive with ``options``. Default is None: ``'P-P'``.
+    options : str, optional
+        Raw option line, written as given; it must carry ``'T'``. Default is
+        None: ``'N T'``, from ``reflection_type``.
+    plot_angle_step : int, optional
+        ``NAOU``, the decimation of OASES' own angle plot curves only, 0 for
+        none; no returned value changes. Default is None: ``max(1, n_angles //
+        10)``.
+    plot_frequency_step : int, optional
+        ``NFOU``, the same for the frequency plot curves. Default is None:
+        ``max(1, n_frequencies // 10)``.
+    interface_roughness : sequence or mapping, optional
+        Per layer record, top first (1 the water/seabed interface), or a mapping
+        by index: an RMS in m, or ``(RG, CL[, M])``, CL in m, M written unread.
+        Default is None: the environment's own.
+    use_tmpfs : bool, optional
+        Work in a RAM-backed directory; refused beside ``work_dir``. Default is
+        False.
+    verbose : bool or str, optional
+        Log level: ``True`` or ``'info'``, or ``'debug'``. Default is False:
+        warnings and errors only.
+    work_dir : str or Path, optional
+        Directory for the run's files. Default is None: a temporary one per
+        run.
+    cleanup : bool, optional
+        Delete the run's files when it returns. Default is None: only a
+        directory uacpy created.
+    timeout : float or None, optional
+        Wall-clock limit per launch, s; None for none. Default is 600.0.
+    collapse : dict, optional
+        Collapse method per feature the program does not read (range
+        dependence, altimetry), over the package defaults. Default is None.
+
+    Raises
+    ------
+    ConfigurationError
+        A knob out of range: ``value.not_a_number``, ``knob.not_a_whole_count``,
+        ``knob.not_boolean``, ``choice.unknown`` (``angle_type``,
+        ``reflection_type``); at run, ``angles.not_uniform``,
+        ``options.no_table_letter``, ``options.several_field_parameters``,
+        ``frequencies.not_equispaced``, under option ``'C'`` (a logarithmic
+        sweep) ``frequencies.not_log_spaced``,
+        ``frequencies.log_sweep_not_positive``; for ``interface_roughness``,
+        ``roughness.below_resolution``, ``correlation_length.below_resolution``,
+        ``correlation_length.negative``; and the shared deck refusals of
+        :class:`OASES`. Without a code: ``options`` beside ``reflection_type``,
+        an ``interface_roughness`` key that is no index.
+    UnsupportedFeatureError
+        ``reflection_type.biot_unsupported`` (``'P-Slow'``, for Biot layers
+        only); ``feature.unsupported``, a raw option ``'p'`` (slowness
+        sampling).
+    ExecutableNotFoundError
+        ``executable.not_found``: the binary missing or not executable.
+    ModelExecutionError
+        The binary fails, writes no output or exceeds ``timeout``.
+
+    Warns
     -----
-    Range-independent reflection-vs-angle/freq solver. Supports
-    elastic bottom layers. Returns a
-    :class:`ReflectionCoefficient` with ``angles_deg`` (1-D grazing-angle grid in
-    degrees, whichever ``angle_type`` the input angles were given in; the
-    ``angle_type`` used is ``result.run_settings.engine.angle_type``) and
-    ``magnitude`` /
-    ``phase`` shaped ``(n_angles, n_frequencies)`` for a sweep, 1-D for one
-    frequency. A multi-frequency Source, equispaced
-    (``np.linspace(f1, f2, n)``), gives the broadband sweep; the deck carries
-    only ``(freq_min, freq_max, N)``, so a vector that is not equispaced is
-    refused with a ``ConfigurationError`` naming the ``np.linspace`` grid
-    (``np.geomspace`` under option ``'C'``, which makes the sweep
-    logarithmic).
+    ValidityWarning
+        ``'P-SV'``, a column of zeros: the water carries no SV wave.
+    FallbackWarning
+        A feature collapsed; a sea-surface roughness (the deck has no surface);
+        an ``M`` in ``interface_roughness``, not read.
 
-    ``reflection_type='P-SV transmission'`` (or a raw ``'S t T'``) returns
-    the P-SV transmission coefficient into the seabed (oasr.tex:142-145,
-    ``unoasr21.f:356-376``), labelled so; ``'transmission'`` is the P-P
-    one.
-
-    ``OASR().run_settings(env, source, receiver).engine`` is the
-    :class:`OASRSettings` a run would write its deck from — the option
-    line, the angle axis, the frequency sweep — without launching anything;
-    every result carries its own as ``result.run_settings.engine``.
-
-    **Collapse defaults.** The global :data:`DEFAULT_COLLAPSE` (the median
-    seabed column; the layer stack is kept; the SSP by its track mean).
-    The collapsed SSP's speed at the seafloor is the deck's upper
-    half-space, the medium the plane wave arrives through, so the SSP
-    collapse method moves the reflection coefficient through the speed
-    ratio — the critical angle ``θc = arccos(c1/c2)`` (Jensen et al.,
-    *Computational Ocean Acoustics*, §1.6.1).
+    See Also
+    --------
+    Bounce : Reflection coefficients from the Acoustics Toolbox.
+    OASES : The knobs and refusals every program shares.
+    uacpy.ReflectionCoefficient : The result.
 
     Examples
     --------
-    >>> from uacpy.models import OASR
-    >>> oasr = OASR(angles_deg=np.linspace(0, 90, 100))
-    >>> refl = oasr.run(env, source, receiver)
+    >>> import numpy as np
+    >>> import uacpy
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1600.0, density=1.5,
+    ...                                     attenuation=0.5))
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> oasr = uacpy.OASR()
+    >>> settings = oasr.run_settings(env, source, None)
+    >>> settings.engine.options, settings.engine.angles_deg.shape
+    ('N T', (181,))
     """
 
     # Declarative metadata (see PropagationModel / ModelSpec). OASR:
@@ -448,76 +506,7 @@ class OASR(OASES):
         timeout: Optional[float] = DEFAULT_RUN_TIMEOUT,
         collapse: Optional[Dict[str, str]] = None,
     ):
-        """
-        Parameters
-        ----------
-        executable : Path, optional
-            Path to OASR binary. Auto-detected if ``None``.
-        angles_deg : ndarray, optional
-            Angle grid in degrees, uniformly spaced. OASR's deck carries only
-            ``(ANGLE1, ANGLE2, NANG)`` and generates the grid itself
-            (``unoasr21.f:173-177``), so a non-uniform array raises
-            ``ConfigurationError`` rather than being silently resampled.
-            Default ``np.linspace(0, 90, 181)``.
-        angle_type : str, optional
-            'grazing' (OASES native) or 'incidence' (converted via
-            ``grazing = 90 - incidence`` before being written to the input
-            file). Default: 'grazing'.
-        reflection_type : str, optional
-            ``'P-P'`` (effective default) | ``'transmission'`` |
-            ``'P-SV transmission'`` | ``'P-SV'``, translated to OASR option
-            letters ``'N'`` / ``'t'`` / ``'S t'`` / ``'S'``. ``'P-SV'`` runs
-            with a ``ValidityWarning``: the incident medium at the seabed is
-            the water column, which carries no SV wave, so OASES returns a
-            column of zeros. ``'P-Slow'`` raises
-            :class:`UnsupportedFeatureError`: option ``'B'`` is "Only allowed
-            for Biot layers" (``oasr.tex:132-134``), and no uacpy carrier
-            expresses a poro-elastic medium. Mutually exclusive with a raw
-            ``options`` string.
-        options : str, optional
-            Raw OASES option string, written verbatim. ``None`` lets the
-            wrapper derive it from ``reflection_type``. Passing both
-            raises ``ConfigurationError`` — the deck would run whichever
-            reflection the raw string selects, not the named one.
-        plot_angle_step : int, optional
-            OASR's ``NAOU``: decimates only OASES' own reflection-vs-angle
-            *plot* curves. The ``.rco``/``.trc`` tables uacpy reads back
-            carry every angle regardless, so this cannot change any number
-            in the returned :class:`ReflectionCoefficient`. ``None`` leaves
-            the knob out of the writer call, which applies its own
-            ``max(1, n_angles // 10)`` — every 18th sample on the default
-            181-angle grid, not every sample (uacpy guidance: plot
-            decimation only, the binary sizes its plot output from it,
-            ``unoasr21.f:160-168``). A whole number >= 0; ``0`` leaves the
-            plot out.
-        plot_frequency_step : int, optional
-            OASR's ``NFOU`` (``unoasr21.f:116``): decimates only OASES' own
-            reflection-vs-frequency *plot* curves; like ``NAOU`` it never
-            touches the tables uacpy returns. ``None`` → the writer's
-            ``max(1, n_frequencies // 10)`` (uacpy guidance, as for
-            ``plot_angle_step``). A whole number >= 0; ``0`` leaves the plot
-            out.
-        interface_roughness : sequence or mapping, optional
-            Per-interface roughness, one entry per layer record, ordered
-            top → bottom: a list, tuple or array, or a ``{index: entry}``
-            mapping naming only the interfaces it overrides. Entry 0 is
-            OASR's layer-1 (water half-space) record, whose RG INENVI
-            discards (``oaseun31.f:377``); entry 1 is the reflecting
-            water/seabed interface. An entry is an RMS roughness in metres,
-            or an ``(RG, CL)`` / ``(RG, CL, M)`` tuple or ``{'RG', 'CL',
-            'M'}`` dict for a finite correlation length CL (m). OASR's
-            roughness spectrum is OASES' Gaussian, which reads only CL
-            (``oaseun31.f:3689-3692``): OASR never sets the Goff-Jordan
-            switch (``goff = .false.``, ``unoasr21.f:69``; its GETOPT has no
-            ``'g'``), so a given M is written — the record must carry one
-            (``oasr.tex:213-215``) — and not used, with a
-            ``FallbackWarning``; an entry without M writes 2.5, OASES' own
-            Goff-Jordan exponent
-            (:func:`~uacpy.io.oases_writer._make_roughness_tail`). Unset
-            entries (``None``, or an index the mapping does not name) fall
-            back to the environment's own interface roughness.
-        use_tmpfs, verbose, work_dir, cleanup, timeout, collapse : optional
-            Standard plumbing (see :class:`PropagationModel`).
+        """Store and check the knobs; the class docstring documents them.
         """
         super().__init__(**_host_options(locals()))
         self.angles_deg = (

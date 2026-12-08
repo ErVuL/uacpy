@@ -80,7 +80,7 @@ slope_env = uacpy.Environment(
 
 # Mode windows: krakenc for the slope's shear, c_low under its Scholte wave;
 # the segmented runs stop at the slowest seabed speed, the trapped modes only
-# (leaky modes above it: docs/models/kraken.md §6.5)
+# (leaky modes above it: docs/reference/models/kraken.md §Gotchas)
 C_HIGH = 1600.0
 # Two sources 20 m apart with weights [1, -1] for the last run.
 dipole_source = uacpy.Source(depths=[40.0, 60.0], frequencies=50.0,

@@ -97,8 +97,8 @@ def warn_receiver_below_resolvable(
             f"resolvable depth ({resolvable_depth:.1f} m). It is "
             f"accepted; the result there reflects the model's "
             f"below-domain behaviour, which docs/guide/source-receiver.md "
-            f"lists per engine (a physical transmitted / evanescent field "
-            f"or NaN).",
+            f"(section 'Ask for the field below the seabed') lists per "
+            f"engine (a physical transmitted / evanescent field or NaN).",
             ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
 

@@ -133,7 +133,8 @@ def attach_output_paths(
     ``cleanup`` is False. With ``cleanup=True`` the work dir is wiped
     immediately after ``run()`` returns, so no keys are written: the
     absence of a ``*_file`` / ``prt_file`` key is the documented signal
-    that the directory has been cleaned up (DOCUMENTATION.md §8).
+    that the directory has been cleaned up (each key as
+    ``Result.list_metadata`` describes it).
 
     ``primary_files`` must name only the outputs *this* run produces —
     passing every suffix a model can emit would re-attach an earlier

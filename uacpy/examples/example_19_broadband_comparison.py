@@ -148,7 +148,7 @@ fig, (ax_mag, ax_phase) = plt.subplots(2, 1, figsize=(11, 8), sharex=True,
 uacpy.plot.compare(spectra, labels=list(fields), value='magnitude', ax=ax_mag,
                    title='Magnitude |H(f)|')
 # The raw phase of the 3.3 s bulk delay is aliased on a 1 Hz grid; remove_delay
-# takes r/c out first (docs/guide/results.md, remove_delay)
+# takes r/c out first (the Field.remove_delay docstring)
 compensated = [spectrum.remove_delay(sound_speed=1500.0)
                for spectrum in spectra]
 uacpy.plot.compare(compensated, labels=list(fields), value='phase',

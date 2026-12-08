@@ -368,7 +368,7 @@ def log_non_trapped_modes(k, env, freq, *, leaky_modes, log) -> None:
 
     That is the ordinary default (14 modes at 200 Hz in 100 m of water, 3
     of them above the 1650 m/s seabed —
-    ``docs/models/kraken.md §6.1 "Fourteen modes at 200 Hz"``): the auto
+    ``docs/reference/models/kraken.md §Example "Fourteen modes at 200 Hz"``): the auto
     ``c_high`` sits 5 % past the bottom speed
     (:data:`~uacpy.models._window.C_HIGH_FACTOR`); a set with every mode
     above it holds no trapped mode. ``leaky_modes=True`` asked for exactly

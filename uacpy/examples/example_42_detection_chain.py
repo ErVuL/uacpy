@@ -9,9 +9,8 @@ value:
 
     SE = SL - TL - (NL - AG) - DT
 
-docs/guide/sonar.md §2 explains the array-gain grid, docs/guide/arrays.md the
-count of independent looks, and docs/guide/source-receiver.md §7 why the
-sources go on the array.
+The array gain may be a grid (``passive_signal_excess_field``'s
+``array_gain_dB``); ``independent_beams`` counts the independent looks.
 
 Uses: Environment.plot(source=, receiver=, source_marker_range=) ·
 Kraken(mode_coupling='coupled') · Field.p over source_depth · beamform_field ·

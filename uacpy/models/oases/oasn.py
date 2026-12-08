@@ -599,259 +599,151 @@ def _write_oasn_deck(deck: Path, inputs, name: str) -> None:
 
 
 class OASN(OASES):
-    """
-    OASN — OASES Noise, Covariance Matrices and Signal Replicas.
+    """Array noise covariance and replica fields: the OASES program OASN.
 
-    Per the OASES manual (``third_party/oases/doc/oasn.tex``) OASN produces
-    two frequency-domain array products:
-
-    - **Covariance matrices** (option ``N`` → ``.xsm``): hydrophone ×
-      hydrophone correlation per frequency. Used for ambient-noise
-      characterisation or as an MFP measurement covariance.
-    - **Replica fields** (option ``R`` → ``.rpo``): array response per
-      candidate source position per frequency. Used as MFP templates.
-
-    For depth-eigenfunction normal modes use :class:`Kraken`.
+    ``run`` returns a :class:`~uacpy.Covariance` in Pa^2/Hz (``COVARIANCE``) or
+    :class:`~uacpy.Replicas` of complex pressure for a unit source, travelling-wave
+    phase convention (``REPLICA``), for a vertical array at ``x = y = 0``.
 
     Parameters
     ----------
-    executable : Path, optional
-        Path to OASN binary. Auto-detected if ``None``.
+    executable : str or Path, optional
+        The ``oasn`` binary, made absolute at construction. Default is None: the
+        installed one.
     options : str, optional
-        Custom OASES options string, written as given — its order kept,
-        since GETOPT takes the source directionality order from the first
-        digit it meets (``unoasn22.f:719-725``) — with the run mode's letter
-        (``N`` for COVARIANCE, ``R`` for REPLICA) appended when the line
-        lacks it; ``None`` writes ``'J'`` (the complex integration contour
-        of the manual's worked OASN deck, oasn.tex:434) and that letter.
-    surface_noise_level_dB : float
-        Surface-generated noise spectral level (dB re 1 µPa²/Hz),
-        Block VI. OASES disables the source when ``abs(level) < 0.01``
-        (``oasnun22.f:183``); a level at or below ``-0.01`` is not "off" —
-        it names the Fortran unit number of a source-spectrum file uacpy
-        does not write, so it is rejected. Requires a vacuum or air
-        ``env.surface`` (``oasnun22.f:187``).
+        Raw option line, order kept, the run mode's ``'N'`` or ``'R'`` appended
+        when missing. Default is None: ``'J'`` and that letter.
+    surface_noise_level_dB : float, optional
+        Surface noise source level, dB re 1 uPa^2/Hz, off under 0.01 in
+        magnitude, negative refused; needs a vacuum or air surface. Default is
+        0.0.
     white_noise_level_dB : float, optional
-        Uncorrelated (white) noise spectral level per hydrophone
-        (dB re 1 µPa²/Hz), added to every covariance-matrix diagonal
-        element. OASES has no off switch for this field: it adds
-        ``10**(dB/10)`` to the diagonal unconditionally
-        (``oasnun22.f:228``, ``:1157``), so an explicit ``0.0`` is a
-        literal 0 dB re 1 µPa²/Hz — 1e-12 Pa²/Hz on the returned
-        diagonal — per sensor. ``None`` (the
-        default) writes -200 dB, whose 1e-20 linear power is
-        numerically nil against any noise field (uacpy guidance: the manual
-        gives no level; its worked deck writes 50 dB, oasn.tex:475).
-    deep_noise_level_dB : float
-        Deep broad-area source spectral level (dB re 1 µPa²/Hz). OASES
-        uses two thresholds that disagree at exactly 0.01: the source
-        radiates only for ``level > 0.01`` (``oasnun22.f:233`` skips it on
-        ``.LE.0.01``) while Block VIII is read for ``level >= 0.01``
-        (``oasnun22.f:324``). Unlike the surface level, a negative value
-        simply disables it — the deep source has no spectrum-file form.
-
-        OASES computes the sheet as written, with two defects in its deep
-        loop that uacpy keeps. The plane-geometry flag ``ICDR = 1`` is set
-        only for surface noise (``oasnun22.f:509-511``), yet the deep loop
-        divides by ``SQRT(FREQ/V)`` as for plane geometry (``:705``;
-        PINIT2 multiplies by it only under ``ICDR = 1``,
-        ``oaseun31.f:1701-1709``): with ``surface_noise_level_dB`` off, the
-        level reads ``10·log10(c/f)`` dB high, c the sound speed at the
-        sheet (11.8 dB at 100 Hz in 1500 m/s water). And the deep loop sets
-        ``ICUT1``/``ICUT2`` but not the taper window ``ICW1``/``ICW2``
-        (``:713-714``; the surface loop sets both, ``:591-594``), so
-        CALIN3 tapers each deep band's kernel from a stale index
-        (``oaseun31.f:2157-2158``): 3.5-5.3 dB at a receiver 30 m above a
-        mid-depth sheet, moving with ``c_low``. Against the same sheet
-        computed without both (a 0.02 dB surface block, run first with an
-        evanescent count above the deep counts, sets the flag and the
-        window), whose depth shape then matches a normal-mode
-        sum to 0.04 dB, a deep-only run reads -12 to +10 dB on a 100 m and
-        a 2000 m column at 25-400 Hz. A third difference costs only
-        samples: the deep block's discrete band spans ``1/CMX`` to
-        ``1/CMX`` (``oasnun22.f:349``; the surface block's ends at
-        ``1/CMN``, ``:299``), so its samples are weighted by zero.
+        Uncorrelated noise per hydrophone, dB re 1 uPa^2/Hz, added to the
+        diagonal (no gain applied). Default is None: -200 dB, nil.
+    deep_noise_level_dB : float, optional
+        Deep noise sheet level, dB re 1 uPa^2/Hz; on above 0.01, off at or
+        below it. Default is 0.0.
     deep_source_depth : float, optional
-        Depth (m) of the deep broad-area noise source sheet; ``None``
-        → half the water depth, uacpy guidance (the manual names DPSD only
-        as "the depth of the deep noise source sheet", oasn.tex:334-335).
-        Only written when ``deep_noise_level_dB`` is at least 0.01 dB (OASN
-        reads it under ``DPLEVDB >= 0.01``, ``oasnun22.f:324-325``); a value
-        given otherwise is not used, and the run says so.
+        Depth of the deep noise sheet, m; read only with that source on.
+        Default is None: half the water depth.
     discrete_sources : list of dict, optional
-        Point sources; each dict may carry ``'depth'`` (m), ``'x'``
-        (m), ``'y'`` (m) and ``'level_dB'`` (dB, non-negative) — the four
-        fields OASES reads (``oasnun22.f:380``). Any other key raises
-        ``ConfigurationError``; OASES has no per-source phase. ``'depth'``,
-        ``'x'`` and ``'level_dB'`` are required — a source position and level
-        have no default — and a missing ``'y'`` is 0, the source on the
-        array's x axis (uacpy guidance). The deck lists them farthest from
-        the array origin first, whatever their order here: under automatic
-        sampling OASN sizes the discrete-source wavenumber step from the
-        first record only (``oasnun22.f:426-428``, AUTSMN ``:1693``), and a
-        source beyond the resulting range period ``2π/Δk`` would wrap back
-        into the window (JKPS §4.5.3); the covariance is a sum over the
-        sources (``oasnun22.f:1291``), so their order changes nothing else
-        (:func:`~uacpy.io.oases_writer._oasn_discrete_sources_farthest_first`).
+        Point sources: ``'depth'``, ``'x'`` (m) and ``'level_dB'`` (dB, at
+        least 0) required, ``'y'`` (m) 0 when missing. Default is None: none.
     receiver_gains_dB : float or array_like, optional
-        Per-element gain (dB) of the array records' ``GAIN`` column
-        (``oasnun22.f:36``), one value for all or one per element; ``None``
-        writes 0 dB. OASN multiplies the signal and the ambient noise by it
-        (``10**(GAIN/20)``, ``oasnun22.f:99``, ``:1084``, ``:1108``,
-        ``:1247``, ``:1259``) but not the white noise ("Note that the gain
-        is not applied to the white noise!", ``oasn.tex:242-244``); on the
-        replicas only the direct (Filon) integration applies it
-        (``oasmun21_bin.f:136``; the FFT-interpolation branch, ``:127``,
-        does not). Every element is a hydrophone (receiver type 1).
-    replica_xmin, replica_xmax : float, optional
-        Replica candidate-grid x bounds (m); ``None`` → 100 / 10000,
-        uacpy guidance: OASN reads the whole replica grid from the deck
-        and has no default of its own (unoasn22.f:184-186).
+        Element gain, dB, one for all or one per element; not applied to the
+        white noise. Default is None: 0 dB.
+    replica_xmin : float, optional
+        First x of the replica grid, m. Default is None: 100.
+    replica_xmax : float, optional
+        Last x of the replica grid, m. Default is None: 10000.
     replica_nx : int, optional
-        Number of replica grid points in x, a whole number >= 1. ``None``
-        → 50, uacpy guidance (OASN reads the grid from the deck,
-        unoasn22.f:184-186, and has no default). A count pinned on a
-        COVARIANCE run, which reads no replica grid, is noticed.
-    replica_ymin, replica_ymax : float, optional
-        Replica candidate-grid y bounds (m); ``None`` → 0 / 0.
+        Replica points in x, at least 1. Default is None: 50.
+    replica_ymin : float, optional
+        First y of the replica grid, m. Default is None: 0.
+    replica_ymax : float, optional
+        Last y of the replica grid, m. Default is None: 0.
     replica_ny : int, optional
-        Number of replica grid points in y, a whole number >= 1. ``None``
-        → 1, one y-range, as the manual's worked deck (oasn.tex:491).
-    replica_zmin, replica_zmax : float, optional
-        Replica candidate-grid depth bounds (m); ``None`` → 10 /
-        ``env.depth - 10``, uacpy guidance as for x.
+        Replica points in y, at least 1. Default is None: 1.
+    replica_zmin : float, optional
+        First depth of the replica grid, m. Default is None: 10, scaled to a
+        column of 20 m or less.
+    replica_zmax : float, optional
+        Last depth of the replica grid, m. Default is None: the water depth
+        less 10, scaled likewise.
     replica_nz : int, optional
-        Number of replica grid points in depth, a whole number >= 1.
-        ``None`` → 20, uacpy guidance as for x.
-    c_low, c_high : float, optional
-        Phase-speed bounds (m/s) for the wavenumber integrations,
-        applied to both the noise and replica blocks; ``None`` →
-        0.90 × the slowest wave of the problem, shear speeds and Scholte waves
-        included
-        (:func:`~uacpy.core.engine_defaults.default_c_low`), and ``1e8``.
-        An integration whose edge (:func:`_oasn_scholte_notice`) lies above
-        a Scholte wave its sources or a receiver are within one wavelength
-        of is noticed.
-        The window is held to c_ref, the larger of the slowest sound speed at
-        the source depths and the slowest at the receivers (each the
-        compressional speed of the medium holding the depth): a field run that
-        cuts or weakens a wavenumber propagating at a source and a receiver
-        gives a ``ValidityWarning`` naming the pair that sets it
-        (:func:`~uacpy.models._window.c_low_floor_notice`, which states the
-        rule and its physics). Each source block is held to its own window
-        (:func:`_oasn_source_blocks`): the noise sheets' slowness edge
-        ``c_low`` (``oasnun22.f:284``, ``:333``) and a pinned count's, which
-        warn when ``c_low`` is above c_ref; the discrete sources' automatic
-        sampling, a Hann taper to zero at AUTSMN's ``CMIND``
-        (``oasnun22.f:422-447``, ``:767-768``), held to the taper's weight at
-        c_ref, which warns under 0.9, about 1 dB
-        (:func:`~uacpy.models._window.taper_weight`); the replica points'
-        automatic edge is not known and not read. At or below c_ref the run is
-        silent, the window approximately safe, with a margin kept under it for
-        a source and a receiver at nearly the same depth (Jensen et al.,
-        *Computational Ocean Acoustics*, §4.5.2).
-    integration_offset : float
-        Wavenumber-integration contour offset (dB/wavelength). Default 0, which
-        under the 'J' option of the default option line is not "no offset":
-        OASES takes any value below 1e-10 as a request for its own default,
-        60*c*(1/c_min - 1/c_max)/N_k dB/wavelength (unoasn22.f:283-293). A
-        value above 1e-10 is used as given.
+        Replica points in depth, at least 1. Default is None: 20.
+    c_low : float, optional
+        Lowest phase speed of the noise and replica integrations, m/s. Default
+        is None: 0.90 x the slowest wave, shear and Scholte waves included.
+    c_high : float, optional
+        Highest phase speed of those integrations, m/s, above ``c_low``.
+        Default is None: 1e8.
+    integration_offset : float, optional
+        Contour offset, dB per wavelength; below 1e-10 OASES applies its own,
+        ``60 c (1/c_min - 1/c_max) / N_k``. Default is 0.0.
     n_wavenumbers : int, optional
-        Number of wavenumber samples; ``None`` lets OASES choose for the
-        replica and discrete-source blocks (AUTSMN, which samples the
-        propagating band at a step set by the replica grid's far edge and
-        tapers the kernel at the phase-speed bounds,
-        ``doc/oasn.tex:356-362``). A pinned count is placed equidistantly over
-        the whole window between the wavenumbers of ``c_high`` and ``c_low``
-        and integrated in full (``doc/oast.tex:522-526``); the manual leaves
-        such a sampling to the usual convergence test
-        (``doc/oast.tex:543-546``): increase it until the replica and
-        covariance levels stop changing. A pinned count is written as given,
-        with an info-level note saying so (``verbose='info'``).
-
-        The surface- and deep-noise blocks have no automatic sampling: each
-        reads three counts, for its continuous, discrete and evanescent
-        bands. ``None`` writes 1600 / 63836 / 100 for surface noise — uacpy
-        guidance, measured: OASES's artificial attenuation on the discrete
-        band lowers the level as 1/count, and these counts fill its
-        65536-sample limit. The level then reads 0.05-0.47 dB below the
-        integral without that attenuation on a 100 m column (400 / 400 /
-        100: 2.9-5.4 dB) and 1.2-3.5 dB below on a 2000 m sound channel
-        (8.4-10.2 dB), whose lossless channel modes keep that integral from
-        converging within the limit; 0.1-1.5 s per frequency. Deep noise
-        keeps the manual's worked-deck 400 / 400 / 100 (``oasn.tex:480``).
-        A pinned ``n`` writes ``n``, ``n`` and ``max(1, n // 4)`` to those
-        three bands of either block, as given, with a ``NumericsWarning``
-        below 10 discrete samples (uacpy guidance: under ``'J'`` with no
-        offset OASES' default contour offset is the discrete band's span
-        over its count, unoasn22.f:283-291, and JKPS §4.5.5 warns against an
-        offset chosen too large; a count of 1 runs the block as one band,
-        oasnun22.f:305-310); in the deep block the middle
-        band has zero width (see ``deep_noise_level_dB``), so its trapped modes
-        take the ``n // 4``.
+        Samples of the replica and discrete-source integrations, at most 65536;
+        the noise bands take ``n``, ``n``, ``max(1, n // 4)``. Default is None:
+        automatic; noise bands 1600/63836/100 (surface), 400/400/100 (deep).
     integration_window : (int, int), optional
-        ``(IC1, IC2)`` of the discrete-source and replica integrations, the
-        first and last wavenumber samples integrated (oasn.tex:103-105; the
-        noise blocks read band counts instead). Two whole numbers with ``1
-        <= IC1 <= IC2 <= n_wavenumbers``; it applies with a pinned
-        ``n_wavenumbers``, and under automatic sampling, where they are
-        "insignificant" (oasn.tex:357-358, :374-375), or on a run with
-        neither integration, the run says so. ``None`` integrates the whole
-        window.
-    use_tmpfs, verbose, work_dir, cleanup, timeout, collapse : optional
-        Standard plumbing (see :class:`PropagationModel`).
+        ``(IC1, IC2)`` of the discrete-source and replica integrations, ``1 <=
+        IC1 <= IC2 <= n_wavenumbers``. Default is None: the whole window.
+    use_tmpfs : bool, optional
+        Work in a RAM-backed directory; refused beside ``work_dir``. Default is
+        False.
+    verbose : bool or str, optional
+        Log level: ``True`` or ``'info'``, or ``'debug'``. Default is False:
+        warnings and errors only.
+    work_dir : str or Path, optional
+        Directory for the run's files. Default is None: a temporary one per
+        run.
+    cleanup : bool, optional
+        Delete the run's files when it returns. Default is None: only a
+        directory uacpy created.
+    timeout : float or None, optional
+        Wall-clock limit per launch, s; None for none. Default is 600.0.
+    collapse : dict, optional
+        Collapse method per feature the program does not read (range
+        dependence, altimetry), over the package defaults. Default is None.
 
-    Notes
+    Raises
+    ------
+    ConfigurationError
+        A knob out of range: ``value.not_a_number``, ``knob.not_finite``,
+        ``knob.not_positive``, ``knob.not_a_whole_count``, ``knob.not_boolean``,
+        ``c_low.not_below_c_high``, ``wavenumbers.above_bound``,
+        ``integration_window.out_of_bounds``, ``noise_level.negative``,
+        ``discrete_sources.missing_key``, ``discrete_sources.unknown_key``,
+        ``discrete_sources.too_many``, ``replica_grid.too_many_points``; at
+        run, ``surface_noise.needs_vacuum_or_air``,
+        ``noise.without_noise_option``, ``receiver_gains.wrong_count``,
+        ``source.multiple_depths``, and the shared deck refusals of
+        :class:`OASES`. Without a code: a raw ``options`` with ``'d'`` or
+        ``'D'``, a fixed 15 m/s Doppler.
+    UnsupportedFeatureError
+        ``feature.unsupported``, at run: a line Source.
+    ExecutableNotFoundError
+        ``executable.not_found``: the binary missing or not executable.
+    ModelExecutionError
+        The binary fails, writes no output or exceeds ``timeout``.
+
+    Warns
     -----
-    Supported run modes: ``RunMode.COVARIANCE`` (``.xsm`` →
-    :class:`Covariance`) and ``RunMode.REPLICA`` (``.rpo`` →
-    :class:`Replicas`). The convenience methods
-    ``compute_covariance(...)`` / ``compute_replicas(...)`` route to
-    these.
+    FallbackWarning
+        A feature collapsed; ``receiver.ranges`` (not read); replica knobs on a
+        ``COVARIANCE`` run, a noise field on a ``REPLICA`` run;
+        ``deep_source_depth`` with the deep source off; replica depth ends
+        scaled to a thin column; an ``integration_window`` or
+        ``integration_offset`` that has no effect.
+    ValidityWarning
+        No noise source, so the covariance is the white-noise floor; ``c_low``
+        above the slowest speed at a source and at a receiver.
+    NumericsWarning
+        A noise band of fewer than 10 discrete samples; an integration edge
+        above a Scholte wave near the geometry; the water absorption held
+        linear in frequency across a band.
 
-    **Units.** The covariance is linear power spectral density in SI
-    **Pa²/Hz** (``Covariance.unit``), the unit of a ``csdm()`` of Field
-    pressures. OASES has no pressure reference of its own — a hydrophone
-    reads "Pa for source level 1 Pa (or µPa for source level 1 µPa)"
-    (``oasn.tex:229-230``) and each dB level becomes ``10**(dB/10)``
-    (``oasnun22.f:228``) — so the ``.xsm`` holds the covariance in the
-    reference of the noise levels, µPa²/Hz, and the model multiplies it by
-    ``REFERENCE_PRESSURE_WATER**2`` (1e-12); ``white_noise_level_dB=0.0``
-    puts 1e-12 Pa²/Hz on the diagonal. Its ``metadata`` keeps the ``.xsm``
-    header's ``surface_noise_level_dB`` and ``white_noise_level_dB`` (dB re
-    1 µPa²/Hz). The replicas are complex
-    pressure for a unit source, in the travelling-wave phase convention
-    (``phase_reference``), as a Field of :class:`OASP` or :class:`Scooter`
-    carries it: OASN writes the normal stress ``σ_zz`` (a hydrophone
-    receiver selects it, ``oasnun22.f:100-105``), which the wrapper negates.
-    In the water ``σ_zz = -p``, so the result is the pressure there; for a
-    receiver inside an elastic layer OASES builds ``σ_zz`` from both the
-    compressional and the shear potentials (``oasaun31.f:1489-1491``), so
-    the covariance and replicas there are of the negated normal stress, not
-    the pressure (the model page's §4 measures the gap for OAST).
-
-    A raw ``options`` string carrying ``'d'`` or ``'D'`` is refused: in
-    OASN those letters apply a fixed 15 m/s source/receiver Doppler that no
-    deck field can set (``unoasn22.f:702-704``, ``:762``). OASN has no
-    line-source geometry (its ``'P'`` selects noise-intensity plots), so a
-    line Source is refused.
-
-    ``OASN().run_settings(env, source, receiver, mode).engine`` is the
-    :class:`OASNSettings` a run would write its deck from, without
-    launching anything; every result carries its own as
-    ``result.run_settings.engine``.
-
-    **Collapse defaults.** The package's (:data:`DEFAULT_COLLAPSE`: the
-    SSP by its track mean); the layer stack is kept.
+    See Also
+    --------
+    OASS : The covariance of a reverberant field.
+    OASES : The knobs and refusals every program shares.
+    uacpy.Covariance : The ``COVARIANCE`` result.
+    uacpy.Replicas : The ``REPLICA`` result.
 
     Examples
     --------
-    >>> from uacpy.models import OASN
-    >>> # A covariance needs a noise field: with no source configured the
-    >>> # matrix is only the -200 dB white-noise floor (diagonal 1e-20).
-    >>> oasn = OASN(surface_noise_level_dB=40.0)
-    >>> cov = oasn.compute_covariance(env, source, receiver)
-    >>> # cov.covariance has shape (n_frequencies, n_rcv, n_rcv)
+    >>> import numpy as np
+    >>> import uacpy
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1600.0, density=1.5,
+    ...                                     attenuation=0.5))
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> receiver = uacpy.Receiver(depths=np.linspace(5, 95, 10),
+    ...                           ranges=[0.0])
+    >>> oasn = uacpy.OASN(surface_noise_level_dB=40.0)
+    >>> oasn.run_settings(env, source, receiver).engine.options
+    'J N'
     """
 
     # Declarative metadata (see PropagationModel / ModelSpec). OASN:

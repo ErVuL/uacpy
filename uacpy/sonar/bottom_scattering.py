@@ -170,7 +170,11 @@ def _grain_size_from_speed_ratio(speed_ratio: float) -> float:
 
 @dataclass(frozen=True)
 class BottomParameters(FieldsRepr, CarrierExport):
-    """The six seabed inputs of TR 9407 Table 1.
+    """The six seabed inputs of the APL-UW bottom model, TR 9407 Table 1.
+
+    Built rather by :meth:`from_sediment`, :meth:`from_grain_size`,
+    :meth:`from_geoacoustics`, or from a uacpy seabed by :meth:`from_bottom`
+    and :meth:`from_environment`.
 
     Parameters
     ----------
@@ -181,24 +185,41 @@ class BottomParameters(FieldsRepr, CarrierExport):
     loss_parameter : float
         ``delta``, imaginary to real sediment wavenumber (``2 delta = 1/Q``).
     volume_parameter : float
-        ``sigma2``, sediment volume scattering cross section over the
-        sediment attenuation coefficient — an empirical surface
-        parameterisation of volume scattering (Eq. 66).
+        ``sigma2``, sediment volume scattering cross section over the sediment
+        attenuation coefficient (Eq. 66).
     spectral_strength : float
-        ``w2`` (cm^4), the relief spectrum at ``2 pi / lambda = 1 cm^-1``.
-    spectral_exponent : float
-        ``gamma``, the relief-spectrum power-law exponent (3.25 by default,
-        Eq. 8).
+        ``w2``, cm^4, the relief spectrum at ``2 pi / lambda = 1 cm^-1``.
+    spectral_exponent : float, optional
+        ``gamma``, the relief-spectrum exponent, strictly between 2 and 4
+        (Eq. 8). Default is 3.25.
 
-    Values outside the report's recommended limits (IV.A.8) warn: they are
-    "extremes suggested by a combination of numerical and physical
-    considerations" that "may yield suspect results". Build one with
-    :meth:`from_sediment`, :meth:`from_grain_size`, :meth:`from_geoacoustics`,
-    or from a uacpy seabed with :meth:`from_bottom` / :meth:`from_environment`,
-    rather than by hand where you can.
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a field not finite, a ``spectral_exponent`` not
+        strictly between 2 and 4.
 
-    On the export protocol: ``to_dict`` / ``from_dict`` through the
-    constructor, ``to_xarray`` / ``to_netcdf`` with the fields as JSON.
+    Warns
+    -----
+    ValidityWarning
+        A field outside the limits TR 9407 IV.A.8 recommends.
+
+    See Also
+    --------
+    uacpy.sonar.apl_uw_bottom_backscatter : The backscattering strength.
+    uacpy.sonar.apl_uw_bottom_loss : The forward reflection loss.
+
+    Notes
+    -----
+    It exports through the constructor: ``to_dict`` / ``from_dict``, and
+    ``to_xarray`` / ``to_netcdf`` with the fields as JSON.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import BottomParameters
+    >>> p = BottomParameters.from_sediment('sandy silt')
+    >>> round(p.density_ratio, 3), p.volume_parameter
+    (1.169, 0.002)
     """
     density_ratio: float
     speed_ratio: float
@@ -237,11 +258,28 @@ class BottomParameters(FieldsRepr, CarrierExport):
 
     @classmethod
     def from_grain_size(cls, grain_size_phi: float) -> 'BottomParameters':
-        """The report's grain-size parameterisation (IV.A.4, Eqs. 2-10).
+        """Return the report's grain-size parameterisation, TR 9407 IV.A.4 (Eqs. 2-10).
 
-        ``grain_size_phi`` is the bulk mean grain size ``Mz`` in phi units,
-        defined for ``-1 <= Mz <= 9``; values outside are clamped with a
-        warning, the relations being fits over that interval only.
+        Parameters
+        ----------
+        grain_size_phi : float
+            Bulk mean grain size ``Mz``, phi units, finite; the relations hold on
+            ``-1 <= Mz <= 9``.
+
+        Returns
+        -------
+        BottomParameters
+            The six parameters.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: a grain size not finite.
+
+        Warns
+        -----
+        FallbackWarning
+            A grain size outside ``-1 <= Mz <= 9``, clamped to it.
         """
         mz = _checked_grain_size(grain_size_phi, 'from_grain_size')
         # Eqs. 2, 3 and 5 are the sediment model's own relations: TR 9407
@@ -256,14 +294,25 @@ class BottomParameters(FieldsRepr, CarrierExport):
 
     @classmethod
     def from_sediment(cls, name: str) -> 'BottomParameters':
-        """Defaults by sediment name, TR 9407 Table 2 (p. IV-6).
+        """Return the defaults of a sediment name, TR 9407 Table 2 (p. IV-6).
 
-        The rock, cobble and gravel rows are the table's constants; every
-        other row is the table's ``Mz`` through :meth:`from_grain_size`,
-        which reproduces its printed digits. The report cautions that the
-        table "does not constitute the APL-UW bottom interaction model": for
-        a given name the observed scattering strength spreads by an order of
-        magnitude in ``sigma2`` and ``w2``.
+        The rock, cobble and gravel rows are the table's constants; every other is
+        its ``Mz`` through :meth:`from_grain_size`.
+
+        Parameters
+        ----------
+        name : str
+            A Table 2 name, a key of :data:`APL_UW_SEDIMENTS`.
+
+        Returns
+        -------
+        BottomParameters
+            The six parameters.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: an unknown name.
         """
         key = ' '.join(str(name).lower().replace('-', ' ').replace('_', ' ')
                        .split())
@@ -288,30 +337,50 @@ class BottomParameters(FieldsRepr, CarrierExport):
                           spectral_strength: Optional[float] = None,
                           spectral_exponent: float = _DEFAULT_SPECTRAL_EXPONENT,
                           ) -> 'BottomParameters':
-        """From measured surficial geoacoustics (IV.A.5).
+        """Return the parameters of measured surficial geoacoustics, TR 9407 IV.A.5.
 
-        ``rho`` and ``nu`` are the ratios to the water; ``delta`` comes from
-        the attenuation in dB per wavelength (``alpha = 40 pi log10(e) delta``,
-        the definition behind Eq. 4). The two parameters geoacoustics cannot
-        give, ``sigma2`` and ``w2``, are taken from grain size when supplied,
-        otherwise from the grain size that inverts the sound-speed relation
-        Eq. 3 — "the preferred means of determining Mz" (p. IV-12) — unless
-        given explicitly. A supplied ``grain_size_phi`` is held to the same
-        interval :meth:`from_grain_size` holds it to: non-finite is refused,
-        and outside ``-1 <= Mz <= 9`` it is clamped with a warning, the two
-        parameters it feeds being ones the report says the backscattering
-        strength is particularly sensitive to (p. IV-5).
+        ``rho`` and ``nu`` are the ratios to the water, ``delta`` the attenuation
+        per wavelength; ``sigma2`` and ``w2`` come from a grain size.
 
-        ``delta`` here is built from the attenuation alone, with no ``c1``,
-        while :meth:`from_grain_size` builds it through Eq. 4 at the ``c1`` the
-        report used (``TABLE_WATER_SOUND_SPEED``). Give the same seabed to both
-        and their ``delta`` differ by the ratio of that ``c1`` to the water
-        sound speed the attenuation was scaled by, this method's being the
-        smaller — 1528/1500 - 1 = 1.87 % apart when the
-        geoacoustics came from
-        :func:`uacpy.core.sediment.grain_size_to_geoacoustics` under
-        ``model='apl-uw'`` at its 1500 m/s default. ``rho`` and ``nu`` agree
-        exactly.
+        Parameters
+        ----------
+        sound_speed : float
+            Sediment sound speed, m/s.
+        density : float
+            Sediment density, g/cm³.
+        attenuation : float
+            Sediment attenuation, dB/wavelength.
+        water_sound_speed : float
+            Sound speed of the water at the seafloor, m/s.
+        water_density : float
+            Density of the water at the seafloor, g/cm³.
+        grain_size_phi : float, optional
+            Grain size ``Mz``, phi, finite, for ``sigma2`` and ``w2``. Default is
+            None: the grain size that inverts the speed relation, Eq. 3.
+        volume_parameter : float, optional
+            ``sigma2``. Default is None: from the grain size.
+        spectral_strength : float, optional
+            ``w2``, cm^4. Default is None: from the grain size.
+        spectral_exponent : float, optional
+            ``gamma``. Default is 3.25.
+
+        Returns
+        -------
+        BottomParameters
+            The six parameters.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: a ``grain_size_phi`` not finite, the refusals of
+            :class:`BottomParameters`.
+
+        Warns
+        -----
+        FallbackWarning
+            A grain size outside ``-1 <= Mz <= 9``, clamped to it.
+        ValidityWarning
+            A field outside the limits TR 9407 IV.A.8 recommends.
         """
         nu = float(sound_speed) / float(water_sound_speed)
         rho = float(density) / float(water_density)
@@ -335,54 +404,47 @@ class BottomParameters(FieldsRepr, CarrierExport):
                     water_density: float = DEFAULT_WATER_DENSITY,
                     range: float = 0.0, method: str = 'auto',
                     ) -> 'BottomParameters':
-        """From a uacpy seabed — the bridge from ``uacpy.data`` to this model.
+        """Return the parameters of a uacpy seabed's surficial material, the bridge from ``uacpy.data``.
 
-        ``bottom`` is a :class:`~uacpy.core.boundary.BoundaryProperties`, a
-        :class:`~uacpy.core.bottom.SeabedColumn` or a range-dependent
-        :class:`~uacpy.core.bottom.Bottom` (read at ``range`` in m, nearest
-        column). The **surficial** material is what scatters at these
-        frequencies, so a layered column contributes its top layer and a
-        pure half-space its half-space.
+        A layered column contributes its top layer, a half-space itself; shear is
+        not part of the handbook's fluid model and is ignored.
 
-        ``method`` picks the route to the six parameters:
+        Parameters
+        ----------
+        bottom : BoundaryProperties, SeabedColumn or Bottom
+            The seabed; a range-dependent Bottom is read at ``range``, nearest
+            column.
+        water_sound_speed : float
+            Sound speed of the water at the seafloor, m/s.
+        water_density : float, optional
+            Density of the water at the seafloor, g/cm³. Default is 1.027.
+        range : float, optional
+            Range at which a range-dependent Bottom is read, m. Default is 0.0.
+        method : {'auto', 'geoacoustics', 'grain-size'}, optional
+            ``'geoacoustics'``: :meth:`from_geoacoustics` on the boundary's speed,
+            density and attenuation, the seabed the engines read, with its
+            ``grain_size_phi`` when it has one. ``'grain-size'``: all six from
+            the handbook's relations on ``grain_size_phi``. ``'auto'`` is
+            ``'geoacoustics'``. Default is ``'auto'``.
 
-        - ``'geoacoustics'`` — :meth:`from_geoacoustics` on the boundary's
-          ``sound_speed``, ``density`` and ``attenuation`` (dB/wavelength)
-          against the given water values: ``rho``, ``nu`` and ``delta`` are
-          the seabed's own, the ones the propagation engines read. The two
-          parameters geoacoustics cannot give, ``sigma2`` and ``w2``, come
-          from the boundary's ``grain_size_phi`` when it carries one, else
-          from the grain size that inverts Eq. 3. Shear is not part of the
-          handbook's fluid model and is ignored.
-        - ``'grain-size'`` — all six from the handbook's own relations
-          (Eqs. 2-10) on the boundary's ``grain_size_phi``, whatever
-          geoacoustics the boundary carries. Raises ``ConfigurationError``
-          when the boundary has none.
-        - ``'auto'`` (default) — ``'geoacoustics'``. Every half-space
-          carries the three geoacoustic numbers — a preset its table's, a
-          seabed built from a grain size the ones that grain size was
-          converted to — so the scattering model reads the seabed the
-          propagation engines read.
+        Returns
+        -------
+        BottomParameters
+            The six parameters.
 
-        The two routes differ wherever the boundary's geoacoustics are not
-        the handbook's relations on its grain size. A seabed built under
-        ``bottom_model='apl-uw'`` carries the handbook's ``rho`` and ``nu``,
-        so they agree on those and differ in ``delta`` by the ``c1`` factor
-        :meth:`from_geoacoustics` describes. A preset, or a seabed converted
-        by the default ``'hamilton'`` relations, does not: the ``'silt'``
-        preset is ``nu = 1.050``, ``rho = 1.70`` where Eqs. 2-3 give its
-        grain size ``nu = 0.989``, ``rho = 1.149`` — 2.1 dB against 19.3 dB
-        of bottom loss at 10 degrees grazing. The handbook's ``rho(Mz)`` and
-        ``nu(Mz)`` were fitted to reflection and backscattering data, not to
-        measured geoacoustics (Jackson & Richardson, 2007, *High-Frequency
-        Seafloor Acoustics*, Sect. 11.2.1: "ad hoc relations" that give
-        lower sound-speed and density ratios than the geoacoustic
-        regressions on fine-grained sediments), so ``'grain-size'`` is the
-        route that reproduces the handbook's own curves.
+        Raises
+        ------
+        ConfigurationError
+            Without a code: an unknown ``method``; a ``bottom`` of another type; a
+            seabed carrying no sediment (rigid, vacuum); ``'grain-size'`` on a
+            boundary without ``grain_size_phi``.
 
-        ``water_sound_speed`` (m/s) and ``water_density`` (g/cm³) are the water
-        at the seafloor the ratios are formed against;
-        :meth:`from_environment` reads them off an ``Environment``.
+        Warns
+        -----
+        FallbackWarning
+            A grain size outside ``-1 <= Mz <= 9``, clamped to it.
+        ValidityWarning
+            A field outside the limits TR 9407 IV.A.8 recommends.
         """
         if method not in ('auto', 'grain-size', 'geoacoustics'):
             raise ConfigurationError(
@@ -433,14 +495,37 @@ class BottomParameters(FieldsRepr, CarrierExport):
     @classmethod
     def from_environment(cls, env, *, range: float = 0.0,
                          method: str = 'auto') -> 'BottomParameters':
-        """From an :class:`~uacpy.core.environment.Environment`.
+        """Return the parameters of an Environment's seabed, at ``range``.
 
-        :meth:`from_bottom` on ``env.bottom`` at ``range`` (m), with the water
-        sound speed read from ``env`` at the seafloor under that range and
-        ``env.water_density`` — so a seabed fetched by
-        :func:`uacpy.data.fetch_environment` (``bottom_sources=`` and, for
-        the handbook's own relations, ``bottom_model='apl-uw'``) drives the
-        scattering model in one call.
+        :meth:`from_bottom` on ``env.bottom``, the water sound speed read at the
+        seafloor under that range and the density ``env.water_density``.
+
+        Parameters
+        ----------
+        env : Environment
+            The environment, a fetched one included (``bottom_model='apl-uw'``
+            for the handbook's own relations).
+        range : float, optional
+            Range, m. Default is 0.0.
+        method : {'auto', 'geoacoustics', 'grain-size'}, optional
+            As on :meth:`from_bottom`. Default is ``'auto'``.
+
+        Returns
+        -------
+        BottomParameters
+            The six parameters.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: as :meth:`from_bottom`.
+
+        Warns
+        -----
+        FallbackWarning
+            A grain size outside ``-1 <= Mz <= 9``, clamped to it.
+        ValidityWarning
+            A field outside the limits TR 9407 IV.A.8 recommends.
         """
         depth = float(env.bathymetry.eval(range=range))
         water_c = float(np.asarray(env.ssp.sound_speed_at(depth, range=range)).ravel()[0])
@@ -449,7 +534,28 @@ class BottomParameters(FieldsRepr, CarrierExport):
                                range=range, method=method)
 
     def replace(self, **changes) -> 'BottomParameters':
-        """A copy with some fields replaced (e.g. a fitted ``sigma2``)."""
+        """Return a copy with some fields replaced, a fitted ``volume_parameter`` for one.
+
+        Parameters
+        ----------
+        **changes
+            New values by field name.
+
+        Returns
+        -------
+        BottomParameters
+            The copy, checked as a new one is.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: as :class:`BottomParameters`.
+
+        Warns
+        -----
+        ValidityWarning
+            A field outside the limits TR 9407 IV.A.8 recommends.
+        """
         return replace(self, **changes)
 
 
@@ -531,33 +637,40 @@ def _rayleigh(theta_rad, p: BottomParameters):
 
 
 def apl_uw_bottom_loss(grazing_deg, params: BottomParameters):
-    """Bottom forward reflection loss, TR 9407 IV.B (Eqs. 29-33), dB.
+    """Return the bottom forward reflection loss of APL-UW TR 9407 IV.B, dB.
 
-    ``r0 = -20 log10 |R(theta)|`` with the lossy Rayleigh coefficient of a
-    fluid half-space, ``R = (y-1)/(y+1)``, ``y = rho sin(theta) / P``,
-    ``P = sqrt(kappa^2 - cos^2 theta)``, ``kappa = (1 + i delta)/nu``. Uses
-    ``rho``, ``nu`` and ``delta`` only, and has no frequency dependence. The
-    report's accuracy statement (IV.B.2): data at 20-30 kHz and 5-30 deg
-    grazing, errors about equal to the loss itself on soft bottoms (a
-    predicted 8 dB at 5 deg matched to within 6 dB) and 1-2 dB on hard sand.
-    The model neglects roughness, so on rough bottoms it under-predicts the
-    energy lost from the specular direction (IV.B.2, p. IV-20).
-
-    The number is the package's fluid reflection loss in the handbook's
-    ratios: ``-20 log10 |uacpy.acoustics.reflection_coeff(grazing_deg,
-    sound_speed=nu*c_w, density=rho*rho_w, attenuation=40*pi*log10(e)*delta,
-    water_sound_speed=c_w, water_density=rho_w)|`` for any water ``c_w``,
-    ``rho_w`` (equal to rounding), and :func:`uacpy.acoustics.bottom_loss_curve`
-    for the same material. This function takes the APL-UW model's own
-    parameter record. A bottom that reflects nothing (``R = 0``) is
-    ``+inf``, as :attr:`~uacpy.core.results.ReflectionCoefficient.dB`
-    gives it.
+    ``-20 log10 |R(θ)|`` of a lossy fluid half-space, from ``rho``, ``nu`` and
+    ``delta`` alone, with no frequency dependence.
 
     Parameters
     ----------
-    grazing_deg : float or array
-        Grazing angle from the horizontal, 0-90 degrees.
+    grazing_deg : float or array_like
+        Grazing angle from the horizontal, degrees, 0 to 90.
     params : BottomParameters
+        The seabed.
+
+    Returns
+    -------
+    ndarray
+        Bottom loss, dB, the shape of ``grazing_deg``; ``+inf`` for a bottom
+        that reflects nothing.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an angle outside 0 to 90 degrees or not finite.
+
+    See Also
+    --------
+    uacpy.acoustics.bottom_loss_curve : The same loss of a uacpy boundary.
+    uacpy.sonar.apl_uw_bottom_backscatter : The model's backscatter.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import BottomParameters, apl_uw_bottom_loss
+    >>> p = BottomParameters.from_sediment('sandy silt')
+    >>> apl_uw_bottom_loss([10.0, 30.0], p).round(2).tolist()
+    [15.07, 21.87]
     """
     theta = np.deg2rad(_grazing('apl_uw_bottom_loss', grazing_deg))
     R, _, _ = _rayleigh(theta, params)
@@ -667,56 +780,55 @@ def _interp(x):
 def apl_uw_bottom_backscatter(grazing_deg, frequency: float,
                               params: BottomParameters, *,
                               water_sound_speed: float = DEFAULT_SOUND_SPEED):
-    """Bottom backscattering strength, TR 9407 IV.C (Eqs. 34-66), dB.
+    """Return the bottom backscattering strength of APL-UW TR 9407 IV.C, dB.
 
-    ``S_b = 10 log10(sigma_r + sigma_v)``: interface-roughness scattering
-    ``sigma_r`` — the Kirchhoff approximation near vertical (Eqs. 35-40),
-    the composite-roughness approximation with shadowing and slope
-    averaging elsewhere (Eqs. 41-52), an empirical large-roughness form for
-    gravel and rock (Eqs. 53-56), joined by the logistic interpolations of
-    Eqs. 57-64 — plus sediment volume scattering ``sigma_v`` (Eqs. 65-66).
+    ``10 log10(σ_r + σ_v)``: interface roughness (Kirchhoff near vertical,
+    composite roughness elsewhere, a large-roughness form for gravel and rock)
+    plus sediment volume scattering.
 
     Parameters
     ----------
-    grazing_deg : float or array
-        Grazing angle from the horizontal, 0-90 degrees. Below 0.001 deg the
-        value at 0.001 deg is returned, as IV.C.4 recommends: the strength
-        tends to -inf at zero grazing.
+    grazing_deg : float or array_like
+        Grazing angle from the horizontal, degrees, 0 to 90, finite; below
+        0.001 degrees the value at 0.001.
     frequency : float
-        Acoustic frequency (Hz). The report's band is 10-100 kHz; outside it
-        the call warns.
+        Frequency, Hz, above 0 and finite; the report's band is 10-100 kHz.
     params : BottomParameters
         The six Table 1 inputs.
-    water_sound_speed : float
-        Sound speed just above the bottom (m/s), which sets the acoustic
-        wavenumber ``k = 2 pi f / c1`` (p. IV-5). The report's Table 3 and
-        Figure 2 used 1528 m/s (``TABLE_WATER_SOUND_SPEED``).
+    water_sound_speed : float, optional
+        Sound speed just above the bottom, m/s, setting ``k = 2 pi f / c1``;
+        the report's tables used 1528.0 (:data:`TABLE_WATER_SOUND_SPEED`).
+        Default is 1500.0.
 
     Returns
     -------
     ndarray
-        Backscattering strength (dB), the shape of ``grazing_deg``.
+        Backscattering strength, dB, the shape of ``grazing_deg``.
 
-    Notes
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``
+        (``frequency``, ``water_sound_speed``); without a code, an angle
+        outside 0 to 90 degrees or not finite.
+
+    Warns
     -----
-    Model uncertainty (IV.C.3): about 3 dB for well-characterised sand and
-    silt above 5 deg grazing, 5 and 10 dB when poorly characterised, about
-    10 dB for rock and gravel above 15 deg and more below. For soft bottoms
-    (``Mz > 3``) the output is most sensitive to ``sigma2``, which is best
-    fitted to backscatter data; for harder ones to ``gamma`` and ``w2``.
+    ValidityWarning
+        A frequency outside 10-100 kHz, a ``water_sound_speed`` outside
+        1400-1600 m/s.
 
-    **The Kirchhoff term is the integral, not Eq. 37.** TR 9407 (p. IV-27)
-    states that the Kirchhoff approximation "yields an integral for the
-    backscattering cross section … which must be integrated numerically or
-    otherwise approximated", and its Eq. 37 is that approximation, exact
-    only at ``gamma = 3`` (``alpha = 1/2``). Here the integral itself
-    (Jackson, Winebrenner & Ishimaru 1986) is evaluated, with the report's
-    ``C_h^2``, ``q_c`` and ``|R(90°)|^2`` (Eqs. 36, 38) and the report's
-    40 deg lower limit for this branch. At the ``gamma = 3.25`` of every
-    Table 3 cell (and of ``from_sediment`` / ``from_grain_size``) the
-    integral lies 3.6 dB above Eq. 37 near vertical, the level Table 3
-    prints; at other ``spectral_exponent`` values it follows the integral,
-    with no further assumption.
+    See Also
+    --------
+    uacpy.sonar.lambert_bottom : The one-parameter empirical law.
+    uacpy.sonar.boundary_reverberation : The reverberation it drives.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import BottomParameters, apl_uw_bottom_backscatter
+    >>> p = BottomParameters.from_sediment('sandy silt')
+    >>> apl_uw_bottom_backscatter([10.0, 30.0], 20e3, p).round(2).tolist()
+    [-31.8, -26.69]
     """
     theta_deg = _grazing('apl_uw_bottom_backscatter', grazing_deg)
     f = require_positive_finite_scalar(

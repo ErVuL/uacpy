@@ -18,6 +18,7 @@ from uacpy.core.exceptions import (
     FileFormatError, InvalidDepthError, MissingFileError, ModelExecutionError,
     OutputContractError, UACPYError, UnsupportedFeatureError)
 from uacpy.models import _checks, _knobs
+from uacpy.tests.test_documentation import _load, requires_docs
 
 _PACKAGE = Path(uacpy.__file__).resolve().parent
 
@@ -179,11 +180,7 @@ def test_every_oases_deck_refusal_carries_a_code():
     assert not missing, 'a refusal without code=:\n  ' + '\n  '.join(missing)
 
 
-# ── the codes in DOCUMENTATION.md ───────────────────────────────────────────
-
-_DOCUMENTATION = _PACKAGE.parent / 'DOCUMENTATION.md'
-_BACKTICKED_CODE = re.compile(r'`([^`\s]+)`')
-
+# ── the codes in the Raises sections ────────────────────────────────────────
 
 def _package_codes():
     """Every code a package exception class can carry: the literals of
@@ -196,52 +193,48 @@ def _package_codes():
             for _, value, _ in _codes_in(tree, error_names)}
 
 
-def _documented_codes(text):
-    """The codes in backticks in the first cell of a row of a
-    ``| Code | Refused |`` table of ``text``."""
-    codes, in_table = set(), False
-    for line in text.splitlines():
-        if line.strip() == '| Code | Refused |':
-            in_table = True
-        elif not line.startswith('|'):
-            in_table = False
-        elif in_table and line.count('|') >= 3:
-            first_cell = line.split('|')[1]
-            codes.update(token for token in _BACKTICKED_CODE.findall(first_cell)
-                         if _CODE_FORMAT.fullmatch(token))
+_RAISES_SECTION = re.compile(r"^Raises\n-+\n(.*?)(?=^\S[^\n]*\n-+\n|\Z)",
+                             re.S | re.M)
+
+
+def _raises_codes(objects):
+    """Every ``dotted.code`` in backticks in a Raises section of the
+    docstrings of ``objects`` and of their members, and the class code of
+    each exception a Raises section names (``MissingFileError`` raises
+    ``file.missing`` unless it says otherwise)."""
+    import inspect
+    codes = set()
+    for obj in objects:
+        items = [obj]
+        if inspect.isclass(obj):
+            items += [v for k, v in vars(obj).items()
+                      if not k.startswith('_') or k == '__init__']
+        for item in items:
+            for section in _RAISES_SECTION.findall(inspect.getdoc(item) or ''):
+                codes |= set(re.findall(
+                    r"``([a-z_0-9]+(?:\.[a-z_0-9]+)+)``", section))
+                for name in re.findall(r"^([A-Z]\w+)\s*$", section, re.M):
+                    cls = getattr(uacpy, name, None)
+                    if isinstance(cls, type) and \
+                            isinstance(cls.__dict__.get('code'), str):
+                        codes.add(cls.code)
     return codes
 
 
-def _documentation_code_problems(text):
-    package, documented = _package_codes(), _documented_codes(text)
-    problems = []
-    if package - documented:
-        problems.append(
-            'refusal codes with no row in a `| Code | Refused |` table of '
-            'DOCUMENTATION.md: ' + ', '.join(sorted(package - documented))
-            + '. Add one row each to the table of the section that '
-              'documents the raising function (or start one there, headed '
-              '`| Code | Refused |`); the raising call is the code= '
-              'argument in the package source.')
-    if documented - package:
-        problems.append(
-            'rows of DOCUMENTATION.md for codes the package no longer '
-            'raises: ' + ', '.join(sorted(documented - package))
-            + '. Delete the row, or correct the code.')
-    return problems
-
-
-def test_every_refusal_code_has_a_row_in_the_documentation():
-    """Each code the package can raise is in backticks in the first cell of
-    a ``| Code | Refused |`` row of ``DOCUMENTATION.md``, and each such row
-    names a code the package raises."""
-    if not _DOCUMENTATION.is_file():
-        pytest.skip('DOCUMENTATION.md is not present')
-    text = _DOCUMENTATION.read_text(encoding='utf-8')
-    # A parser that stopped reading the tables would pass the reverse check.
-    assert len(_documented_codes(text)) >= 40
-    problems = _documentation_code_problems(text)
-    assert not problems, '\n'.join(problems)
+@requires_docs
+def test_every_refusal_code_is_named_in_a_raises_section():
+    """Each code the package can raise is named in the Raises section of a
+    public entry of the API reference, and each code a Raises section names
+    exists."""
+    api_map = _load('api_map')
+    package = _package_codes()
+    families = {code.split('.')[0] for code in package}
+    # A backticked dotted name in a Raises section is a code when its first
+    # part is a code family; ``field.exe`` or ``uacpy.bin`` is not.
+    documented = {c for c in _raises_codes(api_map.public_names().values())
+                  if c.split('.')[0] in families}
+    assert not package - documented, sorted(package - documented)
+    assert not documented - package, sorted(documented - package)
 
 
 # ── the shared validators ───────────────────────────────────────────────────

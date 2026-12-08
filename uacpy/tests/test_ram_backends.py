@@ -772,8 +772,7 @@ class TestRamInWriter:
 
 
 class TestMpiramsDeckUnits:
-    """The units split of the mpiramS decks (docs/guide/io.md §'What
-    converts'): the SSP file's profile-header range axis is km
+    """The units split of the mpiramS decks: the SSP file's profile-header range axis is km
     (``peramx.f90:240`` multiplies it back by 1000), while the bathymetry
     and output-range files are read unscaled in metres. Deck-level, no
     binary."""

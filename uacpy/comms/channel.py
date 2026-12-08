@@ -28,30 +28,40 @@ from uacpy.core.exceptions import (
 class ChannelTaps(ResultTuple, namedtuple(
         'ChannelTaps',
         'taps delays symbol_rate fc sps first_arrival')):
-    """Discrete-time baseband channel, as :meth:`Arrivals.channel_taps` and
-    :func:`pulse_shaped_taps` return it.
+    """Discrete-time baseband channel, as :func:`pulse_shaped_taps` returns it.
 
-    ``taps[k]`` multiplies the baseband sample ``k`` samples after the one
-    the first arrival delivers; ``delays[k]`` is that tap's time relative
-    to the first arrival's centre (negative for the leading skirt of a
-    pulse), ``symbol_rate`` and ``fc`` are the rate and carrier frequency
-    the taps were built for (``fc`` is ``None`` for taps built from
-    amplitudes already at baseband, which no carrier rotated), ``sps``
-    the samples per symbol they are spaced at, and ``first_arrival`` the
-    absolute travel time the delays were re-referenced from.
-    ``comms.apply_channel`` and ``comms.simulate_link`` take the whole tuple
-    or its ``.taps``.
+    ``taps[k]`` multiplies the sample ``k`` after the first arrival's. On the
+    export protocol, the taps on the ``delays`` axis.
 
-    The taps come before their ``delays`` here, where the package's
-    ``(axis, values)`` pairs put the axis first (``(t, y)`` from
-    :func:`~uacpy.acoustic_signal.simulate_arrival_reception`,
-    ``(frequencies, response)`` from
-    :func:`~uacpy.acoustic_signal.channel_response`): read this
-    record's fields by name (``ch.taps``, ``ch.delays``) rather than by
-    position.
+    Parameters
+    ----------
+    taps : ndarray
+        The tap gains, complex.
+    delays : ndarray
+        Each tap's time from the first arrival's centre, s; negative on the
+        pulse's leading skirt.
+    symbol_rate : float
+        The symbol rate the taps were built for, Hz.
+    fc : float or None
+        Carrier frequency, Hz; None for amplitudes already at baseband.
+    sps : int
+        Samples per symbol the taps are spaced at.
+    first_arrival : float
+        Absolute travel time the delays are re-referenced from, s.
 
-    On the export protocol: ``to_dict`` / ``from_dict``, and
-    ``to_xarray`` / ``to_netcdf`` with the taps on the ``delays`` axis.
+    See Also
+    --------
+    uacpy.Arrivals.channel_taps : Builds it from arrivals.
+    apply_channel : Takes it, or its ``.taps``.
+    uacpy.plot.plot_channel : Draws it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> ch = comms.pulse_shaped_taps([1.0], [0.0], 1000.0)
+    >>> ch.taps.size, ch.fc, ch.first_arrival
+    (9, None, 0.0)
     """
 
     __slots__ = ()
@@ -75,16 +85,19 @@ class ChannelTaps(ResultTuple, namedtuple(
                 for name, value in self._arrays().items()}
 
     def plot(self, **kwargs):
-        """Draw these taps through :func:`uacpy.plot.plot_channel`.
+        """Draw these taps on their delay axis with ``uacpy.plot.plot_channel``.
 
-        The plotter takes this whole carrier, so it reads the delay axis,
-        which is :attr:`delays` and not ``arange(n)/fs`` — the grid starts
-        on the transmit pulse's leading skirt, ahead of the first arrival.
-        ``kwargs`` reach the plotter. Returns ``(fig, ax)``.
+        Parameters
+        ----------
+        **kwargs
+            Passed to the plotter.
 
-        The frequency response is its own result,
-        ``uacpy.acoustic_signal.channel_response(taps)`` (at the taps' rate,
-        ``symbol_rate * sps`` Hz), whose ``.plot()`` draws ``|H(f)|``.
+        Returns
+        -------
+        fig : matplotlib.figure.Figure
+            The figure.
+        ax : matplotlib.axes.Axes
+            Its axes.
         """
         return plotter('plot_channel')(self, **kwargs)
 
@@ -96,49 +109,53 @@ _MIN_DOPPLER_BINS = 8
 
 
 def awgn(signal, snr_dB, *, reference_power=None, rng=None):
-    """Add complex (or real) AWGN for a target SNR (dB) over the sampled band.
+    """Add white Gaussian noise for a target SNR over the whole sampled band.
 
     The SNR is referred to the mean power of ``signal`` unless
-    ``reference_power`` names another. A zero-power signal with no
-    ``reference_power`` is returned unchanged with a ValidityWarning: the
-    SNR target scales the noise power off the signal power, so zero signal
-    power means zero noise power at any ``snr_dB``.
+    ``reference_power`` names another.
 
     Parameters
     ----------
     signal : array_like
-        Clean signal, real or complex. A complex signal is given ``n0/2`` in
-        each quadrature, so ``snr_dB`` means the same thing for a
-        complex-baseband and a real-passband input.
+        Clean signal, real or complex; a complex one gets ``n0/2`` in each
+        quadrature.
     snr_dB : float
-        Target signal-to-noise ratio in dB: the mean power of ``signal``
-        over the total noise power, which is white over the whole sampled
-        band — ``[-fs/2, fs/2]`` for a complex signal, ``[0, fs/2]`` for a
-        real one. For an oversampled signal occupying a bandwidth ``B``,
-        the SNR inside ``B`` is higher by ``10*log10(fs/B)`` (complex, ``B``
-        two-sided) or ``10*log10(fs/(2*B))`` (real): a complex RRC baseband
-        at ``sps=8``, ``rolloff=0.25`` (``B = 1.25`` x symbol rate) reads
-        8.06 dB above ``snr_dB`` in-band (measured 8.07 dB). At one sample
-        per symbol, as :func:`simulate_link` runs, the sampled band is the
-        symbol-rate band and the two coincide. ``+inf`` adds no noise; NaN
-        and ``-inf`` are refused (every output sample would be NaN or
-        infinite).
+        Signal power over the total noise power, dB, the noise white over
+        ``[-fs/2, fs/2]`` (complex) or ``[0, fs/2]`` (real); ``inf`` adds none.
     reference_power : float, optional
-        The signal power the SNR is referred to, in the unit of
-        ``signal``² (Pa² for a pressure record): the noise power is
-        ``reference_power / 10**(snr_dB/10)``. Unset, the mean power of
-        ``signal``. Set it when the array holds more than the signal the
-        SNR describes — a beacon inside a longer record, or with its echoes
-        added — to the power of that signal alone, e.g.
-        ``np.mean(np.abs(clean)**2)``.
+        The power the SNR refers to, in ``signal`` units squared. Default is
+        None: the mean power of ``signal``.
     rng : numpy.random.Generator, optional
-        Random generator for the noise realisation. Pass a seeded generator
-        for a reproducible result.
+        The noise draw; pass a seeded generator for a reproducible result.
+        Default is None: an unseeded generator.
 
     Returns
     -------
     ndarray
-        ``signal`` plus the noise realisation, same shape and dtype class.
+        ``signal`` plus noise, same shape and dtype class.
+
+    Raises
+    ------
+    ConfigurationError
+        ``rng.not_a_generator``; ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``reference_power``); without a
+        code: a NaN or ``-inf`` ``snr_dB``.
+
+    Warns
+    -----
+    ValidityWarning
+        A zero-power signal and no ``reference_power``: returned unchanged.
+
+    See Also
+    --------
+    ebn0_to_snr_dB : The ``snr_dB`` that realises an Eb/N0.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> x = comms.awgn(np.ones(1000), 10.0, rng=np.random.default_rng(0))
+    >>> x.shape, x.dtype
+    ((1000,), dtype('float64'))
     """
     x = np.asarray(signal)
     rng = require_generator(rng, "awgn")
@@ -191,40 +208,53 @@ def _snr_per_ebn0(who, bits_per_symbol, symbol_rate, sample_rate,
 
 def ebn0_to_snr_dB(ebn0_dB, *, bits_per_symbol, symbol_rate, sample_rate,
                    code_rate=1.0, real=False):
-    """The :func:`awgn` ``snr_dB`` that realises an information-bit ``Eb/N0``.
+    """The :func:`awgn` ``snr_dB`` that realises an information-bit Eb/N0.
 
-    ``awgn`` spreads its noise over the whole sampled band, ``[-fs/2, fs/2]``
-    for a complex signal and ``[0, fs/2]`` for a real one, so the SNR it
-    takes depends on how many samples each symbol spans::
-
-        SNR = Eb/N0 * bits_per_symbol * code_rate * symbol_rate / B
-
-    with ``B = sample_rate`` (complex) or ``sample_rate / 2`` (real). At one
-    complex sample per symbol this is ``Es/N0 = k R Eb/N0``, the conversion
-    :func:`simulate_link` makes.
+    ``SNR = Eb/N0 * bits_per_symbol * code_rate * symbol_rate / B``, with
+    ``B = sample_rate`` (complex) or ``sample_rate / 2`` (real).
 
     Parameters
     ----------
     ebn0_dB : float or array_like
-        Energy per information bit over the one-sided noise density, in dB.
+        Energy per information bit over the one-sided noise density, dB.
     bits_per_symbol : float
         Channel bits per symbol (``Modulator.bits_per_symbol``; 1 for binary
         FSK).
     symbol_rate : float
-        Symbols per second (Bd).
+        Symbols per second, Bd.
     sample_rate : float
-        Sample rate of the signal ``awgn`` is applied to, in Hz.
+        Sample rate of the signal :func:`awgn` is applied to, Hz.
     code_rate : float, optional
         Information bits per channel bit, in ``(0, 1]`` (``ConvCode.rate``).
-        Defaults to ``1.0``, uncoded.
+        Default is 1.0, uncoded.
     real : bool, optional
-        ``True`` for a real (passband) signal, ``False`` for complex
-        baseband. Defaults to ``False``.
+        True for a real passband signal, False for complex baseband. Default
+        is False.
 
     Returns
     -------
     float or ndarray
-        ``snr_dB`` to pass to :func:`awgn`.
+        ``snr_dB`` for :func:`awgn`.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``bits_per_symbol``, ``symbol_rate``, ``sample_rate``);
+        without a code: a ``code_rate`` outside ``(0, 1]``.
+
+    See Also
+    --------
+    snr_to_ebn0_dB : The inverse.
+    awgn : Takes the result.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> snr = comms.ebn0_to_snr_dB(10.0, bits_per_symbol=2,
+    ...                            symbol_rate=1000.0, sample_rate=8000.0)
+    >>> round(float(snr), 2)
+    3.98
     """
     g = _snr_per_ebn0("ebn0_to_snr_dB", bits_per_symbol, symbol_rate,
                       sample_rate, code_rate, real)
@@ -234,24 +264,51 @@ def ebn0_to_snr_dB(ebn0_dB, *, bits_per_symbol, symbol_rate, sample_rate,
 
 def snr_to_ebn0_dB(snr_dB, *, bits_per_symbol, symbol_rate, sample_rate,
                    code_rate=1.0, real=False):
-    """Inverse of :func:`ebn0_to_snr_dB`: the information-bit ``Eb/N0`` in dB
-    that an :func:`awgn` ``snr_dB`` over the sampled band amounts to. The
-    arguments are :func:`ebn0_to_snr_dB`'s.
+    """The information-bit Eb/N0 an :func:`awgn` ``snr_dB`` amounts to, dB.
+
+    The inverse of :func:`ebn0_to_snr_dB`, with its arguments.
 
     Parameters
     ----------
     snr_dB : float or array_like
-        The :func:`awgn` SNR over the sampled band, in dB.
+        The :func:`awgn` SNR over the sampled band, dB.
     bits_per_symbol : float
-        Channel bits per symbol.
+        Channel bits per symbol (``Modulator.bits_per_symbol``; 1 for binary
+        FSK).
     symbol_rate : float
-        Symbols per second (Bd).
+        Symbols per second, Bd.
     sample_rate : float
-        Sample rate of the signal (Hz).
+        Sample rate of the signal :func:`awgn` is applied to, Hz.
     code_rate : float, optional
-        Information bits per channel bit, in ``(0, 1]``. Default 1.0.
+        Information bits per channel bit, in ``(0, 1]`` (``ConvCode.rate``).
+        Default is 1.0, uncoded.
     real : bool, optional
-        ``True`` for a real (passband) signal. Default False.
+        True for a real passband signal, False for complex baseband. Default
+        is False.
+
+    Returns
+    -------
+    float or ndarray
+        Eb/N0, dB.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``bits_per_symbol``, ``symbol_rate``, ``sample_rate``);
+        without a code: a ``code_rate`` outside ``(0, 1]``.
+
+    See Also
+    --------
+    ebn0_to_snr_dB : The forward conversion.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> ebn0 = comms.snr_to_ebn0_dB(4.0, bits_per_symbol=2,
+    ...                             symbol_rate=1000.0, sample_rate=8000.0)
+    >>> round(float(ebn0), 2)
+    10.02
     """
     g = _snr_per_ebn0("snr_to_ebn0_dB", bits_per_symbol, symbol_rate,
                       sample_rate, code_rate, real)
@@ -261,57 +318,57 @@ def snr_to_ebn0_dB(snr_dB, *, bits_per_symbol, symbol_rate, sample_rate,
 
 def pulse_shaped_taps(amplitudes, delays, symbol_rate, *, pulse='rc',
                       rolloff=0.25, sps=1, span=8):
-    """Symbol-rate tap vector from sparse arrivals ``(amplitudes, delays)``,
-    through a pulse shape.
+    """Symbol-rate taps from sparse arrivals, each laid down as the modem's pulse.
 
-    Where :func:`multipath_channel` lays each arrival on the nearest
-    sample of a tap-delay line, this lays each one down as the pulse the
-    modem actually transmits::
-
-        h[k] = sum_i g_i * p(k*T - tau_i)
-
-    with ``p`` a raised-cosine or root-raised-cosine. It is the right
-    placement when the taps will be used as a **symbol-rate** channel for
-    an equalizer, because what such an equalizer sees is the combined
-    response of the transmit filter, the channel and the receive filter —
-    not the channel alone. ``impulse_response``'s windowed-sinc
-    fractional-delay kernel is a different, and for this purpose wrong,
-    placement: it interpolates a bandlimited sample, it does not apply a
-    modulation pulse.
+    ``h[k] = sum_i g_i p(k T - tau_i)``, ``p`` a raised cosine or root raised
+    cosine and ``T = 1/symbol_rate``.
 
     Parameters
     ----------
     amplitudes : array_like
         Complex path amplitudes, carrying per-path phase.
     delays : array_like
-        Path delays (s), finite and non-negative, measured from the origin
-        the tap grid is built around. They are used as given: subtract the
-        first arrival yourself if the taps should start there. A negative
-        delay is refused, since the grid opens only ``span/2`` symbols
-        before 0 and would cut that path's pulse; so is an empty list.
+        Path delays, s, finite, >= 0 and used as given.
     symbol_rate : float
-        Symbol rate (Bd). ``T = 1/symbol_rate``.
-    pulse : {'rc', 'rrc'}
-        Raised cosine (normalised to unit peak, so it samples at Nyquist
-        instants) or root raised cosine (normalised to unit energy over
-        its own span, matching what a matched filter pair expects).
-    rolloff : float
-        Excess bandwidth of the pulse, in ``[0, 1]``.
-    sps : int
-        Samples per symbol of the returned grid. ``1`` is symbol-rate.
-    span : int
-        Pulse length in symbols. The grid is offset by ``span/2`` symbols
-        so the pulse's own centre lands on its arrival.
+        Symbol rate, Bd.
+    pulse : {'rc', 'rrc'}, optional
+        Raised cosine at unit peak, or root raised cosine at unit energy over
+        its span. Default is ``'rc'``.
+    rolloff : float, optional
+        Excess bandwidth of the pulse, in ``[0, 1]``. Default is 0.25.
+    sps : int, optional
+        Samples per symbol of the grid; 1 is symbol-rate. Default is 1.
+    span : int, optional
+        Pulse length in symbols; the grid opens ``span/2`` symbols before 0.
+        Default is 8.
 
     Returns
     -------
     ChannelTaps
-        The taps (``.taps``) on their delay axis (``.delays``, starting at
-        ``-span/(2*symbol_rate)`` by construction), with the ``symbol_rate``
-        and ``sps`` they are spaced at, ``fc=None`` (the amplitudes are
-        already baseband) and ``first_arrival=0.0`` (the delays are used
-        as given) — the type :meth:`Arrivals.channel_taps` returns, which
-        :func:`simulate_link` and :func:`uacpy.plot.plot_channel` read.
+        The taps on their delay axis, starting at ``-span/(2*symbol_rate)``,
+        with ``fc=None`` and ``first_arrival=0.0``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``
+        (``symbol_rate``); ``count.not_whole`` (``span``, ``sps``); without a
+        code: amplitudes and delays of two lengths, no arrivals, a negative or
+        non-finite delay, a ``pulse`` not ``'rc'`` or ``'rrc'``, a
+        ``rolloff`` outside ``[0, 1]``.
+
+    See Also
+    --------
+    multipath_channel : Nearest-sample taps.
+    uacpy.Arrivals.channel_taps : The same taps from a Bellhop arrival list.
+    simulate_link : Runs a link through them.
+
+    Examples
+    --------
+    >>> from uacpy import comms
+    >>> ch = comms.pulse_shaped_taps([1.0, 0.5j], [0.0, 0.0025], 1000.0)
+    >>> ch.taps.size, float(ch.delays[0]), ch.sps
+    (12, -0.004, 1)
     """
     return _pulse_shaped_taps(
         amplitudes,
@@ -382,59 +439,92 @@ def _pulse_shaped_taps(amplitudes, delays, symbol_rate, *, pulse='rc',
 def multipath_channel(amplitudes, delays, *, sample_rate, fractional=False):
     """Static FIR tap vector from sparse arrivals ``(amplitudes, delays)``.
 
-    Adapter over :func:`uacpy.acoustic_signal.impulse_response` — same
-    arguments, returning only the complex tap vector that :func:`apply_channel`
-    and the equalizers consume. ``amplitudes`` may be complex (carry per-path
-    phase). A tap-delay line is an integer-tap FIR, hence ``fractional=False``
-    by default.
-
-    For a channel that comes from a propagation model rather than from
-    hand-typed numbers, :meth:`uacpy.core.results.Arrivals.channel_taps`
-    does the carrier rotation and the pulse for you: it returns the
-    baseband taps of a Bellhop ``ARRIVALS`` result at a symbol rate, and
-    with ``pulse='nearest'`` it is this function, tap for tap, called on
-    the rotated gains ``a_i exp(i phi_i) exp(-2 pi i f_c tau_i)`` and the
-    delays re-referenced to the earliest one. ``a_i exp(i phi_i)`` is the
-    received complex amplitude at the carrier ``fc`` (absorption scaled to
-    it) — ``received_amplitudes`` when ``fc`` is the traced frequency.
+    :func:`uacpy.acoustic_signal.impulse_response` returning the complex taps
+    alone, by default each delay rounded to the nearest sample.
 
     Parameters
     ----------
     amplitudes : array_like
         Path amplitudes, complex to carry a phase.
     delays : array_like
-        Path delays (s).
+        Path delays, s, >= 0.
     sample_rate : float
-        Sample rate of the tap vector (Hz).
+        Sample rate of the taps, Hz.
     fractional : bool, optional
-        Place a delay between samples with a fractional-delay kernel instead
-        of the nearest tap. Default False.
+        Place a delay between samples with a fractional-delay kernel. Default
+        is False.
+
+    Returns
+    -------
+    ndarray of complex
+        The taps, just past the latest arrival.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``sample_rate``); without a code: amplitudes and delays of
+        two lengths, a negative or non-finite delay, a response above
+        ``2**26`` taps.
+
+    Warns
+    -----
+    NumericsWarning
+        A fractional arrival whose kernel an end cuts.
+
+    See Also
+    --------
+    pulse_shaped_taps : Taps through a modulation pulse.
+    uacpy.Arrivals.channel_taps : Taps from a Bellhop arrival list.
+    apply_channel : Plays a signal through the taps.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> h = comms.multipath_channel([1.0, 0.5j], [0.0, 0.003],
+    ...                             sample_rate=1000.0)
+    >>> np.abs(h).round(2).tolist()
+    [1.0, 0.0, 0.0, 0.5]
     """
     _, h = impulse_response(amplitudes, delays, sample_rate=sample_rate, fractional=fractional)
     return h.astype(complex)
 
 
 def apply_channel(signal, h):
-    """Convolve a signal with a static channel ``h`` (returns full convolution).
+    """Convolve a signal with a static channel ``h``; the full convolution.
 
-    ``h`` is a tap vector or a
-    :class:`ChannelTaps`, whose ``.taps`` are
-    used: tap 0 is its ``delays[0]``, on the pulse's leading skirt, so the
-    first arrival reaches the output ``-delays[0]*symbol_rate*sps``
-    samples in.
-
-    The convolution is :func:`uacpy.acoustic_signal.apply_impulse_response`'s:
-    FFT overlap-add, the direct sum below 19 taps, so a long recording
-    through a long channel costs ``O(N log M)`` rather than ``N·M``. For a
-    signal too long to hold, pass it in blocks to
-    :func:`uacpy.acoustic_signal.apply_impulse_response_blocks`.
+    FFT overlap-add, by :func:`uacpy.acoustic_signal.apply_impulse_response`.
 
     Parameters
     ----------
     signal : array_like
-        The transmitted samples.
+        The transmitted samples, 1-D and finite.
     h : array_like or ChannelTaps
-        The channel taps, at least one.
+        The taps, at least one; of a :class:`ChannelTaps`, its ``.taps``.
+
+    Returns
+    -------
+    ndarray
+        ``len(signal) + len(h) - 1`` samples.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an empty ``h``, a ``signal`` not a non-empty 1-D
+        array of finite numbers.
+
+    See Also
+    --------
+    multipath_channel : Builds ``h``.
+    apply_fading_channel : A time-varying channel.
+    uacpy.acoustic_signal.apply_impulse_response_blocks : For a signal too long to hold.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> comms.apply_channel([1.0, 2.0], [1.0, 0.5]).tolist()
+    [1.0, 2.5, 1.0]
     """
     taps = _channel_array(h)
     if taps.size == 0:
@@ -455,48 +545,59 @@ def apply_channel(signal, h):
 
 def fading_taps(n_taps, n_samples, doppler_shift_max, *, sample_rate, rician_k=0.0,
                 rng=None):
-    """Time-varying complex tap gains ``H`` of shape ``(n_taps, n_samples)``.
+    """Time-varying complex tap gains, Rayleigh or Rician, of shape ``(n_taps, n_samples)``.
 
-    Each tap is a band-limited complex-Gaussian process (max Doppler
-    ``doppler_shift_max``, its Doppler spectrum flat over ``±doppler_shift_max``: uacpy
-    guidance) — Rayleigh fading; ``rician_k > 0`` adds a
-    line-of-sight
-    component with the given Rice K-factor (linear). Unit average power over
-    the ensemble, not per realisation. ``doppler_shift_max = 0`` is the static limit:
-    only the DC bin survives, so each tap is a single complex-Gaussian draw
-    held constant over the block; a negative ``doppler_shift_max`` raises
-    :class:`~uacpy.core.exceptions.ConfigurationError`.
-
-    The Doppler band is resolved to ``sample_rate/n_samples``, so it spans
-    ``2·doppler_shift_max·n_samples/sample_rate`` DFT bins. That bin count is the
-    process's degrees of freedom: below 8 (uacpy guidance) the block is too
-    short to realise the requested spread and the envelope is not Rayleigh,
-    which warns.
+    Each tap a band-limited complex-Gaussian process with a flat Doppler
+    spectrum over ``±doppler_shift_max``, unit average power over the ensemble.
 
     Parameters
     ----------
     n_taps : int
-        Number of channel taps, one row of ``H`` each.
+        Number of taps, one row each.
     n_samples : int
-        Block length in samples, one column of ``H`` each. It also sets the
-        Doppler resolution, ``sample_rate/n_samples``.
+        Block length in samples, one column each; the Doppler resolution is
+        ``sample_rate/n_samples``.
     doppler_shift_max : float
-        Maximum Doppler shift in Hz — the half-width of the flat Doppler
-        band. ``0`` is the static limit; negative raises
-        :class:`~uacpy.core.exceptions.ConfigurationError`.
+        Maximum Doppler shift, Hz, >= 0; 0 holds each tap constant.
     sample_rate : float
-        Sample rate in Hz.
+        Sample rate, Hz.
     rician_k : float, optional
-        Rice K-factor, linear (not dB), as the ratio of line-of-sight power
-        to diffuse power. Defaults to ``0.0``, which is pure Rayleigh.
+        Rice K-factor, line-of-sight over diffuse power, linear. Default is
+        0.0, Rayleigh.
     rng : numpy.random.Generator, optional
-        Random generator for the tap draw. Pass a seeded generator for a
-        reproducible result.
+        The tap draw; pass a seeded generator for a reproducible result.
+        Default is None: an unseeded generator.
 
     Returns
     -------
-    ndarray
-        Complex tap gains of shape ``(n_taps, n_samples)``.
+    ndarray of complex
+        The tap gains, ``(n_taps, n_samples)``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``rng.not_a_generator``; ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``sample_rate``);
+        ``count.not_whole`` (``n_taps``); without a code: an ``n_samples``
+        not a whole number >= 1, a negative or non-finite
+        ``doppler_shift_max``, a negative or non-finite ``rician_k``.
+
+    Warns
+    -----
+    NumericsWarning
+        The Doppler band spans fewer than 8 DFT bins.
+
+    See Also
+    --------
+    apply_fading_channel : Applies the gains.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> H = comms.fading_taps(2, 4096, 2.0, sample_rate=1000.0,
+    ...                       rng=np.random.default_rng(0))
+    >>> H.shape
+    (2, 4096)
     """
     rng = require_generator(rng, "fading_taps")
     fs = require_positive_finite_scalar(sample_rate, "fading_taps",
@@ -555,29 +656,41 @@ def fading_taps(n_taps, n_samples, doppler_shift_max, *, sample_rate, rician_k=0
 def apply_fading_channel(signal, taps, delays_samples):
     """Apply a time-varying channel: ``y[n] = sum_i taps[i, n-d_i] * x[n-d_i]``.
 
-    Each tap's gain is sampled at the **input** time of the sample it delays
-    (``taps[i, m]`` multiplies ``x[m]``), which is why ``taps`` only needs
-    ``len(signal)`` columns. The textbook tap-delay line samples the gain at
-    the output time instead (``taps[i, n]·x[n-d_i]``); the two differ only
-    by a shift of ``d_i`` samples in each tap's gain history. For taps from
-    :func:`fading_taps` — independent, stationary processes — a shifted
-    history is a draw of the same process, so the two forms have the same
-    statistics whatever the Doppler and delay spreads; for gains given as a
-    deterministic history, the shift is the difference.
-
-    ``taps`` is ``(n_taps, >=len(signal))``; ``delays_samples`` the integer tap
-    delays. Returns ``y`` of length ``len(signal) + max(delay)``.
+    Each gain is read at the input time of the sample it delays, so
+    ``taps[i, m]`` multiplies ``x[m]``.
 
     Parameters
     ----------
     signal : array_like
         The transmitted samples.
     taps : ndarray
-        ``(n_taps, >= len(signal))`` time-varying tap gains
-        (:func:`fading_taps`).
+        ``(n_taps, >= len(signal))`` tap gains, as :func:`fading_taps` makes.
     delays_samples : array_like of int
-        Each tap's delay in samples, a whole number >= 0, one per tap (a
-        fractional or missing delay is refused, not truncated).
+        Each tap's delay, a whole number of samples >= 0, one per tap.
+
+    Returns
+    -------
+    ndarray of complex
+        ``len(signal) + max(delays_samples)`` samples.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: delays not whole numbers or one per row of
+        ``taps``, a negative delay, ``taps`` shorter than ``signal``.
+
+    See Also
+    --------
+    fading_taps : The gains.
+    apply_channel : A static channel.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> y = comms.apply_fading_channel(np.ones(3), np.ones((2, 3)), [0, 2])
+    >>> y.real.tolist()
+    [1.0, 1.0, 2.0, 1.0, 1.0]
     """
     x = np.asarray(signal, dtype=complex)
     n = x.size

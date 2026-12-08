@@ -113,21 +113,46 @@ def ts_sphere(
     frequency=None,
     sound_speed=DEFAULT_SOUND_SPEED,
 ) -> float:
-    """Rigid-sphere target strength ``TS = 10·log10(a²/4)`` (dB re 1 m²).
+    """Return the target strength ``10·log10(a²/4)`` of a rigid sphere, dB re 1 m².
 
-    Frequency-flat in the geometric regime — the classic anchor is the
-    2-m-radius sphere at ``TS = 0`` dB. Pass ``frequency`` to enable
-    the ``ka > 10`` validity check (Urick Table 9.1; Abraham §3.4
-    eq. 3.218).
+    Frequency-flat in the geometric regime: a 2 m radius gives 0 dB.
 
     Parameters
     ----------
     radius : float
-        Sphere radius (m).
+        Sphere radius ``a``, m, above 0 and finite.
     frequency : float, optional
-        Frequency (Hz), used only to warn when ``ka < 10``.
+        Frequency, Hz, above 0; read only to warn below the geometric regime
+        (``ka < 10``). Default is None: no check.
     sound_speed : float, optional
-        Sound speed (m/s) for the validity check. Default 1500.
+        Sound speed, m/s, for the check. Default is 1500.0.
+
+    Returns
+    -------
+    float
+        Target strength, dB re 1 m².
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``,
+        ``value.not_a_number``: a dimension, ``frequency`` or ``sound_speed``.
+
+    Warns
+    -----
+    ValidityWarning
+        ``k`` times the radius below 10: outside the geometric regime.
+
+    See Also
+    --------
+    ts_convex : Any smooth convex body.
+    uacpy.sonar.active_signal_excess : Takes it as ``target_strength_dB``.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import ts_sphere
+    >>> ts_sphere(2.0)
+    0.0
     """
     a = _require_positive(radius, 'radius')
     _warn_below_geometric(a, frequency, sound_speed, 'ts_sphere',
@@ -142,22 +167,49 @@ def ts_convex(
     frequency=None,
     sound_speed=DEFAULT_SOUND_SPEED,
 ) -> float:
-    """Smooth convex body: ``TS = 10·log10(a₁a₂/4)`` (dB re 1 m²).
+    """Return the target strength ``10·log10(a₁a₂/4)`` of a smooth convex body, dB re 1 m².
 
-    ``a₁``, ``a₂`` are the principal radii of curvature at the point of
-    the body closest to the sonar (Abraham §3.4 eq. 3.217). Reduces to
-    :func:`ts_sphere` for ``a₁ = a₂``. Pass ``frequency`` to enable
-    the ``ka > 10`` check on the smaller radius.
+    ``a₁``, ``a₂`` are the principal radii of curvature at the point nearest
+    the sonar; equal radii give :func:`ts_sphere`.
 
     Parameters
     ----------
-    radius1, radius2 : float
-        Principal radii of curvature (m) at the point nearest the sonar.
+    radius1 : float
+        First principal radius of curvature, m, above 0 and finite.
+    radius2 : float
+        Second principal radius of curvature, m, above 0 and finite.
     frequency : float, optional
-        Frequency (Hz); given, the high-frequency (``ka > 10``) condition is
-        checked.
+        Frequency, Hz, above 0; read only to warn below the geometric regime
+        (``ka < 10``). Default is None: no check.
     sound_speed : float, optional
-        Sound speed (m/s). Default :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`.
+        Sound speed, m/s, for the check. Default is 1500.0.
+
+    Returns
+    -------
+    float
+        Target strength, dB re 1 m².
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``,
+        ``value.not_a_number``: a dimension, ``frequency`` or ``sound_speed``.
+
+    Warns
+    -----
+    ValidityWarning
+        ``k`` times the smaller radius below 10: outside the geometric regime.
+
+    See Also
+    --------
+    ts_sphere : Equal radii.
+    ts_ellipsoid : An ellipsoid by its semi-axes.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import ts_convex
+    >>> round(ts_convex(1.0, 16.0), 2)
+    6.02
     """
     a1 = _require_positive(radius1, 'radius1')
     a2 = _require_positive(radius2, 'radius2')
@@ -180,22 +232,50 @@ def ts_ellipsoid(
     frequency=None,
     sound_speed=DEFAULT_SOUND_SPEED,
 ) -> float:
-    """Ellipsoid viewed along semi-axis ``a``: ``TS = 20·log10(bc/2a)``.
+    """Return the target strength ``20·log10(bc/2a)`` of an ellipsoid seen along semi-axis ``a``, dB re 1 m².
 
-    Urick Table 9.1. Equivalent to :func:`ts_convex` with the principal
-    radii at the tip of the ``a`` axis (``b²/a``, ``c²/a``); ``a = b =
-    c`` recovers the sphere. The ensonified direction is along ``a`` —
-    permute the semi-axes for other aspects.
+    :func:`ts_convex` with the radii at the tip of the ``a`` axis
+    (``b²/a``, ``c²/a``); permute the semi-axes for another aspect.
 
     Parameters
     ----------
-    a, b, c : float
-        Semi-axes (m), ensonified along ``a``.
+    a : float
+        Semi-axis along the line of sight, m, above 0 and finite.
+    b : float
+        Second semi-axis, m, above 0 and finite.
+    c : float
+        Third semi-axis, m, above 0 and finite.
     frequency : float, optional
-        Frequency (Hz); given, the high-frequency (``ka > 10``) condition is
-        checked.
+        Frequency, Hz, above 0; read only to warn below the geometric regime
+        (``ka < 10``). Default is None: no check.
     sound_speed : float, optional
-        Sound speed (m/s). Default :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`.
+        Sound speed, m/s, for the check. Default is 1500.0.
+
+    Returns
+    -------
+    float
+        Target strength, dB re 1 m².
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``,
+        ``value.not_a_number``: a dimension, ``frequency`` or ``sound_speed``.
+
+    Warns
+    -----
+    ValidityWarning
+        ``k`` times the smaller radius at the tip below 10: outside the geometric regime.
+
+    See Also
+    --------
+    ts_convex : The same from radii of curvature.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import ts_ellipsoid
+    >>> round(ts_ellipsoid(4.0, 1.0, 1.0), 2)
+    -18.06
     """
     a = _require_positive(a, 'a')
     b = _require_positive(b, 'b')
@@ -228,32 +308,50 @@ def ts_cylinder(
     angle_deg=0.0,
     sound_speed=DEFAULT_SOUND_SPEED,
 ):
-    """Rigid finite cylinder: ``TS = 10·log10[(aL²/2λ)·sinc²β·cos²θ]``.
+    """Return the target strength of a rigid finite cylinder, ``10·log10[(aL²/2λ) sinc²β cos²θ]``.
 
-    ``β = kL·sinθ`` with ``θ`` the ensonification angle from broadside
-    (perpendicular to the cylinder axis). Urick Table 9.1; Abraham §3.4
-    eq. 3.221. Valid near broadside only — the pattern nulls at end-on
-    even though real end-caps still reflect. The first null of
-    ``[sinβ/β]²`` is at ``β = π``, i.e. ``sinθ = λ/(2L)``, so the main
-    lobe spans ``≈ λ/L`` radians null to null.
+    ``β = kL sin θ``, ``θ`` from broadside; dB re 1 m², near broadside only.
 
     Parameters
     ----------
-    radius, length : float
-        Cylinder radius and length (m).
+    radius : float
+        Cylinder radius ``a``, m, above 0 and finite.
+    length : float
+        Cylinder length ``L``, m, above 0 and finite.
     frequency : float or array_like
-        Frequency or frequencies (Hz); broadcasts against ``angle_deg``, so
-        a TS-versus-frequency curve is one call. The ``ka`` check reads the
-        lowest.
+        Frequency or frequencies, Hz, each above 0 and finite; broadcasts
+        against ``angle_deg``, the regime check reading the lowest.
     angle_deg : float or array_like, optional
-        Aspect angle(s) from broadside (degrees). Default 0 (broadside).
+        Aspect angle from broadside, degrees. Default is 0.0.
     sound_speed : float, optional
-        Sound speed (m/s). Default 1500.
+        Sound speed, m/s, above 0 and finite. Default is 1500.0.
 
     Returns
     -------
     float or ndarray
-        TS (dB re 1 m²); ``-inf`` at exact pattern nulls.
+        Target strength, dB re 1 m²; ``-inf`` at an exact pattern null.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``,
+        ``value.not_a_number``: a dimension, ``frequency`` or ``sound_speed``. Without a code: a frequency of an array not above 0 or
+        not finite.
+
+    Warns
+    -----
+    ValidityWarning
+        ``k`` times the radius below 1: outside the geometric regime.
+
+    See Also
+    --------
+    ts_plate : The flat-plate pattern.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import ts_cylinder
+    >>> round(float(ts_cylinder(0.5, 10.0, frequency=10e3)), 2)
+    22.22
     """
     a = _require_positive(radius, 'radius')
     L = _require_positive(length, 'length')
@@ -274,31 +372,51 @@ def ts_plate(
     angle_deg=0.0,
     sound_speed=DEFAULT_SOUND_SPEED,
 ):
-    """Rigid rectangular plate: ``TS = 10·log10[(wh/λ)²·sinc²β·cos²θ]``.
+    """Return the target strength of a rigid rectangular plate, ``10·log10[(wh/λ)² sinc²β cos²θ]``.
 
-    ``β = k·w·sinθ`` with ``θ`` the angle from normal incidence,
-    rotating about the plate's height axis (``w`` = the dimension in
-    the rotation plane). At normal incidence this is the physical-optics
-    ``TS = 20·log10(A/λ)`` for a flat plate of area ``A`` (Urick
-    Table 9.1; Abraham §3.4). Requires both dimensions ≫ λ; valid near
-    normal incidence only. A dimension below one wavelength warns.
+    ``β = k w sin θ``, ``θ`` from normal incidence, rotating about the height
+    axis; dB re 1 m², ``20·log10(A/λ)`` at normal incidence.
 
     Parameters
     ----------
-    width, height : float
-        Plate dimensions (m); ``width`` lies in the rotation plane.
+    width : float
+        Plate dimension in the rotation plane, m, above 0 and finite.
+    height : float
+        Plate dimension along the rotation axis, m, above 0 and finite.
     frequency : float or array_like
-        Frequency or frequencies (Hz); broadcasts against ``angle_deg``.
-        The dimension check reads the lowest.
+        Frequency or frequencies, Hz, each above 0 and finite; broadcasts
+        against ``angle_deg``, the regime check reading the lowest.
     angle_deg : float or array_like, optional
-        Angle(s) from normal incidence (degrees). Default 0.
+        Angle from normal incidence, degrees. Default is 0.0.
     sound_speed : float, optional
-        Sound speed (m/s). Default 1500.
+        Sound speed, m/s, above 0 and finite. Default is 1500.0.
 
     Returns
     -------
     float or ndarray
-        TS (dB re 1 m²); ``-inf`` at exact pattern nulls.
+        Target strength, dB re 1 m²; ``-inf`` at an exact pattern null.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``,
+        ``value.not_a_number``: a dimension, ``frequency`` or ``sound_speed``. Without a code: a frequency of an array not above 0 or
+        not finite.
+
+    Warns
+    -----
+    ValidityWarning
+        A dimension below one wavelength (``k w < 2π``).
+
+    See Also
+    --------
+    ts_cylinder : The cylinder pattern.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import ts_plate
+    >>> round(float(ts_plate(1.0, 1.0, frequency=10e3)), 2)
+    16.48
     """
     w = _require_positive(width, 'width')
     h = _require_positive(height, 'height')

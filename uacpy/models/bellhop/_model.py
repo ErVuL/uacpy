@@ -90,133 +90,155 @@ def _resolved(value, default):
 
 
 class Bellhop(PropagationModel):
-    """
-    Bellhop Gaussian beam/ray tracing model
+    """Ray and beam model: BELLHOP traces a fan of rays and sums beams along them.
 
-    High-fidelity underwater acoustic ray tracing model developed by
-    Michael B. Porter. Automatically detects and uses the fastest available
-    version (bellhopcuda > bellhopcxx > Fortran).
+    ``run`` returns a :class:`~uacpy.Field` of pressure in Pa re 1 m (loss in dB
+    on ``INCOHERENT_TL`` and ``SEMICOHERENT_TL``), :class:`~uacpy.Rays` or
+    :class:`~uacpy.Arrivals`.
 
-    Performance comparison (``third_party/bellhopcuda/README.md``, "Speed"):
-    - Fortran: baseline, single-threaded
-    - bellhopcxx (C++): "the speedup in multithreaded mode roughly scales
-      with the number of logical CPU cores"
-    - bellhopcuda (CUDA): "typically about 10x-50x" on a consumer-grade GPU
-      "for large runs with few receivers", "about 20x-100x" on a
-      server-grade one
+    Parameters
+    ----------
+    executable : str or Path, optional
+        Bellhop binary, made absolute at construction. Default is None: the one
+        ``backend`` selects in ``uacpy/bin``.
+    backend : {'fortran', 'cxx', 'cuda'}, optional
+        Build to run; one not installed raises. Default is None: the first
+        installed of cuda, cxx, fortran.
+    dimension : {'2D', '3D'}, optional
+        Propagation geometry; ``'3D'`` is refused. Default is ``'2D'``.
+    beam_type : {'G', 'g', 'B', 'R', 'C', 'S'}, optional
+        Geometric hat (``G`` Cartesian, ``g`` ray-centred), geometric Gaussian
+        ``B``, Cerveny ``R`` / ``C``, simple Gaussian ``S``. Default is
+        ``'G'``.
+    n_beams : int, optional
+        Beams in the fan, at least 0; 0 lets BELLHOP choose. Default is 0.
+    single_beam : int, optional
+        Sum only this beam of the fan, 1 the lowest angle. Default is None:
+        every beam.
+    launch_angles_deg : tuple of float, optional
+        Launch fan ``(min, max)``, degrees, ``min < max``. Default is
+        ``(-80, 80)``.
+    ray_step : float, optional
+        Ray step, m, at least 0; 0 lets BELLHOP choose. Default is None:
+        ``env.depth / 50``, or ``2 r_box / MaxN`` when coarser.
+    z_box : float, optional
+        Depth past which a ray is dropped, m. Default is None:
+        1.2 x ``env.depth``.
+    r_box : float, optional
+        Range past which a ray is dropped, m. Default is None: 1.2 x
+        the farthest receiver range, 10 km at range 0.
+    carrier_frequency : float, optional
+        Frequency a ``BROADBAND`` / ``TIME_SERIES`` band is traced at, Hz,
+        positive. Default is None: the band's centre, or the one frequency.
+    grid_type : {'R', 'I'}, optional
+        Receivers rectilinear, or paired depth by range after BELLHOP sorts each
+        list. Default is ``'R'``.
+    interp_ssp : {'linear', 'n2linear', 'pchip', 'spline', 'quad'}, optional
+        Sound-speed interpolation. Default is None: ``'quad'`` over a
+        range-dependent profile, ``'linear'`` otherwise.
+    interp_bathymetry : {'linear', 'curvilinear'}, optional
+        ``.bty`` interpolation, written for a range-dependent seafloor or
+        bottom. Default is None: ``'linear'``.
+    interp_altimetry : {'linear', 'curvilinear'}, optional
+        ``.ati`` interpolation, written for an ``env.altimetry``. Default is
+        None: ``'linear'``.
+    beam_width_type : {'F', 'M', 'W'}, optional
+        Cerveny beam width: space-filling, minimum at ``r_loop``, or WKB.
+        Default is None: ``'F'``.
+    beam_curvature : {'D', 'S', 'Z'}, optional
+        Cerveny curvature at a boundary: doubling, standard or zeroing. Default
+        is None: ``'S'``.
+    eps_multiplier : float, optional
+        Cerveny beam-width epsilon multiplier. Default is None: 1.0.
+    r_loop : float, optional
+        Range at which an ``'M'`` beam is narrowest, m. Default is None: 1000.0.
+    n_image : int, optional
+        Cerveny image count, at least 0. Default is None: 1.
+    ib_win : int, optional
+        Cerveny beam-windowing parameter, at least 0. Default is None: 5.
+    component : {'P', 'V', 'H'}, optional
+        Cerveny ray-centred component; only ``'P'``, pressure, returns a field.
+        Default is ``'P'``.
+    beam_shift : bool, optional
+        Apply the beam displacement on boundary reflections. Default is False.
+    auto_bounce : bool, optional
+        Route a layered bottom through BOUNCE to a reflection table, kept as
+        ``result.components['bounce']``. Default is None: True.
+    use_tmpfs : bool, optional
+        Work in a RAM-backed directory; refused beside ``work_dir``. Default is
+        False.
+    verbose : bool or str, optional
+        Log level: ``True`` or ``'info'``, or ``'debug'``. Default is False:
+        warnings and errors only.
+    work_dir : str or Path, optional
+        Directory for the run's files. Default is None: a temporary one per run.
+    cleanup : bool, optional
+        Delete the run's files when it returns. Default is None: only a
+        directory uacpy created.
+    timeout : float or None, optional
+        Wall-clock limit per launch, s; None for none. Default is 600.0.
+    collapse : dict, optional
+        Collapse method per feature Bellhop does not read. Default is None.
 
-    The backends are not the same code. ``'fortran'`` is Porter's
-    ``Acoustics-Toolbox`` BELLHOP; ``'cxx'`` and ``'cuda'`` are ports of
-    ``A-New-BellHope``, a fork that deliberately fixes bugs and edge cases in
-    it (``bellhopcuda/doc/accuracy.md:38-39``: results are compared "to our
-    modified Fortran version, not to the original BELLHOP"). Measured over
-    two 2-D scenarios, the ports agree with the Fortran to ~0.3 dB at p99
-    with excursions of a few dB at interference nulls, and **no bias**
-    (|signed mean| <= 0.0007 dB); ``'cxx'`` and ``'cuda'`` are identical to
-    each other. uacpy builds them from its own fork of that port (upstream
-    v1.5 plus a Francois-Garrison fix, ``third_party/MODIFICATIONS.md``).
-    :attr:`Result.backend` records which binary ran.
+    Raises
+    ------
+    ConfigurationError
+        A knob out of range: ``value.not_a_number``, ``knob.not_finite``,
+        ``knob.not_positive``, ``knob.not_a_whole_count``, ``knob.not_boolean``.
+        Without a code: an unknown ``backend``, beam letter (``'b'`` included)
+        or ``grid_type``, a fan not ascending, a ray box not positive,
+        ``single_beam`` past ``n_beams``; at run, a Cerveny beam on
+        ``INCOHERENT_TL`` / ``SEMICOHERENT_TL``, a mode or receiver grid the beam
+        type cannot run, unequal paired lists, a source on or outside a boundary
+        at range 0, a beam pattern narrower than the fan,
+        ``interp_ssp='analytic'``.
+    UnsupportedFeatureError
+        ``feature.unsupported``: ``dimension='3D'``, ``component`` ``'V'`` or
+        ``'H'`` on ``'R'``, a ``'precalc'`` surface or bottom.
+    ExecutableNotFoundError
+        ``executable.not_found``: a binary, or the ``backend`` asked for,
+        missing.
+    ModelExecutionError
+        A binary fails or exceeds ``timeout``.
 
-    Notes
+    Warns
     -----
-    Defaults auto-derived from inputs (no need to override unless tuning):
+    FallbackWarning
+        A feature collapsed; a layered bottom routed through BOUNCE, or
+        flattened; a knob the run does not read; no CUDA device, so the next
+        build runs; depth-varying absorption on a range-dependent SSP, read at
+        range 0; an SSP short of the receivers.
+    ValidityWarning
+        A ray box short of the seafloor or a receiver; a first range at 0;
+        ``'S'`` eigenrays, or a Fortran line source on ``'S'``; a ``'B'`` band
+        past half ``fc``.
+    NumericsWarning
+        A receiver outside the fan; a large eigenray file; an unfilled first
+        range; a band on one BOUNCE table or with absorption off its law; a
+        folding default grid; a full arrivals cell.
+    IOWarning
+        Diagnostics bellhopcxx or bellhopcuda print.
 
-    - ``n_beams=0`` → Bellhop auto-picks the beam count.
-    - ``ray_step=None`` → ``env.depth / 50``. Bellhop's own choice for a zero
-      step is ``depth/10`` (``bellhop.f90:170-171``), which under-resolves a
-      near-horizontal refracted ray: measured 26.56 dB max against a
-      converged step on Munk 5000 m at 100 Hz. On a long shallow run the
-      step is coarser, ``2 × r_box / MaxN``, so a ray crosses the box within
-      half the build's per-ray limit (100 000 steps on bellhopcuda / cxx,
-      1 000 000 on the Fortran build). A pinned ``ray_step=0`` asks for that
-      choice and gets it.
-    - ``z_box=None`` → ``1.2 × env.depth``.
-    - ``r_box=None`` → ``1.2 × receiver.range_max`` (or 10 km if 0), uacpy
-      guidance measured on an up-slope wedge
-      (:data:`~uacpy.io.bellhop_writer.BELLHOP_RAY_BOX_FACTOR`).
-    - ``TopOpt`` position 4 reads from ``env.absorption``
-      (``Thorp`` → ``'T'``, ``Biological`` → ``'B'`` + layers,
-      ``FrancoisGarrison`` / ``ConstantAbsorption`` / ``None`` → ``' '``,
-      the first two carried in the SSP rows' ``alphaI``).
-    - Bottom reflection: when ``env.bottom`` is layered and
-      ``auto_bounce=True``, BOUNCE is invoked transparently to derive
-      the ``.brc`` reflection coefficient table. An elastic halfspace
-      needs no table — ``bellhop.f90:694-712`` evaluates the exact
-      acousto-elastic reflection coefficient at each boundary hit.
-
-    **Auto-route through BOUNCE.** ``Bellhop.run(...)`` detects a layered
-    ``Bottom`` (sediment layers over the halfspace, anywhere along range),
-    runs BOUNCE upstream to derive a ``.brc``
-    reflection-coefficient table, and runs Bellhop on that table
-    (``acoustic_type='file'``; one ``FallbackWarning``). The user's
-    ``collapse={…}`` dict is forwarded to the spawned Bounce. Use
-    :meth:`run_with_bounce` for explicit control over BOUNCE parameters.
-    A non-layered elastic bottom runs natively: the halfspace's cp/cs pair
-    is written to the deck (per range node on a long-format ``.bty``) and
-    the ray tracer applies the exact acousto-elastic reflection
-    coefficient, so no BOUNCE pass — which would also collapse a
-    range-dependent bottom to one column — is interposed.
-
-    Bellhop uses the global :data:`DEFAULT_COLLAPSE` policy without
-    overrides — RD bathymetry / RD bottom / RD-SSP (when the model's
-    ``interp_ssp='quad'``) are honoured natively.
-
-    **Broadband amplitude approximation (BROADBAND / TIME_SERIES).** The
-    arrival set is computed by a *single* ray trace at ``fc`` — the band
-    centre unless ``carrier_frequency`` is set — and reused across the
-    synthesised band (a Source listing the band, or the default band
-    ``fc·(1 ± 0.25)`` around a
-    one-frequency Source, :func:`~uacpy.models._band.broadband_band`). On the
-    **BROADBAND** route the travel time ``Re(τ)`` is applied exactly per
-    frequency (``exp(-i2πf·τ)``,
-    :func:`~uacpy.acoustic_signal.arrival_grid_transfer_function`), so the *timing*
-    and spreading of every arrival are correct at all frequencies.
-    ``Im(τ)`` is traced at ``fc`` — ``Step.f90:73`` accumulates
-    ``tau += hw/CMPLX(c, cimag)`` with ``cimag = alphaT·c²/ω``
-    (``misc/AttenMod.f90:113``), so ``2π·fc·Im τ`` is minus the path
-    integral of ``α(fc)`` — and both routes rescale it to each frequency by
-    the environment's law
-    (:func:`~uacpy.core.absorption.arrival_absorption_exponent`): by
-    ``α(f)/α(fc)`` for Thorp and one Francois-Garrison water row (exact for
-    Thorp; the Francois-Garrison pressure terms bend the ratio with depth,
-    0.058 dB/km at worst over 5-15 kHz in a 5 km column), and linearly in
-    ``f`` for a constant dB/wavelength (exact) and for every other law (a
-    Biological layer, a Francois-Garrison profile, a table). A run whose
-    band and water column put the scaling applied more than 0.05 dB/km off
-    the law says so
-    (:func:`~uacpy.models.bellhop._synthesis.warn_if_attenuation_extrapolates`).
-    **TIME_SERIES** synthesises in the time domain instead
-    (:meth:`Arrivals.synthesize_time_series <uacpy.core.results.Arrivals.synthesize_time_series>`),
-    which delays each arrival exactly and filters it by the same rescaled
-    absorption. What is held frequency-flat on *both* routes is the beam
-    **amplitude**, and
-    whether that matters is the beam type's: the default hat-shaped beams
-    (``'G'``) carry no frequency in their width, and their bins equal a
-    trace at each frequency (0.04-0.06 dB median at ±95 % of ``fc`` on a
-    30 m sand guide, 0.01 dB on a Munk profile at ±90 %); a Gaussian beam
-    (``'B'``) is floored at ``min(0.2·fc·τ, π·c/fc)`` (``influence.f90:563``),
-    so its
-    bins are first-order away from ``fc`` (mean energy +1.41 / -0.88 dB at
-    ±50 % on the same sand guide), and a ``'B'`` band reaching more than
-    50 % of ``fc`` from it warns
-    (:func:`~uacpy.models.bellhop._plan.gaussian_beam_band_notice`); run
-    sub-bands near their own ``fc`` there (Bellhop User Guide §9). The seabed
-    **reflection coefficient** is likewise taken at ``fc`` alone: a native
-    half-space is evaluated at ``fc``, and a layered bottom's BOUNCE table
-    (``auto_bounce``) is tabulated at ``fc`` and reused for every bin. A
-    half-space with attenuation in dB/λ has a frequency-independent R(θ),
-    but a layer stack's nulls move with ``f·sinθ``, so a BROADBAND /
-    TIME_SERIES run that routes through BOUNCE warns.
+    See Also
+    --------
+    uacpy.PropagationModel.run : The run protocol and the refusals every engine shares.
+    Bounce : The reflection table of a layered seabed.
+    Kraken : Normal modes, at low frequency.
 
     Examples
     --------
-    >>> bellhop = Bellhop()
-    >>> result = bellhop.run(env, source, receiver, run_mode=RunMode.COHERENT_TL)
-
-    Force a specific backend:
-
-    >>> bellhop = Bellhop(backend='fortran')
-    >>> bellhop_gpu = Bellhop(backend='cuda')
+    >>> import uacpy
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1600.0, density=1.5,
+    ...                                     attenuation=0.5))
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> receiver = uacpy.Receiver(depths=[25.0, 75.0], ranges=[1000.0, 5000.0])
+    >>> bellhop = uacpy.Bellhop()
+    >>> bellhop.run_settings(env, source, receiver).engine.r_box
+    6000.0
+    >>> bellhop.run(env, source, receiver).dB.shape
+    (2, 2)
     """
 
     # Declarative metadata (see PropagationModel / ModelSpec). Bellhop is the
@@ -308,21 +330,10 @@ class Bellhop(PropagationModel):
 
     @property
     def model_source(self):
-        """The catalogue entry for the binary this instance resolved.
+        """The catalogue entry of the build this instance resolved.
 
-        ``__init__`` auto-selects CUDA > C++ > Fortran among whatever
-        ``install.sh`` built (:meth:`_find_bellhop_executable`), and the
-        C++/CUDA ports are a separate codebase under a separate copyright
-        holder — The Regents of the University of California / Scripps MPL,
-        ``third_party/bellhopcuda/README.md`` — so the credit follows
-        :meth:`select_backend`, the engine that runs, rather than the
-        class-level :attr:`provenance_id`. Results therefore agree with themselves:
-        ``result.backend`` and ``result.model_source`` name the same binary.
-
-        A pinned ``executable=`` whose basename matches no engine resolves to
-        the ``'custom'`` backend; uacpy cannot say what that binary is, so it
-        carries no provenance and its results render no model credit rather
-        than an invented one.
+        ``'fortran'`` credits the Acoustics Toolbox, ``'cxx'`` and ``'cuda'`` the
+        bellhopcxx port; None for a ``'custom'`` executable, which uacpy cannot name.
         """
         backend = getattr(self, '_resolved_backend', None)
         if backend == 'custom':
@@ -331,18 +342,21 @@ class Bellhop(PropagationModel):
             backend, self.provenance_id))
 
     def select_backend(self, env=None, run_mode=None) -> str:
-        """The Bellhop build that runs: ``'fortran'``, ``'cxx'``,
-        ``'cuda'`` or ``'custom'`` (a pinned ``executable=`` uacpy cannot
-        name), resolved at construction from ``backend=`` and the installed
-        binaries (CUDA > C++ > Fortran). Round-trips with ``backend=``.
-        ``env`` and ``run_mode`` are taken as ``Kraken.select_backend`` /
-        ``RAM.select_backend`` take them, where they decide the binary; the
-        Bellhop build does not depend on them.
+        """The Bellhop build that runs, resolved at construction; reads no file.
 
         Parameters
         ----------
-        env, run_mode : optional
-            Taken as on Kraken and RAM; they do not change the build.
+        env : Environment, optional
+            Accepted as ``Kraken.select_backend`` takes it; the build does not
+            depend on it. Default is None.
+        run_mode : RunMode, optional
+            Accepted likewise; the build does not depend on it. Default is None.
+
+        Returns
+        -------
+        str
+            ``'fortran'``, ``'cxx'``, ``'cuda'``, or ``'custom'`` for an
+            ``executable`` whose name says no build; it round-trips as ``backend``.
         """
         return self._resolved_backend
 
@@ -403,255 +417,7 @@ class Bellhop(PropagationModel):
         timeout: Optional[float] = DEFAULT_RUN_TIMEOUT,
         collapse: Optional[Dict[str, str]] = None,
     ):
-        """
-        Parameters
-        ----------
-        executable : str or Path, optional
-            Path to bellhop executable. Auto-detected if None.
-        backend : str, optional
-            Force a binary variant: ``'fortran'`` (bellhop), ``'cxx'``
-            (bellhopcxx), or ``'cuda'`` (bellhopcuda). ``None`` (default)
-            auto-selects, preferring CUDA > C++ > Fortran among whatever
-            ``install.sh`` built (uacpy guidance: fastest first, after the
-            speed-ups ``bellhopcuda/README.md`` reports under "Speed"). An explicitly requested variant that
-            isn't installed raises :class:`ExecutableNotFoundError` naming
-            the ``install.sh`` flag that builds it. Mirrors
-            ``RAM(backend=...)``.
-        dimension : {'2D', '3D'}, optional
-            The propagation geometry, the binaries' own ``--2D`` / ``--3D``
-            command-line flag (``bellhopcuda`` ``cmdline.cpp:186-191``).
-            ``'2D'`` (default) is passed to the bellhopcxx / bellhopcuda CLIs
-            as ``--2D`` (accepted, not required: without a flag they assume
-            2D; the Fortran binary takes no flag). ``'3D'`` is the entry point
-            of 3-D propagation and is refused: the env writer emits the
-            2-D input format, which a ``--3D`` run would misread (a silent 2-D
-            run on Fortran, an abort on cxx/cuda). The BELLHOP3D / FIELD3D
-            *file* readers and writers it needs are in :mod:`uacpy.io` —
-            ``write_bty_3d`` / ``read_boundary_3d``, ``read_ssp_3d``,
-            ``write_field3dflp`` / ``read_flp3d``.
-        beam_type : str, optional
-            ``G`` geometric hat, Cartesian (default) | ``g`` geometric hat,
-            ray-centered | ``B`` geometric Gaussian, Cartesian | ``R`` Cerveny
-            ray-centered | ``C`` Cerveny Cartesian | ``S`` Bucker's simple
-            Gaussian, Cartesian
-            (``influence.f90:658``). Each letter selects one influence routine at
-            ``bellhop.f90:296-311``; ``G`` is the ``CASE DEFAULT`` there, so an
-            unrecognised letter would also run geometric-hat Cartesian —
-            :func:`validate_beam_type` refuses one instead.
-
-            **These letters are RunType(2:2) and share their alphabet with
-            RunType(1:1), where the same characters mean something else:** ``C``
-            is coherent TL in position 1 and Cerveny-Cartesian in position 2,
-            ``S`` semi-coherent TL against Bucker's Gaussian, ``R`` a ray trace
-            against Cerveny ray-centred. ``run_mode`` sets position 1 and
-            ``beam_type`` position 2; they are never interchangeable.
-
-            ``B`` and ``G`` are both GEOMETRIC beams (JKPS Sect. 3.3.5.5: the
-            Gaussian replaces the hat shape function at the same fan-derived
-            width, and "The beams serve simply to interpolate the field").
-            ``G`` is BELLHOP's own default (``doc/bellhop.htm``,
-            ``ReadEnvironmentBell.f90:393-395``); the Bellhop User Guide finds
-            ``B`` "In general ... more accurate TL plots" and keeps ``G`` the
-            default "since people are usually most familiar with that
-            approach". Neither is right everywhere — measured against Kraken, ``G`` wins on a
-            boundary-dominated Pekeris guide (1.4 vs 2.3 dB rms) and ``B`` on the
-            Munk profile's shadow zones and caustics (2.7 vs 3.2 dB). ``G`` is
-            the default because ``B``'s width floor (``πλ`` once the travel
-            time exceeds ``5πλ/f``, ``influence.f90:563``) biases TL in a
-            duct only a few ``πλ`` deep: on a 100 m channel at 200 Hz ``B``
-            reads +2.55 dB above a wavenumber-integration reference where
-            ``G`` reads +0.32 dB (+3.35 / −0.12 dB on Pekeris at 100 Hz). Pass
-            ``beam_type='B'`` for finite caustics. Only ``G`` is exactly
-            reciprocal (``B``
-            differs by ~1 dB under source/receiver exchange, at every ray step and
-            beam count tried); use ``G`` when a reciprocal field matters, e.g. to
-            fill a source-receiver matrix from one half. The measurements are
-            pinned in ``test_bellhop.py``; ``C``, ``R`` and ``g`` never write the
-            first receiver-range column, which the wrapper pads for (see
-            :func:`~uacpy.models.bellhop._plan.pad_receiver_ranges`).
-
-            The Cerveny beams ``C`` and ``R`` run COHERENT_TL (and RAYS) only:
-            their INCOHERENT_TL / SEMICOHERENT_TL level falls as
-            ``n_beams**-0.5`` (4.8 dB per tripling of the beam count) and is
-            refused, with the geometric beams as the remedy. ``S`` on a line
-            source differs between the backends: the Fortran ``InfluenceSGB``
-            applies the point-source launch weight ``sqrt(cos(alpha))``
-            unconditionally (``influence.f90:665``, where every other routine
-            tests ``RunType(4:4) == 'R'``), while bellhopcxx / bellhopcuda weight
-            a line source by 1. Measured on a 100 m Pekeris guide (1700 m/s,
-            1.8 g/cm³, 0.5 dB/λ; 300 Hz; line source at 50 m, receivers at
-            20 / 50 / 80 m over 1-5 km), the mean TL sits 0.57 dB above
-            Scooter's on ``backend='fortran'`` and 0.46 dB above it on
-            ``'cxx'``, where ``'G'`` sits 0.07 dB below it on both; a
-            COHERENT_TL run on the Fortran backend says so.
-            ``'b'`` (geometric Gaussian, ray-centered) is rejected — the
-            Fortran solver aborts on it and the C++/CUDA ports silently
-            substitute the Cartesian beam.
-        n_beams : int, optional
-            Number of beams, ``>= 0``. Passing 0 defers to Bellhop's own
-            estimate — ``angleMod.f90:38`` tests ``Nalpha == 0`` exactly,
-            then takes ``MAX(INT(0.3 * Rmax * f / c0), 300)`` raised further
-            by a beam-width-versus-depth rule (``angleMod.f90:44-50``); a
-            ray-trace run gets 50. Default ``0``, as ``doc/bellhop.htm``
-            advises: "use 0 to have the program calculate a value
-            automatically, but conservatively".
-        single_beam : int, optional
-            Trace and sum only beam number ``single_beam`` (1 = the lowest
-            launch angle) of the ``n_beams`` fan: ``TopOpt(6:6) = 'I'`` with
-            the index after ``NBeams`` (``angleMod.f90:32-33``,
-            ``bellhop.f90:265``). The Bellhop User Guide §6.2, "Plotting a
-            single beam": "It is sometimes useful to be able to plot an
-            individual beam in the sum." The beam keeps the width it has in
-            the full fan, which ``n_beams=1`` does not give (a one-beam fan has
-            no angle step). ``None`` (default) sums every beam. Refused past a
-            pinned ``n_beams`` (``angleMod.f90:80-83`` stops on it); with
-            ``n_beams=0`` the binary checks it against the count it picks.
-        launch_angles_deg : tuple, optional
-            Launch angle limits (min, max) in degrees, min < max.
-            Default ``(-80, 80)``, uacpy guidance (no value in the manual:
-            the Bellhop User Guide leaves the fan to "what part of the field
-            the user is interested in seeing"); a receiver whose direct path
-            needs a steeper launch is warned about.
-        ray_step : float, optional
-            Ray step size in meters, ``>= 0``, written to the deck as given:
-            ``0`` lets BELLHOP choose its own ``depth/10``
-            (``bellhop.f90:170-171``; the Bellhop User Guide: "BELLHOP will
-            make an automatic selection of about a tenth of the water
-            depth"). ``None`` (default) is ``env.depth / 50``, uacpy
-            guidance measured on the Munk case
-            (:data:`~uacpy.models.bellhop._plan._STEP_PER_DEPTH`), or
-            ``2 × r_box / MaxN`` when that is coarser (the factor 2 is uacpy
-            guidance): the selected build
-            stores at most ``MaxN`` steps per ray (100 000 on bellhopcuda /
-            cxx, ``bhc/structs.hpp:66``; 1 000 000 on Fortran BELLHOP,
-            ``bellhopMod.f90:4``) and cuts a longer ray short, and the
-            manual ties the step to the "range of receivers"
-            (:data:`~uacpy.models.bellhop._plan._RAY_STEP_HEADROOM`).
-            A pinned step is written as given.
-            ``doc/bellhop.htm`` asks for a convergence check: "If you use
-            STEP=0.0 BELLHOP will use a default step-size and tell you what
-            it picked. You should then halve the step size until the results
-            are convergent to your required accuracy."
-        z_box, r_box : float, optional
-            Ray-trace bounding box (m); rays are dropped once they leave it.
-            ``None`` (default) ⇒ ``1.2 ×`` the receiver extent
-            (``z_box = 1.2 × env.depth``, ``r_box = 1.2 × range_max``, or
-            10 km when the receiver range is 0), uacpy guidance measured on
-            an up-slope wedge, whose returning paths turn back from beyond
-            the farthest receiver
-            (:data:`~uacpy.io.bellhop_writer.BELLHOP_RAY_BOX_FACTOR`;
-            ``doc/bellhop.htm``'s "say 1%" is the documented alternative).
-            Box%r is a horizontal-range cut-off; do not enlarge it past a
-            range-dependent SSP's defined extent. A ``z_box`` at or above the seafloor, or an ``r_box``
-            short of the farthest receiver, runs as given with a notice that
-            BELLHOP drops the rays leaving it (``bellhop.f90:571-572``) on
-            every mode but RAYS, where the box sets the extent of the trace.
-        carrier_frequency : float, optional
-            The frequency (Hz) the rays of a BROADBAND / TIME_SERIES band
-            are traced at, once, for the whole band: the deck's frequency,
-            which everything sized from it reads (the automatic ``n_beams``
-            of ``angleMod.f90:38-51``, the attenuation ``Im(τ)`` is traced
-            with, the BOUNCE table of a routed seabed). Positive and finite.
-            ``None`` (default) is the centre of a Source band,
-            ``(min + max)/2``, or a one-frequency Source's own frequency. A
-            single-frequency mode traces the source frequency, so a value
-            other than it is not used there, and the run says so.
-        grid_type : str, optional
-            ``'R'`` rectilinear (default, BELLHOP's own: ``doc/bellhop.htm``
-            OPTION(5:5)) | ``'I'`` irregular: the i-th depth
-            pairs with the i-th range after BELLHOP sorts both lists
-            (``SourceReceiverPositions.f90:224``, ``:268``), so the pairs always run
-            shallow-near to deep-far. Arbitrary (depth, range) points: run
-            ``'R'`` and sample with ``Field.at``.
-        interp_ssp : str, optional
-            SSP connection scheme. ``None`` (default) auto-picks
-            ``'quad'`` for a range-dependent ``env.ssp`` and ``'linear'``
-            otherwise. Explicit values: ``'linear'``, ``'pchip'``,
-            ``'spline'``, ``'quad'``, ``'n2linear'``, written as given
-            whatever ``env.ssp.kind`` says (over an isovelocity profile
-            every scheme gives the same constant).
-            ``'analytic'`` is **not** accepted: AT's ``'A'`` profile is a
-            hard-coded Munk curve on a fixed 5000 m grid (``misc/munk.f90``)
-            that ignores ``env.ssp``, so it is refused with that explanation
-            (:func:`~uacpy.io.oalib_writer.resolve_ssp_topopt`).
-        interp_bathymetry, interp_altimetry : str, optional
-            ``.bty`` / ``.ati`` interpolation, ``'linear'`` or
-            ``'curvilinear'``. ``None`` (default) is ``'linear'``, the
-            manual's advice for both boundary files ("Generally the
-            piecewise linear option should be selected",
-            ``doc/ATI_BTY_File.htm``). A ``.bty`` is written only for a
-            bathymetry or a bottom that varies with range, an ``.ati`` only
-            for an ``env.altimetry``; a value set beside neither gives a
-            notice that the run does not use it.
-        beam_width_type : {'F', 'M', 'W'}, optional
-            Cerveny beam width type (``ReadEnvironmentBell.f90:178-181``):
-            'F' = space-filling, 'M' = minimum width, 'W' = WKB beams.
-            Only used when ``beam_type`` ∈ ('C', 'R')
-            (``bellhop.f90:373-390``). ``None`` (default) is ``'F'``, uacpy
-            guidance measured against KRAKENC: the toolbox's Cerveny decks
-            write ``'M'``, which with ``r_loop`` 1 km reads twice the error
-            on a Pekeris guide
-            (:data:`~uacpy.io.bellhop_writer.CERVENY_DEFAULTS`).
-        beam_curvature : {'D', 'S', 'Z'}, optional
-            Curvature condition applied on a boundary reflection
-            (``ReadEnvironmentBell.f90:202-210``, ``bellhop.f90:667-672``).
-            ``'D'`` curvature doubling | ``'S'`` standard curvature |
-            ``'Z'`` curvature zeroing. ``None`` (default) is ``'S'``,
-            BELLHOP's built-in (``bellhopMod.f90:25``).
-        eps_multiplier : float, optional
-            Beam-width epsilon multiplier. Cerveny only, like the three
-            below (used when ``beam_type ∈ {C, R}``). ``None`` (default) is
-            ``1.0``, BELLHOP's built-in (``bellhopMod.f90:23``).
-        r_loop : float, optional
-            Range (m) at which the 'M' beam width is chosen (minimal there,
-            ``bellhop.f90:378-380``). ``None`` (default) is ``1000.0``,
-            uacpy guidance (BELLHOP has no built-in value; the toolbox's
-            calib decks write 1 km, its 100 km decks 25-100 km).
-        n_image : int, optional
-            Number of images. ``None`` (default) is ``1``, BELLHOP's
-            built-in (``bellhopMod.f90:22``).
-        ib_win : int, optional
-            Beam-windowing parameter. ``None`` (default) is ``5``, BELLHOP's
-            built-in (``bellhopMod.f90:22``). A Cerveny knob set on any other
-            beam type is not used, and the constructor says so.
-        component : {'P', 'V', 'H'}, optional
-            Reserved: only 'P' (pressure, the default) returns a field.
-            The letter selects the component the Cerveny **ray-centred**
-            influence routine computes (influence.f90:120-130): 'P'
-            pressure, 'V' and 'H' the vertical and horizontal components of
-            the pressure gradient (Pa/m), assembled beam by beam from each
-            ray's normal and tangential derivatives. That routine is
-            ``beam_type='R'`` alone — every other beam type ignores the
-            letter (with a warning), and 'V'/'H' on 'R' is refused: a
-            pressure gradient is not the radial or vertical particle
-            velocity (m/s) a :class:`Field` holds. Derive those from the
-            pressure field with :meth:`Field.particle_velocity`.
-        beam_shift : bool, optional
-            When True, sets RunType position 7 to 'S' enabling beam-shift
-            on boundary reflections. Default: False, BELLHOP's own
-            (``ReadEnvironmentBell.f90:159-165``).
-        auto_bounce : bool, optional
-            ``None`` (default) is ``True``. When ``env`` carries a *layered* ``Bottom``
-            (sediment layers Bellhop's ray tracer cannot mesh), ``run(...)``
-            auto-routes through BOUNCE to derive a ``.brc`` reflection-
-            coefficient table and runs Bellhop on that table
-            (``acoustic_type='file'``), attaching the in-memory
-            :class:`ReflectionCoefficient` as
-            ``result.components['bounce']``. Elastic half-spaces
-            (shear, range-dependent included) never route: Bellhop applies
-            the exact acousto-elastic reflection coefficient natively
-            (``Bellhop/bellhop.f90:694-712``). Set ``False`` to skip the
-            auto-route — Bellhop then collapses the layered bottom via its
-            own ``collapse={…}`` policy, with one ``FallbackWarning``.
-            ``run_with_bounce(...)`` always uses BOUNCE regardless; a value
-            set beside a bottom that is not layered, or on a
-            ``run_with_bounce`` call, gives a notice that the run does not
-            use it. The
-            route is the manual's: "elastic boundaries can be treated using
-            BOUNCE to generate an equivalent reflection coefficient"
-            (``doc/bellhop.htm``).
-        use_tmpfs, verbose, work_dir, cleanup, timeout, collapse : optional
-            Standard plumbing (see :class:`PropagationModel`).
+        """Store and check the knobs; the class docstring documents them.
         """
         super().__init__(**_host_options(locals()))
 
@@ -1295,81 +1061,54 @@ class Bellhop(PropagationModel):
         output_duration: Optional[float] = None,
         t_start: Optional[float] = None,
     ) -> Result:
-        """
-        Run Bellhop using BOUNCE-generated reflection coefficients.
+        """Run Bellhop on a BOUNCE reflection table of the environment's seabed.
 
-        Runs BOUNCE first to compute the reflection coefficient of the
-        environment's seabed, then Bellhop on the resulting ``.brc`` table.
-        This provides accurate handling of elastic/layered bottoms that
-        Bellhop cannot model directly.
-
-        It is :meth:`run` with the seabed routed through BOUNCE: the same
-        argument checks, source-depth loop, source weights and
-        ``result.run_settings``, whose ``engine.bounce`` holds the settings
-        BOUNCE ran with. Both launches share the run's work directory.
-
-        This route has no preview: :meth:`run_settings`,
-        :meth:`validate_inputs` and :meth:`projected_environment` take no
-        ``c_low`` / ``c_high`` / ``rmax`` and route a seabed through BOUNCE
-        only when it is layered and ``auto_bounce`` is on. The BOUNCE
-        settings of a call with pinned BOUNCE knobs, on a bottom that is not
-        layered, or on ``Bellhop(auto_bounce=False)`` are therefore read from
-        ``result.run_settings.engine.bounce`` after it runs, and on
-        ``Bellhop(auto_bounce=False)`` the projected environment has the
-        layered seabed flattened to a half-space where this call keeps the
-        layers. On a layered bottom with the three knobs unset and
-        ``auto_bounce`` on (the default),
-        ``run_settings(env, source, receiver).engine.bounce`` is the record
-        this call writes; with ``auto_bounce=False`` ``run_settings`` routes
-        nothing through BOUNCE and holds no such record.
+        :meth:`~uacpy.PropagationModel.run` with the seabed routed through BOUNCE, on
+        any bottom; both launches share the work directory, and
+        ``run_settings.engine.bounce`` holds BOUNCE's settings.
 
         Parameters
         ----------
         env : Environment
-            Ocean environment (bottom properties define the layer stack)
+            The environment; its bottom is tabulated.
         source : Source
-            Acoustic source
+            The source.
         receiver : Receiver
-            Receiver array
+            The receiver grid.
         run_mode : RunMode, optional
-            Bellhop mode for the second (field) pass; same values ``run()``
-            takes. Keyword-only, like every argument after ``receiver``, so
-            it cannot bind to a BOUNCE knob by position.
+            Bellhop's mode for the field pass, as
+            :meth:`~uacpy.PropagationModel.run` takes it. Default is None.
         c_low : float, optional
-            Minimum phase velocity for the reflection table (m/s). ``None``
-            (default) is resolved by :class:`~uacpy.Bounce` itself, as
-            ``min(DEFAULT_C_MIN, min(env.ssp))`` — bounce.htm's "lowest speed
-            in the problem" — which keeps the table's grazing wedge intact in
-            cold or fresh water too; a value above the water sound speed at
-            the seafloor starts the table above 0° grazing, as Bounce's
-            ``ValidityWarning`` says.
+            Lowest phase speed of the table, m/s. Default is None: Bounce's, the
+            lesser of 1400 m/s and the slowest water speed.
         c_high : float, optional
-            Maximum phase velocity for the reflection table (m/s). ``None``
-            (default) is Bounce's ``DEFAULT_C_MAX_UNBOUNDED``, which zeroes
-            BOUNCE's ``kMin`` and so tabulates the full 0-90° grazing span.
-            AT's bounce.htm: CMax must be ~1e9 "for a full 90 degree
-            calculation"; a finite value stops the table at the grazing
-            angle ``acos(c_water / CMax)`` (``kMin = ω/CMax``, bounce.f90:45,
-            and θ = ATAN2(kz, kx) from the horizontal, :195-200), and
-            RefCoef.f90:144-149 then returns R = 0 for every steeper ray.
+            Highest phase speed of the table, m/s; finite, it cuts steep angles.
+            Default is None: 1e9 m/s, the full 0-90 degree span.
         rmax : float, optional
-            Maximum range for angular resolution (m). ``None`` (default) is
-            resolved by Bounce: ``receiver.range_max``, the range the table
-            is propagated to (bounce.htm: "RMax should be the maximum range
-            to which you are propagating"), or its 10 km fallback when every
-            receiver sits at r = 0 (the same fallback Bellhop's own ``r_box``
-            takes).
-        source_waveform, sample_rate, output_duration, t_start : optional
-            Keyword-only; passed to the field pass as :meth:`run` takes them.
+            Range the table's angular sampling is sized for, m. Default is None:
+            the farthest receiver range, or 10 km at range 0.
+        source_waveform : array_like, optional
+            As :meth:`~uacpy.PropagationModel.run` takes it. Default is None.
+        sample_rate : float, optional
+            As :meth:`~uacpy.PropagationModel.run` takes it, Hz. Default is None.
+        output_duration : float, optional
+            As :meth:`~uacpy.PropagationModel.run` takes it, s. Default is None.
+        t_start : float, optional
+            As :meth:`~uacpy.PropagationModel.run` takes it, s. Default is None.
 
         Returns
         -------
-        result : Result
-            What :meth:`run` returns for the same call: for a multi-depth
-            ``Source``, one Field over ``source_depth`` in a field mode and
-            a ``ResultStack`` (one slab per source depth) of rays or
-            arrivals. The result (every slab of a stack) carries BOUNCE's
-            :class:`ReflectionCoefficient` as ``components['bounce']``.
+        Result
+            What :meth:`~uacpy.PropagationModel.run` returns: over several source
+            depths, one Field with a ``source_depth`` axis or a ``ResultStack`` of
+            rays or arrivals. Each carries BOUNCE's
+            :class:`~uacpy.ReflectionCoefficient` as ``components['bounce']``.
+
+        Warns
+        -----
+        ValidityWarning
+            A ``c_low`` above the water speed at the seafloor, so the table starts
+            above 0 degrees grazing.
         """
         call = self._check_call(
             env, source, receiver, run_mode,

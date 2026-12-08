@@ -257,7 +257,8 @@ class TestGridError:
 @pytest.mark.requires_binary
 class TestInfeasibleGridRelaxationLadder:
     """RAM's ``ram._grid.optimize_grid_relaxing`` wraps the optimiser in two
-    nested fallbacks (ram.md §5): ε is tripled while it stays below
+    nested fallbacks (the ``RAM`` docstring, ``accuracy``): ε is tripled
+    while it stays below
     ``EPS_LADDER_CEILING`` (1), then
     θ_max steps 30° → 20° → 15° restarting the ε ladder, and only then a
     ``ConfigurationError`` is raised. The optimiser itself is stubbed, so no
@@ -846,7 +847,9 @@ def test_the_renamed_keywords_are_accepted(call):
 class TestTheGridFunctionsAnswerForRamsOwnOrder:
     """``optimize_grid`` / ``grid_error`` score RAM's own Padé order by
     default (``DEFAULT_N_PADE``, one constant with ``RAM(n_pade=)``), and
-    return named tuples. On ram.md's sand case (100 m of 1500 m/s water
+    return named tuples. On the sand case of
+    reference/models/ram_grid.md §Example "1600 m/s sand at 200 Hz"
+    (100 m of 1500 m/s water
     over 1600 m/s sand, 200 Hz, 5 km) the search at ``eps=1e-3`` gives a
     different ``dr`` at order 6 than at RAM's 8."""
 

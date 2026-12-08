@@ -12,15 +12,70 @@ from uacpy.models._extract import stamp_result
 
 
 class OASES(PropagationModel):
-    """Public base of the OASES sub-models
-    (OAST/OASN/OASR/OASP/OASS/OASSP).
+    """Abstract base of the OASES programs; instantiate the one that computes the run.
 
-    Each sub-model wraps one OASES binary with its own deck writer, output
-    reader, knobs, run modes and ``FORnnn`` unit-number map
-    (``_FOR_FILES``); all share the one ``_execute`` below. They subclass ``OASES``, so ``isinstance(model,
-    OASES)`` is True for any of them. ``OASES`` itself is abstract —
-    instantiate the sub-model that computes the run (docs/models/oases.md
-    §2 lists each one's run modes)."""
+    OAST, OASP, OASR, OASN, OASS and OASSP subclass it, so ``isinstance(model,
+    OASES)`` holds for each; the knobs and refusals below are theirs too.
+
+    Parameters
+    ----------
+    use_tmpfs : bool, optional
+        Work in a RAM-backed directory; refused beside ``work_dir``. Default is
+        False.
+    verbose : bool or str, optional
+        Log level: ``True`` or ``'info'``, or ``'debug'``. Default is False:
+        warnings and errors only.
+    work_dir : str or Path, optional
+        Directory for the run's files. Default is None: a temporary one per
+        run.
+    cleanup : bool, optional
+        Delete the run's files when it returns. Default is None: only a
+        directory uacpy created.
+    timeout : float or None, optional
+        Wall-clock limit per launch, s; None for none. Default is 600.0.
+    collapse : dict, optional
+        Collapse method per feature the program does not read (range
+        dependence, altimetry), over the package defaults. Default is None.
+
+    Raises
+    ------
+    ConfigurationError
+        ``knob.not_boolean``, ``value.not_a_number`` for the knobs above;
+        without a code, ``OASES()`` itself, ``use_tmpfs`` beside ``work_dir``,
+        a ``timeout`` not positive, an unknown ``verbose``. At a program's run,
+        the deck refusals: ``options.unknown_letter``, ``options.too_long``,
+        ``roughness.negative``; and, OASR aside, ``ssp.depths_merge``,
+        ``seabed.too_many_layers``, ``receiver.depths_merge``,
+        ``receiver.too_many_depths``.
+    UnsupportedFeatureError
+        At run: ``surface.no_deck_spelling``, ``bottom.no_deck_spelling`` (a
+        rigid or tabulated boundary), ``options.unwritten_block`` (an option
+        letter whose deck block uacpy never writes).
+    ExecutableNotFoundError
+        ``executable.not_found``: the binary missing or not executable.
+    ModelExecutionError
+        The binary fails, writes no output or exceeds ``timeout``.
+
+    Warns
+    -----
+    ProvenanceWarning
+        The OASES licence terms (academic, not redistributable), once, at the
+        first construction.
+    FallbackWarning
+        A feature collapsed: range dependence, altimetry.
+
+    See Also
+    --------
+    OAST : Transmission loss.
+    OASP : Complex pressure, transfer functions and pulses.
+    uacpy.PropagationModel : The run protocol every program follows.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> isinstance(uacpy.OAST(), uacpy.OASES)
+    True
+    """
 
     _FOR_FILES: dict = {}
     # The option line is composed from the other knobs (a raw ``options=``

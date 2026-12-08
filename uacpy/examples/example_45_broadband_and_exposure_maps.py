@@ -5,8 +5,7 @@ of a Lloyd mirror (a source 20 m below the surface in deep water) gives the
 maps a real signal meets: the broadband propagation loss over a band (Ainslie
 Eq. 11.46) against the incoherent run mode (Eq. 11.47), the sound exposure
 level and peak sound pressure level of a burst at a stated source level, and
-the received waveform at one receiver. docs/guide/results.md and
-docs/theory/broadband_products.md give the reasoning.
+the received waveform at one receiver.
 
 Uses: RunMode.BROADBAND / INCOHERENT_TL / ARRIVALS · Field.at ·
 Field.window · Field.broadband_loss(source_waveform=) ·

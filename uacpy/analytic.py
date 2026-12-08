@@ -167,21 +167,47 @@ def _point_source(k, dz, r):
 
 
 def free_field(source, receiver, *, sound_speed=DEFAULT_SOUND_SPEED):
-    """Point source in an unbounded homogeneous medium (JKPS §2.3.2,
-    Eq. 2.50).
+    """Point source in an unbounded homogeneous medium: spherical spreading.
 
-    ``p = exp(-i k R) / R`` with ``R`` the distance from the source, so
-    ``tl = 20 log10 R`` — spherical spreading.
+    The loss is ``20 log10 R`` with ``R`` the distance to the source; NaN at
+    ``R = 0``.
 
     Parameters
     ----------
     source : Source
-        Point source(s); several depths give one Field over a
-        leading ``source_depth`` axis.
+        Point source(s) in the water, unit weights, no beam pattern; several
+        depths give a leading ``source_depth`` axis.
     receiver : Receiver
-        Depth x range grid (m).
-    sound_speed : float
-        Medium sound speed (m/s), finite and positive.
+        The depth x range grid (m).
+    sound_speed : float, optional
+        Sound speed of the medium (m/s), finite and positive. Default is 1500.0.
+
+    Returns
+    -------
+    Field
+        Complex pressure re a unit source at 1 m on ``(depth, range)``, with a
+        trailing ``frequency`` axis for several frequencies;
+        ``phase_reference='travelling_wave'``, ``model='analytic'``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_a_number``, ``value.not_finite``, ``value.not_positive``
+        (``sound_speed``); without a code, a source that is not a point source, carries a ``beam_pattern`` or weights other than 1.
+
+    See Also
+    --------
+    uacpy.analytic.lloyd_mirror : The same source under a pressure-release surface.
+    uacpy.metrics.tl_rmse : The agreement of an engine's field with this one.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> from uacpy.analytic import free_field
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> receiver = uacpy.Receiver(depths=[50.0], ranges=[100.0, 1000.0])
+    >>> free_field(source, receiver).dB.round(1)
+    array([[40., 60.]])
     """
     _check_source(source, 'free_field')
     sound_speed = require_positive_finite_scalar(sound_speed, 'free_field',
@@ -195,23 +221,48 @@ def free_field(source, receiver, *, sound_speed=DEFAULT_SOUND_SPEED):
 
 
 def lloyd_mirror(source, receiver, *, sound_speed=DEFAULT_SOUND_SPEED):
-    """Point source below a pressure-release surface in an otherwise
-    unbounded medium — the image solution (JKPS §1.4.2.1, Eq. 1.19).
+    """Point source below a pressure-release surface: the image solution.
 
-    ``p = exp(-i k R1)/R1 - exp(-i k R2)/R2``, ``R1`` from the source and
-    ``R2`` from its image at ``-z_s``; the interference nulls of the
-    Lloyd-mirror pattern.
+    The source and its image at ``-z_s`` interfere into the Lloyd-mirror
+    pattern of nulls; NaN at zero distance from either.
 
     Parameters
     ----------
     source : Source
-        Point source(s); several depths give one Field over a
-        leading ``source_depth`` axis.
+        Point source(s) in the water, unit weights, no beam pattern; several
+        depths give a leading ``source_depth`` axis.
     receiver : Receiver
-        Depth x range grid (m).
+        The depth x range grid (m).
     sound_speed : float, optional
-        Sound speed (m/s), finite and positive. Default
-        :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`.
+        Sound speed of the medium (m/s), finite and positive. Default is 1500.0.
+
+    Returns
+    -------
+    Field
+        Complex pressure re a unit source at 1 m on ``(depth, range)``, with a
+        trailing ``frequency`` axis for several frequencies;
+        ``phase_reference='travelling_wave'``, ``model='analytic'``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_a_number``, ``value.not_finite``, ``value.not_positive``
+        (``sound_speed``); without a code, a source that is not a point source, carries a ``beam_pattern`` or weights other than 1.
+
+    See Also
+    --------
+    uacpy.analytic.free_field : The same source with no surface.
+    uacpy.analytic.ideal_waveguide : A bottom added under the surface.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> from uacpy.analytic import lloyd_mirror
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> receiver = uacpy.Receiver(depths=[0.0, 50.0], ranges=[1000.0])
+    >>> field = lloyd_mirror(source, receiver)
+    >>> bool(abs(field.data[0, 0]) == 0.0), field.shape
+    (True, (2, 1))
     """
     _check_source(source, 'lloyd_mirror')
     sound_speed = require_positive_finite_scalar(sound_speed, 'lloyd_mirror',
@@ -228,40 +279,60 @@ def lloyd_mirror(source, receiver, *, sound_speed=DEFAULT_SOUND_SPEED):
 
 
 def ideal_waveguide(env, source, receiver):
-    """Isovelocity water between a pressure-release surface and a rigid or
-    pressure-release flat bottom — the modal sum (JKPS §2.4.4.3,
-    Eq. 2.150).
+    """Isovelocity water between a pressure-release surface and a rigid or vacuum bottom.
 
-    ``env.bottom`` is ``BoundaryProperties(acoustic_type='rigid')`` or
-    ``'vacuum'``, with no sediment layers above it. Modes are
-    ``sin(k_zm z)`` with ``k_zm = (m - 1/2) pi / D`` (rigid) or
-    ``m pi / D`` (pressure-release). The sum keeps every propagating mode
-    and the evanescent ones still above ``1e-12`` at the nearest nonzero
-    receiver range, so it is the full field there, not only its far-field
-    part. It adds the modes block by block, so its memory stays bounded
-    however many modes that is (``k D / pi`` propagating ones: 40 000 for
-    2 km of water at 15 kHz).
-
-    At a mode's cutoff frequency, ``f = (m - 1/2) c / 2D`` (rigid) or
-    ``m c / 2D`` (pressure-release), that mode has ``k_r = 0``: the lossless
-    guide resonates, ``H_0(k_r r)`` is infinite and every sample is ``NaN``.
-    Within a hair of it (``|k_r| r < 1`` out to the farthest receiver) the
-    same logarithmic singularity dominates the sum, tens of dB above the
-    level a step away. That is the physics of a lossless guide, not an
-    error, so it is left in place; a ``ValidityWarning`` names the frequencies
-    where it happens. Move a frequency grid off the cutoffs (a round-number
-    grid lands on them) before synthesising a time series from it.
+    The modal sum of every propagating mode and the evanescent ones above
+    ``1e-12`` at the nearest nonzero range: the full field there, not only
+    its far field.
 
     Parameters
     ----------
     env : Environment
-        Flat, isovelocity, lossless, rigid or vacuum bottom; both boundaries
-        smooth (a non-zero ``roughness`` is refused).
+        Flat, isovelocity, lossless water; ``env.bottom`` is
+        ``BoundaryProperties(acoustic_type='rigid')`` or ``'vacuum'``, no
+        sediment layers; both boundaries smooth.
     source : Source
-        Point source(s) in the water; several depths give one
-        Field over a leading ``source_depth`` axis.
+        Point source(s) in the water, unit weights, no beam pattern; several
+        depths give a leading ``source_depth`` axis.
     receiver : Receiver
-        Depth x range grid (m); depths below the bottom are NaN.
+        The depth x range grid (m); depths below the bottom are NaN.
+
+    Returns
+    -------
+    Field
+        As :func:`free_field` returns it, NaN at range 0 and at a mode's exact
+        cutoff; ``metadata`` holds ``'bottom'`` and ``'sound_speed'``.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an environment the closed form does not describe
+        (range-dependent, not isovelocity, a surface other than vacuum, an absorption, altimetry, a non-zero roughness, a bottom other than rigid or vacuum, sediment layers), a
+        source outside the water column, a source that is not a point source, carries a ``beam_pattern`` or weights other than 1.
+
+    Warns
+    -----
+    ValidityWarning
+        Frequencies on a mode's cutoff (``|k_r| r < 1`` out to the farthest
+        receiver), named: the lossless guide resonates there.
+
+    See Also
+    --------
+    uacpy.analytic.pekeris : The guide over a fluid half-space.
+    uacpy.Kraken : The mode solver this checks.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> from uacpy.analytic import ideal_waveguide
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(acoustic_type='rigid'))
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> receiver = uacpy.Receiver(depths=[25.0, 50.0], ranges=[500.0, 1000.0])
+    >>> field = ideal_waveguide(env, source, receiver)
+    >>> field.shape, field.metadata['bottom']
+    ((2, 2), 'rigid')
     """
     who = 'ideal_waveguide'
     _check_source(source, who)
@@ -416,38 +487,53 @@ def _pekeris_trapped_modes(f, c, rho_w, c_b, rho_b, depth, zz):
 
 
 def pekeris(env, source, receiver):
-    """Isovelocity water over a lossless fluid half-space — the Pekeris
-    waveguide's trapped-mode sum (JKPS §2.4.5).
+    """Isovelocity water over a lossless fluid half-space: the Pekeris trapped-mode sum.
 
-    Water ``sin(k_z z)``, bottom ``sin(k_z D) exp(-gamma (z - D))``, the
-    eigenvalues from continuity of pressure and of ``(1/rho) dp/dz`` at the
-    seabed. Only the trapped modes — the residues of the wavenumber
-    integral — are summed; the branch-line integral around the bottom
-    wavenumber ``k_r = ω/c_b`` (``k1`` here, JKPS's ``k₂``: the continuous
-    spectrum, JKPS §2.4.5, Fig. 2.26) is omitted, so the field is
-    exact only where that part has decayed — tens of water depths out when
-    the bottom is lossless, because the near-cutoff leaky modes decay
-    slowly. Against Scooter with ``c_high=1e9`` on 100 m of water
-    (1500 m/s, the package's 1.027 g/cm³) over a lossless 1700 m/s,
-    1.5 g/cm³ bottom at 100 Hz, a source at 25 m and receivers every 2 m
-    from 2 to 98 m, the median level difference over depth is 2.1 dB at
-    0.5 km, 0.55 dB at 1 km, 0.62 dB at 2 km and at most 0.06 dB at 5, 7.5
-    and 10 km (measured); the near-range figures move with the geometry — a
-    source at 50 m gives 1.2, 0.71 and 0.40 dB. The modes themselves are
-    :func:`pekeris_modes`.
+    The continuous spectrum is left out, so the field is exact only where it
+    has decayed, tens of water depths out over a lossless bottom.
 
     Parameters
     ----------
     env : Environment
-        Flat, isovelocity, lossless water over a half-space bottom with
-        ``sound_speed`` above the water's and ``attenuation`` 0; both
-        boundaries smooth (a non-zero ``roughness`` is refused).
+        Flat, isovelocity, lossless water over a faster, lossless fluid
+        half-space, both boundaries smooth.
     source : Source
-        Point source(s) in the water; several depths give one
-        Field over a leading ``source_depth`` axis.
+        Point source(s) in the water, unit weights, no beam pattern; several
+        depths give a leading ``source_depth`` axis.
     receiver : Receiver
-        Depth x range grid (m); depths below the seabed take the bottom's
+        The depth x range grid (m); depths below the seabed take the bottom's
         evanescent form.
+
+    Returns
+    -------
+    Field
+        As :func:`free_field` returns it, NaN at range 0; ``metadata`` holds
+        ``'sound_speed'``, ``'seabed_sound_speed'`` and ``'seabed_density'``.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an environment the closed form does not describe (range-dependent, not isovelocity, a surface other than vacuum, an absorption, altimetry, a non-zero roughness; a bottom other than a fluid half-space, layered or elastic, with an attenuation, or not faster than the water), a source outside the water
+        column, a source that is not a point source, carries a ``beam_pattern`` or weights other than 1.
+
+    See Also
+    --------
+    uacpy.analytic.pekeris_modes : The modes this sums.
+    uacpy.Scooter : The wavenumber integration that includes the continuum.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> from uacpy.analytic import pekeris
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
+    ...                                     attenuation=0.0))
+    >>> source = uacpy.Source(depths=25.0, frequencies=100.0)
+    >>> receiver = uacpy.Receiver(depths=[50.0, 150.0], ranges=[5000.0])
+    >>> field = pekeris(env, source, receiver)
+    >>> field.shape, field.metadata['seabed_sound_speed']
+    ((2, 1), 1700.0)
     """
     who = 'pekeris'
     _check_source(source, who)
@@ -472,44 +558,53 @@ def pekeris(env, source, receiver):
 
 
 def pekeris_modes(env, frequency, *, depths=None):
-    """The trapped modes of a Pekeris waveguide (JKPS §2.4.5) as a
-    :class:`~uacpy.core.results.Modes`: the eigenvalues :func:`pekeris`
-    sums, and their shapes.
+    """Return the trapped modes of a Pekeris waveguide as a Modes set.
 
-    The vertical wavenumbers are the roots of
-    ``rho_w gamma sin(k_z D) + rho_b k_z cos(k_z D) = 0`` on
-    ``0 < k_z < sqrt(k^2 - k_1^2)``, one per interval
-    ``((m - 1/2) pi / D, m pi / D)`` (continuity of pressure and of
-    ``(1/rho) dp/dz`` at the seabed), ``k_r = sqrt(k^2 - k_z^2)`` real and
-    each mode's phase speed between the water's and the bottom's. The
-    shapes are normalised to ``∫ psi² / rho dz = 1`` over the water and the
-    half-space, the normalisation of Kraken's modes, so a mode set from a
-    solver compares with this one entry for entry, and
-    :meth:`~uacpy.core.results.Modes.modal_pressure_field` gives
-    :func:`pekeris`' field in its far-field form.
+    The eigenvalues :func:`pekeris` sums and their shapes, normalised as
+    Kraken's (``∫ psi² / rho dz = 1`` over water and half-space), so a
+    solver's set compares with it entry for entry.
 
     Parameters
     ----------
     env : Environment
-        As :func:`pekeris`: flat, isovelocity, lossless water over a faster,
-        lossless fluid half-space, both boundaries smooth.
+        Flat, isovelocity, lossless water over a faster, lossless fluid
+        half-space, both boundaries smooth.
     frequency : float
-        Frequency (Hz).
+        Frequency (Hz), positive and finite.
     depths : array_like, optional
-        Depths (m) to tabulate the shapes at; below the seabed they take the
-        bottom's evanescent form. ``None`` tabulates the water column from 0
-        to the seabed with ``SAMPLES_PER_VERTICAL_WAVELENGTH`` (8) samples
-        per vertical wavelength of the highest trapped mode. The modal sums
-        read a shape between tabulated depths by linear interpolation, so
-        tabulate at the source and receiver depths to evaluate a field.
+        Depths (m) to tabulate the shapes at; below the seabed, the evanescent
+        form. Default is None: 0 to the seabed, ``SAMPLES_PER_VERTICAL_WAVELENGTH``
+        (8) samples per vertical wavelength of the highest mode.
 
     Returns
     -------
     Modes
-        ``k`` (real, rad/m), ``phi`` on ``depths``, ``media`` with the water
-        and half-space densities, the seabed depth and the half-space speed
-        (so :attr:`~uacpy.core.results.Modes.trapped` is all ``True``),
+        Real ``k`` (rad/m), ``phi`` on ``depths``, ``media`` with both
+        densities, the seabed depth and speed (so every mode is ``trapped``);
         ``model='analytic'``, ``backend='pekeris'``.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a frequency not positive and finite, or below the first
+        mode's cutoff; an environment the closed form does not describe (range-dependent, not isovelocity, a surface other than vacuum, an absorption, altimetry, a non-zero roughness; a bottom other than a fluid half-space, layered or elastic, with an attenuation, or not faster than the water).
+
+    See Also
+    --------
+    uacpy.Modes.modal_pressure_field : The far-field sum of these modes.
+    uacpy.Kraken : The mode solver whose sets this checks.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> from uacpy.analytic import pekeris_modes
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
+    ...                                     attenuation=0.0))
+    >>> modes = pekeris_modes(env, 100.0)
+    >>> modes.n_modes, bool(modes.trapped.all())
+    (6, True)
     """
     who = 'pekeris_modes'
     c, rho_w, c_b, rho_b, depth = _pekeris_waveguide(env, who)

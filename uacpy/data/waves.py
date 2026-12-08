@@ -26,20 +26,35 @@ __all__ = ['SeaStateRecord', 'fetch_waves', 'WAVE_SOURCES']
 
 @dataclass(frozen=True, eq=False)
 class SeaStateRecord(ExportRecord):
-    """The sea state at one point and date, as :func:`fetch_waves` and
-    :func:`~uacpy.data.copernicus.fetch_waves_operational` return it.
+    """The sea state at one point and date.
 
-    Attributes
+    What :func:`fetch_waves` and :func:`fetch_waves_operational` return.
+
+    Parameters
     ----------
     hs : float
-        Significant wave height (m).
+        Significant wave height, m.
     tp : float or None
-        Peak wave period (s); ``None`` where the source does not provide one
-        (WaveWatch III, or a WAVERYS dataset without the variable).
+        Peak wave period, s; None where the source has none (WaveWatch III,
+        a WAVERYS dataset without it).
     provenance : DataProvenance
-        The source that answered — ``provenance.source.id`` is its catalogue
-        id — with the requested point and date and, for WAVERYS, the snapped
-        date and cell.
+        The answering source (``provenance.source.id``), the requested point
+        and date and, for WAVERYS, the snapped date and cell.
+
+    See Also
+    --------
+    fetch_waves : What returns it.
+    hs_to_pm_wind : The wind that raises ``hs``.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> record = uacpy.data.SeaStateRecord(
+    ...     hs=2.0, tp=None,
+    ...     provenance=uacpy.data.DataProvenance(
+    ...         source=uacpy.data.SOURCES['ww3']))
+    >>> record.provenance.source.id
+    'ww3'
     """
 
     hs: float
@@ -87,47 +102,71 @@ _WAVE_CHAIN = SourceChain(
 def fetch_waves(point, *, date, source='auto', max_days=None, timeout=120.0,
                 verbose=False, max_distance_km=None,
                 base_url=None) -> SeaStateRecord:
-    """Significant wave height (m) at a ``(lat, lon)`` point and date.
+    """Fetch the significant wave height at one point and date, m.
 
-    ``source`` is ``'waverys'`` (the Copernicus WAVERYS reanalysis), ``'ww3'``
-    (NOAA WaveWatch III), a sequence of them, or ``'auto'``; each is its
-    catalogue id in :data:`uacpy.data.SOURCES`. Returns a
-    :class:`SeaStateRecord` (``tp`` may be ``None``); its ``provenance`` is
-    the :class:`~uacpy.data.DataProvenance` of the source that answered —
-    ``provenance.source.id`` is its id, with the requested point and date,
-    and for WAVERYS the snapped date and cell.
-    ``source='auto'`` tries Copernicus WAVERYS
-    (full history) then WaveWatch III (recent). Raises ``DataFetchError`` when no
-    source yields a value. ``timeout`` bounds the WaveWatch III request; the
-    Copernicus session owns its own (see :mod:`uacpy.data.copernicus`).
+    ``'auto'`` tries the Copernicus WAVERYS reanalysis (full history), then
+    NOAA WaveWatch III (recent).
 
     Parameters
     ----------
-    point : (lat, lon)
-        Site coordinates in decimal degrees.
+    point : (float, float)
+        ``(lat, lon)``, decimal degrees (WGS84).
     date : str or datetime.date
         Calendar date of the sea state.
     source : str or sequence of str, optional
-        ``'waverys'``, ``'ww3'``, a sequence of them, or ``'auto'`` (default).
+        ``'waverys'``, ``'ww3'``, a sequence of them, or ``'auto'``. Default
+        is ``'auto'``.
     max_days : int, optional
-        Time tolerance of the WAVERYS read; ``None`` keeps its own. WaveWatch
-        III reads ``date`` itself, so a ``max_days`` it answers gives a
-        ``FallbackWarning`` that the value was not used.
+        Time tolerance of the WAVERYS read, whole days. Default is None:
+        its own (31).
     timeout : float, optional
-        WaveWatch III request timeout in seconds. Default 120.
+        WaveWatch III request timeout, s; the Copernicus session owns its
+        own. Default is 120.0.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
     max_distance_km : float, optional
-        Refuse a grid node standing farther than this (km) from ``point`` (the
-        offset rule), whichever source answers; ``None`` (default) sets no
-        limit beyond its warning.
+        Refuse a grid node farther than this, km. Default is None: no limit
+        beyond its warning.
     base_url : str, optional
         The ERDDAP griddap root WaveWatch III is read from (a mirror serving
-        ``ww3_global``); ``None`` (default) reads the module constant
-        ``uacpy.data.ww3_live.ERDDAP_URL``. WAVERYS reads its own Copernicus
-        session, so ``base_url`` with a source list that holds no ``'ww3'``
-        is refused, and a ``FallbackWarning`` says it was not used when
-        WAVERYS answered.
+        ``ww3_global``). Default is None: ``uacpy.data.ww3_live.ERDDAP_URL``.
+
+    Returns
+    -------
+    SeaStateRecord
+        ``hs`` (m), ``tp`` (s, may be None) and the answering source's
+        provenance.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``base_url`` with no ``'ww3'`` in ``source``; an
+        unknown source; a ``max_distance_km`` not None or positive; a
+        ``max_days`` not a whole number of days at least 0.
+    DataFetchError
+        No source yields a value.
+
+    Warns
+    -----
+    FallbackWarning
+        ``max_days`` when WaveWatch III answered (it reads ``date`` itself);
+        ``base_url`` when WAVERYS answered.
+    ProvenanceWarning
+        One per call: the node read far or stale from the point asked.
+
+    See Also
+    --------
+    fetch_waves_operational : The WAVERYS read alone.
+    fetch_sea_surface : A sea surface from the sea state.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> sea = uacpy.data.fetch_waves(
+    ...     (45.6, -6.2), date='2024-07-15')  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['waverys'].name
+    'Copernicus Marine WAVERYS global wave reanalysis'
     """
     as_coordinate(point)                       # validate before any request
     limit = checked_max_distance(max_distance_km, 'fetch_waves')

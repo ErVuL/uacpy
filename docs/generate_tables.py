@@ -20,18 +20,13 @@ code block, or written as inline code, opens no region. ``KIND`` is one of
 ``capabilities``
     One row per engine: its run modes, then ``Range-dep.``, ``Elastic``,
     ``Altimetry`` and ``Broadband``.
-``defaults TARGET... [complete]``
-    The ``Default`` column of a parameter table. ``TARGET`` is an engine
-    class, ``Source``, ``Receiver``, ``run`` or ``engines`` (the constructor
-    parameters every engine shares). ``complete`` adds a row for each
-    parameter of the first target the table lacks.
 ``examples`` / ``example-count``
     One index row per ``uacpy/examples/example_NN_*.py``, and their number.
 
-A cell may carry a note after its value (``yes (`krakenc`)``, ``✅¹``,
-```None` (derived)``): the value is restated and the note kept. A cell of a
-``capabilities`` or ``defaults`` table that opens with no value (``—``,
-``(multi-freq sweep)``) is hand-written and left alone. A row or a column the
+A cell may carry a note after its value (``yes (`krakenc`)``, ``✅¹``): the
+value is restated and the note kept. A cell of a ``capabilities`` table that
+opens with no value (``—``, ``(multi-freq sweep)``) is hand-written and left
+alone. A row or a column the
 code has and the table lacks is added; one the code no longer has is
 reported, never deleted.
 
@@ -56,9 +51,6 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-
-#: The default of a parameter that has none.
-REQUIRED = inspect.Parameter.empty
 
 #: Row label of a ``features`` matrix -> the capability flags it reports: ✅
 #: when an engine of the column carries one of them.
@@ -89,13 +81,10 @@ _REGION = re.compile(
     r"(?:(?P<close><!-- /generated -->)|\Z)", re.S)
 _FENCE = re.compile(r"[ \t]*(`{3,}|~{3,})")
 _CELL_EDGE = re.compile(r"(?<!\\)\|")
-_NAMES = re.compile(r"`([^`]+)`")
 _MARK = re.compile(r"[✅✗]")
 _YES_NO = re.compile(r"(?:yes|no)\b")
 _RANGE_VALUE = re.compile(
     r"no\b|(?:bathy|SSP|bottom)(?: \+ (?:bathy|SSP|bottom))*")
-_DEFAULT_VALUES = re.compile(
-    r"(?:`[^`]*`|\*required\*)(?:\s*[,/]\s*(?:`[^`]*`|\*required\*))*")
 
 
 @dataclasses.dataclass
@@ -106,7 +95,6 @@ class Facts:
     columns: dict       #: matrix column -> the engines it stands for
     features: dict      #: engine -> the flags a default instance carries
     routes: set         #: (flag, engine) carried by another route
-    signatures: dict    #: target -> {parameter: default or REQUIRED}
     examples: dict      #: example number -> the script's title
 
 
@@ -117,12 +105,10 @@ def _parameters(function) -> dict:
 
 
 def code_facts() -> Facts:
-    """The facts, read from the engine registry, each engine's ``spec`` and
-    constructor, the saved engine records and the examples directory."""
-    import uacpy
+    """The facts, read from the engine registry, each engine's ``spec``, the
+    saved engine records, Bellhop's constructor and the examples directory."""
     from uacpy.models import RunMode
     from uacpy.models._registry import ENGINES
-    from uacpy.models.base import PropagationModel
     from uacpy.models.oases import OASES
 
     classes = {entry.class_name: entry.load() for entry in ENGINES.values()}
@@ -142,24 +128,11 @@ def code_facts() -> Facts:
     columns["OASES"] = [name for name, cls in classes.items()
                         if issubclass(cls, OASES)]
 
-    signatures = {name: _parameters(cls.__init__)
-                  for name, cls in classes.items()}
-    first, *others = signatures.values()
-    signatures["engines"] = {
-        name: default for name, default in first.items()
-        if all(name in other and _same(other[name], default)
-               for other in others)}
-    signatures["Source"] = _parameters(uacpy.Source.__init__)
-    signatures["Receiver"] = _parameters(uacpy.Receiver.__init__)
-    signatures["run"] = {
-        name: default
-        for name, default in _parameters(PropagationModel.run).items()
-        if name not in ("env", "source", "receiver")}
-
     # Bellhop keeps a layered bottom through BOUNCE while ``auto_bounce`` is
     # unset or True, though its ``layered_bottom`` flag reads False.
     routes = set()
-    if signatures["Bellhop"].get("auto_bounce", False) in (None, True):
+    if (_parameters(classes["Bellhop"].__init__).get("auto_bounce", False)
+            in (None, True)):
         routes.add(("layered_bottom", "Bellhop"))
 
     examples = {}
@@ -174,7 +147,7 @@ def code_facts() -> Facts:
                  modes={name: [mode.name for mode in cls.spec.modes]
                         for name, cls in classes.items()},
                  columns=columns, features=features, routes=routes,
-                 signatures=signatures, examples=examples)
+                 examples=examples)
 
 
 # ── tables ──────────────────────────────────────────────────────────────────
@@ -353,103 +326,6 @@ def _capabilities(body, args, facts):
     return render([*table[:2], *rows]), problems
 
 
-# ── the Default column of a parameter table ─────────────────────────────────
-
-def _same(a, b) -> bool:
-    """Whether two defaults are one value: equal, a bool only with a bool
-    (``0`` is not ``False``), a tuple and a list item by item."""
-    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
-        return len(a) == len(b) and all(map(_same, a, b))
-    return isinstance(a, bool) == isinstance(b, bool) and a == b
-
-
-def _literal(value) -> str:
-    return "*required*" if value is REQUIRED else f"`{value!r}`"
-
-
-def _token(value, written) -> str:
-    """``written`` when it already states ``value`` (```6e2``` for 600.0),
-    else the value's own literal."""
-    if written is not None and value is not REQUIRED:
-        try:
-            if _same(ast.literal_eval(written.strip("`")), value):
-                return written
-        except (ValueError, SyntaxError):
-            pass
-    return _literal(value)
-
-
-def _default_cell(cell: str, values: list) -> str:
-    """Raw Default cell ``cell`` stating ``values``, one per parameter the
-    row names: joined as the cell joins them (``, `` or ``/``), one literal
-    for all of them when the cell has one and they are equal, the note after
-    them kept. A cell that opens with no literal comes back unchanged."""
-    said = cell.strip()
-    stated = _DEFAULT_VALUES.match(said)
-    if said and stated is None:
-        return cell
-    written = (re.findall(r"`[^`]*`|\*required\*", stated[0])
-               if stated else [])
-    note = said[stated.end():] if stated else ""
-    joiner = ("/" if stated and "/" in re.sub(r"`[^`]*`", "", stated[0])
-              else ", ")
-    if len(written) == 1 and all(_same(v, values[0]) for v in values):
-        tokens = [_token(values[0], written[0])]
-    else:
-        if len(written) != len(values):
-            written = [None] * len(values)
-        tokens = [_token(v, w) for v, w in zip(values, written)]
-    return _put(cell, joiner.join(tokens) + note)
-
-
-def _defaults(body, args, facts):
-    complete = "complete" in args
-    targets = [arg for arg in args if arg != "complete"]
-    unknown = [t for t in targets if t not in facts.signatures]
-    if unknown or not targets:
-        raise _Unreadable(f"no signature for {unknown or 'no target'}")
-    table, render = _table(body)
-    header = [cell.strip().lower() for cell in table[0]]
-    if "default" not in header:
-        raise _Unreadable("the table has no 'Default' column")
-    column = header.index("default")
-    rows = table[2:]
-    problems, named = [], set()
-    for row in rows:
-        values = []
-        for name in _NAMES.findall(row[0]):
-            owner, _, parameter = name.rpartition(".")
-            found = {t: facts.signatures[t][parameter]
-                     for t in ([owner] if owner else targets)
-                     if t in targets and parameter in facts.signatures[t]}
-            if not found:
-                problems.append(f"row names `{name}`, which is no parameter "
-                                f"of {' / '.join(targets)}")
-                break
-            value = next(iter(found.values()))
-            if not all(_same(other, value) for other in found.values()):
-                problems.append(
-                    f"`{name}` has no one default: " + ", ".join(
-                        f"{t} {_literal(v)}" for t, v in found.items()))
-                break
-            named.add(parameter)
-            values.append(value)
-        else:
-            if values:
-                row[column] = _default_cell(row[column], values)
-    if complete:
-        # An engine's own table leaves out what the engines' table lists.
-        listed_once = (facts.signatures.get("engines", {})
-                       if targets[0] in facts.modes else {})
-        for parameter, default in facts.signatures[targets[0]].items():
-            if parameter not in named and parameter not in listed_once:
-                row = ["  "] * len(header)
-                row[0] = f" `{parameter}` "
-                row[column] = f" {_literal(default)} "
-                rows.append(row)
-    return render([*table[:2], *rows]), problems
-
-
 # ── the examples index ──────────────────────────────────────────────────────
 
 def _examples(body, args, facts):
@@ -472,8 +348,8 @@ def _example_count(body, args, facts):
 
 
 _KINDS = {"run-modes": _run_modes, "features": _features,
-          "capabilities": _capabilities, "defaults": _defaults,
-          "examples": _examples, "example-count": _example_count}
+          "capabilities": _capabilities, "examples": _examples,
+          "example-count": _example_count}
 
 
 # ── pages ───────────────────────────────────────────────────────────────────
@@ -555,9 +431,7 @@ def regenerate(text: str, facts: Facts):
 
 
 def pages(root: Path):
-    """The pages a region may sit on: ``DOCUMENTATION.md`` and ``docs/``."""
-    if (root / "DOCUMENTATION.md").is_file():
-        yield root / "DOCUMENTATION.md"
+    """The pages a region may sit on: those under ``docs/``."""
     for path in sorted((root / "docs").rglob("*.md")):
         if not _SKIP_DIRS & set(path.parts):
             yield path

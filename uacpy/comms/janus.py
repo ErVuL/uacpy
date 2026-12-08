@@ -185,13 +185,43 @@ def _crc8(bits):
 
 @dataclass(eq=False)
 class JanusPacket(FieldsRepr, CarrierExport):
-    """A baseline 64-bit JANUS packet (STANAG 4748 Table I).
+    """A baseline 64-bit JANUS packet (STANAG 4748).
 
-    The 34-bit Application Data Block (``app_data``) is user-defined per
-    ``class_id`` / ``app_type``. ``mobility``, ``schedule``, ``tx_rx`` and
-    ``forward`` are single-bit flags. On the export protocol as a carrier:
-    ``to_dict`` / ``from_dict`` save and rebuild every field through the
-    constructor, and ``to_xarray`` / ``to_netcdf`` carry them as JSON.
+    ``to_dict`` / ``from_dict`` rebuild it through the constructor;
+    ``to_xarray`` / ``to_netcdf`` carry the fields as JSON.
+
+    Parameters
+    ----------
+    class_id : int, optional
+        Class user identifier, ``0..255``; 16 is the NATO JANUS reference.
+        Default is 16.
+    app_type : int, optional
+        Application type, ``0..63``. Default is 0.
+    app_data : ndarray, optional
+        The 34-bit Application Data Block, 0/1, defined per class and type;
+        34 zeros when not given.
+    mobility : int, optional
+        One-bit flag. Default is 0.
+    schedule : int, optional
+        One-bit flag. Default is 0.
+    tx_rx : int, optional
+        One-bit flag. Default is 1.
+    forward : int, optional
+        One-bit flag. Default is 0.
+
+    See Also
+    --------
+    janus_transmit : A packet to a waveform.
+    janus_receive : A waveform to a packet.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> p = comms.JanusPacket(class_id=16, app_type=1)
+    >>> q, crc_ok = comms.JanusPacket.from_bits(p.to_bits())
+    >>> q == p, crc_ok
+    (True, True)
     """
 
     class_id: int = 16                 # 16 = NATO JANUS reference implementation
@@ -233,7 +263,20 @@ class JanusPacket(FieldsRepr, CarrierExport):
         )
 
     def to_bits(self):
-        """Encode to the 64-bit packet (56 payload bits + 8-bit CRC)."""
+        """Encode to the 64-bit packet: 56 payload bits and an 8-bit CRC.
+
+        Returns
+        -------
+        ndarray of int
+            The 64 bits.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: a ``class_id`` outside ``0..255``, an
+            ``app_type`` outside ``0..63``, ``app_data`` not 34 bits of 0/1, a flag
+            not 0/1.
+        """
         if not 0 <= self.class_id < 256:
             raise ConfigurationError(
                 f"JanusPacket: class_id must be 0..255; got {self.class_id!r}.")
@@ -265,7 +308,30 @@ class JanusPacket(FieldsRepr, CarrierExport):
 
     @classmethod
     def from_bits(cls, bits64):
-        """Decode a 64-bit packet. Returns ``(packet, crc_ok)``."""
+        """Decode a 64-bit packet.
+
+        Parameters
+        ----------
+        bits64 : array_like of int
+            The 64 packet bits.
+
+        Returns
+        -------
+        packet : JanusPacket
+            The fields.
+        crc_ok : bool
+            Whether the CRC-8 over the first 56 bits matches the last 8.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: not 64 bits.
+
+        Warns
+        -----
+        IOWarning
+            A valid CRC on a packet version other than 3.
+        """
         b = np.asarray(bits64, dtype=int).ravel()
         if b.size != 64:
             raise ConfigurationError(
@@ -312,12 +378,35 @@ def _interleave_perm():
 
 
 def janus_encode(bits64):
-    """Baseline packet bits (64) -> 144 coded+interleaved channel symbols.
+    """Encode the 64 baseline-packet bits to the 144 coded, interleaved channel symbols.
 
     Parameters
     ----------
     bits64 : array_like of int
-        The 64 baseline-packet bits, 0/1.
+        The 64 packet bits, 0/1.
+
+    Returns
+    -------
+    ndarray of int
+        144 channel symbols, 0/1.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: bits not 0/1, not 64 bits.
+
+    See Also
+    --------
+    janus_decode : The inverse.
+    janus_modulate : Encodes and modulates.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> bits = comms.JanusPacket(class_id=16, app_type=1).to_bits()
+    >>> comms.janus_encode(bits).size
+    144
     """
     b = _require_binary_bits("janus_encode", bits64)
     if b.size != 64:
@@ -332,12 +421,34 @@ def janus_encode(bits64):
 
 
 def janus_decode(symbols144):
-    """Inverse of :func:`janus_encode`: 144 symbols -> 64 packet bits (Viterbi).
+    """Viterbi-decode 144 channel symbols to the 64 packet bits.
 
     Parameters
     ----------
     symbols144 : array_like of int
         The 144 detected channel symbols, 0/1.
+
+    Returns
+    -------
+    ndarray of int
+        The 64 packet bits.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not 144 symbols.
+
+    See Also
+    --------
+    janus_encode : The encoder.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> bits = comms.JanusPacket(class_id=16, app_type=1).to_bits()
+    >>> bool(np.array_equal(comms.janus_decode(comms.janus_encode(bits)), bits))
+    True
     """
     y = np.asarray(symbols144, dtype=int).ravel()
     if y.size != _N_CODED:
@@ -487,57 +598,62 @@ def _preamble_tones(fh, freq_min, fsw):
 def janus_modulate(bits64, *, sample_rate, fc=FC_INITIAL, bandwidth=BW_INITIAL,
                    chip_duration=None, hop_sequence=None, window='boxcar',
                    wakeup=False):
-    """Generate the real FH-BFSK JANUS waveform for a 64-bit packet.
+    """The real FH-BFSK JANUS waveform of a 64-bit packet.
 
-    The waveform is ``[optional wake-up tones][32-chip preamble][144 data chips]``;
-    each chip is a CW tone (duration ``chip_duration``, default ``1/FSw`` = 6.25 ms in the
-    initial band) at the frequency selected by the hop index and the bit value.
-
-    The chip envelope is the standard's: "While the chip amplitude envelope
-    should be nominally square, a Tukey window may optionally be applied to
-    smoothly modulate the initial and final 2.5% of the window" (Potter et
-    al. 2014, §II.I). ``window='boxcar'`` (the default) is that nominal
-    square chip, and ``None`` derives that default; ``window='tukey'`` is
-    the option, the Tukey (tapered-cosine) window over 5 % of the chip
-    (2.5 % at each end), as the CMRE reference's external:utils/tukey_window.c
-    computes it, that softens the edge transient a rectangular chip
-    radiates. The CMRE
-    reference tapers too, but differently — external:modulator.c:78-90 puts a
-    Hamming half-taper over ``lt/16`` samples (6.25 %) at each end, from 0.08
-    rather than from 0 — so neither setting is sample-identical to it, and the
-    two differ only over the outer few percent of each chip. ``wakeup``
-    prepends the three wake-up tones, ``chip_duration`` overrides the chip duration and
-    ``hop_sequence`` the hop sequence.
-
-    Returns the real-valued passband waveform (the tones already sit in the
-    acoustic band, so no separate up-conversion is needed).
-
-    ``sample_rate`` must be at least ``2*(fc + bw/2)`` — twice the upper band
-    edge — or a :class:`~uacpy.core.exceptions.ConfigurationError` is raised:
-    an aliased waveform is undetectable downstream, because the loopback
-    demodulator correlates with the same aliased tone kernels and decodes it
-    cleanly.
+    ``[wake-up tones][32-chip preamble][144 data chips]``, each chip a tone set
+    by the hop index and the bit; already in the acoustic band.
 
     Parameters
     ----------
     bits64 : array_like of int
-        The 64 baseline-packet bits, 0/1.
+        The 64 packet bits, 0/1.
     sample_rate : float
-        Sample rate (Hz), at least ``2*(fc + bandwidth/2)``.
+        Sample rate, Hz, at least ``2*(fc + bandwidth/2)``; above it with
+        ``wakeup``.
     fc : float, optional
-        Band centre frequency (Hz). Default 11520, the JANUS initial band.
+        Band centre frequency, Hz; the JANUS initial band. Default is 11520.0.
     bandwidth : float, optional
-        Bandwidth (Hz); the tone spacing is ``bandwidth/26``. Default 4160.
+        Bandwidth, Hz; the tone spacing is ``bandwidth/26``. Default is 4160.0.
     chip_duration : float, optional
-        Chip duration (s); ``None`` is one over the tone spacing, 6.25 ms in
-        the initial band.
+        Chip duration, s. Default is None: one over the tone spacing, 6.25 ms
+        in the initial band.
     hop_sequence : array_like of int, optional
-        Frequency-hop indices, each in 0..12; ``None`` is the JANUS sequence.
+        Frequency-hop indices, each in ``0..12``, at least 176. Default is None:
+        the JANUS sequence.
     window : {'boxcar', 'tukey', None}, optional
-        Chip envelope (see above). Default ``'boxcar'``, the standard's
-        nominal square chip; ``None`` derives that default.
+        Chip envelope: the standard's square chip, or 5 % tapered cosine;
+        None means ``'boxcar'``. Default is ``'boxcar'``.
     wakeup : bool, optional
-        Prepend the three wake-up tones. Default False.
+        Prepend the three wake-up tones. Default is False.
+
+    Returns
+    -------
+    ndarray
+        The real passband waveform.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``sample_rate``, ``fc``, ``bandwidth``, ``chip_duration``);
+        ``frequency.above_nyquist`` (with ``wakeup``, a band edge at
+        ``sample_rate/2``); without
+        a code: an unknown ``window``, a band reaching 0 Hz, a band edge
+        ``fc + bandwidth/2`` above ``sample_rate/2``, a ``hop_sequence`` too short
+        or out of ``0..12``, bits not 0/1, not 64
+        bits.
+
+    See Also
+    --------
+    janus_demodulate : The receiver.
+    janus_transmit : From a :class:`JanusPacket`.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> bits = comms.JanusPacket(class_id=16, app_type=1).to_bits()
+    >>> comms.janus_modulate(bits, sample_rate=48000.0).size
+    52800
     """
     if window not in (None, 'boxcar', 'tukey'):
         raise ConfigurationError(
@@ -823,26 +939,39 @@ def _detect_near(x, guess, sample_rate, freq_min, fsw, fh, chip_duration,
 
 class JanusDetection(PlottedResult,
                      namedtuple("JanusDetection", "start statistic")):
-    """What :func:`janus_detect` returns: the preamble ``start`` (sample
-    index in the recording; ``None`` when the recording is too short for the
-    detector to run) and the chips-alignment ``statistic`` it searched, one
-    value per quarter-chip column (``None`` with ``start``).
+    """What :func:`janus_detect` returns: the preamble ``start`` and the statistic searched.
 
-    The tuple is the detection, so ``start, statistic = janus_detect(x, fs)``
-    unpacks it. Attributes:
+    Unpacks as ``start, statistic``; ``plot()`` draws the statistic against
+    ``times`` with :func:`~uacpy.plot.plot_sync_metric`.
 
-    ``times``
-        The time (s, from the recording's first sample) at which each
-        column's analysis frame begins: the statistic's own axis, one
-        quarter chip apart. The detector's 2-point max filter across columns
-        (CMRE ``chips_alignment``) lets the peak sit up to one column before
-        the preamble's own time.
-    ``detected``
-        Whether the GO-CFAR threshold was crossed (``False``: ``start`` is
-        the statistic's argmax), as on :class:`JanusReception`.
+    Parameters
+    ----------
+    start : int or None
+        Sample index of the preamble in the recording; None when it is too
+        short for the detector.
+    statistic : ndarray or None
+        The chips-alignment statistic, one value per quarter-chip column.
+    times : ndarray, optional
+        Time each column's frame begins, s from the first sample. Default is
+        None.
+    detected : bool, optional
+        Whether the GO-CFAR threshold was crossed; False when ``start`` is the
+        argmax. Default is None.
 
-    :meth:`plot` draws the statistic against ``times`` with
-    :func:`~uacpy.plot.plot_sync_metric`.
+    See Also
+    --------
+    janus_detect : Builds it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> bits = comms.JanusPacket(class_id=16, app_type=1).to_bits()
+    >>> x = comms.janus_modulate(bits, sample_rate=48000.0)
+    >>> rec = np.r_[np.zeros(4800), x, np.zeros(4800)]
+    >>> det = comms.janus_detect(rec, 48000.0)
+    >>> det.start, det.detected
+    (4800, True)
     """
 
     _attrs = ("times", "detected")
@@ -861,51 +990,69 @@ class JanusDetection(PlottedResult,
 def janus_detect(waveform, sample_rate, fc=FC_INITIAL, bandwidth=BW_INITIAL,
                  chip_duration=None, hop_sequence=None, doppler_max_speed=None,
                  sound_speed=None):
-    """Locate the 32-chip preamble (CMRE GO-CFAR). Returns a
-    :class:`JanusDetection` ``(start, statistic)`` carrying the statistic's
-    time axis ``times`` and ``detected``.
+    """Locate the 32-chip preamble with the CMRE Goertzel-bank and GO-CFAR detector.
 
-    The recording is resampled once to a canonical rate (integer samples/chip)
-    before the Goertzel-bank + GO-CFAR detector runs; ``start`` is mapped back to a
-    sample index in the original ``waveform``.
-    ``statistic`` is the chips-alignment statistic over quarter-chip columns.
-
-    ``start`` is ``None`` only when the recording is too short for the
-    detector to run at all (shorter than one Goertzel frame, or than the
-    32-chip alignment span). On any longer recording a start is **always**
-    returned — when nothing crosses the GO-CFAR threshold the detector falls
-    back to the argmax of the alignment statistic, so a noise-only recording
-    yields the best-looking (spurious) candidate, not ``None``. Deciding
-    whether a packet is really present is the caller's job (e.g. decode it:
-    :func:`janus_demodulate` CRC-checks the baseline packet).
+    A start is returned on any recording long enough, the argmax when nothing
+    crosses the threshold; decode it to tell a packet from noise.
 
     Parameters
     ----------
     waveform : array_like
         The real passband recording.
     sample_rate : float
-        Sample rate (Hz) of the recording, at least ``2*(fc + bandwidth/2)``.
+        Sample rate of the recording, Hz, at least ``2*(fc + bandwidth/2)``.
     fc : float, optional
-        Band centre frequency (Hz). Default 11520, the JANUS initial band.
+        Band centre frequency, Hz; the JANUS initial band. Default is 11520.0.
     bandwidth : float, optional
-        Bandwidth (Hz); the tone spacing is ``bandwidth/26``. Default 4160.
+        Bandwidth, Hz; the tone spacing is ``bandwidth/26``. Default is 4160.0.
     chip_duration : float, optional
-        Chip duration (s); ``None`` is one over the tone spacing, 6.25 ms in
-        the initial band.
+        Chip duration, s. Default is None: one over the tone spacing, 6.25 ms
+        in the initial band.
     hop_sequence : array_like of int, optional
-        Frequency-hop indices, each in 0..12; ``None`` is the JANUS sequence.
+        Frequency-hop indices, each in ``0..12``, at least 176. Default is None:
+        the JANUS sequence.
     doppler_max_speed : float, optional
-        Half-range (m/s) of the radial speeds searched, finite and
-        non-negative. It shortens the detector's Goertzel window as well as
-        bounding the Doppler estimate; 0 disables the Doppler compensation.
-        Unset, 5 (:data:`DEFAULT_DOPPLER_MAX_SPEED`).
+        Half-range of the radial speeds searched, m/s, >= 0; it also shortens
+        the Goertzel window, and 0 disables Doppler compensation. Default is
+        None: 5.0.
     sound_speed : float, optional
-        Sound speed (m/s) converting the speed range to a Doppler scale, the
-        one :func:`janus_demodulate` takes. Unset, 1500
-        (:data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`); 1540 reproduces
-        the CMRE janus-c reference, which hard-codes it
-        (``external:chips_alignment.c:143``). Not used (a given one gets a
-        ``FallbackWarning``) when ``doppler_max_speed=0``.
+        Sound speed converting that range to a Doppler scale, m/s. Default is
+        None: 1500.0.
+
+    Returns
+    -------
+    JanusDetection
+        ``(start, statistic)``, with ``times`` and ``detected``; ``start`` a
+        sample index of ``waveform``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``sample_rate``, ``fc``, ``bandwidth``, ``chip_duration``,
+        ``sound_speed``); without a code: a band reaching 0 Hz, a band edge
+        ``fc + bandwidth/2`` above ``sample_rate/2``, a ``hop_sequence`` too short
+        or out of ``0..12``, a negative or
+        non-finite ``doppler_max_speed``.
+
+    Warns
+    -----
+    FallbackWarning
+        ``sound_speed`` given with ``doppler_max_speed=0``: not used.
+
+    See Also
+    --------
+    janus_demodulate : Detects and decodes.
+    JanusDetection : The result.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> bits = comms.JanusPacket(class_id=16, app_type=1).to_bits()
+    >>> x = comms.janus_modulate(bits, sample_rate=48000.0)
+    >>> rec = np.r_[np.zeros(4800), x, np.zeros(4800)]
+    >>> comms.janus_detect(rec, 48000.0).start
+    4800
     """
     sample_rate = require_positive_finite_scalar(
         sample_rate, "janus_detect", "sample_rate", " Hz")
@@ -1026,32 +1173,41 @@ def _estimate_doppler(x, start, freq_min, fsw, fh, chip_duration, sample_rate, m
 
 class JanusReception(ResultTuple,
                      namedtuple("JanusReception", "bits crc_ok")):
-    """What :func:`janus_demodulate` returns: the 64 decoded ``bits`` and
-    ``crc_ok``, whether the CRC-8 over the first 56 bits matches the last 8.
-    When the frame found runs past the end of the recording — on a buffer
-    of noise alone the detector's best candidate often does — nothing is
-    decoded: ``bits`` is ``None`` and ``crc_ok`` is ``False``. A frame none
-    of whose data chips favours either tone, the detector's candidate in a
-    silent record, is not decoded either and reads the same.
+    """What :func:`janus_demodulate` returns: the 64 decoded ``bits`` and ``crc_ok``.
 
-    The tuple is the decode, so ``bits, crc_ok = janus_demodulate(x, fs)``
-    unpacks it. How the packet was found rides on attributes, which survive
-    pickling and copying and take no part in equality:
+    Unpacks as ``bits, crc_ok``; the other fields ride on attributes, which
+    survive pickling and copying and take no part in equality.
 
-    ``detected``
-        Whether the GO-CFAR threshold was crossed on the recording
-        (``False``: the start is the detection statistic's argmax). ``None``
-        when ``start=`` was given and no detection ran.
-    ``start``
-        Sample index in the input ``waveform`` of the preamble start: the
-        detector's (before Doppler compensation), or the ``start=`` given.
-    ``doppler_scale``
-        The Doppler scale ``a = v/c`` the record was compensated by
-        (positive closing, :func:`~uacpy.comms.doppler_from_speed`); 0.0 when
-        the compensation did not run (``doppler_max_speed=0`` or ``start=``).
-    ``statistic``
-        The chips-alignment statistic over quarter-chip columns that the
-        detector searched; ``None`` when ``start=`` was given.
+    Parameters
+    ----------
+    bits : ndarray or None
+        The 64 bits; None when no frame could be decoded.
+    crc_ok : bool
+        Whether the CRC-8 over the first 56 bits matches the last 8.
+    detected : bool, optional
+        Whether the GO-CFAR threshold was crossed. Default is None: no
+        detection ran (``start=`` given).
+    start : int, optional
+        Sample index of the preamble in the input, before Doppler
+        compensation. Default is None.
+    doppler_scale : float, optional
+        The scale ``a = v/c`` compensated, positive closing. Default is 0.0.
+    statistic : ndarray, optional
+        The chips-alignment statistic searched. Default is None.
+
+    See Also
+    --------
+    janus_demodulate : Builds it.
+    JanusPacket.from_bits : Parses the bits.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> r = comms.JanusReception(None, False)
+    >>> bits, crc_ok = r
+    >>> bits is None, crc_ok, r.doppler_scale
+    (True, False, 0.0)
     """
 
     _attrs = ("detected", "start", "doppler_scale", "statistic")
@@ -1122,81 +1278,78 @@ def _doppler_sound_speed(value, start, doppler_max_speed, who):
 def janus_demodulate(waveform, sample_rate, fc=FC_INITIAL, bandwidth=BW_INITIAL,
                      chip_duration=None, hop_sequence=None, start=None,
                      doppler_max_speed=None, sound_speed=None):
-    """Demodulate a JANUS waveform -> :class:`JanusReception`, which unpacks
-    as ``(bits64, crc_ok)``.
+    """Detect, Doppler-compensate and decode a JANUS recording.
 
-    The inverse of :func:`janus_modulate` (bits in, bits out). The recording is
-    first resampled to a canonical rate (integer samples/chip), so any
-    ``sample_rate`` works. The preamble is then located by the CMRE Goertzel-bank
-    + GO-CFAR detector (unless ``start`` is given), wideband Doppler is removed by
-    resampling to the scale estimated from the preamble tones (disable with
-    ``doppler_max_speed=0``). Passing ``start=`` skips the detector *and*
-    the Doppler compensation — use it only for clean, Doppler-free
-    recordings. Each of the 144 data chips is measured non-coherently at its
-    two tones, and the Viterbi decoder runs on soft decisions — the
-    difference of the two tone energies over their sum, the metric of the
-    CMRE reference's demodulator — so a chip that barely favours a tone
-    counts for little and a chip holding no energy counts for nothing.
-    Parse the 64 bits with :meth:`JanusPacket.from_bits`, or use
-    :func:`janus_receive`. A frame whose data chips run past the end of the
-    recording is not decoded, nor is one none of whose data chips favours
-    either tone (a silent stretch): chips without a vote leave the decoder
-    with the all-zero packet, whose CRC-8 is valid. A chip holding a sample
-    that is not a finite number has no vote either. The
-    :class:`JanusReception` then holds ``bits=None`` and ``crc_ok=False``, with
-    where the frame was found. On a recording of noise alone the detector's
-    best candidate often lands there: 6 of 12 white-noise records (2 s and
-    6 s at 48 kHz) did, and the other 6 decoded to bits with
-    ``crc_ok=False`` (measured), so a loop over a stream reads both as "no
-    packet" from ``crc_ok``.
-
-    The :class:`JanusReception` carries, beside the bits and ``crc_ok``,
-    whether the detector's GO-CFAR threshold was crossed, the preamble
-    start, the Doppler scale and the detection statistic. A packet is
-    decoded without a crossing too (the detector then takes the statistic's
-    argmax): near the decoding threshold that is how every correct decode is
-    found, so ``detected`` says which way this one came, and ``crc_ok``
-    remains the test of the bits.
-
-    ``sample_rate`` must be at least ``2*(fc + bw/2)``, as on
-    :func:`janus_modulate`: a recording sampled below that holds the upper
-    tones aliased, and the detector would search it for tones it cannot
-    hold.
+    Soft Viterbi decoding on the difference of the two tone energies of each
+    data chip over their sum; any ``sample_rate`` is resampled first.
 
     Parameters
     ----------
     waveform : array_like
         The real passband recording.
     sample_rate : float
-        Sample rate (Hz) of the recording, at least ``2*(fc + bandwidth/2)``.
+        Sample rate of the recording, Hz, at least ``2*(fc + bandwidth/2)``.
     fc : float, optional
-        Band centre frequency (Hz). Default 11520, the JANUS initial band.
+        Band centre frequency, Hz; the JANUS initial band. Default is 11520.0.
     bandwidth : float, optional
-        Bandwidth (Hz); the tone spacing is ``bandwidth/26``. Default 4160.
+        Bandwidth, Hz; the tone spacing is ``bandwidth/26``. Default is 4160.0.
     chip_duration : float, optional
-        Chip duration (s); ``None`` is one over the tone spacing, 6.25 ms in
-        the initial band.
+        Chip duration, s. Default is None: one over the tone spacing, 6.25 ms
+        in the initial band.
     hop_sequence : array_like of int, optional
-        Frequency-hop indices, each in 0..12; ``None`` is the JANUS sequence.
+        Frequency-hop indices, each in ``0..12``, at least 176. Default is None:
+        the JANUS sequence.
     start : int, optional
         Sample index of the preamble; given, it skips the detector and the
-        Doppler compensation, so a given ``doppler_max_speed`` or
-        ``sound_speed`` then gets a ``FallbackWarning``.
+        Doppler compensation. Default is None: detected.
     doppler_max_speed : float, optional
-        Half-range (m/s) of the radial speeds searched. It shortens the
-        detector's Goertzel window as well as bounding the Doppler estimate;
-        0 disables the Doppler compensation. Unset, 5
-        (:data:`DEFAULT_DOPPLER_MAX_SPEED`). An estimate at the edge of the
-        search gets a ``NumericsWarning``: the true speed may lie beyond it.
+        Half-range of the radial speeds searched, m/s, >= 0; it also shortens
+        the Goertzel window, and 0 disables Doppler compensation. Default is
+        None: 5.0.
     sound_speed : float, optional
-        Sound speed (m/s) converting the speed range to a Doppler scale, in
-        the detector's Goertzel window and in the Doppler search alike.
-        Unset, 1500 (:data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`);
-        1540 reproduces the CMRE janus-c reference, which hard-codes it in
-        both places (``external:chips_alignment.c:143``,
-        ``external:doppler.c:108``). Not used (a given one gets a
-        ``FallbackWarning``) when ``doppler_max_speed=0`` or ``start`` is
-        given.
+        Sound speed converting that range to a Doppler scale, m/s. Default is
+        None: 1500.0.
+
+    Returns
+    -------
+    JanusReception
+        ``(bits, crc_ok)``; ``bits`` None and ``crc_ok`` False when the frame
+        runs past the recording or no data chip favours a tone.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``sample_rate``, ``fc``, ``bandwidth``, ``chip_duration``,
+        ``sound_speed``); without a code: a band reaching 0 Hz, a band edge
+        ``fc + bandwidth/2`` above ``sample_rate/2``, a ``hop_sequence`` too short
+        or out of ``0..12``, a negative or
+        non-finite ``doppler_max_speed``, a recording too short for the detector, before or after
+        Doppler compensation.
+
+    Warns
+    -----
+    FallbackWarning
+        ``doppler_max_speed`` or ``sound_speed`` given and not used
+        (``start=`` given, or ``doppler_max_speed=0``).
+    NumericsWarning
+        A Doppler estimate at the edge of the search.
+
+    See Also
+    --------
+    janus_modulate : The transmitter.
+    janus_receive : Parses the bits too.
+    JanusPacket.from_bits : Parses the bits.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> bits = comms.JanusPacket(class_id=16, app_type=1).to_bits()
+    >>> x = comms.janus_modulate(bits, sample_rate=48000.0)
+    >>> rec = np.r_[np.zeros(4800), x, np.zeros(4800)]
+    >>> r = comms.janus_demodulate(rec, 48000.0)
+    >>> r.crc_ok, r.start, bool(np.array_equal(r.bits, bits))
+    (True, 4800, True)
     """
     sample_rate = require_positive_finite_scalar(
         sample_rate, "janus_demodulate", "sample_rate", " Hz")
@@ -1335,38 +1488,88 @@ def janus_demodulate(waveform, sample_rate, fc=FC_INITIAL, bandwidth=BW_INITIAL,
 
 
 def janus_transmit(packet: JanusPacket, *, sample_rate, **kwargs):
-    """Convenience: a :class:`JanusPacket` -> real JANUS waveform.
+    """A :class:`JanusPacket` to its real JANUS waveform.
 
     Parameters
     ----------
     packet : JanusPacket
         The packet to send.
     sample_rate : float
-        Sample rate (Hz).
+        Sample rate, Hz.
     **kwargs
         :func:`janus_modulate`'s keywords.
+
+    Returns
+    -------
+    ndarray
+        The real passband waveform.
+
+    Raises
+    ------
+    ConfigurationError
+        :func:`janus_modulate`'s; without a code: a ``class_id`` outside ``0..255``, an
+        ``app_type`` outside ``0..63``, ``app_data`` not 34 bits of 0/1, a flag
+        not 0/1.
+
+    See Also
+    --------
+    janus_receive : The inverse.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> x = comms.janus_transmit(comms.JanusPacket(), sample_rate=48000.0)
+    >>> x.size
+    52800
     """
     return janus_modulate(packet.to_bits(), sample_rate=sample_rate, **kwargs)
 
 
 def janus_receive(waveform, sample_rate, **kwargs):
-    """Convenience: a JANUS waveform -> ``(packet, reception)``.
-
-    ``packet`` is the :class:`JanusPacket` the decoded bits parse to, and
-    ``reception`` the :class:`JanusReception` :func:`janus_demodulate`
-    returned: ``reception.crc_ok`` says whether the packet's CRC-8 holds,
-    and its attributes how the packet was found. When no complete frame was
-    in the recording, ``packet`` is ``None`` and ``reception.crc_ok`` is
-    ``False``.
+    """A JANUS recording to ``(packet, reception)``.
 
     Parameters
     ----------
     waveform : array_like
         The real passband recording.
     sample_rate : float
-        Sample rate (Hz) of the recording.
+        Sample rate of the recording, Hz.
     **kwargs
         :func:`janus_demodulate`'s keywords.
+
+    Returns
+    -------
+    packet : JanusPacket or None
+        The packet the bits parse to; None when no frame was decoded.
+    reception : JanusReception
+        What :func:`janus_demodulate` returned; ``crc_ok`` tests the packet.
+
+    Raises
+    ------
+    ConfigurationError
+        :func:`janus_demodulate`'s.
+
+    Warns
+    -----
+    FallbackWarning, NumericsWarning
+        :func:`janus_demodulate`'s.
+    IOWarning
+        A valid CRC on a packet version other than 3.
+
+    See Also
+    --------
+    janus_transmit : The transmitter.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> p = comms.JanusPacket(app_type=1)
+    >>> x = comms.janus_transmit(p, sample_rate=48000.0)
+    >>> q, rx = comms.janus_receive(np.r_[np.zeros(4800), x], 48000.0)
+    >>> q == p, rx.crc_ok
+    (True, True)
     """
     reception = janus_demodulate(waveform, sample_rate, **kwargs)
     if reception.bits is None:

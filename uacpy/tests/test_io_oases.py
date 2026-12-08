@@ -827,7 +827,8 @@ class TestOasesNegativeRoughnessRejected:
 
 
 class TestOasnReplicaGridDeckDefaults:
-    """oases.md §10 / DOCUMENTATION §OASN: the replica grid's ``None``
+    """The ``OASN`` docstring: the replica grid's
+    ``None``
     defaults on disk — z spans 10 m to ``depth − 10`` over 20 points, x
     spans 0.1-10 km over 50, y is the degenerate 0/0 single point — and the
     deep noise sheet sits at half the water depth when its depth is unset.

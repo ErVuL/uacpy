@@ -26,29 +26,49 @@ from uacpy.core._validate import normalize_axis
 
 
 def apply_weighting(level_dB, *, frequency, weighting, axis: int = -1):
-    """Apply a frequency weighting to a per-frequency level spectrum:
-    ``L + W(f)`` [dB].
+    """Return a per-frequency level spectrum with a frequency weighting added, ``L + W(f)``, dB.
 
-    ``W(f)`` is :func:`~uacpy.acoustics.frequency_weighting`'s, so
-    ``weighting`` takes the three forms every ``weighting=`` takes, and a
-    frequency at or below 0 Hz (a spectrum's DC bin) carries no weight:
-    ``-inf`` there. A no-energy bin (``-inf``) stays ``-inf``, as in
-    :func:`weighted_level`.
+    A frequency at or below 0 Hz carries no weight (``-inf``); a no-energy bin
+    stays ``-inf``.
 
     Parameters
     ----------
     level_dB : float or array_like
-        Level per frequency (dB), one spectrum or one per cell of the other
-        axes, frequency along ``axis``; a single level is weighted at every
-        frequency.
+        Level per frequency, dB, frequency along ``axis``; one level is
+        weighted at every frequency.
     frequency : float or array_like
-        Frequency (Hz): one value, or one per sample along ``axis``.
-    weighting : str, callable or (array_like, array_like)
-        A hearing group of :data:`HEARING_GROUPS` (Southall et al. 2019),
-        your own function ``W(frequency) -> dB``, or a
-        ``(frequencies, W_dB)`` table.
-    axis : int, default -1
-        The frequency axis of ``level_dB``, as on :func:`weighted_level`.
+        Frequency, Hz: one value, or one per sample along ``axis``.
+    weighting : str, callable or tuple of array_like
+        A hearing group of :data:`HEARING_GROUPS` (Southall et al. 2019), a
+        function ``W(frequency) -> dB``, or a ``(frequencies, W_dB)`` table.
+    axis : int, optional
+        The frequency axis of ``level_dB``. Default is -1.
+
+    Returns
+    -------
+    float or ndarray
+        Weighted level, dB.
+
+    Raises
+    ------
+    ConfigurationError
+        ``weighting.not_a_gain`` (a weighting of NaN or
+        ``+inf`` dB), ``array_axis.not_an_integer``,
+        ``array_axis.out_of_range``; without a code: a ``frequency`` not 1-D, a length
+        that does not match ``axis``, an unknown hearing group, a table not two
+        1-D arrays of one length.
+
+    See Also
+    --------
+    weighted_level : The broadband level of a weighted density.
+    uacpy.acoustics.frequency_weighting : The weighting ``W(f)``.
+
+    Examples
+    --------
+    >>> from uacpy.noise import apply_weighting
+    >>> apply_weighting([100.0, 100.0], frequency=[100.0, 10000.0],
+    ...                 weighting='VHF').round(1).tolist()
+    [26.5, 94.3]
     """
     level = np.asarray(level_dB, dtype=float)
     f = np.asarray(frequency, dtype=float)
@@ -69,43 +89,54 @@ def apply_weighting(level_dB, *, frequency, weighting, axis: int = -1):
 
 
 def weighted_level(psd_dB, *, frequency, weighting, axis: int = -1):
-    """Broadband weighted level [dB] from a level-*density* spectrum.
+    """Return the broadband weighted level of a level-density spectrum, ``10·log10 ∫ 10^((L+W)/10) df``.
 
-    Integrates the weighted spectral density over frequency::
-
-        10·log10( ∫ 10^((L(f) + W(f))/10) df )
-
-    where ``psd_dB`` is a level density (dB re ref²/Hz) at ``frequency`` [Hz].
-    The integral is :func:`uacpy.core.acoustics.band_level`'s over the whole
-    spectrum: each sample is a bin, one density times the width between the
-    midpoints to its neighbours, an end sample's bin reaching as far past
-    the grid as toward its neighbour, and the bins are summed — the sum
-    :func:`uacpy.acoustic_signal.band_levels` and SEL make, which does not
-    scale with the number of bins as a bare sum of levels would.
-    ``frequency`` need not be pre-sorted, but it needs at least two entries
-    to span a bandwidth; the level of a single frequency is
-    :func:`apply_weighting`. A DC bin (``f <= 0``, as :func:`welch` returns
-    first) is in no band and carries no weight, so a welch spectrum is
-    taken as it comes. A spectrum whose every weighted level is ``-inf`` (a
-    silent record's, among others) reads ``-inf``.
+    Each sample a bin to the midpoints of its neighbours, as
+    :func:`uacpy.acoustic_signal.band_levels` sums; a DC bin carries no weight.
 
     Parameters
     ----------
     psd_dB : array_like
-        Level density (dB re ref²/Hz): one spectrum, or one per cell of the
+        Level density, dB re ref²/Hz: one spectrum, or one per cell of the
         other axes.
     frequency : array_like
-        Frequencies (Hz), at least two, one per sample along ``axis``.
-    weighting : str, callable or (array_like, array_like)
-        As on :func:`apply_weighting`.
-    axis : int, default -1
-        The frequency axis of ``psd_dB``.
+        Frequencies, Hz, at least two, one per sample along ``axis``, in any
+        order, none repeated.
+    weighting : str, callable or tuple of array_like
+        A hearing group of :data:`HEARING_GROUPS` (Southall et al. 2019), a
+        function ``W(frequency) -> dB``, or a ``(frequencies, W_dB)`` table.
+    axis : int, optional
+        The frequency axis of ``psd_dB``. Default is -1.
 
     Returns
     -------
     float or ndarray
-        The weighted level: a float for one spectrum, ``psd_dB``'s shape
-        without ``axis`` otherwise.
+        Weighted level, dB: a float for one spectrum, ``psd_dB``'s shape
+        without ``axis`` otherwise; ``-inf`` when every weighted level is.
+
+    Raises
+    ------
+    ConfigurationError
+        ``weighting.not_a_gain`` (a weighting of NaN or
+        ``+inf`` dB), ``array_axis.not_an_integer``,
+        ``array_axis.out_of_range``, ``axis.not_increasing`` (a repeated frequency);
+        without a code: fewer than
+        two frequencies, a scalar ``psd_dB``, a length that does not match
+        ``axis``, the weighting refusals of :func:`apply_weighting`.
+
+    See Also
+    --------
+    apply_weighting : The weighted spectrum itself.
+    uacpy.acoustic_signal.welch : A level density to weight.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.noise import weighted_level
+    >>> f = np.linspace(10.0, 10_000.0, 1000)
+    >>> round(float(weighted_level(np.full(f.size, 60.0), frequency=f,
+    ...                            weighting='HF')), 1)
+    92.6
     """
     f = np.atleast_1d(np.asarray(frequency, dtype=float))
     # A lone sample has no neighbour to set its bin's width, so it spans no

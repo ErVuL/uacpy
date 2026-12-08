@@ -220,20 +220,58 @@ MATERIALS: Mapping[str, Mapping] = MappingProxyType(
 
 
 def list_materials() -> List[str]:
-    """Sorted list of preset names available in :data:`MATERIALS`."""
+    """The names of the presets in :data:`~uacpy.MATERIALS`, sorted.
+
+    Returns
+    -------
+    list of str
+        The nine preset names.
+
+    See Also
+    --------
+    get_material : One preset's values.
+    materials_table : Every preset as a table.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> uacpy.list_materials()
+    ['basalt', 'chalk', 'clay', 'granite', 'gravel', 'limestone', 'moraine', 'sand', 'silt']
+    """
     return sorted(MATERIALS)
 
 
 def get_material(name: str) -> Dict:
-    """Return a copy of the preset dict for ``name`` (case-insensitive).
-
-    Raises :class:`ConfigurationError` listing the available names if
-    ``name`` is not in the catalog.
+    """An editable copy of one preset's values, by name in any letter case.
 
     Parameters
     ----------
     name : str
-        A preset name of :func:`list_materials`, in any case.
+        A name :func:`list_materials` gives, in any case; outer spaces ignored.
+
+    Returns
+    -------
+    dict
+        ``sound_speed`` (m/s), ``density`` (g/cm³), ``attenuation`` (dB/λ),
+        ``shear_speed`` (m/s), ``shear_attenuation`` (dB/λ), ``porosity`` (%),
+        ``grain_size_phi`` (ϕ) and ``roughness`` (m); None where undefined.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a name that is not a string; an unknown name, the
+        message listing the names.
+
+    See Also
+    --------
+    uacpy.BoundaryProperties : Its ``from_preset`` builds a seabed from a preset.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> sand = uacpy.get_material('Sand')
+    >>> print(sand['sound_speed'], sand['shear_speed'])
+    1650.0 110.0
     """
     if not isinstance(name, str):
         raise ConfigurationError(
@@ -250,15 +288,33 @@ def get_material(name: str) -> Dict:
 
 
 def materials_table():
-    """The presets as a :class:`pandas.DataFrame`: one row per material
-    (the index ``material``, sorted by name) and one column per field of
-    :data:`MATERIALS`, in its units. A copy, free to edit.
+    """The presets as a ``pandas.DataFrame``, one row per material.
 
-    ``df.attrs['units']`` maps every column to its unit, as every
-    ``to_dataframe`` does (``''`` for the dimensionless ϕ).
+    The index ``material`` is sorted by name; one column per preset field, in
+    its unit, named in ``df.attrs['units']`` (``''`` for ϕ) as every
+    ``to_dataframe`` does. A copy, free to edit.
 
-    Raises :class:`ConfigurationError` when pandas is not installed; the
-    ``xarray`` extra brings it (``pip install 'uacpy[xarray]'``).
+    Returns
+    -------
+    pandas.DataFrame
+        The table: nine rows, eight columns.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: pandas not installed; the ``xarray`` extra brings it
+        (``pip install 'uacpy[xarray]'``).
+
+    See Also
+    --------
+    get_material : One row, as a dict.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> table = uacpy.materials_table()
+    >>> print(table.shape, table.attrs['units']['density'])
+    (9, 8) g/cm³
     """
     # Deferred: the export layer is needed only for this table.
     from uacpy.core._export import require_extra

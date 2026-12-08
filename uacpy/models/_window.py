@@ -98,8 +98,7 @@ def resolve_phase_speed_bounds(
     speed in the problem"; :func:`~uacpy.core.engine_defaults.default_c_low`).
     Over an elastic seabed the Scholte wave is then in the window, at
     the cost of wavenumbers: ``Nk`` grows as ``1/c_low``
-    (docs/models/scooter.md, "Layered and elastic seabeds", measures the
-    run on elastic sand against a water-only window).
+    (reference/models/scooter.md §Gotchas "costs wavenumbers (15× a water-only window on elastic sand)").
     """
     if c_low is not None and c_high is not None:
         return float(c_low), float(c_high)
@@ -476,9 +475,9 @@ def scholte_wave_notice(env, source, receiver, edge: float,
     wavelengths, ``v / f`` at the lowest frequency ``frequency``, of its
     interface. The one-wavelength reach is uacpy guidance, set by the
     measurement it rests on: far from the bed leaving the wave out costs
-    nothing measurable (docs/models/scooter.md, "Layered and elastic
-    seabeds": 0.004 dB median for a source 75 m above an elastic sand
-    seabed); 1 m above it, up to 2.4 dB.
+    nothing measurable (0.004 dB for a source 75 m above an elastic sand
+    seabed); 1 m above it, up to 2.4 dB
+    (reference/models/scooter.md §Gotchas "up to 2.4 dB 1 m above it").
 
     Under automatic sampling OAST, OASP and OASN integrate the kernel past
     ``2πf/c_low`` under a Hann taper that falls to zero at their edge
@@ -541,7 +540,7 @@ def scholte_wave_notice(env, source, receiver, edge: float,
             f"{wavelength:.3g} m wavelength at {float(frequency):g} Hz, "
             f"where it carries energy (up to 2.4 dB measured 1 m above an "
             f"elastic sand seabed; 33 dB at 1 km on the limestone preset "
-            f"in 30 m of water, docs/models/scooter.md). {remediation}",
+            f"in 30 m of water, docs/reference/models/scooter.md). {remediation}",
             NumericsWarning)
     return None
 

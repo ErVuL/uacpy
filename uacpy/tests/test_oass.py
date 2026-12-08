@@ -768,7 +768,7 @@ class TestTwoBinaryRoundTrip:
         assert (result.data[:, -1] > result.data[:, 0]).all()
         assert result.model == 'OASS' and result.backend == 'oass'
         assert 'interpolated' not in result.metadata
-        # work_dir survives, so the curve file is reachable (DOCUMENTATION §8).
+        # work_dir survives, so the curve file is reachable.
         assert result.metadata['plt_file'] == str(tmp_path / 'oass_run.plt')
 
     def test_field_max_is_the_smallest_stored_loss_not_the_largest(
@@ -1032,7 +1032,8 @@ class TestRhsContract:
 
 @pytest.mark.requires_oases
 class TestCLowDirectionOfHarm:
-    """oases.md §3: ``c_low`` defaults to the mean field's own bound (1350
+    """reference/models/oases.md §Gotchas "Leave it to the mean field":
+    ``c_low`` defaults to the mean field's own bound (1350
     m/s here, ``oases_wavenumber_bounds`` over 1500 m/s water and a faster
     fluid seabed — the same
     figure the doc's measured cases quote). Pinning it differently warns with
@@ -1662,7 +1663,7 @@ class TestOassMeanFieldOptionLine:
 class TestTheMeanFieldsFilesFollowTheScatterersCleanup:
     """The mean field's files share the scatterer's work directory, which
     the scatterer's ``cleanup`` keeps or wipes, so the mean field's result
-    records their paths exactly when they survive (DOCUMENTATION.md §8):
+    records their paths exactly when they survive:
     never a path to a file the cleanup has deleted."""
 
     @staticmethod

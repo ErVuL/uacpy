@@ -569,7 +569,8 @@ def arrivals_record_notice(model_name: str, record: ArrivalsRecord,
     the record that holds the arrivals the inputs bound (``record``, what
     bounds it), the record the grid ``frequencies`` (Hz, uniform) gives,
     ``1/Δf`` long and placed as the synthesis places it, and the solves that
-    grid costs, with a pointer to the results guide §6a for why a later
+    grid costs, with a pointer to the results guide's section on turning a
+    band into a received signal for why a later
     arrival can outlast it: the bound comes from the input speeds, while
     Jensen et al.'s eq. 8.16 sizes the
     record by the slowest modal group velocity, known only after the mode
@@ -605,7 +606,8 @@ def arrivals_record_notice(model_name: str, record: ArrivalsRecord,
         f"contain \"the entire transient response at each receiver\"); the "
         f"factor {ARRIVALS_RECORD_FACTOR:g} is uacpy guidance (one run on it "
         f"held the response in 58 of 63 measured cases; why later arrivals "
-        f"can outlast it: results guide §6a), and the fold warning measured "
+        f"can outlast it: results guide, section 'Turn a band into a "
+        f"received signal'), and the fold warning measured "
         f"on the trace says when the record is short and which "
         f"`output_duration=` to pass.")
 

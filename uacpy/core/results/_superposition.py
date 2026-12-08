@@ -535,86 +535,60 @@ def _check_one_identity(slabs, coordinate_name: str, who: str) -> None:
 
 #: The axes a stack places last, after the fields' own: the canonical
 #: order is ``source_depth → depth → range → frequency`` (or ``time``)
-#: (DOCUMENTATION §8), the layout the synthesis and every producer use.
+#: (reference/results/field.md §Gotchas "The canonical order is"), the
+#: layout the synthesis and every producer use.
 _TRAILING_AXES = ('frequency', 'time')
 
 
 def stack_fields(fields, coordinate, *,
                  coordinate_name: str = SOURCE_AXIS):
-    """One :class:`~uacpy.core.results.Field` holding ``fields`` along a
-    new axis: the fields of several separately computed sources as one
-    multi-depth field, which :meth:`Field.superpose
-    <uacpy.core.results.Field.superpose>` sums.
+    """Join the fields of several sources or frequencies along a new axis, as one Field.
 
-    The new axis takes its place in the canonical order every producer
-    uses, ``source_depth → depth → range → frequency`` (or ``time``): a
-    ``frequency`` or ``time`` axis goes last, after the fields' own axes,
-    so a stack of single-frequency fields is the ``(depth, range,
-    frequency)`` grid the synthesis takes; any other axis goes first.
-
-    It is how a run joins the field of each depth of a multi-depth
-    ``Source``, and how the fields of sources run separately (two runs, a
-    ``run_parallel`` sweep over source depths) become that one field. The
-    fields must lie on one grid, hold one quantity (storage, kind, unit,
-    coherence, phase convention, and a received spectrum's sample rate,
-    ``stack.sample_rates_differ``) and share their identity — model,
-    backend, run mode, source level, frequencies — except the identity
-    the new axis lists (``source_depths`` for a ``source_depth`` axis,
-    ``frequencies`` for a ``frequency`` axis), which becomes the axis
-    labels. A metadata entry the fields disagree on holds one value per
-    field; components are kept when every field holds the same object and
-    stacked along the axis otherwise. The run record is the fields' shared
-    one, the multi-depth record when they are one-depth runs that differ
-    only in their source depth, and ``None`` when they ran under different
-    settings (each field keeps its own). The ``location``, ``transect`` and
-    ``date`` are the ones every field holds, else ``None`` (a sweep over
-    sites; the ``location`` else the midpoint of the transect they share),
-    and the ``data_sources`` every field's records, each once.
-    Nothing is resampled: fields on different grids are refused.
+    The field of each depth of a multi-depth ``Source``, or of separate runs,
+    as the one field :meth:`uacpy.Field.superpose` sums. Nothing is resampled.
 
     Parameters
     ----------
     fields : sequence of Field
-        The fields to join, one per label, each without a
-        ``coordinate_name`` axis of its own.
+        One per label, on one grid, of one quantity and identity, none on the
+        new axis.
     coordinate : array_like of float
-        The label of each field on the new axis, in the order of
-        ``fields`` (the source depths in m for ``'source_depth'``).
-    coordinate_name : str, keyword-only
-        The new axis, ``'source_depth'`` by default; ``'frequency'``
-        stacks the fields of several frequencies, any other name a sweep.
+        The label of each field, in order (source depths in m for
+        ``'source_depth'``).
+    coordinate_name : str, optional
+        The new axis; ``'frequency'`` joins frequencies, another name a sweep.
+        Default is ``'source_depth'``.
 
     Returns
     -------
     Field
-        The fields over a new ``coordinate_name`` axis: last for
-        ``frequency`` / ``time``, leading for any other.
+        The fields over the new axis, last for ``frequency`` or ``time``, first
+        otherwise; the identity that axis lists is its labels.
 
     Raises
     ------
     ConfigurationError
-        No fields, labels that are not one flat list of real numbers (a
-        bool, a complex value or a string is not one), a label
-        count that is not one per field, a non-finite label, a label used
-        twice (on ``source_depth`` and ``frequency``, two within a deck's
-        rounding of each other — 1e-6 of the largest of the axis span, the
-        label and 1 — are one), a label
-        that contradicts its field's own one value on that
-        axis (a 30 m run labelled 60), a field that is not a Field or
-        already has the axis, or fields on different grids, of different
-        quantities or of different identities.
+        ``stack.sample_rates_differ`` (received spectra of two sample rates);
+        without a code, no fields, labels that are not one flat list of finite
+        real numbers, one per field and each once, a label contradicting its
+        field's own value, a field that is not a Field or already has the axis,
+        fields on different grids, of different quantities or identities.
+
+    See Also
+    --------
+    uacpy.Field.superpose : The sum over a ``source_depth`` axis.
+    uacpy.ResultStack : Results that cannot share a grid.
 
     Examples
     --------
     >>> import numpy as np
-    >>> from uacpy.core.results import Field, stack_fields
+    >>> import uacpy
     >>> def one_source(z, p):
-    ...     return Field(data=np.full((1, 2), p, dtype=complex),
-    ...                  coords={'depth': np.array([50.0]),
-    ...                          'range': np.array([1000.0, 2000.0])},
-    ...                  source_depths=[z], frequencies=100.0)
-    >>> pair = stack_fields([one_source(10.0, 1.0), one_source(30.0, 0.5j)],
-    ...                     [10.0, 30.0])
+    ...     return uacpy.Field(data=np.full((1, 2), p, dtype=complex),
+    ...                        coords={'depth': [50.0], 'range': [1000.0, 2000.0]},
+    ...                        source_depths=[z], frequencies=100.0)
+    >>> pair = uacpy.stack_fields([one_source(10.0, 1.0), one_source(30.0, 0.5j)],
+    ...                           [10.0, 30.0])
     >>> list(pair.coords)
     ['source_depth', 'depth', 'range']
     >>> pair.superpose([1.0, -1.0]).data

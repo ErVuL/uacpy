@@ -362,8 +362,8 @@ def test_ram_tl_on_a_dense_range_axis_matches_pekeris_modal_sum():
     (the five ranges above sample the interference pattern too coarsely to
     show how the error grows). Measured at the defaults (mpiramS):
     median 0.48 dB, p90 1.88 dB overall; window medians 0.24 / 0.59 /
-    0.80 dB over 1-4 / 4-7 / 7-10 km: the error grows with range (ram.md
-    §6, "How far from converged does the default actually land?"). The
+    0.80 dB over 1-4 / 4-7 / 7-10 km: the error grows with range
+    (reference/models/ram.md §Gotchas "the error grows with range"). The
     bounds keep a factor-2 power error (3.01 dB in every cell) failing."""
     ranges = np.arange(1000.0, 10000.1, 25.0)
     tl = RAM(timeout=180).compute_field(
@@ -654,7 +654,7 @@ def test_semicoherent_is_the_lloyd_shaded_incoherent_sum():
     """SEMICOHERENT_TL is the incoherent intensity sum with every launch
     amplitude pre-shaded by the Lloyd-mirror source-image factor
     ``sqrt(2)·|sin(omega·z_s·sin(alpha)/c)|`` (``bellhop.f90:276-278``;
-    bellhop.md §4 "Semi-coherent is not a blend of the two" — the physical
+    reference/models/bellhop.md §Theory "Lloyd-mirror factor" — the physical
     ``2·sin(k z_s sin(theta))`` image
     interference of COA §1, renormalised to unit mean square). On the
     impedance-matched Lloyd geometry only the direct ray and its surface

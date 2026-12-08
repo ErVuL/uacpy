@@ -2736,7 +2736,7 @@ class TestOneEnvironmentOneWaterDepth:
 
 
 class TestReadPrt:
-    """io.md §3: AT binaries dump fatal-error detail to ``<base>.prt``, not
+    """AT binaries dump fatal-error detail to ``<base>.prt``, not
     stderr; ``read_prt`` returns the text, raises ``MissingFileError`` like
     every reader when the file is absent, and returns only the trailing
     ``tail_bytes`` when asked for an excerpt."""

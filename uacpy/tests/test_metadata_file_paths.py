@@ -4,7 +4,7 @@ Every model writes its primary output paths (and ``prt_file``) into
 ``result.metadata`` only when the work dir survives the run, i.e. when
 ``cleanup=False``. With ``cleanup=True`` the work dir is wiped after
 the wrapper returns and the ``*_file`` keys are absent from metadata
-— the absence is the documented signal (DOCUMENTATION.md §8) that
+— the absence is the documented signal (``Result.list_metadata``) that
 nothing is on disk to read.
 
 These tests use representative models that don't require multi-second

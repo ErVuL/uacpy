@@ -156,120 +156,98 @@ def plot_field(
     contours: Optional[Sequence[float]] = None,
     **mpl_kw,
 ):
-    """Auto-shape plotter for :class:`Field`.
-
-    The shape is determined by what's in :attr:`Field.coords` after the
-    user's :meth:`Field.at` / :meth:`Field.isel` calls:
-
-    * 1 surviving axis → line plot.
-    * 2 surviving axes → heatmap (the default), or a stacked-traces view
-      when ``stacked=True`` and one axis is ``'time'``.
-
-    Slice ``field`` before calling to control what gets plotted.
-
-    The field's model, and the data sources of a fetched ``env``, are
-    credited in the footnote of the figure it is drawn in: a new one, or the
-    one ``ax`` belongs to (see ``docs/guide/plotting.md`` §5).
+    """Plot a Field by its shape: one axis of several values a line, two a heatmap.
 
     Parameters
     ----------
     field : Field
+        One or two axes of several values; slice first (``.at``, ``.isel``).
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     env : Environment, optional
-        Overlays the seafloor on a 2-D ``(depth, range)`` heatmap.
-    source, receiver : Source / Receiver, optional
-        Draw the run geometry over a 2-D ``(depth, range)`` heatmap — same
-        markers ``Environment.plot`` and the ray plotter use.
-
-        Any of these three keeps the ``(depth, range)`` plane a heatmap even
-        where one axis holds a single sample (a single-receiver-depth run),
-        rather than reducing it to the line cut it would otherwise become;
-        that row is drawn as a band at its own coordinate.
-    receiver_depth_decimation, receiver_range_decimation : int, optional
-        A marker on every n-th receiver depth / range from the first
-        (``1``: every one), the rule the vector plotters'
-        ``arrow_depth_decimation`` / ``arrow_range_decimation`` take.
-        ``None`` (default) thins that axis to what the panel holds, first
-        and last receiver included. Refused without ``receiver``.
+        Draws the seafloor over the map. Default is None.
+    source : Source, optional
+        Sources to mark. Default is None.
+    receiver : Receiver, optional
+        Receivers to mark. Default is None.
+    receiver_depth_decimation : int, optional
+        Mark every n-th receiver depth. Default is None: thinned to fit.
+    receiver_range_decimation : int, optional
+        Mark every n-th receiver range. Default is None: thinned to fit.
     seabed : {'fill', 'line'}, optional
-        How the ``env`` seafloor is drawn. ``None`` (default) is ``'fill'``:
-        the sediment is filled over every value below the seafloor, as the
-        Acoustics Toolbox ``plotbty.m`` fills it. ``'line'`` draws the
-        seafloor as a line over those values, so a field computed into the
-        sediment (the field the bottom transmits) stays visible. Given
-        without ``env``, it is refused.
-    value : str
-        ``'dB'``, ``'level'`` (the dB view counted up, so that more is
-        louder: ``20·log10|H|`` of a pressure, whose dB view is its loss,
-        and the dB view itself of a kind whose dB is a level, a velocity or
-        an intensity), ``'magnitude'``, ``'phase'``,
-        ``'real'``, ``'imag'``; on one time trace (a Field over ``'time'``
-        alone) also ``'envelope'`` (``|analytic signal|``,
-        :func:`uacpy.acoustic_signal.envelope`) and ``'envelope_dB'`` (the
-        same in dB re its peak, floored 60 dB below it), the views
-        :func:`plot_waveform` draws of the samples. Defaults to ``'real'``
-        for a time-series field and for every real field whose unit is not
-        dB (a pressure snapshot in Pa, a detection probability in ``'1'``),
-        ``'dB'`` otherwise.
-    vmin, vmax : float, optional
-        Colour limits (2-D heatmap only); matplotlib's ``clim=(lo, hi)``
-        sets the pair, and is refused beside either. What an unset limit
-        falls back to depends on the quantity: a **pressure** field's
-        ``value='dB'`` view, a transmission-loss map, is fitted to the
-        levels it shows — their 1st and 99th percentiles, rounded outward to
-        a multiple of 10 dB, so a few deep nulls or the cells beside the
-        source do not set the scale, and the cells a seabed fill covers
-        take no part; **signal excess** (and a ``kind='difference'``
-        residual) takes a window symmetric about its 0 dB boundary; a
-        **probability** takes a fixed [0, 1]; and everything else,
-        including reverberation and a pressure's ``value='level'``, spans
-        its levels. The ``'level'`` view of a kind whose dB view is a level
-        is that dB view, and takes its window.
-        Maps drawn to be compared need one scale: :func:`compare_models`
-        and :func:`shared_colorbar` give loss maps the window that holds
-        each one's own, or pass the same limits to each. A level past the
-        window takes the window's end colour
-        and the colorbar ends in an arrow on that side. On a dB view a cell
-        the model reported no energy for (a loss of ``+inf``, a level of
-        ``-inf``) is no level: it is drawn in ``style.NO_ENERGY_COLOR``
-        (grey) and takes no part in the limits or the contours; a NaN cell
-        is left blank.
+        How the ``env`` seafloor is drawn. Default is None: ``'fill'``.
+    value : str, optional
+        ``'dB'``, ``'level'``, ``'magnitude'``, ``'phase'``, ``'real'``,
+        ``'imag'``, ``'envelope'``, ``'envelope_dB'``. Default is None:
+        ``'real'`` for a time series or real non-dB field, else ``'dB'``.
+    vmin : float, optional
+        Lower colour limit; ``clim=(lo, hi)`` sets both. Default is None: fitted.
+    vmax : float, optional
+        Upper colour limit. Default is None: fitted.
     cmap : str, optional
-        Override the default colormap (2-D heatmap only).
+        Colormap. Default is None: the quantity's.
     title : str, optional
-        Axes title. ``None`` draws the default caption — a loss map's
-        frequency and source depth as the field carries them
-        (``'200 Hz · source 25 m'``), the pinned axes of any other view
-        (``'Depth = 50 m'``), or a signal-excess map's own caption — and
-        ``''`` draws none.
+        Axes title, ``''`` for none. Default is None: automatic.
     label : str, optional
-        Legend label for the 1-D line cut.
-    figsize : tuple
-    stacked : bool
-        Only valid on a 2-D field that carries a ``'time'`` axis. Plots
-        each row of ``data`` as an offset trace stacked vertically, every
-        trace in one colour — the classic seismic-record waterfall. A depth
-        stack runs downward (the shallowest trace on top), a range stack
-        upward; in both a positive value points up.
+        Legend label, adding a legend. Default is None.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (10, 5).
+    stacked : bool, optional
+        A 2-D field with a ``'time'`` axis as offset traces. Default is False.
     stack_offset : float, optional
-        Vertical offset between stacked traces. ``None`` picks twice the
-        largest drawn amplitude (2 with ``normalize='trace'``).
+        Offset between stacked traces. Default is None: twice the largest amplitude.
     normalize : {'trace', 'global'}, optional
-        How the stacked traces are scaled: ``'trace'`` (what ``None``
-        draws) scales each to its own peak, so a far trace of a spreading
-        field shows its arrivals and the moveout reads across the stack;
-        ``'global'`` keeps the true relative amplitudes, one factor for all.
+        Stacked traces scaled each to its peak, or all alike. Default is None:
+        ``'trace'``.
     show_colorbar : bool, optional
-        Draw the value colorbar (2-D heatmap only). Default ``True``.
-    contours : sequence or array of float, optional
-        Contour levels drawn over the 2-D heatmap, by the rule of every map
-        plotter: a level outside the map's range is reported and not drawn,
-        and an axis held at one sample draws none, with a warning.
+        Draw the colorbar. Default is None: drawn.
+    contours : sequence of float, optional
+        Levels contoured over a heatmap, in the view's unit. Default is None.
+    **mpl_kw
+        Matplotlib keywords for the line or ``pcolormesh``.
 
-    Knobs that the selected branch cannot use are rejected with a
-    :class:`~uacpy.core.exceptions.ConfigurationError` rather than silently
-    dropped — e.g. ``vmin=`` on a field that reduced to one axis.
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        ``plot.keyword_unused`` (a keyword the view cannot use),
+        ``plot.too_many_axes`` (over two axes), ``count.not_whole`` (a
+        decimation below 1 or not whole); without a code: ``seabed`` without
+        ``env``, ``clim`` beside ``vmin`` or ``vmax``, a bool or non-finite
+        ``contours``, an envelope of anything but one real trace, and input
+        or a keyword matplotlib cannot take, leaving no figure.
+
+    Warns
+    -----
+    NumericsWarning
+        A contour level outside the map's range, or a one-sample axis: not drawn.
+
+    See Also
+    --------
+    uacpy.plot.compare : 1-D cuts overlaid.
+    uacpy.plot.compare_models : Heatmaps on one colour scale.
+    uacpy.plot.draw_contours : Another Field's contours over the map.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> grid = {'depth': [10.0, 50.0], 'range': [100.0, 200.0, 300.0]}
+    >>> tl = uacpy.Field(data=np.array([[60.0, 70.0, 80.0], [62.0, 72.0, 85.0]]),
+    ...                  coords=grid)
+    >>> fig, ax = uacpy.plot.plot_field(tl)
+    >>> ax.get_xlabel(), ax.get_ylabel()
+    ('Range (km)', 'Depth (m)')
+    >>> plt.close(fig)
     """
     return _draw_field(
         field, ax, who='plot_field', env=env, source=source,
@@ -1352,37 +1330,65 @@ def _draw_contours(ax, x, y, Z, contours, *, who, fmt, linewidth,
 @typed_plot_error
 def draw_contours(ax, field, levels, *, value=None, label=None,
                   color='black', ls='solid', lw=1.3):
-    """Overlay the contour lines of a second :class:`Field` on a map.
+    """Draw the contour lines of a second Field over a map already drawn.
 
-    The overlay form of ``contours=``: ``plot_field(f, contours=…)`` contours
-    the field it draws, ``draw_contours`` contours another Field on the same
-    grid over a map already drawn — the ``P_D = 0.5`` line of one budget over
-    the signal-excess map of another, or one model's SE = 0 boundary over a
-    second model's map. The field is read as :func:`plot_field` reads it: its
-    length-1 axes dropped, ``value`` its default view (the dB view of a
-    pressure or signal-excess field, the values of a detection probability),
-    a no-energy cell no part of a line, the first axis on y and the
-    second on x, a range axis in km. A level outside the field's range has no
-    line and is reported in one warning. The field's model joins the
-    figure's credit footnote.
+    The overlay form of ``contours=``: the field is read as
+    :func:`~uacpy.plot.plot_field` reads it (length-1 axes dropped, range in
+    km, no-energy cells left out); its model joins the credit footnote.
 
     Parameters
     ----------
     ax : matplotlib.axes.Axes
-        The map to draw on (``plot_field``, ``plot_signal_excess``,
-        ``plot_detection_probability`` …).
+        The map drawn on.
     field : Field
-        The field contoured: two axes once its length-1 axes drop.
+        The field contoured, two axes once its length-1 axes drop.
     levels : sequence of float
         The levels, in the unit of the ``value`` view.
     value : str, optional
-        The view contoured, as :func:`plot_field`'s ``value=``; ``None``
-        takes the view ``plot_field`` draws by default.
+        The view contoured, as ``value`` of :func:`~uacpy.plot.plot_field`.
+        Default is None: that plotter's default view.
     label : str, optional
-        One legend entry for these lines, and the axes legend drawn with it;
-        ``None`` labels each line with its level in place instead.
-    color, ls, lw : optional
-        Line colour, style and width. Default solid black, 1.3.
+        One legend entry for these lines, the legend drawn with it. Default is
+        None: each line labelled in place with its level.
+    color : color, optional
+        Line colour. Default is ``'black'``.
+    ls : str, optional
+        Line style. Default is ``'solid'``.
+    lw : float, optional
+        Line width (points). Default is 1.3.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not a Field, a field not on two axes, a bool or
+        non-finite ``contours``, and input or a keyword matplotlib cannot
+        take, leaving no figure.
+
+    Warns
+    -----
+    NumericsWarning
+        A contour level outside the map's range, or a one-sample axis: not drawn.
+
+    See Also
+    --------
+    uacpy.plot.plot_field : ``contours=`` on the field drawn.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> grid = {'depth': [10.0, 50.0], 'range': [100.0, 200.0, 300.0]}
+    >>> tl = uacpy.Field(data=np.array([[60.0, 70.0, 80.0], [62.0, 72.0, 85.0]]),
+    ...                  coords=grid)
+    >>> fig, ax = uacpy.plot.plot_field(tl)
+    >>> before = len(ax.collections)
+    >>> uacpy.plot.draw_contours(ax, tl, [70.0])
+    >>> len(ax.collections) - before
+    1
+    >>> plt.close(fig)
     """
     if not isinstance(field, Field):
         raise ConfigurationError(
@@ -1432,54 +1438,83 @@ def plot_signal_excess(
     figsize: Tuple[float, float] = (10, 5),
     **mpl_kw,
 ):
-    """Heatmap of a signal-excess :class:`Field` over ``(depth, range)``.
+    """Draw a signal-excess map over ``(depth, range)``, centred on SE = 0 dB.
 
-    Renders the output of
-    :func:`uacpy.sonar.passive_signal_excess_field` /
-    :func:`uacpy.sonar.active_signal_excess_field` with a diverging
-    colormap centred at SE = 0 dB (warm = detectable, cool = not) and
-    draws labelled SE contours, by default the SE = 0 dB one — the
-    detection boundary.
+    From :func:`uacpy.sonar.passive_signal_excess_field` or
+    :func:`uacpy.sonar.active_signal_excess_field`.
 
     Parameters
     ----------
     field : Field
-        Real-valued signal excess in dB with canonical
-        ``coords == {'depth', 'range'}`` (slice broadband fields first).
+        Real signal excess (dB) on ``('depth', 'range')``.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     env : Environment, optional
-        Overlays the seafloor, as in :func:`plot_field`.
+        Draws the seafloor over the map. Default is None.
+    source : Source, optional
+        Sources to mark. Default is None.
+    receiver : Receiver, optional
+        Receivers to mark. Default is None.
+    receiver_depth_decimation : int, optional
+        Mark every n-th receiver depth. Default is None: thinned to fit.
+    receiver_range_decimation : int, optional
+        Mark every n-th receiver range. Default is None: thinned to fit.
     vmax : float, optional
-        Symmetric colour limit ``[-vmax, +vmax]``. ``None`` uses
-        ``max|SE|``, the same symmetric window ``field.plot()`` picks for this
-        kind, so the two doors paint one field alike and SE = 0 dB lands on
-        the diverging map's neutral colour.
+        Half-width (dB) of the window ``[-vmax, +vmax]``. Default is None:
+        ``max|SE|``.
     cmap : str, optional
-        Diverging colormap. ``None`` (default) is the signal-excess map of
-        the house style, ``'RdBu_r'``.
+        Colormap. Default is None: ``'RdBu_r'``.
     contours : sequence of float, optional
-        Signal-excess levels (dB) drawn as labelled contour lines,
-        ``(0.0,)`` — the detection boundary — by default; e.g.
-        ``(0.0, 10.0)`` adds the SE = +10 dB line; any sequence or array.
-        ``()`` or ``None`` draws none. A level outside the field's range
-        has no line and is reported in one warning.
-    source, receiver : Source / Receiver, optional
-        Draw the run geometry over the heatmap, with the markers
-        :func:`plot_field` uses.
-    receiver_depth_decimation, receiver_range_decimation : int, optional
-        A marker on every n-th receiver depth / range from the first
-        (``1``: every one), the rule the vector plotters'
-        ``arrow_depth_decimation`` / ``arrow_range_decimation`` take.
-        ``None`` (default) thins that axis to what the panel holds, first
-        and last receiver included. Refused without ``receiver``.
+        SE levels (dB) contoured; ``()`` or None for none. Default is (0.0,).
     show_colorbar : bool, optional
-        Draw the colorbar. Default True.
+        Draw the colorbar. Default is True.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(10, 5)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (10, 5).
+    **mpl_kw
+        Matplotlib keywords for ``pcolormesh``.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        ``plot.keyword_unused`` (a decimation without ``receiver``),
+        ``count.not_whole`` (a decimation below 1 or not whole); without a
+        code: not a real dB signal-excess Field on ``('depth', 'range')``, a
+        bool or non-finite ``contours``, and input or a keyword matplotlib
+        cannot take, leaving no figure.
+
+    Warns
+    -----
+    NumericsWarning
+        A contour level outside the map's range, or a one-sample axis: not drawn.
+
+    See Also
+    --------
+    uacpy.plot.plot_detection_probability : The budget as a probability.
+    uacpy.plot.draw_contours : Another field's contours over the map.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> se = uacpy.Field(data=np.array([[-5.0, 3.0], [-2.0, 1.0]]),
+    ...                  coords={'depth': [10.0, 50.0], 'range': [100.0, 200.0]},
+    ...                  kind='signal_excess', unit='dB')
+    >>> fig, ax = uacpy.plot.plot_signal_excess(se)
+    >>> ax.get_title()
+    'Signal excess'
+    >>> plt.close(fig)
     """
     if not isinstance(field, Field):
         raise ConfigurationError(
@@ -1565,46 +1600,80 @@ def plot_detection_probability(
     figsize: Tuple[float, float] = (10, 5),
     **mpl_kw,
 ):
-    """Heatmap of a detection-probability :class:`Field` over ``(depth, range)``.
+    """Draw a detection-probability map over ``(depth, range)`` on a fixed ``[0, 1]`` scale.
 
-    Renders the output of
-    :func:`uacpy.sonar.transition_probability_field` on a fixed
-    ``[0, 1]`` colour scale (green = detectable) with labelled ``P_D``
-    contours.
+    The field of :func:`uacpy.sonar.transition_probability_field`.
 
     Parameters
     ----------
     field : Field
-        ``P_D`` values in [0, 1] with canonical
-        ``coords == {'depth', 'range'}``.
+        ``P_D`` in ``[0, 1]`` on ``('depth', 'range')``.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     env : Environment, optional
-        Overlays the seafloor, as in :func:`plot_field`.
+        Draws the seafloor over the map. Default is None.
+    source : Source, optional
+        Sources to mark. Default is None.
+    receiver : Receiver, optional
+        Receivers to mark. Default is None.
+    receiver_depth_decimation : int, optional
+        Mark every n-th receiver depth. Default is None: thinned to fit.
+    receiver_range_decimation : int, optional
+        Mark every n-th receiver range. Default is None: thinned to fit.
     cmap : str, optional
-        Colormap. ``None`` (default) is the house style's probability map,
-        ``'RdYlGn'`` (red = lost, green = detected).
+        Colormap. Default is None: ``'RdYlGn'``.
     contours : sequence of float, optional
-        ``P_D`` levels drawn as labelled contour lines. Default
-        ``(0.1, 0.5, 0.9)``; any sequence or array; ``()`` or ``None`` draws
-        none. A level outside the field's range has no line and is reported
-        in one warning.
-    source, receiver : Source / Receiver, optional
-        Draw the run geometry over the heatmap, with the markers
-        :func:`plot_field` uses.
-    receiver_depth_decimation, receiver_range_decimation : int, optional
-        A marker on every n-th receiver depth / range from the first
-        (``1``: every one), the rule the vector plotters'
-        ``arrow_depth_decimation`` / ``arrow_range_decimation`` take.
-        ``None`` (default) thins that axis to what the panel holds, first
-        and last receiver included. Refused without ``receiver``.
+        ``P_D`` levels drawn labelled; ``()`` or None draws none. Default is
+        (0.1, 0.5, 0.9).
     show_colorbar : bool, optional
-        Draw the colorbar. Default True.
+        Draw the colorbar. Default is True.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(10, 5)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (10, 5).
+    **mpl_kw
+        Matplotlib keywords for ``pcolormesh``.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        ``plot.keyword_unused`` (a decimation without ``receiver``),
+        ``count.not_whole`` (a decimation below 1 or not whole); without a
+        code: not a Field, not real values in [0, 1], another ``kind``, axes
+        other than ``('depth', 'range')``, a bool or non-finite
+        ``contours``, and input or a keyword matplotlib cannot take, leaving
+        no figure.
+
+    Warns
+    -----
+    NumericsWarning
+        A contour level outside the map's range, or a one-sample axis: not drawn.
+
+    See Also
+    --------
+    uacpy.plot.plot_signal_excess : The same budget in dB.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> pd = uacpy.Field(data=np.array([[0.1, 0.6, 0.95], [0.2, 0.5, 0.9]]),
+    ...                  coords={'depth': [10.0, 50.0], 'range': [100.0, 200.0, 300.0]},
+    ...                  kind='probability_of_detection', unit='1')
+    >>> fig, ax = uacpy.plot.plot_detection_probability(pd)
+    >>> ax.get_title()
+    'Detection probability'
+    >>> plt.close(fig)
     """
     if not isinstance(field, Field):
         raise ConfigurationError(
@@ -1723,57 +1792,79 @@ def plot_track_exposure(
     figsize: Tuple[float, float] = (10, 5),
     **mpl_kw,
 ):
-    """Plan view of a moving source's cumulative exposure around its track.
+    """Draw the plan view of a moving source's cumulative exposure around its track.
 
-    Draws the map :meth:`Field.track_exposure` returns with ``along=``,
-    seen from above. The x axis is along the track and the y axis is the
-    distance from it, mirrored to both sides (the sum is the same either
-    side of a straight track). The track is the line ``y = 0``, and its
-    events are ticks on it. Each cell spans half a spacing either side of
-    its own distance, so when the closest approach lies further from the
-    track the strip around the line is blank: nothing was computed there. A
-    cell no event reached (no energy, ``-inf``) is grey and takes no part
-    in the colour limits or the contours; a level past ``vmin`` / ``vmax``
-    takes the window's end colour and the colorbar ends in an arrow on that
-    side.
+    The map :meth:`~uacpy.Field.track_exposure` returns with ``along=``.
 
     Parameters
     ----------
     field : Field
-        A plan-view track map: ``kind='sound_exposure'`` on ``('along',
-        'range')``, optionally with a ``'depth'`` axis first.
+        ``kind='sound_exposure'`` on ``('along', 'range')``, a ``'depth'``
+        axis first or not.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     positions : array_like, optional
-        The events' along-track positions (m). The track is drawn from the
-        first to the last, with a tick per event when there are at most
-        200 (more would merge into a bar). Unset, the track is drawn across
-        the whole map.
+        The events' along-track positions (m), a tick each up to 200. Default
+        is None: the track across the whole map.
     depth : float, optional
-        Receiver depth (m) to draw, nearest on the map's depth axis.
-        Required when the map holds more than one depth.
+        Receiver depth (m) drawn, the nearest; required when the map holds
+        several. Default is None.
     contours : sequence of float, optional
-        Levels (dB re the map's reference) drawn as labelled contours, the
-        same keyword as on the other field maps; an exposure criterion
-        (e.g. ``uacpy.noise.EXPOSURE_THRESHOLDS``) contoured is the area
-        inside which it is reached. A level outside the map's range is
-        reported and not drawn.
-    cmap, vmin, vmax : optional
-        Colour map and limits; the colour limits default to the computed
-        levels' (the no-energy cells excluded).
+        Levels (dB re the map's reference) contoured, an exposure criterion's
+        area. Default is None.
+    cmap : str, optional
+        Colormap. Default is None: the quantity's.
+    vmin : float, optional
+        Lower colour limit. Default is None: fitted.
+    vmax : float, optional
+        Upper colour limit. Default is None: fitted.
     show_colorbar : bool, optional
-        Draw the colorbar. Default True.
+        Draw the colorbar. Default is True.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(10, 5)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (10, 5).
     **mpl_kw
-        Passed to ``pcolormesh``.
+        Matplotlib keywords for ``pcolormesh``.
 
     Returns
     -------
-    fig, ax
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not a Field, not a plan-view sound exposure, several
+        depths without ``depth``, a bool or non-finite ``contours``, and
+        input or a keyword matplotlib cannot take, leaving no figure.
+
+    Warns
+    -----
+    NumericsWarning
+        A contour level outside the map's range, or a one-sample axis: not drawn.
+
+    See Also
+    --------
+    uacpy.plot.plot_cumulative_exposure : The exposure of one receiver in time.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> exposure = uacpy.Field(
+    ...     data=np.array([[150.0, 160.0], [140.0, 150.0], [135.0, 140.0]]),
+    ...     coords={'along': [-100.0, 0.0, 100.0], 'range': [50.0, 100.0]},
+    ...     kind='sound_exposure', unit='dB')
+    >>> fig, ax = uacpy.plot.plot_track_exposure(exposure)
+    >>> ax.get_xlabel(), ax.get_ylabel()
+    ('Along track (km)', 'Distance from track (km)')
+    >>> plt.close(fig)
     """
     who = 'plot_track_exposure'
     if not isinstance(field, Field):
@@ -1926,55 +2017,70 @@ def compare(
     title: Optional[str] = None,
     **mpl_kw,
 ):
-    """Overlay multiple 1-D sliced :class:`Field` instances on one axes.
+    """Overlay 1-D Field cuts on one axes.
 
-    Every field must reduce to a single surviving coord axis (the same
-    axis across all). Caller slices them first::
-
-        compare([f1.at(depth=20), f2.at(depth=20)], labels=['Bellhop', 'RAM'])
-        compare({'Bellhop': f1.at(depth=20), 'RAM': f2.at(depth=20)})
-
-    ``fields`` is a list, or a ``{label: Field}`` dict as
-    :func:`compare_models` takes; ``None`` entries are dropped as models that
-    did not run.
-
-    Each cut is drawn by :func:`plot_field`'s line view, so one field cuts
-    the same way through either: depth increases downward, and so does the
-    value axis of a loss cut — transmission loss or OASS reverberation in
-    dB, the two dB quantities that are losses — but not that of any other dB
-    quantity, which is a level and reads upward; a one-sample cut gets a marker; a time trace
-    takes the envelope views; a signal-excess range cut gets the SE = 0 dB
-    line (once), and its detected ranges shaded when it is the only curve.
-    ``value=None`` picks the view :func:`plot_field` would pick for the
-    first field on its own: the dB view wherever one exists, the raw
-    samples of a time trace. A range axis is drawn in km, as in every view:
-    overlay a curve of your own on the returned axes with ``ranges / 1e3``.
+    Each field must reduce to one axis, the same for all, drawn by the line
+    view of :func:`~uacpy.plot.plot_field`: a loss axis increasing downward, a
+    level upward, a signal-excess cut with its 0 dB line.
 
     Parameters
     ----------
     fields : list of Field or dict
-        1-D cuts, or ``{label: Field}``; ``None`` entries are dropped.
+        1-D cuts, or ``{label: Field}``; None entries (models that did not
+        run) are dropped.
     labels : sequence of str, optional
-        Legend label of each field in a list; ``None`` labels each by its
-        ``model``, told apart where two share one (backend, run mode, pinned
-        coordinates, else order).
+        Legend label of each field of a list. Default is None: each field's
+        ``model``, told apart where two share one.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     value : str, optional
-        The view (see above); ``None`` is :func:`plot_field`'s choice.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(10, 5)`` by default; unused when
-        ``ax`` is given.
+        The view, as on :func:`~uacpy.plot.plot_field`. Default is None: its
+        choice for the first field.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (10, 5).
     title : str, optional
-        Axes title. Unset, the coordinates every field is pinned at caption
-        the axes as :func:`plot_field` captions one cut (``'Depth = 49 m'``
-        for ``f.at(depth=50.0)`` on a 49 m grid row), nothing of them when
-        the fields are pinned differently, then the one frequency and the
-        one source depth every field holds, when no pin names them
-        (``'Depth = 49 m, Frequency = 200 Hz, Source depth = 10 m'``);
-        ``''`` draws none.
+        Axes title, ``''`` for none. Default is None: the coordinates every
+        field is pinned at, then the frequency and source depth all hold.
     **mpl_kw
         Matplotlib keywords for every line.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not a Field, fields of two ``kind``, a field of more
+        than one axis, fields on different axes, as many labels as fields
+        not given, no field, and input or a keyword matplotlib cannot take,
+        leaving no figure.
+
+    See Also
+    --------
+    uacpy.plot.compare_models : 2-D fields side by side.
+    uacpy.plot.plot_field_difference : Two fields as one difference map.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> grid = {'depth': [10.0, 50.0], 'range': [100.0, 200.0, 300.0]}
+    >>> tl = uacpy.Field(data=np.array([[60.0, 70.0, 80.0], [62.0, 72.0, 85.0]]),
+    ...                  coords=grid)
+    >>> other = uacpy.Field(data=np.array([[61.0, 69.0, 82.0], [63.0, 70.0, 84.0]]),
+    ...                     coords=grid)
+    >>> fig, ax = uacpy.plot.compare([tl.at(depth=50.0), other.at(depth=50.0)],
+    ...                              labels=['A', 'B'])
+    >>> len(ax.lines), ax.get_title()
+    (2, 'Depth = 50 m')
+    >>> plt.close(fig)
     """
     fields, labels = _labelled_fields(
         fields, labels, 'compare',
@@ -2106,89 +2212,93 @@ def compare_models(
     fig=None,
     **mpl_kw,
 ):
-    """Side-by-side heatmaps of several 2-D :class:`Field` instances.
-
-    ``fields`` is either a list of :class:`Field` (then ``labels`` is
-    used as the per-axes title), or a ``{label: Field}`` dict; ``None``
-    entries are dropped as models that did not run. Shared
-    colour scale, with one colorbar beside the whole grid — no panel draws
-    its own, so calling :func:`shared_colorbar` on the result would add a
-    second. A new figure is laid out by matplotlib's constrained layout
-    (the bar, the figure title and the model credit take their room from
-    the panels).
-
-    ``title`` titles the whole figure; the per-panel titles come from
-    ``labels``. ``ncols`` controls the grid width — defaults to ``n`` (single
-    row). ``contours`` adds dB-level contour lines to every panel.
-    ``value=None`` picks the view :func:`plot_field` would pick for the first
-    panel on its own: the dB view wherever one exists, the raw samples of a
-    time-domain wavefield. ``source`` and
-    ``receiver`` draw the run geometry on **every** panel, exactly as
-    :func:`plot_field` draws it — two models of the same scene should carry
-    the same markers, and a comparison that hides what is listening to what
-    cannot be read as a coverage map.
-
-    Every field must be a 2-D heatmap once its length-1 axes are dropped, as
-    :func:`plot_field` drops them; fields that reduce to one axis (a cut, a
-    single-receiver-depth run) are refused with a pointer to :func:`compare`,
-    which overlays 1-D cuts.
-
-    ``fig`` draws the grid into an existing ``Figure`` or ``SubFigure``
-    (a panel of a larger publication figure) instead of a new one. The
-    caller then owns its layout — give the parent ``layout='constrained'`` —
-    and the models join that figure's credit footnote, as a single-panel
-    plotter handed ``ax=`` adds its own.
-    ``**mpl_kw`` is forwarded to every panel's ``pcolormesh`` (e.g.
-    ``rasterized=True`` for a PDF, ``edgecolors=``).
+    """Draw several 2-D Fields side by side on one colour scale, one colorbar for all.
 
     Parameters
     ----------
     fields : list of Field or dict
-        2-D fields, or ``{label: Field}``; ``None`` entries are dropped.
+        2-D fields, or ``{label: Field}``; None entries are dropped.
     labels : sequence of str, optional
-        Panel title of each field in a list; ``None`` titles each by its
-        ``model``, told apart where two share one, as :func:`compare` does.
+        Panel title of each field of a list. Default is None: each field's
+        ``model``, told apart where two share one.
     env : Environment, optional
-        Overlays the seafloor on every panel.
-    source, receiver : Source / Receiver, optional
-        Draw the run geometry on every panel.
-    receiver_depth_decimation, receiver_range_decimation : int, optional
-        A marker on every n-th receiver depth / range from the first
-        (``1``: every one), the rule the vector plotters'
-        ``arrow_depth_decimation`` / ``arrow_range_decimation`` take.
-        ``None`` (default) thins that axis to what the panel holds, first
-        and last receiver included. Refused without ``receiver``.
+        Draws the seafloor over the map. Default is None.
+    source : Source, optional
+        Sources to mark. Default is None.
+    receiver : Receiver, optional
+        Receivers to mark. Default is None.
+    receiver_depth_decimation : int, optional
+        Mark every n-th receiver depth. Default is None: thinned to fit.
+    receiver_range_decimation : int, optional
+        Mark every n-th receiver range. Default is None: thinned to fit.
     seabed : {'fill', 'line'}, optional
-        How the ``env`` seafloor is drawn on every panel, as
-        :func:`plot_field`'s ``seabed=``; ``None`` is ``'fill'``.
+        How the ``env`` seafloor is drawn. Default is None: ``'fill'``.
     value : str, optional
-        The view (see above); ``None`` is :func:`plot_field`'s choice.
-    vmin, vmax : float, optional
-        The shared colour limits (``clim=(lo, hi)`` sets the pair);
-        ``None`` takes the view's own, else the fields': loss maps share the
-        window that holds each panel's own fitted one (:func:`plot_field`).
+        The view, as on :func:`~uacpy.plot.plot_field`. Default is None: its
+        choice for the first panel.
+    vmin : float, optional
+        Shared lower colour limit; ``clim=(lo, hi)`` sets both. Default is
+        None: fitted to all.
+    vmax : float, optional
+        Shared upper colour limit. Default is None: fitted to all.
     cmap : str, optional
-        Colormap; ``None`` is the view's.
-    figsize : tuple, optional
-        Size (inches) of the new figure; ``None`` sizes it from the grid.
+        Colormap. Default is None: the view's.
+    figsize : (float, float), optional
+        Size (inches) of a new figure. Default is None: from the grid.
     title : str, optional
-        Figure title; none is drawn when unset.
+        Figure title. Default is None: none.
     ncols : int, optional
-        Panels per row; ``None`` is one row.
-    contours : sequence or array of float, optional
-        dB levels contoured on every panel, by :func:`plot_field`'s rule (a
-        level outside a panel's range is reported for that panel).
-    fig : Figure or SubFigure, optional
-        Draw the grid into this (see above).
+        Panels per row. Default is None: one row.
+    contours : sequence of float, optional
+        Levels (dB) contoured on every panel. Default is None.
+    fig : matplotlib.figure.Figure or SubFigure, optional
+        Figure the panels are drawn into. Default is None: a new figure.
     **mpl_kw
-        Matplotlib keywords for every panel's ``pcolormesh``.
+        Matplotlib keywords for every ``pcolormesh`` (``rasterized=True``).
 
     Returns
     -------
-    fig, axes : Figure, ndarray of Axes
-        ``axes`` is the 2-D ``(nrows, ncols)`` array ``plt.subplots``
-        produced (unused cells are turned off) — the same shape every
-        grid-of-panels helper on this surface returns.
+    fig : matplotlib.figure.Figure
+        The figure drawn in.
+    axes : numpy.ndarray of matplotlib.axes.Axes
+        The panels, 2-D ``(nrows, ncols)``, unused cells turned off.
+
+    Raises
+    ------
+    ConfigurationError
+        ``plot.keyword_unused`` (a decimation without ``receiver``),
+        ``count.not_whole`` (a decimation below 1 or not whole); without a
+        code: not a Field, a field that reduces to one axis, fields of two
+        ``kind``, as many labels as fields not given, no field, ``figsize``
+        beside ``fig``, a ``fig`` that is not a Figure or SubFigure, and
+        input or a keyword matplotlib cannot take, leaving no figure.
+
+    Warns
+    -----
+    NumericsWarning
+        A field not on the first one's grid (the bar mixes grids), and a
+        contour level outside a panel's range.
+
+    See Also
+    --------
+    uacpy.plot.compare : 1-D cuts overlaid.
+    uacpy.plot.shared_colorbar : One bar over panels drawn by hand.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> grid = {'depth': [10.0, 50.0], 'range': [100.0, 200.0, 300.0]}
+    >>> tl = uacpy.Field(data=np.array([[60.0, 70.0, 80.0], [62.0, 72.0, 85.0]]),
+    ...                  coords=grid)
+    >>> other = uacpy.Field(data=tl.data + 1.0, coords=grid)
+    >>> fig, axes = uacpy.plot.compare_models({'A': tl, 'B': other})
+    >>> axes.shape
+    (1, 2)
+    >>> plt.close(fig)
     """
     fields, labels = _labelled_fields(fields, labels, 'compare_models')
     keep_cross_section = (env is not None or source is not None
@@ -2375,57 +2485,56 @@ def compare_models(
 
 @typed_plot_error
 def shared_colorbar(fig, axes, *, label=None, **colorbar_kw):
-    """One colorbar for a row or grid of panels, from the panels' own mappable.
+    """Draw one colorbar for a row or grid of panels, from the panels' own mappable.
 
-    Every plotter returns ``(fig, ax)``, so composing several into one figure
-    under a single colorbar takes the panels' mappable out of
-    ``ax.collections``, past the contour overlays that live there too. This
-    does that, and
-    checks the thing a hand-rolled version cannot: **every panel must be on one
-    colour scale**, because a single bar drawn over panels with different
-    limits or colormaps describes one of them and mislabels the rest.
-
-    Loss maps drawn with no limits are each fitted to their own levels
-    (:func:`plot_field`); this puts them on the window that holds every one
-    of them — the lowest lower limit and the highest upper limit — and ends
-    the bar in an arrow where a level runs past it. Limits a caller gave
-    are never moved.
-
-    Draw the panels with ``show_colorbar=False`` and call this once.
+    Every panel must be on one colour scale. Loss maps each fitted to its own
+    levels are put on the window holding all; limits a caller set are never
+    moved. Draw the panels with ``show_colorbar=False``, then call this once.
 
     Parameters
     ----------
-    fig : Figure
-    axes : Axes, or a sequence / ndarray of Axes
-        The panels the bar describes. Space is taken from all of them, so the
-        bar lines up with the group rather than needing a hand-placed cax.
+    fig : matplotlib.figure.Figure
+        The figure holding the panels.
+    axes : matplotlib.axes.Axes or sequence of Axes
+        The panels the bar describes; its room is taken from all of them.
     label : str, optional
-        Colorbar label. The panels were drawn without their own bars, so there
-        is no label to recover from them — pass the quantity's name.
+        Colorbar label, the quantity's name. Default is None.
     **colorbar_kw
-        Forwarded to ``Figure.colorbar`` (``fraction``, ``pad``, ``shrink``,
-        ``location``, …). ``fraction`` and ``pad`` default to a **thin** bar
-        (0.02 / 0.02) rather than matplotlib's 0.15, which is sized for a
-        single axes and eats a sixth of a multi-panel sheet.
+        Keywords of ``Figure.colorbar``; ``fraction`` and ``pad`` default to
+        0.02, a thin bar.
 
     Returns
     -------
-    Colorbar
+    matplotlib.colorbar.Colorbar
+        The bar.
 
     Raises
     ------
     ConfigurationError
-        No panel drew a heatmap, or the panels disagree on colormap or on
-        colour limits a caller set.
+        Without a code: no axes, no panel with a heatmap, panels on two
+        colormaps or on two windows a caller set.
 
-    Notes
-    -----
-    Call this **after** any ``subplots_adjust``, and after the last uacpy
-    plotter drawn into a figure with no layout engine: a plotter adding to
-    the credit footnote there raises the subplot bottom with
-    ``subplots_adjust`` to keep the labels clear of it. The bar takes its
-    space from the panels as they stand, and a later ``subplots_adjust``
-    moves the panels back over it.
+    See Also
+    --------
+    uacpy.plot.compare_models : Panels and their one bar in one call.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> grid = {'depth': [10.0, 50.0], 'range': [100.0, 200.0, 300.0]}
+    >>> tl = uacpy.Field(data=np.array([[60.0, 70.0, 80.0], [62.0, 72.0, 85.0]]),
+    ...                  coords=grid)
+    >>> fig, axes = plt.subplots(1, 2)
+    >>> for ax, field in zip(axes, [tl, uacpy.Field(data=tl.data + 5.0, coords=grid)]):
+    ...     _ = uacpy.plot.plot_field(field, ax=ax, show_colorbar=False)
+    >>> bar = uacpy.plot.shared_colorbar(fig, axes, label='TL (dB)')
+    >>> type(bar).__name__, tuple(float(v) for v in bar.mappable.get_clim())
+    ('Colorbar', (60.0, 90.0))
+    >>> plt.close(fig)
     """
     panels = [ax for ax in np.atleast_1d(np.asarray(axes, dtype=object)).ravel()
               if ax is not None]
@@ -2503,57 +2612,67 @@ def plot_field_difference(
     figsize: Tuple[float, float] = (10, 5),
     **mpl_kw,
 ):
-    """Draw a difference map: the Field :func:`uacpy.metrics.tl_difference`
-    returns, ``field - reference`` in dB. ``difference.plot()`` draws the
-    same picture.
+    """Draw a difference map, ``field - reference`` in dB, symmetric about zero.
 
-    The panel shows a signed RESIDUAL, not a level: positive where ``field``
-    reads higher (more loss for TL, a louder cell for a level). It takes the
-    diverging colormap and a window symmetric about zero, because zero — not
-    the smallest value — is the meaningful reading. The window is the
-    data's own symmetric span, ``±max|difference|``, the window
-    ``plot_field`` and ``compare_models`` give the same field, unless
-    ``vmax=`` fixes it; a residual past a fixed window takes its end colour
-    and the colorbar an arrow. A NaN cell (no energy, or no number, in
-    either field) holds no difference and is drawn in the no-energy grey, so
-    it does not read as the neutral colour of agreement.
+    The Field :func:`uacpy.metrics.tl_difference` returns, positive where
+    ``field`` reads higher; a NaN cell is drawn in the no-energy grey, not the
+    neutral colour. A 1-D difference is drawn as a line.
 
     Parameters
     ----------
     difference : Field
         A Field of kind ``'difference'``.
-    ax : Axes, optional
-        Draw here instead of a new figure.
+    ax : matplotlib.axes.Axes, optional
+        Target axes. Default is None: a new figure.
     env : Environment, optional
-        Overlay the seafloor, as :func:`plot_field` does.
+        Draws the seafloor over the map. Default is None.
     vmax : float, optional
-        Symmetric colour limit ``[-vmax, +vmax]`` (dB), as on
-        :func:`plot_signal_excess`; ``None`` takes ``±max|difference|``.
-        ``vmin=`` is refused: the map is symmetric about zero.
+        Half-width (dB) of ``[-vmax, +vmax]``; ``vmin`` is refused. Default is
+        None: ``max|difference|``.
     cmap : str, optional
-        Colormap. ``None`` takes the diverging map the ``'difference'``
-        quantity carries (``RdBu_r``), whose neutral colour marks zero.
+        Colormap. Default is None: ``'RdBu_r'``, the neutral colour at zero.
     title : str, optional
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(10, 5)`` by default; unused
-        when ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (10, 5).
     **mpl_kw
-        Forwarded to :func:`plot_field`.
-
-    A difference that reduces to one axis (of two cuts, or two single-depth
-    runs) is drawn as a line against that axis, as :func:`plot_field` draws
-    any 1-D field; the colour knobs above have no colour axis there and are
-    refused if given.
+        Keywords of :func:`~uacpy.plot.plot_field`.
 
     Returns
     -------
-    fig, ax : Figure, Axes
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not a ``'difference'`` Field, colour keywords on a
+        1-D difference, a ``vmax`` not positive, ``vmin``, and input or a
+        keyword matplotlib cannot take, leaving no figure.
 
     See Also
     --------
-    uacpy.metrics.tl_difference : the difference map this draws.
-    compare : two fields as 1-D cuts, overlaid.
-    plot_field_statistics : the residuals reduced to one number per pair.
+    uacpy.metrics.tl_difference : The difference map this draws.
+    uacpy.plot.compare : Two fields as 1-D cuts, overlaid.
+    uacpy.plot.plot_field_statistics : The residuals as one number per pair.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> grid = {'depth': [10.0, 50.0], 'range': [100.0, 200.0, 300.0]}
+    >>> tl = uacpy.Field(data=np.array([[60.0, 70.0, 80.0], [62.0, 72.0, 85.0]]),
+    ...                  coords=grid)
+    >>> other = uacpy.Field(data=tl.data + 2.0, coords=grid)
+    >>> fig, ax = uacpy.plot.plot_field_difference(uacpy.metrics.tl_difference(other, tl))
+    >>> tuple(float(v) for v in fig.axes[-1].get_ylim())
+    (-2.0, 2.0)
+    >>> plt.close(fig)
     """
     who = 'plot_field_difference'
     if not isinstance(difference, Field) or difference.kind != 'difference':
@@ -2635,39 +2754,58 @@ def plot_field_statistics(
     title: Optional[str] = None,
     fig=None,
 ):
-    """Draw the :class:`~uacpy.metrics.FieldStatistics`
-    :func:`uacpy.metrics.field_statistics` returns, as two panels.
-    ``statistics.plot()`` draws the same picture.
+    """Draw a FieldStatistics: each field's mean and spread, and the pairwise RMS difference.
 
-    Left: mean and standard deviation of each field's dB view along the cut,
-    two bars per field (not error bars). Right: the pairwise RMS difference
-    between them — how far apart the fields actually are, one number per
-    pair.
+    Left, two bars per field (mean and standard deviation of its dB view along
+    the cut, not error bars); right, a tile per pair, ``n/a`` where no RMS
+    exists. ``statistics.plot()`` draws the same.
 
     Parameters
     ----------
     statistics : FieldStatistics
-        The statistics to draw.
-    figsize : tuple, optional
-        Size of the new figure, ``(12, 5)`` by default.
+        What :func:`uacpy.metrics.field_statistics` returns.
+    figsize : (float, float), optional
+        Size (inches) of a new figure. Default is None: (12, 5).
     title : str, optional
-        Titles the whole figure.
-    fig : Figure or SubFigure, optional
-        Draw the two panels into this (a panel of a larger figure) instead of
-        a new figure; its size and layout are then the caller's, as with
-        :func:`compare_models`.
+        Figure title. Default is None: none.
+    fig : matplotlib.figure.Figure or SubFigure, optional
+        Figure the panels are drawn into. Default is None: a new figure.
 
     Returns
     -------
-    fig, axes : Figure, ndarray of Axes
-        The two axes, bar chart first.
+    fig : matplotlib.figure.Figure
+        The figure drawn in.
+    axes : numpy.ndarray of matplotlib.axes.Axes
+        The two panels, the bar chart first.
 
-    Notes
-    -----
-    A pair with no RMS number (no shared range, or two different
-    quantities) is drawn as a neutral tile labelled ``n/a``; the diagonal is
-    a true zero and takes the colormap's own deep green, so "not comparable"
-    cannot be misread as perfect agreement.
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not a FieldStatistics, ``figsize`` beside ``fig``, a
+        ``fig`` that is not a Figure or SubFigure, and input or a keyword
+        matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.metrics.field_statistics : The statistics drawn.
+    uacpy.plot.plot_field_difference : The residual as a map.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> grid = {'depth': [10.0, 50.0], 'range': [100.0, 200.0, 300.0]}
+    >>> tl = uacpy.Field(data=np.array([[60.0, 70.0, 80.0], [62.0, 72.0, 85.0]]),
+    ...                  coords=grid)
+    >>> other = uacpy.Field(data=tl.data + 1.0, coords=grid)
+    >>> stats = uacpy.metrics.field_statistics([tl, other], ['A', 'B'], depth=50.0)
+    >>> fig, axes = uacpy.plot.plot_field_statistics(stats)
+    >>> axes.shape
+    (2,)
+    >>> plt.close(fig)
     """
     who = 'plot_field_statistics'
     if type(statistics).__name__ != 'FieldStatistics':
@@ -2749,39 +2887,70 @@ def plot_source_depth_panels(field, *,
                              figsize: Optional[Tuple[float, float]] = None,
                              fig=None,
                              **kwargs):
-    """Grid of panels, one per source depth of a Field with a
-    ``source_depth`` axis (a multi-depth run): what ``field.plot()`` draws
-    for such a field.
+    """Draw one panel per source depth of a Field with a ``source_depth`` axis.
 
-    Each panel is a :func:`plot_field` view of one source's field titled
-    by its depth (``Source depth = 20 m``), the source marked on a
-    (depth, range) panel. A panel shows two axes, so a field with more than
-    two others of several values (a frequency or a time beside depth and
-    range) is refused, naming the selection that removes the extra one.
+    What ``field.plot()`` draws for such a field: each panel is a
+    :func:`~uacpy.plot.plot_field` view titled by its depth, the source marked
+    on a ``(depth, range)`` panel.
 
     Parameters
     ----------
     field : Field
-        A field over ``source_depth``.
+        A field over ``source_depth``, at most two other axes of several values.
     env : Environment, optional
-        Draws the seabed in every (depth, range) panel.
+        Draws the seabed in every ``(depth, range)`` panel. Default is None.
     ncols : int, optional
-        Panels per row; ``None`` is up to 3.
+        Panels per row. Default is None: up to 3.
     title : str, optional
-        Titles the whole figure.
-    figsize : tuple, optional
-        Size (inches) of the figure; ``None`` is 5.5 × 4 inches per panel.
-    fig : Figure or SubFigure, optional
-        Draw the grid into this (a panel of a larger figure) instead of a new
-        figure; its size and layout are then the caller's, as with
-        :func:`compare_models` — give the parent ``layout='constrained'`` —
-        and the model joins that figure's credit footnote.
+        Figure title. Default is None: none.
+    figsize : (float, float), optional
+        Size (inches) of a new figure. Default is None: 5.5 by 4 per panel.
+    fig : matplotlib.figure.Figure or SubFigure, optional
+        Figure the panels are drawn into. Default is None: a new figure.
     **kwargs
-        Keywords of :func:`plot_field`, for every panel.
+        Keywords of :func:`~uacpy.plot.plot_field`, for every panel.
 
     Returns
     -------
-    fig, axes : Figure, ndarray of Axes
+    fig : matplotlib.figure.Figure
+        The figure drawn in.
+    axes : numpy.ndarray of matplotlib.axes.Axes
+        The panels, 2-D ``(nrows, ncols)``, unused cells turned off.
+
+    Raises
+    ------
+    ConfigurationError
+        ``plot.too_many_axes`` (more than two other axes of several values);
+        without a code: not a Field, an ``env`` that is not an Environment,
+        ``figsize`` beside ``fig``, a ``fig`` that is not a Figure or
+        SubFigure, and the refusals of :func:`~uacpy.plot.plot_field`, and
+        input or a keyword matplotlib cannot take, leaving no figure.
+
+    Warns
+    -----
+    FallbackWarning
+        Source weights not all one: not applied (``Field.superpose`` applies
+        them).
+
+    See Also
+    --------
+    uacpy.plot.plot_field : One panel.
+    uacpy.stack_fields : Fields of several sources on one ``source_depth`` axis.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> field = uacpy.Field(data=np.ones((2, 2, 3), dtype=complex),
+    ...                     coords={'source_depth': [10.0, 20.0], 'depth': [10.0, 50.0],
+    ...                             'range': [100.0, 200.0, 300.0]})
+    >>> fig, axes = uacpy.plot.plot_source_depth_panels(field)
+    >>> axes.shape, axes[0, 1].get_title()
+    ((1, 2), 'Source depth = 20 m')
+    >>> plt.close(fig)
     """
     return _plot_source_depth_panels(
         field, who='plot_source_depth_panels', env=env, ncols=ncols,
@@ -2933,65 +3102,71 @@ def _reduce_to_spectrum(field, *, who) -> Field:
 @typed_plot_error
 def plot_transfer_function(field, ax=None, *, title=None, label=None,
                            figsize=(8, 6), dynamic_range_dB=None, **mpl_kw):
-    """Plot the transfer function ``H(f)`` at one receiver cell as two
-    stacked panels: modulus in dB (``20·log10|H|``, top, autoscaled, a null
-    drawn on a floor ``dynamic_range_dB`` below the peak) over phase
-    (radians, wrapped, bottom), sharing a log frequency axis — the
-    convention :func:`plot_frf` draws a measured FRF in, with its null
-    floor, figure size and title rule, so the two share one pair of axes
-    (``label=`` names each overlay). A sample the model reported no energy
-    for (``±inf`` dB) is a gap in the line, as on every Field
-    line. The top panel is the field's ``'level'`` view
-    (:meth:`~uacpy.core.results.Field.view`): the spectrum of a kind with a
-    level of its own (a particle velocity) reads re that kind's reference,
-    and one with no dB form (a specific impedance) is refused
-    (``field.no_level``).
+    """Plot a transfer function ``H(f)`` at one receiver cell: modulus in dB over phase.
 
-    Reduce-then-plot: pass a field already sliced to one ``(depth,
-    range)`` cell (``plot_transfer_function(H.at(depth=…, range=…))``); a
-    single-receiver field plots directly (singleton axes are squeezed).
-    :meth:`Field.plot_transfer_function` is the method form.
-    Pass ``ax=(ax_mag, ax_phase)`` to draw into existing axes. This one
-    draws two panels, so ``ax`` takes a **pair**: anything that unpacks
-    into two Axes, including the ndarray ``plt.subplots(2, 1)`` returns.
-    Returns ``fig`` and the ``(ax_mag, ax_phase)`` pair as a numpy array of
-    Axes (``fig, (ax_mag, ax_phase) = ...`` unpacks it).
-
-    What the panels show depends on the frequency grid. Each pair of
-    paths ``dtau`` apart puts a fringe of period ``1/dtau`` on
-    ``|H(f)|``, and a grid from ``Arrivals.synthesis_band`` places
-    ``margin`` samples on it — 1.2 by default, so the modulus is drawn
-    critically sampled: a dense oscillation under a beat envelope, real
-    multipath interference but interpolated by the plotter between
-    samples. Raise ``margin`` to see the fringes. The phase is drawn
-    wrapped, and a bulk delay ``tau`` turns it once every ``1/tau`` Hz,
-    so over a band far wider than that it fills the panel; take the
-    delay out (``H * exp(2j*pi*f*tau)``) to see what remains.
+    Two panels share a log frequency axis, as :func:`~uacpy.plot.plot_frf`
+    draws a measured FRF; the modulus is the field's ``'level'`` view, a
+    no-energy sample a gap. Reduce the field first, ``H.at(depth=..., range=...)``.
 
     Parameters
     ----------
     field : Field
-        A spectrum reduced to one receiver cell.
+        A complex ``H(f)`` reduced to one receiver cell.
     ax : (Axes, Axes), optional
-        The ``(ax_mag, ax_phase)`` pair (see above).
+        The ``(ax_mag, ax_phase)`` pair, anything that unpacks into two Axes.
+        Default is None: a new figure.
     title : str, optional
-        Title of the modulus panel. ``None`` draws the default caption,
-        "Frequency response" (plot_frf's) — "Received spectrum" for the
-        transform of a received trace — and the cell it is drawn at;
-        ``''`` draws none.
+        Title of the modulus panel, ``''`` for none. Default is None:
+        ``'Frequency response'`` (``'Received spectrum'``) and the cell.
     label : str, optional
-        Legend label of both lines; a labelled line adds a legend, so
-        several cells (or a model over a measurement) overlay on one
-        ``ax=`` pair.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(8, 6)`` by default; unused when
-        ``ax`` is given.
+        Legend label, adding a legend. Default is None.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (8, 6).
     dynamic_range_dB : float, optional
-        Depth (dB) below the peak ``|H|`` at which the modulus is floored,
-        a null drawn on the floor; ``None`` is 120 dB, as on
-        :func:`plot_frf`.
+        Floor (dB) below the peak ``|H|``, where a null is drawn. Default is
+        None: 120 dB.
     **mpl_kw
-        Matplotlib line keywords for both lines.
+        Matplotlib keywords for both lines.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure drawn in.
+    axes : numpy.ndarray of matplotlib.axes.Axes
+        The ``(ax_mag, ax_phase)`` pair.
+
+    Raises
+    ------
+    ConfigurationError
+        ``field.no_level`` (a kind with no dB form, a specific impedance);
+        without a code: not a Field, a real spectrum (no phase), no
+        ``frequency`` axis, more than one cell, an ``ax`` that is not a
+        pair, and input or a keyword matplotlib cannot take, leaving no
+        figure.
+
+    Warns
+    -----
+    FallbackWarning
+        Every sample outside the plotted y range.
+
+    See Also
+    --------
+    uacpy.plot.plot_frf : A measured frequency response on the same axes.
+    uacpy.plot.plot_impulse_response : The response in time.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> f = np.linspace(100.0, 400.0, 31)
+    >>> H = uacpy.Field(data=np.exp(-2j * np.pi * f * 0.01), coords={'frequency': f})
+    >>> fig, axes = uacpy.plot.plot_transfer_function(H)
+    >>> axes.shape
+    (2,)
+    >>> plt.close(fig)
     """
     who = 'plot_transfer_function'
     if not isinstance(field, Field):
@@ -3043,31 +3218,58 @@ def plot_transfer_function(field, ax=None, *, title=None, label=None,
 @typed_plot_error
 def plot_impulse_response(field, ax=None, *, title=None, figsize=(8, 4),
                           **kwargs):
-    """Plot an impulse response ``h(t)`` (1/s, ``kind='impulse_response'``)
-    at one receiver cell.
+    """Plot an impulse response ``h(t)`` (1/s) at one receiver cell.
 
-    Draws the trace it is handed:
-    ``plot_impulse_response(H.to_time_trace(depth=…, range=…,
-    sample_rate=fs))``, or one cell of :meth:`Field.impulse_response`
-    (``plot_impulse_response(H.impulse_response(sample_rate=fs).at(depth=…,
-    range=…))``); singleton axes are squeezed. A transfer function ``H(f)``
-    is refused, naming those calls. :meth:`Field.plot_impulse_response` is
-    the method form. Returns ``(fig, ax)``.
+    Hand it ``H.to_time_trace(...)`` or one cell of
+    :meth:`~uacpy.Field.impulse_response`; a transfer function ``H(f)`` is
+    refused, naming those calls.
 
     Parameters
     ----------
     field : Field
-        An impulse response on a ``time`` axis, reduced to one receiver
-        cell.
+        An impulse response on a ``time`` axis, reduced to one receiver cell.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     title : str, optional
-        Axes title. ``None`` draws the default caption.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(8, 4)`` by default; unused when
-        ``ax`` is given.
+        Axes title. Default is None: the default caption.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (8, 4).
     **kwargs
-        Keywords of the trace's :meth:`Field.plot`.
+        Keywords of the trace's ``Field.plot``.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not a Field, a kind other than
+        ``'impulse_response'`` on ``time``, more than one cell, and input or
+        a keyword matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.plot.plot_transfer_function : The response in frequency.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> from uacpy.analytic import free_field
+    >>> source = uacpy.Source(depths=50.0, frequencies=np.arange(100.0, 401.0, 10.0))
+    >>> receiver = uacpy.Receiver(depths=[50.0], ranges=[1000.0])
+    >>> ir = free_field(source, receiver).impulse_response(sample_rate=4000.0)
+    >>> fig, ax = uacpy.plot.plot_impulse_response(ir)
+    >>> len(ax.lines)
+    1
+    >>> plt.close(fig)
     """
     who = 'plot_impulse_response'
     if not isinstance(field, Field):

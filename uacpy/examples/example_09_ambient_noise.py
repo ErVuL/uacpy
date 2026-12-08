@@ -98,7 +98,7 @@ fig.savefig(OUT / 'example_09_cq_ppsd.png', dpi=150, bbox_inches='tight')
 plt.close(fig)
 
 # Single-look bias: the dB mean sits 10·γ/ln10 = 2.51 dB under the power mean
-# (docs/guide/signal.md)
+# (docs/reference/signal/spectral.md §Theory)
 analytic = np.interp(cq_hist.frequencies, wenz.frequencies, wenz.total)
 print(f"  constant-Q: power mean "
       f"{np.nanmedian(cq_mean.level_dB() - analytic):+.2f}"

@@ -70,24 +70,42 @@ def download_diesing_db(cache_dir=None, *, url: Optional[str] = None,
                         timeout=300.0, verbose=False):
     """Download the Diesing 2020 lithology raster into the cache.
 
-    Fetches the CC-BY PANGAEA package and extracts ``lithology_classes.tif`` into
-    ``<cache>/diesing/``. Returns the written raster path.
-
-    ``url`` fetches that address instead of :data:`DIESING_URL` — a mirror,
-    or a copy staged on an http server of your own. What is written and
-    how it is read are the same whatever address served it.
+    Fetches the CC-BY PANGAEA package and extracts ``lithology_classes.tif``.
 
     Parameters
     ----------
-    cache_dir : str or Path, optional
-        Directory to write into; ``None`` is the dataset's own directory under
-        the cache root (:func:`dataset_root`).
+    cache_dir : str or path-like, optional
+        Directory to write into. Default is None: ``dataset_root('diesing')``.
     url : str, optional
-        The one address to fetch; ``None`` is :data:`DIESING_URL`.
+        The one address to fetch (a mirror); the result is the same.
+        Default is None: ``uacpy.data.diesing_local.DIESING_URL``.
     timeout : float, optional
-        Network timeout in seconds. Default 300.
+        Network timeout of the download, s. Default is 300.0.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
+
+    Returns
+    -------
+    pathlib.Path
+        The path: the raster written.
+
+    Raises
+    ------
+    DataFetchError
+        The download fails.
+
+    See Also
+    --------
+    fetch_seafloor_lithology : Reads it.
+    dataset_root : Where it is written.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> path = uacpy.data.download_diesing_db()  # doctest: +SKIP
+    >>> uacpy.data.dataset_root('diesing').name
+    'diesing'
     """
     dest = _cache.prepare_download(
         'diesing', "downloading Diesing 2020 seafloor lithology (CC-BY, ~40 MB)",
@@ -186,25 +204,47 @@ def _cell_half_diagonal_km(m):
 
 def fetch_seafloor_lithology(point: Coordinate, *,
                              max_distance_km: Optional[float] = None) -> SeabedSample:
-    """Diesing 2020 seafloor lithology at a ``(lat, lon)`` point.
+    """Fetch the Diesing 2020 seafloor lithology at one point.
 
-    Returns a :class:`~uacpy.data.SeabedSample`: the lithology as
-    ``material``, its ``grain_size_phi``, and the ``'diesing'`` provenance
-    with the requested point and the centre of the raster cell read (the
-    offset rule: ``max_distance_km`` refuses a cell farther than that, km).
-    The cell read is always the one holding the point, so the record says
-    ``from_neighbour_cell=False`` and no offset notice is given.
-    Raises
-    ``DataFetchError`` outside deep-sea coverage (water shallower than 500 m, or
-    land).
+    The cell read always holds the point (``from_neighbour_cell=False``, no
+    offset notice).
 
     Parameters
     ----------
-    point : (lat, lon)
-        Site coordinates in decimal degrees.
+    point : (float, float)
+        ``(lat, lon)``, decimal degrees (WGS84).
     max_distance_km : float, optional
-        Refuse a cell whose centre stands farther than this (km) from
-        ``point``; ``None`` (default) sets no limit.
+        Refuse a cell whose centre stands farther than this from the point,
+        km. Default is None: no limit.
+
+    Returns
+    -------
+    SeabedSample
+        The lithology as ``material``, its ``grain_size_phi``, and the
+        ``'diesing'`` provenance with the cell centre.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a ``max_distance_km`` not None or positive; the
+        ``diesing`` cache not installed (``MissingCacheError``, ``./install.sh
+        --data diesing``).
+    DataFetchError
+        Outside deep-sea coverage (water shallower than 500 m, land); the
+        cell centre farther than ``max_distance_km``.
+
+    See Also
+    --------
+    download_diesing_db : Installs the raster.
+    pelagic_lithology : A rule-based lithology.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> record = uacpy.data.fetch_seafloor_lithology(
+    ...     (45.0, -15.0))  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['diesing'].license
+    'CC-BY 4.0'
     """
     lat, lon = as_coordinate(point)
     limit = checked_max_distance(max_distance_km, 'fetch_seafloor_lithology')

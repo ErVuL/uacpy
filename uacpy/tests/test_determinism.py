@@ -410,10 +410,11 @@ def test_the_comms_pages_seed_the_link_call_they_introduce() -> None:
     exists to show.
     """
     problems = []
-    for path in (REPO_ROOT / "DOCUMENTATION.md",
+    for path in (DOCS_DIR / "reference" / "comms" / "link.md",
                  DOCS_DIR / "guide" / "comms.md"):
         text = _normalised(path)
-        first = re.search(r"simulate_link\([^)]*\)", text)
+        # One level of nested parentheses: ``equalizer=comms.DFE(...)``.
+        first = re.search(r"simulate_link\((?:[^()]|\([^()]*\))*\)", text)
         assert first is not None, f"{path.name}: no simulate_link call to check"
         if "rng=" not in first.group(0):
             problems.append(f"{path.name}: {first.group(0)}")

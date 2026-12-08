@@ -464,29 +464,50 @@ def run_boundary_indices(keys) -> 'list[int]':
 
 @dataclass(frozen=True, eq=False)
 class AlongTrack(ExportRecord):
-    """One quantity sampled at the waypoints of a ``start`` → ``end``
-    transect, as the scalar transect fetchers return it, with one source
-    record per waypoint.
+    """One quantity sampled at the waypoints of a transect.
 
-    Attributes
+    What the scalar transect fetchers return, with one source record per
+    waypoint.
+
+    Parameters
     ----------
     ranges : ndarray
-        The waypoints' great-circle distance from ``start`` (m).
+        The waypoints' great-circle distance from ``start``, m.
     lats, lons : ndarray
-        The waypoints (decimal degrees).
+        The waypoints, decimal degrees.
     data : ndarray
-        The quantity at each waypoint; ``NaN`` where the source has none.
+        The quantity at each waypoint; NaN where the source has none.
     unit : str
         The unit of ``data``.
     quantity : str
-        What ``data`` is (``'sediment_thickness'``, ``'seabed_density'``,
-        ``'sea_ice_concentration'``, ``'wind_speed'``).
-    provenance : tuple of DataProvenance
-        One record per waypoint, in waypoint order: the source, the node or
-        cell each value was read from (``offset_km`` its distance from the
-        waypoint) and the date of the data, as the SSP and bottom transects
-        record their columns. The transect fetchers always set it; ``()``
-        (default) is user-supplied data, which draws no credit.
+        What ``data`` is: ``'sediment_thickness'``, ``'seabed_density'``,
+        ``'sea_ice_concentration'``, ``'wind_speed'``.
+    provenance : tuple of DataProvenance, optional
+        One record per waypoint, in order: the source, the node or cell read
+        (``offset_km`` its distance) and the data's date. Default is ():
+        data of your own, no credit drawn.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: one record instead of a tuple; a record count other
+        than the waypoints'.
+
+    See Also
+    --------
+    fetch_sediment_thickness_transect : A fetcher returning one.
+    citations : Its credit.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> track = uacpy.data.AlongTrack(
+    ...     ranges=np.array([0.0, 1000.0]), lats=np.array([45.0, 45.0]),
+    ...     lons=np.array([-6.0, -5.99]), data=np.array([120.0, 130.0]),
+    ...     unit='m', quantity='sediment_thickness')
+    >>> track.data.shape, track.provenance
+    ((2,), ())
     """
 
     ranges: np.ndarray

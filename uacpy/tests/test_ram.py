@@ -2293,8 +2293,9 @@ def _stub_grid(monkeypatch, model, dr, dz):
 
 
 class TestGridResolverConstraints:
-    """The Lytaev optimiser minimises its error model alone; ram.md §5 lists
-    the constraints applied to its output afterwards. Feeding
+    """The Lytaev optimiser minimises its error model alone; the constraints
+    applied to its output afterwards are
+    reference/models/ram_grid.md §Gotchas "floors, caps and places". Feeding
     ``ram._grid.compute_grid_lytaev`` a known optimiser result via a stub
     isolates exactly those constraints."""
 
@@ -2517,7 +2518,8 @@ class TestGridResolverConstraints:
 class TestRamsurfSurfaceCrestClamp:
     """ramsurf1.5 takes a surface depression profile (zsrf >= 0 below z=0),
     so altimetry wave crests (height > 0) are clamped to sea level with a
-    UserWarning (ram.md §7); depressions pass through negated."""
+    UserWarning (reference/models/ram.md §Gotchas "crests are clamped to 0 m");
+    depressions pass through negated."""
 
     @staticmethod
     def _env(altimetry):

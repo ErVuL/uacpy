@@ -84,7 +84,7 @@ class TestBottomLossCurve:
 
 
 class TestPresetBottomLossAnchors:
-    """docs/models/bounce.md §"Reading the catalogue" anchors, reproduced by
+    """The seabed presets' bottom-loss anchors, reproduced by
     the Rayleigh closed form (no binary) against the 1.027 g/cm³ water every
     deck writes. The presets carry Jensen et al. Table 1.3's RATIOS against
     that water, so the anchors are the table's: sand 0.7 dB per bounce at 10°
@@ -142,8 +142,7 @@ class TestPresetBottomLossAnchors:
 
 
 class TestSlowBottomIntromission:
-    """A seabed slower than the water (docs/guide/utilities.md,
-    docs/models/bounce.md): no critical angle, but an intromission angle
+    """A seabed slower than the water: no critical angle, but an intromission angle
     where the impedances match and |R| → 0. Soft mud at 1450 m/s and
     1.4 g/cm³ over 1.027 g/cm³ water puts it at grazing 16.6° —
     sin²θ_inc = (m²−n²)/(m²−1) with m = ρ₂/ρ_w (COA eq. 1.60; their
@@ -366,8 +365,7 @@ class TestACarriersShearIsPassedOn:
 
 
 class TestShearLossMagnitude:
-    """docs/guide/environment.md §"What shear does": treating an elastic
-    seabed as fluid under-predicts bottom loss. Quantified against the
+    """Treating an elastic seabed as fluid under-predicts bottom loss. Quantified against the
     fluid–solid closed form above: clay–gravel (c_s 80–180 m/s) cost under
     0.25 dB; chalk and limestone lose an extra 11–16 dB near 20–30°
     grazing; basalt/granite (c_s > 1500 m/s) lose nothing below their shear

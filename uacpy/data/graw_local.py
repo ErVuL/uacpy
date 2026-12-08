@@ -73,24 +73,43 @@ def download_graw_db(cache_dir=None, *, url: Optional[str] = None,
                      timeout=300.0, verbose=False):
     """Download the Graw 2021 seabed bulk-density grid into the cache.
 
-    Writes ``<cache>/graw/Dataset_S2.nc`` (~37 MB, Zenodo) and returns the
-    path. Uses curl when available, falling back to the urllib fetcher.
-
-    ``url`` fetches that address instead of :data:`GRAW_URL` — a mirror, or
-    a copy staged on an http server of your own. What is written and how it
-    is read are the same whatever address served it.
+    Writes ``Dataset_S2.nc`` (about 37 MB, Zenodo), by curl where available,
+    else urllib.
 
     Parameters
     ----------
-    cache_dir : str or Path, optional
-        Directory to write into; ``None`` is the dataset's own directory under
-        the cache root (:func:`dataset_root`).
+    cache_dir : str or path-like, optional
+        Directory to write into. Default is None: ``dataset_root('graw')``.
     url : str, optional
-        The one address to fetch; ``None`` is :data:`GRAW_URL`.
+        The one address to fetch (a mirror); the result is the same.
+        Default is None: ``uacpy.data.graw_local.GRAW_URL``.
     timeout : float, optional
-        Network timeout in seconds. Default 300.
+        Network timeout of the download, s. Default is 300.0.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
+
+    Returns
+    -------
+    pathlib.Path
+        The path: the grid written.
+
+    Raises
+    ------
+    DataFetchError
+        The download fails.
+
+    See Also
+    --------
+    fetch_seabed_density : Reads it.
+    dataset_root : Where it is written.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> path = uacpy.data.download_graw_db()  # doctest: +SKIP
+    >>> uacpy.data.dataset_root('graw').name
+    'graw'
     """
     from uacpy.data._http import download_grid_file
     return download_grid_file(
@@ -137,22 +156,50 @@ def graw_node(lat, lon, *, who, max_distance_km=None):
 
 
 def fetch_seabed_density(point, *, max_distance_km=None):
-    """Predicted surficial seabed bulk density (g/cm³) at a ``(lat, lon)`` point.
+    """Fetch the predicted surficial seabed bulk density at one point, g/cm³.
 
-    The prediction is continuous over the ocean; land cells hold no value, and
-    a non-finite cell raises ``DataFetchError``.
-
-    The value is raw and carries no provenance;
-    :func:`uacpy.data.fetch_bottom` with ``source='graw'`` returns the
-    carrier that records it in ``.data_sources``.
+    Continuous over the ocean; raw, with no provenance:
+    ``fetch_bottom(source='graw')`` records it.
 
     Parameters
     ----------
-    point : (lat, lon)
-        Site coordinates in decimal degrees.
+    point : (float, float)
+        ``(lat, lon)``, decimal degrees (WGS84).
     max_distance_km : float, optional
-        Refuse a node farther than this (km) from ``point`` (the offset rule);
-        ``None`` (default) sets no limit beyond its ``ProvenanceWarning``.
+        Refuse a grid node farther than this, km. Default is None: no limit
+        beyond its ``ProvenanceWarning``.
+
+    Returns
+    -------
+    float
+        The bulk density, g/cm³.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a ``max_distance_km`` not None or positive; the
+        ``graw`` cache not installed (``MissingCacheError``, ``./install.sh
+        --data graw``).
+    DataFetchError
+        A non-finite cell (land); the node farther than ``max_distance_km``;
+        the cached file unreadable (``UnreadableCacheError``).
+
+    Warns
+    -----
+    ProvenanceWarning
+        The node read stands off the point.
+
+    See Also
+    --------
+    fetch_seabed_density_transect : Along a great circle.
+    grain_size_from_density : The density as a grain size.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> rho = uacpy.data.fetch_seabed_density((45.0, -15.0))  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['graw'].license
+    'CC-BY 4.0'
     """
     lat, lon = as_coordinate(point)
     graw_node(lat, lon, who='fetch_seabed_density',
@@ -178,27 +225,60 @@ def _finite_density(lat, lon):
 def fetch_seabed_density_transect(start, end, *, n_points=None,
                                   max_points=None,
                                   max_distance_km=None) -> AlongTrack:
-    """Graw seabed bulk density (g/cm³) sampled along ``start`` → ``end``,
-    as an :class:`~uacpy.data.AlongTrack` (``'seabed_density'``) with one
-    ``'graw'`` record per waypoint (the node read and its offset); ``NaN``
-    at any waypoint without a finite grid value.
+    """Fetch the Graw seabed bulk density along ``start`` to ``end``, g/cm³.
+
+    One ``'graw'`` record per waypoint (the node read and its offset); NaN
+    where the grid has no finite value.
 
     Parameters
     ----------
-    start, end : (lat, lon)
-        Transect endpoints in decimal degrees.
-    n_points : int or 'auto', optional
-        Waypoints along the great circle, used as given; ``None`` (default)
-        is 6 (uacpy guidance), within ``max_points`` when that is set.
-        ``'auto'`` probes ``max_points`` waypoints and keeps one per 5′ grid node
-        crossed, endpoints anchored.
+    start, end : (float, float)
+        Transect endpoints ``(lat, lon)``, decimal degrees; ranges run from
+        ``start``.
+    n_points : int or {'auto'}, optional
+        Waypoints, at least 2; ``'auto'`` probes ``max_points`` and keeps one
+        per 5 arc-minute grid node crossed, ends anchored. Default is None: 6
+        (uacpy guidance), within ``max_points``.
     max_points : int, optional
-        The waypoints ``'auto'`` probes; ``None`` (default) is 1000 (uacpy
-        guidance). An explicit ``n_points`` above an explicit
-        ``max_points`` is refused.
+        The waypoints ``'auto'`` probes; an explicit ``n_points`` above an
+        explicit ``max_points`` is refused. Default is None: 1000 for
+        ``'auto'`` (uacpy guidance).
     max_distance_km : float, optional
-        Refuse a waypoint whose node stands farther than this (km) from it;
-        ``None`` (default) sets no limit beyond the per-waypoint warning.
+        Refuse a waypoint whose node stands farther than this, km. Default is
+        None: no limit beyond the per-waypoint warning.
+
+    Returns
+    -------
+    AlongTrack
+        ``quantity='seabed_density'``, g/cm³, one record per waypoint.
+
+    Raises
+    ------
+    ConfigurationError
+        ``transect.coincident_endpoints``, ``transect.antipodal_endpoints``
+        (``end``); without a code: an ``n_points`` not a count of at least 2,
+        or above an explicit ``max_points``; the ``graw`` cache not installed
+        (``MissingCacheError``, ``./install.sh --data graw``).
+    DataFetchError
+        A waypoint's node farther than ``max_distance_km``.
+
+    Warns
+    -----
+    ProvenanceWarning
+        One per call, listing the waypoints whose node stands off them.
+
+    See Also
+    --------
+    fetch_seabed_density : One point.
+    AlongTrack : The record returned.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> track = uacpy.data.fetch_seabed_density_transect(
+    ...     (45.0, -15.0), (45.0, -14.0))  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['graw'].commercial_use
+    True
     """
     who = 'fetch_seabed_density_transect'
     limit = checked_max_distance(max_distance_km, who)

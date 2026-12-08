@@ -44,13 +44,54 @@ __all__ = [
 
 
 class RunMode(str, Enum):
-    """
-    Standard run modes for acoustic propagation models.
+    """What a run computes; a member equals its value string.
 
-    Models may support a subset of these modes. Inherits from ``str`` so a
-    member equals its value (``RunMode.COHERENT_TL == 'coherent_tl'``): a
-    ``Result.run_mode`` read back from a file as the plain string still
-    compares equal to the member.
+    ``RunMode.COHERENT_TL == 'coherent_tl'``, so a mode read back from a file
+    compares equal. An engine runs the modes its ``supported_modes`` lists.
+
+    Parameters
+    ----------
+    *values : str
+        A member's value string, such as ``'coherent_tl'``.
+
+    Attributes
+    ----------
+    COHERENT_TL
+        Complex pressure, Pa re 1 m.
+    INCOHERENT_TL
+        Loss in dB of the incoherent mode or ray sum, real.
+    SEMICOHERENT_TL
+        Loss in dB, incoherent but for the source's surface image (Bellhop).
+    RAYS
+        Ray paths (Bellhop).
+    EIGENRAYS
+        The rays that reach the receivers (Bellhop).
+    ARRIVALS
+        Amplitude, delay and angles of each arrival (Bellhop).
+    MODES
+        Mode wavenumbers and shapes (Kraken).
+    COVARIANCE
+        Array covariance of a noise or reverberant field (OASN, OASS).
+    REPLICA
+        Replica fields per candidate source position (OASN).
+    TIME_SERIES
+        Received pressure, Pa, on a time axis.
+    BROADBAND
+        Complex pressure on a frequency axis, the transfer function.
+    REFLECTION
+        Plane-wave reflection coefficient (Bounce, OASR).
+    REVERBERATION
+        Field scattered by rough interfaces (OASS).
+
+    See Also
+    --------
+    uacpy.PropagationModel.run : Takes the mode as ``run_mode``.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> uacpy.RunMode('modes') is uacpy.RunMode.MODES
+    True
     """
     COHERENT_TL = 'coherent_tl'          # Coherent transmission loss
     INCOHERENT_TL = 'incoherent_tl'      # Incoherent (averaged) TL
@@ -622,52 +663,57 @@ class EngineSettings(FrozenRecord):
 
 @dataclass(frozen=True, eq=False, repr=False)
 class RunSettings(FrozenRecord):
-    """Every setting one ``run()`` call resolved, decided once.
+    """Every setting one run resolved, decided before the launch.
 
-    Returned by :meth:`PropagationModel.run_settings` and carried by every
-    result as ``result.run_settings``. ``print(settings)`` shows one line per
-    setting; :meth:`summary` is the one-line form a NetCDF attribute holds.
+    :meth:`~uacpy.PropagationModel.run_settings` returns it and every result carries
+    it as ``result.run_settings``; ``print`` shows one line per setting.
 
-    Attributes
+    Parameters
     ----------
     model : str
-        The model class name.
+        The engine's class name.
     run_mode : RunMode
-        The run mode, resolved once (``run_mode=None`` is the model's
-        default, ``BROADBAND`` for a Source listing several frequencies on
-        an engine with that mode).
+        The mode, resolved.
     frequencies : ndarray or None
-        The frequency grid (Hz) the run propagates.
+        The frequencies propagated, Hz.
     source_depths : ndarray
-        The source depths (m) of the call.
-    source_type : str
-        ``'point'``, ``'line'`` or ``'scaled'``.
-    source_level_dB : float or None
-        The source level (dB re 1 µPa² m²) the result is referenced to.
-    depth_loop : str
-        ``'single'`` (one source depth), ``'per_depth'`` (one engine run
-        per depth, joined over ``source_depth``: one Field, or a
-        ``ResultStack`` of rays or arrivals) or ``'engine'`` (every depth
-        handed to the engine, which splits them itself).
-    source_weights : ndarray or None
-        The source's complex weights; ``None`` for unit weights.
-    weights_applied : bool
-        Whether this mode applies ``source_weights`` (a field mode). A
-        one-depth run scales the returned field; a multi-depth field
-        records them for ``Field.superpose``.
-    time : TimeSettings or None
-        The TIME_SERIES request; ``None`` in every other mode.
-    waveguide : WaveguideSpeeds or None
-        Speed bounds of the environment the engine ran on (every run
-        records them; ``None`` only on a record built without them).
-    output : OutputSpec or None
-        What the run returns; ``None`` when the engine declares no output
-        table.
-    engine : EngineSettings or None
-        The engine's own resolved settings; ``None`` for an engine with no
-        settings of its own.
-    notes : tuple of str
-        Every derivation worth reading back, in the order it was made.
+        The source depths, m.
+    source_type : str, optional
+        ``'point'``, ``'line'`` or ``'scaled'``. Default is ``'point'``.
+    source_level_dB : float, optional
+        Source level the result is referenced to, dB re 1 µPa² m². Default is
+        None.
+    depth_loop : str, optional
+        ``'single'``, ``'per_depth'`` (one run per depth) or ``'engine'`` (one
+        deck holds them). Default is ``'single'``.
+    source_weights : ndarray, optional
+        The source's complex weights. Default is None: unit weights.
+    weights_applied : bool, optional
+        Whether the mode applies the weights (a field mode). Default is False.
+    time : TimeSettings, optional
+        The ``TIME_SERIES`` request. Default is None.
+    waveguide : WaveguideSpeeds, optional
+        Speed bounds of the environment run. Default is None.
+    output : OutputSpec, optional
+        What the run returns. Default is None.
+    engine : EngineSettings, optional
+        The engine's own resolved settings. Default is None.
+    notes : tuple of str, optional
+        Each derivation worth reading back, in order. Default is ``()``.
+
+    See Also
+    --------
+    uacpy.PropagationModel.from_run_settings : Rebuild the engine from a record.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> receiver = uacpy.Receiver(depths=[50.0], ranges=[1000.0])
+    >>> settings = uacpy.Kraken().run_settings(env, source, receiver)
+    >>> uacpy.models.RunSettings.from_dict(settings.to_dict()) == settings
+    True
     """
 
     model: str
@@ -734,7 +780,13 @@ class RunSettings(FrozenRecord):
         return _block('RunSettings', self._lines())
 
     def summary(self) -> str:
-        """The settings on one line (what a NetCDF attribute stores)."""
+        """The settings on one line, as a NetCDF attribute holds them.
+
+        Returns
+        -------
+        str
+            One line.
+        """
         mode = getattr(self.run_mode, 'value', self.run_mode)
         bits = [self.model, str(mode),
                 f"f {array_summary(self.frequencies, 'Hz')}",
@@ -757,9 +809,13 @@ class RunSettings(FrozenRecord):
     # ── plain-type round trip ──────────────────────────────────────────
 
     def to_dict(self) -> Dict[str, Any]:
-        """The settings as plain Python types (lists, floats, strings,
-        nested dicts), for logging, provenance and ``Result.to_dict``.
-        :meth:`from_dict` rebuilds an equal record."""
+        """The settings as plain Python types, which :meth:`from_dict` reads back.
+
+        Returns
+        -------
+        dict
+            Lists, floats, strings and nested dicts.
+        """
         d = super().to_dict()
         d['notes'] = list(self.notes)
         if self.engine is not None:
@@ -770,7 +826,18 @@ class RunSettings(FrozenRecord):
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> 'RunSettings':
-        """Rebuild a :class:`RunSettings` from :meth:`to_dict` output."""
+        """Rebuild a record from :meth:`to_dict` output.
+
+        Parameters
+        ----------
+        d : dict
+            The output of :meth:`to_dict`.
+
+        Returns
+        -------
+        RunSettings
+            A record equal to the one written.
+        """
         d = dict(d)
         weights = d.get('source_weights')
         if weights is not None:

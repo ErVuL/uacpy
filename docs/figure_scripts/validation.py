@@ -3,7 +3,7 @@
 Each figure reruns the case its row's tests measure, on the case builders and
 reference tables of those tests (imported from them, so the picture and the
 number cannot drift apart), and overlays every engine of the row on the
-reference. ``docs/models/validation.md`` gives the numbers, bounds and null
+reference. ``docs/reference/models/validation.md`` gives the numbers, bounds and null
 controls. One engine keeps one colour in every plot, and a second setting of
 the same engine has its own. The reference is solid and the engines dashed,
 each engine's dashes shifted along the line from the last one's, so engines

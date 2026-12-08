@@ -13,38 +13,37 @@ __all__ = ['EngineStatus', 'engine_status']
 
 @dataclass(frozen=True, eq=False, repr=False)
 class EngineStatus(ExportRecord):
-    """Which engine binaries this install holds, one row per binary a
-    registered engine can launch, as :func:`engine_status` found them.
-    ``print(status)`` shows the table; :meth:`to_dataframe` gives one row
-    per binary.
+    """The binaries :func:`engine_status` found, one row per binary.
 
-    Attributes
+    ``print(status)`` shows the table.
+
+    Parameters
     ----------
     engine : tuple of str
-        The engine's class name (``'Bellhop'``).
+        Engine class name.
     backend : tuple of str
-        The ``backend=`` value that runs the binary (``'cuda'``,
-        ``'krakenc'``, ``'ramgeo'``); the engine's name in lower case for a
-        one-binary engine, as ``result.backend`` reads; ``'field'`` for
-        Kraken's ``field.exe``, which every Kraken backend launches to sum
-        its modes into a field.
+        ``backend=`` value that runs the binary; the engine's name for one
+        binary; ``'field'`` for Kraken's ``field.exe``.
     binary : tuple of str
-        The binary's file name. An OASES binary runs through its
-        ``<name>_bash`` wrapper when one is installed.
+        File name; OASES runs through ``<name>_bash`` when installed.
     install : tuple of str
-        ``'oases'`` for the separately licensed OASES engines
-        (``./install.sh --oases yes``), ``'base'`` for every other engine.
+        ``'oases'`` for the separately licensed OASES, else ``'base'``.
     found : tuple of bool
-        Whether a file this process can execute was found where the engine
-        looks for it. The binary is not run.
+        Whether an executable file is where the engine looks.
     path : tuple of str
-        Where it was found; ``''`` when it was not.
+        Where it was found, ``''`` if not.
     default : tuple of bool
-        The backend a construction with no ``backend=`` resolves: Bellhop's
-        first installed of ``cuda``, ``cxx``, ``fortran``; Kraken's
-        ``kraken`` and RAM's ``mpirams``, from which a run switches by
-        environment (``select_backend``); the one binary of every other
-        engine.
+        The backend a construction with no ``backend=`` resolves.
+
+    See Also
+    --------
+    engine_status : Builds the table.
+
+    Examples
+    --------
+    >>> from uacpy.models import engine_status
+    >>> isinstance(engine_status().missing_engines(), tuple)
+    True
     """
 
     engine: Tuple[str, ...]
@@ -62,15 +61,16 @@ class EngineStatus(ExportRecord):
                         ) -> Tuple[str, ...]:
         """The engines none of whose binaries was found, in table order.
 
-        An optional install (``install`` other than ``'base'``) none of
-        whose binaries was found is an install not made, and its engines
-        are left out unless ``optional_installs=True``; once one of its
-        binaries is found, each of its engines counts.
-
         Parameters
         ----------
-        optional_installs : bool, default False
-            Also name the engines of an optional install not made.
+        optional_installs : bool, optional
+            Also name the engines of an optional install not made (OASES).
+            Default is False.
+
+        Returns
+        -------
+        tuple of str
+            Engine class names.
         """
         made = {'base'} | {install for install, found
                            in zip(self.install, self.found)
@@ -101,31 +101,25 @@ class EngineStatus(ExportRecord):
 def engine_status() -> EngineStatus:
     """Which binaries of the registered engines this install holds.
 
-    One row per binary each engine can launch — every backend, and
-    Kraken's ``field.exe`` — looked for exactly where the engine looks when
-    it is constructed or run (its declared search: ``uacpy/bin``, then the
-    development tree ``uacpy/third_party``, then ``PATH``): whether it was
-    found and where, and which backend a construction with no
-    ``backend=`` resolves. ``python -m uacpy`` prints this table.
-
-    Found means on disk with its execute bit set; no binary is run, so a
-    found build can still fail on this machine (bellhopcuda on a host with
-    no CUDA device, which a ``backend=None`` run then replaces with the
-    next installed build).
+    Each is looked for where its engine looks (``uacpy/bin``,
+    ``uacpy/third_party``, ``PATH``); found means executable, not run.
+    ``python -m uacpy`` prints this table.
 
     Returns
     -------
     EngineStatus
-        The table; :meth:`EngineStatus.missing_engines` names the engines
-        with no binary found.
+        One row per binary an engine can launch.
+
+    See Also
+    --------
+    EngineStatus.missing_engines : The engines with no binary.
 
     Examples
     --------
     >>> from uacpy.models import engine_status
     >>> status = engine_status()
-    >>> print(status)                      # doctest: +SKIP
-    >>> status.missing_engines()           # doctest: +SKIP
-    ()
+    >>> 'Kraken' in status.engine
+    True
     """
     columns = {name: [] for name in EngineStatus._TABLE_FIELDS}
     for entry in ENGINES.values():

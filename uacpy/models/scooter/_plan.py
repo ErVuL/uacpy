@@ -418,8 +418,8 @@ def mesh_floor_notice(freq0, freqs, *,
     ``N = MAX(INT(freq/freq0 * NG), 100)``, so wherever the scaled count
     falls below 100 the binary runs 100 points and the ``.prt`` still
     echoes the ``NG`` asked for. A convergence study over such values
-    measures one mesh (scooter.md: ``n_mesh`` 34, 40, 70 and 100 give
-    bit-identical TL at 50 Hz). The smallest pinned count of a medium
+    measures one mesh
+    (reference/models/scooter.md §Gotchas "below 100 does nothing"). The smallest pinned count of a medium
     list is the first to fall under the floor.
     """
     counts = [int(n) for n in np.atleast_1d(n_mesh) if int(n) > 0]

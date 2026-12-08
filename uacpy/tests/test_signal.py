@@ -1023,7 +1023,7 @@ class TestMSequenceBounds:
 
 
 class TestMakeMseqProbe:
-    """Structure of the channel-sounding probe (docs/guide/signal.md §8):
+    """Structure of the channel-sounding probe:
     0.2 s zero leader, whole BPSK'd ``m_sequence(10)`` periods at chip rate
     ``(freq_max − freq_min)/2`` on carrier ``(freq_min + freq_max)/2``, normalised to 0.95
     full scale and zero-filled to exactly ``round(duration·fs)`` samples."""
@@ -1357,9 +1357,9 @@ class TestNyquistGuardsSplitGeneratorsFromAnalysers:
     Generators refuse ``f == fs/2``: two samples per cycle carry no phase, so
     a sinusoid there is degenerate. Analysers admit it, because the Nyquist
     bin is a real bin of an ``rfft`` grid and the default analysis grids cap
-    themselves at exactly ``fs/2`` (``docs/guide/signal.md`` states this for
-    ``cwt``). ``require_below_nyquist`` and ``require_at_most_nyquist`` are
-    the two sides, so a new entry point picks one rather than forgetting.
+    themselves at exactly ``fs/2`` (the ``cwt`` default grid ends there).
+    ``require_below_nyquist`` and ``require_at_most_nyquist`` are the two
+    sides, so a new entry point picks one rather than forgetting.
     """
 
     FS = 10000.0

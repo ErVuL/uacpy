@@ -2,13 +2,6 @@
 
 The code here is the code shown on the page: each builder is the worked
 example, so a figure cannot drift from the snippet that claims to produce it.
-
-Where a modelled signal is cheap it is used in preference to a synthetic one —
-the matched-filter, f-k and warping figures all run a propagation model first,
-so the multipath and the dispersion are real rather than drawn. The
-time-frequency figures keep controlled synthetic inputs, because the point
-being made there is about the *estimator*, and it needs a known answer to be
-measured against.
 """
 
 from __future__ import annotations
@@ -19,35 +12,9 @@ import numpy as np
 from figure_scripts._common import shallow_water
 
 import uacpy
-from uacpy.acoustic_signal import (
-    ambiguity_function,
-    analytic_signal,
-    cwt,
-    band_levels,
-    fk_transform,
-    gaussian_pulse,
-    hfm_chirp,
-    impulse_response_from_transfer_function,
-    instantaneous_frequency,
-    inverse_fk,
-    lfm_chirp,
-    make_bandlimited_noise,
-    m_sequence,
-    nwave,
-    processing_gain_dB,
-    pulse_compression,
-    ricker_wavelet,
-    sparc_pulse,
-    welch,
-    spectrogram,
-    synthesize_noise_from_psd,
-    tone_burst,
-    warp_signal,
-    wigner_ville,
-)
-from uacpy.models import Bellhop, Kraken, RunMode
-from uacpy.plot import (plot_band_levels, plot_psd, plot_spectrogram,
-                        plot_waveform, plot_wigner_ville)
+from uacpy.acoustic_signal import analytic_signal, band_levels, lfm_chirp, make_bandlimited_noise, processing_gain_dB, pulse_compression, welch, synthesize_noise_from_psd
+from uacpy.models import Bellhop, RunMode
+from uacpy.plot import plot_band_levels, plot_psd, plot_waveform
 
 # Write into docs/guide/figures/ rather than docs/models/figures/.
 GUIDE = True
@@ -62,86 +29,10 @@ def _dB(x, floor=-60.0):
     return np.maximum(d, floor)
 
 
-def _power_dB(p, floor=-60.0):
-    """Power -> dB relative to the peak, clipped at ``floor``."""
-    a = np.abs(np.asarray(p))
-    with np.errstate(divide='ignore'):
-        d = 10.0 * np.log10(a / a.max())
-    return np.maximum(d, floor)
-
-
 # ── 1. waveform catalogue ────────────────────────────────────────────────────
 
 
-def waveform_gallery():
-    """Every deterministic generator in the package, drawn at one glance."""
-    fs = 8000.0
-    t = np.arange(int(0.10 * fs)) / fs
-
-    t_lfm, lfm = lfm_chirp(200.0, 1200.0, 0.10, sample_rate=fs)
-    t_hfm, hfm = hfm_chirp(200.0, 1200.0, 0.10, sample_rate=fs)
-    t_burst, burst = tone_burst(400.0, 8, sample_rate=fs)
-    ricker = ricker_wavelet(t, 200.0)
-    gauss = gaussian_pulse(t, delay=0.05, half_width=0.012)
-    nw = nwave(t - 0.02, 200.0)
-    hann4, hann4_title = sparc_pulse(t - 0.02, 200.0, 'H')
-    chips = m_sequence(6)
-
-    panels = [
-        (t_lfm, lfm, 'lfm_chirp(200, 1200, 0.1, sample_rate=fs)'),
-        (t_hfm, hfm, 'hfm_chirp(200, 1200, 0.1, sample_rate=fs)'),
-        (t_burst, burst, 'tone_burst(400, 8, sample_rate=fs)'),
-        (t, ricker, 'ricker_wavelet(t, 200)'),
-        (t, gauss, 'gaussian_pulse(t, 0.05, 0.012)'),
-        (t, nw, 'nwave(t - 0.02, 200)'),
-        (t, hann4, f"sparc_pulse(t - 0.02, f, 'H') — {hann4_title}"),
-    ]
-    fig, axes = plt.subplots(2, 4, figsize=(13.0, 5.2))
-    for ax, (tt, sig, label) in zip(axes.ravel(), panels):
-        plot_waveform(sig, fs, ax, t_start=float(tt[0]), time_unit='ms', lw=0.9,
-                      color='#1f4e79', title=label)
-        ax.title.set(fontsize=8.5, fontweight='bold')
-        ax.xaxis.label.set_fontsize(8)
-        ax.yaxis.label.set_fontsize(8)
-        ax.tick_params(labelsize=7)
-    ax = axes.ravel()[-1]
-    ax.step(np.arange(chips.size), chips, where='mid', lw=0.9, color='#8c2d04')
-    ax.set_title('m_sequence(6) — 63 chips, ±1', fontsize=8.5, fontweight='bold')
-    ax.set_xlabel('Chip index', fontsize=8)
-    ax.tick_params(labelsize=7)
-    ax.set_ylim(-1.6, 1.6)
-    ax.grid(alpha=0.3)
-    fig.suptitle('Source waveforms — one call each',
-                 fontweight='bold', fontsize=13)
-    fig.tight_layout()
-    return fig
-
-
 # ── 2. the two chirps in time-frequency ──────────────────────────────────────
-
-
-def chirp_sweep_laws():
-    """LFM and HFM side by side: the sweep law each one obeys."""
-    fs = 8000.0
-    t_lfm, lfm = lfm_chirp(200.0, 1600.0, 0.20, sample_rate=fs)
-    t_hfm, hfm = hfm_chirp(200.0, 1600.0, 0.20, sample_rate=fs)
-
-    fig, axes = plt.subplots(1, 2, figsize=(11.0, 4.2), sharey=True)
-    for ax, sig, tt, name in [(axes[0], lfm, t_lfm, 'lfm_chirp — linear sweep'),
-                              (axes[1], hfm, t_hfm, 'hfm_chirp — hyperbolic sweep')]:
-        spectrogram(sig, fs, nperseg=256, noverlap=240).plot(
-            ax=ax, reference='peak', dynamic_range_dB=35.0, cmap='magma',
-            freq_min=None, freq_max=2200.0, show_colorbar=False, title=name)
-        f_inst = instantaneous_frequency(sig, fs)
-        keep = slice(int(0.015 * fs), -int(0.015 * fs))
-        ax.plot(tt[keep], f_inst[keep], color='#7fffd4', lw=1.4,
-                label='instantaneous_frequency')
-        ax.legend(loc='upper left', fontsize=8)
-        ax.title.set(fontweight='bold', fontsize=11)
-    fig.suptitle('Two chirps over the same 200–1600 Hz band',
-                 fontweight='bold', fontsize=13)
-    fig.tight_layout()
-    return fig
 
 
 # ── 3. matched filtering through a modelled channel ──────────────────────────
@@ -223,271 +114,16 @@ def pulse_compression_gain():
 # ── 4. waveform resolution: the ambiguity surface ────────────────────────────
 
 
-def ambiguity_surfaces():
-    """LFM against HFM: range-Doppler coupling versus Doppler tolerance."""
-    fs = 20_000.0
-    freq_start, freq_end, T = 1000.0, 5000.0, 0.05
-    _, lfm = lfm_chirp(freq_start, freq_end, T, sample_rate=fs)
-    _, hfm = hfm_chirp(freq_start, freq_end, T, sample_rate=fs)
-    doppler = np.linspace(-300.0, 300.0, 121)
-
-    fig, axes = plt.subplots(1, 2, figsize=(11.0, 4.4), sharey=True)
-    for ax, sig, name in [(axes[0], lfm, 'lfm_chirp'), (axes[1], hfm, 'hfm_chirp')]:
-        ambiguity_function(analytic_signal(sig), fs,
-                           doppler_shifts=doppler).plot(
-            ax=ax, reference='peak', dynamic_range_dB=30.0, show_colorbar=False,
-            title=f'{name} — |χ(τ, ν)|')
-        ax.set_xlim(-6.0, 6.0)
-        ax.title.set(fontweight='bold', fontsize=11)
-    axes[1].set_ylabel('')
-    fig.colorbar(axes[0].images[0], ax=axes, label='|χ| (dB re peak)')
-    fig.suptitle('Ambiguity surfaces of the same 4 kHz band, 50 ms pulse',
-                 fontweight='bold', fontsize=13)
-    return fig
-
-
 # ── 5. the time-frequency resolution trade-off ───────────────────────────────
-
-
-def _two_tones_and_a_click(fs=2000.0, n=2048):
-    """Two close tones burst at one time, plus a short 500 Hz click later.
-
-    Deliberately synthetic: the point is to measure an estimator against a
-    known answer. The tones are 30 Hz apart so a short window provably cannot
-    separate them; the click is three cycles long so a long window provably
-    cannot place it.
-    """
-    t = np.arange(n) / fs
-    tones = (np.sin(2 * np.pi * 100.0 * t) + np.sin(2 * np.pi * 130.0 * t))
-    tones = tones * np.exp(-0.5 * ((t - 0.35) / 0.13) ** 2)
-    _, click = tone_burst(500.0, 3, sample_rate=fs)
-    signal = tones
-    i0 = int(0.72 * fs)
-    signal[i0:i0 + click.size] += 2.0 * click
-    return t, signal
-
-
-def resolution_tradeoff():
-    """The same signal under a short window, a long window, and a wavelet."""
-    fs = 2000.0
-    t, sig = _two_tones_and_a_click(fs)
-
-    # The spectrograms share a linear frequency axis; the scalogram draws its
-    # geometric frequencies on a log axis, so it keeps its own.
-    fig, axes = plt.subplots(1, 3, figsize=(13.0, 4.2))
-    axes[1].sharey(axes[0])
-    for ax, nperseg in [(axes[0], 64), (axes[1], 512)]:
-        spectrogram(sig, fs, nperseg=nperseg, noverlap=nperseg - 8).plot(
-            ax=ax, reference='peak', dynamic_range_dB=40.0, cmap='magma',
-            show_colorbar=False,
-            title=f'spectrogram(nperseg={nperseg}) — '
-                  f'Δf ≈ {fs / nperseg:.0f} Hz, Δt = {nperseg / fs * 1e3:.0f} ms')
-    cwt(sig, fs, frequencies=np.logspace(np.log10(20.0), np.log10(900.0),
-                                         160)).plot(
-        ax=axes[2], reference='peak', dynamic_range_dB=40.0, cmap='magma',
-        show_colorbar=False, title='cwt(wavelet="morlet") — Δf/f constant')
-    axes[0].set_ylim(0.0, 900.0)
-    axes[1].set_ylabel('')
-    axes[1].tick_params(labelleft=False)
-    axes[2].set_ylim(20.0, 900.0)
-    for ax in axes:
-        ax.title.set(fontweight='bold', fontsize=10)
-        ax.set_facecolor('k')
-        ax.set_xlim(0.0, t[-1])
-        ax.axhline(100.0, color='#7fffd4', lw=0.6, ls=':')
-        ax.axhline(130.0, color='#7fffd4', lw=0.6, ls=':')
-        ax.axvline(0.72, color='#7fffd4', lw=0.6, ls=':')
-    fig.suptitle('Two tones 30 Hz apart at t = 0.35 s, a three-cycle 500 Hz '
-                 'burst at t = 0.72 s', fontweight='bold', fontsize=13)
-    fig.tight_layout()
-    return fig
 
 
 # ── 6. Wigner-Ville and its cross-terms ──────────────────────────────────────
 
 
-def wigner_ville_cross_terms():
-    """The interference term is real, and smoothing is what trades it away."""
-    fs = 2000.0
-    n = 512
-    t = np.arange(n) / fs
-    sig = (np.sin(2 * np.pi * 150.0 * t) * np.exp(-0.5 * ((t - 0.07) / 0.018) ** 2)
-           + np.sin(2 * np.pi * 500.0 * t) * np.exp(-0.5 * ((t - 0.18) / 0.018) ** 2))
-
-    f_w, t_w, W = wigner_ville(sig, fs)
-    f_p, t_p, P = wigner_ville(sig, fs, lag_smoothing=63, time_smoothing=25)
-
-    fig, axes = plt.subplots(1, 3, figsize=(13.0, 4.2), sharey=True)
-    spectrogram(sig, fs, nperseg=64, noverlap=60).plot(
-        ax=axes[0], reference='peak', dynamic_range_dB=35.0, cmap='magma',
-        show_colorbar=False, title='spectrogram — no cross-terms, blurred')
-    axes[0].title.set(fontweight='bold', fontsize=10)
-    # plot_wigner_ville draws the distribution it is handed; it has no
-    # dB-re-peak view, so it is handed the positive part in dB re peak.
-    for ax, ff, tt, D, name in [
-            (axes[1], f_w, t_w, W, 'wigner_ville() — sharp, with a cross-term'),
-            (axes[2], f_p, t_p, P,
-             'wigner_ville(lag_smoothing=63, time_smoothing=25)')]:
-        plot_wigner_ville(ff, tt, _power_dB(np.maximum(D, 0.0), floor=-35.0),
-                          ax=ax, cmap='magma', vmin=-35.0, vmax=0.0,
-                          show_colorbar=False, title=name)
-        ax.title.set(fontweight='bold', fontsize=10)
-        ax.set_ylabel('')
-    for ax in axes:
-        ax.set_xlabel('Time (s)')
-        ax.set_ylim(0.0, 700.0)
-        ax.axhline(325.0, color='#7fffd4', lw=0.7, ls=':')
-        ax.axvline(0.125, color='#7fffd4', lw=0.7, ls=':')
-    axes[0].set_ylabel('Frequency (Hz)')
-    axes[1].annotate('cross-term', xy=(0.125, 325.0), xytext=(0.20, 430.0),
-                     color='w', fontsize=9,
-                     arrowprops=dict(arrowstyle='->', color='w', lw=1.0))
-    fig.suptitle('Two atoms at (0.07 s, 150 Hz) and (0.18 s, 500 Hz); the '
-                 'dotted cross marks their midpoint',
-                 fontweight='bold', fontsize=13)
-    fig.tight_layout()
-    return fig
-
-
 # ── 7. f-k filtering of a modelled array gather ──────────────────────────────
 
 
-def _vertical_array_gather():
-    """Bellhop time series on a 64-element vertical array at 1 km.
-
-    Returns ``(gather, times, depths, sample_rate)`` with the gather shaped
-    ``(n_time, n_depth)`` — the ``(nt, nx)`` layout the gather transforms take.
-    """
-    env, _, _ = shallow_water()
-    fs = 4000.0
-    pulse = ricker_wavelet(np.arange(int(0.05 * fs)) / fs, 250.0)
-    depths = np.linspace(4.0, 96.0, 64)
-    source = uacpy.Source(depths=25.0, frequencies=250.0)
-    receiver = uacpy.Receiver(depths=depths, ranges=1000.0)
-    field = Bellhop(n_beams=6000, launch_angles_deg=(-80.0, 80.0)).run(
-        env, source, receiver, run_mode=RunMode.TIME_SERIES,
-        source_waveform=pulse, sample_rate=fs, t_start=0.62,
-        output_duration=0.2)
-    times = np.asarray(field.coords['time'])
-    gather = np.real(np.asarray(field.data))[:, 0, :].T
-    keep = (times >= 0.62) & (times <= 0.82)
-    return gather[keep], times[keep], depths, fs
-
-
-def fk_round_trip():
-    """Forward f-k, mute the up-going quadrants, invert — the whole point of
-    keeping the inverse a standalone function on coefficients."""
-    gather, times, depths, fs = _vertical_array_gather()
-    dz = float(depths[1] - depths[0])
-
-    fk = fk_transform(gather, fs, dz)
-    frequencies, wavenumbers, power, spectrum = fk
-    kk, ff = np.meshgrid(wavenumbers, frequencies)
-    # A linear event t = t0 + p*z maps to k = +2*pi*f*p, so the down-going half
-    # (p > 0, later at greater depth) is k > 0 for f > 0; muting the complement
-    # keeps it.
-    mask = np.ones_like(power)
-    mask[(ff > 0) & (kk < 0)] = 0.0
-    mask[(ff < 0) & (kk > 0)] = 0.0
-    down = inverse_fk(fk._replace(spectrum=spectrum * mask))
-
-    def draw(ax, data, title):
-        v = 0.3 * np.abs(gather).max()
-        uacpy.Field(data=data.T, coords={'depth': depths, 'time': times}).plot(
-            ax=ax, vmin=-v, vmax=v, show_colorbar=False, title=title)
-        ax.title.set(fontweight='bold', fontsize=10)
-
-    fig, axes = plt.subplots(2, 2, figsize=(11.0, 8.0))
-    draw(axes[0, 0], gather, 'Bellhop gather — 64-element vertical array, 1 km')
-    _, ax = fk.plot(ax=axes[0, 1], reference='peak', dynamic_range_dB=40.0,
-                    cmap='magma', sound_speed=1500.0, show_colorbar=False,
-                    title='f-k power (f > 0 half) — hatched quadrant is muted')
-    ax.title.set(fontweight='bold', fontsize=10)
-    ax.axvspan(0.0, wavenumbers[-1], facecolor='w', alpha=0.22, hatch='//',
-               edgecolor='w')
-    ax.set_ylim(0.0, 600.0)
-    ax.set_xlabel('Vertical wavenumber k (rad/m)')
-    draw(axes[1, 0], down,
-         'inverse_fk(fk._replace(spectrum=spectrum · mask)) — down-going only')
-    draw(axes[1, 1], gather - down, 'Residual — the up-going wavefield')
-    fig.suptitle('Filtering between the forward transform and its inverse',
-                 fontweight='bold', fontsize=13)
-    fig.tight_layout()
-    return fig
-
-
 # ── 8. modal dispersion and warping ──────────────────────────────────────────
-
-
-def _ideal_waveguide():
-    """100 m isovelocity channel with a perfectly rigid seabed.
-
-    The ideal waveguide warping is derived for: mode ``m`` cuts on at
-    ``(2m − 1)·c / 4D`` and there is no bottom loss, so every mode survives to
-    the receiver.
-    """
-    return uacpy.Environment(
-        name='Ideal waveguide',
-        bathymetry=100.0,
-        ssp=[(0.0, 1500.0), (100.0, 1500.0)],
-        bottom=uacpy.BoundaryProperties(acoustic_type='rigid'),
-    )
-
-
-def modal_warping():
-    """Kraken dispersion, the transient it produces, and the warp that undoes it."""
-    env = _ideal_waveguide()
-    c, depth, trial_range = 1500.0, 100.0, 5000.0
-    cutoffs = [(2 * m - 1) * c / (4.0 * depth) for m in range(1, 8)]
-
-    sweep = np.linspace(30.0, 70.0, 40)
-    mode_sets = [Kraken().compute_modes(
-                     env, uacpy.Source(depths=20.0, frequencies=float(f)))
-                 for f in sweep]
-    n_modes = min(modes.n_modes for modes in mode_sets)
-
-    fs, n = 150.0, 2048
-    df = fs / n
-    bins = np.arange(int(np.ceil(8.0 / df)), int(np.floor(70.0 / df)) + 1)
-    frequencies = bins * df
-    H = Kraken().run(env,
-                     uacpy.Source(depths=20.0, frequencies=frequencies),
-                     uacpy.Receiver(depths=50.0, ranges=trial_range),
-                     run_mode=RunMode.BROADBAND)
-    _, h = impulse_response_from_transfer_function(
-        np.asarray(H.data).ravel(), frequencies=frequencies, sample_rate=fs, n_samples=n)
-    arrival = h[int(round(trial_range / c * fs)):]
-    t_warp, warped = warp_signal(arrival, fs, trial_range, c)
-    fs_warp = 1.0 / float(t_warp[1] - t_warp[0])
-
-    fig, axes = plt.subplots(1, 3, figsize=(13.0, 4.2))
-    uacpy.Modes.dispersion(mode_sets).plot(
-        ax=axes[0], n_modes=n_modes,
-        title='Modes.dispersion of the Kraken sweep')
-    axes[0].title.set(fontweight='bold', fontsize=10)
-
-    # The arrival starts at r/c, so its frame times are offset by it.
-    f_a, t_a, S_a = spectrogram(arrival, fs, nperseg=128, noverlap=124)
-    plot_spectrogram(f_a, t_a + trial_range / c, S_a, ax=axes[1],
-                     reference='peak', dynamic_range_dB=30.0, cmap='magma',
-                     freq_min=None, freq_max=70.0, show_colorbar=False,
-                     title='Received transient — modes disperse')
-
-    spectrogram(warped, fs_warp, nperseg=256, noverlap=252).plot(
-        ax=axes[2], reference='peak', dynamic_range_dB=30.0, cmap='magma',
-        freq_min=None, freq_max=50.0, show_colorbar=False,
-        title='warp_signal(...) — modes become tones')
-    axes[2].set_xlabel('Warped time (s)')
-    axes[2].set_ylabel('Warped frequency (Hz)')
-    for ax in (axes[1], axes[2]):
-        ax.title.set(fontweight='bold', fontsize=10)
-        for f_c in cutoffs:
-            ax.axhline(f_c, color='#7fffd4', lw=0.6, ls=':', alpha=0.8)
-    fig.suptitle('Modal dispersion in an ideal 100 m waveguide at 5 km; '
-                 'dotted lines are the cutoffs (2m−1)c/4D',
-                 fontweight='bold', fontsize=13)
-    fig.tight_layout()
-    return fig
 
 
 # ── 9. spectra, levels and bands ─────────────────────────────────────────────
@@ -533,13 +169,6 @@ def spectra_and_bands():
 
 
 FIGURES = {
-    'signal_waveforms': waveform_gallery,
-    'signal_chirps': chirp_sweep_laws,
     'signal_pulse_compression': pulse_compression_gain,
-    'signal_ambiguity': ambiguity_surfaces,
-    'signal_resolution': resolution_tradeoff,
-    'signal_wigner_ville': wigner_ville_cross_terms,
-    'signal_fk_filter': fk_round_trip,
-    'signal_warping': modal_warping,
     'signal_levels': spectra_and_bands,
 }

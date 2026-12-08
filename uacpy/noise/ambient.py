@@ -45,12 +45,36 @@ from uacpy.acoustic_signal._results import ResultTuple
 
 class NoiseComponents(ResultTuple, namedtuple(
         "NoiseComponents", "total wind shipping rain thermal turbulence")):
-    """The Wenz noise spectrum level and its five terms, each in
-    dB re 1 µPa²/Hz on the frequencies it was evaluated at.
+    """The Wenz noise spectrum level and its five terms, dB re 1 µPa²/Hz.
 
-    The tuple is the measurement, so
-    ``total, wind, shipping, rain, thermal, turbulence = ...`` keeps
-    working.
+    A named tuple, so ``total, wind, shipping, rain, thermal, turbulence =
+    noise.components`` unpacks it; each on the frequencies evaluated at.
+
+    Parameters
+    ----------
+    total : ndarray
+        Incoherent sum of the five terms.
+    wind : ndarray
+        Wind-driven noise.
+    shipping : ndarray
+        Distant-shipping noise.
+    rain : ndarray
+        Rain noise.
+    thermal : ndarray
+        Thermal (molecular) noise.
+    turbulence : ndarray
+        Turbulence noise.
+
+    See Also
+    --------
+    WenzNoise : Returns it as ``components``.
+
+    Examples
+    --------
+    >>> from uacpy.noise import WenzNoise
+    >>> c = WenzNoise([100.0, 1000.0], wind_speed_kn=10.0).components
+    >>> c._fields
+    ('total', 'wind', 'shipping', 'rain', 'thermal', 'turbulence')
     """
 
     __slots__ = ()
@@ -84,45 +108,44 @@ def _positive_frequencies(frequencies, who):
 
 
 def wind_noise_level(frequencies, *, wind_speed_kn, water_depth='deep'):
-    """
-    Wind-driven ambient noise level (dB re 1 µPa²/Hz), with the
-    Piggott (1964) shallow-water adjustment.
+    """Return the wind-driven ambient noise level, dB re 1 µPa²/Hz, with Piggott's shallow-water adjustment.
+
+    Merklinger's wind submodel of :class:`WenzNoise`, as Tollefsen & Pecknold
+    (2022) package it.
 
     Parameters
     ----------
-    frequencies : ndarray or float
-        Frequencies in Hz (1-Hz band assumed for a scalar).
+    frequencies : float or array_like
+        Frequencies, Hz, above 0 and finite; a scalar is a 1 Hz band.
     wind_speed_kn : float
-        Wind speed (knots) at the 10 m reference height — the variable ``u``
-        DRDC-RDDC-2022-D051 §2.3 fits, which eq. 8 states in knots.
-        Keyword-only, as in :class:`WenzNoise`, so the unit is stated at
-        every call. Must be
-        non-negative; ``wind_speed_kn == 0`` silences the wind component and the
-        returned spectral level is ``-inf`` dB at every frequency (the
-        surface-noise source has no power). **This deliberately differs
-        from the DRDC report**, whose ``u = 0`` case returns 0 dB — a
-        level that carries 1 µPa²/Hz of power and so adds a spurious
-        floor to an incoherent dB sum. Expect a 0 dB / ``-inf`` dB
-        mismatch at ``u = 0`` when diffing against the report; every
-        ``u > 0`` level is unchanged.
-    water_depth : {'deep', 'shallow'}
-        Coefficient family. Default 'deep'. Matched exactly and
-        case-sensitively; anything else raises rather than falling back on
-        'deep', which would hand back a spectrum 3.0 dB from the one asked for
-        (50 Hz, 'shallow') with nothing to say so.
+        Wind speed at 10 m, knots, at least 0 and finite; 0 silences the
+        component, ``-inf`` dB everywhere.
+    water_depth : {'deep', 'shallow'}, optional
+        Coefficient family, matched exactly and case-sensitively. Default is
+        ``'deep'``.
 
     Returns
     -------
-    NL : ndarray
-        Wind noise spectral level (dB re 1 µPa²/Hz), shaped ``(len(f),)``
-        (1-D, even for scalar ``f``). For a band level, integrate it over
-        the band (:meth:`WenzNoise.decidecade_levels`,
-        :meth:`WenzNoise.band_level`).
+    ndarray
+        Spectral level, dB re 1 µPa²/Hz, shape ``(len(frequencies),)``, 1-D
+        for a scalar too.
 
-    Notes
-    -----
-    Translated from the IDL implementation by Dan Hutt, rewritten by Vic
-    Young, and packaged in Tollefsen & Pecknold (2022).
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a frequency not above 0 or not finite, a negative or
+        non-finite wind speed, an unknown ``water_depth``.
+
+    See Also
+    --------
+    WenzNoise : The composite spectrum it is one term of.
+    WenzNoise.band_level : A band level from the spectrum.
+
+    Examples
+    --------
+    >>> from uacpy.noise import wind_noise_level
+    >>> wind_noise_level([100.0, 1000.0], wind_speed_kn=10.0).round(1).tolist()
+    [58.9, 59.7]
     """
     f = _positive_frequencies(frequencies, 'wind_noise_level')
 
@@ -465,34 +488,58 @@ class _SubmodelRegistry(Mapping):
         self._refuse(name)
 
 
+#: Wind-noise submodels by name, read-only; :func:`register_noise_model`
+#: adds one.
 WIND_MODELS = _SubmodelRegistry('wind')
+#: Shipping-noise submodels by name, read-only.
 SHIPPING_MODELS = _SubmodelRegistry('shipping')
+#: Rain-noise submodels by name, read-only.
 RAIN_MODELS = _SubmodelRegistry('rain')
+#: Thermal-noise submodels by name, read-only.
 THERMAL_MODELS = _SubmodelRegistry('thermal')
+#: Turbulence-noise submodels by name, read-only.
 TURBULENCE_MODELS = _SubmodelRegistry('turbulence')
 
 
 def register_noise_model(kind, name, fn):
-    """Register ``fn`` as the ``kind`` submodel called ``name``, so
-    ``WenzNoise(..., <kind>_model=name)`` selects it and ``wenz.models``
-    records the name.
+    """Register ``fn`` as the ``kind`` submodel called ``name``, for every ``WenzNoise`` of the process.
+
+    ``WenzNoise(..., <kind>_model=name)`` then selects it and ``models``
+    records the name; a registration lasts as long as the process.
 
     Parameters
     ----------
     kind : {'wind', 'shipping', 'rain', 'thermal', 'turbulence'}
         The WenzNoise component.
     name : str
-        The name to select it by. A name already registered by the caller is
-        replaced; a shipped submodel's name is refused, because replacing it
-        would change every WenzNoise that selects it (the defaults among
-        them).
+        Non-empty name to select it by; a name the caller registered is
+        replaced, a shipped submodel's name refused.
     fn : callable
-        ``fn(frequencies, **params)`` returning one level (dB re 1 µPa²/Hz)
-        per frequency; it receives the whole parameter bundle
-        (``wind_speed_kn``, ``water_depth``, ``shipping_level``,
-        ``rain_rate``) and ignores what it does not need via ``**_``.
+        ``fn(frequencies, **params)`` returning one level, dB re 1 µPa²/Hz,
+        per frequency; it receives ``wind_speed_kn``, ``water_depth``,
+        ``shipping_level`` and ``rain_rate`` and ignores the rest via ``**_``.
 
-    A registration lasts for the process: the registries are module state.
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown ``kind``, an empty or non-str ``name``, a
+        shipped submodel's name, an ``fn`` not callable; writing to a
+        ``*_MODELS`` registry directly.
+
+    See Also
+    --------
+    WenzNoise : Selects a submodel by name or takes a callable.
+
+    Examples
+    --------
+    Here the shipped Mellen thermal model under a second name; a function
+    of your own registers the same way.
+
+    >>> from uacpy.noise import THERMAL_MODELS, WenzNoise, register_noise_model
+    >>> register_noise_model('thermal', 'mellen1952', THERMAL_MODELS['mellen'])
+    >>> WenzNoise([100.0], wind_speed_kn=10.0,
+    ...           thermal_model='mellen1952').models['thermal']
+    'mellen1952'
     """
     if kind not in _SUBMODELS:
         raise ConfigurationError(
@@ -651,70 +698,72 @@ _DEFAULT_SUBMODELS = {'wind': 'merklinger', 'shipping': 'wenz',
 
 
 class WenzNoise(Exportable):
-    """
-    Composite Wenz ambient-noise spectrum (dB re 1 µPa²/Hz).
+    """Composite Wenz ambient-noise spectrum, dB re 1 µPa²/Hz, from five swappable submodels.
 
-    Composes five swappable component submodels — shipping, wind, rain,
-    thermal, and turbulence — into the total incoherent ambient spectrum.
-    Each component is chosen via a ``*_model`` argument; ``None`` selects the
-    default. The **defaults** are the Canadian/DRDC composite (Tollefsen &
-    Pecknold 2022; DRDC-RDDC-2022-D051): ``shipping='wenz'``,
-    ``wind='merklinger'``, ``rain='torres_costa'``, ``thermal='mellen'``,
-    ``turbulence='wenz'`` (DRDC §2.1 eq. 4, ``107 − 33.2·log10(f_Hz)``).
-    Built-in alternatives include the Coates/Stojanović (2007) ``'coates'``
-    wind and shipping models. Register your own by name
-    (``register_noise_model('wind', 'mine', fn)``) or pass a callable
-    directly. Each component
-    is exposed as a typed attribute; plotting lives in
-    :func:`uacpy.plot.plot_wenz`.
-
-    Every level here is a **spectral** level (dB re 1 µPa²/Hz). Differencing
-    one against a band-integrated source level in the sonar equation is a
-    ``10·log10(w)`` error — 20 dB over a 100 Hz band; see
-    :func:`uacpy.sonar.noise_background` for the rule and
-    :meth:`band_level` / :meth:`decidecade_levels` for a band level.
+    Shipping, wind, rain, thermal and turbulence, summed incoherently; the
+    defaults are the DRDC composite of Tollefsen & Pecknold (2022). Every level
+    is spectral: :meth:`band_level` gives a band level.
 
     Parameters
     ----------
-    frequencies : array-like, optional
-        Frequencies in Hz of the spectrum (``total`` and the five
-        components). ``None`` (default) builds no spectrum: the band levels
-        (:meth:`band_level`, :meth:`decidecade_levels`) need none, and every
-        spectrum attribute, :meth:`as_psd` and :meth:`plot` then refuse,
-        naming ``frequencies=``.
+    frequencies : array_like, optional
+        Frequencies of the spectrum, Hz, above 0 and finite. Default is None:
+        no spectrum, only the band levels; the spectra, :meth:`as_psd` and
+        :meth:`plot` refuse.
     wind_speed_kn : float
-        Wind speed (knots) at the 10 m reference height — the unit the
-        fetchers return and :func:`uacpy.sonar.chapman_harris_surface` takes.
-        The submodels stated in m/s (Coates) convert inside. Keyword-only, so
-        the unit is stated at every call site; a m/s reading converts with
-        ``uacpy.core.units.mps_to_knots``.
-    rain_rate : {'no', 'light', 'moderate', 'heavy', 'veryheavy'}
-        Default ``'no'``.
-    water_depth : {'deep', 'shallow'}
-        Default ``'deep'``.
-    shipping_level : {'no', 'low', 'medium', 'high'}
-        Default ``'medium'``.
-    wind_model, shipping_model, rain_model, thermal_model, turbulence_model
-        Submodel selector for each component: ``None`` → registry default, a
-        ``str`` name from the corresponding ``*_MODELS`` registry, or a
-        callable ``model(frequencies, *, wind_speed_kn, water_depth,
-        shipping_level, rain_rate, **_) -> ndarray`` (dB re 1 µPa²/Hz).
+        Wind speed at the 10 m reference height, knots, at least 0 and
+        finite; m/s submodels convert inside.
+    rain_rate : {'no', 'light', 'moderate', 'heavy', 'veryheavy'}, optional
+        Rain rate. Default is ``'no'``.
+    water_depth : {'deep', 'shallow'}, optional
+        Water-depth family. Default is ``'deep'``.
+    shipping_level : {'no', 'low', 'medium', 'high'}, optional
+        Shipping activity. Default is ``'medium'``.
+    wind_model : str or callable, optional
+        A name of :data:`WIND_MODELS` or a callable ``model(frequencies, *,
+        wind_speed_kn, water_depth, shipping_level, rain_rate, **_)``. Default
+        is None: ``'merklinger'``.
+    shipping_model : str or callable, optional
+        As ``wind_model``, from :data:`SHIPPING_MODELS`. Default is None:
+        ``'wenz'``.
+    rain_model : str or callable, optional
+        As ``wind_model``, from :data:`RAIN_MODELS`. Default is None:
+        ``'torres_costa'``.
+    thermal_model : str or callable, optional
+        As ``wind_model``, from :data:`THERMAL_MODELS`. Default is None:
+        ``'mellen'``.
+    turbulence_model : str or callable, optional
+        As ``wind_model``, from :data:`TURBULENCE_MODELS`. Default is None:
+        ``'wenz'``.
 
     Attributes
     ----------
     frequencies : ndarray or None
-        Input frequency vector (1-D, in Hz); ``None`` without a spectrum.
+        The frequency vector, Hz, 1-D; None without a spectrum.
     wind_speed_kn : float
-        The wind speed (knots) the spectrum was built from.
-    total : ndarray
-        Incoherent sum of all five components, dB re 1 µPa²/Hz.
-    shipping, wind, rain, thermal, turbulence : ndarray
-        Per-source noise spectral levels, dB re 1 µPa²/Hz.
+        The wind speed, knots.
     models : dict
-        The submodel name selected for each component (``'custom'`` for a
-        user callable), e.g. ``{'wind': 'merklinger', 'turbulence': 'wenz', …}``.
-    components : NoiseComponents
-        Named-tuple view ``(total, wind, shipping, rain, thermal, turbulence)``.
+        The submodel name of each component, ``'custom'`` for a callable.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown ``water_depth``, ``shipping_level`` or
+        ``rain_rate``; a negative or non-finite wind speed; a frequency not
+        above 0 or not finite; an unknown submodel name or a selector of
+        another type; a submodel that fails or returns another shape.
+
+    Warns
+    -----
+    FallbackWarning
+        A ``water_depth``, ``shipping_level`` or ``rain_rate`` that no selected
+        submodel reads.
+
+    See Also
+    --------
+    register_noise_model : Adds a submodel by name.
+    uacpy.plot.plot_wenz : The plotter :meth:`plot` calls.
+    uacpy.sonar.noise_background : The NL term of the sonar equation.
 
     Notes
     -----
@@ -742,6 +791,7 @@ class WenzNoise(Exportable):
     The total spectrum level (dB re 1 µPa²/Hz) at 10 kn, medium shipping:
 
     >>> import numpy as np
+    >>> from uacpy.noise import WenzNoise
     >>> noise = WenzNoise(np.array([100.0, 1000.0]),
     ...                   wind_speed_kn=10.0)
     >>> np.round(noise.total, 1)
@@ -848,17 +898,20 @@ class WenzNoise(Exportable):
     # ── the export protocol ───────────────────────────────────────────
 
     def to_dict(self):
-        """The constructor arguments that rebuild this spectrum: the
-        ``frequencies`` grid (``None`` without one), the environment
-        (``wind_speed_kn``, ``rain_rate``, ``water_depth``,
-        ``shipping_level``) and each submodel by its registry name
-        (``wind_model``, ...). :meth:`from_dict` rebuilds it, the
-        spectra evaluated anew.
+        """Return the constructor arguments that rebuild this spectrum.
+
+        The ``frequencies`` (None without), the environment and each submodel by
+        its registry name; :meth:`from_dict` evaluates the spectra anew.
+
+        Returns
+        -------
+        dict
+            The record.
 
         Raises
         ------
         ConfigurationError
-            A submodel passed as a callable, which a saved record cannot
+            Without a code: a submodel passed as a callable, which a record cannot
             name.
         """
         custom = sorted(k for k, name in self.models.items()
@@ -880,15 +933,19 @@ class WenzNoise(Exportable):
 
     @classmethod
     def from_dict(cls, d):
-        """The spectrum :meth:`to_dict` wrote; ``d`` may be the mapping
-        ``np.load(path, allow_pickle=True)`` returns (load such a file only if
-        you wrote it: that load unpickles).
+        """Return the spectrum a :meth:`to_dict` record describes.
 
         Parameters
         ----------
         d : mapping
-            :meth:`to_dict` output, or the mapping ``np.load`` returns
-            for it.
+            :meth:`to_dict` output, or the mapping ``np.load(path,
+            allow_pickle=True)`` returns for it; load such a file only if you wrote
+            it, as that load unpickles.
+
+        Returns
+        -------
+        WenzNoise
+            The rebuilt spectrum.
         """
         d = {k: (v.item() if isinstance(v, np.ndarray) and v.ndim == 0
                  else v) for k, v in dict(d).items()}
@@ -931,41 +988,117 @@ class WenzNoise(Exportable):
 
     @property
     def total(self):
-        """Incoherent sum of all five components, dB re 1 µPa²/Hz."""
+        """Incoherent sum of the five components.
+
+        Returns
+        -------
+        ndarray
+            Spectral level, dB re 1 µPa²/Hz, on ``frequencies``.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: a WenzNoise built without ``frequencies``.
+        """
         return self._spectrum('total')
 
     @property
     def wind(self):
-        """Wind-noise spectral level, dB re 1 µPa²/Hz."""
+        """Wind-noise spectral level.
+
+        Returns
+        -------
+        ndarray
+            Spectral level, dB re 1 µPa²/Hz, on ``frequencies``.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: a WenzNoise built without ``frequencies``.
+        """
         return self._spectrum('wind')
 
     @property
     def shipping(self):
-        """Shipping-noise spectral level, dB re 1 µPa²/Hz."""
+        """Shipping-noise spectral level.
+
+        Returns
+        -------
+        ndarray
+            Spectral level, dB re 1 µPa²/Hz, on ``frequencies``.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: a WenzNoise built without ``frequencies``.
+        """
         return self._spectrum('shipping')
 
     @property
     def rain(self):
-        """Rain-noise spectral level, dB re 1 µPa²/Hz."""
+        """Rain-noise spectral level.
+
+        Returns
+        -------
+        ndarray
+            Spectral level, dB re 1 µPa²/Hz, on ``frequencies``.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: a WenzNoise built without ``frequencies``.
+        """
         return self._spectrum('rain')
 
     @property
     def thermal(self):
-        """Thermal-noise spectral level, dB re 1 µPa²/Hz."""
+        """Thermal-noise spectral level.
+
+        Returns
+        -------
+        ndarray
+            Spectral level, dB re 1 µPa²/Hz, on ``frequencies``.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: a WenzNoise built without ``frequencies``.
+        """
         return self._spectrum('thermal')
 
     @property
     def turbulence(self):
-        """Turbulence-noise spectral level, dB re 1 µPa²/Hz."""
+        """Turbulence-noise spectral level.
+
+        Returns
+        -------
+        ndarray
+            Spectral level, dB re 1 µPa²/Hz, on ``frequencies``.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: a WenzNoise built without ``frequencies``.
+        """
         return self._spectrum('turbulence')
 
     # ── Convenience ────────────────────────────────────────────────────
 
     @property
     def components(self):
-        """Named component spectra (dB re 1 µPa²/Hz) as a
-        :class:`NoiseComponents` namedtuple
-        ``(total, wind, shipping, rain, thermal, turbulence)``."""
+        """The component spectra as a named tuple.
+
+        Returns
+        -------
+        NoiseComponents
+            ``(total, wind, shipping, rain, thermal, turbulence)``, dB re
+            1 µPa²/Hz.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: a WenzNoise built without ``frequencies``.
+        """
         return NoiseComponents(self.total, self.wind, self.shipping,
                                self.rain, self.thermal, self.turbulence)
 
@@ -973,34 +1106,52 @@ class WenzNoise(Exportable):
     _plotter = 'plot_wenz'
 
     def plot(self, **kwargs):
-        """Draw this spectrum through :func:`uacpy.plot.plot_wenz`.
+        """Draw this spectrum, the total and its five components, with :func:`uacpy.plot.plot_wenz`.
 
-        The plotter already takes the whole ``WenzNoise``, reading the total
-        and the five components off it, so this hands it ``self``.
-        ``kwargs`` reach the plotter — ``show_components=False`` for the
-        total alone, ``ymin`` / ``ymax``, any matplotlib keyword. Returns
-        ``(fig, ax)``, as every plotter in the package does.
+        Parameters
+        ----------
+        **kwargs
+            Passed to the plotter: ``show_components=False`` for the total alone,
+            ``ymin``, ``ymax``, any matplotlib keyword.
+
+        Returns
+        -------
+        tuple
+            ``(fig, ax)``.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: a WenzNoise built without ``frequencies``.
         """
         self._spectrum('total')
         return plotter(self._plotter)(self, **kwargs)
 
     def band_level(self, freq_min, freq_max, *, component='total'):
-        """Band level (dB re 1 µPa²) over ``[freq_min, freq_max]`` Hz.
+        """Return the band level, dB re 1 µPa², over ``[freq_min, freq_max]`` Hz.
 
-        The spectral level integrated over the band, ``10·log10 ∫ 10^(NL/10)
-        df``: the noise term of a sonar equation whose source level is a band
-        level, where differencing the spectral level instead is a
-        ``10·log10(w)`` error. The submodels are re-evaluated on a grid of 100
-        points per decade inside the band (at least 33), so the result does
-        not depend on the frequencies the spectrum was built on, and it keeps
-        the spectrum's slope that the flat ``NL + 10·log10(w)`` shortcut
-        drops. The integral is :func:`uacpy.core.acoustics.band_level`'s bin
-        sum over ``[freq_min, freq_max]``, the grid's end samples taking the
-        half of their bins inside the band, and a silent component's band is
-        ``-inf``.
+        ``10·log10 ∫ 10^(NL/10) df``, the submodels evaluated at 100 points per
+        decade inside the band (at least 33), whatever the spectrum's grid.
 
-        ``component`` is ``'total'`` (default) or one of ``'wind'``,
-        ``'shipping'``, ``'rain'``, ``'thermal'``, ``'turbulence'``.
+        Parameters
+        ----------
+        freq_min : float
+            Lower band edge, Hz, above 0 and finite.
+        freq_max : float
+            Upper band edge, Hz, above ``freq_min`` and finite.
+        component : {'total', 'wind', 'shipping', 'rain', 'thermal', 'turbulence'}, optional
+            The spectrum integrated. Default is ``'total'``.
+
+        Returns
+        -------
+        float
+            Band level, dB re 1 µPa²; ``-inf`` for a silent component.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: band edges not ``0 < freq_min < freq_max`` and finite,
+            an unknown ``component``.
         """
         freq_min, freq_max = float(freq_min), float(freq_max)
         if not (0.0 < freq_min < freq_max) or not np.isfinite(freq_max):
@@ -1021,12 +1172,30 @@ class WenzNoise(Exportable):
         return band_level(levels, f, freq_min, freq_max)
 
     def decidecade_levels(self, freq_min, freq_max, *, component='total'):
-        """Decidecade band levels (dB re 1 µPa²) of the bands overlapping
-        ``[freq_min, freq_max]`` Hz, each the :meth:`band_level` of that band.
+        """Return the decidecade band levels, dB re 1 µPa², of the bands overlapping ``[freq_min, freq_max]`` Hz.
 
-        Returns a :class:`~uacpy.acoustic_signal.BandLevels`: the band
-        centres from :func:`uacpy.acoustic_signal.decidecade_bands` and one
-        level each, with the band edges and ``ref`` = 1 µPa.
+        Each band's :meth:`band_level`, the bands those of
+        :func:`uacpy.acoustic_signal.decidecade_bands`.
+
+        Parameters
+        ----------
+        freq_min : float
+            Lower band edge, Hz, above 0 and finite.
+        freq_max : float
+            Upper band edge, Hz, at least ``freq_min`` and finite.
+        component : {'total', 'wind', 'shipping', 'rain', 'thermal', 'turbulence'}, optional
+            The spectrum integrated. Default is ``'total'``.
+
+        Returns
+        -------
+        BandLevels
+            The band centres, one level each, the band edges, ``ref`` 1 µPa.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: band edges not ``0 < freq_min <= freq_max``, an
+            unknown ``component``.
         """
         # Deferred: acoustic_signal pulls in scipy.signal, which importing
         # the noise models does not need.
@@ -1039,13 +1208,20 @@ class WenzNoise(Exportable):
                           ref=REFERENCE_PRESSURE_WATER)
 
     def as_psd(self):
-        """Linear total PSD in SI **Pa²/Hz**:
-        ``REFERENCE_PRESSURE_WATER**2 * 10**(total/10)``, the level
-        :attr:`total` (dB re 1 µPa²/Hz) with its 1 µPa reference expressed in
-        Pa. So ``10 * np.log10(w.as_psd() / REFERENCE_PRESSURE_WATER**2)``
-        returns ``total`` to ~1e-14 dB (float64 round-off), and the result is
-        ready for :func:`uacpy.acoustic_signal.synthesize_noise_from_psd` on a
-        signal in Pa.
+        """Return the total as a linear PSD in Pa²/Hz.
+
+        ``REFERENCE_PRESSURE_WATER**2 * 10**(total/10)``, ready for
+        :func:`uacpy.acoustic_signal.synthesize_noise_from_psd` on a signal in Pa.
+
+        Returns
+        -------
+        ndarray
+            PSD, Pa²/Hz, on ``frequencies``.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: a WenzNoise built without ``frequencies``.
         """
         return REFERENCE_PRESSURE_WATER ** 2 * 10 ** (self.total / 10)
 

@@ -1154,7 +1154,7 @@ def test_a_field_keeps_the_requested_depth_and_range_axes(key):
 
 @pytest.mark.parametrize('key', _FIELD_RESULT_KEYS)
 def test_a_field_masks_the_cells_no_engine_can_fill(key):
-    """source-receiver.md §7 "The source is at range zero": a point-source
+    """The source is at range zero, and a point-source
     field is singular on its own axis, so the r = 0 column is NaN, with a
     warning naming it; the water-column receiver is finite at every r > 0;
     the receiver below the seabed is either masked or filled across the

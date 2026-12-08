@@ -22,9 +22,8 @@ Usage
 
 Exit status is non-zero if any link is broken. CI does not call this script:
 ``uacpy/tests/test_documentation.py`` imports it and runs the same functions
-over the ``docs/`` tree plus the repo-root ``DOCUMENTATION.md`` and
-``README.md``; the no-argument command line here walks the **whole repo**, a
-superset of that gate scope.
+over the ``docs/`` tree plus the repo-root ``README.md``; the no-argument
+command line here walks the **whole repo**, a superset of that gate scope.
 """
 
 from __future__ import annotations

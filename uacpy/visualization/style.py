@@ -174,11 +174,36 @@ _HATCH_BLEND = 0.4
 
 
 def hatched_fill(facecolor, linewidth=0.4) -> dict:
-    """``fill`` / ``fill_between`` kwargs for a half-space: a solid
-    ``facecolor`` under the '///' hatch, the hatch drawn in a darker blend of
-    the fill so it still reads as the semi-infinite half-space. ``facecolor``
-    (NOT ``color``): a ``color=`` entry makes mpl draw the hatch in the fill
-    colour, hiding it; ``facecolor`` leaves the hatch in ``edgecolor``."""
+    """Return the ``fill`` keywords of a half-space: a solid face under a hatch.
+
+    The hatch is drawn in a darker blend of ``facecolor``. Pass the colour as
+    ``facecolor``, not ``color``: a ``color=`` entry paints the hatch in the
+    fill colour and hides it.
+
+    Parameters
+    ----------
+    facecolor : color
+        The fill colour, any matplotlib colour.
+    linewidth : float, optional
+        Width (points) of the outline. Default is 0.4.
+
+    Returns
+    -------
+    dict
+        Keywords for ``Axes.fill`` or ``fill_between``: ``facecolor``,
+        ``hatch`` (``'///'``), ``edgecolor``, ``linewidth``.
+
+    See Also
+    --------
+    uacpy.visualization.style.cmap_for_field : The colormap of a field map.
+
+    Examples
+    --------
+    >>> from uacpy.visualization.style import hatched_fill
+    >>> style = hatched_fill('tan')
+    >>> style['facecolor'], style['hatch']
+    ('tan', '///')
+    """
     return {'facecolor': facecolor, 'hatch': BOTTOM_FILL_HATCH,
             'edgecolor': _blend('black', facecolor, _HATCH_BLEND),
             'linewidth': linewidth}
@@ -283,38 +308,64 @@ RECEIVER_MARKER_STYLE = {
 
 
 def reversed_cmap(name: str) -> str:
-    """The mirror of a named colormap — ``'jet_r'`` <-> ``'jet'``.
+    """Return the mirror of a named colormap, ``'jet'`` to ``'jet_r'`` and back.
 
-    A dB view carrying a LEVEL runs the opposite way to one carrying a LOSS:
-    ``level`` is ``-field.dB``, the same water with the sign flipped. It
-    therefore needs the same colours in the opposite order, or the loud end
-    of one view is painted the colour the other reserves for silence.
+    A dB view of a level runs opposite to one of a loss, so it takes the
+    same colours in the opposite order.
+
+    Parameters
+    ----------
+    name : str
+        A matplotlib colormap name.
+
+    Returns
+    -------
+    str
+        The name with ``'_r'`` added, or removed when it ends in one.
+
+    See Also
+    --------
+    uacpy.visualization.style.cmap_for_field : The colormap of a field map.
+
+    Examples
+    --------
+    >>> from uacpy.visualization.style import reversed_cmap
+    >>> reversed_cmap('jet'), reversed_cmap('jet_r')
+    ('jet_r', 'jet')
     """
     return name[:-2] if name.endswith('_r') else name + '_r'
 
 
 def cmap_for_field(kind: str, *, dB: bool) -> str:
-    """Colormap for a :class:`~uacpy.core.results.Field` heatmap.
+    """Return the colormap of a Field heatmap of quantity ``kind``.
+
+    The dB view takes the kind's map (``DB_VIEW_COLORMAPS``): reversed jet for
+    transmission loss, a diverging map for signal excess. The linear view takes
+    one signed map, or that of the quantity's scale class.
 
     Parameters
     ----------
     kind : str
-        The field's ``kind`` — what quantity it carries.
+        The Field's ``kind``, the quantity it carries.
     dB : bool
-        Whether the dB view is being rendered. The dB view's map is the
-        kind's (:data:`DB_VIEW_COLORMAPS`): transmission loss wants the
-        Acoustic-Toolbox reversed jet, signal excess a diverging map centred
-        on its detection boundary. The linear view's is one signed map
-        (:data:`LINEAR_VIEW_COLORMAP`) for every signed quantity, and that
-        of its scale class for a quantity that is not one, an angle, a
-        vector length or an energy density (:data:`LINEAR_VIEW_COLORMAPS`,
-        keyed by :attr:`~uacpy.core.results.quantities.Quantity.scale`).
+        Whether the dB view is drawn.
 
     Returns
     -------
-    cmap : str
-        Colormap name (``MAGNITUDE_COLORMAP`` for a dB view with no
-        registered map).
+    str
+        A colormap name; ``MAGNITUDE_COLORMAP`` (``'viridis'``) for a dB view
+        of a kind with no map of its own.
+
+    See Also
+    --------
+    uacpy.visualization.style.reversed_cmap : The mirror of a colormap.
+    uacpy.plot.plot_field : The plotter that uses it.
+
+    Examples
+    --------
+    >>> from uacpy.visualization.style import cmap_for_field
+    >>> cmap_for_field('pressure', dB=True), cmap_for_field('pressure', dB=False)
+    ('jet_r', 'seismic')
     """
     if not dB:
         spec = QUANTITIES.get(kind)

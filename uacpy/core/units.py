@@ -19,50 +19,110 @@ from uacpy.core.exceptions import ConfigurationError
 
 
 def km_to_m(x):
-    """Multiply a km axis by 1000 to get metres.
+    """Convert lengths in km to metres.
 
     Parameters
     ----------
     x : float or array_like
-        Lengths in km.
+        Lengths, km.
+
+    Returns
+    -------
+    float or ndarray
+        ``x`` times 1000, m.
+
+    See Also
+    --------
+    m_to_km : The inverse.
+
+    Examples
+    --------
+    >>> from uacpy.units import km_to_m
+    >>> print(km_to_m(2.5), km_to_m([1, 2]).tolist())
+    2500.0 [1000.0, 2000.0]
     """
     return np.asarray(x, dtype=float) * 1000.0
 
 
 def m_to_km(x):
-    """Divide a metres axis by 1000 to get km.
+    """Convert lengths in metres to km.
 
     Parameters
     ----------
     x : float or array_like
-        Lengths in metres.
+        Lengths, m.
+
+    Returns
+    -------
+    float or ndarray
+        ``x`` divided by 1000, km.
+
+    See Also
+    --------
+    km_to_m : The inverse.
+
+    Examples
+    --------
+    >>> from uacpy.units import m_to_km
+    >>> m_to_km([500, 1500]).tolist()
+    [0.5, 1.5]
     """
     return np.asarray(x, dtype=float) / 1000.0
 
 
 def deg_to_rad(x):
-    """Convert degrees to radians.
+    """Convert angles in degrees to radians.
 
     Parameters
     ----------
     x : float or array_like
-        Angles in degrees.
+        Angles, degrees.
+
+    Returns
+    -------
+    float or ndarray
+        The angles, rad.
+
+    See Also
+    --------
+    rad_to_deg : The inverse.
+
+    Examples
+    --------
+    >>> from uacpy.units import deg_to_rad
+    >>> round(float(deg_to_rad(180.0)), 6)
+    3.141593
     """
     return np.asarray(x, dtype=float) * (np.pi / 180.0)
 
 
 def rad_to_deg(x):
-    """Convert radians to degrees.
+    """Convert angles in radians to degrees.
 
-    The write direction of :func:`deg_to_rad`: uacpy carries phase in
-    radians and the ``.brc``/``.trc`` reflection tables hold it in degrees,
-    so :func:`~uacpy.io.refl_io.write_reflection_coefficient` converts here
-    and :func:`~uacpy.io.refl_io.read_reflection_coefficient` converts back.
+    uacpy carries phase in radians; the ``.brc`` and ``.trc`` reflection tables
+    hold it in degrees.
 
     Parameters
     ----------
     x : float or array_like
-        Angles in radians.
+        Angles, rad.
+
+    Returns
+    -------
+    float or ndarray
+        The angles, degrees.
+
+    See Also
+    --------
+    deg_to_rad : The inverse.
+    uacpy.io.write_reflection_coefficient : Writes a table's phase through it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.units import rad_to_deg
+    >>> round(float(rad_to_deg(np.pi / 2)), 6)
+    90.0
     """
     return np.asarray(x, dtype=float) * (180.0 / np.pi)
 
@@ -78,23 +138,53 @@ KNOTS_PER_M_PER_S = 3600.0 / 1852.0
 
 
 def mps_to_knots(x):
-    """Convert a wind speed in m/s to knots.
+    """Convert wind speeds in m/s to knots.
 
     Parameters
     ----------
     x : float or array_like
-        Wind speeds in m/s.
+        Wind speeds, m/s.
+
+    Returns
+    -------
+    float or ndarray
+        The speeds, knots.
+
+    See Also
+    --------
+    knots_to_mps : The inverse.
+
+    Examples
+    --------
+    >>> from uacpy.units import mps_to_knots
+    >>> round(float(mps_to_knots(10.0)), 3)
+    19.438
     """
     return np.asarray(x, dtype=float) * KNOTS_PER_M_PER_S
 
 
 def knots_to_mps(x):
-    """Convert a wind speed in knots to m/s.
+    """Convert wind speeds in knots to m/s.
 
     Parameters
     ----------
     x : float or array_like
-        Wind speeds in knots.
+        Wind speeds, knots.
+
+    Returns
+    -------
+    float or ndarray
+        The speeds, m/s.
+
+    See Also
+    --------
+    mps_to_knots : The inverse.
+
+    Examples
+    --------
+    >>> from uacpy.units import knots_to_mps
+    >>> round(float(knots_to_mps(37.0)), 3)
+    19.034
     """
     return np.asarray(x, dtype=float) / KNOTS_PER_M_PER_S
 
@@ -131,29 +221,40 @@ BEAUFORT_SCALE = {
 
 
 def beaufort_to_wind_speed(force, *, units="kn"):
-    """Representative wind speed for a Beaufort force.
+    """Representative wind speed of a Beaufort force: the middle of its range.
 
-    The midpoint of the force's range in :data:`BEAUFORT_SCALE`. A force
-    names a band of speeds, so the midpoint is a *choice*, not a
-    conversion — it is the value the noise curves indexed by force are
-    plotted against. Picking an end instead moves the default (Merklinger)
-    wind term at 1 kHz by -1.68 dB (7 kn) or +1.40 dB (10 kn) at force 3,
-    3.08 dB end to end. Pass a wind speed directly whenever one is known;
-    this exists for data that only reports a force.
+    The ranges are those of :data:`~uacpy.units.BEAUFORT_SCALE`. A force names a
+    band of speeds, so the midpoint is a choice; pass a wind speed when known.
 
     Parameters
     ----------
     force : int or array_like of int
-        Beaufort force, 0-8: one, or an array of them (a record).
-    units : {'kn', 'm/s'}
-        Unit of the returned speed. Default knots, the unit
-        ``wind_speed_kn`` takes.
+        Beaufort force, 0 to 8, or an array of them (a record).
+    units : {'kn', 'm/s'}, optional
+        Unit of the returned speed. Default is ``'kn'``.
 
     Returns
     -------
     float or ndarray
-        The speed: a float for one force, an array of ``force``'s shape
-        otherwise.
+        The speed: a float for one force, else an array of ``force``'s shape.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a force that is not one of 0 to 8, an unknown ``units``.
+
+    See Also
+    --------
+    wind_speed_to_beaufort : The inverse, at band resolution.
+    sea_state_to_wind_speed : The same from a sea state.
+
+    Examples
+    --------
+    >>> from uacpy.units import beaufort_to_wind_speed
+    >>> beaufort_to_wind_speed(3)
+    8.5
+    >>> beaufort_to_wind_speed([3, 4], units='m/s').round(2).tolist()
+    [4.37, 6.94]
     """
     forces, values = _table_keys(force)
     bad = [v for v in values if v not in BEAUFORT_SCALE]
@@ -169,33 +270,38 @@ def beaufort_to_wind_speed(force, *, units="kn"):
 
 
 def sea_state_to_wind_speed(sea_state, *, units="kn"):
-    """Representative wind speed for a sea state, via :data:`BEAUFORT_SCALE`.
+    """Representative wind speed of a sea state, through its Beaufort force.
 
-    Sea state correlates with the noise far less well than wind speed does
-    — Dahl et al. (2007): "the noise from the
-    sea surface correlates much better with wind speed than with sea
-    state" — so this is a bridge for data that reports only a sea state,
-    not a preferred input.
-
-    Sea state 6 maps to force 8 rather than 7, as the WMO sea-state code
-    does (APL-UW TR 9407 §II.A, Table 2: WMO sea state 6 = 37.5 kn) — the
-    force-8 midpoint 37 kn rather than Wenz's 30.5 kn (JKPS Table 1.6),
-    worth +1.67 dB in the default wind term at 1 kHz (+3.01 dB on
-    ``'coates'``).
+    A sea state maps to the highest force of :data:`~uacpy.units.BEAUFORT_SCALE`
+    holding it: 6 to force 8, as the WMO code does. For data with no wind speed.
 
     Parameters
     ----------
     sea_state : float or array_like
-        A sea state of :data:`BEAUFORT_SCALE`: 0, 0.5 or 1 to 6; or an
-        array of them.
+        A sea state of the table, 0, 0.5 or 1 to 6, or an array of them.
     units : {'kn', 'm/s'}, optional
-        Unit of the returned speed. Default knots.
+        Unit of the returned speed. Default is ``'kn'``.
 
     Returns
     -------
     float or ndarray
-        The speed: a float for one sea state, an array of ``sea_state``'s
-        shape otherwise.
+        The force's midpoint speed: a float for one sea state, else an array of
+        ``sea_state``'s shape.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a sea state not in the table, an unknown ``units``.
+
+    See Also
+    --------
+    beaufort_to_wind_speed : The same from a Beaufort force.
+
+    Examples
+    --------
+    >>> from uacpy.units import sea_state_to_wind_speed
+    >>> print(sea_state_to_wind_speed(0.5), sea_state_to_wind_speed(6))
+    2.0 37.0
     """
     states, values = _table_keys(sea_state)
     known = sorted({ss for ss, _ in BEAUFORT_SCALE.values()})
@@ -213,25 +319,37 @@ def sea_state_to_wind_speed(sea_state, *, units="kn"):
 
 
 def wind_speed_to_beaufort(speed, *, units="kn"):
-    """Beaufort force whose range contains ``speed``.
+    """The Beaufort force whose range holds a wind speed.
 
-    The inverse of :func:`beaufort_to_wind_speed` at band resolution: a
-    speed above force 8's range returns 8, which is the table's ceiling
-    rather than the scale's. An array of speeds (a wind record) gives the
-    force of each.
+    The inverse of :func:`beaufort_to_wind_speed`, by the ranges of
+    :data:`~uacpy.units.BEAUFORT_SCALE`; past force 8's range it gives 8.
 
     Parameters
     ----------
     speed : float or array_like
-        Wind speed(s), >= 0.
+        Wind speed, at least 0, or an array of them (a wind record).
     units : {'kn', 'm/s'}, optional
-        Unit of ``speed``. Default knots.
+        Unit of ``speed``. Default is ``'kn'``.
 
     Returns
     -------
     int or ndarray of int
-        The force: an int for one speed, an array of ``speed``'s shape
-        otherwise.
+        The force: an int for one speed, else an array of ``speed``'s shape.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a negative or NaN speed, an unknown ``units``.
+
+    See Also
+    --------
+    beaufort_to_wind_speed : A force's representative speed.
+
+    Examples
+    --------
+    >>> from uacpy.units import wind_speed_to_beaufort
+    >>> print(wind_speed_to_beaufort(8.5), wind_speed_to_beaufort([0.5, 50.0]).tolist())
+    3 [0, 8]
     """
     if units not in ("kn", "m/s"):
         raise ConfigurationError(

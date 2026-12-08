@@ -40,6 +40,8 @@ from uacpy.core.constants import DEFAULT_SOUND_SPEED
 # sediments the empirical spread is -25 to -35 dB, with -29 dB a common first
 # guess (Jensen et al., *Computational Ocean Acoustics*, §1.7.2) — pass mu_dB to
 # pick another point in that range.
+#: Lambert bottom-backscattering constant 10 log10(mu), dB (Mackenzie,
+#: 1961).
 LAMBERT_MU_DB = -27.0
 
 #: Energy conservation caps Lambert's coefficient at mu = 1/pi (-4.97 dB):
@@ -97,60 +99,46 @@ _RAYLEIGH_PERTURBATION_LIMIT = 1.0
 
 
 def rayleigh_parameter(frequency, rms_roughness, grazing_deg, sound_speed=DEFAULT_SOUND_SPEED):
-    """RMS phase deviation a rough interface imposes, in radians.
+    """Return the Rayleigh parameter ``P = 2 k σ sin θ``, the RMS phase a rough interface imposes.
 
-    ``P = 2 k sigma sin(theta)`` with ``k = 2 pi f / c`` the acoustic
-    wavenumber, ``sigma`` the RMS roughness height and ``theta`` the GRAZING
-    angle (JKPS Sect. 1.7, which writes it ``Gamma``). The physical reading:
-    an element of surface a height ``h`` above the mean plane lengthens the
-    reflected path by ``2 h sin(theta)``, so ``P`` is the RMS of the resulting
-    phase shift.
-
-    ``P << 1`` is an acoustically smooth boundary — reflection stays coherent
-    and the scattered field is a small perturbation. ``P >~ 1`` is a boundary
-    that scatters most of what arrives, and small-roughness perturbation
-    theory has no claim there. This is the quantity to check before trusting
-    :class:`~uacpy.models.OASS` or :class:`~uacpy.models.OASSP`, whose
-    treatment of a rough interface is exactly that perturbation.
-
-    Conventions differ and the difference is a factor of two in the exponent,
-    so be explicit about which one a source uses. This function follows JKPS
-    and Brekhovskikh & Lysanov Sect. 9.1, for whom ``P`` is the RMS phase
-    itself. Abraham Sect. 3.2.7.6 takes the other convention: his ``g_r``
-    (3.140) is ``4 k**2 sigma**2 cos**2(theta_incidence)``, the SQUARE of the
-    quantity returned here, and his footnote 8 records that its square root --
-    this form -- is also commonly called the Rayleigh parameter. Brekhovskikh &
-    Lysanov also write it ``2 k sigma cos(theta_0)`` against the angle of
-    INCIDENCE, which is the same number — ``cos`` of incidence is ``sin`` of
-    grazing.
+    ``P << 1`` is acoustically smooth, reflection coherent; ``P >~ 1``
+    scatters most of what arrives, past small-roughness perturbation theory.
 
     Parameters
     ----------
     frequency : float or array_like
-        Acoustic frequency (Hz).
+        Frequency, Hz.
     rms_roughness : float or array_like
-        RMS roughness height of the interface (m).
+        RMS roughness height of the interface, m, at least 0.
     grazing_deg : float or array_like
-        Grazing angle measured from the interface (degrees), not from its
-        normal. 90 deg is normal incidence, where ``P`` is largest.
+        Grazing angle from the interface, degrees; 90 is normal incidence,
+        where ``P`` is largest.
     sound_speed : float, optional
-        Sound speed in the water at the interface (m/s), default 1500.
+        Sound speed in the water at the interface, m/s, above 0 and finite.
+        Default is 1500.0.
 
     Returns
     -------
     ndarray
-        ``P``, broadcast over the inputs. Dimensionless (radians).
+        ``P``, radians, broadcast over the inputs.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``sound_speed``); without a code, a negative ``rms_roughness``.
 
     See Also
     --------
-    coherent_reflection_factor : the loss ``P`` implies for the mean field.
+    coherent_reflection_factor : The loss ``P`` implies for the mean field.
+    perturbative_grazing_limit : The angle at which ``P`` reaches 1.
 
     Examples
     --------
+    A 0.5 m RMS sea at 10 degrees grazing: a mirror at 100 Hz, a scatterer at
+    10 kHz.
+
     >>> import numpy as np
     >>> from uacpy.sonar import rayleigh_parameter
-    >>> # A 0.5 m RMS sea at 10 deg grazing: a mirror at 100 Hz, a
-    >>> # scatterer at 10 kHz, in the same sea state.
     >>> float(np.round(rayleigh_parameter(100.0, 0.5, 10.0), 3))
     0.073
     >>> float(np.round(rayleigh_parameter(10_000.0, 0.5, 10.0), 2))
@@ -171,62 +159,85 @@ def rayleigh_parameter(frequency, rms_roughness, grazing_deg, sound_speed=DEFAUL
 
 def coherent_reflection_factor(frequency, rms_roughness, grazing_deg,
                                sound_speed=DEFAULT_SOUND_SPEED):
-    """Factor a rough interface multiplies the COHERENT reflection by.
+    """Return the factor ``exp(-P²/2)`` a rough interface multiplies the coherent reflection by.
 
-    ``exp(-0.5 P**2)`` with ``P`` from :func:`rayleigh_parameter` — JKPS
-    Sect. 1.7 eq. (1.79), ``R'(theta) = R(theta) exp(-0.5 Gamma**2)``. The
-    energy this removes has not vanished: it has gone into the incoherent
-    scattered field, which is reverberation. Multiply a smooth-interface
-    reflection coefficient by this to get the mean (coherent) one.
-
-    JKPS introduces the formula "if the roughness is small with respect to
-    the acoustic wavelength". Brekhovskikh & Lysanov §1.6 (Fig. 1.25) find
-    that the measured coherence parameter — the ratio of the coherent
-    INTENSITY to the total — follows ``exp(-P^2)``, the square of this
-    amplitude factor, "rather well", and that for ``P >> 1`` the coherent
-    component is close to zero.
+    ``P`` from :func:`rayleigh_parameter`; multiply a smooth-interface
+    reflection coefficient by it for the mean one.
 
     Parameters
     ----------
     frequency : float or array_like
-        Frequency (Hz).
-    rms_roughness : float
-        RMS interface roughness (m).
+        Frequency, Hz.
+    rms_roughness : float or array_like
+        RMS roughness height of the interface, m, at least 0.
     grazing_deg : float or array_like
-        Grazing angle (deg).
+        Grazing angle, degrees.
     sound_speed : float, optional
-        Sound speed (m/s). Default :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`.
+        Sound speed in the water at the interface, m/s, above 0 and finite.
+        Default is 1500.0.
+
+    Returns
+    -------
+    ndarray
+        The amplitude factor, in (0, 1], broadcast over the inputs.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``sound_speed``); without a code, a negative ``rms_roughness``.
+
+    See Also
+    --------
+    rayleigh_parameter : The ``P`` it is computed from.
+    uacpy.acoustics.reflection_coeff : A smooth-interface coefficient.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import coherent_reflection_factor
+    >>> round(float(coherent_reflection_factor(1000.0, 0.1, 10.0)), 4)
+    0.9895
     """
     p = rayleigh_parameter(frequency, rms_roughness, grazing_deg, sound_speed)
     return np.exp(-0.5 * p ** 2)
 
 
 def perturbative_grazing_limit(frequency, rms_roughness, sound_speed=DEFAULT_SOUND_SPEED):
-    """Steepest grazing angle (deg) at which roughness is still a perturbation.
+    """Return the steepest grazing angle (degrees) at which roughness is still a perturbation.
 
-    Solves ``P = 2 k sigma sin(theta) = 1`` for ``theta``. Below the returned
-    angle the interface is acoustically smooth and a small-roughness
-    treatment applies; above it the reflected field is increasingly incoherent
-    and the perturbation has no claim.
-
-    Returns ``90.0`` when ``2 k sigma <= 1``, i.e. the interface is
-    perturbative at every angle including normal incidence.
-
-    This is the useful form for a full-field scattering run, which does not
-    have one grazing angle but a whole spectrum of them: it says which part of
-    that spectrum the answer covers. In a waveguide at range the energy that
-    survives is shallow-grazing, so a limit of a few tens of degrees still
-    leaves the long-range multipath inside the theory while putting steep
-    backscatter outside it.
+    Solves ``P = 2 k σ sin θ = 1`` for ``θ``; 90.0 when ``2 k σ <= 1``,
+    perturbative at every angle.
 
     Parameters
     ----------
     frequency : float
-        Frequency (Hz).
+        Frequency, Hz, at least 0.
     rms_roughness : float
-        RMS interface roughness (m).
+        RMS roughness height of the interface, m, at least 0.
     sound_speed : float, optional
-        Sound speed (m/s). Default :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`.
+        Sound speed in the water at the interface, m/s, above 0 and finite.
+        Default is 1500.0.
+
+    Returns
+    -------
+    float
+        Grazing angle, degrees.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``sound_speed``); without a code, a negative ``frequency`` or
+        ``rms_roughness``.
+
+    See Also
+    --------
+    rayleigh_parameter : ``P`` at given angles.
+    uacpy.OASS : A perturbation treatment of rough interfaces.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import perturbative_grazing_limit
+    >>> round(float(perturbative_grazing_limit(1000.0, 0.5)), 2)
+    13.81
     """
     f = np.asarray(frequency, dtype=float)
     sigma = np.asarray(rms_roughness, dtype=float)
@@ -361,36 +372,38 @@ def _warn_outside_chapman_harris_fit(theta, frequency_hz: float,
 
 
 def lambert_bottom(grazing_deg, mu_dB: float = LAMBERT_MU_DB):
-    """Bottom backscattering strength from Lambert's law.
-
-    ``S_b(theta) = 10*log10(mu) + 10*log10(sin^2 theta) = mu_dB + 20*log10(sin theta)``
-
-    Etter Sect. 9.3.3, citing Urick (1983) Ch. 8: the relationship "appears to
-    provide a good approximation to the observed data for many deep-water
-    bottoms at grazing angles below about 45 deg". Steeper angles warn.
-
-    ``mu_dB`` defaults to Mackenzie's -27 dB — Etter Eq. 9.6: "The term
-    10 log10 mu was found to be constant at -27 dB for both frequencies"
-    (530 and 1030 Hz, deep water). JKPS Sect. 1.7.2 puts the unconsolidated
-    -sediment spread at -25 to -35 dB with -29 dB "a popular first guess".
+    """Return the bottom backscattering strength of Lambert's law, ``mu_dB + 20*log10(sin θ)``.
 
     Parameters
     ----------
-    grazing_deg : float or array
-        Grazing angle measured from the horizontal (degrees).
-    mu_dB : float
-        Lambert coefficient ``10*log10(mu)`` in dB.
+    grazing_deg : float or array_like
+        Grazing angle from the horizontal, degrees.
+    mu_dB : float, optional
+        Lambert coefficient ``10*log10(mu)``, dB: Mackenzie's deep-water value
+        by default (:data:`LAMBERT_MU_DB`). Default is -27.0.
 
     Returns
     -------
     ndarray
-        Backscattering strength (dB). ``-inf`` at zero grazing angle.
+        Backscattering strength, dB; ``-inf`` at zero grazing.
+
+    Warns
+    -----
+    ValidityWarning
+        ``mu_dB`` above ``10*log10(1/pi)``, the energy-conservation ceiling; a
+        negative or non-finite angle (a non-finite level); an angle above 45
+        degrees.
 
     See Also
     --------
-    uacpy.sonar.apl_uw_bottom_backscatter : the TR 9407 six-parameter model
-        for 10-100 kHz, with the frequency and sediment dependence this
-        law has none of.
+    uacpy.sonar.apl_uw_bottom_backscatter : The TR 9407 model for 10-100 kHz,
+        with the frequency and sediment dependence this law lacks.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import lambert_bottom
+    >>> lambert_bottom([10.0, 30.0]).round(2).tolist()
+    [-42.21, -33.02]
     """
     theta_deg = np.asarray(grazing_deg, dtype=float)
     # Negative and non-finite angles reach the same warning the surface law
@@ -440,48 +453,50 @@ def lambert_bottom(grazing_deg, mu_dB: float = LAMBERT_MU_DB):
 
 def chapman_harris_surface(*, frequency: float, grazing_deg,
                            wind_speed_kn: float):
-    """Sea-surface backscattering strength, Chapman & Harris (1962).
+    """Return the sea-surface backscattering strength of Chapman & Harris (1962), dB.
 
-    ``S_s = 3.3*beta*log10(theta/30) - 42.4*log10(beta) + 2.6``
-    with ``beta = 158*(v*f**(1/3))**(-0.58)``.
-
-    Envelope, kept separate by source because the two disagree:
-
-    * **Fitted** over 400-6400 Hz and wind speed up to 15 m/s — the
-      measurements Chapman & Harris (1962) derived the curves from
-      (JKPS Sect. 1.7.1).
-    * **Accuracy**: "performs well for grazing angles below 40-50 deg, but
-      fails to account for the high-angle roughness effects" (JKPS
-      Sect. 1.7.1). This is what the grazing warning uses.
-    * **Data coverage**: Chapman & Scott (1964) "validated these results over
-      the frequency range 0.1 kHz to 6.4 kHz for grazing angle below 80 deg"
-      (Etter Sect. 9.3.1). A wider measurement range is not a wider accuracy
-      bound, so it is reported rather than used as the threshold. The
-      0.4-6.4 kHz band is Chapman & Harris's fit; Chapman & Scott's data
-      reach down to 0.1 kHz.
-
-    Every argument is keyword-only, in the order
-    :func:`apl_uw_surface_backscatter` takes them, so switching between the two
-    models is a change of name and wind unit, never of argument position.
+    ``S_s = 3.3 β log10(θ/30) - 42.4 log10 β + 2.6``,
+    ``β = 158 (v f^(1/3))^(-0.58)``, ``v`` in knots. The keywords are those of
+    :func:`apl_uw_surface_backscatter`, in its order.
 
     Parameters
     ----------
     frequency : float
-        Acoustic frequency (Hz), > 0.
-    grazing_deg : float or array
-        Grazing angle from the horizontal (degrees).
+        Frequency, Hz, above 0 and finite.
+    grazing_deg : float or array_like
+        Grazing angle from the horizontal, degrees.
     wind_speed_kn : float
-        Near-surface wind speed (knots), > 0: the fit's own unit.
+        Near-surface wind speed, knots, above 0 and finite: the fit's unit.
 
     Returns
     -------
     ndarray
-        Surface backscattering strength (dB).
+        Surface backscattering strength, dB.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a ``frequency`` or ``wind_speed_kn`` not above 0 or not
+        finite.
+
+    Warns
+    -----
+    ValidityWarning
+        A frequency outside the fitted 400-6400 Hz, a wind above 15 m/s, an
+        angle above 40 degrees, a negative or non-finite angle.
 
     See Also
     --------
-    uacpy.sonar.apl_uw_surface_backscatter : the TR 9407 bubble-plus-roughness
-        model for 10-100 kHz (its fit converts the knots to m/s).
+    uacpy.sonar.apl_uw_surface_backscatter : The TR 9407 bubble-plus-roughness
+        model for 10-100 kHz.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import chapman_harris_surface
+    >>> s = chapman_harris_surface(frequency=1000.0, grazing_deg=[10.0, 30.0],
+    ...                            wind_speed_kn=10.0)
+    >>> s.round(2).tolist()
+    [-58.65, -41.44]
     """
     v = float(wind_speed_kn)       # the fit's v_kn
     f = float(frequency)
@@ -533,18 +548,37 @@ def chapman_harris_surface(*, frequency: float, grazing_deg,
 
 
 def column_scattering_strength(sv_dB, thickness: float):
-    """Integrate a volume scattering strength to a column (area) strength.
+    """Return a volume scattering strength integrated over a layer, ``S_v + 10*log10(thickness)``.
 
-    ``S_col = S_v + 10*log10(thickness)`` — turns ``S_v`` (dB re 1/m, per unit
-    volume) into an equivalent per-unit-area strength for a scattering layer of
-    the given thickness, so it can be combined with boundary strengths.
+    The equivalent per-unit-area strength of a scattering layer, to combine
+    with boundary strengths.
 
     Parameters
     ----------
-    sv_dB : float or array
-        Volume scattering strength (dB re 1/m).
+    sv_dB : float or array_like
+        Volume scattering strength, dB re 1/m.
     thickness : float
-        Layer thickness (m), > 0.
+        Layer thickness, m, above 0 and finite.
+
+    Returns
+    -------
+    float or ndarray
+        Column scattering strength, dB.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a ``thickness`` not above 0 or not finite.
+
+    See Also
+    --------
+    uacpy.sonar.volume_reverberation : Reverberation from ``S_v`` directly.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import column_scattering_strength
+    >>> float(column_scattering_strength(-70.0, 100.0))
+    -50.0
     """
     # Negated admissible condition so a NaN thickness is refused instead of
     # propagating into a silent NaN column strength. ``isfinite`` is the other
@@ -670,48 +704,53 @@ def _strength(theta_deg: np.ndarray, f_hz: float, wind_mps: float) -> np.ndarray
 
 def apl_uw_surface_backscatter(*, frequency: float, grazing_deg,
                                wind_speed_kn: float):
-    """Sea-surface backscattering strength, TR 9407 II.B (Eqs. 1-16), dB.
+    """Return the sea-surface backscattering strength of APL-UW TR 9407 II.B, dB.
 
-    ``S_s = 10 log10(sigma_r + sigma_b)``: the near-surface bubble layer
-    (Eqs. 2-6), which dominates at low and moderate grazing angles, plus the
-    interface — Bragg scattering from ripples, ``A(U) tan^4 theta`` (Eqs.
-    9-10), and specular facets near vertical (Eqs. 11-12), interpolated at
-    the facet lobe's -15 dB angle (Eqs. 13-15) and attenuated by the two-way
-    passage through the bubble layer (Eq. 16).
-
-    Every argument is keyword-only, in the order
-    :func:`chapman_harris_surface` takes them.
+    ``10 log10(σ_r + σ_b)``: the near-surface bubble layer, Bragg scattering
+    from ripples and specular facets near vertical. Keywords as
+    :func:`chapman_harris_surface`.
 
     Parameters
     ----------
     frequency : float
-        Acoustic frequency (Hz). The handbook's band is 10-100 kHz and its
-        comparisons ran 12-70 kHz with no frequency trend in accuracy;
-        outside the band the call warns.
-    grazing_deg : float or array
-        Grazing angle from the horizontal, 0-90 degrees. Below 0.5 deg the
-        value is extrapolated linearly from those at 1 and 0.5 deg, as
-        II.B.5.a recommends; the model itself tends to -inf at zero grazing.
+        Frequency, Hz, above 0 and finite; the report's band is 10-100 kHz.
+    grazing_deg : float or array_like
+        Grazing angle from the horizontal, degrees, 0 to 90, finite; below 0.5
+        degrees extrapolated linearly from 1 and 0.5 degrees.
     wind_speed_kn : float
-        Wind speed 10 m above the surface (knots), >= 0; the report's fits
-        are in m/s and take it converted. Above 17 m/s (33 kn) — the
-        strongest wind the report compared the model with (NOREX85, Figure
-        8, p. II-14) — the call warns.
+        Wind speed 10 m above the surface, knots, at least 0 and finite;
+        converted to the report's m/s.
 
     Returns
     -------
     ndarray
-        Backscattering strength (dB), the shape of ``grazing_deg``.
+        Backscattering strength, dB, the shape of ``grazing_deg``.
 
-    Notes
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``
+        (``frequency``); without a code, an angle outside 0 to 90 degrees or
+        not finite, a negative or non-finite ``wind_speed_kn``.
+
+    Warns
     -----
-    Accuracy (II.B.5.b): about +-4 dB at all grazing angles for winds above
-    about 8 m/s; +-5 dB below, where wave breaking — hence bubble production
-    — is uncertain, and where about half the data sets fell faster with
-    decreasing angle over 5-20 deg than the model. The report recommends
-    running a +-1 m/s spread about the measured wind. Bubble scattering
-    saturates at high bubble density (Eq. 7), which is why the curves stop
-    moving with wind above about 8 m/s (II.B.3).
+    ValidityWarning
+        A frequency outside 10-100 kHz, a wind above 17 m/s (33 kn), the
+        strongest the report compared with.
+
+    See Also
+    --------
+    uacpy.sonar.chapman_harris_surface : The empirical fit for 0.4-6.4 kHz.
+    uacpy.noise.WenzNoise : The wind-driven noise from the same wind.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import apl_uw_surface_backscatter
+    >>> s = apl_uw_surface_backscatter(frequency=20e3, grazing_deg=[10.0, 30.0],
+    ...                                wind_speed_kn=10.0)
+    >>> s.round(2).tolist()
+    [-39.54, -38.29]
     """
     theta_deg = np.asarray(grazing_deg, dtype=float)
     if np.any(~np.isfinite(theta_deg) | (theta_deg < 0.0) | (theta_deg > 90.0)):

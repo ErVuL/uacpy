@@ -452,71 +452,49 @@ def grain_size_from_density(
     density: float, water_density: Optional[float] = None,
     hamilton_fit: str = DEFAULT_GRAIN_SIZE_ENVIRONMENT,
 ) -> float:
-    """Mean grain size (ϕ) from a measured bulk density — the inverse of the
-    ``'hamilton'`` density relation :func:`grain_size_to_geoacoustics` applies.
+    """Return the mean grain size (ϕ) of a measured bulk density.
 
-    ``density`` is in g/cm³ against ``water_density`` (default: the same
-    in-situ reference the forward call uses), and ``hamilton_fit`` selects the
-    same fit the forward direction would use, so the two are inverses of each
-    other whichever one is named.
-
-    A density the chosen fit cannot represent is **announced and held at the
-    nearer end**, like every other substitution here. That is not a rare edge:
-    the continental-terrace quadratic is evaluated over -1 to 9 ϕ, and its
-    density there falls no lower than its 9 ϕ end, 1.448 g/cm³ against the
-    default water (the parabola's own vertex, 1.418, lies past that range at
-    ϕ = 10.94) — and **59.9 % of the Graw grid's ocean cells are below that
-    end**, measured over its 6.2 million finite cells. Those cells are not
-    artefacts: their bulk sits at 1.30-1.42 g/cm³, which is what Hamilton &
-    Bachman's own Table IV measures for abyssal clay (1.352 and 1.414), and
-    only 0.12 % of cells fall below 1.2. They are ordinary deep-ocean mud,
-    which is to say **they are not continental terrace** — against the default
-    water the abyssal-plain fit represents 65.7 % of the grid where the
-    terrace fit reaches 40.1 %.
-    So the warning names the hamilton_fit whose range would cover the value.
-
-    **Where this inverse comes from.** The continental-terrace inverse is the
-    published one: for a measured bulk density ratio, APL-UW TR 9407
-    (*APL-UW High-Frequency Ocean Environmental Acoustic Models Handbook*,
-    1994), sect. IV.A.5, gives "the following inverted forms of the
-    Hamilton-Bachman regression relations", Eq. (12)
-    ``M_z = 10.937 - sqrt(128.25 rho - 177.12)``, ``1.22 < rho < 2.05``.
-    Over -1 to 9 ϕ this function and Eq. (12) agree to 0.001 ϕ; Eq. (12)
-    runs on to 10.94 ϕ (a ratio of 1.381, below which its square root has no
-    real value), past Hamilton & Bachman's own 9 ϕ limit, where this
-    function holds 9 ϕ and warns. The abyssal-hill and abyssal-plain
-    inverses are uacpy guidance: the same algebraic inversion of Hamilton &
-    Bachman's (H) and (P) relations, which TR 9407 does not print.
-
-    Hamilton & Bachman's Appendix is directional by construction -- its
-    equations "constitute the best indices (x) to obtain the desired
-    properties (y)" (p. 1902), to be "used only between the limiting values
-    of the index property", for (T) 1 to 9 ϕ -- and a fit of rho on phi
-    minimises residuals in rho, so reading it backwards compresses the
-    spread in phi toward the middle of the range: treat what comes back as
-    an index, not as a measurement. (The advice against reverse use that
-    Ainslie, *Principles of Sonar Performance Modelling*, p. 177, relays from
-    Bachman (1985) concerns Bachman's own medium-frequency correlations,
-    Ainslie's Eq. 4.95, not Hamilton & Bachman's relations.)
+    The inverse of :func:`grain_size_to_geoacoustics`' ``'hamilton'`` density;
+    the terrace fit goes no lower than 1.448 g/cm³ in default water.
 
     Parameters
     ----------
     density : float
-        Measured bulk density of the sediment (g/cm³).
+        Measured bulk density of the sediment, g/cm³.
     water_density : float, optional
-        In-situ seawater density (g/cm³) the density ratio is formed
-        against. ``None`` (default) uses the reference the forward call
-        uses, ``DEFAULT_WATER_DENSITY``.
+        In-situ water density the ratio is formed against, g/cm³. Default is
+        None: ``DEFAULT_WATER_DENSITY``, the forward call's.
     hamilton_fit : str, optional
-        Which Hamilton & Bachman fit to invert: ``'continental-terrace'``
-        (default), ``'abyssal-hill'`` or ``'abyssal-plain'``, as
-        :func:`grain_size_to_geoacoustics` names them.
+        The Hamilton & Bachman fit to invert: ``'continental-terrace'``,
+        ``'abyssal-hill'`` or ``'abyssal-plain'``. Default is
+        ``'continental-terrace'``.
 
     Returns
     -------
     float
-        Mean grain size (ϕ); the fit's nearer end, with a ``FallbackWarning``,
-        for a density it cannot represent.
+        Mean grain size, ϕ; an index rather than a measurement.
+
+    Raises
+    ------
+    ConfigurationError
+        ``choice.unknown`` (``hamilton_fit``).
+
+    Warns
+    -----
+    FallbackWarning
+        A density the fit cannot represent: its nearer end is returned, and
+        the fit whose span covers the value is named.
+
+    See Also
+    --------
+    grain_size_to_geoacoustics : The forward relations.
+    fetch_seabed_density : A measured-density grid.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> round(uacpy.data.grain_size_from_density(1.9), 3)
+    3.182
     """
     hamilton_fit = canonical_choice(hamilton_fit, tuple(GRAIN_SIZE_ENVIRONMENTS),
                                     'grain_size_from_density', 'hamilton_fit')
@@ -786,127 +764,61 @@ def grain_size_to_geoacoustics(
 ) -> Dict[str, Union[float, np.ndarray]]:
     """Map a mean grain size (Wentworth ϕ) to bulk geoacoustic properties.
 
-    Returns ``{'sound_speed', 'density', 'attenuation'}`` (m/s, g/cm³,
-    dB/wavelength): floats for one ϕ, arrays of ``grain_size_phi``'s shape
-    for an array of them. Sediment sound speed and density are computed as **ratios to
-    the overlying seawater**, scaled by the in-situ ``water_sound_speed`` /
-    ``water_density`` (so fine muds correctly come out *slower* than seawater,
-    ratio < 1). Attenuation is returned in dB/wavelength, which is
-    frequency-independent (``α[dB/λ] = (α/f)·c/1000``) and peaks at 4.5 ϕ —
-    coarse silt — for both models.
+    Speed and density are ratios to the water above, scaled by the in-situ
+    ``water_sound_speed`` and ``water_density``, so a fine mud is slower than
+    the water; the attenuation, in dB/λ, does not depend on frequency.
 
     Parameters
     ----------
     grain_size_phi : float or array_like
-        Mean grain size on the Wentworth ϕ scale: one value, or an array of
-        any shape (a grain-size map, the samples of a survey), each element
-        converted as one value is. An array's substitutions are reported in
-        one ``FallbackWarning`` that names the ϕ values affected, grouped by
-        what was substituted.
+        Mean grain size, ϕ: one value, or an array of any shape converted
+        element by element.
     model : {'hamilton', 'apl-uw'}, optional
-        ``'hamilton'`` (default) — Hamilton & Bachman (1982) / Hamilton (1972).
-        ``'apl-uw'`` — APL-UW TR 9407 (1994). What the choice does, and where
-        it does nothing, is below.
+        Hamilton & Bachman (1982) and Hamilton (1972), or APL-UW TR 9407
+        (1994). Default is ``'hamilton'``.
     hamilton_fit : str, optional
-        Which of Hamilton & Bachman's three fits ``'hamilton'`` evaluates:
-        ``'continental-terrace'`` (default, shelf and slope, 1 to 9 ϕ),
-        ``'abyssal-hill'`` or ``'abyssal-plain'`` (both 7 to 10 ϕ, and
-        straight lines — they describe no sand, so a coarser ϕ is held at 7
-        and reported). :data:`GRAIN_SIZE_ENVIRONMENTS` carries each one's
-        coefficients, published σ and range. **Hamilton states no rule for
-        choosing**: the environments are named for where the samples came
-        from, so the caller has to know their site. Passing a non-default
-        ``hamilton_fit`` with ``model='apl-uw'`` raises — TR 9407 publishes one
-        set of relations, not one per hamilton_fit.
-    water_sound_speed, water_density : float, optional
-        In-situ seawater sound speed (m/s) and density (g/cm³) the ratios are
-        scaled by. ``None`` (default) uses the package's one water — the
-        nominal 1500 m/s and 1.027 g/cm³ (``DEFAULT_SOUND_SPEED``,
-        ``DEFAULT_WATER_DENSITY``) — for either model, so the seabed
-        presents the published ratio to a deck in default water. These are
-        uacpy's in-situ defaults, not the conditions the relations were
-        measured at: Hamilton & Bachman's values are laboratory measurements
-        at 23 °C / 1 atm, and uacpy forms its Hamilton ratio against
-        1528 m/s (APL-UW TR 9407, p. IV-9). Pass ``1500.0, 1.0`` to
-        reproduce the Acoustics-Toolbox ``'G'`` bottom's absolute numbers.
+        The fit ``'hamilton'`` evaluates: ``'continental-terrace'`` (shelf
+        and slope, 1 to 9 ϕ), ``'abyssal-hill'`` or ``'abyssal-plain'``
+        (lines over 7 to 10 ϕ). Default is ``'continental-terrace'``.
+    water_sound_speed : float, optional
+        In-situ water speed the speed ratio scales by, m/s. Default is None:
+        ``DEFAULT_SOUND_SPEED``, 1500 m/s.
+    water_density : float, optional
+        In-situ water density the density ratio scales by, g/cm³. Default is
+        None: ``DEFAULT_WATER_DENSITY``, 1.027 g/cm³.
 
-    **Each returned quantity is reported against its own source.** A
-    ``FallbackWarning`` names the quantities whose source does not hold data at
-    ``grain_size_phi``, together with the ϕ whose value they carry instead —
-    because a held endpoint is indistinguishable from an interpolated value
-    once returned, and because the answer differs *between quantities of one
-    call*. Under ``'hamilton'`` at ϕ = -0.5 the sound speed and density are the
-    (T) regressions evaluated there, while the attenuation is ``k_p`` held at
-    its 0 ϕ start; ``'apl-uw'`` is one equation set over ``[-1, 9]``, so its
-    three quantities always answer together.
-    :data:`GRAIN_SIZE_SOURCE_RANGES` publishes the intervals this is read from.
+    Returns
+    -------
+    dict
+        ``'sound_speed'`` (m/s), ``'density'`` (g/cm³), ``'attenuation'``
+        (dB/λ): floats for one ϕ, arrays of ``grain_size_phi``'s shape else.
+        A NaN ϕ gives NaN, unreported.
 
-    ``grain_size_phi`` outside the model's ϕ range (the union of those source
-    ranges, :data:`GRAIN_SIZE_MODEL_RANGES`) is additionally clamped to it, and
-    where the clamp moves the answer the warning also reports what the
-    unclamped fit would have given — ``'apl-uw'`` only, whose polynomials keep
-    extrapolating (ϕ = 9.5 differs by 1.8 m/s, ϕ = -1.5 by 47 m/s); for an
-    array, once per group, as the span of each quantity over the group's
-    values, so the warning stays a few lines long for a map of any size. For
-    ``'hamilton'`` the clamp moves nothing, each of its sources already holding
-    ϕ at its own edge, so there the report is the per-quantity one alone. ±inf is
-    reported like any other ϕ past the end; a NaN ϕ propagates to NaN outputs
-    and is not reported, there being no substituted value.
+    Raises
+    ------
+    ConfigurationError
+        ``choice.unknown`` (``model``, ``hamilton_fit``); without a code, a
+        fit other than the terrace with ``'apl-uw'``.
 
-    **What ``model`` actually selects.** For attenuation at every ϕ, and for
-    density and sound speed below 1 ϕ, it selects nothing: the two are one
-    relation — the attenuation is literally one function both models call, and
-    the speeds agree to 0.03 m/s, which is the rounding of TR 9407's printed
-    coefficients. Above 1 ϕ it
-    selects between **a measured bulk property and an effective scattering
-    parameter**. TR 9407 says so itself, twice: its ratios "are surficial
-    values derived from model fitting and tend to be smaller than the bulk
-    values reported in the literature" (p. IV-5), and "the measured density
-    ratios from these sites were **discarded** because of the large scatter and
-    vertical variations in porosity ... Rather, the acoustic models were fit to
-    data in order to determine the relationship between grain size and
-    density" (p. IV-10). So at 4 ϕ its ρ = 1.224 is not a claim about silty
-    sand's density — Hamilton & Bachman's silty-sand class (4.24 ϕ, 40
-    samples) averages 1.783, and their (T) regression over all 340 terrace
-    samples gives 1.80 at 4 ϕ — it is the density that made APL-UW's reflection-loss and backscatter model
-    match. That is also why the attenuations agree: attenuation was taken from
-    Hamilton, only the ratios were refitted.
+    Warns
+    -----
+    FallbackWarning
+        A ϕ (±inf included) outside a quantity's source range: each quantity
+        held at its source's edge, named with the ϕ it carries; past the
+        model's range, clamped, with the unclamped ``'apl-uw'`` value. An
+        array gives one warning, grouped by substitution.
 
-    So the sources give two considerations, and the choice is the caller's.
-    The band-and-depth rule of the module docstring (Ainslie §4.4.1.3: above
-    10 kHz the near-surface transition layer matters) points to ``'apl-uw'``
-    for a field that reads the top centimetres, and to ``'hamilton'`` where it
-    penetrates metres; and an ``'apl-uw'`` density above 1 ϕ is a parameter
-    fitted to acoustic data, not a measured density, so a study that needs
-    the seabed's measured bulk properties takes ``'hamilton'`` whatever the
-    band. The APL-UW scattering model evaluates the ``'apl-uw'`` relations by
-    construction. Past -1 ϕ both stop, and the honest answer for gravel is a
-    sediment class from :mod:`uacpy.core.materials`.
+    See Also
+    --------
+    grain_size_from_density : The inverse of the density relation.
+    uacpy.BoundaryProperties.from_grain_size : A half-space from one ϕ.
 
-    Four places in uacpy answer an out-of-range grain size differently, and
-    the difference is in what each one is *given* rather than in what each one
-    holds to be right.
-
-    - **here**, the ϕ is all there is. Clamping and reporting it is the only
-      answer available, because nothing at this layer knows where the value
-      came from or what else could stand in for it.
-    - :func:`uacpy.data.sediment_db.fetch_bottom_grainsize` is given a DECK41
-      **lithology word**. ``'gravel'`` has no measurement behind it, so
-      nothing is lost by answering it with the ``'gravel'`` material preset,
-      whose geoacoustics are sourced — which is what it does, the same way
-      ``'rock'`` takes ``'limestone'``.
-    - :func:`uacpy.data.mars.fetch_bottom_mars` is given a **sample**: a
-      measured grain size, measured gravel/sand/mud percentages, or a Folk
-      class. Substituting a preset would throw that measurement away, and on
-      the percentage route ϕ is continuous, so any rule for when to substitute
-      would be a threshold drawn across a continuum. It converts the ϕ it was
-      given and warns, naming the sample and the route that produced it.
-    - :func:`uacpy.data.seabed.fetch_bottom_emodnet` (and its offline twin
-      :func:`uacpy.data.emodnet_local.fetch_bottom_emodnet_local`) is given a
-      **Folk 5-class code**. Like MARS's Folk classes it converts through ϕ —
-      class 3, "Coarse-grained sediment", at -1 ϕ, the sand/gravel boundary —
-      so the two surveys stay on one route; only a DECK41 lithology word
-      takes a preset.
+    Examples
+    --------
+    >>> import uacpy
+    >>> geo = uacpy.data.grain_size_to_geoacoustics(2.0)
+    >>> {name: round(value, 3) for name, value in geo.items()}
+    {'sound_speed': 1763.619, 'density': 2.058, 'attenuation': 0.89}
     """
     result, report = _grain_size_to_geoacoustics(
         grain_size_phi, model=model, hamilton_fit=hamilton_fit,

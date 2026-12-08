@@ -342,7 +342,8 @@ class TestPulseTypeValidation:
 class TestTheDeckFrequencyIsTheCentreOfASourceBand:
     """A Source listing several frequencies gives the deck one frequency,
     the centre of their span (``sparc._pulse.deck_frequency``,
-    ``docs/models/sparc.md`` §7), and the pulse band, their span; the result
+    the ``SPARC`` docstring, ``carrier_frequency``), and the pulse band,
+    their span; the result
     records the deck frequency."""
 
     @staticmethod
@@ -642,7 +643,8 @@ class TestThePulseBandComesFromTheBaseBandResolver:
 
 class TestOutputTimeGridContract:
     """The output grid is ``n_time_samples`` samples over ``[0, time_max]``; ``march_start``
-    only sets where the integration begins (``docs/models/sparc.md`` §7)."""
+    only sets where the integration begins
+    (reference/models/sparc.md §Gotchas "moves no output time")."""
 
     @pytest.mark.requires_binary
     @pytest.mark.slow

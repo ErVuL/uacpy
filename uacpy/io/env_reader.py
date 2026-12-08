@@ -763,138 +763,77 @@ def read_env(
     filepath: Union[str, Path],
     model: Optional[str] = None,
 ):
-    """Read an Acoustics-Toolbox ``.env`` into uacpy carriers.
+    """Read an Acoustics-Toolbox ``.env`` deck into uacpy carriers and writer settings.
 
-    Reads a KRAKEN-family (Kraken, Scooter, SPARC) or 2-D Bellhop ``.env``
-    as those programs do (see the module docstring for the record order),
-    and the sibling files the deck names: a Bellhop ``.bty``/``.ati``
-    (``'~'``/``'*'`` flags; a long-format ``.bty`` under an ``'A'`` bottom
-    is a range-dependent seabed), a ``.ssp`` for a ``'Q'`` range-dependent
-    SSP, and a ``.brc``/``.trc``/``.irc`` reflection table (referenced by
-    path, not read). A row a ``/`` ends early keeps the previous READ's
-    values, across media and into both half-spaces. Each SSP / half-space
-    row is read from one line, as the Acoustics Toolbox's shipped decks
-    write them; a row continued on the next line is not supported.
-    Attenuation in
-    TopOpt(3) ``'F'``, ``'Q'`` or ``'L'`` is converted to the
-    dB/wavelength it equals at each row's own wave speed; Bellhop's
-    ``'G'`` grain-size boundary becomes the half-space its formulas give.
-
-    A SPARC deck (TopOpt(5) ``'R'``/``'D'``/``'S'`` and a quoted pulse code
-    after the receiver depths) is read to its end: its receiver ranges, and
-    its pulse, band, output times and time march under
-    ``write_sparc_env_file``'s keywords. A KRAKEN deck with more than one
-    profile block (a range-dependent run, ``kraken.f90:42-46``) is refused.
-
-    A sibling ``.flp`` supplies the receivers of a KRAKEN-family deck. For
-    ``field.exe``'s layout the receivers come from the ``.flp`` and the
-    ``.env``'s receiver depths — the mode-tabulation grid — go to
-    ``options['mode_depths']``; for Scooter's ``fields.exe`` layout the
-    ``.flp`` gives the ranges. Its option makes a line source (``'X'``) or
-    points ``beam_pattern`` at the ``.sbp`` (``'*'``). Without a readable
-    one the ``.env`` depths are the receivers and, but for SPARC, no ranges
-    are known.
-
-    uacpy's own Bellhop decks read back as the Environment they were
-    written from: the ``.ssp`` guard columns (a copy of the first profile
-    at ``-1.1·r_box``, of the last at ``1.1·r_box``) and the guard SSP row
-    above the altimetry crests are dropped.
+    A KRAKEN-family (Kraken, Scooter, SPARC) or 2-D Bellhop deck, with the
+    siblings it names.
 
     Parameters
     ----------
     filepath : str or Path
         The ``.env`` file.
     model : {'kraken', 'bellhop'}, optional
-        Which program's tail to read after the bottom block: ``'kraken'``
-        is the KRAKEN family's (Kraken, Scooter, SPARC). ``None`` tells
-        them apart by the first record after it: KRAKEN's ``cLow cHigh``
-        holds two values, Bellhop's source-depth count one.
+        Which program's tail follows the bottom block. Default is None: told
+        apart by the record after it.
 
     Returns
     -------
     env : Environment
-        Water SSP (range-dependent from a ``.ssp``), water density from the
-        first SSP row, bathymetry (flat at the deck's water depth, or the
-        ``.bty``), altimetry (the ``.ati``, turned to the public positive-up
-        convention), sediment layers, bottom and surface boundaries,
-        volume absorption (TopOpt(4)), or a
-        :class:`~uacpy.core.absorption.ConstantAbsorption` when the water's
-        ``alphaP`` column is a non-zero constant, or the column as a table
-        at the deck frequency (a measured
-        :class:`~uacpy.core.absorption.AbsorptionCoefficient`, no model,
-        in dB/wavelength) when it varies with depth, and
-        ``name`` = the title.
+        SSP, bathymetry, altimetry, sediment layers, boundaries, absorption
+        (dB/λ); ``name`` the title.
     source : Source
-        Source depths and frequency (the broadband vector for a ``'B'``
-        deck); Bellhop's RunType(4) ``'X'`` makes it a line source and
-        RunType(3) ``'*'`` points ``beam_pattern`` at the sibling ``.sbp``.
+        Depths and frequency (a ``'B'`` deck's band); Bellhop's line source and
+        beam pattern.
     receiver : Receiver
-        Receiver depths, and ranges from the deck (Bellhop, SPARC) or the
-        ``.flp``. A Kraken or Scooter deck with no ``.flp`` carries no
-        ranges: the Receiver holds the single range 0 m and an
-        ``IOWarning`` says so.
+        Depths, and ranges from the deck or the ``.flp``.
     options : dict
-        ``'model'`` (``'kraken'``, ``'sparc'`` or ``'bellhop'``) and
-        ``'title'``, which describe the deck and are not writer keywords,
-        and the solver settings under the keyword names the matching writer
-        takes: ``interp_ssp``, and ``n_mesh`` (one per medium, water first)
-        and ``c_low``/``c_high``/``rmax`` (KRAKEN family); for a SPARC deck
-        also ``output_mode``/``pulse_type``/``freq_min``/``freq_max``/
-        ``n_time_samples``/``time_max``/``march_start``/``courant_factor``/
-        ``consistent_mass``/``implicitness``/``convection_velocity``;
-        ``topopt_extra`` when the deck carries TopOpt(7) (``'0'``, which
-        only SCOOTER reads, ``scooter.f90:130``); or
-        ``run_type``/``beam_type``/``source_type``/``grid_type``/
-        ``source_beam_pattern``/``beam_shift``/``n_beams``/
-        ``launch_angles_deg``/``ray_step``/``z_box``/``r_box`` (Bellhop, metres),
-        plus the Cerveny/Gaussian beam-shape entries when the deck has them,
-        ``interp_bathymetry`` / ``interp_altimetry`` (``'linear'`` or
-        ``'curvilinear'``, the ``.bty`` / ``.ati`` TYPE letter
-        ``'L'`` / ``'C'``) when the deck reads one,
-        and ``single_beam`` for a TopOpt(6) ``'I'`` deck; ``beam_type`` is
-        the beam Bellhop runs, ``'G'`` for a letter its ReadRunType does not
-        keep (a lowercase ``'c'``, ``ReadEnvironmentBell.f90:380-395``).
-        A KRAKEN deck read beside a ``field.exe`` ``.flp`` adds
-        ``'mode_depths'``, the ``.env``'s own receiver depths (the
-        Receiver holds the ``.flp``'s), which also describes the deck.
-        With ``'model'``, ``'title'`` and ``'mode_depths'`` left out they
-        write the deck back:
+        ``'model'``, ``'title'`` (and ``'mode_depths'`` beside a ``field.exe``
+        ``.flp``), and the matching writer's keywords: without those three,
         ``write_kraken_env_file(path, env, source, receiver, **settings)``,
-        ``write_scooter_env_file`` for a deck with ``topopt_extra``,
-        ``write_sparc_env_file`` for SPARC; pass
-        ``Receiver(depths=mode_depths, …)`` to write the
-        ``.env`` of a ``.flp`` pair exactly. A Bellhop deck's per-medium
-        mesh counts are informational there (Bellhop sizes no mesh) and are
-        not returned.
+        ``write_scooter_env_file`` (``topopt_extra``), ``write_sparc_env_file``
+        or ``write_bellhop_env_file`` writes the deck back.
 
     Raises
     ------
+    MissingFileError
+        No file at ``filepath`` (a ``ConfigurationError``).
     FileFormatError
-        A truncated or malformed deck; the error names the file and the
-        record.
+        A truncated or malformed deck, naming the file and record.
     UnsupportedFeatureError
-        A construct an Environment cannot hold: attenuation in Np/m or dB/m
-        (TopOpt(3) ``'N'``, ``'M'``, ``'m'``, another frequency law), the
-        analytic (``'A'``) or 3-D hexahedral (``'H'``) SSP, a BELLHOP3D
-        deck, a gradient sediment medium, a depth-varying water density, a
-        depth-varying water attenuation on repeated depths, a non-zero
-        water attenuation column under a TopOpt(4) volume law (the engine
-        adds the two), a long-format ``.ati`` under an ``'A'`` top, a BOUNCE
-        deck (no source/receiver block), a multi-profile KRAKEN deck, a
-        SPARC tail ``write_sparc_env_file`` cannot write back (output times
-        not ``0 .. time_max`` evenly spaced), a Bellhop launch-angle list that is not one evenly spaced
-        fan, an unknown boundary or option code.
+        What an Environment cannot hold: Np/m or dB/m attenuation, an analytic
+        or hexahedral SSP, BELLHOP3D, a gradient sediment, a depth-varying water
+        density, a water attenuation column under a volume law, a long-format
+        ``.ati`` under ``'A'``, a BOUNCE deck, a multi-profile KRAKEN deck, a
+        SPARC tail or Bellhop fan no writer reproduces, an unknown code.
     ConfigurationError
-        No file at ``filepath``, or values an Environment, Source or
-        Receiver refuses (e.g. receivers above the surface, a water density
-        in kg/m³).
+        Without a code: ``model`` not ``'kraken'``, ``'bellhop'`` or None; values
+        a carrier refuses (a receiver above the surface, a water density in kg/m³).
 
     Warns
     -----
     FallbackWarning
-        A Francois-Garrison (``'F'``) deck other than the broadband one uacpy
-        writes (``z_bar`` mid-water column): its ``z_bar`` is dropped, and
-        the law returned evaluates the formula at each depth.
+        A Francois-Garrison deck not written by uacpy: its ``z_bar`` is dropped.
+    IOWarning
+        A KRAKEN or Scooter deck with no ranges (range 0 used), or a sibling ``.flp`` of neither layout.
+
+    See Also
+    --------
+    uacpy.io.write_kraken_env_file : Writes a deck it reads back.
+
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> import uacpy
+    >>> from uacpy.io import read_env, write_bellhop_env_file
+    >>> env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> receiver = uacpy.Receiver(depths=[10.0, 50.0], ranges=[1000.0, 2000.0])
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'ray.env')
+    ...     write_bellhop_env_file(path, env, source, receiver, run_type='R')
+    ...     env2, source2, receiver2, options = read_env(path)
+    >>> options['model'], options['run_type'], receiver2.ranges.tolist()
+    ('bellhop', 'R', [1000.0, 2000.0])
     """
     from uacpy.core.absorption import AbsorptionCoefficient, ConstantAbsorption
     from uacpy.core.bottom import SeabedColumn

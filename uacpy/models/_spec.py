@@ -226,61 +226,35 @@ class EngineTraits:
 
 @dataclass(frozen=True)
 class ModelSpec(FieldsRepr):
-    """Declarative per-model metadata read by :class:`PropagationModel`.
+    """What an engine class declares about itself.
 
-    Consolidates the *static* facts about a model — the run modes it
-    emits, the environment shapes it handles natively and its
-    physics-aware collapse defaults — into one block the
-    base class reads and **validates at class-definition time**, instead
-    of scattering them across ``__init__``. The model stays a
-    ``PropagationModel`` subclass, so all generic machinery (collapse
-    application, validation, file manager, subprocess, ``copy()``) is
-    inherited unchanged; the spec only supplies metadata.
+    Its run modes, the environment features it reads, its source types,
+    collapse defaults and traits; validated when the class is defined.
 
-    Precedence is preserved: ``collapse`` here layers on top of
-    :data:`DEFAULT_COLLAPSE` but never overrides an explicit
-    ``Model(collapse={...})`` user value (same rule as
-    :meth:`PropagationModel._set_collapse_defaults`). A subclass may still
-    set an instance-dependent flag in ``__init__`` *after* ``super().__init__``
-    for the rare case a capability depends on a constructor argument.
+    Parameters
+    ----------
+    modes : tuple of RunMode, optional
+        Run modes, the default first. Default is ``()``.
+    supports : frozenset of str, optional
+        Environment features read natively; any other is collapsed. Default
+        is ``frozenset()``.
+    source_types : frozenset of str, optional
+        Source geometries run. Default is ``frozenset({'point'})``.
+    collapse : dict, optional
+        Collapse defaults over the package's. Default is an empty dict.
+    traits : EngineTraits, optional
+        What the engine does with what the base decides: band, time record,
+        depth loop. Default is ``EngineTraits()``.
 
-    Fields
-    ------
-    modes : sequence of RunMode
-        Run modes the model emits. Becomes ``self._supported_modes``; the
-        first entry is the default when ``run_mode=None`` (``COHERENT_TL``
-        on Kraken, whose list opens with it), except that a ``Source``
-        listing several frequencies runs ``BROADBAND`` on every model
-        that lists it (``PropagationModel._default_run_mode_for``).
-    supports : iterable of str
-        Capability-flag names (subset of :data:`_CAPABILITY_FLAGS`) the
-        model honours natively. Every flag not listed defaults ``False``
-        and its env feature is collapsed by ``_project_environment``.
-    source_types : frozenset of str
-        Source geometries (subset of :data:`VALID_SOURCE_TYPES`) the model
-        honours. Becomes ``self._supported_source_types``; a ``Source``
-        carrying anything else is rejected by ``validate_inputs``.
-    collapse : dict
-        Per-model collapse defaults overriding :data:`DEFAULT_COLLAPSE`.
-    traits : EngineTraits
-        What the engine does with the parts of a call the base decides
-        (:class:`EngineTraits`); the defaults when not declared.
+    See Also
+    --------
+    uacpy.PropagationModel.supported_features : The features one instance reads.
 
-    Provenance/licence is intentionally *not* here: it is an orthogonal axis
-    (who wrote the engine, under what licence) from the run-behaviour fields
-    above, and the codebase already keeps dataset provenance in a separate
-    catalogue (:mod:`uacpy.data.sources`) rather than folding it into the
-    carriers. Models declare it the same way — a ``provenance_id`` class
-    attribute naming an entry of
-    :data:`uacpy.models.provenance.MODEL_PROVENANCE`.
-
-    Binary resolution is *not* here either: it is the class's
-    :attr:`~uacpy.models.base.PropagationModel._BINARIES`, one search per
-    backend, which the model's own lookup and
-    :func:`uacpy.models.engine_status` both read. Each model resolves
-    ``self._exe`` in its own ``__init__``; multi-binary models (Kraken's
-    krakenc, RAM's Collins backends) look the binary of the backend a run
-    dispatches to up at ``run()`` time.
+    Examples
+    --------
+    >>> import uacpy
+    >>> uacpy.Kraken.spec.modes[0]
+    <RunMode.COHERENT_TL: 'coherent_tl'>
     """
 
     modes: tuple = ()
@@ -292,12 +266,17 @@ class ModelSpec(FieldsRepr):
     _REPR_FIELDS = ('modes', 'supports', 'source_types')
 
     def validate(self, model_name: str) -> None:
-        """Fail loudly at class-definition time on a malformed spec.
+        """Refuse a malformed spec when its class is defined.
 
         Parameters
         ----------
         model_name : str
             The class the spec belongs to, named in the refusal.
+
+        Raises
+        ------
+        ConfigurationError
+            An unknown mode, feature, source type, collapse key or method.
         """
         for m in self.modes:
             if not isinstance(m, RunMode):

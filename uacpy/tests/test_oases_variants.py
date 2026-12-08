@@ -256,8 +256,8 @@ class TestOASN:
 
     def test_options_merge_additively_with_the_run_modes_letter(
             self, monkeypatch):
-        """oases.md §10: unlike OAST/OASR, OASN's raw ``options`` is
-        additive — the run mode's own letter (N for covariance, R for
+        """The ``OASN`` docstring, ``options``: unlike OAST/OASR, OASN's
+        raw ``options`` is additive — the run mode's own letter (N for covariance, R for
         replicas) is merged into whatever the caller passed, so 'F' survives
         alongside the mode letter. The writer is stubbed; no binary runs."""
         got = self._captured_options(
@@ -2040,7 +2040,7 @@ class TestOasesWavenumberSampleCount:
 
 
 class TestOASRIncidenceAngleAxis:
-    """DOCUMENTATION §'Boundaries & angles': OASES tabulates grazing angle
+    """The ``OASR`` docstring, ``angle_type``: OASES tabulates grazing angle
     natively; ``angle_type='incidence'`` converts via
     ``grazing = 90 − incidence``, which reverses the axis — incidence
     10-30° is grazing 60-80°."""
@@ -2112,7 +2112,8 @@ class TestOASRIncidenceAngleAxis:
 
 @pytest.mark.requires_binary
 class TestOASRAgreesWithBounceOnAFluidSeabed:
-    """oases.md §7: on a fluid seabed OASR and Bounce are interchangeable —
+    """reference/models/oases.md §Gotchas "matches Bounce": on a fluid
+    seabed OASR and Bounce are interchangeable —
     measured max |ΔR| 0.0012 over the shared sand half-space, 0.005 on the
     layered stack. The 0.005 bound therefore leaves room for the two angle
     grids while catching any convention slip (angle origin, dB-vs-linear,

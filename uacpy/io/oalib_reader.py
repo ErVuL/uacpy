@@ -63,53 +63,54 @@ from uacpy.core.units import km_to_m
 
 
 def read_shd_file(filepath: Union[str, Path]):
-    """Read a single-bearing ``.shd`` file as a typed pressure result.
+    """Read a single-bearing binary shade file (``.shd``) as a pressure Field.
 
-    Thin wrapper around :func:`read_shd_bin`. Returns:
-
-      * :class:`Field` (complex pressure) when the file carries a single
-        source depth — the common case. A single-frequency file gives a
-        narrowband field; a multi-frequency file (a broadband Kraken
-        ``field.exe`` run) gives a broadband one with
-        ``'frequency'`` as the last axis, in the file's frequency order.
-      * one :class:`Field` with a leading ``'source_depth'`` axis when the
-        file carries several source depths (``source_depths`` lists them),
-        as a multi-depth model run returns it.
-
-    **The pressure is the engine's own normalisation, not the package's.**
-    The models bridge each binary onto the package convention (unit point
-    source at 1 m, travelling wave ``e^{+iωt}``) *after* this reader, in the
-    model layer: Kraken multiplies ``field.exe``'s ``.shd`` by −1 (and by
-    ``e^{-iπ/4}·√k0`` for a line source) and divides by ``ρ(z_s)``; Bellhop
-    applies its own sign and line-source factor. So
-    ``read_shd_file(r.metadata['shd_file'])`` can differ from the model
-    result ``r`` in sign, phase and (line source) level. The returned field
-    says so by carrying ``backend='shd file'``, ``phase_reference=None`` and
-    an empty ``model``, and its printout states it.
-    :func:`uacpy.models.kraken.shd_to_pressure` brings a Kraken ``.shd`` onto
-    the package convention.
-
-    A rectilinear file (``PlotType == 'rectilin  '``) gives
-    ``coords={'depth', 'range'}``. An irregular file (``'irregular '``) gives
-    ``coords={'range'}``: its receivers are the paired coordinates
-    ``(Rz(i), Rr(i))`` and only one row of ``NRr`` samples is written per
-    source depth (``Bellhop/bellhop.f90:202-206``, ``:323-326``), so the
-    paired depths ride on ``aux_coords['receiver_depth']`` along ``'range'``
-    rather than forming a second axis.
-
-    Multi-bearing, multi-source-position (``Nsx``/``Nsy``
-    > 1) and BELLHOP3D irregular-grid ``.shd`` files (Nrz receiver rows per
-    source depth, ``bellhop3D.f90:405-410``) raise
-    :class:`~uacpy.core.exceptions.UnsupportedFeatureError`: the file is
-    well-formed, this wrapper just carries no axis for it. Call
-    :func:`read_shd_bin` directly and build the result from its
-    :attr:`ShdFile.pressure` cube ``(Ntheta, Nsz, Nrz, Nrr)`` (with
-    ``xs=``/``ys=`` per source position).
+    The pressure is the engine's own normalisation (``backend='shd file'``,
+    ``phase_reference=None``): the models bring it to the package convention
+    after reading, so it can differ from a model result in sign, phase and level.
 
     Parameters
     ----------
     filepath : str or Path
         The file to read.
+
+    Returns
+    -------
+    Field
+        Complex pressure on ``(depth, range)``, ``'frequency'`` last for several
+        frequencies, a leading ``'source_depth'`` axis for several source depths.
+        An irregular file gives ``(range,)``, its paired depths in
+        ``aux_coords['receiver_depth']``.
+
+    Raises
+    ------
+    MissingFileError
+        No file at the path.
+    FileFormatError
+        No frequency, an irregular file with unpaired depths and ranges, a record
+        length that disagrees with the header, truncated pressure data.
+    UnsupportedFeatureError
+        Several bearings, several source positions, or a BELLHOP3D irregular
+        grid: read them with :func:`~uacpy.io.read_shd_bin`.
+
+    Warns
+    -----
+    FallbackWarning
+        As :func:`~uacpy.io.read_shd_bin`.
+
+    See Also
+    --------
+    uacpy.io.read_shd_bin : The raw header and pressure cube.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> from uacpy.io import read_shd_file
+    >>> try:
+    ...     read_shd_file('run.shd')
+    ... except uacpy.MissingFileError as err:
+    ...     print(type(err).__name__)
+    MissingFileError
     """
     filepath = path_with_default_suffix(filepath, '.shd')
     shd = read_shd_bin(str(filepath))
@@ -339,47 +340,47 @@ class ShdHeader(NamedTuple):
 
 @dataclass(frozen=True, eq=False)
 class ShdFile(ExportRecord):
-    """A shade file as :func:`read_shd_bin` and :func:`read_shd_asc` read
-    it: the header (``misc/RWSHDFile.f90:103-114``), the source and receiver
-    axes, and ONE frequency's complex pressure.
+    """A shade file as the ``.shd`` readers read it: header, axes and one frequency's pressure.
 
-    The pressure is the engine's own normalisation, as written; the models
-    bridge it onto the package convention after reading
-    (:func:`read_shd_file` says how).
-
-    Attributes
+    Parameters
     ----------
     title : str
         The run title.
     plot_type : str
-        The ``PlotType`` record as written, blanks kept (``'rectilin  '``,
-        ``'irregular '``, ``'TL'`` ...).
+        The ``PlotType`` record, blanks kept (``'rectilin  '``, ``'irregular '``, …).
     frequencies : ndarray
-        Every frequency the file holds (Hz).
+        Every frequency in the file, Hz.
     source_frequency : float
-        The header's ``freq0`` (Hz).
+        The header's ``freq0``, Hz.
     stabilizing_attenuation : float
-        The header's ``atten``: the stabilising contour offset (1/m) SCOOTER
-        writes, ``Atten = Deltak`` (``Scooter/scooter.f90:129``; 0 under
-        TopOpt(7) ``'0'``, :130), and 0 from KRAKEN's field.exe
-        (``KrakenField/field.f90:27``) and Bellhop
-        (``Bellhop/ReadEnvironmentBell.f90:623``).
+        The header's ``atten``, 1/m: SCOOTER's contour offset, 0 from the others.
     bearings_deg : ndarray
-        Receiver bearings (degrees).
-    source_x, source_y : ndarray or None
-        Source x / y positions (m), ``None`` from an ASCII file, which
-        carries none.
-    source_depths, receiver_depths, receiver_ranges : ndarray
-        In metres. On an ``'irregular '`` file the receiver depths pair
-        one-to-one with the ranges.
-    pressure : ndarray, complex
-        Shape ``(n_bearings, n_source_depths, n_rows, n_ranges)``: ``n_rows``
-        is the number of receiver depths on a rectilinear file and 1 on a
-        2-D irregular one. The file's values as written, exact zeros
-        included.
+        Receiver bearings, degrees.
+    source_x : ndarray or None
+        Source x positions, m; None from an ASCII file.
+    source_y : ndarray or None
+        Source y positions, m; None from an ASCII file.
+    source_depths : ndarray
+        Source depths, m.
+    receiver_depths : ndarray
+        Receiver depths, m, paired with the ranges on an ``'irregular '`` file.
+    receiver_ranges : ndarray
+        Receiver ranges, m.
+    pressure : ndarray
+        Complex, ``(n_bearings, n_source_depths, n_rows, n_ranges)``, as written; one row on an irregular file.
     pressure_frequency : float or None
-        The frequency ``pressure`` holds (Hz); ``None`` for a file that
-        declares no frequency.
+        The frequency ``pressure`` holds, Hz; None when the file declares none.
+
+    See Also
+    --------
+    uacpy.io.read_shd_bin : Reads a binary file into this record.
+
+    Examples
+    --------
+    >>> import dataclasses
+    >>> from uacpy.io import ShdFile
+    >>> [f.name for f in dataclasses.fields(ShdFile)][:3]
+    ['title', 'plot_type', 'frequencies']
     """
 
     title: str
@@ -461,91 +462,54 @@ def read_shd_bin(
     ys: Optional[float] = None,
     frequency: Optional[float] = None,
 ) -> ShdFile:
-    """
-    Read binary shade file (.shd) produced by acoustic models.
-
-    Reads pressure field data from BELLHOP, KRAKEN, or other acoustic
-    propagation models. Shade files contain 4D pressure fields with
-    dimensions (theta, source_depth, receiver_depth, range).
+    """Read a binary shade file (``.shd``): header, axes and one frequency's pressure cube.
 
     Parameters
     ----------
     filepath : str
-        Path to binary shade file (.shd extension).
+        The file to read.
     xs : float, optional
-        Keyword-only, like ``ys`` and ``frequency``. Source x-coordinate
-        in metres — the unit the .shd itself holds and
-        :attr:`ShdFile.source_x` returns (the deck states Sx/Sy in km and
-        ``ReadVector`` scales them by 1000 before the file is written,
-        ``misc/SourceReceiverPositions.f90:87-88, :277``). Given with
-        ``ys``, reads only the source closest to that point (a
-        ``FallbackWarning`` when the file holds none at it); ``None``
-        reads the first source.
+        Source x, m: with ``ys``, read the source nearest that point. Default is None: the first source.
     ys : float, optional
-        Source y-coordinate in metres. Required when ``xs`` is given.
+        Source y, m, given with ``xs``. Default is None.
     frequency : float, optional
-        Frequency in Hz. If provided for broadband runs, selects the closest
-        frequency (a ``FallbackWarning`` when the file holds none at it). If
-        None, reads first frequency.
+        Frequency, Hz: the nearest one in the file is read. Default is None: the first.
 
     Returns
     -------
-    shd : ShdFile
-        The header and axes, positions in metres (the Acoustics Toolbox
-        converts km to m before ``WriteHeader``,
-        ``SourceReceiverPositions.f90:277``), and ``pressure`` for a SINGLE
-        frequency, ``pressure_frequency`` (``frequency`` snapped to the
-        nearest of ``frequencies``, or the first when ``frequency`` is
-        None) — never a multi-frequency cube. Its shape is
-        ``(Ntheta, Nsz, Nrz, Nrr)`` on a rectilinear file and
-        ``(Ntheta, Nsz, 1, Nrr)`` on a 2-D irregular one. For a broadband
-        file, pass ``frequency=`` once per entry of ``frequencies``.
-        The pressure is the file's values as written, exact zeros
-        included. A writer's zero is usually its own answer: an empty
-        beam sum where no Bellhop beam reaches (``bellhop.f90:240-241``
-        zeroes the grid before the sum), an empty KRAKEN modal sum
-        (``KrakenField/EvaluateMod.f90:27-31``), a receiver on a
-        pressure-release boundary in a Scooter run — the zero is set by
-        ``scooter.exe``'s top-boundary row (``Scooter/scooter.f90:635-638``)
-        and carried into the ``.shd`` by ``fields.exe``. A few zeros at
-        ``r = 0`` are
-        not a field value, and a model wrapper that knows the run says so
-        with NaN there: Bellhop's point-source scale factor is set to 0 at
-        ``r = 0`` (``Bellhop/influence.f90:786-787``) and KRAKEN's
-        adiabatic evaluation zeroes it the same way
-        (``KrakenField/EvaluateADMod.f90:91-92``).
+    ShdFile
+        Positions in m, ``pressure`` ``(Ntheta, Nsz, Nrz, Nrr)`` (``Nrz = 1`` on
+        a 2-D irregular file) at ``pressure_frequency``, as written, exact zeros included.
 
-    Notes
+    Raises
+    ------
+    MissingFileError
+        No file at the path.
+    ConfigurationError
+        Without a code: ``xs`` without ``ys`` or the reverse.
+    FileFormatError
+        A record length that disagrees with the header, truncated pressure data.
+
+    Warns
     -----
-    - Direct-access file, RECL = 4*LRecl bytes, no record markers: record n
-      starts at byte (n-1)*4*LRecl (misc/RWSHDFile.f90:102)
-    - Record length (recl) is read from first 4 bytes
-    - Pressure is stored as interleaved real/imaginary pairs
-    - For TL files from FIELD3D, source positions use compressed format
-    - Coordinates: x,y in meters, z in meters, r in meters, theta in degrees
+    FallbackWarning
+        No source or frequency in the file at the one asked (the nearest is
+        read); several source positions and no ``xs``/``ys``; ``frequency``
+        on a multi-source-position file.
 
-    References
-    ----------
-    Based on BELLHOP/read_shd_bin.m by Chris Tiemann (2001)
+    See Also
+    --------
+    uacpy.io.read_shd_file : The same file as a Field.
 
     Examples
     --------
-    The files are a run's own output, so these lines show the calls and
-    do not run here::
-
-        # Read first source
-        shd = read_shd_bin('pekeris.shd')
-        print(f"Title: {shd.title}")
-        print(f"Pressure shape: {shd.pressure.shape}")
-        print(f"Ranges: {shd.receiver_ranges} m")
-
-        # Read specific source location
-        shd = read_shd_bin('field3d.shd', xs=5000.0, ys=10000.0)
-        # Pressure at first bearing, first source depth, first rcvr depth
-        p = shd.pressure[0, 0, 0, :]
-
-        # Read specific frequency for broadband run
-        shd = read_shd_bin('broadband.shd', frequency=100.0)
+    >>> import uacpy
+    >>> from uacpy.io import read_shd_bin
+    >>> try:
+    ...     read_shd_bin('run.shd')
+    ... except uacpy.MissingFileError as err:
+    ...     print(type(err).__name__)
+    MissingFileError
     """
     filepath = path_with_default_suffix(filepath, '.shd')
     require_model_output(filepath, 'read_shd_bin')
@@ -719,74 +683,44 @@ def read_shd_bin(
 
 @typed_format_error
 def read_shd_asc(filepath: Union[str, Path]) -> ShdFile:
-    """
-    Read an ASCII shade file — the text sibling of the binary ``.shd``
-    :func:`read_shd_bin` parses.
+    r"""Read an ASCII shade file, the text sibling of the binary ``.shd``.
 
     Parameters
     ----------
     filepath : str or Path
-        Path to the ASCII shade file (conventionally ``.shd.asc``).
+        The file, conventionally ``.shd.asc``.
 
     Returns
     -------
-    shd : ShdFile
-        The record :func:`read_shd_bin` returns, so a caller can switch
-        between the two by extension: ``title`` and ``plot_type`` are lines
-        1 and 2 verbatim; ``source_x`` and ``source_y`` are ``None`` (the
-        format carries no source x/y); ``pressure`` has the binary cube's
-        axis order, ``(1, 1, Nrd, Nrr)`` here (see Raises), and
-        ``pressure_frequency`` is the file's one frequency.
+    ShdFile
+        As :func:`~uacpy.io.read_shd_bin` returns it: ``source_x`` and
+        ``source_y`` None, ``pressure`` ``(1, 1, Nrd, Nrr)``, positions as
+        written (m).
 
     Raises
     ------
-    ~uacpy.core.exceptions.MissingFileError
+    MissingFileError
         The file is absent.
-    ~uacpy.core.exceptions.FileFormatError
-        A declared count is non-positive, or the pressure block ends early.
-    ~uacpy.core.exceptions.UnsupportedFeatureError
-        ``Nfreq``, ``Ntheta`` or ``Nsd`` is greater than one. The format
-        carries a single pressure block after the axes and no shipped
-        program writes a multi-block one, so which axis the extra blocks
-        would vary — and in what order — is not established by any producer
-        this package can read. Returning the first block as if it were the
-        whole file is what the reference implementation does
-        (``Matlab/ReadWrite/read_shd_asc.m:29-32`` loops ``1:isd`` with
-        ``isd = 1``); this refuses instead, the way
-        :func:`read_shd_file` refuses a multi-bearing binary file.
+    FileFormatError
+        A declared count not positive, or a pressure block that ends early.
+    UnsupportedFeatureError
+        ``Nfreq``, ``Ntheta`` or ``Nsd`` above one: no producer establishes the order of several blocks.
 
-    Notes
-    -----
-    Layout, in the order ``read_shd_asc.m`` scans it:
+    See Also
+    --------
+    uacpy.io.read_shd_bin : The binary sibling.
 
-    1. Title line.
-    2. Plot-type line.
-    3. ``Nfreq Ntheta Nsd Nrd Nrr freq0 atten`` — **seven numbers read as a
-       token stream**, not two fixed lines. The reference reader takes them
-       with seven separate ``fscanf`` calls, so a writer may lay them out
-       across any number of lines; this parser accepts the same, which is
-       the one behaviour a line-oriented parse gets wrong on a file that
-       reads fine everywhere else.
-    4. ``freqVec``, ``theta``, source depths, receiver depths, receiver
-       ranges — ``Nfreq``/``Ntheta``/``Nsd``/``Nrd``/``Nrr`` values, again
-       as a token stream.
-    5. ``2 * Nrr * Nrd`` values: for each receiver depth, ``Nrr``
-       interleaved ``(Re, Im)`` pairs.
-
-    Positions carry no unit conversion, matching the binary sibling: the
-    ranges an Acoustics-Toolbox shade file holds are already metres
-    (``misc/SourceReceiverPositions.f90:277`` scales km to m before
-    ``WriteHeader``), and the reference reader converts nothing either.
-
-    No program in the vendored Acoustics-Toolbox writes this format — every
-    ``SHDFile`` OPEN is ``FORM = 'UNFORMATTED'`` (``misc/RWSHDFile.f90:39,
-    45, 102, 119``), and no script under ``Matlab/`` writes one either (they
-    only read it, ``read_shd_asc.m``). It is read here for a shade file
-    another program produced in this layout.
-
-    References
-    ----------
-    Translated from ``Matlab/ReadWrite/read_shd_asc.m``.
+    Examples
+    --------
+    >>> from uacpy.io import read_shd_asc
+    >>> rows = ['demo', 'rectilin  ', '1 1 1 2 3 100.0 0.0', '100.0', '0.0',
+    ...         '50.0', '10.0 20.0', '100.0 200.0 300.0',
+    ...         '1 0 2 0 3 0', '4 0 5 0 6 0']
+    >>> with open('run.shd.asc', 'w') as f:
+    ...     _ = f.write('\n'.join(rows) + '\n')
+    >>> shd = read_shd_asc('run.shd.asc')
+    >>> shd.pressure.shape, complex(shd.pressure[0, 0, 1, 2])
+    ((1, 1, 2, 3), (6+0j))
     """
     # read_shd.m:58-68 takes an ASCII shade file by its last three
     # characters, 'asc' (or the fixed name ASCFIL).
@@ -1073,92 +1007,50 @@ class _BinaryArrivals:
 @typed_format_error
 def read_arr_file(filepath: Union[str, Path], *, grid_type: str = 'R',
                   merge: bool = False):
-    """
-    Read arrivals file (.arr) from Bellhop
-
-    Both 2-D layouts read: the ASCII file of RunType ``'A'`` and the binary
-    one of RunType ``'a'`` (Fortran sequential records, either byte order;
-    ``Bellhop/ArrMod.f90:136-178``), into the same result.
+    r"""Read a Bellhop arrivals file (``.arr``), ASCII (RunType ``'A'``) or binary (``'a'``).
 
     Parameters
     ----------
     filepath : str or Path
-        Path to .arr file
-    grid_type : str, optional
-        Receiver-grid option the run used — Bellhop ``RunType(5:5)``:
-        ``'R'`` rectilinear (default), ``'I'`` irregular. The ``.arr``
-        header always reports the full ``Pos%NRz``
-        (``Bellhop/ReadEnvironmentBell.f90:591``) but the body carries only
-        ``NRz_per_range`` depth blocks, and that is 1 for an irregular grid
-        (``Bellhop/bellhop.f90:202-206``, ``:329``;
-        ``Bellhop/ArrMod.f90:101-102``). The file records nothing that
-        distinguishes the two, so the caller must say which it is.
+        The file to read.
+    grid_type : {'R', 'I'}, optional
+        The run's receiver grid, ``RunType(5:5)``: the file does not record it. Default is ``'R'``.
     merge : bool, optional
-        ``False`` (default): return the records exactly as the file lists
-        them — unmerged, unsorted, in file order. This is the right reading
-        of a file the ENGINE has already merged: sequential Fortran Bellhop
-        applies its ``AddArr`` bracketing-pair merge itself, and so do
-        bellhopcxx / bellhopcuda when they run single-threaded
-        (``bellhopcuda/src/mode/arr.hpp:79``). The rule is not idempotent —
-        the engine tests each raw contribution against the running
-        aggregate of the last record (``Bellhop/ArrMod.f90:43-46,74-81``),
-        so re-running it on the file tests aggregate against aggregate and
-        merges neighbours the engine refused to.
-        ``True``: apply that merge to each receiver cell, then sort its
-        arrivals on the total key ``(delay, amplitude, phase, source_angle_deg,
-        receiver_angle_deg, n_top_bounces, n_bot_bounces)``. Two records merge iff
-        ``omega·|Δdelay| < 0.05`` (complex delay) and ``|Δphase| < 0.05``
-        rad, with ``omega = 2π·freq`` from the file header
-        (``ArrMod.f90:8`` ``PhaseTol = 0.05``; amplitudes add, delay and
-        angles are amplitude-weighted, phase keeps the first record's).
-        For a MULTITHREADED bellhopcxx / GPU bellhopcuda file, which the
-        engine leaves unmerged and in completion order, this reproduces the
-        sequential Fortran file record for record. Limits: ``MaxNArr``
-        weakest-replacement (``ArrMod.f90:49-59``) is not emulated.
+        Apply Bellhop's bracketing-pair merge and sort each cell, as for an
+        unmerged multithreaded bellhopcxx or bellhopcuda file. Default is False: records as written.
 
     Returns
     -------
     Arrivals or ResultStack
-        One :class:`Arrivals` for a file with one source depth; for several,
-        a :class:`~uacpy.core.results.ResultStack` along ``source_depth``
-        holding one ``Arrivals`` per source depth (``by_receiver`` is then
-        ``[0][ird][irr]`` in each). Each ``Arrivals`` carries:
-        - ``by_receiver``: nested list ``[isd][ird][irr]`` of per-receiver
-          arrival dicts. ``ird`` spans the receiver depths for
-          ``grid_type='R'`` and is a single block for ``grid_type='I'``,
-          whose receivers are the paired coordinates ``(Rz(i), Rr(i))``
-          indexed by ``irr``.
-        - ``arrivals``: flat list of per-arrival records (same data,
-          un-nested) for filter/top_n/in_window chain methods.
-        - ``frequencies``, ``source_depths``, ``receiver_depths``,
-          ``receiver_ranges`` as typed attributes.
+        One Arrivals per source depth, stacked along ``source_depth`` for
+        several; phases in rad (degrees on disk), delays in s, angles in degrees
+        from the horizontal (positive down), positions in m.
 
-        Per-arrival fields, with units (ArrMod.f90:WriteArrivalsASCII):
+    Raises
+    ------
+    MissingFileError
+        No file at the path.
+    ConfigurationError
+        Without a code: a ``grid_type`` other than ``'R'`` or ``'I'``.
+    FileFormatError
+        Neither arrivals layout, a BELLHOP3D ``'3D'`` file, an irregular grid
+        with unpaired depths and ranges, a malformed or truncated file.
 
-        - ``amplitudes`` : real linear pressure magnitude (dimensionless);
-          combine with ``phases`` for the complex amplitude. Bellhop has
-          already folded the spreading factor in on write
-          (``Bellhop/ArrMod.f90:103-110``): ``1/sqrt(r)`` for a point source,
-          ``4·sqrt(pi)`` for a line source, and a fixed ``1e5`` at ``r == 0``
-          to avoid the division — so an ``r = 0`` receiver carries an
-          arbitrary magnitude, not a physical one.
-        - ``phases`` : **radians**. The ``.arr`` column is degrees
-          (``Bellhop/ArrMod.f90:120`` writes ``RadDeg * Phase``); the
-          reader converts once, here, so ``exp(1j * phases)`` is the
-          arrival's complex factor everywhere downstream.
-        - ``delays`` : real part of travel time in **seconds**.
-        - ``delays_imag`` : imaginary part of travel time in **seconds**;
-          carries volume-attenuation loss so that
-          ``exp(ω · delays_imag) = exp(-α·r)`` reproduces the standard
-          Nepers attenuation when summed by ``delayandsum``.
-        - ``source_angles_deg``, ``receiver_angles_deg`` : ray angles in **degrees**,
-          measured from the horizontal (positive downward).
-        - ``n_top_bounces``, ``n_bot_bounces`` : integer bounce counts.
+    See Also
+    --------
+    uacpy.Arrivals : The result.
 
-        Depths are in **m**, ranges in **m** (already metres on disk — AT
-        converts km→m at env-read time, so ``Pos%Rr`` in the ``.arr`` is
-        metres and the reader applies no further conversion), frequencies
-        in **Hz**.
+    Examples
+    --------
+    >>> from uacpy.io import read_arr_file
+    >>> rows = ["'2D'", '100.0', '1 50.0', '1 50.0', '2 1000.0 2000.0', '1',
+    ...         '1', '0.001 180.0 0.67 0.0 10.0 -10.0 1 1',
+    ...         '1', '0.0005 0.0 1.34 0.0 5.0 -5.0 0 0']
+    >>> with open('run.arr', 'w') as f:
+    ...     _ = f.write('\n'.join(rows) + '\n')
+    >>> arrivals = read_arr_file('run.arr')
+    >>> len(arrivals.arrivals), round(float(arrivals.by_receiver[0][0][0]['phases'][0]), 4)
+    (2, 3.1416)
     """
     filepath = path_with_default_suffix(filepath, '.arr')
     require_model_output(filepath, 'read_arr_file')
@@ -1291,30 +1183,45 @@ def _read_arrivals_body(stream, binary: bool, filepath: Path, grid_type: str,
 
 @typed_format_error
 def read_ray_file(filepath: Union[str, Path]):
-    """
-    Read a Bellhop ``.ray`` file as a typed ray-bundle result.
-
-    For ``RunType='R'`` (RAYS) the file holds ``NSz × Nalpha`` ray
-    blocks in source-major order — return a :class:`Rays` for
-    ``NSz == 1`` or a :class:`ResultStack` of :class:`Rays` slabs for
-    ``NSz > 1``. ``EIGENRAYS`` files write a variable number of rays
-    per source; this reader leaves them flat (the Bellhop wrapper
-    loops Python-side for multi-source eigenrays to disambiguate), and a
-    flat return for ``NSz > 1`` — rays of several sources the file gives no
-    way to tell apart — comes with an ``IOWarning`` saying so.
-
-    The ``.ray`` format is ASCII only — the only two ``.ray`` OPENs in the
-    Acoustics-Toolbox tree, ``Bellhop/ReadEnvironmentBell.f90:556`` and
-    ``KrakenField/EvaluateGBMod.f90:64``, are both ``FORM = 'FORMATTED'``.
+    r"""Read a Bellhop ray file (``.ray``, ASCII) as a ray bundle.
 
     Parameters
     ----------
     filepath : str or Path
-        Path to ``.ray`` file.
+        The file to read.
 
     Returns
     -------
-    :class:`Rays` or :class:`ResultStack`
+    Rays or ResultStack
+        Rays for one source depth, a ResultStack along ``source_depth`` for
+        several; an eigenray file with several sources stays flat.
+
+    Raises
+    ------
+    MissingFileError
+        No file at the path.
+    FileFormatError
+        A BELLHOP3D ``'xyz'`` file, or a file truncated inside a ray.
+
+    Warns
+    -----
+    IOWarning
+        Rays of several source depths the file gives no way to split, returned flat.
+
+    See Also
+    --------
+    uacpy.Rays : The result.
+
+    Examples
+    --------
+    >>> from uacpy.io import read_ray_file
+    >>> rows = ["'demo'", '100.0', '1 1 1', '2 1', '0.0', '100.0', "'rz'",
+    ...         '-5.0', '3 0 0', '0.0 50.0', '500.0 60.0', '1000.0 70.0',
+    ...         '5.0', '2 0 1', '0.0 50.0', '1000.0 40.0']
+    >>> with open('run.ray', 'w') as f:
+    ...     _ = f.write('\n'.join(rows) + '\n')
+    >>> read_ray_file('run.ray').n_rays
+    2
     """
     return _ray_file_result(filepath, fan=False, single_beam=False)
 
@@ -1498,24 +1405,36 @@ def _ray_file_result(filepath: Union[str, Path], *, fan: bool,
 
 
 def read_prt(filepath: Union[str, Path], *, tail_bytes: Optional[int] = None) -> str:
-    """Read an Acoustics-Toolbox ``.prt`` log.
-
-    AT binaries (Bellhop/Kraken/Scooter/Sparc/Bounce) dump fatal-error
-    detail and run diagnostics to ``<base>.prt`` instead of stderr. Returns
-    the log text.
+    r"""Read an Acoustics-Toolbox ``.prt`` log, where the binaries write diagnostics and fatal errors.
 
     Parameters
     ----------
     filepath : str or Path
-        Path to the ``.prt`` file.
+        The ``.prt`` file.
     tail_bytes : int, optional
-        When given, return only the trailing ``tail_bytes`` of the file —
-        used to append a short failure excerpt to error messages.
+        Return only the last ``tail_bytes`` bytes. Default is None: the whole log.
+
+    Returns
+    -------
+    str
+        The log text.
 
     Raises
     ------
-    ~uacpy.core.exceptions.MissingFileError
+    MissingFileError
         The file is absent.
+
+    See Also
+    --------
+    uacpy.Kraken : Appends the log's tail to a failed run's error.
+
+    Examples
+    --------
+    >>> from uacpy.io import read_prt
+    >>> with open('run.prt', 'w') as f:
+    ...     _ = f.write('KRAKEN\nToo many media\n')
+    >>> read_prt('run.prt', tail_bytes=15)
+    'Too many media\n'
     """
     path = path_with_default_suffix(filepath, '.prt')
     require_model_output(path, 'read_prt')
@@ -1531,21 +1450,32 @@ def read_prt(filepath: Union[str, Path], *, tail_bytes: Optional[int] = None) ->
 
 @dataclass(frozen=True, eq=False)
 class SspTable(ExportRecord):
-    """A Bellhop range-dependent ``.ssp`` as :func:`read_ssp_2d` reads it.
+    """A Bellhop range-dependent ``.ssp`` as :func:`~uacpy.io.read_ssp_2d` reads it.
 
-    The file carries no depths — they are the env deck's SSP block — so
+    The file carries no depths: they are the env deck's SSP block, so
     :meth:`to_ssp` takes them.
 
-    Attributes
+    Parameters
     ----------
     path : str
         The file read.
     ranges : ndarray
-        The profiles' ranges (m; km on disk, ``Bellhop/sspMod.f90:417,422``),
-        as the file holds them, negative ranges included.
+        The profiles' ranges, m (km on disk), negative ones included.
     sound_speed : ndarray
-        Shape ``(n_depth, n_profiles)`` (m/s): ``sound_speed[i, j]`` at the
-        deck's depth ``i`` in profile ``j``.
+        ``(n_depth, n_profiles)``, m/s: ``sound_speed[i, j]`` at depth ``i`` of profile ``j``.
+
+    See Also
+    --------
+    uacpy.io.read_ssp_2d : Reads the file into this record.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.io import SspTable
+    >>> table = SspTable('track.ssp', np.array([0.0, 5000.0]),
+    ...                  np.array([[1500.0, 1510.0], [1490.0, 1495.0]]))
+    >>> table.to_ssp([0.0, 100.0]).is_range_dependent
+    True
     """
 
     path: str
@@ -1557,15 +1487,23 @@ class SspTable(ExportRecord):
     _ARRAY_FIELDS = ('ranges', 'sound_speed')
 
     def to_ssp(self, depths) -> SoundSpeedProfile:
-        """The range-dependent :class:`~uacpy.core.ssp.SoundSpeedProfile` on
-        ``depths`` (m), one per row of :attr:`sound_speed`.
+        """The range-dependent :class:`~uacpy.SoundSpeedProfile` on ``depths``, one per row of ``sound_speed``.
+
+        Parameters
+        ----------
+        depths : array_like
+            The deck's SSP depths, m, increasing, one per row.
+
+        Returns
+        -------
+        SoundSpeedProfile
+            The profiles at the table's ranges.
 
         Raises
         ------
         ConfigurationError
-            ``depths`` does not match the rows, or the table holds what the
-            carrier refuses (a negative or non-increasing range) — naming
-            the file.
+            Without a code, naming the file: depths not one per row or not
+            increasing, a negative or non-increasing range.
         """
         try:
             return SoundSpeedProfile(depths=np.asarray(depths, dtype=float),
@@ -1584,51 +1522,42 @@ class SspTable(ExportRecord):
 
 @typed_format_error
 def read_ssp_2d(filepath: Union[str, Path]) -> SspTable:
-    """
-    Read 2D sound speed profile file used by BELLHOP.
-
-    Reads range-dependent SSP data where sound speed varies with both
-    depth and range. Used for 2D propagation modeling.
+    """Read a Bellhop range-dependent sound-speed file (``.ssp``).
 
     Parameters
     ----------
     filepath : str or Path
-        Path to 2D SSP file (typically .ssp extension).
+        The file, typically ``.ssp``.
 
     Returns
     -------
-    ssp : SspTable
-        The profiles' ``ranges`` in metres (km on disk,
-        ``Bellhop/sspMod.f90:417,422``) and the ``sound_speed`` matrix in
-        m/s, shape ``(n_depth, n_profiles)``; :meth:`SspTable.to_ssp` builds
-        the carrier on the deck's depths.
+    SspTable
+        The profiles' ``ranges`` in m (km on disk) and ``sound_speed`` ``(n_depth, n_profiles)`` in m/s.
 
-    Notes
-    -----
-    - File format:
-        Record 1: NProf (number of range profiles)
-        Record 2: r1 r2 ... rNProf (ranges in km)
-        Then one record of NProf sound speeds per depth (NSSP records).
-        Each record is a whole-vector list-directed READ
-        (``Bellhop/sspMod.f90:417,428``), so its values may wrap across
-        any number of lines; this parser accepts the same.
+    Raises
+    ------
+    MissingFileError
+        No file at the path.
+    FileFormatError
+        A malformed or truncated file.
 
-    - ``sound_speed[i, j]`` is the speed at depth index i in profile j.
-
-    References
-    ----------
-    Based on BELLHOP/readssp2d.m
+    See Also
+    --------
+    uacpy.io.write_ssp : Writes the file.
+    uacpy.io.SspTable.to_ssp : Builds the carrier on the deck's depths.
 
     Examples
     --------
-    The files are a run's own output, so these lines show the calls and
-    do not run here::
-
-        ssp = read_ssp_2d('range_dependent.ssp')
-        print(f"Ranges: {ssp.ranges} m")
-        print(f"SSP matrix shape: {ssp.sound_speed.shape}")
-        # Sound speed at depth index 10, range index 5
-        c = ssp.sound_speed[10, 5]
+    >>> import os, tempfile
+    >>> import numpy as np
+    >>> from uacpy.io import read_ssp_2d, write_ssp
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'track.ssp')
+    ...     write_ssp(path, [0.0, 5000.0], np.array([[1500.0, 1510.0],
+    ...                                              [1490.0, 1495.0]]))
+    ...     ssp = read_ssp_2d(path)
+    >>> ssp.ranges.tolist(), ssp.sound_speed.shape
+    ([0.0, 5000.0], (2, 2))
     """
     filepath = path_with_default_suffix(filepath, '.ssp')
     require_user_input(filepath, 'read_ssp_2d')
@@ -1663,21 +1592,38 @@ def read_ssp_2d(filepath: Union[str, Path]) -> SspTable:
 
 @dataclass(frozen=True, eq=False)
 class Ssp3dFile(ExportRecord):
-    """A BELLHOP3D hexahedral sound-speed file as :func:`read_ssp_3d` reads
-    it (``Bellhop/sspMod.f90:570-612``).
+    """A BELLHOP3D hexahedral sound-speed file as :func:`~uacpy.io.read_ssp_3d` reads it.
 
-    Attributes
+    Parameters
     ----------
-    n_x, n_y, n_z : int
-        The grid sizes the file declares.
-    x, y : ndarray
-        The horizontal axes in metres (km on disk; the engine scales them
-        by 1000, ``Bellhop/sspMod.f90:621-622``).
+    n_x : int
+        Grid size along x, as declared.
+    n_y : int
+        Grid size along y, as declared.
+    n_z : int
+        Grid size along depth, as declared.
+    x : ndarray
+        The x axis, m (km on disk).
+    y : ndarray
+        The y axis, m (km on disk).
     z : ndarray
-        The depth axis in metres, as the file holds it.
+        The depth axis, m, as the file holds it.
     sound_speed : ndarray
-        Shape ``(n_z, n_y, n_x)`` (m/s): ``sound_speed[iz, iy, ix]`` is the
-        speed at ``(x[ix], y[iy], z[iz])``.
+        ``(n_z, n_y, n_x)``, m/s: ``sound_speed[iz, iy, ix]`` at ``(x[ix], y[iy], z[iz])``.
+
+    See Also
+    --------
+    uacpy.io.read_ssp_3d : Reads the file into this record.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.io import Ssp3dFile
+    >>> axis = np.array([0.0, 1000.0])
+    >>> cube = Ssp3dFile(2, 2, 2, axis, axis, np.array([0.0, 100.0]),
+    ...                  np.full((2, 2, 2), 1500.0))
+    >>> cube.sound_speed[:, 0, 0].tolist()
+    [1500.0, 1500.0]
     """
 
     n_x: int
@@ -1704,82 +1650,44 @@ class Ssp3dFile(ExportRecord):
 
 @typed_format_error
 def read_ssp_3d(filepath: Union[str, Path]) -> Ssp3dFile:
-    """
-    Read the BELLHOP3D hexahedral sound-speed file (``.ssp``) — the 3-D
-    sibling of :func:`read_ssp_2d`.
+    r"""Read a BELLHOP3D hexahedral sound-speed file (``.ssp``).
 
-    **Retained for planned 3-D support — this is not dead code.** No uacpy
-    model runs ``bellhop3d``, so nothing in the 2-D public API reaches this
-    reader; it is what a future 3-D implementer parses a hexahedral SSP
-    with, alongside :func:`read_flp3d`,
-    :func:`~uacpy.io.bathy_io.read_boundary_3d`,
-    :func:`~uacpy.io.bathy_io.write_bty_3d` and
-    :func:`~uacpy.io.oalib_writer.write_field3dflp`.
+    Kept for planned 3-D support: no uacpy model runs ``bellhop3d``, so nothing
+    in the 2-D API calls it.
 
     Parameters
     ----------
     filepath : str or Path
-        Path to the 3-D ``.ssp`` file.
+        The file to read.
 
     Returns
     -------
-    ssp : Ssp3dFile
-        ``n_x``, ``n_y``, ``n_z`` (grid sizes); ``x`` and ``y`` in
-        **metres** — the file holds km and the engine scales by 1000
-        (``Bellhop/sspMod.f90:621-622``), and this reader applies the same
-        conversion, so the axes follow uacpy's metres-unless-suffixed rule;
-        ``z`` in metres, **not** converted (the engine scales only x and
-        y); ``sound_speed``, shape ``(n_z, n_y, n_x)`` (m/s).
+    Ssp3dFile
+        The axes ``x`` and ``y`` in m (km on disk), ``z`` in m, ``sound_speed``
+        ``(n_z, n_y, n_x)`` in m/s.
 
     Raises
     ------
-    ~uacpy.core.exceptions.MissingFileError
+    MissingFileError
         The file is absent.
-    ~uacpy.core.exceptions.FileFormatError
-        An axis is shorter than the two points the engine requires, or the
-        speed block ends early.
+    FileFormatError
+        An axis of fewer than two points (BELLHOP3D stops on one through
+        ``FatalError`` at exit 0), or a speed block that ends early.
 
-    Notes
-    -----
-    Layout (``Bellhop/sspMod.f90:570-612``), one list-directed record per
-    line below; each whole-vector READ may wrap across lines, and this
-    parser accepts the same files the binary does:
-
-    1. ``Nx``, then the x axis in km (``:570,:574``).
-    2. ``Ny``, then the y axis in km (``:580,:584``).
-    3. ``Nz``, then the depth axis in metres (``:590,:594``).
-    4. ``Nz * Ny`` rows of ``Nx`` sound speeds, depth-outermost:
-       ``DO iz … DO iy … READ cMat3( :, iy, iz )`` (``:610-612``).
-
-    Every axis needs at least two points — ``Bellhop/sspMod.f90:600-602`` ERROUTs
-    with "You must have a least two points in x, y, z directions" otherwise, and
-    ``misc/FatalError.f90:30`` is ``STOP '<string>'``, so a one-point axis
-    ends the run at exit 0 with no field. That is refused here.
-
-    References
-    ----------
-    Based on ``Matlab/ReadWrite/readssp3d.m``; layout verified against
-    ``Bellhop/sspMod.f90``.
+    See Also
+    --------
+    uacpy.io.read_ssp_2d : The 2-D file.
 
     Examples
     --------
-    >>> import tempfile, os
-    >>> deck = ['2', '0.0 1.0', '2', '0.0 2.0', '2', '0.0 100.0',
+    >>> from uacpy.io import read_ssp_3d
+    >>> rows = ['2', '0.0 1.0', '2', '0.0 2.0', '2', '0.0 100.0',
     ...         '1500 1501', '1502 1503', '1510 1511', '1512 1513']
-    >>> with tempfile.TemporaryDirectory() as d:
-    ...     path = os.path.join(d, 'seamount.ssp')
-    ...     with open(path, 'w') as fh:
-    ...         for row in deck:
-    ...             print(row, file=fh)
-    ...     ssp = read_ssp_3d(path)
-    >>> ssp.x
-    array([   0., 1000.])
-    >>> ssp.z
-    array([  0., 100.])
-    >>> ssp.sound_speed.shape
-    (2, 2, 2)
-    >>> float(ssp.sound_speed[1, 0, 1])
-    1511.0
+    >>> with open('cube.ssp', 'w') as f:
+    ...     _ = f.write('\n'.join(rows) + '\n')
+    >>> ssp = read_ssp_3d('cube.ssp')
+    >>> ssp.x.tolist(), ssp.sound_speed.shape, float(ssp.sound_speed[1, 0, 1])
+    ([0.0, 1000.0], (2, 2, 2), 1511.0)
     """
     filepath = path_with_default_suffix(filepath, '.ssp')
     require_user_input(filepath, 'read_ssp_3d')
@@ -1822,41 +1730,41 @@ def read_ssp_3d(filepath: Union[str, Path]) -> Ssp3dFile:
 
 @dataclass(frozen=True, eq=False)
 class FlpFile(ExportRecord):
-    """A KRAKEN ``field.exe`` field-parameter deck (``.flp``) as
-    :func:`read_flp` reads it.
+    """A KRAKEN ``field.exe`` field-parameter deck as :func:`~uacpy.io.read_flp` reads it.
 
-    Attributes
+    Parameters
     ----------
     title : str
         The deck's title.
     option : str
-        The 4-character option word; column semantics per AT
-        ``KrakenField/field.f90:70-99`` / ``KrakenField/ReadModes.f90``:
-        ``option[0]`` the source type (``'R'`` cylindrical point source,
-        ``'X'`` Cartesian line source, ``'S'`` scaled-cylindrical point
-        source); ``option[1]`` the profile mode for several profiles
-        (``'C'`` coupled, ``'A'`` adiabatic); ``option[2]`` the source beam
-        pattern doubling as the elastic component selector (``'*'`` reads a
-        ``.sbp``, ``'O'`` or ``' '`` omnidirectional — the three
-        ``field.exe`` accepts, ``field.f90:83-90``; ``ReadModes`` reads the
-        same character as ``Comp``: ``'H'``/``'V'`` displacement,
-        ``'T'``/``'N'`` stress in elastic media, ``ReadModes.f90:315-324``);
-        ``option[3]`` the mode summation (``'C'`` coherent, ``'I'``
-        incoherent). The word is kept as the file spells it: a blank
-        column 4, which field.exe reads as ``'C'``
-        (``KrakenField/field.f90:92-93``, ``CASE ( 'C', ' ' )``), stays
-        ``' '``; a word of 3 characters or fewer is stored with the ``'C'``
-        field.exe implies.
+        The four-letter option word as spelled (a blank fourth column stays
+        blank): source type ``R``/``X``/``S``, profile coupling ``C``/``A``,
+        beam pattern or component, summation ``C``/``I``.
     component : str
         ``option[2]``, the component selector.
     n_modes : int
         The deck's ``MLimit``, the cap on the modes summed.
     profile_ranges : ndarray
-        The profiles' ranges (m).
-    source_depths, receiver_depths, receiver_ranges : ndarray
-        In metres.
+        The profiles' ranges, m.
+    source_depths : ndarray
+        Source depths, m.
+    receiver_depths : ndarray
+        Receiver depths, m.
+    receiver_ranges : ndarray
+        Receiver ranges, m.
     receiver_range_offsets : ndarray
-        The receiver range offsets (m; array tilt), one per receiver depth.
+        The receiver range offsets, m (array tilt), one per receiver depth.
+
+    See Also
+    --------
+    uacpy.io.read_flp : Reads the deck into this record.
+
+    Examples
+    --------
+    >>> import dataclasses
+    >>> from uacpy.io import FlpFile
+    >>> [f.name for f in dataclasses.fields(FlpFile)][:4]
+    ['title', 'option', 'component', 'n_modes']
     """
 
     title: str
@@ -1890,57 +1798,41 @@ def _is_fields_exe_flp(second_record: str) -> bool:
 
 @typed_format_error
 def read_flp(filepath: Union[str, Path]) -> FlpFile:
-    """
-    Read field parameters file (.flp) for KRAKEN/FIELD programs.
-
-    Field parameters files specify how to compute acoustic fields from
-    mode data, including receiver positions, profile ranges, and options.
+    """Read a KRAKEN ``field.exe`` field-parameter deck (``.flp``).
 
     Parameters
     ----------
     filepath : str or Path
-        The ``.flp`` file, or its root: ``.flp`` is appended only when the
-        path has no suffix.
+        The ``.flp`` file, or its root: ``.flp`` is appended only to a path with no suffix.
+
     Returns
     -------
-    flp : FlpFile
-        The title, the 4-character option word (its columns are documented
-        on :class:`FlpFile`), the mode limit, the profile ranges (m), and
-        the source depths, receiver depths, ranges and range offsets (m).
+    FlpFile
+        The title, the four-letter option, the mode limit, the profile ranges
+        and every position in m; ``write_fieldflp(path, **dataclasses.asdict(flp))`` writes it back.
 
-    Notes
-    -----
-    This reads KRAKEN ``field.exe``'s layout. Scooter's ``fields.exe``
-    ``.flp`` (option, then ranges in km) is refused by name, with a
-    ``FileFormatError``.
-
-    File format (.flp):
-    - Line 1: Title
-    - Line 2: Options (quoted string)
-    - Line 3: MLimit
-    - Line 4+: Profile range vector (using / shorthand)
-    - Receiver ranges
-    - Source and receiver depths
-    - Receiver range offsets (array tilt)
-
-    The .flp file is used by FIELD/FIELDS programs to compute acoustic
-    fields from KRAKEN mode data.
-
-    Translated from OALIB read_flp.m
-
-    Examples
-    --------
-    The files are a run's own output, so these lines show the calls and
-    do not run here::
-
-        flp = read_flp('test')
-        print(f"Options: {flp.option}")
-        print(f"Receiver depths: {flp.receiver_depths}")
-        print(f"Receiver ranges: {flp.receiver_ranges}")
+    Raises
+    ------
+    MissingFileError
+        No file at the path.
+    FileFormatError
+        Scooter's ``fields.exe`` layout (:func:`~uacpy.io.read_env` reads it), or a malformed deck.
 
     See Also
     --------
-    write_fieldflp : Write field parameters file
+    uacpy.io.write_fieldflp : Writes the deck.
+
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> from uacpy.io import read_flp, write_fieldflp
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'field.flp')
+    ...     write_fieldflp(path, 'RA C', source_depths=[50.0],
+    ...                    receiver_depths=[10.0, 50.0], receiver_ranges=[1000.0, 2000.0])
+    ...     flp = read_flp(path)
+    >>> flp.option, flp.receiver_ranges.tolist()
+    ('RA C', [1000.0, 2000.0])
     """
     filepath = path_with_default_suffix(filepath, '.flp')
     require_user_input(filepath, 'read_flp')
@@ -2023,37 +1915,53 @@ def _read_sz_rz(fid) -> Dict[str, np.ndarray]:
 
 @dataclass(frozen=True, eq=False)
 class Flp3dFile(ExportRecord):
-    """A FIELD3D field-parameter deck (``.flp``) as :func:`read_flp3d`
-    reads it; every axis in metres or degrees.
+    """A FIELD3D field-parameter deck as :func:`~uacpy.io.read_flp3d` reads it; every axis in m or degrees.
 
-    Attributes
+    Parameters
     ----------
-    title, option : str
-        The title and the option word, unquoted and verbatim.
+    title : str
+        The title, unquoted.
+    option : str
+        The option word, unquoted and verbatim.
     method : str
-        Option columns 1-3, the evaluator FIELD3D selects on
-        (``field3d.f90:96``): ``'STD'``, ``'PAR'`` or ``'GBT'``.
+        Option columns 1-3, the evaluator: ``'STD'``, ``'PAR'`` or ``'GBT'``.
     tesselation_check : bool
-        Option column 4 is ``'T'`` (``field3d.f90:210``).
+        Option column 4 is ``'T'``.
     sbp_flag : str
-        Option column 7, the source-beam-pattern flag (``field3d.f90:54``).
+        Option column 7, the source-beam-pattern flag.
     n_modes : int
-        The mode-count cap. There is no ``component``: FIELD3D's option has
-        no elastic-component column.
-    source_x, source_y, source_depths : ndarray
-        The source positions (m).
-    receiver_depths, receiver_ranges : ndarray
-        In metres.
+        The mode-count cap; FIELD3D's option has no component column.
+    source_x : ndarray
+        Source x positions, m.
+    source_y : ndarray
+        Source y positions, m.
+    source_depths : ndarray
+        Source depths, m.
+    receiver_depths : ndarray
+        Receiver depths, m.
+    receiver_ranges : ndarray
+        Receiver ranges, m.
     bearings_deg : ndarray
-        Receiver bearings (degrees).
-    node_x, node_y : ndarray
-        The triangulation's node coordinates (m).
+        Receiver bearings, degrees.
+    node_x : ndarray
+        The triangulation's node x coordinates, m.
+    node_y : ndarray
+        The triangulation's node y coordinates, m.
     node_mode_files : tuple of str
         Each node's mode file.
     elements : ndarray
-        Integer, shape ``(n_elements, 3)``: the node indices of each
-        triangle, **1-based, exactly as the file holds them**
-        (``field3d.f90:207``).
+        Integer ``(n_elements, 3)``: each triangle's node indices, **1-based** as the file holds them.
+
+    See Also
+    --------
+    uacpy.io.read_flp3d : Reads the deck into this record.
+
+    Examples
+    --------
+    >>> import dataclasses
+    >>> from uacpy.io import Flp3dFile
+    >>> [f.name for f in dataclasses.fields(Flp3dFile)][:3]
+    ['title', 'option', 'method']
     """
 
     title: str
@@ -2085,75 +1993,50 @@ class Flp3dFile(ExportRecord):
 
 @typed_format_error
 def read_flp3d(filepath: Union[str, Path]) -> Flp3dFile:
-    """
-    Read the FIELD3D field-parameter deck (``.flp``) — the 3-D sibling of
-    :func:`read_flp`.
+    """Read a FIELD3D field-parameter deck (``.flp``).
 
-    **Retained for planned 3-D support — this is not dead code.** No uacpy
-    model runs ``field3d``, so nothing in the 2-D public API reaches this
-    reader; it is the deck parser a future 3-D implementer builds on, and
-    the round-trip partner of
-    :func:`~uacpy.io.oalib_writer.write_field3dflp`.
+    Kept for planned 3-D support: no uacpy model runs ``field3d``. The axes are
+    sorted as the solver sorts them; a full 360° bearing sweep keeps its last
+    bearing and depths are not clamped, unlike FIELD3D.
 
     Parameters
     ----------
     filepath : str or Path
-        The ``.flp`` file, or its root. ``.flp`` is appended
-        only when the path has none — the convention :func:`read_flp` and
-        :func:`~uacpy.io.oalib_writer.write_fieldflp` share.
+        The ``.flp`` file, or its root: ``.flp`` is appended only to a path with no suffix.
 
     Returns
     -------
-    flp3d : Flp3dFile
-        The title and option word (unquoted, verbatim), the option's
-        ``method`` / ``tesselation_check`` / ``sbp_flag`` columns, the mode
-        limit, every axis in uacpy units (source x/y/z and receiver
-        depths/ranges in m, bearings in degrees), the triangulation's node
-        table and its **1-based** element table, exactly as the file holds
-        it.
+    Flp3dFile
+        The title and option, the option's columns, the mode limit, positions
+        in m, bearings in degrees, the node table and the **1-based** element table.
 
     Raises
     ------
-    ~uacpy.core.exceptions.MissingFileError
+    MissingFileError
         The file is absent.
-    ~uacpy.core.exceptions.FileFormatError
-        A declared count is non-positive, or the deck ends inside the node
-        or element table.
+    FileFormatError
+        A declared count not positive, a deck ending inside the node or element table.
 
-    Notes
-    -----
-    Record order, from ``KrakenField/field3d.f90:163-207`` — this is the
-    order the binary reads, and it is **not** the 2-D ``.flp`` order:
-
-    1. title, 2. option word, 3. ``Mlimit``;
-    4. ``ReadVector`` source x in km (``:174``);
-    5. ``ReadVector`` source y in km (``:175``);
-    6. ``ReadSzRz`` — source depths then receiver depths, both in metres
-       (``:176`` -> ``misc/SourceReceiverPositions.f90:108-109``);
-    7. ``ReadRcvrRanges`` — receiver ranges in km (``:177`` -> ``:156``);
-    8. ``ReadRcvrBearings`` — receiver bearings in degrees (``:178`` ->
-       ``:173``);
-    9. ``NNodes``, then one ``x y 'modefile'`` record per node, x/y in km
-       (``:184-196``);
-    10. ``NElts``, then one three-integer record per triangle
-        (``:199-207``).
-
-    Every vector goes through ``ReadVector``, i.e. ``SubTab`` expansion of
-    the ``first last /`` shorthand followed by ``Sort``
-    (``SourceReceiverPositions.f90:223-224``), so the axes returned here are
-    sorted the way the solver computes on them — the same treatment
-    :func:`read_flp` gives the 2-D deck.
-
-    Two behaviours of the Fortran are deliberately **not** mirrored, because
-    they change the data rather than its order, and a reader's job is to
-    report what the deck holds: ``ReadRcvrBearings`` drops the last bearing
-    of a full 360-degree sweep (``SourceReceiverPositions.f90:176-180``),
-    and ``ReadSzRz`` clamps depths into ``[0, 1e6]`` (``:120-139``).
+    See Also
+    --------
+    uacpy.io.write_field3dflp : Writes the deck.
 
     Examples
     --------
-    See :func:`~uacpy.io.oalib_writer.write_field3dflp`, whose example
-    writes a deck this reads back.
+    >>> import os, tempfile
+    >>> import numpy as np
+    >>> from uacpy.io import read_flp3d, write_field3dflp
+    >>> bathy = {'X': np.array([0.0, 1000.0]), 'Y': np.array([0.0, 1000.0]),
+    ...          'depth': np.full((2, 2), 100.0)}
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'field3d.flp')
+    ...     write_field3dflp(path, 'STDFM', source_x=[0.0], source_y=[0.0],
+    ...                      source_depths=[50.0], receiver_depths=[50.0],
+    ...                      receiver_ranges=[1000.0], bearings_deg=[0.0],
+    ...                      bathy=bathy)
+    ...     deck = read_flp3d(path)
+    >>> deck.method, deck.elements.shape
+    ('STD', (2, 3))
     """
     filepath = path_with_default_suffix(filepath, '.flp')
     require_user_input(filepath, 'read_flp3d')
@@ -2295,22 +2178,31 @@ def _read_time_series_stream(filepath: Path, who: str):
 
 @dataclass(frozen=True, eq=False)
 class RtsFile(ExportRecord):
-    """A SPARC ``.rts`` time-series file as :func:`read_rts_file` reads it
-    (``Scooter/sparc.f90:329-336`` header, ``:294``/``:299`` rows).
+    """A SPARC ``.rts`` time-series file as :func:`~uacpy.io.read_rts_file` reads it.
 
-    Attributes
+    Parameters
     ----------
     title : str
         The title line, its quotes stripped.
     positions : ndarray
-        The receiver axis the file declares (m): ranges for SPARC's
-        horizontal-array ``'R'`` output, depths for the vertical-array
-        ``'D'`` output (``sparc.f90:329``).
+        The receiver axis, m: ranges for SPARC's ``'R'`` output, depths for ``'D'``.
     times : ndarray
-        The output times (s), shape ``(nt,)``.
+        The output times, s, ``(nt,)``.
     pressure : ndarray
-        Shape ``(nt, n_positions)``: ``pressure[it, i]`` at ``times[it]``
-        and ``positions[i]``.
+        ``(nt, n_positions)``: ``pressure[it, i]`` at ``times[it]`` and ``positions[i]``.
+
+    See Also
+    --------
+    uacpy.io.read_rts_file : Reads the file into this record.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.io import RtsFile
+    >>> rts = RtsFile('demo', np.array([1000.0]), np.array([0.0, 0.1]),
+    ...               np.zeros((2, 1)))
+    >>> rts.pressure.shape
+    (2, 1)
     """
 
     title: str
@@ -2333,44 +2225,46 @@ class RtsFile(ExportRecord):
 
 @typed_format_error
 def read_rts_file(filepath: Union[str, Path]) -> RtsFile:
-    """
-    Read SPARC time series file (.rts).
+    r"""Read a SPARC time-series file (``.rts``).
 
-    SPARC computes pressure time series at receiver locations.
-    This data must be transformed to frequency domain for TL calculations.
+    The file stores no analysis frequency: a caller transforming the series
+    to a pressure passes its own.
 
     Parameters
     ----------
     filepath : str or Path
-        Path to .rts file
+        The file to read.
 
     Returns
     -------
-    rts : RtsFile
-        The title with its quotes stripped, the receiver ``positions``
-        (ranges or depths, m), the output ``times`` (s) and the
-        ``pressure`` time series, shape ``(nt, n_positions)``.
+    RtsFile
+        The title, the receiver ``positions`` (ranges or depths, m), the
+        ``times`` (s) and ``pressure`` ``(nt, n_positions)``.
 
-    Notes
+    Raises
+    ------
+    MissingFileError
+        No file at the path.
+    FileFormatError
+        No data after the title, or a position count not positive.
+
+    Warns
     -----
-    SPARC outputs time-domain pressure fields which must be FFT'd
-    to extract a frequency-domain pressure. The RTS file does NOT
-    store the analysis frequency; callers must pass it explicitly to
-    :func:`uacpy.models.sparc.rts_to_pressure`.
+    IOWarning
+        Values past the last whole time step, dropped.
 
-    File format is Fortran ASCII (FORMATTED), written by SPARC's output
-    routine (``Scooter/sparc.f90``):
+    See Also
+    --------
+    uacpy.SPARC : The model that writes and reads the file.
 
-    - Line 1: Title, enclosed in single quotes.
-    - Subsequent whitespace-separated token stream:
-        * token 0: NRr (or NRz in vertical-array mode), an integer.
-        * tokens 1..NRr: range (or depth) values in metres.
-        * then repeating blocks of ``1 + NRr`` tokens:
-          ``t, p(r_1, t), ..., p(r_NRr, t)``.
-
-    Fortran writes these with ``12G15.6`` formatting, so the tokens wrap
-    to a new line every 12 values. The parser tokenises the whole stream
-    and is therefore insensitive to line wrapping.
+    Examples
+    --------
+    >>> from uacpy.io import read_rts_file
+    >>> with open('run.rts', 'w') as f:
+    ...     _ = f.write("'demo'\n2\n1000.0 2000.0\n0.0 1.0 2.0\n0.1 3.0 4.0\n")
+    >>> rts = read_rts_file('run.rts')
+    >>> rts.positions.tolist(), rts.times.tolist(), rts.pressure.tolist()
+    ([1000.0, 2000.0], [0.0, 0.1], [[1.0, 2.0], [3.0, 4.0]])
     """
     filepath = path_with_default_suffix(filepath, '.rts')
     require_model_output(filepath, 'read_rts_file')

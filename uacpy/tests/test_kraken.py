@@ -214,7 +214,7 @@ class TestKrakenBackendSelection:
                               self._fluid()) == 'kraken.exe'
 
     def test_leaky_modes_forces_krakenc_even_on_a_fluid_env(self):
-        # kraken.md §5 "so the solver attempts leaky modes": leaky
+        # the ``Kraken`` docstring, ``leaky_modes``: leaky
         # eigenvalues are genuinely complex, so
         # leaky_modes=True dispatches to krakenc.exe regardless of the
         # environment's own (fluid) dispatch. Resolution only — no run.
@@ -1214,7 +1214,8 @@ class TestKrakencComplexModes:
         k = modes.k
         assert np.any(np.imag(k) != 0), "Should have complex wavenumbers for elastic bottom"
         # AT's e^{+i omega t} convention makes the outgoing wave e^{-ikr}
-        # (DOCUMENTATION.md §15), so a mode that decays with range needs
+        # (guide/conventions.md §3 "a mode that decays with range has"), so
+        # a mode that decays with range needs
         # Im(k) <= 0 — the same validity test the modal-agreement suite
         # applies. A positive imaginary part would grow with range.
         assert np.all(np.imag(k) <= 0.0), (
@@ -1713,7 +1714,8 @@ class TestElasticCLowDefault:
         Scholte wave (Brekhovskikh & Lysanov eq. 3.4.29); with source and
         receiver 15 m from the bed, inside its 41.3 m wavelength at 30 Hz,
         the run says so (measured: 140.9 / 231.2 dB at 1 / 2 km against
-        OAST's 66.6 / 72.8, docs/models/kraken.md)."""
+        OAST's 66.6 / 72.8;
+        reference/models/kraken.md §Gotchas "against OAST's 66.6 / 72.8")."""
         said = self._limestone_notices(15.0, [15.0])
         assert len(said) == 1, said
         assert said[0].startswith(
@@ -3809,8 +3811,7 @@ class TestPrecalcBottomIrcGuard:
 
 
 class TestFrequencyVectorDefaultsToBroadband:
-    """kraken.md §4 "or `BROADBAND` when the `Source` lists more than one"
-    and DOCUMENTATION.md §7 "defaults to a field mode":
+    """The ``PropagationModel.run`` docstring, ``run_mode``:
     ``run()`` on a Source listing several frequencies and no ``run_mode``
     defaults to BROADBAND — the one frequency-vector promotion in the
     package — while a one-frequency Source leaves the default at
@@ -3841,7 +3842,7 @@ class TestFrequencyVectorDefaultsToBroadband:
 
 
 class TestRMaxAutoDefaults:
-    """kraken.md §5 "the farthest receiver range, narrowband or band":
+    """The ``Kraken`` docstring, ``rmax``, "the farthest receiver range":
     ``rmax=None`` resolves to the farthest receiver range, narrowband
     or band — doc/kraken.htm (8): "the largest range for which a field
     calculation will be desired" — and to 100 km with no positive range
@@ -3922,7 +3923,7 @@ class TestAutoSegmentationEdges:
 
 
 class TestModalCutoffBoundary:
-    """kraken.md §7 "Trapped modes and the first cut-off":
+    """reference/models/kraken.md §Theory "mode $m$ is cut off below":
     the docs' 100 m shallow-water channel stops
     supporting a trapped mode between 9 and 10 Hz, which brackets the Pekeris
     estimate ``c_w/(4D·sqrt(1-(c_w/c_b)^2))`` — 8.7 Hz on the 1490 m/s speed at
@@ -4192,8 +4193,8 @@ class TestNonTrappedModes:
 
     def test_some_non_trapped_modes_are_logged_not_raised(self, capsys):
         """The ordinary shallow-water default: 14 modes at 200 Hz in 100 m of
-        water, 3 of them above the 1650 m/s seabed (docs/models/kraken.md:
-        316-318). Documented behaviour, so it must not raise — but it must not
+        water, 3 of them above the 1650 m/s seabed
+        (reference/models/kraken.md §Example "Fourteen modes at 200 Hz"). Documented behaviour, so it must not raise — but it must not
         be invisible either."""
         model = Kraken(verbose='info')
         env = _duct(100.0, c_bottom=1650.0)
@@ -6421,7 +6422,7 @@ def test_krakens_steep_path_notice_points_to_the_docs():
         Receiver(depths=[75.0], ranges=[100.0, 400.0]))
     (message,) = [n.message for n in settings.engine.notices
                   if n.note and 'steeper than' in n.note]
-    assert 'docs/models/kraken.md §6.4' in message
+    assert 'docs/reference/models/kraken.md §Gotchas' in message
     assert 'against Scooter' not in message and ' dB' not in message
 
 
@@ -6560,7 +6561,8 @@ class TestTheReprCountsTheModesAboveTheSeabed:
     """``read_modes`` keeps a fluid half-space's speed from the ``.mod``
     bottom record as ``MediaTable.halfspace_sound_speed``, so the repr of a
     Pekeris mode set counts apart the modes the default window keeps past
-    the seabed speed (kraken.md §6.1). In 100 m of 1500 m/s water over
+    the seabed speed
+    (reference/models/kraken.md §Example "which the repr counts apart"). In 100 m of 1500 m/s water over
     1800 m/s, mode m is trapped above f_0m = (m - 0.5) · 13.57 Hz (Jensen
     et al., Computational Ocean Acoustics §2.4.5.2): 7 modes at 100 Hz, 4
     at 50 Hz."""

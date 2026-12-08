@@ -48,55 +48,41 @@ from uacpy.io._fortran_records import (
 def read_reflection_coefficient(
     filepath: Union[str, Path]
 ) -> ReflectionCoefficient:
-    """
-    Read reflection coefficient data from file (.trc or .brc).
-
-    Reads angle-dependent reflection coefficient data used by BELLHOP
-    for top or bottom boundary conditions. Data includes angle, magnitude,
-    and phase.
+    """Read a Bellhop reflection-coefficient table (``.brc`` bottom, ``.trc`` top).
 
     Parameters
     ----------
     filepath : str or Path
-        Path to a reflection coefficient file. An existing path is read as
-        given whatever its suffix (.brc bottom / .trc top — both carry the
-        same table layout); a path that does not exist has ``.brc``
-        appended, so a bare base name resolves to the conventional bottom
-        table.
+        The table, read as given whatever its suffix; a path that does not exist gets ``.brc`` appended.
 
     Returns
     -------
-    table : ReflectionCoefficient
-        A single-frequency table: ``angles_deg`` (grazing),
-        ``magnitude`` and ``phase`` (radians), one entry per
-        record the header declared (``len(table.angles_deg)``), in the
-        travelling-wave phase convention the Acoustics Toolbox tables
-        carry. No frequency is stamped: the file holds none.
+    ReflectionCoefficient
+        One frequency: ``angles_deg`` (grazing), ``magnitude`` and ``phase``
+        (rad; degrees on disk), one per declared row; no frequency stamped.
 
     Raises
     ------
-    ~uacpy.core.exceptions.MissingFileError
+    MissingFileError
         The file is absent.
-    ~uacpy.core.exceptions.FileFormatError
-        The file is malformed, its angles decrease, or a row is
-        not a reflection coefficient (a negative magnitude or a non-finite
-        angle, which :class:`~uacpy.core.results.ReflectionCoefficient`
-        refuses).
+    FileFormatError
+        A malformed file, decreasing angles, a non-finite angle or a negative magnitude.
 
-    Notes
-    -----
-    - Angles must be non-decreasing
-    - Phase is converted from degrees (in file) to radians
-    - File format:
-        Line 1: N (number of points)
-        Then: 3·N values ``angle(deg) magnitude phase(deg)`` per point.
-        The engine reads the whole table with a **single** list-directed
-        READ (``misc/RefCoef.f90:53``), so the triples may be split or
-        packed across lines any way at all; this parser accepts the same.
+    See Also
+    --------
+    uacpy.io.write_reflection_coefficient : Writes the table.
 
-    References
-    ----------
-    Based on BELLHOP/readrc.m
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> import numpy as np
+    >>> from uacpy.io import read_reflection_coefficient, write_reflection_coefficient
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'bottom.brc')
+    ...     write_reflection_coefficient(path, [0.0, 45.0, 90.0], [0.9, 0.5, -0.1])
+    ...     table = read_reflection_coefficient(path)
+    >>> table.magnitude.tolist(), round(float(table.phase[2]), 4)
+    ([0.9, 0.5, 0.1], 3.1416)
     """
     filepath = path_with_default_suffix(filepath, '.brc')
 
@@ -157,18 +143,26 @@ def read_reflection_coefficient(
 
 @dataclass(frozen=True, eq=False)
 class BeamPatternTable(ExportRecord):
-    """A ``.sbp`` source beam pattern as :func:`read_source_beam_pattern`
-    reads it (``misc/beampattern.f90:33-44``).
+    """A ``.sbp`` source beam pattern as :func:`~uacpy.io.read_source_beam_pattern` reads it.
 
-    Attributes
+    Parameters
     ----------
     angles_deg : ndarray
-        The declination angles (degrees), one per row of the file, in file
-        order.
+        The declination angles, degrees, in file order.
     levels_dB : ndarray
-        The level at each angle (dB re peak), as written; the engines convert
-        it to a linear amplitude (``10**(dB/20)``, ``beampattern.f90:59``)
-        after reading.
+        The level at each angle, dB re peak, as written.
+
+    See Also
+    --------
+    uacpy.Source : Takes the record as ``beam_pattern``.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.io import BeamPatternTable
+    >>> table = BeamPatternTable(np.array([-90.0, 90.0]), np.array([-20.0, -20.0]))
+    >>> np.asarray(table).shape
+    (2, 2)
     """
 
     angles_deg: np.ndarray
@@ -201,43 +195,40 @@ class BeamPatternTable(ExportRecord):
 
 @typed_format_error
 def read_source_beam_pattern(filepath: Union[str, Path]) -> BeamPatternTable:
-    """
-    Read source beam pattern from file.
+    """Read a source beam pattern (``.sbp``): angle and level in dB re peak per row.
 
     Parameters
     ----------
     filepath : str or Path
-        Source beam pattern file; a root name without the ``.sbp`` extension
-        also resolves.
+        The file; a root without the ``.sbp`` extension also resolves.
 
     Returns
     -------
     BeamPatternTable
-        ``angles_deg`` and ``levels_dB`` (dB re peak), one entry per
-        row of the file. ``Source(beam_pattern=t)`` and
-        :func:`~uacpy.plot.plot_beam_pattern` take the record itself;
-        ``np.asarray(t)`` is its ``(N, 2)`` ``[angle_deg, level_dB]`` table.
+        ``angles_deg`` and ``levels_dB``, as written; ``Source(beam_pattern=t)``
+        takes it, ``np.asarray(t)`` is its ``(N, 2)`` table.
 
     Raises
     ------
     MissingFileError
-        No ``.sbp`` file at the given path (a ``ConfigurationError``).
+        No ``.sbp`` at the path (a ``ConfigurationError``).
     FileFormatError
-        Malformed ``.sbp`` file.
+        A malformed file.
 
-    Notes
-    -----
-    File format (.sbp):
-    - Line 1: Number of points
-    - Subsequent lines: angle (degrees), level (dB)
+    See Also
+    --------
+    uacpy.io.write_source_beam_pattern : Writes the file.
 
-    Levels stay in **dB**, the unit both the file and
-    :attr:`uacpy.Source.beam_pattern` use, so this round-trips
-    :func:`write_source_beam_pattern`. The engines convert to a linear
-    amplitude factor (``10**(dB/20)``, ``beampattern.f90:59``) themselves
-    after reading.
-
-    Translated from OALIB readpat.m
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> from uacpy.io import read_source_beam_pattern, write_source_beam_pattern
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'beam.sbp')
+    ...     write_source_beam_pattern(path, [-90.0, 0.0, 90.0], [-20.0, 0.0, -20.0])
+    ...     pattern = read_source_beam_pattern(path)
+    >>> pattern.levels_dB.tolist()
+    [-20.0, 0.0, -20.0]
     """
 
     sbp_file = path_with_default_suffix(filepath, '.sbp')
@@ -278,102 +269,40 @@ def write_reflection_coefficient(
     angles_deg: np.ndarray,
     coefficient: np.ndarray,
 ) -> None:
-    """
-    Write a ``.brc`` / ``.trc`` reflection-coefficient table — the writer
-    side of :func:`read_reflection_coefficient`.
+    """Write a ``.brc`` or ``.trc`` reflection-coefficient table, phase radians in and degrees on disk.
 
     Parameters
     ----------
     filepath : str or Path
-        Output path, written exactly as given: ``.brc`` for a bottom table,
-        ``.trc`` for a top one (the layout is identical; the extension is
-        what tells the engine which boundary it belongs to). No suffix is
-        added or replaced. :func:`stage_reflection_file` is what renames a
-        table onto the ``<env>.brc`` / ``.trc`` the binary opens.
+        Output path, written as given: ``.brc`` for the bottom, ``.trc`` for the top.
     angles_deg : ndarray
-        Grazing angles in **degrees**, shape ``(N,)``, non-decreasing.
+        Grazing angles, degrees, ``(N,)``, non-decreasing.
     coefficient : ndarray
-        The table's other two columns, in any of three forms:
-
-        - complex ``(N,)`` — ``|R|`` and ``np.angle`` (radians) are taken,
-          the phase unwrapped along the angle axis (see Notes);
-        - real ``(N, 2)`` — ``[amplitude, phase_radians]``, the amplitude
-          ``>= 0`` (a sign belongs in the phase);
-        - real ``(N,)`` — the real coefficient itself: phase zero, and a
-          negative entry (``R = -1`` for a pressure-release boundary) is
-          written as ``|R|`` with phase π, the same coefficient.
+        Complex ``(N,)`` (phase unwrapped along angle), real ``(N, 2)``
+        ``[amplitude >= 0, phase_rad]``, or real ``(N,)`` (a negative one written as phase π).
 
     Raises
     ------
-    ~uacpy.core.exceptions.ConfigurationError
-        The two columns disagree in length, the table is empty, an angle is
-        not finite, the angles decrease, two distinct angles collide in the
-        written column, or an ``(N, 2)`` amplitude is negative — each a
-        table :func:`read_reflection_coefficient` would refuse.
-
-    Notes
-    -----
-    File format (``misc/RefCoef.f90:45,53``): a count line, then ``N``
-    ``THETA(deg)  RMAG  RPHASE(deg)`` triples read by a single list-directed
-    ``READ``.
-
-    **Phase is radians in, degrees on disk.** That direction matches
-    :func:`read_reflection_coefficient`, whose ``phase`` is in radians,
-    and the :class:`~uacpy.core.results.ReflectionCoefficient` convention —
-    so a table read, modified and written back keeps its units.
-
-    **The phase taken from a complex R is unwrapped.** The engines
-    interpolate the phase column linearly between the two nearest angles,
-    and ``misc/RefCoef.f90:118-119`` "Assumes phi has been unwrapped so that
-    it varies smoothly" (the interpolation, ``:163-167``): a principal phase
-    stepping by nearly 2π between two rows would be swept through the whole
-    circle inside that interval. So ``np.angle(R)`` is unwrapped along the
-    angle axis (``np.unwrap``) before it is written, which changes no
-    coefficient — the same transformation :func:`stage_reflection_file`
-    applies to the copy a run opens. A phase column passed in the
-    ``(N, 2)`` form is the caller's, written as given.
-
-    Guards this writer applies that the format does not:
-
-    * **Non-decreasing angles.** ``read_reflection_coefficient`` rejects a
-      decreasing theta column as malformed, so a writer that emitted one
-      would produce a file uacpy itself refuses to read. Equal angles are
-      allowed — BOUNCE produces them by construction, which is what
-      :func:`dedupe_reflection_file` exists to collapse.
-    * **Angles that survive the written column.** The angle column is
-      written at ``%12.6f``, i.e.
-      :data:`~uacpy.core.deck_limits.SBP_ANGLE_RESOLUTION_DEG` = 1e-6 degrees.
-      Two *distinct* angles closer than that land on the same token, turning
-      a resolved table into a duplicated one: ``bhc::setup()`` aborts on it
-      ("Bottom reflection coefficients must be monotonically increasing")
-      and Bellhop interpolates across a zero-width segment. Refused here,
-      the way :func:`write_source_beam_pattern` refuses a colliding beam
-      axis.
+    ConfigurationError
+        Without a code: columns of different lengths, no row, a non-finite or
+        decreasing angle, two angles colliding at the file's 1e-6°, a negative
+        ``(N, 2)`` amplitude.
 
     See Also
     --------
-    read_reflection_coefficient : Read the table back.
-    stage_reflection_file : Copy a table onto the name a run opens.
-    dedupe_reflection_file : Collapse BOUNCE's duplicate angle rows.
+    uacpy.io.read_reflection_coefficient : Reads the table back.
 
     Examples
     --------
-    >>> import tempfile, os
+    >>> import os, tempfile
     >>> import numpy as np
-    >>> from uacpy.io.refl_io import read_reflection_coefficient
-    >>> theta = np.array([0.0, 45.0, 90.0])
+    >>> from uacpy.io import read_reflection_coefficient, write_reflection_coefficient
     >>> R = np.array([0.9, 0.5, 0.1]) * np.exp(1j * np.array([0.0, 1.0, 2.0]))
     >>> with tempfile.TemporaryDirectory() as d:
     ...     path = os.path.join(d, 'bottom.brc')
-    ...     write_reflection_coefficient(path, theta, R)
+    ...     write_reflection_coefficient(path, [0.0, 45.0, 90.0], R)
     ...     table = read_reflection_coefficient(path)
-    >>> table.n_angles
-    3
-    >>> bool(np.allclose(table.angles_deg, theta))
-    True
-    >>> bool(np.allclose(table.magnitude, np.abs(R)))
-    True
-    >>> bool(np.allclose(table.phase, np.angle(R)))
+    >>> bool(np.allclose(table.magnitude * np.exp(1j * table.phase), R))
     True
     """
     filepath = Path(filepath)
@@ -473,44 +402,36 @@ def write_reflection_coefficient(
 def write_source_beam_pattern(
     filepath: Union[str, Path], angles_deg: np.ndarray, levels_dB: np.ndarray
 ) -> None:
-    """
-    Write a source beam pattern file (``.sbp``), read by Bellhop and by
-    KRAKEN's ``field.exe`` (``KrakenField/field.f90:101-102``).
+    """Write a source beam pattern (``.sbp``) for Bellhop and KRAKEN's ``field.exe``.
 
     Parameters
     ----------
     filepath : str or Path
-        Output file path (typically .sbp extension)
+        Output path.
     angles_deg : ndarray
-        Beam angles in degrees from the horizontal, positive downward
-        (Bellhop's launch declination), shape (N,); typically from -90 to
-        +90 degrees
+        Declination angles, degrees from the horizontal, positive down, ``(N,)``, N >= 2, strictly increasing.
     levels_dB : ndarray
-        Beam-pattern level in dB re peak at each angle, shape (N,)
-        (typically 0 dB at peak, negative elsewhere).  Bellhop
-        converts dB -> linear via 10**(SrcBmPat(:,2)/20) at load time
-        (beampattern.f90:59, bellhop.f90:131).
+        The level at each angle, dB re peak, ``(N,)``.
 
-    Notes
-    -----
-    File format (.sbp):
-    - Line 1: Number of angles
-    - Following lines: angle (degrees), level (dB re peak)
+    Raises
+    ------
+    ConfigurationError
+        Without a code: levels not numeric, fewer than two angles, angles not
+        increasing or closer than the file's 1e-6°, columns of different shapes.
 
-    Used to specify directional source characteristics.
+    See Also
+    --------
+    uacpy.io.read_source_beam_pattern : Reads the file back.
 
-    At least two angles are required, and the angle column is written at
-    ``%.6f``: Bellhop's load-time guard rejects a pattern whose angles are
-    not strictly increasing (``misc/beampattern.f90:56``), so two distinct
-    angles that collide on the file's angle grid abort the run with ERROUT.
-    Angles closer than that column resolution are rejected here for the same
-    reason, against the
-    :data:`~uacpy.core.deck_limits.SBP_ANGLE_RESOLUTION_DEG` bound
-    :class:`~uacpy.core.source.Source` validates a carrier's angles with.
-
-    ``angles_deg`` and ``levels_dB`` are paired row for row and must have the same
-    shape; a mismatch raises :class:`~uacpy.core.exceptions.ConfigurationError`
-    before the file is opened.
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> from uacpy.io import write_source_beam_pattern
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'beam.sbp')
+    ...     write_source_beam_pattern(path, [-90.0, 0.0, 90.0], [-20.0, 0.0, -20.0])
+    ...     print(open(path).readline().strip())
+    3
     """
     filepath = Path(filepath)
 

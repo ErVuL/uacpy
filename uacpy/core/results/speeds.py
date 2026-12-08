@@ -18,44 +18,45 @@ __all__ = ['SoundSpeeds']
 
 @dataclass(frozen=True, eq=False)
 class SoundSpeeds(FrozenRecord):
-    """Named sound speeds (m/s) of the medium a Field was computed in, each
-    ``None`` where its producer states none.
+    """Named sound speeds (m/s) of the medium a Field was computed in.
 
-    :meth:`Field.impulse_response` and :meth:`Field.synthesize_time_series`
-    (and so :meth:`Field.to_time_trace`) anchor the record on the fastest
-    physical speed (``water_max``, else
-    ``waveguide_max``; ``surface`` competes with it), so the earliest
-    arrival falls inside the window, and time the receiver range span with
-    ``surface``, else ``waveguide_min``.
+    Each None where its producer states none. A synthesis opens its record on
+    the fastest (``water_max``, else ``waveguide_max``; ``surface`` competes)
+    and times a range span with ``surface``, else ``waveguide_min``.
 
-    Attributes
+    Parameters
     ----------
     surface : float, optional
-        The water speed at the sea surface of the first profile (Bellhop).
+        Water speed at the sea surface of the first profile (Bellhop). Default
+        is None.
     water_min : float, optional
-        The slowest water-column speed. mpiramS reads it from its own
-        profile and anchors its time window on it (``peramx.f90:295``,
-        ``cmin=minval(cw)``; the psif.dat header record at ``:469``); it is
-        not the waveguide's minimum, which spans the sediment too.
+        The slowest water-column speed (mpiramS anchors its window on it).
+        Default is None.
     water_max : float, optional
-        The fastest water-column speed (Bellhop): Bellhop traces rays in
-        the water and has no head wave through the seabed, so the
-        waveguide's fastest speed would open the window early for nothing.
-        A Field built from arrivals
-        (:meth:`Arrivals.transfer_function
-        <uacpy.core.results.Arrivals.transfer_function>`) carries no
-        profile and states here the fastest mean horizontal speed
-        ``r / tau`` of a cell's first arrival instead: a path at least
-        ``r`` long at speeds no faster than the water's fastest takes at
-        least ``r`` over that speed, so this value is a lower bound of the
-        fastest water-column speed, and a window anchored on
-        ``r / water_max`` opens at or before every cell's first arrival.
-    waveguide_min, waveguide_max : float, optional
-        The slowest and fastest compressional speeds of the waveguide the
-        producing run resolved, water column and every bottom layer
-        (:attr:`RunSettings.waveguide <uacpy.core.run_settings.RunSettings>`).
-        A Field filled from its run settings states them here, so they
-        survive a file that cannot hold the settings record.
+        The fastest water-column speed (Bellhop); from arrivals, the fastest
+        ``r / tau`` of a first arrival. Default is None.
+    waveguide_min : float, optional
+        The slowest compressional speed of the run's waveguide, water and every
+        layer. Default is None.
+    waveguide_max : float, optional
+        The fastest compressional speed of the run's waveguide. Default is None.
+
+    Raises
+    ------
+    ConfigurationError
+        A speed that is not finite and positive.
+
+    See Also
+    --------
+    uacpy.Field.speeds : The record a Field carries.
+    uacpy.Field.impulse_response : A synthesis that places its record by them.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> speeds = uacpy.SoundSpeeds(surface=1500.0, water_max=1520.0)
+    >>> speeds.water_max, speeds.waveguide_min
+    (1520.0, None)
     """
 
     surface: Optional[float] = None
@@ -81,24 +82,35 @@ class SoundSpeeds(FrozenRecord):
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> 'SoundSpeeds':
-        """The record :meth:`to_dict` wrote.
+        """Rebuild the record that ``to_dict`` wrote.
 
         Parameters
         ----------
         d : mapping
-            The named speeds (m/s), ``None`` where none is stated.
+            The named speeds (m/s), None where none is stated.
+
+        Returns
+        -------
+        SoundSpeeds
+            The record.
         """
         return cls(**d)
 
     def with_waveguide(self, waveguide) -> 'SoundSpeeds':
-        """This record with ``waveguide_min`` / ``waveguide_max`` taken from
-        ``waveguide`` where it states none.
+        """Return this record with ``waveguide_min`` and ``waveguide_max`` filled from ``waveguide``.
+
+        Only where this record states none.
 
         Parameters
         ----------
-        waveguide : record or None
-            A record with ``c_min`` / ``c_max`` (m/s), such as a run's
-            ``run_settings.waveguide``; ``None`` returns this record.
+        waveguide : object or None
+            A record with ``c_min`` and ``c_max`` (m/s), such as a run's
+            ``run_settings.waveguide``; None returns this record.
+
+        Returns
+        -------
+        SoundSpeeds
+            The record.
         """
         if waveguide is None:
             return self

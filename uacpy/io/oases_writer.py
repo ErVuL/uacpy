@@ -2534,103 +2534,85 @@ def write_oast_input(
     c_high: Optional[float] = None,
     integration_window: Optional[Tuple[int, int]] = None,
 ) -> None:
-    """
-    Write OAST (OASES Transmission Loss) input file
-
-    OAST uses wavenumber integration with Direct Global Matrix solution.
-    Supports elastic layers and seismo-acoustic propagation.
+    """Write an OAST (OASES transmission loss) input deck.
 
     Parameters
     ----------
     filepath : str or Path
-        Output file path (typically .dat extension)
+        Output path.
     env : Environment
-        Ocean environment, range-independent (a range-dependent one is
-        refused, :func:`_refuse_range_dependent`)
+        Range-independent.
     source : Source
-        Acoustic source specification
+        One depth and the frequencies.
     receiver : Receiver
-        Receiver array specification
+        Depths and ranges.
     options : str, optional
-        OAST option string. If None, uses default 'K J T'
-        Common options:
-        - K: Bulk pressure (the acoustic pressure in a fluid;
-          :data:`~uacpy.core.engine_defaults.OASES_PRESSURE_LETTER`)
-        - N: Normal stress sigma_zz (-p in a fluid)
-        - J: Complex integration contour
-        - T: Transmission loss vs range plot
-        - C: Range-depth contour plot
-        - I: Integrands plot (for debugging)
-        - Z: Sound speed profile plot
-    integration_offset : float
-        Integration contour offset in dB/wavelength. Default 0, which under the
-        'J' option of the default option line is not "no offset": OASES takes
-        any value below 1e-10 as a request for its own default, 60*c/(f*R_max)
-        dB/wavelength with R_max the FFT range (unoast31.f:499-501). A value
-        above 1e-10 is used as given.
-    n_wavenumbers : int or None
-        Number of wavenumber samples (default: None, automatic). A value
-        below -1, OAST's Pade request, is refused.
-    range_min : float
-        First range (**metres**) of OAST's native TL grid (default 0): the
-        ``XLEFT`` OAST takes ``R0`` and the point count from
-        (``unoast31.f:482-490``), so it decides which ranges the returned
-        TL holds, not only a plot window. OAST floors it at one range step.
-    range_max : float
-        Last range (**metres**) of that grid, ``XRIGHT`` (default: the
-        farthest receiver range); a short value drops the far ranges.
-    dip_angle_deg : float
-        Fault dip angle in degrees for the ``'4'`` dip-slip moment
-        source (default 0). Only read when ``'4'`` is in ``options``.
-    vrec : float
-        Block III ``V``, the source/receiver velocity
-        (``doc/oast.tex:37``); written only with the lowercase ``'d'``
-        moving source/receiver option (``unoast31.f:126``; no Doppler shift,
-        ``oast.tex:215-222``). Default 0.
-    c_low, c_high : float
-        Block VII phase-speed window ``CMIN CMAX`` (m/s), written as given.
-        Unset, ``c_low`` is 0.90 × the slowest wave of the problem, shear
-        speeds and Scholte waves included
-        (:func:`~uacpy.core.engine_defaults.default_c_low`), and ``c_high``
-        is 1E8 (:func:`oases_wavenumber_bounds`).
-    integration_window : (int, int), optional
-        ``(IC1, IC2)``, the first and last wavenumber samples integrated
-        (oast.tex:528-538): samples outside are zeroed and the edge smoothed. Applies
-        with a pinned ``n_wavenumbers``; under automatic sampling OASES
-        recomputes the pair, which then has no effect (the models say so).
-        ``None`` (default) writes the whole window, ``1 NW``.
+        OAST option letters (``K`` pressure, ``N`` normal stress, ``J``
+        complex contour, ``T`` TL plot, ``C`` contours). Default is None: ``'K J T'``.
+    integration_offset : float, optional
+        Contour offset, dB/λ; under 1e-10, OASES's own. Default is None: 0.
+    n_wavenumbers : int, optional
+        Wavenumber samples. Default is None: automatic.
+    range_min : float, optional
+        First range of OAST's native TL grid, m. Default is None: 0.
+    range_max : float, optional
+        Last range of that grid, m. Default is None: the farthest receiver range.
+    vrec : float, optional
+        Source and receiver velocity, m/s, under option ``'d'``. Default is None: 0.
+    dip_angle_deg : float, optional
+        Dip-slip (``'4'``) source dip, degrees. Default is None: 0.
+    c_low : float, optional
+        Lowest phase speed, m/s. Default is None: 0.90 × the slowest wave.
+    c_high : float, optional
+        Highest phase speed, m/s. Default is None: 1e8.
+    integration_window : tuple of int, optional
+        ``(IC1, IC2)``, samples integrated; needs ``n_wavenumbers``. Default is None: all.
 
-    Notes
+    Raises
+    ------
+    ConfigurationError
+        ``environment.range_dependent``, ``seabed.too_many_layers``,
+        ``ssp.depths_merge``, ``roughness.negative``, ``receiver.depths_merge``,
+        ``receiver.too_many_depths``, ``options.too_long``,
+        ``options.unknown_letter``, ``source.multiple_depths``,
+        ``dip_angle.without_dip_source``, ``frequencies.not_equispaced``,
+        ``frequencies.not_log_spaced``, ``frequencies.log_sweep_not_positive``,
+        ``options.contours_need_band``, ``options.log_frequency_labels``,
+        ``integration_window.out_of_bounds``, ``wavenumbers.above_bound``,
+        ``wavenumbers.not_power_of_two``.
+    UnsupportedFeatureError
+        ``bottom.no_deck_spelling``, ``surface.no_deck_spelling``,
+        ``options.source_array``, ``options.unwritten_block``,
+        ``wavenumbers.pade_order``.
+
+    Warns
     -----
-    A source with a frequency sweep writes ``NFREQ > 1`` on Block III; the
-    run then emits one TL curve per receiver per frequency, which
-    :func:`~uacpy.io.oases_reader.read_oast_tl` returns as a list of TL
-    Fields, one per frequency.
+    FallbackWarning
+        A title over 80 characters, cut; SSP samples beyond the deck's layers,
+        thinned; a rough surface over a gradient water column.
+    NumericsWarning
+        A sediment layer under the deck's 0.01 m depth step.
 
-    OAST input file has 12 blocks:
-    I.   Title
-    II.  Options (output control)
-    III. Frequencies
-    IV.  Environment (layers)
-    V.   Sources
-    VI.  Receivers
-    VII. Wavenumber sampling
-    VIII. Range axes (for plots)
-    IX.  Transmission loss axes
-    X.   Depth axes
-    XI.  Contour levels
-    XII. SVP axes (sound velocity profile)
+    See Also
+    --------
+    uacpy.io.read_oast_tl : Reads the TL the run writes.
+    uacpy.OAST : The model that writes the deck.
 
     Examples
     --------
-    >>> import tempfile, os
-    >>> env = Environment(bathymetry=100, ssp=1500)
-    >>> source = Source(depths=50, frequencies=100)
-    >>> receiver = Receiver(depths=np.linspace(10,90,40),
-    ...                     ranges=np.linspace(100,10000,100))
+    >>> import os, tempfile
+    >>> import numpy as np
+    >>> import uacpy
+    >>> from uacpy.io import write_oast_input
+    >>> env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> receiver = uacpy.Receiver(depths=np.linspace(10.0, 90.0, 9),
+    ...                           ranges=np.linspace(100.0, 10000.0, 100))
     >>> with tempfile.TemporaryDirectory() as d:
-    ...     write_oast_input(os.path.join(d, 'test.dat'),
-    ...                      env, source, receiver)
+    ...     path = os.path.join(d, 'tl.dat')
+    ...     write_oast_input(path, env, source, receiver)
+    ...     print(open(path).read().splitlines()[1])
+    K J T
     """
     _refuse_range_dependent('write_oast_input', env)
     integration_offset = OAST_INTEGRATION_OFFSET if integration_offset is None else integration_offset
@@ -2807,62 +2789,41 @@ def write_oast_input(
 
 @dataclass(frozen=True)
 class OasnNoise(FieldsRepr, CarrierExport):
-    """The noise field of an OASN deck: Blocks VI-IX, read by NOIPAR.
+    """The noise field of an OASN deck, Blocks VI-IX.
 
     Parameters
     ----------
-    surface_noise_level_dB : float
-        Surface noise source strength in dB (default: 0, disabled). OASN
-        disables the source when ``abs(SNLEVDB) < 0.01`` (oasnun22.f:183) and
-        gates Block VII on the complementary test ``abs(SNLEVDB) >= 0.01``
-        (oasnun22.f:276). A negative level is *not* "off": it names the
-        Fortran unit number of a source-spectrum file (oasnun22.f:191), which
-        the writer does not produce, so negative values are rejected.
-    white_noise_level_dB : float or None
-        White noise level in dB, added to every covariance-matrix diagonal
-        element. OASES has **no off switch for this field**: NOIPAR forms
-        ``WNLEV = 10.0**(WNLEVDB/10.0)`` (oasnun22.f:228) and WNOISE adds it to
-        the diagonal unconditionally (oasnun22.f:670, :1154-1157), so ``0.0``
-        means a literal 0 dB — unit linear power — on each sensor, not
-        "disabled". The manual (oasn.tex:269) describes it as a plain sensor
-        level. Default ``None`` writes -200 dB, whose linear power of 1e-20 is
-        numerically nil against any noise field.
-    deep_noise_level_dB : float
-        Deep broad-area source strength in dB (default: 0, disabled). The two
-        OASN tests are *not* complementary: the source is computed only for
-        ``DPLEVDB > 0.01`` (oasnun22.f:233 skips it on ``.LE.0.01``) while
-        Block VIII is read for ``DPLEVDB >= 0.01`` (oasnun22.f:324), so exactly
-        0.01 reads the block and radiates nothing. Unlike the surface level
-        the deep source has no spectrum-file form, so a negative level simply
-        disables it. OASES computes the sheet with two defects in its deep
-        loop, which the deck keeps; see :class:`~uacpy.models.OASN`'s
-        ``deep_noise_level_dB``.
+    surface_noise_level_dB : float, optional
+        Surface noise source strength, dB; below 0.01 in magnitude is off, a negative one refused at write. Default is 0.0.
+    white_noise_level_dB : float, optional
+        Sensor white noise, dB, added to every covariance diagonal (0 is a
+        literal 0 dB). Default is None: -200 dB, nil.
+    deep_noise_level_dB : float, optional
+        Deep source-sheet strength, dB; up to 0.01 radiates nothing. Default is 0.0.
     deep_source_depth : float, optional
-        Depth (m) of the deep source sheet (default: half the water depth,
-        uacpy guidance; the manual names DPSD only as "the depth of the deep
-        noise source sheet", oasn.tex:334-335).
-    discrete_sources : sequence of dict
-        Discrete sources, each carrying 'depth' (m), 'x', 'y' (m, converted to
-        the km the deck holds) and 'level_dB' (dB) — the four fields NOIPAR reads
-        (oasnun22.f:380). No other key is accepted; OASES has no per-source
-        phase. 'depth', 'x' and 'level_dB' are required (a source position and
-        level have no default); a missing 'y' is 0, the source on the
-        array's x axis (uacpy guidance). As for the surface level, a negative ``'level_dB'`` names a
-        spectrum-file unit number (oasnun22.f:383-385) rather than a level in
-        dB, and is rejected. The deck lists the sources farthest first
-        (:func:`_oasn_discrete_sources_farthest_first`): OASN's automatic
-        sampling reads only the first one's range.
-    c_low, c_high : float, optional
-        Phase-speed bounds (m/s) of the surface- and deep-noise integrations
-        (Blocks VII, VIII); default 0.90 × the slowest wave of the problem,
-        shear speeds and Scholte waves included
-        (:func:`~uacpy.core.engine_defaults.default_c_low`), and 1E8.
-    c_low_discrete, c_high_discrete : float, optional
-        Phase-speed bounds of the discrete-source integration (Block IX);
-        the same defaults.
+        Depth of the deep source sheet, m. Default is None: half the water depth.
+    discrete_sources : sequence of dict, optional
+        Each with ``'depth'``, ``'x'`` (m), ``'level_dB'`` (dB, not negative)
+        and optional ``'y'`` (m, default 0); no other key. Default is ``()``.
+    c_low : float, optional
+        Lowest phase speed of the surface and deep integrations, m/s. Default is None: 0.90 × the slowest wave.
+    c_high : float, optional
+        Highest phase speed of those integrations, m/s. Default is None: 1e8.
+    c_low_discrete : float, optional
+        Lowest phase speed of the discrete-source integration, m/s. Default is None: 0.90 × the slowest wave.
+    c_high_discrete : float, optional
+        Highest phase speed of that integration, m/s. Default is None: 1e8.
 
-    On the export protocol: ``to_dict`` / ``from_dict`` through the
-    constructor, ``to_xarray`` / ``to_netcdf`` with the fields as JSON.
+    See Also
+    --------
+    uacpy.io.write_oasn_input : Writes the field into a deck.
+    uacpy.OASN : Takes the same fields as knobs.
+
+    Examples
+    --------
+    >>> from uacpy.io import OasnNoise
+    >>> OasnNoise(surface_noise_level_dB=70.0).deck_levels()
+    (70.0, -200.0, 0.0)
     """
 
     surface_noise_level_dB: float = 0.0
@@ -2885,14 +2846,13 @@ class OasnNoise(FieldsRepr, CarrierExport):
                            tuple(dict(ds) for ds in self.discrete_sources))
 
     def deck_levels(self) -> Tuple[float, float, float]:
-        """``(SSLEV, WNLEV, DSLEV)`` as the deck carries them. The deck
-        writes each level as given; the surface and deep levels are returned
-        as OASN holds them, a single-precision REAL (:func:`_oasn_reads`),
-        because every gate on them is OASN's own test of that value. WNLEV
-        has no dead band — WNOISE adds 10**(WNLEVDB/10) to every covariance
-        diagonal unconditionally (oasnun22.f:228, :670, :1157) — so
-        "disabled" is written as -200 dB (1e-20 linear); an explicit 0.0 is a
-        literal 0 dB.
+        """The ``(SSLEV, WNLEV, DSLEV)`` levels the deck carries, dB.
+
+        Returns
+        -------
+        tuple of float
+            The surface and deep levels as OASN's single-precision REAL holds them,
+            and the white-noise level, -200 when unset.
         """
         white = -200.0 if self.white_noise_level_dB is None else float(self.white_noise_level_dB)
         return (_oasn_reads(self.surface_noise_level_dB), white,
@@ -2901,22 +2861,35 @@ class OasnNoise(FieldsRepr, CarrierExport):
 
 @dataclass(frozen=True)
 class OasnReplicaGrid(FieldsRepr, CarrierExport):
-    """The candidate source positions an OASN replica run is computed for:
-    Block X, read under IPARES (unoasn22.f:180-227).
+    """The candidate source positions an OASN replica run is computed for, Block X.
 
-    Each axis is ``(min, max, count)``, metres (the x/y ends are written in
-    the km the deck holds). A ``None`` end takes the default: depths a 10 m
-    stand-off inside the water column (a tenth of the column where the water
-    is 20 m or shallower), x 100 m to 10 km, y 0 (:func:`oasn_replica_ends`),
-    and 20 / 50 / 1 points — uacpy guidance: OASN reads the whole grid from
-    the deck and has no default of its own (unoasn22.f:184-186). ``c_low`` /
-    ``c_high`` bound the replica integration's phase speeds (m/s); default
-    0.90 × the slowest wave of the problem, shear speeds and Scholte waves
-    included
-    (:func:`~uacpy.core.engine_defaults.default_c_low`), and 1E8.
+    Each axis is ``(min, max, count)`` in m (x and y written in km); a None end
+    takes the default.
 
-    On the export protocol: ``to_dict`` / ``from_dict`` through the
-    constructor, ``to_xarray`` / ``to_netcdf`` with the fields as JSON.
+    Parameters
+    ----------
+    z : tuple, optional
+        Depths: a None end is a 10 m stand-off inside the water column (a tenth
+        of a column of 20 m or less). Default is ``(None, None, 20)``.
+    x : tuple, optional
+        Ranges along x: a None end is 100 m or 10 km. Default is ``(None, None, 50)``.
+    y : tuple, optional
+        Offsets along y: a None end is 0. Default is ``(None, None, 1)``.
+    c_low : float, optional
+        Lowest phase speed of the replica integration, m/s. Default is None: 0.90 × the slowest wave.
+    c_high : float, optional
+        Highest phase speed of that integration, m/s. Default is None: 1e8.
+
+    See Also
+    --------
+    uacpy.io.write_oasn_input : Writes the grid into a deck.
+
+    Examples
+    --------
+    >>> from uacpy.io import OasnReplicaGrid
+    >>> grid = OasnReplicaGrid(z=(10.0, 90.0, 9))
+    >>> grid.z, grid.x
+    ((10.0, 90.0, 9), (None, None, 50))
     """
 
     z: Tuple[Optional[float], Optional[float], int] = (None, None, 20)
@@ -3255,99 +3228,81 @@ def write_oasn_input(
     receiver_gains_dB=None,
     integration_window: Optional[Tuple[int, int]] = None,
 ) -> None:
-    """
-    Write OASN (OASES Noise, Covariance Matrices and Signal Replicas) input file.
-
-    Per oasn.tex:1, OASN produces:
-    - Noise-field covariance matrices for ambient noise characterisation.
-    - Array-response covariance matrices from discrete or continuous sources.
-    - Signal replicas on a depth/range grid for matched-field processing.
+    """Write an OASN (OASES noise, covariance and replica) input deck.
 
     Parameters
     ----------
     filepath : str or Path
-        Output file path (typically .dat extension)
+        Output path.
     env : Environment
-        Ocean environment, range-independent (a range-dependent one is
-        refused, :func:`_refuse_range_dependent`)
+        Range-independent.
     source : Source
-        Source specification (frequency used for mode computation)
+        The frequencies.
     receiver : Receiver
-        Receiver array specification (for covariance matrices)
+        The array: one element per receiver depth.
     options : str, optional
-        OASN option string. If None, uses 'N J' (noise covariance matrices on
-        a complex integration contour)
-        Common options:
-        - N: Output covariance matrices to .xsm file
-        - R: Output replicas to .rpo file
-        - J: Complex integration contour
-        - F: Noise level vs frequency plot
-        - P: Noise intensity vs receiver plot
+        OASN option letters (``N`` covariance to ``.xsm``, ``R`` replicas to
+        ``.rpo``, ``J`` complex contour). Default is None: ``'N J'``.
     noise : OasnNoise, optional
-        The noise field, Blocks VI-IX (default: no noise source). Read only
-        when ``options`` carries 'N', 'n' or 'T'.
+        The noise field, read under ``N``, ``n`` or ``T``. Default is None: no noise source.
     replica : OasnReplicaGrid, optional
-        The replica grid, Block X (default: :class:`OasnReplicaGrid`'s). Read
-        only when ``options`` carries 'R' or 'r'.
-    integration_offset : float
-        Wavenumber-integration contour offset in dB/wavelength, the frequency
-        line's OFFDBIN. Default 0, which under the 'J' option of the default
-        option line is not "no offset": OASES takes any value below 1e-10 as a
-        request for its own default, 60*c*(1/c_min - 1/c_max)/N_k dB/wavelength
-        (unoasn22.f:283-293). A value above 1e-10 is used as given.
-    n_wavenumbers : int or None
-        Number of wavenumber samples for every integration block. ``None``
-        (the default) selects OASES's automatic sampling for the replica and
-        discrete-source blocks and writes each noise block's default counts,
-        which have no automatic form: 1600 / 63836 / 100 continuous /
-        discrete / evanescent samples for surface noise
-        (:data:`_OASN_SURFACE_NOISE_SAMPLES`), 400 / 400 / 100 for deep noise
-        (:data:`_OASN_DEEP_NOISE_SAMPLES`). A pinned ``n`` writes ``n``,
-        ``n`` and ``max(1, n // 4)`` to those three bands of either noise
-        block, with a notice below 10 discrete samples (uacpy guidance, see
-        :func:`_noise_nw`); in the deep block the middle band has zero width
-        (oasnun22.f:349) and the trapped modes take the ``n // 4``.
+        The replica grid, read under ``R`` or ``r``. Default is None: ``OasnReplicaGrid()``.
+    integration_offset : float, optional
+        Contour offset, dB/λ; below 1e-10 under ``J`` OASES picks its own. Default is None: 0.
+    n_wavenumbers : int, optional
+        Samples per integration; a noise block takes ``n``, ``n``, ``n // 4``.
+        Default is None: automatic, and fixed counts for the noise blocks.
     receiver_gains_dB : float or array_like, optional
-        Per-element gain (dB), the array records' ``GAIN`` column
-        (oasnun22.f:36): one value for all or one per element; default 0
-        dB. OASN applies it to the signal and the ambient noise, not to the
-        white noise (oasn.tex:242-244).
-    integration_window : (int, int), optional
-        ``(IC1, IC2)``, the first and last wavenumber samples integrated
-        (oasn.tex:103-105): samples outside are zeroed and the edge smoothed. Applies
-        with a pinned ``n_wavenumbers``; under automatic sampling OASES
-        recomputes the pair, which then has no effect (the models say so).
-        ``None`` (default) writes the whole window, ``1 NW``. On OASN it
-        applies to the discrete-source (Block IX) and replica (Block X)
-        integrations; the noise blocks read band counts instead.
+        Element gain, dB, one or one per element; not applied to white noise. Default is None: 0.
+    integration_window : tuple of int, optional
+        ``(IC1, IC2)`` of the discrete-source and replica integrations. Default is None: all.
 
-    Notes
+    Raises
+    ------
+    ConfigurationError
+        ``environment.range_dependent``, ``seabed.too_many_layers``,
+        ``ssp.depths_merge``, ``roughness.negative``, ``receiver.depths_merge``,
+        ``receiver.too_many_depths``, ``options.too_long``,
+        ``options.unknown_letter``, ``frequencies.not_equispaced``,
+        ``frequencies.not_log_spaced``, ``frequencies.log_sweep_not_positive``,
+        ``noise.without_noise_option``, ``noise_level.negative``,
+        ``surface_noise.needs_vacuum_or_air``, ``discrete_sources.too_many``,
+        ``discrete_sources.unknown_key``, ``discrete_sources.missing_key``,
+        ``replica_grid.too_many_points``, ``receiver_gains.wrong_count``,
+        ``integration_window.out_of_bounds``, ``wavenumbers.above_bound``.
+    UnsupportedFeatureError
+        ``bottom.no_deck_spelling``, ``surface.no_deck_spelling``,
+        ``options.unwritten_block``.
+
+    Warns
     -----
-    OASN input file has up to 10 blocks:
-    I.   Title
-    II.  Options
-    III. Frequencies
-    IV.  Environment
-    V.   Receiver Array
-    VI.  Sources (noise and discrete)
-    VII. Surface noise parameters (if abs(SSLEV) >= 0.01)
-    VIII. Deep noise parameters (if DSLEV >= 0.01)
-    IX.  Discrete source parameters (if NDNS > 0)
-    X.   Replica parameters (if option R)
+    FallbackWarning
+        A title over 80 characters, cut; SSP samples beyond the deck's layers,
+        thinned; a rough surface over a gradient water column; a
+        replica depth range narrowed in a thin water column.
+    NumericsWarning
+        A sediment layer thinner than the deck's 0.01 m depth column; under 10
+        discrete noise samples.
 
-    For the noise covariance matrices, set options='N J' and ensure the
-    receiver array is specified properly.
+    See Also
+    --------
+    uacpy.io.read_oasn_covariance : Reads the matrices the run writes.
+    uacpy.OASN : The model that writes the deck.
 
     Examples
     --------
-    >>> import tempfile, os
-    >>> env = Environment(bathymetry=100, ssp=1500)
-    >>> source = Source(depths=50, frequencies=100)
-    >>> receiver = Receiver(depths=[30, 50, 70], ranges=[0])
+    >>> import os, tempfile
+    >>> import uacpy
+    >>> from uacpy.io import OasnNoise, write_oasn_input
+    >>> env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> receiver = uacpy.Receiver(depths=[30.0, 50.0, 70.0], ranges=[0.0])
     >>> with tempfile.TemporaryDirectory() as d:
-    ...     write_oasn_input(os.path.join(d, 'test.dat'), env, source,
-    ...                      receiver, options='N J',
-    ...                      noise=OasnNoise(surface_noise_level_dB=70))
+    ...     path = os.path.join(d, 'noise.dat')
+    ...     write_oasn_input(path, env, source, receiver,
+    ...                      noise=OasnNoise(surface_noise_level_dB=70.0))
+    ...     print(open(path).read().splitlines()[1])
+    N J
     """
     _refuse_range_dependent('write_oasn_input', env)
     integration_offset = OASN_INTEGRATION_OFFSET if integration_offset is None else integration_offset
@@ -3459,112 +3414,91 @@ def write_oasp_input(
     c_high: Optional[float] = None,
     integration_window: Optional[Tuple[int, int]] = None,
 ) -> None:
-    """
-    Write OASP (OASES pulse) input file.
-
-    OASP computes broadband transfer functions via wavenumber
-    integration (range-independent), for postprocessing with the PP
-    module or uacpy's time-series synthesis.
+    """Write an OASP (OASES transfer function) input deck.
 
     Parameters
     ----------
     filepath : str or Path
-        Output file path (typically .dat extension)
+        Output path.
     env : Environment
-        Ocean environment, range-independent (a range-dependent one is
-        refused, :func:`_refuse_range_dependent`)
+        Range-independent.
     source : Source
-        Acoustic source specification
+        One depth and the frequencies.
     receiver : Receiver
-        Receiver array specification
+        Depths and ranges.
     options : str, optional
-        OASP option string. If None, uses default 'K J' (a second output
-        letter raises NOUT and the .trf holds two components)
-        Common options:
-        - K: Bulk pressure (the acoustic pressure in a fluid;
-          :data:`~uacpy.core.engine_defaults.OASES_PRESSURE_LETTER`)
-        - N: Normal stress sigma_zz (-p in a fluid)
-        - V: Vertical velocity
-        - H: Horizontal velocity
-        - J: Complex wavenumber contour
-        - O: Complex frequency contour (for time-domain damping)
-        - C: Omega-k contour plot
-        - Z: Sound speed profile plot
-        - f: Full Hankel transform for near field
-    fc : float
-        Center frequency in Hz (default: the midpoint of
-        ``source.frequencies``, :func:`oasp_centre_frequency`)
-    integration_offset : float
-        Integration contour offset in dB/wavelength. Default 0, which under the
-        'J' option of the default option line is not "no offset": OASES takes
-        any value below 1e-10 as a request for its own default, 60*c*(1/c_min -
-        1/c_max)/N_k dB/wavelength (unoasp22.f:354-361; 40 in place of 60 for
-        Bessel integration). A value above 1e-10 is used as given.
-    n_time_samples : int
-        Number of time samples, a power of two (oasp.tex:129, NT = 2^M; any
-        other count is refused) (default: 4096)
-    freq_min : float
-        Lower frequency limit in Hz (default: 0)
-    freq_max : float
-        Upper frequency limit in Hz (default: fc*2.5)
-    time_step : float
-        Time sampling increment in seconds; ``None`` → ``1/(2·freq_max)``,
-        the Nyquist step of the band's top (uacpy guidance: the manual's
-        worked deck pins DT = 0.006 s against FR2 = 12.5 Hz, oasp.tex:583).
+        OASP option letters (``K`` pressure, ``J``/``O`` complex contours).
+        Default is None: ``'K J'``.
+    fc : float, optional
+        Centre frequency, Hz. Default is None: mid-band of ``source.frequencies``.
+    n_time_samples : int, optional
+        Time samples, a power of two. Default is None: 4096.
+    freq_min : float, optional
+        Lowest frequency, Hz. Default is None: 0.
+    freq_max : float, optional
+        Highest frequency, Hz. Default is None: ``2.5 * fc``.
+    time_step : float, optional
+        Sampling interval, s. Default is None: ``1/(2·freq_max)``.
     range_step : float, optional
-        Range increment in **metres** across the receiver's span: the deck
-        evaluates ``r_min + i*range_step`` up to the receiver's farthest
-        range, so the step must divide that span and the field holds
-        ``span/range_step + 1`` ranges. Default ``None``: the receiver's own
-        ranges, which must then be uniformly spaced.
-    n_wavenumbers : int or None
-        Number of wavenumber samples (default: None, automatic)
-    dip_angle_deg : float
-        Fault dip angle in degrees for the ``'4'`` dip-slip moment
-        source (default 0). Only read when ``'4'`` is in ``options``.
+        Range step, m. Default is None: the receiver's.
     integrand_plot_step : int, optional
-        Block VII's ``INTF``: how often OASP plots the wavenumber integrand
-        (``unoasp22.f:591``). It does not decimate the ``.trf`` frequency
-        axis. ``None`` writes 0, the manual's worked deck (oasp.tex:582,
-        :data:`~uacpy.core.engine_defaults.OASP_INTEGRAND_PLOT_STEP`): no
-        integrand plots and no plot files.
-    c_low, c_high : float, optional
-        ``CMIN``/``CMAX`` (m/s), Block VII's phase-speed window, written as
-        given. Unset, ``c_low`` is 0.90 × the slowest wave of the problem,
-        shear speeds and Scholte waves included
-        (:func:`~uacpy.core.engine_defaults.default_c_low`), and ``c_high``
-        is 1E8 (:func:`oases_wavenumber_bounds`).
-    integration_window : (int, int), optional
-        ``(IC1, IC2)``, the first and last wavenumber samples integrated
-        (oasp.tex:652-660): samples outside are zeroed and the edge smoothed. Applies
-        with a pinned ``n_wavenumbers``; under automatic sampling OASES
-        recomputes the pair, which then has no effect (the models say so).
-        ``None`` (default) writes the whole window, ``1 NW``.
+        Integrand plot interval. Default is None: 0.
+    integration_offset : float, optional
+        Contour offset, dB/λ; under 1e-10, OASES's own. Default is None: 0.
+    n_wavenumbers : int, optional
+        Wavenumber samples. Default is None: automatic.
+    dip_angle_deg : float, optional
+        Dip-slip (``'4'``) source dip, degrees. Default is None: 0.
+    c_low : float, optional
+        Lowest phase speed, m/s. Default is None: 0.90 × the slowest wave.
+    c_high : float, optional
+        Highest phase speed, m/s. Default is None: 1e8.
+    integration_window : tuple of int, optional
+        ``(IC1, IC2)``, samples integrated; needs ``n_wavenumbers``. Default is None: all.
 
-    Notes
+    Raises
+    ------
+    ConfigurationError
+        ``environment.range_dependent``, ``seabed.too_many_layers``,
+        ``ssp.depths_merge``, ``roughness.negative``, ``receiver.depths_merge``,
+        ``receiver.too_many_depths``, ``options.too_long``,
+        ``options.unknown_letter``, ``source.multiple_depths``,
+        ``dip_angle.without_dip_source``, ``time_samples.not_power_of_two``,
+        ``time_samples.above_bound``, ``range_step.not_positive``,
+        ``range_step.does_not_tile``, ``receiver.ranges_not_uniform``,
+        ``receiver.too_many_ranges``, ``receiver.too_many_outputs``,
+        ``integration_window.out_of_bounds``, ``wavenumbers.above_bound``,
+        ``wavenumbers.not_power_of_two``.
+    UnsupportedFeatureError
+        ``bottom.no_deck_spelling``, ``surface.no_deck_spelling``,
+        ``options.source_array``, ``options.unwritten_block``.
+
+    Warns
     -----
-    OASP input file has 8 blocks:
-    I.   Title
-    II.  Options
-    III. Source frequency and integration offset
-    IV.  Environment (layers)
-    V.   Sources
-    VI.  Receiver depths
-    VII. Wavenumber sampling
-    VIII. Frequency and range sampling
+    FallbackWarning
+        A title over 80 characters, cut; SSP samples beyond the deck's layers,
+        thinned; a rough surface over a gradient water column.
+    NumericsWarning
+        A sediment layer under the deck's 0.01 m depth step.
 
-    OASP outputs .trf files (transfer functions) for postprocessing.
+    See Also
+    --------
+    uacpy.io.read_oasp_trf : Reads the run's transfer function.
+    uacpy.OASP : The model that writes the deck.
 
     Examples
     --------
-    >>> import tempfile, os
-    >>> env = Environment(bathymetry=100, ssp=1500)
-    >>> source = Source(depths=80, frequencies=30)
-    >>> receiver = Receiver(depths=np.linspace(20,100,5),
-    ...                     ranges=np.linspace(1000,5000,5))
+    >>> import os, tempfile
+    >>> import uacpy
+    >>> from uacpy.io import write_oasp_input
+    >>> env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
+    >>> source = uacpy.Source(depths=80.0, frequencies=30.0)
+    >>> receiver = uacpy.Receiver(depths=[50.0], ranges=[1000.0, 2000.0])
     >>> with tempfile.TemporaryDirectory() as d:
-    ...     write_oasp_input(os.path.join(d, 'pulse.dat'),
-    ...                      env, source, receiver)
+    ...     path = os.path.join(d, 'pulse.dat')
+    ...     write_oasp_input(path, env, source, receiver)
+    ...     print(open(path).read().splitlines()[1])
+    K J
     """
     _refuse_range_dependent('write_oasp_input', env)
     integration_offset = OASP_INTEGRATION_OFFSET if integration_offset is None else integration_offset
@@ -3935,96 +3869,108 @@ def write_oassp_input(
 ) -> None:
     """Write an OASSP (OASES scattered-field realization) input deck.
 
-    OASSP is the *consumer* half of a two-binary chain: it reads the mean field
-    an OASP run with option ``'s'`` left in the ``.rhs`` (and its ``.vol``
-    sibling) and generates one **realization** of the field scattered from a
-    rough interface. Its output is an OASP ``.trf``, written by the same
-    ``TRFHEAD`` path (``oasiun23.f:842-845``), so the deck below is
-    OASP's token for token — :func:`_write_oasp_family_deck` writes both.
-
     Parameters
     ----------
-    filepath, env, source, receiver
-        As for the sibling writers; ``filepath`` may also be a text stream,
-        which receives the deck.
+    filepath : str, Path or text stream
+        Output path, or a stream that receives the deck.
+    env : Environment
+        Range-independent; layer ``interface`` must be rough.
+    source : Source
+        One depth and the frequencies.
+    receiver : Receiver
+        Depths and ranges.
     options : str, optional
-        OASSP option letters, validated against ``GETOPT``. ``None`` writes
-        ``'K J s'``: bulk pressure, complex wavenumber contour, scattered
-        field only. See Notes for why every letter of that default is
-        load-bearing. Any letter ``GETOPT`` reads and this writer has the
-        input for is written; the OASSP model refuses those whose ``.trf``
-        uacpy cannot read back (another output parameter, ``'O'``, ``'t'``).
+        OASSP option letters. Default is None: ``'K J s'``.
     interface : int
-        ``INTFCE``, the 1-based OASES layer index whose roughness scatters.
-        This is **not** a deck token — OASSP reads it out of the ``.rhs``
-        (``unoassp30.f:548-549``) — but the deck's own layer record for that
-        index must carry the nine-token ``… -|RG| CL M`` form, because
-        ``:601-607`` takes ``RG2 = ROUGH(INTFCE)**2`` and
-        ``r_l = |CLEN(INTFCE)|`` from INENVI's arrays. Pass the index the
-        ``.rhs`` names (:func:`~uacpy.io.oases_reader.read_oases_rhs_header`).
-    correlation_length, spectral_exponent
-        ``CL`` and ``M`` of the roughness power spectrum, in metres and
-        dimensionless. A **negative** ``CL`` is OASES' switch to the 12-token
-        volume-scattering record and is refused — see Notes; zero, NaN and
-        infinity are refused as no length
-        (:func:`refuse_unusable_correlation_length`).
+        ``INTFCE``, the 1-based layer whose roughness scatters.
+    correlation_length : float
+        ``CL``, m, positive.
+    n_time_samples : int
+        ``NT``, the mean field's own.
+    freq_min : float
+        ``FR1``, Hz, the mean field's own.
+    freq_max : float
+        ``FR2``, Hz, the mean field's own.
+    time_step : float
+        ``DT``, s, the mean field's own.
+    spectral_exponent : float, optional
+        ``M`` of the roughness spectrum. Default is None: 2.5.
     rms_roughness : float, optional
-        ``|RG|`` at ``interface`` (m). Defaults to the environment's own value
-        for that interface.
-    realization : int
-        Block VII's fourth token. See Notes.
-    n_time_samples, freq_min, freq_max, time_step
-        Block VIII's ``NT``, ``FR1``, ``FR2``, ``DT``. **Required, and they
-        must be the mean field's own** — OASSP overwrites all four from the
-        ``.rhs`` at ``unoassp30.f:181-188`` but its mismatch test covers only
-        ``NT`` and ``DT``, so a band that differs from the mean field's is
-        replaced with no message at all.
+        ``|RG|`` at ``interface``, m. Default is None: the environment's.
+    realization : int, optional
+        Seed of the random draw, >= 0. Default is None: 0.
     fc : float, optional
-        Block III's ``FRC``. Defaults to the midpoint of
-        ``source.frequencies`` (:func:`oasp_centre_frequency`).
-    integration_offset, n_wavenumbers, c_low, c_high, integration_window, \
-range_step
-        As for :func:`write_oasp_input`. The range axis starts at the first
-        receiver range. Without option ``'P'`` OASSP replaces ``CMAX`` by
-        1e12 (``unoassp30.f:205-217``), so a given ``c_high`` — the 1e8 "no
-        upper limit" an unset one writes included — is warned as unused.
+        Centre frequency, Hz. Default is None: mid-band of ``source.frequencies``.
+    integration_offset : float, optional
+        As :func:`~uacpy.io.write_oasp_input`. Default is None: 0.
+    n_wavenumbers : int, optional
+        As :func:`~uacpy.io.write_oasp_input`. Default is None: automatic.
+    c_low : float, optional
+        As :func:`~uacpy.io.write_oasp_input`. Default is None: 0.90 × the slowest wave.
+    c_high : float, optional
+        As :func:`~uacpy.io.write_oasp_input`. Default is None: 1e8.
+    integration_window : tuple of int, optional
+        As :func:`~uacpy.io.write_oasp_input`. Default is None: all.
+    range_step : float, optional
+        As :func:`~uacpy.io.write_oasp_input`, from the first receiver range. Default is None.
     warn : bool, optional
-        ``False`` writes the deck without the writer's warnings; the OASSP
-        model passes it for the deck it writes only to count wavenumbers.
-        Default True.
+        Emit the writer's warnings. Default is True.
 
-    Notes
+    Raises
+    ------
+    ConfigurationError
+        ``environment.range_dependent``, ``seabed.too_many_layers``,
+        ``ssp.depths_merge``, ``roughness.negative``, ``receiver.depths_merge``,
+        ``receiver.too_many_depths``, ``options.too_long``,
+        ``options.unknown_letter``, ``source.multiple_depths``,
+        ``dip_angle.without_dip_source``, ``realization.negative``,
+        ``interface.not_bottom``, ``interface.smooth``,
+        ``correlation_length.not_positive``, ``correlation_length.negative``,
+        ``correlation_length.below_resolution``, ``roughness.below_resolution``,
+        ``spectral_exponent.not_integrable``, ``time_samples.not_power_of_two``,
+        ``time_samples.above_bound``, ``range_step.not_positive``,
+        ``range_step.does_not_tile``, ``receiver.ranges_not_uniform``,
+        ``receiver.too_many_ranges``, ``receiver.too_many_outputs``,
+        ``integration_window.out_of_bounds``, ``wavenumbers.above_bound``,
+        ``wavenumbers.not_power_of_two``.
+    UnsupportedFeatureError
+        ``bottom.no_deck_spelling``, ``surface.no_deck_spelling``,
+        ``options.source_array``, ``options.unwritten_block``,
+        ``correlation_length.volume_scattering``.
+
+    Warns
     -----
-    **Block VII's fourth token is not a plot increment.** ``unoassp30.f:170``
-    assigns ``msft_0 = intf`` and ``:172`` then zeroes ``intf``, so kernel
-    plotting is unconditionally off and the manual's description
-    (``oassp.tex:503-504``) does not describe this binary. What the token does
-    reach is the random-number seed, ``ISEED = -123 - msft_0`` (``:535``) —
-    which hands uacpy a reproducible ensemble — and, through
-    ``mbf_0 = msft_0/2`` (``:171``), the tapered full-Bessel tabulation window
-    ``brk_0``/``bfrmax`` in cylindrical geometry (``:639-640``). OASP pins
-    ``mbf_0 = 0`` (``unoasp22.f:568``), so that second effect is OASSP's alone:
-    successive realizations are not a *pure* statistical ensemble under
-    cylindrical geometry, they also widen the Bessel table by ``k/2`` in ``kr``.
+    FallbackWarning
+        A title over 80 characters, cut; SSP samples beyond the deck's layers,
+        thinned; a rough surface over a gradient water column; a
+        ``c_high`` unused without option ``'P'``.
+    NumericsWarning
+        A sediment layer under the deck's 0.01 m depth step.
 
-    **The default option string.** ``'K'``, the bulk pressure
-    (:data:`~uacpy.core.engine_defaults.OASES_PRESSURE_LETTER`), is the single
-    output component, read as the pressure; ``'J'`` holds ``ICNTIN = 1`` so automatic wavenumber
-    sampling takes the complex *wavenumber* contour rather than the complex
-    *frequency* contour ``OMEGIM = -ln(50)·Δf`` (``unoassp30.f:281-289``,
-    ``:382-385``), which uacpy's time-series synthesis does not undo; ``'s'``
-    sets ``SCTOUT``, which zeroes the source arrays (``:628-635``) so the
-    ``.trf`` holds the scattered field alone rather than scattered + direct.
-    ``'s'`` cannot overwrite the input ``.rhs`` here: the write at
-    ``oaseun31.f:1899`` is inside ``CALINT``, and OASSP integrates through
-    ``CALSRC``/``CALSRP`` in ``oasvun31.f`` instead (``unoassp30.f:684-687``).
+    See Also
+    --------
+    uacpy.io.read_oases_rhs_header : The band and interface the deck must match.
+    uacpy.OASSP : The model that runs OASP and this deck.
 
-    **Volume scattering is not supported.** OASES selects it with a negative
-    ``CL`` on the layer record, which makes INENVI read twelve tokens
-    ``D CC CS AC AS RO RG CL SKW M RMS GAM`` (``oaseun31.f:76-90``). The last
-    four — skew, spectral exponent, Δc/c and the density-to-speed ratio γ —
-    have no home on any uacpy carrier, so a negative ``correlation_length``
-    raises rather than writing three of the twelve columns as zeros.
+    Examples
+    --------
+    >>> import io
+    >>> import numpy as np
+    >>> import uacpy
+    >>> from uacpy.io import write_oassp_input
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1600.0, density=1.5,
+    ...                                     attenuation=0.5, roughness=0.5))
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> receiver = uacpy.Receiver(depths=[50.0],
+    ...                           ranges=np.linspace(500.0, 2000.0, 4))
+    >>> deck = io.StringIO()
+    >>> write_oassp_input(deck, env, source, receiver, interface=4,
+    ...                   correlation_length=10.0, n_time_samples=1024,
+    ...                   freq_min=50.0, freq_max=150.0, time_step=0.002)
+    >>> deck.getvalue().splitlines()[1]
+    'K J s'
     """
     _refuse_range_dependent('write_oassp_input', env)
     spectral_exponent = OASSP_SPECTRAL_EXPONENT if spectral_exponent is None else spectral_exponent
@@ -4285,124 +4231,86 @@ def write_oasr_input(
     n_angles: Optional[int] = None,
     plot_angle_step: Optional[int] = None,
 ) -> None:
-    """
-    Write OASR (OASES Reflection coefficient) input file
-
-    OASR computes reflection/transmission coefficients as a function of
-    frequency and grazing angle (or horizontal slowness). These coefficients
-    can be used as input for other OASES modules or for analysis of
-    seismo-acoustic interface properties.
+    """Write an OASR (OASES reflection coefficient) input deck.
 
     Parameters
     ----------
     filepath : str or Path
-        Output file path (typically .dat extension)
+        Output path.
     env : Environment
-        Ocean environment, range-independent (a range-dependent one is
-        refused, :func:`_refuse_range_dependent`)
+        Range-independent.
     source : Source
-        Source specification (frequency used for computation)
+        The frequencies.
     receiver : Receiver or None
-        Not read: the OASR deck has no receiver block (a plane-wave
-        reflection coefficient has no receiver geometry), so ``None`` is
-        taken.
+        Not read.
     options : str, optional
-        OASR option string. If None, uses default 'N T'
-        Common options:
-        - N: Default P-P reflection coefficient
-        - T: Generate table of reflection coefficients (.rco/.trc files)
-        - L: Loss in dB in addition to linear magnitude
-        - P: Phase angle in addition to magnitude
-        - S: P-SV reflection coefficient (replaces P-P)
-        - C: Loss contours in frequency and angle
-        - Z: Plot velocity profiles
-        - p: Use slowness sampling instead of angle
-        - t: Transmission coefficients instead of reflection
-    interface_roughness : list, optional
-        Per-interface RMS roughness in metres, one entry per layer record,
-        ordered top → bottom. Entry 0 is the layer-1 (water half-space)
-        record, whose RG INENVI discards (``oaseun31.f:377``); entry 1 is the
-        reflecting water/seabed interface. A float is an RMS roughness; an
-        ``(RG, CL)`` or ``(RG, CL, M)`` tuple or ``{'RG', 'CL', 'M'}`` dict
-        gives the interface a finite correlation length CL and is the only
-        route to OASES' negative-RG form; a ``{index: entry}`` mapping
-        overrides only the interfaces it names. OASR's roughness spectrum is
-        OASES' Gaussian, which reads CL alone (``oaseun31.f:3689-3692``):
-        OASR never sets the Goff-Jordan switch (``goff = .false.``,
-        ``unoasr21.f:69``; its GETOPT has no ``'g'``), so M is written — the
-        record must carry one, ``oasr.tex:213-215`` — and not read; an entry
-        without M writes 2.5, OASES' own Goff-Jordan exponent
-        (:func:`_make_roughness_tail`). Unset entries
-        fall back to the environment's own roughness.
+        OASR option letters (``N`` P-P, ``T`` tables, ``S`` P-SV, ``p``
+        slowness, ``t`` transmission). Default is None: ``'N T'``, or ``reflection_type``'s letters.
+    interface_roughness : list or dict, optional
+        Per-layer RMS roughness (m) or ``(RG, CL[, M])``, top first; a dict by
+        index. Default is None: the environment's.
     angles_deg : ndarray, optional
-        Angles (degrees), which must be uniformly spaced — OASR's deck holds
-        only ``(ANGLE1, ANGLE2, NANG)`` and generates the grid itself
-        (unoasr21.f:173-177). If provided, overrides
-        angle_min_deg/angle_max_deg/n_angles. Interpreted per
-        ``angle_type`` (see below).
-    angle_type : str, optional
-        'grazing' (default) or 'incidence'. OASES expects grazing angles;
-        when ``angle_type='incidence'``, angles are converted via
-        ``grazing = 90 - incidence`` before being written.
+        Uniform angles, degrees, overriding the three below. Default is None.
+    angle_type : {'grazing', 'incidence'}, optional
+        How ``angles_deg`` is measured. Default is None: ``'grazing'``.
     reflection_type : {'P-P', 'P-SV', 'P-Slow', 'transmission', 'P-SV transmission'}, optional
-        The coefficient to compute, written as its option letter(s)
-        (:data:`REFL_TYPE_TO_OPTION`) when ``options`` is ``None``; a given
-        ``options`` string decides instead.
-    angle_min_deg : float, optional
-        Minimum grazing angle in degrees (``None``: 0)
-    angle_max_deg : float, optional
-        Maximum grazing angle in degrees (``None``: 90)
-    n_angles : int, optional
-        Number of angles (``None``: 181). The three defaults are
-        :data:`OASR_DEFAULT_ANGLES_DEG`, the manual's worked deck
-        (oasr.tex:373).
-    freq_min : float
-        Minimum frequency in Hz (default: source.frequencies)
-    freq_max : float
-        Maximum frequency in Hz (default: source.frequencies)
+        The coefficient, written when ``options`` is None. Default is None: ``'P-P'``.
+    freq_min : float, optional
+        Lowest frequency, Hz. Default is None: ``source.frequencies``.
+    freq_max : float, optional
+        Highest frequency, Hz, read with ``freq_min``. Default is None: ``freq_min``.
     n_frequencies : int, optional
-        Number of frequencies of the ``freq_min`` .. ``freq_max`` sweep
-        (``None``: 1); read only with ``freq_min`` — without it the sweep
-        is ``source.frequencies``', and a given ``n_frequencies`` or
-        ``freq_max`` is said to be unused (``FallbackWarning``)
-    plot_frequency_step : int
-        Block IV ``IOUTF`` (the manual's NFOU), the output/plot
-        increment along frequency; 0 skips the vs-frequency plot
-        (default: ``max(1, n_frequencies // 10)``).
-    plot_angle_step : int
-        Block V ``IOUTA`` (NAOU), the same along angle; 0 skips the
-        vs-angle plot (default: ``max(1, n_angles // 10)``).
+        Number of frequencies, read with ``freq_min``. Default is None: 1.
+    plot_frequency_step : int, optional
+        ``IOUTF``, plot increment along frequency; 0 skips. Default is None: ``max(1, n_frequencies // 10)``.
+    angle_min_deg : float, optional
+        Lowest grazing angle, degrees. Default is None: 0.
+    angle_max_deg : float, optional
+        Highest grazing angle, degrees. Default is None: 90.
+    n_angles : int, optional
+        Number of angles. Default is None: 181.
+    plot_angle_step : int, optional
+        ``IOUTA``, plot increment along angle; 0 skips. Default is None: ``max(1, n_angles // 10)``.
 
-    Notes
+    Raises
+    ------
+    ConfigurationError
+        ``environment.range_dependent``, ``roughness.negative``,
+        ``roughness.below_resolution``, ``correlation_length.negative``,
+        ``correlation_length.below_resolution``, ``choice.unknown``,
+        ``angles.not_uniform``, ``frequencies.not_equispaced``,
+        ``frequencies.not_log_spaced``, ``frequencies.log_sweep_not_positive``,
+        ``options.too_long``, ``options.unknown_letter``,
+        ``options.no_table_letter``, ``options.several_field_parameters``,
+        ``options.contours_need_band``.
+    UnsupportedFeatureError
+        ``bottom.no_deck_spelling``, ``options.unwritten_block``.
+
+    Warns
     -----
-    OASR input file has 9 blocks (some conditional on options):
-    I.   Title
-    II.  Options
-    III. Environment (layers)
-    IV.  Frequency sampling
-    V.   Angle/Slowness sampling
-    VI.  Angle/Slowness axes (for plots, if output requested)
-    VII. Loss/Frequency axes (for plots)
-    VIII. Loss contour plots (option C)
-    IX.  SVP axes (option Z)
+    FallbackWarning
+        A title past 80 characters; ``env.absorption``; ``freq_max`` or
+        ``n_frequencies`` without ``freq_min``.
+    NumericsWarning
+        A sediment layer under the deck's 0.01 m depth step.
 
-    OASR outputs:
-    - .rco: Reflection coefficient vs slowness
-    - .trc: Reflection coefficient vs angle
-    - .plp, .plt: Plot files
-    - .cdr, .bdr: Contour plot files
+    See Also
+    --------
+    uacpy.io.read_oasr_reflection_coefficients : Reads the run's table.
+    uacpy.OASR : The model that writes the deck.
 
     Examples
     --------
-    >>> import tempfile, os
-    >>> env = Environment(bathymetry=100, ssp=1500)
-    >>> env.bottom.sound_speed = 1600
-    >>> env.bottom.shear_speed = 400
-    >>> source = Source(depths=50, frequencies=100)
-    >>> receiver = Receiver(depths=[50], ranges=[1000])
+    >>> import os, tempfile
+    >>> import uacpy
+    >>> from uacpy.io import write_oasr_input
+    >>> env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
     >>> with tempfile.TemporaryDirectory() as d:
-    ...     write_oasr_input(os.path.join(d, 'test.dat'), env, source,
-    ...                      receiver, angle_min_deg=0, angle_max_deg=90, n_angles=91)
+    ...     path = os.path.join(d, 'refl.dat')
+    ...     write_oasr_input(path, env, source, None)
+    ...     print(open(path).read().splitlines()[1])
+    N T
     """
     _refuse_range_dependent('write_oasr_input', env)
     angle_type = OASR_ANGLE_TYPE if angle_type is None else angle_type
@@ -4904,81 +4812,95 @@ def write_oass_input(
     receiver_types=None,
     n_wavenumbers: Optional[int] = None,
 ) -> None:
-    """Write an OASS (OASES reverberation / scattered-field) input deck.
-
-    OASS is the *consumer* half of a two-binary chain: it reads the mean
-    field a producer run left in the ``.rhs`` file and integrates the
-    scattered field over it. The deck below is only the consumer's; the
-    producer deck is the caller's business (see :class:`~uacpy.OASS`).
-
-    Record order follows the reads in ``unoass21.f``; block numbers are the
-    manual's (``oass.tex:40-106``).
+    """Write an OASS (OASES reverberation and scattered field) input deck.
 
     Parameters
     ----------
-    filepath, env, source, receiver
-        As for the sibling writers.
+    filepath : str or Path
+        Output path.
+    env : Environment
+        Range-independent.
+    source : Source
+        The frequency.
+    receiver : Receiver
+        Depths and ranges.
     options : str
-        OASS option letters. **Required and validated** — there is no safe
-        default, because the letter chooses the product (see Notes). ``'C'``
-        is refused: its Block IX ``DR NDR`` has no knob here and its contour
-        goes to units 28/29, which no uacpy reader takes.
+        OASS option letter, choosing the product.
     interface : int
-        ``INTFC``, the 1-based interface index the scattering is computed at
-        (``unoass21.f:151``); must be >= 2.
-    correlation_length, spectral_exponent
-        ``CL`` and ``M`` of the roughness power spectrum. OASS *requires*
-        them — ``oass.tex:182-183``: "the interface rms roughness,
-        correlation and spectral exponent **must** be specified. These are
-        not adopted from OASR or OAST." ``CL`` must be a positive finite
-        length (:func:`refuse_unusable_correlation_length`).
+        ``INTFC``, the 1-based scattering interface, >= 2.
+    correlation_length : float
+        Roughness-spectrum ``CL``, m, positive.
+    spectral_exponent : float
+        Roughness-spectrum ``M``.
     rms_roughness : float, optional
-        ``|RG|`` at ``interface``. Defaults to the environment's own value
-        for that interface.
-    phase_speed : float
-        ``CPH`` (m/s), a dummy unless one of ``I``/``S``/``c`` is requested.
-    c_low, c_high : float, optional
-        ``CMIN``/``CMAX``. ``c_low`` is physically significant, not a tuning
-        knob — see Notes.
-    range_min, range_max : float, optional
-        Block VIII range bounds in **metres** (converted to km on the way
-        out). Default to the receiver's own range span; with all three of
-        ``range_min``, ``range_max``, ``n_ranges`` unset the axis is
-        ``receiver.ranges``, which must then be equispaced
-        (:func:`refuse_non_equispaced_oass_ranges`).
+        ``|RG|`` at ``interface``, m. Default is None: the environment's.
+    phase_speed : float, optional
+        ``CPH``, m/s, for ``I``, ``S`` or ``c``. Default is 0.0.
+    c_low : float, optional
+        ``CMIN``, m/s, the mean field's. Default is None: 0.90 × the slowest
+        wave.
+    c_high : float, optional
+        ``CMAX``, m/s. Default is None: 1e8.
+    range_min : float, optional
+        First range, m. Default is None: the receiver's.
+    range_max : float, optional
+        Last range, m. Default is None: the receiver's.
     n_ranges : int, optional
-        ``NR``; must be >= 2.
-    receiver_gains_dB, receiver_types
-        Passed to :func:`_emit_receiver_array`. ``receiver_types`` selects
-        the field parameter and may not be mixed.
+        Number of ranges, >= 2. Default is None: the receiver's.
+    receiver_gains_dB : float or array_like, optional
+        Element gain, dB, one or per depth. Default is None: 0.
+    receiver_types : int or array_like, optional
+        OASES receiver type (1 hydrophone, 2-4 geophones). Default is None: 1.
     n_wavenumbers : int, optional
-        The Block VII ``NW`` record (``None``: :data:`OASS_N_WAVENUMBERS`,
-        2048, the manual's worked OASS deck ``2048 1 2048 # dummy``,
-        oass.tex:425). Under REVERB the binary recomputes it from the
-        ``.rhs`` file (``unoass21.f:197-215``), so it matters only on a
-        plots-only deck.
+        ``NW``, recomputed from the ``.rhs`` under reverberation. Default is None: 2048.
 
-    Notes
+    Raises
+    ------
+    ConfigurationError
+        ``environment.range_dependent``, ``seabed.too_many_layers``,
+        ``ssp.depths_merge``, ``roughness.negative``, ``receiver.depths_merge``,
+        ``receiver.too_many_depths``, ``options.too_long``,
+        ``options.unknown_letter``, ``options.uninitialised_letter``,
+        ``options.kernel_with_reverberation``, ``options.several_products``,
+        ``interface.out_of_range``, ``interface.not_in_deck``,
+        ``phase_speed.not_positive``, ``correlation_length.not_positive``,
+        ``correlation_length.negative``, ``correlation_length.below_resolution``,
+        ``roughness.below_resolution``, ``spectral_exponent.not_integrable``,
+        ``receiver.too_few_ranges``, ``receiver.ranges_not_uniform``,
+        ``receiver_types.wrong_count``, ``receiver_types.unknown``,
+        ``receiver_types.mixed``, ``receiver_gains.wrong_count``.
+    UnsupportedFeatureError
+        ``bottom.no_deck_spelling``, ``surface.no_deck_spelling``,
+        ``options.contours``, ``options.unwritten_block``,
+        ``correlation_length.volume_scattering``.
+
+    Warns
     -----
-    **There is no field-parameter option letter in OASS.** ``GETOPT`` never
-    assigns ``IOUT``/``NOUT``; it ends ``IF (NOUT.NE.0) RETURN / IOUT(1)=1 /
-    NOUT=1`` (``unoass21.f:694-696``), and the parameter comes from the
-    receiver ``ITYP`` column instead (``oasnun22.f:97-118``). So the ``'N'``
-    prefix the OAST/OASP writers use is *not* an OASS option — the manual's
-    own worked example ``oass.tex:305`` (``P N I S``) makes the binary print
-    ``>>>> UNKNOWN OPTION: N <<<<``.
+    FallbackWarning
+        A title over 80 characters, cut; SSP samples beyond the deck's layers,
+        thinned; a rough surface over a gradient water column.
+    NumericsWarning
+        A sediment layer under the deck's 0.01 m depth step.
 
-    **``R`` means "reverberant field", not "radial stress".** In
-    OAST/OASP/OASSP it selects σ_rr; here it is the master reverberation
-    switch (``unoass21.f:616``). A shared option-translation table across the
-    OASES family silently turns one into the other.
+    See Also
+    --------
+    uacpy.OASS : The model that runs the producer and this deck.
 
-    **``c_low`` moves the answer.** Measured on one ``.rhs``, option ``r``,
-    only ``CMIN`` changed: lowering it below the mean field's is inert
-    (1e-4 dB), raising it truncates the scattering integral by **30 dB**.
-    ``REVINT``/``REVCOV`` bound their own buffer reads
-    (``oassun26.f:744-748``, ``:958-962``), so it should default to the mean
-    field's ``c_low`` rather than to a constant.
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> import uacpy
+    >>> from uacpy.io import write_oass_input
+    >>> env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> receiver = uacpy.Receiver(depths=[50.0], ranges=[200.0, 1100.0, 2000.0])
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'reverb.dat')
+    ...     write_oass_input(path, env, source, receiver, 'r', interface=2,
+    ...                      correlation_length=10.0, spectral_exponent=2.5,
+    ...                      rms_roughness=0.5)
+    ...     print(open(path).read().splitlines()[1])
+    r
     """
     _refuse_range_dependent('write_oass_input', env)
     (chars, needs_range_block, r_min, r_max, nr, ssp_subset, _roughness_tail,

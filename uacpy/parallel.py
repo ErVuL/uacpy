@@ -62,32 +62,44 @@ def __dir__():
 
 @dataclass
 class Job:
-    """One self-contained model run.
+    """One self-contained model run: ``model.run(env, source, receiver, ...)``.
 
-    A job fully describes a single ``model.run(env, source, receiver,
-    run_mode=…, **run_kwargs)`` call. Different jobs may use entirely different
-    models, scenarios, or run modes — that is what makes cross-model batches
-    work without special casing.
+    Jobs of one batch may use different models, scenarios and run modes; each is
+    pickled to its own worker.
 
-    Attributes
+    Parameters
     ----------
     model : PropagationModel
-        The (already configured) model instance to run. To keep on-disk
-        artifacts, build it with a pinned ``work_dir`` and ``cleanup=False``.
-    env, source, receiver
-        The scenario for this job. To run several models on the same scenario,
-        pass the same objects to each ``Job``.
+        The configured engine; vary a knob with ``model.copy(**overrides)``.
+        Pin ``work_dir`` with ``cleanup=False`` to keep its files.
+    env : Environment
+        The environment; pass the same object to several jobs to share it.
+    source : Source
+        The source.
+    receiver : Receiver
+        The receiver grid.
     run_mode : RunMode, optional
-        Mode for this run.
+        The mode of this run. Default is None: the engine's default.
     run_kwargs : dict, optional
-        Extra keyword arguments for this model's ``run()``:
-        ``source_waveform``, ``sample_rate``, ``output_duration``,
-        ``t_start``. Model
-        configuration belongs on the constructor, so vary it by building one
-        model per job (or ``model.copy(**overrides)``).
-    label : any, optional
-        Identifier for this job (used as the stacking coordinate; defaults to
-        the job's index).
+        Further ``run`` keywords: ``source_waveform``, ``sample_rate``,
+        ``output_duration``, ``t_start``. Default is ``{}``.
+    label : object, optional
+        The job's identifier and stacking coordinate. Default is None: its
+        index.
+
+    See Also
+    --------
+    run_parallel : Runs a list of jobs.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> receiver = uacpy.Receiver(depths=[50.0], ranges=[1000.0])
+    >>> job = uacpy.Job(uacpy.Kraken(), env, source, receiver, label=50.0)
+    >>> job.label, job.run_kwargs
+    (50.0, {})
     """
 
     model: Any
@@ -434,26 +446,36 @@ def _saved_result(saved) -> Any:
 class ParallelResult:
     """Outcome of :func:`run_parallel`, aligned to the jobs.
 
-    Attributes
+    Iterates and indexes like ``results``; saves and loads through
+    :meth:`to_dict` and :meth:`from_dict`.
+
+    Parameters
     ----------
     results : list
-        Per-job result (``None`` where that job raised).
+        Per-job result, None where the job raised.
     errors : dict
-        ``{job_index: exception}`` for the jobs that failed.
+        ``{job index: exception}`` for the jobs that failed.
     labels : list
-        Per-job label (defaults to the job index).
-    coordinate_name : str
-        Label for the stacking axis.
-    warnings : dict
-        ``{job_index: [(category, message), ...]}`` for the jobs that
-        finished and warned. :func:`run_parallel` also re-emits each one in
-        the calling process, under its own category, with the message
-        prefixed by the job's label; a re-emitted warning the caller's
-        filters make an error fails that job (its result is not kept), and
-        its entry here still lists every warning the job recorded.
+        Per-job label, the job's index where it has none.
+    coordinate_name : str, optional
+        Name of the stacking axis. Default is ``'case'``.
+    warnings : dict, optional
+        ``{job index: [(category, message), ...]}``, every warning of the jobs
+        that finished and warned, a job a filter then failed included. Default
+        is ``{}``.
 
-    Saves and loads through :meth:`to_dict` / :meth:`from_dict`, each
-    result nested as its own ``to_dict``.
+    See Also
+    --------
+    run_parallel : Returns it.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> outcome = uacpy.ParallelResult(
+    ...     results=[None], errors={0: RuntimeError('binary crashed')},
+    ...     labels=['a'])
+    >>> outcome.ok, len(outcome)
+    (False, 1)
     """
 
     results: List[Optional[Any]]
@@ -471,19 +493,23 @@ class ParallelResult:
 
     @property
     def ok(self) -> bool:
-        """True when every job succeeded."""
+        """True when every job succeeded.
+        """
         return not self.errors
 
     def to_dict(self) -> Dict[str, Any]:
-        """This outcome as a dict: ``results``, each result as its own
-        ``to_dict`` under ``'__class__'``, its public class path
-        (``None`` where the job raised), then ``errors``, ``labels``,
-        ``coordinate_name`` and ``warnings``, the exceptions and warning
-        categories as the objects they are (they pickle).
-        ``np.savez(f, **d)`` stores it; read it back with
-        ``np.load(f, allow_pickle=True)`` into :meth:`from_dict` — for a
-        file you wrote only: unpickling runs the code a file carries
-        (:mod:`uacpy.core._export`)."""
+        """The outcome as a dict, each result as its own ``to_dict``.
+
+        Unpickling runs the code a file carries: load only a file you wrote.
+
+        Returns
+        -------
+        dict
+            ``results`` (each with ``'__class__'``, its public class path; None
+            where the job raised), ``errors``, ``labels``, ``coordinate_name`` and
+            ``warnings``, exceptions and categories as objects; ``np.savez(f, **d)``
+            stores it, ``np.load(f, allow_pickle=True)`` reads it back.
+        """
         return {
             'results': [None if r is None else
                         {'__class__': saved_class_path(type(r)),
@@ -496,15 +522,18 @@ class ParallelResult:
 
     @classmethod
     def from_dict(cls, d) -> 'ParallelResult':
-        """The outcome :meth:`to_dict` wrote, each result rebuilt by
-        the ``from_dict`` of the class it names; ``d`` may be the
-        mapping ``np.load(f, allow_pickle=True)`` returns.
+        """Rebuild the outcome :meth:`to_dict` wrote, each result by its class's ``from_dict``.
 
         Parameters
         ----------
         d : mapping
-            :meth:`to_dict` output, or the mapping ``np.load`` returns
-            for it.
+            :meth:`to_dict` output, or the mapping ``np.load(f,
+            allow_pickle=True)`` returns for it.
+
+        Returns
+        -------
+        ParallelResult
+            The outcome written.
         """
         d = {k: (v.item() if isinstance(v, np.ndarray) and v.ndim == 0
                  else v) for k, v in dict(d).items()}
@@ -518,43 +547,38 @@ class ParallelResult:
     def stack(self, coordinate_name: Optional[str] = None) -> Result:
         """Bundle the successful results along one new axis.
 
-        :class:`Field` results become one Field with a new
-        ``coordinate_name`` axis, placed as :func:`~uacpy.stack_fields`
-        places it (last for ``frequency`` / ``time``, leading otherwise;
-        they must lie on one grid and hold one quantity); any other results
-        become a :class:`ResultStack`. Skips
-        failed jobs (and their labels). Uses the job labels as the
-        coordinate when every one is a real number (a bool, a complex value
-        or text is not one: read as a coordinate it would be 1 or 0, its
-        real part, or what it spells), else the job index, with a
-        ``FallbackWarning``. Either way the
-        results must share a concrete type *and* the same ``model`` /
-        ``backend`` — so this is for single-model sweeps. For a cross-model
-        batch, iterate ``results`` instead of stacking.
-
-        A stacked Field carries one run record when the jobs share it: the
-        jobs' own when it is the same, and the multi-depth record
-        (``source_depths`` the axis, ``depth_loop='per_depth'``) when the
-        jobs are one-depth runs that differ only in their source depth,
-        stacked over ``'source_depth'``. Jobs whose records differ (a knob
-        sweep) have no one record, so the stacked Field's ``run_settings`` is
-        ``None``; each job's record stays on ``results[i].run_settings``.
-        A sweep that leaves the jobs' records equal keeps the record: an
-        attenuation sweep on Kraken, Scooter, Bellhop or OAST, whose records
-        hold no environment. RAM's record holds the grid it resolves from
-        the environment, so a sweep that changes that grid drops it — an
-        attenuation sweep, the absorbing layer setting its depth extent —
-        and one that does not (bottom density) keeps it. Jobs on different
-        waveguide sound speeds are refused (iterate ``results``).
+        Fields become one :class:`~uacpy.Field`, the axis placed as
+        :func:`~uacpy.stack_fields` places it; other results a
+        :class:`~uacpy.ResultStack`. Failed jobs and their labels are skipped.
 
         Parameters
         ----------
         coordinate_name : str, optional
-            The new axis's name; default :attr:`coordinate_name`.
+            Name of the new axis. Default is None: the outcome's
+            ``coordinate_name``.
 
         Returns
         -------
         Field or ResultStack
+            At the job labels when every one is a real number, else at the job
+            indices. The Field's ``run_settings`` is the jobs' shared record, the
+            multi-depth one for one-depth jobs stacked over ``'source_depth'``, or
+            None when the records differ (a knob sweep).
+
+        Raises
+        ------
+        ConfigurationError
+            ``stack.sample_rates_differ``: spectra of records at different sample
+            rates. Without a code: no successful result; a ``ResultStack`` among
+            the results; results of different types, models or backends; Fields on
+            different grids, of different quantities or identities (source depths
+            off a ``'source_depth'`` axis, waveguide sound speeds).
+
+        Warns
+        -----
+        FallbackWarning
+            Labels that are not all real numbers (a bool, a complex value or text
+            is not one): the job indices are the coordinate.
         """
         kept = [(i, r) for i, r in enumerate(self.results) if r is not None]
         keep = [i for i, _ in kept]
@@ -592,10 +616,16 @@ class ParallelResult:
         return ResultStack(results, coord, coordinate_name=name)
 
     def to_dataframe(self):
-        """One row per job as a ``pandas.DataFrame`` (optional extra
-        ``uacpy[xarray]``): ``label``, ``ok``, ``error_type`` (the
-        exception class, ``''`` for a job that finished) and ``n_warnings``,
-        in job order."""
+        """One row per job as a ``pandas.DataFrame``, in job order.
+
+        Needs the optional extra ``uacpy[xarray]``.
+
+        Returns
+        -------
+        pandas.DataFrame
+            Columns ``label``, ``ok``, ``error_type`` (the exception class, ``''``
+            for a job that finished) and ``n_warnings``.
+        """
         from uacpy.core._export import require_extra
         pandas = require_extra('pandas', 'ParallelResult.to_dataframe')
         n = len(self.results)
@@ -762,70 +792,75 @@ def run_parallel(
     start_method: str = 'spawn',
     coordinate_name: str = 'case',
 ) -> ParallelResult:
-    """Run a list of fully-specified :class:`Job`\\ s in parallel.
-
-    This is the generic primitive: each job carries its own model, scenario,
-    run mode, and run-kwargs, so heterogeneous batches — different models,
-    different scenarios, cross-model comparisons — all run the same way.
+    """Run a list of jobs across a process pool, each job in its own worker.
 
     Parameters
     ----------
     jobs : sequence of Job
-        The runs to execute.
+        The runs, at least one; a pinned ``work_dir`` on one job only.
     n_workers : int, optional
-        Pool size. Defaults to ``min(len(jobs), os.cpu_count())``. ``1`` runs
-        the jobs one after another in one worker process; for an in-process
-        loop call ``job.model.run(job.env, job.source, job.receiver,
-        run_mode=job.run_mode, **job.run_kwargs)`` for each job.
-    raise_on_error : bool, default True
-        If True, the first failing job re-raises; jobs not yet started are
-        cancelled, but jobs already running finish before the pool shuts down.
-        If False, **clean** per-job failures (any ``Exception`` raised in a
-        worker — bad env, unsupported mode, a model that exits non-zero) are
-        collected in ``ParallelResult.errors`` and the other jobs still return.
-        A **hard** worker crash (a native binary segfaulting or being OOM-killed)
-        breaks the whole ``ProcessPoolExecutor``, so the jobs still running or
-        queued cannot complete. It is a :class:`ModelExecutionError`: raised
-        when ``raise_on_error`` is True; with False the jobs that finished keep
-        their results and every job the crash cut off carries that error in
-        ``ParallelResult.errors``.
-    start_method : str, default 'spawn'
-        Pool start method (``'spawn'`` / ``'forkserver'`` / ``'fork'``).
-        Defaults to ``'spawn'``: ``'fork'`` is unsafe here because uacpy is
-        multi-threaded (numpy/BLAS) and forking a multi-threaded process can
-        deadlock the child on a copied lock. ``'spawn'``/``'forkserver'``
-        re-run a script's ``__main__`` in each worker, so a ``.py`` script needs
-        the ``if __name__ == '__main__':`` guard. A REPL, a Jupyter kernel and
-        ``python -c`` work as they are; code piped on stdin cannot be re-read
-        by the workers, and ``run_parallel`` raises an error saying so. In any
-        session, a model class defined in an interactive ``__main__`` cannot
-        be loaded by a worker — define it in an importable module.
-    coordinate_name : str, default 'case'
-        Label for the stacking axis of the returned ``ParallelResult``.
+        Pool size, at least 1; 1 runs the jobs in turn in one worker. Default
+        is None: ``min(len(jobs), os.cpu_count())``.
+    raise_on_error : bool, optional
+        Re-raise the first failing job's exception (jobs not started are
+        cancelled); else collect failures in ``errors``. Default is True.
+    start_method : {'spawn', 'forkserver', 'fork'}, optional
+        Pool start method; ``'spawn'`` and ``'forkserver'`` re-run a script's
+        ``__main__`` in each worker. Default is ``'spawn'``.
+    coordinate_name : str, optional
+        Name of the stacking axis of the outcome. Default is ``'case'``.
 
     Returns
     -------
     ParallelResult
-        Per-job results and errors; ``.stack()`` bundles them along one
-        axis (one Field for Field results, else a ``ResultStack``).
+        Per-job results, errors, labels and warnings.
+
+    Raises
+    ------
+    ConfigurationError
+        ``count.not_whole`` (``n_workers``). Without a code: no job; one
+        ``work_dir`` pinned on two jobs; an unknown ``start_method``; under
+        ``'spawn'`` or ``'forkserver'``, a model class from an interactive
+        ``__main__``, or workers dying on bootstrap (an unguarded script, code
+        piped on stdin).
+    ModelExecutionError
+        A worker died mid-run (segfault, OOM kill, outside SIGTERM); with
+        ``raise_on_error=False``, the error of every job it cut off.
+
+    Warns
+    -----
+    IOWarning
+        Work dirs kept (``cleanup=False``) under the batch's scratch root, or
+        in RAM under ``/dev/shm`` with ``use_tmpfs=True``.
+    UACPYWarning
+        Every warning a job raised, re-emitted under its own class (a
+        ``NumericsWarning`` stays one) and prefixed with its label.
+
+    See Also
+    --------
+    Job : One run.
+    ParallelResult.stack : Joins a one-model sweep into one result.
 
     Notes
     -----
-    Workers do not inherit the caller's warning filters: each job runs to
-    the end and its warnings are re-emitted here as it finishes. A filter
-    such as ``warnings.simplefilter('error', uacpy.NumericsWarning)`` then
-    acts after the run: that job fails with the warning as its error
-    (raised, or kept in ``errors`` under ``raise_on_error=False``), and its
-    result is dropped rather than stacked.
+    Workers do not inherit the caller's warning filters: a filter making a
+    re-emitted warning an error fails that job after its run. A
+    ``KeyboardInterrupt`` drops the jobs not started, terminates the workers
+    and their binaries, and is raised.
 
-    An interrupt of the calling process (``KeyboardInterrupt``) ends the
-    batch: the jobs not started are dropped, the workers and the binaries
-    they launched are terminated, and the interrupt is raised. Python
-    raises it in the main thread, so a batch called from another thread
-    ends on a terminal's Ctrl-C through its workers, whose interrupted jobs
-    raise ``KeyboardInterrupt`` in that thread. A worker ended by SIGTERM
-    from outside the pool is a worker that died: a
-    :class:`ModelExecutionError`, as for a crash.
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
+    >>> receiver = uacpy.Receiver(depths=np.linspace(5, 95, 10),
+    ...                           ranges=np.linspace(1000, 5000, 5))
+    >>> jobs = [uacpy.Job(uacpy.Kraken(), env,
+    ...                   uacpy.Source(depths=z, frequencies=100.0), receiver,
+    ...                   label=z) for z in (25.0, 75.0)]
+    >>> batch = uacpy.run_parallel(jobs, coordinate_name='source_depth')
+    >>> batch.ok, batch.stack().dB.shape
+    (True, (2, 10, 5))
     """
     jobs = _check_jobs(jobs)
 

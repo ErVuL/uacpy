@@ -71,61 +71,71 @@ _NO_FORMULA, _TWO_POINT, _CENTRAL, _ONE_SIDED = 0, 1, 2, 3
 
 def particle_velocity(pressure, *, depths, ranges, frequency, density,
                       medium=None) -> tuple[np.ndarray, np.ndarray]:
-    """Particle velocity ``(v_r, v_z)`` (m/s) of a complex pressure on a
-    ``(depth, range)`` grid: ``v = (i/(2πfρ))·∇p``, the gradient by finite
-    differences that never cross a medium label or a non-finite sample
-    (the stencil rule of :mod:`uacpy.core.acoustics.velocity`).
+    """Return the particle velocity ``(v_r, v_z)`` (m/s) of a complex pressure on a ``(depth, range)`` grid.
 
-    ``v_r`` is positive away from the source and ``v_z`` positive down.
-    A cell with no usable neighbour along an axis gets NaN on that axis
-    (a single depth leaves ``v_z`` NaN everywhere). With leading axes, a
-    sample counts as finite only where it is finite in every leading slice,
-    so one stencil serves the whole stack. A cell with a single usable
-    neighbour takes the two-point first-order difference, whose error is
-    about ``k·h/2`` of the gradient rather than the second order of the
-    others; one :class:`~uacpy.core.exceptions.NumericsWarning` per call
-    says how many cells did, along which axis.
+    Finite differences that never cross a medium label or a non-finite
+    sample; ``v_r`` positive away from the source, ``v_z`` positive down.
 
     Parameters
     ----------
     pressure : array_like
-        Complex pressure (Pa) of shape ``(..., n_depths, n_ranges)``.
-        NaN marks a sample to leave out of every difference; its own cell
-        gets NaN.
+        Complex pressure, Pa, shape ``(..., n_depths, n_ranges)``; a NaN
+        sample is left out of every difference and its cell is NaN, and with
+        leading axes a sample counts only where finite in every slice.
     depths : array_like
-        The ``n_depths`` depths (m, positive down), strictly increasing;
-        any spacing.
+        Depths, m, positive down, strictly increasing, any spacing.
     ranges : array_like
-        The ``n_ranges`` ranges (m), strictly increasing; any spacing.
+        Ranges, m, strictly increasing, any spacing.
     frequency : float or array_like
-        Frequency (Hz), > 0: one value, or an array broadcasting against
-        ``pressure``'s leading axes, of shape ``(..., 1, 1)``.
+        Frequency, Hz, above 0: one, or ``(..., 1, 1)`` against the leading
+        axes.
     density : float or array_like
-        Density (g/cm³), > 0: one value, or one per cell,
-        ``(n_depths, n_ranges)``. A value above
-        :data:`~uacpy.core._validate.DENSITY_UNITS_SUSPECT` reads as kg/m³
-        and is refused.
+        Density, g/cm³, above 0 and at most 20: one, or one per cell.
     medium : array_like of int, optional
-        Medium label of each cell, ``(n_depths, n_ranges)``; a difference
-        uses only samples carrying the cell's label. Integers, or floats
-        holding whole numbers (read as those integers). ``None`` means one
-        medium.
+        Medium label of each cell, ``(n_depths, n_ranges)``, whole numbers.
+        Default is None: one medium.
 
     Returns
     -------
-    v_r, v_z : ndarray of complex128
-        Radial and vertical velocity (m/s), the shape of ``pressure``.
+    v_r : numpy.ndarray
+        Radial velocity, m/s, complex, the shape of ``pressure``.
+    v_z : numpy.ndarray
+        Vertical velocity, m/s, complex; NaN on an axis a cell has no usable
+        neighbour along (a single depth gives NaN everywhere).
 
     Raises
     ------
     ConfigurationError
-        ``code='velocity.shape_mismatch'`` when an axis, ``density``,
-        ``medium`` or ``frequency`` does not fit ``pressure``'s shape;
-        ``code='velocity.frequency_not_positive'`` for a frequency ≤ 0;
-        ``code='velocity.density_units'`` for a density above
-        :data:`~uacpy.core._validate.DENSITY_UNITS_SUSPECT` (kg/m³ typed
-        for g/cm³); ``code='velocity.medium_labels'`` for a label that is
-        not a whole number (a fraction, NaN, a bool, text).
+        ``velocity.shape_mismatch`` (an axis, ``density``, ``medium`` or
+        ``frequency`` that does not fit ``pressure``),
+        ``velocity.frequency_not_positive``, ``velocity.density_units`` (a
+        density above 20, kg/m³ typed for g/cm³), ``velocity.medium_labels``
+        (a label that is not a whole number), ``value.not_a_number``,
+        ``value.not_finite``, ``axis.not_increasing``, ``value.not_positive``
+        (density).
+
+    Warns
+    -----
+    NumericsWarning
+        Cells that took the two-point first-order difference, with their
+        count and axis; once per call.
+
+    See Also
+    --------
+    complex_intensity : The intensity of a pressure and its velocity.
+    uacpy.Field.particle_velocity : The same on a Field.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.acoustics import particle_velocity
+    >>> f, c, rho = 100.0, 1500.0, 1.0
+    >>> r = np.arange(0.0, 50.0, 0.5)
+    >>> p = np.exp(-1j * 2 * np.pi * f / c * r)[None, :] * np.ones((3, 1))
+    >>> vr, vz = particle_velocity(p, depths=[0.0, 1.0, 2.0], ranges=r,
+    ...                            frequency=f, density=rho)
+    >>> round(float(abs(vr[1, 50])) * 1000 * c, 3)
+    0.993
     """
     who = 'uacpy.acoustics.particle_velocity'
     v_r, v_z, stencil = _particle_velocity(
@@ -432,53 +442,72 @@ def _medium_labels(medium, grid, who):
 
 
 def complex_intensity(pressure, velocity) -> np.ndarray:
-    """Complex intensity ``C = ½·p·conj(v)`` (W/m²) of complex amplitudes:
-    the active intensity is ``C.real``, the time-averaged power flow, and
-    the reactive intensity ``C.imag``.
+    """Return the complex intensity ``½·p·conj(v)`` (W/m²) of complex amplitudes.
 
-    A plane wave ``p = A·exp(−ikx)``, ``v = p/(ρc)`` gives the purely
-    active ``|A|²/(2ρc)``.
+    Its real part is the active intensity, the time-averaged power flow; its
+    imaginary part the reactive intensity.
 
     Parameters
     ----------
     pressure : array_like
-        Complex pressure amplitude (Pa).
+        Complex pressure amplitude, Pa.
     velocity : array_like
-        Complex particle-velocity amplitude (m/s) of one component,
-        broadcast against ``pressure``.
+        Complex particle-velocity amplitude of one component, m/s, broadcast
+        against ``pressure``.
 
     Returns
     -------
-    ndarray
-        The complex intensity of that component (W/m²).
+    numpy.ndarray
+        The complex intensity of that component, W/m².
+
+    See Also
+    --------
+    instantaneous_intensity : The same product on real traces.
+    particle_velocity : The velocity of a pressure grid.
+
+    Examples
+    --------
+    >>> from uacpy.acoustics import complex_intensity
+    >>> c = complex_intensity(2.0 + 0j, 2.0 / 1.5e6)
+    >>> round(float(c.real) * 1e6, 4), float(c.imag)
+    (1.3333, 0.0)
     """
     return 0.5 * np.asarray(pressure) * np.conj(np.asarray(velocity))
 
 
 def instantaneous_intensity(pressure, velocity) -> np.ndarray:
-    """Instantaneous intensity ``p(t)·v(t)`` (W/m²) of real traces.
+    """Return the instantaneous intensity ``p(t)·v(t)`` (W/m²) of real traces.
 
-    A complex record would multiply two analytic or baseband signals, whose
-    product is not the power flow, so complex input is refused; for complex
-    amplitudes use :func:`complex_intensity`.
+    Complex records are refused: the product of two analytic or baseband
+    signals is not the power flow.
 
     Parameters
     ----------
     pressure : array_like
-        Real pressure trace (Pa).
+        Real pressure trace, Pa.
     velocity : array_like
-        Real particle-velocity trace (m/s) of one component, broadcast
-        against ``pressure``.
+        Real particle-velocity trace of one component, m/s, broadcast against
+        ``pressure``.
 
     Returns
     -------
-    ndarray
-        The instantaneous intensity of that component (W/m²).
+    numpy.ndarray
+        The instantaneous intensity of that component, W/m².
 
     Raises
     ------
     ConfigurationError
-        ``code='intensity.complex_trace'`` when either trace is complex.
+        ``intensity.complex_trace`` (either trace complex).
+
+    See Also
+    --------
+    complex_intensity : The intensity of complex amplitudes.
+
+    Examples
+    --------
+    >>> from uacpy.acoustics import instantaneous_intensity
+    >>> instantaneous_intensity([1.0, -1.0], [2.0, -2.0]).tolist()
+    [2.0, 2.0]
     """
     who = 'uacpy.acoustics.instantaneous_intensity'
     for name, values in (('pressure', pressure), ('velocity', velocity)):

@@ -47,10 +47,9 @@ def _conv_matrix(tx, n_taps, n_rows, who):
 
 
 def ls_estimate(received, tx_pilots, n_taps):
-    """Least-squares estimate of an ``n_taps`` channel from known pilots.
+    """Estimate an ``n_taps`` channel from known pilots by least squares.
 
-    Solves ``received ≈ A h`` where ``A`` is the pilot convolution matrix. Returns the
-    complex tap vector ``h``.
+    Solves ``received ≈ A h``, ``A`` the pilot convolution matrix.
 
     Parameters
     ----------
@@ -59,7 +58,30 @@ def ls_estimate(received, tx_pilots, n_taps):
     tx_pilots : array_like
         The transmitted pilot samples.
     n_taps : int
-        Channel taps to estimate.
+        Channel taps to estimate, at most the pilot count.
+
+    Returns
+    -------
+    ndarray of complex
+        The ``n_taps`` channel taps.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: more taps than pilot samples.
+
+    See Also
+    --------
+    omp_estimate : A sparse estimate.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> p = comms.psk_qam_modulate(np.random.default_rng(0).integers(0, 2, 100), 'qpsk')
+    >>> h = comms.ls_estimate(comms.apply_channel(p, [1.0, 0.5])[:p.size], p, 2)
+    >>> np.round(h.real, 6).tolist()
+    [1.0, 0.5]
     """
     r = np.asarray(received, dtype=complex).ravel()
     n = min(r.size, np.asarray(tx_pilots).size)
@@ -69,17 +91,9 @@ def ls_estimate(received, tx_pilots, n_taps):
 
 
 def omp_estimate(received, tx_pilots, n_taps, sparsity):
-    """Sparse channel estimate via orthogonal matching pursuit (Mallat,
-    *A Wavelet Tour of Signal Processing*, §9.4.3).
+    """Sparse channel estimate by orthogonal matching pursuit.
 
-    Recovers at most ``sparsity`` non-zero taps out of ``n_taps`` candidate
-    delays — a channel of a few distinct multipath arrivals separated by
-    intervals of negligible reverberation, which Istepanian & Stojanovic
-    (*Underwater Acoustic Digital Signal Processing and Communication
-    Systems*, "Reduced-Complexity Receiver Structures") call naturally
-    sparse; Berger, Zhou, Preisig & Willett (2010) estimate such channels
-    sparsely. Returns the full ``n_taps`` complex vector (zeros off the
-    support).
+    At most ``sparsity`` non-zero taps among ``n_taps`` candidate delays.
 
     Parameters
     ----------
@@ -91,6 +105,30 @@ def omp_estimate(received, tx_pilots, n_taps, sparsity):
         Candidate delays (taps).
     sparsity : int
         Non-zero taps to recover, in ``1..n_taps``.
+
+    Returns
+    -------
+    ndarray of complex
+        ``n_taps`` taps, zero off the support.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a ``sparsity`` outside ``1..n_taps``, more taps than
+        pilot samples.
+
+    See Also
+    --------
+    ls_estimate : The dense estimate.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> p = comms.psk_qam_modulate(np.random.default_rng(0).integers(0, 2, 100), 'qpsk')
+    >>> rx = comms.apply_channel(p, [1.0, 0, 0, 0.5])[:p.size]
+    >>> np.round(np.abs(comms.omp_estimate(rx, p, 6, 2)), 6).tolist()
+    [1.0, 0.0, 0.0, 0.5, 0.0, 0.0]
     """
     if sparsity < 1 or sparsity > n_taps:
         raise ConfigurationError(
@@ -162,14 +200,10 @@ def _regularizer(h2, snr_linear):
 
 
 def complex_gain(reference, received):
-    """The least-squares complex gain ``g`` of ``received ≈ g · reference``:
-    ``<reference, received> / <reference, reference>``, with ``<a, b>`` the
-    conjugating inner product (:func:`numpy.vdot`). One complex number that
-    restores a known sequence's amplitude and carrier phase — the one-tap
-    equaliser a receiver applies with a training sequence in hand.
+    """The least-squares complex gain ``g`` of ``received ≈ g * reference``.
 
-    NaN when ``reference`` carries no energy, since then no gain is
-    defined.
+    ``vdot(reference, received) / vdot(reference, reference)``: the one-tap
+    equaliser of a known training sequence.
 
     Parameters
     ----------
@@ -177,6 +211,22 @@ def complex_gain(reference, received):
         The known sequence.
     received : array_like
         The received copy of it.
+
+    Returns
+    -------
+    complex
+        The gain; NaN when ``reference`` carries no energy.
+
+    See Also
+    --------
+    ls_estimate : A multi-tap channel estimate.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> complex(comms.complex_gain([1, 1j], [2j, -2]))
+    2j
     """
     reference = np.asarray(reference, dtype=complex).ravel()
     received = np.asarray(received, dtype=complex).ravel()
@@ -187,26 +237,8 @@ def complex_gain(reference, received):
 def mmse_equalizer(received, h, snr_linear):
     """Block MMSE (Wiener) equalization of ``received`` for a known channel ``h``.
 
-    Frequency-domain ``W(f) = H*(f) / (|H(f)|^2 + mean(|H|^2)/snr)``.
-    ``snr_linear`` is the operating SNR **at the equalizer input** — received
-    signal power over noise power — so it means the same thing here as in
-    :func:`uacpy.comms.ofdm.ofdm_demodulate`, and the same number can be
-    calibrated once and passed to either. The Wiener regularizer is a
-    noise-to-signal power ratio and so is expressed in the units of
-    ``|H|^2``: a bare ``1/snr`` would assume a channel of unit mean power,
-    and equalizing the same link with ``h`` scaled by a propagation gain
-    would then change the damping instead of leaving it alone.
-    ``snr_linear -> inf`` gives the zero-forcing inverse.
-
-    The FFT makes the equalization **circular**: ``received`` must carry a cyclic
-    prefix of at least ``len(h)-1`` samples, or the first ``len(h)-1`` outputs
-    (which wrap the linear-convolution tail) must be discarded. For the
-    CP-based path see :func:`uacpy.comms.ofdm.ofdm_demodulate`.
-
-    Returns the equalized signal only (a single ndarray). Unlike the *adaptive*
-    :func:`lms_equalizer` / :func:`rls_equalizer`, which return
-    ``(equalized, mse)`` because they converge over symbols, this is a one-shot
-    block (Wiener) solution with no per-symbol learning curve.
+    ``W(f) = H*(f) / (|H(f)|**2 + mean(|H|**2)/snr_linear)``, applied by FFT, so
+    the equalization is circular.
 
     Parameters
     ----------
@@ -215,7 +247,34 @@ def mmse_equalizer(received, h, snr_linear):
     h : array_like or ChannelTaps
         The channel impulse response.
     snr_linear : float
-        SNR at the equalizer input, a linear power ratio > 0.
+        SNR at the equalizer input, a linear power ratio > 0; a large one
+        approaches zero-forcing.
+
+    Returns
+    -------
+    ndarray of complex
+        The equalized samples; zeros for a channel of no power.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an ``snr_linear`` not > 0, ``h`` longer than
+        ``received``.
+
+    See Also
+    --------
+    ofdm_demodulate : The cyclic-prefix form, per subcarrier.
+    dfe_equalizer : The adaptive form.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> s = comms.psk_qam_modulate([0, 1, 1, 0] * 16, '16qam')
+    >>> y = comms.mmse_equalizer(np.fft.ifft(np.fft.fft(s) * np.fft.fft([1, 0.5], s.size)),
+    ...                          [1, 0.5], 1e12)
+    >>> bool(np.allclose(y, s))
+    True
     """
     r = np.asarray(received, dtype=complex)
     snr = float(snr_linear)
@@ -247,35 +306,49 @@ def mmse_equalizer(received, h, snr_linear):
 
 def lms_equalizer(received, constellation, n_taps=11, step=LMS_DEFAULT_STEP,
                   train=None):
-    """Symbol-spaced linear LMS equalizer. Returns ``(eq_symbols, mse)``.
+    """Symbol-spaced linear LMS equalizer.
 
-    Trains on ``train`` symbols while available, then switches to
-    decision-directed mode. ``constellation`` is the (Gray-mapped) symbol set.
-
-    Alignment: the taps start as a centre spike at index ``n_taps // 2``, so
-    the output at step ``k`` estimates the symbol received ``n_taps // 2``
-    samples earlier. ``train`` must therefore be the transmitted symbols
-    delayed by ``n_taps // 2`` (zero-padded in front), and ``eq_symbols``
-    lags ``received`` by the same amount: ``eq_symbols[n_taps // 2:]`` lines up
-    with the transmitted sequence. :func:`~uacpy.comms.link.simulate_link`
-    applies both. An undelayed ``train`` sets LMS chasing a target one
-    spike-width away (measured with LMS on 16-QAM: 1e-2 BER on a noiseless
-    identity channel; QPSK hides it because its decisions ignore amplitude).
+    Trains on ``train``, then runs decision-directed.
 
     Parameters
     ----------
     received : array_like
         The received symbols, one sample per symbol.
     constellation : array_like
-        The symbol set the decisions are sliced to (Gray-mapped).
+        The symbol set decisions are sliced to.
     n_taps : int, optional
-        Equalizer taps. Default 11 (uacpy guidance).
+        Equalizer taps, >= 1; uacpy guidance. Default is 11.
     step : float, optional
-        LMS step size. Default 0.01 (uacpy guidance).
+        LMS step size; uacpy guidance. Default is 0.01.
     train : array_like, optional
-        Training symbols, delayed by ``n_taps // 2`` (see above); after them
-        the equalizer runs decision-directed. ``None`` runs
-        decision-directed from the start.
+        Training symbols, the transmitted ones delayed by ``n_taps // 2``.
+        Default is None: decision-directed from the start.
+
+    Returns
+    -------
+    eq_symbols : ndarray of complex
+        The equalised symbols, lagging ``received`` by the centre-tap index.
+    mse : ndarray
+        The squared error ``|e|**2`` at each symbol, the learning curve.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an ``n_taps`` below 1.
+
+    See Also
+    --------
+    rls_equalizer : Converges faster.
+    dfe_equalizer : Adds feedback taps and a PLL.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> rx = comms.psk_qam_modulate([0, 1] * 50, 'qpsk')
+    >>> eq, mse = comms.lms_equalizer(rx, comms.constellation('qpsk'))
+    >>> eq.shape, mse.shape
+    ((50,), (50,))
     """
     return _dfe_core(received, constellation, n_taps, 0, step, None, 0.0, train,
                      who="lms_equalizer", taps_name="n_taps")
@@ -283,33 +356,49 @@ def lms_equalizer(received, constellation, n_taps=11, step=LMS_DEFAULT_STEP,
 
 def rls_equalizer(received, constellation, n_taps=11,
                   forget=RLS_DEFAULT_FORGET, train=None):
-    """Symbol-spaced linear RLS equalizer (faster convergence than LMS).
+    """Symbol-spaced linear RLS equalizer; faster to converge than LMS.
 
-    Istepanian & Stojanovic put RLS convergence at ~``2N`` symbol intervals
-    against LMS's ~``20N``, for ``N`` the total adaptive coefficient count, at
-    higher per-symbol cost. Returns ``(eq_symbols, mse)``.
-
-    Same alignment as :func:`lms_equalizer`: delay ``train`` by
-    ``n_taps // 2`` and read ``eq_symbols[n_taps // 2:]``. RLS re-learns a
-    causal filter within a few symbols on a minimum-phase channel, so an
-    undelayed ``train`` is usually recovered, but the delayed form is the
-    contract.
+    Trains on ``train``, then runs decision-directed.
 
     Parameters
     ----------
     received : array_like
         The received symbols, one sample per symbol.
     constellation : array_like
-        The symbol set the decisions are sliced to (Gray-mapped).
+        The symbol set decisions are sliced to.
     n_taps : int, optional
-        Equalizer taps. Default 11 (uacpy guidance).
+        Equalizer taps, >= 1; uacpy guidance. Default is 11.
     forget : float, optional
-        RLS forgetting factor, in ``(0, 1]``. Default 0.99 (uacpy
-        guidance).
+        RLS forgetting factor, in ``(0, 1]``; uacpy guidance. Default is 0.99.
     train : array_like, optional
-        Training symbols, delayed by ``n_taps // 2`` (see above); after them
-        the equalizer runs decision-directed. ``None`` runs
-        decision-directed from the start.
+        Training symbols, the transmitted ones delayed by ``n_taps // 2``.
+        Default is None: decision-directed from the start.
+
+    Returns
+    -------
+    eq_symbols : ndarray of complex
+        The equalised symbols, lagging ``received`` by the centre-tap index.
+    mse : ndarray
+        The squared error ``|e|**2`` at each symbol, the learning curve.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an ``n_taps`` below 1, a ``forget`` outside ``(0, 1]``.
+
+    See Also
+    --------
+    lms_equalizer : Cheaper per symbol.
+    dfe_equalizer : Adds feedback taps and a PLL.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> rx = comms.psk_qam_modulate([0, 1] * 50, 'qpsk')
+    >>> eq, mse = comms.rls_equalizer(rx, comms.constellation('qpsk'))
+    >>> eq.shape
+    (50,)
     """
     return _dfe_core(received, constellation, n_taps, 0, 0.0, forget, 0.0, train,
                      who="rls_equalizer", taps_name="n_taps")
@@ -317,46 +406,63 @@ def rls_equalizer(received, constellation, n_taps=11,
 
 def dfe_equalizer(received, constellation, n_ff=12, n_fb=6, step=None,
                   forget=None, pll_gain=0.0, train=None):
-    """Adaptive decision-feedback equalizer with an optional carrier-phase
-    PLL, symbol-spaced. Returns ``(eq_symbols, mse)``.
+    """Adaptive decision-feedback equalizer with an optional carrier-phase PLL.
 
-    ``n_ff`` feedforward taps act on the received samples; ``n_fb`` feedback
-    taps cancel the ISI of past *decisions*. The taps adapt by LMS
-    (``step``) or by RLS (``forget``); ``pll_gain > 0`` tracks the residual
-    carrier phase jointly with the taps (Stojanovic, Catipovic & Proakis
-    1994, the phase-coherent receiver). Trains on ``train`` symbols while
-    available, then runs decision-directed. With ``n_fb=0`` and no PLL it is
-    the linear :func:`lms_equalizer` / :func:`rls_equalizer`; :class:`DFE`
-    holds these settings for :func:`~uacpy.comms.simulate_link` and
-    ``CommsReceiver`` and its :meth:`DFE.equalize` is this function.
-
-    Alignment: the feedforward taps start as a centre spike at index
-    ``n_ff // 2``, so ``train`` must be the transmitted symbols delayed by
-    ``n_ff // 2`` (zero-padded in front), and ``eq_symbols[n_ff // 2:]`` lines
-    up with the transmitted sequence (see :func:`lms_equalizer`).
+    LMS or RLS taps, trained on ``train`` then decision-directed; with
+    ``n_fb=0`` and no PLL it is the linear :func:`lms_equalizer`.
 
     Parameters
     ----------
     received : array_like
         The received symbols, one sample per symbol.
     constellation : array_like
-        The symbol set the decisions are sliced to (Gray-mapped).
-    n_ff, n_fb : int, optional
-        Feedforward / feedback tap counts. Default 12 / 6 (uacpy guidance).
+        The symbol set decisions are sliced to.
+    n_ff : int, optional
+        Feedforward taps, on the received samples, >= 1. Default is 12.
+    n_fb : int, optional
+        Feedback taps, on past decisions. Default is 6.
     step : float, optional
-        LMS step size. Unset, :data:`LMS_DEFAULT_STEP` when ``forget`` is
-        None. RLS reads no step, so a ``step`` given with ``forget`` is
-        refused.
+        LMS step size; refused with ``forget``. Default is None: 0.01 when
+        ``forget`` is None.
     forget : float, optional
-        RLS forgetting factor in (0, 1]; selects RLS adaptation.
+        RLS forgetting factor in ``(0, 1]``, selecting RLS. Default is None:
+        LMS.
     pll_gain : float, optional
-        Proportional gain ``kp`` of the second-order carrier PLL, in radians
-        of phase correction per radian of phase error per symbol; the
-        integral gain is ``kp**2/4`` (critical damping). Default ``0``, no
-        PLL.
+        Proportional gain of the second-order carrier PLL, rad per rad of
+        error per symbol; 0 disables it. Default is 0.0.
     train : array_like, optional
-        Training symbols, delayed by ``n_ff // 2`` (see above). ``None`` runs
-        decision-directed from the start.
+        Training symbols, the transmitted ones delayed by the centre-tap
+        index. Default is None: decision-directed from the start.
+
+    Returns
+    -------
+    eq_symbols : ndarray of complex
+        The equalised symbols, lagging ``received`` by the centre-tap index.
+    mse : ndarray
+        The squared error ``|e|**2`` at each symbol, the learning curve.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``step`` and ``forget`` both given, an ``n_ff`` below 1, a ``forget`` outside
+        ``(0, 1]``.
+
+    See Also
+    --------
+    DFE : These settings, held for a link.
+    lms_equalizer : The linear LMS form.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> c = comms.constellation('qpsk')
+    >>> tx = comms.psk_qam_modulate(np.random.default_rng(0).integers(0, 2, 400), 'qpsk')
+    >>> rx = comms.apply_channel(tx, [1.0, 0.4])[:tx.size]
+    >>> train = np.r_[np.zeros(6), tx][:tx.size]
+    >>> eq, mse = comms.dfe_equalizer(rx, c, forget=0.99, train=train)
+    >>> bool(np.allclose(comms.slicer(eq[6:], c), tx[:-6]))
+    True
     """
     return _dfe_equalizer(received, constellation, n_ff, n_fb, step, forget,
                           pll_gain, train, who="dfe_equalizer")
@@ -382,32 +488,43 @@ def _dfe_equalizer(received, constellation, n_ff, n_fb, step, forget,
 
 
 class DFE(SettingsRepr):
-    """Adaptive decision-feedback equalizer with an optional carrier-phase PLL.
+    """Decision-feedback equalizer settings, with an optional carrier-phase PLL.
 
-    ``n_ff`` feedforward taps act on the received samples; ``n_fb`` feedback taps
-    cancel ISI from past *decisions*. Adapt with LMS (``step``) or RLS
-    (``forget``). Set ``pll_gain > 0`` to track residual carrier phase
-    jointly with equalization (the key UW-channel enhancement).
+    The settings :func:`simulate_link`, :func:`ber_sweep` and
+    :class:`CommsReceiver` take; :meth:`equalize` runs :func:`dfe_equalizer`.
 
     Parameters
     ----------
-    n_ff, n_fb : int
-        Feedforward / feedback tap counts. Default 12 / 6 (uacpy guidance).
+    n_ff : int, optional
+        Feedforward taps, on the received samples, >= 1. Default is 12.
+    n_fb : int, optional
+        Feedback taps, on past decisions. Default is 6.
     step : float, optional
-        LMS step size. Unset, :data:`LMS_DEFAULT_STEP` when ``forget`` is
-        None. RLS reads no step, so a ``step`` given with ``forget`` is
-        refused.
+        LMS step size; refused with ``forget``. Default is None: 0.01 when
+        ``forget`` is None.
     forget : float, optional
-        RLS forgetting factor in (0, 1]; enables RLS adaptation.
-    pll_gain : float
-        Proportional gain ``kp`` of the second-order carrier PLL, in radians
-        of phase correction per radian of phase error per symbol; the
-        integral gain is ``kp**2/4`` (critical damping). ``0`` disables the
-        PLL.
+        RLS forgetting factor in ``(0, 1]``, selecting RLS. Default is None:
+        LMS.
+    pll_gain : float, optional
+        Proportional gain of the second-order carrier PLL, rad per rad of
+        error per symbol; 0 disables it. Default is 0.0.
 
-    The settings :func:`~uacpy.comms.simulate_link`, ``ber_sweep`` and
-    ``CommsReceiver(equalizer=)`` take; :meth:`equalize` runs
-    :func:`dfe_equalizer` with them.
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``step`` and ``forget`` both given.
+
+    See Also
+    --------
+    dfe_equalizer : The equalizer as a function.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> eq = comms.DFE(forget=0.99, pll_gain=0.02)
+    >>> eq.output_delay
+    6
     """
 
     def __init__(self, n_ff: int = 12, n_fb: int = 6, *,
@@ -422,19 +539,39 @@ class DFE(SettingsRepr):
 
     @property
     def output_delay(self) -> int:
-        """Symbols by which :meth:`equalize`'s output lags ``rx``:
-        ``n_ff // 2``, the centre-spike tap index. Delay ``train`` by this
-        many symbols and read ``eq_symbols[output_delay:]``."""
+        """Symbols by which :meth:`equalize`'s output lags its input, ``n_ff // 2``.
+        """
         return self.n_ff // 2
 
     def equalize(self, received, constellation, train=None):
-        """Equalize ``received`` (symbol-spaced). Returns ``(eq_symbols, mse)``.
+        """Equalize symbol-spaced ``received`` with these settings.
 
-        ``train`` must be the transmitted symbols delayed by
-        :attr:`output_delay` (zero-padded in front); the output lags ``received``
-        by the same amount, so ``eq_symbols[output_delay:]`` lines up with
-        the transmitted sequence (see :func:`lms_equalizer`). It is
-        :func:`dfe_equalizer` with this object's settings."""
+        :func:`dfe_equalizer`; delay ``train`` by :attr:`output_delay` and read
+        ``eq_symbols[output_delay:]``.
+
+        Parameters
+        ----------
+        received : array_like
+            The received symbols, one sample per symbol.
+        constellation : array_like
+            The symbol set decisions are sliced to.
+        train : array_like, optional
+            Training symbols, the transmitted ones delayed by :attr:`output_delay`.
+            Default is None: decision-directed from the start.
+
+        Returns
+        -------
+        eq_symbols : ndarray of complex
+            The equalised symbols, lagging ``received`` by the centre-tap index.
+        mse : ndarray
+            The squared error ``|e|**2`` at each symbol, the learning curve.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: an ``n_ff`` below 1, a ``forget`` outside
+            ``(0, 1]``.
+        """
         return _dfe_equalizer(received, constellation, self.n_ff, self.n_fb,
                               self.step, self.forget, self.pll_gain, train,
                               who="DFE.equalize")

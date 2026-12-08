@@ -1,23 +1,16 @@
-"""Figures for ``docs/models/bounce.md``.
+"""Figures for ``docs/reference/models/bounce.md``.
 
 The code here is the code shown on the page: each builder is the worked
 example, so a figure cannot drift from the snippet that claims to produce it.
-
-Every reflection figure puts the same isovelocity water column over a different
-seabed, so critical angles and plateau heights are directly comparable from one
-figure to the next — the bottom is the only thing that changes.
 """
 
 from __future__ import annotations
 
-import matplotlib.pyplot as plt
-import numpy as np
 
-from figure_scripts._common import TALL, WIDE, layered_elastic
+from figure_scripts._common import WIDE
 
 import uacpy
-from uacpy.models import Bellhop, Bounce, RunMode
-from uacpy.plot import shared_colorbar
+from uacpy.models import Bounce
 
 # One angular grid for every figure. ``c_high=1e9`` zeroes BOUNCE's minimum
 # wavenumber, which is what buys coverage all the way down to 0° grazing; a
@@ -60,186 +53,6 @@ def reflection_coefficient():
     return fig
 
 
-def attenuation_ladder():
-    """What compressional attenuation does to total internal reflection.
-
-    Below the critical angle a lossless seabed returns every bit of energy.
-    Add absorption and the plateau sags — that sag is the per-bounce loss a
-    waveguide accumulates over range.
-    """
-    fig, ax = plt.subplots(figsize=WIDE)
-    for alpha, style in [(0.0, '-'), (0.2, '--'), (0.6, '-.'), (1.5, ':')]:
-        rc = reflection(uacpy.BoundaryProperties(
-            acoustic_type='half-space',
-            sound_speed=1650.0, density=1.9, attenuation=alpha,
-        ))
-        rc.plot(ax=ax, label=f'α = {alpha:g} dB/λ', linestyle=style, lw=1.6)
-    theta_c = uacpy.acoustics.critical_angle_deg(1650.0, WATER_SPEED)
-    ax.axvline(theta_c, color='0.35', lw=1.0,
-               label=f'critical angle {theta_c:.1f}°')
-    ax.set_xlim(0.0, 90.0)
-    ax.set_ylim(0.0, 1.05)
-    ax.set_xlabel('Grazing angle (°)')
-    ax.set_ylabel('|R|')
-    ax.grid(True, alpha=0.3)
-    ax.legend(loc='lower left', fontsize=9)
-    ax.set_title('Bounce — sand half-space, 1650 m/s, varying attenuation',
-                 fontweight='bold', fontsize=11)
-    fig.tight_layout()
-    return fig
-
-
-def material_presets():
-    """Six seabeds from ``uacpy.materials``, same water, same frequency.
-
-    The ladder of critical angles is the whole story of why a hard bottom
-    makes a good waveguide and a soft one does not.
-    """
-    names = ['clay', 'silt', 'sand', 'gravel', 'limestone', 'granite']
-    fig, ax = plt.subplots(figsize=WIDE)
-    for i, name in enumerate(names):
-        bottom = uacpy.BoundaryProperties.from_preset(name, elastic=False)
-        rc = reflection(bottom)
-        colour = f'C{i}'
-        rc.plot(ax=ax, label=f'{name} ({bottom.sound_speed:.0f} m/s)',
-                color=colour, lw=1.6)
-        # The table's own critical angle; NaN under a slower seabed
-        theta_c = rc.critical_angle_deg
-        if np.isfinite(theta_c):
-            ax.plot([theta_c], [np.interp(theta_c, rc.angles_deg, rc.magnitude)],
-                    'o', color=colour, ms=5.0)
-    ax.set_xlim(0.0, 90.0)
-    ax.set_ylim(0.0, 1.05)
-    ax.set_xlabel('Grazing angle (°)')
-    ax.set_ylabel('|R|')
-    ax.grid(True, alpha=0.3)
-    ax.legend(loc='lower center', fontsize=9, ncol=3)
-    ax.set_title('Bounce — material presets, 200 Hz (dots mark the critical angle)',
-                 fontweight='bold', fontsize=11)
-    fig.tight_layout()
-    return fig
-
-
-def shear_loss():
-    """The same granite, once as a fluid and once carrying shear.
-
-    Between the shear and compressional critical angles the elastic seabed
-    radiates a shear wave the fluid approximation cannot know about, and the
-    reflection coefficient drops accordingly.
-    """
-    fluid = uacpy.BoundaryProperties.from_preset('granite', elastic=False)
-    elastic = uacpy.BoundaryProperties.from_preset('granite', elastic=True)
-
-    fig, (ax_r, ax_p) = plt.subplots(2, 1, figsize=(9.0, 6.4), sharex=True)
-    for bottom, label, style in [(fluid, 'fluid (shear dropped)', '--'),
-                                 (elastic, 'elastic (c_s = 3000 m/s)', '-')]:
-        rc = reflection(bottom)
-        rc.plot(ax=ax_r, label=label, linestyle=style, lw=1.6, title='')
-        rc.plot(ax=ax_p, value='phase', label=label, linestyle=style,
-                lw=1.6, title='')
-
-    theta_s = uacpy.acoustics.critical_angle_deg(elastic.shear_speed, WATER_SPEED)
-    theta_p = uacpy.acoustics.critical_angle_deg(elastic.sound_speed, WATER_SPEED)
-    for ax in (ax_r, ax_p):
-        ax.axvline(theta_s, color='0.35', lw=1.0,
-                   label=f'shear critical {theta_s:.0f}°')
-        ax.axvline(theta_p, color='0.35', lw=1.0, ls=':',
-                   label=f'compressional critical {theta_p:.0f}°')
-        ax.grid(True, alpha=0.3)
-        ax.set_xlim(0.0, 90.0)
-    ax_r.set_ylabel('|R|')
-    ax_r.set_xlabel('')
-    ax_r.legend(loc='lower left', fontsize=9)
-    ax_p.set_ylabel('Phase (rad)')
-    ax_p.set_xlabel('Grazing angle (°)')
-    fig.suptitle('Bounce — granite half-space, with and without shear',
-                 fontweight='bold', fontsize=12)
-    fig.tight_layout()
-    return fig
-
-
-def layered_stack():
-    """A thin sediment layer turns a smooth mirror into an interference filter."""
-    bare = uacpy.BoundaryProperties.from_preset('granite', elastic=False)
-    stack = uacpy.SeabedColumn.from_presets(
-        layers=[('sand', 8.0)], halfspace='granite', elastic=False)
-
-    fig, (ax_r, ax_p) = plt.subplots(2, 1, figsize=(9.0, 6.4), sharex=True)
-    for bottom, label, style in [(bare, 'bare granite', '--'),
-                                 (stack, '8 m sand over granite', '-')]:
-        rc = reflection(bottom)
-        rc.plot(ax=ax_r, label=label, linestyle=style, lw=1.6, title='')
-        rc.plot(ax=ax_p, value='phase', label=label, linestyle=style,
-                lw=1.6, title='')
-    for ax in (ax_r, ax_p):
-        ax.grid(True, alpha=0.3)
-        ax.set_xlim(0.0, 90.0)
-    ax_r.set_ylabel('|R|')
-    ax_r.set_xlabel('')
-    ax_r.set_ylim(0.0, 1.05)
-    ax_r.legend(loc='lower left', fontsize=9)
-    ax_p.set_ylabel('Phase (rad)')
-    ax_p.set_xlabel('Grazing angle (°)')
-    fig.suptitle('Bounce — the imprint of one 8 m sediment layer, 200 Hz',
-                 fontweight='bold', fontsize=12)
-    fig.tight_layout()
-    return fig
-
-
-def frequency_dependence():
-    """|R(θ, f)| for the layered stack, swept one frequency at a time.
-
-    BOUNCE tabulates one frequency per run and picks its own angular grid
-    (denser at high frequency), so the stack reads every table on one angle
-    axis.
-    """
-    env, _, _ = layered_elastic()
-    freqs = np.linspace(100.0, 2000.0, 72)
-    tables = [Bounce(**GRID).compute_reflection(
-                  env, uacpy.Source(depths=25.0, frequencies=float(f)))
-              for f in freqs]
-    rc = uacpy.ReflectionCoefficient.stack(
-        tables, angles_deg=np.linspace(0.0, 90.0, 601))
-    fig, ax = rc.plot(figsize=TALL, frequency_unit='Hz', vmin=0.0, vmax=1.0,
-                      title='Bounce — 8 m sand over granite, |R(θ, f)|')
-    return fig
-
-
-def bellhop_route():
-    """How Bounce reaches a user who never calls it: Bellhop's auto-BOUNCE.
-
-    Same layered seabed twice — once turned into a reflection table by BOUNCE,
-    once flattened to an equivalent fluid half-space.
-    """
-    env, source, receiver = layered_elastic()
-    fig, axes = plt.subplots(2, 1, figsize=(9.0, 7.4), sharex=True, sharey=True)
-    labels = ['auto_bounce=True — BOUNCE reflection table',
-              'auto_bounce=False — bottom flattened to a fluid half-space']
-    for ax, auto, label in zip(axes, (True, False), labels):
-        tl = Bellhop(n_beams=6000, auto_bounce=auto).run(
-            env, source, receiver, run_mode=RunMode.COHERENT_TL)
-        tl.plot(env=env, ax=ax, show_colorbar=False)
-        ax.set_title(label, fontweight='bold', fontsize=10)
-        if ax is not axes[-1]:
-            ax.set_xlabel('')
-    fig.suptitle('Bellhop over a layered seabed, with and without auto-BOUNCE',
-                 fontweight='bold', fontsize=12)
-    fig.tight_layout()
-    # One bar for the whole column: drawn inside the first panel, it
-    # took that panel's width and left the same range sitting at two
-    # different x positions down a figure whose point is the comparison.
-    # After tight_layout, which would otherwise re-expand the panels
-    # back over the room it had just made for the bar.
-    shared_colorbar(fig, axes, label='TL (dB)')
-    return fig
-
-
 FIGURES = {
     'bounce_reflection': reflection_coefficient,
-    'bounce_attenuation': attenuation_ladder,
-    'bounce_materials': material_presets,
-    'bounce_shear': shear_loss,
-    'bounce_layered': layered_stack,
-    'bounce_frequency': frequency_dependence,
-    'bounce_bellhop': bellhop_route,
 }

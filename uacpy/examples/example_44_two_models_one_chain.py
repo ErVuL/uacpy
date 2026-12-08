@@ -4,8 +4,6 @@ The detection chain of example_42 run twice, on a Kraken (coupled modes) and a
 Bellhop (beam tracing) field of the same section, with the array gain each
 beamformed field realises. Then the same array over a band: a broadband run,
 each bin steered at its own frequency, and the pulse one beam receives.
-docs/guide/sonar.md §3 reads the two detection maps, docs/guide/arrays.md
-§"Broadband" the per-bin steering.
 
 Uses: Kraken(mode_coupling='coupled') · Bellhop · Field.p over source_depth ·
 beamform_field (narrowband and broadband) · BeamformedField.to_time_trace ·

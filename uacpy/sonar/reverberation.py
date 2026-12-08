@@ -192,48 +192,65 @@ def boundary_reverberation(
     sound_speed: float = DEFAULT_SOUND_SPEED,
     tl_dB=None,
 ):
-    """Boundary (surface or bottom) reverberation level vs range (dB).
+    """Return the boundary (surface or bottom) reverberation level against range, dB.
 
-    The cell-scattering form assumes the waves incident on the boundary
-    arrive at a single grazing angle (Abraham, *Underwater Acoustic Signal
-    Processing*, 2019, §3.5.3, Eq. 3.237) and ignores propagation in a
-    waveguide (§3.5.4): Zhou and Harrison show that under Lambert's rule the
-    echo and the reverberation both decay at 30·log10(r) at ranges large
-    compared with the water depth, so the signal-to-reverberation ratio
-    becomes constant there. ``tl_dB`` carries a modelled propagation loss,
-    not the angle: ``scattering_strength_dB`` is still read at the one angle
-    passed.
+    ``SL - 2*TL + S_b + 10*log10(Φ r c τ/2)``: the short-pulse cell, incident
+    at one grazing angle; NaN (no data) at ``r = 0``.
 
     Parameters
     ----------
-    ranges : array
-        SLANT ranges from the sonar to the scattering cell (m) — see the
-        module docstring for why, and for the horizontal-range conversion.
+    ranges : array_like
+        Slant ranges from the sonar to the cell, m, at least 0 and finite.
     source_level_dB : float
-        Source level (dB re 1 µPa² m², ISO 18405).
-    scattering_strength_dB : float or array
-        Boundary scattering strength ``S_b`` (dB); scalar or per-range (e.g.
-        Lambert's law evaluated at the grazing angle of each range).
+        Source level, dB re 1 µPa² m².
+    scattering_strength_dB : float or array_like
+        Boundary scattering strength ``S_b``, dB, one or one per range.
     pulse_length : float
-        Transmit pulse length ``tau`` (s): the transmit duration ``T_p`` of
-        Abraham's cell (Eqs. 2.62-2.63, 3.238), the level at the hydrophone
-        before matched filtering, whose ``10·log10(T_p·W)`` gain the
-        detection threshold credits after it (Eq. 2.65). A compressed pulse
-        length (about ``1/W``) already credits that gain, so the threshold
-        used with it must not credit it again.
+        Transmit pulse length ``τ``, s, above 0: the duration before matched
+        filtering.
     horizontal_beamwidth : float
-        Equivalent two-way horizontal beamwidth ``Phi`` (rad).
-    sound_speed : float
-        Sound speed (m/s).
-    tl_dB : None, callable, or array
-        One-way transmission loss (dB). ``None`` -> spherical spreading. A
-        no-energy cell (a loss of ``+inf``) gives a level of ``-inf``.
+        Equivalent two-way horizontal beamwidth ``Φ``, rad, above 0 and at
+        most 2π.
+    sound_speed : float, optional
+        Sound speed setting the cell extent, m/s, above 0 and finite.
+        Default is 1500.0.
+    tl_dB : None, callable or array_like, optional
+        One-way transmission loss, dB, at each range: an array the shape of
+        ``ranges``, or ``tl_dB(ranges)``; a loss of ``+inf`` gives ``-inf``.
+        Default is None: spherical spreading ``20*log10(r)``.
 
     Returns
     -------
     ndarray
-        Reverberation level (dB) at each range; NaN (no data) at ``r = 0``,
-        where the scattering cell has zero area.
+        Reverberation level, dB, at each range.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``
+        (``sound_speed``); without a code: a range negative or not finite, a
+        pulse length or beamwidth not above 0 or not finite, a beamwidth above
+        the whole circle (2π rad), a ``tl_dB`` array not the shape of ``ranges``.
+
+    Warns
+    -----
+    ValidityWarning
+        The cell's range extent ``c*tau/2`` longer than a requested range,
+        where the short-pulse cell no longer holds.
+
+    See Also
+    --------
+    volume_reverberation : The volume form.
+    uacpy.sonar.active_signal_excess : Takes it as ``reverberation_level_dB``.
+    uacpy.acoustics.sum_levels_dB : Adds surface, bottom and volume terms.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import boundary_reverberation
+    >>> rl = boundary_reverberation([1000.0, 2000.0], 220.0, -30.0,
+    ...                             pulse_length=0.01, horizontal_beamwidth=0.1)
+    >>> rl.round(2).tolist()
+    [98.75, 89.72]
     """
     return _reverberation(
         "boundary_reverberation", "horizontal_beamwidth", horizontal_beamwidth,
@@ -251,38 +268,64 @@ def volume_reverberation(
     sound_speed: float = DEFAULT_SOUND_SPEED,
     tl_dB=None,
 ):
-    """Volume reverberation level vs range (dB).
+    """Return the volume reverberation level against range, dB.
 
-    Same arguments as :func:`boundary_reverberation`, except
-    ``scattering_strength_dB`` is the volume scattering strength ``S_v``
-    (dB re 1/m) and ``solid_angle_beamwidth`` is the equivalent two-way
-    solid-angle beamwidth ``Psi`` (sr). The cell volume grows as ``r^2``.
+    ``SL - 2*TL + S_v + 10*log10(Ψ r² c τ/2)``: the short-pulse shell; NaN
+    (no data) at ``r = 0``.
 
     Parameters
     ----------
     ranges : array_like
-        Slant ranges to the scattering cell (m).
+        Slant ranges from the sonar to the cell, m, at least 0 and finite.
     source_level_dB : float
-        Source level (dB re 1 µPa² m²).
+        Source level, dB re 1 µPa² m².
     scattering_strength_dB : float or array_like
-        Volume scattering strength ``S_v`` (dB re 1/m).
+        Volume scattering strength ``S_v``, dB re 1/m, one or one per range.
     pulse_length : float
-        Transmit pulse length (s), the transmit duration as on
-        :func:`boundary_reverberation` (Abraham Eqs. 3.235-3.236, a cell
-        ``c·T_p/2`` deep).
+        Transmit pulse length ``τ``, s, above 0, as on
+        :func:`boundary_reverberation`.
     solid_angle_beamwidth : float
-        Equivalent two-way solid-angle beamwidth (sr).
+        Equivalent two-way solid-angle beamwidth ``Ψ``, sr, above 0 and at
+        most 4π.
     sound_speed : float, optional
-        Sound speed (m/s). Default :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`.
-    tl_dB : callable or array_like, optional
-        One-way transmission loss (dB); ``None`` is spherical spreading. A
-        no-energy cell (a loss of ``+inf``) gives a level of ``-inf``.
+        Sound speed setting the cell extent, m/s, above 0 and finite.
+        Default is 1500.0.
+    tl_dB : None, callable or array_like, optional
+        One-way transmission loss, dB, at each range: an array the shape of
+        ``ranges``, or ``tl_dB(ranges)``; a loss of ``+inf`` gives ``-inf``.
+        Default is None: spherical spreading ``20*log10(r)``.
 
     Returns
     -------
     ndarray
-        Reverberation level (dB) at each range; NaN (no data) at ``r = 0``,
-        where the scattering cell has zero volume.
+        Reverberation level, dB, at each range.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``
+        (``sound_speed``); without a code: a range negative or not finite, a
+        pulse length or beamwidth not above 0 or not finite, a beamwidth above
+        the whole sphere (4π sr), a ``tl_dB`` array not the shape of ``ranges``.
+
+    Warns
+    -----
+    ValidityWarning
+        The cell's range extent ``c*tau/2`` longer than a requested range,
+        where the short-pulse cell no longer holds.
+
+    See Also
+    --------
+    boundary_reverberation : The boundary form.
+    uacpy.sonar.column_scattering_strength : A layer's ``S_v`` as an area strength.
+
+    Examples
+    --------
+    >>> from uacpy.sonar import volume_reverberation
+    >>> rl = volume_reverberation([1000.0, 2000.0], 220.0, -70.0,
+    ...                           pulse_length=0.01, solid_angle_beamwidth=0.1)
+    >>> rl.round(2).tolist()
+    [88.75, 82.73]
     """
     return _reverberation(
         "volume_reverberation", "solid_angle_beamwidth", solid_angle_beamwidth,

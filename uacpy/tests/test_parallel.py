@@ -300,8 +300,8 @@ def test_run_parallel_broken_pool_after_a_job_completes_says_mid_run(
     monkeypatch.setattr(P, '_main_cannot_be_reimported', lambda: main_blocks)
     jobs = [Job(model=object(), env='e', source='s', receiver='r'),
             Job(model=object(), env='e', source='s', receiver='r')]
-    # A solver that died is a ModelExecutionError, as DOCUMENTATION §4 types
-    # it, so ``except ModelExecutionError`` around a batch catches it.
+    # A solver that died is a ModelExecutionError, as the ``run_parallel``
+    # docstring types it, so ``except ModelExecutionError`` around a batch catches it.
     with pytest.raises(uacpy.ModelExecutionError, match="died mid-run") as ei:
         P.run_parallel(jobs, start_method='spawn')
     assert isinstance(ei.value.__cause__, BrokenProcessPool)

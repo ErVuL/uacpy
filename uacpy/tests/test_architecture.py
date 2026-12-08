@@ -1974,7 +1974,8 @@ def _with_suffix(sites, suffix):
 
 
 #: The suffixes of SI units, which a public name leaves unsaid
-#: (DOCUMENTATION.md §15): metres, seconds, hertz in either casing, metres
+#: (guide/conventions.md §1 "An SI unit goes unsaid"): metres, seconds,
+#: hertz in either casing, metres
 #: per second in the spellings it had, radians, steradians; and dB per
 #: wavelength, the attenuation unit, which keeps a plain name.
 _SI_UNIT_SUFFIXES = ('_m', '_s', '_sec', '_hz', '_Hz', '_mps', '_ms', '_m_s',
@@ -2027,7 +2028,7 @@ class TestNoPublicNameCarriesAnSIUnitSuffix:
     ``max_distance_km``, ``source_level_dB``; density, attenuation (dB/λ),
     latitude / longitude, temperature and salinity keep plain names in their
     stated units — so a quantity has one spelling wherever it is passed or
-    read (DOCUMENTATION.md §15)."""
+    read (guide/conventions.md §1)."""
 
     def test_no_public_name_ends_in_an_si_unit_suffix(self):
         sites = _public_named_surfaces()

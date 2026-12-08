@@ -307,7 +307,7 @@ def test_the_absorption_formulas_are_array_functions_at_uacpy_acoustics():
 
 
 def test_uacpy_plot_is_a_module_re_exporting_every_plotter():
-    """docs/guide/plotting.md §1: ``uacpy.plot`` is a module, so both
+    """``uacpy.plot`` is a module, so both
     ``uacpy.plot.plot_field`` and ``from uacpy.plot import plot_field``
     resolve, each to the object ``uacpy.visualization.plots`` defines, and it
     is the plotters' one public path: none is reachable as ``uacpy.<name>``."""
@@ -338,7 +338,7 @@ def test_import_uacpy_leaves_the_plot_module_unloaded():
 
 
 def test_importing_visualization_leaves_rcparams_untouched():
-    """docs/guide/plotting.md: importing the plotting surface must not
+    """Importing the plotting surface must not
     modify ``matplotlib.rcParams`` — the user's own style sheet survives.
     Cold subprocess: snapshot rcParams, resolve ``uacpy.plot``, diff."""
     result = _run_python(

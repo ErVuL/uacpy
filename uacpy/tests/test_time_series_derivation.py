@@ -642,10 +642,10 @@ class TestAnUnsetRecordIsEstimatedAndRunOnce:
                 run_mode=RunMode.TIME_SERIES, source_waveform=self._ricker(),
                 sample_rate=1000.0)
         (pointer,) = {match for w in caught for match in re.findall(
-            r'results guide §(\w+)\)', str(w.message))}
+            r"results guide, section '([^']+)'\)", str(w.message))}
         guide = (Path(uacpy.__file__).parent.parent / 'docs' / 'guide'
                  / 'results.md').read_text(encoding='utf-8')
-        section = re.search(rf'^## {re.escape(pointer)}\. .*?(?=^## )',
+        section = re.search(rf'^## {re.escape(pointer)}\n.*?(?=^## )',
                             guide, flags=re.M | re.S).group(0)
         assert 'eq. 8.16' in section and 'Airy phase' in section
 
@@ -875,7 +875,7 @@ class TestOutputDurationEndToEnd:
 
 class TestSynthesisCarriesMetadata:
     """Time-domain synthesis must carry the source Field's metadata forward
-    (pinned-work-dir output paths per DOCUMENTATION §6, c0/c_min, …) —
+    (pinned-work-dir output paths, c0/c_min, …) —
     every other derived-Field path preserves it."""
 
     @staticmethod
@@ -1016,7 +1016,8 @@ class TestToTimeTraceNamesItsReceiver:
 
 
 class TestSynthesisPhaseReferenceContract:
-    """results.md §6: both synthesis methods refuse a received spectrum,
+    """The ``synthesize_time_series`` and ``impulse_response`` docstrings
+    (``field.not_a_transfer_function``): both refuse a received spectrum,
     which carries a source spectrum whatever its phase reference, and a
     ``'time_domain_native'`` spectrum that still carries a band window,
     take the bare transform of an impulse response, and tag their own
@@ -1077,9 +1078,8 @@ class TestSynthesisPhaseReferenceContract:
 
 
 class TestManualIfftRecipe:
-    """DOCUMENTATION.md §'Manual IFFT': the documented zero-padded-buffer
-    recipe, executed verbatim on the phase-only ``H = exp(-i 2π f r/c0)``
-    the doc names (r = 3000 m, c0 = 1500 m/s) — the impulse must land at
+    """The zero-padded-buffer inverse-FFT recipe, executed on the
+    phase-only ``H = exp(-i 2π f r/c0)`` with r = 3000 m, c0 = 1500 m/s — the impulse must land at
     exactly t = 2.0 s."""
 
     def test_impulse_lands_at_two_seconds(self):

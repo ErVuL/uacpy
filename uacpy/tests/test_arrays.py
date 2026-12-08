@@ -348,7 +348,7 @@ def test_look_direction_agrees_with_an_independently_propagated_field():
     assert peak_deg == pytest.approx(expected_deg, abs=0.5)
 
 
-# ── Analytic physics pins (docs/guide/arrays.md) ────────────────────────────
+# ── Analytic physics pins ───────────────────────────────────────────────────
 #
 # Deterministic rank-one/theory covariances only — no snapshots, no noise
 # draws — so every number below is a property of the array geometry and the
@@ -375,7 +375,7 @@ LAM = C / FREQ                     # 1.5 m at 1000 Hz in 1500 m/s water
 def _pattern_dB(n, d, steer_deg=0.0, weights=None,
                 angles=np.linspace(-90.0, 90.0, 36001)):
     """Deterministic beampattern in dB: Bartlett scan of the rank-one
-    covariance of a single plane wave (the arrays.md figure method)."""
+    covariance of a single plane wave."""
     pos = np.arange(n) * d
     a = steering_vectors(pos, [steer_deg], FREQ, C)[0]
     e = steering_vectors(pos, angles, FREQ, C)
@@ -404,7 +404,7 @@ class TestManifoldPhaseStep:
 
 
 class TestRankOneBeampattern:
-    """Uniform 16-element λ/2 pattern anatomy (arrays.md §3 table, N=16):
+    """Uniform 16-element λ/2 pattern anatomy (N=16):
     6.35° −3 dB mainlobe, first null at arcsin(λ/L), −13.15 dB first
     sidelobe. L = N·d throughout (the convention the 0.886 formula is
     written in)."""
@@ -447,7 +447,7 @@ class TestRankOneBeampattern:
 
 
 class TestTwoSourceRayleighResolution:
-    """Two equal uncorrelated sources on the Rayleigh scale (arrays.md §3):
+    """Two equal uncorrelated sources on the Rayleigh scale:
     at Δθ = arcsin(λ/L) the Bartlett dip between the peaks is only
     ~0.9 dB; the peaks merge at 0.83·arcsin(λ/L). Deterministic
     R = a₁a₁ᴴ + a₂a₂ᴴ (no noise), so both numbers are exact properties of
@@ -489,7 +489,7 @@ class TestTwoSourceRayleighResolution:
 class TestGratingLobes:
     """Grating lobes are full-height mainlobe replicas at u₀ ± m·λ/d
     (Butler & Sherman Eq. 7.10c: sinθ = sinθ₀ ± λ/D), kept out of the
-    visible region iff d < λ/(1 + |sinθ₀|) (arrays.md §2)."""
+    visible region iff d < λ/(1 + |sinθ₀|)."""
 
     N = 16
 
@@ -537,7 +537,7 @@ class TestIsotropicNoiseArrayGain:
     noise the element correlation is sinc(2Δz/λ) (Abraham Eq. 8.226;
     Butler & Sherman Eq. 8.16 — exactly zero for every pair at λ/2), so a
     16-element array holds 12.0 dB at λ/2 but only 9.1 dB at λ/4 and
-    6.2 dB at λ/8 (arrays.md §2)."""
+    6.2 dB at λ/8."""
 
     N = 16
 
@@ -569,7 +569,7 @@ class TestIsotropicNoiseArrayGain:
 
 
 class TestShadingTapers:
-    """The arrays.md §4 shading table, 32 elements at λ/2 (deterministic
+    """Shading tapers, 32 elements at λ/2 (deterministic
     patterns): Hann −31.5 dB peak sidelobe / 5.33° width / −1.90 dB gain,
     Chebyshev-50 −50.0 dB / 4.88° / −1.54 dB. Hann's highest sidelobe
     31.5 dB down and the Dolph–Chebyshev constant equiripple floor are the
@@ -613,7 +613,8 @@ class TestShadingTapers:
                                                 (('chebwin', 50), -1.54),
                                                 ('boxcar', 0.0)])
     def test_white_noise_gain_loss_formula(self, window, loss_dB):
-        # ΔG = 10·log10((Σw)² / (N·Σw²)) — the arrays.md closed form.
+        # ΔG = 10·log10((Σw)² / (N·Σw²)): the white-noise gain over N
+        # (docs/reference/signal/beamforming.md §Theory).
         w = shading_taper(self.N, window)
         dg = 10.0 * np.log10(w.sum() ** 2 / (self.N * np.sum(w ** 2)))
         assert dg == pytest.approx(loss_dB, abs=0.01)
@@ -623,7 +624,7 @@ class TestBeamformedFieldSNR:
     """``BeamformedField.snr_dB`` is 20·log10|eᴴp| + source_level_dB −
     noise_level_dB on the angles beamformed; unit-norm steering folds the
     array gain in, so a unit-element-amplitude plane wave peaks at
-    10·log10(N) + SL − NL (arrays.md §3)."""
+    10·log10(N) + SL − NL."""
 
     def test_output_is_20log10_quadratic_form_plus_sl_minus_nl(self):
         pos = _array()
@@ -1604,7 +1605,7 @@ class TestPowerAverageEqualsCovarianceBeamforming:
     def test_snapshot_power_average_is_bartlett_of_the_covariance(self):
         """Averaging beam power over snapshots and beamforming the sample
         covariance are the same arithmetic in a different order
-        (arrays.md §9: identical to ~3e-13 dB):
+        (identical to ~3e-13 dB):
         mean_k |eᴴx_k|² == eᴴ (X Xᴴ / K) e exactly."""
         pos = _array()
         rng = np.random.default_rng(1)
@@ -1619,10 +1620,10 @@ class TestPowerAverageEqualsCovarianceBeamforming:
 
 
 class TestMusicModelOrder:
-    """MUSIC's two directions of order error are not symmetric (arrays.md
-    §6): too few sources collapses the pair into one blob; too many is
-    benign. Deterministic theory covariance R = a₁a₁ᴴ + a₂a₂ᴴ + σ²I with
-    the pair at ±3° (inside the 16-element Rayleigh scale)."""
+    """MUSIC's two directions of order error are not symmetric: too few
+    sources collapses the pair into one blob; too many is benign.
+    Deterministic theory covariance R = a₁a₁ᴴ + a₂a₂ᴴ + σ²I with the pair at
+    ±3° (inside the 16-element Rayleigh scale)."""
 
     @staticmethod
     def _theory_R():

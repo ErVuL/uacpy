@@ -96,7 +96,8 @@ class TestOASTWarnings:
         said = [str(w.message) for w in rec
                 if 'native FFT range grid' in str(w.message)]
         # The one-wavelength threshold is labelled as uacpy's guidance; the
-        # measured errors live in docs/models/oases.md.
+        # measured errors live in
+        # reference/models/oases.md §Gotchas "OAST interpolates in dB".
         assert "uacpy's guidance" in said[0] and 'p90' not in said[0]
 
 
@@ -171,7 +172,8 @@ class TestOASPOptionGuard:
 
     @pytest.mark.parametrize("options", ['N', 'N T', 'NT'])
     def test_custom_options_without_J_under_auto_sampling_raise(self, options):
-        """oases.md §11: dropping 'J' under automatic wavenumber sampling
+        """The ``OASP`` docstring, Raises: dropping 'J' under automatic
+        wavenumber sampling
         enables the complex frequency contour (OMEGIM ≠ 0) by the back
         door — the same offset 'O' applies — which the time-series
         synthesis cannot undo. Only the OASSP twin of this guard was

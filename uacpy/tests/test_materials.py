@@ -32,7 +32,7 @@ class TestMaterialsCatalog:
         assert basalt['sound_speed'] == 5250.0
         assert basalt['shear_speed'] == 2500.0
 
-    # The full nine-row catalog (docs/guide/environment.md table plus the
+    # The full nine-row catalog (``uacpy.materials_table()`` plus the
     # porosity/roughness columns), keyed (c_p, ρ, α_p, c_s, α_s, porosity,
     # ϕ, roughness). Rows clay..basalt are JKPS *Computational Ocean
     # Acoustics* Table 1.3 (c_p = ratio × 1500 m/s; clay c_s "<100" and the
