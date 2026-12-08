@@ -14,45 +14,37 @@
 
 ## 🚀 Vision & Motivation
 
-For decades, underwater acoustic propagation models have been
-implemented in highly optimized Fortran/C code. For many years, wrapping 
-these models in MATLAB was the natural solution adopted by the scientific 
-community. As Python has become a dominant language in scientific computing, 
-a noticeable gap has emerged. Despite multiple efforts to wrap or re-implement 
-these models, Python users still lack a unified, comprehensive, and up-to-date 
-solution.
+For decades, underwater acoustic propagation models have been implemented in
+highly optimized Fortran/C code and wrapped in MATLAB. Python has since become a
+dominant language in scientific computing, yet despite several efforts to wrap
+or re-implement these models, its users still lack a unified, comprehensive and
+up-to-date solution.
 
 **UACPY is an attempt to close that gap.**\
-It was created for researchers, engineers, oceanographers, and acousticians 
-who need underwater acoustic modeling to be more open, consistent, 
-transparent, and reproducible. It builds on decades of pioneering work in 
-the field and aims to provide a shared foundation for comparing models, 
-validating results, running experiments, and developing new ideas.
+It is made for researchers, engineers, oceanographers and acousticians who need
+underwater acoustic modeling to be open, consistent, transparent and
+reproducible. It builds on decades of pioneering work in the field and aims to
+be a shared foundation for comparing models, validating results, running
+experiments and developing new ideas.
 
-This project began as an AI-assisted (Anthropic models) initiative to reduce early development time. 
-AI usage is now slowing down as the project moves to stabilization, simplification and human review.
-
-Community feedback, verification, and contributions are warmly 
-encouraged. The project’s success depends on collective effort; the 
-codebase is far too large and complex for one person to maintain alone 
-in their spare time. The goal is for this module to be truly 
-community-driven.
-
+This project began as an AI-assisted (Anthropic models) initiative to reduce
+early development time. Community feedback, verification and contributions are
+warmly encouraged: the codebase is far too large for one person to maintain in
+their spare time, and the goal is for this module to be truly community-driven.
 
 > ### **⚠️ Notes**
-> 
+>
 > UACPY is *not* production‑ready. Expect missing features,
 > inconsistencies, and the need for validation.
 >
 > #### Use of LLM and definitive API
-> 
-> Project development now focuses on stabilization, simplification, bug fixes, and human
-> review, not on new features, and AI usage is slowing down.
-> The API will soon be fixed, and from then on backward compatibility will be maintained.
-> Until then, it may still change a little where that is necessary to fix an important
-> architectural drawback.
-> The code base is quite big, and covers a wide range of scientific fields. To review such a
-> technical work, it needs some community usage and feedback. 
+>
+> Development now focuses on stabilization, simplification, bug fixes and human
+> review, not on new features, and AI usage is slowing down. The API will soon be
+> fixed, and from then on backward compatibility will be maintained; until then it
+> may still change where an important architectural drawback requires it.
+> Reviewing such a large, multi-disciplinary code base needs community usage and
+> feedback.
 
 ## 🔍 What's in UACPY?
 
@@ -74,16 +66,16 @@ models — consistent `Environment` / `Source` / `Receiver` construction and
 
 **Toolkits** — first‑class modules, not just glue around the models:
 
-- **Real‑world environments** (`uacpy.data`) — build an `Environment` from GPS coordinates and a date, fetching bathymetry, sound‑speed, seafloor, sea‑ice and sea‑state data from public ocean databases (GEBCO, GMRT multibeam, EMODnet DTM, World Ocean Atlas, Argo floats, Copernicus, EMODnet, AusSeabed MARS, NCEI/GlobSed/CRUST1/Graw/Diesing seabed, NSIDC sea ice, GLODAP + Copernicus‑BGC pH, NBS wind, WaveWatch III / WAVERYS waves).
+- **Real‑world environments** (`uacpy.data`) — an `Environment` from GPS coordinates and a date: bathymetry, sound speed, seabed, sea ice and sea state from public ocean databases (GEBCO, GMRT, EMODnet, World Ocean Atlas, Argo, Copernicus, NSIDC, NOAA winds and waves…; see [External data sources](#external-data-sources)).
 - **Signal processing** (`uacpy.acoustic_signal`) — waveforms, matched filtering, beamforming, time‑frequency transforms, channel simulation.
 - **Sonar performance** (`uacpy.sonar`) — sonar equation, scattering, reverberation, detection & range, and matched-field source localization (KRAKEN replicas, Bartlett/MVDR).
 - **Communications** (`uacpy.comms`) — digital modems (PSK/QAM/OFDM…), equalization, FEC, and the **NATO JANUS** standard.
-- **Modelled channels for modems** — a Bellhop arrivals result becomes symbol-spaced baseband taps (`ChannelTaps`) that the link simulator runs directly, with its coherence bandwidth and channel regime to say whether the link is flat or frequency-selective.
-- **Multi-source superposition** — a source with several depths and weights runs on every field model and returns one `Field` with a leading `source_depth` axis; its superposition is the sum Σ wᵢ·pᵢ with complex weights, so a phased vertical array is one run and one call.
-- **Particle velocity and intensity** — the velocity a vector sensor measures, derived from the pressure field of a Bellhop, Kraken, Scooter, RAM or OASP run, with the active and reactive intensity and the characteristic and specific impedances, one arrival of a transient included. The channels can be taken in north, east and down along the run's transect, or along a sensor's own axes from its IMU heading, pitch and roll, and as time series. The medium recorded with the velocity gives pressure units, and a sensor's recording can be compared with the model (examples 51 and 52).
+- **Modelled channels for modems** — a Bellhop arrivals result becomes the baseband taps a link simulator runs, with its coherence bandwidth and channel regime.
+- **Multi-source superposition** — a source with several depths and complex weights runs in one call on every field model, so a phased vertical array is one run.
+- **Particle velocity and intensity** — the velocity a vector sensor measures, the active and reactive intensity and the impedances, from a Bellhop, Kraken, Scooter, RAM or OASP pressure field, along the transect or a sensor's own axes, and as time series (examples 51 and 52).
 - **Ambient noise** (`uacpy.noise`) — Wenz spectra (turbulence / wind / shipping / rain / thermal).
 - **Noise impact** — auditory-weighted SEL against the Southall et al. (2019) `EXPOSURE_THRESHOLDS`, and the cumulative exposure along a moving source's track.
-- **Standards & metrics** — sound speed, decidecade bands, a ship's monopole source level from a measured radiated noise level (ISO 17208) or, without one, the mean merchant-ship spectrum of Wales & Heitmeyer (2002, no speed term), marine‑mammal weighting.
+- **Standards & metrics** — sound speed, decidecade bands, ship source levels (ISO 17208, or the Wales & Heitmeyer 2002 mean spectrum), marine‑mammal weighting.
 - **Visualization** — TL maps, rays, modes, fields, cross‑model comparisons.
 
 **Simplest example — 100 m of water, one model run, one plot:**
@@ -107,23 +99,20 @@ field = uacpy.Bellhop().run(env, source, receiver)    # complex pressure, Pa
 field.plot(env=env, source=source)
 ```
 
-Three carriers in, one result out, and the result plots itself. Every model in
-the package has that shape: swap `Bellhop` for `Kraken`, `RAM` or `Scooter` and
+Every model has that shape: swap `Bellhop` for `Kraken`, `RAM` or `Scooter` and
 the same environment, source and receiver run unchanged. A source at one
-frequency gives the pressure field and its transmission loss; give it a band of
-frequencies and the same call returns the broadband transfer function, from
-which uacpy synthesises the signal received from any waveform. The
-documentation's [quick start](./docs/index.md#quick-start) runs a program
-like this one.
+frequency gives the pressure field and its transmission loss; a band of
+frequencies gives the broadband transfer function, from which uacpy synthesises
+the signal received from any waveform. The documentation's
+[quick start](./docs/index.md#quick-start) goes further.
 
 <div align="center">
   <img src="./docs/readme_realworld.png" alt="Real-world environment fetched from GPS, modelled, and plotted" width="820">
 </div>
 
-**Real-world example — from GPS to a modelled field: the core of
-[example 37](./uacpy/examples/example_37_realworld_environment.py), whose first
-composite is the figure above (`docs/figure_scripts/readme.py` regenerates it
-with the example's settings).**
+**Real-world example — from GPS to a modelled field**, the core of
+[example 37](./uacpy/examples/example_37_realworld_environment.py)
+(`docs/figure_scripts/readme.py` draws the figure above):
 
 ``` python
 import numpy as np, matplotlib.pyplot as plt
@@ -158,30 +147,22 @@ plt.show()
 
 ## 📦 Installation
 
-uacpy is distributed from this GitHub repository only — there is no
-PyPI package, because the propagation models are compiled on your machine by
-`./install.sh`, which no wheel can carry. Install by cloning, as below.
+uacpy installs from this GitHub repository only, not from PyPI: `./install.sh`
+compiles the propagation models on your machine, which no wheel can carry.
+**Linux is the primary supported platform.** macOS works with Homebrew, and
+Windows [via WSL2](#-windows-via-wsl2).
 
-**Linux is the primary supported platform.** macOS works with Homebrew.
-Windows is supported **via WSL2** (Windows Subsystem for Linux) — see the
-[Windows section](#-windows-via-wsl2) below for why and how.
-
-What `install.sh` builds:
+`install.sh` checks for these tools and stops with a clear message if one is
+missing; it does *not* install system packages itself.
 
 | Tool                     | Required for                                      |
 |--------------------------|---------------------------------------------------|
-| `python3`                | Driving `install.sh` and importing uacpy (always) |
-| `gfortran`, `make`       | OALIB, mpiramS, ramsurf (`rams0.5` elastic + `ramsurf1.5` rough surface), ramgeo (`ramgeo1.5` layered fluid), OASES (Fortran models — always) |
-| `git`                    | Cloning uacpy + submodules (always)               |
-| `tar`                    | OASES source archive (`--oases yes`)              |
-| `cmake`, `g++`/`clang++` | C++ Bellhop variant (`--bellhop cxx`)             |
-| CUDA toolkit (`nvcc`)    | GPU Bellhop variant (`--bellhop cuda`) — **required** when `--bellhop cuda` is passed; the installer hard-errors if `nvcc` is absent (no silent downgrade to cxx) |
-| `curl`                   | OASES archive download (`--oases yes`)            |
-
-`install.sh` **verifies** these are present and aborts with a clear
-message if anything is missing — it does *not* install system packages
-itself. Provision the toolchain once for your platform, then run the
-build.
+| `python3`                | `install.sh` and uacpy itself (always)            |
+| `gfortran`, `make`       | the Fortran models: OALIB, mpiramS, ramsurf, ramgeo, OASES (always) |
+| `git`                    | cloning uacpy and its submodules (always)         |
+| `tar`, `curl`            | downloading OASES (`--oases yes`)                 |
+| `cmake`, `g++`/`clang++` | C++ Bellhop (`--bellhop cxx`)                     |
+| CUDA toolkit (`nvcc`)    | GPU Bellhop (`--bellhop cuda`); required, with no fallback to cxx |
 
 ---
 
@@ -218,20 +199,17 @@ pip install -e .
 ./install.sh
 ```
 
-`./install.sh` runs interactively by default; pass `-y`, or a flag for every
-choice (`--bellhop … --oases … --data …`), to run it unattended. Useful flags:
+`./install.sh` is interactive by default; pass `-y`, or a flag for every choice,
+to run it unattended:
 
 | Flag                      | Effect                                                      |
 |---------------------------|-------------------------------------------------------------|
-| `-y` / `--yes`            | Non-interactive — auto-detect everything                    |
-| `--bellhop fortran`       | Skip the C++ build (Fortran Bellhop is always built)        |
-| `--bellhop cxx`           | Also build C++ Bellhop (CPU)                                |
-| `--bellhop cuda`          | Also build CUDA Bellhop (GPU, requires `nvcc`)              |
-| `--oases yes` / `no`      | Download + build OASES (or skip the prompt)                 |
-| any `--bellhop`, `--oases yes` | Also answer "Build propagation models?" with yes — the question is not asked |
-| `--data LIST`             | Download public datasets for the `uacpy.data` offline backend into `./data_cache` (gitignored). `LIST` is a comma list (`gebco`, `woa23`, `sediment`, `emodnet`, `coastline`, `globsed`, `crust1`, `diesing`, `seaice`, `glodap`, `wind`, `graw`) or `all`. See `./install.sh --help` for sizes/licences. |
-| `--no-models` / `--data-only` | Skip **all** native model builds (no compilers needed) — pure-Python install; pair with `--data` for an offline data-only setup |
-| `--force`                 | Skip incremental builds; do a full clean rebuild of every selected component |
+| `-y` / `--yes`            | Non-interactive: auto-detect everything                     |
+| `--bellhop fortran` / `cxx` / `cuda` | Fortran Bellhop only (always built), or also the C++ (CPU) or CUDA (GPU, needs `nvcc`) variant |
+| `--oases yes` / `no`      | Download and build OASES, or skip it                        |
+| `--data LIST`             | Download datasets for the offline `uacpy.data` backend into `./data_cache` (gitignored): a comma list (`gebco`, `woa23`, `sediment`, `emodnet`, `coastline`, `globsed`, `crust1`, `diesing`, `seaice`, `glodap`, `wind`, `graw`) or `all`. `./install.sh --help` gives sizes and licences. |
+| `--no-models` / `--data-only` | No native build (no compilers needed): a pure-Python install; pair with `--data` for offline data |
+| `--force`                 | Full clean rebuild of every selected component              |
 
 ---
 
@@ -253,53 +231,23 @@ brew install gcc cmake curl python
 CUDA Bellhop is **not** available on macOS (no NVIDIA toolkit). The C++
 Bellhop variant (`--bellhop cxx`) builds fine with Apple's clang.
 
-**2. Clone, create venv, install**
-
-```bash
-git clone --recurse-submodules https://github.com/ErVuL/uacpy.git
-cd uacpy
-python3 -m venv uacpy_venv
-source uacpy_venv/bin/activate
-pip install -e .
-./install.sh
-```
-
-(See the Linux section above for `install.sh` flags — they're identical
-on macOS.)
+**2. Clone, create venv, install:** as in the Linux section; the `install.sh`
+flags are identical.
 
 ---
 
 ### 🪟 Windows (via WSL2)
 
-**uacpy on Windows runs inside WSL2 (Windows Subsystem for Linux),
-following the Linux instructions above.**
-
-WSL2 needs CPU virtualization extensions. Some computers ship with this
-**disabled by default**, so first of all enable hardware virtualization 
-in your BIOS/UEFI.
-
-In an **elevated PowerShell** (Run as Administrator):
+**uacpy on Windows runs inside WSL2 (Windows Subsystem for Linux).** WSL2 needs
+CPU virtualization, which some computers ship disabled: enable it in the
+BIOS/UEFI first. Then, in an **elevated PowerShell** (Run as Administrator):
 
 ```powershell
 wsl --install -d Ubuntu
 ```
 
-Reboot when prompted. Open Ubuntu (Start menu → "Ubuntu") and follow the 
-**Linux / Debian** recipe from above:
-
-```bash
-sudo apt-get update
-sudo apt-get install -y gfortran make git \
-                        cmake g++ curl tar python3-venv python3-pip
-
-cd ~
-git clone --recurse-submodules https://github.com/ErVuL/uacpy.git
-cd uacpy
-python3 -m venv uacpy_venv
-source uacpy_venv/bin/activate
-pip install -e .
-./install.sh
-```
+Reboot when prompted, open Ubuntu from the Start menu and follow the
+[Linux](#-linux) steps for Debian / Ubuntu.
 
 ### Check the install
 
@@ -307,10 +255,8 @@ pip install -e .
 python -m uacpy
 ```
 
-prints the version and one row per binary each engine can launch (every
-backend, and Kraken's `field.exe`): whether it was found, where, and which
-backend a model resolves by default. It exits 0 when every engine has a binary
-and 1 otherwise.
+prints the version and, for each engine, which binaries it found, where, and
+which backend it uses by default. It exits 1 if an engine has no binary.
 
 ### Update
 
@@ -333,43 +279,34 @@ rm -rf uacpy
 
 ## 📚 Documentation & Examples
 
-Two entry points, depending on what you need:
-
-- **[`docs/`](./docs/index.md) — the guided documentation.** An
-  [entry page](./docs/index.md) with installation and a quick start; the API
-  reference under `docs/reference/`, one page per class or family, each with
-  a worked example, the gotchas and the theory, among them one page per
-  model (Bellhop, Kraken, RAM, Scooter, SPARC, Bounce, OASES) and a
-  [validation page](./docs/reference/models/validation.md) with each engine's
-  measured agreement with the published benchmarks; guides to conventions,
-  environments, sources and receivers, results, plotting, signal processing,
-  arrays, communications, noise, sonar, external data, I/O, utilities and
-  reproducibility.
+- **[`docs/`](./docs/index.md) — the guided documentation.** Published at
+  <https://ervul.github.io/uacpy/>: an entry page with a quick start; the API
+  reference, generated from the docstrings, one page per class or family with a
+  worked example, the gotchas and the theory, among them one page per model and
+  a [validation page](./docs/reference/models/validation.md); and short guides to
+  conventions, environments, sources and receivers, results, plotting, signal
+  processing, arrays, communications, noise, sonar, external data, I/O,
+  utilities and reproducibility. Build it locally with
+  `pip install -e ".[docs]"` then `sphinx-build docs docs/_build/html`.
 - **[`docs/DEV.md`](./docs/DEV.md) — internals**, for extending the package or
   adding a model wrapper.
 
-Inside `uacpy/examples/` you will find numbered example scripts
-(`example_01_*.py` onwards; the [examples index](./docs/examples.md)
-describes each one) — from a first TL
-field to communications modems, a standards-based noise-impact assessment, a
-GPS-to-modelled-field real-world pipeline, matched-field source
-localization, and end-to-end chains from a source array to a detection map.
-Run them **by script path**, with the environment you installed uacpy into
-active (the form `uacpy/examples/run_all_examples.py` and the test suite use):
+`uacpy/examples/` holds numbered example scripts (the
+[examples index](./docs/examples.md) describes each one), from a first TL field
+to communications modems, a noise-impact assessment, real-world environments,
+matched-field localization and end-to-end detection chains. Run them **by
+script path**, in the environment uacpy is installed in:
 
 ```bash
 python uacpy/examples/example_01_basic_shallow_water.py
 ```
 
-The module form, `python -m uacpy.examples.example_01_…`, works too.
-
 ## 📏 Validation at a glance
 
-The engines measured against closed forms and published benchmarks, as the tests
-state them; [docs/reference/models/validation.md](./docs/reference/models/validation.md) gives the
-cases, bounds, null controls and known limits. The plots under the table, in
-its order, rerun each row's case and draw the row's engines over the reference,
-at the receiver depth in each title (click for full size).
+The engines against closed forms and published benchmarks, as the tests state
+them; the [validation page](./docs/reference/models/validation.md) gives the
+cases, bounds, null controls and known limits. The plots under the table rerun
+each row's case in order (click for full size).
 
 | Benchmark (reference) | Metric | Measured |
 |---|---|---|
@@ -401,55 +338,31 @@ at the receiver depth in each title (click for full size).
 
 ## 🧪 Testing
 
-UACPY uses **pytest** with custom markers for categorizing tests.
-
-Install the `test` extra to get `pytest` and `pytest-xdist`, or the `dev` extra
-for the additional formatting / linting / coverage tooling:
+UACPY uses **pytest**. The `test` extra installs it with `pytest-xdist`; the
+`dev` extra adds black, flake8, mypy and pytest-cov.
 
 ``` bash
-# For running the test suite
-pip install -e ".[test]"
-
-# For development (test deps + black, flake8, mypy, pytest-cov)
-pip install -e ".[dev]"
-```
-
-> Note: With macOS you may need to use **pip install -e .\\[xxx\\]**.
-
-### Run all tests
-
-``` bash
-
+pip install -e ".[test]"        # or ".[dev]"
 pytest uacpy/tests/
-
 ```
 
 ### Test markers
 
-Tests use custom markers to allow selective execution:
-
-- `slow` -- Long-running tests (broadband, large grids, slow examples)
-- `requires_binary` -- Tests that need compiled native binaries (Fortran/C)
-- `requires_oases` -- Tests that need the OASES binaries or sources (`./install.sh --oases yes`)
-- `requires_network` -- Tests that hit a live external service (the `uacpy.data`
+- `slow` -- long-running tests (broadband, large grids, slow examples)
+- `requires_binary` -- needs the compiled native binaries (Fortran/C)
+- `requires_oases` -- needs the OASES binaries or sources (`./install.sh --oases yes`)
+- `requires_network` -- hits a live external service (the `uacpy.data`
   fetchers); **deselected by default**
-- `benchmark` -- Tests that validate model output against a closed-form
-  analytic solution, a canonical published reference, or an independent
-  reference solution
-- `convention` -- Tests that pin repo conventions rather than runtime
-  behaviour (docstring prose, source-convention sweeps, repr snapshots);
-  a failure signals doc/convention drift, not a runtime defect
+- `benchmark` -- checks model output against a closed form or a published reference
+- `convention` -- pins repo conventions rather than runtime behaviour; a failure
+  signals doc/convention drift, not a runtime defect
 
 ``` bash
+# Fast pure-Python dev loop: no binaries, no slow tests
+pytest uacpy/tests/ -m "not requires_binary and not slow and not requires_network"
 
 # Skip slow tests
 pytest uacpy/tests/ -m "not slow and not requires_network"
-
-# Run only tests that don't need compiled binaries
-pytest uacpy/tests/ -m "not requires_binary and not requires_network"
-
-# Fast pure-Python dev tier: no binaries and no slow tests
-pytest uacpy/tests/ -m "not requires_binary and not slow and not requires_network"
 
 # Skip OASES tests (if OASES is not installed)
 pytest uacpy/tests/ -m "not requires_oases and not requires_network"
@@ -459,70 +372,49 @@ pytest uacpy/tests/ -m requires_network
 
 # Every engine binary installed: fail, not skip, a test that finds one missing
 UACPY_REQUIRE_BINARIES=1 pytest uacpy/tests/
-
 ```
 
-The composed dev tier `-m "not requires_binary and not slow and not requires_network"` is the fast
-development loop.
+A `-m` on the command line replaces the default selection, so every expression
+keeps `and not requires_network`.
 
 ## 🗺️ Roadmap
 
-Because the initial codebase was LLM‑bootstrapped, *auditing* comes before
-new features. The first list is the priority; the second collects ideas — open an
-issue or PR for anything you investigate. Full diffs of in‑tree native‑model changes
-live in [MODIFICATIONS.md](./uacpy/third_party/MODIFICATIONS.md).
+Because the initial codebase was LLM‑bootstrapped, *auditing* comes before new
+features. The first list is the priority; the second collects ideas. Open an
+issue or PR for anything you investigate. Native-model changes are listed in
+[MODIFICATIONS.md](./uacpy/third_party/MODIFICATIONS.md).
 
 ### 🛠️ Hardening & validation (priority)
 
-- **🔎 Audit & human validation** — the code was LLM‑bootstrapped. It is audited line by
-  line and every engine is checked against closed forms and published benchmarks
-  ([validation page](./docs/reference/models/validation.md)), but it still needs review and
-  validation by human experts, for the models and regimes they use. Issues and PRs welcome.
+- **🔎 Audit & human validation** — the code is audited line by line and every
+  engine is checked against closed forms and published benchmarks
+  ([validation page](./docs/reference/models/validation.md)), but it still needs
+  review by human experts, for the models and regimes they use.
 
 > **If you are evaluating UACPY for a project: do not trust any specific number it
 > produces until it has been validated for the model and regime you care about.**
 
 ### 💡 Ideas for the future
 
-Possible directions, not commitments: none of them is planned or scheduled. Discussion and
-contributions are welcome.
+Possible directions, not commitments; discussion and contributions are welcome.
 
-- **🧊 Full 3‑D propagation** — Bellhop3D and 3‑D modes; most of the plumbing already
-  exists.
-- **🧭 Nx2D propagation** — Bellhop3D's Nx2D run: a 2‑D computation along each receiver
-  bearing, neglecting horizontal refraction, over a 3‑D environment.
-- **🚤 Moving platforms** — per‑arrival Doppler for a moving source or receiver in the
-  received signal (as the Acoustics Toolbox's `delayandsum.m` does), then arrivals
-  recomputed along a track.
-- **🎯 Geoacoustic inversion & uncertainty** — fit seabed parameters to measured array
-  data with the matched‑field tools already in uacpy, and run ensembles over the
-  uncertainty of the environment to give TL and detection ranges with percentile bands.
-- **🎚️ Vector-sensor noise** — a 3‑D ambient-noise model for vector sensors: each Wenz
-  term (thermal, wind, rain, shipping) with its own directionality, a flow and self-noise
-  term for the velocity channels, cross-spectral matrices between array elements and
-  noise time series to add to synthesized signals; optionally surface noise propagated
-  through the environment with OASN.
-- **📡 Vector-sensor beamforming** — conventional and adaptive beamformers over the
-  pressure and velocity channels of vector-sensor arrays, to compare them with
-  hydrophone arrays on the same scenario.
-- **📏 Exact receiver ranges for RAM's elastic and rough-surface backends** — make `rams`
-  and `ramsurf` march to each requested range, as mpiramS does, so the radial particle
-  velocity no longer comes from interpolated output.
-- **🛰️ Scenario "digital twin"** — from a ship track and a date: fetched environment →
-  propagation → detection, communication and noise‑exposure maps (most pieces exist).
-- **🖥️ GUI** — scenario‑based simulations, interactive TL / modes / noise level,
-  dashboards.
-
+- **🧊 Full 3‑D propagation** — Bellhop3D and 3‑D modes; most of the plumbing already exists.
+- **🧭 Nx2D propagation** — Bellhop3D's 2‑D runs along each receiver bearing over a 3‑D environment.
+- **🚤 Moving platforms** — per‑arrival Doppler for a moving source or receiver, then arrivals recomputed along a track.
+- **🎯 Geoacoustic inversion & uncertainty** — seabed fits to array data with the matched‑field tools, and ensembles giving TL and detection ranges with percentile bands.
+- **🎚️ Vector-sensor noise** — a directional 3‑D ambient-noise model for vector sensors, with cross-spectra between elements and noise time series.
+- **📡 Vector-sensor beamforming** — conventional and adaptive beamformers over pressure and velocity channels, compared with hydrophone arrays.
+- **📏 Exact receiver ranges for RAM's elastic and rough-surface backends** — `rams` and `ramsurf` marching to each requested range, as mpiramS does.
+- **🛰️ Scenario "digital twin"** — from a ship track and a date: environment → propagation → detection, communication and noise‑exposure maps.
+- **🖥️ GUI** — scenario‑based simulations, interactive TL / modes / noise level, dashboards.
 
 ## 🙏 Acknowledgments
 
-UACPY would not exist without decades of prior work by the underwater
-acoustics community. Every propagation model shipped here was designed,
-implemented, and validated elsewhere --- UACPY only provides a unified
-Python interface around them. Which codebases are vendored vs modified
-is summarised in the [licensing table](#-licensing); full diffs for
-modified sources live in
-[MODIFICATIONS.md](./uacpy/third_party/MODIFICATIONS.md).
+UACPY would not exist without decades of prior work by the underwater acoustics
+community: every propagation model here was designed, implemented and validated
+elsewhere, and UACPY only provides a unified Python interface around them. The
+[licensing table](#-licensing) says which codebases are vendored or modified;
+[MODIFICATIONS.md](./uacpy/third_party/MODIFICATIONS.md) holds the diffs.
 
 ### Acoustics Toolbox --- Bellhop, Kraken, Scooter, SPARC, Bounce
 
@@ -555,14 +447,13 @@ distribution --- https://github.com/quiet-oceans/ramsurf
 - Collins, *Higher-order Padé approximations for accurate and stable elastic parabolic equations with application to interface wave propagation*, JASA 89, 1050–1057, 1991 (RAMS / elastic)
 - Collins, Coury & Siegmann, *Beach acoustics* (variable surface / ramsurf), JASA 97, 2767–2770, 1995
 
+
 ### ramgeo --- Collins RAM family (RAMGEO 1.5g, range-dependent layered fluid PE)
 
-Range-dependent layered-fluid parabolic-equation model by Michael D. Collins
-(Naval Research Laboratory). **Public domain** — a U.S. Government work; the
-source carries no copyright or licence notice. uacpy vendors it from the
-Acoustics Toolbox `RAM/` bundle (Porter's AT, mirroring
-http://oalib.hlsresearch.com/Modes/AcousticsToolbox/), which merely
-redistributes Collins' original.
+Michael D. Collins (Naval Research Laboratory). **Public domain** — a U.S.
+Government work with no copyright or licence notice, vendored from the Acoustics
+Toolbox `RAM/` bundle (http://oalib.hlsresearch.com/Modes/AcousticsToolbox/),
+which redistributes Collins' original.
 
 - Collins, *A split-step Padé solution for the parabolic equation method*, JASA 93, 1736–1742, 1993
 - Collins, *Users Guide for RAM versions 1.0 and 1.0p / RAMGeo*, NRL, 1999
@@ -579,6 +470,7 @@ UACPY aggregates code from multiple projects, each under its own
 license. Downstream users are responsible for respecting each license
 when redistributing or modifying UACPY or its outputs.
 
+
 | Component                  | Location                           | How it ships                                     | License                                          |
 |----------------------------|------------------------------------|--------------------------------------------------|--------------------------------------------------|
 | UACPY wrapper              | this repository                    | source + Python package                          | GPL-3.0                                          |
@@ -589,11 +481,10 @@ when redistributing or modifying UACPY or its outputs.
 | ramgeo (Collins, NRL)      | `uacpy/third_party/ramgeo/`              | vendored Fortran source, **modified** (see `MODIFICATIONS.md`) | Public domain (U.S. Government work, no explicit licence) |
 | OASES (Schmidt, MIT)       | `uacpy/third_party/oases/` (gitignored)  | **optional** download at install time, **not redistributed**| Academic license --- see Henrik Schmidt's terms  |
 
-
 ### Python dependencies
 
-UACPY's runtime dependencies are installed from PyPI (not bundled or
-redistributed by UACPY); all are permissive and GPL-3.0-compatible.
+UACPY's runtime dependencies are installed from PyPI, not bundled; all are
+permissive and GPL-3.0-compatible.
 
 | Package | Used for | License |
 |---------|----------|---------|
@@ -608,24 +499,15 @@ redistributed by UACPY); all are permissive and GPL-3.0-compatible.
 | **copernicusmarine** | Copernicus operational sound speed — the optional `[copernicus]` extra, not installed by default | EUPL-1.2 (lists GPL-3.0 as compatible) |
 | **xarray** | results to and from xarray (and NetCDF through it) — the optional `[xarray]` extra, not installed by default | Apache-2.0 |
 
-Test/development tooling (`pytest`, `pytest-xdist`, `setuptools`, `xarray`,
-`h5netcdf`, `h5py` — the `[test]` extra — plus `pytest-cov`, `black`,
-`flake8`, `mypy` in `[dev]`) is not required at runtime; all of it is MIT-,
-Apache-2.0- or BSD-3-Clause-licensed (`h5netcdf` and `h5py` are BSD-3-Clause,
-xarray is Apache-2.0).
-
+The test and development tooling (the `[test]` and `[dev]` extras) is not
+needed at runtime; all of it is MIT-, Apache-2.0- or BSD-3-Clause-licensed.
 
 ### External data sources
 
-The `uacpy.data` layer builds an `Environment` (and, for the bathymetry map,
-a coastline map) from public databases.
-These datasets are **fetched on demand - not redistributed** with UACPY.
-Their licences (CC-BY, public domain, the Copernicus Marine licence, …) impose: whoever fetches 
-the data is its licensee and is responsible for honouring the licence and 
-citing the source. Heavy users can point every live fetcher — bathymetry
-(OpenTopoData, GMRT or the EMODnet DTM), WOA, Argo, EMODnet-substrate, MARS,
-`fetch_wind` (NOAA NBS) and `fetch_waves` (PacIOOS WaveWatch III) — and
-every `download_*_db` installer at their own mirror.
+`uacpy.data` fetches these public datasets on demand; they are **not
+redistributed** with UACPY. Whoever fetches the data is its licensee, bound to
+honour its licence and cite its source. Every live fetcher and every
+`download_*_db` installer can point at your own mirror for heavy use.
 
 | Source | Used for | License | Required attribution / citation |
 |--------|----------|---------|---------------------------------|
@@ -652,11 +534,9 @@ every `download_*_db` installer at their own mirror.
 | **Copernicus WAVERYS** (`data.fetch_waves`, needs login) | significant wave height → sea surface (reanalysis, 1980→) | [Copernicus Marine License](https://marine.copernicus.eu/user-corner/service-commitments-and-licence) (free; **commercial use allowed**) | "E.U. Copernicus Marine Service Information (WAVERYS); *&lt;product DOI&gt;*"; GLOBAL_MULTIYEAR_WAV_001_032 |
 | **Natural Earth** land polygons (bathymetry-map coastline) | map backdrop | **Public domain** | none required |
 
-> A fetched environment carries its provenance per layer: `env.data_sources` is
-> a tuple of `DataProvenance` records, each pairing the dataset (`.source`) with
-> the **actual date and coordinates** that fetch returned. From them `uacpy.data`
-> prints the required attribution/citation — plus the fetched date/location — for
-> exactly those sources, or for the full catalogue.
+> A fetched environment records its provenance per layer in `env.data_sources`:
+> each dataset with the **actual date and coordinates** the fetch returned, from
+> which `uacpy.data` prints the required attribution and citation.
 
 ## 📬 Contact
 
@@ -688,4 +568,3 @@ etc.), the maintainer can be reached at:
 - https://github.com/org-arl/UnderwaterAcoustics.jl
 - https://github.com/SPECFEM
 - https://github.com/TengjiaoHE/Multimodal-PE
-

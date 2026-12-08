@@ -96,10 +96,12 @@ def sound_speed_mackenzie(
     salinity : float or array_like, optional
         Practical salinity, PSU, given as ``temperature`` is. Default is 35.0.
     depth : float or array_like, optional
-        Depth, m, positive down. Default is None: the surface, 0 m.
+        Depth, m, positive down, used as given (the equation is in depth).
+        Default is None: the surface, unless ``pressure_dbar`` is given.
     pressure_dbar : float or array_like, optional
-        Pressure, dbar, for pressure-native data such as an Argo cast; pass
-        ``depth`` or this, not both. Default is None.
+        Sea pressure, dbar (not bar), for pressure-native data, converted to
+        depth at ``latitude``; pass ``depth`` or this, not both. Default is
+        None.
     latitude : float, optional
         Latitude, degrees, of the pressure-to-depth conversion. Default is
         None: 45°.
